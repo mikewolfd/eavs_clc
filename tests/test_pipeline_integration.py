@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 from usda_ers.clean import merge_ERS_to_EAVS
 
@@ -322,11 +323,67 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     assert rates.loc[("ND", 2024), "turnout_rate_cvap"] == pytest.approx(371_974 / 589_500)
     assert rates.loc[("DC", 2024), "turnout_rate_cvap"] == pytest.approx(325_000 / 530_000)
 
-    # Tableau export: pairwise-matched rates, no UT dilution, no 2022 leak, AVR present.
-    out = export_tableau(timeseries_path=ts_path, out_dir=tmp_path / "tableau", years=[2022, 2024])
+    # Tableau export: Parquet-only by default (1 row group), pairwise-matched, provenance flags.
+    tb_dir = tmp_path / "tableau"
+    out = export_tableau(timeseries_path=ts_path, out_dir=tb_dir, years=[2022, 2024])
+    assert set(out.keys()) == {"totals_parquet", "breakdowns_parquet", "rates_parquet"}
+    assert list(tb_dir.glob("*.csv")) == []
+    for pq_path in out.values():
+        assert pq.ParquetFile(pq_path).metadata.num_row_groups == 1
+
     tb_rates = pd.read_parquet(out["rates_parquet"])
+    tb_totals = pd.read_parquet(out["totals_parquet"])
     tb_break = pd.read_parquet(out["breakdowns_parquet"])
     assert (tb_rates["Numerator"].isna() == tb_rates["Denominator"].isna()).all()
+    assert not (tb_rates["Denominator"] == 0).fillna(False).any()
+
+    # AR 2024 Ashley County (-88 reconciled): Is_Zero_Reconciled=True, totals.Value stays <NA>.
+    ashley_rate = tb_rates.query(
+        "State_Abbr=='AR' and Jurisdiction_Name=='ASHLEY COUNTY' and Metric=='Applicants'"
+    ).iloc[0]
+    ashley_tot = tb_totals.query(
+        "State_Abbr=='AR' and Jurisdiction_Name=='ASHLEY COUNTY' "
+        "and Metric=='Registrations Rejected'"
+    ).iloc[0]
+    assert bool(ashley_rate["Is_Zero_Reconciled"])
+    assert pd.isna(ashley_tot["Value"])
+
+    # Exact parity between state_rates and tableau_rates on coverage and rates.
+    for tb_metric, sr_col in (
+        ("Applicants", "reg_rejection_rate"),
+        ("Applicants (New + Rejected)", "reg_rejection_rate_new_applicants"),
+        ("Applicants (Excl Updates)", "reg_rejection_rate_excl_updates"),
+        ("Mail Rejected", "mail_rejection_rate"),
+        ("Provisional Rejected", "provisional_rejection_rate"),
+        ("Purged (EAC)", "purge_rate"),
+    ):
+        for (st, yr), grp in tb_rates[tb_rates["Metric"] == tb_metric].groupby(
+            ["State_Abbr", "Year"]
+        ):
+            sr_cov = rates.loc[(st, yr), f"{sr_col}_coverage_share"]
+            tb_cov = grp["State_Coverage_Share"].iloc[0]
+            if pd.isna(sr_cov):
+                assert pd.isna(tb_cov)
+            else:
+                assert float(tb_cov) == pytest.approx(float(sr_cov), abs=1e-12)
+            if bool(grp["Meets_Coverage_Threshold"].iloc[0]) and grp["Denominator"].notna().any():
+                tb_r = float(grp["Numerator"].sum() / grp["Denominator"].sum())
+                assert tb_r == pytest.approx(float(rates.loc[(st, yr), sr_col]), abs=1e-12)
+            else:
+                assert pd.isna(rates.loc[(st, yr), sr_col])
+
+    # Wilson CIs present on valid binomial rows and strictly null on Purged (EAC).
+    eac_rows = tb_rates[tb_rates["Metric"] == "Purged (EAC)"]
+    assert eac_rows["Rate_CI_Low"].isna().all() and eac_rows["Rate_CI_High"].isna().all()
+    valid_binom = tb_rates[
+        (tb_rates["Metric"] != "Purged (EAC)")
+        & tb_rates["Denominator"].notna()
+        & (tb_rates["Numerator"] <= tb_rates["Denominator"])
+    ]
+    assert valid_binom["Rate_CI_Low"].notna().all()
+    obs_rate = valid_binom["Numerator"] / valid_binom["Denominator"]
+    assert (valid_binom["Rate_CI_Low"] <= obs_rate).all()
+    assert (obs_rate <= valid_binom["Rate_CI_High"]).all()
 
     ut_app = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Applicants'")
     assert ut_app["Numerator"].sum() / ut_app["Denominator"].sum() == pytest.approx(39 / 6_500)

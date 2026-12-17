@@ -2,11 +2,21 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
+from loguru import logger
 import numpy as np
 import pandas as pd
 import pytest
 
-from eavs.aggregate import SUM_COLS, aggregate_state_rates
+import eavs.aggregate as agg_mod
+from eavs.aggregate import (
+    SUM_COLS,
+    aggregate_state_rates,
+    compute_provisional_denominator,
+    reconciled_reg_rej_mask,
+    verified_zero_denom_mask,
+)
 
 _CVAP = pd.DataFrame(
     {
@@ -20,6 +30,9 @@ _CVAP = pd.DataFrame(
             "Oregon",
             "North Dakota",
             "South Dakota",
+            "Kansas",
+            "West Virginia",
+            "Texas",
         ],
         "cvap_est": [
             2_200_000,
@@ -31,6 +44,9 @@ _CVAP = pd.DataFrame(
             3_200_000,
             589_500,
             680_000,
+            2_100_000,
+            1_400_000,
+            19_500_000,
         ],
     }
 )
@@ -75,7 +91,13 @@ def test_partial_coverage_suppresses_utah_and_idaho_rates() -> None:
     id_row = out.query("State_Abbr == 'ID' and Year == 2022").iloc[0]
 
     assert pd.isna(ut["reg_rejection_rate"])
-    assert ut["reg_rejection_rate_coverage_share"] == pytest.approx(6_564 / (6_564 + 313_899))
+    assert ut["reg_rejection_rate_metric_coverage_share"] == pytest.approx(
+        6_564 / (6_564 + 313_899)
+    )
+    assert ut["reg_rejection_rate_voter_base_coverage_share"] == pytest.approx(
+        14_046 / (14_046 + 709_030)
+    )
+    assert ut["reg_rejection_rate_coverage_share"] == pytest.approx(14_046 / (14_046 + 709_030))
     assert int(ut["reg_rejection_rate_reporting_jurisdictions"]) == 1
     assert ut["mail_rejection_rate"] == pytest.approx(4_890 / 489_000)
 
@@ -377,3 +399,394 @@ def test_cleaned_timeseries_with_sentinel_ledger_and_actv_fallback_metadata() ->
     assert ar["turnout_rate_regist_actv"] == pytest.approx(2_500 / 5_000)
     assert ar["turnout_rate_regist_actv_coverage_share"] == pytest.approx(1.0)
     assert int(ar["turnout_rate_regist_actv_reporting_jurisdictions"]) == 2
+
+
+def test_dual_coverage_suppresses_ks_bogus_zero_and_wv_missing_denom_mail() -> None:
+    ts = pd.DataFrame(
+        [
+            # KS 2020: Johnson County reports mail_ret=0 despite turnout_mail=149_244 -> bogus zero.
+            {
+                **_row(
+                    "KANSAS",
+                    "KS",
+                    2020,
+                    regist_tot=100_000,
+                    turnout_tot=70_000,
+                    mail_ret=10_000,
+                    mail_rej_tot=50,
+                ),
+                "turnout_mail": 10_000,
+            },
+            {
+                **_row(
+                    "KANSAS",
+                    "KS",
+                    2020,
+                    regist_tot=400_000,
+                    turnout_tot=300_000,
+                    mail_ret=0,
+                    mail_rej_tot=np.nan,
+                ),
+                "turnout_mail": 149_244,
+            },
+            # WV 2022: Kanawha County is missing mail_ret (NA) -> metric_cov >= 80%, vb_cov < 80%.
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=70_000,
+                    turnout_tot=35_000,
+                    mail_ret=9_000,
+                    mail_rej_tot=90,
+                ),
+                "turnout_mail": 8_900,
+            },
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=5_000,
+                    turnout_tot=2_500,
+                    mail_ret=1_000,
+                    mail_rej_tot=np.nan,
+                ),
+                "turnout_mail": 1_000,
+            },
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=25_000,
+                    turnout_tot=12_500,
+                    mail_ret=np.nan,
+                    mail_rej_tot=9,
+                ),
+                "turnout_mail": 500,
+            },
+        ]
+    )
+    out = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2020, 2022])
+    ks20 = out.query("State_Abbr == 'KS' and Year == 2020").iloc[0]
+    wv22 = out.query("State_Abbr == 'WV' and Year == 2022").iloc[0]
+
+    assert ks20["mail_rejection_rate_metric_coverage_share"] == pytest.approx(1.0)
+    assert ks20["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(70_000 / 370_000)
+    assert pd.isna(ks20["mail_rejection_rate"])
+
+    assert wv22["mail_rejection_rate_metric_coverage_share"] == pytest.approx(0.90)
+    assert wv22["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.70)
+    assert pd.isna(wv22["mail_rejection_rate"])
+
+
+def test_verified_zero_denom_preserves_sd_provisional_and_nd_missing_regist_tot() -> None:
+    ts = pd.DataFrame(
+        [
+            # SD 2022: County 1 has provisionals; County 2 has prov_tot=0 with -99 parts; County 3
+            # has prov_tot=0 with 0 parts; County 4 (Yankton) has prov_tot=1 and missing rej.
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2022,
+                regist_tot=400_000,
+                turnout_tot=200_000,
+                prov_tot=100,
+                prov_countfull=35,
+                prov_rej=65,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2022,
+                regist_tot=200_000,
+                turnout_tot=100_000,
+                prov_tot=0,
+                prov_countfull=-99,
+                prov_countpart=-99,
+                prov_rej=-99,
+                prov_oth=np.nan,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2022,
+                regist_tot=44_000,
+                turnout_tot=22_000,
+                prov_tot=0,
+                prov_countfull=0,
+                prov_countpart=0,
+                prov_rej=0,
+                prov_oth=0,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2022,
+                regist_tot=16_000,
+                turnout_tot=8_000,
+                prov_tot=1,
+                prov_countfull=np.nan,
+                prov_countpart=np.nan,
+                prov_rej=np.nan,
+                prov_oth=0,
+            ),
+            # ND 2024: regist_tot=-88 (NA), turnout_tot > 0 -> voter-base cov uses turnout_tot=1.0.
+            _row(
+                "NORTH DAKOTA",
+                "ND",
+                2024,
+                regist_tot=-88,
+                turnout_tot=371_974,
+                mail_ret=100_000,
+                mail_rej_tot=500,
+            ),
+        ]
+    )
+    out = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2022, 2024])
+    sd22 = out.query("State_Abbr == 'SD' and Year == 2022").iloc[0]
+    nd24 = out.query("State_Abbr == 'ND' and Year == 2024").iloc[0]
+
+    assert sd22["provisional_rejection_rate"] == pytest.approx(0.65)
+    assert sd22["provisional_rejection_rate_voter_base_coverage_share"] == pytest.approx(
+        644_000 / 660_000
+    )
+
+    assert nd24["mail_rejection_rate"] == pytest.approx(0.005)
+    assert nd24["mail_rejection_rate_coverage_share"] == pytest.approx(1.0)
+    assert nd24["turnout_rate_cvap_coverage_share"] == pytest.approx(1.0)
+    assert nd24["turnout_rate_cvap"] == pytest.approx(371_974 / 589_500)
+
+
+def test_bell_tx_provisional_na_ut_washington_guard_and_zero_denom_anomaly_exclusion() -> None:
+    # TX 2022 Bell County: prov_tot/prov_rej/prov_countfull all -99/NA, only prov_countpart == 0.
+    bell_df = pd.DataFrame(
+        [
+            _row(
+                "TEXAS",
+                "TX",
+                2022,
+                prov_tot=-99,
+                prov_countfull=-99,
+                prov_countpart=0,
+                prov_rej=-99,
+                prov_oth=np.nan,
+            )
+        ]
+    )
+    assert pd.isna(compute_provisional_denominator(bell_df).iloc[0])
+
+    # UT 2022 Washington County: prereg-only row with reg_valid=-99 and reg_rej=-88 stays NA.
+    ut_df = pd.DataFrame(
+        [
+            {
+                **_row("UTAH", "UT", 2022, reg_tot=1_000, reg_valid=990, reg_rej=10),
+                "reg_prereg": 0,
+            },
+            {
+                **_row("UTAH", "UT", 2022, reg_tot=1_596, reg_valid=-99, reg_rej=-88),
+                "reg_prereg": 1_596,
+            },
+        ]
+    )
+    reg_rej_clean = pd.to_numeric(ut_df["reg_rej"], errors="coerce").where(lambda s: s >= 0)
+    reg_rej_sent = pd.Series([np.nan, -88.0], index=ut_df.index)
+    assert not reconciled_reg_rej_mask(ut_df, reg_rej_clean, reg_rej_sent).any()
+
+    # denom == 0 & numer > 0 anomaly (AR 2024 Crittenden pattern): excluded from sums & coverage.
+    anom_df = pd.DataFrame(
+        [
+            _row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                regist_tot=90_000,
+                turnout_tot=45_000,
+                mail_ret=1_000,
+                mail_rej_tot=10,
+            ),
+            _row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                regist_tot=10_000,
+                turnout_tot=5_000,
+                mail_ret=0,
+                mail_rej_tot=26,
+            ),
+        ]
+    )
+    ar24 = aggregate_state_rates(ts=anom_df, cvap=_CVAP, years=[2024]).iloc[0]
+    assert ar24["mail_rejection_rate"] == pytest.approx(10 / 1_000)
+    assert ar24["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.90)
+    assert ar24["mail_rejection_rate_coverage_share"] == pytest.approx(0.90)
+
+
+def test_cvap_coverage_gating_and_cvap_none_decoupling() -> None:
+    ts = pd.DataFrame(
+        [
+            # UT 2022 pattern: 88% turnout covered by regist_tot -> registration_rate populated.
+            _row("UTAH", "UT", 2022, regist_tot=1_600_000, turnout_tot=880_000),
+            _row("UTAH", "UT", 2022, regist_tot=np.nan, turnout_tot=120_000),
+            # AR 2024 pattern: 95% regist_tot covered by turnout_tot -> turnout_rate_cvap populated.
+            _row("ARKANSAS", "AR", 2024, regist_tot=950_000, turnout_tot=600_000),
+            _row("ARKANSAS", "AR", 2024, regist_tot=50_000, turnout_tot=np.nan),
+            # Low-coverage state (<80%): both CVAP rates suppressed.
+            _row("IDAHO", "ID", 2024, regist_tot=700_000, turnout_tot=500_000),
+            _row("IDAHO", "ID", 2024, regist_tot=np.nan, turnout_tot=300_000),
+            _row("IDAHO", "ID", 2024, regist_tot=300_000, turnout_tot=np.nan),
+        ]
+    )
+    out = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2022, 2024])
+    ut22 = out.query("State_Abbr == 'UT' and Year == 2022").iloc[0]
+    ar24 = out.query("State_Abbr == 'AR' and Year == 2024").iloc[0]
+    id24 = out.query("State_Abbr == 'ID' and Year == 2024").iloc[0]
+
+    assert ut22["registration_rate_coverage_share"] == pytest.approx(0.88)
+    assert ut22["registration_rate"] == pytest.approx(1_600_000 / 2_200_000)
+    assert ar24["turnout_rate_cvap_coverage_share"] == pytest.approx(0.95)
+    assert ar24["turnout_rate_cvap"] == pytest.approx(600_000 / 2_200_000)
+
+    assert id24["registration_rate_coverage_share"] == pytest.approx(500_000 / 800_000)
+    assert id24["turnout_rate_cvap_coverage_share"] == pytest.approx(700_000 / 1_000_000)
+    assert pd.isna(id24["registration_rate"])
+    assert pd.isna(id24["turnout_rate_cvap"])
+
+    # Decoupling: cvap=None runs cleanly for non-CVAP rates and sets CVAP columns to NA.
+    no_cvap = aggregate_state_rates(ts=ts, cvap=None, years=[2022, 2024])
+    assert len(no_cvap) == 3
+    assert no_cvap["cvap_est"].isna().all()
+    assert no_cvap["registration_rate"].isna().all()
+    assert no_cvap["turnout_rate_cvap"].isna().all()
+    assert no_cvap.query("State_Abbr == 'UT'")["turnout_rate"].iloc[0] == pytest.approx(
+        880_000 / 1_600_000
+    )
+
+
+def test_mail_verified_zero_fails_closed_when_turnout_mail_missing_or_sentinel() -> None:
+    # mail_ret == 0 only counts as verified zero when turnout_mail == 0 explicitly;
+    # -99, string sentinels, or an absent turnout_mail column must fail closed (False).
+    ts_sent = pd.DataFrame(
+        [
+            {
+                **_row(
+                    "KANSAS",
+                    "KS",
+                    2020,
+                    regist_tot=50_000,
+                    turnout_tot=30_000,
+                    mail_ret=1_000,
+                    mail_rej_tot=10,
+                ),
+                "turnout_mail": 1_000,
+            },
+            {
+                **_row(
+                    "KANSAS",
+                    "KS",
+                    2020,
+                    regist_tot=25_000,
+                    turnout_tot=15_000,
+                    mail_ret=0,
+                    mail_rej_tot=0,
+                ),
+                "turnout_mail": -99,
+            },
+            {
+                **_row(
+                    "KANSAS",
+                    "KS",
+                    2020,
+                    regist_tot=25_000,
+                    turnout_tot=15_000,
+                    mail_ret=0,
+                    mail_rej_tot=0,
+                ),
+                "turnout_mail": "DATA NOT AVAILABLE",
+            },
+        ]
+    )
+    mask_sent = verified_zero_denom_mask(
+        ts_sent, "mail", ts_sent["mail_ret"], ts_sent["mail_rej_tot"]
+    )
+    assert mask_sent.tolist() == [False, False, False]
+    out_sent = aggregate_state_rates(ts=ts_sent, cvap=None, years=[2020]).iloc[0]
+    assert out_sent["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(out_sent["mail_rejection_rate"])
+
+    # Absent turnout_mail column also fails closed.
+    ts_absent = ts_sent.drop(columns=["turnout_mail"])
+    mask_absent = verified_zero_denom_mask(
+        ts_absent, "mail", ts_absent["mail_ret"], ts_absent["mail_rej_tot"]
+    )
+    assert mask_absent.tolist() == [False, False, False]
+    out_absent = aggregate_state_rates(ts=ts_absent, cvap=None, years=[2020]).iloc[0]
+    assert out_absent["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(out_absent["mail_rejection_rate"])
+
+    # Explicit turnout_mail == 0 DOES count as verified zero.
+    ts_ok = ts_sent.copy()
+    ts_ok["turnout_mail"] = [1_000, 0, 0]
+    mask_ok = verified_zero_denom_mask(ts_ok, "mail", ts_ok["mail_ret"], ts_ok["mail_rej_tot"])
+    assert mask_ok.tolist() == [False, True, True]
+    out_ok = aggregate_state_rates(ts=ts_ok, cvap=None, years=[2020]).iloc[0]
+    assert out_ok["mail_rejection_rate_voter_base_coverage_share"] == pytest.approx(1.0)
+    assert out_ok["mail_rejection_rate"] == pytest.approx(10 / 1_000)
+
+
+def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Null State_Abbr/Year row must never coerce NaN -> True in groupby().transform("any").
+    ts_null = pd.DataFrame(
+        [
+            _row("ARKANSAS", "AR", 2024, reg_tot=1_000, reg_valid=990, reg_rej=10),
+            {
+                **_row("ARKANSAS", "AR", 2024, reg_tot=500, reg_valid=500, reg_rej=-88),
+                "State_Abbr": None,
+                "Year": None,
+            },
+        ]
+    )
+    clean = pd.to_numeric(ts_null["reg_rej"], errors="coerce").where(lambda s: s >= 0)
+    sent = pd.Series([np.nan, -88.0], index=ts_null.index)
+    assert reconciled_reg_rej_mask(ts_null, clean, sent).tolist() == [False, False]
+
+    # main() without CVAP writes state_rates.parquet and logs CVAP-absent message.
+    ts_path = tmp_path / "timeseries.parquet"
+    out_path = tmp_path / "processed" / "state_rates.parquet"
+    pd.DataFrame(
+        [
+            _row(
+                "ALABAMA",
+                "AL",
+                2024,
+                regist_tot=1_000,
+                turnout_tot=700,
+                mail_ret=100,
+                mail_rej_tot=2,
+            )
+        ]
+    ).to_parquet(ts_path, index=False)
+    monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", ts_path)
+    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
+    monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing_cvap.csv")
+    monkeypatch.setattr(agg_mod, "PROCESSED_DATA_DIR", out_path.parent)
+    monkeypatch.setattr(agg_mod, "OUTPUT_PATH", out_path)
+
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)))
+    try:
+        agg_mod.main()
+    finally:
+        logger.remove(sink_id)
+
+    assert out_path.exists()
+    saved = pd.read_parquet(out_path)
+    assert saved["cvap_est"].isna().all()
+    assert saved["registration_rate"].isna().all()
+    assert saved["turnout_rate_cvap"].isna().all()
+    assert saved["mail_rejection_rate"].iloc[0] == pytest.approx(0.02)
+    assert any("CVAP data absent" in m for m in messages)
+    assert not any("No states with registration_rate > 1.0" in m for m in messages)

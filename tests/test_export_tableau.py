@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 from pathlib import Path
+import sys
+import warnings
 
+import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
+from eavs.aggregate import aggregate_state_rates
 from eavs.export_tableau import build_tableau_tables, export_tableau
+from eavs.export_tableau import main as export_main
 
 
 def _make_ts() -> pd.DataFrame:
@@ -109,12 +115,42 @@ def test_export_tableau_preserves_leading_zero_fips(tmp_path: Path) -> None:
     ts_path = tmp_path / "timeseries.parquet"
     _make_ts().to_parquet(ts_path, index=False)
 
-    paths = export_tableau(timeseries_path=ts_path, out_dir=tmp_path / "out", years=[2022, 2024])
+    paths = export_tableau(
+        timeseries_path=ts_path, out_dir=tmp_path / "out", years=[2022, 2024], write_csv=True
+    )
     rates_pq = pd.read_parquet(paths["rates_parquet"])
     rates_csv = pd.read_csv(paths["rates_csv"], dtype={"FIPSCode": str, "county_fips": str})
     assert set(rates_pq["FIPSCode"]) == {"0100100000", "0900104720"}
     assert set(rates_csv["FIPSCode"]) == {"0100100000", "0900104720"}
     assert rates_pq["Year"].isna().sum() == 0
+
+
+def test_export_tableau_defaults_to_parquet_only_single_sorted_row_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ts_path = tmp_path / "timeseries.parquet"
+    _make_ts().to_parquet(ts_path, index=False)
+    out_dir = tmp_path / "parquet_only"
+
+    paths = export_tableau(timeseries_path=ts_path, out_dir=out_dir, years=[2022, 2024])
+    assert set(paths.keys()) == {"totals_parquet", "breakdowns_parquet", "rates_parquet"}
+    assert list(out_dir.glob("*.csv")) == []
+    for path in paths.values():
+        pf = pq.ParquetFile(path)
+        assert pf.metadata.num_row_groups == 1
+        rg = pf.metadata.row_group(0)
+        assert {rg.column(i).compression for i in range(rg.num_columns)} == {"ZSTD"}
+
+    # CLI --with-csv opts into legacy CSV emission.
+    csv_dir = tmp_path / "cli_csv"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["export_tableau", "--input", str(ts_path), "--out-dir", str(csv_dir), "--with-csv"],
+    )
+    export_main()
+    assert len(list(csv_dir.glob("*.parquet"))) == 3
+    assert len(list(csv_dir.glob("*.csv"))) == 3
 
 
 def test_pairwise_matched_rates_prevent_utah_rollup_purge_inversion_and_pooled_leakage() -> None:
@@ -280,3 +316,169 @@ def test_breakdowns_include_2022_and_2024_categories() -> None:
     assert lookup[("Mail Rejected", "Voter Ineligible")] == pytest.approx(1)
     assert lookup[("Provisional Rejected", "Other")] == pytest.approx(6)
     assert lookup[("Purged", "Other")] == pytest.approx(250)
+
+
+def test_reliability_flags_wilson_ci_anomalies_reconciled_and_aggregate_parity() -> None:
+    ts = pd.DataFrame(
+        [
+            # AR 2024 C1: normal reporting, Small_Denominator_Flag on prov (D=10 < 25),
+            # High_Variance_Flag on mail (D=50 in [25, 100)).
+            {
+                "FIPSCode": "0500100000",
+                "county_fips": "05001",
+                "Jurisdiction_Name": "C1",
+                "State_Full": "ARKANSAS",
+                "State_Abbr": "AR",
+                "Year": 2024,
+                "regist_tot": 50_000,
+                "turnout_tot": 30_000,
+                "turnout_mail": 50,
+                "reg_tot": 1_000,
+                "reg_valid": 490,
+                "reg_updt": 500,
+                "reg_rej": 10,
+                "mail_ret": 50,
+                "mail_rej_tot": 5,
+                "prov_tot": 10,
+                "prov_countfull": 10,
+                "prov_countpart": 0,
+                "prov_rej": 0,
+                "prov_oth": 0,
+                "remov_tot": 500,
+            },
+            # AR 2024 C2: -88 reg_rej reconciled to 0; denom==0 & numer>0 mail anomaly;
+            # prov_tot==0 verified zero denom (no 0/0 emitted).
+            {
+                "FIPSCode": "0500300000",
+                "county_fips": "05003",
+                "Jurisdiction_Name": "C2",
+                "State_Full": "ARKANSAS",
+                "State_Abbr": "AR",
+                "Year": 2024,
+                "regist_tot": 45_000,
+                "turnout_tot": 27_000,
+                "turnout_mail": 322,
+                "reg_tot": 4_000,
+                "reg_valid": 2_000,
+                "reg_updt": 2_000,
+                "reg_rej": -88,
+                "mail_ret": 0,
+                "mail_rej_tot": 26,
+                "prov_tot": 0,
+                "prov_countfull": 0,
+                "prov_countpart": 0,
+                "prov_rej": 0,
+                "prov_oth": 0,
+                "remov_tot": 400,
+            },
+            # AR 2024 C3: N > D anomaly on mail (14/11) -> Rate_Anomaly_Flag=True, null Wilson CI!
+            # Also has N == D (100/100) on provisional -> exact Wilson upper bound == 1.0!
+            {
+                "FIPSCode": "0500500000",
+                "county_fips": "05005",
+                "Jurisdiction_Name": "C3",
+                "State_Full": "ARKANSAS",
+                "State_Abbr": "AR",
+                "Year": 2024,
+                "regist_tot": 5_000,
+                "turnout_tot": 3_000,
+                "turnout_mail": 11,
+                "reg_tot": 500,
+                "reg_valid": 250,
+                "reg_updt": 240,
+                "reg_rej": 10,
+                "mail_ret": 11,
+                "mail_rej_tot": 14,
+                "prov_tot": 100,
+                "prov_countfull": 0,
+                "prov_countpart": 0,
+                "prov_rej": 100,
+                "prov_oth": 0,
+                "remov_tot": 100,
+            },
+        ]
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        tables = build_tableau_tables(ts, years=[2024])
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]
+
+    rates, totals = tables["rates"], tables["totals"]
+
+    # Small_Denominator_Flag (<25) vs High_Variance_Flag ([25, 100)) vs large (>=100).
+    c1_prov = rates.query("FIPSCode=='0500100000' and Metric=='Provisional Rejected'").iloc[0]
+    c1_mail = rates.query("FIPSCode=='0500100000' and Metric=='Mail Rejected'").iloc[0]
+    c3_prov = rates.query("FIPSCode=='0500500000' and Metric=='Provisional Rejected'").iloc[0]
+    assert bool(c1_prov["Small_Denominator_Flag"]) and not bool(c1_prov["High_Variance_Flag"])
+    assert bool(c1_mail["High_Variance_Flag"]) and not bool(c1_mail["Small_Denominator_Flag"])
+    assert not bool(c3_prov["Small_Denominator_Flag"]) and not bool(c3_prov["High_Variance_Flag"])
+
+    # Exact Wilson 95% bounds for N == 0 (0/10 -> exact 0.0), N == D (100/100 -> exact 1.0),
+    # and interior p (5/50 = 0.10), with zero floating-point endpoint tolerance needed.
+    z = 1.959963984540054
+    assert float(c1_prov["Rate_CI_Low"]) == 0.0
+    assert c1_prov["Rate_CI_High"] == pytest.approx((z**2) / (10 + z**2))
+    assert float(c3_prov["Rate_CI_High"]) == 1.0
+    assert c3_prov["Rate_CI_Low"] == pytest.approx(100 / (100 + z**2))
+    assert float(c1_mail["Rate_CI_Low"]) < 0.10 < float(c1_mail["Rate_CI_High"])
+    has_ci = rates["Rate_CI_Low"].notna()
+    obs_p = rates.loc[has_ci, "Numerator"] / rates.loc[has_ci, "Denominator"]
+    assert (rates.loc[has_ci, "Rate_CI_Low"] <= obs_p).all()
+    assert (obs_p <= rates.loc[has_ci, "Rate_CI_High"]).all()
+
+    # Stock/flow Purged (EAC) has null CI; binomial Purged (CLC) has valid CI.
+    c1_eac = rates.query("FIPSCode=='0500100000' and Metric=='Purged (EAC)'").iloc[0]
+    c1_clc = rates.query("FIPSCode=='0500100000' and Metric=='Purged'").iloc[0]
+    assert pd.isna(c1_eac["Rate_CI_Low"]) and pd.isna(c1_eac["Rate_CI_High"])
+    assert c1_clc["Rate_CI_Low"] < (500 / 50_500) < c1_clc["Rate_CI_High"]
+
+    # denom==0 & numer>0 (C2 mail): excluded (NA/NA), Rate_Anomaly_Flag=True, null CI.
+    c2_mail = rates.query("FIPSCode=='0500300000' and Metric=='Mail Rejected'").iloc[0]
+    assert pd.isna(c2_mail["Numerator"]) and pd.isna(c2_mail["Denominator"])
+    assert bool(c2_mail["Rate_Anomaly_Flag"])
+    assert pd.isna(c2_mail["Rate_CI_Low"]) and pd.isna(c2_mail["Rate_CI_High"])
+
+    # denom==0 & numer==0 (C2 prov): no 0/0 emitted, Rate_Anomaly_Flag=False, verified zero covered.
+    c2_prov = rates.query("FIPSCode=='0500300000' and Metric=='Provisional Rejected'").iloc[0]
+    assert pd.isna(c2_prov["Numerator"]) and pd.isna(c2_prov["Denominator"])
+    assert not bool(c2_prov["Rate_Anomaly_Flag"])
+    assert c2_prov["State_Coverage_Share"] == pytest.approx(1.0)
+
+    # N > D (C3 mail 14/11): Rate_Anomaly_Flag=True, null Wilson CI (zero sqrt warnings!).
+    c3_mail = rates.query("FIPSCode=='0500500000' and Metric=='Mail Rejected'").iloc[0]
+    assert bool(c3_mail["Rate_Anomaly_Flag"])
+    assert pd.isna(c3_mail["Rate_CI_Low"]) and pd.isna(c3_mail["Rate_CI_High"])
+
+    # Is_Zero_Reconciled=True only on C2 Applicants metrics; tableau_totals stays <NA>!
+    c2_app = rates.query("FIPSCode=='0500300000' and Metric=='Applicants'").iloc[0]
+    c2_new = rates.query("FIPSCode=='0500300000' and Metric=='Applicants (New + Rejected)'").iloc[0]
+    c2_excl = rates.query("FIPSCode=='0500300000' and Metric=='Applicants (Excl Updates)'").iloc[0]
+    c2_tot_rej = totals.query("FIPSCode=='0500300000' and Metric=='Registrations Rejected'").iloc[0]
+    assert bool(c2_app["Is_Zero_Reconciled"])
+    assert bool(c2_new["Is_Zero_Reconciled"])
+    assert bool(c2_excl["Is_Zero_Reconciled"])
+    assert not bool(c2_mail["Is_Zero_Reconciled"])
+    assert pd.isna(c2_tot_rej["Value"])
+
+    # Exact parity with aggregate_state_rates on both rates and coverage share!
+    sr = aggregate_state_rates(ts, cvap=None, years=[2024]).iloc[0]
+    for tb_metric, sr_col in (
+        ("Applicants", "reg_rejection_rate"),
+        ("Applicants (New + Rejected)", "reg_rejection_rate_new_applicants"),
+        ("Applicants (Excl Updates)", "reg_rejection_rate_excl_updates"),
+        ("Mail Rejected", "mail_rejection_rate"),
+        ("Provisional Rejected", "provisional_rejection_rate"),
+        ("Purged (EAC)", "purge_rate"),
+    ):
+        sub_r = rates.query("Metric == @tb_metric")
+        tb_cov = float(sub_r["State_Coverage_Share"].iloc[0])
+        assert tb_cov == pytest.approx(float(sr[f"{sr_col}_coverage_share"]), abs=1e-12)
+        if bool(sub_r["Meets_Coverage_Threshold"].iloc[0]):
+            tb_rate = float(sub_r["Numerator"].sum() / sub_r["Denominator"].sum())
+            assert tb_rate == pytest.approx(float(sr[sr_col]), abs=1e-12)
+        else:
+            assert pd.isna(sr[sr_col])
+    # Mail Rejected was suppressed (C2 has 45% of voters and anom -> vb_cov = 0.55 < 0.80).
+    assert np.isnan(sr["mail_rejection_rate"])
+    assert sr["mail_rejection_rate_coverage_share"] == pytest.approx(0.55)

@@ -1,4 +1,5 @@
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 import re
 
@@ -75,7 +76,31 @@ def _safe_rate(numer: pd.Series, denom: pd.Series) -> pd.Series:
     return pd.Series(
         np.where(mask, numer / denom.where(denom > 0, 1), np.nan),
         index=numer.index,
+        dtype="float64",
     )
+
+
+def _to_nonneg_float(series: pd.Series) -> pd.Series:
+    s = pd.to_numeric(series, errors="coerce").astype("float64")
+    return s.where(s >= 0)
+
+
+def _nonneg_float(df: pd.DataFrame, col: str) -> pd.Series:
+    if col not in df.columns:
+        return pd.Series(np.nan, index=df.index, dtype="float64")
+    return _to_nonneg_float(df[col])
+
+
+@dataclass(frozen=True)
+class MatchedCoverage:
+    """Shared dual-coverage and 3-way zero-denominator accounting for matched rates."""
+
+    group: pd.DataFrame
+    both_ok: pd.Series
+    zero_denom_anomaly: pd.Series
+    verified_zero: pd.Series
+    row_coverage_share: pd.Series
+    row_meets_coverage_threshold: pd.Series
 
 
 def load_timeseries() -> pd.DataFrame:
@@ -94,7 +119,7 @@ def load_sentinel_ledger(path: Path = SENTINELS_PATH) -> pd.DataFrame:
 
 def load_cvap() -> pd.DataFrame:
     if not CVAP_PATH.exists():
-        logger.error(f"CVAP file not found: {CVAP_PATH}")
+        logger.warning(f"CVAP file not found: {CVAP_PATH} — skipping CVAP rates")
         return pd.DataFrame()
     logger.info(f"Loading CVAP: {CVAP_PATH}")
     cvap = pd.read_csv(CVAP_PATH, encoding="latin1")
@@ -105,25 +130,28 @@ def load_cvap() -> pd.DataFrame:
 def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
     """EAC Appendix D provisional denominator (E1b+E1c+E1d+E1e) with incomplete-disposition guard.
 
-    Nulls jurisdictions where prov_rej > 0, all non-rejected parts (E1b/E1c/E1e) are NA,
-    and prov_tot is NA or exceeds prov_rej (preventing bogus 100% rates such as San Bernardino
-    CA 2022 while preserving NJ 2020 / OR 2022–2024 where non-rejected ballots are in E1e).
+    Nulls jurisdictions where:
+    1. prov_rej > 0, all non-rejected parts (E1b/E1c/E1e) are NA, and prov_tot is NA or exceeds
+       prov_rej (preventing bogus 100% rates such as San Bernardino CA 2022 while preserving
+       NJ 2020 / OR 2022–2024 where non-rejected ballots are in E1e).
+    2. Computed sum is 0.0 solely from prov_countpart/prov_oth == 0 while prov_tot, prov_rej,
+       and prov_countfull are all NA (TX 2022 Bell County pattern).
     """
     parts = ["prov_countfull", "prov_countpart", "prov_rej", "prov_oth"]
     clean = pd.DataFrame(
-        {c: pd.to_numeric(ts[c], errors="coerce").where(lambda s: s >= 0) for c in parts},
+        {c: _to_nonneg_float(ts[c]) for c in parts},
         index=ts.index,
     )
     denom = clean.fillna(0.0).sum(axis=1).where(clean.notna().any(axis=1))
     other_all_na = clean[["prov_countfull", "prov_countpart", "prov_oth"]].isna().all(axis=1)
     prov_rej = clean["prov_rej"]
-    if "prov_tot" in ts.columns:
-        prov_tot = pd.to_numeric(ts["prov_tot"], errors="coerce").where(lambda s: s >= 0)
-        tot_exceeds_or_na = prov_tot.isna() | (prov_tot > prov_rej)
-    else:
-        tot_exceeds_or_na = pd.Series(True, index=ts.index)
+    prov_tot = _nonneg_float(ts, "prov_tot")
+    tot_exceeds_or_na = prov_tot.isna() | (prov_tot > prov_rej)
     incomplete = prov_rej.notna() & (prov_rej > 0) & other_all_na & tot_exceeds_or_na
-    return denom.mask(incomplete, np.nan)
+    unverified_zero = (denom == 0) & ~(
+        prov_tot.notna() | prov_rej.notna() | clean["prov_countfull"].notna()
+    )
+    return denom.mask(incomplete | unverified_zero, np.nan)
 
 
 def sentinel_series_for_column(
@@ -162,45 +190,174 @@ def sentinel_series_for_column(
     return codes
 
 
+def reconciled_reg_rej_mask(
+    ts: pd.DataFrame,
+    reg_rej_clean: pd.Series,
+    reg_rej_sentinels: pd.Series,
+) -> pd.Series:
+    """Boolean mask of -88 ('Does not apply') reg_rej rows reconciled to 0 in mixed states.
+
+    Requires ALL of:
+    1. Exact Section A3 accounting reconciliation: reg_tot == sum(non-rejected A3 sub-items).
+    2. reg_valid is non-null (guards prereg-only partial rows such as UT 2022 Washington County).
+    3. At least one jurisdiction in the same state-year reported a valid numeric reg_rej
+       (so statewide -88 non-tracking states like OR/MT/ME/SC/WI remain NA rather than 0.0%).
+    """
+    false_mask = pd.Series(False, index=ts.index, dtype="bool")
+    if "reg_tot" not in ts.columns or "reg_valid" not in ts.columns:
+        return false_mask
+    parts_present = [c for c in _A3_NON_REJ_PARTS if c in ts.columns]
+    if not parts_present:
+        return false_mask
+
+    reg_tot = _nonneg_float(ts, "reg_tot")
+    reg_rej_num = _to_nonneg_float(reg_rej_clean)
+    sent_num = pd.to_numeric(reg_rej_sentinels, errors="coerce").astype("float64")
+    parts_df = pd.DataFrame({c: _nonneg_float(ts, c) for c in parts_present}, index=ts.index)
+    has_valid_in_sy = (
+        reg_rej_num.notna()
+        .groupby([ts["State_Abbr"], ts["Year"]])
+        .transform("any")
+        .eq(True)
+        .astype("bool")
+    )
+    reconciles = (
+        reg_rej_num.isna()
+        & (sent_num == -88)
+        & has_valid_in_sy
+        & reg_tot.notna()
+        & parts_df["reg_valid"].notna()
+        & np.isclose(reg_tot, parts_df.fillna(0.0).sum(axis=1))
+    )
+    return reconciles.fillna(False).astype("bool")
+
+
 def reconcile_not_applicable_reg_rej(
     ts: pd.DataFrame,
     reg_rej_clean: pd.Series,
     reg_rej_sentinels: pd.Series,
 ) -> pd.Series:
-    """Reconcile -88 ('Does not apply') reg_rej to 0 only when verified zero in mixed states.
-
-    Requires BOTH:
-    1. Exact Section A3 accounting reconciliation: reg_tot == sum(non-rejected A3 sub-items).
-    2. At least one jurisdiction in the same state-year reported a valid numeric reg_rej
-       (so statewide -88 non-tracking states like OR/MT/ME/SC/WI remain NA rather than 0.0%).
-    """
-    if "reg_tot" not in ts.columns:
-        return reg_rej_clean
-    parts_present = [c for c in _A3_NON_REJ_PARTS if c in ts.columns]
-    if not parts_present:
-        return reg_rej_clean
-
-    reg_tot = pd.to_numeric(ts["reg_tot"], errors="coerce").where(lambda s: s >= 0)
-    parts_df = pd.DataFrame(
-        {c: pd.to_numeric(ts[c], errors="coerce").where(lambda s: s >= 0) for c in parts_present},
-        index=ts.index,
-    )
-    has_valid_in_sy = (
-        (reg_rej_clean.notna() & (reg_rej_clean >= 0))
-        .groupby([ts["State_Abbr"], ts["Year"]])
-        .transform("any")
-    )
-    reconciles = (
-        reg_rej_clean.isna()
-        & (reg_rej_sentinels == -88)
-        & has_valid_in_sy
-        & reg_tot.notna()
-        & parts_df.notna().any(axis=1)
-        & np.isclose(reg_tot, parts_df.fillna(0.0).sum(axis=1))
-    )
+    """Reconcile -88 ('Does not apply') reg_rej to 0 only when verified zero in mixed states."""
+    reconciles = reconciled_reg_rej_mask(ts, reg_rej_clean, reg_rej_sentinels)
     if reconciles.any():
         logger.info(f"Reconciled {int(reconciles.sum())} zero-verified -88 reg_rej row(s) to 0.")
     return reg_rej_clean.mask(reconciles, 0.0)
+
+
+def verified_zero_denom_mask(
+    ts: pd.DataFrame,
+    zero_denom_kind: str | None,
+    denom: pd.Series,
+    numer: pd.Series,
+) -> pd.Series:
+    """Identify verified zero-activity jurisdictions counted as covered in voter-base share."""
+    d = _to_nonneg_float(denom)
+    n = _to_nonneg_float(numer)
+    if zero_denom_kind == "mail":
+        turnout_mail = _nonneg_float(ts, "turnout_mail")
+        return ((d == 0) & (turnout_mail == 0) & ~(n > 0)).astype("bool")
+    if zero_denom_kind == "prov":
+        prov_tot = _nonneg_float(ts, "prov_tot")
+        return ((d.isna() | (d == 0)) & (prov_tot == 0) & ~(n > 0)).astype("bool")
+    if zero_denom_kind == "reg":
+        reg_tot = _nonneg_float(ts, "reg_tot")
+        return ((d.isna() | (d == 0)) & (reg_tot == 0) & ~(n > 0)).astype("bool")
+    return pd.Series(False, index=ts.index, dtype="bool")
+
+
+def compute_matched_coverage(
+    ts: pd.DataFrame,
+    numer: pd.Series,
+    denom: pd.Series,
+    *,
+    group_cols: Sequence[str] = _GROUP_COLS,
+    coverage_weight: pd.Series | None = None,
+    zero_denom_kind: str | None = None,
+    verified_zero_denom: pd.Series | None = None,
+    numer_sentinel: pd.Series | None = None,
+    min_coverage_share: float = MIN_COVERAGE_SHARE,
+) -> MatchedCoverage:
+    """Compute dual-coverage (metric weight + voter-base weight) with 3-way denom==0 partition.
+
+    3-way denominator partition (shared verbatim by aggregate.py and export_tableau.py):
+    1. denom == 0 & numer > 0: excluded anomaly (not in sums, not counted as covered).
+    2. denom == 0 & (numer == 0 | numer.isna()): excluded from matched rate sums (no 0/0 rows);
+       counted as covered in voter_base_coverage_share iff verified_zero_denom holds.
+    3. denom > 0 & numer.notna(): normal matched valid row (both_ok = True).
+    """
+    gcols = list(group_cols)
+    n = _to_nonneg_float(numer)
+    d = _to_nonneg_float(denom)
+    w = d if coverage_weight is None else _to_nonneg_float(coverage_weight)
+
+    both_ok = (d.notna() & (d > 0) & n.notna() & (n >= 0)).astype("bool")
+    zero_denom_anomaly = ((d == 0) & (n > 0)).astype("bool")
+    if verified_zero_denom is not None:
+        vzd_raw = verified_zero_denom.reindex(ts.index).fillna(False).astype("bool")
+    else:
+        vzd_raw = verified_zero_denom_mask(ts, zero_denom_kind, d, n)
+    verified_zero = ((~both_ok) & (~zero_denom_anomaly) & vzd_raw).astype("bool")
+    vb_covered = both_ok | verified_zero
+
+    w_ok = w.notna() & (w >= 0)
+    rt = _nonneg_float(ts, "regist_tot")
+    tt = _nonneg_float(ts, "turnout_tot")
+
+    tmp = ts[gcols].assign(
+        tot_w=w.where(w_ok),
+        mat_w=w.where(both_ok & w_ok),
+        mat_d=d.where(both_ok),
+        mat_n=n.where(both_ok),
+        n_ok=both_ok.astype(np.int64),
+        rt_tot=rt,
+        rt_cov=rt.where(vb_covered),
+        tt_tot=tt,
+        tt_cov=tt.where(vb_covered),
+    )
+    sum_cols = ["tot_w", "mat_w", "mat_d", "mat_n", "n_ok", "rt_tot", "rt_cov", "tt_tot", "tt_cov"]
+    if numer_sentinel is not None:
+        sent_num = pd.to_numeric(numer_sentinel, errors="coerce").astype("float64")
+        missing_numer = w_ok & ~both_ok
+        tmp = tmp.assign(
+            w_99=w.where(missing_numer & (sent_num == -99)),
+            w_88=w.where(missing_numer & (sent_num == -88)),
+        )
+        sum_cols.extend(["w_99", "w_88"])
+
+    agg = tmp.groupby(gcols, as_index=False)[sum_cols].sum(min_count=1)
+    metric_cov = _safe_rate(agg["mat_w"].fillna(0.0), agg["tot_w"])
+    cov_rt = _safe_rate(agg["rt_cov"].fillna(0.0), agg["rt_tot"])
+    cov_tt = _safe_rate(agg["tt_cov"].fillna(0.0), agg["tt_tot"])
+    # min across whichever voter-base columns have state-year sum > 0; fall back to metric_cov
+    # ONLY when neither regist_tot nor turnout_tot sums > 0 (minimal synthetic fixtures).
+    vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=agg.index, dtype="float64")
+    vb_cov = vb_raw.where(vb_raw.notna(), metric_cov)
+    eff_cov = pd.Series(np.minimum(metric_cov, vb_cov), index=agg.index, dtype="float64")
+    meets = (eff_cov.notna() & (eff_cov >= min_coverage_share)).astype("bool")
+    agg["metric_coverage_share"] = metric_cov
+    agg["voter_base_coverage_share"] = vb_cov
+    agg["coverage_share"] = eff_cov
+    agg["meets_coverage_threshold"] = meets
+
+    row_cov_df = (
+        ts[gcols]
+        .reset_index(drop=True)
+        .merge(agg[[*gcols, "coverage_share", "meets_coverage_threshold"]], on=gcols, how="left")
+    )
+    return MatchedCoverage(
+        group=agg,
+        both_ok=both_ok,
+        zero_denom_anomaly=zero_denom_anomaly,
+        verified_zero=verified_zero,
+        row_coverage_share=pd.Series(
+            row_cov_df["coverage_share"].to_numpy(dtype="float64"), index=ts.index, dtype="float64"
+        ),
+        row_meets_coverage_threshold=pd.Series(
+            row_cov_df["meets_coverage_threshold"].fillna(False).to_numpy(dtype="bool"),
+            index=ts.index,
+            dtype="bool",
+        ),
+    )
 
 
 def _matched_state_rate(
@@ -211,47 +368,23 @@ def _matched_state_rate(
     min_coverage_share: float,
     *,
     coverage_weight: pd.Series | None = None,
+    zero_denom_kind: str | None = None,
     numer_sentinel: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """Compute a state rate strictly over jurisdictions reporting both numer and denom."""
-    denom_ok = denom.notna() & (denom >= 0)
-    both_ok = denom_ok & numer.notna() & (numer >= 0)
-    weight = denom if coverage_weight is None else coverage_weight
-    weight_ok = weight.notna() & (weight >= 0)
-    missing_numer = weight_ok & ~both_ok
-
-    is_99 = (
-        missing_numer & (numer_sentinel == -99)
-        if numer_sentinel is not None
-        else pd.Series(False, index=ts.index)
+    """Compute a state rate strictly over matched jurisdictions under dual-coverage gating."""
+    mc = compute_matched_coverage(
+        ts,
+        numer,
+        denom,
+        group_cols=_GROUP_COLS,
+        coverage_weight=coverage_weight,
+        zero_denom_kind=zero_denom_kind,
+        numer_sentinel=numer_sentinel,
+        min_coverage_share=min_coverage_share,
     )
-    is_88 = (
-        missing_numer & (numer_sentinel == -88)
-        if numer_sentinel is not None
-        else pd.Series(False, index=ts.index)
-    )
-
-    tmp = ts[_GROUP_COLS].assign(
-        _tot_w=weight.where(weight_ok),
-        _mat_w=weight.where(both_ok & weight_ok),
-        _mat_d=denom.where(both_ok),
-        _mat_n=numer.where(both_ok),
-        _n_ok=both_ok.astype(np.int64),
-        _w_99=weight.where(is_99),
-        _w_88=weight.where(is_88),
-    )
-    agg = tmp.groupby(_GROUP_COLS, as_index=False).agg(
-        tot_w=("_tot_w", lambda s: s.sum(min_count=1)),
-        mat_w=("_mat_w", lambda s: s.sum(min_count=1)),
-        mat_d=("_mat_d", lambda s: s.sum(min_count=1)),
-        mat_n=("_mat_n", lambda s: s.sum(min_count=1)),
-        n_ok=("_n_ok", "sum"),
-        w_99=("_w_99", lambda s: s.sum(min_count=1)),
-        w_88=("_w_88", lambda s: s.sum(min_count=1)),
-    )
-    cov = _safe_rate(agg["mat_w"].fillna(0.0), agg["tot_w"])
+    agg = mc.group
     rate = _safe_rate(agg["mat_n"], agg["mat_d"])
-    suppressed = cov.isna() | (cov < min_coverage_share)
+    suppressed = ~agg["meets_coverage_threshold"]
     if (rate.notna() & suppressed).any():
         logger.warning(
             f"Suppressed {int((rate.notna() & suppressed).sum())} row(s) for "
@@ -263,7 +396,9 @@ def _matched_state_rate(
             "State_Abbr": agg["State_Abbr"],
             "Year": agg["Year"],
             rate_name: rate.where(~suppressed, np.nan),
-            f"{rate_name}_coverage_share": cov,
+            f"{rate_name}_coverage_share": agg["coverage_share"],
+            f"{rate_name}_metric_coverage_share": agg["metric_coverage_share"],
+            f"{rate_name}_voter_base_coverage_share": agg["voter_base_coverage_share"],
             f"{rate_name}_reporting_jurisdictions": agg["n_ok"],
         }
     )
@@ -271,6 +406,29 @@ def _matched_state_rate(
         out[f"{rate_name}_not_available_share"] = _safe_rate(agg["w_99"].fillna(0.0), agg["tot_w"])
         out[f"{rate_name}_not_applicable_share"] = _safe_rate(agg["w_88"].fillna(0.0), agg["tot_w"])
     return out
+
+
+def _cvap_coverage_shares(ts: pd.DataFrame) -> pd.DataFrame:
+    """Compute state-year voter-base reporting coverage for CVAP registration and turnout rates."""
+    rt, tt = _nonneg_float(ts, "regist_tot"), _nonneg_float(ts, "turnout_tot")
+    agg = (
+        ts[_GROUP_COLS]
+        .assign(
+            rt_sum=rt, tt_sum=tt, tt_with_rt=tt.where(rt.notna()), rt_with_tt=rt.where(tt.notna())
+        )
+        .groupby(_GROUP_COLS, as_index=False)[["rt_sum", "tt_sum", "tt_with_rt", "rt_with_tt"]]
+        .sum(min_count=1)
+    )
+    reg_by_tt = _safe_rate(agg["tt_with_rt"].fillna(0.0), agg["tt_sum"])
+    turn_by_rt = _safe_rate(agg["rt_with_tt"].fillna(0.0), agg["rt_sum"])
+    return agg[_GROUP_COLS].assign(
+        registration_rate_coverage_share=reg_by_tt.where(
+            reg_by_tt.notna(), _safe_rate(agg["rt_sum"].fillna(0.0), agg["rt_sum"])
+        ),
+        turnout_rate_cvap_coverage_share=turn_by_rt.where(
+            turn_by_rt.notna(), _safe_rate(agg["tt_sum"].fillna(0.0), agg["tt_sum"])
+        ),
+    )
 
 
 def aggregate_state_rates(
@@ -285,14 +443,14 @@ def aggregate_state_rates(
         ts = load_timeseries()
         if sentinels is None:
             sentinels = load_sentinel_ledger()
+        if cvap is None:
+            cvap = load_cvap()
     else:
         ts = ts.copy()
     if ts.empty:
         return pd.DataFrame()
 
-    cvap = load_cvap() if cvap is None else cvap.copy()
-    if cvap.empty:
-        return pd.DataFrame()
+    cvap_df = pd.DataFrame() if cvap is None else cvap.copy()
 
     year_list = list(years)
     ts = ts[ts["Year"].isin(year_list)].copy()
@@ -312,14 +470,29 @@ def aggregate_state_rates(
 
     state_df = ts.groupby(_GROUP_COLS)[present].sum(min_count=1).reset_index()
 
-    state_df["state_join"] = state_df["State_Full"].apply(_title_fix)
-    merged = state_df.merge(cvap, on="state_join", how="left").drop(columns="state_join")
-    assert len(merged) == len(state_df), (
-        f"CVAP merge changed row count: {len(state_df)} -> {len(merged)}"
-    )
+    if not cvap_df.empty:
+        state_df["state_join"] = state_df["State_Full"].apply(_title_fix)
+        merged = state_df.merge(cvap_df, on="state_join", how="left").drop(columns="state_join")
+        assert len(merged) == len(state_df), (
+            f"CVAP merge changed row count: {len(state_df)} -> {len(merged)}"
+        )
+    else:
+        merged = state_df.copy()
+        merged["cvap_est"] = np.nan
 
-    merged["registration_rate"] = _safe_rate(merged["regist_tot"], merged["cvap_est"])
-    merged["turnout_rate_cvap"] = _safe_rate(merged["turnout_tot"], merged["cvap_est"])
+    merged = merged.merge(_cvap_coverage_shares(ts), on=_GROUP_COLS, how="left")
+    for rate_col, num_col, cov_col in (
+        ("registration_rate", "regist_tot", "registration_rate_coverage_share"),
+        ("turnout_rate_cvap", "turnout_tot", "turnout_rate_cvap_coverage_share"),
+    ):
+        raw_rate = _safe_rate(_nonneg_float(merged, num_col), merged["cvap_est"])
+        supp = merged[cov_col].isna() | (merged[cov_col] < min_coverage_share)
+        if (raw_rate.notna() & supp).any():
+            logger.warning(
+                f"Suppressed {int((raw_rate.notna() & supp).sum())} row(s) for "
+                f"'{rate_col}' (coverage < {min_coverage_share:.0%})"
+            )
+        merged[rate_col] = raw_rate.where(~supp, np.nan)
 
     sent_by_col = {
         c: sentinel_series_for_column(ts, c, raw_cols.get(c), sentinels)
@@ -332,19 +505,28 @@ def aggregate_state_rates(
         else None
     )
 
-    # (rate_name, numer, denom, coverage_weight, numer_sentinel)
-    rate_specs: list[tuple[str, pd.Series, pd.Series, pd.Series | None, pd.Series | None]] = []
+    # (rate_name, numer, denom, coverage_weight, zero_denom_kind, numer_sentinel)
+    rate_specs: list[
+        tuple[str, pd.Series, pd.Series, pd.Series | None, str | None, pd.Series | None]
+    ] = []
     if {"turnout_tot", "regist_tot"}.issubset(ts.columns):
         rate_specs.append(
-            ("turnout_rate", ts["turnout_tot"], ts["regist_tot"], None, sent_by_col["turnout_tot"])
+            (
+                "turnout_rate",
+                ts["turnout_tot"],
+                ts["regist_tot"],
+                None,
+                None,
+                sent_by_col["turnout_tot"],
+            )
         )
     if reg_rej_eff is not None and "reg_tot" in ts.columns:
         rate_specs.append(
-            ("reg_rejection_rate", reg_rej_eff, ts["reg_tot"], None, sent_by_col["reg_rej"])
+            ("reg_rejection_rate", reg_rej_eff, ts["reg_tot"], None, "reg", sent_by_col["reg_rej"])
         )
     if {"remov_tot", "regist_tot"}.issubset(ts.columns):
         rate_specs.append(
-            ("purge_rate", ts["remov_tot"], ts["regist_tot"], None, sent_by_col["remov_tot"])
+            ("purge_rate", ts["remov_tot"], ts["regist_tot"], None, None, sent_by_col["remov_tot"])
         )
     if {"mail_rej_tot", "mail_ret"}.issubset(ts.columns):
         rate_specs.append(
@@ -353,6 +535,7 @@ def aggregate_state_rates(
                 ts["mail_rej_tot"],
                 ts["mail_ret"],
                 None,
+                "mail",
                 sent_by_col["mail_rej_tot"],
             )
         )
@@ -369,6 +552,7 @@ def aggregate_state_rates(
                 reg_rej_eff,
                 new_app_denom,
                 ts["reg_tot"],
+                "reg",
                 sent_by_col["reg_rej"],
             )
         )
@@ -382,6 +566,7 @@ def aggregate_state_rates(
                 reg_rej_eff,
                 excl_denom,
                 ts["reg_tot"],
+                "reg",
                 sent_by_col["reg_rej"],
             )
         )
@@ -402,11 +587,12 @@ def aggregate_state_rates(
                 ts["prov_rej"],
                 prov_denom,
                 prov_weight,
+                "prov",
                 sent_by_col["prov_rej"],
             )
         )
 
-    for name, numer, denom, cov_weight, n_sent in rate_specs:
+    for name, numer, denom, cov_weight, zd_kind, n_sent in rate_specs:
         rate_df = _matched_state_rate(
             ts,
             numer,
@@ -414,6 +600,7 @@ def aggregate_state_rates(
             name,
             min_coverage_share,
             coverage_weight=cov_weight,
+            zero_denom_kind=zd_kind,
             numer_sentinel=n_sent,
         )
         merged = merged.merge(rate_df, on=_GROUP_COLS, how="left")
@@ -434,6 +621,8 @@ def aggregate_state_rates(
         for suffix in (
             "",
             "_coverage_share",
+            "_metric_coverage_share",
+            "_voter_base_coverage_share",
             "_reporting_jurisdictions",
             "_not_available_share",
             "_not_applicable_share",
@@ -460,6 +649,13 @@ def main():
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
     df.to_parquet(OUTPUT_PATH, index=False, compression="zstd", compression_level=3)
     logger.info(f"Saved: {OUTPUT_PATH}")
+
+    if "cvap_est" not in df.columns or df["cvap_est"].isna().all():
+        logger.info(
+            "CVAP data absent — registration_rate and turnout_rate_cvap are NA "
+            "(skipping registration_rate > 1.0 check)."
+        )
+        return
 
     over_one = df[df["registration_rate"] > 1.0][["State_Abbr", "Year", "registration_rate"]]
     if not over_one.empty:

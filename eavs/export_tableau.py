@@ -1,11 +1,13 @@
 """Reproducible Tableau exporter reading directly from cleaned timeseries.parquet.
 
-Writes three validated ZSTD Parquet + CSV tables (never editable .xlsx):
+Writes three validated, sorted single-row-group ZSTD Parquet tables (CSV optional via --with-csv;
+never editable .xlsx):
 - tableau_totals: headline jurisdiction-year totals by Metric.
 - tableau_breakdowns: reason/channel breakdowns (no 'Total' rows mixed in).
 - tableau_rates: pairwise-matched Numerator/Denominator pairs for
-  SUM([Numerator]) / SUM([Denominator]), with State_Coverage_Share and
-  Meets_Coverage_Threshold so partial-coverage states never distort rollups.
+  SUM([Numerator]) / SUM([Denominator]), with dual-coverage State_Coverage_Share /
+  Meets_Coverage_Threshold, small-N / anomaly / reconciliation provenance flags, and
+  jurisdiction-level Wilson 95% score intervals on binomial subset proportions.
 
 Connect Tableau Desktop/Server to the `.parquet` outputs (not `.csv`) to
 preserve leading-zero Arrow string FIPSCode / county_fips values.
@@ -24,6 +26,7 @@ import pyarrow as pa
 
 from eavs.aggregate import (
     MIN_COVERAGE_SHARE,
+    compute_matched_coverage,
     compute_provisional_denominator,
     load_sentinel_ledger,
     reconcile_not_applicable_reg_rej,
@@ -136,6 +139,45 @@ _REQUIRED_RATE_COLS = (
     "remov_tot",
 )
 
+# Standard normal 97.5th percentile for exact two-sided 95% Wilson score intervals.
+# Jurisdiction Wilson intervals capture superpopulation process uncertainty for small-N
+# screening (not finite-population sampling error) and are emitted only for binomial
+# subset proportions (never for stock/flow ratios such as Purged (EAC) or state rollups).
+_WILSON_Z = 1.959963984540054
+_SMALL_DENOM_THRESHOLD = 25.0
+_HIGH_VARIANCE_THRESHOLD = 100.0
+
+
+def _wilson_ci(
+    numer: pd.Series,
+    denom: pd.Series,
+    valid: pd.Series,
+) -> tuple[pd.Series, pd.Series]:
+    """Compute exact 95% Wilson score bounds strictly on valid binomial rows (0 <= k <= n, n > 0).
+
+    Slicing to `valid` prevents negative radicands (`sqrt(-x)`) and RuntimeWarnings on
+    anomalous `Numerator > Denominator` rows, emitting clean pd.NA nulls instead.
+    """
+    n_rows = len(denom)
+    low = np.full(n_rows, np.nan, dtype="float64")
+    high = np.full(n_rows, np.nan, dtype="float64")
+    mask = valid.to_numpy(dtype="bool")
+    if mask.any():
+        k = numer.to_numpy(dtype="float64")[mask]
+        n = denom.to_numpy(dtype="float64")[mask]
+        p = k / n
+        z2 = _WILSON_Z * _WILSON_Z
+        denom_w = 1.0 + z2 / n
+        center = (p + z2 / (2.0 * n)) / denom_w
+        radicand = np.maximum(p * (1.0 - p) / n + z2 / (4.0 * n * n), 0.0)
+        half = (_WILSON_Z * np.sqrt(radicand)) / denom_w
+        low[mask] = np.where(k == 0.0, 0.0, np.clip(center - half, 0.0, 1.0))
+        high[mask] = np.where(k == n, 1.0, np.clip(center + half, 0.0, 1.0))
+    return (
+        pd.Series(low, index=denom.index, dtype="Float64"),
+        pd.Series(high, index=denom.index, dtype="Float64"),
+    )
+
 
 def _clean_nonneg(df: pd.DataFrame, col: str) -> pd.Series:
     if col not in df.columns:
@@ -152,44 +194,64 @@ def _extract_value(df: pd.DataFrame, source: str | tuple[str, ...]) -> pd.Series
 
 
 def _pairwise_rate_frame(
+    sub: pd.DataFrame,
     ids: pd.DataFrame,
     metric: str,
     denom: pd.Series,
     numer: pd.Series,
     coverage_weight: pd.Series,
     min_coverage_share: float,
+    *,
+    zero_denom_kind: str | None = None,
+    binomial: bool = True,
+    zero_reconciled: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """Emit pairwise-matched Numerator/Denominator plus state-year coverage flags."""
-    both = numer.notna() & denom.notna() & (numer >= 0) & (denom > 0)
+    """Emit pairwise-matched Numerator/Denominator, dual-coverage, flags, and Wilson 95% CIs."""
+    mc = compute_matched_coverage(
+        sub,
+        numer,
+        denom,
+        coverage_weight=coverage_weight,
+        zero_denom_kind=zero_denom_kind,
+        min_coverage_share=min_coverage_share,
+    )
+    den_f = pd.to_numeric(denom, errors="coerce").astype("float64")
+    num_f = pd.to_numeric(numer, errors="coerce").astype("float64")
+    both = mc.both_ok
+
     matched_den = denom.where(both).astype("Float64")
     matched_num = numer.where(both).astype("Float64")
 
-    w_ok = coverage_weight.notna() & (coverage_weight >= 0)
-    tmp = pd.DataFrame(
-        {
-            "State_Abbr": ids["State_Abbr"],
-            "Year": ids["Year"],
-            "_tot_w": coverage_weight.where(w_ok).astype("float64"),
-            "_mat_w": coverage_weight.where(both & w_ok).astype("float64"),
-        },
-        index=ids.index,
+    small_denom = (both & (den_f < _SMALL_DENOM_THRESHOLD)).astype("boolean")
+    high_var = (
+        both & (den_f >= _SMALL_DENOM_THRESHOLD) & (den_f < _HIGH_VARIANCE_THRESHOLD)
+    ).astype("boolean")
+    rate_anom = (mc.zero_denom_anomaly | (both & (num_f > den_f))).astype("boolean")
+    if zero_reconciled is not None:
+        is_zero_rec = both & zero_reconciled.reindex(sub.index).fillna(False).astype("bool")
+    else:
+        is_zero_rec = pd.Series(False, index=sub.index, dtype="bool")
+
+    # Jurisdiction Wilson 95% CI: valid only on binomial subset proportions with 0 <= k <= n.
+    ci_valid = (
+        both & (den_f > 0) & (num_f >= 0) & (num_f <= den_f)
+        if binomial
+        else pd.Series(False, index=sub.index, dtype="bool")
     )
-    tot_w = tmp.groupby(["State_Abbr", "Year"])["_tot_w"].transform(lambda s: s.sum(min_count=1))
-    mat_w = tmp.groupby(["State_Abbr", "Year"])["_mat_w"].transform(lambda s: s.sum(min_count=1))
-    cov = pd.Series(
-        np.where(
-            tot_w.notna() & (tot_w > 0), mat_w.fillna(0.0) / tot_w.where(tot_w > 0, 1.0), np.nan
-        ),
-        index=ids.index,
-        dtype="Float64",
-    )
-    meets = (cov.notna() & (cov >= min_coverage_share)).astype("boolean")
+    ci_low, ci_high = _wilson_ci(num_f, den_f, ci_valid)
+
     return ids.assign(
         Metric=metric,
         Denominator=matched_den,
         Numerator=matched_num,
-        State_Coverage_Share=cov,
-        Meets_Coverage_Threshold=meets,
+        State_Coverage_Share=mc.row_coverage_share.astype("Float64"),
+        Meets_Coverage_Threshold=mc.row_meets_coverage_threshold.astype("boolean"),
+        Small_Denominator_Flag=small_denom,
+        High_Variance_Flag=high_var,
+        Rate_Anomaly_Flag=rate_anom,
+        Is_Zero_Reconciled=is_zero_rec.astype("boolean"),
+        Rate_CI_Low=ci_low,
+        Rate_CI_High=ci_high,
     )
 
 
@@ -217,6 +279,37 @@ def _validate_tables(tables: dict[str, pd.DataFrame], n_rows: int, n_rate_metric
     rates = tables["rates"]
     if not (rates["Numerator"].isna() == rates["Denominator"].isna()).all():
         raise ValueError("Unmatched Numerator/Denominator row detected in 'rates'")
+    if (rates["Denominator"] == 0).fillna(False).any():
+        raise ValueError("Zero Denominator row detected in 'rates'")
+    if not (rates["Rate_CI_Low"].isna() == rates["Rate_CI_High"].isna()).all():
+        raise ValueError("Unpaired Rate_CI_Low/Rate_CI_High detected in 'rates'")
+    has_ci = rates["Rate_CI_Low"].notna()
+    if has_ci.any():
+        ci_lo = rates.loc[has_ci, "Rate_CI_Low"]
+        ci_hi = rates.loc[has_ci, "Rate_CI_High"]
+        if ((ci_lo < 0) | (ci_lo > ci_hi) | (ci_hi > 1)).fillna(True).any():
+            raise ValueError("Out-of-bounds or inverted Wilson CI detected in 'rates'")
+    gt_den = (
+        rates["Numerator"].notna()
+        & rates["Denominator"].notna()
+        & (rates["Numerator"] > rates["Denominator"])
+    ).fillna(False)
+    if (gt_den & has_ci).any():
+        raise ValueError("Non-null Wilson CI detected on Numerator > Denominator row in 'rates'")
+    eac_purge = rates[rates["Metric"] == "Purged (EAC)"]
+    if eac_purge["Rate_CI_Low"].notna().any() or eac_purge["Rate_CI_High"].notna().any():
+        raise ValueError("Non-null Wilson CI detected on stock/flow metric 'Purged (EAC)'")
+    small_f = rates["Small_Denominator_Flag"].fillna(False)
+    high_f = rates["High_Variance_Flag"].fillna(False)
+    if (small_f & high_f).any():
+        raise ValueError("Overlapping Small_Denominator_Flag and High_Variance_Flag in 'rates'")
+    if (rates["Denominator"].isna() & (small_f | high_f)).any():
+        raise ValueError("Small/High-Variance flag set on null Denominator row in 'rates'")
+    if (rates["Numerator"].isna() & rates["Is_Zero_Reconciled"].fillna(False)).any():
+        raise ValueError("Is_Zero_Reconciled set on null Numerator row in 'rates'")
+    cov = rates["State_Coverage_Share"]
+    if (cov.notna() & ((cov < 0) | (cov > 1))).fillna(False).any():
+        raise ValueError("State_Coverage_Share outside [0, 1] detected in 'rates'")
 
 
 def build_tableau_tables(
@@ -271,8 +364,10 @@ def build_tableau_tables(
 
     regist_tot, remov_tot = _clean_nonneg(sub, "regist_tot"), _clean_nonneg(sub, "remov_tot")
     reg_tot, reg_rej_clean = _clean_nonneg(sub, "reg_tot"), _clean_nonneg(sub, "reg_rej")
+    mail_ret = _clean_nonneg(sub, "mail_ret")
     reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sentinels)
     reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("Float64")
+    reg_rej_reconciled = (reg_rej_clean.isna() & reg_rej.notna()).fillna(False)
 
     # Shared EAC Appendix D provisional denominator with incomplete-disposition guard.
     prov_parts = {"prov_countfull", "prov_countpart", "prov_rej", "prov_oth"}
@@ -288,33 +383,85 @@ def build_tableau_tables(
         prov_denom = _clean_nonneg(sub, "prov_tot")
         prov_weight = prov_denom
 
-    # (metric, denom, numer, coverage_weight)
-    rate_specs: list[tuple[str, pd.Series, pd.Series, pd.Series]] = [
-        ("Applicants", reg_tot, reg_rej, reg_tot),
+    # (metric, denom, numer, coverage_weight, zero_denom_kind, binomial, zero_reconciled)
+    rate_specs: list[
+        tuple[str, pd.Series, pd.Series, pd.Series, str | None, bool, pd.Series | None]
+    ] = [
+        ("Applicants", reg_tot, reg_rej, reg_tot, "reg", True, reg_rej_reconciled),
         (
             "Mail Rejected",
-            _clean_nonneg(sub, "mail_ret"),
+            mail_ret,
             _clean_nonneg(sub, "mail_rej_tot"),
-            _clean_nonneg(sub, "mail_ret"),
+            mail_ret,
+            "mail",
+            True,
+            None,
         ),
-        ("Provisional Rejected", prov_denom, _clean_nonneg(sub, "prov_rej"), prov_weight),
-        ("Purged", (regist_tot + remov_tot).astype("Float64"), remov_tot, regist_tot),
-        ("Purged (EAC)", regist_tot, remov_tot, regist_tot),
+        (
+            "Provisional Rejected",
+            prov_denom,
+            _clean_nonneg(sub, "prov_rej"),
+            prov_weight,
+            "prov",
+            True,
+            None,
+        ),
+        (
+            "Purged",
+            (regist_tot + remov_tot).astype("Float64"),
+            remov_tot,
+            regist_tot,
+            None,
+            True,
+            None,
+        ),
+        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, False, None),
     ]
     if "reg_valid" in sub.columns:
         reg_valid = _clean_nonneg(sub, "reg_valid")
         new_app_denom = (
             (reg_rej + reg_valid).where(reg_rej.notna() & reg_valid.notna()).astype("Float64")
         )
-        rate_specs.append(("Applicants (New + Rejected)", new_app_denom, reg_rej, reg_tot))
+        rate_specs.append(
+            (
+                "Applicants (New + Rejected)",
+                new_app_denom,
+                reg_rej,
+                reg_tot,
+                "reg",
+                True,
+                reg_rej_reconciled,
+            )
+        )
     if "reg_updt" in sub.columns:
         excl = (reg_tot - _clean_nonneg(sub, "reg_updt")).astype("Float64")
-        rate_specs.append(("Applicants (Excl Updates)", excl.where(excl > 0), reg_rej, reg_tot))
+        rate_specs.append(
+            (
+                "Applicants (Excl Updates)",
+                excl.where(excl > 0),
+                reg_rej,
+                reg_tot,
+                "reg",
+                True,
+                reg_rej_reconciled,
+            )
+        )
 
     rates = pd.concat(
         [
-            _pairwise_rate_frame(ids, m, den, num, w, min_coverage_share)
-            for m, den, num, w in rate_specs
+            _pairwise_rate_frame(
+                sub,
+                ids,
+                m,
+                den,
+                num,
+                w,
+                min_coverage_share,
+                zero_denom_kind=zd_kind,
+                binomial=is_binom,
+                zero_reconciled=z_rec,
+            )
+            for m, den, num, w, zd_kind, is_binom, z_rec in rate_specs
         ],
         ignore_index=True,
     )
@@ -322,7 +469,14 @@ def build_tableau_tables(
         df["Metric"] = df["Metric"].astype(pd.ArrowDtype(pa.string()))
     breakdowns["Category"] = breakdowns["Category"].astype(pd.ArrowDtype(pa.string()))
 
-    tables = {"totals": totals, "breakdowns": breakdowns, "rates": rates}
+    sort_base = ["Metric", "Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"]
+    tables = {
+        "totals": totals.sort_values(sort_base, na_position="last", ignore_index=True),
+        "breakdowns": breakdowns.sort_values(
+            ["Metric", "Category", *sort_base[1:]], na_position="last", ignore_index=True
+        ),
+        "rates": rates.sort_values(sort_base, na_position="last", ignore_index=True),
+    }
     _validate_tables(tables, len(sub), len(rate_specs))
     return tables
 
@@ -334,8 +488,9 @@ def export_tableau(
     sentinels_path: Path | None = None,
     years: Sequence[int] = DEFAULT_YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
+    write_csv: bool = False,
 ) -> dict[str, Path]:
-    """Export validated Tableau tables as ZSTD Parquet + CSV."""
+    """Export validated Tableau tables as sorted single-row-group ZSTD Parquet (CSV optional)."""
     ts_path = Path(timeseries_path)
     if not ts_path.exists():
         raise FileNotFoundError(f"Cleaned timeseries parquet not found: {ts_path}")
@@ -358,7 +513,6 @@ def export_tableau(
     written: dict[str, Path] = {}
     for name, df in tables.items():
         pq_path = target_dir / f"tableau_{name}.parquet"
-        csv_path = target_dir / f"tableau_{name}.csv"
         df.to_parquet(
             pq_path,
             index=False,
@@ -366,11 +520,16 @@ def export_tableau(
             compression="zstd",
             compression_level=3,
             write_statistics=True,
+            row_group_size=max(len(df), 1),
         )
-        df.to_csv(csv_path, index=False)
         written[f"{name}_parquet"] = pq_path
-        written[f"{name}_csv"] = csv_path
-        logger.info(f"Wrote {pq_path} and {csv_path} ({len(df):,} rows)")
+        if write_csv:
+            csv_path = target_dir / f"tableau_{name}.csv"
+            df.to_csv(csv_path, index=False)
+            written[f"{name}_csv"] = csv_path
+            logger.info(f"Wrote {pq_path} and {csv_path} ({len(df):,} rows)")
+        else:
+            logger.info(f"Wrote {pq_path} ({len(df):,} rows)")
     return written
 
 
@@ -379,8 +538,18 @@ def main() -> None:
     parser.add_argument("--input", type=Path, default=DEFAULT_TIMESERIES_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     parser.add_argument("--years", type=int, nargs="+", default=list(DEFAULT_YEARS))
+    parser.add_argument(
+        "--with-csv",
+        action="store_true",
+        help="Also emit legacy CSV files alongside Parquet outputs.",
+    )
     args = parser.parse_args()
-    export_tableau(timeseries_path=args.input, out_dir=args.out_dir, years=args.years)
+    export_tableau(
+        timeseries_path=args.input,
+        out_dir=args.out_dir,
+        years=args.years,
+        write_csv=args.with_csv,
+    )
 
 
 if __name__ == "__main__":

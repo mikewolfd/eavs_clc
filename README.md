@@ -38,12 +38,12 @@ uv sync
 
 ```
 ├── LICENSE            <- License for this project
-├── Makefile           <- Makefile with convenience commands like `make data` or `make train`
+├── justfile           <- Just recipes for downloading, cleaning, testing, and linting
 ├── README.md          <- The top-level README for developers using this project.
 ├── data/
-│   ├── interim/       <- Intermediate data that has been transformed.
-│   ├── processed/     <- The final, canonical datasets ready for analysis.
-│   └── raw/           <- The original, immutable data dump.
+│   ├── cleaned/       <- Cleaned datasets ready for aggregation and joins.
+│   ├── processed/     <- Final state-level rates and Tableau export tables.
+│   └── raw/           <- Original, immutable source downloads.
 │
 ├── notebooks/         <- Jupyter notebooks. Naming convention is a number (for ordering),
 │                         the creator's initials, and a short `-` delimited description, e.g.
@@ -72,77 +72,50 @@ the Data Codebook maps each column label to a description of the column data. To
 ### Working with the data
 
 #### Data download
-To download the data from the [EAC Website](https://www.eac.gov/research-and-data/studies-and-reports), run:
+To download the latest EAVS Time Series (`2.0`) workbook from the [EAC Website](https://www.eac.gov/research-and-data/studies-and-reports), run:
 
 ```bash
-uv run -m eavs.download
+uv run -m eavs.download      # or: just download (pass --all for legacy single-year files)
 ```
 
-This downloads the raw data into `data/raw/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
+This downloads raw data into `data/raw/{year}/{version}/` and verifies SHA-256 checksums fail-closed.
 
 #### Timeseries pipeline (2004-2024)
 
-After downloading (the manifest includes the EAC Time Series file, `timeseries` version `2.0`), run:
+After downloading the EAC Time Series v2.0 file, run the pipeline steps (or `just pipeline` / `uv run python run_pipeline.py`):
 
 ```bash
-uv run -m eavs.clean_timeseries   # writes data/cleaned/timeseries.parquet (+ missingness & anomaly logs)
-uv run -m eavs.aggregate          # writes data/processed/state_rates.parquet
-uv run -m eavs.export_tableau     # writes data/processed/tableau/tableau_{totals,breakdowns,rates}.{parquet,csv}
+uv run -m eavs.clean_timeseries   # or: just clean-timeseries -> data/cleaned/timeseries.parquet (+ sidecar logs)
+uv run -m eavs.aggregate          # or: just aggregate        -> data/processed/state_rates.parquet
+uv run -m eavs.export_tableau     # or: just export-tableau   -> data/processed/tableau/tableau_{totals,breakdowns,rates}.{parquet,csv}
 ```
 
-`clean_timeseries` keeps the EAC's column names and stops with one error listing any expected columns missing from the raw file. `aggregate` builds state-year rates for 2020, 2022 and 2024 and needs the CVAP file described below.
+`clean_timeseries` keeps the EAC's column names, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, and stops with one error listing any expected columns missing from the raw file. `aggregate` builds state-year rates for 2020, 2022 and 2024 and needs the CVAP file described below.
 
 #### CVAP input (external)
 
 `aggregate` reads the Census Bureau's [CVAP special tabulation](https://www.census.gov/programs-surveys/decennial-census/about/voting-rights/cvap/2020-2024-CVAP.html) from the 2020-2024 ACS 5-year estimates (only the `Total` row of the State file is used). This file is not fetched by `eavs.download`. Download the [CSV zip](https://www2.census.gov/programs-surveys/decennial/rdo/datasets/2024/2024-cvap/CVAP_2020-2024_ACS_csv_files.zip) (57.5 MB) and unzip it into `data/external/CVAP_2020-2024_ACS_csv_files/`. The `State.csv` used here has SHA-256 `5790ddaa5455bea0342b7408fa618e635f4ee7271aab1bffef47b9439aab5300`.
 
-#### Data cleaning
-
-Run:
-
-```bash
-uv run -m eavs.clean
-```
-
-This processes cleaned data with human-readable column names into `data/cleaned/`. The best file to work with would be [`data/cleaned/timeseries.parquet`](./data/cleaned/timeseries.parquet)
-
 ## USDA county metadata
 
-Some counties (roughly 3000/6000) from the EAVS dataset may benefit from further analysis when combined with county-level metadata from the **Economic Research Service** (ERS) of the **U.S. Department of Argriculture** (USDA) [datasets](https://www.ers.usda.gov/data-products).
+Counties from the EAVS timeseries dataset can be enriched with county-level metadata from the **Economic Research Service** (ERS) of the **U.S. Department of Agriculture** (USDA) [datasets](https://www.ers.usda.gov/data-products).
 
 ### Data used
 
-Specifically, the following instructions will download the following, and combine with the [`combined.parquet`](./data/cleaned/combined.parquet) file obtained from the previous section:
+The commands below download and join these ERS tables onto [`data/cleaned/timeseries.parquet`](./data/cleaned/timeseries.parquet) by 5-digit `county_fips`:
 
 - [Rural-Urban Continuum Codes 2023](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes) (RUCC). See also maps and details [here](https://www.ers.usda.gov/data-products/rural-urban-continuum-codes/documentation).
-  
 - [Urban Influence Codes 2024](https://www.ers.usda.gov/data-products/urban-influence-codes) (UIC). See also maps and details [here](https://www.ers.usda.gov/data-products/urban-influence-codes/documentation).
+- [ERS County Typology Codes 2025](https://www.ers.usda.gov/data-products/county-typology-codes) (ERSCT).
 
 ### Working with the data
 
-#### Data download
-
-
-
-Run
+Run `just ers`, or execute each step directly:
 
 ```bash
-uv run -m usda_ers.download
+uv run -m usda_ers.download   # downloads verified raw files into data/external/usda_ers/raw/
+uv run -m usda_ers.clean      # writes processed ERS tables and data/enriched/enr_eavs.parquet
 ```
-
-This downloads the raw data into `data/external/usda_ers/raw/{measure}/{year}/{version}/`. It also verifies the data file contents against a SHA256 checksum.
-
-#### Data cleaning`
-
-Run:
-
-```bash
-uv run -m usda_ers.clean
-```
-
-This processes cleaned data with human-readable column names into `data/external/usda_ers/processed/{measure}/{year}.[csv|parqet]`. 
-
-Then these processed ERS data would be combined with the above processed EAVS data [above](./data/cleaned/combined.parquet) by appending additional county-level metadata columns from the former to the latter, and the final output file is [`data/enriched/enr_eavs.parquet`](./data/enriched/enr_eavs.parquet).
 
 
 ## Notebooks

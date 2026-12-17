@@ -64,8 +64,8 @@ def clean_timeseries(
     writes `data/cleaned/timeseries.parquet`. Columns are kept as EAC stem names;
     no renaming is done.
 
-    Pandera schema validation runs if `eavs/assets/timeseries_process_schema.yaml`
-    exists (currently absent); failures are logged but do not abort the write.
+    Pandera schema validation runs fail-fast against
+    `eavs/assets/timeseries_process_schema.yaml` before writing outputs.
     """
     year = "timeseries"
     version = "2.0"

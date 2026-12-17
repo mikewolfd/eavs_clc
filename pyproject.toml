@@ -17,11 +17,11 @@ dependencies = [
     "loguru",
     "pandas",
     "pandera[io]",
+    "pyarrow",
     "python-calamine",
     "python-dotenv",
     "openpyxl",
     "pyyaml",
-    "streamlit",
 ]
 
 [build-system]
@@ -40,10 +40,6 @@ tests = [
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-# Untouched legacy single-year scripts outside the timeseries pipeline.
-extend-exclude = [
-    "eavs/clean.py",
-]
 src = [
     "eavs/**/*.py",
     "usda_ers/**/*.py",

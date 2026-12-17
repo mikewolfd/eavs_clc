@@ -43,7 +43,6 @@ target-version = "py312"
 # Untouched legacy single-year scripts outside the timeseries pipeline.
 extend-exclude = [
     "eavs/clean.py",
-    "usda_ers/download.py",
 ]
 src = [
     "eavs/**/*.py",
@@ -62,3 +61,9 @@ unfixable = ["F"]
 [tool.ruff.lint.isort]
 known-first-party = ["eavs"]
 force-sort-within-sections = true
+
+[tool.pytest.ini_options]
+markers = [
+    "network: tests requiring live network access",
+]
+addopts = "-m 'not network'"

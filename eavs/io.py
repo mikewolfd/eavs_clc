@@ -58,6 +58,35 @@ def write_parquet_atomic(
     return target
 
 
+def write_text_atomic(
+    content: str,
+    path: Path,
+    *,
+    encoding: str = "utf-8",
+) -> Path:
+    """Write text atomically via a sibling temporary file and `os.replace`."""
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=target.parent,
+            prefix=f".{target.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tmp_file:
+            tmp_path = Path(tmp_file.name)
+            tmp_file.write(content)
+        os.replace(tmp_path, target)
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+    return target
+
+
 def file_sha256(path: Path) -> str:
     """Compute lowercase hexadecimal SHA-256 digest of `path` using chunked streaming reads."""
     hasher = sha256()
@@ -110,6 +139,58 @@ def find_zip_member(
     return matches[0]
 
 
+def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
+    """Coerce `series` to nullable Arrow integer without float64 precision loss on int strings."""
+    if pd.api.types.is_integer_dtype(series.dtype):
+        return series.astype(dtype)
+    if pd.api.types.is_float_dtype(series.dtype):
+        return series.astype("Float64").astype("Int64").astype(dtype)
+
+    parsed: list[int | None] = []
+    for val in series.tolist():
+        if val is None:
+            parsed.append(None)
+            continue
+        if isinstance(val, (bool, np.bool_)):
+            parsed.append(int(val))
+            continue
+        if isinstance(val, (int, np.integer)):
+            parsed.append(int(val))
+            continue
+        if isinstance(val, (float, np.floating)):
+            if np.isnan(val):
+                parsed.append(None)
+                continue
+            if not np.isfinite(val) or val != np.trunc(val):
+                raise TypeError(f"cannot safely cast non-equivalent float {val!r} to integer")
+            parsed.append(int(val))
+            continue
+        if pd.isna(val):
+            parsed.append(None)
+            continue
+        text = str(val).strip()
+        if not text:
+            parsed.append(None)
+            continue
+        try:
+            parsed.append(int(text))
+            continue
+        except ValueError:
+            pass
+        try:
+            fval = float(text)
+        except ValueError:
+            parsed.append(None)
+            continue
+        if np.isnan(fval):
+            parsed.append(None)
+            continue
+        if not np.isfinite(fval) or fval != np.trunc(fval):
+            raise TypeError(f"cannot safely cast non-equivalent float {text!r} to integer")
+        parsed.append(int(fval))
+    return pd.Series(parsed, index=series.index, dtype=dtype)
+
+
 def apply_arrow_schema(
     df: pd.DataFrame,
     schema: pa.Schema | Sequence[tuple[str, pa.DataType]],
@@ -137,15 +218,7 @@ def apply_arrow_schema(
         ):
             out[col] = out[col].astype(dtype)
         elif pa.types.is_integer(pa_type):
-            if pd.api.types.is_integer_dtype(out[col].dtype):
-                out[col] = out[col].astype(dtype)
-            else:
-                out[col] = (
-                    pd.to_numeric(out[col], errors="coerce")
-                    .astype("Float64")
-                    .astype("Int64")
-                    .astype(dtype)
-                )
+            out[col] = _coerce_arrow_int(out[col], dtype)
         elif pa.types.is_floating(pa_type):
             out[col] = pd.to_numeric(out[col], errors="coerce").astype("Float64").astype(dtype)
         elif pa.types.is_boolean(pa_type):
@@ -182,6 +255,13 @@ def nonneg_float(series: pd.Series) -> pd.Series:
     return vals.mask(vals < 0, pd.NA)
 
 
+def col_nonneg(df: pd.DataFrame, col: str) -> pd.Series:
+    """Return `nonneg_float(df[col])` if present, else an all-`pd.NA` nullable `Float64` Series."""
+    if col not in df.columns:
+        return pd.Series(pd.NA, index=df.index, dtype="Float64")
+    return nonneg_float(df[col])
+
+
 def safe_rate(numer: pd.Series, denom: pd.Series) -> pd.Series:
     """Compute nullable `Float64` ratio `numer / denom`, returning `pd.NA` if `denom <= 0` or NA."""
     num = pd.to_numeric(numer, errors="coerce").astype("Float64")
@@ -216,7 +296,7 @@ def parse_nonneg_int(
                 raise ValueError(f"Negative value {ival} for {field_name}{ctx}.")
             return None
         return ival
-    if isinstance(value, float):
+    if isinstance(value, (float, np.floating)):
         if not np.isfinite(value) or value != np.trunc(value):
             if strict:
                 raise ValueError(f"Non-integer value {value!r} for {field_name}{ctx}.")
@@ -250,15 +330,18 @@ def parse_nonneg_int(
 
 
 def is_exact_int_array(values: pd.Series | np.ndarray) -> bool:
-    """Return True iff all values are finite exact integers within float64 precision (<= 2^53)."""
+    """Return True iff all values are finite exact integers (strict < 2^53 for float/object)."""
     if isinstance(values, pd.Series):
+        if pd.api.types.is_integer_dtype(values.dtype):
+            return not bool(values.isna().any())
         arr = values.to_numpy(dtype=np.float64, na_value=np.nan)
     else:
-        arr = np.asarray(values, dtype=np.float64)
+        raw = np.asarray(values)
+        if np.issubdtype(raw.dtype, np.integer):
+            return True
+        arr = np.asarray(raw, dtype=np.float64)
     return arr.size == 0 or bool(
-        np.all(
-            np.isfinite(arr) & (arr == np.trunc(arr)) & (np.abs(arr) <= _EXACT_INT_FLOAT64_LIMIT)
-        )
+        np.all(np.isfinite(arr) & (arr == np.trunc(arr)) & (np.abs(arr) < _EXACT_INT_FLOAT64_LIMIT))
     )
 
 

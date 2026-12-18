@@ -161,6 +161,7 @@ def test_cvap_manifest_structure_urls_sha256_and_52_state_table() -> None:
     assert len(v19["sha256"]) == 104
     assert all(hex64.match(str(digest)) for digest in v19["sha256"].values())
     assert not hasattr(cvap_mod, "_download_atomic_file")
+    assert not hasattr(cvap_mod, "PARQUET_KWARGS")
 
     # 2021 / 2023 / 2025 table-based SF configs carry valid URLs and 64-hex SHA-256s.
     for vintage_key, expected_ey in (("2021", 2022), ("2023", 2024), ("2025", 2026)):

@@ -3,14 +3,26 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 
+import pandas as pd
 from pandera.io import from_yaml
 import pytest
 import yaml
 
+from eavs.provenance import (
+    UPSTREAM_ERRATA_COLUMNS,
+    UPSTREAM_ERRATA_PATH,
+    _resolve_git_status,
+    collect_manifest_files,
+    load_upstream_errata,
+    write_build_manifest,
+)
 from usda_ers.clean import PROCESSING_FNS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -167,7 +179,7 @@ def test_eavs_and_usda_ers_manifests_have_valid_schema_and_sha256() -> None:
         key = (str(entry["year"]), str(entry["version"]))
         assert key not in eavs_keys, f"Duplicate EAVS manifest entry: {key}"
         eavs_keys.add(key)
-    assert ("timeseries", "2.0") in eavs_keys
+    assert eavs_keys == {("timeseries", "2.0")}
 
     ers_entries = json.loads((ERS_ASSETS / "manifest.json").read_text(encoding="utf-8"))
     assert isinstance(ers_entries, list) and ers_entries
@@ -209,3 +221,131 @@ def test_cvap_manifest_and_ct_town_crosswalk_asset_consistency() -> None:
     assert all(
         len(r["planning_region_fips"]) == 5 and r["planning_region_fips"].isdigit() for r in rows
     )
+
+
+def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path: Path) -> None:
+    errata_df = load_upstream_errata()
+    assert tuple(errata_df.columns) == UPSTREAM_ERRATA_COLUMNS
+    assert len(errata_df) >= 10
+    assert errata_df["erratum_id"].is_unique
+
+    with pytest.raises(FileNotFoundError):
+        load_upstream_errata(tmp_path / "missing_errata.csv")
+
+    # Non-git directory and nested non-git subdir inside the real repo both return (None, None).
+    assert _resolve_git_status(tmp_path) == (None, None)
+    assert _resolve_git_status(REPO_ROOT / "tests") == (None, None)
+
+    # Fresh clean temporary git repo reports (40-hex SHA, False), then dirty -> (40-hex SHA, True).
+    git_repo = tmp_path / "git_checkout"
+    git_repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    subprocess.run(["git", "init", "-q"], cwd=git_repo, check=True, env=git_env)
+    data_dir = git_repo / "data"
+    raw_file = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
+    raw_file.parent.mkdir(parents=True)
+    raw_file.write_bytes(b"raw-eavs")
+    ext_raw = data_dir / "external" / "usda_ers" / "raw" / "RUCC" / "2023.xlsx"
+    ext_raw.parent.mkdir(parents=True)
+    ext_raw.write_bytes(b"raw-ers")
+    out_pq = data_dir / "cleaned" / "timeseries.parquet"
+    out_pq.parent.mkdir(parents=True)
+    pd.DataFrame({"x": [1, 2], "y": ["a", "b"]}).to_parquet(out_pq, index=False)
+    hidden = data_dir / "cleaned" / ".hidden.parquet"
+    hidden.write_bytes(b"ignore")
+    tmp_artifact = data_dir / "cleaned" / "partial.parquet.tmp"
+    tmp_artifact.write_bytes(b"ignore")
+    existing_manifest = data_dir / "processed" / "build_manifest.json"
+    existing_manifest.parent.mkdir(parents=True)
+    existing_manifest.write_text("{}\n", encoding="utf-8")
+
+    inputs, outputs = collect_manifest_files(data_dir)
+    assert set(inputs) == {
+        "raw/timeseries/2.0/EAVS.xlsx",
+        "external/usda_ers/raw/RUCC/2023.xlsx",
+    }
+    assert set(outputs) == {"cleaned/timeseries.parquet"}
+
+    # Clean commit -> git_dirty is False and git_sha is 40-hex.
+    (git_repo / ".gitignore").write_text("data/\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=git_repo, check=True, env=git_env)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+        cwd=git_repo,
+        check=True,
+        env=git_env,
+    )
+    clean_sha, clean_dirty = _resolve_git_status(git_repo)
+    assert clean_sha is not None and len(clean_sha) == 40
+    assert clean_dirty is False
+
+    fixed_ts = "2026-12-18T00:00:00+00:00"
+    clean_manifest_path = data_dir / "processed" / "build_manifest.json"
+    clean_manifest = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=clean_manifest_path,
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+    )
+    assert clean_manifest["git_sha"] == clean_sha
+    assert clean_manifest["git_dirty"] is False
+    assert clean_manifest["schema_version"] == "1.0"
+    assert clean_manifest["inputs"][0]["path"] == "data/external/usda_ers/raw/RUCC/2023.xlsx"
+    assert clean_manifest["outputs"][0]["path"] == "data/cleaned/timeseries.parquet"
+    assert clean_manifest["outputs"][0]["row_count"] == 2
+    assert clean_manifest["outputs"][0]["col_count"] == 2
+    assert clean_manifest["upstream_errata"]["sha256"] == (
+        hashlib.sha256(UPSTREAM_ERRATA_PATH.read_bytes()).hexdigest()
+    )
+    assert json.loads(clean_manifest_path.read_text(encoding="utf-8")) == clean_manifest
+    assert not list(clean_manifest_path.parent.glob("*.tmp"))
+
+    # Modify tracked file -> git_dirty flips to True.
+    (git_repo / ".gitignore").write_text("data/\n*.tmp\n", encoding="utf-8")
+    dirty_sha, dirty_flag = _resolve_git_status(git_repo)
+    assert dirty_sha == clean_sha
+    assert dirty_flag is True
+    dirty_manifest = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=clean_manifest_path,
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+    )
+    assert dirty_manifest["git_sha"] == clean_sha
+    assert dirty_manifest["git_dirty"] is True
+
+    # Non-git repo_root records git_sha="unknown" and git_dirty=None.
+    non_git_manifest = write_build_manifest(
+        inputs={"raw": raw_file},
+        outputs={"out": out_pq},
+        out_path=tmp_path / "non_git_manifest.json",
+        repo_root=tmp_path,
+        generated_at=fixed_ts,
+    )
+    assert non_git_manifest["git_sha"] == "unknown"
+    assert non_git_manifest["git_dirty"] is None
+
+    # Missing manifest input fails closed.
+    with pytest.raises(FileNotFoundError):
+        write_build_manifest(
+            inputs={"missing": tmp_path / "nope.csv"},
+            outputs={},
+            out_path=tmp_path / "fail.json",
+            repo_root=tmp_path,
+        )

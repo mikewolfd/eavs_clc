@@ -11,9 +11,17 @@ import pyarrow as pyarrow
 import pyarrow.parquet as pq
 import pytest
 
-from eavs.clean_timeseries import clean_timeseries, load_column_mapping
+import eavs.clean_timeseries as clean_timeseries_mod
+from eavs.clean_timeseries import (
+    clean_timeseries,
+    load_column_mapping,
+)
+from eavs.clean_timeseries import (
+    main as clean_timeseries_main,
+)
 from eavs.sentinels import (
     CORE_RATE_COLUMNS,
+    IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
     REGREJ_CHANNEL_COLUMNS,
     SENTINEL_LEDGER_COLUMNS,
     clean_sentinels_and_summarize,
@@ -544,3 +552,82 @@ def test_sentinels_null_year_grouping_arrow_empty_returns_and_bare_dna() -> None
     assert empty_anom["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
     assert empty_anom["raw_value"].dtype == pd.ArrowDtype(pyarrow.float64())
     assert anomalies["raw_value"].dtype == pd.ArrowDtype(pyarrow.float64())
+
+
+def test_sentinel_ledger_captures_in_person_turnout_columns_without_changing_core_rates(
+    tmp_path: Path,
+) -> None:
+    assert IN_PERSON_TURNOUT_SENTINEL_COLUMNS == ("turnout_ed", "turnout_ev")
+    assert set(IN_PERSON_TURNOUT_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
+    assert set(IN_PERSON_TURNOUT_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert len(CORE_RATE_COLUMNS) == 42
+
+    direct_df = pd.DataFrame(
+        {
+            "eavs_row_id": ["2024|OR|4105100000|MULTNOMAH|1", "2024|AL|0100100000|AUTAUGA|1"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["OR", "AL"],
+            "FIPSCode": ["4105100000", "0100100000"],
+            "Jurisdiction_Name": ["MULTNOMAH", "AUTAUGA"],
+            "turnout_ed": [-88, -99],
+            "turnout_ev": [-99, -88],
+        }
+    )
+    direct_ledger = extract_sentinel_ledger(direct_df)
+    by_key = {
+        (r.State_Abbr, r.variable): int(r.sentinel_code)
+        for r in direct_ledger.itertuples(index=False)
+    }
+    assert by_key == {
+        ("OR", "turnout_ed"): -88,
+        ("OR", "turnout_ev"): -99,
+        ("AL", "turnout_ed"): -99,
+        ("AL", "turnout_ev"): -88,
+    }
+
+    # Verify clean_timeseries also writes turnout_ed/turnout_ev sentinels to sidecar Parquet.
+    raw = _write_raw_csv(
+        tmp_path / "raw_inperson.csv",
+        [
+            {
+                "FIPSCode": "4105100000",
+                "Jurisdiction_Name": "MULTNOMAH",
+                "State_Full": "OREGON",
+                "State_Abbr": "OR",
+                "Year": 2024,
+                "turnout_ed": -88,
+                "turnout_ev": -99,
+            }
+        ],
+    )
+    out = tmp_path / "timeseries.parquet"
+    cleaned = clean_timeseries(raw_path=raw, out_path=out)
+    assert pd.isna(cleaned.loc[0, "turnout_ed"]) and pd.isna(cleaned.loc[0, "turnout_ev"])
+    ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+    assert {r.variable: int(r.sentinel_code) for r in ledger.itertuples(index=False)} == {
+        "turnout_ed": -88,
+        "turnout_ev": -99,
+    }
+
+
+def test_clean_timeseries_cli_help_and_args_delegate(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert not hasattr(clean_timeseries_mod, "PARQUET_KWARGS")
+    calls: list[tuple[Path | None, Path | None]] = []
+
+    def fake_clean(raw_path: Path | None = None, out_path: Path | None = None) -> pd.DataFrame:
+        calls.append((raw_path, out_path))
+        return pd.DataFrame()
+
+    monkeypatch.setattr("eavs.clean_timeseries.clean_timeseries", fake_clean)
+
+    with pytest.raises(SystemExit) as exc_info:
+        clean_timeseries_main(["--help"])
+    assert exc_info.value.code == 0
+    assert calls == []
+
+    raw_p = tmp_path / "in.xlsx"
+    out_p = tmp_path / "out.parquet"
+    clean_timeseries_main(["--raw-path", str(raw_p), "--out-path", str(out_p)])
+    assert calls == [(raw_p, out_p)]

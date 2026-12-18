@@ -40,7 +40,6 @@ from eavs.fips import (
     load_ct_town_name_map,
     normalize_fips_series,
 )
-from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
 from eavs.io import clean_opt_str, clean_opt_str_scalar, write_parquet_atomic
 
 OVERRIDES_PATH: Path = Path(__file__).parent / "assets" / "historical_geo_overrides.csv"
@@ -434,6 +433,25 @@ def build_geo_bridge(
     return bridge
 
 
+def load_or_build_geo_bridge(
+    ts_df: pd.DataFrame,
+    *,
+    ts_path: Path | None = None,
+    geo_bridge_path: Path | None = None,
+) -> pd.DataFrame:
+    """Load an explicit or sibling `eavs_geo_bridge.parquet`, or build one in memory."""
+    if geo_bridge_path is not None:
+        explicit = Path(geo_bridge_path)
+        if not explicit.is_file():
+            raise FileNotFoundError(f"Requested EAVS geo bridge not found: {explicit}")
+        return pd.read_parquet(explicit)
+    if ts_path is not None:
+        sibling = Path(ts_path).with_name(GEO_BRIDGE_PATH.name)
+        if sibling.is_file():
+            return pd.read_parquet(sibling)
+    return build_geo_bridge(ts_df, out_path=None)
+
+
 def align_eavs_geo_bridge(
     ts_df: pd.DataFrame,
     geo_bridge_df: pd.DataFrame | None = None,
@@ -466,7 +484,7 @@ def align_eavs_geo_bridge(
     ):
         derived_rid = assign_eavs_row_id(work)
         bridge_rid_set = set(bridge["eavs_row_id"].astype("string").str.strip().tolist())
-        if work.empty or derived_rid.isin(bridge_rid_set).any():
+        if work.empty or derived_rid.isin(bridge_rid_set).all():
             left_for_align = work.assign(eavs_row_id=derived_rid)
 
     use_row_id = has_valid_eavs_row_id(left_for_align, require_unique=True) and (

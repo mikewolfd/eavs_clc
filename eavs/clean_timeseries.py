@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+import argparse
+from collections.abc import Sequence
 from pathlib import Path
 
 from loguru import logger
@@ -13,7 +17,6 @@ from eavs.fips import (
     normalize_fips_series,
     normalize_state_full,
 )
-from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
 from eavs.io import write_parquet_atomic
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
 
@@ -223,9 +226,25 @@ def clean_timeseries(
     return df
 
 
-def main():
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Clean EAVS timeseries v2.0 workbook into ZSTD Parquet + sidecar logs."
+    )
+    parser.add_argument(
+        "--raw-path",
+        type=Path,
+        default=None,
+        help="Optional local raw EAVS timeseries .xlsx/.csv file path.",
+    )
+    parser.add_argument(
+        "--out-path",
+        type=Path,
+        default=None,
+        help=(f"Output cleaned Parquet path (default: {CLEANED_DATA_DIR / 'timeseries.parquet'})."),
+    )
+    args = parser.parse_args(argv)
     logger.info("Starting timeseries cleaning")
-    df = clean_timeseries()
+    df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path)
     logger.info(f"Timeseries cleaned: {len(df)} rows, {len(df.columns)} cols")
 
 

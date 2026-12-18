@@ -32,8 +32,10 @@ from eavs.fips import (
 from eavs.io import (
     apply_arrow_schema,
     clean_opt_str,
+    col_nonneg,
     is_exact_int_array,
     nonneg_float,
+    parse_nonneg_int,
     safe_rate,
 )
 from usda_ers.clean import merge_ERS_to_EAVS
@@ -529,14 +531,75 @@ def test_io_arrow_schema_string_numeric_and_exact_int_helpers() -> None:
     assert nn.iloc[0] == 10.0 and nn.iloc[1] == 0.0
     assert nn.iloc[2:].isna().all()
 
+    col_df = pd.DataFrame({"present": [10, -2, "bad", None]}, index=[100, 200, 300, 400])
+    present_nn = col_nonneg(col_df, "present")
+    assert present_nn.dtype == "Float64"
+    assert list(present_nn.index) == [100, 200, 300, 400]
+    assert present_nn.iloc[0] == 10.0 and present_nn.iloc[1:].isna().all()
+    missing_nn = col_nonneg(col_df, "absent")
+    assert missing_nn.dtype == "Float64"
+    assert list(missing_nn.index) == [100, 200, 300, 400]
+    assert missing_nn.isna().all()
+
     rates = safe_rate(pd.Series([10, 5, 5, None]), pd.Series([20, 0, -2, 10]))
     assert rates.dtype == "Float64"
     assert rates.iloc[0] == pytest.approx(0.5)
     assert rates.iloc[1:].isna().all()
 
+    # parse_nonneg_int handles numpy floating scalars identically to Python float.
+    assert parse_nonneg_int(np.float32(5.0)) == 5
+    assert parse_nonneg_int(np.float64(0.0)) == 0
+    assert parse_nonneg_int(np.float32(5.5)) is None
+    assert parse_nonneg_int(np.float32(-1.0)) is None
+    assert parse_nonneg_int(np.float32(np.nan)) is None
+    with pytest.raises(ValueError, match="Non-integer value"):
+        parse_nonneg_int(np.float32(5.5), field_name="x")
+    with pytest.raises(ValueError, match="Negative value"):
+        parse_nonneg_int(np.float32(-2.0), field_name="x")
+
+    # is_exact_int_array short-circuits integer dtypes (no float loss) and uses strict < 2^53.
+    big_odd = (1 << 53) + 1
     assert is_exact_int_array(np.array([], dtype=np.float64))
     assert is_exact_int_array(pd.Series([0.0, 100_000.0, 1_000_000.0]))
+    assert is_exact_int_array(pd.Series([float((1 << 53) - 1)]))
+    assert is_exact_int_array(pd.Series([1, big_odd], dtype="int64"))
+    assert is_exact_int_array(pd.Series([1, big_odd], dtype="Int64"))
+    assert is_exact_int_array(pd.Series([1, big_odd], dtype=pd.ArrowDtype(pa.int64())))
+    assert is_exact_int_array(np.array([1, big_odd], dtype=np.int64))
+    assert not is_exact_int_array(pd.Series([1, pd.NA], dtype="Int64"))
+    assert not is_exact_int_array(pd.Series([float(1 << 53)]))
+    assert not is_exact_int_array(np.array([float(1 << 53)], dtype=np.float64))
+    assert not is_exact_int_array(pd.Series([big_odd], dtype=object))
     assert not is_exact_int_array(pd.Series([100_000.5]))
     assert not is_exact_int_array(pd.Series([10_000.05]))
     assert not is_exact_int_array(np.array([np.inf]))
     assert not is_exact_int_array(np.array([float(1 << 54)]))
+
+    # apply_arrow_schema preserves > 2^53 integers from strings/objects without float rounding.
+    big_df = apply_arrow_schema(
+        pd.DataFrame(
+            {
+                "s": ["a", "b", "c", "d"],
+                "i": pd.Series(
+                    [str(big_odd), "1.0", "bad", None],
+                    dtype=pd.ArrowDtype(pa.string()),
+                ),
+                "f": [1.0, 2.0, 3.0, 4.0],
+                "b": [True, False, None, True],
+            }
+        ),
+        schema,
+    )
+    assert int(big_df["i"].iloc[0]) == big_odd
+    assert int(big_df["i"].iloc[1]) == 1
+    assert pd.isna(big_df["i"].iloc[2]) and pd.isna(big_df["i"].iloc[3])
+
+    big_obj_df = apply_arrow_schema(
+        pd.DataFrame({"i": pd.Series([big_odd, None], dtype=object)}),
+        pa.schema([("i", pa.int64())]),
+    )
+    assert int(big_obj_df["i"].iloc[0]) == big_odd
+    assert pd.isna(big_obj_df["i"].iloc[1])
+
+    with pytest.raises(TypeError, match="non-equivalent float"):
+        apply_arrow_schema(pd.DataFrame({"i": ["1.5"]}), pa.schema([("i", pa.int64())]))

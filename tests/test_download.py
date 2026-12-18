@@ -13,6 +13,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+from eavs.config import resolve_data_dir
 from eavs.download import (
     DEFAULT_USER_AGENT,
     build_http_client,
@@ -24,7 +25,7 @@ from eavs.download import (
 from eavs.download import (
     main as eavs_download_main,
 )
-from eavs.io import file_sha256, find_zip_member, write_parquet_atomic
+from eavs.io import file_sha256, find_zip_member, write_parquet_atomic, write_text_atomic
 from usda_ers.download import (
     MANIFEST_PATH as ERS_MANIFEST_PATH,
 )
@@ -43,20 +44,6 @@ def _sha256(payload: bytes) -> str:
 def _write_eavs_manifest(path: Path, payloads: dict[str, bytes]) -> Path:
     entries = [
         {
-            "year": 2024,
-            "version": "1.0",
-            "format": "excel",
-            "url": "https://example.test/eavs/2024.xlsx",
-            "sha256sum": _sha256(payloads["/eavs/2024.xlsx"]),
-        },
-        {
-            "year": "timeseries",
-            "version": "1.0",
-            "format": "excel",
-            "url": "https://example.test/eavs/ts_v1.xlsx",
-            "sha256sum": _sha256(payloads["/eavs/ts_v1.xlsx"]),
-        },
-        {
             "year": "timeseries",
             "version": "2.0",
             "format": "excel",
@@ -64,6 +51,16 @@ def _write_eavs_manifest(path: Path, payloads: dict[str, bytes]) -> Path:
             "sha256sum": _sha256(payloads["/eavs/ts_v2.xlsx"]),
         },
     ]
+    if "/eavs/ts_v3.xlsx" in payloads:
+        entries.append(
+            {
+                "year": "timeseries",
+                "version": "3.0",
+                "format": "excel",
+                "url": "https://example.test/eavs/ts_v3.xlsx",
+                "sha256sum": _sha256(payloads["/eavs/ts_v3.xlsx"]),
+            }
+        )
     path.write_text("\n".join(json.dumps(e) for e in entries) + "\n", encoding="utf-8")
     return path
 
@@ -72,9 +69,8 @@ def test_eavs_download_defaults_to_latest_timeseries_v2_and_sends_user_agent(
     tmp_path: Path,
 ) -> None:
     payloads = {
-        "/eavs/2024.xlsx": b"legacy-2024",
-        "/eavs/ts_v1.xlsx": b"timeseries-v1",
         "/eavs/ts_v2.xlsx": b"timeseries-v2-latest",
+        "/eavs/ts_v3.xlsx": b"timeseries-v3-future",
     }
     manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", payloads)
     seen_requests: list[httpx.Request] = []
@@ -97,11 +93,10 @@ def test_eavs_download_defaults_to_latest_timeseries_v2_and_sends_user_agent(
     assert not list((tmp_path / "raw").rglob("*.tmp"))
 
 
-def test_eavs_download_all_fetches_every_manifest_entry_and_skips_cached(tmp_path: Path) -> None:
+def test_eavs_download_selects_version_skips_cached_and_rejects_unknown(tmp_path: Path) -> None:
     payloads = {
-        "/eavs/2024.xlsx": b"legacy-2024",
-        "/eavs/ts_v1.xlsx": b"timeseries-v1",
         "/eavs/ts_v2.xlsx": b"timeseries-v2-latest",
+        "/eavs/ts_v3.xlsx": b"timeseries-v3-future",
     }
     manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", payloads)
     requested_paths: list[str] = []
@@ -112,18 +107,20 @@ def test_eavs_download_all_fetches_every_manifest_entry_and_skips_cached(tmp_pat
 
     transport = httpx.MockTransport(handler)
     paths = download_eavs_data(
-        download_all=True,
+        dataset="timeseries",
+        version="3.0",
         raw_data_dir=tmp_path / "raw",
         manifest_path=manifest,
         transport=transport,
     )
-    assert len(paths) == 3
-    assert set(requested_paths) == set(payloads.keys())
+    assert paths == [tmp_path / "raw" / "timeseries" / "3.0" / "ts_v3.xlsx"]
+    assert requested_paths == ["/eavs/ts_v3.xlsx"]
 
-    # Second run skips network completely when verified files already exist on disk.
+    # Second run skips network completely when verified file already exists on disk.
     requested_paths.clear()
     paths_cached = download_eavs_data(
-        dataset="all",
+        dataset="timeseries",
+        version="3.0",
         raw_data_dir=tmp_path / "raw",
         manifest_path=manifest,
         transport=transport,
@@ -131,13 +128,19 @@ def test_eavs_download_all_fetches_every_manifest_entry_and_skips_cached(tmp_pat
     assert paths_cached == paths
     assert requested_paths == []
 
+    # Legacy single-year or unknown version fails closed cleanly.
+    with pytest.raises(ValueError, match="No manifest entries matched"):
+        download_eavs_data(
+            dataset="2024",
+            raw_data_dir=tmp_path / "raw",
+            manifest_path=manifest,
+            transport=transport,
+        )
+
 
 def test_download_follows_redirects_and_preserves_user_agent(tmp_path: Path) -> None:
     body = b"redirected-eavs-v2-bytes"
-    manifest = _write_eavs_manifest(
-        tmp_path / "manifest.jsonl",
-        {"/eavs/2024.xlsx": b"x", "/eavs/ts_v1.xlsx": b"y", "/eavs/ts_v2.xlsx": body},
-    )
+    manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", {"/eavs/ts_v2.xlsx": body})
     seen: list[tuple[str, str]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -158,10 +161,7 @@ def test_download_follows_redirects_and_preserves_user_agent(tmp_path: Path) -> 
 
 
 def test_download_http_404_fails_closed_without_writing_files(tmp_path: Path) -> None:
-    manifest = _write_eavs_manifest(
-        tmp_path / "manifest.jsonl",
-        {"/eavs/2024.xlsx": b"x", "/eavs/ts_v1.xlsx": b"y", "/eavs/ts_v2.xlsx": b"good"},
-    )
+    manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", {"/eavs/ts_v2.xlsx": b"good"})
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, text="Not Found")
@@ -178,10 +178,7 @@ def test_download_http_404_fails_closed_without_writing_files(tmp_path: Path) ->
 
 
 def test_download_sha256_mismatch_raises_and_cleans_up_tmp(tmp_path: Path) -> None:
-    manifest = _write_eavs_manifest(
-        tmp_path / "manifest.jsonl",
-        {"/eavs/2024.xlsx": b"x", "/eavs/ts_v1.xlsx": b"y", "/eavs/ts_v2.xlsx": b"expected"},
-    )
+    manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", {"/eavs/ts_v2.xlsx": b"expected"})
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=b"tampered-or-html-error-page")
@@ -198,10 +195,7 @@ def test_download_sha256_mismatch_raises_and_cleans_up_tmp(tmp_path: Path) -> No
 
 
 def test_download_existing_corrupted_file_fails_closed(tmp_path: Path) -> None:
-    manifest = _write_eavs_manifest(
-        tmp_path / "manifest.jsonl",
-        {"/eavs/2024.xlsx": b"x", "/eavs/ts_v1.xlsx": b"y", "/eavs/ts_v2.xlsx": b"expected"},
-    )
+    manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", {"/eavs/ts_v2.xlsx": b"expected"})
     dest = tmp_path / "raw" / "timeseries" / "2.0" / "ts_v2.xlsx"
     dest.parent.mkdir(parents=True)
     dest.write_bytes(b"corrupted-on-disk")
@@ -238,6 +232,9 @@ def test_download_verified_file_requires_sha256_and_cleans_tmp_on_interrupt(
         return httpx.Response(200, stream=_InterruptStream())
 
     dest = tmp_path / "interrupted.xlsx"
+    # Pre-existing stale fixed-name .tmp file must NOT collide or be touched by NamedTemporaryFile.
+    fixed_tmp = dest.with_suffix(".xlsx.tmp")
+    fixed_tmp.write_bytes(b"unrelated-sibling")
     with build_http_client(transport=httpx.MockTransport(interrupt_handler)) as client:
         with pytest.raises(KeyboardInterrupt):
             download_verified_file(
@@ -247,7 +244,8 @@ def test_download_verified_file_requires_sha256_and_cleans_tmp_on_interrupt(
                 client=client,
             )
     assert not dest.exists()
-    assert not list(tmp_path.glob("*.tmp"))
+    assert fixed_tmp.read_bytes() == b"unrelated-sibling"
+    assert not list(tmp_path.glob(".interrupted.xlsx.*.tmp"))
 
 
 def test_usda_ers_download_strips_query_string_and_fails_closed(tmp_path: Path) -> None:
@@ -301,24 +299,63 @@ def test_usda_ers_download_strips_query_string_and_fails_closed(tmp_path: Path) 
 
 
 def test_eavs_download_cli_flags_delegate_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, bool]] = []
+    calls: list[tuple[str, str | None]] = []
 
-    def fake_download(dataset: str = "timeseries", *, download_all: bool = False) -> list[Path]:
-        calls.append((dataset, download_all))
+    def fake_download(dataset: str = "timeseries", *, version: str | None = "2.0") -> list[Path]:
+        calls.append((dataset, version))
         return []
 
     monkeypatch.setattr("eavs.download.download_data", fake_download)
     eavs_download_main([])
     eavs_download_main(["--dataset", "timeseries"])
-    eavs_download_main(["--dataset", "all"])
-    eavs_download_main(["--all"])
+    eavs_download_main(["--dataset", "timeseries", "--version", "3.0"])
 
     assert calls == [
-        ("timeseries", False),
-        ("timeseries", False),
-        ("all", False),
-        ("timeseries", True),
+        ("timeseries", "2.0"),
+        ("timeseries", "2.0"),
+        ("timeseries", "3.0"),
     ]
+    with pytest.raises(SystemExit):
+        eavs_download_main(["--all"])
+
+
+def test_config_resolve_data_dir_and_write_text_atomic(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # 1. Explicit EAVS_DATA_DIR environment override takes top priority.
+    override_dir = tmp_path / "custom_data"
+    monkeypatch.setenv("EAVS_DATA_DIR", str(override_dir))
+    assert resolve_data_dir(proj_root=tmp_path / "wheel_pkg", cwd=tmp_path / "wd") == (
+        override_dir.resolve()
+    )
+
+    # 2. Blank EAVS_DATA_DIR falls through to repo checkout when pyproject.toml exists.
+    monkeypatch.setenv("EAVS_DATA_DIR", "   ")
+    repo_root = tmp_path / "repo"
+    repo_root.mkdir()
+    (repo_root / "pyproject.toml").write_text("[project]\nname = 'eavs'\n", encoding="utf-8")
+    assert resolve_data_dir(proj_root=repo_root, cwd=tmp_path / "wd") == repo_root / "data"
+
+    # 3. Wheel install without pyproject.toml falls back to cwd / "data" (never site-packages/data).
+    monkeypatch.delenv("EAVS_DATA_DIR", raising=False)
+    site_pkg = tmp_path / "site-packages"
+    site_pkg.mkdir()
+    workdir = tmp_path / "user_cwd"
+    workdir.mkdir()
+    assert resolve_data_dir(proj_root=site_pkg, cwd=workdir) == workdir / "data"
+
+    # Atomic text writer creates parent dirs, replaces atomically, and cleans temp on error.
+    text_out = tmp_path / "nested_txt" / "out.json"
+    written = write_text_atomic('{"ok": true}\n', text_out)
+    assert written == text_out
+    assert text_out.read_text(encoding="utf-8") == '{"ok": true}\n'
+    assert not list(text_out.parent.glob("*.tmp"))
+
+    # Encoding error leaves prior target untouched and removes temporary file.
+    with pytest.raises(UnicodeEncodeError):
+        write_text_atomic("caf\u00e9", text_out, encoding="ascii")
+    assert text_out.read_text(encoding="utf-8") == '{"ok": true}\n'
+    assert not list(text_out.parent.glob("*.tmp"))
 
 
 def test_io_file_sha256_find_zip_member_and_write_parquet_atomic(tmp_path: Path) -> None:

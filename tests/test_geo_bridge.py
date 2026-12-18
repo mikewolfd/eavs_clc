@@ -9,12 +9,14 @@ import pyarrow.parquet as pq
 import pytest
 
 from eavs.fips import GEO_RESOLUTIONS, load_ct_planning_region_map
+import eavs.geo_bridge as geo_bridge_mod
 from eavs.geo_bridge import (
     CT_TOWN_NAME_TO_COUSUB_FIPS,
     align_eavs_geo_bridge,
     build_geo_bridge,
     flag_regist_tot_jumps,
     load_historical_overrides,
+    load_or_build_geo_bridge,
     main,
 )
 
@@ -511,3 +513,85 @@ def test_align_eavs_geo_bridge_autobuild_row_id_and_4tuple_fallback() -> None:
     )
     reattached = align_eavs_geo_bridge(ts_with_stale, min_bridge, bridge_cols=("county_fips_2022",))
     assert reattached["county_fips_2022"].tolist() == ["09120"]
+
+    # 4. Mixed-case rows in ts_df without eavs_row_id must fall back to case-insensitive 4-tuple
+    #    alignment even when another row matches bridge eavs_row_id verbatim (R2-3 Finding 6).
+    bridge_ct = build_geo_bridge(
+        pd.DataFrame(
+            {
+                "Year": [2024, 2024],
+                "State_Abbr": ["CT", "CT"],
+                "FIPSCode": ["0900108070", "0900337070"],
+                "Jurisdiction_Name": ["BRIDGEPORT TOWN", "HARTFORD TOWN"],
+            }
+        ),
+        out_path=None,
+    )
+    ts_mixed_case = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["CT", "ct"],
+            "FIPSCode": ["0900108070", "900337070"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN", "Hartford Town"],
+        }
+    )
+    mixed_attached = align_eavs_geo_bridge(
+        ts_mixed_case, bridge_ct, bridge_cols=("canonical_geo_id", "county_fips_2022")
+    )
+    assert mixed_attached["county_fips_2022"].tolist() == ["09120", "09110"]
+    assert mixed_attached["canonical_geo_id"].tolist() == ["0900108070", "0900337070"]
+
+
+def test_load_or_build_geo_bridge_precedence_and_isolation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    assert not hasattr(geo_bridge_mod, "PARQUET_KWARGS")
+    ts = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["CT"],
+            "FIPSCode": ["0900108070"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN"],
+        }
+    )
+
+    # 1. Explicit path missing -> FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="geo bridge"):
+        load_or_build_geo_bridge(ts, geo_bridge_path=tmp_path / "missing_bridge.parquet")
+
+    # 2. Explicit path present -> loaded verbatim.
+    explicit_path = tmp_path / "explicit_bridge.parquet"
+    explicit_df = build_geo_bridge(ts, out_path=None).assign(marker="explicit")
+    explicit_df.to_parquet(explicit_path, index=False)
+    loaded_explicit = load_or_build_geo_bridge(ts, geo_bridge_path=explicit_path)
+    assert loaded_explicit["marker"].tolist() == ["explicit"]
+
+    # 3. Sibling discovery next to ts_path loads the sibling bridge.
+    custom_dir = tmp_path / "custom_run"
+    custom_dir.mkdir()
+    ts_path = custom_dir / "timeseries.parquet"
+    sibling_path = custom_dir / "eavs_geo_bridge.parquet"
+    build_geo_bridge(ts, out_path=None).assign(marker="sibling").to_parquet(
+        sibling_path, index=False
+    )
+    loaded_sibling = load_or_build_geo_bridge(ts, ts_path=ts_path)
+    assert loaded_sibling["marker"].tolist() == ["sibling"]
+
+    # 4. Custom ts_path WITHOUT sibling auto-builds from ts_df and NEVER leaks global bridge.
+    global_bridge_path = tmp_path / "global_repo_data" / "eavs_geo_bridge.parquet"
+    global_bridge_path.parent.mkdir()
+    build_geo_bridge(ts, out_path=None).assign(marker="GLOBAL_LEAK").to_parquet(
+        global_bridge_path, index=False
+    )
+    monkeypatch.setattr(geo_bridge_mod, "GEO_BRIDGE_PATH", global_bridge_path)
+
+    isolated_dir = tmp_path / "isolated_run"
+    isolated_dir.mkdir()
+    built_from_ts_path = load_or_build_geo_bridge(ts, ts_path=isolated_dir / "timeseries.parquet")
+    assert "marker" not in built_from_ts_path.columns
+    assert built_from_ts_path["county_fips_2022"].tolist() == ["09120"]
+
+    # 5. Neither path specified -> auto-builds in memory from ts_df.
+    built_auto = load_or_build_geo_bridge(ts)
+    assert "marker" not in built_auto.columns
+    assert built_auto["county_fips_2022"].tolist() == ["09120"]

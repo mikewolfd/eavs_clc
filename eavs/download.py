@@ -4,7 +4,9 @@ import argparse
 from collections.abc import Sequence
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import tempfile
 from urllib import parse
 
 import httpx
@@ -55,23 +57,31 @@ def download_verified_file(
             )
         return dest
 
-    tmp_path = dest.with_suffix(f"{dest.suffix}.tmp")
+    tmp_path: Path | None = None
     context = f" ({label})" if label else ""
     logger.info(f"Downloading {url}{context} to {dest}.")
     try:
         hasher = sha256()
         with client.stream("GET", url) as resp:
             resp.raise_for_status()
-            with tmp_path.open("wb") as out_f:
+            with tempfile.NamedTemporaryFile(
+                dir=dest.parent,
+                prefix=f".{dest.name}.",
+                suffix=".tmp",
+                delete=False,
+            ) as tmp_file:
+                tmp_path = Path(tmp_file.name)
                 for chunk in resp.iter_bytes():
-                    out_f.write(chunk)
+                    tmp_file.write(chunk)
                     hasher.update(chunk)
         actual = hasher.hexdigest()
         if actual.lower() != expected.lower():
             raise ValueError(f"Checksum mismatch for {dest}: expected {expected}, got {actual}.")
-        tmp_path.replace(dest)
+        assert tmp_path is not None
+        os.replace(tmp_path, dest)
     except BaseException:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
         raise
     return dest
 
@@ -89,35 +99,31 @@ def select_manifest_entries(
     df: pd.DataFrame,
     *,
     dataset: str = "timeseries",
-    download_all: bool = False,
+    version: str | None = LATEST_TIMESERIES_VERSION,
 ) -> pd.DataFrame:
-    """Select manifest rows for `--dataset` (defaults to latest timeseries v2.0)."""
-    if download_all or dataset == "all":
-        return df.reset_index(drop=True)
-
-    years = df["year"].astype(str)
-    versions = df["version"].astype(str)
-    if dataset == "timeseries":
-        selected = df[(years == "timeseries") & (versions == LATEST_TIMESERIES_VERSION)]
-    else:
-        selected = df[years == str(dataset)]
-
+    """Select manifest rows for `dataset` and optional `version` (defaults to timeseries v2.0)."""
+    mask = df["year"].astype(str) == str(dataset)
+    if version is not None:
+        mask &= df["version"].astype(str) == str(version)
+    selected = df[mask]
     if selected.empty:
-        raise ValueError(f"No manifest entries matched dataset={dataset!r}.")
+        raise ValueError(f"No manifest entries matched dataset={dataset!r}, version={version!r}.")
     return selected.reset_index(drop=True)
 
 
 def download_data(
     dataset: str = "timeseries",
     *,
-    download_all: bool = False,
+    version: str | None = LATEST_TIMESERIES_VERSION,
     raw_data_dir: Path | None = None,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
 ) -> list[Path]:
     target_root = Path(raw_data_dir) if raw_data_dir is not None else RAW_DATA_DIR
     df = select_manifest_entries(
-        load_manifest(manifest_path), dataset=dataset, download_all=download_all
+        load_manifest(manifest_path),
+        dataset=dataset,
+        version=version,
     )
     downloaded: list[Path] = []
     with build_http_client(transport=transport) as client:
@@ -142,20 +148,19 @@ def download_data(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    parser = argparse.ArgumentParser(description="Download verified EAVS raw datasets.")
+    parser = argparse.ArgumentParser(description="Download verified EAVS raw timeseries dataset.")
     parser.add_argument(
         "--dataset",
         default="timeseries",
-        help='Dataset to download: "timeseries" (latest v2.0, default), "all", or a year.',
+        help='Manifest dataset key to download (default: "timeseries").',
     )
     parser.add_argument(
-        "--all",
-        dest="download_all",
-        action="store_true",
-        help="Download every entry in the manifest (legacy years + all timeseries versions).",
+        "--version",
+        default=LATEST_TIMESERIES_VERSION,
+        help=f'Manifest dataset version to download (default: "{LATEST_TIMESERIES_VERSION}").',
     )
     args = parser.parse_args(argv)
-    download_data(dataset=args.dataset, download_all=args.download_all)
+    download_data(dataset=args.dataset, version=args.version)
 
 
 if __name__ == "__main__":

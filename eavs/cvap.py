@@ -53,7 +53,6 @@ import pyarrow as pa
 from eavs.config import EXTERNAL_DATA_DIR, RAW_DATA_DIR
 from eavs.download import build_http_client, download_verified_file
 from eavs.fips import STATE_FIPS_TO_ABBR
-from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
 from eavs.io import (
     apply_arrow_schema,
     find_zip_member,

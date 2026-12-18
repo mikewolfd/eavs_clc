@@ -35,6 +35,7 @@ from eavs.policy_survey import (
     join_policy_and_eric,
     load_eric_timeline,
     load_policy_survey_manifest,
+    manifest_raw_path,
 )
 from eavs.policy_survey import (
     main as policy_survey_main,
@@ -105,6 +106,52 @@ def test_policy_survey_manifest_schema_and_sha256() -> None:
     assert manifest["size_bytes"] == 927688
     assert SHA256_RE.match(str(manifest["sha256sum"]))
     assert manifest["sha256sum"] == PINNED_POLICY_SURVEY_SHA256
+
+
+def test_policy_survey_manifest_raw_path_default_custom_and_invalid(tmp_path: Path) -> None:
+    default_path = manifest_raw_path()
+    assert default_path.parts[-3:] == (
+        "policy_survey",
+        "2.0",
+        "Policy_Survey_Time_Series_2008_2024.xlsx",
+    )
+
+    custom_manifest = tmp_path / "custom_manifest.json"
+    custom_manifest.write_text(
+        json.dumps(
+            {
+                "dataset": "policy_survey_timeseries",
+                "version": "2.1",
+                "format": "excel",
+                "sheet": "Sheet1",
+                "years": [2024],
+                "url": "https://example.test/eac/Policy_Survey_Custom.xlsx",
+                "sha256sum": "0" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert manifest_raw_path(raw_dir=tmp_path / "raw", manifest_path=custom_manifest) == (
+        tmp_path / "raw" / "policy_survey" / "2.1" / "Policy_Survey_Custom.xlsx"
+    )
+
+    bad_manifest = tmp_path / "bad_manifest.json"
+    bad_manifest.write_text(
+        json.dumps(
+            {
+                "dataset": "policy_survey_timeseries",
+                "version": "2.1",
+                "format": "excel",
+                "sheet": "Sheet1",
+                "years": [2024],
+                "url": "https://example.test/eac/",
+                "sha256sum": "0" * 64,
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unable to derive filename"):
+        manifest_raw_path(raw_dir=tmp_path / "raw", manifest_path=bad_manifest)
 
 
 def test_download_policy_survey_mock_transport_and_fail_closed(tmp_path: Path) -> None:

@@ -108,8 +108,12 @@ REGREJ_CHANNEL_COLUMNS: tuple[str, ...] = (
     "regrej_drives",
     "regrej_polls",
 )
+# In-person turnout mode columns queried downstream for sentinel-aware mode decomposition.
+IN_PERSON_TURNOUT_SENTINEL_COLUMNS: tuple[str, ...] = ("turnout_ed", "turnout_ev")
 SENTINEL_LEDGER_COLUMNS: tuple[str, ...] = tuple(
-    dict.fromkeys((*CORE_RATE_COLUMNS, *REGREJ_CHANNEL_COLUMNS))
+    dict.fromkeys(
+        (*CORE_RATE_COLUMNS, *REGREJ_CHANNEL_COLUMNS, *IN_PERSON_TURNOUT_SENTINEL_COLUMNS)
+    )
 )
 _MISS_SCHEMA: pa.Schema = pa.schema(
     [

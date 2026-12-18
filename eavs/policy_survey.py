@@ -214,11 +214,22 @@ def load_policy_survey_manifest(manifest_path: Path = POLICY_MANIFEST_PATH) -> d
     return data
 
 
-def _manifest_raw_path(manifest: dict[str, object], raw_dir: Path) -> Path:
+def _raw_path_from_manifest(manifest: dict[str, object], raw_dir: Path) -> Path:
     filename = parse.urlparse(str(manifest["url"])).path.split("/")[-1]
     if not filename:
         raise ValueError(f"Unable to derive filename from manifest URL {manifest['url']!r}.")
     return Path(raw_dir) / "policy_survey" / str(manifest["version"]) / filename
+
+
+def manifest_raw_path(
+    raw_dir: Path | None = None,
+    manifest_path: Path | None = None,
+) -> Path:
+    """Return the canonical local raw file path derived from the Policy Survey manifest."""
+    manifest = load_policy_survey_manifest(
+        POLICY_MANIFEST_PATH if manifest_path is None else Path(manifest_path)
+    )
+    return _raw_path_from_manifest(manifest, RAW_DATA_DIR if raw_dir is None else Path(raw_dir))
 
 
 def load_eric_timeline(path: Path = ERIC_TIMELINE_PATH) -> pd.DataFrame:
@@ -362,7 +373,7 @@ def download_policy_survey(
 ) -> Path:
     """Download and SHA-256-verify the EAC Policy Survey workbook via `eavs.download`."""
     m = load_policy_survey_manifest(manifest_path)
-    dest = _manifest_raw_path(m, raw_dir)
+    dest = _raw_path_from_manifest(m, raw_dir)
     url, sha, label = str(m["url"]), str(m["sha256sum"]), f"EAC Policy Survey v{m['version']}"
     with build_http_client(transport=transport) as client:
         return download_verified_file(url, dest, sha, client=client, label=label)
@@ -509,7 +520,9 @@ def clean_policy_survey(
 ) -> pd.DataFrame:
     """Clean EAC Policy Survey v2.0 (2008–2024), join audited ERIC timeline, and write Parquet."""
     manifest = load_policy_survey_manifest()
-    data_path = _manifest_raw_path(manifest, RAW_DATA_DIR) if raw_path is None else Path(raw_path)
+    data_path = (
+        _raw_path_from_manifest(manifest, RAW_DATA_DIR) if raw_path is None else Path(raw_path)
+    )
     if not data_path.exists():
         raise FileNotFoundError(
             f"Policy Survey raw file not found: {data_path}. Run download_policy_survey() first."

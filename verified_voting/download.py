@@ -1,4 +1,4 @@
-"""Fail-closed downloader for Verified Voting Verifier historical CSV ZIP snapshots.
+"""Fail-closed live-curated database capture downloader for Verified Voting Verifier.
 
 Uses ONLY the verified cycle-specific bulk download route:
 ``api_sandbox.php?advanced&year={YEAR}&download=csv``.
@@ -6,16 +6,28 @@ Uses ONLY the verified cycle-specific bulk download route:
 HARD BLOCK: NEVER call ``api_sandbox.php?info_only=1&year={YEAR}&state_fips={SS}``.
 Empirical falsification proved that ``info_only=1`` silently ignores ``year=`` and returns
 the live current-year database for every requested year, corrupting historical EAVS audits.
+
+Because Verified Voting continuously curates historical Verifier records (and generates ZIP
+archives dynamically with server DOS timestamps and ``Data as of <date>`` banners), captures
+use fail-closed structural & schema verification plus an atomic sibling capture receipt
+(``{dest}.sha256.json``), matching :mod:`census_context.openfema`. Callers requiring strict
+reproducibility against a specific prior capture may optionally supply
+``expected_member_body_sha256``.
 """
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+import csv
+from datetime import datetime, timezone
 from hashlib import sha256
+import io
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 from urllib import parse
 import zipfile
@@ -24,19 +36,67 @@ import zlib
 import httpx
 from loguru import logger
 
-from eavs.download import build_http_client, download_verified_file
-from eavs.io import file_sha256
+from eavs.download import build_http_client
+from eavs.io import clean_opt_str_scalar, file_sha256, write_text_atomic
 from verified_voting.config import VV_RAW_DIR
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
 DEFAULT_YEAR: int = 2024
+VERIFIER_MACHINES_MEMBER: str = "verifier-machines.csv"
+VERIFIER_JURISDICTIONS_MEMBER: str = "verifier-jurisdictions.csv"
 REQUIRED_ZIP_MEMBERS: frozenset[str] = frozenset(
-    {"verifier-machines.csv", "verifier-jurisdictions.csv"}
+    {VERIFIER_MACHINES_MEMBER, VERIFIER_JURISDICTIONS_MEMBER}
 )
+REQUIRED_MACHINE_COLS: tuple[str, ...] = (
+    "FIPS code",
+    "State",
+    "Jurisdiction",
+    "Equipment Type",
+    "Manufacturer",
+    "Model",
+    "VVPAT",
+    "Election Day Standard",
+)
+REQUIRED_JURISDICTION_COLS: tuple[str, ...] = (
+    "FIPS code",
+    "State",
+    "Jurisdiction",
+    "All Mail Ballot?",
+    "Election Day Marking Method",
+    "Election Day Tabulation",
+)
+_MEMBER_REQUIRED_COLS: dict[str, tuple[str, ...]] = {
+    VERIFIER_MACHINES_MEMBER: REQUIRED_MACHINE_COLS,
+    VERIFIER_JURISDICTIONS_MEMBER: REQUIRED_JURISDICTION_COLS,
+}
+
+
+def receipt_path_for(zip_path: Path) -> Path:
+    """Return the canonical sibling capture receipt path ``{zip_path}.sha256.json``."""
+    return Path(f"{zip_path}.sha256.json")
+
+
+def normalize_fips10_scalar(val: object) -> str | None:
+    """Validate and normalize one Verifier ``FIPS code`` cell to a 10-digit string or None."""
+    text = clean_opt_str_scalar(val)
+    if text is None:
+        return None
+    text = re.sub(r"\.0$", "", text)
+    if not text.isdigit():
+        raise ValueError(
+            f"Non-numeric FIPS code {val!r} detected in Verifier CSV "
+            "(possible trailing-comma column shift)."
+        )
+    if len(text) not in (9, 10):
+        raise ValueError(f"Expected 9- or 10-digit Verifier FIPS code, got {val!r}.")
+    padded = text.zfill(10)
+    if padded[:2] == "00":
+        raise ValueError(f"Invalid state FIPS prefix '00' in Verifier FIPS code: {val!r}.")
+    return padded
 
 
 def load_manifest(manifest_path: Path = MANIFEST_PATH) -> dict[str, Any]:
-    """Load the pinned Verified Voting Verifier manifest JSON."""
+    """Load the Verified Voting Verifier manifest JSON."""
     data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
     if not isinstance(data, dict) or "snapshots" not in data:
         raise ValueError(f"Invalid Verified Voting manifest structure in {manifest_path}.")
@@ -119,19 +179,41 @@ def verify_snapshot_header_year(
         )
 
 
-def verify_verifier_zip_members(
+def verify_verifier_zip_structure(
     zip_path: Path,
     *,
     year: int,
-    expected_member_body_sha256: Mapping[str, str],
-) -> None:
-    """Verify inner CSV member body SHA-256s and line-0 snapshot year fail-closed."""
-    if not REQUIRED_ZIP_MEMBERS.issubset(expected_member_body_sha256.keys()):
-        missing_pins = sorted(REQUIRED_ZIP_MEMBERS - set(expected_member_body_sha256.keys()))
+    required_members: Sequence[str] | frozenset[str] = REQUIRED_ZIP_MEMBERS,
+    expected_member_body_sha256: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Validate Verifier ZIP structure, snapshot year, schemas, FIPS rows, and optional pins.
+
+    Fails closed if:
+    - ``zip_path`` is not a readable, uncorrupted ZIP archive;
+    - either required CSV member (``verifier-machines.csv``, ``verifier-jurisdictions.csv``)
+      is missing;
+    - line-0 snapshot banner does not match ``year``;
+    - column 0 is not ``"FIPS code"`` or any required column is absent;
+    - any member has zero data rows or any row has a null/malformed/non-9-or-10-digit FIPS code;
+    - ``expected_member_body_sha256`` is supplied and omits a required member or mismatches.
+
+    Returns ``{"line0_headers": {...}, "member_body_sha256": {...}, "member_row_counts": {...}}``.
+    """
+    req_set = frozenset(required_members)
+    if not REQUIRED_ZIP_MEMBERS.issubset(req_set):
+        missing_req = sorted(REQUIRED_ZIP_MEMBERS - req_set)
         raise ValueError(
-            "expected_member_body_sha256 must pin both required CSV members "
-            f"{sorted(REQUIRED_ZIP_MEMBERS)} (missing: {missing_pins})."
+            f"required_members must include {sorted(REQUIRED_ZIP_MEMBERS)} "
+            f"(missing: {missing_req})."
         )
+
+    if expected_member_body_sha256 is not None:
+        if not req_set.issubset(expected_member_body_sha256.keys()):
+            missing_pins = sorted(req_set - set(expected_member_body_sha256.keys()))
+            raise ValueError(
+                "expected_member_body_sha256 must pin all required CSV members "
+                f"{sorted(req_set)} (missing: {missing_pins})."
+            )
 
     try:
         zf = zipfile.ZipFile(zip_path)
@@ -140,12 +222,13 @@ def verify_verifier_zip_members(
             f"Corrupted ZIP archive {zip_path}: {exc}; delete the file and re-run to re-download."
         ) from exc
 
+    line0_headers: dict[str, str] = {}
+    member_body_sha256: dict[str, str] = {}
+    member_row_counts: dict[str, int] = {}
+
     with zf:
         available = set(zf.namelist())
-        for member_name, expected_body_sha in expected_member_body_sha256.items():
-            expected_clean = str(expected_body_sha).strip().lower()
-            if not expected_clean:
-                raise ValueError(f"Missing expected body SHA-256 for member {member_name!r}.")
+        for member_name in sorted(req_set):
             if member_name not in available:
                 raise ValueError(
                     f"ZIP {zip_path} missing required member {member_name!r} "
@@ -158,85 +241,114 @@ def verify_verifier_zip_members(
                     f"Corrupted ZIP archive {zip_path} while reading {member_name!r}: {exc}; "
                     "delete the file and re-run to re-download."
                 ) from exc
+
             header_line, actual_body_sha = compute_csv_body_sha256(member_bytes)
             verify_snapshot_header_year(header_line, int(year), member_name=member_name)
-            if actual_body_sha != expected_clean:
+
+            if expected_member_body_sha256 is not None:
+                expected_clean = str(expected_member_body_sha256[member_name]).strip().lower()
+                if not expected_clean:
+                    raise ValueError(f"Missing expected body SHA-256 for member {member_name!r}.")
+                if actual_body_sha != expected_clean:
+                    raise ValueError(
+                        f"Inner CSV body checksum mismatch for {member_name!r}: "
+                        f"expected {expected_clean}, got {actual_body_sha}."
+                    )
+
+            text = member_bytes.decode("utf-8-sig")
+            lines = text.splitlines()
+            reader = csv.reader(io.StringIO("\n".join(lines[1:])))
+            raw_cols = next(reader, None)
+            if not raw_cols:
+                raise ValueError(f"Verifier CSV {member_name!r} is missing its header row.")
+            cols = [c.strip() for c in raw_cols]
+            if cols[0] != "FIPS code":
                 raise ValueError(
-                    f"Inner CSV body checksum mismatch for {member_name!r}: "
-                    f"expected {expected_clean}, got {actual_body_sha}."
+                    f"Column-shift guard failed in {member_name!r}: "
+                    f"expected column 0 == 'FIPS code', got {cols[:3]!r}."
+                )
+            required_cols = _MEMBER_REQUIRED_COLS.get(member_name, ())
+            missing_cols = [c for c in required_cols if c not in cols]
+            if missing_cols:
+                raise ValueError(
+                    f"Verifier CSV {member_name!r} missing required column(s): {missing_cols}."
                 )
 
+            row_count = 0
+            for row in reader:
+                if not row or not any(cell.strip() for cell in row):
+                    continue
+                if normalize_fips10_scalar(row[0]) is None:
+                    raise ValueError(f"Verifier CSV {member_name!r} contains a null FIPS code row.")
+                row_count += 1
+            if row_count == 0:
+                raise ValueError(f"Verifier CSV {member_name!r} contains zero data rows.")
 
-def _download_with_member_fallback(
-    url: str,
+            line0_headers[member_name] = header_line
+            member_body_sha256[member_name] = actual_body_sha
+            member_row_counts[member_name] = row_count
+
+    return {
+        "line0_headers": line0_headers,
+        "member_body_sha256": member_body_sha256,
+        "member_row_counts": member_row_counts,
+    }
+
+
+def _verify_existing_receipt(dest: Path, *, year: int) -> None:
+    """Verify sibling capture receipt matches ``dest`` if present on disk."""
+    rpath = receipt_path_for(dest)
+    if not rpath.is_file():
+        return
+    try:
+        receipt = json.loads(rpath.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"Malformed capture receipt {rpath}: {exc}; pass refresh=True to re-download."
+        ) from exc
+    if not isinstance(receipt, dict):
+        raise ValueError(f"Malformed capture receipt {rpath}: expected JSON object.")
+
+    recorded_year = receipt.get("year")
+    if recorded_year is not None and int(recorded_year) != int(year):
+        raise ValueError(
+            f"Capture receipt {rpath} year mismatch: expected {year}, got {recorded_year}."
+        )
+    expected_outer = str(receipt.get("outer_zip_sha256") or "").strip().lower()
+    if expected_outer:
+        actual_outer = file_sha256(dest).lower()
+        if actual_outer != expected_outer:
+            raise ValueError(
+                f"Existing file checksum mismatch against receipt {rpath} for {dest}: "
+                f"expected {expected_outer}, got {actual_outer}; "
+                "delete the file or pass refresh=True to re-download."
+            )
+
+
+def _write_capture_receipt(
     dest: Path,
     *,
+    url: str,
     year: int,
-    expected_sha256: str,
+    size_bytes: int,
+    outer_zip_sha256: str,
+    line0_headers: Mapping[str, str],
     member_body_sha256: Mapping[str, str],
-    client: httpx.Client,
-    label: str,
 ) -> Path:
-    """Download once via `.tmp`, verifying outer ZIP SHA-256 first and inner CSV bodies second."""
-    if not REQUIRED_ZIP_MEMBERS.issubset(member_body_sha256.keys()):
-        missing_pins = sorted(REQUIRED_ZIP_MEMBERS - set(member_body_sha256.keys()))
-        raise ValueError(
-            f"member_body_sha256 must pin both required CSV members (missing: {missing_pins})."
-        )
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        actual = file_sha256(dest)
-        if actual.lower() == expected_sha256.lower():
-            logger.info(f"{dest} already exists and matches pinned outer ZIP SHA-256.")
-            return dest
-        try:
-            verify_verifier_zip_members(
-                dest, year=year, expected_member_body_sha256=member_body_sha256
-            )
-        except ValueError as member_err:
-            raise ValueError(
-                f"Existing file checksum mismatch for {dest}: "
-                f"expected {expected_sha256}, got {actual} ({member_err}); "
-                "delete the file and re-run to re-download."
-            ) from member_err
-        logger.info(
-            f"{dest} already exists; outer ZIP timestamp hash differed ({actual[:12]}…) "
-            "but all pinned inner CSV body SHA-256s verified."
-        )
-        return dest
-
-    tmp_path = dest.with_suffix(f"{dest.suffix}.tmp")
-    logger.info(f"Downloading {url} ({label}) to {dest}.")
-    try:
-        hasher = sha256()
-        with client.stream("GET", url) as resp:
-            resp.raise_for_status()
-            with tmp_path.open("wb") as out_f:
-                for chunk in resp.iter_bytes():
-                    out_f.write(chunk)
-                    hasher.update(chunk)
-        actual = hasher.hexdigest()
-        if actual.lower() != expected_sha256.lower():
-            try:
-                verify_verifier_zip_members(
-                    tmp_path, year=year, expected_member_body_sha256=member_body_sha256
-                )
-            except ValueError as member_err:
-                raise ValueError(
-                    f"Checksum mismatch for {dest}: "
-                    f"expected {expected_sha256}, got {actual} ({member_err})."
-                ) from member_err
-            logger.info(
-                f"Outer ZIP SHA-256 differed ({actual[:12]}… vs pinned {expected_sha256[:12]}…) "
-                "due to server-generated ZIP timestamps; all pinned inner CSV body SHA-256s "
-                f"and snapshot year {year} verified."
-            )
-        tmp_path.replace(dest)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return dest
+    """Atomically write sibling capture receipt ``{dest}.sha256.json``."""
+    receipt = {
+        "url": url,
+        "year": int(year),
+        "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+        "size_bytes": int(size_bytes),
+        "outer_zip_sha256": outer_zip_sha256,
+        "line0_headers": dict(sorted(line0_headers.items())),
+        "member_body_sha256": dict(sorted(member_body_sha256.items())),
+    }
+    return write_text_atomic(
+        json.dumps(receipt, indent=2, sort_keys=True) + "\n",
+        receipt_path_for(dest),
+    )
 
 
 def download_verifier_snapshot(
@@ -245,16 +357,26 @@ def download_verifier_snapshot(
     raw_dir: Path | None = None,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
-    strict_zip_sha256: bool = False,
+    refresh: bool = False,
+    expected_member_body_sha256: Mapping[str, str] | None = None,
 ) -> Path:
-    """Download and cryptographically verify the historical Verifier ZIP snapshot for ``year``."""
+    """Download, structurally verify, and receipt-stamp a live-curated Verifier ZIP snapshot.
+
+    - Reuses an existing cached ZIP with zero HTTP requests when ``refresh=False`` after
+      validating ZIP structure, CSV schemas/FIPS rows, optional ``expected_member_body_sha256``,
+      and any sibling ``{dest}.sha256.json`` capture receipt.
+    - Streams fresh captures atomically via ``tempfile.NamedTemporaryFile`` + ``os.replace``
+      (cleaning up on ``BaseException``) and writes an atomic sibling receipt
+      ``{dest}.sha256.json`` recording ``url``, ``year``, ``captured_at_utc``, ``size_bytes``,
+      ``outer_zip_sha256``, ``line0_headers``, and ``member_body_sha256``.
+    """
     year_int = int(year)
     manifest = load_manifest(manifest_path)
     snapshots = manifest.get("snapshots")
     if not isinstance(snapshots, dict) or str(year_int) not in snapshots:
         available = sorted(snapshots.keys()) if isinstance(snapshots, dict) else []
         raise ValueError(
-            f"No pinned Verified Voting snapshot for year={year_int} in {manifest_path} "
+            f"No Verified Voting snapshot entry for year={year_int} in {manifest_path} "
             f"(available: {available})."
         )
 
@@ -263,44 +385,84 @@ def download_verifier_snapshot(
         raise ValueError(f"Invalid snapshot entry for year={year_int} in {manifest_path}.")
 
     url = validate_verifier_url(str(entry.get("url", "")), year=year_int)
-    expected_sha = str(entry.get("sha256sum", "")).strip()
-    if not expected_sha:
-        raise ValueError(f"Missing sha256sum for Verified Voting {year_int} in {manifest_path}.")
-
-    member_body_sha = entry.get("member_body_sha256")
-    has_member_pins = isinstance(member_body_sha, dict) and bool(member_body_sha)
+    raw_members = entry.get("required_members")
+    required_members = (
+        frozenset(str(m) for m in raw_members)
+        if isinstance(raw_members, list) and raw_members
+        else REQUIRED_ZIP_MEMBERS
+    )
 
     target_root = Path(raw_dir) if raw_dir is not None else VV_RAW_DIR
     dest = target_root / str(year_int) / f"verifier_{year_int}.zip"
     label = f"Verified Voting Verifier {year_int}"
 
-    with build_http_client(transport=transport) as client:
-        if strict_zip_sha256 or not has_member_pins:
-            path = download_verified_file(
-                url,
-                dest,
-                expected_sha,
-                client=client,
-                label=label,
-            )
-        else:
-            path = _download_with_member_fallback(
-                url,
-                dest,
-                year=year_int,
-                expected_sha256=expected_sha,
-                member_body_sha256=member_body_sha,
-                client=client,
-                label=label,
-            )
+    if dest.exists() and not refresh:
+        _verify_existing_receipt(dest, year=year_int)
+        verify_verifier_zip_structure(
+            dest,
+            year=year_int,
+            required_members=required_members,
+            expected_member_body_sha256=expected_member_body_sha256,
+        )
+        logger.info(f"Reusing structurally verified cached Verifier ZIP: {dest}")
+        return dest
 
-    logger.success(f"Verified Voting {year_int} snapshot ready: {path}")
-    return path
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    logger.info(f"Downloading {url} ({label}) to {dest}.")
+    try:
+        hasher = sha256()
+        size_bytes = 0
+        with build_http_client(transport=transport) as client:
+            with client.stream("GET", url) as resp:
+                resp.raise_for_status()
+                with tempfile.NamedTemporaryFile(
+                    dir=dest.parent,
+                    prefix=f".{dest.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = Path(tmp_file.name)
+                    for chunk in resp.iter_bytes():
+                        tmp_file.write(chunk)
+                        hasher.update(chunk)
+                        size_bytes += len(chunk)
+
+        if tmp_path is None:
+            raise RuntimeError(f"Failed to stage temporary ZIP capture for {dest}.")
+        outer_sha = hasher.hexdigest()
+        meta = verify_verifier_zip_structure(
+            tmp_path,
+            year=year_int,
+            required_members=required_members,
+            expected_member_body_sha256=expected_member_body_sha256,
+        )
+        os.replace(tmp_path, dest)
+        tmp_path = None
+        receipt_path = _write_capture_receipt(
+            dest,
+            url=url,
+            year=year_int,
+            size_bytes=size_bytes,
+            outer_zip_sha256=outer_sha,
+            line0_headers=meta["line0_headers"],
+            member_body_sha256=meta["member_body_sha256"],
+        )
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+    logger.success(
+        f"Verified Voting {year_int} snapshot captured ({size_bytes:,} bytes, "
+        f"sha256={outer_sha[:12]}…): {dest} (receipt: {receipt_path})"
+    )
+    return dest
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Download a verified historical Verified Voting Verifier CSV ZIP snapshot."
+        description="Download and structurally verify a live-curated Verifier CSV ZIP snapshot."
     )
     parser.add_argument(
         "--year",
@@ -315,18 +477,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Optional override for raw snapshot output directory.",
     )
     parser.add_argument(
-        "--strict-zip-sha256",
+        "--refresh",
         action="store_true",
-        help=(
-            "Require exact outer ZIP SHA-256 match without dynamic-timestamp "
-            "inner CSV verification."
-        ),
+        help="Force a fresh capture from Verified Voting even if a cached ZIP exists.",
     )
     args = parser.parse_args(argv)
     download_verifier_snapshot(
         year=args.year,
         raw_dir=args.raw_dir,
-        strict_zip_sha256=args.strict_zip_sha256,
+        refresh=args.refresh,
     )
 
 

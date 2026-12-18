@@ -18,20 +18,21 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from eavs.config import CLEANED_DATA_DIR
+from eavs.config import CLEANED_DATA_DIR, ENRICHED_DATA_DIR, EXTERNAL_DATA_DIR, RAW_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
+from eavs.fips import TERRITORY_ABBRS
+from verified_voting import clean as vv_clean_mod
+from verified_voting import config as vv_config
 from verified_voting.audit import (
-    DRE_AUDIT_JURISDICTION_FILENAME,
-    DRE_AUDIT_STATE_FILENAME,
+    DRE_AGREEMENT_STATUSES,
+    audit_paperless_dre,
 )
 from verified_voting.audit import (
     main as audit_main,
 )
 from verified_voting.clean import (
-    DRE_AGREEMENT_STATUSES,
     VERIFIER_JURISDICTIONS_MEMBER,
     VERIFIER_MACHINES_MEMBER,
-    audit_paperless_dre,
     clean_verifier_zip,
     join_verifier_to_eavs,
     normalize_verifier_fips10,
@@ -39,13 +40,15 @@ from verified_voting.clean import (
 from verified_voting.clean import (
     main as clean_main,
 )
+from verified_voting.config import dre_audit_paths, verifier_parquet_path
 from verified_voting.download import (
     MANIFEST_PATH,
     compute_csv_body_sha256,
     download_verifier_snapshot,
     load_manifest,
+    receipt_path_for,
     validate_verifier_url,
-    verify_verifier_zip_members,
+    verify_verifier_zip_structure,
 )
 from verified_voting.download import (
     main as download_main,
@@ -74,6 +77,8 @@ def _make_verifier_zip_bytes(
     jurisdiction_rows: list[list[str]] | None = None,
     zip_date_time: tuple[int, int, int, int, int, int] = (2026, 12, 17, 16, 0, 0),
     trailing_comma: bool = True,
+    machines_header: str = MACHINES_HEADER,
+    jurisdictions_header: str = JURISDICTIONS_HEADER,
 ) -> bytes:
     """Build a realistic Verifier ZIP matching the live trailing-comma CSV format."""
     if machine_rows is None:
@@ -271,6 +276,77 @@ def _make_verifier_zip_bytes(
                 "No",
                 "",
             ],
+            # WI Village of Greenville (5508731550): unique county+stem fallback when MCD shifted.
+            [
+                "5508731550",
+                "Wisconsin",
+                "Village of Greenville (Outagamie County)",
+                "Hand-Fed Optical Scanner",
+                "ES&S",
+                "DS200",
+                "2021",
+                "N/A",
+                "N/A",
+                "Yes",
+                "No",
+                "No",
+                "No",
+                "No",
+                "",
+            ],
+            # WI Village of Lisbon (5513344847): unique in Waukesha County for Town of Lisbon.
+            [
+                "5513344847",
+                "Wisconsin",
+                "Village of Lisbon (Waukesha County)",
+                "Hand-Fed Optical Scanner",
+                "ES&S",
+                "DS200",
+                "2023",
+                "N/A",
+                "N/A",
+                "Yes",
+                "No",
+                "No",
+                "No",
+                "No",
+                "",
+            ],
+            # WI ambiguous pair in Dane County (55025): Town + City of Madison share stem "MADISON".
+            [
+                "5502548000",
+                "Wisconsin",
+                "City of Madison (Dane County)",
+                "Hand-Fed Optical Scanner",
+                "ES&S",
+                "DS200",
+                "2018",
+                "N/A",
+                "N/A",
+                "Yes",
+                "No",
+                "No",
+                "No",
+                "No",
+                "",
+            ],
+            [
+                "5502548025",
+                "Wisconsin",
+                "Town of Madison (Dane County)",
+                "Hand-Fed Optical Scanner",
+                "Dominion",
+                "ImageCast Precinct",
+                "2018",
+                "N/A",
+                "N/A",
+                "Yes",
+                "No",
+                "No",
+                "No",
+                "No",
+                "",
+            ],
             # CT Bridgeport Town (9-digit leading-zero FIPS + Unknown VVPAT gap).
             [
                 "900108070",
@@ -289,7 +365,7 @@ def _make_verifier_zip_bytes(
                 "No",
                 "",
             ],
-            # MA Nantucket (2501900000): "Town and County of Nantucket" hits Step 5 NE fallback.
+            # MA Nantucket (2501900000): consolidated county alias for EAVS 2501943790.
             [
                 "2501900000",
                 "Massachusetts",
@@ -449,6 +525,50 @@ def _make_verifier_zip_bytes(
                 "Optical Scan",
             ],
             [
+                "5508731550",
+                "Wisconsin",
+                "Village of Greenville (Outagamie County)",
+                "9000",
+                "1",
+                "Assigned Polling Place",
+                "No",
+                "Hand marked paper ballots and BMDs",
+                "Optical Scan",
+            ],
+            [
+                "5513344847",
+                "Wisconsin",
+                "Village of Lisbon (Waukesha County)",
+                "8000",
+                "1",
+                "Assigned Polling Place",
+                "No",
+                "Hand marked paper ballots and BMDs",
+                "Optical Scan",
+            ],
+            [
+                "5502548000",
+                "Wisconsin",
+                "City of Madison (Dane County)",
+                "190000",
+                "90",
+                "Assigned Polling Place",
+                "No",
+                "Hand marked paper ballots and BMDs",
+                "Optical Scan",
+            ],
+            [
+                "5502548025",
+                "Wisconsin",
+                "Town of Madison (Dane County)",
+                "4000",
+                "3",
+                "Assigned Polling Place",
+                "No",
+                "Hand marked paper ballots and BMDs",
+                "Optical Scan",
+            ],
+            [
                 "900108070",
                 "Connecticut",
                 "City of Bridgeport (Fairfield County)",
@@ -526,8 +646,8 @@ def _make_verifier_zip_bytes(
             lines.append(quoted + suffix)
         return ("\n".join(lines) + "\n").encode("utf-8")
 
-    machines_bytes = _encode_csv(MACHINES_HEADER, machine_rows)
-    juris_bytes = _encode_csv(JURISDICTIONS_HEADER, jurisdiction_rows)
+    machines_bytes = _encode_csv(machines_header, machine_rows)
+    juris_bytes = _encode_csv(jurisdictions_header, jurisdiction_rows)
 
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -540,7 +660,7 @@ def _make_verifier_zip_bytes(
     return buf.getvalue()
 
 
-def test_pinned_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None:
+def test_live_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None:
     manifest = load_manifest(MANIFEST_PATH)
     assert manifest["dataset"] == "verified_voting_verifier"
     assert "info_only" not in manifest["url_template"].lower()
@@ -551,14 +671,14 @@ def test_pinned_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None
         "verifier/api/api_sandbox.php?advanced&year=2024&download=csv"
     )
     assert snap_2024["url"] == expected_url
-    assert snap_2024["size_bytes"] == 285861
-    assert (
-        snap_2024["sha256sum"] == "ad5f772239b60866430deba262add4697a445a1867451d20d0c14db6c6da1142"
-    )
-    assert set(snap_2024["member_body_sha256"].keys()) == {
+    assert snap_2024["live_database"] is True
+    assert set(snap_2024["required_members"]) == {
         VERIFIER_MACHINES_MEMBER,
         VERIFIER_JURISDICTIONS_MEMBER,
     }
+    # R2-2 P0 #1: no brittle mutable static hash pins in Git manifest.
+    for removed_key in ("sha256sum", "size_bytes", "member_body_sha256"):
+        assert removed_key not in snap_2024
     assert validate_verifier_url(expected_url, year=2024) == expected_url
 
     # HARD BLOCK: info_only=1 and malformed/conflicting query parameters must fail closed.
@@ -581,8 +701,48 @@ def test_pinned_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None
             validate_verifier_url(bad_url, year=2024)
 
 
-def test_download_verifier_snapshot_mock_transport_and_cache_reuse(tmp_path: Path) -> None:
-    zip_bytes = _make_verifier_zip_bytes()
+def test_download_verifier_snapshot_receipt_cache_reuse_and_refresh(tmp_path: Path) -> None:
+    zip_v1 = _make_verifier_zip_bytes(
+        as_of_date="December 17, 2026",
+        zip_date_time=(2026, 12, 17, 14, 0, 0),
+    )
+    # Simulate a legitimate upstream live-curated edit (e.g., county pollbook update).
+    zip_v2 = _make_verifier_zip_bytes(
+        as_of_date="December 18, 2026",
+        zip_date_time=(2026, 12, 18, 10, 15, 0),
+        machine_rows=[
+            [
+                "4848300000",
+                "Texas",
+                "Wheeler County",
+                "Commercial Electronic Poll Book",
+                "KNOWiNK",
+                "Poll Pad",
+                "2024",
+                "N/A",
+                "N/A",
+                "Yes",
+                "No",
+                "No",
+                "No",
+                "No",
+                "",
+            ]
+        ],
+        jurisdiction_rows=[
+            [
+                "4848300000",
+                "Texas",
+                "Wheeler County",
+                "3200",
+                "6",
+                "Vote Centers",
+                "No",
+                "Hand marked paper ballots and BMDs",
+                "Optical Scan",
+            ]
+        ],
+    )
     url = "https://example.test/api_sandbox.php?advanced&year=2024&download=csv"
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
@@ -594,8 +754,11 @@ def test_download_verifier_snapshot_mock_transport_and_cache_reuse(tmp_path: Pat
                     "2024": {
                         "year": 2024,
                         "url": url,
-                        "size_bytes": len(zip_bytes),
-                        "sha256sum": _sha256(zip_bytes),
+                        "live_database": True,
+                        "required_members": [
+                            VERIFIER_MACHINES_MEMBER,
+                            VERIFIER_JURISDICTIONS_MEMBER,
+                        ],
                     }
                 },
             }
@@ -603,11 +766,12 @@ def test_download_verifier_snapshot_mock_transport_and_cache_reuse(tmp_path: Pat
         encoding="utf-8",
     )
 
+    payloads = [zip_v1, zip_v2]
     seen_requests: list[httpx.Request] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         seen_requests.append(request)
-        return httpx.Response(200, content=zip_bytes)
+        return httpx.Response(200, content=payloads[min(len(seen_requests) - 1, len(payloads) - 1)])
 
     transport = httpx.MockTransport(handler)
     dest = download_verifier_snapshot(
@@ -617,13 +781,31 @@ def test_download_verifier_snapshot_mock_transport_and_cache_reuse(tmp_path: Pat
         transport=transport,
     )
     assert dest == tmp_path / "raw" / "2024" / "verifier_2024.zip"
-    assert dest.read_bytes() == zip_bytes
+    assert dest.read_bytes() == zip_v1
     assert len(seen_requests) == 1
     assert seen_requests[0].headers["user-agent"] == DEFAULT_USER_AGENT
     assert not list((tmp_path / "raw").rglob("*.tmp"))
 
-    # Second call reuses verified cached ZIP with zero HTTP calls.
-    seen_requests.clear()
+    # Sibling atomic capture receipt is written with complete provenance metadata.
+    rpath = receipt_path_for(dest)
+    assert rpath == Path(f"{dest}.sha256.json")
+    assert rpath.is_file()
+    receipt = json.loads(rpath.read_text(encoding="utf-8"))
+    assert receipt["url"] == url
+    assert receipt["year"] == 2024
+    assert receipt["size_bytes"] == len(zip_v1)
+    assert receipt["outer_zip_sha256"] == _sha256(zip_v1)
+    assert "captured_at_utc" in receipt and receipt["captured_at_utc"]
+    assert set(receipt["line0_headers"]) == {
+        VERIFIER_MACHINES_MEMBER,
+        VERIFIER_JURISDICTIONS_MEMBER,
+    }
+    assert set(receipt["member_body_sha256"]) == {
+        VERIFIER_MACHINES_MEMBER,
+        VERIFIER_JURISDICTIONS_MEMBER,
+    }
+
+    # Second call with refresh=False reuses cached ZIP with zero HTTP calls.
     dest_cached = download_verifier_snapshot(
         year=2024,
         raw_dir=tmp_path / "raw",
@@ -631,97 +813,38 @@ def test_download_verifier_snapshot_mock_transport_and_cache_reuse(tmp_path: Pat
         transport=transport,
     )
     assert dest_cached == dest
-    assert seen_requests == []
+    assert len(seen_requests) == 1
 
-
-def test_download_verifier_snapshot_sha256_mismatch_and_info_only_fail_closed(
-    tmp_path: Path,
-) -> None:
-    zip_bytes = _make_verifier_zip_bytes()
-    url = "https://example.test/api_sandbox.php?advanced&year=2024&download=csv"
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps(
-            {
-                "dataset": "verified_voting_verifier",
-                "snapshots": {
-                    "2024": {
-                        "year": 2024,
-                        "url": url,
-                        "sha256sum": _sha256(zip_bytes),
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
+    # refresh=True re-fetches updated live-curated capture and updates sibling receipt!
+    dest_refreshed = download_verifier_snapshot(
+        year=2024,
+        raw_dir=tmp_path / "raw",
+        manifest_path=manifest,
+        transport=transport,
+        refresh=True,
     )
+    assert dest_refreshed == dest
+    assert len(seen_requests) == 2
+    assert dest.read_bytes() == zip_v2
+    receipt_v2 = json.loads(rpath.read_text(encoding="utf-8"))
+    assert receipt_v2["outer_zip_sha256"] == _sha256(zip_v2)
+    assert receipt_v2["size_bytes"] == len(zip_v2)
 
-    with pytest.raises(ValueError, match="Checksum mismatch"):
+    # Corrupted cached ZIP fails closed against sibling receipt with zero HTTP calls.
+    dest.write_bytes(b"tampered-local-cache")
+    with pytest.raises(ValueError, match="Existing file checksum mismatch against receipt"):
         download_verifier_snapshot(
             year=2024,
-            raw_dir=tmp_path / "raw_bad",
-            manifest_path=manifest,
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"<html>err")),
-        )
-    assert not (tmp_path / "raw_bad" / "2024" / "verifier_2024.zip").exists()
-    assert not list((tmp_path / "raw_bad").rglob("*.tmp"))
-
-    with pytest.raises(httpx.HTTPStatusError):
-        download_verifier_snapshot(
-            year=2024,
-            raw_dir=tmp_path / "raw_500",
+            raw_dir=tmp_path / "raw",
             manifest_path=manifest,
             transport=httpx.MockTransport(lambda _: httpx.Response(500)),
         )
 
-    dest = tmp_path / "raw_corrupt" / "2024" / "verifier_2024.zip"
-    dest.parent.mkdir(parents=True)
-    dest.write_bytes(b"corrupted-local-cache")
-    with pytest.raises(ValueError, match="Existing file checksum mismatch"):
-        download_verifier_snapshot(
-            year=2024,
-            raw_dir=tmp_path / "raw_corrupt",
-            manifest_path=manifest,
-            transport=httpx.MockTransport(lambda _: httpx.Response(500)),
-        )
 
-    bad_manifest = tmp_path / "bad_manifest.json"
-    bad_manifest.write_text(
-        json.dumps(
-            {
-                "dataset": "verified_voting_verifier",
-                "snapshots": {
-                    "2024": {
-                        "year": 2024,
-                        "url": "https://example.test/api_sandbox.php?info_only=1&year=2024",
-                        "sha256sum": _sha256(zip_bytes),
-                    }
-                },
-            }
-        ),
-        encoding="utf-8",
-    )
-    called = False
-
-    def should_not_call(_: httpx.Request) -> httpx.Response:
-        nonlocal called
-        called = True
-        return httpx.Response(200, content=zip_bytes)
-
-    with pytest.raises(ValueError, match="forbidden 'info_only'"):
-        download_verifier_snapshot(
-            year=2024,
-            raw_dir=tmp_path / "raw_blocked",
-            manifest_path=bad_manifest,
-            transport=httpx.MockTransport(should_not_call),
-        )
-    assert not called
-
-
-def test_download_dynamic_zip_fallback_pins_corrupt_zip_and_tmp_cleanup(
+def test_download_verifier_fail_closed_structure_optional_pin_and_interrupt(
     tmp_path: Path,
 ) -> None:
-    """Dynamic-timestamp fallback requires both CSV pins, handles corrupt ZIPs & BaseException."""
+    """Structural validation, info_only block, optional pin check, corrupt ZIP, & BaseException."""
     pinned_zip = _make_verifier_zip_bytes(
         as_of_date="December 17, 2026",
         zip_date_time=(2026, 12, 17, 14, 0, 0),
@@ -735,73 +858,34 @@ def test_download_dynamic_zip_fallback_pins_corrupt_zip_and_tmp_cleanup(
     with zipfile.ZipFile(io.BytesIO(pinned_zip)) as zf:
         _, machines_body_sha = compute_csv_body_sha256(zf.read(VERIFIER_MACHINES_MEMBER))
         _, juris_body_sha = compute_csv_body_sha256(zf.read(VERIFIER_JURISDICTIONS_MEMBER))
+    pin_map = {
+        VERIFIER_MACHINES_MEMBER: machines_body_sha,
+        VERIFIER_JURISDICTIONS_MEMBER: juris_body_sha,
+    }
 
+    url = "https://example.test/api_sandbox.php?advanced&year=2024&download=csv"
     manifest = tmp_path / "manifest.json"
     manifest.write_text(
         json.dumps(
             {
                 "dataset": "verified_voting_verifier",
-                "snapshots": {
-                    "2024": {
-                        "year": 2024,
-                        "url": "https://example.test/api_sandbox.php?advanced&year=2024&download=csv",
-                        "sha256sum": _sha256(pinned_zip),
-                        "member_body_sha256": {
-                            VERIFIER_MACHINES_MEMBER: machines_body_sha,
-                            VERIFIER_JURISDICTIONS_MEMBER: juris_body_sha,
-                        },
-                    }
-                },
+                "snapshots": {"2024": {"year": 2024, "url": url, "live_database": True}},
             }
         ),
         encoding="utf-8",
     )
 
-    calls = 0
-
-    def fresh_handler(_: httpx.Request) -> httpx.Response:
-        nonlocal calls
-        calls += 1
-        return httpx.Response(200, content=fresh_zip)
-
-    dest = download_verifier_snapshot(
+    # 1. Optional expected_member_body_sha256 verifies identical CSV bodies across DOS timestamps.
+    dest_pin = download_verifier_snapshot(
         year=2024,
-        raw_dir=tmp_path / "raw_live_sim",
+        raw_dir=tmp_path / "raw_pinned",
         manifest_path=manifest,
-        transport=httpx.MockTransport(fresh_handler),
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=fresh_zip)),
+        expected_member_body_sha256=pin_map,
     )
-    assert dest.exists() and calls == 1
+    assert dest_pin.exists()
 
-    # Second run reuses cached file with 0 HTTP requests.
-    download_verifier_snapshot(
-        year=2024,
-        raw_dir=tmp_path / "raw_live_sim",
-        manifest_path=manifest,
-        transport=httpx.MockTransport(fresh_handler),
-    )
-    assert calls == 1
-
-    # strict_zip_sha256=True enforces exact outer ZIP byte match.
-    with pytest.raises(ValueError, match="Checksum mismatch"):
-        download_verifier_snapshot(
-            year=2024,
-            raw_dir=tmp_path / "raw_strict",
-            manifest_path=manifest,
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=fresh_zip)),
-            strict_zip_sha256=True,
-        )
-
-    # Wrong snapshot year in line 0 fails closed even with identical CSV bodies.
-    wrong_year_zip = _make_verifier_zip_bytes(banner_year=2026)
-    with pytest.raises(ValueError, match="Snapshot header year mismatch"):
-        download_verifier_snapshot(
-            year=2024,
-            raw_dir=tmp_path / "raw_wrong_year",
-            manifest_path=manifest,
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=wrong_year_zip)),
-        )
-
-    # Tampered CSV row fails closed on inner body SHA-256 mismatch.
+    # 2. Tampered CSV body fails closed when explicit pin is requested.
     tampered_zip = _make_verifier_zip_bytes(
         machine_rows=[
             [
@@ -829,32 +913,104 @@ def test_download_dynamic_zip_fallback_pins_corrupt_zip_and_tmp_cleanup(
             raw_dir=tmp_path / "raw_tampered",
             manifest_path=manifest,
             transport=httpx.MockTransport(lambda _: httpx.Response(200, content=tampered_zip)),
+            expected_member_body_sha256=pin_map,
         )
+    assert not (tmp_path / "raw_tampered" / "2024" / "verifier_2024.zip").exists()
 
-    # P2-1: missing one of the two required CSV pins fails closed.
-    with pytest.raises(ValueError, match="must pin both required CSV members"):
-        verify_verifier_zip_members(
-            dest,
+    # 3. Partial explicit pin map fails closed.
+    with pytest.raises(ValueError, match="must pin all required CSV members"):
+        verify_verifier_zip_structure(
+            dest_pin,
             year=2024,
             expected_member_body_sha256={VERIFIER_MACHINES_MEMBER: machines_body_sha},
         )
 
-    # P2-1: corrupted ZIP data raises ValueError with delete-and-rerun hint.
-    corrupt_zip = tmp_path / "corrupt_crc.zip"
-    mutated = bytearray(fresh_zip)
-    mutated[len(mutated) // 2] ^= 0xFF  # Corrupt compressed payload triggering CRC/zlib error.
-    corrupt_zip.write_bytes(bytes(mutated))
-    with pytest.raises(ValueError, match="delete the file and re-run to re-download"):
-        verify_verifier_zip_members(
-            corrupt_zip,
+    # 4. Non-ZIP HTML error response, HTTP 500, wrong year, bad header, empty rows all fail closed.
+    with pytest.raises(ValueError, match="Corrupted ZIP archive"):
+        download_verifier_snapshot(
             year=2024,
-            expected_member_body_sha256={
-                VERIFIER_MACHINES_MEMBER: machines_body_sha,
-                VERIFIER_JURISDICTIONS_MEMBER: juris_body_sha,
-            },
+            raw_dir=tmp_path / "raw_html",
+            manifest_path=manifest,
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"<html>err")),
+        )
+    assert not list((tmp_path / "raw_html").rglob("*.tmp"))
+
+    with pytest.raises(httpx.HTTPStatusError):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_500",
+            manifest_path=manifest,
+            transport=httpx.MockTransport(lambda _: httpx.Response(500)),
         )
 
-    # P2-1: BaseException mid-stream cleans up .tmp on _download_with_member_fallback.
+    wrong_year_zip = _make_verifier_zip_bytes(banner_year=2026)
+    with pytest.raises(ValueError, match="Snapshot header year mismatch"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_wrong_year",
+            manifest_path=manifest,
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=wrong_year_zip)),
+        )
+
+    shifted_zip = _make_verifier_zip_bytes(machines_header="State,FIPS code,Jurisdiction")
+    with pytest.raises(ValueError, match="Column-shift guard failed"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_shifted",
+            manifest_path=manifest,
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=shifted_zip)),
+        )
+
+    empty_zip = _make_verifier_zip_bytes(machine_rows=[])
+    with pytest.raises(ValueError, match="zero data rows"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_empty",
+            manifest_path=manifest,
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=empty_zip)),
+        )
+
+    # 5. Corrupted ZIP CRC raises ValueError with delete-and-rerun hint.
+    corrupt_zip = tmp_path / "corrupt_crc.zip"
+    mutated = bytearray(fresh_zip)
+    mutated[len(mutated) // 2] ^= 0xFF
+    corrupt_zip.write_bytes(bytes(mutated))
+    with pytest.raises(ValueError, match="delete the file and re-run to re-download"):
+        verify_verifier_zip_structure(corrupt_zip, year=2024)
+
+    # 6. info_only=1 manifest URL fails closed before any HTTP request.
+    bad_manifest = tmp_path / "bad_manifest.json"
+    bad_manifest.write_text(
+        json.dumps(
+            {
+                "dataset": "verified_voting_verifier",
+                "snapshots": {
+                    "2024": {
+                        "year": 2024,
+                        "url": "https://example.test/api_sandbox.php?info_only=1&year=2024",
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    called = False
+
+    def should_not_call(_: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(200, content=fresh_zip)
+
+    with pytest.raises(ValueError, match="forbidden 'info_only'"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_blocked",
+            manifest_path=bad_manifest,
+            transport=httpx.MockTransport(should_not_call),
+        )
+    assert not called
+
+    # 7. BaseException mid-stream cleans up temporary staging file atomically.
     class _InterruptStream(httpx.SyncByteStream):
         def __iter__(self):
             yield b"partial-zip-bytes"
@@ -877,10 +1033,10 @@ def test_clean_verifier_zip_standalone_vs_hybrid_dre_and_parquet(
 ) -> None:
     zip_path = tmp_path / "verifier_2024.zip"
     zip_path.write_bytes(_make_verifier_zip_bytes(trailing_comma=True))
-    out_pq = tmp_path / "cleaned" / "verified_voting_2024.parquet"
+    out_pq = tmp_path / "external" / "verified_voting" / "verified_voting_2024.parquet"
 
     df = clean_verifier_zip(zip_path, year=2024, out_path=out_pq)
-    assert len(df) == 12
+    assert len(df) == 16
     assert df["fips_10_digit"].dtype == pd.ArrowDtype(pa.string())
     assert df["fips_10_digit"].is_unique
     # P1-4: redundant aliases are NOT emitted.
@@ -946,7 +1102,7 @@ def test_clean_verifier_zip_guards_empty_machines_and_fips_validation(tmp_path: 
     with pytest.raises(ValueError, match="Snapshot header year mismatch"):
         clean_verifier_zip(as_of_2026, year=2026)
 
-    # Shifted / non-numeric FIPS code guard + P2-2 length & '00' prefix guards.
+    # Shifted / non-numeric FIPS code guard + length & '00' prefix guards.
     for bad_fips, match in (
         ("Alabama", "Non-numeric FIPS code"),
         ("48001", "Expected 9- or 10-digit"),
@@ -955,13 +1111,13 @@ def test_clean_verifier_zip_guards_empty_machines_and_fips_validation(tmp_path: 
         with pytest.raises(ValueError, match=match):
             normalize_verifier_fips10(pd.Series([bad_fips]))
 
-    # P2-2: empty verifier-machines.csv cleans without KeyError or FutureWarning.
+    # Empty verifier-machines.csv cleans without KeyError or FutureWarning.
     empty_machines = tmp_path / "empty_machines.zip"
     empty_machines.write_bytes(_make_verifier_zip_bytes(machine_rows=[]))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", FutureWarning)
         df_empty = clean_verifier_zip(empty_machines, year=2024)
-    assert len(df_empty) == 12
+    assert len(df_empty) == 16
     assert (df_empty["verifier_machine_rows"] == 0).all()
     assert (~df_empty["verifier_has_paperless_dre"]).all()
     assert (~df_empty["verifier_has_standalone_paperless_dre"]).all()
@@ -969,68 +1125,116 @@ def test_clean_verifier_zip_guards_empty_machines_and_fips_validation(tmp_path: 
     assert not [w for w in caught if issubclass(w.category, FutureWarning)]
 
 
-def test_join_verifier_to_eavs_exact_wi_mcd_municipal_board_guard_and_ne(
+def test_join_verifier_to_eavs_nantucket_wi_stem_fallback_and_board_guard(
     tmp_path: Path,
 ) -> None:
+    """R2-1 m2 & R2-4: Nantucket alias, WI county+stem fallback, board guard, no dead 5-digit."""
     zip_path = tmp_path / "verifier_2024.zip"
     zip_path.write_bytes(_make_verifier_zip_bytes())
     vv = clean_verifier_zip(zip_path, year=2024)
 
     ts_df = pd.DataFrame(
         {
-            "Year": [2024] * 9 + [2022],
-            "State_Abbr": ["LA", "TX", "WI", "WI", "IL", "IL", "CT", "MA", "DC", "LA"],
+            "Year": [2024] * 12 + [2022],
+            "State_Abbr": [
+                "LA",
+                "MA",
+                "WI",
+                "WI",
+                "WI",
+                "WI",
+                "WI",
+                "WI",
+                "IL",
+                "IL",
+                "DC",
+                "TX",
+                "LA",
+            ],
             "FIPSCode": [
                 "2200100000",  # exact 10-digit
-                "48001",  # legacy 5-digit county fallback
+                "2501943790",  # MA Nantucket Town -> 2501900000 (ma_consolidated_county_alias)
                 "00275",  # WI 5-digit MCD match -> 5500100275
-                "99999",  # unmatched WI village
-                "17185",  # legacy 5-digit Danville City -> 1718563000
-                "17185",  # legacy 5-digit Wabash County -> 1718500000
-                "09001",  # legacy 5-digit CT town -> 0900108070 (Step 5)
-                "25019",  # legacy 5-digit MA Nantucket -> 2501900000 (Step 5, skips Step 4)
+                "31525",  # WI Greenville shifted MCD -> 5508731550 (wi_county_muni_name_fallback)
+                "44850",  # WI Town of Lisbon -> 5513344847 (wi_county_muni_name_fallback)
+                "99999",  # WI ambiguous stem "MADISON" in Dane County -> MUST stay unmatched!
+                "99998",  # WI multi-county -> MUST stay unmatched!
+                "31375",  # WI Greenleaf (absent from Verifier) -> unmatched
+                "17185",  # IL Danville City municipal board -> 1718563000
+                "1718500000",  # IL Wabash County exact 10-digit -> 1718500000
                 "1100100000",  # DC 10-digit alias -> 1100000000
+                "48001",  # 5-digit non-WI/non-board (dead legacy fallback removed -> unmatched)
                 "2200100000",  # 2022 excluded when year=2024
             ],
             "Jurisdiction_Name": [
                 "ACADIA PARISH",
-                "ANDERSON COUNTY",
+                "NANTUCKET TOWN",
                 "CITY OF ADAMS - ADAMS COUNTY",
-                "VILLAGE OF RIB MOUNTAIN - MARATHON COUNTY",
+                "VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY",
+                "TOWN OF LISBON - WAUKESHA COUNTY",
+                "VILLAGE OF MADISON - DANE COUNTY",
+                "VILLAGE OF GREENVILLE - MULTIPLE COUNTIES",
+                "VILLAGE OF GREENLEAF - BROWN COUNTY",
                 "DANVILLE CITY",
                 "WABASH COUNTY",
-                "BRIDGEPORT TOWN",
-                "NANTUCKET TOWN",
                 "DISTRICT OF COLUMBIA",
+                "ANDERSON COUNTY",
                 "ACADIA PARISH",
             ],
-            "turnout_tot": [25000, 22000, 900, 100, 11000, 5000, 40000, 7174, 320000, 20000],
+            "turnout_tot": [
+                25000,
+                7174,
+                900,
+                8366,
+                0,
+                500,
+                100,
+                325,
+                11000,
+                5000,
+                320000,
+                22000,
+                20000,
+            ],
         }
     )
 
-    # P2-2: works even when State_Abbr is absent from verifier_df.
+    # Works even when State_Abbr is absent from verifier_df.
     joined = join_verifier_to_eavs(vv.drop(columns=["State_Abbr"]), ts_df, year=2024)
-    assert len(joined) == 9
+    assert len(joined) == 12
     by_name = joined.set_index("Jurisdiction_Name")
 
     assert by_name.loc["ACADIA PARISH", "verifier_join_method"] == "exact_10_digit"
-    assert by_name.loc["ANDERSON COUNTY", "verifier_join_method"] == "legacy_county_5_digit"
+    assert by_name.loc["NANTUCKET TOWN", "fips_10_digit"] == "2501900000"
+    assert by_name.loc["NANTUCKET TOWN", "verifier_join_method"] == "ma_consolidated_county_alias"
     assert by_name.loc["CITY OF ADAMS - ADAMS COUNTY", "fips_10_digit"] == "5500100275"
     assert by_name.loc["CITY OF ADAMS - ADAMS COUNTY", "verifier_join_method"] == "wi_mcd_5_digit"
-    assert by_name.loc["VILLAGE OF RIB MOUNTAIN - MARATHON COUNTY", "verifier_join_method"] == (
-        "unmatched"
+    assert by_name.loc["VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY", "fips_10_digit"] == "5508731550"
+    assert (
+        by_name.loc["VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY", "verifier_join_method"]
+        == "wi_county_muni_name_fallback"
     )
+    assert by_name.loc["TOWN OF LISBON - WAUKESHA COUNTY", "fips_10_digit"] == "5513344847"
+    assert (
+        by_name.loc["TOWN OF LISBON - WAUKESHA COUNTY", "verifier_join_method"]
+        == "wi_county_muni_name_fallback"
+    )
+    # Ambiguous stem (Town + City of Madison in Dane County) & multi-county stay unmatched!
+    assert by_name.loc["VILLAGE OF MADISON - DANE COUNTY", "verifier_join_method"] == "unmatched"
+    assert pd.isna(by_name.loc["VILLAGE OF MADISON - DANE COUNTY", "fips_10_digit"])
+    assert (
+        by_name.loc["VILLAGE OF GREENVILLE - MULTIPLE COUNTIES", "verifier_join_method"]
+        == "unmatched"
+    )
+    assert by_name.loc["VILLAGE OF GREENLEAF - BROWN COUNTY", "verifier_join_method"] == "unmatched"
     assert by_name.loc["DANVILLE CITY", "fips_10_digit"] == "1718563000"
-    assert by_name.loc["DANVILLE CITY", "verifier_primary_manufacturer"] == "ES&S"
+    assert by_name.loc["DANVILLE CITY", "verifier_join_method"] == "municipal_board_place_fips"
     assert by_name.loc["WABASH COUNTY", "fips_10_digit"] == "1718500000"
-    assert by_name.loc["WABASH COUNTY", "verifier_primary_manufacturer"] == "Dominion"
-    assert by_name.loc["BRIDGEPORT TOWN", "verifier_join_method"] == "legacy_ne_town_fallback"
-    assert by_name.loc["NANTUCKET TOWN", "fips_10_digit"] == "2501900000"
-    assert by_name.loc["NANTUCKET TOWN", "verifier_join_method"] == "legacy_ne_town_fallback"
     assert by_name.loc["DISTRICT OF COLUMBIA", "fips_10_digit"] == "1100000000"
+    assert by_name.loc["ANDERSON COUNTY", "verifier_join_method"] == "unmatched"
 
-    # P1-3 regression: when Danville City's PLACE FIPS (1718563000) is absent from verifier_df
-    # and Wabash County (1718500000) IS present, Danville City MUST stay unmatched (no collision!).
+    # When Danville City's PLACE FIPS (1718563000) is absent from verifier_df and Wabash County
+    # (1718500000) IS present, Danville City MUST stay unmatched (no county collision).
     vv_no_danville = vv[vv["fips_10_digit"] != "1718563000"].copy()
     danville_and_wabash = ts_df[ts_df["Jurisdiction_Name"].isin(["DANVILLE CITY", "WABASH COUNTY"])]
     joined_guard = join_verifier_to_eavs(vv_no_danville, danville_and_wabash, year=2024).set_index(
@@ -1039,19 +1243,6 @@ def test_join_verifier_to_eavs_exact_wi_mcd_municipal_board_guard_and_ne(
     assert pd.isna(joined_guard.loc["DANVILLE CITY", "fips_10_digit"])
     assert joined_guard.loc["DANVILLE CITY", "verifier_join_method"] == "unmatched"
     assert joined_guard.loc["WABASH COUNTY", "fips_10_digit"] == "1718500000"
-
-    # P2-2 regression: an unmatched legacy 5-digit MA town in county 25019 does NOT hit Step 4.
-    ne_other = pd.DataFrame(
-        {
-            "Year": [2024],
-            "State_Abbr": ["MA"],
-            "FIPSCode": ["25019"],
-            "Jurisdiction_Name": ["NONEXISTENT VILLAGE"],
-        }
-    )
-    ne_joined = join_verifier_to_eavs(vv, ne_other, year=2024)
-    assert ne_joined.loc[0, "verifier_join_method"] == "unmatched"
-    assert pd.isna(ne_joined.loc[0, "fips_10_digit"])
 
 
 def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path: Path) -> None:
@@ -1068,10 +1259,10 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
                 "4800300000",  # TX Andrews: agree_no_paperless_dre
                 "4800100000",  # TX Anderson: verifier_only_paperless_dre (standalone)
                 "4819100000",  # TX Hall: eavs_only_paperless_dre
-                "4000100000",  # OK Adair: verifier_only_paperless_dre (hybrid eScan A/T)
+                "4000100000",  # OK Adair: agree_no_paperless_dre (hybrid eScan A/T)
                 "4105100000",  # OR Multnomah: EAVS=-99 -> eavs_missing
                 "00275",  # WI City of Adams: EAVS=NA -> eavs_missing
-                "99999",  # WI unmatched village -> verifier_unmatched
+                "31375",  # WI unmatched village -> verifier_unmatched
             ],
             "Jurisdiction_Name": [
                 "ACADIA PARISH",
@@ -1081,7 +1272,7 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
                 "ADAIR COUNTY",
                 "MULTNOMAH COUNTY",
                 "CITY OF ADAMS - ADAMS COUNTY",
-                "VILLAGE OF RIB MOUNTAIN - MARATHON COUNTY",
+                "VILLAGE OF GREENLEAF - BROWN COUNTY",
             ],
             "drenovvpat_use": [1, 0, 0, 1, 0, -99, pd.NA, 0],
         }
@@ -1092,7 +1283,6 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
 
     assert set(j_audit["dre_agreement_status"].tolist()) == set(DRE_AGREEMENT_STATUSES)
     by_j = j_audit.set_index("Jurisdiction_Name")
-    # OK Adair County (Hart eScan A/T hybrid) agrees on standalone DREs and is flagged hybrid-only.
     assert by_j.loc["ADAIR COUNTY", "dre_agreement_status"] == "agree_no_paperless_dre"
     assert bool(by_j.loc["ADAIR COUNTY", "hybrid_only_paperless_dre"]) is True
     assert bool(by_j.loc["ADAIR COUNTY", "verifier_has_hybrid_paperless_dre"]) is True
@@ -1100,10 +1290,8 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
     assert bool(by_j.loc["ACADIA PARISH", "verifier_has_standalone_paperless_dre"]) is True
     assert bool(by_j.loc["ACADIA PARISH", "hybrid_only_paperless_dre"]) is False
     assert bool(by_j.loc["ANDERSON COUNTY", "hybrid_only_paperless_dre"]) is False
-    # Unmatched row treats missing verifier booleans safely as False for hybrid_only_paperless_dre.
     assert (
-        bool(by_j.loc["VILLAGE OF RIB MOUNTAIN - MARATHON COUNTY", "hybrid_only_paperless_dre"])
-        is False
+        bool(by_j.loc["VILLAGE OF GREENLEAF - BROWN COUNTY", "hybrid_only_paperless_dre"]) is False
     )
 
     s_by_state = s_summary.set_index("State_Abbr")
@@ -1296,16 +1484,15 @@ def test_join_verifier_nh_ward_to_city_fallback_and_null_fips_guard(tmp_path: Pa
     assert pd.isna(joined.loc["CAMBRIDGE 00", "fips_10_digit"])
     assert joined.loc["FAKE VT WARD 01", "verifier_join_method"] == "unmatched"
 
-    # R1-3 WARNING #8: null fips_10_digit in verifier_df must fail closed before merge
-    # (preventing pandas NA == NA from stamping verifier rows onto unmatched EAVS rows).
+    # Null fips_10_digit in verifier_df must fail closed before merge.
     vv_with_null = vv.copy()
     vv_with_null.loc[vv_with_null.index[0], "fips_10_digit"] = pd.NA
     with pytest.raises(ValueError, match="null fips_10_digit"):
         join_verifier_to_eavs(vv_with_null, eavs_nh, year=2024)
 
 
-def test_audit_cli_writes_dre_audit_parquets_atomically(tmp_path: Path) -> None:
-    """verified_voting.audit.main() joins Verifier to EAVS and writes both audit parquets."""
+def test_audit_cli_writes_year_scoped_dre_audit_parquets_atomically(tmp_path: Path) -> None:
+    """verified_voting.audit.main() writes year-scoped DRE audit Parquets atomically."""
     zip_path = tmp_path / "verifier_2024.zip"
     zip_path.write_bytes(_make_verifier_zip_bytes())
     vv_path = tmp_path / "verified_voting_2024.parquet"
@@ -1342,8 +1529,9 @@ def test_audit_cli_writes_dre_audit_parquets_atomically(tmp_path: Path) -> None:
         ]
     )
 
-    j_path = out_dir / DRE_AUDIT_JURISDICTION_FILENAME
-    s_path = out_dir / DRE_AUDIT_STATE_FILENAME
+    j_path, s_path = dre_audit_paths(2024, out_dir=out_dir)
+    assert j_path == out_dir / "verified_voting_dre_audit_2024_jurisdiction.parquet"
+    assert s_path == out_dir / "verified_voting_dre_audit_2024_state.parquet"
     assert j_path.exists() and s_path.exists()
     assert not list(out_dir.glob("*.tmp"))
 
@@ -1363,23 +1551,48 @@ def test_audit_cli_writes_dre_audit_parquets_atomically(tmp_path: Path) -> None:
     assert int(s_df.loc["TX", "discrepancy_count"]) == 1
 
 
-def test_cli_entrypoints_delegate_cleanly_and_emit_zero_warnings(
+def test_config_paths_no_import_cycle_and_cli_zero_warnings(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    # Standardized paths & cleaned-up config surface.
+    assert vv_config.RAW_DATA_DIR == RAW_DATA_DIR
+    assert vv_config.CLEANED_DATA_DIR == CLEANED_DATA_DIR
+    assert vv_config.EXTERNAL_DATA_DIR == EXTERNAL_DATA_DIR
+    assert vv_config.ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
+    assert vv_config.VV_CLEANED_DIR == EXTERNAL_DATA_DIR / "verified_voting"
+    assert verifier_parquet_path(2024) == (
+        EXTERNAL_DATA_DIR / "verified_voting" / "verified_voting_2024.parquet"
+    )
+    assert dre_audit_paths(2024) == (
+        ENRICHED_DATA_DIR / "verified_voting_dre_audit_2024_jurisdiction.parquet",
+        ENRICHED_DATA_DIR / "verified_voting_dre_audit_2024_state.parquet",
+    )
+    for removed in ("PARQUET_KWARGS", "PROJ_ROOT", "DATA_DIR"):
+        assert not hasattr(vv_config, removed)
+
+    # R2-4: clean.py no longer imports audit.py (zero import cycle).
+    assert not hasattr(vv_clean_mod, "audit_paperless_dre")
+    assert not hasattr(vv_clean_mod, "DRE_AGREEMENT_STATUSES")
+
     dl_calls: list[tuple[int, Path | None, bool]] = []
 
     def fake_download(
         year: int = 2024,
         *,
         raw_dir: Path | None = None,
-        strict_zip_sha256: bool = False,
+        refresh: bool = False,
     ) -> Path:
-        dl_calls.append((year, raw_dir, strict_zip_sha256))
+        dl_calls.append((year, raw_dir, refresh))
         return tmp_path / "verifier_2024.zip"
 
     monkeypatch.setattr("verified_voting.download.download_verifier_snapshot", fake_download)
-    download_main(["--year", "2024", "--raw-dir", str(tmp_path), "--strict-zip-sha256"])
+    download_main(["--year", "2024", "--raw-dir", str(tmp_path), "--refresh"])
     assert dl_calls == [(2024, tmp_path, True)]
+
+    # --strict-zip-sha256 has been removed.
+    with pytest.raises(SystemExit) as exc_info:
+        download_main(["--strict-zip-sha256"])
+    assert exc_info.value.code != 0
 
     clean_calls: list[tuple[Path, int, Path]] = []
 
@@ -1401,6 +1614,7 @@ def test_cli_entrypoints_delegate_cleanly_and_emit_zero_warnings(
             check=False,
         )
         assert res.returncode == 0, f"{mod} --help failed: {res.stderr}"
+        assert res.stderr == ""
 
 
 @pytest.mark.network
@@ -1409,14 +1623,19 @@ def test_live_verifier_2024_download_and_real_eavs_audit(tmp_path: Path) -> None
     zip_path = download_verifier_snapshot(year=2024, raw_dir=tmp_path / "raw")
     assert zip_path.exists()
     assert zip_path.stat().st_size > 200_000
+    rpath = receipt_path_for(zip_path)
+    assert rpath.is_file()
+    receipt = json.loads(rpath.read_text(encoding="utf-8"))
+    assert receipt["year"] == 2024
+    assert receipt["size_bytes"] == zip_path.stat().st_size
 
     out_pq = tmp_path / "verified_voting_2024.parquet"
     vv = clean_verifier_zip(zip_path, year=2024, out_path=out_pq)
-    assert len(vv) == 6373
+    assert len(vv) >= 6300
     assert vv["fips_10_digit"].is_unique
     assert out_pq.exists()
 
-    # P1-2: verify standalone (LA 64, TX 17) vs hybrid (OK 77 Hart eScan A/T) split.
+    # Verify standalone (LA 64, TX 17) vs hybrid (OK 77 Hart eScan A/T) split.
     assert vv[vv["verifier_has_paperless_dre"]].groupby("State_Abbr").size().to_dict() == {
         "LA": 64,
         "OK": 77,
@@ -1437,44 +1656,33 @@ def test_live_verifier_2024_download_and_real_eavs_audit(tmp_path: Path) -> None
     ts = pd.read_parquet(ts_path)
     joined = join_verifier_to_eavs(vv, ts, year=2024)
 
-    turnout_pos = pd.to_numeric(joined["turnout_tot"], errors="coerce").where(lambda s: s > 0)
-    matched = joined["verifier_matched"].fillna(False)
-    national_turnout_share = float(turnout_pos[matched].sum() / turnout_pos.sum())
-    assert national_turnout_share >= 0.99, (
-        f"National turnout join < 99%: {national_turnout_share:.4%}"
+    # 50-state+DC turnout match exceeds 99.99% with Nantucket MA + 7 WI villages recovered!
+    sub50 = joined[~joined["State_Abbr"].isin(TERRITORY_ABBRS)]
+    turnout_50 = pd.to_numeric(sub50["turnout_tot"], errors="coerce").where(lambda s: s > 0)
+    matched_50 = sub50["verifier_matched"].fillna(False)
+    national_50_share = float(turnout_50[matched_50].sum() / turnout_50.sum())
+    assert national_50_share >= 0.9999, (
+        f"50-state+DC turnout join < 99.99%: {national_50_share:.6%}"
     )
 
-    sub5 = joined[joined["State_Abbr"].isin(["DE", "PA", "TX", "LA", "WI"])]
-    t5 = pd.to_numeric(sub5["turnout_tot"], errors="coerce").where(lambda s: s > 0)
-    m5 = sub5["verifier_matched"].fillna(False)
-    five_state_turnout_share = float(t5[m5].sum() / t5.sum())
-    assert five_state_turnout_share >= 0.99, (
-        f"5-state turnout join < 99%: {five_state_turnout_share:.4%}"
-    )
+    nantucket = joined[(joined["State_Abbr"] == "MA") & (joined["FIPSCode"] == "2501943790")].iloc[
+        0
+    ]
+    assert nantucket["fips_10_digit"] == "2501900000"
+    assert nantucket["verifier_join_method"] == "ma_consolidated_county_alias"
+
+    wi_fb = joined[joined["verifier_join_method"] == "wi_county_muni_name_fallback"]
+    assert len(wi_fb) == 7
 
     j_audit, s_summary = audit_paperless_dre(joined)
     by_st = s_summary.set_index("State_Abbr")
     assert int(by_st.loc["LA", "agree_paperless_dre"]) == 64
-    assert int(by_st.loc["LA", "eavs_paperless_dre_count"]) == 64
-    assert int(by_st.loc["LA", "verifier_standalone_paperless_dre_count"]) == 64
-    assert int(by_st.loc["LA", "verifier_hybrid_paperless_dre_count"]) == 0
-    assert float(by_st.loc["LA", "eavs_positive_agreement_rate"]) == pytest.approx(1.0)
     assert int(by_st.loc["LA", "discrepancy_count"]) == 0
-
     assert int(by_st.loc["OK", "agree_no_paperless_dre"]) == 77
-    assert int(by_st.loc["OK", "verifier_standalone_paperless_dre_count"]) == 0
     assert int(by_st.loc["OK", "verifier_hybrid_paperless_dre_count"]) == 77
     assert int(by_st.loc["OK", "discrepancy_count"]) == 0
-    assert float(by_st.loc["OK", "overall_agreement_rate"]) == pytest.approx(1.0)
-
     assert int(by_st.loc["TX", "agree_paperless_dre"]) == 13
-    assert int(by_st.loc["TX", "eavs_paperless_dre_count"]) == 14
     assert int(by_st.loc["TX", "verifier_standalone_paperless_dre_count"]) == 17
-    assert int(by_st.loc["TX", "verifier_hybrid_paperless_dre_count"]) == 0
-    assert int(by_st.loc["TX", "verifier_only_paperless_dre"]) == 4
-    assert int(by_st.loc["TX", "eavs_only_paperless_dre"]) == 1
-    assert float(by_st.loc["TX", "eavs_positive_agreement_rate"]) == pytest.approx(13 / 14)
-    assert float(by_st.loc["TX", "overall_agreement_rate"]) == pytest.approx(249 / 254)
     assert len(j_audit) == len(joined)
 
     # Verify NH ward-to-city fallback recovers all 73 NH city wards (>99.9% NH turnout).

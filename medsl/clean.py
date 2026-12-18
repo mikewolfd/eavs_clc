@@ -18,9 +18,10 @@ Guards empirically verified MEDSL data-quality and geography traps:
   logging.
 
 Interpretive guardrails for downstream analysis:
-- Large positive or negative ``residual_vote_rate`` outliers (e.g., Potter County SD,
-  certain MO counties) diagnose EAVS ``F1a`` (``turnout_tot``) reporting discrepancies
-  versus certified presidential canvass totals rather than true voter undervotes/overvotes.
+- Large positive or negative ``residual_vote_rate`` outliers (flagged non-destructively via
+  ``residual_vote_outlier_flag`` when ``abs(residual_vote_rate) > 0.05``, e.g., MO, SD, VA)
+  diagnose EAVS ``F1a`` (``turnout_tot``) reporting discrepancies versus certified presidential
+  canvass totals rather than true voter undervotes/overvotes.
 - Non-provisional ``-88`` states (``ID, ME, MN, ND, NH``) lack provisional ballots by
   statute and intentionally emit ``NA`` for ``total_ballots_rejected`` and
   ``rejection_to_margin_ratio`` (``both_rejection_modes_reported == False``); use
@@ -39,18 +40,19 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.fips import TERRITORY_ABBRS, normalize_fips_scalar, normalize_fips_series
-from eavs.geo_bridge import GEO_BRIDGE_PATH, align_eavs_geo_bridge
+from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import apply_arrow_schema, nonneg_float, write_parquet_atomic
 from medsl.config import (
+    CLEANED_DATA_DIR,
     EAVS_MEDSL_PARQUET_PATH,
     MEDSL_CLEANED_PARQUET_PATH,
     MEDSL_RAW_DIR,
-    PROJ_CLEANED_DATA_DIR,
 )
 from medsl.download import MANIFEST_PATH, load_manifest
 
 NON_CANDIDATE_LABELS = frozenset({"TOTAL VOTES CAST", "UNDERVOTES", "OVERVOTES", "SPOILED"})
 DEFAULT_JOIN_YEARS: tuple[int, ...] = (2020, 2024)
+RESIDUAL_VOTE_OUTLIER_THRESHOLD: float = 0.05
 
 _AGGREGATE_CANDIDATE_BUCKETS = frozenset({"OTHER"})
 _MO_KC_RAW_CODES = frozenset({"2938000", "36000", "29380"})
@@ -66,6 +68,7 @@ _STATEWIDE_ROLLUP_FIPS = {"AK": "02000", "VT": "50000", "WI": "55000"}
 _STATEWIDE_ROLLUP_NAMES = {"AK": "ALASKA", "VT": "VERMONT", "WI": "WISCONSIN"}
 _EAVS_ID_COLS = ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
 _EAVS_SUM_COLS = ("turnout_tot", "regist_tot", "mail_ret", "mail_rej_tot", "prov_rej", "prov_tot")
+_TURNOUT_ACTIVITY_COLS = ("regist_tot", "mail_ret", "mail_rej_tot", "prov_tot", "prov_rej")
 _MEDSL_RAW_COLS = tuple(
     "year state_po county_name county_fips candidate party candidatevotes totalvotes mode".split()
 )
@@ -98,6 +101,7 @@ _JOIN_SCHEMA: pa.Schema = pa.schema(
         ("residual_vote_count", pa.float64()),
         ("residual_vote_rate", pa.float64()),
         ("negative_residual_flag", pa.bool_()),
+        ("residual_vote_outlier_flag", pa.bool_()),
         ("total_ballots_rejected", pa.float64()),
         ("known_ballots_rejected", pa.float64()),
         ("both_rejection_modes_reported", pa.bool_()),
@@ -343,6 +347,13 @@ def join_medsl_to_eavs(
     """Roll EAVS to MEDSL grain, join returns, and compute residual & materiality metrics.
 
     Active-constituent completeness gate on multi-jurisdiction rollups:
+    - County-level ``turnout_tot`` (and dependent ``residual_vote_count`` /
+      ``residual_vote_rate``) requires every constituent jurisdiction reporting positive voter
+      or ballot activity (``regist_tot > 0``, ``mail_ret > 0``, ``mail_rej_tot > 0``,
+      ``prov_tot > 0``, or ``prov_rej > 0``) to report non-null ``turnout_tot`` before emitting
+      a county sum (e.g., suppresses partial Cook County IL 2008 when Chicago City omits
+      ``turnout_tot`` while preserving Maine counties whose ``-88`` consolidated townships have
+      all counts null because their votes are reported under sibling municipalities).
     - County-level ``mail_rej_tot`` and ``prov_rej`` require every constituent jurisdiction
       with ``turnout_tot > 0`` to have a non-null count before emitting a county sum (e.g.,
       suppresses partial Knox County IL 2024 ``mail_rej_tot`` when Galesburg City is null,
@@ -352,9 +363,10 @@ def join_medsl_to_eavs(
       statute; their ``prov_rej`` is ``NA``, ``both_rejection_modes_reported`` is ``False``,
       and ``total_ballots_rejected`` / ``rejection_to_margin_ratio`` are intentionally ``NA``,
       while their reported mail rejections remain available in ``known_ballots_rejected``.
-    - Large positive or negative ``residual_vote_rate`` outliers (e.g., Potter County SD,
-      certain MO counties) diagnose EAVS ``F1a`` (``turnout_tot``) vs. certified canvass
-      discrepancies rather than true voter undervotes or overvotes.
+    - Large positive or negative ``residual_vote_rate`` outliers (flagged non-destructively via
+      ``residual_vote_outlier_flag`` when ``abs(residual_vote_rate) > 0.05``, e.g., MO, SD, VA)
+      diagnose EAVS ``F1a`` (``turnout_tot``) vs. certified canvass discrepancies rather than
+      true voter undervotes or overvotes.
     """
     _require_cols(ts_df, _EAVS_ID_COLS, "ts_df")
     _require_cols(medsl_df, ("year", "state_po", "medsl_join_fips"), "medsl_df")
@@ -385,6 +397,12 @@ def join_medsl_to_eavs(
         return apply_arrow_schema(pd.DataFrame(), _JOIN_SCHEMA)
 
     is_active = (mapped_ts["turnout_tot"].notna() & (mapped_ts["turnout_tot"] > 0.0)).fillna(False)
+    has_other_activity = pd.Series(False, index=mapped_ts.index, dtype=bool)
+    for act_col in _TURNOUT_ACTIVITY_COLS:
+        has_other_activity |= (mapped_ts[act_col].notna() & (mapped_ts[act_col] > 0.0)).fillna(
+            False
+        )
+    mapped_ts["_inc_turnout"] = (has_other_activity & mapped_ts["turnout_tot"].isna()).astype(bool)
     mapped_ts["_inc_mail"] = (is_active & mapped_ts["mail_rej_tot"].isna()).astype(bool)
     mapped_ts["_inc_prov"] = (is_active & mapped_ts["prov_rej"].isna()).astype(bool)
 
@@ -394,11 +412,13 @@ def join_medsl_to_eavs(
         .agg(
             **{col: (col, lambda s: s.sum(min_count=1)) for col in _EAVS_SUM_COLS},
             eavs_jurisdiction_count=("Jurisdiction_Name", "size"),
+            _inc_turnout=("_inc_turnout", "any"),
             _inc_mail=("_inc_mail", "any"),
             _inc_prov=("_inc_prov", "any"),
         )
         .reset_index()
     )
+    eavs_agg["turnout_tot"] = eavs_agg["turnout_tot"].where(~eavs_agg.pop("_inc_turnout"))
     eavs_agg["mail_rej_tot"] = eavs_agg["mail_rej_tot"].where(~eavs_agg.pop("_inc_mail"))
     eavs_agg["prov_rej"] = eavs_agg["prov_rej"].where(~eavs_agg.pop("_inc_prov"))
 
@@ -438,6 +458,11 @@ def join_medsl_to_eavs(
             residual_vote_count=resid_cnt,
             residual_vote_rate=resid_rate,
             negative_residual_flag=np.where(resid_ok, resid_cnt < 0.0, False).astype(bool),
+            residual_vote_outlier_flag=np.where(
+                ~np.isnan(resid_rate),
+                np.abs(resid_rate) > RESIDUAL_VOTE_OUTLIER_THRESHOLD,
+                False,
+            ).astype(bool),
             total_ballots_rejected=total_rej,
             known_ballots_rejected=known_rej,
             both_rejection_modes_reported=both_rej,
@@ -489,7 +514,7 @@ def summarize_eavs_medsl_coverage(
     return pd.DataFrame(rows)
 
 
-def main(
+def run_medsl_clean(
     *,
     raw_path: Path | None = None,
     ts_path: Path | None = None,
@@ -500,11 +525,15 @@ def main(
 ) -> pd.DataFrame:
     """Clean MEDSL returns, join to EAVS timeseries + geo bridge, and write enriched Parquet."""
     medsl_df = clean_medsl_countypres(raw_path=raw_path, years=years, out_path=medsl_out_path)
-    ts_df = pd.read_parquet(
-        Path(ts_path) if ts_path is not None else PROJ_CLEANED_DATA_DIR / "timeseries.parquet"
+    resolved_ts_path = (
+        Path(ts_path) if ts_path is not None else CLEANED_DATA_DIR / "timeseries.parquet"
     )
-    bridge_path = Path(geo_bridge_path) if geo_bridge_path is not None else GEO_BRIDGE_PATH
-    bridge_df = pd.read_parquet(bridge_path) if bridge_path.exists() else None
+    ts_df = pd.read_parquet(resolved_ts_path)
+    bridge_df = load_or_build_geo_bridge(
+        ts_df,
+        ts_path=resolved_ts_path,
+        geo_bridge_path=geo_bridge_path,
+    )
     joined = join_medsl_to_eavs(medsl_df, ts_df, bridge_df, years=years, out_path=out_path)
     coverage = summarize_eavs_medsl_coverage(joined, ts_df, years=years)
     for row in coverage.itertuples(index=False):
@@ -519,21 +548,55 @@ def main(
     return joined
 
 
-def _cli(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Clean MIT MEDSL returns and join to EAVS.")
-    for flag, default in (
-        ("--raw-path", None),
-        ("--ts-path", None),
-        ("--geo-bridge-path", None),
-        ("--out-path", EAVS_MEDSL_PARQUET_PATH),
-    ):
-        parser.add_argument(flag, type=Path, default=default)
-    parser.add_argument("--years", type=int, nargs="+", default=list(DEFAULT_JOIN_YEARS))
+    parser.add_argument(
+        "--raw-path",
+        type=Path,
+        default=None,
+        help="Optional override for raw MEDSL countypres TSV path.",
+    )
+    parser.add_argument(
+        "--ts-path",
+        type=Path,
+        default=None,
+        help="Input EAVS timeseries Parquet path (defaults to data/cleaned/timeseries.parquet).",
+    )
+    parser.add_argument(
+        "--geo-bridge-path",
+        type=Path,
+        default=None,
+        help="Optional EAVS geo bridge Parquet path (loads sibling or auto-builds if omitted).",
+    )
+    parser.add_argument(
+        "--medsl-out-path",
+        type=Path,
+        default=MEDSL_CLEANED_PARQUET_PATH,
+        help="Output path for cleaned MEDSL county Parquet.",
+    )
+    parser.add_argument(
+        "--out-path",
+        type=Path,
+        default=EAVS_MEDSL_PARQUET_PATH,
+        help="Output path for joined EAVS-MEDSL presidential Parquet.",
+    )
+    parser.add_argument(
+        "--years",
+        type=int,
+        nargs="+",
+        default=list(DEFAULT_JOIN_YEARS),
+        help="Presidential election years to join (default: 2020 2024).",
+    )
     args = parser.parse_args(argv)
-    kwargs = vars(args)
-    kwargs["years"] = tuple(kwargs["years"])
-    main(**kwargs)
+    run_medsl_clean(
+        raw_path=args.raw_path,
+        ts_path=args.ts_path,
+        geo_bridge_path=args.geo_bridge_path,
+        medsl_out_path=args.medsl_out_path,
+        out_path=args.out_path,
+        years=tuple(args.years),
+    )
 
 
 if __name__ == "__main__":
-    _cli()
+    main()

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
 
 import pandas as pd
 import pyarrow.parquet as pq
@@ -10,10 +12,8 @@ import pytest
 
 from eavs.config import (
     CLEANED_DATA_DIR,
-    DATA_DIR,
     ENRICHED_DATA_DIR,
     EXTERNAL_DATA_DIR,
-    PROJ_ROOT,
 )
 from eavs.geo_bridge import build_geo_bridge
 from usda_ers import config as ers_config
@@ -25,10 +25,12 @@ from usda_ers.clean import (
     clean_uic_2024,
     combine_ers_datasets,
     find_file,
+    get_manifest_version,
     merge_ERS_to_EAVS,
+    run_ers_clean,
 )
 from usda_ers.clean import (
-    main as run_ers_main,
+    main as ers_cli_main,
 )
 
 
@@ -89,29 +91,31 @@ def _write_ersct_xlsx(path: Path) -> Path:
     df = pd.DataFrame(
         {
             # Stored as ints in Excel: 4-digit leading-zero FIPS + CT legacy & Planning Region.
-            "FIPStxt": [1001, 2063, 9001, 9110, 17183],
-            "State": ["AL", "AK", "CT", "CT", "IL"],
+            # Includes Metro2023 = 99 sentinel row to verify R2-3 Finding 2 masking.
+            "FIPStxt": [1001, 2063, 9001, 9110, 17183, 60030],
+            "State": ["AL", "AK", "CT", "CT", "IL", "AS"],
             "County_Name": [
                 "Autauga County",
                 "Chugach Census Area",
                 "Fairfield County",
                 "Capitol Planning Region",
                 "Vermilion County",
+                "Rose Island",
             ],
-            "Metro2023": [1, 0, 1, 1, 0],
-            "High_Farming_2025": [0, 0, 0, 99, 1],
-            "High_Mining_2025": [0, 0, 0, 99, 0],
-            "High_Manufacturing_2025": [0, 0, 0, 99, 1],
-            "High_Government_2025": [0, 1, 0, 99, 0],
-            "High_Recreation_2025": [0, 0, 0, 99, 0],
-            "Nonspecialized_2025": [1, 0, 1, 99, 0],
-            "Industry_Dependence_2025": [0, 4, 0, 99, 3],
-            "Low_PostSecondary_Ed_2025": [0, 0, 0, 99, 1],
-            "Low_Employment_2025": [0, 0, 0, 99, 0],
-            "Population_Loss_2025": [0, 0, 0, 99, 1],
-            "Housing_Stress_2025": [0, 0, 1, 99, 0],
-            "Retirement_Destination_2025": [0, 0, 0, 99, 0],
-            "Persistent_Poverty_1721": [0, -1, 0, 99, 0],
+            "Metro2023": [1, 0, 1, 1, 0, 99],
+            "High_Farming_2025": [0, 0, 0, 99, 1, 99],
+            "High_Mining_2025": [0, 0, 0, 99, 0, 99],
+            "High_Manufacturing_2025": [0, 0, 0, 99, 1, 99],
+            "High_Government_2025": [0, 1, 0, 99, 0, 99],
+            "High_Recreation_2025": [0, 0, 0, 99, 0, 99],
+            "Nonspecialized_2025": [1, 0, 1, 99, 0, 99],
+            "Industry_Dependence_2025": [0, 4, 0, 99, 3, 99],
+            "Low_PostSecondary_Ed_2025": [0, 0, 99, 0, 1, 99],
+            "Low_Employment_2025": [0, 0, 99, 0, 0, 99],
+            "Population_Loss_2025": [0, 99, 0, 99, 1, 99],
+            "Housing_Stress_2025": [0, 0, 99, 1, 0, 99],
+            "Retirement_Destination_2025": [0, 0, 0, 99, 0, 99],
+            "Persistent_Poverty_1721": [0, -1, 0, 99, 0, 99],
         }
     )
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -127,18 +131,21 @@ def test_clean_ersct_2025_pads_int_fips_preserves_ct_dual_coding_and_cleans_sent
     tmp_path: Path,
 ) -> None:
     ersct = clean_ersct_2025(_write_ersct_xlsx(tmp_path / "ersct2025.xlsx"))
-    assert len(ersct) == 5
-    assert ersct["county_fips"].tolist() == ["01001", "02063", "09001", "09110", "17183"]
-    assert ersct["ers_fips_code"].tolist() == ["01001", "02063", "09001", "09110", "17183"]
+    assert len(ersct) == 6
+    assert ersct["county_fips"].tolist() == ["01001", "02063", "09001", "09110", "17183", "60030"]
+    assert ersct["ers_fips_code"].tolist() == ["01001", "02063", "09001", "09110", "17183", "60030"]
 
     by_fips = ersct.set_index("county_fips")
     # Both CT legacy county (09001) and Planning Region (09110) are preserved cleanly.
     assert by_fips.loc["09001", "metro_2023"] == 1
-    assert by_fips.loc["09001", "housing_stress_2025"] == 1
+    assert pd.isna(by_fips.loc["09001", "housing_stress_2025"])
     assert by_fips.loc["09110", "metro_2023"] == 1
-    # Documented ERSCT sentinels (99 = not available, -1 = not determined) become NA.
+    assert by_fips.loc["09110", "housing_stress_2025"] == 1
+    # Documented ERSCT sentinels (99 = not available incl. Metro2023, -1 = not determined) -> NA.
+    assert pd.isna(by_fips.loc["60030", "metro_2023"])
     assert pd.isna(by_fips.loc["09110", "industry_dependence_2025"])
     assert pd.isna(by_fips.loc["09110", "persistent_poverty_1721"])
+    assert pd.isna(by_fips.loc["02063", "population_loss_2025"])
     assert pd.isna(by_fips.loc["02063", "persistent_poverty_1721"])
     assert by_fips.loc["17183", "industry_dependence_2025"] == 3
 
@@ -161,6 +168,7 @@ def test_combine_ers_datasets_outer_joins_on_county_fips_without_dropping_partia
     # Partial-match territory (60030) and CT Planning Region (09110) survive without dropna.
     assert pd.isna(combined.loc["60030", "rural_urban_continuum_code_2023"])
     assert pd.isna(combined.loc["60030", "is_in_metro_2023"])
+    assert pd.isna(combined.loc["60030", "metro_2023"])
     assert bool(combined.loc["01001", "is_in_metro_2023"]) is True
     assert bool(combined.loc["17183", "is_in_metro_2023"]) is False
     assert combined.loc["09110", "rural_urban_continuum_code_2023"] == 1
@@ -169,11 +177,15 @@ def test_combine_ers_datasets_outer_joins_on_county_fips_without_dropping_partia
     assert combined.loc["09001", "jurisdiction_name"] == "FAIRFIELD COUNTY"
 
 
-def test_usda_ers_main_joins_timeseries_parquet_preserving_all_rows(tmp_path: Path) -> None:
+def test_usda_ers_clean_joins_timeseries_parquet_preserving_all_rows(tmp_path: Path) -> None:
     raw_dir = tmp_path / "ers_raw"
-    _write_rucc_xlsx(raw_dir / "RUCC" / "2023" / "2024-01-22" / "rucc2023.xlsx")
-    _write_uic_xlsx(raw_dir / "UIC" / "2024" / "2024-12-13" / "uic2024.xlsx")
-    _write_ersct_xlsx(raw_dir / "ERSCT" / "2025" / "2025-04-11" / "ersct2025.xlsx")
+    _write_rucc_xlsx(
+        raw_dir / "RUCC" / "2023" / get_manifest_version("RUCC", 2023) / "rucc2023.xlsx"
+    )
+    _write_uic_xlsx(raw_dir / "UIC" / "2024" / get_manifest_version("UIC", 2024) / "uic2024.xlsx")
+    _write_ersct_xlsx(
+        raw_dir / "ERSCT" / "2025" / get_manifest_version("ERSCT", 2025) / "ersct2025.xlsx"
+    )
 
     eavs_path = tmp_path / "cleaned" / "timeseries.parquet"
     eavs_path.parent.mkdir(parents=True)
@@ -188,15 +200,15 @@ def test_usda_ers_main_joins_timeseries_parquet_preserving_all_rows(tmp_path: Pa
     )
     eavs_df.to_parquet(eavs_path, index=False)
 
-    enriched = run_ers_main(
+    out_pq = tmp_path / "enriched" / "enr_eavs.parquet"
+    enriched = run_ers_clean(
         raw_data_dir=raw_dir,
         proc_data_dir=tmp_path / "ers_proc",
-        eavs_path=eavs_path,
-        out_dir=tmp_path / "enriched",
+        timeseries_path=eavs_path,
+        out_path=out_pq,
     )
 
     assert len(enriched) == 4
-    out_pq = tmp_path / "enriched" / "enr_eavs.parquet"
     assert out_pq.exists()
     # Parquet-first policy: no unsolicited legacy CSV duplicates emitted.
     assert list((tmp_path / "ers_proc").rglob("*.csv")) == []
@@ -245,10 +257,10 @@ def test_merge_ers_to_eavs_handles_both_county_fips_and_ers_fips_code() -> None:
     assert pd.isna(merged.loc["ABBOTSFORD", "metro_2023"])
 
 
-def test_ct_ersct_2025_dual_vintage_coalescing_and_historical_county_fallback(
+def test_ct_ersct_2025_dual_vintage_coalescing_auto_bridge_and_pre_2020_masking(
     tmp_path: Path,
 ) -> None:
-    """CT towns coalesce Planning-Region (2022) + legacy-county (2020) ERSCT 2025 columns."""
+    """CT towns coalesce Planning-Region (2022) + legacy (2020) even without a bridge file."""
     # Mirrors real ERSCT 2025 split:
     # - Planning Regions (09120, 09110): metro_2023 + 3 ACS cols populated, 10 legacy cols = 99
     # - Legacy Counties (09001, 09003): metro_2023 + 10 legacy cols populated, 3 ACS cols = 99
@@ -302,72 +314,87 @@ def test_ct_ersct_2025_dual_vintage_coalescing_and_historical_county_fallback(
         }
     )
     bridge = build_geo_bridge(eavs, out_path=None)
+    all_14_ersct_cols = ("metro_2023", *ERSCT_2025_TYPOLOGY_COLS)
 
-    # Slice test (non-RangeIndex input) to guard index alignment during secondary coalescing.
-    merged = merge_ERS_to_EAVS(ersct, eavs.iloc[::-1], geo_bridge_df=bridge).set_index(
+    # 1. Default mask_pre_2020=True + geo_bridge_df=None auto-builds the bridge in memory!
+    #    CT 2024 towns coalesce all 14 ERSCT columns; pre-2020 rows stay preserved with NA ERS cols.
+    merged_default = merge_ERS_to_EAVS(ersct, eavs.iloc[::-1], geo_bridge_df=None).set_index(
         "Jurisdiction_Name"
     )
-
-    all_14_ersct_cols = ("metro_2023", *ERSCT_2025_TYPOLOGY_COLS)
+    assert len(merged_default) == 5
     for town, expected_2020, expected_2022 in (
         ("BRIDGEPORT TOWN", "09001", "09120"),
         ("HARTFORD TOWN", "09003", "09110"),
     ):
-        assert merged.loc[town, "county_fips_2020"] == expected_2020
-        assert merged.loc[town, "county_fips_2022"] == expected_2022
-        assert bool(merged.loc[town, "ers_vintage_applicable"]) is True
+        assert merged_default.loc[town, "county_fips_2020"] == expected_2020
+        assert merged_default.loc[town, "county_fips_2022"] == expected_2022
+        assert bool(merged_default.loc[town, "ers_vintage_applicable"]) is True
         for col in all_14_ersct_cols:
-            assert pd.notna(merged.loc[town, col]), f"{town} missing coalesced ERSCT col {col}"
+            assert pd.notna(merged_default.loc[town, col]), f"{town} missing coalesced col {col}"
 
-    # Bridgeport gets Planning Region (09120) ACS indicators AND legacy Fairfield (09001) cols.
-    assert merged.loc["BRIDGEPORT TOWN", "low_postsecondary_ed_2025"] == 1
-    assert merged.loc["BRIDGEPORT TOWN", "low_employment_2025"] == 1
-    assert merged.loc["BRIDGEPORT TOWN", "housing_stress_2025"] == 1
-    assert merged.loc["BRIDGEPORT TOWN", "nonspecialized_2025"] == 1
-    assert merged.loc["BRIDGEPORT TOWN", "persistent_poverty_1721"] == 0
+    assert merged_default.loc["BRIDGEPORT TOWN", "low_postsecondary_ed_2025"] == 1
+    assert merged_default.loc["BRIDGEPORT TOWN", "low_employment_2025"] == 1
+    assert merged_default.loc["BRIDGEPORT TOWN", "housing_stress_2025"] == 1
+    assert merged_default.loc["BRIDGEPORT TOWN", "nonspecialized_2025"] == 1
+    assert merged_default.loc["BRIDGEPORT TOWN", "persistent_poverty_1721"] == 0
 
-    # 2006 CT county row (county_fips_2022 = NA, county_fips_2020 = 09001) coalesces legacy cols.
-    assert pd.isna(merged.loc["FAIRFIELD COUNTY", "county_fips_2022"])
-    assert merged.loc["FAIRFIELD COUNTY", "county_fips_2020"] == "09001"
-    assert merged.loc["FAIRFIELD COUNTY", "nonspecialized_2025"] == 1
-    assert bool(merged.loc["FAIRFIELD COUNTY", "ers_vintage_applicable"]) is False
+    for pre2020_name in ("FAIRFIELD COUNTY", "SHANNON COUNTY", "BEDFORD CITY"):
+        assert bool(merged_default.loc[pre2020_name, "ers_vintage_applicable"]) is False
+        for col in all_14_ersct_cols:
+            assert pd.isna(merged_default.loc[pre2020_name, col]), (
+                f"Expected pre-2020 row {pre2020_name} col {col} masked to NA by default"
+            )
 
-    # 2004 SD Shannon (46113 -> 46102) matches modern Oglala Lakota via county_fips_2022.
-    assert merged.loc["SHANNON COUNTY", "county_fips_2022"] == "46102"
-    assert merged.loc["SHANNON COUNTY", "industry_dependence_2025"] == 4
-    assert bool(merged.loc["SHANNON COUNTY", "ers_vintage_applicable"]) is False
+    # 2. Opt-in mask_pre_2020=False retains historical dual-vintage coalesced values.
+    merged_unmasked = merge_ERS_to_EAVS(
+        ersct, eavs.iloc[::-1], geo_bridge_df=bridge, mask_pre_2020=False
+    ).set_index("Jurisdiction_Name")
+    assert pd.isna(merged_unmasked.loc["FAIRFIELD COUNTY", "county_fips_2022"])
+    assert merged_unmasked.loc["FAIRFIELD COUNTY", "county_fips_2020"] == "09001"
+    assert merged_unmasked.loc["FAIRFIELD COUNTY", "nonspecialized_2025"] == 1
+    assert bool(merged_unmasked.loc["FAIRFIELD COUNTY", "ers_vintage_applicable"]) is False
+
+    assert merged_unmasked.loc["SHANNON COUNTY", "county_fips_2022"] == "46102"
+    assert merged_unmasked.loc["SHANNON COUNTY", "industry_dependence_2025"] == 4
+    assert bool(merged_unmasked.loc["SHANNON COUNTY", "ers_vintage_applicable"]) is False
 
     # 2008 VA Bedford City (51515 -> 51019): keeps primary 51019, coalesces <NA> from 51515.
-    assert merged.loc["BEDFORD CITY", "metro_2023"] == 1  # from primary 51019 (NOT 0 from 51515)
-    assert merged.loc["BEDFORD CITY", "retirement_destination_2025"] == 1  # from primary 51019
-    assert merged.loc["BEDFORD CITY", "persistent_poverty_1721"] == 1  # coalesced from 51515
+    assert merged_unmasked.loc["BEDFORD CITY", "metro_2023"] == 1
+    assert merged_unmasked.loc["BEDFORD CITY", "retirement_destination_2025"] == 1
+    assert merged_unmasked.loc["BEDFORD CITY", "persistent_poverty_1721"] == 1
 
-    # Verify main() auto-discovers sibling eavs_geo_bridge.parquet next to eavs_path.
+    # 3. run_ers_clean auto-builds geo bridge when NO sibling eavs_geo_bridge.parquet exists!
     raw_dir = tmp_path / "main_raw"
-    _write_rucc_xlsx(raw_dir / "RUCC" / "2023" / "2024-01-22" / "rucc2023.xlsx")
-    _write_uic_xlsx(raw_dir / "UIC" / "2024" / "2024-12-13" / "uic2024.xlsx")
-    ersct_main_path = raw_dir / "ERSCT" / "2025" / "2025-04-11" / "ersct2025.xlsx"
+    _write_rucc_xlsx(
+        raw_dir / "RUCC" / "2023" / get_manifest_version("RUCC", 2023) / "rucc2023.xlsx"
+    )
+    _write_uic_xlsx(raw_dir / "UIC" / "2024" / get_manifest_version("UIC", 2024) / "uic2024.xlsx")
+    ersct_main_path = (
+        raw_dir / "ERSCT" / "2025" / get_manifest_version("ERSCT", 2025) / "ersct2025.xlsx"
+    )
     ersct_main_path.parent.mkdir(parents=True, exist_ok=True)
     with pd.ExcelWriter(ersct_main_path, engine="openpyxl") as writer:
         ersct_df.to_excel(writer, sheet_name=ERSCT_2025_SHEET, index=False)
 
-    cleaned_dir = tmp_path / "cleaned_auto"
+    cleaned_dir = tmp_path / "cleaned_no_bridge"
     cleaned_dir.mkdir(parents=True)
     eavs_pq = cleaned_dir / "timeseries.parquet"
     eavs.to_parquet(eavs_pq, index=False)
-    bridge.to_parquet(cleaned_dir / "eavs_geo_bridge.parquet", index=False)
+    assert not (cleaned_dir / "eavs_geo_bridge.parquet").exists()
 
-    main_enr = run_ers_main(
+    main_out = tmp_path / "enr_auto" / "enr_eavs.parquet"
+    main_enr = run_ers_clean(
         raw_data_dir=raw_dir,
         proc_data_dir=tmp_path / "proc_auto",
-        eavs_path=eavs_pq,
-        out_dir=tmp_path / "enr_auto",
+        timeseries_path=eavs_pq,
+        out_path=main_out,
     ).set_index("Jurisdiction_Name")
     assert "turnout_tot" not in main_enr.columns
     assert main_enr.loc["HARTFORD TOWN", "county_fips_2020"] == "09003"
     assert main_enr.loc["HARTFORD TOWN", "county_fips_2022"] == "09110"
     for col in all_14_ersct_cols:
         assert pd.notna(main_enr.loc["HARTFORD TOWN", col])
+    assert pd.isna(main_enr.loc["SHANNON COUNTY", "industry_dependence_2025"])
 
 
 def test_merge_ers_passes_jurisdiction_name_for_wi_mcd_and_legacy_5digit_boards() -> None:
@@ -391,16 +418,21 @@ def test_merge_ers_passes_jurisdiction_name_for_wi_mcd_and_legacy_5digit_boards(
             "rural_urban_continuum_code_2023": [2, 4, 7],
         }
     )
-    merged = merge_ERS_to_EAVS(ers, eavs).set_index("Jurisdiction_Name")
-    assert merged.loc["CITY OF MADISON - DANE COUNTY", "county_fips"] == "55025"
-    assert merged.loc["CITY OF MADISON - DANE COUNTY", "rural_urban_continuum_code_2023"] == 2
-    assert pd.isna(merged.loc["CITY OF ABBOTSFORD - MULTIPLE COUNTIES", "county_fips"])
-    assert pd.isna(
-        merged.loc["CITY OF ABBOTSFORD - MULTIPLE COUNTIES", "rural_urban_continuum_code_2023"]
+    # Default masks 2012 ERS codes to NA while preserving derived county_fips.
+    merged_masked = merge_ERS_to_EAVS(ers, eavs).set_index("Jurisdiction_Name")
+    assert merged_masked.loc["CITY OF MADISON - DANE COUNTY", "county_fips"] == "55025"
+    assert (
+        merged_masked.loc["CITY OF MADISON - DANE COUNTY", "rural_urban_continuum_code_2023"] == 2
     )
-    assert merged.loc["DANVILLE CITY", "county_fips"] == "17183"
+    assert pd.isna(merged_masked.loc["CITY OF ABBOTSFORD - MULTIPLE COUNTIES", "county_fips"])
+    assert merged_masked.loc["DANVILLE CITY", "county_fips"] == "17183"
+    assert pd.isna(merged_masked.loc["DANVILLE CITY", "rural_urban_continuum_code_2023"])
+    assert merged_masked.loc["WABASH COUNTY", "county_fips"] == "17185"
+    assert pd.isna(merged_masked.loc["WABASH COUNTY", "rural_urban_continuum_code_2023"])
+
+    # Opt-in mask_pre_2020=False retains 2012 ERS codes.
+    merged = merge_ERS_to_EAVS(ers, eavs, mask_pre_2020=False).set_index("Jurisdiction_Name")
     assert merged.loc["DANVILLE CITY", "rural_urban_continuum_code_2023"] == 4
-    assert merged.loc["WABASH COUNTY", "county_fips"] == "17185"
     assert merged.loc["WABASH COUNTY", "rural_urban_continuum_code_2023"] == 7
 
     # Also verify lowercase column names (fips_code / state_abbr / jurisdiction_name / year).
@@ -412,9 +444,12 @@ def test_merge_ers_passes_jurisdiction_name_for_wi_mcd_and_legacy_5digit_boards(
             "Year": "year",
         }
     )
-    merged_lower = merge_ERS_to_EAVS(ers, eavs_lower).set_index("jurisdiction_name")
+    merged_lower = merge_ERS_to_EAVS(ers, eavs_lower, mask_pre_2020=False).set_index(
+        "jurisdiction_name"
+    )
     assert merged_lower.loc["CITY OF MADISON - DANE COUNTY", "county_fips"] == "55025"
     assert merged_lower.loc["DANVILLE CITY", "county_fips"] == "17183"
+    assert merged_lower.loc["DANVILLE CITY", "rural_urban_continuum_code_2023"] == 4
 
 
 def test_slim_default_vs_full_width_and_ers_vintage_applicable() -> None:
@@ -441,20 +476,36 @@ def test_slim_default_vs_full_width_and_ers_vintage_applicable() -> None:
         "FIPSCode",
         "Jurisdiction_Name",
         "county_fips",
+        "canonical_geo_id",
+        "county_fips_2020",
+        "county_fips_2022",
+        "geo_resolution",
         "ers_vintage_applicable",
         "rural_urban_continuum_code_2023",
     ]
     assert slim["ers_vintage_applicable"].iloc[:4].tolist() == [False, False, True, True]
     assert pd.isna(slim["ers_vintage_applicable"].iloc[4])
+    # Default mask_pre_2020=True masks Year < 2020 rows to NA while preserving Year >= 2020.
+    assert pd.isna(slim["rural_urban_continuum_code_2023"].iloc[0])
+    assert pd.isna(slim["rural_urban_continuum_code_2023"].iloc[1])
+    assert slim["rural_urban_continuum_code_2023"].iloc[2] == 2
+    assert slim["rural_urban_continuum_code_2023"].iloc[3] == 2
+    assert slim["rural_urban_continuum_code_2023"].iloc[4] == 2
 
-    full = merge_ERS_to_EAVS(ers, eavs, include_all_eavs_cols=True)
+    full = merge_ERS_to_EAVS(ers, eavs, include_all_eavs_cols=True, mask_pre_2020=False)
     assert "turnout_tot" in full.columns
     assert "extra_eavs_col" in full.columns
     assert "ers_vintage_applicable" in full.columns
     assert full["rural_urban_continuum_code_2023"].tolist() == [2] * 5
 
 
-def test_find_file_raises_value_error_on_missing_or_ambiguous_raw_files(tmp_path: Path) -> None:
+def test_find_file_and_manifest_version_fail_closed(tmp_path: Path) -> None:
+    assert get_manifest_version("RUCC", 2023) == "2024-01-22"
+    assert get_manifest_version("UIC", 2024) == "2024-12-13"
+    assert get_manifest_version("ERSCT", 2025) == "2025-04-11"
+    with pytest.raises(ValueError, match="No manifest version"):
+        get_manifest_version("RUCC", 1999)
+
     # Missing directory/file raises ValueError (not AssertionError).
     with pytest.raises(ValueError, match="Expected exactly 1 file"):
         find_file("RUCC", 2023, "2024-01-22", "*.xls*", raw_data_dir=tmp_path)
@@ -467,15 +518,60 @@ def test_find_file_raises_value_error_on_missing_or_ambiguous_raw_files(tmp_path
         find_file("RUCC", 2023, "2024-01-22", "*.xls*", raw_data_dir=tmp_path)
 
 
-def test_usda_ers_config_reuses_canonical_eavs_paths() -> None:
-    assert ers_config.PROJ_ROOT == PROJ_ROOT
-    assert ers_config.DATA_DIR == DATA_DIR
+def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     assert ers_config.CLEANED_DATA_DIR == CLEANED_DATA_DIR
-    assert ers_config.PROJ_CLEANED_DATA_DIR == CLEANED_DATA_DIR
     assert ers_config.EXTERNAL_DATA_DIR == EXTERNAL_DATA_DIR
     assert ers_config.ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
-    assert ers_config.PROJ_ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
     assert ers_config.USDA_ERS_DIR == EXTERNAL_DATA_DIR / "usda_ers"
-    assert ers_config.MOD_DATA_DIR == ers_config.USDA_ERS_DIR
     assert ers_config.RAW_DATA_DIR == ers_config.USDA_ERS_DIR / "raw"
     assert ers_config.PROC_DATA_DIR == ers_config.USDA_ERS_DIR / "processed"
+    for removed in (
+        "PROJ_RAW_DATA_DIR",
+        "PROJ_CLEANED_DATA_DIR",
+        "PROJ_ENRICHED_DATA_DIR",
+        "MOD_DATA_DIR",
+    ):
+        assert not hasattr(ers_config, removed)
+
+    res = subprocess.run(
+        [sys.executable, "-W", "error", "-m", "usda_ers.clean", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"usda_ers.clean --help failed: {res.stderr}"
+    assert res.stderr == ""
+    assert "--timeseries-path" in res.stdout
+
+    raw_dir = tmp_path / "cli_raw"
+    _write_rucc_xlsx(
+        raw_dir / "RUCC" / "2023" / get_manifest_version("RUCC", 2023) / "rucc2023.xlsx"
+    )
+    _write_uic_xlsx(raw_dir / "UIC" / "2024" / get_manifest_version("UIC", 2024) / "uic2024.xlsx")
+    _write_ersct_xlsx(
+        raw_dir / "ERSCT" / "2025" / get_manifest_version("ERSCT", 2025) / "ersct2025.xlsx"
+    )
+    ts_pq = tmp_path / "ts.parquet"
+    pd.DataFrame(
+        {
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA"],
+            "State_Abbr": ["AL"],
+            "Year": [2024],
+        }
+    ).to_parquet(ts_pq, index=False)
+    out_pq = tmp_path / "cli_out.parquet"
+    ers_cli_main(
+        [
+            "--timeseries-path",
+            str(ts_pq),
+            "--out-path",
+            str(out_pq),
+            "--raw-dir",
+            str(raw_dir),
+            "--proc-dir",
+            str(tmp_path / "cli_proc"),
+        ]
+    )
+    assert out_pq.exists()
+    assert pd.read_parquet(out_pq)["rural_urban_continuum_code_2023"].iloc[0] == 2

@@ -6,25 +6,25 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import warnings
 
 import httpx
 from loguru import logger
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from eavs.config import (
     CLEANED_DATA_DIR,
-    DATA_DIR,
     ENRICHED_DATA_DIR,
     EXTERNAL_DATA_DIR,
-    PROJ_ROOT,
     RAW_DATA_DIR,
 )
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.geo_bridge import build_geo_bridge
-from eavs.io import PARQUET_KWARGS
 from medsl import config as medsl_config
 from medsl.clean import (
     NON_CANDIDATE_LABELS,
@@ -32,12 +32,12 @@ from medsl.clean import (
     clean_medsl_countypres,
     join_medsl_to_eavs,
     normalize_medsl_join_fips,
+    run_medsl_clean,
     summarize_eavs_medsl_coverage,
 )
 from medsl.clean import (
-    main as run_medsl_main,
+    main as medsl_cli_main,
 )
-from medsl.config import PROJ_CLEANED_DATA_DIR
 from medsl.download import (
     DEFAULT_GUESTBOOK_PAYLOAD,
     MANIFEST_PATH,
@@ -962,14 +962,14 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
     assert cov.loc[0, "matched_units"] == 13
     assert cov.loc[0, "turnout_match_share"] == pytest.approx(1.0)
 
-    # End-to-end main() smoke check writing both cleaned MEDSL & joined enriched Parquet.
+    # End-to-end run_medsl_clean() smoke check writing both cleaned MEDSL & joined enriched Parquet.
     ts_pq = tmp_path / "cleaned" / "timeseries.parquet"
     ts_pq.parent.mkdir(parents=True, exist_ok=True)
     ts_df.to_parquet(ts_pq, index=False)
     bridge_pq = tmp_path / "cleaned" / "eavs_geo_bridge.parquet"
     bridge.to_parquet(bridge_pq, index=False)
     main_out = tmp_path / "main_out" / "eavs_medsl_presidential.parquet"
-    res = run_medsl_main(
+    res = run_medsl_clean(
         raw_path=medsl_tsv,
         ts_path=ts_pq,
         geo_bridge_path=bridge_pq,
@@ -979,6 +979,87 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
     )
     assert main_out.exists()
     assert len(res) == len(joined)
+
+
+def test_turnout_completeness_gate_and_residual_vote_outlier_flag(tmp_path: Path) -> None:
+    """R2-1 m1 & NOTE #2: active-constituent turnout gate + residual_vote_outlier_flag."""
+    medsl_rows = [
+        # Cook IL: multi-jurisdiction where active Chicago City omits turnout_tot (-99).
+        _r("IL", "COOK", 2024, "17031", "KAMALA D HARRIS", "DEMOCRAT", 140000, 200000),
+        _r("IL", "COOK", 2024, "17031", "DONALD J TRUMP", "REPUBLICAN", 60000, 200000),
+        # Aroostook ME: inactive -88 consolidated township (all counts NA) keeps county turnout.
+        _r("ME", "AROOSTOOK", 2024, "23003", "DONALD J TRUMP", "REPUBLICAN", 20000, 35000),
+        _r("ME", "AROOSTOOK", 2024, "23003", "KAMALA D HARRIS", "DEMOCRAT", 15000, 35000),
+        # Positive outlier (> +5%): +20% residual (MO-style F1a discrepancy).
+        _r("MO", "PULASKI", 2024, "29169", "DONALD J TRUMP", "REPUBLICAN", 12000, 16000),
+        _r("MO", "PULASKI", 2024, "29169", "KAMALA D HARRIS", "DEMOCRAT", 4000, 16000),
+        # Negative outlier (< -5%): -25% residual (SD-style F1a discrepancy).
+        _r("SD", "POTTER", 2024, "46107", "DONALD J TRUMP", "REPUBLICAN", 1000, 1250),
+        _r("SD", "POTTER", 2024, "46107", "KAMALA D HARRIS", "DEMOCRAT", 250, 1250),
+        # Exact 5.0% boundary (strict > 0.05 -> False).
+        _r("VA", "ALBEMARLE", 2024, "51003", "KAMALA D HARRIS", "DEMOCRAT", 6000, 9500),
+        _r("VA", "ALBEMARLE", 2024, "51003", "DONALD J TRUMP", "REPUBLICAN", 3500, 9500),
+    ]
+    medsl = clean_medsl_countypres(_write_tsv(tmp_path / "m1_note2.tab", medsl_rows), years=(2024,))
+
+    ts = pd.DataFrame(
+        {
+            "Year": [2024] * 7,
+            "State_Abbr": ["IL", "IL", "ME", "ME", "MO", "SD", "VA"],
+            "FIPSCode": [
+                "1703100000",
+                "1714000000",
+                "2300310565",
+                "2300313900",
+                "2916900000",
+                "4610700000",
+                "5100300000",
+            ],
+            "Jurisdiction_Name": [
+                "COOK COUNTY",
+                "CHICAGO CITY",
+                "CARIBOU",
+                "CONNOR TWP",
+                "PULASKI COUNTY",
+                "POTTER COUNTY",
+                "ALBEMARLE COUNTY",
+            ],
+            "turnout_tot": [100_000, -99, 35_400, -88, 20_000, 1_000, 10_000],
+            "regist_tot": [150_000, 200_000, 45_000, -88, 28_000, 1_600, 13_000],
+            "mail_ret": [20_000, 30_000, 6_000, -88, 1_500, 200, 2_000],
+            "mail_rej_tot": [50, 100, 14, -88, 10, 2, 15],
+            "prov_rej": [20, 40, -88, -88, 5, 1, 8],
+            "prov_tot": [100, 200, -88, -88, 20, 5, 30],
+        }
+    )
+
+    joined = join_medsl_to_eavs(medsl, ts, years=(2024,))
+    assert joined["residual_vote_outlier_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    by_fips = joined.set_index("medsl_join_fips")
+
+    # Cook IL (17031): active Chicago City omits turnout_tot -> county turnout & residuals NA.
+    cook = by_fips.loc["17031"]
+    assert cook["eavs_jurisdiction_count"] == 2
+    assert pd.isna(cook["turnout_tot"])
+    assert pd.isna(cook["residual_vote_count"])
+    assert pd.isna(cook["residual_vote_rate"])
+    assert bool(cook["negative_residual_flag"]) is False
+    assert bool(cook["residual_vote_outlier_flag"]) is False
+
+    # Aroostook ME (23003): inactive -88 consolidated township does NOT null county turnout.
+    aroostook = by_fips.loc["23003"]
+    assert aroostook["turnout_tot"] == pytest.approx(35_400.0)
+    assert aroostook["residual_vote_count"] == pytest.approx(400.0)
+    assert bool(aroostook["residual_vote_outlier_flag"]) is False
+
+    # Outliers: MO (+20%) and SD (-25%) flagged True; VA exact +5.0% boundary is False.
+    assert by_fips.loc["29169", "residual_vote_rate"] == pytest.approx(0.20)
+    assert bool(by_fips.loc["29169", "residual_vote_outlier_flag"]) is True
+    assert by_fips.loc["46107", "residual_vote_rate"] == pytest.approx(-0.25)
+    assert bool(by_fips.loc["46107", "residual_vote_outlier_flag"]) is True
+    assert bool(by_fips.loc["46107", "negative_residual_flag"]) is True
+    assert by_fips.loc["51003", "residual_vote_rate"] == pytest.approx(0.05)
+    assert bool(by_fips.loc["51003", "residual_vote_outlier_flag"]) is False
 
 
 def test_legacy_5digit_mo_kc_auto_bridge_empty_and_zero_match_coverage(tmp_path: Path) -> None:
@@ -1153,14 +1234,13 @@ def test_join_medsl_to_eavs_handles_partial_null_and_blank_eavs_row_id(tmp_path:
             assert joined.loc["17031", "turnout_tot"] == pytest.approx(2010000.0)
 
 
-def test_medsl_main_logs_coverage_and_config_reuses_eavs_paths(tmp_path: Path) -> None:
-    assert medsl_config.PROJ_ROOT == PROJ_ROOT
-    assert medsl_config.DATA_DIR == DATA_DIR
+def test_medsl_clean_cli_auto_bridge_and_config_paths(tmp_path: Path) -> None:
     assert medsl_config.RAW_DATA_DIR == RAW_DATA_DIR
     assert medsl_config.CLEANED_DATA_DIR == CLEANED_DATA_DIR
     assert medsl_config.EXTERNAL_DATA_DIR == EXTERNAL_DATA_DIR
     assert medsl_config.ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
-    assert medsl_config.PARQUET_KWARGS == PARQUET_KWARGS
+    for removed in ("PROJ_CLEANED_DATA_DIR", "PROJ_ENRICHED_DATA_DIR", "PARQUET_KWARGS"):
+        assert not hasattr(medsl_config, removed)
 
     medsl_rows = [
         _r("AL", "AUTAUGA", 2024, "1001", "DONALD J TRUMP", "REPUBLICAN", 700, 1000),
@@ -1183,13 +1263,25 @@ def test_medsl_main_logs_coverage_and_config_reuses_eavs_paths(tmp_path: Path) -
         }
     ).to_parquet(ts_pq, index=False)
 
-    messages: list[str] = []
-    sink_id = logger.add(messages.append, level="INFO")
-    try:
-        run_medsl_main(
+    # Explicit missing geo_bridge_path fails closed via load_or_build_geo_bridge.
+    with pytest.raises(FileNotFoundError, match="geo bridge not found"):
+        run_medsl_clean(
             raw_path=raw_tsv,
             ts_path=ts_pq,
             geo_bridge_path=tmp_path / "missing_bridge.parquet",
+            medsl_out_path=tmp_path / "clean_fail.parquet",
+            out_path=tmp_path / "joined_fail.parquet",
+            years=(2024,),
+        )
+
+    # Custom ts_path with geo_bridge_path=None builds bridge in memory (never leaks global bridge).
+    messages: list[str] = []
+    sink_id = logger.add(messages.append, level="INFO")
+    try:
+        run_medsl_clean(
+            raw_path=raw_tsv,
+            ts_path=ts_pq,
+            geo_bridge_path=None,
             medsl_out_path=tmp_path / "clean.parquet",
             out_path=tmp_path / "joined.parquet",
             years=(2024,),
@@ -1198,6 +1290,35 @@ def test_medsl_main_logs_coverage_and_config_reuses_eavs_paths(tmp_path: Path) -
         logger.remove(sink_id)
 
     assert any("MEDSL coverage 2024:" in msg and "100.0000%" in msg for msg in messages)
+
+    # Unified CLI entrypoint emits zero warnings on --help and executes cleanly.
+    res = subprocess.run(
+        [sys.executable, "-W", "error", "-m", "medsl.clean", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"medsl.clean --help failed: {res.stderr}"
+    assert res.stderr == ""
+    assert "--ts-path" in res.stdout
+
+    cli_out = tmp_path / "cli_joined.parquet"
+    medsl_cli_main(
+        [
+            "--raw-path",
+            str(raw_tsv),
+            "--ts-path",
+            str(ts_pq),
+            "--medsl-out-path",
+            str(tmp_path / "cli_clean.parquet"),
+            "--out-path",
+            str(cli_out),
+            "--years",
+            "2024",
+        ]
+    )
+    assert cli_out.exists()
+    assert len(pd.read_parquet(cli_out)) == 1
 
 
 @pytest.mark.network
@@ -1232,7 +1353,7 @@ def test_live_medsl_dataverse_download_and_real_eavs_join(tmp_path: Path) -> Non
     assert "46102" in m24.index and "46113" not in m24.index
 
     ts_env = os.environ.get("EAVS_TIMESERIES_PATH")
-    ts_path = Path(ts_env) if ts_env else PROJ_CLEANED_DATA_DIR / "timeseries.parquet"
+    ts_path = Path(ts_env) if ts_env else CLEANED_DATA_DIR / "timeseries.parquet"
     if not ts_path.exists():
         pytest.skip(f"Local EAVS timeseries parquet not present at {ts_path}")
 

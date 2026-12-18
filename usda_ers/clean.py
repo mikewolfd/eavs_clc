@@ -1,18 +1,24 @@
 """Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) tables and join to EAVS.
 
 Key geography and vintage rules:
-- **Connecticut dual-vintage coalescing:** USDA ERS 2025 County Typology Codes split
-  Connecticut metrics across two FIPS vintages — 3 ACS-based indicators
-  (``low_postsecondary_ed_2025``, ``low_employment_2025``, ``housing_stress_2025``) plus
-  ``metro_2023`` are published on the 9 modern 2022+ Planning Regions (``09110–09190``),
-  while 10 industry/poverty/retirement/population-loss indicators are published only on the
-  8 legacy Connecticut counties (``09001–09015``), with ``99`` sentinels on the complementary
-  rows. :func:`merge_ERS_to_EAVS` joins primarily on ``county_fips_2022`` (falling back to
-  ``county_fips``) and coalesces any ``<NA>`` ERS fields from ``county_fips_2020`` when the
-  two vintages differ, populating all 14 ERSCT 2025 fields on every CT town.
-- **Vintage applicability:** 2023 RUCC, 2024 UIC, and 2025 ERSCT reflect modern (2020+
-  Census / 2023 OMB) county classifications. ``ers_vintage_applicable`` flags ``Year >= 2020``
-  so analysts do not project 2023–2025 classifications uncritically onto 2004–2016 elections.
+- **Connecticut dual-vintage coalescing:** In the real USDA ERS 2025 County Typology Codes
+  workbook, ``metro_2023`` is populated on both Connecticut geographies (OMB 2023 CBSA
+  designations on the 9 modern 2022+ Planning Regions ``09110–09190`` and ERS-assigned values
+  on the 8 legacy counties ``09001–09015``), while 3 ACS-based indicators
+  (``low_postsecondary_ed_2025``, ``low_employment_2025``, ``housing_stress_2025``) are
+  published only on the 9 Planning Regions and 10 industry/poverty/retirement/population-loss
+  indicators are published only on the 8 legacy counties, with ``99`` sentinels on the
+  complementary rows (``clean_ersct_2025`` masks ``99`` across ``metro_2023`` and all 13
+  typology columns, plus ``-1`` on ``persistent_poverty_1721``). :func:`merge_ERS_to_EAVS`
+  joins primarily on ``county_fips_2022`` (falling back to ``county_fips``) and coalesces any
+  ``<NA>`` ERS fields from ``county_fips_2020`` when the two vintages differ, populating all
+  14 ERSCT 2025 fields on every CT town.
+- **Vintage applicability & pre-2020 masking:** 2023 RUCC, 2024 UIC, and 2025 ERSCT reflect
+  modern (2020+ Census / 2023 OMB) county classifications. ``ers_vintage_applicable`` flags
+  ``Year >= 2020``, and by default (``mask_pre_2020=True``) all joined ERS value columns are
+  masked to ``<NA>`` on rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so
+  2023–2025 classifications are not silently projected onto 2004–2018 elections while preserving
+  all EAVS rows. Pass ``mask_pre_2020=False`` to opt in to historical projections.
 - **Slim join output by default:** ``include_all_eavs_cols=False`` emits a compact join table
   (EAVS + geo-bridge keys, ``ers_vintage_applicable``, and ERS fields) matching
   ``sec203_eavs_2024.parquet`` / ``openfema_pre_election_2024.parquet`` hygiene.
@@ -20,25 +26,31 @@ Key geography and vintage rules:
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Callable, Sequence
+from functools import lru_cache
+import json
 from pathlib import Path
 
 from loguru import logger
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 from yaml import safe_load
 
 from eavs.fips import derive_county_fips, normalize_fips_series
-from eavs.geo_bridge import align_eavs_geo_bridge
+from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
 from usda_ers.config import (
+    CLEANED_DATA_DIR,
+    ENRICHED_DATA_DIR,
     PROC_DATA_DIR,
-    PROJ_CLEANED_DATA_DIR,
-    PROJ_ENRICHED_DATA_DIR,
     RAW_DATA_DIR,
 )
+from usda_ers.download import MANIFEST_PATH
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
+DEFAULT_OUT_PATH: Path = ENRICHED_DATA_DIR / "enr_eavs.parquet"
 ERSCT_2025_SHEET = "2025 ERS County Typology Codes"
 ERSCT_2025_NOT_AVAILABLE = 99
 ERSCT_2025_NOT_DETERMINED = -1
@@ -58,6 +70,7 @@ ERSCT_2025_TYPOLOGY_COLS = (
     "retirement_destination_2025",
     "persistent_poverty_1721",
 )
+_EAVS_BRIDGE_ID_COLS = frozenset({"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"})
 _BRIDGE_COLS: tuple[str, ...] = (
     "canonical_geo_id",
     "county_fips_2020",
@@ -80,6 +93,34 @@ _SLIM_EAVS_ID_COLS: tuple[str, ...] = (
     "county_fips_2022",
     "geo_resolution",
 )
+
+
+@lru_cache(maxsize=8)
+def _load_manifest_versions(manifest_path: Path = MANIFEST_PATH) -> dict[tuple[str, int], str]:
+    entries = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    versions: dict[tuple[str, int], str] = {}
+    for row in entries:
+        key = (str(row["measure"]).strip().upper(), int(row["year"]))
+        if key in versions:
+            raise ValueError(f"Duplicate USDA ERS manifest entry for {key} in {manifest_path}.")
+        versions[key] = str(row["version"]).strip()
+    return versions
+
+
+def get_manifest_version(
+    measure: str,
+    year: int,
+    *,
+    manifest_path: Path = MANIFEST_PATH,
+) -> str:
+    """Resolve the pinned version date for `(measure, year)` from `assets/manifest.json`."""
+    versions = _load_manifest_versions(Path(manifest_path))
+    key = (measure.strip().upper(), int(year))
+    if key not in versions:
+        raise ValueError(
+            f"No manifest version found for USDA ERS {measure} {year} in {manifest_path}."
+        )
+    return versions[key]
 
 
 def load_column_mapping(measure: str, year: int, version: str) -> list[dict]:
@@ -123,20 +164,26 @@ def _normalize_county_fips(series: pd.Series) -> pd.Series:
 def _load_ers_workbook(
     measure: str,
     year: int,
-    version: str,
+    version: str | None = None,
     *,
     sheet_name: str | int = 0,
     data_file: Path | None = None,
     raw_data_dir: Path = RAW_DATA_DIR,
+    manifest_path: Path = MANIFEST_PATH,
 ) -> pd.DataFrame:
-    metadata = load_column_mapping(measure, year, version)
+    resolved_version = (
+        version
+        if version is not None
+        else get_manifest_version(measure, year, manifest_path=manifest_path)
+    )
+    metadata = load_column_mapping(measure, year, resolved_version)
     dtypes = {col["raw_name"]: f"{col['dtype']}[pyarrow]" for col in metadata}
     mapping = {col["raw_name"]: col["name"] for col in metadata}
 
     resolved_file = (
         Path(data_file)
         if data_file is not None
-        else find_file(measure, year, version, "*.xls*", raw_data_dir=raw_data_dir)
+        else find_file(measure, year, resolved_version, "*.xls*", raw_data_dir=raw_data_dir)
     )
     df = pd.read_excel(
         resolved_file,
@@ -144,7 +191,6 @@ def _load_ers_workbook(
         engine="calamine",
         dtype_backend="pyarrow",
         dtype=dtypes,
-        na_values=["Does not apply", "Data not available", "Valid skip"],
     )
     for col, dtype in dtypes.items():
         if dtype == "string[pyarrow]":
@@ -175,9 +221,7 @@ def clean_rucc_2023(
     *,
     raw_data_dir: Path = RAW_DATA_DIR,
 ) -> pd.DataFrame:
-    df = _load_ers_workbook(
-        "RUCC", 2023, "2024-01-22", data_file=data_file, raw_data_dir=raw_data_dir
-    )
+    df = _load_ers_workbook("RUCC", 2023, data_file=data_file, raw_data_dir=raw_data_dir)
     df["is_in_metro_2023"] = (
         df["rural_urban_continuum_desc_2023"]
         .str.startswith("Metro")
@@ -192,9 +236,7 @@ def clean_uic_2024(
     *,
     raw_data_dir: Path = RAW_DATA_DIR,
 ) -> pd.DataFrame:
-    return _load_ers_workbook(
-        "UIC", 2024, "2024-12-13", data_file=data_file, raw_data_dir=raw_data_dir
-    )
+    return _load_ers_workbook("UIC", 2024, data_file=data_file, raw_data_dir=raw_data_dir)
 
 
 @register_cleaning_function("ERSCT", 2025)
@@ -207,12 +249,11 @@ def clean_ersct_2025(
     df = _load_ers_workbook(
         "ERSCT",
         2025,
-        "2025-04-11",
         sheet_name=ERSCT_2025_SHEET,
         data_file=data_file,
         raw_data_dir=raw_data_dir,
     )
-    for col in ERSCT_2025_TYPOLOGY_COLS:
+    for col in ("metro_2023", *ERSCT_2025_TYPOLOGY_COLS):
         if col in df.columns:
             df[col] = df[col].mask(df[col] == ERSCT_2025_NOT_AVAILABLE, pd.NA)
     if "persistent_poverty_1721" in df.columns:
@@ -265,20 +306,41 @@ def _compute_vintage_applicable(df: pd.DataFrame) -> pd.Series:
     return years.ge(ERS_VINTAGE_MIN_YEAR).astype(pd.ArrowDtype(pa.bool_()))
 
 
+def _mask_series_nullable(series: pd.Series, mask: np.ndarray) -> pd.Series:
+    """Mask entries where ``mask`` is True to NA while preserving nullable dtypes."""
+    if isinstance(series.dtype, pd.ArrowDtype) or pd.api.types.is_extension_array_dtype(
+        series.dtype
+    ):
+        return series.mask(mask, pd.NA)
+    if pd.api.types.is_bool_dtype(series.dtype):
+        return series.astype(pd.ArrowDtype(pa.bool_())).mask(mask, pd.NA)
+    if pd.api.types.is_integer_dtype(series.dtype):
+        return series.astype(pd.ArrowDtype(pa.int64())).mask(mask, pd.NA)
+    return series.mask(mask, np.nan)
+
+
 def merge_ERS_to_EAVS(
     ers_df: pd.DataFrame,
     eavs_df: pd.DataFrame,
     *,
     geo_bridge_df: pd.DataFrame | None = None,
     include_all_eavs_cols: bool = False,
+    mask_pre_2020: bool = True,
 ) -> pd.DataFrame:
     """Left-join county-level ERS metadata onto EAVS rows with bitemporal vintage coalescing.
 
-    When ``geo_bridge_df`` is provided (or ``county_fips_2020`` / ``county_fips_2022`` are
-    already attached), joins primarily on ``county_fips_2022`` (falling back to ``county_fips``)
-    and coalesces any ``<NA>`` ERS columns from ``county_fips_2020`` where the two vintages
-    differ — ensuring Connecticut's 169 towns receive all 14 ERSCT 2025 metrics across both
-    Planning Region (``09110–09190``) and legacy county (``09001–09015``) rows.
+    When ``geo_bridge_df`` is provided—or auto-built in memory when ``geo_bridge_df is None``,
+    ``county_fips_2020`` / ``county_fips_2022`` are absent, and the 4 EAVS identifier columns
+    (``Year``, ``State_Abbr``, ``FIPSCode``, ``Jurisdiction_Name``) exist—joins primarily on
+    ``county_fips_2022`` (falling back to ``county_fips``) and coalesces any ``<NA>`` ERS
+    columns from ``county_fips_2020`` where the two vintages differ, ensuring Connecticut's
+    169 towns receive all 14 ERSCT 2025 metrics across both Planning Region (``09110–09190``)
+    and legacy county (``09001–09015``) rows.
+
+    When ``mask_pre_2020=True`` (default), masks all joined ERS value columns to ``<NA>`` on
+    rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so modern 2023–2025
+    classifications are never silently projected onto 2004–2018 elections while preserving every
+    EAVS row. Pass ``mask_pre_2020=False`` to opt in to pre-2020 projections.
 
     Emits a slim join table by default (``include_all_eavs_cols=False``) containing EAVS and
     geo-bridge identifier columns, ``ers_vintage_applicable`` (``Year >= 2020``), and all ERS
@@ -289,6 +351,12 @@ def merge_ERS_to_EAVS(
 
     if geo_bridge_df is not None:
         working = align_eavs_geo_bridge(working, geo_bridge_df, bridge_cols=_BRIDGE_COLS)
+    elif (
+        "county_fips_2020" not in working.columns
+        and "county_fips_2022" not in working.columns
+        and _EAVS_BRIDGE_ID_COLS.issubset(working.columns)
+    ):
+        working = align_eavs_geo_bridge(working, None, bridge_cols=_BRIDGE_COLS)
 
     fips_col = "FIPSCode" if "FIPSCode" in working.columns else "fips_code"
     state_col = "State_Abbr" if "State_Abbr" in working.columns else "state_abbr"
@@ -356,6 +424,13 @@ def merge_ERS_to_EAVS(
                     merged.loc[fb_idx[fill_mask.to_numpy(dtype=bool)], col] = fb_vals.loc[fill_mask]
 
     merged["ers_vintage_applicable"] = _compute_vintage_applicable(merged)
+    if mask_pre_2020 and ers_value_cols:
+        pre_2020_mask = (
+            merged["ers_vintage_applicable"].eq(False).fillna(False).to_numpy(dtype=bool)
+        )
+        if pre_2020_mask.any():
+            for col in ers_value_cols:
+                merged[col] = _mask_series_nullable(merged[col], pre_2020_mask)
 
     if not include_all_eavs_cols:
         slim_ids = [c for c in _SLIM_EAVS_ID_COLS if c in merged.columns]
@@ -367,50 +442,110 @@ def merge_ERS_to_EAVS(
     return merged.set_index(index_name) if index_name and index_name in merged.columns else merged
 
 
-def main(
+def run_ers_clean(
     *,
     raw_data_dir: Path = RAW_DATA_DIR,
     proc_data_dir: Path = PROC_DATA_DIR,
-    eavs_path: Path | None = None,
+    timeseries_path: Path | None = None,
     geo_bridge_path: Path | None = None,
-    out_dir: Path = PROJ_ENRICHED_DATA_DIR,
+    out_path: Path | None = None,
     include_all_eavs_cols: bool = False,
+    mask_pre_2020: bool = True,
 ) -> pd.DataFrame:
+    """Clean all registered USDA ERS workbooks and write enriched EAVS Parquet atomically."""
     cleaned_frames: list[pd.DataFrame] = []
     for (measure, year), fn in PROCESSING_FNS.items():
         logger.info(f"Cleaning {measure} data for {year}")
         cleaned_df = fn(raw_data_dir=raw_data_dir)
 
-        interim_output_path = proc_data_dir / measure / f"{year}.parquet"
+        interim_output_path = Path(proc_data_dir) / measure / f"{year}.parquet"
         write_parquet_atomic(cleaned_df, interim_output_path, single_row_group=True)
         cleaned_frames.append(cleaned_df)
 
     ers_df = combine_ers_datasets(cleaned_frames)
     source_eavs_path = (
-        Path(eavs_path) if eavs_path is not None else PROJ_CLEANED_DATA_DIR / "timeseries.parquet"
+        Path(timeseries_path)
+        if timeseries_path is not None
+        else CLEANED_DATA_DIR / "timeseries.parquet"
     )
     eavs_df = pd.read_parquet(source_eavs_path)
-
-    if geo_bridge_path is not None:
-        bridge_df = pd.read_parquet(Path(geo_bridge_path))
-    else:
-        candidate_bridge = source_eavs_path.parent / "eavs_geo_bridge.parquet"
-        bridge_df = pd.read_parquet(candidate_bridge) if candidate_bridge.exists() else None
+    bridge_df = load_or_build_geo_bridge(
+        eavs_df,
+        ts_path=source_eavs_path,
+        geo_bridge_path=geo_bridge_path,
+    )
 
     enriched_df = merge_ERS_to_EAVS(
         ers_df,
         eavs_df,
         geo_bridge_df=bridge_df,
         include_all_eavs_cols=include_all_eavs_cols,
+        mask_pre_2020=mask_pre_2020,
     )
 
-    out_path = out_dir / "enr_eavs.parquet"
-    write_parquet_atomic(enriched_df, out_path, single_row_group=True)
+    target_out = Path(out_path) if out_path is not None else DEFAULT_OUT_PATH
+    write_parquet_atomic(enriched_df, target_out, single_row_group=True)
     logger.info(
         f"Saved enriched EAVS parquet ({len(enriched_df):,} rows, "
-        f"{len(enriched_df.columns)} cols): {out_path}"
+        f"{len(enriched_df.columns)} cols): {target_out}"
     )
     return enriched_df
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Clean USDA ERS RUCC/UIC/ERSCT workbooks and join to EAVS timeseries."
+    )
+    parser.add_argument(
+        "--timeseries-path",
+        type=Path,
+        default=None,
+        help="Input EAVS timeseries Parquet path (defaults to data/cleaned/timeseries.parquet).",
+    )
+    parser.add_argument(
+        "--geo-bridge-path",
+        type=Path,
+        default=None,
+        help="Optional EAVS geo bridge Parquet path (loads sibling or auto-builds if omitted).",
+    )
+    parser.add_argument(
+        "--out-path",
+        type=Path,
+        default=DEFAULT_OUT_PATH,
+        help="Output enriched EAVS Parquet path (defaults to data/enriched/enr_eavs.parquet).",
+    )
+    parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=RAW_DATA_DIR,
+        help="Input root directory containing raw USDA ERS Excel workbooks.",
+    )
+    parser.add_argument(
+        "--proc-dir",
+        type=Path,
+        default=PROC_DATA_DIR,
+        help="Output directory for per-measure processed USDA ERS Parquet files.",
+    )
+    parser.add_argument(
+        "--include-all-eavs-cols",
+        action="store_true",
+        help="Retain all input EAVS columns instead of emitting the slim join table.",
+    )
+    parser.add_argument(
+        "--no-mask-pre-2020",
+        action="store_true",
+        help="Project 2023-2025 ERS columns onto pre-2020 EAVS rows instead of masking to NA.",
+    )
+    args = parser.parse_args(argv)
+    run_ers_clean(
+        raw_data_dir=args.raw_dir,
+        proc_data_dir=args.proc_dir,
+        timeseries_path=args.timeseries_path,
+        geo_bridge_path=args.geo_bridge_path,
+        out_path=args.out_path,
+        include_all_eavs_cols=args.include_all_eavs_cols,
+        mask_pre_2020=not args.no_mask_pre_2020,
+    )
 
 
 if __name__ == "__main__":

@@ -24,7 +24,13 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.io import apply_arrow_schema, write_parquet_atomic
-from verified_voting.config import CLEANED_DATA_DIR, ENRICHED_DATA_DIR, VV_CLEANED_DIR
+from verified_voting.clean import join_verifier_to_eavs
+from verified_voting.config import (
+    CLEANED_DATA_DIR,
+    ENRICHED_DATA_DIR,
+    dre_audit_paths,
+    verifier_parquet_path,
+)
 from verified_voting.download import DEFAULT_YEAR
 
 DRE_AGREEMENT_STATUSES: tuple[str, ...] = (
@@ -35,9 +41,6 @@ DRE_AGREEMENT_STATUSES: tuple[str, ...] = (
     "eavs_missing",
     "verifier_unmatched",
 )
-
-DRE_AUDIT_JURISDICTION_FILENAME: str = "verified_voting_dre_audit_jurisdiction.parquet"
-DRE_AUDIT_STATE_FILENAME: str = "verified_voting_dre_audit_state.parquet"
 
 
 def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -196,37 +199,25 @@ def run_dre_audit(
     timeseries_parquet: Path | None = None,
     out_dir: Path = ENRICHED_DATA_DIR,
 ) -> tuple[Path, Path]:
-    """Join cleaned Verifier Parquet onto EAVS timeseries and write DRE audit outputs atomically."""
-    from verified_voting.clean import join_verifier_to_eavs
-
+    """Join cleaned Verifier Parquet onto EAVS timeseries and write year-scoped DRE audits."""
     year_int = int(year)
     v_path = (
-        Path(verifier_parquet)
-        if verifier_parquet is not None
-        else VV_CLEANED_DIR / f"verified_voting_{year_int}.parquet"
+        Path(verifier_parquet) if verifier_parquet is not None else verifier_parquet_path(year_int)
     )
     ts_path = (
         Path(timeseries_parquet)
         if timeseries_parquet is not None
         else CLEANED_DATA_DIR / "timeseries.parquet"
     )
-    target_dir = Path(out_dir)
 
     verifier_df = pd.read_parquet(v_path)
     ts_df = pd.read_parquet(ts_path)
     joined = join_verifier_to_eavs(verifier_df, ts_df, year=year_int)
     jurisdiction_audit, state_summary = audit_paperless_dre(joined)
 
-    j_path = write_parquet_atomic(
-        jurisdiction_audit,
-        target_dir / DRE_AUDIT_JURISDICTION_FILENAME,
-        single_row_group=True,
-    )
-    s_path = write_parquet_atomic(
-        state_summary,
-        target_dir / DRE_AUDIT_STATE_FILENAME,
-        single_row_group=True,
-    )
+    j_target, s_target = dre_audit_paths(year_int, out_dir=out_dir)
+    j_path = write_parquet_atomic(jurisdiction_audit, j_target, single_row_group=True)
+    s_path = write_parquet_atomic(state_summary, s_target, single_row_group=True)
     logger.success(
         f"Saved Verified Voting {year_int} DRE audit: "
         f"{len(jurisdiction_audit):,} jurisdiction rows -> {j_path}; "
@@ -249,7 +240,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--verifier-parquet",
         type=Path,
         default=None,
-        help="Override cleaned verified_voting_{year}.parquet input path.",
+        help=(
+            "Override cleaned verified_voting_{year}.parquet input path "
+            "(defaults to data/external/verified_voting/verified_voting_{year}.parquet)."
+        ),
     )
     parser.add_argument(
         "--timeseries-parquet",
@@ -261,7 +255,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--out-dir",
         type=Path,
         default=ENRICHED_DATA_DIR,
-        help="Output directory for DRE audit Parquet files (defaults to data/enriched).",
+        help=(
+            "Output directory for year-scoped DRE audit Parquet files (defaults to data/enriched)."
+        ),
     )
     args = parser.parse_args(argv)
     run_dre_audit(

@@ -1,22 +1,21 @@
+import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
+import sys
 
 from loguru import logger
 import numpy as np
 import pandas as pd
 
-from eavs.config import CLEANED_DATA_DIR, EXTERNAL_DATA_DIR, PROCESSED_DATA_DIR
+from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
-from eavs.fips import has_valid_eavs_row_id, make_normalized_4tuple_key
-from eavs.io import nonneg_float, safe_rate, write_parquet_atomic
+from eavs.fips import align_by_eavs_row_id_or_4tuple
+from eavs.io import col_nonneg, nonneg_float, safe_rate, write_parquet_atomic
 
-# Primary state CVAP source: year-matched prior-year 1-year ACS Table B29001 built by
+# State CVAP source: year-matched prior-year 1-year ACS Table B29001 built by
 # `uv run -m eavs.cvap` into `data/external/state_cvap_1yr.parquet`.
-# Legacy fallback: static 2020-2024 ACS 5-year CVAP Special Tabulation (`State.csv`,
-# only `lntitle == "Total"` used); kept strictly for backwards compatibility.
-CVAP_PATH = EXTERNAL_DATA_DIR / "CVAP_2020-2024_ACS_csv_files" / "State.csv"
 TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 SENTINELS_PATH = CLEANED_DATA_DIR / "timeseries_sentinels.parquet"
 OUTPUT_PATH = PROCESSED_DATA_DIR / "state_rates.parquet"
@@ -73,28 +72,6 @@ def _title_fix(s: str) -> str:
     return re.sub(r"\b(Of|And)\b", lambda m: m.group().lower(), s.title())
 
 
-def _rate_f64(numer: pd.Series, denom: pd.Series) -> pd.Series:
-    return pd.Series(
-        safe_rate(numer, denom).to_numpy(dtype="float64", na_value=np.nan),
-        index=numer.index,
-        dtype="float64",
-    )
-
-
-def _to_nonneg_f64(series: pd.Series) -> pd.Series:
-    return pd.Series(
-        nonneg_float(series).to_numpy(dtype="float64", na_value=np.nan),
-        index=series.index,
-        dtype="float64",
-    )
-
-
-def _col_nonneg_f64(df: pd.DataFrame, col: str) -> pd.Series:
-    if col not in df.columns:
-        return pd.Series(np.nan, index=df.index, dtype="float64")
-    return _to_nonneg_f64(df[col])
-
-
 @dataclass(frozen=True)
 class MatchedCoverage:
     """Shared dual-coverage and 3-way zero-denominator accounting for matched rates."""
@@ -115,42 +92,32 @@ def load_timeseries(path: Path | None = None) -> pd.DataFrame:
     return pd.read_parquet(ts_path)
 
 
-def load_sentinel_ledger(path: Path = SENTINELS_PATH) -> pd.DataFrame:
-    if not path.exists():
+def load_sentinel_ledger(path: Path | None = None) -> pd.DataFrame:
+    target = SENTINELS_PATH if path is None else Path(path)
+    if not target.exists():
         return pd.DataFrame()
-    return pd.read_parquet(path)
-
-
-def _load_legacy_cvap_csv(path: Path) -> pd.DataFrame:
-    cvap = pd.read_csv(path, encoding="latin1")
-    cvap = cvap[cvap["lntitle"] == "Total"][["geoname", "cvap_est"]].copy()
-    return cvap.rename(columns={"geoname": "state_join"})
+    return pd.read_parquet(target)
 
 
 def load_cvap(path: Path | None = None) -> pd.DataFrame:
-    """Load year-matched 1-year ACS state CVAP Parquet, with legacy static CSV fallback."""
+    """Load year-matched 1-year ACS state CVAP Parquet (`state_cvap_1yr.parquet`)."""
     if path is not None:
         target = Path(path)
-        if target.suffix.lower() == ".parquet":
-            logger.info(f"Loading year-matched state CVAP: {target}")
-            return load_state_cvap(target)
-        logger.info(f"Loading legacy CVAP CSV: {target}")
-        return _load_legacy_cvap_csv(target)
+        if target.suffix.lower() != ".parquet":
+            raise ValueError(
+                f"Unsupported CVAP file {target}: only year-matched 1-year ACS state CVAP "
+                "Parquet (`uv run -m eavs.cvap`) is supported."
+            )
+        logger.info(f"Loading year-matched state CVAP: {target}")
+        return load_state_cvap(target)
 
     if STATE_CVAP_PARQUET_PATH.exists():
         logger.info(f"Loading year-matched state CVAP: {STATE_CVAP_PARQUET_PATH}")
         return load_state_cvap(STATE_CVAP_PARQUET_PATH)
 
-    if CVAP_PATH.exists():
-        logger.warning(
-            f"Loading deprecated static 5-year CVAP CSV ({CVAP_PATH}); "
-            f"run `uv run -m eavs.cvap` to build year-matched 1-year ACS CVAP at "
-            f"{STATE_CVAP_PARQUET_PATH}."
-        )
-        return _load_legacy_cvap_csv(CVAP_PATH)
-
     logger.warning(
-        f"CVAP file not found ({STATE_CVAP_PARQUET_PATH} or {CVAP_PATH}) — skipping CVAP rates"
+        f"State CVAP Parquet not found ({STATE_CVAP_PARQUET_PATH}); "
+        "run `uv run -m eavs.cvap` to build year-matched 1-year ACS CVAP — skipping CVAP rates."
     )
     return pd.DataFrame()
 
@@ -160,15 +127,19 @@ def compute_new_app_denom(
     reg_rej: pd.Series | None = None,
 ) -> pd.Series:
     """Issue #30 time-consistent new-applicant denominator (`reg_rej + reg_valid`)."""
-    rej = _col_nonneg_f64(ts, "reg_rej") if reg_rej is None else _to_nonneg_f64(reg_rej)
-    valid = _col_nonneg_f64(ts, "reg_valid")
+    rej = (
+        col_nonneg(ts, "reg_rej").astype("float64")
+        if reg_rej is None
+        else nonneg_float(reg_rej).astype("float64")
+    )
+    valid = col_nonneg(ts, "reg_valid").astype("float64")
     return (rej + valid).where(rej.notna() & valid.notna())
 
 
 def compute_excl_updates_denom(ts: pd.DataFrame) -> pd.Series:
     """Issue #30 (2024-only) denominator `reg_tot - reg_updt`, keeping `0` for anomaly detection."""
-    reg_tot = _col_nonneg_f64(ts, "reg_tot")
-    reg_updt = _col_nonneg_f64(ts, "reg_updt")
+    reg_tot = col_nonneg(ts, "reg_tot").astype("float64")
+    reg_updt = col_nonneg(ts, "reg_updt").astype("float64")
     return (reg_tot - reg_updt).where(reg_tot.notna() & reg_updt.notna() & (reg_tot >= reg_updt))
 
 
@@ -184,13 +155,13 @@ def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
     """
     parts = ["prov_countfull", "prov_countpart", "prov_rej", "prov_oth"]
     clean = pd.DataFrame(
-        {c: _col_nonneg_f64(ts, c) for c in parts},
+        {c: col_nonneg(ts, c).astype("float64") for c in parts},
         index=ts.index,
     )
     denom = clean.fillna(0.0).sum(axis=1).where(clean.notna().any(axis=1))
     other_all_na = clean[["prov_countfull", "prov_countpart", "prov_oth"]].isna().all(axis=1)
     prov_rej = clean["prov_rej"]
-    prov_tot = _col_nonneg_f64(ts, "prov_tot")
+    prov_tot = col_nonneg(ts, "prov_tot").astype("float64")
     tot_exceeds_or_na = prov_tot.isna() | (prov_tot > prov_rej)
     incomplete = prov_rej.notna() & (prov_rej > 0) & other_all_na & tot_exceeds_or_na
     unverified_zero = (denom == 0) & ~(
@@ -209,21 +180,18 @@ def compute_provisional_weight(
         denom = (
             compute_provisional_denominator(ts)
             if prov_parts.issubset(ts.columns)
-            else _col_nonneg_f64(ts, "prov_tot")
+            else col_nonneg(ts, "prov_tot").astype("float64")
         )
     else:
-        denom = _to_nonneg_f64(prov_denom)
+        denom = nonneg_float(prov_denom).astype("float64")
     if "prov_tot" not in ts.columns:
         return denom
-    prov_tot = _col_nonneg_f64(ts, "prov_tot")
+    prov_tot = col_nonneg(ts, "prov_tot").astype("float64")
     return pd.Series(
         np.maximum(prov_tot.fillna(0.0), denom.fillna(0.0)),
         index=ts.index,
         dtype="float64",
     ).where(prov_tot.notna() | denom.notna())
-
-
-_FOUR_TUPLE_COLS = ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
 
 
 def sentinel_series_for_column(
@@ -250,50 +218,16 @@ def sentinel_series_for_column(
     ):
         sub = sentinels[sentinels["variable"] == col]
         if not sub.empty:
-            if has_valid_eavs_row_id(ts, require_unique=True) and has_valid_eavs_row_id(
-                sub, require_unique=False
-            ):
-                left_keys = ts["eavs_row_id"].astype("string").str.strip()
-                right_keys = sub["eavs_row_id"].astype("string").str.strip()
-                matched_num = _align_sentinel_by_keys(left_keys, right_keys, sub["sentinel_code"])
-            elif set(_FOUR_TUPLE_COLS).issubset(ts.columns) and set(_FOUR_TUPLE_COLS).issubset(
-                sub.columns
-            ):
-                left_keys = make_normalized_4tuple_key(ts)
-                right_keys = make_normalized_4tuple_key(sub)
-                matched_num = _align_sentinel_by_keys(left_keys, right_keys, sub["sentinel_code"])
-            else:
-                join_cols = [c for c in _FOUR_TUPLE_COLS if c in ts.columns and c in sub.columns]
-                if not join_cols:
-                    return codes
-                right = sub[[*join_cols, "sentinel_code"]].copy()
-                left = ts[join_cols].copy()
-                for c in join_cols:
-                    if c == "Year":
-                        left[c] = pd.to_numeric(left[c], errors="coerce").astype("Int64")
-                        right[c] = pd.to_numeric(right[c], errors="coerce").astype("Int64")
-                    else:
-                        left[c] = left[c].astype("string")
-                        right[c] = right[c].astype("string")
-                right = right.drop_duplicates(subset=join_cols)
-                matched = left.merge(right, on=join_cols, how="left")["sentinel_code"]
-                matched_num = pd.to_numeric(matched, errors="coerce").to_numpy(
-                    dtype="float64", na_value=np.nan
-                )
+            aligned = align_by_eavs_row_id_or_4tuple(
+                ts, sub, value_cols=("sentinel_code",), require_unique_right=False
+            )["sentinel_code"]
+            matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
+                dtype="float64", na_value=np.nan
+            )
             codes = codes.fillna(pd.Series(matched_num, index=ts.index, dtype="float64")).astype(
                 "float64"
             )
     return codes
-
-
-def _align_sentinel_by_keys(
-    left_keys: pd.Series, right_keys: pd.Series, right_codes: pd.Series
-) -> np.ndarray:
-    """Map deduplicated right sentinel codes onto `left_keys` as a float64 numpy array."""
-    r_vals = pd.to_numeric(right_codes, errors="coerce").to_numpy(dtype="float64", na_value=np.nan)
-    lookup = pd.Series(r_vals, index=pd.Index(right_keys.tolist()))
-    lookup = lookup[~lookup.index.duplicated(keep="first")]
-    return lookup.reindex(left_keys.tolist()).to_numpy(dtype="float64", na_value=np.nan)
 
 
 def reconciled_reg_rej_mask(
@@ -316,10 +250,12 @@ def reconciled_reg_rej_mask(
     if not parts_present:
         return false_mask
 
-    reg_tot = _col_nonneg_f64(ts, "reg_tot")
-    reg_rej_num = _to_nonneg_f64(reg_rej_clean)
+    reg_tot = col_nonneg(ts, "reg_tot").astype("float64")
+    reg_rej_num = nonneg_float(reg_rej_clean).astype("float64")
     sent_num = pd.to_numeric(reg_rej_sentinels, errors="coerce").astype("float64")
-    parts_df = pd.DataFrame({c: _col_nonneg_f64(ts, c) for c in parts_present}, index=ts.index)
+    parts_df = pd.DataFrame(
+        {c: col_nonneg(ts, c).astype("float64") for c in parts_present}, index=ts.index
+    )
     has_valid_in_sy = (
         reg_rej_num.notna()
         .groupby([ts["State_Abbr"], ts["Year"]])
@@ -357,16 +293,16 @@ def verified_zero_denom_mask(
     numer: pd.Series,
 ) -> pd.Series:
     """Identify verified zero-activity jurisdictions counted as covered in voter-base share."""
-    d = _to_nonneg_f64(denom)
-    n = _to_nonneg_f64(numer)
+    d = nonneg_float(denom).astype("float64")
+    n = nonneg_float(numer).astype("float64")
     if zero_denom_kind == "mail":
-        turnout_mail = _col_nonneg_f64(ts, "turnout_mail")
+        turnout_mail = col_nonneg(ts, "turnout_mail").astype("float64")
         return ((d == 0) & (turnout_mail == 0) & ~(n > 0)).astype("bool")
     if zero_denom_kind == "prov":
-        prov_tot = _col_nonneg_f64(ts, "prov_tot")
+        prov_tot = col_nonneg(ts, "prov_tot").astype("float64")
         return ((d.isna() | (d == 0)) & (prov_tot == 0) & ~(n > 0)).astype("bool")
     if zero_denom_kind == "reg":
-        reg_tot = _col_nonneg_f64(ts, "reg_tot")
+        reg_tot = col_nonneg(ts, "reg_tot").astype("float64")
         return ((d.isna() | (d == 0)) & (reg_tot == 0) & ~(n > 0)).astype("bool")
     return pd.Series(False, index=ts.index, dtype="bool")
 
@@ -392,9 +328,9 @@ def compute_matched_coverage(
     3. denom > 0 & numer.notna(): normal matched valid row (both_ok = True).
     """
     gcols = list(group_cols)
-    n = _to_nonneg_f64(numer)
-    d = _to_nonneg_f64(denom)
-    w = d if coverage_weight is None else _to_nonneg_f64(coverage_weight)
+    n = nonneg_float(numer).astype("float64")
+    d = nonneg_float(denom).astype("float64")
+    w = d if coverage_weight is None else nonneg_float(coverage_weight).astype("float64")
 
     both_ok = (d.notna() & (d > 0) & n.notna() & (n >= 0)).astype("bool")
     zero_denom_anomaly = ((d == 0) & (n > 0)).astype("bool")
@@ -406,8 +342,8 @@ def compute_matched_coverage(
     vb_covered = both_ok | verified_zero
 
     w_ok = w.notna() & (w >= 0)
-    rt = _col_nonneg_f64(ts, "regist_tot")
-    tt = _col_nonneg_f64(ts, "turnout_tot")
+    rt = col_nonneg(ts, "regist_tot").astype("float64")
+    tt = col_nonneg(ts, "turnout_tot").astype("float64")
 
     tmp = ts[gcols].assign(
         tot_w=w.where(w_ok),
@@ -431,9 +367,9 @@ def compute_matched_coverage(
         sum_cols.extend(["w_99", "w_88"])
 
     agg = tmp.groupby(gcols, as_index=False)[sum_cols].sum(min_count=1)
-    metric_cov = _rate_f64(agg["mat_w"].fillna(0.0), agg["tot_w"])
-    cov_rt = _rate_f64(agg["rt_cov"].fillna(0.0), agg["rt_tot"])
-    cov_tt = _rate_f64(agg["tt_cov"].fillna(0.0), agg["tt_tot"])
+    metric_cov = safe_rate(agg["mat_w"].fillna(0.0), agg["tot_w"]).astype("float64")
+    cov_rt = safe_rate(agg["rt_cov"].fillna(0.0), agg["rt_tot"]).astype("float64")
+    cov_tt = safe_rate(agg["tt_cov"].fillna(0.0), agg["tt_tot"]).astype("float64")
     # min across whichever voter-base columns have state-year sum > 0; fall back to metric_cov
     # ONLY when neither regist_tot nor turnout_tot sums > 0 (minimal synthetic fixtures).
     vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=agg.index, dtype="float64")
@@ -489,7 +425,7 @@ def _matched_state_rate(
         min_coverage_share=min_coverage_share,
     )
     agg = mc.group
-    rate = _rate_f64(agg["mat_n"], agg["mat_d"])
+    rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64")
     suppressed = ~agg["meets_coverage_threshold"]
     if (rate.notna() & suppressed).any():
         logger.warning(
@@ -509,8 +445,12 @@ def _matched_state_rate(
         }
     )
     if numer_sentinel is not None:
-        out[f"{rate_name}_not_available_share"] = _rate_f64(agg["w_99"].fillna(0.0), agg["tot_w"])
-        out[f"{rate_name}_not_applicable_share"] = _rate_f64(agg["w_88"].fillna(0.0), agg["tot_w"])
+        out[f"{rate_name}_not_available_share"] = safe_rate(
+            agg["w_99"].fillna(0.0), agg["tot_w"]
+        ).astype("float64")
+        out[f"{rate_name}_not_applicable_share"] = safe_rate(
+            agg["w_88"].fillna(0.0), agg["tot_w"]
+        ).astype("float64")
     return out
 
 
@@ -521,9 +461,9 @@ def _cvap_coverage_shares(ts: pd.DataFrame) -> pd.DataFrame:
     all ``-88``/null), falls back to the jurisdiction unit-response share
     (``n_reporting / n_jurisdictions``) rather than ``sum / sum == 1.0``.
     """
-    rt = _col_nonneg_f64(ts, "regist_tot")
-    tt = _col_nonneg_f64(ts, "turnout_tot")
-    actv = _col_nonneg_f64(ts, "regist_actv")
+    rt = col_nonneg(ts, "regist_tot").astype("float64")
+    tt = col_nonneg(ts, "turnout_tot").astype("float64")
+    actv = col_nonneg(ts, "regist_actv").astype("float64")
     agg = (
         ts[_GROUP_COLS]
         .assign(
@@ -556,15 +496,15 @@ def _cvap_coverage_shares(ts: pd.DataFrame) -> pd.DataFrame:
         ]
         .sum(min_count=1)
     )
-    reg_by_tt = _rate_f64(agg["tt_with_rt"].fillna(0.0), agg["tt_sum"])
-    turn_by_rt = _rate_f64(agg["rt_with_tt"].fillna(0.0), agg["rt_sum"])
-    actv_by_tt = _rate_f64(agg["tt_with_actv"].fillna(0.0), agg["tt_sum"])
-    actv_by_rt = _rate_f64(agg["rt_with_actv"].fillna(0.0), agg["rt_sum"])
+    reg_by_tt = safe_rate(agg["tt_with_rt"].fillna(0.0), agg["tt_sum"]).astype("float64")
+    turn_by_rt = safe_rate(agg["rt_with_tt"].fillna(0.0), agg["rt_sum"]).astype("float64")
+    actv_by_tt = safe_rate(agg["tt_with_actv"].fillna(0.0), agg["tt_sum"]).astype("float64")
+    actv_by_rt = safe_rate(agg["rt_with_actv"].fillna(0.0), agg["rt_sum"]).astype("float64")
     actv_vb = pd.Series(np.fmin(actv_by_rt, actv_by_tt), index=agg.index, dtype="float64")
 
-    reg_unit = _rate_f64(agg["n_rt"], agg["n_jur"])
-    actv_unit = _rate_f64(agg["n_actv"], agg["n_jur"])
-    turn_unit = _rate_f64(agg["n_tt"], agg["n_jur"])
+    reg_unit = safe_rate(agg["n_rt"], agg["n_jur"]).astype("float64")
+    actv_unit = safe_rate(agg["n_actv"], agg["n_jur"]).astype("float64")
+    turn_unit = safe_rate(agg["n_tt"], agg["n_jur"]).astype("float64")
 
     return agg[_GROUP_COLS].assign(
         registration_rate_coverage_share=reg_by_tt.where(reg_by_tt.notna(), reg_unit),
@@ -594,18 +534,16 @@ def _backfill_cvap_columns(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def _merge_cvap(state_df: pd.DataFrame, cvap_df: pd.DataFrame) -> pd.DataFrame:
-    """Left-merge year-matched or legacy static CVAP onto state-year aggregates."""
+    """Left-merge year-matched state CVAP onto state-year aggregates."""
     if cvap_df.empty:
         return _backfill_cvap_columns(state_df.copy())
 
     left = state_df.copy()
     right = cvap_df.copy()
-    is_year_matched = "Year" in right.columns or "cvap_vintage" in right.columns
-    kind = "year-matched" if is_year_matched else "legacy"
 
     key_cols: list[str] = []
     key_names: list[str] = []
-    if is_year_matched:
+    if "Year" in right.columns or "cvap_vintage" in right.columns:
         if "Year" not in right.columns:
             right["Year"] = (
                 pd.to_numeric(right["cvap_vintage"], errors="coerce").astype("Int64") + 1
@@ -615,27 +553,24 @@ def _merge_cvap(state_df: pd.DataFrame, cvap_df: pd.DataFrame) -> pd.DataFrame:
         key_cols.append("_cvap_year")
         key_names.append("Year")
 
-    state_order = ("State_Abbr", "state_join") if is_year_matched else ("state_join", "State_Abbr")
-    state_key = next((c for c in state_order if c in right.columns), None)
-    if state_key == "State_Abbr":
+    if "State_Abbr" in right.columns:
+        state_key = "State_Abbr"
         right["_cvap_state"] = right["State_Abbr"].astype("string").str.strip().str.upper()
         left["_cvap_state"] = left["State_Abbr"].astype("string").str.strip().str.upper()
-    elif state_key == "state_join":
+    elif "state_join" in right.columns:
+        state_key = "state_join"
         right["_cvap_state"] = right["state_join"].astype("string").str.strip()
         left["_cvap_state"] = left["State_Full"].apply(_title_fix).astype("string").str.strip()
     else:
-        expected = (
-            "'State_Abbr' or 'state_join'" if is_year_matched else "'state_join' or 'State_Abbr'"
-        )
-        raise ValueError(f"{kind.capitalize()} CVAP DataFrame must include {expected}.")
+        raise ValueError("CVAP DataFrame must include 'State_Abbr' or 'state_join'.")
     key_cols.append("_cvap_state")
     key_names.append(state_key)
 
     key_desc = f"({', '.join(key_names)})" if len(key_names) > 1 else key_names[0]
     if right[key_cols].isna().any().any():
-        raise ValueError(f"Null {key_desc} join key in {kind} CVAP table.")
+        raise ValueError(f"Null {key_desc} join key in CVAP table.")
     if right.duplicated(subset=key_cols).any():
-        raise ValueError(f"Duplicate {key_desc} keys in {kind} CVAP table.")
+        raise ValueError(f"Duplicate {key_desc} keys in CVAP table.")
 
     excluded = {"Year", "State_Abbr", "State_Full", "state_join", *key_cols}
     value_cols = [c for c in right.columns if c not in excluded]
@@ -719,7 +654,9 @@ def aggregate_state_rates(
         ("active_registration_rate", "regist_actv", "active_registration_rate_coverage_share"),
         ("turnout_rate_cvap", "turnout_tot", "turnout_rate_cvap_coverage_share"),
     ):
-        raw_rate = _rate_f64(_col_nonneg_f64(merged, num_col), merged["cvap_est"])
+        raw_rate = safe_rate(
+            col_nonneg(merged, num_col).astype("float64"), merged["cvap_est"]
+        ).astype("float64")
         supp = merged[cov_col].isna() | (merged[cov_col] < min_cvap_coverage_share)
         if (raw_rate.notna() & supp).any():
             logger.warning(
@@ -865,7 +802,10 @@ def aggregate_state_rates(
             numer_sentinel=sent_by_col["turnout_tot"],
         )
         merged = merged.merge(actv_df, on=_GROUP_COLS, how="left")
-        _fallback = merged["regist_actv"].isna() | (merged["regist_actv"] == merged["regist_tot"])
+        _fallback = (
+            merged["regist_actv"].isna()
+            | (merged["regist_actv"] == merged["regist_tot"]).fillna(False)
+        ).astype("bool")
         merged["uses_regist_tot_fallback"] = _fallback
         for suffix in (
             "",
@@ -894,13 +834,66 @@ def aggregate_state_rates(
     return merged
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Aggregate cleaned EAVS timeseries to coverage-guarded state-year rates."
+    )
+    parser.add_argument(
+        "--timeseries-path",
+        type=Path,
+        default=None,
+        help=f"Input cleaned timeseries Parquet path (default: {TIMESERIES_PATH}).",
+    )
+    parser.add_argument(
+        "--cvap-path",
+        type=Path,
+        default=None,
+        help=(
+            "Optional year-matched state CVAP Parquet path "
+            f"(default: {STATE_CVAP_PARQUET_PATH} when present)."
+        ),
+    )
+    parser.add_argument(
+        "--sentinels-path",
+        type=Path,
+        default=None,
+        help=(
+            "Optional sentinel ledger Parquet path "
+            f"(default: sibling *_sentinels.parquet or {SENTINELS_PATH})."
+        ),
+    )
+    parser.add_argument(
+        "--out-path",
+        type=Path,
+        default=None,
+        help=f"Output state rates Parquet path (default: {OUTPUT_PATH}).",
+    )
+    # Default to empty args when invoked directly from Python (e.g. run_pipeline.py or tests)
+    # so caller CLI flags never leak into aggregate; __main__ forwards sys.argv[1:].
+    args = parser.parse_args([] if argv is None else list(argv))
+
     logger.info("Starting state-level aggregation")
-    df = aggregate_state_rates()
+    ts = load_timeseries(args.timeseries_path)
+    if args.sentinels_path is not None:
+        s_path = Path(args.sentinels_path)
+        if not s_path.is_file():
+            raise FileNotFoundError(f"Sentinel ledger parquet not found: {s_path}")
+        sentinels = pd.read_parquet(s_path)
+    elif args.timeseries_path is not None:
+        sibling = Path(args.timeseries_path).with_name(
+            f"{Path(args.timeseries_path).stem}_sentinels.parquet"
+        )
+        sentinels = load_sentinel_ledger(sibling if sibling.exists() else SENTINELS_PATH)
+    else:
+        sentinels = load_sentinel_ledger(SENTINELS_PATH)
+
+    cvap = load_cvap(args.cvap_path)
+    df = aggregate_state_rates(ts=ts, cvap=cvap, sentinels=sentinels)
     if df.empty:
         raise ValueError("Aggregation produced no output rows.")
 
-    out_path = write_parquet_atomic(df, OUTPUT_PATH, single_row_group=True)
+    target_out = OUTPUT_PATH if args.out_path is None else Path(args.out_path)
+    out_path = write_parquet_atomic(df, target_out, single_row_group=True)
     logger.info(f"Saved: {out_path}")
 
     if "cvap_est" not in df.columns or df["cvap_est"].isna().all():
@@ -918,4 +911,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    main(sys.argv[1:])

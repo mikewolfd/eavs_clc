@@ -11,7 +11,8 @@ never editable .xlsx):
 - tableau_channel_rates: pairwise-matched registration-channel rejection rates across all 11
   named EAC channels with 2024-only -66 guards and verified-zero narrow-channel exemption.
 - tableau_mail_reasons: pairwise-matched decomposed mail rejection reason shares (18 items)
-  grouped into analytical families with cycle -66 guards and prior-cycle VBM share (C1b / F1a).
+  grouped into analytical families with cycle -66 guards and prior-cycle VBM share
+  (C1b / (F1a + C9a)).
 
 Connect Tableau Desktop/Server to the `.parquet` outputs (not `.csv`) to
 preserve leading-zero Arrow string FIPSCode / county_fips values.
@@ -44,18 +45,14 @@ from eavs.channel_rates import (
     build_channel_rates_table,
     build_id_frame,
     build_mail_reasons_table,
-    clean_nonneg,
     compute_pairwise_rate_columns,
     extract_value,
     validate_channel_and_mail_tables,
     validate_rate_table,
 )
-from eavs.channel_rates import (
-    ID_COLS as ID_COLS,
-)
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
-from eavs.geo_bridge import GEO_BRIDGE_PATH, align_eavs_geo_bridge
-from eavs.io import write_parquet_atomic
+from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
+from eavs.io import col_nonneg, write_parquet_atomic
 
 DEFAULT_TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_OUT_DIR = PROCESSED_DATA_DIR / "tableau"
@@ -221,7 +218,7 @@ def build_tableau_tables(
     ids = build_id_frame(sub)
 
     totals = pd.concat(
-        [ids.assign(Metric=m, Value=clean_nonneg(sub, col)) for m, col in TOTAL_SPECS],
+        [ids.assign(Metric=m, Value=col_nonneg(sub, col)) for m, col in TOTAL_SPECS],
         ignore_index=True,
     )
     breakdowns = pd.concat(
@@ -232,9 +229,9 @@ def build_tableau_tables(
         ignore_index=True,
     )
 
-    regist_tot, remov_tot = clean_nonneg(sub, "regist_tot"), clean_nonneg(sub, "remov_tot")
-    reg_tot, reg_rej_clean = clean_nonneg(sub, "reg_tot"), clean_nonneg(sub, "reg_rej")
-    mail_ret = clean_nonneg(sub, "mail_ret")
+    regist_tot, remov_tot = col_nonneg(sub, "regist_tot"), col_nonneg(sub, "remov_tot")
+    reg_tot, reg_rej_clean = col_nonneg(sub, "reg_tot"), col_nonneg(sub, "reg_rej")
+    mail_ret = col_nonneg(sub, "mail_ret")
     reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sentinels)
     reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("Float64")
     reg_rej_reconciled = (reg_rej_clean.isna() & reg_rej.notna()).fillna(False)
@@ -245,7 +242,7 @@ def build_tableau_tables(
         prov_denom = compute_provisional_denominator(sub).astype("Float64")
         prov_weight = compute_provisional_weight(sub, prov_denom).astype("Float64")
     else:
-        prov_denom = clean_nonneg(sub, "prov_tot")
+        prov_denom = col_nonneg(sub, "prov_tot")
         prov_weight = prov_denom
 
     # (metric, denom, numer, coverage_weight, zero_denom_kind, binomial, zero_reconciled)
@@ -256,7 +253,7 @@ def build_tableau_tables(
         (
             "Mail Rejected",
             mail_ret,
-            clean_nonneg(sub, "mail_rej_tot"),
+            col_nonneg(sub, "mail_rej_tot"),
             mail_ret,
             "mail",
             True,
@@ -265,7 +262,7 @@ def build_tableau_tables(
         (
             "Provisional Rejected",
             prov_denom,
-            clean_nonneg(sub, "prov_rej"),
+            col_nonneg(sub, "prov_rej"),
             prov_weight,
             "prov",
             True,
@@ -381,15 +378,9 @@ def export_tableau(
     ts_df = pd.read_parquet(ts_path)
     bridge_df: pd.DataFrame | None = None
     if "canonical_geo_id" not in ts_df.columns:
-        if geo_bridge_path is not None:
-            b_path = Path(geo_bridge_path)
-            if not b_path.exists():
-                raise FileNotFoundError(f"Geo bridge parquet not found: {b_path}")
-            bridge_df = pd.read_parquet(b_path)
-        else:
-            default_bridge = ts_path.with_name(GEO_BRIDGE_PATH.name)
-            if default_bridge.exists():
-                bridge_df = pd.read_parquet(default_bridge)
+        bridge_df = load_or_build_geo_bridge(
+            ts_df, ts_path=ts_path, geo_bridge_path=geo_bridge_path
+        )
 
     tables = build_tableau_tables(
         ts_df,
@@ -417,7 +408,7 @@ def export_tableau(
     return written
 
 
-def main() -> None:
+def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Build reproducible Tableau export tables.")
     parser.add_argument("--input", type=Path, default=DEFAULT_TIMESERIES_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
@@ -433,7 +424,7 @@ def main() -> None:
         action="store_true",
         help="Also emit legacy CSV files alongside Parquet outputs.",
     )
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     export_tableau(
         timeseries_path=args.input,
         out_dir=args.out_dir,

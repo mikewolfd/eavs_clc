@@ -644,12 +644,17 @@ def test_validate_channel_and_mail_tables_rejects_broken_invariants() -> None:
     with pytest.raises(ValueError, match="Zero Total_Mail_Rejected_Matched"):
         validate_channel_and_mail_tables(ch, bad_mr3, n_rows=1)
 
-    # Both VBM_Share > 1 and State_VBM_Share > 1 rejected!
-    for col in ("VBM_Share", "State_VBM_Share"):
+    # Both VBM_Share > 1 and State_VBM_Share > 1 rejected, and Reason_Share_Coverage_Share > 1.
+    for col in ("Reason_Share_Coverage_Share", "VBM_Share", "State_VBM_Share"):
         bad_vbm = mr.copy()
         bad_vbm.loc[0, col] = 1.05
         with pytest.raises(ValueError, match=f"{col} outside"):
             validate_channel_and_mail_tables(ch, bad_vbm, n_rows=1)
+
+    bad_nc_rs = mr.copy()
+    bad_nc_rs.loc[nc_idx, "Reason_Share_Coverage_Share"] = 0.90
+    with pytest.raises(ValueError, match="Item_Not_Covered_Flag"):
+        validate_channel_and_mail_tables(ch, bad_nc_rs, n_rows=1)
 
 
 def test_end_to_end_sentinel_ledger_blocks_minus99_verified_zero_for_regrej_drives() -> None:
@@ -709,3 +714,123 @@ def test_prior_cycle_vbm_share_docstring_documents_biennial_year_minus_2() -> No
     doc = compute_prior_cycle_vbm_share.__doc__ or ""
     assert "Year - 2" in doc
     assert "Year - 4" in doc
+
+
+def test_mail_reasons_reason_share_coverage_gate_and_anomaly_flag() -> None:
+    """R2-1 M2: dedicated Reason_Share coverage gate (<80% mail_rej_tot) and anomaly flag."""
+    ts = pd.DataFrame(
+        [
+            # OH 2024 pattern: >=80% mail_ret coverage (9000/9500=94.7%, 85k/95k=89.5% voters),
+            # but only 50% of mail_rej_tot (100/200) reports the reason -> Reason_Share fails!
+            _base_row(
+                FIPSCode="3904900000",
+                county_fips="39049",
+                Jurisdiction_Name="FRANKLIN",
+                State_Full="OHIO",
+                State_Abbr="OH",
+                Year=2024,
+                regist_tot=85_000,
+                turnout_tot=60_000,
+                turnout_mail=9_000,
+                mail_ret=9_000,
+                mail_rej_tot=100,
+                mail_rej_late=40,
+            ),
+            _base_row(
+                FIPSCode="3903500000",
+                county_fips="39035",
+                Jurisdiction_Name="CUYAHOGA",
+                State_Full="OHIO",
+                State_Abbr="OH",
+                Year=2024,
+                regist_tot=10_000,
+                turnout_tot=6_000,
+                turnout_mail=500,
+                mail_ret=500,
+                mail_rej_tot=100,
+                mail_rej_late=None,  # 50% of state mail_rej_tot missing!
+            ),
+            # KS 2024 McPherson pattern: Reason_Share_Numerator (52) > Total_Mail_Rejected (2),
+            # plus a verified-zero rejection county (mail_rej_tot=0, reason=0) and a zero-denom
+            # anomaly county (mail_rej_tot=0, reason=7 > 0).
+            _base_row(
+                FIPSCode="2011300000",
+                county_fips="20113",
+                Jurisdiction_Name="MCPHERSON",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=50_000,
+                turnout_tot=30_000,
+                turnout_mail=1_000,
+                mail_ret=1_000,
+                mail_rej_tot=2,
+                mail_rej_unsealenvel=52,  # 52 > 2 -> Reason_Share_Anomaly_Flag=True!
+                mail_rej_late=1,
+            ),
+            _base_row(
+                FIPSCode="2000100000",
+                county_fips="20001",
+                Jurisdiction_Name="ALLEN",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=45_000,
+                turnout_tot=27_000,
+                turnout_mail=500,
+                mail_ret=500,
+                mail_rej_tot=0,  # Verified zero rejections -> covered, NOT anomaly!
+                mail_rej_unsealenvel=0,
+                mail_rej_late=0,
+            ),
+            _base_row(
+                FIPSCode="2000300000",
+                county_fips="20003",
+                Jurisdiction_Name="ANDERSON",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=5_000,
+                turnout_tot=3_000,
+                turnout_mail=200,
+                mail_ret=200,
+                mail_rej_tot=0,
+                mail_rej_unsealenvel=0,
+                mail_rej_late=7,  # mail_rej_tot==0 & reason>0 -> Reason_Share_Anomaly_Flag=True!
+            ),
+        ]
+    )
+
+    mr = build_mail_reasons_table(ts, years=(2024,))
+    oh_late = mr[(mr["State_Abbr"] == "OH") & (mr["Reason"] == "Late / Missed Deadline")]
+    assert oh_late["State_Coverage_Share"].iloc[0] == pytest.approx(85_000 / 95_000)
+    assert bool(oh_late["Meets_Coverage_Threshold"].iloc[0]) is True
+    assert oh_late["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(0.50)
+    assert bool(oh_late["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False
+    assert not oh_late["Reason_Share_Anomaly_Flag"].any()
+
+    ks_unseal = mr[(mr["State_Abbr"] == "KS") & (mr["Reason"] == "Envelope Not Sealed")].set_index(
+        "Jurisdiction_Name"
+    )
+    assert ks_unseal.loc["MCPHERSON", "Reason_Share_Numerator"] == pytest.approx(52.0)
+    assert ks_unseal.loc["MCPHERSON", "Total_Mail_Rejected_Matched"] == pytest.approx(2.0)
+    assert bool(ks_unseal.loc["MCPHERSON", "Reason_Share_Anomaly_Flag"]) is True
+    assert bool(ks_unseal.loc["MCPHERSON", "Rate_Anomaly_Flag"]) is False
+    assert bool(ks_unseal.loc["ALLEN", "Reason_Share_Anomaly_Flag"]) is False
+    assert ks_unseal["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(1.0)
+    assert bool(ks_unseal["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is True
+
+    ks_late = mr[(mr["State_Abbr"] == "KS") & (mr["Reason"] == "Late / Missed Deadline")].set_index(
+        "Jurisdiction_Name"
+    )
+    assert bool(ks_late.loc["ANDERSON", "Reason_Share_Anomaly_Flag"]) is True
+    assert pd.isna(ks_late.loc["ANDERSON", "Reason_Share_Numerator"])
+    assert pd.isna(ks_late.loc["ANDERSON", "Total_Mail_Rejected_Matched"])
+    assert bool(ks_late.loc["MCPHERSON", "Reason_Share_Anomaly_Flag"]) is False
+
+    # Retired -66 item in 2024 (No Election Official Signature) keeps all reason-share cols clean.
+    eo24 = mr[mr["Reason"] == "No Election Official Signature"]
+    assert eo24["Item_Not_Covered_Flag"].all()
+    assert eo24["Reason_Share_Coverage_Share"].isna().all()
+    assert (~eo24["Meets_Reason_Share_Coverage_Threshold"]).all()
+    assert (~eo24["Reason_Share_Anomaly_Flag"]).all()

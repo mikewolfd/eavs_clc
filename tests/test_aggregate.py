@@ -887,7 +887,6 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
     monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", ts_path)
     monkeypatch.setattr(agg_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
     monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing_cvap.parquet")
-    monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing_cvap.csv")
     monkeypatch.setattr(agg_mod, "PROCESSED_DATA_DIR", out_path.parent)
     monkeypatch.setattr(agg_mod, "OUTPUT_PATH", out_path)
 
@@ -1120,9 +1119,12 @@ def test_cvap_vintage_derivation_state_join_merge_legacy_backcompat_and_dup_guar
         aggregate_state_rates(ts=ts, cvap=dup_cvap, years=[2024])
 
 
-def test_load_cvap_precedence_and_legacy_deprecation_warning(
+def test_load_cvap_parquet_only_and_rejects_legacy_csv(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    assert not hasattr(agg_mod, "CVAP_PATH")
+    assert not hasattr(agg_mod, "_load_legacy_cvap_csv")
+
     pq_path = tmp_path / "state_cvap_1yr.parquet"
     csv_path = tmp_path / "State.csv"
 
@@ -1143,33 +1145,19 @@ def test_load_cvap_precedence_and_legacy_deprecation_warning(
         encoding="latin1",
     )
 
-    # Explicit path: Parquet vs legacy CSV.
+    # Explicit Parquet loads cleanly; legacy CSV is rejected.
     df_pq = agg_mod.load_cvap(pq_path)
     assert int(df_pq["cvap_est"].iloc[0]) == 589_860
     assert int(df_pq["cvap_vintage"].iloc[0]) == 2023
 
-    df_csv = agg_mod.load_cvap(csv_path)
-    assert list(df_csv.columns) == ["state_join", "cvap_est"]
-    assert len(df_csv) == 1 and int(df_csv["cvap_est"].iloc[0]) == 589_500
+    with pytest.raises(ValueError, match="Unsupported CVAP file"):
+        agg_mod.load_cvap(csv_path)
 
-    # Default prefers Parquet when both exist.
+    # Default loads STATE_CVAP_PARQUET_PATH when present, else returns empty DataFrame.
     monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", pq_path)
-    monkeypatch.setattr(agg_mod, "CVAP_PATH", csv_path)
     assert "cvap_vintage" in agg_mod.load_cvap().columns
 
-    # Fallback to legacy CSV logs deprecation warning when Parquet is absent.
     monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing.parquet")
-    messages: list[str] = []
-    sink_id = logger.add(lambda msg: messages.append(str(msg)))
-    try:
-        fallback_df = agg_mod.load_cvap()
-    finally:
-        logger.remove(sink_id)
-    assert list(fallback_df.columns) == ["state_join", "cvap_est"]
-    assert any("deprecated" in m.lower() for m in messages)
-
-    # Neither exists -> empty DataFrame.
-    monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing.csv")
     assert agg_mod.load_cvap().empty
 
 
@@ -1415,3 +1403,82 @@ def test_nd_partial_cvap_coverage_uses_unit_response_fallback_not_fail_open_one(
     ks24 = out.loc[("KS", 2024)]
     assert ks24["active_registration_rate_coverage_share"] == pytest.approx(0.50)
     assert pd.isna(ks24["active_registration_rate"])
+
+
+def test_arrow_int64_regist_tot_na_preserves_active_turnout_and_cli_args(tmp_path: Path) -> None:
+    """R2-3 Finding 3: Arrow Kleene <NA> in regist_actv == regist_tot must NOT trigger fallback."""
+    import pyarrow as pa
+
+    ts = pd.DataFrame(
+        [
+            # Arrow int64: regist_actv present, regist_tot = <NA> -> uses_regist_tot_fallback=False!
+            _row("UTAH", "UT", 2024, turnout_tot=30_000, regist_tot=pd.NA, regist_actv=50_000),
+            # Arrow int64: both present and distinct -> uses_regist_tot_fallback=False.
+            _row("IDAHO", "ID", 2024, turnout_tot=60_000, regist_tot=100_000, regist_actv=80_000),
+            # Arrow int64: regist_actv = <NA>, regist_tot present -> uses_regist_tot_fallback=True.
+            _row("ARKANSAS", "AR", 2024, turnout_tot=60_000, regist_tot=100_000, regist_actv=pd.NA),
+        ]
+    )
+    for col in ("turnout_tot", "regist_tot", "regist_actv"):
+        ts[col] = ts[col].astype(pd.ArrowDtype(pa.int64()))
+
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2024]).set_index("State_Abbr")
+    assert out["uses_regist_tot_fallback"].dtype == np.dtype("bool")
+
+    ut = out.loc["UT"]
+    assert bool(ut["uses_regist_tot_fallback"]) is False
+    assert int(ut["turnout_rate_regist_actv_reporting_jurisdictions"]) == 1
+    assert ut["turnout_rate_regist_actv_voter_base_coverage_share"] == pytest.approx(1.0)
+
+    id_row = out.loc["ID"]
+    assert bool(id_row["uses_regist_tot_fallback"]) is False
+    assert id_row["turnout_rate_regist_actv"] == pytest.approx(60_000 / 80_000)
+
+    ar = out.loc["AR"]
+    assert bool(ar["uses_regist_tot_fallback"]) is True
+    assert ar["turnout_rate_regist_actv"] == pytest.approx(60_000 / 100_000)
+
+    # CLI flags (--timeseries-path, --cvap-path, --sentinels-path, --out-path) run cleanly.
+    ts_path = tmp_path / "ts.parquet"
+    cvap_path = tmp_path / "cvap.parquet"
+    sent_path = tmp_path / "sent.parquet"
+    out_path = tmp_path / "state_rates.parquet"
+    ts.to_parquet(ts_path, index=False)
+    pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["ID"],
+            "state_join": ["Idaho"],
+            "cvap_est": [1_400_000],
+            "cvap_moe": [8_000],
+            "cvap_vintage": [2023],
+            "race_schema_vintage": ["spd15_1997"],
+        }
+    ).to_parquet(cvap_path, index=False)
+    pd.DataFrame(
+        columns=[
+            "eavs_row_id",
+            "Year",
+            "State_Abbr",
+            "FIPSCode",
+            "Jurisdiction_Name",
+            "variable",
+            "sentinel_code",
+        ]
+    ).to_parquet(sent_path, index=False)
+
+    agg_mod.main(
+        [
+            "--timeseries-path",
+            str(ts_path),
+            "--cvap-path",
+            str(cvap_path),
+            "--sentinels-path",
+            str(sent_path),
+            "--out-path",
+            str(out_path),
+        ]
+    )
+    saved = pd.read_parquet(out_path).set_index("State_Abbr")
+    assert saved.loc["ID", "turnout_rate_cvap"] == pytest.approx(60_000 / 1_400_000)
+    assert bool(saved.loc["UT", "uses_regist_tot_fallback"]) is False

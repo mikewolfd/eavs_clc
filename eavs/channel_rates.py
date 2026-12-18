@@ -22,7 +22,7 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage, sentinel_series_for_column
-from eavs.io import nonneg_float, safe_rate
+from eavs.io import col_nonneg, safe_rate
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (
@@ -133,18 +133,11 @@ def wilson_ci_95(
     )
 
 
-def clean_nonneg(df: pd.DataFrame, col: str) -> pd.Series:
-    """Return nullable Float64 Series masking negative EAC sentinels/anomalies to `pd.NA`."""
-    if col not in df.columns:
-        return pd.Series(pd.NA, index=df.index, dtype="Float64")
-    return nonneg_float(df[col])
-
-
 def extract_value(df: pd.DataFrame, source: str | tuple[str, ...]) -> pd.Series:
     """Extract a single non-negative column or sum a tuple of columns with `min_count=1`."""
     if isinstance(source, str):
-        return clean_nonneg(df, source)
-    parts = pd.DataFrame({c: clean_nonneg(df, c) for c in source}, index=df.index)
+        return col_nonneg(df, source)
+    parts = pd.DataFrame({c: col_nonneg(df, c) for c in source}, index=df.index)
     return parts.sum(axis=1, min_count=1).astype("Float64")
 
 
@@ -279,9 +272,9 @@ def compute_prior_cycle_vbm_share(
     same-election-type (``Year - 4``). Interpret cross-cycle deltas with presidential vs. midterm
     composition shifts in mind.
     """
-    mail_ret_s = clean_nonneg(ts, "mail_ret")
-    turnout_s = clean_nonneg(ts, "turnout_tot")
-    mail_rej_s = clean_nonneg(ts, "mail_rej_tot")
+    mail_ret_s = col_nonneg(ts, "mail_ret")
+    turnout_s = col_nonneg(ts, "turnout_tot")
+    mail_rej_s = col_nonneg(ts, "mail_rej_tot")
     mail_ret = mail_ret_s.to_numpy(dtype="float64", na_value=np.nan)
     turnout = turnout_s.to_numpy(dtype="float64", na_value=np.nan)
     mail_rej = mail_rej_s.to_numpy(dtype="float64", na_value=np.nan)
@@ -379,8 +372,8 @@ def build_channel_rates_table(
     year_num = pd.to_numeric(sub["Year"], errors="raise")
     frames: list[pd.DataFrame] = []
     for label, stem, min_y in REGISTRATION_CHANNEL_SPECS:
-        denom_raw = clean_nonneg(sub, f"regtot_{stem}")
-        numer_raw = clean_nonneg(sub, f"regrej_{stem}")
+        denom_raw = col_nonneg(sub, f"regtot_{stem}")
+        numer_raw = col_nonneg(sub, f"regrej_{stem}")
         den_f = pd.to_numeric(denom_raw, errors="coerce").astype("float64")
         num_f = pd.to_numeric(numer_raw, errors="coerce").astype("float64")
         regrej_col = f"regrej_{stem}"
@@ -436,7 +429,9 @@ def build_mail_reasons_table(
     sub = ts.iloc[year_mask].copy().reset_index(drop=True)
     ids = build_id_frame(sub)
     year_num = pd.to_numeric(sub["Year"], errors="raise")
-    mail_ret, mail_rej_tot = clean_nonneg(sub, "mail_ret"), clean_nonneg(sub, "mail_rej_tot")
+    mail_ret, mail_rej_tot = col_nonneg(sub, "mail_ret"), col_nonneg(sub, "mail_rej_tot")
+    mail_ret_f = mail_ret.astype("float64")
+    turnout_mail_f = col_nonneg(sub, "turnout_mail").astype("float64")
     vbm_dict = {c: vbm_sub[c] for c in _VBM_COLS}
 
     frames: list[pd.DataFrame] = []
@@ -450,17 +445,43 @@ def build_mail_reasons_table(
             min_coverage_share=min_coverage_share,
             zero_denom_kind="mail",
         )
-        # Pairwise-matched Share of Rejections pair (excludes 0/NA mail_rej_tot).
-        share_ok = (cols["Numerator"].notna() & mail_rej_tot.notna() & (mail_rej_tot > 0)).fillna(
-            False
+        # Dedicated coverage & anomaly gating for Share of Rejections
+        # (Reason_Share_Numerator / Total_Mail_Rejected_Matched, denominator = mail_rej_tot).
+        rs_num = cols["Numerator"]
+        rs_den = mail_rej_tot.mask(nc, pd.NA)
+        rs_num_f = pd.to_numeric(rs_num, errors="coerce").astype("float64")
+        rs_den_f = pd.to_numeric(rs_den, errors="coerce").astype("float64")
+        zero_mail_ok = (
+            (mail_ret_f == 0.0) & (turnout_mail_f == 0.0) & (rs_den_f.isna() | (rs_den_f == 0.0))
         )
+        vzd_share = (
+            (((mail_ret_f > 0.0) & (rs_den_f == 0.0)) | zero_mail_ok) & ~(rs_num_f > 0.0) & ~nc
+        )
+        mc_share = compute_matched_coverage(
+            sub,
+            rs_num,
+            rs_den,
+            verified_zero_denom=vzd_share,
+            min_coverage_share=min_coverage_share,
+        )
+        share_ok = (mc_share.both_ok & ~nc).astype("bool")
+        reason_share_anom = (
+            (mc_share.zero_denom_anomaly | (share_ok & (rs_num_f > rs_den_f))) & ~nc
+        ).astype("boolean")
         ordered = {
             "Reason": label,
             "Reason_Group": group,
             "Denominator": cols["Denominator"],
             "Numerator": cols["Numerator"],
-            "Reason_Share_Numerator": cols["Numerator"].where(share_ok).astype("Float64"),
-            "Total_Mail_Rejected_Matched": mail_rej_tot.where(share_ok).astype("Float64"),
+            "Reason_Share_Numerator": rs_num.where(share_ok).astype("Float64"),
+            "Total_Mail_Rejected_Matched": rs_den.where(share_ok).astype("Float64"),
+            "Reason_Share_Coverage_Share": mc_share.row_coverage_share.mask(nc, np.nan).astype(
+                "Float64"
+            ),
+            "Meets_Reason_Share_Coverage_Threshold": (
+                mc_share.row_meets_coverage_threshold & ~nc
+            ).astype("boolean"),
+            "Reason_Share_Anomaly_Flag": reason_share_anom,
             **{k: v for k, v in cols.items() if k not in ("Denominator", "Numerator")},
             **vbm_dict,
         }
@@ -527,6 +548,7 @@ def validate_rate_table(
                     "Numerator",
                     "Reason_Share_Numerator",
                     "Total_Mail_Rejected_Matched",
+                    "Reason_Share_Coverage_Share",
                     "Rate_CI_Low",
                     "Rate_CI_High",
                     "State_Coverage_Share",
@@ -537,6 +559,8 @@ def validate_rate_table(
                 c
                 for c in (
                     "Meets_Coverage_Threshold",
+                    "Meets_Reason_Share_Coverage_Threshold",
+                    "Reason_Share_Anomaly_Flag",
                     "Small_Denominator_Flag",
                     "High_Variance_Flag",
                     "Rate_Anomaly_Flag",
@@ -585,6 +609,7 @@ def validate_channel_and_mail_tables(
     ).any():
         raise ValueError("Reason share populated on null Numerator row in 'mail_reasons'")
     for col in (
+        "Reason_Share_Coverage_Share",
         "VBM_Share",
         "Prior_Cycle_VBM_Share",
         "State_VBM_Share",

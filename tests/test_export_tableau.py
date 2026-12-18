@@ -595,13 +595,27 @@ def test_export_tableau_attaches_geo_bridge_canonical_geo_id_for_prior_vbm(tmp_p
     mr_auto = pd.read_parquet(paths_auto["mail_reasons_parquet"])
     assert mr_auto["Prior_Cycle_VBM_Share"].iloc[0] == pytest.approx(0.10)
 
-    with pytest.raises(FileNotFoundError, match="Geo bridge"):
+    with pytest.raises(FileNotFoundError, match="(?i)geo bridge"):
         export_tableau(
             timeseries_path=ts_path,
             out_dir=tmp_path / "out_missing",
             geo_bridge_path=tmp_path / "missing_bridge.parquet",
             years=(2020,),
         )
+
+    # Without any prebuilt sibling bridge file, export_tableau builds geo bridge in memory
+    # via load_or_build_geo_bridge and still links renamed King & Queen County!
+    sibling_bridge_path.unlink()
+    paths_inmem = export_tableau(
+        timeseries_path=ts_path, out_dir=tmp_path / "out_inmem", years=(2020,)
+    )
+    mr_inmem = pd.read_parquet(paths_inmem["mail_reasons_parquet"])
+    assert mr_inmem["Prior_Cycle_VBM_Share"].iloc[0] == pytest.approx(0.10)
+
+    # CLI main(argv=...) accepts explicit argv without mutating sys.argv.
+    cli_dir = tmp_path / "out_cli_argv"
+    export_main(["--input", str(ts_path), "--out-dir", str(cli_dir), "--years", "2020"])
+    assert len(list(cli_dir.glob("*.parquet"))) == 5
 
 
 def test_export_tableau_excl_updates_zero_denom_flags_anomaly_with_aggregate_parity() -> None:

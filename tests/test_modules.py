@@ -17,14 +17,9 @@ from eavs.channel_rates import REGISTRATION_CHANNEL_SPECS
 from eavs.fips import assign_eavs_row_id
 from eavs.modules import (
     CONFRSN_SPECS,
-    LIST_MAINTENANCE_METHODOLOGY_NOTE,
-    UOCAVA_QUARANTINE_REASON,
-    UPSTREAM_ERRATA_COLUMNS,
-    UPSTREAM_ERRATA_PATH,
     build_all_modules,
     build_jurisdiction_transparency_scorecard,
     build_state_transparency_scorecard,
-    collect_manifest_files,
     compute_confirmation_notice_metrics,
     compute_dropbox_metrics,
     compute_equipment_and_pollworker_metrics,
@@ -33,10 +28,17 @@ from eavs.modules import (
     compute_uocava_metrics,
     detect_uocava_cross_item_anomalies,
     detect_uocava_structural_quarantine,
+)
+from eavs.modules import main as modules_main
+from eavs.provenance import (
+    LIST_MAINTENANCE_METHODOLOGY_NOTE,
+    UOCAVA_QUARANTINE_REASON,
+    UPSTREAM_ERRATA_COLUMNS,
+    UPSTREAM_ERRATA_PATH,
+    collect_manifest_files,
     load_upstream_errata,
     write_build_manifest,
 )
-from eavs.modules import main as modules_main
 from eavs.sentinels import (
     CORE_RATE_COLUMNS,
     SENTINEL_LEDGER_COLUMNS,
@@ -598,7 +600,7 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
 
     assert not unresolved, f"Unresolved sentinel_series_for_column call(s): {unresolved}"
     all_queried = set().union(*queried_by_file.values())
-    assert "regrej_drives" in all_queried
+    assert {"regrej_drives", "turnout_ed", "turnout_ev"}.issubset(all_queried)
     missing = sorted(all_queried - set(SENTINEL_LEDGER_COLUMNS))
     assert not missing, (
         f"Columns queried for sentinels but absent from SENTINEL_LEDGER_COLUMNS: {missing}"
@@ -1015,14 +1017,15 @@ def test_confirmation_notices_rates_cycle_guards_and_huber_methodology_note() ->
     assert ga24_r.loc["confrsn_other", "count"] == pytest.approx(5_000.0)
     assert ga24_r.loc["confrsn_other", "share_of_notices"] == pytest.approx(0.025)
 
-    # Optional policy_survey ERIC join works with canonical eavs.policy_survey columns
-    # (`eric_member_election_day`, `eric_member_intercycle`) AND custom `eric_member_audited`.
+    # Optional policy_survey ERIC join aligns strictly with eavs.policy_survey.ERIC_DERIVED_COLUMNS.
     ps_canonical = pd.DataFrame(
         {
             "Year": [2022, 2024, 2024],
             "State_Abbr": ["GA", "GA", "ND"],
             "eric_member_election_day": [True, True, False],
             "eric_member_intercycle": ["full_cycle_member", "full_cycle_member", "non_member"],
+            "eric_membership_spell": [1, 1, pd.NA],
+            "eric_join_date": ["2019-06-01", "2019-06-01", pd.NA],
         }
     )
     n_eric, _ = compute_confirmation_notice_metrics(
@@ -1031,9 +1034,12 @@ def test_confirmation_notices_rates_cycle_guards_and_huber_methodology_note() ->
     n_eric_sy = n_eric.set_index(["State_Abbr", "Year"])
     assert bool(n_eric_sy.loc[("GA", 2024), "eric_member_election_day"]) is True
     assert n_eric_sy.loc[("GA", 2024), "eric_member_intercycle"] == "full_cycle_member"
+    assert int(n_eric_sy.loc[("GA", 2024), "eric_membership_spell"]) == 1
+    assert n_eric_sy.loc[("GA", 2024), "eric_join_date"] == "2019-06-01"
     assert bool(n_eric_sy.loc[("ND", 2024), "eric_member_election_day"]) is False
 
-    ps_audited = pd.DataFrame(
+    # Phantom non-canonical ERIC columns must be rejected.
+    ps_phantom = pd.DataFrame(
         {
             "Year": [2024, 2024],
             "State_Abbr": ["GA", "ND"],
@@ -1041,13 +1047,10 @@ def test_confirmation_notices_rates_cycle_guards_and_huber_methodology_note() ->
             "eric_event_type": ["member", "never_joined"],
         }
     )
-    n_aud, _ = compute_confirmation_notice_metrics(ts, policy_survey=ps_audited, years=(2024,))
-    n_aud_sy = n_aud.set_index(["State_Abbr", "Year"])
-    assert bool(n_aud_sy.loc[("GA", 2024), "eric_member_audited"]) is True
-    assert n_aud_sy.loc[("GA", 2024), "eric_event_type"] == "member"
-    assert bool(n_aud_sy.loc[("ND", 2024), "eric_member_audited"]) is False
+    with pytest.raises(ValueError, match="ERIC column"):
+        compute_confirmation_notice_metrics(ts, policy_survey=ps_phantom, years=(2024,))
 
-    dup_ps = pd.concat([ps_audited, ps_audited.iloc[[0]]], ignore_index=True)
+    dup_ps = pd.concat([ps_canonical.iloc[[1]], ps_canonical.iloc[[1]]], ignore_index=True)
     with pytest.raises(ValueError, match="duplicate"):
         compute_confirmation_notice_metrics(ts, policy_survey=dup_ps, years=(2024,))
 
@@ -1210,10 +1213,13 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
         ["State_Abbr", "Year"]
     )
     assert "voters_per_pollworker" not in out.columns
+    assert "pworker_recruit_difficult_share" not in out.columns
     la20 = out.loc[("LA", 2020)]
     assert la20["in_person_voters_per_pollworker"] == pytest.approx(54_000.0 / 300.0)
     assert la20["pworker_recruit_response_share"] == pytest.approx(1.0)
-    assert la20["pworker_recruit_difficult_share"] == pytest.approx(1.0)
+    assert la20["pworker_recruit_voter_response_share"] == pytest.approx(1.0)
+    assert la20["pworker_recruit_difficult_jurisdiction_share"] == pytest.approx(1.0)
+    assert la20["pworker_recruit_difficult_voter_share"] == pytest.approx(1.0)
     assert pd.isna(la20["pworker_new"])
     assert pd.isna(la20["new_pollworker_share"])
     assert pd.isna(la20["epb_jurisdictions"])
@@ -1225,9 +1231,11 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
     assert la24["new_pollworker_share"] == pytest.approx(70.0 / 350.0)
     assert int(la24["pworker_recruit_responding_jurisdictions"]) == 2
     assert int(la24["pworker_recruit_ambiguous_count"]) == 1
-    # 2/4 = 50% response share < 80% threshold -> pworker_recruit_difficult_share suppressed!
+    # 2/4 = 50% response share < 80% threshold -> both difficulty shares suppressed!
     assert la24["pworker_recruit_response_share"] == pytest.approx(0.50)
-    assert pd.isna(la24["pworker_recruit_difficult_share"])
+    assert la24["pworker_recruit_voter_response_share"] == pytest.approx(100_000.0 / 120_000.0)
+    assert pd.isna(la24["pworker_recruit_difficult_jurisdiction_share"])
+    assert pd.isna(la24["pworker_recruit_difficult_voter_share"])
     assert int(la24["paperless_dre_jurisdictions"]) == 2
     assert la24["paperless_dre_registered_voters"] == pytest.approx(100_000.0)
     assert la24["paperless_dre_voter_share"] == pytest.approx(100_000.0 / 120_000.0)
@@ -1914,7 +1922,11 @@ def test_module_rate_integrity_fixes_mail_cure_sdr_inperson_recruit_and_null_jke
     )
     assert ep.loc[("HI", 2024), "in_person_voters_per_pollworker"] == pytest.approx(130.0)
     assert ep.loc[("HI", 2024), "pworker_recruit_response_share"] == pytest.approx(0.80)
-    assert ep.loc[("HI", 2024), "pworker_recruit_difficult_share"] == pytest.approx(0.75)
+    assert ep.loc[("HI", 2024), "pworker_recruit_voter_response_share"] == pytest.approx(1.0)
+    assert ep.loc[("HI", 2024), "pworker_recruit_difficult_jurisdiction_share"] == pytest.approx(
+        0.75
+    )
+    assert ep.loc[("HI", 2024), "pworker_recruit_difficult_voter_share"] == pytest.approx(0.75)
     assert ep.loc[("PA", 2022), "in_person_voters_per_pollworker"] == pytest.approx(100.0)
     assert pd.isna(ep.loc[("NJ", 2024), "in_person_voters_per_pollworker"])
     assert pd.isna(ep.loc[("CT", 2024), "in_person_voters_per_pollworker"])
@@ -2083,3 +2095,339 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     assert set(outs) == out_names
     with pytest.raises(FileNotFoundError, match="timeseries"):
         build_all_modules(timeseries_path=tmp_path / "missing.parquet", out_dir=out_dir)
+
+    # --no-manifest writes all 10 Parquets without creating build_manifest.json.
+    no_man_dir = tmp_path / "no_manifest_modules"
+    no_man_path = tmp_path / "no_manifest_out.json"
+    modules_main(
+        [
+            "--input",
+            str(ts_path),
+            "--out-dir",
+            str(no_man_dir),
+            "--manifest-out",
+            str(no_man_path),
+            "--no-manifest",
+            "--data-dir",
+            str(data_dir),
+            "--years",
+            "2024",
+        ]
+    )
+    assert {p.name for p in no_man_dir.glob("*.parquet")} == expected_parquets
+    assert not no_man_path.exists()
+
+
+def test_in_person_turnout_cleaned_and_ledger_sentinel_end_to_end() -> None:
+    """BLOCKER B1 regression: raw -> extract_sentinel_ledger + clean -> equipment metrics."""
+    raw = pd.DataFrame(
+        [
+            # (a) NJ 2024: statewide -99 turnout_ev -> MUST fail closed (NaN), NEVER 0!
+            {
+                "Year": 2024,
+                "State_Full": "NEW JERSEY",
+                "State_Abbr": "NJ",
+                "FIPSCode": "3400300000",
+                "Jurisdiction_Name": "BERGEN",
+                "regist_tot": 600_000.0,
+                "turnout_tot": 450_000.0,
+                "turnout_ed": 250_000.0,
+                "turnout_ev": -99.0,
+                "pworker_tot": 2_000.0,
+                "pworker_recruit": "Somewhat difficult",
+            },
+            # (b) PA 2022: statewide -88 turnout_ev (no early voting) -> publishes cleanly!
+            {
+                "Year": 2022,
+                "State_Full": "PENNSYLVANIA",
+                "State_Abbr": "PA",
+                "FIPSCode": "4200300000",
+                "Jurisdiction_Name": "ALLEGHENY",
+                "regist_tot": 900_000.0,
+                "turnout_tot": 600_000.0,
+                "turnout_ed": 400_000.0,
+                "turnout_ev": -88.0,
+                "pworker_tot": 4_000.0,
+                "pworker_recruit": "Somewhat easy",
+            },
+            # (c) WA 2024: all-mail with turnout_ed = -88, turnout_ev > 0 -> publishes cleanly!
+            {
+                "Year": 2024,
+                "State_Full": "WASHINGTON",
+                "State_Abbr": "WA",
+                "FIPSCode": "5303300000",
+                "Jurisdiction_Name": "KING",
+                "regist_tot": 1_400_000.0,
+                "turnout_tot": 1_100_000.0,
+                "turnout_ed": -88.0,
+                "turnout_ev": 25_000.0,
+                "pworker_tot": 250.0,
+                "pworker_recruit": "Very easy",
+            },
+            # (d) Blank/unreported turnout_ev (no -88/-77 sentinel) -> fails closed!
+            {
+                "Year": 2024,
+                "State_Full": "DELAWARE",
+                "State_Abbr": "DE",
+                "FIPSCode": "1000300000",
+                "Jurisdiction_Name": "NEW CASTLE",
+                "regist_tot": 400_000.0,
+                "turnout_tot": 300_000.0,
+                "turnout_ed": 200_000.0,
+                "turnout_ev": np.nan,
+                "pworker_tot": 1_000.0,
+                "pworker_recruit": "Very easy",
+            },
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+    ledger = extract_sentinel_ledger(raw)
+    cleaned, _, _ = clean_sentinels_and_summarize(raw)
+
+    assert {"turnout_ed", "turnout_ev"}.issubset(set(ledger["variable"]))
+    ep = compute_equipment_and_pollworker_metrics(
+        cleaned, sentinels=ledger, years=(2022, 2024)
+    ).set_index(["State_Abbr", "Year"])
+
+    assert pd.isna(ep.loc[("NJ", 2024), "in_person_turnout"])
+    assert pd.isna(ep.loc[("NJ", 2024), "in_person_voters_per_pollworker"])
+    assert ep.loc[("PA", 2022), "in_person_turnout"] == pytest.approx(400_000.0)
+    assert ep.loc[("PA", 2022), "in_person_voters_per_pollworker"] == pytest.approx(100.0)
+    assert ep.loc[("WA", 2024), "in_person_turnout"] == pytest.approx(25_000.0)
+    assert ep.loc[("WA", 2024), "in_person_voters_per_pollworker"] == pytest.approx(100.0)
+    assert pd.isna(ep.loc[("DE", 2024), "in_person_turnout"])
+    assert pd.isna(ep.loc[("DE", 2024), "in_person_voters_per_pollworker"])
+
+
+def test_pworker_recruit_voter_weighted_gate_and_urban_weighting() -> None:
+    """MAJOR M1: voter-weighted coverage gate (CA 2022) and urban weighting (NV 2024 / ND 2024)."""
+    ts = pd.DataFrame(
+        [
+            # CA 2022 pattern: 4/5 counties respond (80% unweighted) but 1 large county with 30% of
+            # registered voters does not -> 70% voter-weighted (< 80%) suppresses BOTH shares!
+            *[
+                {
+                    "State_Full": "CALIFORNIA",
+                    "State_Abbr": "CA",
+                    "Year": 2022,
+                    "regist_tot": 175_000.0,
+                    "turnout_tot": 100_000.0,
+                    "pworker_recruit": "Somewhat difficult" if i < 2 else "Very easy",
+                }
+                for i in range(4)
+            ],
+            {
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2022,
+                "regist_tot": 300_000.0,
+                "turnout_tot": 180_000.0,
+                "pworker_recruit": "Not enough information to answer",
+            },
+            # NV 2024 pattern: 100% response, metro Clark (75% voters) difficult, 2 rural easy.
+            {
+                "State_Full": "NEVADA",
+                "State_Abbr": "NV",
+                "Year": 2024,
+                "regist_tot": 750_000.0,
+                "turnout_tot": 500_000.0,
+                "pworker_recruit": "Very difficult",
+            },
+            {
+                "State_Full": "NEVADA",
+                "State_Abbr": "NV",
+                "Year": 2024,
+                "regist_tot": 150_000.0,
+                "turnout_tot": 100_000.0,
+                "pworker_recruit": "Very easy",
+            },
+            {
+                "State_Full": "NEVADA",
+                "State_Abbr": "NV",
+                "Year": 2024,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 60_000.0,
+                "pworker_recruit": "Somewhat easy",
+            },
+            # ND 2024 pattern: regist_tot=-88 (unavailable) -> falls back to turnout_tot weight!
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 80_000.0,
+                "pworker_recruit": "Very difficult",
+            },
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 20_000.0,
+                "pworker_recruit": "Very easy",
+            },
+        ]
+    )
+    ep = compute_equipment_and_pollworker_metrics(ts, years=(2022, 2024)).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    ca22 = ep.loc[("CA", 2022)]
+    assert ca22["pworker_recruit_response_share"] == pytest.approx(0.80)
+    assert ca22["pworker_recruit_voter_response_share"] == pytest.approx(0.70)
+    assert pd.isna(ca22["pworker_recruit_difficult_jurisdiction_share"])
+    assert pd.isna(ca22["pworker_recruit_difficult_voter_share"])
+
+    nv24 = ep.loc[("NV", 2024)]
+    assert nv24["pworker_recruit_response_share"] == pytest.approx(1.0)
+    assert nv24["pworker_recruit_voter_response_share"] == pytest.approx(1.0)
+    assert nv24["pworker_recruit_difficult_jurisdiction_share"] == pytest.approx(1.0 / 3.0)
+    assert nv24["pworker_recruit_difficult_voter_share"] == pytest.approx(0.75)
+
+    nd24 = ep.loc[("ND", 2024)]
+    assert nd24["pworker_recruit_voter_response_share"] == pytest.approx(1.0)
+    assert nd24["pworker_recruit_difficult_jurisdiction_share"] == pytest.approx(0.50)
+    assert nd24["pworker_recruit_difficult_voter_share"] == pytest.approx(0.80)
+
+
+def test_common_denominator_partitions_and_uocava_sum_exceeds_one() -> None:
+    """MAJOR M3: common-subset cure/SDR partitions and UOCAVA sum > 1.0 QA checks."""
+    # 1. Mail curing HI 2024 pattern: Kauai reports mail_cure_rej=219 but mail_cure_count=NA.
+    # Jointly complete subset keeps sum <= 1.0 (exact 1.0) and flag=False.
+    mc_ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "HAWAII",
+                "State_Abbr": "HI",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "mail_ret": 300_000.0,
+                "mail_cure_tot": 4_010.0,
+                "mail_cure_count": 1_741.0,
+                "mail_cure_rej": 2_269.0,
+            },
+            {
+                "State_Full": "HAWAII",
+                "State_Abbr": "HI",
+                "Year": 2024,
+                "regist_tot": 250_000.0,
+                "turnout_tot": 175_000.0,
+                "mail_ret": 150_000.0,
+                "mail_cure_tot": 2_750.0,
+                "mail_cure_count": 1_068.0,
+                "mail_cure_rej": 1_682.0,
+            },
+            {
+                "State_Full": "HAWAII",
+                "State_Abbr": "HI",
+                "Year": 2024,
+                "regist_tot": 40_000.0,
+                "turnout_tot": 25_000.0,
+                "mail_ret": 20_000.0,
+                "mail_cure_tot": 219.0,
+                "mail_cure_count": np.nan,
+                "mail_cure_rej": 219.0,
+            },
+        ]
+    )
+    mc = compute_mail_curing_metrics(mc_ts, years=(2024,)).set_index("State_Abbr")
+    hi = mc.loc["HI"]
+    assert hi["mail_cure_success_rate"] == pytest.approx(2_809.0 / 6_760.0)
+    assert hi["mail_cure_rejection_rate"] == pytest.approx(3_951.0 / 6_760.0)
+    assert hi["mail_cure_success_rate"] + hi["mail_cure_rejection_rate"] == pytest.approx(1.0)
+    assert int(hi["mail_cure_success_rate_reporting_jurisdictions"]) == 2
+    assert int(hi["mail_cure_rejection_rate_reporting_jurisdictions"]) == 2
+    assert bool(hi["mail_cure_share_sum_exceeds_one_flag"]) is False
+
+    # 2. SDR WY 2020 / CA 2022 pattern: 2 complete counties + 1 partial county (sdr_noed=NA).
+    sdr_ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2022,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "sdr_tot": 8_000.0,
+                "sdr_ed": 6_000.0,
+                "sdr_noed": 2_000.0,
+            },
+            {
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2022,
+                "regist_tot": 400_000.0,
+                "turnout_tot": 280_000.0,
+                "sdr_tot": 2_000.0,
+                "sdr_ed": 1_800.0,
+                "sdr_noed": 200.0,
+            },
+            {
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2022,
+                "regist_tot": 50_000.0,
+                "turnout_tot": 30_000.0,
+                "sdr_tot": 500.0,
+                "sdr_ed": 500.0,
+                "sdr_noed": np.nan,
+            },
+        ]
+    )
+    sdr = compute_sdr_metrics(sdr_ts, years=(2022,)).set_index("State_Abbr")
+    ca = sdr.loc["CA"]
+    assert ca["sdr_election_day_share"] == pytest.approx(7_800.0 / 10_000.0)
+    assert ca["sdr_non_election_day_share"] == pytest.approx(2_200.0 / 10_000.0)
+    assert ca["sdr_election_day_share"] + ca["sdr_non_election_day_share"] == pytest.approx(1.0)
+    assert int(ca["sdr_election_day_share_reporting_jurisdictions"]) == 2
+    assert int(ca["sdr_non_election_day_share_reporting_jurisdictions"]) == 2
+    assert bool(ca["sdr_rate_exceeds_one_flag"]) is False
+
+    # 3. UOCAVA cross-item count_plus_rej_gt_retrn_tot & sum-exceeds-one flag (AR 2020 & AZ 2022).
+    u_ts = pd.DataFrame(
+        [
+            # AR 2020 pattern: count (97) <= retrn (100) and rej (21) <= retrn (100),
+            # YET count + rej = 118 > 100 -> anomaly AND uocava_rate_exceeds_one_flag=True!
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2020,
+                "PULASKI",
+                "0511900000",
+                trans_tot=150.0,
+                retrn_tot=100.0,
+                count_tot=97.0,
+                rej_tot=21.0,
+                rej_late_tot=10.0,
+                rej_sign_tot=5.0,
+                rej_postmark_tot=0.0,
+                rej_oth_tot=0.0,
+            ),
+            # AZ 2022 pattern: count+rej==retrn, YET late (62) + sign (9) = 71 > rej (66) -> True!
+            _uocava_row(
+                "ARIZONA",
+                "AZ",
+                2022,
+                "MARICOPA",
+                "0401300000",
+                trans_tot=2_000.0,
+                retrn_tot=1_500.0,
+                count_tot=1_434.0,
+                rej_tot=66.0,
+                rej_late_tot=62.0,
+                rej_sign_tot=9.0,
+                rej_postmark_tot=0.0,
+                rej_oth_tot=0.0,
+            ),
+        ]
+    )
+    u_df, u_anom = compute_uocava_metrics(u_ts, years=(2020, 2022))
+    u_sy = u_df.set_index(["State_Abbr", "Year"])
+
+    ar_anom = u_anom[u_anom["State_Abbr"] == "AR"]
+    assert set(ar_anom["anomaly_type"]) == {"count_plus_rej_gt_retrn_tot"}
+    assert ar_anom.iloc[0]["subitem_value"] == pytest.approx(118.0)
+    assert ar_anom.iloc[0]["total_value"] == pytest.approx(100.0)
+    assert bool(u_sy.loc[("AR", 2020), "uocava_rate_exceeds_one_flag"]) is True
+    assert bool(u_sy.loc[("AZ", 2022), "uocava_rate_exceeds_one_flag"]) is True

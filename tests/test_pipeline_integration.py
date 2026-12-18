@@ -1036,8 +1036,10 @@ def _install_pipeline_spies(
 
     monkeypatch.setattr(eavs_provenance, "collect_manifest_files", _collect_spy)
     monkeypatch.setattr(eavs_provenance, "write_build_manifest", _manifest_spy)
-    monkeypatch.setattr(eavs_pipeline, "DATA_DIR", data_dir)
-    monkeypatch.setattr(eavs_pipeline, "DEFAULT_MANIFEST_PATH", manifest_path)
+    resolved_data_dir = data_dir.resolve()
+    monkeypatch.setenv("EAVS_DATA_DIR", str(resolved_data_dir))
+    monkeypatch.setattr(eavs_pipeline, "DATA_DIR", resolved_data_dir)
+    monkeypatch.setattr(eavs_pipeline, "DEFAULT_MANIFEST_PATH", manifest_path.resolve())
     if repo_root is not None:
         monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", repo_root)
     return calls, argvs, census_skip_flags, collect_calls, manifest_kwargs, manifest_calls
@@ -1058,7 +1060,7 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
     assert not hasattr(eavs_modules, "load_upstream_errata")
     assert "manifest_path" not in inspect.signature(eavs_modules.build_all_modules).parameters
 
-    data_dir = tmp_path / "data"
+    data_dir = (tmp_path / "data").resolve()
     manifest_path = data_dir / "processed" / "build_manifest.json"
     # Populate core + stale connector files to verify core-only runs never stamp connectors.
     core_raw = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
@@ -1331,3 +1333,212 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     assert dirty_manifest["git_dirty"] is True
     assert dirty_manifest["with_connectors"] is False
     assert {e["name"] for e in dirty_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
+
+
+def test_run_pipeline_custom_data_dir_isolates_paths_and_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Passing `data_dir` (Python or `--data-dir` CLI) routes all stages & manifest cleanly."""
+    default_dir = (tmp_path / "default_data").resolve()
+    custom_dir = (tmp_path / "custom_data").resolve()
+    (custom_dir / "raw" / "timeseries" / "2.0").mkdir(parents=True, exist_ok=True)
+    (custom_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx").write_bytes(b"custom-raw")
+    (custom_dir / "cleaned").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024]}).to_parquet(
+        custom_dir / "cleaned" / "timeseries.parquet", index=False
+    )
+
+    observed_env: list[str | None] = []
+    observed_raw_dirs: dict[str, Path] = {}
+    census_kwargs: list[dict[str, object]] = []
+    argvs: dict[str, list[list[str] | None]] = {}
+
+    def _spy(name: str):
+        def _run(argv: list[str] | tuple[str, ...] | None = None) -> None:
+            argvs.setdefault(name, []).append(None if argv is None else list(argv))
+            if name == "eavs.download":
+                observed_env.append(os.environ.get("EAVS_DATA_DIR"))
+                observed_raw_dirs["eavs.download"] = eavs_download.RAW_DATA_DIR
+            elif name == "clean_timeseries":
+                observed_raw_dirs["clean_timeseries"] = eavs_clean_timeseries.RAW_DATA_DIR
+            elif name == "usda_ers.download":
+                observed_raw_dirs["usda_ers.download"] = usda_ers_download.RAW_DATA_DIR
+
+        return _run
+
+    for name, mod in (
+        ("eavs.download", eavs_download),
+        ("clean_timeseries", eavs_clean_timeseries),
+        ("cvap", eavs_cvap),
+        ("geo_bridge", eavs_geo_bridge),
+        ("policy_survey", eavs_policy_survey),
+        ("aggregate", eavs_aggregate),
+        ("export_tableau", eavs_export_tableau),
+        ("modules", eavs_modules),
+        ("usda_ers.download", usda_ers_download),
+        ("usda_ers.clean", usda_ers_clean),
+        ("medsl.download", medsl_download),
+        ("medsl.clean", medsl_clean),
+        ("verified_voting.download", vv_download),
+        ("verified_voting.clean", vv_clean),
+        ("verified_voting.audit", vv_audit),
+    ):
+        monkeypatch.setattr(mod, "main", _spy(name))
+
+    def _census_spy(**kwargs: object) -> dict[str, Path]:
+        census_kwargs.append(dict(kwargs))
+        return {}
+
+    monkeypatch.setattr(census_context_pipeline, "run_census_context_pipeline", _census_spy)
+    monkeypatch.setenv("EAVS_DATA_DIR", str(default_dir))
+    monkeypatch.setattr(eavs_pipeline, "DATA_DIR", default_dir)
+    monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", tmp_path)
+
+    orig_eavs_raw = eavs_download.RAW_DATA_DIR
+    orig_ers_raw = usda_ers_download.RAW_DATA_DIR
+
+    eavs_pipeline.run_pipeline(
+        with_connectors=True,
+        skip_downloads=True,
+        data_dir=custom_dir,
+    )
+
+    # Scoped env and RAW_DATA_DIR overrides were active during execution and cleanly restored.
+    assert observed_env == [str(custom_dir)]
+    assert os.environ.get("EAVS_DATA_DIR") == str(default_dir)
+    assert observed_raw_dirs["eavs.download"] == custom_dir / "raw"
+    assert observed_raw_dirs["clean_timeseries"] == custom_dir / "raw"
+    assert observed_raw_dirs["usda_ers.download"] == custom_dir / "external" / "usda_ers" / "raw"
+    assert eavs_download.RAW_DATA_DIR == orig_eavs_raw
+    assert usda_ers_download.RAW_DATA_DIR == orig_ers_raw
+
+    # Every path-taking stage received paths rooted inside custom_dir (never default_dir).
+    for stage in (
+        "clean_timeseries",
+        "cvap",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "export_tableau",
+        "modules",
+        "usda_ers.clean",
+        "medsl.download",
+        "medsl.clean",
+        "verified_voting.download",
+        "verified_voting.clean",
+        "verified_voting.audit",
+    ):
+        flat = " ".join(argvs[stage][0] or [])
+        assert str(custom_dir) in flat, f"{stage} missing custom_dir path: {flat}"
+        assert str(default_dir) not in flat, f"{stage} leaked default_dir path: {flat}"
+
+    assert len(census_kwargs) == 1
+    assert census_kwargs[0]["skip_downloads"] is True
+    assert census_kwargs[0]["timeseries_parquet"] == custom_dir / "cleaned" / "timeseries.parquet"
+    assert census_kwargs[0]["raw_dir"] == custom_dir / "raw" / "census_context"
+    assert census_kwargs[0]["external_dir"] == custom_dir / "external"
+    assert census_kwargs[0]["out_dir"] == custom_dir / "enriched" / "census_context"
+
+    custom_manifest = custom_dir / "processed" / "build_manifest.json"
+    assert custom_manifest.is_file()
+    assert not (default_dir / "processed" / "build_manifest.json").exists()
+    manifest = json.loads(custom_manifest.read_text(encoding="utf-8"))
+    assert {e["name"] for e in manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
+    assert {e["name"] for e in manifest["outputs"]} == {"cleaned/timeseries.parquet"}
+
+    # CLI `--data-dir` forwards cleanly to run_pipeline().
+    cli_dir = (tmp_path / "cli_data").resolve()
+    (cli_dir / "cleaned").mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024]}).to_parquet(
+        cli_dir / "cleaned" / "timeseries.parquet", index=False
+    )
+    eavs_pipeline.main(["--skip-downloads", "--data-dir", str(cli_dir)])
+    assert (cli_dir / "processed" / "build_manifest.json").is_file()
+    assert not (default_dir / "processed" / "build_manifest.json").exists()
+
+
+def test_run_pipeline_custom_data_dir_real_core_stages(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Real core transform stages execute end-to-end against an isolated `data_dir`."""
+    default_dir = (tmp_path / "untouched_default").resolve()
+    custom_dir = (tmp_path / "isolated_run").resolve()
+    raw_xlsx = custom_dir / "raw" / "timeseries" / "2.0" / "EAVS_mini.xlsx"
+    raw_xlsx.parent.mkdir(parents=True, exist_ok=True)
+    _write_mini_xlsx(raw_xlsx)
+
+    monkeypatch.setenv("EAVS_DATA_DIR", str(default_dir))
+    monkeypatch.setattr(eavs_pipeline, "DATA_DIR", default_dir)
+    monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", tmp_path)
+
+    # Stub only external network download stages; run all real clean/bridge/rate/tableau/module
+    # and provenance stages against `custom_dir`.
+    monkeypatch.setattr(
+        eavs_download,
+        "main",
+        lambda argv=None: assert_raw_exists(eavs_download.RAW_DATA_DIR / "timeseries" / "2.0"),
+    )
+    monkeypatch.setattr(eavs_cvap, "main", lambda argv=None: None)
+    monkeypatch.setattr(eavs_policy_survey, "main", lambda argv=None: None)
+
+    def assert_raw_exists(directory: Path) -> None:
+        assert directory == custom_dir / "raw" / "timeseries" / "2.0"
+        assert (directory / "EAVS_mini.xlsx").is_file()
+
+    executed = eavs_pipeline.run_pipeline(skip_downloads=True, data_dir=custom_dir)
+    assert executed[-1] == "build_manifest"
+    assert not default_dir.exists()
+    for expected_rel in (
+        "cleaned/timeseries.parquet",
+        "cleaned/timeseries_sentinels.parquet",
+        "cleaned/eavs_geo_bridge.parquet",
+        "processed/state_rates.parquet",
+        "processed/tableau/tableau_rates.parquet",
+        "processed/modules/sdr_state.parquet",
+        "processed/build_manifest.json",
+    ):
+        assert (custom_dir / expected_rel).is_file(), f"Missing {expected_rel} in isolated data_dir"
+
+    manifest = json.loads(
+        (custom_dir / "processed" / "build_manifest.json").read_text(encoding="utf-8")
+    )
+    output_names = {entry["name"] for entry in manifest["outputs"]}
+    assert "processed/state_rates.parquet" in output_names
+    assert "processed/tableau/tableau_rates.parquet" in output_names
+    assert "processed/modules/sdr_state.parquet" in output_names
+
+
+def test_justfile_connector_recipes_forward_args_to_downloaders_only() -> None:
+    """Connector justfile recipes accept `*args` and forward flags only to downloader stages."""
+    repo_root = Path(__file__).resolve().parents[1]
+    just_text = (repo_root / "justfile").read_text(encoding="utf-8")
+    lines = just_text.splitlines()
+
+    def _recipe_body(header: str) -> list[str]:
+        assert header in lines, f"Expected justfile recipe header {header!r}"
+        idx = lines.index(header) + 1
+        body: list[str] = []
+        while idx < len(lines) and (lines[idx].startswith((" ", "\t")) or lines[idx] == ""):
+            if lines[idx].strip():
+                body.append(lines[idx].strip())
+            idx += 1
+        return body
+
+    ers_body = _recipe_body("ers *args:")
+    assert ers_body == [
+        "uv run -m usda_ers.download {{ args }}",
+        "uv run -m usda_ers.clean",
+    ]
+    medsl_body = _recipe_body("medsl *args:")
+    assert medsl_body == [
+        "uv run -m medsl.download {{ args }}",
+        "uv run -m medsl.clean",
+    ]
+    vv_body = _recipe_body('verified-voting year="2024" *args:')
+    assert vv_body == [
+        "uv run -m verified_voting.download --year {{ year }} {{ args }}",
+        "uv run -m verified_voting.clean --year {{ year }}",
+        "uv run -m verified_voting.audit --year {{ year }}",
+    ]

@@ -63,5 +63,6 @@ force-sort-within-sections = true
 [tool.pytest.ini_options]
 markers = [
     "network: tests requiring live network access",
+    "real_data: empirical non-regression invariants against locally built EAVS Parquet outputs (auto-skips if absent)",
 ]
 addopts = "-m 'not network'"

@@ -69,6 +69,7 @@ Run the full core pipeline in one command from a fresh clone or installed wheel 
 ```bash
 just pipeline                # or: uv run eavs-pipeline  |  uv run python -m eavs
 just pipeline --skip-downloads
+just pipeline --data-dir /path/to/data --skip-downloads
 ```
 
 Or run individual core stages in execution order:
@@ -98,19 +99,19 @@ just pipeline-all --skip-downloads
 
 Or run any connector independently after building the core timeseries and geo bridge:
 
-- **USDA ERS County Metadata (`just ers`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, supporting `--skip-downloads`) and joins dual-vintage CT-coalesced county codes onto EAVS (`usda_ers.clean` -> `data/enriched/enr_eavs.parquet`).
-- **MIT MEDSL Presidential Returns (`just medsl`):** Downloads verified 2000–2024 county returns (`medsl.download`, supporting `--skip-downloads`) and computes residual votes and margin materiality (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
-- **Verified Voting Verifier (`just verified-voting`, default `2024` snapshot, or `just verified-voting <year>`):** Captures and structurally validates the Verifier snapshot (`verified_voting.download`, supporting `--skip-downloads` receipt verification), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
-- **Substate Census & Disaster Context (`just census-context`):** Orchestrated via `census_context/pipeline.py` (`python -m census_context` or `python -m census_context.pipeline`), running zero-key 5-year ACS County CVAP (`B29001`), VRA Section 203 language coverage, and OpenFEMA v2 95-day pre-election disaster declarations (passing `--skip-downloads` for fail-closed offline runs -> `data/enriched/census_context/`).
+- **USDA ERS County Metadata (`just ers`, or `just ers --skip-downloads`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and joins dual-vintage CT-coalesced county codes onto EAVS (`usda_ers.clean` -> `data/enriched/enr_eavs.parquet`).
+- **MIT MEDSL Presidential Returns (`just medsl`, or `just medsl --skip-downloads`):** Downloads verified 2000–2024 county returns (`medsl.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and computes residual votes and margin materiality (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
+- **Verified Voting Verifier (`just verified-voting`, default `2024` snapshot, or `just verified-voting 2024 --skip-downloads` / `--refresh`):** Captures and structurally validates the Verifier snapshot (`verified_voting.download`, forwarding recipe `*args` to the downloader with fail-closed offline receipt & SHA-256 verification under `--skip-downloads`), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
+- **Substate Census & Disaster Context (`just census-context`, or `just census-context --skip-downloads`):** Orchestrated via `census_context/pipeline.py` (`python -m census_context` or `python -m census_context.pipeline`), running zero-key 5-year ACS County CVAP (`B29001`), VRA Section 203 language coverage, and OpenFEMA v2 95-day pre-election disaster declarations (passing `--skip-downloads` for fail-closed offline runs -> `data/enriched/census_context/`).
 
 ## Data-Quality Guardrails
 
-- **Bitemporal Geography Bridge (`data/cleaned/eavs_geo_bridge.parquet`):** Maps 2004–2024 jurisdictions to stable `canonical_geo_id` keys and dual `county_fips_2020`/`county_fips_2022` vintages (resolving Connecticut's 2022 Planning Regions, Wisconsin single-county MCDs, IL/MO municipal boards, and historical renames).
-- **Upstream EAC Errata Registry (`eavs/assets/upstream_errata.csv`):** Codifies verified upstream EAC reporting anomalies (such as VT S-town FIPS shifts, AL 2024 UOCAVA mail duplication, KS 2020 Johnson County, CA 2022 San Bernardino, and UT 2022 `regist_tot` inversion) and validates the registry via `eavs/provenance.py` on every manifest build.
-- **Scoped Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Owned exclusively by `eavs/provenance.py` (`just manifest`, or written once at the end of `eavs.pipeline`), recording SHA-256 checksums, `executed_steps`, `with_connectors`, `git_sha`, `git_dirty`, Parquet row/column counts, wheel-portable relative paths (`data/...`), methodology notes, and validated upstream errata metadata. Core-only builds (`just pipeline` / `just manifest --core-only`) exclude connector paths so stale files in `data/enriched/` or `data/external/` are never stamped into a core build manifest.
+- **Bitemporal Geography Bridge (`data/cleaned/eavs_geo_bridge.parquet`):** Maps 2004–2024 jurisdictions to stable `canonical_geo_id` keys and dual `county_fips_2020`/`county_fips_2022` vintages (resolving Connecticut's 2022 Planning Regions, Wisconsin single-county MCDs, IL/MO municipal boards, Maine synthetic `23099*` townships, and historical renames).
+- **Upstream EAC Errata Registry (`eavs/assets/upstream_errata.csv`):** Codifies verified upstream EAC reporting anomalies (such as VT S-town FIPS shifts, AL 2024 UOCAVA mail duplication, KS 2020 Johnson County, CA 2022 San Bernardino, UT 2022 `regist_tot` inversion, and CT 2024 turnout anomalies) and validates the registry via `eavs/provenance.py` on every manifest build.
+- **Scoped Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Owned exclusively by `eavs/provenance.py` (`just manifest`, or written once at the end of `eavs.pipeline`), recording SHA-256 checksums, `executed_steps`, `with_connectors`, `git_sha`, `git_dirty`, Parquet row/column counts, wheel-portable relative paths (`data/...`), methodology notes, and validated upstream errata metadata. Core-only builds (`just pipeline` / `just manifest --core-only`) enforce a fail-closed core manifest allowlist (`cleaned/**`, `processed/**`, `raw/{timeseries,census_cvap,policy_survey}/**`, and `external/state_cvap_1yr.parquet`) so connector or untracked artifacts under `data/enriched/`, `data/external/`, or `data/raw/` are never stamped into a core build manifest.
 - **Fail-Closed Source Verification:**
   - *Static SHA-256 pinned archives:* EAVS Time Series v2.0, EAC Policy Survey v2.0, 1-year and 5-year ACS `B29001` CVAP, USDA ERS (RUCC/UIC/ERSCT), MIT MEDSL County Presidential Returns, and VRA §203 determinations all verify pinned SHA-256 digests fail-closed against packaged manifests.
-  - *Live-curated captures:* OpenFEMA v2 (95-day pre-election window) and Verified Voting Verifier query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes.
+  - *Live-curated captures:* OpenFEMA v2 (95-day pre-election window) and Verified Voting Verifier query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes. In offline mode (`--skip-downloads`), Verified Voting verifies both the cached ZIP structure and its `.sha256.json` capture receipt fail-closed.
 - **Deferred CD119 District Allocation:** County-to-CD119 congressional district allocation is intentionally deferred until vintage-matched block-level 18+ VAP weights and MCD crosswalks exist (naive county-level total-population splits break on WI/CT/MA municipal boundaries and ignore VAP demographic skew).
 
 ## Testing & Linting
@@ -119,7 +120,10 @@ Or run any connector independently after building the core timeseries and geo br
 just lint                    # Ruff format check + lint across all 5 packages, tests/, and run_pipeline.py
 just format                  # Auto-format and fix import sorting
 just test                    # Offline pytest regression suite (network tests excluded by default)
+uv run pytest -m real_data   # Empirical non-regression invariants against locally built EAVS Parquets
 ```
+
+`tests/test_real_data_invariants.py` (marked `real_data`) verifies manifest disk parity, `state_rates`/`tableau_rates` parity, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge overrides, and optional connector checks against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
 
 ## Notebooks
 

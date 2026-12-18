@@ -56,19 +56,19 @@ modules *args:
 manifest *args:
     uv run -m eavs.provenance {{ args }}
 
-# Download and clean USDA ERS county metadata (RUCC, UIC, ERSCT) and join to EAVS
-ers:
-    uv run -m usda_ers.download
+# Download and clean USDA ERS county metadata (RUCC, UIC, ERSCT) and join to EAVS (pass --skip-downloads for offline runs)
+ers *args:
+    uv run -m usda_ers.download {{ args }}
     uv run -m usda_ers.clean
 
-# Download and join MIT MEDSL County Presidential Returns
-medsl:
-    uv run -m medsl.download
+# Download and join MIT MEDSL County Presidential Returns (pass --skip-downloads for offline runs)
+medsl *args:
+    uv run -m medsl.download {{ args }}
     uv run -m medsl.clean
 
-# Download, clean (data/external/verified_voting/), and run year-scoped Verified Voting DRE audit (default: 2024 snapshot)
-verified-voting year="2024":
-    uv run -m verified_voting.download --year {{ year }}
+# Download, clean (data/external/verified_voting/), and run year-scoped Verified Voting DRE audit (default: 2024; e.g. `just verified-voting 2024 --skip-downloads`)
+verified-voting year="2024" *args:
+    uv run -m verified_voting.download --year {{ year }} {{ args }}
     uv run -m verified_voting.clean --year {{ year }}
     uv run -m verified_voting.audit --year {{ year }}
 

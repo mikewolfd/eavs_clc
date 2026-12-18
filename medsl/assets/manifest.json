@@ -1,0 +1,11 @@
+{
+  "dataset": "medsl_countypres_2000_2024",
+  "doi": "doi:10.7910/DVN/VOQCHQ",
+  "version": "20260225",
+  "file_id": 13573089,
+  "filename": "countypres_2000-2024.tab",
+  "datafile_url": "https://dataverse.harvard.edu/api/access/datafile/13573089",
+  "size_bytes": 9845506,
+  "sha256sum": "aac3d9acf9c5b1bd152a3e9b331f4f18dedfac5907cd617886d4f43308d927d1",
+  "md5_tab": "051524d2a035c041a0e41b7235fb3704"
+}

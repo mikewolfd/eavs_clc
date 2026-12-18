@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,34 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+import census_context.__main__ as census_context_main
+from eavs import (
+    aggregate as eavs_aggregate,
+)
+from eavs import (
+    clean_timeseries as eavs_clean_timeseries,
+)
+from eavs import (
+    cvap as eavs_cvap,
+)
+from eavs import (
+    download as eavs_download,
+)
+from eavs import (
+    export_tableau as eavs_export_tableau,
+)
+from eavs import (
+    geo_bridge as eavs_geo_bridge,
+)
+from eavs import (
+    modules as eavs_modules,
+)
+from eavs import (
+    policy_survey as eavs_policy_survey,
+)
+from eavs import (
+    provenance as eavs_provenance,
+)
 from eavs.aggregate import aggregate_state_rates, load_cvap
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
 from eavs.cvap import STATE_CVAP_STATES, build_state_cvap
@@ -21,8 +50,15 @@ from eavs.geo_bridge import build_geo_bridge
 from eavs.io import write_parquet_atomic
 from eavs.modules import build_all_modules
 from eavs.policy_survey import POLICY_EXTRACT_COLUMNS, clean_policy_survey
+from medsl import clean as medsl_clean
+from medsl import download as medsl_download
 import run_pipeline as run_pipeline_mod
+from usda_ers import clean as usda_ers_clean
+from usda_ers import download as usda_ers_download
 from usda_ers.clean import merge_ERS_to_EAVS
+from verified_voting import audit as vv_audit
+from verified_voting import clean as vv_clean
+from verified_voting import download as vv_download
 
 
 def _write_mini_xlsx(path: Path) -> Path:
@@ -815,6 +851,8 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     # 6b. Verify complete build_manifest.json covers raw inputs, cleaned, tableau, and modules.
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema_version"] == "1.0"
+    assert manifest["git_sha"] == "unknown"
+    assert manifest["git_dirty"] is None
     assert manifest["upstream_errata"]["entry_count"] == 15
     input_names = {entry["name"] for entry in manifest["inputs"]}
     output_by_name = {entry["name"]: entry for entry in manifest["outputs"]}
@@ -836,41 +874,131 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
         assert output_by_name[expected_out]["row_count"] is not None
 
 
-def test_cli_help_zero_warnings_and_run_pipeline_wiring(tmp_path: Path) -> None:
-    """Verify `-W error --help` CLIs emit zero warnings and `run_pipeline` wires all stages."""
+RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
+    "eavs.download",
+    "eavs.clean_timeseries",
+    "eavs.cvap",
+    "eavs.policy_survey",
+    "eavs.geo_bridge",
+    "eavs.aggregate",
+    "eavs.export_tableau",
+    "eavs.modules",
+    "usda_ers.download",
+    "usda_ers.clean",
+    "medsl.download",
+    "medsl.clean",
+    "verified_voting.download",
+    "verified_voting.clean",
+    "verified_voting.audit",
+    "census_context",
+    "census_context.cvap_county",
+    "census_context.sec203",
+    "census_context.openfema",
+    "run_pipeline.py",
+)
+
+
+@pytest.mark.parametrize("cli_target", RUNNABLE_CLI_TARGETS)
+def test_all_runnable_clis_help_zero_warnings(cli_target: str) -> None:
+    """Every runnable CLI entrypoint must exit 0 with zero stderr warnings under `-W error`."""
     repo_root = Path(__file__).resolve().parents[1]
-    for cmd in (
-        [sys.executable, "-W", "error", "-m", "eavs.modules", "--help"],
-        [sys.executable, "-W", "error", str(repo_root / "run_pipeline.py"), "--help"],
-    ):
-        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
-        assert proc.returncode == 0, f"Command {cmd} failed:\n{proc.stderr}"
-        assert proc.stderr == "", f"Unexpected stderr for {cmd}:\n{proc.stderr}"
-        assert "usage:" in proc.stdout.lower()
-
-    # 1. Core default pipeline order.
-    calls: list[str] = []
-    ps_argvs: list[list[str]] = []
-
-    def _rec(name: str):
-        return lambda: calls.append(name)
-
-    def _ps(argv: list[str] | tuple[str, ...]) -> None:
-        calls.append("policy_survey")
-        ps_argvs.append(list(argv))
-
-    executed = run_pipeline_mod.run_pipeline(
-        clean_timeseries_fn=_rec("clean_timeseries"),
-        cvap_fn=_rec("cvap"),
-        geo_bridge_fn=_rec("geo_bridge"),
-        policy_survey_fn=_ps,
-        aggregate_fn=_rec("aggregate"),
-        export_tableau_fn=_rec("export_tableau"),
-        modules_fn=_rec("modules"),
-        state_cvap_path=tmp_path / "missing_cvap.parquet",
-        legacy_cvap_path=tmp_path / "missing_legacy.csv",
+    cmd = (
+        [sys.executable, "-W", "error", str(repo_root / "run_pipeline.py"), "--help"]
+        if cli_target == "run_pipeline.py"
+        else [sys.executable, "-W", "error", "-m", cli_target, "--help"]
     )
+    proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, f"Command {cmd} failed:\n{proc.stderr}"
+    assert proc.stderr == "", f"Unexpected stderr for {cmd}:\n{proc.stderr}"
+    assert "usage:" in proc.stdout.lower()
+
+
+def _install_pipeline_spies(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    data_dir: Path,
+    manifest_path: Path,
+) -> tuple[list[str], dict[str, list[list[str] | None]], list[bool], list[dict[str, object]]]:
+    calls: list[str] = []
+    argvs: dict[str, list[list[str] | None]] = {}
+    census_skip_flags: list[bool] = []
+    manifest_calls: list[dict[str, object]] = []
+
+    def _main_spy(name: str):
+        def _run(argv: list[str] | tuple[str, ...] | None = None) -> None:
+            calls.append(name)
+            argvs.setdefault(name, []).append(None if argv is None else list(argv))
+
+        return _run
+
+    stage_modules = (
+        ("eavs.download", eavs_download),
+        ("clean_timeseries", eavs_clean_timeseries),
+        ("cvap", eavs_cvap),
+        ("geo_bridge", eavs_geo_bridge),
+        ("policy_survey", eavs_policy_survey),
+        ("aggregate", eavs_aggregate),
+        ("export_tableau", eavs_export_tableau),
+        ("modules", eavs_modules),
+        ("usda_ers.download", usda_ers_download),
+        ("usda_ers.clean", usda_ers_clean),
+        ("medsl.download", medsl_download),
+        ("medsl.clean", medsl_clean),
+        ("verified_voting.download", vv_download),
+        ("verified_voting.clean", vv_clean),
+        ("verified_voting.audit", vv_audit),
+    )
+    for name, mod in stage_modules:
+        monkeypatch.setattr(mod, "main", _main_spy(name))
+
+    def _census_spy(*, skip_downloads: bool = False, **_kwargs: object) -> dict[str, Path]:
+        calls.append("census_context")
+        census_skip_flags.append(skip_downloads)
+        return {}
+
+    monkeypatch.setattr(census_context_main, "run_census_context_pipeline", _census_spy)
+
+    real_write_manifest = eavs_provenance.write_build_manifest
+
+    def _manifest_spy(**kwargs: object) -> dict[str, object]:
+        calls.append("build_manifest")
+        result = real_write_manifest(**kwargs)
+        manifest_calls.append(result)
+        return result
+
+    monkeypatch.setattr(eavs_provenance, "write_build_manifest", _manifest_spy)
+    monkeypatch.setattr(run_pipeline_mod, "DATA_DIR", data_dir)
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_MANIFEST_PATH", manifest_path)
+    return calls, argvs, census_skip_flags, manifest_calls
+
+
+def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify run_pipeline orchestration, offline branches, delegation, and single-pass manifest."""
+    assert not hasattr(run_pipeline_mod, "DEFAULT_LEGACY_CVAP_PATH")
+    assert not hasattr(run_pipeline_mod, "_ensure_census_context_cached_raw")
+    assert not hasattr(run_pipeline_mod, "_default_policy_survey_raw_path")
+    assert not hasattr(eavs_modules, "load_upstream_errata")
+
+    data_dir = tmp_path / "data"
+    manifest_path = data_dir / "processed" / "build_manifest.json"
+    calls, argvs, census_skip_flags, manifest_calls = _install_pipeline_spies(
+        monkeypatch, data_dir=data_dir, manifest_path=manifest_path
+    )
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "missing_cvap.pq")
+    monkeypatch.setattr(
+        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "missing_ps.parquet"
+    )
+    monkeypatch.setattr(
+        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "missing_ps.xlsx"
+    )
+
+    # 1. Core default pipeline: eavs.download runs first, modules skips manifest, written once.
+    executed = run_pipeline_mod.run_pipeline()
     expected_core = [
+        "eavs.download",
         "clean_timeseries",
         "cvap",
         "geo_bridge",
@@ -878,85 +1006,97 @@ def test_cli_help_zero_warnings_and_run_pipeline_wiring(tmp_path: Path) -> None:
         "aggregate",
         "export_tableau",
         "modules",
+        "build_manifest",
     ]
     assert executed == expected_core
     assert calls == expected_core
-    assert ps_argvs == [[]]
+    assert argvs["eavs.download"] == [[]]
+    assert argvs["policy_survey"] == [[]]
+    assert argvs["modules"] == [["--no-manifest"]]
+    assert len(manifest_calls) == 1
+    assert manifest_path.is_file()
+    assert all(all(a is not None for a in recorded) for recorded in argvs.values()), (
+        "Stage main() must always receive an explicit argv list, never None"
+    )
 
-    # 2. --skip-downloads with cached CVAP + cached raw Policy Survey.
+    # 2. --skip-downloads with cached CVAP + cached raw Policy Survey uses manifest_raw_path().
     cached_cvap = tmp_path / "state_cvap_1yr.parquet"
     cached_cvap.write_bytes(b"cached")
     cached_ps_raw = tmp_path / "Policy_Survey_Time_Series_2008_2024.xlsx"
     cached_ps_raw.write_bytes(b"cached")
-    calls.clear()
-    ps_argvs.clear()
-    executed_offline = run_pipeline_mod.run_pipeline(
-        skip_downloads=True,
-        clean_timeseries_fn=_rec("clean_timeseries"),
-        cvap_fn=_rec("cvap"),
-        geo_bridge_fn=_rec("geo_bridge"),
-        policy_survey_fn=_ps,
-        aggregate_fn=_rec("aggregate"),
-        export_tableau_fn=_rec("export_tableau"),
-        modules_fn=_rec("modules"),
-        state_cvap_path=cached_cvap,
-        policy_survey_raw_path=cached_ps_raw,
-        policy_survey_out_path=tmp_path / "missing_ps.parquet",
-    )
-    assert "cvap" not in executed_offline
-    assert "policy_survey" in executed_offline
-    assert ps_argvs == [["--clean-only", "--raw-path", str(cached_ps_raw)]]
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", cached_cvap)
+    monkeypatch.setattr(eavs_policy_survey, "manifest_raw_path", lambda: cached_ps_raw)
 
-    # 3. --skip-downloads degrades gracefully when Policy Survey raw + parquet are absent.
     calls.clear()
-    ps_argvs.clear()
-    executed_graceful = run_pipeline_mod.run_pipeline(
-        skip_downloads=True,
-        clean_timeseries_fn=_rec("clean_timeseries"),
-        cvap_fn=_rec("cvap"),
-        geo_bridge_fn=_rec("geo_bridge"),
-        policy_survey_fn=_ps,
-        aggregate_fn=_rec("aggregate"),
-        export_tableau_fn=_rec("export_tableau"),
-        modules_fn=_rec("modules"),
-        state_cvap_path=cached_cvap,
-        policy_survey_raw_path=tmp_path / "absent_ps.xlsx",
-        policy_survey_out_path=tmp_path / "absent_ps.parquet",
+    argvs.clear()
+    manifest_calls.clear()
+    executed_offline = run_pipeline_mod.run_pipeline(skip_downloads=True)
+    assert executed_offline == [
+        "clean_timeseries",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "export_tableau",
+        "modules",
+        "build_manifest",
+    ]
+    assert "eavs.download" not in executed_offline
+    assert "cvap" not in executed_offline
+    assert argvs["policy_survey"] == [["--clean-only", "--raw-path", str(cached_ps_raw)]]
+    assert argvs["modules"] == [["--no-manifest"]]
+    assert len(manifest_calls) == 1
+
+    # 3. --skip-downloads reuses existing cleaned Policy Survey Parquet when raw workbook is absent.
+    cached_ps_parquet = tmp_path / "policy_survey.parquet"
+    cached_ps_parquet.write_bytes(b"cached")
+    monkeypatch.setattr(
+        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "absent_ps.xlsx"
     )
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", cached_ps_parquet)
+
+    calls.clear()
+    argvs.clear()
+    manifest_calls.clear()
+    executed_reuse_ps = run_pipeline_mod.run_pipeline(skip_downloads=True)
+    assert "policy_survey" not in executed_reuse_ps
+    assert "policy_survey" not in argvs
+    assert len(manifest_calls) == 1
+
+    # 4. --skip-downloads degrades gracefully when Policy Survey raw + parquet and CVAP are absent.
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "absent_cvap.pq")
+    monkeypatch.setattr(
+        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "absent_ps.parquet"
+    )
+    calls.clear()
+    argvs.clear()
+    manifest_calls.clear()
+    executed_graceful = run_pipeline_mod.run_pipeline(skip_downloads=True)
     assert executed_graceful == [
         "clean_timeseries",
         "geo_bridge",
         "aggregate",
         "export_tableau",
         "modules",
+        "build_manifest",
     ]
-    assert ps_argvs == []
+    assert "policy_survey" not in argvs
+    assert len(manifest_calls) == 1
 
-    # 4. --with-connectors executes all 4 opt-in connectors and refreshes build_manifest.json.
+    # 5. --with-connectors runs all 4 opt-in connectors and still writes build_manifest ONCE.
     calls.clear()
-    ps_argvs.clear()
-    executed_all = run_pipeline_mod.run_pipeline(
-        with_connectors=True,
-        clean_timeseries_fn=_rec("clean_timeseries"),
-        cvap_fn=_rec("cvap"),
-        geo_bridge_fn=_rec("geo_bridge"),
-        policy_survey_fn=_ps,
-        aggregate_fn=_rec("aggregate"),
-        export_tableau_fn=_rec("export_tableau"),
-        modules_fn=_rec("modules"),
-        ers_download_fn=_rec("usda_ers.download"),
-        ers_clean_fn=_rec("usda_ers.clean"),
-        medsl_download_fn=_rec("medsl.download"),
-        medsl_clean_fn=_rec("medsl.clean"),
-        vv_download_fn=_rec("verified_voting.download"),
-        vv_clean_fn=_rec("verified_voting.clean"),
-        vv_audit_fn=_rec("verified_voting.audit"),
-        census_context_fn=_rec("census_context"),
-        manifest_refresh_fn=_rec("build_manifest_refresh"),
-        state_cvap_path=cached_cvap,
-    )
+    argvs.clear()
+    census_skip_flags.clear()
+    manifest_calls.clear()
+    executed_all = run_pipeline_mod.run_pipeline(with_connectors=True)
     expected_all = [
-        *expected_core,
+        "eavs.download",
+        "clean_timeseries",
+        "cvap",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "export_tableau",
+        "modules",
         "usda_ers.download",
         "usda_ers.clean",
         "medsl.download",
@@ -965,36 +1105,25 @@ def test_cli_help_zero_warnings_and_run_pipeline_wiring(tmp_path: Path) -> None:
         "verified_voting.clean",
         "verified_voting.audit",
         "census_context",
-        "build_manifest_refresh",
+        "build_manifest",
     ]
     assert executed_all == expected_all
     assert calls == expected_all
+    assert argvs["modules"] == [["--no-manifest"]]
+    assert census_skip_flags == [False]
+    assert len(manifest_calls) == 1
 
-    # 5. --with-connectors --skip-downloads skips all network downloaders cleanly.
+    # 6. CLI main() with sys.argv --with-connectors --skip-downloads skips all downloaders,
+    # delegates skip_downloads=True to census_context, and never bleeds CLI flags into stages.
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", cached_cvap)
+    monkeypatch.setattr(eavs_policy_survey, "manifest_raw_path", lambda: cached_ps_raw)
+    monkeypatch.setattr(sys, "argv", ["run_pipeline.py", "--with-connectors", "--skip-downloads"])
     calls.clear()
-    executed_all_offline = run_pipeline_mod.run_pipeline(
-        with_connectors=True,
-        skip_downloads=True,
-        clean_timeseries_fn=_rec("clean_timeseries"),
-        cvap_fn=_rec("cvap"),
-        geo_bridge_fn=_rec("geo_bridge"),
-        policy_survey_fn=_ps,
-        aggregate_fn=_rec("aggregate"),
-        export_tableau_fn=_rec("export_tableau"),
-        modules_fn=_rec("modules"),
-        ers_download_fn=_rec("usda_ers.download"),
-        ers_clean_fn=_rec("usda_ers.clean"),
-        medsl_download_fn=_rec("medsl.download"),
-        medsl_clean_fn=_rec("medsl.clean"),
-        vv_download_fn=_rec("verified_voting.download"),
-        vv_clean_fn=_rec("verified_voting.clean"),
-        vv_audit_fn=_rec("verified_voting.audit"),
-        census_context_fn=_rec("census_context"),
-        manifest_refresh_fn=_rec("build_manifest_refresh"),
-        state_cvap_path=cached_cvap,
-        policy_survey_raw_path=cached_ps_raw,
-    )
-    assert executed_all_offline == [
+    argvs.clear()
+    census_skip_flags.clear()
+    manifest_calls.clear()
+    run_pipeline_mod.main()
+    assert calls == [
         "clean_timeseries",
         "geo_bridge",
         "policy_survey",
@@ -1006,5 +1135,88 @@ def test_cli_help_zero_warnings_and_run_pipeline_wiring(tmp_path: Path) -> None:
         "verified_voting.clean",
         "verified_voting.audit",
         "census_context",
-        "build_manifest_refresh",
+        "build_manifest",
     ]
+    assert census_skip_flags == [True]
+    assert len(manifest_calls) == 1
+    assert all(all(a is not None for a in recorded) for recorded in argvs.values())
+
+    # 7. Fail-closed census_context --skip-downloads errors propagate directly from delegation.
+    def _census_missing(*, skip_downloads: bool = False, **_kwargs: object) -> dict[str, Path]:
+        assert skip_downloads is True
+        raise FileNotFoundError("Missing cached census_context raw file(s)")
+
+    monkeypatch.setattr(census_context_main, "run_census_context_pipeline", _census_missing)
+    with pytest.raises(FileNotFoundError, match="Missing cached census_context raw file"):
+        run_pipeline_mod.run_pipeline(with_connectors=True, skip_downloads=True)
+
+
+def test_run_pipeline_build_manifest_records_git_dirty(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """run_pipeline writes build_manifest.json once with accurate git_sha and git_dirty."""
+    git_repo = tmp_path / "repo"
+    git_repo.mkdir()
+    git_env = {
+        **os.environ,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+    }
+    subprocess.run(["git", "init", "-q"], cwd=git_repo, check=True, env=git_env)
+    (git_repo / ".gitignore").write_text("data/\n", encoding="utf-8")
+    subprocess.run(["git", "add", ".gitignore"], cwd=git_repo, check=True, env=git_env)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.test",
+            "commit",
+            "-q",
+            "-m",
+            "init",
+        ],
+        cwd=git_repo,
+        check=True,
+        env=git_env,
+    )
+
+    data_dir = git_repo / "data"
+    raw_file = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
+    raw_file.parent.mkdir(parents=True)
+    raw_file.write_bytes(b"raw-eavs")
+    out_pq = data_dir / "cleaned" / "timeseries.parquet"
+    out_pq.parent.mkdir(parents=True)
+    pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(out_pq, index=False)
+    manifest_path = data_dir / "processed" / "build_manifest.json"
+
+    _, _, _, manifest_calls = _install_pipeline_spies(
+        monkeypatch, data_dir=data_dir, manifest_path=manifest_path
+    )
+    monkeypatch.setattr(eavs_provenance, "PROJ_ROOT", git_repo)
+    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "absent_cvap.pq")
+    monkeypatch.setattr(
+        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "absent_ps.parquet"
+    )
+    monkeypatch.setattr(
+        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "absent_ps.xlsx"
+    )
+
+    run_pipeline_mod.run_pipeline(with_connectors=True, skip_downloads=True)
+    assert len(manifest_calls) == 1
+    clean_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert len(clean_manifest["git_sha"]) == 40
+    assert clean_manifest["git_dirty"] is False
+    assert {e["name"] for e in clean_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
+    assert {e["name"] for e in clean_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
+
+    # Dirty tracked file -> git_dirty flips to True on the next single-pass run.
+    (git_repo / ".gitignore").write_text("data/\n*.tmp\n", encoding="utf-8")
+    manifest_calls.clear()
+    run_pipeline_mod.run_pipeline(with_connectors=False, skip_downloads=True)
+    assert len(manifest_calls) == 1
+    dirty_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert dirty_manifest["git_sha"] == clean_manifest["git_sha"]
+    assert dirty_manifest["git_dirty"] is True

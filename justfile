@@ -20,15 +20,15 @@ format:
 test:
     uv run pytest -v
 
-# Download latest EAVS timeseries v2.0 workbook (pass --all for legacy files)
+# Download SHA-256 verified EAVS timeseries v2.0 workbook into data/raw/timeseries/2.0/
 download *args:
     uv run -m eavs.download {{ args }}
 
 # Clean raw EAVS timeseries v2.0 workbook into ZSTD Parquet + sidecar logs
-clean-timeseries:
-    uv run -m eavs.clean_timeseries
+clean-timeseries *args:
+    uv run -m eavs.clean_timeseries {{ args }}
 
-# Build zero-key prior-year 1-year ACS State CVAP (2019-2025)
+# Build zero-key prior-year 1-year ACS State CVAP (2019-2025) into data/external/state_cvap_1yr.parquet
 cvap *args:
     uv run -m eavs.cvap {{ args }}
 
@@ -40,9 +40,9 @@ geo-bridge *args:
 policy-survey *args:
     uv run -m eavs.policy_survey {{ args }}
 
-# Compute state-year rates with year-matched CVAP denominators
-aggregate:
-    uv run -m eavs.aggregate
+# Compute coverage-guarded state-year rates with year-matched ACS CVAP denominators
+aggregate *args:
+    uv run -m eavs.aggregate {{ args }}
 
 # Build reproducible Tableau export tables (Parquet default; pass --with-csv for CSV)
 export-tableau *args:
@@ -62,7 +62,7 @@ medsl:
     uv run -m medsl.download
     uv run -m medsl.clean
 
-# Download, clean, and run Verified Voting Verifier equipment/paperless DRE cross-audit
+# Download, clean (data/external/verified_voting/), and run year-scoped Verified Voting DRE audit
 verified-voting year="2024":
     uv run -m verified_voting.download --year {{ year }}
     uv run -m verified_voting.clean --year {{ year }}
@@ -72,10 +72,10 @@ verified-voting year="2024":
 census-context *args:
     uv run -m census_context {{ args }}
 
-# Run the full EAVS v2.0 core pipeline (pass --skip-downloads for offline reruns)
+# Run one-command EAVS v2.0 core pipeline (pass --skip-downloads for offline reruns)
 pipeline *args:
     uv run python run_pipeline.py {{ args }}
 
-# Run the full EAVS v2.0 core pipeline + all opt-in connectors + manifest refresh
+# Run one-command EAVS v2.0 core pipeline + all opt-in connectors + build_manifest.json
 pipeline-all *args:
     uv run python run_pipeline.py --with-connectors {{ args }}

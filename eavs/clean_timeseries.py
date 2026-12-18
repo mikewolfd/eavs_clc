@@ -7,7 +7,12 @@ import pyarrow as pa
 from yaml import safe_load
 
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
-from eavs.fips import derive_county_fips, normalize_fips_series, normalize_state_full
+from eavs.fips import (
+    assign_eavs_row_id,
+    derive_county_fips,
+    normalize_fips_series,
+    normalize_state_full,
+)
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
 
 PARQUET_KWARGS = {
@@ -151,7 +156,9 @@ def clean_timeseries(
     if "FIPSCode" in df.columns:
         df["FIPSCode"] = normalize_fips_series(df["FIPSCode"])
         county_fips = derive_county_fips(
-            df["FIPSCode"], df["State_Abbr"] if "State_Abbr" in df.columns else None
+            df["FIPSCode"],
+            df["State_Abbr"] if "State_Abbr" in df.columns else None,
+            df["Jurisdiction_Name"] if "Jurisdiction_Name" in df.columns else None,
         )
         df.insert(df.columns.get_loc("FIPSCode") + 1, "county_fips", county_fips)
 
@@ -160,6 +167,11 @@ def clean_timeseries(
     # Use Arrow int64 for Year so boolean masks match the Arrow column backend.
     if "Year" in df.columns:
         df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
+
+    # Assign deterministic intra-build eavs_row_id BEFORE sentinel/anomaly extraction so
+    # timeseries.parquet and sidecar ledgers share an exact 1:1 row key.
+    if {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(df.columns):
+        df.insert(0, "eavs_row_id", assign_eavs_row_id(df))
 
     tracked_numeric = [
         c["raw_name"]

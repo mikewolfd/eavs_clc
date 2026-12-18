@@ -11,6 +11,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
+from eavs.sentinels import clean_sentinels_and_summarize, extract_sentinel_ledger
 
 
 def _write_raw_csv(path: Path, rows: list[dict[str, object]]) -> Path:
@@ -182,3 +183,106 @@ def test_preserves_jurisdiction_sentinel_ledger_tracks_all_numeric_and_cleans_te
     ar_code = int(ledger.query("State_Abbr=='AR' and variable=='reg_rej'")["sentinel_code"].iloc[0])
     ut_code = int(ledger.query("State_Abbr=='UT' and variable=='reg_rej'")["sentinel_code"].iloc[0])
     assert ar_code == -88 and ut_code == -99
+    assert "eavs_row_id" in ledger.columns and ledger["eavs_row_id"].notna().all()
+    assert set(ledger["eavs_row_id"]).issubset(set(df["eavs_row_id"]))
+
+
+def test_eavs_row_id_disambiguates_duplicates_across_timeseries_and_sidecars(
+    tmp_path: Path,
+) -> None:
+    raw = _write_raw_csv(
+        tmp_path / "raw_dups.csv",
+        [
+            {
+                "FIPSCode": None,
+                "Jurisdiction_Name": "APPLETON",
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2004,
+                "reg_rej": -99,
+                "mail_rej_tot": -500,
+            },
+            {
+                "FIPSCode": None,
+                "Jurisdiction_Name": "APPLETON",
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2004,
+                "reg_rej": 42,
+                "mail_rej_tot": 10,
+            },
+            {
+                "FIPSCode": "33007",
+                "Jurisdiction_Name": "THOMPSON & MESERVE'S PURCHASE 00",
+                "State_Full": "NEW HAMPSHIRE",
+                "State_Abbr": "NH",
+                "Year": 2012,
+                "reg_rej": -88,
+            },
+            {
+                "FIPSCode": "33007",
+                "Jurisdiction_Name": "THOMPSON & MESERVE'S PURCHASE 00",
+                "State_Full": "NEW HAMPSHIRE",
+                "State_Abbr": "NH",
+                "Year": 2012,
+                "reg_rej": 0,
+            },
+        ],
+    )
+    out = tmp_path / "timeseries.parquet"
+    df = clean_timeseries(raw_path=raw, out_path=out)
+    ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+    anomalies = pd.read_parquet(tmp_path / "timeseries_negative_anomalies.parquet")
+
+    assert df.columns[0] == "eavs_row_id"
+    assert df["eavs_row_id"].notna().all() and df["eavs_row_id"].is_unique
+    assert set(df["eavs_row_id"]) == {
+        "2004|WI|NA|APPLETON|1",
+        "2004|WI|NA|APPLETON|2",
+        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
+        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|2",
+    }
+
+    # Row |1 had the sentinel (-99) & anomaly (-500); row |2 kept valid counts after mergesort.
+    by_id = df.set_index("eavs_row_id")
+    assert pd.isna(by_id.loc["2004|WI|NA|APPLETON|1", "reg_rej"])
+    assert int(by_id.loc["2004|WI|NA|APPLETON|2", "reg_rej"]) == 42
+    assert set(ledger["eavs_row_id"]) == {
+        "2004|WI|NA|APPLETON|1",
+        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
+    }
+    assert anomalies["eavs_row_id"].tolist() == ["2004|WI|NA|APPLETON|1"]
+
+    # Pandera schema enforces non-null, pattern-valid, unique eavs_row_id.
+    schema = from_yaml(
+        Path(__file__).resolve().parents[1] / "eavs" / "assets" / "timeseries_process_schema.yaml"
+    )
+    schema.validate(df)
+
+    dup_id_df = df.copy()
+    dup_id_df.loc[1, "eavs_row_id"] = dup_id_df.loc[0, "eavs_row_id"]
+    with pytest.raises(pa.errors.SchemaError):
+        schema.validate(dup_id_df)
+
+    for bad_id in ("NOT_A_VALID_ID", "2004|WI|NA|EXTRA|PIPE|1"):
+        bad_fmt_df = df.copy()
+        bad_fmt_df.loc[0, "eavs_row_id"] = bad_id
+        with pytest.raises(pa.errors.SchemaError):
+            schema.validate(bad_fmt_df)
+
+
+def test_sentinels_helpers_remain_backwards_compatible_without_eavs_row_id() -> None:
+    df = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["AL"],
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA"],
+            "reg_rej": [-99],
+            "mail_rej_tot": [-500],
+        }
+    )
+    ledger = extract_sentinel_ledger(df)
+    _, _, anomalies = clean_sentinels_and_summarize(df)
+    assert "eavs_row_id" in ledger.columns and ledger["eavs_row_id"].isna().all()
+    assert "eavs_row_id" in anomalies.columns and anomalies["eavs_row_id"].isna().all()

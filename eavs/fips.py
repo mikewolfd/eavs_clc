@@ -1,10 +1,11 @@
-"""FIPS normalization and State_Full consistency helpers for EAVS datasets."""
+"""FIPS normalization, WI county parsing, row IDs, and geography resolution for EAVS."""
 
 from __future__ import annotations
 
 import csv
 from functools import lru_cache
 from pathlib import Path
+import re
 
 import pandas as pd
 import pyarrow as pa
@@ -13,7 +14,7 @@ STATE_FULL_FIXES: dict[str, str] = {
     "AMERICAN SAOMOA": "AMERICAN SAMOA",
     "VIRGIN ISLANDS": "U.S. VIRGIN ISLANDS",
 }
-_NULL_TOKENS = frozenset({"", "nan", "none", "<na>", "na", "null"})
+_NULL_TOKENS = frozenset({"", "nan", "none", "<na>", "0<na>", "na", "null"})
 
 # Independent municipal election boards encoded by EAC as SS + 5-digit Census PLACE + 000
 # rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10).
@@ -27,9 +28,115 @@ PLACE_TO_COUNTY_FIPS: dict[str, str] = {
     "1765000000": "17201",  # Rockford City, IL -> Winnebago County
     "2938000000": "29095",  # Kansas City Election Board, MO -> Jackson County
 }
+# Exact (State_Abbr, uppercase Jurisdiction_Name) -> 10-digit PLACE FIPS for the 7 surviving
+# municipal boards so legacy 5-digit FIPS inputs resolve identically to 10-digit inputs
+# (preventing e.g. Danville City IL `17185` from colliding with Wabash County IL `17185`).
+MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS: dict[tuple[str, str], str] = {
+    ("IL", "BLOOMINGTON CITY"): "1706613000",
+    ("IL", "CHICAGO CITY"): "1714000000",
+    ("IL", "DANVILLE CITY"): "1718563000",
+    ("IL", "EAST ST. LOUIS CITY"): "1722255000",
+    ("IL", "GALESBURG CITY"): "1728326000",
+    ("IL", "ROCKFORD CITY"): "1765000000",
+    ("MO", "KANSAS CITY CITY"): "2938000000",
+}
 # Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
 _SYNTHETIC_COUNTY_PREFIXES = frozenset({"23099"})
 _CT_CROSSWALK_PATH = Path(__file__).parent / "assets" / "ct_town_planning_region_fips.csv"
+
+# Official 72 Wisconsin county FIPS codes (Census national_county2020.txt) plus St. Croix aliases.
+WI_COUNTY_NAME_TO_FIPS: dict[str, str] = {
+    "ADAMS": "55001",
+    "ASHLAND": "55003",
+    "BARRON": "55005",
+    "BAYFIELD": "55007",
+    "BROWN": "55009",
+    "BUFFALO": "55011",
+    "BURNETT": "55013",
+    "CALUMET": "55015",
+    "CHIPPEWA": "55017",
+    "CLARK": "55019",
+    "COLUMBIA": "55021",
+    "CRAWFORD": "55023",
+    "DANE": "55025",
+    "DODGE": "55027",
+    "DOOR": "55029",
+    "DOUGLAS": "55031",
+    "DUNN": "55033",
+    "EAU CLAIRE": "55035",
+    "FLORENCE": "55037",
+    "FOND DU LAC": "55039",
+    "FOREST": "55041",
+    "GRANT": "55043",
+    "GREEN": "55045",
+    "GREEN LAKE": "55047",
+    "IOWA": "55049",
+    "IRON": "55051",
+    "JACKSON": "55053",
+    "JEFFERSON": "55055",
+    "JUNEAU": "55057",
+    "KENOSHA": "55059",
+    "KEWAUNEE": "55061",
+    "LA CROSSE": "55063",
+    "LAFAYETTE": "55065",
+    "LANGLADE": "55067",
+    "LINCOLN": "55069",
+    "MANITOWOC": "55071",
+    "MARATHON": "55073",
+    "MARINETTE": "55075",
+    "MARQUETTE": "55077",
+    "MENOMINEE": "55078",
+    "MILWAUKEE": "55079",
+    "MONROE": "55081",
+    "OCONTO": "55083",
+    "ONEIDA": "55085",
+    "OUTAGAMIE": "55087",
+    "OZAUKEE": "55089",
+    "PEPIN": "55091",
+    "PIERCE": "55093",
+    "POLK": "55095",
+    "PORTAGE": "55097",
+    "PRICE": "55099",
+    "RACINE": "55101",
+    "RICHLAND": "55103",
+    "ROCK": "55105",
+    "RUSK": "55107",
+    "ST. CROIX": "55109",
+    "SAINT CROIX": "55109",
+    "ST CROIX": "55109",
+    "SAUK": "55111",
+    "SAWYER": "55113",
+    "SHAWANO": "55115",
+    "SHEBOYGAN": "55117",
+    "TAYLOR": "55119",
+    "TREMPEALEAU": "55121",
+    "VERNON": "55123",
+    "VILAS": "55125",
+    "WALWORTH": "55127",
+    "WASHBURN": "55129",
+    "WASHINGTON": "55131",
+    "WAUKESHA": "55133",
+    "WAUPACA": "55135",
+    "WAUSHARA": "55137",
+    "WINNEBAGO": "55139",
+    "WOOD": "55141",
+}
+_WI_MULTI_COUNTY_RE = re.compile(r"\bMULTIPLE COUNTIES\b", re.IGNORECASE)
+_WI_SINGLE_COUNTY_RE = re.compile(r"\s*-\s*([A-Z.\s']+?)\s+COUNTY\s*$", re.IGNORECASE)
+_WI_BARE_COUNTY_RE = re.compile(r"^\s*([A-Z.\s']+?)\s+COUNTY\s*$", re.IGNORECASE)
+
+GEO_RESOLUTIONS: frozenset[str] = frozenset(
+    {
+        "county",
+        "municipality_single_county",
+        "multi_county",
+        "municipal_board",
+        "statewide",
+        "territory_statewide",
+        "unmapped",
+    }
+)
+TERRITORY_ABBRS: frozenset[str] = frozenset({"AS", "GU", "MP", "PR", "VI"})
 
 
 @lru_cache(maxsize=1)
@@ -39,45 +146,79 @@ def load_ct_planning_region_map() -> dict[str, str]:
         return {row["legacy_cousub_fips"]: row["planning_region_fips"] for row in csv.DictReader(f)}
 
 
+def _normalize_fips_scalar(raw: object) -> str | None:
+    """Normalize a single raw EAVS FIPS value to a 2-, 5-, or 10-digit string or None."""
+    if raw is None or pd.isna(raw):
+        return None
+    text = str(raw).strip()
+    if text.lower() in _NULL_TOKENS:
+        return None
+    if text.endswith(".0") and text[:-2].isdigit():
+        text = text[:-2]
+    if text.isdigit():
+        if len(text) == 9:
+            text = text.zfill(10)
+        elif len(text) in (3, 4):
+            text = text.zfill(5)
+    return text
+
+
 def normalize_fips_series(series: pd.Series) -> pd.Series:
     """Keep valid 2-, 5-, and 10-digit EAVS FIPS codes as nullable Arrow strings."""
-    out: list[str | None] = []
-    for raw in series.tolist():
-        if raw is None or pd.isna(raw):
-            out.append(None)
-            continue
-        text = str(raw).strip()
-        if text.lower() in _NULL_TOKENS:
-            out.append(None)
-            continue
-        if text.endswith(".0") and text[:-2].isdigit():
-            text = text[:-2]
-        if text.isdigit():
-            if len(text) == 9:
-                text = text.zfill(10)
-            elif len(text) in (3, 4):
-                text = text.zfill(5)
-        out.append(text)
+    out = [_normalize_fips_scalar(raw) for raw in series.tolist()]
     return pd.Series(out, index=series.index, dtype=pd.ArrowDtype(pa.string()))
+
+
+def parse_wi_county_fips(name: str | None) -> str | None:
+    """Extract 5-digit WI county FIPS from single-county MCD or bare county jurisdiction names.
+
+    Returns None for multi-county municipalities (`- MULTIPLE COUNTIES`), bare municipality
+    names without a county suffix (e.g., 2004 `ABBOTSFORD`), or null inputs.
+    """
+    if name is None or pd.isna(name):
+        return None
+    text = str(name).strip()
+    if not text or _WI_MULTI_COUNTY_RE.search(text):
+        return None
+    match = _WI_SINGLE_COUNTY_RE.search(text) or _WI_BARE_COUNTY_RE.match(text)
+    if match is None:
+        return None
+    stem = " ".join(match.group(1).upper().split())
+    return WI_COUNTY_NAME_TO_FIPS.get(stem)
 
 
 def derive_county_fips(
     fips_series: pd.Series,
     state_abbr: pd.Series | None = None,
+    jurisdiction_name: pd.Series | None = None,
 ) -> pd.Series:
     """Derive 5-digit county-equivalent FIPS (SSCCC) for county/ERS joins.
 
     Maps EAC PLACE-coded municipal boards to their counties, maps Connecticut's
     169 legacy town FIPS codes to 2022+ Census Planning Regions (09110–09190) for
-    compatibility with USDA ERS 2023 RUCC / 2024 UIC, and returns NA for all WI
-    MCDs, 5-digit codes lacking state context, synthetic placeholders, and
-    statewide pools.
+    compatibility with USDA ERS 2023 RUCC / 2024 UIC, parses Wisconsin single-county
+    MCDs (`" - <COUNTY> COUNTY"`) and bare WI counties when `jurisdiction_name` is
+    provided (including 2012–2016 null-FIPS dissolved WI towns), and returns NA for
+    WI multi-county MCDs, 5-digit codes lacking state context, synthetic placeholders,
+    and statewide pools.
     """
     norm = normalize_fips_series(fips_series)
     states = state_abbr.tolist() if state_abbr is not None else [None] * len(norm)
+    jnames = jurisdiction_name.tolist() if jurisdiction_name is not None else [None] * len(norm)
     ct_map = load_ct_planning_region_map()
     out: list[str | None] = []
-    for code, st in zip(norm.tolist(), states, strict=True):
+    for code, st, jname in zip(norm.tolist(), states, jnames, strict=True):
+        st_up = str(st).strip().upper() if st is not None and not pd.isna(st) else None
+        jname_up = str(jname).strip().upper() if jname is not None and not pd.isna(jname) else ""
+        if st_up == "WI":
+            # WI uses 5-digit MCDs (and null FIPS for 15 dissolved 2012-2016 towns and
+            # 2006-2010 county rows); always resolve via jurisdiction_name first.
+            out.append(parse_wi_county_fips(jname))
+            continue
+        board_place = MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS.get((st_up, jname_up)) if st_up else None
+        if board_place is not None and (code is None or code in (board_place, board_place[:5])):
+            out.append(PLACE_TO_COUNTY_FIPS[board_place])
+            continue
         if code is None or pd.isna(code) or not code.isdigit():
             out.append(None)
         elif len(code) == 10:
@@ -90,12 +231,147 @@ def derive_county_fips(
             else:
                 out.append(code[:5])
         elif len(code) == 5:
-            st_up = str(st).strip().upper() if st is not None and not pd.isna(st) else None
             # 5-digit EAVS codes are ambiguous without state_abbr because WI uses 5-digit MCDs.
-            out.append(None if st_up is None or st_up == "WI" or code[2:5] == "000" else code)
+            out.append(
+                None
+                if st_up is None
+                or code[2:5] == "000"
+                or code.startswith("000")
+                or code in _SYNTHETIC_COUNTY_PREFIXES
+                else code
+            )
         else:
             out.append(None)
     return pd.Series(out, index=fips_series.index, dtype=pd.ArrowDtype(pa.string()))
+
+
+def classify_geo_resolution(
+    fips_code: str | None,
+    state_abbr: str | None,
+    jurisdiction_name: str | None = None,
+) -> str:
+    """Classify an EAVS jurisdiction into one of the 7 canonical `GEO_RESOLUTIONS` classes."""
+    st_up = (
+        str(state_abbr).strip().upper()
+        if state_abbr is not None and not pd.isna(state_abbr)
+        else ""
+    )
+    code = _normalize_fips_scalar(fips_code)
+    jname = (
+        str(jurisdiction_name).strip()
+        if jurisdiction_name is not None and not pd.isna(jurisdiction_name)
+        else ""
+    )
+
+    if st_up in TERRITORY_ABBRS:
+        return "territory_statewide"
+    board_place = (
+        MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS.get((st_up, jname.upper())) if st_up and jname else None
+    )
+    if (code is not None and code in PLACE_TO_COUNTY_FIPS) or (
+        board_place is not None and (code is None or code in (board_place, board_place[:5]))
+    ):
+        return "municipal_board"
+    if st_up == "AK" or (
+        code is not None
+        and code.isdigit()
+        and (
+            len(code) == 2
+            or (len(code) == 10 and code[2:5] == "000")
+            or (len(code) == 5 and st_up != "WI" and (code[2:5] == "000" or code.startswith("000")))
+        )
+    ):
+        return "statewide"
+    if st_up == "WI":
+        if jname and _WI_MULTI_COUNTY_RE.search(jname):
+            return "multi_county"
+        if jname and _WI_SINGLE_COUNTY_RE.search(jname) and parse_wi_county_fips(jname) is not None:
+            return "municipality_single_county"
+        if jname and _WI_BARE_COUNTY_RE.match(jname) and parse_wi_county_fips(jname) is not None:
+            return "county"
+        return "unmapped"
+    if code is not None and code.isdigit() and len(code) == 10:
+        if code[:5] in _SYNTHETIC_COUNTY_PREFIXES:
+            return "unmapped"
+        if code.endswith("00000"):
+            return "county"
+        return "municipality_single_county"
+    if code is not None and code.isdigit() and len(code) == 5:
+        if code in _SYNTHETIC_COUNTY_PREFIXES:
+            return "unmapped"
+        return "county"
+    return "unmapped"
+
+
+def _sanitize_row_id_token(val: object, *, uppercase: bool = False) -> str:
+    """Normalize a single `eavs_row_id` field before grouping (no blanks, newlines, or pipes)."""
+    if val is None or pd.isna(val):
+        return "NA"
+    text = " ".join(str(val).split())
+    if not text:
+        return "NA"
+    text = text.replace("|", "/").strip()
+    if not text:
+        return "NA"
+    return text.upper() if uppercase else text
+
+
+def assign_eavs_row_id(df: pd.DataFrame) -> pd.Series:
+    """Assign deterministic intra-build 1:1 `eavs_row_id` strings across EAVS rows.
+
+    Formats `{Year}|{State_Abbr}|{FIPSCode_or_NA}|{Jurisdiction_Name}|{occ}` where `occ`
+    is a 1-based intra-build occurrence counter over sanitized `(Year, State_Abbr,
+    FIPSCode, Jurisdiction_Name)` tokens so null/blank values, whitespace/newlines, and
+    literal pipes are normalized before grouping and cannot collide.
+    """
+    required = ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
+    missing = [col for col in required if col not in df.columns]
+    if missing:
+        raise ValueError(f"assign_eavs_row_id missing required column(s): {missing}")
+    if df.empty:
+        return pd.Series([], index=df.index, dtype=pd.ArrowDtype(pa.string()))
+
+    years_num = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
+    year_tokens = [
+        str(int(yr)) if yr is not None and not pd.isna(yr) else "NA" for yr in years_num.tolist()
+    ]
+    state_tokens = [_sanitize_row_id_token(v, uppercase=True) for v in df["State_Abbr"].tolist()]
+    fips_norm = normalize_fips_series(df["FIPSCode"])
+    fips_tokens = [_sanitize_row_id_token(v) for v in fips_norm.tolist()]
+    jname_tokens = [_sanitize_row_id_token(v) for v in df["Jurisdiction_Name"].tolist()]
+
+    key_frame = pd.DataFrame(
+        {
+            "Year": pd.Series(year_tokens, index=df.index, dtype=pd.ArrowDtype(pa.string())),
+            "State_Abbr": pd.Series(state_tokens, index=df.index, dtype=pd.ArrowDtype(pa.string())),
+            "FIPSCode": pd.Series(fips_tokens, index=df.index, dtype=pd.ArrowDtype(pa.string())),
+            "Jurisdiction_Name": pd.Series(
+                jname_tokens, index=df.index, dtype=pd.ArrowDtype(pa.string())
+            ),
+        },
+        index=df.index,
+    )
+    occ = (
+        key_frame.groupby(
+            ["Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"],
+            dropna=False,
+            sort=False,
+        ).cumcount()
+        + 1
+    )
+
+    ids = [
+        f"{yr}|{st}|{code}|{jn}|{int(cnt)}"
+        for yr, st, code, jn, cnt in zip(
+            year_tokens,
+            state_tokens,
+            fips_tokens,
+            jname_tokens,
+            occ.tolist(),
+            strict=True,
+        )
+    ]
+    return pd.Series(ids, index=df.index, dtype=pd.ArrowDtype(pa.string()))
 
 
 def normalize_state_full(df: pd.DataFrame) -> pd.DataFrame:

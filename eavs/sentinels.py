@@ -36,7 +36,15 @@ PURE_STRING_SENTINEL_RE = re.compile(
     rf"^{_FIRST_TOKEN}(?:[\s\.,;:\-/]+{_CONT_TOKEN})*[\s\.,;:\-]*$", re.IGNORECASE
 )
 ID_COLUMNS: frozenset[str] = frozenset(
-    {"FIPSCode", "county_fips", "Jurisdiction_Name", "State_Full", "State_Abbr", "Year"}
+    {
+        "eavs_row_id",
+        "FIPSCode",
+        "county_fips",
+        "Jurisdiction_Name",
+        "State_Full",
+        "State_Abbr",
+        "Year",
+    }
 )
 CORE_RATE_COLUMNS: tuple[str, ...] = (
     "turnout_tot",
@@ -69,8 +77,24 @@ _MISS_COLS = [
     "negative_anomaly",
     "blank",
 ]
-_ANOM_COLS = ["Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "column", "raw_value"]
-_LEDGER_COLS = ["Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "variable", "sentinel_code"]
+_ANOM_COLS = [
+    "eavs_row_id",
+    "Year",
+    "State_Abbr",
+    "FIPSCode",
+    "Jurisdiction_Name",
+    "column",
+    "raw_value",
+]
+_LEDGER_COLS = [
+    "eavs_row_id",
+    "Year",
+    "State_Abbr",
+    "FIPSCode",
+    "Jurisdiction_Name",
+    "variable",
+    "sentinel_code",
+]
 
 
 def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
@@ -102,6 +126,9 @@ def extract_sentinel_ledger(
         frames.append(
             pd.DataFrame(
                 {
+                    "eavs_row_id": (
+                        df["eavs_row_id"].iloc[idx].to_numpy() if "eavs_row_id" in df else None
+                    ),
                     "Year": df["Year"].iloc[idx].to_numpy() if "Year" in df else None,
                     "State_Abbr": df["State_Abbr"].iloc[idx].to_numpy()
                     if "State_Abbr" in df
@@ -120,7 +147,7 @@ def extract_sentinel_ledger(
     if not frames:
         return pd.DataFrame(columns=_LEDGER_COLS)
     out = pd.concat(frames, ignore_index=True)
-    for col in ("State_Abbr", "FIPSCode", "Jurisdiction_Name", "variable"):
+    for col in ("eavs_row_id", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "variable"):
         out[col] = out[col].astype(pd.ArrowDtype(pa.string()))
     for col in ("Year", "sentinel_code"):
         out[col] = pd.to_numeric(out[col], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
@@ -213,6 +240,9 @@ def clean_sentinels_and_summarize(
             for idx in np.flatnonzero(is_neg & ~np.isin(arr, list(KNOWN_NEGATIVE_SENTINELS))):
                 anomalies.append(
                     {
+                        "eavs_row_id": (
+                            cleaned["eavs_row_id"].iloc[idx] if "eavs_row_id" in cleaned else None
+                        ),
                         "Year": cleaned["Year"].iloc[idx] if "Year" in cleaned else None,
                         "State_Abbr": cleaned["State_Abbr"].iloc[idx]
                         if "State_Abbr" in cleaned
@@ -265,5 +295,16 @@ def clean_sentinels_and_summarize(
         for col in [c for c in _MISS_COLS if c not in ("State_Abbr", "variable")]:
             missingness_df[col] = missingness_df[col].astype(pd.ArrowDtype(pa.int64()))
 
-    anomalies_df = pd.DataFrame(anomalies) if anomalies else pd.DataFrame(columns=_ANOM_COLS)
+    if anomalies:
+        anomalies_df = pd.DataFrame(anomalies, columns=_ANOM_COLS)
+        for col in ("eavs_row_id", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "column"):
+            anomalies_df[col] = anomalies_df[col].astype(pd.ArrowDtype(pa.string()))
+        anomalies_df["Year"] = pd.to_numeric(anomalies_df["Year"], errors="coerce").astype(
+            pd.ArrowDtype(pa.int64())
+        )
+        anomalies_df["raw_value"] = pd.to_numeric(
+            anomalies_df["raw_value"], errors="coerce"
+        ).astype("float64")
+    else:
+        anomalies_df = pd.DataFrame(columns=_ANOM_COLS)
     return cleaned, missingness_df, anomalies_df

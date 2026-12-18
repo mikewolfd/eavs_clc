@@ -9,7 +9,15 @@ import pytest
 from usda_ers.clean import merge_ERS_to_EAVS
 
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
-from eavs.fips import derive_county_fips, normalize_fips_series
+from eavs.fips import (
+    GEO_RESOLUTIONS,
+    WI_COUNTY_NAME_TO_FIPS,
+    assign_eavs_row_id,
+    classify_geo_resolution,
+    derive_county_fips,
+    normalize_fips_series,
+    parse_wi_county_fips,
+)
 
 
 def _write_raw_csv(path: Path, rows: list[dict[str, object]]) -> Path:
@@ -223,3 +231,124 @@ def test_derive_county_fips_requires_state_for_five_digit_codes() -> None:
     assert pd.isna(derive_county_fips(pd.Series(["01025"])).iloc[0])
     assert pd.isna(derive_county_fips(pd.Series(["01025"]), pd.Series(["WI"])).iloc[0])
     assert derive_county_fips(pd.Series(["01025"]), pd.Series(["AL"])).iloc[0] == "01025"
+
+
+def test_parse_wi_county_fips_covers_all_72_counties_and_edge_cases() -> None:
+    assert len(set(WI_COUNTY_NAME_TO_FIPS.values())) == 72
+    assert WI_COUNTY_NAME_TO_FIPS["MENOMINEE"] == "55078"
+    assert parse_wi_county_fips("CITY OF ADAMS - ADAMS COUNTY") == "55001"
+    assert parse_wi_county_fips("CITY OF GREEN BAY - BROWN COUNTY") == "55009"
+    assert parse_wi_county_fips("TOWN OF HUDSON - ST. CROIX COUNTY") == "55109"
+    assert parse_wi_county_fips("TOWN OF HUDSON - SAINT CROIX COUNTY") == "55109"
+    assert parse_wi_county_fips("TOWN OF HUDSON - ST CROIX COUNTY") == "55109"
+    assert parse_wi_county_fips("FOND DU LAC COUNTY") == "55039"
+    assert parse_wi_county_fips("CITY OF ABBOTSFORD - MULTIPLE COUNTIES") is None
+    assert parse_wi_county_fips("ABBOTSFORD") is None
+    assert parse_wi_county_fips(None) is None
+
+
+def test_derive_county_fips_resolves_wi_single_county_and_null_fips_dissolved_towns() -> None:
+    fips = pd.Series(
+        ["00275", "31000", None, None, "00100", "00100", "00023", "17185", "17185", "29380"]
+    )
+    states = pd.Series(["WI", "WI", "WI", "WI", "WI", "WI", "ME", "IL", "IL", "MO"])
+    jnames = pd.Series(
+        [
+            "CITY OF ADAMS - ADAMS COUNTY",
+            "CITY OF GREEN BAY - BROWN COUNTY",
+            "TOWN OF HARRISON - CALUMET COUNTY",
+            "ADAMS COUNTY",
+            "CITY OF ABBOTSFORD - MULTIPLE COUNTIES",
+            "ABBOTSFORD",
+            "UOCAVA-ME",
+            "DANVILLE CITY",
+            "WABASH COUNTY",
+            "KANSAS CITY CITY",
+        ]
+    )
+    out = derive_county_fips(fips, states, jnames)
+    assert out.iloc[0] == "55001"
+    assert out.iloc[1] == "55009"
+    assert out.iloc[2] == "55015"
+    assert out.iloc[3] == "55001"
+    assert pd.isna(out.iloc[4])
+    assert pd.isna(out.iloc[5])
+    assert pd.isna(out.iloc[6])
+    # Legacy 5-digit municipal boards resolve identically to 10-digit codes (no Danville collision).
+    assert out.iloc[7] == "17183"
+    assert out.iloc[8] == "17185"
+    assert out.iloc[9] == "29095"
+
+
+def test_assign_eavs_row_id_disambiguates_duplicates_nulls_blanks_and_pipes() -> None:
+    df = pd.DataFrame(
+        {
+            "Year": [2004, 2004, 2004, 2012, 2012, 2024, 2024, 2024],
+            "State_Abbr": ["WI", "WI", "WI", "NH", "NH", "AL", "AL", "AL"],
+            "FIPSCode": [None, "0<NA>", "NA", "33007", "33007", "0100100000", "0100100000", None],
+            "Jurisdiction_Name": [
+                "APPLETON",
+                "APPLETON ",
+                "APPLETON",
+                "THOMPSON & MESERVE'S PURCHASE 00",
+                "THOMPSON & MESERVE'S PURCHASE 00",
+                "AUTAUGA|NORTH",
+                "AUTAUGA/NORTH\n",
+                "   ",
+            ],
+        }
+    )
+    ids = assign_eavs_row_id(df)
+    assert ids.is_unique
+    assert ids.notna().all()
+    assert ids.tolist() == [
+        "2004|WI|NA|APPLETON|1",
+        "2004|WI|NA|APPLETON|2",
+        "2004|WI|NA|APPLETON|3",
+        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
+        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|2",
+        "2024|AL|0100100000|AUTAUGA/NORTH|1",
+        "2024|AL|0100100000|AUTAUGA/NORTH|2",
+        "2024|AL|NA|NA|1",
+    ]
+    # Every emitted ID has exactly 5 pipe-separated fields.
+    assert all(len(val.split("|")) == 5 for val in ids.tolist())
+    assert assign_eavs_row_id(df.iloc[:0]).empty
+    with pytest.raises(ValueError, match="missing required"):
+        assign_eavs_row_id(df.drop(columns=["FIPSCode"]))
+
+
+@pytest.mark.parametrize(
+    ("code", "state", "jname", "expected"),
+    [
+        ("0100100000", "AL", "AUTAUGA COUNTY", "county"),
+        ("42017", "PA", "BUCKS COUNTY", "county"),
+        ("2300300800", "ME", "ALLAGASH", "municipality_single_county"),
+        ("0900108070", "CT", "BRIDGEPORT TOWN", "municipality_single_county"),
+        ("31000", "WI", "CITY OF GREEN BAY - BROWN COUNTY", "municipality_single_county"),
+        (None, "WI", "TOWN OF HARRISON - CALUMET COUNTY", "municipality_single_county"),
+        (None, "WI", "ADAMS COUNTY", "county"),
+        ("00100", "WI", "CITY OF ABBOTSFORD - MULTIPLE COUNTIES", "multi_county"),
+        (None, "WI", "APPLETON", "unmapped"),
+        ("00100", "WI", "ABBOTSFORD", "unmapped"),
+        ("1714000000", "IL", "CHICAGO CITY", "municipal_board"),
+        ("17185", "IL", "DANVILLE CITY", "municipal_board"),
+        ("17185", "IL", "WABASH COUNTY", "county"),
+        ("2938000000", "MO", "KANSAS CITY CITY", "municipal_board"),
+        ("29380", "MO", "KANSAS CITY CITY", "municipal_board"),
+        ("02000", "AK", "ALASKA", "statewide"),
+        ("23", "ME", "UOCAVA-ME", "statewide"),
+        ("00023", "ME", "UOCAVA-ME", "statewide"),
+        (None, "PR", "PUERTO RICO", "territory_statewide"),
+        ("60000", "AS", "AMERICAN SAMOA", "territory_statewide"),
+        ("2309999901", "ME", "ALBANY TWP", "unmapped"),
+        ("23099", "ME", "ALBANY TWP", "unmapped"),
+        (None, "NH", "LOW & BURBANKS GRANT 00", "unmapped"),
+    ],
+)
+def test_classify_geo_resolution_covers_all_seven_classes(
+    code: str | None, state: str, jname: str, expected: str
+) -> None:
+    res = classify_geo_resolution(code, state, jname)
+    assert res in GEO_RESOLUTIONS
+    assert res == expected

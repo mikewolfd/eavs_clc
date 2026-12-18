@@ -19,7 +19,7 @@ VALID_MAPPING_DTYPES = frozenset(
     {"string", "int8", "int16", "int32", "int64", "float32", "float64", "bool"}
 )
 # Columns created directly by eavs.clean_timeseries rather than read from timeseries.yaml.
-DERIVED_TIMESERIES_COLUMNS = frozenset({"county_fips"})
+DERIVED_TIMESERIES_COLUMNS = frozenset({"county_fips", "eavs_row_id"})
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 
 COMPATIBLE_SCHEMA_DTYPES = {

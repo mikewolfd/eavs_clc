@@ -1,0 +1,41 @@
+{
+  "acs5_b29001_2024": {
+    "vintage": "2020-2024",
+    "acs_end_year": 2024,
+    "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2024/table-based-SF/data/5YRData/acsdt5y2024-b29001.dat",
+    "size_bytes": 22177915,
+    "sha256sum": "d9d5f7ae71d82b4933b2729f6c6156ff25211d99c2900778f2604d4fd5e8506d",
+    "cvap_rounding_grid": 1,
+    "notes": "Pipe-delimited Table-Based 5-yr ACS Summary File B29001; SUMLEVEL 050 includes CT Planning Regions 09110-09190; SUMLEVEL 060 MCDs absent. Unrounded integer estimates (cvap_rounding_grid=1; unlike Census's separate CVAP Special Tabulation County.csv which rounds to a 5-unit grid, Gordon 2026)."
+  },
+  "acs5_b29001_2023": {
+    "vintage": "2019-2023",
+    "acs_end_year": 2023,
+    "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2023/table-based-SF/data/5YRData/acsdt5y2023-b29001.dat",
+    "size_bytes": 22166021,
+    "sha256sum": "b705dac6baa7c094cbaf0d5655f9bc7ea42941d0d4e6022b4df06ea18af0cd87",
+    "cvap_rounding_grid": 1,
+    "notes": "Optional prior-vintage Table-Based 5-yr ACS Summary File B29001 (2019-2023); SUMLEVEL 050 includes CT Planning Regions 09110-09190; SUMLEVEL 060 MCDs absent. Unrounded integer estimates (cvap_rounding_grid=1)."
+  },
+  "vra_sec203_2021": {
+    "determination_year": 2021,
+    "federal_register_citation": "86 FR 69611 (2021-12-08)",
+    "url": "https://www2.census.gov/programs-surveys/decennial/rdo/datasets/2021/2021_Section203-Determinations/Sec203_PUF_2021_12_01.zip",
+    "member_csv": "sect203_Determined_Areas_Only.csv",
+    "encoding": "latin-1",
+    "size_bytes": 4537761,
+    "sha256sum": "2d6b21e91f279989c23210c91b6c4db66e5d73154c76b61ec83edc4d6f3e22d6"
+  },
+  "openfema_v2": {
+    "endpoint": "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries",
+    "county_fips_vintage": "county_fips_2020",
+    "notes": "Zero-key OData v2 JSON API; 2024 CT declarations (e.g. DR-4820-CT) emit legacy CT county FIPS 09001-09015."
+  },
+  "geocorr_2022_cd119": {
+    "endpoint": "https://mcdc.missouri.edu/cgi-bin/broker",
+    "program": "apps.geocorr2022.sas",
+    "service": "MCDC_long",
+    "weight_basis": "pop20",
+    "notes": "Zero-key programmatic GET (requires kiloms=0). Weights by 2020 total population (pop20), NOT 18+ VAP; always emit Duncan-Davis bounds via eavs.geo_bridge.allocate_split_district_with_bounds."
+  }
+}

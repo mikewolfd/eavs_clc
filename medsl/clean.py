@@ -8,11 +8,14 @@ Guards empirically verified MEDSL data-quality and geography traps:
   ``OVERVOTES``, ``SPOILED``); computes ``total_pres_votes = dem + rep + other`` (falling
   back to raw ``totalvotes`` only when all candidate votes are null) to preserve true
   residual votes in IA/VT/AZ; excludes aggregate ``"OTHER"`` from named-candidate ranking.
-- Aligns FIPS: AK 41 districts -> ``"02000"`` and WI 72 counties / ~1,851 MCDs (incl.
-  multi-county) -> ``"55000"`` on both MEDSL and EAVS; MO Kansas City (``2938000``/``36000``
-  -> ``"29380"``, EAVS ``canonical_geo_id == "2938000000"``) separate from Jackson County
-  (``"29095"``); SD ``"46113"`` -> ``"46102"``; IL city boards & CT towns via
-  ``county_fips_2020``; null-FIPS rows excluded with diagnostic logging.
+- Aligns FIPS: AK 41 districts -> ``"02000"``, WI 72 counties / ~1,851 MCDs (incl.
+  multi-county) -> ``"55000"``, and VT 14 counties / ~246-247 towns -> ``"50000"`` on
+  both MEDSL and EAVS (mitigating EAC's 2014/2016/2020/2024 ``S*``-town county FIPS
+  shift across ``SANDGATE``, ``SHELBURNE``, ``ST. ALBANS TOWN``, etc.); MO Kansas City
+  (``2938000``/``36000`` -> ``"29380"``, EAVS ``canonical_geo_id == "2938000000"``)
+  separate from Jackson County (``"29095"``); SD ``"46113"`` -> ``"46102"``; IL city
+  boards & CT towns via ``county_fips_2020``; null-FIPS rows excluded with diagnostic
+  logging.
 """
 
 from __future__ import annotations
@@ -44,8 +47,14 @@ _AGGREGATE_CANDIDATE_BUCKETS = frozenset({"OTHER"})
 _MO_KC_RAW_CODES = frozenset({"2938000", "36000", "29380"})
 _EAVS_MO_KC_CODES = frozenset({"2938000000", "29380"})
 _SD_LEGACY_TO_MODERN = {"46113": "46102"}
-_STATEWIDE_ROLLUP_FIPS = {"AK": "02000", "WI": "55000"}
-_STATEWIDE_ROLLUP_NAMES = {"AK": "ALASKA", "WI": "WISCONSIN"}
+# Statewide rollups applied identically on MEDSL and EAVS sides:
+# - AK ("02000"): EAVS reports statewide only while MEDSL reports 41 election districts.
+# - VT ("50000"): EAC's 2014/2016/2020/2024 EAVS workbooks shift S*-town row values across
+#   county FIPS prefixes (SANDGATE 5000362875, SHELBURNE 5000764300, ST. ALBANS TOWN
+#   5001161750, etc.), corrupting county rollups while preserving statewide totals.
+# - WI ("55000"): EAVS reports ~1,851 MCDs including multi-county municipalities.
+_STATEWIDE_ROLLUP_FIPS = {"AK": "02000", "VT": "50000", "WI": "55000"}
+_STATEWIDE_ROLLUP_NAMES = {"AK": "ALASKA", "VT": "VERMONT", "WI": "WISCONSIN"}
 _EAVS_ID_COLS = ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
 _EAVS_SUM_COLS = ("turnout_tot", "regist_tot", "mail_ret", "mail_rej_tot", "prov_rej", "prov_tot")
 _MEDSL_RAW_COLS = tuple(
@@ -242,7 +251,7 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
         for pcol in ("dem_votes", "rep_votes", "other_votes"):
             party_agg[pcol] = np.where(party_agg["_has_any"], party_agg[pcol].fillna(0.0), np.nan)
 
-        # Rank named candidates AFTER AK/WI rollup, excluding aggregate "OTHER" catch-all rows.
+        # Rank named candidates AFTER AK/VT/WI rollup, excluding aggregate "OTHER" catch-all rows.
         named = real.loc[~real["candidate"].isin(_AGGREGATE_CANDIDATE_BUCKETS).fillna(False)]
         ranked = (
             named.groupby([*keys, "candidate"], sort=False, dropna=False)["candidatevotes"]

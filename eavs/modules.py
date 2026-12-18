@@ -9,7 +9,10 @@ Covers:
   and Same-Day Registration (SDR).
 - Sections D & F: Poll workers, recruitment difficulty, paperless DREs, and electronic poll books.
 - State & Jurisdiction Data Transparency Scorecards (closed 1.0 partitions, -99 vs -88).
-- Reproducible build_manifest.json with SHA-256 checksums, git SHA, and Parquet metadata counts.
+- Reproducible build_manifest.json with SHA-256 checksums, git SHA, Parquet metadata counts,
+  and validated upstream EAC errata registry metadata (`eavs/assets/upstream_errata.csv`).
+- Non-destructive `> 1.0` QA flags (`uocava_rate_exceeds_one_flag`, `sdr_rate_exceeds_one_flag`)
+  preserving raw EAC rates while surfacing upstream numerator-exceeds-denominator anomalies.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from datetime import UTC, datetime
 import hashlib
 import json
 from pathlib import Path
+import re
 import subprocess
 
 from loguru import logger
@@ -39,6 +43,37 @@ from eavs.sentinels import CORE_RATE_COLUMNS, PURE_STRING_SENTINEL_RE
 
 UOCAVA_QUARANTINE_THRESHOLD: float = 0.50
 UOCAVA_QUARANTINE_REASON: str = "trans_tot_equals_mail_trans_tot_with_missing_retrn"
+UPSTREAM_ERRATA_PATH: Path = Path(__file__).parent / "assets" / "upstream_errata.csv"
+UPSTREAM_ERRATA_COLUMNS: tuple[str, ...] = (
+    "erratum_id",
+    "state_abbr",
+    "years",
+    "scope",
+    "affected_columns",
+    "severity",
+    "pipeline_handling",
+    "evidence_summary",
+    "source_reference",
+)
+UPSTREAM_ERRATA_SCOPES: frozenset[str] = frozenset(
+    {"statewide", "jurisdiction", "multi_jurisdiction"}
+)
+UPSTREAM_ERRATA_SEVERITIES: frozenset[str] = frozenset({"critical", "high", "moderate", "low"})
+_ERRATA_STATE_RE = re.compile(r"^[A-Z]{2}$")
+_ERRATA_YEAR_RE = re.compile(r"^\d{4}$")
+_UOCAVA_UNIT_INTERVAL_RATES: tuple[str, ...] = (
+    "uocava_return_rate",
+    "uocava_count_rate",
+    "uocava_rejection_rate",
+    "uocava_late_rejection_share",
+    "uocava_signature_rejection_share",
+    "fpca_rejection_rate",
+)
+_SDR_UNIT_INTERVAL_RATES: tuple[str, ...] = (
+    "sdr_share_of_turnout",
+    "sdr_election_day_share",
+    "sdr_non_election_day_share",
+)
 
 LIST_MAINTENANCE_METHODOLOGY_NOTE: str = (
     "Neutral list-maintenance interpretation required: per Huber, Meredith, Morse & Steele "
@@ -118,6 +153,83 @@ def _filter_years(ts: pd.DataFrame, years: Sequence[int]) -> pd.DataFrame:
 def _to_np_float(series: pd.Series) -> pd.Series:
     arr = pd.to_numeric(series, errors="coerce").to_numpy(dtype="float64", na_value=np.nan)
     return pd.Series(arr, index=series.index, dtype="float64")
+
+
+def _any_rate_exceeds_one(df: pd.DataFrame, rate_cols: Sequence[str]) -> pd.Series:
+    """Return a non-null boolean mask True where any listed unit-interval rate exceeds 1.0."""
+    flagged = pd.Series(False, index=df.index, dtype="bool")
+    for col in rate_cols:
+        if col in df.columns:
+            vals = _to_np_float(df[col])
+            flagged |= (vals > 1.0 + 1e-12).fillna(False).to_numpy(dtype=bool)
+    return flagged
+
+
+def load_upstream_errata(path: Path | None = None) -> pd.DataFrame:
+    """Load and strictly validate the curated upstream EAC EAVS errata registry CSV."""
+    target = UPSTREAM_ERRATA_PATH if path is None else Path(path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Upstream errata CSV not found: {target}")
+
+    df = pd.read_csv(target, dtype=str, keep_default_na=True)
+    missing = [col for col in UPSTREAM_ERRATA_COLUMNS if col not in df.columns]
+    if missing:
+        raise ValueError(f"upstream_errata CSV missing column(s): {missing}")
+    extra = [col for col in df.columns if col not in UPSTREAM_ERRATA_COLUMNS]
+    if extra:
+        raise ValueError(f"upstream_errata CSV has unexpected column(s): {extra}")
+    if df.empty:
+        raise ValueError(f"upstream_errata CSV is empty: {target}")
+
+    out = df.loc[:, list(UPSTREAM_ERRATA_COLUMNS)].copy()
+    for col in UPSTREAM_ERRATA_COLUMNS:
+        out[col] = out[col].astype("string").str.strip()
+        if out[col].isna().any() or (out[col] == "").any():
+            raise ValueError(f"upstream_errata column '{col}' contains empty or null values.")
+
+    out["state_abbr"] = out["state_abbr"].str.upper()
+    out["scope"] = out["scope"].str.lower()
+    out["severity"] = out["severity"].str.lower()
+
+    dup_ids = sorted(out.loc[out["erratum_id"].duplicated(), "erratum_id"].unique().tolist())
+    if dup_ids:
+        raise ValueError(f"upstream_errata contains duplicate erratum_id(s): {dup_ids}")
+
+    bad_states = sorted(
+        {v for v in out["state_abbr"].tolist() if not _ERRATA_STATE_RE.match(str(v))}
+    )
+    if bad_states:
+        raise ValueError(f"upstream_errata contains invalid state_abbr value(s): {bad_states}")
+
+    for err_id, raw_years in zip(out["erratum_id"].tolist(), out["years"].tolist(), strict=True):
+        tokens = [t.strip() for t in str(raw_years).split(";")]
+        if not tokens or any(not _ERRATA_YEAR_RE.match(t) for t in tokens):
+            raise ValueError(f"upstream_errata '{err_id}' has malformed years value: {raw_years!r}")
+        parsed = [int(t) for t in tokens]
+        if any(y < 2004 or y > 2030 for y in parsed) or parsed != sorted(set(parsed)):
+            raise ValueError(
+                f"upstream_errata '{err_id}' years must be sorted unique years in 2004-2030: "
+                f"{raw_years!r}"
+            )
+
+    bad_scopes = sorted(set(out["scope"].tolist()) - UPSTREAM_ERRATA_SCOPES)
+    if bad_scopes:
+        raise ValueError(f"upstream_errata contains invalid scope value(s): {bad_scopes}")
+
+    for err_id, raw_cols in zip(
+        out["erratum_id"].tolist(), out["affected_columns"].tolist(), strict=True
+    ):
+        col_tokens = [t.strip() for t in str(raw_cols).split(";")]
+        if not col_tokens or any(not t for t in col_tokens):
+            raise ValueError(
+                f"upstream_errata '{err_id}' has empty token in affected_columns: {raw_cols!r}"
+            )
+
+    bad_sev = sorted(set(out["severity"].tolist()) - UPSTREAM_ERRATA_SEVERITIES)
+    if bad_sev:
+        raise ValueError(f"upstream_errata contains invalid severity value(s): {bad_sev}")
+
+    return out
 
 
 def _mask_cycle(
@@ -479,6 +591,12 @@ def compute_uocava_metrics(
         for sp in specs:
             state_df[sp.name] = state_df[sp.name].mask(q_mask, np.nan)
 
+    # Non-destructive QA flag: preserve raw UOCAVA rates while flagging any unit-interval
+    # rate exceeding 1.0 (e.g., NY 2020 & WV 2022 return rate, VT 2024 count rate).
+    state_df["uocava_rate_exceeds_one_flag"] = _any_rate_exceeds_one(
+        state_df, _UOCAVA_UNIT_INTERVAL_RATES
+    )
+
     anom_cols = ("uocava_cross_item_anomaly_count", "uocava_cross_item_anomaly_jurisdictions")
     if anomalies_df.empty:
         for col in anom_cols:
@@ -703,7 +821,11 @@ def compute_sdr_metrics(
     sdr_sent = _weighted_sentinel_shares(sub, gcols, s_tot, fb_w).rename(
         columns={"_fb_99": "sdr_not_available_share", "_fb_88": "sdr_not_applicable_share"}
     )
-    return state_df.merge(sdr_sent, on=gcols, how="left")
+    out = state_df.merge(sdr_sent, on=gcols, how="left")
+    # Non-destructive QA flag: preserve raw SDR shares while flagging any unit-interval
+    # share exceeding 1.0 (e.g., VT 2024 sdr_election_day_share=1.0002 from Grafton town).
+    out["sdr_rate_exceeds_one_flag"] = _any_rate_exceeds_one(out, _SDR_UNIT_INTERVAL_RATES)
+    return out
 
 
 def _classify_pworker_recruit(series: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
@@ -959,6 +1081,21 @@ def _resolve_git_sha(root: Path) -> str:
         return "unknown"
 
 
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _portable_rel_path(path: Path, root: Path) -> str:
+    try:
+        return path.resolve().relative_to(root).as_posix()
+    except ValueError:
+        return str(path)
+
+
 def write_build_manifest(
     *,
     inputs: Mapping[str, Path],
@@ -966,6 +1103,7 @@ def write_build_manifest(
     out_path: Path = PROCESSED_DATA_DIR / "build_manifest.json",
     repo_root: Path | None = None,
     generated_at: str | None = None,
+    upstream_errata_path: Path | None = None,
 ) -> dict[str, object]:
     """Write deterministic reproducible build_manifest.json with SHA-256 and Parquet metadata."""
     root = Path(repo_root).resolve() if repo_root is not None else PROJ_ROOT.resolve()
@@ -976,18 +1114,10 @@ def write_build_manifest(
             raise FileNotFoundError(
                 f"Manifest {'output' if include_shape else 'input'} '{name}' not found: {path}"
             )
-        h = hashlib.sha256()
-        with path.open("rb") as f:
-            while chunk := f.read(1 << 20):
-                h.update(chunk)
-        try:
-            rel_path = path.resolve().relative_to(root).as_posix()
-        except ValueError:
-            rel_path = str(path)
         rec: dict[str, object] = {
             "name": name,
-            "path": rel_path,
-            "sha256": h.hexdigest(),
+            "path": _portable_rel_path(path, root),
+            "sha256": _sha256_file(path),
             "size_bytes": path.stat().st_size,
         }
         if include_shape:
@@ -995,6 +1125,17 @@ def write_build_manifest(
             rec["row_count"] = int(meta.num_rows) if meta is not None else None
             rec["col_count"] = int(meta.num_columns) if meta is not None else None
         return rec
+
+    errata_path = (
+        UPSTREAM_ERRATA_PATH if upstream_errata_path is None else Path(upstream_errata_path)
+    )
+    errata_df = load_upstream_errata(errata_path)
+    upstream_errata_summary: dict[str, object] = {
+        "entry_count": int(len(errata_df)),
+        "path": _portable_rel_path(errata_path, root),
+        "sha256": _sha256_file(errata_path),
+        "states": sorted(errata_df["state_abbr"].astype(str).unique().tolist()),
+    }
 
     manifest: dict[str, object] = {
         "generated_at_utc": (
@@ -1012,6 +1153,7 @@ def write_build_manifest(
         },
         "outputs": [_entry(n, outputs[n], include_shape=True) for n in sorted(outputs)],
         "schema_version": "1.0",
+        "upstream_errata": upstream_errata_summary,
     }
     target = Path(out_path)
     target.parent.mkdir(parents=True, exist_ok=True)

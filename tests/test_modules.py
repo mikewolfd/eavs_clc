@@ -16,6 +16,8 @@ from eavs.fips import assign_eavs_row_id
 from eavs.modules import (
     LIST_MAINTENANCE_METHODOLOGY_NOTE,
     UOCAVA_QUARANTINE_REASON,
+    UPSTREAM_ERRATA_COLUMNS,
+    UPSTREAM_ERRATA_PATH,
     build_jurisdiction_transparency_scorecard,
     build_state_transparency_scorecard,
     compute_confirmation_notice_metrics,
@@ -26,6 +28,7 @@ from eavs.modules import (
     compute_uocava_metrics,
     detect_uocava_cross_item_anomalies,
     detect_uocava_structural_quarantine,
+    load_upstream_errata,
     write_build_manifest,
 )
 from eavs.sentinels import CORE_RATE_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
@@ -1303,7 +1306,8 @@ def test_write_build_manifest_deterministic_relative_paths_and_git_guard(tmp_pat
     )
     assert nested_manifest["git_sha"] == "unknown"
 
-    # Real repo root (worktree with .git file or repo with .git dir) resolves 40-hex SHA.
+    # Real repo root (worktree with .git file or repo with .git dir) resolves 40-hex SHA
+    # and portable relative upstream_errata path.
     repo_manifest = write_build_manifest(
         inputs={"raw_eavs": inp},
         outputs={"module_table": out_pq},
@@ -1311,6 +1315,13 @@ def test_write_build_manifest_deterministic_relative_paths_and_git_guard(tmp_pat
         generated_at=fixed_ts,
     )
     assert len(str(repo_manifest["git_sha"])) == 40
+    curated_errata = load_upstream_errata()
+    assert repo_manifest["upstream_errata"] == {
+        "entry_count": len(curated_errata),
+        "path": "eavs/assets/upstream_errata.csv",
+        "sha256": hashlib.sha256(UPSTREAM_ERRATA_PATH.read_bytes()).hexdigest(),
+        "states": sorted(curated_errata["state_abbr"].astype(str).unique().tolist()),
+    }
 
     with pytest.raises(FileNotFoundError):
         write_build_manifest(
@@ -1318,3 +1329,287 @@ def test_write_build_manifest_deterministic_relative_paths_and_git_guard(tmp_pat
             outputs={},
             out_path=tmp_path / "bad.json",
         )
+
+
+def test_load_upstream_errata_curated_asset_and_schema_validation(tmp_path: Path) -> None:
+    df = load_upstream_errata()
+    assert tuple(df.columns) == UPSTREAM_ERRATA_COLUMNS
+    assert len(df) >= 10
+    assert df["erratum_id"].is_unique
+
+    by_id = df.set_index("erratum_id")
+    for expected_id in (
+        "VT_S_TOWN_FIPS_SHIFT",
+        "AL_2024_UOCAVA_MAIL_DUPLICATION",
+        "KS_2020_JOHNSON_MAIL_RET_ZERO",
+        "TX_2022_BELL_PROVISIONAL_ZERO_ARTIFACT",
+        "CA_2022_SAN_BERNARDINO_PROVISIONAL_INCOMPLETE",
+        "UT_2022_MISSING_REGIST_TOT_INVERSION",
+        "AR_2024_MISSING_TURNOUT_CVAP_BIAS",
+        "NY_2020_UOCAVA_RETURN_EXCEEDS_ONE",
+        "WV_2022_UOCAVA_RETURN_EXCEEDS_ONE",
+        "VT_2024_UOCAVA_COUNT_EXCEEDS_ONE",
+        "VT_2024_SDR_ED_EXCEEDS_ONE",
+    ):
+        assert expected_id in by_id.index
+
+    assert by_id.loc["VT_S_TOWN_FIPS_SHIFT", "years"] == "2014;2016;2020;2024"
+    assert by_id.loc["AL_2024_UOCAVA_MAIL_DUPLICATION", "affected_columns"] == (
+        "trans_tot;mail_trans_tot;retrn_tot"
+    )
+
+    # Missing file fails closed.
+    with pytest.raises(FileNotFoundError):
+        load_upstream_errata(tmp_path / "missing_errata.csv")
+
+    valid_header = ",".join(UPSTREAM_ERRATA_COLUMNS)
+    valid_row = (
+        "TEST_ERR_1,VT,2020;2024,statewide,trans_tot;retrn_tot,high,"
+        "Flagged in QA,Observed anomaly,EAVS v2.0"
+    )
+
+    bad_cases: list[tuple[str, str, str]] = [
+        ("missing_col.csv", "erratum_id,state_abbr\nA,VT\n", "missing column"),
+        (
+            "extra_col.csv",
+            f"{valid_header},extra_col\n{valid_row},boom\n",
+            "unexpected column",
+        ),
+        ("empty.csv", f"{valid_header}\n", "is empty"),
+        (
+            "blank_val.csv",
+            f"{valid_header}\nTEST_ERR_1,VT,2024,statewide,trans_tot,high,,ev,ref\n",
+            "empty or null",
+        ),
+        (
+            "dup_id.csv",
+            f"{valid_header}\n{valid_row}\n{valid_row}\n",
+            "duplicate erratum_id",
+        ),
+        (
+            "bad_state.csv",
+            f"{valid_header}\nTEST_1,VERMONT,2024,statewide,trans_tot,high,h,e,r\n",
+            "invalid state_abbr",
+        ),
+        (
+            "bad_years_fmt.csv",
+            f"{valid_header}\nTEST_1,VT,2024-2025,statewide,trans_tot,high,h,e,r\n",
+            "malformed years",
+        ),
+        (
+            "unsorted_years.csv",
+            f"{valid_header}\nTEST_1,VT,2024;2020,statewide,trans_tot,high,h,e,r\n",
+            "sorted unique years",
+        ),
+        (
+            "bad_scope.csv",
+            f"{valid_header}\nTEST_1,VT,2024,county_typo,trans_tot,high,h,e,r\n",
+            "invalid scope",
+        ),
+        (
+            "empty_col_tok.csv",
+            f"{valid_header}\nTEST_1,VT,2024,statewide,trans_tot;;retrn_tot,high,h,e,r\n",
+            "empty token",
+        ),
+        (
+            "bad_severity.csv",
+            f"{valid_header}\nTEST_1,VT,2024,statewide,trans_tot,extreme,h,e,r\n",
+            "invalid severity",
+        ),
+    ]
+    for fname, content, match in bad_cases:
+        bad_path = tmp_path / fname
+        bad_path.write_text(content, encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            load_upstream_errata(bad_path)
+
+
+def test_write_build_manifest_custom_errata_relative_path_and_determinism(tmp_path: Path) -> None:
+    inp = tmp_path / "data" / "in.csv"
+    inp.parent.mkdir(parents=True, exist_ok=True)
+    inp.write_text("a\n1\n", encoding="utf-8")
+    out_pq = tmp_path / "data" / "out.parquet"
+    pd.DataFrame({"x": [1]}).to_parquet(out_pq, index=False)
+
+    errata_csv = tmp_path / "assets" / "upstream_errata.csv"
+    errata_csv.parent.mkdir(parents=True, exist_ok=True)
+    header = ",".join(UPSTREAM_ERRATA_COLUMNS)
+    errata_csv.write_text(
+        f"{header}\n"
+        "E_VT,VT,2020;2024,multi_jurisdiction,FIPSCode,critical,Rollup,Shifted,EAVS\n"
+        "E_AL,AL,2024,statewide,trans_tot;mail_trans_tot,critical,Quarantine,Dup,EAVS\n",
+        encoding="utf-8",
+    )
+
+    m1_path = tmp_path / "m1.json"
+    m2_path = tmp_path / "m2.json"
+    fixed_ts = "2026-12-18T00:00:00+00:00"
+    m1 = write_build_manifest(
+        inputs={"raw": inp},
+        outputs={"out": out_pq},
+        out_path=m1_path,
+        repo_root=tmp_path,
+        generated_at=fixed_ts,
+        upstream_errata_path=errata_csv,
+    )
+    m2 = write_build_manifest(
+        inputs={"raw": inp},
+        outputs={"out": out_pq},
+        out_path=m2_path,
+        repo_root=tmp_path,
+        generated_at=fixed_ts,
+        upstream_errata_path=errata_csv,
+    )
+    assert m1 == m2
+    assert m1_path.read_text(encoding="utf-8") == m2_path.read_text(encoding="utf-8")
+    assert m1["upstream_errata"] == {
+        "entry_count": 2,
+        "path": "assets/upstream_errata.csv",
+        "sha256": hashlib.sha256(errata_csv.read_bytes()).hexdigest(),
+        "states": ["AL", "VT"],
+    }
+
+
+def test_uocava_and_sdr_rate_exceeds_one_flags_are_non_destructive() -> None:
+    uocava_ts = pd.DataFrame(
+        [
+            # NY 2020 pattern: retrn_tot > trans_tot -> uocava_return_rate=1.1917, flagged.
+            _uocava_row(
+                "NEW YORK",
+                "NY",
+                2020,
+                "ALBANY COUNTY",
+                "3600100000",
+                trans_tot=58_393.0,
+                retrn_tot=69_585.0,
+                count_tot=66_706.0,
+                rej_tot=2_936.0,
+                rej_late_tot=1_000.0,
+                rej_sign_tot=500.0,
+            ),
+            # WV 2022 pattern: Berkeley retrn_tot > trans_tot -> uocava_return_rate=1.1868.
+            _uocava_row(
+                "WEST VIRGINIA",
+                "WV",
+                2022,
+                "BERKELEY COUNTY",
+                "5400300000",
+                trans_tot=364.0,
+                retrn_tot=432.0,
+                count_tot=431.0,
+                rej_tot=6.0,
+                rej_late_tot=4.0,
+                rej_sign_tot=2.0,
+            ),
+            # VT 2024 pattern: count_tot > retrn_tot -> uocava_count_rate=1.0085, flagged.
+            _uocava_row(
+                "VERMONT",
+                "VT",
+                2024,
+                "BURLINGTON",
+                "5000710675",
+                trans_tot=2_761.0,
+                retrn_tot=2_114.0,
+                count_tot=2_132.0,
+                rej_tot=8.0,
+                rej_late_tot=5.0,
+                rej_sign_tot=3.0,
+            ),
+            # Healthy state at exact 1.0 boundary -> NOT flagged.
+            _uocava_row(
+                "COLORADO",
+                "CO",
+                2024,
+                "DENVER COUNTY",
+                "0803100000",
+                trans_tot=1_000.0,
+                retrn_tot=1_000.0,
+                count_tot=1_000.0,
+                rej_tot=0.0,
+                rej_late_tot=0.0,
+                rej_sign_tot=0.0,
+                fpca_tot=500.0,
+                fpca_rej_tot=0.0,
+            ),
+            # AL 2024 quarantined state -> rates nulled, flag must be False (not True!).
+            _uocava_row(
+                "ALABAMA",
+                "AL",
+                2024,
+                "AUTAUGA",
+                "0100100000",
+                mail_trans_tot=2_000.0,
+                trans_tot=2_000.0,
+                retrn_tot=np.nan,
+                count_tot=1_500.0,
+                rej_tot=20.0,
+            ),
+        ]
+    )
+    u_df, _ = compute_uocava_metrics(uocava_ts, years=(2020, 2022, 2024))
+    u_sy = u_df.set_index(["State_Abbr", "Year"])
+
+    assert bool(u_sy.loc[("NY", 2020), "uocava_rate_exceeds_one_flag"]) is True
+    assert u_sy.loc[("NY", 2020), "uocava_return_rate"] == pytest.approx(69_585.0 / 58_393.0)
+    assert bool(u_sy.loc[("WV", 2022), "uocava_rate_exceeds_one_flag"]) is True
+    assert u_sy.loc[("WV", 2022), "uocava_return_rate"] == pytest.approx(432.0 / 364.0)
+    assert bool(u_sy.loc[("VT", 2024), "uocava_rate_exceeds_one_flag"]) is True
+    assert u_sy.loc[("VT", 2024), "uocava_count_rate"] == pytest.approx(2_132.0 / 2_114.0)
+    assert bool(u_sy.loc[("CO", 2024), "uocava_rate_exceeds_one_flag"]) is False
+    assert u_sy.loc[("CO", 2024), "uocava_return_rate"] == pytest.approx(1.0)
+    assert bool(u_sy.loc[("AL", 2024), "uocava_structural_quarantine_flag"]) is True
+    assert bool(u_sy.loc[("AL", 2024), "uocava_rate_exceeds_one_flag"]) is False
+
+    sdr_ts = pd.DataFrame(
+        [
+            # VT 2024 pattern: Grafton town sdr_ed=5 > sdr_tot=4 -> sdr_election_day_share=1.0002.
+            {
+                "State_Full": "VERMONT",
+                "State_Abbr": "VT",
+                "Year": 2024,
+                "regist_tot": 400_000.0,
+                "turnout_tot": 360_000.0,
+                "sdr_tot": 5_527.0,
+                "sdr_ed": 5_527.0,
+                "sdr_noed": 0.0,
+            },
+            {
+                "State_Full": "VERMONT",
+                "State_Abbr": "VT",
+                "Year": 2024,
+                "regist_tot": 500.0,
+                "turnout_tot": 400.0,
+                "sdr_tot": 4.0,
+                "sdr_ed": 5.0,
+                "sdr_noed": 0.0,
+            },
+            # Exact 1.0 boundary -> NOT flagged.
+            {
+                "State_Full": "MINNESOTA",
+                "State_Abbr": "MN",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 400_000.0,
+                "sdr_tot": 20_000.0,
+                "sdr_ed": 20_000.0,
+                "sdr_noed": 0.0,
+            },
+            # Statutory -88 (all NA rates) -> NOT flagged.
+            {
+                "State_Full": "TEXAS",
+                "State_Abbr": "TX",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 300_000.0,
+                "sdr_tot": -88.0,
+                "sdr_ed": -77.0,
+                "sdr_noed": -77.0,
+            },
+        ]
+    )
+    sdr_df = compute_sdr_metrics(sdr_ts, years=(2024,)).set_index(["State_Abbr", "Year"])
+    assert bool(sdr_df.loc[("VT", 2024), "sdr_rate_exceeds_one_flag"]) is True
+    assert sdr_df.loc[("VT", 2024), "sdr_election_day_share"] == pytest.approx(5_532.0 / 5_531.0)
+    assert bool(sdr_df.loc[("MN", 2024), "sdr_rate_exceeds_one_flag"]) is False
+    assert sdr_df.loc[("MN", 2024), "sdr_election_day_share"] == pytest.approx(1.0)
+    assert bool(sdr_df.loc[("TX", 2024), "sdr_rate_exceeds_one_flag"]) is False

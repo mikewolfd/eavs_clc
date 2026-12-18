@@ -21,6 +21,7 @@ OUTPUT_PATH = PROCESSED_DATA_DIR / "state_rates.parquet"
 
 YEARS = [2020, 2022, 2024]
 MIN_COVERAGE_SHARE = 0.80
+MIN_CVAP_COVERAGE_SHARE = 0.95
 _GROUP_COLS = ["State_Full", "State_Abbr", "Year"]
 _A3_NON_REJ_PARTS = (
     "reg_valid",
@@ -631,7 +632,32 @@ def aggregate_state_rates(
     sentinels: pd.DataFrame | None = None,
     years: Sequence[int] = YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
+    min_cvap_coverage_share: float = MIN_CVAP_COVERAGE_SHARE,
 ) -> pd.DataFrame:
+    """Aggregate EAVS jurisdiction records to coverage-guarded state-year rates.
+
+    Parameters
+    ----------
+    min_coverage_share:
+        Minimum dual-coverage share (default 0.80) required for matched-jurisdiction
+        EAVS/EAVS rates where numerator and denominator share the same reporting units.
+    min_cvap_coverage_share:
+        Minimum numerator coverage share (default 0.95) required for full-state CVAP
+        denominator rates (``registration_rate``, ``active_registration_rate``, and
+        ``turnout_rate_cvap``) to prevent >5% downward bias when jurisdictions omit
+        numerator counts against a full-state ACS CVAP denominator. Suppressed rates
+        are set to ``NA`` while raw count and ``*_coverage_share`` columns remain intact.
+
+    Hard Monotonic Algebraic Invariant
+    ----------------------------------
+    Active registered voters are a subset of total registered voters, so
+    ``registration_rate`` (``regist_tot / cvap_est``) must never be strictly less than
+    ``active_registration_rate`` (``regist_actv / cvap_est``). Whenever both rates are
+    non-null and ``registration_rate < active_registration_rate`` (e.g., UT 2022 where
+    Davis and Morgan Counties report ``regist_actv`` but ``-99`` for ``regist_tot``),
+    ``registration_rate`` is unconditionally suppressed to ``NA`` at every
+    ``min_cvap_coverage_share`` threshold while preserving raw counts and coverage shares.
+    """
     if ts is None:
         ts = load_timeseries()
         if sentinels is None:
@@ -672,13 +698,38 @@ def aggregate_state_rates(
         ("turnout_rate_cvap", "turnout_tot", "turnout_rate_cvap_coverage_share"),
     ):
         raw_rate = _safe_rate(_nonneg_float(merged, num_col), merged["cvap_est"])
-        supp = merged[cov_col].isna() | (merged[cov_col] < min_coverage_share)
+        supp = merged[cov_col].isna() | (merged[cov_col] < min_cvap_coverage_share)
         if (raw_rate.notna() & supp).any():
             logger.warning(
                 f"Suppressed {int((raw_rate.notna() & supp).sum())} row(s) for "
-                f"'{rate_col}' (coverage < {min_coverage_share:.0%})"
+                f"'{rate_col}' (coverage < {min_cvap_coverage_share:.0%})"
             )
         merged[rate_col] = raw_rate.where(~supp, np.nan)
+
+    # Hard monotonic algebraic invariant: active voters are a subset of total registered
+    # voters, so registration_rate can never legitimately be below active_registration_rate.
+    # Suppress registration_rate to NA whenever both are non-null and inverted, regardless of
+    # min_cvap_coverage_share (e.g., UT 2022 partial regist_tot coverage vs full regist_actv).
+    inv_mask = (
+        merged["registration_rate"].notna()
+        & merged["active_registration_rate"].notna()
+        & (merged["registration_rate"] < merged["active_registration_rate"])
+    )
+    if inv_mask.any():
+        inv_labels = [
+            f"{st} {int(yr)}"
+            for st, yr in zip(
+                merged.loc[inv_mask, "State_Abbr"],
+                merged.loc[inv_mask, "Year"],
+                strict=True,
+            )
+        ]
+        logger.warning(
+            f"Suppressed {int(inv_mask.sum())} row(s) for 'registration_rate' "
+            f"(monotonic invariant violation: registration_rate < active_registration_rate; "
+            f"{', '.join(inv_labels)})"
+        )
+        merged["registration_rate"] = merged["registration_rate"].mask(inv_mask, np.nan)
 
     sent_by_col = {
         c: sentinel_series_for_column(ts, c, raw_cols.get(c), sentinels)

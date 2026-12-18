@@ -376,7 +376,8 @@ def test_total_pres_votes_recovers_ia_vt_residuals_and_excludes_other_from_ranki
     assert ia["margin_votes"] == 1830.0
     assert ia["margin_pct"] == pytest.approx(1830.0 / 4080.0)
 
-    vt = by_key.loc[(2024, "50001")]
+    vt = by_key.loc[(2024, "50000")]
+    assert vt["county_name"] == "VERMONT"
     assert vt["total_pres_votes"] == 22607.0
     assert vt["other_votes"] == 607.0
 
@@ -391,7 +392,7 @@ def test_total_pres_votes_recovers_ia_vt_residuals_and_excludes_other_from_ranki
     # All-null candidatevotes falls back to raw totalvotes (500.0).
     assert by_key.loc[(2024, "56001"), "total_pres_votes"] == 500.0
 
-    # Joining IA & VT to EAVS recovers true non-zero residual votes (NOT zeroed out!).
+    # Joining IA & VT (rolled up to statewide 50000) to EAVS recovers true non-zero residuals.
     ts = pd.DataFrame(
         {
             "Year": [2024, 2024],
@@ -409,11 +410,11 @@ def test_total_pres_votes_recovers_ia_vt_residuals_and_excludes_other_from_ranki
     joined = join_medsl_to_eavs(medsl, ts, years=(2024,)).set_index("medsl_join_fips")
     assert joined.loc["19001", "residual_vote_count"] == pytest.approx(24.0)
     assert joined.loc["19001", "residual_vote_rate"] == pytest.approx(24.0 / 4104.0)
-    assert joined.loc["50001", "residual_vote_count"] == pytest.approx(225.0)
-    assert joined.loc["50001", "residual_vote_rate"] == pytest.approx(225.0 / 22832.0)
+    assert joined.loc["50000", "residual_vote_count"] == pytest.approx(225.0)
+    assert joined.loc["50000", "residual_vote_rate"] == pytest.approx(225.0 / 22832.0)
 
 
-def test_fips_aliases_mo_kc_sd_ak_wi_rollup_and_ri_null_fips(tmp_path: Path) -> None:
+def test_fips_aliases_mo_kc_sd_ak_vt_wi_rollup_and_ri_null_fips(tmp_path: Path) -> None:
     norm = normalize_medsl_join_fips(
         pd.Series(
             [
@@ -425,14 +426,16 @@ def test_fips_aliases_mo_kc_sd_ak_wi_rollup_and_ri_null_fips(tmp_path: Path) -> 
                 "46113",
                 "2001",
                 "2099",
+                "50003",
+                "50007",
                 "55025",
                 "55079",
                 None,
             ]
         ),
-        pd.Series(["AL", "CT", "MO", "MO", "MO", "SD", "AK", "AK", "WI", "WI", "RI"]),
+        pd.Series(["AL", "CT", "MO", "MO", "MO", "SD", "AK", "AK", "VT", "VT", "WI", "WI", "RI"]),
     )
-    assert norm.iloc[:10].tolist() == [
+    assert norm.iloc[:12].tolist() == [
         "01001",
         "09001",
         "29380",
@@ -441,10 +444,12 @@ def test_fips_aliases_mo_kc_sd_ak_wi_rollup_and_ri_null_fips(tmp_path: Path) -> 
         "46102",
         "02000",
         "02000",
+        "50000",
+        "50000",
         "55000",
         "55000",
     ]
-    assert pd.isna(norm.iloc[10])
+    assert pd.isna(norm.iloc[12])
 
     rows = [
         # MO KC 2020 (2938000) & 2024 (36000) + Jackson County 2024 (29095)
@@ -466,6 +471,13 @@ def test_fips_aliases_mo_kc_sd_ak_wi_rollup_and_ri_null_fips(tmp_path: Path) -> 
         _r("AK", "DISTRICT 02", 2024, "2002", "OTHER", "OTHER", 400, 9500),
         _r("AK", "DISTRICT 99", 2024, "2099", "KAMALA D HARRIS", "DEMOCRAT", 200, 350),
         _r("AK", "DISTRICT 99", 2024, "2099", "DONALD J TRUMP", "REPUBLICAN", 150, 350),
+        # VT 2024: multiple counties roll up cleanly to statewide "50000" (mitigates EAC S* shift).
+        _r("VT", "BENNINGTON", 2024, "50003", "KAMALA D HARRIS", "DEMOCRAT", 12000, 20710),
+        _r("VT", "BENNINGTON", 2024, "50003", "DONALD J TRUMP", "REPUBLICAN", 8200, 20710),
+        _r("VT", "BENNINGTON", 2024, "50003", "OTHER", "OTHER", 510, 20710),
+        _r("VT", "CHITTENDEN", 2024, "50007", "KAMALA D HARRIS", "DEMOCRAT", 70000, 97329),
+        _r("VT", "CHITTENDEN", 2024, "50007", "DONALD J TRUMP", "REPUBLICAN", 25000, 97329),
+        _r("VT", "CHITTENDEN", 2024, "50007", "OTHER", "OTHER", 2329, 97329),
         # WI 2024 (P0-1): multiple counties with mode=NaN + TOTAL VOTES CAST -> statewide "55000".
         _r("WI", "DANE", 2024, "55025", "KAMALA D HARRIS", "DEMOCRAT", 250000, 350000, None),
         _r("WI", "DANE", 2024, "55025", "DONALD J TRUMP", "REPUBLICAN", 95000, 350000, None),
@@ -497,6 +509,18 @@ def test_fips_aliases_mo_kc_sd_ak_wi_rollup_and_ri_null_fips(tmp_path: Path) -> 
     assert ak["top_candidate_votes"] == 9650.0
     assert ak["runner_up_votes"] == 8200.0
     assert ak["margin_votes"] == 1450.0
+
+    # VT statewide rollup combines counties under 50000 ("VERMONT") with zero county rows.
+    assert (2024, "50003") not in cleaned.index
+    assert (2024, "50007") not in cleaned.index
+    vt = cleaned.loc[(2024, "50000")]
+    assert vt["medsl_unit_count"] == 2
+    assert vt["county_name"] == "VERMONT"
+    assert vt["dem_votes"] == 82000.0
+    assert vt["rep_votes"] == 33200.0
+    assert vt["other_votes"] == 2839.0
+    assert vt["total_pres_votes"] == 118039.0
+    assert vt["margin_votes"] == 48800.0
 
     # WI statewide rollup combines both counties without TOTAL VOTES CAST doubling.
     wi = cleaned.loc[(2024, "55000")]
@@ -596,6 +620,13 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
         # AK districts rolling up to 02000
         _r("AK", "DISTRICT 01", 2024, "2001", "DONALD J TRUMP", "REPUBLICAN", 10000, 15000),
         _r("AK", "DISTRICT 01", 2024, "2001", "KAMALA D HARRIS", "DEMOCRAT", 5000, 15000),
+        # VT counties rolling up to statewide 50000 (mitigates EAC S*-town county FIPS shift!).
+        _r("VT", "BENNINGTON", 2024, "50003", "KAMALA D HARRIS", "DEMOCRAT", 12000, 20000),
+        _r("VT", "BENNINGTON", 2024, "50003", "DONALD J TRUMP", "REPUBLICAN", 8000, 20000),
+        _r("VT", "CHITTENDEN", 2024, "50007", "KAMALA D HARRIS", "DEMOCRAT", 70000, 97000),
+        _r("VT", "CHITTENDEN", 2024, "50007", "DONALD J TRUMP", "REPUBLICAN", 27000, 97000),
+        _r("VT", "FRANKLIN", 2024, "50011", "DONALD J TRUMP", "REPUBLICAN", 15000, 27000),
+        _r("VT", "FRANKLIN", 2024, "50011", "KAMALA D HARRIS", "DEMOCRAT", 12000, 27000),
         # WI counties rolling up to statewide 55000 (combines single- & multi-county MCDs!)
         _r("WI", "MILWAUKEE", 2024, "55079", "KAMALA D HARRIS", "DEMOCRAT", 8000, 12000, None),
         _r("WI", "MILWAUKEE", 2024, "55079", "DONALD J TRUMP", "REPUBLICAN", 4000, 12000, None),
@@ -617,7 +648,7 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
 
     ts_df = pd.DataFrame(
         {
-            "Year": [2024] * 15,
+            "Year": [2024] * 18,
             "State_Abbr": [
                 "PA",
                 "NV",
@@ -634,6 +665,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 "ME",
                 "WI",
                 "WI",
+                "VT",
+                "VT",
+                "VT",
             ],
             "FIPSCode": [
                 "4201700000",
@@ -651,6 +685,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 "2300908780",
                 "53000",
                 "02375",
+                "5000362875",
+                "5000764300",
+                "5001161750",
             ],
             "Jurisdiction_Name": [
                 "BUCKS COUNTY",
@@ -668,6 +705,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 "BUCKSPORT",
                 "MILWAUKEE CITY - MILWAUKEE COUNTY",
                 "APPLETON CITY - MULTIPLE COUNTIES",
+                "SANDGATE",
+                "SHELBURNE",
+                "ST. ALBANS TOWN",
             ],
             "turnout_tot": [
                 403746,
@@ -685,6 +725,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 0,
                 15000,
                 5000,
+                25000,
+                86000,
+                30000,
             ],
             "regist_tot": [
                 500000,
@@ -702,6 +745,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 1200,
                 20000,
                 7000,
+                32000,
+                105000,
+                38000,
             ],
             "mail_ret": [
                 100000,
@@ -719,6 +765,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 50,
                 1500,
                 500,
+                10000,
+                40000,
+                12000,
             ],
             "mail_rej_tot": [
                 1337,
@@ -736,8 +785,30 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 15,
                 20,
                 10,
+                50,
+                120,
+                30,
             ],
-            "prov_rej": [1192, 1006, 22428, 272, 71, 1500, 1311, 5, 10, 10, 22, 15, -88, 6, 5],
+            "prov_rej": [
+                1192,
+                1006,
+                22428,
+                272,
+                71,
+                1500,
+                1311,
+                5,
+                10,
+                10,
+                22,
+                15,
+                -88,
+                6,
+                5,
+                2,
+                5,
+                1,
+            ],
             "prov_tot": [
                 5000,
                 4000,
@@ -754,6 +825,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
                 -88,
                 40,
                 20,
+                10,
+                20,
+                5,
             ],
         }
     )
@@ -832,6 +906,19 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
     assert by_fips.loc["09001", "eavs_jurisdiction_count"] == 2
     assert by_fips.loc["09001", "turnout_tot"] == pytest.approx(102000.0)
 
+    # VT statewide "50000" cancels S*-town cross-county FIPS shift into one truthful row!
+    assert not any(f in by_fips.index for f in ("50003", "50007", "50011"))
+    vt = by_fips.loc["50000"]
+    assert vt["county_name"] == "VERMONT"
+    assert vt["eavs_jurisdiction_count"] == 3
+    assert vt["medsl_unit_count"] == 3
+    assert vt["turnout_tot"] == pytest.approx(141000.0)
+    assert vt["total_pres_votes"] == pytest.approx(144000.0)
+    assert vt["residual_vote_count"] == pytest.approx(-3000.0)
+    assert vt["residual_vote_rate"] == pytest.approx(-3000.0 / 141000.0)
+    assert bool(vt["negative_residual_flag"]) is True
+    assert vt["total_ballots_rejected"] == pytest.approx(208.0)
+
     # WI statewide "55000" combines BOTH single-county and multi-county MCDs (P0-1)!
     wi = by_fips.loc["55000"]
     assert wi["eavs_jurisdiction_count"] == 2
@@ -858,9 +945,9 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
     assert me["known_ballots_rejected"] == pytest.approx(15.0)
     assert pd.isna(me["rejection_to_margin_ratio"])
 
-    # Coverage: 100% matched across all 12 mapped units (including WI multi-county MCD!).
+    # Coverage: 100% matched across all 13 mapped units (including VT & WI statewide rollups!).
     cov = summarize_eavs_medsl_coverage(joined, ts_df, years=(2024,))
-    assert cov.loc[0, "matched_units"] == 12
+    assert cov.loc[0, "matched_units"] == 13
     assert cov.loc[0, "turnout_match_share"] == pytest.approx(1.0)
 
     # End-to-end main() smoke check writing both cleaned MEDSL & joined enriched Parquet.
@@ -953,9 +1040,12 @@ def test_live_medsl_dataverse_download_and_real_eavs_join(tmp_path: Path) -> Non
     assert dc16["runner_up_votes"] == pytest.approx(12723.0)
     assert dc16["margin_votes"] == pytest.approx(270107.0)
 
-    # AK 41-district -> 02000; WI 72-county -> 55000; MO KC -> 29380; SD 46113 -> 46102.
+    # AK 41-district -> 02000; VT 14-county -> 50000; WI 72-county -> 55000; MO KC -> 29380.
     m24 = medsl[medsl["year"] == 2024].set_index("medsl_join_fips")
     assert m24.loc["02000", "medsl_unit_count"] == 41
+    assert m24.loc["50000", "medsl_unit_count"] == 14
+    assert m24.loc["50000", "county_name"] == "VERMONT"
+    assert "50001" not in m24.index
     assert m24.loc["55000", "medsl_unit_count"] == 72
     assert "29380" in m24.index and "29095" in m24.index
     assert "46102" in m24.index and "46113" not in m24.index
@@ -982,10 +1072,20 @@ def test_live_medsl_dataverse_download_and_real_eavs_join(tmp_path: Path) -> Non
     assert j20.loc["55000", "residual_vote_rate"] == pytest.approx(0.003319, abs=1e-4)
     assert j24.loc["55000", "residual_vote_rate"] == pytest.approx(0.003281, abs=1e-4)
 
-    # P0-2: IA/AZ/VT recover true non-zero residual votes.
+    # VT statewide 50000 rollup eliminates EAC S*-town county FIPS shift artifacts.
+    assert len(joined[(joined["Year"] == 2020) & (joined["State_Abbr"] == "VT")]) == 1
+    assert len(joined[(joined["Year"] == 2024) & (joined["State_Abbr"] == "VT")]) == 1
+    assert "50001" not in j20.index and "50001" not in j24.index
+    assert j20.loc["50000", "medsl_unit_count"] == 14
+    assert j24.loc["50000", "medsl_unit_count"] == 14
+    assert j20.loc["50000", "residual_vote_rate"] == pytest.approx(-0.007474, abs=1e-4)
+    assert bool(j20.loc["50000", "negative_residual_flag"]) is True
+    assert j24.loc["50000", "residual_vote_rate"] == pytest.approx(-0.021620, abs=1e-4)
+    assert bool(j24.loc["50000", "negative_residual_flag"]) is True
+
+    # P0-2: IA/AZ recover true non-zero county residual votes.
     assert j24.loc["19001", "residual_vote_count"] == pytest.approx(24.0)
     assert j24.loc["04001", "residual_vote_count"] == pytest.approx(584.0)
-    assert j24.loc["50001", "residual_vote_count"] == pytest.approx(872.0)
 
     # P1-3: Knox IL 2024 missing Galesburg mail_rej_tot sets both_rejection_modes_reported=False.
     assert bool(j24.loc["17095", "both_rejection_modes_reported"]) is False

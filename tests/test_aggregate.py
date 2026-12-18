@@ -11,6 +11,7 @@ import pytest
 
 import eavs.aggregate as agg_mod
 from eavs.aggregate import (
+    MIN_CVAP_COVERAGE_SHARE,
     SUM_COLS,
     aggregate_state_rates,
     compute_provisional_denominator,
@@ -624,14 +625,20 @@ def test_bell_tx_provisional_na_ut_washington_guard_and_zero_denom_anomaly_exclu
 
 
 def test_cvap_coverage_gating_and_cvap_none_decoupling() -> None:
+    assert MIN_CVAP_COVERAGE_SHARE == pytest.approx(0.95)
     ts = pd.DataFrame(
         [
-            # UT 2022 pattern: 88% turnout covered by regist_tot -> registration_rate populated.
+            # UT 2022 pattern: 88% turnout covered by regist_tot (< 95% CVAP threshold) ->
+            # registration_rate suppressed by default while matched turnout_rate (80% gate) stays!
             _row("UTAH", "UT", 2022, regist_tot=1_600_000, turnout_tot=880_000),
             _row("UTAH", "UT", 2022, regist_tot=np.nan, turnout_tot=120_000),
-            # AR 2024 pattern: 95% regist_tot covered by turnout_tot -> turnout_rate_cvap populated.
-            _row("ARKANSAS", "AR", 2024, regist_tot=950_000, turnout_tot=600_000),
-            _row("ARKANSAS", "AR", 2024, regist_tot=50_000, turnout_tot=np.nan),
+            # AR 2024 pattern: 94.96% regist_tot covered by turnout_tot (< 95% CVAP threshold) ->
+            # turnout_rate_cvap suppressed by default, raw counts & coverage share preserved.
+            _row("ARKANSAS", "AR", 2024, regist_tot=949_600, turnout_tot=600_000),
+            _row("ARKANSAS", "AR", 2024, regist_tot=50_400, turnout_tot=np.nan),
+            # Exact 95.0% boundary (PA 2024): NOT strictly below 0.95 -> stays populated!
+            _row("PENNSYLVANIA", "PA", 2024, regist_tot=950_000, turnout_tot=600_000),
+            _row("PENNSYLVANIA", "PA", 2024, regist_tot=50_000, turnout_tot=np.nan),
             # Low-coverage state (<80%): both CVAP rates suppressed.
             _row("IDAHO", "ID", 2024, regist_tot=700_000, turnout_tot=500_000),
             _row("IDAHO", "ID", 2024, regist_tot=np.nan, turnout_tot=300_000),
@@ -641,27 +648,131 @@ def test_cvap_coverage_gating_and_cvap_none_decoupling() -> None:
     out = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2022, 2024])
     ut22 = out.query("State_Abbr == 'UT' and Year == 2022").iloc[0]
     ar24 = out.query("State_Abbr == 'AR' and Year == 2024").iloc[0]
+    pa24 = out.query("State_Abbr == 'PA' and Year == 2024").iloc[0]
     id24 = out.query("State_Abbr == 'ID' and Year == 2024").iloc[0]
 
+    # Default 0.95 CVAP gate suppresses UT 2022 (88%) and AR 2024 (94.96%), preserving counts/cov.
     assert ut22["registration_rate_coverage_share"] == pytest.approx(0.88)
-    assert ut22["registration_rate"] == pytest.approx(1_600_000 / 2_200_000)
-    assert ar24["turnout_rate_cvap_coverage_share"] == pytest.approx(0.95)
-    assert ar24["turnout_rate_cvap"] == pytest.approx(600_000 / 2_200_000)
+    assert pd.isna(ut22["registration_rate"])
+    assert ut22["regist_tot"] == pytest.approx(1_600_000)
+    assert ut22["turnout_rate"] == pytest.approx(880_000 / 1_600_000)
+
+    assert ar24["turnout_rate_cvap_coverage_share"] == pytest.approx(0.9496)
+    assert pd.isna(ar24["turnout_rate_cvap"])
+    assert ar24["turnout_tot"] == pytest.approx(600_000)
+
+    # Exact 95.0% boundary passes the full-state CVAP gate.
+    assert pa24["turnout_rate_cvap_coverage_share"] == pytest.approx(0.95)
+    assert pa24["turnout_rate_cvap"] == pytest.approx(600_000 / 9_900_000)
 
     assert id24["registration_rate_coverage_share"] == pytest.approx(500_000 / 800_000)
     assert id24["turnout_rate_cvap_coverage_share"] == pytest.approx(700_000 / 1_000_000)
     assert pd.isna(id24["registration_rate"])
     assert pd.isna(id24["turnout_rate_cvap"])
 
+    # Custom min_cvap_coverage_share=0.85 restores non-inverted UT 2022 and AR 2024 rates.
+    custom = aggregate_state_rates(
+        ts=ts, cvap=_CVAP, years=[2022, 2024], min_cvap_coverage_share=0.85
+    )
+    ut22_c = custom.query("State_Abbr == 'UT' and Year == 2022").iloc[0]
+    ar24_c = custom.query("State_Abbr == 'AR' and Year == 2024").iloc[0]
+    id24_c = custom.query("State_Abbr == 'ID' and Year == 2024").iloc[0]
+    assert ut22_c["registration_rate"] == pytest.approx(1_600_000 / 2_200_000)
+    assert ar24_c["turnout_rate_cvap"] == pytest.approx(600_000 / 2_200_000)
+    assert pd.isna(id24_c["registration_rate"])
+    assert pd.isna(id24_c["turnout_rate_cvap"])
+
     # Decoupling: cvap=None runs cleanly for non-CVAP rates and sets CVAP columns to NA.
     no_cvap = aggregate_state_rates(ts=ts, cvap=None, years=[2022, 2024])
-    assert len(no_cvap) == 3
+    assert len(no_cvap) == 4
     assert no_cvap["cvap_est"].isna().all()
     assert no_cvap["registration_rate"].isna().all()
     assert no_cvap["turnout_rate_cvap"].isna().all()
     assert no_cvap.query("State_Abbr == 'UT'")["turnout_rate"].iloc[0] == pytest.approx(
         880_000 / 1_600_000
     )
+
+
+def test_cvap_monotonic_registration_inversion_guard_at_all_thresholds() -> None:
+    """Hard invariant: registration_rate < active_registration_rate is NEVER emitted."""
+    ts = pd.DataFrame(
+        [
+            # UT 2022 empirical pattern: Davis & Morgan Counties omit regist_tot (-99) while
+            # reporting regist_actv -> regist_tot (1,614,198; 87.85% cov) < regist_actv (1,690,442;
+            # 100% cov), inverting registration_rate < active_registration_rate.
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=1_614_198,
+                regist_actv=1_491_117,
+                turnout_tot=943_797,
+            ),
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=-99,
+                regist_actv=191_890,
+                turnout_tot=125_335,
+            ),
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=-99,
+                regist_actv=7_435,
+                turnout_tot=5_212,
+            ),
+            # Equal-coverage upstream contradiction (100% coverage for both, regist_tot < actv):
+            # monotonic invariant must still suppress registration_rate while keeping active rate.
+            _row(
+                "KANSAS",
+                "KS",
+                2024,
+                regist_tot=1_500_000,
+                regist_actv=1_550_000,
+                turnout_tot=1_200_000,
+            ),
+            # Exact equality (regist_tot == regist_actv at 100% coverage): valid, NOT suppressed.
+            _row(
+                "IDAHO",
+                "ID",
+                2024,
+                regist_tot=1_000_000,
+                regist_actv=1_000_000,
+                turnout_tot=800_000,
+            ),
+        ]
+    )
+
+    # Check default (0.95) AND lowered thresholds (0.80, 0.0): inversion is NEVER emitted!
+    for thresh in (0.95, 0.80, 0.0):
+        out = aggregate_state_rates(
+            ts=ts, cvap=_CVAP, years=[2022, 2024], min_cvap_coverage_share=thresh
+        ).set_index(["State_Abbr", "Year"])
+
+        ut22 = out.loc[("UT", 2022)]
+        assert pd.isna(ut22["registration_rate"])
+        assert ut22["active_registration_rate"] == pytest.approx(1_690_442 / 2_200_000)
+        assert ut22["registration_rate_coverage_share"] == pytest.approx(943_797 / 1_074_344)
+        assert ut22["active_registration_rate_coverage_share"] == pytest.approx(1.0)
+        assert ut22["regist_tot"] == pytest.approx(1_614_198)
+        assert ut22["regist_actv"] == pytest.approx(1_690_442)
+
+        ks24 = out.loc[("KS", 2024)]
+        assert pd.isna(ks24["registration_rate"])
+        assert ks24["active_registration_rate"] == pytest.approx(1_550_000 / 2_100_000)
+        assert ks24["registration_rate_coverage_share"] == pytest.approx(1.0)
+
+        id24 = out.loc[("ID", 2024)]
+        assert id24["registration_rate"] == pytest.approx(1_000_000 / 1_400_000)
+        assert id24["active_registration_rate"] == pytest.approx(1_000_000 / 1_400_000)
+
+        both = out["registration_rate"].notna() & out["active_registration_rate"].notna()
+        assert not (
+            out.loc[both, "registration_rate"] < out.loc[both, "active_registration_rate"]
+        ).any()
 
 
 def test_mail_verified_zero_fails_closed_when_turnout_mail_missing_or_sentinel() -> None:

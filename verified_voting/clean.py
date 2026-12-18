@@ -11,8 +11,8 @@ Key guardrails:
 - Distinguishes standalone paperless DREs (``verifier_has_standalone_paperless_dre``) from hybrid
   optical-scan/assistive-DRE interfaces (``verifier_has_hybrid_paperless_dre``, e.g. Oklahoma's
   77-county Hart InterCivic ``eScan A/T``) alongside their union ``verifier_has_paperless_dre``.
-- Re-exports ``audit_paperless_dre``, ``audit_vendor_missingness``, ``DRE_AGREEMENT_STATUSES``,
-  and ``EQUIPMENT_AUDIT_COLUMNS`` from ``verified_voting.audit`` for single-module convenience.
+- Re-exports ``audit_paperless_dre`` and ``DRE_AGREEMENT_STATUSES`` from
+  ``verified_voting.audit`` for single-module convenience.
 """
 
 from __future__ import annotations
@@ -29,18 +29,15 @@ from loguru import logger
 import pandas as pd
 import pyarrow as pa
 
-from eavs.cvap import STATE_FIPS_TO_META
-from eavs.fips import MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS, normalize_fips_series
-from eavs.geo_bridge import CT_TOWN_NAME_TO_COUSUB_FIPS
-from verified_voting.audit import (
-    DRE_AGREEMENT_STATUSES,
-    EQUIPMENT_AUDIT_COLUMNS,
-    _cast_arrow_schema,
-    _is_valid_manufacturer,
-    audit_paperless_dre,
-    audit_vendor_missingness,
+from eavs.fips import (
+    MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS,
+    STATE_FIPS_TO_ABBR,
+    normalize_fips_series,
 )
-from verified_voting.config import PARQUET_KWARGS, VV_CLEANED_DIR, VV_RAW_DIR
+from eavs.geo_bridge import CT_TOWN_NAME_TO_COUSUB_FIPS
+from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar, write_parquet_atomic
+from verified_voting.audit import DRE_AGREEMENT_STATUSES, audit_paperless_dre
+from verified_voting.config import VV_CLEANED_DIR, VV_RAW_DIR
 from verified_voting.download import DEFAULT_YEAR, verify_snapshot_header_year
 
 VERIFIER_MACHINES_MEMBER: str = "verifier-machines.csv"
@@ -86,14 +83,10 @@ _NE_SUFFIX_RE: re.Pattern[str] = re.compile(
     r"\s+(TOWN|CITY|PLANTATION|VILLAGE|BOROUGH|GORE|GRANT|PURCHASE|TOWNSHIP|LOCATION|PLT\.?|TWP\.?)$",
     re.IGNORECASE,
 )
-
-STATE_FIPS_TO_ABBR: dict[str, str] = {
-    **{fips: abbr for fips, (abbr, _) in STATE_FIPS_TO_META.items()},
-    "60": "AS",
-    "66": "GU",
-    "69": "MP",
-    "78": "VI",
-}
+_NH_WARD_SUFFIX_RE: re.Pattern[str] = re.compile(r"(?:\bWARD\s+|\s+)0*([1-9]\d?)$")
+_PLACEHOLDER_MFRS: frozenset[str] = frozenset(
+    {"", "NOT APPLICABLE", "N/A", "NA", "NONE", "UNKNOWN"}
+)
 
 _ROLLUP_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("fips_10_digit", pa.string()),
@@ -121,14 +114,12 @@ _CLEAN_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 
 __all__ = [
     "DRE_AGREEMENT_STATUSES",
-    "EQUIPMENT_AUDIT_COLUMNS",
     "REQUIRED_JURISDICTION_COLS",
     "REQUIRED_MACHINE_COLS",
     "STATE_FIPS_TO_ABBR",
     "VERIFIER_JURISDICTIONS_MEMBER",
     "VERIFIER_MACHINES_MEMBER",
     "audit_paperless_dre",
-    "audit_vendor_missingness",
     "clean_verifier_zip",
     "join_verifier_to_eavs",
     "main",
@@ -136,15 +127,12 @@ __all__ = [
 ]
 
 
-def _clean_text(val: object) -> str | None:
-    if val is None or pd.isna(val):
-        return None
-    text = str(val).strip()
-    return text if text else None
+def _is_valid_manufacturer(name: str | None) -> bool:
+    return name is not None and name.strip().upper() not in _PLACEHOLDER_MFRS
 
 
 def _normalize_fips10_scalar(val: object) -> str | None:
-    text = _clean_text(val)
+    text = clean_opt_str_scalar(val)
     if text is None:
         return None
     text = re.sub(r"\.0$", "", text)
@@ -224,7 +212,7 @@ def _select_primary_manufacturer(*tiers: set[str]) -> str | None:
 def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
     """Collapse ``verifier-machines.csv`` to one jurisdiction profile row per ``fips_10_digit``."""
     if machines_df.empty:
-        return _cast_arrow_schema(pd.DataFrame(), _ROLLUP_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), _ROLLUP_SCHEMA)
 
     buckets: dict[str, dict[str, Any]] = {}
     cols = (
@@ -244,8 +232,8 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
         if acc is None:
             acc = {
                 "fips_10_digit": fips,
-                "verifier_state": _clean_text(state),
-                "verifier_jurisdiction": _clean_text(juris),
+                "verifier_state": clean_opt_str_scalar(state),
+                "verifier_jurisdiction": clean_opt_str_scalar(juris),
                 "has_paperless_dre": False,
                 "has_standalone_dre": False,
                 "has_hybrid_dre": False,
@@ -261,11 +249,11 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
             buckets[fips] = acc
 
         acc["machine_rows"] += 1
-        equip_clean = _clean_text(equip)
-        mfr_clean = _clean_text(mfr)
-        model_clean = _clean_text(model)
-        vvpat_up = (_clean_text(vvpat) or "").upper()
-        is_ed_std = (_clean_text(ed_std) or "").upper() == "YES"
+        equip_clean = clean_opt_str_scalar(equip)
+        mfr_clean = clean_opt_str_scalar(mfr)
+        model_clean = clean_opt_str_scalar(model)
+        vvpat_up = (clean_opt_str_scalar(vvpat) or "").upper()
+        is_ed_std = (clean_opt_str_scalar(ed_std) or "").upper() == "YES"
 
         if equip_clean is not None:
             acc["equipment_types"].add(equip_clean)
@@ -322,7 +310,7 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
         }
         for fips, acc in buckets.items()
     ]
-    return _cast_arrow_schema(pd.DataFrame(records), _ROLLUP_SCHEMA)
+    return apply_arrow_schema(pd.DataFrame(records), _ROLLUP_SCHEMA)
 
 
 def clean_verifier_zip(
@@ -362,17 +350,11 @@ def clean_verifier_zip(
     juris_slim = pd.DataFrame(
         {
             "fips_10_digit": juris_df["fips_10_digit"],
-            "_j_state": [_clean_text(v) for v in juris_df["State"].tolist()],
-            "_j_jurisdiction": [_clean_text(v) for v in juris_df["Jurisdiction"].tolist()],
-            "verifier_all_mail_ballot": [
-                _clean_text(v) for v in juris_df["All Mail Ballot?"].tolist()
-            ],
-            "verifier_ed_marking_method": [
-                _clean_text(v) for v in juris_df["Election Day Marking Method"].tolist()
-            ],
-            "verifier_ed_tabulation": [
-                _clean_text(v) for v in juris_df["Election Day Tabulation"].tolist()
-            ],
+            "_j_state": clean_opt_str(juris_df["State"]),
+            "_j_jurisdiction": clean_opt_str(juris_df["Jurisdiction"]),
+            "verifier_all_mail_ballot": clean_opt_str(juris_df["All Mail Ballot?"]),
+            "verifier_ed_marking_method": clean_opt_str(juris_df["Election Day Marking Method"]),
+            "verifier_ed_tabulation": clean_opt_str(juris_df["Election Day Tabulation"]),
         }
     )
 
@@ -401,16 +383,14 @@ def clean_verifier_zip(
     merged["verifier_snapshot_header"] = machines_header
 
     cleaned = (
-        _cast_arrow_schema(merged, _CLEAN_SCHEMA)
+        apply_arrow_schema(merged, _CLEAN_SCHEMA)
         .sort_values(["Year", "State_Abbr", "fips_10_digit"], kind="mergesort")
         .reset_index(drop=True)
     )
     assert cleaned["fips_10_digit"].is_unique, "Cleaned Verifier table has duplicate fips_10_digit."
 
     if out_path is not None:
-        target = Path(out_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        cleaned.to_parquet(target, **PARQUET_KWARGS, row_group_size=max(len(cleaned), 1))
+        target = write_parquet_atomic(cleaned, Path(out_path), single_row_group=True)
         logger.info(
             f"Saved cleaned Verified Voting {year_int} parquet ({len(cleaned):,} rows): {target}"
         )
@@ -458,11 +438,15 @@ def join_verifier_to_eavs(
 
     Join priority:
     1. Exact 10-digit ``EAVS.FIPSCode == verifier.fips_10_digit`` (plus DC ``1100100000`` alias).
-    2. Wisconsin 5-digit MCD ``EAVS.FIPSCode == verifier.fips_10_digit[-5:]`` (strictly unique).
-    3. Known IL/MO municipal boards via ``MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS`` (fails closed as
+    2. New Hampshire ward-to-city fallback: EAVS encodes NH city wards as
+       ``city_fips_10 + ward_num`` (e.g., Laconia wards ``3300140181..6`` -> ``3300140180``,
+       Manchester wards 10..12 ``3301145150..2`` -> ``3301145140``, Concord ward 10
+       ``3301314210`` -> ``3301314200``), falling back to the parent city in ``exact_set``.
+    3. Wisconsin 5-digit MCD ``EAVS.FIPSCode == verifier.fips_10_digit[-5:]`` (strictly unique).
+    4. Known IL/MO municipal boards via ``MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS`` (fails closed as
        unmatched when the board PLACE code is absent—never falls through to county matching).
-    4. Legacy 5-digit non-WI, non-New-England county fallback ``FIPSCode + "00000"`` + DC alias.
-    5. Legacy 5-digit New England town fallback (CT crosswalk + unique ``(county5, town)``).
+    5. Legacy 5-digit non-WI, non-New-England county fallback ``FIPSCode + "00000"`` + DC alias.
+    6. Legacy 5-digit New England town fallback (CT crosswalk + unique ``(county5, town)``).
     """
     working = ts_df.copy()
     if year is not None and "Year" in working.columns:
@@ -472,6 +456,12 @@ def join_verifier_to_eavs(
     if year is not None and "Year" in v_sub.columns:
         v_sub = v_sub[pd.to_numeric(v_sub["Year"], errors="coerce") == int(year)].copy()
     v_sub["fips_10_digit"] = normalize_verifier_fips10(v_sub["fips_10_digit"])
+    if v_sub["fips_10_digit"].isna().any():
+        n_null = int(v_sub["fips_10_digit"].isna().sum())
+        raise ValueError(
+            f"verifier_df contains {n_null} null fips_10_digit value(s); "
+            "refusing to join because null keys would match unmatched EAVS rows."
+        )
     if not v_sub["fips_10_digit"].is_unique:
         raise ValueError(
             "verifier_df contains duplicate fips_10_digit values for the selected year."
@@ -534,6 +524,24 @@ def join_verifier_to_eavs(
                 matched_fips.append("1100000000")
                 join_methods.append("exact_10_digit")
                 continue
+            # 2. New Hampshire ward-to-city fallback (wards 01-09 via [:-1]+"0" and wards 10+
+            #    via subtracting the parsed ward number from city_fips_10 + ward).
+            if st_up == "NH" and code_str.isdigit():
+                nh_city: str | None = None
+                ward_match = _NH_WARD_SUFFIX_RE.search(jname_up)
+                if ward_match is not None:
+                    ward_num = int(ward_match.group(1))
+                    cand = str(int(code_str) - ward_num).zfill(10)
+                    if cand[:5] == code_str[:5] and cand.endswith("0") and cand in exact_set:
+                        nh_city = cand
+                if nh_city is None and not code_str.endswith("0"):
+                    cand = f"{code_str[:-1]}0"
+                    if cand in exact_set:
+                        nh_city = cand
+                if nh_city is not None:
+                    matched_fips.append(nh_city)
+                    join_methods.append("nh_ward_to_city_fallback")
+                    continue
 
         # 2. Wisconsin 5-digit MCD match on trailing 5 digits.
         if st_up == "WI" and code_str is not None and len(code_str) == 5 and code_str in wi_mcd_map:

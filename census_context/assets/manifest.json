@@ -30,12 +30,5 @@
     "endpoint": "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries",
     "county_fips_vintage": "county_fips_2020",
     "notes": "Zero-key OData v2 JSON API; 2024 CT declarations (e.g. DR-4820-CT) emit legacy CT county FIPS 09001-09015."
-  },
-  "geocorr_2022_cd119": {
-    "endpoint": "https://mcdc.missouri.edu/cgi-bin/broker",
-    "program": "apps.geocorr2022.sas",
-    "service": "MCDC_long",
-    "weight_basis": "pop20",
-    "notes": "Zero-key programmatic GET (requires kiloms=0). Weights by 2020 total population (pop20), NOT 18+ VAP; always emit Duncan-Davis bounds via eavs.geo_bridge.allocate_split_district_with_bounds."
   }
 }

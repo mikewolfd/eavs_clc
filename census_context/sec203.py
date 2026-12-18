@@ -58,14 +58,16 @@ from census_context.config import (
     CENSUS_CONTEXT_RAW_DIR,
     MANIFEST_PATH,
     SEC203_PARQUET_PATH,
-    STATE_ABBR_TO_FIPS,
-    apply_arrow_schema,
-    clean_opt_str,
     download_manifest_asset,
-    merge_ts_with_geo_bridge,
-    write_parquet_atomic,
 )
-from eavs.fips import _SYNTHETIC_COUNTY_PREFIXES, PLACE_TO_COUNTY_FIPS, normalize_fips_series
+from eavs.fips import (
+    PLACE_TO_COUNTY_FIPS,
+    STATE_ABBR_TO_FIPS,
+    SYNTHETIC_COUNTY_PREFIXES,
+    normalize_fips_series,
+)
+from eavs.geo_bridge import align_eavs_geo_bridge
+from eavs.io import apply_arrow_schema, clean_opt_str_scalar, find_zip_member, write_parquet_atomic
 
 DEFAULT_DETERMINATION_YEAR: int = 2021
 DEFAULT_MEMBER_CSV: str = "sect203_Determined_Areas_Only.csv"
@@ -218,16 +220,6 @@ def download_sec203_zip(
     return dest
 
 
-def _find_zip_member(zf: zipfile.ZipFile, member_csv: str) -> str:
-    target = member_csv.lower()
-    matches = [name for name in zf.namelist() if Path(name).name.lower() == target]
-    if len(matches) != 1:
-        raise ValueError(
-            f"Expected exactly 1 ZIP member matching {member_csv!r}, found {matches!r}."
-        )
-    return matches[0]
-
-
 def parse_sec203_zip(
     zip_path: Path,
     *,
@@ -238,7 +230,7 @@ def parse_sec203_zip(
     """Parse `sect203_Determined_Areas_Only.csv` from a Census Section 203 ZIP (`latin-1`)."""
     zpath = Path(zip_path)
     with zipfile.ZipFile(zpath, "r") as zf:
-        member = _find_zip_member(zf, member_csv)
+        member = find_zip_member(zf, basename=member_csv, description=str(zpath))
         raw_bytes = zf.read(member)
 
     raw_text = raw_bytes.decode(encoding)
@@ -312,7 +304,7 @@ def build_sec203_table(
 def join_sec203_to_eavs(
     sec203_df: pd.DataFrame,
     ts_df: pd.DataFrame,
-    geo_bridge_df: pd.DataFrame,
+    geo_bridge_df: pd.DataFrame | None = None,
     *,
     mi_mcd_to_county: Mapping[tuple[str, str], str] = MI_SEC203_MCD_TO_COUNTY,
     include_all_eavs_cols: bool = False,
@@ -358,8 +350,8 @@ def join_sec203_to_eavs(
     # Tier 1: Statewide lookup by 2-digit state FIPS.
     state_langs: dict[str, set[str]] = {}
     for row in cov[cov["LEVEL"].str.upper() == "STATE"].itertuples(index=False):
-        st = clean_opt_str(row.ST)
-        lang = clean_opt_str(row.LANGUAGE)
+        st = clean_opt_str_scalar(row.ST)
+        lang = clean_opt_str_scalar(row.LANGUAGE)
         if st and lang:
             state_langs.setdefault(st, set()).add(lang)
 
@@ -368,9 +360,9 @@ def join_sec203_to_eavs(
     ak_boroughs: set[str] = set()
     ak_langs: set[str] = set()
     for row in cov[cov["LEVEL"].str.upper() == "COUNTY"].itertuples(index=False):
-        st = clean_opt_str(row.ST)
-        cnty = clean_opt_str(row.CNTY)
-        lang = clean_opt_str(row.LANGUAGE)
+        st = clean_opt_str_scalar(row.ST)
+        cnty = clean_opt_str_scalar(row.CNTY)
+        lang = clean_opt_str_scalar(row.LANGUAGE)
         if not st or not cnty or cnty == "000" or not lang:
             continue
         fips5 = f"{st}{cnty}"
@@ -389,10 +381,10 @@ def join_sec203_to_eavs(
     partial_county_keys: dict[str, set[tuple[str, str]]] = {}
 
     for row in cov[cov["LEVEL"].str.upper() == "MCD"].itertuples(index=False):
-        st = clean_opt_str(row.ST)
-        mcd = clean_opt_str(row.MCD)
-        lang = clean_opt_str(row.LANGUAGE)
-        name = clean_opt_str(row.NAMELSAD)
+        st = clean_opt_str_scalar(row.ST)
+        mcd = clean_opt_str_scalar(row.MCD)
+        lang = clean_opt_str_scalar(row.LANGUAGE)
+        name = clean_opt_str_scalar(row.NAMELSAD)
         if not st or not mcd or mcd == "00000" or not lang:
             continue
         key = (st, mcd)
@@ -410,7 +402,7 @@ def join_sec203_to_eavs(
             if name:
                 partial_county_mcds.setdefault(parent_county, set()).add(name)
 
-    attached = merge_ts_with_geo_bridge(
+    attached = align_eavs_geo_bridge(
         ts_df,
         geo_bridge_df,
         bridge_cols=("canonical_geo_id", "county_fips_2020", "county_fips_2022", "geo_resolution"),
@@ -472,12 +464,12 @@ def join_sec203_to_eavs(
     for i, (st_abbr, fips_code, jname, cid, c2020, c2022, gres) in enumerate(
         zip(states, fips_norm, jnames, cids, c2020_list, c2022_list, geo_res_list, strict=True)
     ):
-        st_up = clean_opt_str(st_abbr)
-        code = clean_opt_str(fips_code)
-        cid_str = clean_opt_str(cid)
-        f2020 = clean_opt_str(c2020)
-        f2022 = clean_opt_str(c2022)
-        geo_res = clean_opt_str(gres)
+        st_up = clean_opt_str_scalar(st_abbr)
+        code = clean_opt_str_scalar(fips_code)
+        cid_str = clean_opt_str_scalar(cid)
+        f2020 = clean_opt_str_scalar(c2020)
+        f2022 = clean_opt_str_scalar(c2022)
+        geo_res = clean_opt_str_scalar(gres)
 
         st_fips = STATE_ABBR_TO_FIPS.get(st_up) if st_up else None
         if st_fips is None and code and code.isdigit() and len(code) >= 2 and st_up != "WI":
@@ -522,7 +514,7 @@ def join_sec203_to_eavs(
             (geo_res in _NON_MCD_GEO_RESOLUTIONS)
             or (code is not None and code in PLACE_TO_COUNTY_FIPS)
             or (cid_str is not None and cid_str in PLACE_TO_COUNTY_FIPS)
-            or (code is not None and len(code) >= 5 and code[:5] in _SYNTHETIC_COUNTY_PREFIXES)
+            or (code is not None and len(code) >= 5 and code[:5] in SYNTHETIC_COUNTY_PREFIXES)
         )
 
         mcd_hit = False
@@ -591,7 +583,9 @@ def join_sec203_to_eavs(
         out_langs[i] = _join_sorted_unique(sorted(matched_langs))
 
     if n_rows > 0 and mcd_langs:
-        unmatched_mcds = sorted(key for key in mcd_langs if key not in matched_mcd_keys)
+        unmatched_mcds = sorted(
+            key for key in mcd_langs if key[0] in seen_state_fips and key not in matched_mcd_keys
+        )
         if unmatched_mcds:
             logger.warning(
                 f"{len(unmatched_mcds)} covered VRA Section 203 MCD(s) "

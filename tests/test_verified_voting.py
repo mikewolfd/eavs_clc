@@ -7,22 +7,28 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
+import sys
 import warnings
 import zipfile
 
 import httpx
-from loguru import logger
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from verified_voting.audit import (
+    DRE_AUDIT_JURISDICTION_FILENAME,
+    DRE_AUDIT_STATE_FILENAME,
+)
+from verified_voting.audit import (
+    main as audit_main,
+)
 from verified_voting.clean import (
     DRE_AGREEMENT_STATUSES,
-    EQUIPMENT_AUDIT_COLUMNS,
     VERIFIER_JURISDICTIONS_MEMBER,
     VERIFIER_MACHINES_MEMBER,
     audit_paperless_dre,
-    audit_vendor_missingness,
     clean_verifier_zip,
     join_verifier_to_eavs,
     normalize_verifier_fips10,
@@ -32,7 +38,6 @@ from verified_voting.clean import (
 )
 from verified_voting.download import (
     MANIFEST_PATH,
-    build_verifier_url,
     compute_csv_body_sha256,
     download_verifier_snapshot,
     load_manifest,
@@ -45,7 +50,6 @@ from verified_voting.download import (
 
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
-from eavs.sentinels import CORE_RATE_COLUMNS
 
 MACHINES_HEADER = (
     "FIPS code,State,Jurisdiction,Equipment Type,Manufacturer,Model,"
@@ -555,7 +559,7 @@ def test_pinned_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None
         VERIFIER_MACHINES_MEMBER,
         VERIFIER_JURISDICTIONS_MEMBER,
     }
-    assert build_verifier_url(2024) == expected_url
+    assert validate_verifier_url(expected_url, year=2024) == expected_url
 
     # HARD BLOCK: info_only=1 and malformed/conflicting query parameters must fail closed.
     for bad_url, match in (
@@ -1154,346 +1158,214 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
     assert s_both.loc[0, "verifier_hybrid_paperless_dre_count"] == 0
 
 
-def test_audit_vendor_missingness_row_id_inline_duplicates_and_fail_closed() -> None:
-    # 1. External sentinel ledger with unique eavs_row_id disambiguating duplicate 4-tuples.
-    joined = pd.DataFrame(
+def test_join_verifier_nh_ward_to_city_fallback_and_null_fips_guard(tmp_path: Path) -> None:
+    """NH wards (01-09 & 10-12) fall back to parent NH city; null verifier FIPS fails closed."""
+    nh_machines = [
+        [
+            "3300140180",
+            "New Hampshire",
+            "City of Laconia (Belknap County)",
+            "Hand-Fed Optical Scanner",
+            "LHS Associates",
+            "AccuVote-OS",
+            "2010",
+            "N/A",
+            "N/A",
+            "Yes",
+            "No",
+            "No",
+            "No",
+            "No",
+            "",
+        ],
+        [
+            "3301145140",
+            "New Hampshire",
+            "City of Manchester (Hillsborough County)",
+            "Hand-Fed Optical Scanner",
+            "ES&S",
+            "DS200",
+            "2020",
+            "N/A",
+            "N/A",
+            "Yes",
+            "No",
+            "No",
+            "No",
+            "No",
+            "",
+        ],
+        [
+            "3301314200",
+            "New Hampshire",
+            "City of Concord (Merrimack County)",
+            "Hand-Fed Optical Scanner",
+            "Dominion",
+            "ImageCast Precinct",
+            "2020",
+            "N/A",
+            "N/A",
+            "Yes",
+            "No",
+            "No",
+            "No",
+            "No",
+            "",
+        ],
+    ]
+    nh_juris = [
+        [
+            "3300140180",
+            "New Hampshire",
+            "City of Laconia (Belknap County)",
+            "11000",
+            "6",
+            "Assigned Polling Place",
+            "No",
+            "Hand marked paper ballots",
+            "Optical Scan",
+        ],
+        [
+            "3301145140",
+            "New Hampshire",
+            "City of Manchester (Hillsborough County)",
+            "70000",
+            "12",
+            "Assigned Polling Place",
+            "No",
+            "Hand marked paper ballots",
+            "Optical Scan",
+        ],
+        [
+            "3301314200",
+            "New Hampshire",
+            "City of Concord (Merrimack County)",
+            "30000",
+            "10",
+            "Assigned Polling Place",
+            "No",
+            "Hand marked paper ballots",
+            "Optical Scan",
+        ],
+    ]
+    zip_path = tmp_path / "nh_verifier.zip"
+    zip_path.write_bytes(
+        _make_verifier_zip_bytes(machine_rows=nh_machines, jurisdiction_rows=nh_juris)
+    )
+    vv = clean_verifier_zip(zip_path, year=2024)
+
+    eavs_nh = pd.DataFrame(
+        {
+            "Year": [2024] * 7,
+            "State_Abbr": ["NH", "NH", "NH", "NH", "NH", "NH", "VT"],
+            "FIPSCode": [
+                "3300140181",  # Laconia Ward 1 -> 3300140180
+                "3300140186",  # Laconia Ward 6 without ward suffix -> 3300140180 via [:-1]+"0"
+                "3301145150",  # Manchester Ward 10 -> 3301145140
+                "3301145152",  # Manchester Ward 12 -> 3301145140
+                "3301314210",  # Concord Ward 10 -> 3301314200
+                "3300708420",  # Unincorporated Cambridge 00 -> unmatched
+                "5000140181",  # Non-NH trailing 1 -> must NOT use NH fallback
+            ],
+            "Jurisdiction_Name": [
+                "LACONIA 01",
+                "LACONIA",
+                "MANCHESTER 10",
+                "MANCHESTER 12",
+                "CONCORD 10",
+                "CAMBRIDGE 00",
+                "FAKE VT WARD 01",
+            ],
+            "turnout_tot": [2075, 1933, 4278, 4562, 3114, 5, 100],
+        }
+    )
+    joined = join_verifier_to_eavs(vv, eavs_nh, year=2024).set_index("Jurisdiction_Name")
+
+    assert joined.loc["LACONIA 01", "fips_10_digit"] == "3300140180"
+    assert joined.loc["LACONIA 01", "verifier_join_method"] == "nh_ward_to_city_fallback"
+    assert joined.loc["LACONIA 01", "verifier_primary_manufacturer"] == "LHS Associates"
+    assert joined.loc["LACONIA", "fips_10_digit"] == "3300140180"
+    assert joined.loc["LACONIA", "verifier_join_method"] == "nh_ward_to_city_fallback"
+    assert joined.loc["MANCHESTER 10", "fips_10_digit"] == "3301145140"
+    assert joined.loc["MANCHESTER 10", "verifier_join_method"] == "nh_ward_to_city_fallback"
+    assert joined.loc["MANCHESTER 10", "verifier_primary_manufacturer"] == "ES&S"
+    assert joined.loc["MANCHESTER 12", "fips_10_digit"] == "3301145140"
+    assert joined.loc["CONCORD 10", "fips_10_digit"] == "3301314200"
+    assert joined.loc["CONCORD 10", "verifier_primary_manufacturer"] == "Dominion"
+    assert joined.loc["CAMBRIDGE 00", "verifier_join_method"] == "unmatched"
+    assert pd.isna(joined.loc["CAMBRIDGE 00", "fips_10_digit"])
+    assert joined.loc["FAKE VT WARD 01", "verifier_join_method"] == "unmatched"
+
+    # R1-3 WARNING #8: null fips_10_digit in verifier_df must fail closed before merge
+    # (preventing pandas NA == NA from stamping verifier rows onto unmatched EAVS rows).
+    vv_with_null = vv.copy()
+    vv_with_null.loc[vv_with_null.index[0], "fips_10_digit"] = pd.NA
+    with pytest.raises(ValueError, match="null fips_10_digit"):
+        join_verifier_to_eavs(vv_with_null, eavs_nh, year=2024)
+
+
+def test_audit_cli_writes_dre_audit_parquets_atomically(tmp_path: Path) -> None:
+    """verified_voting.audit.main() joins Verifier to EAVS and writes both audit parquets."""
+    zip_path = tmp_path / "verifier_2024.zip"
+    zip_path.write_bytes(_make_verifier_zip_bytes())
+    vv_path = tmp_path / "verified_voting_2024.parquet"
+    clean_verifier_zip(zip_path, year=2024, out_path=vv_path)
+
+    ts_df = pd.DataFrame(
         {
             "eavs_row_id": [
+                "2024|LA|2200100000|ACADIA PARISH|1",
+                "2024|OK|4000100000|ADAIR COUNTY|1",
                 "2024|TX|4800100000|ANDERSON COUNTY|1",
-                "2024|TX|4800300000|ANDREWS COUNTY|1",
-                "2024|WI|00275|CITY OF ADAMS|1",
-                "2024|WI|00275|CITY OF ADAMS|2",
             ],
-            "Year": [2024, 2024, 2024, 2024],
-            "State_Abbr": ["TX", "TX", "WI", "WI"],
-            "FIPSCode": ["4800100000", "4800300000", "00275", "00275"],
-            "Jurisdiction_Name": [
-                "ANDERSON COUNTY",
-                "ANDREWS COUNTY",
-                "CITY OF ADAMS",
-                "CITY OF ADAMS",
-            ],
-            "verifier_manufacturers": [
-                "ES&S",
-                "Hart InterCivic; KNOWiNK",
-                "Dominion; ES&S",
-                "Dominion",
-            ],
-            "verifier_primary_manufacturer": ["ES&S", "Hart InterCivic", "Multiple", "Dominion"],
+            "Year": [2024, 2024, 2024],
+            "State_Abbr": ["LA", "OK", "TX"],
+            "FIPSCode": ["2200100000", "4000100000", "4800100000"],
+            "Jurisdiction_Name": ["ACADIA PARISH", "ADAIR COUNTY", "ANDERSON COUNTY"],
+            "drenovvpat_use": [1, 0, 0],
         }
     )
-    sentinels = pd.DataFrame(
-        {
-            "eavs_row_id": [
-                "2024|TX|4800100000|ANDERSON COUNTY|1",
-                "2024|TX|4800300000|ANDREWS COUNTY|1",
-                "2024|WI|00275|CITY OF ADAMS|1",
-                "2024|WI|00275|CITY OF ADAMS|2",
-            ],
-            "Year": [2024, 2024, 2024, 2024],
-            "State_Abbr": ["TX", "TX", "WI", "WI"],
-            "FIPSCode": ["4800100000", "4800300000", "00275", "00275"],
-            "Jurisdiction_Name": [
-                "ANDERSON COUNTY",
-                "ANDREWS COUNTY",
-                "CITY OF ADAMS",
-                "CITY OF ADAMS",
-            ],
-            "variable": ["mail_rej_tot", "prov_rej", "mail_rej_tot", "prov_rej"],
-            "sentinel_code": [-99, -88, -99999, -88],
-        }
+    ts_path = tmp_path / "timeseries.parquet"
+    ts_df.to_parquet(ts_path, index=False)
+
+    out_dir = tmp_path / "enriched"
+    audit_main(
+        [
+            "--year",
+            "2024",
+            "--verifier-parquet",
+            str(vv_path),
+            "--timeseries-parquet",
+            str(ts_path),
+            "--out-dir",
+            str(out_dir),
+        ]
     )
 
-    by_var, overall = audit_vendor_missingness(
-        joined, sentinels, variables=("mail_rej_tot", "prov_rej")
-    )
-    ov = overall.set_index("manufacturer")
-    assert ov.loc["ES&S", "not_available_99_count"] == 2
-    assert ov.loc["ES&S", "not_applicable_88_count"] == 0
-    assert ov.loc["Dominion", "not_available_99_count"] == 1
-    assert ov.loc["Dominion", "not_applicable_88_count"] == 1
-    assert ov.loc["Hart InterCivic", "not_applicable_88_count"] == 1
-    assert ov.loc["KNOWiNK", "not_applicable_88_count"] == 1
-    bv = by_var.set_index(["manufacturer", "variable"])
-    assert pd.isna(bv.loc[("Hart InterCivic", "prov_rej"), "not_available_99_of_applicable_rate"])
+    j_path = out_dir / DRE_AUDIT_JURISDICTION_FILENAME
+    s_path = out_dir / DRE_AUDIT_STATE_FILENAME
+    assert j_path.exists() and s_path.exists()
+    assert not list(out_dir.glob("*.tmp"))
 
-    # Primary-manufacturer grouping works without explosion.
-    _, ov_prim = audit_vendor_missingness(
-        joined,
-        sentinels,
-        variables=("mail_rej_tot", "prov_rej"),
-        manufacturer_col="verifier_primary_manufacturer",
-    )
-    assert set(ov_prim["manufacturer"].tolist()) == {
-        "Dominion",
-        "ES&S",
-        "Hart InterCivic",
-        "Multiple",
-    }
+    for p in (j_path, s_path):
+        pf = pq.ParquetFile(p)
+        assert pf.metadata.num_row_groups == 1
+        assert pf.metadata.row_group(0).column(0).compression == "ZSTD"
 
-    # 2. P1-1: duplicate 4-tuple rows with inline -99 / -88 stay distinct by _row_idx.
-    dup_inline = pd.DataFrame(
-        {
-            "Year": [2024, 2024],
-            "State_Abbr": ["WI", "WI"],
-            "FIPSCode": ["00275", "00275"],
-            "Jurisdiction_Name": ["CITY OF ADAMS", "CITY OF ADAMS"],
-            "verifier_manufacturers": ["ES&S", "Dominion"],
-            "mail_rej_tot": [-99, -88],
-            "prov_rej": [10, -99999],
-        }
-    )
-    _, ov_dup = audit_vendor_missingness(
-        dup_inline, sentinels_df=None, variables=("mail_rej_tot", "prov_rej")
-    )
-    ov_dup_idx = ov_dup.set_index("manufacturer")
-    assert ov_dup_idx.loc["ES&S", "not_available_99_count"] == 1
-    assert ov_dup_idx.loc["ES&S", "not_applicable_88_count"] == 0
-    assert ov_dup_idx.loc["Dominion", "not_available_99_count"] == 1
-    assert ov_dup_idx.loc["Dominion", "not_applicable_88_count"] == 1
-
-    # 3. P1-1: sentinels_df=None on cleaned nulls warns; missing all variables raises ValueError.
-    cleaned_no_sidecar = pd.DataFrame(
-        {
-            "Year": [2024],
-            "State_Abbr": ["TX"],
-            "FIPSCode": ["4800100000"],
-            "Jurisdiction_Name": ["ANDERSON COUNTY"],
-            "verifier_manufacturers": ["ES&S"],
-            "mail_rej_tot": [pd.NA],
-        }
-    )
-    warnings_seen: list[str] = []
-    sink_id = logger.add(warnings_seen.append, level="WARNING")
-    try:
-        audit_vendor_missingness(cleaned_no_sidecar, sentinels_df=None, variables=("mail_rej_tot",))
-    finally:
-        logger.remove(sink_id)
-    assert any("timeseries_sentinels.parquet" in msg for msg in warnings_seen)
-
-    with pytest.raises(ValueError, match="none of the requested variables"):
-        audit_vendor_missingness(cleaned_no_sidecar, sentinels_df=None, variables=("missing_col",))
-
-    # 4. P1-1: malformed sentinels_df fails closed (even when empty!).
-    with pytest.raises(ValueError, match="missing required column"):
-        audit_vendor_missingness(joined, pd.DataFrame({"foo": []}), variables=("mail_rej_tot",))
-    with pytest.raises(ValueError, match="must include either 'eavs_row_id' or the 4-tuple"):
-        audit_vendor_missingness(
-            joined,
-            pd.DataFrame({"variable": [], "sentinel_code": []}),
-            variables=("mail_rej_tot",),
-        )
-
-    # 5. P1-1: non-unique/null eavs_row_id on working falls back cleanly to 4-tuple join.
-    bad_row_id_joined = joined.copy()
-    bad_row_id_joined["eavs_row_id"] = ["dup", "dup", None, "x"]
-    sentinels_4t = pd.DataFrame(
-        {
-            "Year": [2024],
-            "State_Abbr": ["TX"],
-            "FIPSCode": ["4800100000"],
-            "Jurisdiction_Name": ["ANDERSON COUNTY"],
-            "variable": ["mail_rej_tot"],
-            "sentinel_code": [-99],
-        }
-    )
-    _, ov_fb = audit_vendor_missingness(
-        bad_row_id_joined, sentinels_4t, variables=("mail_rej_tot",)
-    )
-    assert ov_fb.set_index("manufacturer").loc["ES&S", "not_available_99_count"] == 1
+    j_df = pd.read_parquet(j_path).set_index("Jurisdiction_Name")
+    s_df = pd.read_parquet(s_path).set_index("State_Abbr")
+    assert j_df.loc["ACADIA PARISH", "dre_agreement_status"] == "agree_paperless_dre"
+    assert j_df.loc["ADAIR COUNTY", "dre_agreement_status"] == "agree_no_paperless_dre"
+    assert bool(j_df.loc["ADAIR COUNTY", "hybrid_only_paperless_dre"]) is True
+    assert j_df.loc["ANDERSON COUNTY", "dre_agreement_status"] == "verifier_only_paperless_dre"
+    assert int(s_df.loc["LA", "agree_paperless_dre"]) == 1
+    assert int(s_df.loc["OK", "verifier_hybrid_paperless_dre_count"]) == 1
+    assert int(s_df.loc["TX", "discrepancy_count"]) == 1
 
 
-def test_audit_vendor_missingness_state_adjustment_and_variable_scope() -> None:
-    # 1. Exact hand-worked primary-attribution multi-state fixture:
-    #    - LA (single-vendor monopoly): L1 Sequoia (1.0), L2 Sequoia (0.5) -> NaN delta.
-    #    - ME (single-vendor monopoly): M1 ES&S (1.0) -> excluded from ES&S comparable delta.
-    #    - TX (multi-vendor, mean=0.50; var1=0.75, var2=0.25):
-    #        T1 ES&S (1.0), T2 ES&S (0.5), T3 Dominion (0.0), T4 Dominion (0.5)
-    #    - WI (multi-vendor, mean=0.25; var1=0.50, var2=0.00):
-    #        W1 ES&S (0.5), W2 Dominion (0.0)
-    primary_df = pd.DataFrame(
-        {
-            "eavs_row_id": ["L1", "L2", "M1", "T1", "T2", "T3", "T4", "W1", "W2"],
-            "Year": [2024] * 9,
-            "State_Abbr": ["LA", "LA", "ME", "TX", "TX", "TX", "TX", "WI", "WI"],
-            "verifier_primary_manufacturer": [
-                "Sequoia",
-                "Sequoia",
-                "ES&S",
-                "ES&S",
-                "ES&S",
-                "Dominion",
-                "Dominion",
-                "ES&S",
-                "Dominion",
-            ],
-            "mail_rej_tot": [-99, -99, -99, -99, -99, 10, -99, -99, 5],
-            "prov_rej": [-99, 10, -99, -99, 10, 10, 10, 10, 5],
-        }
-    )
-    by_var, overall = audit_vendor_missingness(
-        primary_df,
-        sentinels_df=None,
-        variables=("mail_rej_tot", "prov_rej"),
-        manufacturer_col="verifier_primary_manufacturer",
-    )
-    ov = overall.set_index("manufacturer")
-    bv = by_var.set_index(["manufacturer", "variable"])
-
-    # Sequoia: 100% LA monopoly -> 0 comparable states/jurisdictions and NaN (not 0.0!).
-    assert ov.loc["Sequoia", "dominant_state"] == "LA"
-    assert float(ov.loc["Sequoia", "dominant_state_share"]) == pytest.approx(1.0)
-    assert int(ov.loc["Sequoia", "within_state_comparable_states"]) == 0
-    assert int(ov.loc["Sequoia", "within_state_comparable_jurisdictions"]) == 0
-    assert pd.isna(ov.loc["Sequoia", "state_adjusted_99_delta"])
-    assert pd.isna(bv.loc[("Sequoia", "mail_rej_tot"), "state_adjusted_99_delta"])
-
-    # ES&S: 2 TX, 1 WI, 1 ME -> dominant TX (0.50); comparable = TX + WI (2 states, 3 juris).
-    # Residuals: T1 (+0.50), T2 (0.00), W1 (+0.25) -> mean +0.25.
-    assert ov.loc["ES&S", "dominant_state"] == "TX"
-    assert float(ov.loc["ES&S", "dominant_state_share"]) == pytest.approx(0.5)
-    assert int(ov.loc["ES&S", "within_state_comparable_states"]) == 2
-    assert int(ov.loc["ES&S", "within_state_comparable_jurisdictions"]) == 3
-    assert float(ov.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
-    assert float(bv.loc[("ES&S", "mail_rej_tot"), "state_adjusted_99_delta"]) == pytest.approx(
-        1 / 3
-    )
-    assert float(bv.loc[("ES&S", "prov_rej"), "state_adjusted_99_delta"]) == pytest.approx(1 / 6)
-
-    # Dominion: 2 TX, 1 WI -> dominant TX (2/3); comparable = 2 states, 3 juris; delta = -0.25.
-    assert ov.loc["Dominion", "dominant_state"] == "TX"
-    assert float(ov.loc["Dominion", "dominant_state_share"]) == pytest.approx(2 / 3)
-    assert int(ov.loc["Dominion", "within_state_comparable_states"]) == 2
-    assert int(ov.loc["Dominion", "within_state_comparable_jurisdictions"]) == 3
-    assert float(ov.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.25)
-    assert float(bv.loc[("Dominion", "mail_rej_tot"), "state_adjusted_99_delta"]) == pytest.approx(
-        -1 / 3
-    )
-    assert float(bv.loc[("Dominion", "prov_rej"), "state_adjusted_99_delta"]) == pytest.approx(
-        -1 / 6
-    )
-
-    # 2. Exploded attribution: state baseline uses unique jurisdictions BEFORE exploding
-    #    (no double-weighting of multi-vendor J1) and excludes statewide-uniform LA bundle.
-    #    TX unique jurisdictions: J1=1.0, J2=0.5, J3=0.0 -> state_mean_99_TX = 0.50 (NOT 0.625).
-    #    LA unique jurisdictions: L1=1.0, L2=0.0, both "Dominion; Sequoia" -> non-comparable.
-    exploded_df = pd.DataFrame(
-        {
-            "Year": [2024] * 5,
-            "State_Abbr": ["TX", "TX", "TX", "LA", "LA"],
-            "verifier_manufacturers": [
-                "ES&S; KNOWiNK",
-                "ES&S",
-                "Dominion",
-                "Dominion; Sequoia",
-                "Dominion; Sequoia",
-            ],
-            "mail_rej_tot": [-99, -99, 10, -99, 10],
-            "prov_rej": [-99, 10, 10, -99, 10],
-        }
-    )
-    _, ov_exp_df = audit_vendor_missingness(
-        exploded_df, sentinels_df=None, variables=("mail_rej_tot", "prov_rej")
-    )
-    ov_exp = ov_exp_df.set_index("manufacturer")
-    # ES&S (J1:+0.5, J2:0.0) -> +0.25; KNOWiNK (J1:+0.5) -> +0.50; Dominion (J3:-0.5) -> -0.50.
-    assert int(ov_exp.loc["ES&S", "within_state_comparable_states"]) == 1
-    assert int(ov_exp.loc["ES&S", "within_state_comparable_jurisdictions"]) == 2
-    assert float(ov_exp.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
-    assert int(ov_exp.loc["KNOWiNK", "within_state_comparable_states"]) == 1
-    assert int(ov_exp.loc["KNOWiNK", "within_state_comparable_jurisdictions"]) == 1
-    assert float(ov_exp.loc["KNOWiNK", "state_adjusted_99_delta"]) == pytest.approx(0.5)
-    assert ov_exp.loc["Dominion", "dominant_state"] == "LA"
-    assert float(ov_exp.loc["Dominion", "dominant_state_share"]) == pytest.approx(2 / 3)
-    assert int(ov_exp.loc["Dominion", "within_state_comparable_states"]) == 1
-    assert int(ov_exp.loc["Dominion", "within_state_comparable_jurisdictions"]) == 1
-    assert float(ov_exp.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.5)
-    assert ov_exp.loc["Sequoia", "dominant_state"] == "LA"
-    assert int(ov_exp.loc["Sequoia", "within_state_comparable_states"]) == 0
-    assert int(ov_exp.loc["Sequoia", "within_state_comparable_jurisdictions"]) == 0
-    assert pd.isna(ov_exp.loc["Sequoia", "state_adjusted_99_delta"])
-
-    # 3. Deterministic alphabetical tie-break for dominant_state + per-year state isolation.
-    tie_yr_df = pd.DataFrame(
-        {
-            "Year": [2020, 2020, 2024, 2024],
-            "State_Abbr": ["WI", "AZ", "WI", "WI"],
-            "verifier_primary_manufacturer": ["ES&S", "ES&S", "ES&S", "Dominion"],
-            "mail_rej_tot": [-99, 10, -99, 10],
-        }
-    )
-    _, ov_tie = audit_vendor_missingness(
-        tie_yr_df,
-        sentinels_df=None,
-        variables=("mail_rej_tot",),
-        manufacturer_col="verifier_primary_manufacturer",
-    )
-    ov_tie_idx = ov_tie.set_index(["Year", "manufacturer"])
-    assert ov_tie_idx.loc[(2020, "ES&S"), "dominant_state"] == "AZ"
-    assert float(ov_tie_idx.loc[(2020, "ES&S"), "dominant_state_share"]) == pytest.approx(0.5)
-    assert int(ov_tie_idx.loc[(2020, "ES&S"), "within_state_comparable_states"]) == 0
-    assert pd.isna(ov_tie_idx.loc[(2020, "ES&S"), "state_adjusted_99_delta"])
-    assert int(ov_tie_idx.loc[(2024, "ES&S"), "within_state_comparable_states"]) == 1
-    assert float(ov_tie_idx.loc[(2024, "ES&S"), "state_adjusted_99_delta"]) == pytest.approx(0.5)
-
-    # 4. variable_scope="equipment" vs "core" and fail-closed conflicts/invalid scopes.
-    scope_joined = pd.DataFrame(
-        {
-            "eavs_row_id": ["R1", "R2"],
-            "Year": [2024, 2024],
-            "State_Abbr": ["TX", "TX"],
-            "verifier_primary_manufacturer": ["ES&S", "Dominion"],
-        }
-    )
-    scope_sentinels = pd.DataFrame(
-        {
-            "eavs_row_id": ["R1", "R1", "R2"],
-            "variable": ["drenovvpat_use", "mail_rej_tot", "epb_use"],
-            "sentinel_code": [-99, -99, -88],
-        }
-    )
-    bv_eq, ov_eq = audit_vendor_missingness(
-        scope_joined,
-        scope_sentinels,
-        variable_scope="equipment",
-        manufacturer_col="verifier_primary_manufacturer",
-    )
-    assert set(bv_eq["variable"].tolist()) == set(EQUIPMENT_AUDIT_COLUMNS)
-    assert (ov_eq["variables_audited"] == len(EQUIPMENT_AUDIT_COLUMNS)).all()
-    ov_eq_idx = ov_eq.set_index("manufacturer")
-    assert int(ov_eq_idx.loc["ES&S", "not_available_99_count"]) == 1
-    assert int(ov_eq_idx.loc["Dominion", "not_applicable_88_count"]) == 1
-    # TX equipment state_mean_99 = (0.5 + 0.0) / 2 = 0.25 -> ES&S +0.25, Dominion -0.25.
-    assert float(ov_eq_idx.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
-    assert float(ov_eq_idx.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.25)
-
-    _, ov_core = audit_vendor_missingness(
-        scope_joined,
-        scope_sentinels,
-        variable_scope="core",
-        manufacturer_col="verifier_primary_manufacturer",
-    )
-    assert (ov_core["variables_audited"] == len(CORE_RATE_COLUMNS)).all()
-    assert int(ov_core.set_index("manufacturer").loc["ES&S", "not_available_99_count"]) == 2
-
-    with pytest.raises(ValueError, match="Cannot specify both explicit 'variables'"):
-        audit_vendor_missingness(
-            scope_joined,
-            scope_sentinels,
-            variables=("mail_rej_tot",),
-            variable_scope="equipment",
-            manufacturer_col="verifier_primary_manufacturer",
-        )
-    with pytest.raises(ValueError, match="Invalid variable_scope"):
-        audit_vendor_missingness(
-            scope_joined,
-            scope_sentinels,
-            variable_scope="unknown_scope",  # type: ignore[arg-type]
-            manufacturer_col="verifier_primary_manufacturer",
-        )
-
-
-def test_cli_entrypoints_delegate_cleanly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_cli_entrypoints_delegate_cleanly_and_emit_zero_warnings(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     dl_calls: list[tuple[int, Path | None, bool]] = []
 
     def fake_download(
@@ -1520,6 +1392,15 @@ def test_cli_entrypoints_delegate_cleanly(monkeypatch: pytest.MonkeyPatch, tmp_p
     opath = tmp_path / "out.parquet"
     clean_main(["--year", "2024", "--zip-path", str(zpath), "--out-path", str(opath)])
     assert clean_calls == [(zpath, 2024, opath)]
+
+    for mod in ("verified_voting.download", "verified_voting.clean", "verified_voting.audit"):
+        res = subprocess.run(
+            [sys.executable, "-W", "error", "-m", mod, "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"{mod} --help failed: {res.stderr}"
 
 
 @pytest.mark.network
@@ -1596,25 +1477,12 @@ def test_live_verifier_2024_download_and_real_eavs_audit(tmp_path: Path) -> None
     assert float(by_st.loc["TX", "overall_agreement_rate"]) == pytest.approx(249 / 254)
     assert len(j_audit) == len(joined)
 
-    # P1-1: load sibling sentinel ledger if present; verify real non-zero -99 and -88 counts.
-    sentinel_sidecar = ts_path.with_name("timeseries_sentinels.parquet")
-    sentinels_df = pd.read_parquet(sentinel_sidecar) if sentinel_sidecar.exists() else None
-    by_var, overall = audit_vendor_missingness(
-        joined,
-        sentinels_df=sentinels_df,
-        manufacturer_col="verifier_primary_manufacturer",
+    # Verify NH ward-to-city fallback recovers all 73 NH city wards (>99.9% NH turnout).
+    nh_joined = joined[joined["State_Abbr"] == "NH"]
+    nh_ward_rows = nh_joined[nh_joined["verifier_join_method"] == "nh_ward_to_city_fallback"]
+    assert len(nh_ward_rows) == 73
+    nh_turnout = pd.to_numeric(nh_joined["turnout_tot"], errors="coerce").where(lambda s: s > 0)
+    nh_matched_share = float(
+        nh_turnout[nh_joined["verifier_matched"].fillna(False)].sum() / nh_turnout.sum()
     )
-    assert not by_var.empty and not overall.empty
-    assert {"ES&S", "Dominion", "Hart InterCivic"}.issubset(set(overall["manufacturer"].tolist()))
-    assert int(overall["not_available_99_count"].sum()) > 0
-    assert int(overall["not_applicable_88_count"].sum()) > 0
-    assert (overall["not_available_99_rate"] >= 0.0).all()
-    assert (overall["not_available_99_rate"] <= 1.0).all()
-    assert (overall["not_applicable_88_rate"] >= 0.0).all()
-    assert (overall["not_applicable_88_rate"] <= 1.0).all()
-    ov_by_mfr = overall.set_index("manufacturer")
-    assert ov_by_mfr.loc["Sequoia", "dominant_state"] == "LA"
-    assert int(ov_by_mfr.loc["Sequoia", "within_state_comparable_states"]) == 0
-    assert pd.isna(ov_by_mfr.loc["Sequoia", "state_adjusted_99_delta"])
-    assert pd.notna(ov_by_mfr.loc["Dominion", "state_adjusted_99_delta"])
-    assert pd.notna(ov_by_mfr.loc["ES&S", "state_adjusted_99_delta"])
+    assert nh_matched_share >= 0.999

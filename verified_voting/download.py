@@ -25,6 +25,7 @@ import httpx
 from loguru import logger
 
 from eavs.download import build_http_client, download_verified_file
+from eavs.io import file_sha256
 from verified_voting.config import VV_RAW_DIR
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
@@ -89,23 +90,6 @@ def validate_verifier_url(url: str, *, year: int | None = None) -> str:
         )
 
     return raw
-
-
-def build_verifier_url(year: int = DEFAULT_YEAR, *, manifest_path: Path = MANIFEST_PATH) -> str:
-    """Construct and validate the historical CSV ZIP download URL for ``year``."""
-    manifest = load_manifest(manifest_path)
-    template = manifest.get("url_template")
-    if not isinstance(template, str) or not template.strip():
-        raise ValueError(f"Missing 'url_template' in manifest {manifest_path}.")
-    return validate_verifier_url(template.format(year=int(year)), year=int(year))
-
-
-def _file_sha256(path: Path) -> str:
-    hasher = sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65_536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
 
 
 def compute_csv_body_sha256(raw_bytes: bytes) -> tuple[str, str]:
@@ -202,7 +186,7 @@ def _download_with_member_fallback(
 
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
-        actual = _file_sha256(dest)
+        actual = file_sha256(dest)
         if actual.lower() == expected_sha256.lower():
             logger.info(f"{dest} already exists and matches pinned outer ZIP SHA-256.")
             return dest

@@ -1,8 +1,9 @@
 """Zero-key OpenFEMA v2 pre-election disaster declarations fetch and bitemporal EAVS join.
 
 Queries FEMA's public OData v2 ``DisasterDeclarationsSummaries`` endpoint without an API key,
-paginates deterministically via ``$orderby=id asc``, ``$top``, and ``$skip``, and joins
-pre-election disaster declarations onto ``eavs_geo_bridge`` rows.
+paginates deterministically via ``$orderby=id asc``, ``$top``, and ``$skip``, optionally captures
+reproducible raw JSON snapshots with query-window and SHA-256 metadata, and joins pre-election
+disaster declarations onto ``eavs_geo_bridge`` rows.
 
 Critical vintage & grain rules (verified empirically against live 2024 OpenFEMA + EAVS):
 1. **Legacy CT county vintage (``county_fips_2020``):**
@@ -10,11 +11,16 @@ Critical vintage & grain rules (verified empirically against live 2024 OpenFEMA 
    e.g., ``DR-4820-CT`` in August 2024 covers ``09001`` Fairfield, ``09005`` Litchfield, and
    ``09009`` New Haven) rather than 2022 Planning Regions (``09110–09190``).
    ``join_openfema_to_eavs`` therefore joins strictly on ``geo_bridge.county_fips_2020``!
-2. **Statewide / tribal non-county rows (``fipsCountyCode == "000"``):**
-   Records with ``fipsCountyCode == "000"`` (statewide or tribal reservation designations such as
-   ``DR-4847-MT`` Crow Indian Reservation) are tagged ``is_statewide_declaration = True`` with
-   ``county_fips_2020 = <NA>`` so they never falsely stamp every county in a state as
-   county-designated, while still surfacing via ``has_statewide_declaration``.
+2. **Genuine `"Statewide"` vs. tribal/non-county ``000`` declarations:**
+   OpenFEMA uses ``fipsCountyCode == "000"`` for BOTH genuine statewide declarations
+   (``designatedArea == "Statewide"``) AND sovereign tribal / non-county declarations (e.g.,
+   ``DR-4847-MT`` ``Crow Indian Reservation``, ``DR-4840-AZ`` ``Havasupai Indian Reservation``,
+   ``DR-4827-NC`` ``Eastern Band of Cherokee Indians``, ``DR-4818-NY`` ``St. Regis Mohawk Indian
+   Reservation``, ``DR-4829-SC`` ``Catawba Indian Nation``). Both set ``county_fips_2020 = <NA>``
+   so they never stamp county-designated flags, while strictly separating genuine statewide rows
+   (``is_statewide_declaration`` -> ``has_statewide_declaration``) from tribal/non-county rows
+   (``is_tribal_noncounty_declaration`` -> ``has_tribal_noncounty_declaration``,
+   ``tribal_noncounty_disaster_numbers``, ``tribal_noncounty_areas``).
 3. **Alaska & territory statewide rollups:**
    Alaska borough/census-area declarations (``fips_state_code == "02"``) and territory
    sub-unit declarations (``PR`` municipios ``72*``, ``VI`` islands ``78*``, ``AS/GU/MP``)
@@ -30,8 +36,12 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import os
 from pathlib import Path
 import re
+import tempfile
 
 import httpx
 from loguru import logger
@@ -39,17 +49,21 @@ import pandas as pd
 import pyarrow as pa
 
 from census_context.config import (
+    CENSUS_CONTEXT_RAW_DIR,
     MANIFEST_PATH,
     OPENFEMA_PARQUET_PATH,
-    STATE_ABBR_TO_FIPS,
-    TERRITORY_STATEWIDE_ABBRS,
-    apply_arrow_schema,
-    clean_opt_str,
     load_manifest,
-    write_parquet_atomic,
 )
 from eavs.download import build_http_client
-from eavs.policy_survey import federal_general_election_day
+from eavs.fips import STATE_ABBR_TO_FIPS, TERRITORY_ABBRS
+from eavs.geo_bridge import align_eavs_geo_bridge
+from eavs.io import (
+    apply_arrow_schema,
+    clean_opt_str_scalar,
+    federal_general_election_day,
+    file_sha256,
+    write_parquet_atomic,
+)
 
 DEFAULT_OPENFEMA_ENDPOINT: str = "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries"
 DEFAULT_PAGE_SIZE: int = 1000
@@ -66,6 +80,7 @@ _OPENFEMA_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("fips_county_code", pa.string()),
     ("county_fips_2020", pa.string()),
     ("is_statewide_declaration", pa.bool_()),
+    ("is_tribal_noncounty_declaration", pa.bool_()),
     ("declaration_type", pa.string()),
     ("incident_type", pa.string()),
     ("incident_begin_date", pa.string()),
@@ -73,6 +88,16 @@ _OPENFEMA_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("declaration_date", pa.string()),
     ("designated_area", pa.string()),
 )
+
+
+def default_openfema_raw_path(
+    year: int,
+    days_before: int,
+    *,
+    raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
+) -> Path:
+    """Return canonical raw JSON capture path for OpenFEMA pre-election query."""
+    return Path(raw_dir) / "openfema" / f"openfema_{int(year)}_d{int(days_before)}.json"
 
 
 def _coerce_iso_date(val: date | datetime | str, *, field_name: str) -> date:
@@ -120,7 +145,7 @@ def _opt_iso_date_str(val: object) -> str | None:
 
 
 def _synthesize_declaration_string(rec: Mapping[str, object]) -> str | None:
-    dstr = clean_opt_str(rec.get("fema_declaration_string")) or clean_opt_str(
+    dstr = clean_opt_str_scalar(rec.get("fema_declaration_string")) or clean_opt_str_scalar(
         rec.get("femaDeclarationString")
     )
     if dstr is not None:
@@ -130,13 +155,126 @@ def _synthesize_declaration_string(rec: Mapping[str, object]) -> str | None:
         raw_dnum = rec.get("disasterNumber")
     if raw_dnum is None or pd.isna(raw_dnum):
         return None
-    decl_type = clean_opt_str(rec.get("declaration_type")) or clean_opt_str(
+    decl_type = clean_opt_str_scalar(rec.get("declaration_type")) or clean_opt_str_scalar(
         rec.get("declarationType")
     )
     prefix = decl_type.upper() if decl_type else "DR"
-    st_abbr = clean_opt_str(rec.get("state_abbr")) or clean_opt_str(rec.get("state"))
+    st_abbr = clean_opt_str_scalar(rec.get("state_abbr")) or clean_opt_str_scalar(rec.get("state"))
     suffix = f"-{st_abbr.upper()}" if st_abbr else ""
     return f"{prefix}-{int(raw_dnum)}{suffix}"
+
+
+def _records_digest(records: Sequence[Mapping[str, object]]) -> str:
+    canonical = json.dumps(records, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return sha256(canonical).hexdigest()
+
+
+def _write_raw_openfema_cache(
+    cache_path: Path,
+    records: Sequence[dict[str, object]],
+    *,
+    endpoint: str,
+    odata_filter: str,
+    start_dt: date,
+    end_dt: date,
+    declaration_types: Sequence[str],
+) -> Path:
+    """Persist raw OpenFEMA API payload with query window and SHA-256 metadata atomically."""
+    target = Path(cache_path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    clean_types = sorted({str(t).strip().upper() for t in declaration_types if str(t).strip()})
+    doc = {
+        "metadata": {
+            "source": "openfema_v2",
+            "endpoint": endpoint,
+            "filter": odata_filter,
+            "start_date": start_dt.isoformat(),
+            "end_date": end_dt.isoformat(),
+            "declaration_types": clean_types,
+            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+            "record_count": len(records),
+            "records_sha256": _records_digest(records),
+        },
+        "records": list(records),
+    }
+    encoded = json.dumps(doc, indent=2, sort_keys=True) + "\n"
+
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        encoding="utf-8",
+        dir=target.parent,
+        prefix=f".{target.name}.",
+        suffix=".tmp",
+        delete=False,
+    ) as tmp_file:
+        tmp_path = Path(tmp_file.name)
+        try:
+            tmp_file.write(encoded)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
+
+    try:
+        os.replace(tmp_path, target)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
+
+    logger.info(
+        f"Persisted raw OpenFEMA JSON capture ({len(records):,} records, "
+        f"sha256={file_sha256(target)[:12]}...): {target}"
+    )
+    return target
+
+
+def _load_raw_openfema_cache(
+    cache_path: Path,
+    *,
+    start_dt: date,
+    end_dt: date,
+    declaration_types: Sequence[str],
+) -> list[dict[str, object]]:
+    """Load and validate a cached raw OpenFEMA JSON capture fail-closed."""
+    target = Path(cache_path)
+    doc = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(doc, dict) or not isinstance(doc.get("records"), list):
+        raise ValueError(f"Malformed OpenFEMA raw JSON cache in {target}: expected records list.")
+    meta = doc.get("metadata")
+    if not isinstance(meta, dict):
+        raise ValueError(f"Malformed OpenFEMA raw JSON cache in {target}: missing metadata object.")
+
+    records: list[dict[str, object]] = doc["records"]
+    expected_sha = str(meta.get("records_sha256") or "").strip().lower()
+    if not expected_sha:
+        raise ValueError(f"OpenFEMA raw JSON cache {target} missing metadata.records_sha256.")
+    actual_sha = _records_digest(records)
+    if actual_sha != expected_sha:
+        raise ValueError(
+            f"OpenFEMA raw JSON cache {target} checksum mismatch: "
+            f"expected {expected_sha}, got {actual_sha}."
+        )
+
+    req_types = sorted({str(t).strip().upper() for t in declaration_types if str(t).strip()})
+    cached_types = sorted(
+        {str(t).strip().upper() for t in (meta.get("declaration_types") or []) if str(t).strip()}
+    )
+    if (
+        meta.get("start_date") != start_dt.isoformat()
+        or meta.get("end_date") != end_dt.isoformat()
+        or cached_types != req_types
+    ):
+        raise ValueError(
+            f"OpenFEMA raw JSON cache {target} query window mismatch: "
+            f"cached=({meta.get('start_date')}..{meta.get('end_date')}, {cached_types}), "
+            f"requested=({start_dt.isoformat()}..{end_dt.isoformat()}, {req_types}); "
+            "pass refresh=True to re-fetch."
+        )
+
+    logger.info(
+        f"Reusing cached OpenFEMA raw JSON ({len(records):,} records, "
+        f"sha256={file_sha256(target)[:12]}...): {target}"
+    )
+    return records
 
 
 def pre_election_window(
@@ -181,7 +319,7 @@ def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.Data
     rows: list[dict[str, object]] = []
     seen_ids: set[str] = set()
     for rec in records:
-        rec_id = clean_opt_str(rec.get("id"))
+        rec_id = clean_opt_str_scalar(rec.get("id"))
         if rec_id is not None:
             if rec_id in seen_ids:
                 continue
@@ -192,21 +330,28 @@ def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.Data
             raise ValueError(f"OpenFEMA record missing disasterNumber: {rec!r}")
         disaster_num = int(raw_dnum)
 
-        state_abbr = clean_opt_str(rec.get("state"))
+        state_abbr = clean_opt_str_scalar(rec.get("state"))
         state_abbr = state_abbr.upper() if state_abbr else None
 
-        raw_st = clean_opt_str(rec.get("fipsStateCode"))
+        raw_st = clean_opt_str_scalar(rec.get("fipsStateCode"))
         fips_state = raw_st.zfill(2) if raw_st and raw_st.isdigit() else None
         if fips_state is None and state_abbr:
             fips_state = STATE_ABBR_TO_FIPS.get(state_abbr)
 
-        raw_cnty = clean_opt_str(rec.get("fipsCountyCode"))
+        raw_cnty = clean_opt_str_scalar(rec.get("fipsCountyCode"))
         fips_county = raw_cnty.zfill(3) if raw_cnty and raw_cnty.isdigit() else "000"
 
-        is_statewide = fips_county == "000" or fips_state is None
-        county_fips_2020 = None if is_statewide else f"{fips_state}{fips_county}"
+        designated_area = clean_opt_str_scalar(rec.get("designatedArea"))
+        is_zero_county = fips_county == "000"
+        is_statewide = is_zero_county and (
+            designated_area is not None and designated_area.strip().lower() == "statewide"
+        )
+        is_tribal_noncounty = is_zero_county and not is_statewide
+        county_fips_2020 = (
+            None if (is_zero_county or fips_state is None) else f"{fips_state}{fips_county}"
+        )
 
-        decl_type = clean_opt_str(rec.get("declarationType"))
+        decl_type = clean_opt_str_scalar(rec.get("declarationType"))
         decl_type = decl_type.upper() if decl_type else None
         decl_str = _synthesize_declaration_string(rec)
 
@@ -219,12 +364,13 @@ def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.Data
                 "fips_county_code": fips_county,
                 "county_fips_2020": county_fips_2020,
                 "is_statewide_declaration": is_statewide,
+                "is_tribal_noncounty_declaration": is_tribal_noncounty,
                 "declaration_type": decl_type,
-                "incident_type": clean_opt_str(rec.get("incidentType")),
+                "incident_type": clean_opt_str_scalar(rec.get("incidentType")),
                 "incident_begin_date": _opt_iso_date_str(rec.get("incidentBeginDate")),
                 "incident_end_date": _opt_iso_date_str(rec.get("incidentEndDate")),
                 "declaration_date": _opt_iso_date_str(rec.get("declarationDate")),
-                "designated_area": clean_opt_str(rec.get("designatedArea")),
+                "designated_area": designated_area,
             }
         )
 
@@ -246,9 +392,18 @@ def fetch_openfema_disasters(
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = 500,
     manifest_path: Path = MANIFEST_PATH,
+    raw_cache_path: Path | None = None,
+    refresh: bool = False,
     transport: httpx.BaseTransport | None = None,
 ) -> pd.DataFrame:
-    """Fetch paginated zero-key OpenFEMA v2 DisasterDeclarationsSummaries rows."""
+    """Fetch paginated zero-key OpenFEMA v2 DisasterDeclarationsSummaries rows.
+
+    When ``raw_cache_path`` is provided:
+    - If ``raw_cache_path`` already exists and ``refresh=False``, validates its stored query
+      window and SHA-256 digest and reuses the cached raw API payload with zero HTTP requests.
+    - Otherwise fetches from OpenFEMA and persists the raw API payload + query-window/SHA-256
+      metadata atomically to ``raw_cache_path``.
+    """
     start_dt = _coerce_iso_date(start_date, field_name="start_date")
     end_dt = _coerce_iso_date(end_date, field_name="end_date")
     if start_dt > end_dt:
@@ -260,13 +415,22 @@ def fetch_openfema_disasters(
     page_sz = int(page_size)
     max_pg = int(max_pages)
 
+    odata_filter = _build_odata_filter(start_dt, end_dt, declaration_types)
+    if raw_cache_path is not None and Path(raw_cache_path).exists() and not refresh:
+        cached_records = _load_raw_openfema_cache(
+            Path(raw_cache_path),
+            start_dt=start_dt,
+            end_dt=end_dt,
+            declaration_types=declaration_types,
+        )
+        return _normalize_openfema_records(cached_records)
+
     url = endpoint
     if url is None:
         manifest = load_manifest(manifest_path)
         entry = manifest.get("openfema_v2", {})
         url = str(entry.get("endpoint") or DEFAULT_OPENFEMA_ENDPOINT)
 
-    odata_filter = _build_odata_filter(start_dt, end_dt, declaration_types)
     all_records: list[dict[str, object]] = []
     skip = 0
 
@@ -298,6 +462,17 @@ def fetch_openfema_disasters(
                 f"OpenFEMA pagination exceeded max_pages={max_pg} (fetched {len(all_records)})."
             )
 
+    if raw_cache_path is not None:
+        _write_raw_openfema_cache(
+            Path(raw_cache_path),
+            all_records,
+            endpoint=url,
+            odata_filter=odata_filter,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            declaration_types=declaration_types,
+        )
+
     logger.info(
         f"Fetched {len(all_records):,} OpenFEMA declaration row(s) "
         f"for {start_dt.isoformat()}..{end_dt.isoformat()}."
@@ -311,6 +486,8 @@ def fetch_pre_election_disasters(
     days_before: int = DEFAULT_PRE_ELECTION_DAYS,
     declaration_types: Sequence[str] = ("DR",),
     out_path: Path | None = None,
+    raw_cache_path: Path | None = None,
+    refresh: bool = False,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
 ) -> pd.DataFrame:
@@ -321,6 +498,8 @@ def fetch_pre_election_disasters(
         end_date=end_dt,
         declaration_types=declaration_types,
         manifest_path=manifest_path,
+        raw_cache_path=raw_cache_path,
+        refresh=refresh,
         transport=transport,
     )
     if out_path is not None:
@@ -349,7 +528,7 @@ def _summarize_declarations(
         dstr = _synthesize_declaration_string(rec)
         if dstr:
             dstrs.add(dstr)
-        itype = clean_opt_str(rec.get("incident_type"))
+        itype = clean_opt_str_scalar(rec.get("incident_type"))
         if itype:
             itypes.add(itype)
         b_str = _opt_iso_date_str(rec.get("incident_begin_date"))
@@ -379,7 +558,13 @@ def join_openfema_to_eavs(
     """Join OpenFEMA v2 pre-election declarations onto `geo_bridge_df` via `county_fips_2020`.
 
     - Matches CT legacy county declarations (`09001`, `09005`, `09009`) onto CT town rows via
-      `geo_bridge.county_fips_2020` (NOT `county_fips_2022`).
+      `geo_bridge.county_fips_2020` (NOT `county_fips_2022`). Auto-attaches `county_fips_2020`
+      and `geo_resolution` via `eavs.geo_bridge.align_eavs_geo_bridge` if passed a raw EAVS
+      timeseries frame containing `(Year, State_Abbr, FIPSCode, Jurisdiction_Name)`.
+    - Strictly separates genuine `"Statewide"` `000` declarations (`has_statewide_declaration`,
+      `statewide_disaster_numbers`) from tribal/non-county `000` declarations
+      (`has_tribal_noncounty_declaration`, `tribal_noncounty_disaster_numbers`,
+      `tribal_noncounty_areas`).
     - Rolls up sub-state declarations for statewide EAVS rows (`AK` boroughs and
       `territory_statewide` territories `PR`, `VI`, `AS`, `GU`, `MP`) onto their statewide
       rows, emitting `fema_substate_declared_units_count` and `fema_ak_declared_boroughs_count`.
@@ -391,13 +576,19 @@ def join_openfema_to_eavs(
         raise ValueError(f"year must be an even integer, got bool {year!r}.")
     if days_before is not None and (isinstance(days_before, bool) or int(days_before) < 0):
         raise ValueError(f"days_before must be a non-negative integer, got {days_before!r}.")
-    if "county_fips_2020" not in geo_bridge_df.columns:
-        raise ValueError("geo_bridge_df must include 'county_fips_2020' for OpenFEMA joins.")
+
+    bridge = geo_bridge_df.copy()
+    if "county_fips_2020" not in bridge.columns:
+        if {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(bridge.columns):
+            bridge = align_eavs_geo_bridge(
+                bridge, None, bridge_cols=("county_fips_2020", "geo_resolution")
+            )
+        else:
+            raise ValueError("geo_bridge_df must include 'county_fips_2020' for OpenFEMA joins.")
 
     election_day = federal_general_election_day(int(year))
     win_start = election_day - timedelta(days=int(days_before)) if days_before is not None else None
 
-    bridge = geo_bridge_df.copy()
     if "Year" in bridge.columns:
         yr_num = pd.to_numeric(bridge["Year"], errors="coerce")
         bridge = bridge[yr_num == int(year)].copy()
@@ -425,11 +616,13 @@ def join_openfema_to_eavs(
     by_state_substate: dict[str, list[dict[str, object]]] = {}
     substate_fips_by_st: dict[str, set[str]] = {}
     statewide_by_st: dict[str, set[str]] = {}
+    tribal_by_st: dict[str, set[str]] = {}
+    tribal_areas_by_st: dict[str, set[str]] = {}
 
     for rec in fema.to_dict(orient="records"):
-        c2020 = clean_opt_str(rec.get("county_fips_2020"))
-        st_fips = clean_opt_str(rec.get("fips_state_code"))
-        st_abbr = clean_opt_str(rec.get("state_abbr"))
+        c2020 = clean_opt_str_scalar(rec.get("county_fips_2020"))
+        st_fips = clean_opt_str_scalar(rec.get("fips_state_code"))
+        st_abbr = clean_opt_str_scalar(rec.get("state_abbr"))
         if st_abbr:
             st_abbr = st_abbr.upper()
         if st_fips is None and c2020 and len(c2020) >= 2:
@@ -437,14 +630,35 @@ def join_openfema_to_eavs(
         elif st_fips is None and st_abbr:
             st_fips = STATE_ABBR_TO_FIPS.get(st_abbr)
 
+        area = clean_opt_str_scalar(rec.get("designated_area"))
         raw_sw = rec.get("is_statewide_declaration")
-        is_sw = (raw_sw is not None and not pd.isna(raw_sw) and bool(raw_sw)) or c2020 is None
+        raw_tribal = rec.get("is_tribal_noncounty_declaration")
+        is_sw = raw_sw is not None and not pd.isna(raw_sw) and bool(raw_sw)
+        is_tribal = raw_tribal is not None and not pd.isna(raw_tribal) and bool(raw_tribal)
+
+        # Classify unflagged null-county rows (e.g. legacy/synthetic inputs) by designated_area.
+        if not is_sw and not is_tribal and c2020 is None:
+            if area is not None and area.strip().lower() == "statewide":
+                is_sw = True
+            else:
+                is_tribal = True
+
         if is_sw:
             dstr = _synthesize_declaration_string(rec)
             if st_fips and dstr:
                 statewide_by_st.setdefault(st_fips, set()).add(dstr)
             continue
 
+        if is_tribal:
+            dstr = _synthesize_declaration_string(rec)
+            if st_fips:
+                if dstr:
+                    tribal_by_st.setdefault(st_fips, set()).add(dstr)
+                if area:
+                    tribal_areas_by_st.setdefault(st_fips, set()).add(area)
+            continue
+
+        assert c2020 is not None
         by_county.setdefault(c2020, []).append(rec)
         if st_fips:
             by_state_substate.setdefault(st_fips, []).append(rec)
@@ -462,6 +676,9 @@ def join_openfema_to_eavs(
     out_ak_cnt: list[int] = [0] * n_rows
     out_sw_flag: list[bool] = [False] * n_rows
     out_sw_dnums: list[str | None] = [None] * n_rows
+    out_tribal_flag: list[bool] = [False] * n_rows
+    out_tribal_dnums: list[str | None] = [None] * n_rows
+    out_tribal_areas: list[str | None] = [None] * n_rows
 
     states_col = (
         bridge["State_Abbr"].astype("string").str.strip().str.upper().tolist()
@@ -480,18 +697,25 @@ def join_openfema_to_eavs(
     for i, (st_abbr, c2020_val, gres_val) in enumerate(
         zip(states_col, c2020_col, geo_res_col, strict=True)
     ):
-        st_up = clean_opt_str(st_abbr)
-        c2020 = clean_opt_str(c2020_val)
-        geo_res = clean_opt_str(gres_val)
+        st_up = clean_opt_str_scalar(st_abbr)
+        c2020 = clean_opt_str_scalar(c2020_val)
+        geo_res = clean_opt_str_scalar(gres_val)
         st_fips = STATE_ABBR_TO_FIPS.get(st_up) if st_up else (c2020[:2] if c2020 else None)
 
         if st_fips and st_fips in statewide_by_st:
             out_sw_flag[i] = True
             out_sw_dnums[i] = "; ".join(sorted(statewide_by_st[st_fips]))
 
+        if st_fips and (st_fips in tribal_by_st or st_fips in tribal_areas_by_st):
+            out_tribal_flag[i] = True
+            t_dnums = tribal_by_st.get(st_fips, set())
+            t_areas = tribal_areas_by_st.get(st_fips, set())
+            out_tribal_dnums[i] = "; ".join(sorted(t_dnums)) if t_dnums else None
+            out_tribal_areas[i] = "; ".join(sorted(t_areas)) if t_areas else None
+
         is_ak = st_up == "AK" or st_fips == "02"
         is_territory_statewide = geo_res == "territory_statewide" or (
-            st_up in TERRITORY_STATEWIDE_ABBRS and c2020 is None
+            st_up in TERRITORY_ABBRS and c2020 is None
         )
 
         if is_ak or is_territory_statewide:
@@ -551,6 +775,15 @@ def join_openfema_to_eavs(
     out["statewide_disaster_numbers"] = pd.Series(
         out_sw_dnums, index=out.index, dtype=pd.ArrowDtype(pa.string())
     )
+    out["has_tribal_noncounty_declaration"] = pd.Series(
+        out_tribal_flag, index=out.index, dtype=pd.ArrowDtype(pa.bool_())
+    )
+    out["tribal_noncounty_disaster_numbers"] = pd.Series(
+        out_tribal_dnums, index=out.index, dtype=pd.ArrowDtype(pa.string())
+    )
+    out["tribal_noncounty_areas"] = pd.Series(
+        out_tribal_areas, index=out.index, dtype=pd.ArrowDtype(pa.string())
+    )
     return out
 
 
@@ -577,17 +810,34 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="FEMA declarationType values to fetch (default: DR).",
     )
     parser.add_argument(
+        "--raw-cache-path",
+        type=Path,
+        default=None,
+        help=(
+            "Optional raw JSON capture path "
+            "(defaults to data/raw/census_context/openfema/openfema_{year}_d{days_before}.json)."
+        ),
+    )
+    parser.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Force live OpenFEMA re-fetch even when raw JSON cache already exists.",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=OPENFEMA_PARQUET_PATH,
         help="Output OpenFEMA Parquet path.",
     )
     args = parser.parse_args(argv)
+    raw_cache = args.raw_cache_path or default_openfema_raw_path(args.year, args.days_before)
     fetch_pre_election_disasters(
         year=args.year,
         days_before=args.days_before,
         declaration_types=args.declaration_types,
         out_path=args.out,
+        raw_cache_path=raw_cache,
+        refresh=args.refresh,
     )
 
 

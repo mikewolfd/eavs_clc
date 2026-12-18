@@ -9,23 +9,20 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 from urllib.parse import parse_qs, urlparse
 import zipfile
 
 from census_context import (
-    CD119_METHODOLOGY_NOTE,
-    GEOCORR_WEIGHT_BASIS,
     MANIFEST_PATH,
     MI_SEC203_MCD_TO_COUNTY,
     SEC203_COVERAGE_LEVELS,
-    allocate_county_metrics_to_cd119,
     build_county_cvap_5yr,
-    build_geocorr_cd119_url,
     build_sec203_table,
+    default_openfema_raw_path,
     download_acs5_b29001,
     download_sec203_zip,
-    extract_geocorr_csv_url,
-    fetch_geocorr_cd119,
     fetch_openfema_disasters,
     fetch_pre_election_disasters,
     join_county_cvap_to_eavs,
@@ -33,11 +30,10 @@ from census_context import (
     join_sec203_to_eavs,
     load_manifest,
     parse_acs5_county_b29001,
-    parse_geocorr_cd119_csv,
     parse_sec203_zip,
     pre_election_window,
-    state_to_geocorr_code,
 )
+from census_context.__main__ import main as census_context_main
 import httpx
 from loguru import logger
 import numpy as np
@@ -156,8 +152,8 @@ def test_pinned_manifest_integrity_and_zero_api_key_urls() -> None:
         "acs5_b29001_2023",
         "vra_sec203_2021",
         "openfema_v2",
-        "geocorr_2022_cd119",
     }.issubset(manifest.keys())
+    assert "geocorr_2022_cd119" not in manifest
 
     hex64 = re.compile(r"^[0-9a-f]{64}$")
     acs24 = manifest["acs5_b29001_2024"]
@@ -181,10 +177,6 @@ def test_pinned_manifest_integrity_and_zero_api_key_urls() -> None:
     fema = manifest["openfema_v2"]
     assert fema["county_fips_vintage"] == "county_fips_2020"
     assert str(fema["endpoint"]).startswith("https://www.fema.gov/api/open/v2/")
-
-    gc = manifest["geocorr_2022_cd119"]
-    assert gc["weight_basis"] == "pop20"
-    assert gc["program"] == "apps.geocorr2022.sas"
 
 
 def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path: Path) -> None:
@@ -425,15 +417,29 @@ def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path
     assert not bool(mo["county_rate_exceeds_one_flag"])
     assert not bool(mo["is_partial_county_reporting"])
 
-    # WI 2024 municipality rollup is partial, whereas WI 2008 whole-county row is NOT partial!
-    assert bool(joined.loc[(2024, "55079"), "is_partial_wi_county"])
-    assert not bool(joined.loc[(2008, "55109"), "is_partial_wi_county"])
+    # WI 2024 municipality rollup is partial & suppresses rates with explicit reason,
+    # whereas WI 2008 whole-county row is NOT partial and retains unmasked rates!
+    wi24 = joined.loc[(2024, "55079")]
+    assert bool(wi24["is_partial_wi_county"])
+    assert wi24["county_rate_suppressed_reason"] == "partial_wi_county_mcd_exclusion"
+    assert pd.isna(wi24["county_registration_rate"])
+    assert pd.isna(wi24["county_active_registration_rate"])
+    assert pd.isna(wi24["county_turnout_rate_cvap"])
+    assert not bool(wi24["county_rate_exceeds_one_flag"])
+    assert float(wi24["regist_tot"]) == pytest.approx(325_000.0)
+
+    wi08 = joined.loc[(2008, "55109")]
+    assert not bool(wi08["is_partial_wi_county"])
+    assert pd.isna(wi08["county_rate_suppressed_reason"])
+    assert float(wi08["county_registration_rate"]) == pytest.approx(56_000 / 70_000)
+    assert float(wi08["county_turnout_rate_cvap"]) == pytest.approx(42_000 / 70_000)
 
     # Empty filtered year preserves canonical Arrow dtypes & rejects bool year.
     empty_joined = join_county_cvap_to_eavs(cvap_df, ts_df, geo_bridge, year=2016)
     assert empty_joined.empty
     assert empty_joined["Year"].dtype == pd.ArrowDtype(pa.int64())
     assert empty_joined["is_partial_wi_county"].dtype == pd.ArrowDtype(pa.bool_())
+    assert empty_joined["county_rate_suppressed_reason"].dtype == pd.ArrowDtype(pa.string())
     assert empty_joined["cvap_high_moe_flag"].dtype == pd.ArrowDtype(pa.bool_())
     assert empty_joined["county_rate_exceeds_one_flag"].dtype == pd.ArrowDtype(pa.bool_())
     assert empty_joined["is_partial_county_reporting"].dtype == pd.ArrowDtype(pa.bool_())
@@ -549,6 +555,82 @@ def test_county_cvap_qa_flags_high_moe_exceeds_one_and_partial_reporting() -> No
     assert float(al_actv["county_registration_rate"]) == pytest.approx(0.95)
     assert float(al_actv["county_active_registration_rate"]) == pytest.approx(1.05)
     assert bool(al_actv["county_rate_exceeds_one_flag"])
+
+
+def test_county_cvap_masks_wi_mcd_and_vt_errata_and_ignores_zero_reported_metrics() -> None:
+    """R1-1 MAJOR #3 & R1-3 WARNING #9: mask WI/VT shifted rates & fix 0%-reported partial flag."""
+    cvap_df = pd.DataFrame(
+        {
+            "county_fips_2022": ["50003", "55079", "17031"],
+            "cvap_5yr_est": [10_000, 100_000, 3_600_000],
+            "cvap_5yr_moe": [200, 1_000, 9_000],
+            "cvap_5yr_vintage": ["2020-2024"] * 3,
+            "race_schema_vintage": ["spd15_1997"] * 3,
+            "cvap_rounding_grid": [1] * 3,
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            # VT 2024 (shifted erratum) & VT 2022 (clean cycle), WI 2024 MCD (suppressed),
+            # IL 2014 Cook County (2/2 reg reported, 0/2 turnout reported -> NOT partial!).
+            "Year": [2024, 2022, 2024, 2014, 2014],
+            "State_Abbr": ["VT", "VT", "WI", "IL", "IL"],
+            "FIPSCode": [
+                "5000362875",  # Sandgate VT (Bennington County 50003) in 2024 shifted cycle
+                "5000362875",  # Sandgate VT in 2022 clean cycle
+                "53000",  # Milwaukee WI MCD in 2024
+                "1714000000",  # Chicago City IL in 2014 (turnout missing)
+                "1703100000",  # Cook County IL in 2014 (turnout missing)
+            ],
+            "Jurisdiction_Name": [
+                "SANDGATE",
+                "SANDGATE",
+                "CITY OF MILWAUKEE - MILWAUKEE COUNTY",
+                "CHICAGO CITY",
+                "COOK COUNTY",
+            ],
+            "regist_tot": [12_000, 9_000, 120_000, 1_500_000, 1_380_000],
+            "regist_actv": [11_000, 8_500, 110_000, 1_200_000, 1_140_000],
+            "turnout_tot": [11_500, 6_000, 115_000, np.nan, np.nan],
+        }
+    )
+    bridge = build_geo_bridge(ts_df, out_path=None)
+    joined = join_county_cvap_to_eavs(cvap_df, ts_df, bridge, year=(2014, 2022, 2024)).set_index(
+        ["Year", "county_fips_2022"]
+    )
+
+    # VT 2024 is affected by VT_S_TOWN_FIPS_SHIFT -> all 3 rates masked, exceeds_one_flag False!
+    vt24 = joined.loc[(2024, "50003")]
+    assert vt24["county_rate_suppressed_reason"] == "upstream_errata:VT_S_TOWN_FIPS_SHIFT"
+    assert pd.isna(vt24["county_registration_rate"])
+    assert pd.isna(vt24["county_active_registration_rate"])
+    assert pd.isna(vt24["county_turnout_rate_cvap"])
+    assert not bool(vt24["county_rate_exceeds_one_flag"])
+    assert float(vt24["regist_tot"]) == pytest.approx(12_000.0)
+
+    # VT 2022 is NOT in VT_S_TOWN_FIPS_SHIFT years (2014;2016;2020;2024) -> rates intact!
+    vt22 = joined.loc[(2022, "50003")]
+    assert pd.isna(vt22["county_rate_suppressed_reason"])
+    assert float(vt22["county_registration_rate"]) == pytest.approx(0.90)
+    assert float(vt22["county_turnout_rate_cvap"]) == pytest.approx(0.60)
+
+    # WI 2024 MCD-cycle county has raw rate > 1.0 but is masked -> exceeds_one_flag False!
+    wi24 = joined.loc[(2024, "55079")]
+    assert wi24["county_rate_suppressed_reason"] == "partial_wi_county_mcd_exclusion"
+    assert pd.isna(wi24["county_registration_rate"])
+    assert pd.isna(wi24["county_active_registration_rate"])
+    assert pd.isna(wi24["county_turnout_rate_cvap"])
+    assert not bool(wi24["county_rate_exceeds_one_flag"])
+
+    # IL 2014 Cook County: 2/2 reg reported, 0/2 turnout reported (already NA) -> NOT partial!
+    il14 = joined.loc[(2014, "17031")]
+    assert int(il14["eavs_jurisdictions_in_county"]) == 2
+    assert int(il14["regist_tot_reporting_jurisdictions"]) == 2
+    assert int(il14["regist_actv_reporting_jurisdictions"]) == 2
+    assert int(il14["turnout_tot_reporting_jurisdictions"]) == 0
+    assert pd.isna(il14["county_turnout_rate_cvap"])
+    assert float(il14["county_registration_rate"]) == pytest.approx(0.80)
+    assert not bool(il14["is_partial_county_reporting"])
 
 
 def test_sec203_latin1_parse_download_and_3tier_eavs_join(tmp_path: Path) -> None:
@@ -766,6 +848,17 @@ def test_sec203_blocks_place_as_mcd_collision_handles_float_flag_cov_and_warns_u
     assert not bool(joined.loc["AUTAUGA COUNTY", "sec203_covered"])
     assert any("did not match any EAVS row" in msg for msg in warnings)
 
+    # R1-3 Finding 14: single-state AL slice must NOT warn about unrelated states' MCDs.
+    al_only = ts_df[ts_df["State_Abbr"] == "AL"].copy()
+    al_bridge = build_geo_bridge(al_only, out_path=None)
+    al_warnings: list[str] = []
+    sink_id2 = logger.add(al_warnings.append, level="WARNING")
+    try:
+        join_sec203_to_eavs(sec_float, al_only, al_bridge)
+    finally:
+        logger.remove(sink_id2)
+    assert not any("did not match any EAVS row" in msg for msg in al_warnings)
+
 
 def test_sec203_maps_renumbered_ma_city_charter_10digit_mcds() -> None:
     """Real EAVS 10-digit codes for Randolph/Southbridge MA alias to updated Census MCDs."""
@@ -975,18 +1068,32 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
             "designatedArea": "St. Croix (Island)",
         },
         {
-            "id": "rec-mt-sw",
+            "id": "rec-mt-tribal",
             "disasterNumber": 4847,
             "femaDeclarationString": "DR-4847-MT",
             "state": "MT",
             "fipsStateCode": "30",
-            "fipsCountyCode": "000",  # Statewide / tribal reservation non-county
+            "fipsCountyCode": "000",  # Tribal reservation non-county (NOT statewide!)
             "declarationType": "DR",
             "incidentType": "Severe Storm",
             "incidentBeginDate": "2024-09-10T00:00:00.000Z",
             "incidentEndDate": "2024-09-11T00:00:00.000Z",
             "declarationDate": "2024-10-15T00:00:00.000Z",
             "designatedArea": "Crow Indian Reservation",
+        },
+        {
+            "id": "rec-wa-sw",
+            "disasterNumber": 4900,
+            "femaDeclarationString": "DR-4900-WA",
+            "state": "WA",
+            "fipsStateCode": "53",
+            "fipsCountyCode": "000",  # Genuine Statewide declaration
+            "declarationType": "DR",
+            "incidentType": "Severe Storm",
+            "incidentBeginDate": "2024-10-01T00:00:00.000Z",
+            "incidentEndDate": "2024-10-03T00:00:00.000Z",
+            "declarationDate": "2024-10-20T00:00:00.000Z",
+            "designatedArea": "Statewide",
         },
     ]
 
@@ -1012,25 +1119,31 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
         start_date=datetime(2024, 8, 1, 12, 0, 0),
         end_date=end_tz,
         declaration_types=("DR",),
-        page_size=3,
+        page_size=4,
         transport=httpx.MockTransport(handler),
     )
 
-    assert seen_skips == [0, 3, 6]
+    assert seen_skips == [0, 4, 8]
     assert set(seen_orderbys) == {"id asc"}
     assert "incidentBeginDate lt '2024-11-06T00:00:00.000Z'" in seen_filters[0]
-    assert len(fema_df) == 8
+    assert len(fema_df) == 9
 
-    # Statewide/tribal fipsCountyCode=='000' -> is_statewide_declaration=True, county_fips_2020=NA.
+    # R1-1 MAJOR #5: MT tribal 000 row is tribal/non-county (NOT statewide); WA "Statewide" IS!
     mt_row = fema_df[fema_df["state_abbr"] == "MT"].iloc[0]
-    assert bool(mt_row["is_statewide_declaration"])
+    assert not bool(mt_row["is_statewide_declaration"])
+    assert bool(mt_row["is_tribal_noncounty_declaration"])
     assert pd.isna(mt_row["county_fips_2020"])
+
+    wa_row = fema_df[fema_df["state_abbr"] == "WA"].iloc[0]
+    assert bool(wa_row["is_statewide_declaration"])
+    assert not bool(wa_row["is_tribal_noncounty_declaration"])
+    assert pd.isna(wa_row["county_fips_2020"])
 
     # Join onto EAVS geo bridge: CT town uses county_fips_2020="09001", AK + PR + VI roll up!
     ts_df = pd.DataFrame(
         {
-            "Year": [2024] * 7,
-            "State_Abbr": ["CT", "CT", "NC", "AK", "PR", "VI", "MT"],
+            "Year": [2024] * 8,
+            "State_Abbr": ["CT", "CT", "NC", "AK", "PR", "VI", "MT", "WA"],
             "FIPSCode": [
                 "0900108070",
                 "0900337070",
@@ -1039,6 +1152,7 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
                 None,
                 None,
                 "3011100000",
+                "5303300000",
             ],
             "Jurisdiction_Name": [
                 "BRIDGEPORT TOWN",
@@ -1048,6 +1162,7 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
                 "PUERTO RICO",
                 "U.S. VIRGIN ISLANDS",
                 "YELLOWSTONE COUNTY",
+                "KING COUNTY",
             ],
         }
     )
@@ -1064,6 +1179,7 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
             "fips_county_code": pd.Series(["003", "003"], dtype=pd.ArrowDtype(pa.string())),
             "county_fips_2020": pd.Series(["09003", "09003"], dtype=pd.ArrowDtype(pa.string())),
             "is_statewide_declaration": [False, np.nan],  # NaN must NOT evaluate truthy!
+            "is_tribal_noncounty_declaration": [False, np.nan],
             "declaration_type": pd.Series(["DR", "EM"], dtype=pd.ArrowDtype(pa.string())),
             "incident_type": pd.Series(["Flood", "Severe Storm"], dtype=pd.ArrowDtype(pa.string())),
             "incident_begin_date": pd.Series(
@@ -1130,11 +1246,23 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
     assert int(vi["fema_substate_declared_units_count"]) == 1
     assert int(vi["fema_ak_declared_boroughs_count"]) == 0
 
-    # Montana county NOT falsely flagged as county-designated by fipsCountyCode=='000'.
+    # Montana tribal 000 declaration surfaces under tribal_noncounty, NEVER has_statewide!
     mt = joined_dr.loc["YELLOWSTONE COUNTY"]
     assert not bool(mt["has_pre_election_dr"])
-    assert bool(mt["has_statewide_declaration"])
-    assert mt["statewide_disaster_numbers"] == "DR-4847-MT"
+    assert not bool(mt["has_statewide_declaration"])
+    assert pd.isna(mt["statewide_disaster_numbers"])
+    assert bool(mt["has_tribal_noncounty_declaration"])
+    assert mt["tribal_noncounty_disaster_numbers"] == "DR-4847-MT"
+    assert mt["tribal_noncounty_areas"] == "Crow Indian Reservation"
+
+    # Genuine WA "Statewide" 000 declaration sets has_statewide_declaration=True (not tribal!).
+    wa = joined_dr.loc["KING COUNTY"]
+    assert not bool(wa["has_pre_election_dr"])
+    assert bool(wa["has_statewide_declaration"])
+    assert wa["statewide_disaster_numbers"] == "DR-4900-WA"
+    assert not bool(wa["has_tribal_noncounty_declaration"])
+    assert pd.isna(wa["tribal_noncounty_disaster_numbers"])
+    assert pd.isna(wa["tribal_noncounty_areas"])
 
     # Configurable pre-election window (days_before=60 excludes Aug 18 CT & Aug 13 PR/VI storms!).
     joined_60 = join_openfema_to_eavs(fema_plus, geo_bridge, year=2024, days_before=60).set_index(
@@ -1160,133 +1288,235 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
     assert "lt '2024-11-06T00:00:00.000Z'" in win_filters[0]
 
 
-def test_geocorr_cd119_url_parsing_fetch_and_duncan_davis_delegation() -> None:
-    assert state_to_geocorr_code("PA") == "Pa42"
-    assert state_to_geocorr_code("42") == "Pa42"
-    assert state_to_geocorr_code("Pa42") == "Pa42"
-    assert state_to_geocorr_code("CT") == "Ct09"
-    assert state_to_geocorr_code("PR") == "Pr72"
+def test_openfema_raw_json_capture_reuse_refresh_and_tamper_guards(tmp_path: Path) -> None:
+    """R1-4 BLOCKER #3: OpenFEMA raw JSON capture persists atomically, reuses, and fails closed."""
+    sample = [
+        {
+            "id": "rec-nc-1",
+            "disasterNumber": 4827,
+            "femaDeclarationString": "DR-4827-NC",
+            "state": "NC",
+            "fipsStateCode": "37",
+            "fipsCountyCode": "021",
+            "declarationType": "DR",
+            "incidentType": "Hurricane",
+            "incidentBeginDate": "2024-09-25T00:00:00.000Z",
+            "incidentEndDate": "2024-10-02T00:00:00.000Z",
+            "declarationDate": "2024-09-28T00:00:00.000Z",
+            "designatedArea": "Buncombe County",
+        }
+    ]
+    calls = 0
 
-    # P2-2: Territories outside the 52 Geocorr jurisdictions (AS/GU/MP/VI) fail closed.
-    for unsupported in ("AS", "GU", "MP", "VI", "60", "As60"):
-        with pytest.raises(ValueError, match="Unsupported"):
-            state_to_geocorr_code(unsupported)
+    def handler(_: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        return httpx.Response(200, json={"DisasterDeclarationsSummaries": sample})
 
-    url = build_geocorr_cd119_url("Pa42")
-    parsed = urlparse(url)
-    qs = parse_qs(parsed.query, keep_blank_values=True)
-    assert parsed.netloc == "mcdc.missouri.edu"
-    assert qs["_PROGRAM"] == ["apps.geocorr2022.sas"]
-    assert qs["_SERVICE"] == ["MCDC_long"]
-    assert qs["state"] == ["Pa42"]
-    assert qs["g1_"] == ["county"]
-    assert qs["g2_"] == ["cd119"]
-    assert qs["wtvar"] == ["pop20"]
-    assert qs["nozerob"] == ["1"]
-    assert qs["fileout"] == ["1"]
-    assert qs["filefmt"] == ["csv"]
-    assert qs["kiloms"] == ["0"]  # Mandatory SAS EDTPARMS parameter!
-    assert "latitude" in qs and "longitude" in qs
-    assert "cousub20" in CD119_METHODOLOGY_NOTE
-    assert "cousub23" in CD119_METHODOLOGY_NOTE
-
-    # Verify HTML CSV extraction handles trailing whitespace inside href, custom ports, and errors.
-    html_ok = (
-        '<html><body><a href="/temp/geocorr2022_12345.csv " target="_blank">csv</a></body></html>'
+    raw_cache = default_openfema_raw_path(2024, 95, raw_dir=tmp_path / "raw")
+    df1 = fetch_pre_election_disasters(
+        2024,
+        days_before=95,
+        raw_cache_path=raw_cache,
+        transport=httpx.MockTransport(handler),
     )
-    assert (
-        extract_geocorr_csv_url(html_ok, base_url="http://localhost:8443/cgi-bin/broker")
-        == "http://localhost:8443/temp/geocorr2022_12345.csv"
+    assert calls == 1
+    assert raw_cache.exists()
+    assert not list(raw_cache.parent.glob("*.tmp"))
+
+    payload = json.loads(raw_cache.read_text(encoding="utf-8"))
+    assert payload["metadata"]["record_count"] == 1
+    assert payload["metadata"]["start_date"] == "2024-08-02"
+    assert payload["metadata"]["end_date"] == "2024-11-05"
+    assert len(payload["metadata"]["records_sha256"]) == 64
+
+    # Second call reuses cached raw JSON with 0 HTTP hits.
+    df2 = fetch_pre_election_disasters(
+        2024,
+        days_before=95,
+        raw_cache_path=raw_cache,
+        transport=httpx.MockTransport(handler),
     )
-    with pytest.raises(ValueError, match="SAS error"):
-        extract_geocorr_csv_url("<html><H1>This request completed with errors.</H1></html>")
+    assert calls == 1
+    assert df2.equals(df1)
 
-    # Realistic Geocorr 2022 CSV (descriptive row 1, trailing spaces on afact, no stab col).
-    geocorr_csv = (
-        '"county","cd119","CountyName","pop20","afact"\n'
-        '"County code","Congressional district code (119th Congress)",'
-        '"County name","Total population (2020 Census)",'
-        '"county-to-cd119 allocation factor"\n'
-        '"42049","16","Erie PA",270876,1 \n'
-        '"42015","04","Bradford PA",59967,1 \n'
-        '"42091","04","Montgomery PA",624322,0.7288 \n'
-        '"42091","01","Montgomery PA",118298,0.1381 \n'
-        '"42091","05","Montgomery PA",113933,0.133 \n'
+    # refresh=True forces live re-fetch.
+    fetch_pre_election_disasters(
+        2024,
+        days_before=95,
+        raw_cache_path=raw_cache,
+        refresh=True,
+        transport=httpx.MockTransport(handler),
     )
+    assert calls == 2
 
-    def mock_geocorr(request: httpx.Request) -> httpx.Response:
-        if request.url.path == "/cgi-bin/broker":
-            return httpx.Response(200, text=html_ok, headers={"content-type": "text/html"})
-        if request.url.path == "/temp/geocorr2022_12345.csv":
-            return httpx.Response(200, text=geocorr_csv, headers={"content-type": "text/csv"})
-        return httpx.Response(404)
-
-    weights = fetch_geocorr_cd119("PA", transport=httpx.MockTransport(mock_geocorr))
-    assert len(weights) == 5
-    assert (weights["weight_basis"] == GEOCORR_WEIGHT_BASIS).all()
-    assert set(weights["cd119"].tolist()) == {"PA-01", "PA-04", "PA-05", "PA-16"}
-    assert weights["county_fips_2022"].tolist() == ["42015", "42049", "42091", "42091", "42091"]
-
-    # P2-2: SAS error banner appearing past 1024 bytes is still caught cleanly.
-    late_error_html = (" " * 1500) + "<H1>This request completed with errors.</H1>"
-    with pytest.raises(ValueError, match="SAS error"):
-        fetch_geocorr_cd119(
-            "PA",
-            transport=httpx.MockTransport(lambda _: httpx.Response(200, text=late_error_html)),
+    # Different window against existing cache fails closed unless refresh=True.
+    with pytest.raises(ValueError, match="query window mismatch"):
+        fetch_pre_election_disasters(
+            2024,
+            days_before=60,
+            raw_cache_path=raw_cache,
+            transport=httpx.MockTransport(handler),
         )
 
-    # Also verify direct parse_geocorr_cd119_csv with stab column & leading-zero CT region.
-    ct_csv = (
-        '"county","cd119","stab","pop20","afact"\n'
-        '"Connecticut planning region","CD119","State abbr","Pop 2020","afact"\n'
-        '"9110","1","CT",568226,0.582\n'
-    )
-    ct_w = parse_geocorr_cd119_csv(ct_csv)
-    assert ct_w.loc[0, "county_fips_2022"] == "09110"
-    assert ct_w.loc[0, "cd119"] == "CT-01"
-    assert ct_w.loc[0, "weight_basis"] == "pop20"
+    # Tampered raw JSON fails closed on checksum mismatch.
+    payload["records"][0]["designatedArea"] = "Tampered County"
+    raw_cache.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        fetch_pre_election_disasters(
+            2024,
+            days_before=95,
+            raw_cache_path=raw_cache,
+            transport=httpx.MockTransport(handler),
+        )
 
-    # Delegate to eavs.geo_bridge.allocate_split_district_with_bounds for Duncan-Davis bounds.
-    county_df = pd.DataFrame(
+
+def test_census_context_submodules_zero_runtime_warnings_and_cli_orchestration(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """R1-3 WARNING #10 & R1-2 P0 #1: zero runpy RuntimeWarnings + python -m census_context CLI."""
+    for mod in (
+        "census_context",
+        "census_context.cvap_county",
+        "census_context.sec203",
+        "census_context.openfema",
+    ):
+        res = subprocess.run(
+            [sys.executable, "-W", "error", "-m", mod, "--help"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert res.returncode == 0, f"{mod} --help emitted warning/error: {res.stderr}"
+
+    # End-to-end mocked CLI run of `python -m census_context` writing all external + enriched files.
+    dat_bytes = _make_acs5_b29001_dat()
+    sec_bytes = _make_sec203_zip_bytes()
+    mock_manifest = {
+        "acs5_b29001_2024": {
+            "vintage": "2020-2024",
+            "acs_end_year": 2024,
+            "url": "https://example.test/acs5/acsdt5y2024-b29001.dat",
+            "sha256sum": _sha256(dat_bytes),
+            "cvap_rounding_grid": 1,
+        },
+        "vra_sec203_2021": {
+            "determination_year": 2021,
+            "url": "https://example.test/sec203/Sec203_PUF_2021_12_01.zip",
+            "member_csv": "sect203_Determined_Areas_Only.csv",
+            "encoding": "latin-1",
+            "sha256sum": _sha256(sec_bytes),
+        },
+        "openfema_v2": {
+            "endpoint": "https://example.test/openfema/DisasterDeclarationsSummaries",
+            "county_fips_vintage": "county_fips_2020",
+        },
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(mock_manifest), encoding="utf-8")
+
+    fema_records = [
         {
-            "Year": [2024, 2024, 2024],
-            "State_Abbr": ["PA", "PA", "PA"],
-            "county_fips_2022": ["42049", "42015", "42091"],
-            "numerator": [552, 200, 1601],
-            "denominator": [50_000, 20_000, 172_884],
+            "id": "rec-ct-1",
+            "disasterNumber": 4820,
+            "femaDeclarationString": "DR-4820-CT",
+            "state": "CT",
+            "fipsStateCode": "09",
+            "fipsCountyCode": "001",
+            "declarationType": "DR",
+            "incidentType": "Severe Storm",
+            "incidentBeginDate": "2024-08-18T00:00:00.000Z",
+            "incidentEndDate": "2024-08-19T00:00:00.000Z",
+            "declarationDate": "2024-09-20T00:00:00.000Z",
+            "designatedArea": "Fairfield County",
+        },
+        {
+            "id": "rec-mt-tribal",
+            "disasterNumber": 4847,
+            "femaDeclarationString": "DR-4847-MT",
+            "state": "MT",
+            "fipsStateCode": "30",
+            "fipsCountyCode": "000",
+            "declarationType": "DR",
+            "incidentType": "Severe Storm",
+            "incidentBeginDate": "2024-08-06T00:00:00.000Z",
+            "incidentEndDate": "2024-08-07T00:00:00.000Z",
+            "declarationDate": "2024-10-15T00:00:00.000Z",
+            "designatedArea": "Crow Indian Reservation",
+        },
+    ]
+
+    def mock_http(request: httpx.Request) -> httpx.Response:
+        path_str = request.url.path
+        if path_str.endswith(".dat"):
+            return httpx.Response(200, content=dat_bytes)
+        if path_str.endswith(".zip"):
+            return httpx.Response(200, content=sec_bytes)
+        return httpx.Response(200, json={"DisasterDeclarationsSummaries": fema_records})
+
+    mock_transport = httpx.MockTransport(mock_http)
+    real_build_http_client = httpx.Client
+
+    def fake_build_http_client(*, transport: httpx.BaseTransport | None = None) -> httpx.Client:
+        return real_build_http_client(transport=transport or mock_transport)
+
+    monkeypatch.setattr("census_context.config.build_http_client", fake_build_http_client)
+    monkeypatch.setattr("census_context.openfema.build_http_client", fake_build_http_client)
+
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["CT", "IL"],
+            "FIPSCode": ["0900108070", "1703100000"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN", "COOK COUNTY"],
+            "regist_tot": [80_000, 1_500_000],
+            "regist_actv": [70_000, 1_200_000],
+            "turnout_tot": [45_000, 1_100_000],
         }
     )
-    allocated = allocate_county_metrics_to_cd119(county_df, weights).set_index("cd119")
-    assert (allocated["weight_basis"] == "pop20").all()
+    ts_path = tmp_path / "timeseries.parquet"
+    ts_df.to_parquet(ts_path, index=False)
+    bridge_path = tmp_path / "eavs_geo_bridge.parquet"
+    build_geo_bridge(ts_df, out_path=bridge_path)
 
-    # Whole-county district PA-16: exact 0 bound width, whole_county_denominator_share == 1.0.
-    pa16 = allocated.loc["PA-16"]
-    assert pa16["dd_bound_width"] == pytest.approx(0.0)
-    assert pa16["whole_county_denominator_share"] == pytest.approx(1.0)
-    assert not bool(pa16["has_missing_county"])
-    assert not bool(pa16["has_invalid_binomial_county"])
+    raw_dir = tmp_path / "raw"
+    ext_dir = tmp_path / "external"
+    out_dir = tmp_path / "enriched" / "census_context"
+    census_context_main(
+        [
+            "--year",
+            "2024",
+            "--days-before",
+            "95",
+            "--timeseries-parquet",
+            str(ts_path),
+            "--geo-bridge-parquet",
+            str(bridge_path),
+            "--raw-dir",
+            str(raw_dir),
+            "--external-dir",
+            str(ext_dir),
+            "--out-dir",
+            str(out_dir),
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
 
-    # Mixed whole + split PA-04: valid Duncan-Davis ordering 0 <= LB <= point <= UB <= 1.
-    pa04 = allocated.loc["PA-04"]
-    expected_denom = 20_000 + 0.7288 * 172_884
-    assert pa04["allocated_denominator"] == pytest.approx(expected_denom)
-    assert pa04["dd_rate_lb"] <= pa04["point_rate"] <= pa04["dd_rate_ub"]
-    assert pa04["dd_bound_width"] > 0.0
-    assert pa04["whole_county_denominator_share"] == pytest.approx(20_000 / expected_denom)
-    assert int(pa04["n_counties_reporting"]) == 2 and int(pa04["n_counties_missing"]) == 0
-
-    # Fail-closed check: drop split county 42091 -> PA-04 must fail closed with NaN rates/bounds!
-    partial_county_df = county_df[county_df["county_fips_2022"] != "42091"].copy()
-    alloc_partial = allocate_county_metrics_to_cd119(partial_county_df, weights).set_index("cd119")
-    pa04_miss = alloc_partial.loc["PA-04"]
-    assert bool(pa04_miss["has_missing_county"])
-    assert int(pa04_miss["n_counties_reporting"]) == 1
-    assert int(pa04_miss["n_counties_missing"]) == 1
-    assert pa04_miss["missing_county_weight_share"] == pytest.approx(0.7288 / (1.0 + 0.7288))
-    assert np.isnan(pa04_miss["point_rate"])
-    assert np.isnan(pa04_miss["dd_rate_lb"])
-    assert np.isnan(pa04_miss["dd_rate_ub"])
-    assert np.isnan(pa04_miss["whole_county_denominator_share"])
+    assert (ext_dir / "county_cvap_5yr.parquet").exists()
+    assert (ext_dir / "vra_sec203.parquet").exists()
+    assert (ext_dir / "openfema_disasters.parquet").exists()
+    assert (raw_dir / "openfema" / "openfema_2024_d95.json").exists()
+    cvap_out = pd.read_parquet(out_dir / "cvap_5yr_county_2024.parquet")
+    sec_out = pd.read_parquet(out_dir / "sec203_eavs_2024.parquet")
+    fema_out = pd.read_parquet(out_dir / "openfema_pre_election_2024.parquet")
+    assert len(cvap_out) == 2
+    assert len(sec_out) == 2 and bool(sec_out["sec203_covered"].all())
+    assert len(fema_out) == 2
+    assert not bool(fema_out["has_statewide_declaration"].any())
+    assert bool(
+        fema_out.set_index("Jurisdiction_Name").loc["BRIDGEPORT TOWN", "has_pre_election_dr"]
+    )
 
 
 def test_parsers_and_validation_guards_fail_closed(tmp_path: Path) -> None:
@@ -1338,17 +1568,10 @@ def test_parsers_and_validation_guards_fail_closed(tmp_path: Path) -> None:
             transport=httpx.MockTransport(lambda _: httpx.Response(200, json={"unexpected": []})),
         )
 
-    # Geocorr state code and afact range guards.
-    with pytest.raises(ValueError, match="Mismatched Geocorr state code"):
-        state_to_geocorr_code("Pa06")
-    bad_afact_csv = '"county","cd119","afact"\n"County code","CD119","afact"\n"42001","13",1.25\n'
-    with pytest.raises(ValueError, match=r"outside \[0, 1\]"):
-        parse_geocorr_cd119_csv(bad_afact_csv)
-
 
 @pytest.mark.network
-def test_live_substate_cvap_sec203_openfema_and_geocorr_against_real_eavs(tmp_path: Path) -> None:
-    """Opt-in network verification against live Census/OpenFEMA/Geocorr + real 2024 EAVS."""
+def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path) -> None:
+    """Opt-in network verification against live Census/OpenFEMA + real 2024 EAVS."""
     ts_path = _resolve_real_timeseries_path()
     if not ts_path.exists():
         pytest.skip(
@@ -1376,7 +1599,20 @@ def test_live_substate_cvap_sec203_openfema_and_geocorr_against_real_eavs(tmp_pa
     assert total_counties == 3042
     assert matched_counties == 3042
     assert (matched_counties / total_counties) >= 0.98
-    assert cvap_joined[cvap_joined["State_Abbr"] == "WI"]["is_partial_wi_county"].all()
+    wi_rows = cvap_joined[cvap_joined["State_Abbr"] == "WI"]
+    assert len(wi_rows) == 72
+    assert wi_rows["is_partial_wi_county"].all()
+    assert (wi_rows["county_rate_suppressed_reason"] == "partial_wi_county_mcd_exclusion").all()
+    assert wi_rows["county_registration_rate"].isna().all()
+    assert wi_rows["county_turnout_rate_cvap"].isna().all()
+    vt_rows = cvap_joined[cvap_joined["State_Abbr"] == "VT"]
+    assert len(vt_rows) == 14
+    assert (
+        vt_rows["county_rate_suppressed_reason"] == "upstream_errata:VT_S_TOWN_FIPS_SHIFT"
+    ).all()
+    assert vt_rows["county_registration_rate"].isna().all()
+    assert vt_rows["county_turnout_rate_cvap"].isna().all()
+    assert not vt_rows["county_rate_exceeds_one_flag"].any()
     assert len(cvap_joined[cvap_joined["State_Abbr"] == "CT"]) == 9  # 9 CT Planning Regions!
 
     # 2. Live VRA §203 (2021 PUF) SHA-256 verified + 100% coverage mapping across all 3 tiers.
@@ -1430,9 +1666,14 @@ def test_live_substate_cvap_sec203_openfema_and_geocorr_against_real_eavs(tmp_pa
         start_date="2024-08-01",
         end_date="2024-11-05",
         declaration_types=("DR",),
+        raw_cache_path=tmp_path / "openfema_2024_live.json",
     )
     assert len(fema_df) > 400
+    assert not fema_df["is_statewide_declaration"].any()
+    assert fema_df["is_tribal_noncounty_declaration"].any()
     fema_joined = join_openfema_to_eavs(fema_df, bridge24, year=2024)
+    assert int(fema_joined["has_statewide_declaration"].sum()) == 0
+    assert int(fema_joined["has_tribal_noncounty_declaration"].sum()) > 0
     # CT DR-4820-CT covers legacy 09001 (Fairfield), 09005 (Litchfield), 09009 (New Haven).
     ct_dr = fema_joined[(fema_joined["State_Abbr"] == "CT") & fema_joined["has_pre_election_dr"]]
     assert set(ct_dr["county_fips_2020"].unique().tolist()) == {"09001", "09005", "09009"}
@@ -1456,30 +1697,3 @@ def test_live_substate_cvap_sec203_openfema_and_geocorr_against_real_eavs(tmp_pa
     ak_fall = fema_fall_joined[fema_fall_joined["State_Abbr"] == "AK"].iloc[0]
     assert int(ak_fall["fema_ak_declared_boroughs_count"]) == 2
     assert int(ak_fall["fema_substate_declared_units_count"]) == 2
-
-    # 4. Live MCDC Geocorr 2022 PA CD119 fetch + Duncan-Davis bounds on real 2024 PA EAVS.
-    pa_weights = fetch_geocorr_cd119("PA")
-    assert (pa_weights["weight_basis"] == "pop20").all()
-    assert pa_weights["cd119"].nunique() == 17
-
-    pa_ts = ts24[ts24["State_Abbr"] == "PA"].copy()
-    pa_bridge = bridge24[bridge24["State_Abbr"] == "PA"].copy()
-    pa_merged = pa_ts.merge(
-        pa_bridge[["FIPSCode", "Jurisdiction_Name", "county_fips_2022"]],
-        on=["FIPSCode", "Jurisdiction_Name"],
-        how="left",
-    )
-    pa_merged["mail_rej_clean"] = pd.to_numeric(pa_merged["mail_rej_tot"], errors="coerce")
-    pa_merged["mail_den_clean"] = (
-        pd.to_numeric(pa_merged["mail_count"], errors="coerce") + pa_merged["mail_rej_clean"]
-    )
-    pa_cd = allocate_county_metrics_to_cd119(
-        pa_merged.rename(columns={"mail_rej_clean": "numerator", "mail_den_clean": "denominator"}),
-        pa_weights,
-    )
-    assert len(pa_cd) == 17
-    assert (pa_cd["weight_basis"] == "pop20").all()
-    assert not pa_cd["has_missing_county"].any()
-    assert not pa_cd["has_invalid_binomial_county"].any()
-    assert (pa_cd["dd_rate_lb"] <= pa_cd["point_rate"] + 1e-12).all()
-    assert (pa_cd["point_rate"] <= pa_cd["dd_rate_ub"] + 1e-12).all()

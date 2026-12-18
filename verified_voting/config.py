@@ -4,25 +4,22 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dotenv import load_dotenv
-
-# Load environment variables from .env file if present.
-load_dotenv()
-
-PROJ_ROOT: Path = Path(__file__).resolve().parents[1]
-
-DATA_DIR: Path = PROJ_ROOT / "data"
-RAW_DATA_DIR: Path = DATA_DIR / "raw"
-CLEANED_DATA_DIR: Path = DATA_DIR / "cleaned"
-ENRICHED_DATA_DIR: Path = DATA_DIR / "enriched"
+from eavs.config import (
+    CLEANED_DATA_DIR as CLEANED_DATA_DIR,
+)
+from eavs.config import (
+    DATA_DIR as DATA_DIR,
+)
+from eavs.config import (
+    ENRICHED_DATA_DIR as ENRICHED_DATA_DIR,
+)
+from eavs.config import (
+    PROJ_ROOT as PROJ_ROOT,
+)
+from eavs.config import (
+    RAW_DATA_DIR as RAW_DATA_DIR,
+)
+from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
 
 VV_RAW_DIR: Path = RAW_DATA_DIR / "verified_voting"
 VV_CLEANED_DIR: Path = CLEANED_DATA_DIR
-
-PARQUET_KWARGS: dict[str, object] = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
-}

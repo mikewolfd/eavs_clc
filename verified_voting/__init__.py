@@ -1,4 +1,4 @@
-"""Opt-in Verified Voting Verifier equipment, vendor, and DRE cross-audit connector."""
+"""Opt-in Verified Voting Verifier equipment and paperless DRE cross-audit connector."""
 
 from __future__ import annotations
 
@@ -7,14 +7,12 @@ from typing import Any
 
 _EXPORTS: dict[str, tuple[str, str | None]] = {
     "config": ("verified_voting.config", None),
-    "DRE_AGREEMENT_STATUSES": ("verified_voting.clean", "DRE_AGREEMENT_STATUSES"),
-    "audit_paperless_dre": ("verified_voting.clean", "audit_paperless_dre"),
-    "audit_vendor_missingness": ("verified_voting.clean", "audit_vendor_missingness"),
+    "DRE_AGREEMENT_STATUSES": ("verified_voting.audit", "DRE_AGREEMENT_STATUSES"),
+    "audit_paperless_dre": ("verified_voting.audit", "audit_paperless_dre"),
     "clean_verifier_zip": ("verified_voting.clean", "clean_verifier_zip"),
     "join_verifier_to_eavs": ("verified_voting.clean", "join_verifier_to_eavs"),
     "normalize_verifier_fips10": ("verified_voting.clean", "normalize_verifier_fips10"),
     "MANIFEST_PATH": ("verified_voting.download", "MANIFEST_PATH"),
-    "build_verifier_url": ("verified_voting.download", "build_verifier_url"),
     "download_verifier_snapshot": ("verified_voting.download", "download_verifier_snapshot"),
     "load_manifest": ("verified_voting.download", "load_manifest"),
     "validate_verifier_url": ("verified_voting.download", "validate_verifier_url"),

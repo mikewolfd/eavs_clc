@@ -1,75 +1,47 @@
-"""Opt-in zero-key substate Census CVAP, VRA §203, OpenFEMA v2, and Geocorr CD119 connectors."""
+"""Opt-in zero-key substate Census 5-yr CVAP, VRA §203, and OpenFEMA v2 connectors.
 
-from census_context.cd119 import (
-    CD119_METHODOLOGY_NOTE,
-    GEOCORR_WEIGHT_BASIS,
-    allocate_county_metrics_to_cd119,
-    build_geocorr_cd119_url,
-    extract_geocorr_csv_url,
-    fetch_geocorr_cd119,
-    parse_geocorr_cd119_csv,
-    state_to_geocorr_code,
-)
-from census_context.config import (
-    CD119_WEIGHTS_PARQUET_PATH,
-    CENSUS_CONTEXT_RAW_DIR,
-    COUNTY_CVAP_PARQUET_PATH,
-    MANIFEST_PATH,
-    OPENFEMA_PARQUET_PATH,
-    SEC203_PARQUET_PATH,
-    load_manifest,
-)
-from census_context.cvap_county import (
-    CVAP_5YR_METHODOLOGY_NOTE,
-    build_county_cvap_5yr,
-    download_acs5_b29001,
-    join_county_cvap_to_eavs,
-    parse_acs5_county_b29001,
-)
-from census_context.openfema import (
-    fetch_openfema_disasters,
-    fetch_pre_election_disasters,
-    join_openfema_to_eavs,
-    pre_election_window,
-)
-from census_context.sec203 import (
-    MI_SEC203_MCD_TO_COUNTY,
-    SEC203_COVERAGE_LEVELS,
-    build_sec203_table,
-    download_sec203_zip,
-    join_sec203_to_eavs,
-    parse_sec203_zip,
-)
+Note: County-to-CD119 congressional district allocation is intentionally deferred until
+vintage-matched block-level 18+ VAP weights and MCD crosswalks exist (county-level pop20
+splits fail closed on WI/CT/MA municipal boundaries and omit VAP demographic skew).
+"""
 
-__all__ = [
-    "CD119_METHODOLOGY_NOTE",
-    "CD119_WEIGHTS_PARQUET_PATH",
-    "CENSUS_CONTEXT_RAW_DIR",
-    "COUNTY_CVAP_PARQUET_PATH",
-    "CVAP_5YR_METHODOLOGY_NOTE",
-    "GEOCORR_WEIGHT_BASIS",
-    "MANIFEST_PATH",
-    "MI_SEC203_MCD_TO_COUNTY",
-    "OPENFEMA_PARQUET_PATH",
-    "SEC203_COVERAGE_LEVELS",
-    "SEC203_PARQUET_PATH",
-    "allocate_county_metrics_to_cd119",
-    "build_county_cvap_5yr",
-    "build_geocorr_cd119_url",
-    "build_sec203_table",
-    "download_acs5_b29001",
-    "download_sec203_zip",
-    "extract_geocorr_csv_url",
-    "fetch_geocorr_cd119",
-    "fetch_openfema_disasters",
-    "fetch_pre_election_disasters",
-    "join_county_cvap_to_eavs",
-    "join_openfema_to_eavs",
-    "join_sec203_to_eavs",
-    "load_manifest",
-    "parse_acs5_county_b29001",
-    "parse_geocorr_cd119_csv",
-    "parse_sec203_zip",
-    "pre_election_window",
-    "state_to_geocorr_code",
-]
+from __future__ import annotations
+
+import importlib
+from typing import Any
+
+_EXPORTS: dict[str, tuple[str, str | None]] = {
+    "config": ("census_context.config", None),
+    "CENSUS_CONTEXT_RAW_DIR": ("census_context.config", "CENSUS_CONTEXT_RAW_DIR"),
+    "COUNTY_CVAP_PARQUET_PATH": ("census_context.config", "COUNTY_CVAP_PARQUET_PATH"),
+    "MANIFEST_PATH": ("census_context.config", "MANIFEST_PATH"),
+    "OPENFEMA_PARQUET_PATH": ("census_context.config", "OPENFEMA_PARQUET_PATH"),
+    "SEC203_PARQUET_PATH": ("census_context.config", "SEC203_PARQUET_PATH"),
+    "load_manifest": ("census_context.config", "load_manifest"),
+    "CVAP_5YR_METHODOLOGY_NOTE": ("census_context.cvap_county", "CVAP_5YR_METHODOLOGY_NOTE"),
+    "build_county_cvap_5yr": ("census_context.cvap_county", "build_county_cvap_5yr"),
+    "download_acs5_b29001": ("census_context.cvap_county", "download_acs5_b29001"),
+    "join_county_cvap_to_eavs": ("census_context.cvap_county", "join_county_cvap_to_eavs"),
+    "parse_acs5_county_b29001": ("census_context.cvap_county", "parse_acs5_county_b29001"),
+    "default_openfema_raw_path": ("census_context.openfema", "default_openfema_raw_path"),
+    "fetch_openfema_disasters": ("census_context.openfema", "fetch_openfema_disasters"),
+    "fetch_pre_election_disasters": ("census_context.openfema", "fetch_pre_election_disasters"),
+    "join_openfema_to_eavs": ("census_context.openfema", "join_openfema_to_eavs"),
+    "pre_election_window": ("census_context.openfema", "pre_election_window"),
+    "MI_SEC203_MCD_TO_COUNTY": ("census_context.sec203", "MI_SEC203_MCD_TO_COUNTY"),
+    "SEC203_COVERAGE_LEVELS": ("census_context.sec203", "SEC203_COVERAGE_LEVELS"),
+    "build_sec203_table": ("census_context.sec203", "build_sec203_table"),
+    "download_sec203_zip": ("census_context.sec203", "download_sec203_zip"),
+    "join_sec203_to_eavs": ("census_context.sec203", "join_sec203_to_eavs"),
+    "parse_sec203_zip": ("census_context.sec203", "parse_sec203_zip"),
+}
+
+__all__ = sorted(_EXPORTS)
+
+
+def __getattr__(name: str) -> Any:
+    if name not in _EXPORTS:
+        raise AttributeError(f"module 'census_context' has no attribute {name!r}")
+    mod_name, attr_name = _EXPORTS[name]
+    mod = importlib.import_module(mod_name)
+    return mod if attr_name is None else getattr(mod, attr_name)

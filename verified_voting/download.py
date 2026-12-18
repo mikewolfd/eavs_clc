@@ -20,14 +20,12 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 import csv
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from hashlib import sha256
 import io
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 from typing import Any
 from urllib import parse
 import zipfile
@@ -36,7 +34,7 @@ import zlib
 import httpx
 from loguru import logger
 
-from eavs.download import build_http_client
+from eavs.download import build_http_client, stream_to_file_atomic
 from eavs.io import clean_opt_str_scalar, file_sha256, write_text_atomic
 from verified_voting.config import VV_RAW_DIR
 
@@ -152,14 +150,21 @@ def validate_verifier_url(url: str, *, year: int | None = None) -> str:
     return raw
 
 
-def compute_csv_body_sha256(raw_bytes: bytes) -> tuple[str, str]:
-    """Return ``(line_0_header, body_sha256)`` hashing lines ``1:`` normalized with ``\\n``."""
+def _split_and_hash_csv_body(raw_bytes: bytes) -> tuple[str, str, str]:
+    """Decode UTF-8 CSV once, returning ``(line_0_header, body_text, body_sha256)``."""
     text = raw_bytes.decode("utf-8-sig")
     lines = text.splitlines()
     if len(lines) < 2:
         raise ValueError("Verifier CSV member is missing metadata banner or header row.")
     header_line = lines[0].strip()
-    body_sha = sha256("\n".join(lines[1:]).encode("utf-8")).hexdigest()
+    body_text = "\n".join(lines[1:])
+    body_sha = sha256(body_text.encode("utf-8")).hexdigest()
+    return header_line, body_text, body_sha
+
+
+def compute_csv_body_sha256(raw_bytes: bytes) -> tuple[str, str]:
+    """Return ``(line_0_header, body_sha256)`` hashing lines ``1:`` normalized with ``\\n``."""
+    header_line, _body_text, body_sha = _split_and_hash_csv_body(raw_bytes)
     return header_line, body_sha
 
 
@@ -242,7 +247,7 @@ def verify_verifier_zip_structure(
                     "delete the file and re-run to re-download."
                 ) from exc
 
-            header_line, actual_body_sha = compute_csv_body_sha256(member_bytes)
+            header_line, body_text, actual_body_sha = _split_and_hash_csv_body(member_bytes)
             verify_snapshot_header_year(header_line, int(year), member_name=member_name)
 
             if expected_member_body_sha256 is not None:
@@ -255,9 +260,7 @@ def verify_verifier_zip_structure(
                         f"expected {expected_clean}, got {actual_body_sha}."
                     )
 
-            text = member_bytes.decode("utf-8-sig")
-            lines = text.splitlines()
-            reader = csv.reader(io.StringIO("\n".join(lines[1:])))
+            reader = csv.reader(io.StringIO(body_text))
             raw_cols = next(reader, None)
             if not raw_cols:
                 raise ValueError(f"Verifier CSV {member_name!r} is missing its header row.")
@@ -295,11 +298,51 @@ def verify_verifier_zip_structure(
     }
 
 
-def _verify_existing_receipt(dest: Path, *, year: int) -> None:
-    """Verify sibling capture receipt matches ``dest`` if present on disk."""
-    rpath = receipt_path_for(dest)
-    if not rpath.is_file():
+def _verify_receipt_member_hashes(
+    rpath: Path,
+    receipt: Mapping[str, Any],
+    actual_member_body_sha256: Mapping[str, str] | None,
+) -> None:
+    """Validate optional ``member_body_sha256`` mapping in a capture receipt fail-closed."""
+    if "member_body_sha256" not in receipt:
         return
+    recorded_members = receipt["member_body_sha256"]
+    if not isinstance(recorded_members, dict) or not recorded_members:
+        raise ValueError(
+            f"Malformed capture receipt {rpath}: 'member_body_sha256' must be a "
+            "non-empty JSON object."
+        )
+    for member_name, expected_member_sha in recorded_members.items():
+        if (
+            not isinstance(member_name, str)
+            or not member_name.strip()
+            or not isinstance(expected_member_sha, str)
+            or not expected_member_sha.strip()
+        ):
+            raise ValueError(
+                f"Malformed capture receipt {rpath}: invalid member_body_sha256 entry "
+                f"{member_name!r}: {expected_member_sha!r}."
+            )
+        if actual_member_body_sha256 is not None:
+            actual_member = actual_member_body_sha256.get(member_name)
+            exp_clean = expected_member_sha.strip().lower()
+            if actual_member is None or actual_member.lower() != exp_clean:
+                raise ValueError(
+                    f"Capture receipt {rpath} member_body_sha256 mismatch for {member_name!r}: "
+                    f"expected {exp_clean}, got {actual_member!r}."
+                )
+
+
+def _verify_existing_receipt(
+    dest: Path,
+    *,
+    year: int,
+    actual_member_body_sha256: Mapping[str, str] | None = None,
+) -> dict[str, Any] | None:
+    """Verify sibling capture receipt matches ``dest`` fail-closed if present on disk."""
+    rpath = receipt_path_for(dest)
+    if not rpath.exists():
+        return None
     try:
         receipt = json.loads(rpath.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
@@ -310,19 +353,31 @@ def _verify_existing_receipt(dest: Path, *, year: int) -> None:
         raise ValueError(f"Malformed capture receipt {rpath}: expected JSON object.")
 
     recorded_year = receipt.get("year")
-    if recorded_year is not None and int(recorded_year) != int(year):
+    if isinstance(recorded_year, bool) or not isinstance(recorded_year, int):
+        raise ValueError(
+            f"Malformed capture receipt {rpath}: 'year' must be an integer, got {recorded_year!r}."
+        )
+    if recorded_year != int(year):
         raise ValueError(
             f"Capture receipt {rpath} year mismatch: expected {year}, got {recorded_year}."
         )
-    expected_outer = str(receipt.get("outer_zip_sha256") or "").strip().lower()
-    if expected_outer:
-        actual_outer = file_sha256(dest).lower()
-        if actual_outer != expected_outer:
-            raise ValueError(
-                f"Existing file checksum mismatch against receipt {rpath} for {dest}: "
-                f"expected {expected_outer}, got {actual_outer}; "
-                "delete the file or pass refresh=True to re-download."
-            )
+
+    raw_outer = receipt.get("outer_zip_sha256")
+    if not isinstance(raw_outer, str) or not raw_outer.strip():
+        raise ValueError(
+            f"Malformed capture receipt {rpath}: missing non-empty 'outer_zip_sha256'."
+        )
+    expected_outer = raw_outer.strip().lower()
+    actual_outer = file_sha256(dest).lower()
+    if actual_outer != expected_outer:
+        raise ValueError(
+            f"Existing file checksum mismatch against receipt {rpath} for {dest}: "
+            f"expected {expected_outer}, got {actual_outer}; "
+            "delete the file or pass refresh=True to re-download."
+        )
+
+    _verify_receipt_member_hashes(rpath, receipt, actual_member_body_sha256)
+    return receipt
 
 
 def _write_capture_receipt(
@@ -339,7 +394,7 @@ def _write_capture_receipt(
     receipt = {
         "url": url,
         "year": int(year),
-        "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+        "captured_at_utc": datetime.now(UTC).isoformat(),
         "size_bytes": int(size_bytes),
         "outer_zip_sha256": outer_zip_sha256,
         "line0_headers": dict(sorted(line0_headers.items())),
@@ -358,18 +413,28 @@ def download_verifier_snapshot(
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
     refresh: bool = False,
+    offline: bool = False,
     expected_member_body_sha256: Mapping[str, str] | None = None,
 ) -> Path:
     """Download, structurally verify, and receipt-stamp a live-curated Verifier ZIP snapshot.
 
     - Reuses an existing cached ZIP with zero HTTP requests when ``refresh=False`` after
       validating ZIP structure, CSV schemas/FIPS rows, optional ``expected_member_body_sha256``,
-      and any sibling ``{dest}.sha256.json`` capture receipt.
-    - Streams fresh captures atomically via ``tempfile.NamedTemporaryFile`` + ``os.replace``
+      and any sibling ``{dest}.sha256.json`` capture receipt (atomically backfilling the
+      sibling receipt if absent).
+    - When ``offline=True`` (``--skip-downloads``), verifies cached ZIP structure and receipt
+      with zero HTTP traffic, raising ``FileNotFoundError`` if missing and ``ValueError`` if
+      combined with ``refresh=True``.
+    - Streams fresh captures atomically via :func:`eavs.download.stream_to_file_atomic`
       (cleaning up on ``BaseException``) and writes an atomic sibling receipt
       ``{dest}.sha256.json`` recording ``url``, ``year``, ``captured_at_utc``, ``size_bytes``,
       ``outer_zip_sha256``, ``line0_headers``, and ``member_body_sha256``.
     """
+    if offline and refresh:
+        raise ValueError(
+            "Cannot combine offline=True (--skip-downloads) with refresh=True (--refresh)."
+        )
+
     year_int = int(year)
     manifest = load_manifest(manifest_path)
     snapshots = manifest.get("snapshots")
@@ -397,62 +462,72 @@ def download_verifier_snapshot(
     label = f"Verified Voting Verifier {year_int}"
 
     if dest.exists() and not refresh:
-        _verify_existing_receipt(dest, year=year_int)
-        verify_verifier_zip_structure(
+        existing_receipt = _verify_existing_receipt(dest, year=year_int)
+        meta = verify_verifier_zip_structure(
             dest,
             year=year_int,
             required_members=required_members,
             expected_member_body_sha256=expected_member_body_sha256,
         )
+        if existing_receipt is None:
+            receipt_path = _write_capture_receipt(
+                dest,
+                url=url,
+                year=year_int,
+                size_bytes=dest.stat().st_size,
+                outer_zip_sha256=file_sha256(dest),
+                line0_headers=meta["line0_headers"],
+                member_body_sha256=meta["member_body_sha256"],
+            )
+            logger.info(
+                "Backfilled sibling capture receipt for structurally verified cached "
+                f"Verifier ZIP: {receipt_path}"
+            )
+        else:
+            _verify_receipt_member_hashes(
+                receipt_path_for(dest),
+                existing_receipt,
+                meta["member_body_sha256"],
+            )
         logger.info(f"Reusing structurally verified cached Verifier ZIP: {dest}")
         return dest
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    logger.info(f"Downloading {url} ({label}) to {dest}.")
-    try:
-        hasher = sha256()
-        size_bytes = 0
-        with build_http_client(transport=transport) as client:
-            with client.stream("GET", url) as resp:
-                resp.raise_for_status()
-                with tempfile.NamedTemporaryFile(
-                    dir=dest.parent,
-                    prefix=f".{dest.name}.",
-                    suffix=".tmp",
-                    delete=False,
-                ) as tmp_file:
-                    tmp_path = Path(tmp_file.name)
-                    for chunk in resp.iter_bytes():
-                        tmp_file.write(chunk)
-                        hasher.update(chunk)
-                        size_bytes += len(chunk)
-
-        if tmp_path is None:
-            raise RuntimeError(f"Failed to stage temporary ZIP capture for {dest}.")
-        outer_sha = hasher.hexdigest()
-        meta = verify_verifier_zip_structure(
-            tmp_path,
-            year=year_int,
-            required_members=required_members,
-            expected_member_body_sha256=expected_member_body_sha256,
+    if offline:
+        raise FileNotFoundError(
+            f"Offline mode (--skip-downloads): missing cached raw file {dest} ({label})."
         )
-        os.replace(tmp_path, dest)
-        tmp_path = None
-        receipt_path = _write_capture_receipt(
+
+    captured_meta: dict[str, Any] = {}
+
+    def _validate_tmp_zip(tmp_path: Path, _actual_sha256: str) -> None:
+        captured_meta.update(
+            verify_verifier_zip_structure(
+                tmp_path,
+                year=year_int,
+                required_members=required_members,
+                expected_member_body_sha256=expected_member_body_sha256,
+            )
+        )
+
+    with build_http_client(transport=transport) as client:
+        _, outer_sha = stream_to_file_atomic(
+            url,
             dest,
-            url=url,
-            year=year_int,
-            size_bytes=size_bytes,
-            outer_zip_sha256=outer_sha,
-            line0_headers=meta["line0_headers"],
-            member_body_sha256=meta["member_body_sha256"],
+            client=client,
+            label=label,
+            validator=_validate_tmp_zip,
         )
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
 
+    size_bytes = dest.stat().st_size
+    receipt_path = _write_capture_receipt(
+        dest,
+        url=url,
+        year=year_int,
+        size_bytes=size_bytes,
+        outer_zip_sha256=outer_sha,
+        line0_headers=captured_meta["line0_headers"],
+        member_body_sha256=captured_meta["member_body_sha256"],
+    )
     logger.success(
         f"Verified Voting {year_int} snapshot captured ({size_bytes:,} bytes, "
         f"sha256={outer_sha[:12]}…): {dest} (receipt: {receipt_path})"
@@ -481,11 +556,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Force a fresh capture from Verified Voting even if a cached ZIP exists.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached Verifier ZIP structure and receipt offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
     download_verifier_snapshot(
         year=args.year,
         raw_dir=args.raw_dir,
         refresh=args.refresh,
+        offline=args.skip_downloads,
     )
 
 

@@ -427,10 +427,22 @@ def join_medsl_to_eavs(
         State_Abbr=medsl_df["state_po"].astype("string").str.strip().str.upper(),
         medsl_join_fips=medsl_df["medsl_join_fips"].astype("string").str.strip(),
     )
-    m = m.loc[m["Year"].isin(year_set) & m["medsl_join_fips"].notna()].copy()
+    m = m.loc[
+        m["Year"].isin(year_set) & m["medsl_join_fips"].notna() & (m["medsl_join_fips"] != "")
+    ].copy()
     m["Year"] = m["Year"].astype("int64")
-    m_right = m.reindex(columns=[*join_keys, *_MEDSL_VALUE_COLS]).drop_duplicates(subset=join_keys)
-    joined = eavs_agg.merge(m_right.assign(_matched=1), on=join_keys, how="left")
+    if m.duplicated(subset=join_keys).any():
+        dups = m.loc[m.duplicated(subset=join_keys), join_keys].head(5).to_dict(orient="records")
+        raise ValueError(
+            f"medsl_df contains duplicate (Year, State_Abbr, medsl_join_fips) keys: {dups}"
+        )
+    m_right = m.reindex(columns=[*join_keys, *_MEDSL_VALUE_COLS])
+    joined = eavs_agg.merge(
+        m_right.assign(_matched=1),
+        on=join_keys,
+        how="left",
+        validate="many_to_one",
+    )
     joined["medsl_matched"] = joined.pop("_matched").notna().to_numpy(dtype=bool)
 
     turnout, pres_tot, margin, mail_rej, prov_rej = (

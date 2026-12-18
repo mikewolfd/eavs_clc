@@ -123,9 +123,7 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
             "verifier_has_paperless_dre",
             "verifier_has_standalone_paperless_dre",
             "verifier_has_hybrid_paperless_dre",
-            "has_vvpat_gap",
             "verifier_dre_models",
-            "verifier_primary_manufacturer",
         )
         if c in working.columns
     ]

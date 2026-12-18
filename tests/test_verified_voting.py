@@ -43,6 +43,7 @@ from verified_voting.clean import (
 from verified_voting.config import dre_audit_paths, verifier_parquet_path
 from verified_voting.download import (
     MANIFEST_PATH,
+    _verify_existing_receipt,
     compute_csv_body_sha256,
     download_verifier_snapshot,
     load_manifest,
@@ -1028,6 +1029,156 @@ def test_download_verifier_fail_closed_structure_optional_pin_and_interrupt(
     assert not list(raw_int.rglob("*.tmp"))
 
 
+def test_verifier_receipt_fail_closed_backfill_and_offline_mode(tmp_path: Path) -> None:
+    """R3-2 P2 #3, R3-3 Finding 4, R3-4 BLOCKER #1: receipt fail-closed, backfill, offline mode."""
+    valid_zip = _make_verifier_zip_bytes()
+    valid_sha = _sha256(valid_zip)
+    url = "https://example.test/api_sandbox.php?advanced&year=2024&download=csv"
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "dataset": "verified_voting_verifier",
+                "snapshots": {"2024": {"year": 2024, "url": url, "live_database": True}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # 1. offline=True + refresh=True fails closed immediately.
+    with pytest.raises(ValueError, match=r"Cannot combine offline=True.*refresh=True"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=tmp_path / "raw_conflict",
+            manifest_path=manifest,
+            refresh=True,
+            offline=True,
+        )
+
+    # 2. offline=True with missing cached ZIP fails closed with FileNotFoundError (zero HTTP).
+    called = False
+
+    def fail_if_called(_: httpx.Request) -> httpx.Response:
+        nonlocal called
+        called = True
+        return httpx.Response(500)
+
+    raw_missing = tmp_path / "raw_missing"
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=raw_missing,
+            manifest_path=manifest,
+            transport=httpx.MockTransport(fail_if_called),
+            offline=True,
+        )
+    assert not called
+    assert not raw_missing.exists()
+
+    # 3. Pre-existing structurally valid ZIP with NO sibling receipt automatically backfills
+    #    its atomic .sha256.json receipt in offline mode (and online cache reuse) with zero HTTP.
+    raw_backfill = tmp_path / "raw_backfill"
+    dest = raw_backfill / "2024" / "verifier_2024.zip"
+    dest.parent.mkdir(parents=True)
+    dest.write_bytes(valid_zip)
+    rpath = receipt_path_for(dest)
+    assert not rpath.exists()
+
+    verified_dest = download_verifier_snapshot(
+        year=2024,
+        raw_dir=raw_backfill,
+        manifest_path=manifest,
+        transport=httpx.MockTransport(fail_if_called),
+        offline=True,
+    )
+    assert verified_dest == dest
+    assert not called
+    assert rpath.is_file()
+    backfilled = json.loads(rpath.read_text(encoding="utf-8"))
+    assert backfilled["url"] == url
+    assert backfilled["year"] == 2024
+    assert backfilled["size_bytes"] == len(valid_zip)
+    assert backfilled["outer_zip_sha256"] == valid_sha
+    assert set(backfilled["member_body_sha256"]) == {
+        VERIFIER_MACHINES_MEMBER,
+        VERIFIER_JURISDICTIONS_MEMBER,
+    }
+
+    # Re-verifying offline against the now-present valid receipt succeeds with zero HTTP.
+    assert (
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=raw_backfill,
+            manifest_path=manifest,
+            transport=httpx.MockTransport(fail_if_called),
+            offline=True,
+        )
+        == dest
+    )
+    assert not called
+
+    # 4. _verify_existing_receipt fails closed on empty/null/bool/malformed/mismatched receipts.
+    bad_receipts: list[tuple[dict[str, object], str]] = [
+        ({}, "'year' must be an integer"),
+        ({"year": None, "outer_zip_sha256": ""}, "'year' must be an integer"),
+        ({"year": True, "outer_zip_sha256": valid_sha}, "'year' must be an integer"),
+        ({"year": "2024", "outer_zip_sha256": valid_sha}, "'year' must be an integer"),
+        ({"year": 2020, "outer_zip_sha256": valid_sha}, "year mismatch"),
+        ({"year": 2024}, "missing non-empty 'outer_zip_sha256'"),
+        ({"year": 2024, "outer_zip_sha256": ""}, "missing non-empty 'outer_zip_sha256'"),
+        ({"year": 2024, "outer_zip_sha256": "   "}, "missing non-empty 'outer_zip_sha256'"),
+        ({"year": 2024, "outer_zip_sha256": "deadbeef"}, "Existing file checksum mismatch"),
+        (
+            {"year": 2024, "outer_zip_sha256": valid_sha, "member_body_sha256": {}},
+            "non-empty JSON object",
+        ),
+        (
+            {
+                "year": 2024,
+                "outer_zip_sha256": valid_sha,
+                "member_body_sha256": {VERIFIER_MACHINES_MEMBER: ""},
+            },
+            "invalid member_body_sha256 entry",
+        ),
+    ]
+    for bad_payload, match in bad_receipts:
+        rpath.write_text(json.dumps(bad_payload), encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            _verify_existing_receipt(dest, year=2024)
+        with pytest.raises(ValueError, match=match):
+            download_verifier_snapshot(
+                year=2024,
+                raw_dir=raw_backfill,
+                manifest_path=manifest,
+                transport=httpx.MockTransport(fail_if_called),
+                offline=True,
+            )
+
+    # Mismatched member_body_sha256 inside an otherwise matching outer-SHA receipt fails closed.
+    rpath.write_text(
+        json.dumps(
+            {
+                "year": 2024,
+                "outer_zip_sha256": valid_sha,
+                "member_body_sha256": {VERIFIER_MACHINES_MEMBER: "0" * 64},
+            }
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="member_body_sha256 mismatch"):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=raw_backfill,
+            manifest_path=manifest,
+            transport=httpx.MockTransport(fail_if_called),
+            offline=True,
+        )
+    assert not called
+
+
 def test_clean_verifier_zip_standalone_vs_hybrid_dre_and_parquet(
     tmp_path: Path,
 ) -> None:
@@ -1039,16 +1190,16 @@ def test_clean_verifier_zip_standalone_vs_hybrid_dre_and_parquet(
     assert len(df) == 16
     assert df["fips_10_digit"].dtype == pd.ArrowDtype(pa.string())
     assert df["fips_10_digit"].is_unique
-    # P1-4: redundant aliases are NOT emitted.
+    # P1-4 & R3-1 MINOR-6: redundant aliases / duplicate DRE booleans are NOT emitted.
     assert "has_paperless_dre_verifier" not in df.columns
     assert "primary_vendor" not in df.columns
+    assert "has_vvpat_gap" not in df.columns
 
     by_fips = df.set_index("fips_10_digit")
 
-    # Zero column shift: 9-digit CT FIPS normalized cleanly to 10 digits; Unknown VVPAT gap.
+    # Zero column shift: 9-digit CT FIPS normalized cleanly to 10 digits; Unknown VVPAT != No.
     assert by_fips.loc["0900108070", "State_Abbr"] == "CT"
     assert bool(by_fips.loc["0900108070", "verifier_has_paperless_dre"]) is False
-    assert bool(by_fips.loc["0900108070", "has_vvpat_gap"]) is True
 
     # P1-2: LA Acadia Parish & TX Anderson County -> standalone paperless DRE (not hybrid).
     for fips10 in ("2200100000", "4800100000"):
@@ -1282,6 +1433,8 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
     j_audit, s_summary = audit_paperless_dre(joined)
 
     assert set(j_audit["dre_agreement_status"].tolist()) == set(DRE_AGREEMENT_STATUSES)
+    assert "has_vvpat_gap" not in j_audit.columns
+    assert "verifier_primary_manufacturer" not in j_audit.columns
     by_j = j_audit.set_index("Jurisdiction_Name")
     assert by_j.loc["ADAIR COUNTY", "dre_agreement_status"] == "agree_no_paperless_dre"
     assert bool(by_j.loc["ADAIR COUNTY", "hybrid_only_paperless_dre"]) is True
@@ -1574,20 +1727,25 @@ def test_config_paths_no_import_cycle_and_cli_zero_warnings(
     assert not hasattr(vv_clean_mod, "audit_paperless_dre")
     assert not hasattr(vv_clean_mod, "DRE_AGREEMENT_STATUSES")
 
-    dl_calls: list[tuple[int, Path | None, bool]] = []
+    dl_calls: list[tuple[int, Path | None, bool, bool]] = []
 
     def fake_download(
         year: int = 2024,
         *,
         raw_dir: Path | None = None,
         refresh: bool = False,
+        offline: bool = False,
     ) -> Path:
-        dl_calls.append((year, raw_dir, refresh))
+        dl_calls.append((year, raw_dir, refresh, offline))
         return tmp_path / "verifier_2024.zip"
 
     monkeypatch.setattr("verified_voting.download.download_verifier_snapshot", fake_download)
     download_main(["--year", "2024", "--raw-dir", str(tmp_path), "--refresh"])
-    assert dl_calls == [(2024, tmp_path, True)]
+    download_main(["--year", "2024", "--raw-dir", str(tmp_path), "--skip-downloads"])
+    assert dl_calls == [
+        (2024, tmp_path, True, False),
+        (2024, tmp_path, False, True),
+    ]
 
     # --strict-zip-sha256 has been removed.
     with pytest.raises(SystemExit) as exc_info:

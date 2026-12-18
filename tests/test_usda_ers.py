@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+import json
 from pathlib import Path
 import subprocess
 import sys
 
+import httpx
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -31,6 +35,12 @@ from usda_ers.clean import (
 )
 from usda_ers.clean import (
     main as ers_cli_main,
+)
+from usda_ers.download import (
+    download_data as download_ers_data,
+)
+from usda_ers.download import (
+    main as ers_download_main,
 )
 
 
@@ -246,15 +256,155 @@ def test_merge_ers_to_eavs_handles_both_county_fips_and_ers_fips_code() -> None:
             "Year": [2024, 2024, 2024],
         }
     )
-    # Include a null county_fips row in ERS to ensure pandas NA == NA cannot contaminate EAVS.
-    ers = pd.DataFrame({"county_fips": [9110, 1001, None], "metro_2023": [1, 1, 9]})
-    merged = merge_ERS_to_EAVS(ers, eavs).set_index("Jurisdiction_Name")
-    assert merged.loc["HARTFORD TOWN", "county_fips"] == "09110"
-    assert merged.loc["HARTFORD TOWN", "metro_2023"] == 1
-    assert merged.loc["AUTAUGA", "county_fips"] == "01001"
-    assert merged.loc["AUTAUGA", "metro_2023"] == 1
-    assert pd.isna(merged.loc["ABBOTSFORD", "county_fips"])
-    assert pd.isna(merged.loc["ABBOTSFORD", "metro_2023"])
+    ers_by_county = pd.DataFrame({"county_fips": [9110, 1001], "metro_2023": [1, 1]})
+    ers_by_raw = pd.DataFrame({"ers_fips_code": [9110, 1001], "metro_2023": [1, 1]})
+    for ers in (ers_by_county, ers_by_raw):
+        merged = merge_ERS_to_EAVS(ers, eavs).set_index("Jurisdiction_Name")
+        assert merged.loc["HARTFORD TOWN", "county_fips"] == "09110"
+        assert merged.loc["HARTFORD TOWN", "metro_2023"] == 1
+        assert merged.loc["AUTAUGA", "county_fips"] == "01001"
+        assert merged.loc["AUTAUGA", "metro_2023"] == 1
+        assert pd.isna(merged.loc["ABBOTSFORD", "county_fips"])
+        assert pd.isna(merged.loc["ABBOTSFORD", "metro_2023"])
+
+
+def test_combine_and_merge_ers_fail_closed_on_null_blank_and_duplicate_keys() -> None:
+    good = pd.DataFrame({"county_fips": ["01001", "09110"], "rucc": [2, 1]})
+    with_null = pd.DataFrame({"county_fips": ["01001", None], "uic": [4, 1]})
+    with_blank = pd.DataFrame({"county_fips": ["01001", "   "], "uic": [4, 1]})
+    with_dup = pd.DataFrame({"county_fips": [1001, "01001"], "uic": [4, 5]})
+
+    for bad in (with_null, with_blank):
+        with pytest.raises(ValueError, match="null or blank county_fips"):
+            combine_ers_datasets([bad])
+        with pytest.raises(ValueError, match="null or blank county_fips"):
+            combine_ers_datasets([good, bad])
+
+    with pytest.raises(ValueError, match="duplicate county_fips"):
+        combine_ers_datasets([with_dup])
+    with pytest.raises(ValueError, match="duplicate county_fips"):
+        combine_ers_datasets([good, with_dup])
+
+    eavs = pd.DataFrame(
+        {
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA"],
+            "State_Abbr": ["AL"],
+            "Year": [2024],
+        }
+    )
+    for bad in (with_null, with_blank):
+        with pytest.raises(ValueError, match="null or blank county_fips"):
+            merge_ERS_to_EAVS(bad, eavs)
+    with pytest.raises(ValueError, match="duplicate county_fips"):
+        merge_ERS_to_EAVS(with_dup, eavs)
+
+
+def test_merge_ers_emits_fips_shift_erratum_flag_for_vt_and_respects_scope() -> None:
+    eavs = pd.DataFrame(
+        {
+            "Year": [2014, 2016, 2018, 2020, 2022, 2024, 2024, None],
+            "State_Abbr": ["VT", "VT", "VT", "VT", "VT", "VT", "AL", "VT"],
+            "FIPSCode": [
+                "5000362875",
+                "5000362875",
+                "5000362875",
+                "5000362875",
+                "5000362875",
+                "5000362875",
+                "0100100000",
+                "5000362875",
+            ],
+            "Jurisdiction_Name": [
+                "SANDGATE",
+                "SANDGATE",
+                "SANDGATE",
+                "SANDGATE",
+                "SANDGATE",
+                "SANDGATE",
+                "AUTAUGA",
+                "SANDGATE",
+            ],
+        }
+    )
+    ers = pd.DataFrame(
+        {
+            "county_fips": ["50003", "01001"],
+            "rural_urban_continuum_code_2023": [8, 2],
+        }
+    )
+
+    merged = merge_ERS_to_EAVS(ers, eavs)
+    assert merged["ers_fips_shift_erratum_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    # VT_S_TOWN_FIPS_SHIFT affects VT in 2014, 2016, 2020, 2024 (not 2018, 2022, AL, or null Year).
+    assert merged["ers_fips_shift_erratum_flag"].tolist() == [
+        True,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+        False,
+    ]
+    # Flag is also emitted cleanly with lowercase column names and include_all_eavs_cols=True.
+    eavs_lower = eavs.rename(
+        columns={
+            "Year": "year",
+            "State_Abbr": "state_abbr",
+            "FIPSCode": "fips_code",
+            "Jurisdiction_Name": "jurisdiction_name",
+        }
+    )
+    merged_lower = merge_ERS_to_EAVS(ers, eavs_lower, include_all_eavs_cols=True)
+    assert merged_lower["ers_fips_shift_erratum_flag"].tolist() == [
+        True,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+        False,
+    ]
+
+    # Single-jurisdiction scope errata (both "jurisdiction" and "single_jurisdiction") are excluded.
+    custom_errata = pd.DataFrame(
+        [
+            {
+                "erratum_id": "AL_SINGLE_1",
+                "state_abbr": "AL",
+                "years": "2024",
+                "scope": "single_jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "VT_SINGLE_2",
+                "state_abbr": "VT",
+                "years": "2022",
+                "scope": "jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "AL_STATEWIDE_FIPS",
+                "state_abbr": "AL",
+                "years": "2024",
+                "scope": "statewide",
+                "affected_columns": "FIPSCode;turnout_tot",
+            },
+        ]
+    )
+    merged_custom = merge_ERS_to_EAVS(ers, eavs, errata_df=custom_errata)
+    assert merged_custom["ers_fips_shift_erratum_flag"].tolist() == [
+        False,
+        False,
+        False,
+        False,
+        False,
+        False,
+        True,
+        False,
+    ]
 
 
 def test_ct_ersct_2025_dual_vintage_coalescing_auto_bridge_and_pre_2020_masking(
@@ -481,10 +631,13 @@ def test_slim_default_vs_full_width_and_ers_vintage_applicable() -> None:
         "county_fips_2022",
         "geo_resolution",
         "ers_vintage_applicable",
+        "ers_fips_shift_erratum_flag",
         "rural_urban_continuum_code_2023",
     ]
     assert slim["ers_vintage_applicable"].iloc[:4].tolist() == [False, False, True, True]
     assert pd.isna(slim["ers_vintage_applicable"].iloc[4])
+    assert slim["ers_fips_shift_erratum_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    assert slim["ers_fips_shift_erratum_flag"].tolist() == [False] * 5
     # Default mask_pre_2020=True masks Year < 2020 rows to NA while preserving Year >= 2020.
     assert pd.isna(slim["rural_urban_continuum_code_2023"].iloc[0])
     assert pd.isna(slim["rural_urban_continuum_code_2023"].iloc[1])
@@ -575,3 +728,93 @@ def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     )
     assert out_pq.exists()
     assert pd.read_parquet(out_pq)["rural_urban_continuum_code_2023"].iloc[0] == 2
+
+
+def test_usda_ers_download_offline_mode_url_guard_and_cli_flag(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    payload = b"ers-offline-xlsx-bytes"
+    manifest = tmp_path / "ers_manifest.json"
+    manifest.write_text(
+        json.dumps(
+            [
+                {
+                    "measure": "RUCC",
+                    "year": 2023,
+                    "version": "2024-01-22",
+                    "format": "excel",
+                    "url": "https://www.ers.usda.gov/media/5767/ruralurbancodes2023.xlsx?v=1",
+                    "sha256sum": sha256(payload).hexdigest(),
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    raw_root = tmp_path / "ers_raw"
+    # Missing cached file in offline mode fails closed with FileNotFoundError and zero HTTP.
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        download_ers_data(raw_data_dir=raw_root, manifest_path=manifest, offline=True)
+    assert not raw_root.exists()
+
+    # Cached valid file passes SHA-256 verification offline with zero HTTP traffic.
+    cached = raw_root / "RUCC" / "2023" / "2024-01-22" / "ruralurbancodes2023.xlsx"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(payload)
+    verified = download_ers_data(
+        raw_data_dir=raw_root,
+        manifest_path=manifest,
+        offline=True,
+        transport=httpx.MockTransport(lambda _: httpx.Response(500)),
+    )
+    assert verified == [cached]
+
+    # Corrupted cached file fails closed offline.
+    cached.write_bytes(b"corrupted-ers")
+    with pytest.raises(ValueError, match="Existing file checksum mismatch"):
+        download_ers_data(raw_data_dir=raw_root, manifest_path=manifest, offline=True)
+
+    # Trailing-slash URL fails closed via eavs.download.url_filename.
+    bad_manifest = tmp_path / "bad_url_manifest.json"
+    bad_manifest.write_text(
+        json.dumps(
+            [
+                {
+                    "measure": "RUCC",
+                    "year": 2023,
+                    "version": "2024-01-22",
+                    "format": "excel",
+                    "url": "https://www.ers.usda.gov/media/5767/",
+                    "sha256sum": sha256(payload).hexdigest(),
+                }
+            ]
+        ),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="Unable to derive filename"):
+        download_ers_data(raw_data_dir=tmp_path / "bad_raw", manifest_path=bad_manifest)
+
+    # CLI --skip-downloads flag delegates offline=True cleanly and passes -W error --help.
+    calls: list[tuple[str | None, bool]] = []
+
+    def fake_download(*, measure: str | None = None, offline: bool = False) -> list[Path]:
+        calls.append((measure, offline))
+        return []
+
+    monkeypatch.setattr("usda_ers.download.download_data", fake_download)
+    ers_download_main([])
+    ers_download_main(["--measure", "RUCC", "--skip-downloads"])
+    assert calls == [(None, False), ("RUCC", True)]
+
+    res = subprocess.run(
+        [sys.executable, "-W", "error", "-m", "usda_ers.download", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"usda_ers.download --help failed: {res.stderr}"
+    assert res.stderr == ""
+    assert "--skip-downloads" in res.stdout

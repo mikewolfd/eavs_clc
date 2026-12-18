@@ -77,7 +77,6 @@ _ROLLUP_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("verifier_has_paperless_dre", pa.bool_()),
     ("verifier_has_standalone_paperless_dre", pa.bool_()),
     ("verifier_has_hybrid_paperless_dre", pa.bool_()),
-    ("has_vvpat_gap", pa.bool_()),
     ("verifier_dre_models", pa.string()),
     ("verifier_manufacturers", pa.string()),
     ("verifier_primary_manufacturer", pa.string()),
@@ -199,7 +198,6 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
                 "has_paperless_dre": False,
                 "has_standalone_dre": False,
                 "has_hybrid_dre": False,
-                "has_vvpat_gap": False,
                 "dre_models": set(),
                 "all_mfrs": set(),
                 "ed_std_voting": set(),
@@ -228,26 +226,22 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
                 if is_ed_std:
                     acc["ed_std_voting"].add(mfr_clean)
 
-        if equip_clean is not None and DRE_EQUIPMENT_RE.search(equip_clean):
-            if vvpat_up == "NO":
-                acc["has_paperless_dre"] = True
-                acc["has_vvpat_gap"] = True
-                if "HYBRID" in equip_clean.upper():
-                    acc["has_hybrid_dre"] = True
-                else:
-                    acc["has_standalone_dre"] = True
-                parts = [
-                    p
-                    for p in (
-                        mfr_clean if _is_valid_manufacturer(mfr_clean) else None,
-                        model_clean,
-                    )
-                    if p
-                ]
-                if parts:
-                    acc["dre_models"].add(" ".join(parts))
-            elif vvpat_up != "YES":
-                acc["has_vvpat_gap"] = True
+        if equip_clean is not None and DRE_EQUIPMENT_RE.search(equip_clean) and vvpat_up == "NO":
+            acc["has_paperless_dre"] = True
+            if "HYBRID" in equip_clean.upper():
+                acc["has_hybrid_dre"] = True
+            else:
+                acc["has_standalone_dre"] = True
+            parts = [
+                p
+                for p in (
+                    mfr_clean if _is_valid_manufacturer(mfr_clean) else None,
+                    model_clean,
+                )
+                if p
+            ]
+            if parts:
+                acc["dre_models"].add(" ".join(parts))
 
     records = [
         {
@@ -257,7 +251,6 @@ def _rollup_machines_by_fips(machines_df: pd.DataFrame) -> pd.DataFrame:
             "verifier_has_paperless_dre": acc["has_paperless_dre"],
             "verifier_has_standalone_paperless_dre": acc["has_standalone_dre"],
             "verifier_has_hybrid_paperless_dre": acc["has_hybrid_dre"],
-            "has_vvpat_gap": acc["has_vvpat_gap"],
             "verifier_dre_models": "; ".join(sorted(acc["dre_models"])) or None,
             "verifier_manufacturers": "; ".join(sorted(acc["all_mfrs"])) or None,
             "verifier_primary_manufacturer": _select_primary_manufacturer(
@@ -330,7 +323,6 @@ def clean_verifier_zip(
         "verifier_has_paperless_dre",
         "verifier_has_standalone_paperless_dre",
         "verifier_has_hybrid_paperless_dre",
-        "has_vvpat_gap",
     ):
         merged[bcol] = merged[bcol].astype("boolean").fillna(False)
     merged["verifier_machine_rows"] = pd.to_numeric(

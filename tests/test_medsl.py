@@ -44,6 +44,9 @@ from medsl.download import (
     download_medsl_countypres,
     load_manifest,
 )
+from medsl.download import (
+    main as medsl_download_main,
+)
 
 _TSV_HEADER = (
     "state\tcounty_name\tyear\tstate_po\tcounty_fips\toffice\t"
@@ -1319,6 +1322,91 @@ def test_medsl_clean_cli_auto_bridge_and_config_paths(tmp_path: Path) -> None:
     )
     assert cli_out.exists()
     assert len(pd.read_parquet(cli_out)) == 1
+
+
+def test_medsl_download_offline_mode_and_join_duplicate_keys_fail_closed(tmp_path: Path) -> None:
+    payload = f"{_TSV_HEADER}\n".encode("utf-8")
+    manifest_path = _write_test_manifest(tmp_path / "manifest.json", payload)
+    offline_raw = tmp_path / "medsl_offline_raw"
+
+    # Missing file in offline mode fails closed with FileNotFoundError and zero HTTP traffic.
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        download_medsl_countypres(
+            raw_dir=offline_raw,
+            manifest_path=manifest_path,
+            offline=True,
+            transport=httpx.MockTransport(lambda _: httpx.Response(500)),
+        )
+    assert not offline_raw.exists()
+
+    # Cached valid file passes SHA-256 verification via CLI --skip-downloads with zero HTTP.
+    cached = offline_raw / "20260225" / "countypres_2000-2024.tab"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(payload)
+    verified = download_medsl_countypres(
+        raw_dir=offline_raw,
+        manifest_path=manifest_path,
+        offline=True,
+        transport=httpx.MockTransport(lambda _: httpx.Response(500)),
+    )
+    assert verified == cached
+    medsl_download_main(
+        ["--raw-dir", str(offline_raw), "--manifest", str(manifest_path), "--skip-downloads"]
+    )
+
+    # Corrupted cached file fails closed offline.
+    cached.write_bytes(b"corrupted-medsl")
+    with pytest.raises(ValueError, match="Existing file checksum mismatch"):
+        download_medsl_countypres(raw_dir=offline_raw, manifest_path=manifest_path, offline=True)
+
+    # CLI --help exposes --skip-downloads with zero warnings.
+    res = subprocess.run(
+        [sys.executable, "-W", "error", "-m", "medsl.download", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res.returncode == 0, f"medsl.download --help failed: {res.stderr}"
+    assert res.stderr == ""
+    assert "--skip-downloads" in res.stdout
+
+    # Duplicate (Year, State_Abbr, medsl_join_fips) keys in medsl_df fail closed on merge.
+    dup_medsl = pd.DataFrame(
+        {
+            "year": [2024, 2024],
+            "state_po": ["AL", "AL"],
+            "medsl_join_fips": ["01001", "01001"],
+            "county_name": ["AUTAUGA", "AUTAUGA"],
+            "medsl_unit_count": [1, 1],
+            "dem_votes": [300.0, 310.0],
+            "rep_votes": [700.0, 690.0],
+            "other_votes": [0.0, 0.0],
+            "total_pres_votes": [1000.0, 1000.0],
+            "top_candidate_votes": [700.0, 690.0],
+            "runner_up_votes": [300.0, 310.0],
+            "margin_votes": [400.0, 380.0],
+            "margin_pct": [0.40, 0.38],
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["AL"],
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA COUNTY"],
+            "turnout_tot": [1050],
+            "regist_tot": [1500],
+            "mail_ret": [100],
+            "mail_rej_tot": [5],
+            "prov_rej": [2],
+            "prov_tot": [20],
+        }
+    )
+    with pytest.raises(ValueError, match=r"duplicate \(Year, State_Abbr, medsl_join_fips\)"):
+        join_medsl_to_eavs(dup_medsl, ts_df, years=(2024,))
 
 
 @pytest.mark.network

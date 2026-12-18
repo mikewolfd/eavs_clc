@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 from loguru import logger
 
-from eavs.download import build_http_client, download_verified_file
+from eavs.download import blocked_network_transport, build_http_client, download_verified_file
 from medsl.config import MEDSL_RAW_DIR
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
@@ -87,15 +87,17 @@ def download_medsl_countypres(
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
     guestbook_payload: Mapping[str, str] | None = None,
+    offline: bool = False,
 ) -> Path:
     """Download and SHA-256 verify MIT MEDSL countypres_2000-2024.tab via Dataverse 2-step API.
 
     Direct GET against Harvard Dataverse datafile 13573089 fails with HTTP 400 because
-    guestbookID 458 is required. When the target file is already present on disk, this
-    verifies its SHA-256 locally with zero network requests. Otherwise it submits the
-    documented unauthenticated guestbook POST to obtain a short-lived ``signedUrl`` and
-    streams the file fail-closed via :func:`eavs.download.download_verified_file` (atomic
-    ``.tmp`` write with ``BaseException`` cleanup and SHA-256 verification).
+    guestbookID 458 is required. When the target file is already present on disk—or when
+    ``offline=True`` (``--skip-downloads``)—this verifies its SHA-256 locally fail-closed via
+    :func:`eavs.download.download_verified_file` with zero network requests (raising
+    ``FileNotFoundError`` if missing in offline mode). Otherwise it submits the documented
+    unauthenticated guestbook POST to obtain a short-lived ``signedUrl`` and streams the file
+    fail-closed (atomic ``.tmp`` write with ``BaseException`` cleanup and SHA-256 verification).
     """
     manifest = load_manifest(manifest_path)
     version = str(manifest["version"]).strip()
@@ -105,15 +107,17 @@ def download_medsl_countypres(
 
     dest = Path(raw_dir) / version / filename
     label = f"MEDSL {filename}"
+    effective_transport = blocked_network_transport() if offline else transport
 
-    with build_http_client(transport=transport) as client:
-        if dest.exists():
+    with build_http_client(transport=effective_transport) as client:
+        if offline or dest.exists():
             return download_verified_file(
                 datafile_url,
                 dest,
                 expected_sha,
                 client=client,
                 label=label,
+                offline=offline,
             )
 
         payload = DEFAULT_GUESTBOOK_PAYLOAD if guestbook_payload is None else guestbook_payload
@@ -147,9 +151,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=MANIFEST_PATH,
         help="Path to MEDSL manifest.json.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw file SHA-256 offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
-    path = download_medsl_countypres(raw_dir=args.raw_dir, manifest_path=args.manifest)
-    logger.success(f"MEDSL download verified: {path}")
+    path = download_medsl_countypres(
+        raw_dir=args.raw_dir,
+        manifest_path=args.manifest,
+        offline=args.skip_downloads,
+    )
+    logger.success(
+        f"MEDSL {'offline verification' if args.skip_downloads else 'download'} verified: {path}"
+    )
 
 
 if __name__ == "__main__":

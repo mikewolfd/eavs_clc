@@ -4,13 +4,17 @@ import argparse
 from collections.abc import Sequence
 import json
 from pathlib import Path
-from urllib import parse
 
 import httpx
 from loguru import logger
 import pandas as pd
 
-from eavs.download import build_http_client, download_verified_file
+from eavs.download import (
+    blocked_network_transport,
+    build_http_client,
+    download_verified_file,
+    url_filename,
+)
 from usda_ers.config import RAW_DATA_DIR
 
 MANIFEST_PATH = Path(__file__).parent / "assets" / "manifest.json"
@@ -27,6 +31,7 @@ def download_data(
     raw_data_dir: Path | None = None,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> list[Path]:
     target_root = Path(raw_data_dir) if raw_data_dir is not None else RAW_DATA_DIR
     df = load_manifest(manifest_path)
@@ -36,10 +41,11 @@ def download_data(
             raise ValueError(f"No USDA ERS manifest entries matched measure={measure!r}.")
 
     downloaded: list[Path] = []
-    with build_http_client(transport=transport) as client:
+    effective_transport = blocked_network_transport() if offline else transport
+    with build_http_client(transport=effective_transport) as client:
         for row in df.itertuples():
             url = str(row.url)
-            filename = parse.urlparse(url).path.split("/")[-1]
+            filename = url_filename(url)
             dest = target_root / str(row.measure) / str(row.year) / str(row.version) / filename
             manifest_sha = getattr(row, "sha256sum", None)
             if not manifest_sha or pd.isna(manifest_sha):
@@ -53,9 +59,13 @@ def download_data(
                     str(manifest_sha),
                     client=client,
                     label=f"USDA-ERS {row.measure} {row.year} v{row.version}",
+                    offline=offline,
                 )
             )
-    logger.success(f"USDA-ERS data download complete ({len(downloaded)} file(s)).")
+    logger.success(
+        f"USDA-ERS {'offline verification' if offline else 'data download'} complete "
+        f"({len(downloaded)} file(s))."
+    )
     return downloaded
 
 
@@ -66,8 +76,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="Optional measure filter (RUCC, UIC, or ERSCT). Downloads all measures by default.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw file SHA-256 offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
-    download_data(measure=args.measure)
+    download_data(measure=args.measure, offline=args.skip_downloads)
 
 
 if __name__ == "__main__":

@@ -20,8 +20,11 @@ Key geography and vintage rules:
   2023–2025 classifications are not silently projected onto 2004–2018 elections while preserving
   all EAVS rows. Pass ``mask_pre_2020=False`` to opt in to historical projections.
 - **Slim join output by default:** ``include_all_eavs_cols=False`` emits a compact join table
-  (EAVS + geo-bridge keys, ``ers_vintage_applicable``, and ERS fields) matching
-  ``sec203_eavs_2024.parquet`` / ``openfema_pre_election_2024.parquet`` hygiene.
+  (EAVS + geo-bridge keys, ``ers_vintage_applicable``, ``ers_fips_shift_erratum_flag``, and ERS
+  fields) matching ``sec203_eavs_2024.parquet`` / ``openfema_pre_election_2024.parquet`` hygiene.
+- **Upstream FIPS-shift erratum flag:** ``ers_fips_shift_erratum_flag`` flags state-year rows
+  affected by multi-jurisdiction/statewide ``FIPSCode``-shift errata from
+  ``eavs/assets/upstream_errata.csv`` (e.g., ``VT_S_TOWN_FIPS_SHIFT`` in 2014, 2016, 2020, 2024).
 """
 
 from __future__ import annotations
@@ -41,6 +44,7 @@ from yaml import safe_load
 from eavs.fips import derive_county_fips, normalize_fips_series
 from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
+from eavs.provenance import load_upstream_errata
 from usda_ers.config import (
     CLEANED_DATA_DIR,
     ENRICHED_DATA_DIR,
@@ -263,26 +267,45 @@ def clean_ersct_2025(
     return df
 
 
+def _validate_ers_county_fips(df: pd.DataFrame, *, label: str) -> pd.DataFrame:
+    """Normalize and enforce non-null, unique `county_fips` keys on an ERS DataFrame."""
+    out = df.copy()
+    if "county_fips" in out.columns:
+        key_col = "county_fips"
+    elif "ers_fips_code" in out.columns:
+        key_col = "ers_fips_code"
+    else:
+        raise ValueError(f"{label} missing required 'county_fips' or 'ers_fips_code' column.")
+    norm = _normalize_county_fips(out[key_col])
+    null_or_blank = norm.isna() | norm.str.strip().eq("").fillna(True)
+    if null_or_blank.any():
+        raise ValueError(
+            f"{label} contains {int(null_or_blank.sum())} null or blank county_fips key(s)."
+        )
+    if norm.duplicated().any():
+        dups = sorted(norm.loc[norm.duplicated()].unique().tolist())[:5]
+        raise ValueError(f"{label} contains duplicate county_fips key(s): {dups}")
+    out["county_fips"] = norm
+    return out
+
+
 def combine_ers_datasets(frames: Sequence[pd.DataFrame]) -> pd.DataFrame:
-    """Outer-join cleaned ERS measure tables on 5-digit `county_fips`."""
+    """Outer-join cleaned ERS measure tables on validated unique 5-digit `county_fips`."""
     if not frames:
         raise ValueError("combine_ers_datasets requires at least one ERS DataFrame.")
 
     meta_cols = ("ers_fips_code", "jurisdiction_name", "state_abbr")
-    combined = frames[0].copy()
-    if "county_fips" not in combined.columns:
-        combined["county_fips"] = _normalize_county_fips(combined["ers_fips_code"])
-    combined = combined.drop_duplicates(subset=["county_fips"])
+    combined = _validate_ers_county_fips(frames[0], label="ERS frame 0")
 
-    for frame in frames[1:]:
-        right = frame.copy()
-        if "county_fips" not in right.columns:
-            right["county_fips"] = _normalize_county_fips(right["ers_fips_code"])
-        right = right.drop_duplicates(subset=["county_fips"])
+    for idx, frame in enumerate(frames[1:], start=1):
+        right = _validate_ers_county_fips(frame, label=f"ERS frame {idx}")
         value_cols = [c for c in right.columns if c not in (*meta_cols, "county_fips")]
         right_meta = right[[c for c in ("county_fips", *meta_cols) if c in right.columns]]
         combined = combined.merge(
-            right[["county_fips", *value_cols]], on="county_fips", how="outer"
+            right[["county_fips", *value_cols]],
+            on="county_fips",
+            how="outer",
+            validate="one_to_one",
         )
         # Backfill metadata columns for counties only present in later measures (e.g. CT legacy).
         meta_lookup = right_meta.set_index("county_fips")
@@ -306,6 +329,57 @@ def _compute_vintage_applicable(df: pd.DataFrame) -> pd.Series:
     return years.ge(ERS_VINTAGE_MIN_YEAR).astype(pd.ArrowDtype(pa.bool_()))
 
 
+def _extract_fips_shift_state_years(errata_df: pd.DataFrame) -> set[tuple[str, int]]:
+    """Return `(State_Abbr, Year)` pairs with multi-unit/statewide `FIPSCode`-shift errata."""
+    if errata_df.empty:
+        return set()
+    flagged: set[tuple[str, int]] = set()
+    for row in errata_df.itertuples(index=False):
+        scope = str(getattr(row, "scope", "")).strip().lower()
+        if scope in {"jurisdiction", "single_jurisdiction"}:
+            continue
+        affected = {c.strip() for c in str(row.affected_columns).split(";") if c.strip()}
+        if "FIPSCode" not in affected:
+            continue
+        state = str(row.state_abbr).strip().upper()
+        for yr_tok in str(row.years).split(";"):
+            yr_str = yr_tok.strip()
+            if yr_str.isdigit():
+                flagged.add((state, int(yr_str)))
+    return flagged
+
+
+def _compute_fips_shift_erratum_flag(
+    df: pd.DataFrame,
+    *,
+    errata_df: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Flag EAVS rows matching a multi-jurisdiction/statewide `FIPSCode`-shift erratum."""
+    year_col = "Year" if "Year" in df.columns else ("year" if "year" in df.columns else None)
+    state_col = (
+        "State_Abbr"
+        if "State_Abbr" in df.columns
+        else ("state_abbr" if "state_abbr" in df.columns else None)
+    )
+    if year_col is None or state_col is None or df.empty:
+        return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
+
+    active_errata = load_upstream_errata() if errata_df is None else errata_df
+    flagged_pairs = _extract_fips_shift_state_years(active_errata)
+    if not flagged_pairs:
+        return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
+
+    years = pd.to_numeric(df[year_col], errors="coerce").astype("Int64")
+    states = df[state_col].astype("string").str.strip().str.upper()
+    flags = [
+        (str(st), int(yr)) in flagged_pairs
+        if (st is not None and not pd.isna(st) and yr is not None and not pd.isna(yr))
+        else False
+        for st, yr in zip(states.tolist(), years.tolist(), strict=True)
+    ]
+    return pd.Series(flags, index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
+
+
 def _mask_series_nullable(series: pd.Series, mask: np.ndarray) -> pd.Series:
     """Mask entries where ``mask`` is True to NA while preserving nullable dtypes."""
     if isinstance(series.dtype, pd.ArrowDtype) or pd.api.types.is_extension_array_dtype(
@@ -326,6 +400,7 @@ def merge_ERS_to_EAVS(
     geo_bridge_df: pd.DataFrame | None = None,
     include_all_eavs_cols: bool = False,
     mask_pre_2020: bool = True,
+    errata_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Left-join county-level ERS metadata onto EAVS rows with bitemporal vintage coalescing.
 
@@ -337,14 +412,22 @@ def merge_ERS_to_EAVS(
     169 towns receive all 14 ERSCT 2025 metrics across both Planning Region (``09110–09190``)
     and legacy county (``09001–09015``) rows.
 
+    Fails closed (``ValueError``) if ``ers_df`` contains null/blank or duplicate ``county_fips``
+    keys and validates ``many_to_one`` join cardinality on both primary and fallback merges.
+
     When ``mask_pre_2020=True`` (default), masks all joined ERS value columns to ``<NA>`` on
     rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so modern 2023–2025
     classifications are never silently projected onto 2004–2018 elections while preserving every
     EAVS row. Pass ``mask_pre_2020=False`` to opt in to pre-2020 projections.
 
+    Emits ``ers_fips_shift_erratum_flag`` (Arrow boolean) flagging state-year rows affected by
+    upstream multi-jurisdiction/statewide ``FIPSCode``-shift errata from
+    ``eavs/assets/upstream_errata.csv`` (such as ``VT_S_TOWN_FIPS_SHIFT`` in 2014/2016/2020/2024).
+
     Emits a slim join table by default (``include_all_eavs_cols=False``) containing EAVS and
-    geo-bridge identifier columns, ``ers_vintage_applicable`` (``Year >= 2020``), and all ERS
-    value columns. Pass ``include_all_eavs_cols=True`` to retain all input EAVS columns.
+    geo-bridge identifier columns, ``ers_vintage_applicable`` (``Year >= 2020``),
+    ``ers_fips_shift_erratum_flag``, and all ERS value columns. Pass ``include_all_eavs_cols=True``
+    to retain all input EAVS columns.
     """
     index_name = eavs_df.index.name
     working = eavs_df.reset_index() if index_name is not None else eavs_df.reset_index(drop=True)
@@ -388,21 +471,15 @@ def merge_ERS_to_EAVS(
     )
     fips_2020 = working["county_fips_2020"] if "county_fips_2020" in working.columns else None
 
-    ers_clean = ers_df.copy()
-    key_col = "county_fips" if "county_fips" in ers_clean.columns else "ers_fips_code"
-    ers_clean["county_fips"] = _normalize_county_fips(ers_clean[key_col])
+    ers_clean = _validate_ers_county_fips(ers_df, label="ers_df")
     drop_cols = [c for c in ("ers_fips_code", "jurisdiction_name", "state_abbr") if c in ers_clean]
-    ers_clean = (
-        ers_clean.drop(columns=drop_cols)
-        .dropna(subset=["county_fips"])
-        .drop_duplicates(subset=["county_fips"])
-    )
+    ers_clean = ers_clean.drop(columns=drop_cols)
     ers_value_cols = [c for c in ers_clean.columns if c != "county_fips"]
 
     ers_keyed = ers_clean.rename(columns={"county_fips": "_ers_join_key"})
     merged = (
         working.assign(_ers_join_key=primary_key)
-        .merge(ers_keyed, on="_ers_join_key", how="left")
+        .merge(ers_keyed, on="_ers_join_key", how="left", validate="many_to_one")
         .drop(columns=["_ers_join_key"])
     )
     if len(merged) != len(working):
@@ -413,9 +490,18 @@ def merge_ERS_to_EAVS(
         if need_fallback.any():
             fb_idx = merged.index[need_fallback]
             fb_frame = pd.DataFrame(
-                {"_ers_join_key": fips_2020.loc[need_fallback].to_numpy()}, index=fb_idx
+                {
+                    "_ers_join_key": pd.Series(
+                        fips_2020.loc[need_fallback].to_numpy(),
+                        index=fb_idx,
+                        dtype=pd.ArrowDtype(pa.string()),
+                    )
+                },
+                index=fb_idx,
             )
-            fb_joined = fb_frame.merge(ers_keyed, on="_ers_join_key", how="left")
+            fb_joined = fb_frame.merge(
+                ers_keyed, on="_ers_join_key", how="left", validate="many_to_one"
+            )
             fb_joined.index = fb_idx
             for col in ers_value_cols:
                 fb_vals = fb_joined[col]
@@ -424,6 +510,9 @@ def merge_ERS_to_EAVS(
                     merged.loc[fb_idx[fill_mask.to_numpy(dtype=bool)], col] = fb_vals.loc[fill_mask]
 
     merged["ers_vintage_applicable"] = _compute_vintage_applicable(merged)
+    merged["ers_fips_shift_erratum_flag"] = _compute_fips_shift_erratum_flag(
+        merged, errata_df=errata_df
+    )
     if mask_pre_2020 and ers_value_cols:
         pre_2020_mask = (
             merged["ers_vintage_applicable"].eq(False).fillna(False).to_numpy(dtype=bool)
@@ -436,7 +525,16 @@ def merge_ERS_to_EAVS(
         slim_ids = [c for c in _SLIM_EAVS_ID_COLS if c in merged.columns]
         if index_name and index_name in merged.columns and index_name not in slim_ids:
             slim_ids.insert(0, index_name)
-        keep_cols = list(dict.fromkeys([*slim_ids, "ers_vintage_applicable", *ers_value_cols]))
+        keep_cols = list(
+            dict.fromkeys(
+                [
+                    *slim_ids,
+                    "ers_vintage_applicable",
+                    "ers_fips_shift_erratum_flag",
+                    *ers_value_cols,
+                ]
+            )
+        )
         merged = merged.loc[:, keep_cols]
 
     return merged.set_index(index_name) if index_name and index_name in merged.columns else merged

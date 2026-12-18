@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from pathlib import Path
 import re
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from eavs.config import CLEANED_DATA_DIR
+from eavs.fips import align_by_eavs_row_id_or_4tuple
 from eavs.io import apply_arrow_schema, is_exact_int_array, to_arrow_string
+
+SENTINELS_PATH: Path = CLEANED_DATA_DIR / "timeseries_sentinels.parquet"
 
 KNOWN_NEGATIVE_SENTINELS: frozenset[int] = frozenset({-66, -77, -88, -99, -99999})
 TEXT_TO_SENTINEL_CODE: dict[str, int] = {
@@ -112,9 +117,16 @@ REGREJ_CHANNEL_COLUMNS: tuple[str, ...] = (
 )
 # In-person turnout mode columns queried downstream for sentinel-aware mode decomposition.
 IN_PERSON_TURNOUT_SENTINEL_COLUMNS: tuple[str, ...] = ("turnout_ed", "turnout_ev")
+# UOCAVA denominator column queried downstream for sentinel-aware FPCA rejection missingness.
+UOCAVA_DENOM_SENTINEL_COLUMNS: tuple[str, ...] = ("fpca_tot",)
 SENTINEL_LEDGER_COLUMNS: tuple[str, ...] = tuple(
     dict.fromkeys(
-        (*CORE_RATE_COLUMNS, *REGREJ_CHANNEL_COLUMNS, *IN_PERSON_TURNOUT_SENTINEL_COLUMNS)
+        (
+            *CORE_RATE_COLUMNS,
+            *REGREJ_CHANNEL_COLUMNS,
+            *IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
+            *UOCAVA_DENOM_SENTINEL_COLUMNS,
+        )
     )
 )
 _MISS_SCHEMA: pa.Schema = pa.schema(
@@ -206,6 +218,71 @@ def extract_sentinel_ledger(
     if not frames:
         return apply_arrow_schema(pd.DataFrame(), _LEDGER_SCHEMA)
     return apply_arrow_schema(pd.concat(frames, ignore_index=True), _LEDGER_SCHEMA)
+
+
+def load_sentinel_ledger(path: Path | None = None) -> pd.DataFrame:
+    """Load a sparse sentinel ledger Parquet, returning an empty DataFrame when absent."""
+    target = SENTINELS_PATH if path is None else Path(path)
+    if not target.exists():
+        return pd.DataFrame()
+    return pd.read_parquet(target)
+
+
+def resolve_sentinel_ledger(
+    ts_path: Path,
+    sentinels_path: Path | None = None,
+) -> pd.DataFrame:
+    """Resolve a sentinel ledger for `ts_path` without falling back to global `SENTINELS_PATH`.
+
+    When `sentinels_path` is explicitly provided, fails closed with `FileNotFoundError` if missing.
+    Otherwise checks ONLY the sibling `<ts_path.stem>_sentinels.parquet`, returning an empty
+    DataFrame when absent so custom timeseries paths never leak a stale global sentinel ledger.
+    """
+    if sentinels_path is not None:
+        target = Path(sentinels_path)
+        if not target.is_file():
+            raise FileNotFoundError(f"Sentinel ledger parquet not found: {target}")
+        return load_sentinel_ledger(target)
+    sibling = Path(ts_path).with_name(f"{Path(ts_path).stem}_sentinels.parquet")
+    if sibling.is_file():
+        return load_sentinel_ledger(sibling)
+    return pd.DataFrame()
+
+
+def sentinel_series_for_column(
+    ts: pd.DataFrame,
+    col: str,
+    raw_series: pd.Series | None = None,
+    sentinels: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Return jurisdiction-level EAC sentinel codes (-66/-77/-88/-99) aligned to `ts`."""
+    codes = pd.Series(np.nan, index=ts.index, dtype="float64")
+    if raw_series is not None:
+        raw_arr = pd.to_numeric(raw_series, errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        raw_num = pd.Series(raw_arr, index=ts.index, dtype="float64")
+        is_sent = raw_num.isin([-66.0, -77.0, -88.0, -99.0, -99999.0])
+        if is_sent.any():
+            codes = codes.mask(is_sent, raw_num.replace(-99999.0, -99.0))
+    if (
+        sentinels is not None
+        and not sentinels.empty
+        and not ts.empty
+        and "variable" in sentinels.columns
+    ):
+        sub = sentinels[sentinels["variable"] == col]
+        if not sub.empty:
+            aligned = align_by_eavs_row_id_or_4tuple(
+                ts, sub, value_cols=("sentinel_code",), require_unique_right=False
+            )["sentinel_code"]
+            matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
+                dtype="float64", na_value=np.nan
+            )
+            codes = codes.fillna(pd.Series(matched_num, index=ts.index, dtype="float64")).astype(
+                "float64"
+            )
+    return codes
 
 
 def clean_sentinels_and_summarize(

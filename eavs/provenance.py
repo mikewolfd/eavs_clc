@@ -119,6 +119,56 @@ def load_upstream_errata(path: Path | None = None) -> pd.DataFrame:
     return out
 
 
+_FIPS_SHIFT_ERRATA_SCOPES: frozenset[str] = UPSTREAM_ERRATA_SCOPES - {"jurisdiction"}
+
+
+def extract_fips_shift_errata(
+    errata_df: pd.DataFrame | None = None,
+) -> dict[tuple[str, int], list[str]]:
+    """Map `(State_Abbr, Year)` to sorted multi-jurisdiction/statewide `FIPSCode` erratum IDs.
+
+    Uses the fail-closed scope allowlist ``UPSTREAM_ERRATA_SCOPES - {"jurisdiction"}``
+    (``{"statewide", "multi_jurisdiction"}``) so single-jurisdiction or unknown scopes never
+    suppress or flag entire state-years.
+    """
+    df = load_upstream_errata() if errata_df is None else errata_df
+    if df.empty:
+        return {}
+    mapping: dict[tuple[str, int], set[str]] = {}
+    for row in df.itertuples(index=False):
+        scope_raw = getattr(row, "scope", None)
+        scope = "" if scope_raw is None or pd.isna(scope_raw) else str(scope_raw).strip().lower()
+        if scope not in _FIPS_SHIFT_ERRATA_SCOPES:
+            continue
+        cols_raw = getattr(row, "affected_columns", None)
+        if cols_raw is None or pd.isna(cols_raw):
+            continue
+        affected = {c.strip() for c in str(cols_raw).split(";") if c.strip()}
+        if "FIPSCode" not in affected:
+            continue
+        state_raw = getattr(row, "state_abbr", None)
+        id_raw = getattr(row, "erratum_id", None)
+        years_raw = getattr(row, "years", None)
+        if (
+            state_raw is None
+            or pd.isna(state_raw)
+            or id_raw is None
+            or pd.isna(id_raw)
+            or years_raw is None
+            or pd.isna(years_raw)
+        ):
+            continue
+        state = str(state_raw).strip().upper()
+        erratum_id = str(id_raw).strip()
+        if not state or not erratum_id:
+            continue
+        for yr_tok in str(years_raw).split(";"):
+            yr_str = yr_tok.strip()
+            if yr_str.isdigit():
+                mapping.setdefault((state, int(yr_str)), set()).add(erratum_id)
+    return {k: sorted(v) for k, v in sorted(mapping.items())}
+
+
 def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None]:
     """Resolve `(git_sha, git_dirty)` only when `repo_root` itself is a Git checkout/worktree."""
     root = Path(repo_root)
@@ -153,32 +203,28 @@ def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None]:
     return sha, dirty
 
 
-_CONNECTOR_RAW_SUBDIRS: frozenset[str] = frozenset({"medsl", "verified_voting", "census_context"})
-_CONNECTOR_EXTERNAL_SUBDIRS: frozenset[str] = frozenset({"medsl", "usda_ers", "verified_voting"})
-_CONNECTOR_EXTERNAL_FILES: frozenset[str] = frozenset(
-    {
-        "county_cvap_5yr.parquet",
-        "vra_sec203.parquet",
-        "openfema_disasters.parquet",
-    }
-)
+_CORE_RAW_SUBDIRS: frozenset[str] = frozenset({"timeseries", "census_cvap", "policy_survey"})
+_CORE_EXTERNAL_FILES: frozenset[str] = frozenset({"state_cvap_1yr.parquet"})
 
 
-def _is_connector_rel_path(rel: Path) -> bool:
-    """Return True when `rel` (relative to `data_dir`) belongs to an opt-in connector."""
+def _is_core_rel_path(rel: Path) -> bool:
+    """Return True ONLY when `rel` (relative to `data_dir`) is a core pipeline artifact.
+
+    Fail-closed allowlist: permits only ``cleaned/**``, ``processed/**``,
+    ``raw/<_CORE_RAW_SUBDIRS>/**``, and ``external/state_cvap_1yr.parquet``. Any other path
+    under ``raw/``, ``external/``, or ``enriched/`` is treated as connector-scoped and excluded
+    when ``include_connectors=False``.
+    """
     parts = rel.parts
     if not parts:
         return False
     top = parts[0]
-    if top == "enriched":
+    if top in {"cleaned", "processed"}:
         return True
-    if top == "raw" and len(parts) >= 2 and parts[1] in _CONNECTOR_RAW_SUBDIRS:
-        return True
-    if top == "external" and len(parts) >= 2:
-        if parts[1] in _CONNECTOR_EXTERNAL_SUBDIRS:
-            return True
-        if len(parts) == 2 and parts[1] in _CONNECTOR_EXTERNAL_FILES:
-            return True
+    if top == "raw":
+        return len(parts) >= 3 and parts[1] in _CORE_RAW_SUBDIRS
+    if top == "external":
+        return len(parts) == 2 and parts[1] in _CORE_EXTERNAL_FILES
     return False
 
 
@@ -241,7 +287,7 @@ def collect_manifest_files(
             rel = p.relative_to(base)
             if any(part.startswith(".") for part in rel.parts) or p.name.endswith(".tmp"):
                 continue
-            if not include_connectors and _is_connector_rel_path(rel):
+            if not include_connectors and not _is_core_rel_path(rel):
                 continue
             if p.resolve() in excluded:
                 continue

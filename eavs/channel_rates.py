@@ -21,8 +21,9 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage, sentinel_series_for_column
+from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage
 from eavs.io import col_nonneg, safe_rate, to_arrow_string
+from eavs.sentinels import sentinel_series_for_column
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (

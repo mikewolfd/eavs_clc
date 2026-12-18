@@ -10,13 +10,23 @@ import pandas as pd
 
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
-from eavs.fips import align_by_eavs_row_id_or_4tuple
 from eavs.io import col_nonneg, nonneg_float, safe_rate, write_parquet_atomic
+from eavs.sentinels import (
+    SENTINELS_PATH as SENTINELS_PATH,
+)
+from eavs.sentinels import (
+    load_sentinel_ledger as load_sentinel_ledger,
+)
+from eavs.sentinels import (
+    resolve_sentinel_ledger as resolve_sentinel_ledger,
+)
+from eavs.sentinels import (
+    sentinel_series_for_column as sentinel_series_for_column,
+)
 
 # State CVAP source: year-matched prior-year 1-year ACS Table B29001 built by
 # `uv run -m eavs.cvap` into `data/external/state_cvap_1yr.parquet`.
 TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
-SENTINELS_PATH = CLEANED_DATA_DIR / "timeseries_sentinels.parquet"
 OUTPUT_PATH = PROCESSED_DATA_DIR / "state_rates.parquet"
 
 YEARS = [2020, 2022, 2024]
@@ -89,34 +99,6 @@ def load_timeseries(path: Path | None = None) -> pd.DataFrame:
         raise FileNotFoundError(f"Cleaned timeseries parquet not found: {ts_path}")
     logger.info(f"Loading timeseries: {ts_path}")
     return pd.read_parquet(ts_path)
-
-
-def load_sentinel_ledger(path: Path | None = None) -> pd.DataFrame:
-    target = SENTINELS_PATH if path is None else Path(path)
-    if not target.exists():
-        return pd.DataFrame()
-    return pd.read_parquet(target)
-
-
-def resolve_sentinel_ledger(
-    ts_path: Path,
-    sentinels_path: Path | None = None,
-) -> pd.DataFrame:
-    """Resolve a sentinel ledger for `ts_path` without falling back to global `SENTINELS_PATH`.
-
-    When `sentinels_path` is explicitly provided, fails closed with `FileNotFoundError` if missing.
-    Otherwise checks ONLY the sibling `<ts_path.stem>_sentinels.parquet`, returning an empty
-    DataFrame when absent so custom timeseries paths never leak a stale global sentinel ledger.
-    """
-    if sentinels_path is not None:
-        target = Path(sentinels_path)
-        if not target.is_file():
-            raise FileNotFoundError(f"Sentinel ledger parquet not found: {target}")
-        return load_sentinel_ledger(target)
-    sibling = Path(ts_path).with_name(f"{Path(ts_path).stem}_sentinels.parquet")
-    if sibling.is_file():
-        return load_sentinel_ledger(sibling)
-    return pd.DataFrame()
 
 
 def fallback_weight(
@@ -311,40 +293,49 @@ def compute_provisional_weight(
     ).where(prov_tot.notna() | denom.notna())
 
 
-def sentinel_series_for_column(
+def _resolve_sentinel_fallback_weight(
     ts: pd.DataFrame,
-    col: str,
-    raw_series: pd.Series | None = None,
-    sentinels: pd.DataFrame | None = None,
+    gcols: Sequence[str],
+    sent_row: pd.Series,
+    preferred: pd.Series | None,
 ) -> pd.Series:
-    """Return jurisdiction-level EAC sentinel codes (-66/-77/-88/-99) aligned to `ts`."""
-    codes = pd.Series(np.nan, index=ts.index, dtype="float64")
-    if raw_series is not None:
-        raw_arr = pd.to_numeric(raw_series, errors="coerce").to_numpy(
-            dtype="float64", na_value=np.nan
+    """Pick per-group fallback weight covering active sentinel rows (falling back to 1.0)."""
+    cands: list[pd.Series] = []
+    if preferred is not None:
+        cands.append(nonneg_float(preferred).astype("float64"))
+    for col in ("regist_tot", "turnout_tot"):
+        if col in ts.columns:
+            cands.append(col_nonneg(ts, col).astype("float64"))
+
+    gkeys = [ts[c] for c in gcols]
+    weight = pd.Series(np.nan, index=ts.index, dtype="float64")
+    assigned = pd.Series(False, index=ts.index, dtype="bool")
+
+    # Pass 1: prefer a candidate with positive group sum and zero NaNs on active sentinel rows.
+    for cand in cands:
+        grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
+        miss_sent = (
+            (sent_row & cand.isna())
+            .groupby(gkeys, dropna=False)
+            .transform("any")
+            .fillna(False)
+            .to_numpy(dtype=bool)
         )
-        raw_num = pd.Series(raw_arr, index=ts.index, dtype="float64")
-        is_sent = raw_num.isin([-66.0, -77.0, -88.0, -99.0, -99999.0])
-        if is_sent.any():
-            codes = codes.mask(is_sent, raw_num.replace(-99999.0, -99.0))
-    if (
-        sentinels is not None
-        and not sentinels.empty
-        and not ts.empty
-        and "variable" in sentinels.columns
-    ):
-        sub = sentinels[sentinels["variable"] == col]
-        if not sub.empty:
-            aligned = align_by_eavs_row_id_or_4tuple(
-                ts, sub, value_cols=("sentinel_code",), require_unique_right=False
-            )["sentinel_code"]
-            matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
-                dtype="float64", na_value=np.nan
-            )
-            codes = codes.fillna(pd.Series(matched_num, index=ts.index, dtype="float64")).astype(
-                "float64"
-            )
-    return codes
+        use = (~assigned) & grp_pos.notna() & (grp_pos > 0) & (~miss_sent)
+        if use.any():
+            weight = weight.where(~use, cand)
+            assigned |= use
+
+    # Pass 2: if no voter-base candidate covers every sentinel row (e.g., all-NA Kalawao HI),
+    # fall back to the first candidate with positive group sum, else unit weight 1.0.
+    for cand in cands:
+        grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
+        use = (~assigned) & grp_pos.notna() & (grp_pos > 0)
+        if use.any():
+            weight = weight.where(~use, cand)
+            assigned |= use
+
+    return weight.where(assigned, 1.0)
 
 
 def reconciled_reg_rej_mask(
@@ -476,7 +467,7 @@ def compute_matched_coverage(
     sum_cols = ["tot_w", "mat_w", "mat_d", "mat_n", "n_ok", "rt_tot", "rt_cov", "tt_tot", "tt_cov"]
     if numer_sentinel is not None:
         sent_num = pd.to_numeric(numer_sentinel, errors="coerce").astype("float64")
-        missing_numer = w_ok & ~both_ok
+        missing_numer = w_ok & ~both_ok & ~verified_zero
         tmp = tmp.assign(
             w_99=w.where(missing_numer & (sent_num == -99)),
             w_88=w.where(missing_numer & (sent_num == -88)),
@@ -620,18 +611,42 @@ def build_matched_state_rate(
     if combined_sent is not None:
         s99 = safe_rate(agg["w_99"].fillna(0.0), agg["tot_w"]).astype("float64")
         s88 = safe_rate(agg["w_88"].fillna(0.0), agg["tot_w"]).astype("float64")
-        fb_w = (
-            fallback_weight(ts, gcols, ("regist_tot", "turnout_tot"))
-            if fallback_sentinel_weight is None
-            else fallback_sentinel_weight
+        eff_w = (
+            nonneg_float(eff_denom).astype("float64")
+            if eff_cov_w is None
+            else nonneg_float(eff_cov_w).astype("float64")
         )
+        sent_row = (
+            (~mc.both_ok) & (~mc.verified_zero) & active_row & combined_sent.isin([-99.0, -88.0])
+        )
+        unw_df = (
+            ts[gcols]
+            .assign(_unweighted_sent=(sent_row & eff_w.isna()).astype("bool"))
+            .groupby(gcols, as_index=False)["_unweighted_sent"]
+            .any()
+        )
+        has_unweighted_sent = (
+            out[gcols]
+            .merge(unw_df, on=gcols, how="left")["_unweighted_sent"]
+            .fillna(False)
+            .to_numpy(dtype=bool)
+        )
+        fb_w = _resolve_sentinel_fallback_weight(ts, gcols, sent_row, fallback_sentinel_weight)
         fb = out[gcols].merge(
-            weighted_sentinel_shares(ts, gcols, combined_sent.mask(mc.both_ok, np.nan), fb_w),
+            weighted_sentinel_shares(
+                ts, gcols, combined_sent.mask(mc.both_ok | mc.verified_zero, np.nan), fb_w
+            ),
             on=gcols,
             how="left",
         )
-        s99 = s99.where(s99.notna(), fb["not_available_share"].to_numpy(dtype="float64"))
-        s88 = s88.where(s88.notna(), fb["not_applicable_share"].to_numpy(dtype="float64"))
+        s99 = s99.where(
+            ~(s99.isna() | has_unweighted_sent),
+            fb["not_available_share"].to_numpy(dtype="float64"),
+        )
+        s88 = s88.where(
+            ~(s88.isna() | has_unweighted_sent),
+            fb["not_applicable_share"].to_numpy(dtype="float64"),
+        )
         out[f"{name}_not_available_share"] = s99.where(~inactive_grp, np.nan)
         out[f"{name}_not_applicable_share"] = s88.where(~inactive_grp, np.nan)
     return out
@@ -1025,13 +1040,20 @@ def aggregate_state_rates(
         merged = merged.merge(rate_df, on=_GROUP_COLS, how="left")
 
     if {"turnout_tot", "regist_tot", "regist_actv"}.issubset(merged.columns):
+        reg_tot_f = col_nonneg(ts, "regist_tot").astype("float64")
+        reg_actv_f = col_nonneg(ts, "regist_actv").astype("float64")
+        actv_cov_weight = pd.Series(
+            np.maximum(reg_tot_f.fillna(0.0), reg_actv_f.fillna(0.0)),
+            index=ts.index,
+            dtype="float64",
+        ).where(reg_tot_f.notna() | reg_actv_f.notna())
         actv_df = build_matched_state_rate(
             ts,
             _GROUP_COLS,
             "turnout_rate_regist_actv",
             ts["turnout_tot"],
             ts["regist_actv"],
-            coverage_weight=ts["regist_tot"],
+            coverage_weight=actv_cov_weight,
             numer_sentinel=sent_by_col["turnout_tot"],
             denom_sentinel=combine_rate_sentinels(
                 sent_by_col["regist_actv"], sent_by_col["regist_tot"]
@@ -1040,7 +1062,7 @@ def aggregate_state_rates(
         )
         merged = merged.merge(actv_df, on=_GROUP_COLS, how="left")
         _fallback = (
-            merged["regist_actv"].isna()
+            (merged["regist_actv"].isna() & merged["regist_tot"].notna())
             | (merged["regist_actv"] == merged["regist_tot"]).fillna(False)
         ).astype("bool")
         merged["uses_regist_tot_fallback"] = _fallback

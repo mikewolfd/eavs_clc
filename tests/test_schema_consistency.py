@@ -21,6 +21,7 @@ from eavs.provenance import (
     _portable_rel_path,
     _resolve_git_status,
     collect_manifest_files,
+    extract_fips_shift_errata,
     load_upstream_errata,
     write_build_manifest,
 )
@@ -364,18 +365,21 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     core_cleaned = data_dir / "cleaned" / "timeseries.parquet"
     core_cvap_out = data_dir / "external" / "state_cvap_1yr.parquet"
     core_proc = data_dir / "processed" / "eavs_agg_state.parquet"
-    # File literally named "raw" under external/ must be an output (rel.parts[1:-1], not [1:]).
+    # File literally named "raw" under external/ must be an output (rel.parts[1:-1], not [1:])
+    # when connectors are included, and excluded when include_connectors=False (fail-closed!).
     literal_raw_file = data_dir / "external" / "custom" / "raw"
 
-    # Connector inputs & outputs (excluded when include_connectors=False)
+    # Connector & unknown future-connector inputs/outputs (excluded when include_connectors=False).
     conn_files = [
         data_dir / "raw" / "medsl" / "2024.tab",
         data_dir / "raw" / "verified_voting" / "2024" / "verifier_2024.zip",
         data_dir / "raw" / "census_context" / "openfema_2024_90d.json",
+        data_dir / "raw" / "future_connector" / "future.csv",
         data_dir / "external" / "usda_ers" / "raw" / "RUCC" / "2023.xlsx",
         data_dir / "external" / "usda_ers" / "processed" / "rucc.parquet",
         data_dir / "external" / "medsl" / "presidential_2024.parquet",
         data_dir / "external" / "verified_voting" / "verifier_2024.parquet",
+        data_dir / "external" / "future_connector" / "future.parquet",
         data_dir / "external" / "county_cvap_5yr.parquet",
         data_dir / "external" / "vra_sec203.parquet",
         data_dir / "external" / "openfema_disasters.parquet",
@@ -396,12 +400,14 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     all_inputs, all_outputs = collect_manifest_files(data_dir, include_connectors=True)
     assert "external/custom/raw" in all_outputs
     assert "external/custom/raw" not in all_inputs
+    assert "raw/future_connector/future.csv" in all_inputs
+    assert "external/future_connector/future.parquet" in all_outputs
     assert "external/usda_ers/raw/RUCC/2023.xlsx" in all_inputs
     assert "raw/medsl/2024.tab" in all_inputs
     assert "enriched/enr_eavs.parquet" in all_outputs
     assert "external/county_cvap_5yr.parquet" in all_outputs
 
-    # Core-only collection excludes all connector inputs and outputs.
+    # Core-only collection uses fail-closed allowlist: excludes all connector and unknown files.
     core_inputs, core_outputs = collect_manifest_files(data_dir, include_connectors=False)
     assert set(core_inputs) == {
         "raw/timeseries/2.0/EAVS.xlsx",
@@ -411,9 +417,11 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     assert set(core_outputs) == {
         "cleaned/timeseries.parquet",
         "external/state_cvap_1yr.parquet",
-        "external/custom/raw",
         "processed/eavs_agg_state.parquet",
     }
+    assert "external/custom/raw" not in core_outputs
+    assert "raw/future_connector/future.csv" not in core_inputs
+    assert "external/future_connector/future.parquet" not in core_outputs
 
     # Wheel-safe fallback_root produces portable relative paths when data_dir != repo_root.
     site_packages = tmp_path / "venv" / "site-packages"
@@ -475,3 +483,81 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     assert all(
         not str(e["path"]).startswith("/") for e in (*cli_loaded["inputs"], *cli_loaded["outputs"])
     )
+
+
+def test_extract_fips_shift_errata_scope_allowlist_and_curated_entries() -> None:
+    curated = load_upstream_errata().set_index("erratum_id")
+    assert "CT_2024_TURNOUT_ANOMALY" in curated.index
+    ct_row = curated.loc["CT_2024_TURNOUT_ANOMALY"]
+    assert ct_row["state_abbr"] == "CT"
+    assert ct_row["years"] == "2024"
+    assert ct_row["scope"] == "multi_jurisdiction"
+    assert ct_row["affected_columns"] == "turnout_tot"
+    assert ct_row["severity"] == "moderate"
+
+    vt_handling = str(curated.loc["VT_S_TOWN_FIPS_SHIFT", "pipeline_handling"])
+    assert "ers_fips_shift_erratum_flag" in vt_handling
+    assert "county_rate_suppressed_reason" in vt_handling
+
+    # Curated FIPSCode-shift map captures VT_S_TOWN_FIPS_SHIFT only (NOT CT_2024_TURNOUT_ANOMALY).
+    curated_map = extract_fips_shift_errata()
+    assert curated_map == {
+        ("VT", 2014): ["VT_S_TOWN_FIPS_SHIFT"],
+        ("VT", 2016): ["VT_S_TOWN_FIPS_SHIFT"],
+        ("VT", 2020): ["VT_S_TOWN_FIPS_SHIFT"],
+        ("VT", 2024): ["VT_S_TOWN_FIPS_SHIFT"],
+    }
+    assert ("CT", 2024) not in curated_map
+
+    # Fail-closed scope allowlist: statewide & multi_jurisdiction only, deduplicated & sorted.
+    custom = pd.DataFrame(
+        [
+            {
+                "erratum_id": "Z_STATEWIDE",
+                "state_abbr": "vt",
+                "years": "2024; 2020",
+                "scope": "STATEWIDE",
+                "affected_columns": "turnout_tot; FIPSCode",
+            },
+            {
+                "erratum_id": "A_MULTI",
+                "state_abbr": "VT",
+                "years": "2024",
+                "scope": "multi_jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "A_MULTI",
+                "state_abbr": "VT",
+                "years": "2024",
+                "scope": "multi_jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "EXCL_JURIS",
+                "state_abbr": "ME",
+                "years": "2024",
+                "scope": "jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "EXCL_UNKNOWN_SCOPE",
+                "state_abbr": "NH",
+                "years": "2024",
+                "scope": "county_typo",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "EXCL_NO_FIPS",
+                "state_abbr": "CT",
+                "years": "2024",
+                "scope": "statewide",
+                "affected_columns": "turnout_tot;regist_tot",
+            },
+        ]
+    )
+    assert extract_fips_shift_errata(custom) == {
+        ("VT", 2020): ["Z_STATEWIDE"],
+        ("VT", 2024): ["A_MULTI", "Z_STATEWIDE"],
+    }
+    assert extract_fips_shift_errata(pd.DataFrame()) == {}

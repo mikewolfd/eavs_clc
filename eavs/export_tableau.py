@@ -35,8 +35,6 @@ from eavs.aggregate import (
     compute_provisional_denominator,
     compute_provisional_weight,
     reconcile_not_applicable_reg_rej,
-    resolve_sentinel_ledger,
-    sentinel_series_for_column,
 )
 from eavs.channel_rates import (
     DEFAULT_YEARS,
@@ -53,6 +51,7 @@ from eavs.channel_rates import (
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import col_nonneg, write_parquet_atomic, write_text_atomic
+from eavs.sentinels import resolve_sentinel_ledger, sentinel_series_for_column
 
 DEFAULT_TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_OUT_DIR = PROCESSED_DATA_DIR / "tableau"

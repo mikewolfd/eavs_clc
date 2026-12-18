@@ -24,8 +24,12 @@ from eavs.sentinels import (
     IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
     REGREJ_CHANNEL_COLUMNS,
     SENTINEL_LEDGER_COLUMNS,
+    UOCAVA_DENOM_SENTINEL_COLUMNS,
     clean_sentinels_and_summarize,
     extract_sentinel_ledger,
+    load_sentinel_ledger,
+    resolve_sentinel_ledger,
+    sentinel_series_for_column,
 )
 
 
@@ -710,3 +714,41 @@ def test_sentinels_classify_dna_and_na_in_numeric_hint_and_handle_mixed_object_s
     monkeypatch.setattr(clean_timeseries_mod, "COLUMN_METADATA_DIR", legacy_dir)
     with pytest.raises(RuntimeError, match="contains no entry for version"):
         load_column_mapping("legacy", "2.0")
+
+
+def test_sentinel_ledger_captures_fpca_tot_and_canonical_readers_live_in_sentinels(
+    tmp_path: Path,
+) -> None:
+    assert UOCAVA_DENOM_SENTINEL_COLUMNS == ("fpca_tot",)
+    assert set(UOCAVA_DENOM_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
+    assert set(UOCAVA_DENOM_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert len(CORE_RATE_COLUMNS) == 42
+
+    raw = _write_raw_csv(
+        tmp_path / "raw_fpca.csv",
+        [
+            {
+                "FIPSCode": "3001300000",
+                "Jurisdiction_Name": "CASCADE",
+                "State_Full": "MONTANA",
+                "State_Abbr": "MT",
+                "Year": 2022,
+                "fpca_tot": -99,
+                "fpca_rej_tot": -77,
+            }
+        ],
+    )
+    out = tmp_path / "timeseries.parquet"
+    cleaned = clean_timeseries(raw_path=raw, out_path=out)
+    assert pd.isna(cleaned.loc[0, "fpca_tot"])
+
+    ledger_path = tmp_path / "timeseries_sentinels.parquet"
+    loaded = load_sentinel_ledger(ledger_path)
+    resolved = resolve_sentinel_ledger(out)
+    pd.testing.assert_frame_equal(loaded, resolved)
+    assert {r.variable: int(r.sentinel_code) for r in resolved.itertuples(index=False)} == {
+        "fpca_tot": -99,
+        "fpca_rej_tot": -77,
+    }
+    fpca_sent = sentinel_series_for_column(cleaned, "fpca_tot", sentinels=resolved)
+    assert fpca_sent.tolist() == [-99.0]

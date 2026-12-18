@@ -793,6 +793,9 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
             }
         ]
     ).to_parquet(global_sent, index=False)
+    import eavs.sentinels as sentinels_mod
+
+    monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", global_sent)
     monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
 
     # Explicit --sentinels CLI + atomic CSV writing via write_text_atomic (R3-3 Finding 8).

@@ -108,13 +108,31 @@ def test_policy_survey_manifest_schema_and_sha256() -> None:
     assert manifest["sha256sum"] == PINNED_POLICY_SURVEY_SHA256
 
 
-def test_policy_survey_manifest_raw_path_default_custom_and_invalid(tmp_path: Path) -> None:
+def test_policy_survey_manifest_raw_path_default_custom_and_invalid(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert not hasattr(policy_survey_mod, "_raw_path_from_manifest")
     default_path = manifest_raw_path()
     assert default_path.parts[-3:] == (
         "policy_survey",
         "2.0",
         "Policy_Survey_Time_Series_2008_2024.xlsx",
     )
+
+    # clean_policy_survey routes raw_path=None directly through manifest_raw_path().
+    called: list[bool] = []
+    raw_csv = tmp_path / "routed_policy.csv"
+    cols = ["Year", "STATE", "STATE_FULL", *POLICY_EXTRACT_COLUMNS]
+    pd.DataFrame([_base_policy_row()])[cols].to_csv(raw_csv, index=False)
+
+    def _spy_manifest_raw_path(**kwargs: object) -> Path:
+        called.append(True)
+        return raw_csv
+
+    monkeypatch.setattr(policy_survey_mod, "manifest_raw_path", _spy_manifest_raw_path)
+    df_routed = clean_policy_survey(raw_path=None, out_path=None)
+    assert called == [True]
+    assert len(df_routed) == 1
 
     custom_manifest = tmp_path / "custom_manifest.json"
     custom_manifest.write_text(

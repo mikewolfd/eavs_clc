@@ -205,7 +205,8 @@ def test_place_coded_municipal_boards_and_ct_planning_regions() -> None:
                 "2938000000",  # Kansas City Election Board, MO (Jackson 29095)
                 "0900108070",  # Bridgeport, CT (Greater Bridgeport Planning Region 09120)
                 "0900337070",  # Hartford, CT (Capitol Planning Region 09110)
-                "2309999901",  # Synthetic Maine unorganized territory placeholder
+                "2309999901",  # Overridden Maine 23099* township -> Oxford County (23017)
+                "2309999999",  # Unmapped synthetic Maine 23099* placeholder
             ],
             "Jurisdiction_Name": [
                 "DANVILLE CITY",
@@ -215,9 +216,10 @@ def test_place_coded_municipal_boards_and_ct_planning_regions() -> None:
                 "BRIDGEPORT TOWN",
                 "HARTFORD TOWN",
                 "ALBANY TWP",
+                "UNKNOWN UNORGANIZED TWP",
             ],
-            "State_Abbr": ["IL", "IL", "IL", "MO", "CT", "CT", "ME"],
-            "Year": [2024] * 7,
+            "State_Abbr": ["IL", "IL", "IL", "MO", "CT", "CT", "ME", "ME"],
+            "Year": [2024] * 8,
         }
     )
     ers_df = pd.DataFrame(
@@ -247,7 +249,8 @@ def test_place_coded_municipal_boards_and_ct_planning_regions() -> None:
     assert merged.loc["BRIDGEPORT TOWN", "rural_urban_continuum_code_2023"] == 1
     assert merged.loc["HARTFORD TOWN", "county_fips"] == "09110"
     assert merged.loc["HARTFORD TOWN", "rural_urban_continuum_code_2023"] == 1
-    assert pd.isna(merged.loc["ALBANY TWP", "county_fips"])
+    assert merged.loc["ALBANY TWP", "county_fips"] == "23017"
+    assert pd.isna(merged.loc["UNKNOWN UNORGANIZED TWP", "county_fips"])
 
 
 def test_derive_county_fips_requires_state_for_five_digit_codes() -> None:

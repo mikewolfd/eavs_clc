@@ -25,6 +25,7 @@ from eavs.aggregate import (
     resolve_sentinel_ledger,
     verified_zero_denom_mask,
 )
+import eavs.sentinels as sentinels_mod
 
 _CVAP = pd.DataFrame(
     {
@@ -888,6 +889,7 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
         ]
     ).to_parquet(ts_path, index=False)
     monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", ts_path)
+    monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
     monkeypatch.setattr(agg_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
     monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing_cvap.parquet")
     monkeypatch.setattr(agg_mod, "PROCESSED_DATA_DIR", out_path.parent)
@@ -1504,6 +1506,7 @@ def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
             }
         ]
     ).to_parquet(global_sent, index=False)
+    monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", global_sent)
     monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
 
     custom_ts = tmp_path / "custom" / "mini.parquet"
@@ -1697,3 +1700,138 @@ def test_combine_rate_sentinels_voter_base_fallback_and_minus66_active_cycle_gua
     assert pd.isna(direct.loc[2022, "test_metric_coverage_share"])
     assert pd.isna(direct.loc[2022, "test_metric_not_available_share"])
     assert int(direct.loc[2022, "test_metric_reporting_jurisdictions"]) == 0
+
+
+def test_r4_partial_denominator_sentinels_nd_fallback_and_actv_cov_weight() -> None:
+    """R4-1 MAJOR-1 & MINOR-3: partial-denom -99/-88 telemetry, ND fallback=False, actv weight."""
+    ts = pd.DataFrame(
+        [
+            # WV 2022 pattern: 2 reporting counties + Kanawha missing mail_ret (-99).
+            # mail_rejection_rate_not_available_share must switch to regist_tot (NOT 0.0!).
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=70_000,
+                    turnout_tot=35_000,
+                    mail_ret=9_000,
+                    mail_rej_tot=90,
+                ),
+                "turnout_mail": 8_900,
+            },
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=5_000,
+                    turnout_tot=2_500,
+                    mail_ret=1_000,
+                    mail_rej_tot=-99,
+                ),
+                "turnout_mail": 1_000,
+            },
+            {
+                **_row(
+                    "WEST VIRGINIA",
+                    "WV",
+                    2022,
+                    regist_tot=25_000,
+                    turnout_tot=12_500,
+                    mail_ret=-99,
+                    mail_rej_tot=9,
+                ),
+                "turnout_mail": 500,
+            },
+            # UT 2022 pattern: Davis & Morgan missing regist_tot (-99) while reporting regist_actv
+            # and turnout_tot -> turnout_rate -99 share switches to turnout_tot (12.15%, NOT 0.0!)
+            # and turnout_rate_regist_actv_metric_coverage_share uses max(regist_tot, regist_actv).
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=1_614_198,
+                regist_actv=1_491_117,
+                turnout_tot=943_797,
+            ),
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=-99,
+                regist_actv=191_890,
+                turnout_tot=125_335,
+            ),
+            _row(
+                "UTAH",
+                "UT",
+                2022,
+                regist_tot=-99,
+                regist_actv=7_435,
+                turnout_tot=5_212,
+            ),
+            # ID 2020 pattern: partial reg_tot = -99 -> reg_rejection_rate switches to regist_tot!
+            _row(
+                "IDAHO",
+                "ID",
+                2020,
+                regist_tot=600_000,
+                turnout_tot=450_000,
+                reg_tot=80_000,
+                reg_valid=75_000,
+                reg_rej=500,
+            ),
+            _row(
+                "IDAHO",
+                "ID",
+                2020,
+                regist_tot=400_000,
+                turnout_tot=300_000,
+                reg_tot=-99,
+                reg_valid=-99,
+                reg_rej=-99,
+            ),
+            # ND 2024: regist_tot=-88 and regist_actv=-88 -> uses_regist_tot_fallback is False!
+            _row(
+                "NORTH DAKOTA",
+                "ND",
+                2024,
+                regist_tot=-88,
+                regist_actv=-88,
+                turnout_tot=371_974,
+            ),
+            # AR 2024: regist_actv=NA, regist_tot present -> uses_regist_tot_fallback stays True!
+            _row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                regist_tot=1_800_000,
+                regist_actv=np.nan,
+                turnout_tot=1_200_000,
+            ),
+        ]
+    )
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2020, 2022, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    wv22 = out.loc[("WV", 2022)]
+    assert wv22["mail_rejection_rate_not_available_share"] == pytest.approx(30_000 / 100_000)
+    assert wv22["mail_rejection_rate_not_applicable_share"] == pytest.approx(0.0)
+
+    ut22 = out.loc[("UT", 2022)]
+    assert ut22["turnout_rate_not_available_share"] == pytest.approx(130_547 / 1_074_344)
+    assert ut22["turnout_rate_regist_actv_metric_coverage_share"] == pytest.approx(1.0)
+    assert ut22["turnout_rate_regist_actv"] == pytest.approx(1_074_344 / 1_690_442)
+
+    id20 = out.loc[("ID", 2020)]
+    assert id20["reg_rejection_rate_not_available_share"] == pytest.approx(0.40)
+
+    nd24 = out.loc[("ND", 2024)]
+    assert bool(nd24["uses_regist_tot_fallback"]) is False
+    assert pd.isna(nd24["turnout_rate_regist_actv"])
+
+    ar24 = out.loc[("AR", 2024)]
+    assert bool(ar24["uses_regist_tot_fallback"]) is True
+    assert ar24["turnout_rate_regist_actv"] == pytest.approx(1_200_000 / 1_800_000)

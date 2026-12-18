@@ -23,7 +23,7 @@ from eavs.geo_bridge import (
 
 def test_load_historical_overrides_integrity_and_validation(tmp_path: Path) -> None:
     overrides = load_historical_overrides()
-    assert len(overrides) == 86
+    assert len(overrides) == 91
     assert set(overrides["geo_resolution"]).issubset(GEO_RESOLUTIONS)
 
     # Verify all 67 New England 2006 county rows are present.
@@ -595,3 +595,51 @@ def test_load_or_build_geo_bridge_precedence_and_isolation(
     built_auto = load_or_build_geo_bridge(ts)
     assert "marker" not in built_auto.columns
     assert built_auto["county_fips_2022"].tolist() == ["09120"]
+
+
+def test_maine_synthetic_23099_townships_map_to_real_counties_without_leaking_23099() -> None:
+    ts = pd.DataFrame(
+        {
+            "Year": [2024] * 6,
+            "State_Abbr": ["ME"] * 6,
+            "FIPSCode": [
+                "2309999901",
+                "2309999902",
+                "2309999903",
+                "2309999904",
+                "2309999905",
+                "2309999999",  # Un-overridden synthetic placeholder must stay unmapped!
+            ],
+            "Jurisdiction_Name": [
+                "ALBANY TWP",
+                "CHEBEAGUE ISLAND",
+                "EDMUNDS TWP",
+                "INDIAN TOWNSHIP",
+                "ROCKWOOD STRIP TWP",
+                "UNKNOWN UNORGANIZED TWP",
+            ],
+            "regist_tot": [360, 358, 245, 467, 267, 50],
+        }
+    )
+    bridge = build_geo_bridge(ts, out_path=None).set_index("FIPSCode")
+    expected = {
+        "2309999901": "23017",  # Oxford County
+        "2309999902": "23005",  # Cumberland County
+        "2309999903": "23029",  # Washington County
+        "2309999904": "23029",  # Washington County
+        "2309999905": "23025",  # Somerset County
+    }
+    for code, county_fips in expected.items():
+        row = bridge.loc[code]
+        assert row["canonical_geo_id"] == code
+        assert row["county_fips_2020"] == county_fips
+        assert row["county_fips_2022"] == county_fips
+        assert row["geo_resolution"] == "municipality_single_county"
+
+    assert "23099" not in set(bridge["county_fips_2020"].dropna())
+    assert "23099" not in set(bridge["county_fips_2022"].dropna())
+
+    unknown = bridge.loc["2309999999"]
+    assert pd.isna(unknown["county_fips_2020"])
+    assert pd.isna(unknown["county_fips_2022"])
+    assert unknown["geo_resolution"] == "unmapped"

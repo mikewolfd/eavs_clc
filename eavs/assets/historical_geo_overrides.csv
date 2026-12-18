@@ -85,3 +85,8 @@ VT,RUTLAND COUNTY,2006,2006,50021,50021,50021,county,"2006 VT county-level repor
 VT,WASHINGTON COUNTY,2006,2006,50023,50023,50023,county,"2006 VT county-level reporting (Census national_county2020.txt)"
 VT,WINDHAM COUNTY,2006,2006,50025,50025,50025,county,"2006 VT county-level reporting (Census national_county2020.txt)"
 VT,WINDSOR COUNTY,2006,2006,50027,50027,50027,county,"2006 VT county-level reporting (Census national_county2020.txt)"
+ME,ALBANY TWP,2004,2030,2309999901,23017,23017,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Albany Township (Oxford County 23017)"
+ME,CHEBEAGUE ISLAND,2004,2030,2309999902,23005,23005,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Chebeague Island (Cumberland County 23005)"
+ME,EDMUNDS TWP,2004,2030,2309999903,23029,23029,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Edmunds Township (Washington County 23029)"
+ME,INDIAN TOWNSHIP,2004,2030,2309999904,23029,23029,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Indian Township (Washington County 23029)"
+ME,ROCKWOOD STRIP TWP,2004,2030,2309999905,23025,23025,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Rockwood Strip Township (Somerset County 23025)"

@@ -30,20 +30,23 @@ from eavs.aggregate import (
     build_matched_state_rate,
     compute_matched_coverage,
     fallback_weight,
-    resolve_sentinel_ledger,
-    sentinel_series_for_column,
     weighted_sentinel_shares,
 )
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.fips import classify_geo_resolution
 from eavs.io import col_nonneg, normalize_year_state_keys, safe_rate, write_parquet_atomic
-from eavs.policy_survey import ERIC_DERIVED_COLUMNS
+from eavs.policy_survey import ERIC_DERIVED_COLUMNS, derive_eric_cycle_membership
 from eavs.provenance import (
     LIST_MAINTENANCE_METHODOLOGY_NOTE,
     UOCAVA_QUARANTINE_REASON,
     UOCAVA_QUARANTINE_THRESHOLD,
 )
-from eavs.sentinels import CORE_RATE_COLUMNS, PURE_STRING_SENTINEL_RE
+from eavs.sentinels import (
+    CORE_RATE_COLUMNS,
+    PURE_STRING_SENTINEL_RE,
+    resolve_sentinel_ledger,
+    sentinel_series_for_column,
+)
 
 DEFAULT_TIMESERIES_PATH: Path = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_MODULES_DIR: Path = PROCESSED_DATA_DIR / "modules"
@@ -137,7 +140,6 @@ class _RateSpec:
     w: pd.Series | None = None
     zd_kind: str | None = None
     vzd: pd.Series | None = None
-    zd0: bool = False
     sent: pd.Series | None = None
     denom_sent: pd.Series | None = None
     fb: pd.Series | None = None
@@ -171,19 +173,6 @@ def _any_rate_exceeds_one(df: pd.DataFrame, rate_cols: Sequence[str]) -> pd.Seri
             vals = _to_np_float(df[col])
             flagged |= (vals > 1.0 + 1e-12).fillna(False).to_numpy(dtype=bool)
     return flagged
-
-
-def _pair_sum_exceeds_one(df: pd.DataFrame, col_a: str, col_b: str) -> pd.Series:
-    """Return a non-null boolean mask True where both rates are non-null and their sum > 1.0."""
-    if col_a not in df.columns or col_b not in df.columns:
-        return pd.Series(False, index=df.index, dtype="bool")
-    a = _to_np_float(df[col_a])
-    b = _to_np_float(df[col_b])
-    return pd.Series(
-        (a.notna() & b.notna() & ((a + b) > 1.0 + 1e-12)).fillna(False).to_numpy(dtype=bool),
-        index=df.index,
-        dtype="bool",
-    )
 
 
 def _partition_sum_exceeds_one(
@@ -277,6 +266,90 @@ def _sum_by_group(
     )
 
 
+def _apply_active_sibling_joint_subset(
+    sub: pd.DataFrame,
+    gcols: list[str],
+    denom: pd.Series,
+    items: Sequence[tuple[str, pd.Series, pd.Series]],
+    *,
+    base_vzd: pd.Series | None = None,
+    min_coverage_share: float = MIN_COVERAGE_SHARE,
+    active_year_masks: Mapping[str, pd.Series] | None = None,
+) -> dict[str, tuple[pd.Series, pd.Series, pd.Series | None]]:
+    """Intersect mutually exclusive partition siblings ONLY across independently publishable items.
+
+    1. Evaluates each sibling independently via `compute_matched_coverage` (respecting any
+       `active_year_masks`) to determine which siblings are publishable per `(Year, State_Abbr)`.
+    2. Treats a row as satisfied for sibling `i` when `numer[i].notna()` OR `sent[i]` is `-88`/`-77`
+       so statutory non-applicability / valid skips never disqualify active siblings.
+    3. Intersects rows (`denom > 0`) ONLY in groups where >= 2 siblings are independently
+       publishable, keeping single-publishable-sibling state-years completely intact.
+    4. On rows excluded from sibling `i` by cross-sibling intersection where `sent[i]` is `NaN`,
+       propagates `-99` from any active publishable sibling carrying `-99` so
+       `*_not_available_share` accurately reports the exclusion reason.
+    """
+    d_f = _to_np_float(denom)
+    active_masks: list[pd.Series] = []
+    numers: list[pd.Series] = []
+    sents: list[pd.Series] = []
+    row_pubs: list[pd.Series] = []
+    sats: list[pd.Series] = []
+
+    for key, numer, sent in items:
+        am = (
+            active_year_masks[key].reindex(sub.index).fillna(False).astype("bool")
+            if active_year_masks is not None and key in active_year_masks
+            else pd.Series(True, index=sub.index, dtype="bool")
+        )
+        n_eff = _to_np_float(numer).where(am, np.nan)
+        d_eff = d_f.where(am, np.nan)
+        s_eff = _to_np_float(sent).where(am, np.nan)
+        vzd_i = (base_vzd & ~(n_eff > 0) & am) if base_vzd is not None else None
+        mc = compute_matched_coverage(
+            sub,
+            n_eff,
+            d_eff,
+            group_cols=gcols,
+            verified_zero_denom=vzd_i,
+            min_coverage_share=min_coverage_share,
+        )
+        active_masks.append(am)
+        numers.append(n_eff)
+        sents.append(s_eff)
+        row_pubs.append((mc.row_meets_coverage_threshold & am).astype("bool"))
+        sats.append((n_eff.notna() | s_eff.isin([-88.0, -77.0])).astype("bool"))
+
+    n_pub = pd.Series(0, index=sub.index, dtype="int64")
+    for pub in row_pubs:
+        n_pub += pub.astype(np.int64)
+
+    joint_ok = pd.Series(True, index=sub.index, dtype="bool")
+    any_pub_sibling_99 = pd.Series(False, index=sub.index, dtype="bool")
+    any_pub_pos_numer = pd.Series(False, index=sub.index, dtype="bool")
+    for pub, sat, num, s_eff in zip(row_pubs, sats, numers, sents, strict=True):
+        joint_ok &= (~pub) | sat
+        any_pub_sibling_99 |= pub & (~sat) & (s_eff == -99.0)
+        any_pub_pos_numer |= pub & (num > 0).fillna(False)
+
+    apply_joint = (n_pub >= 2) & (d_f > 0).fillna(False)
+
+    out: dict[str, tuple[pd.Series, pd.Series, pd.Series | None]] = {}
+    for (key, _, _), am, num, s_eff, pub in zip(
+        items, active_masks, numers, sents, row_pubs, strict=True
+    ):
+        excluded = apply_joint & pub & (~joint_ok)
+        n_out = num.where(~excluded, np.nan)
+        s_out = s_eff.mask(excluded & s_eff.isna() & any_pub_sibling_99, -99.0)
+        if base_vzd is None:
+            vzd_out = None
+        else:
+            in_joint_grp = (n_pub >= 2) & pub
+            other_anom = any_pub_pos_numer & in_joint_grp
+            vzd_out = (base_vzd & ~(num > 0).fillna(False) & ~other_anom & am).astype("bool")
+        out[key] = (n_out, s_out, vzd_out)
+    return out
+
+
 def _merge_rate_specs(
     state_df: pd.DataFrame,
     sub: pd.DataFrame,
@@ -289,11 +362,7 @@ def _merge_rate_specs(
     """Compute and merge dual-coverage-gated matched state-year rates via shared builder."""
     out = state_df
     for sp in specs:
-        vzd: pd.Series | None = None
-        if sp.vzd is not None:
-            vzd = (((sp.denom == 0) | sp.vzd) if sp.zd0 else sp.vzd) & ~(sp.numer > 0)
-        elif sp.zd0:
-            vzd = (sp.denom == 0) & ~(sp.numer > 0)
+        vzd = (sp.vzd & ~(sp.numer > 0)) if sp.vzd is not None else None
         part = build_matched_state_rate(
             sub,
             group_cols,
@@ -471,6 +540,7 @@ def compute_uocava_metrics(
         "rej_tot",
         "rej_late_tot",
         "rej_sign_tot",
+        "fpca_tot",
         "fpca_rej_tot",
     )
     sent = {c: _col_sentinel(sub, c, sentinels) for c in sent_cols}
@@ -502,13 +572,19 @@ def compute_uocava_metrics(
     z_ret = z_tr | (retrn == 0)
     z_rej = z_ret | (rej == 0)
 
-    # Mutually exclusive returned-ballot dispositions (counted + rejected) share one jointly
-    # complete jurisdiction subset (retrn_tot > 0 & count_tot non-null & rej_tot non-null) so
-    # mismatched reporting subsets (e.g. CA 2020) never inflate their sum past 1.0.
-    uoc_joint_ok = count.notna() & rej.notna()
-    count_joint = count.where(uoc_joint_ok | ~(retrn > 0))
-    rej_joint = rej.where(uoc_joint_ok | ~(retrn > 0))
-    z_ret_joint = z_ret & ~(count > 0) & ~(rej > 0)
+    # Intersect mutually exclusive returned-ballot dispositions (counted + rejected) ONLY in
+    # state-years where both siblings are independently publishable (e.g. CA 2020), preserving
+    # single-publishable-sibling states (e.g. ID 2022, MP/PR/VI 2020) and propagating -99.
+    uoc_joint = _apply_active_sibling_joint_subset(
+        sub,
+        gcols,
+        retrn,
+        [("count", count, sent["count_tot"]), ("rej", rej, sent["rej_tot"])],
+        base_vzd=z_ret,
+        min_coverage_share=min_coverage_share,
+    )
+    count_joint, s_count_joint, z_count_joint = uoc_joint["count"]
+    rej_joint, s_rej_joint, z_rej_joint = uoc_joint["rej"]
 
     specs = (
         _RateSpec(
@@ -523,16 +599,16 @@ def compute_uocava_metrics(
             "uocava_count_rate",
             count_joint,
             retrn,
-            vzd=z_ret_joint,
-            sent=sent["count_tot"],
+            vzd=z_count_joint,
+            sent=s_count_joint,
             denom_sent=sent["retrn_tot"],
         ),
         _RateSpec(
             "uocava_rejection_rate",
             rej_joint,
             retrn,
-            vzd=z_ret_joint,
-            sent=sent["rej_tot"],
+            vzd=z_rej_joint,
+            sent=s_rej_joint,
             denom_sent=sent["retrn_tot"],
         ),
         _RateSpec(
@@ -551,7 +627,14 @@ def compute_uocava_metrics(
             sent=sent["rej_sign_tot"],
             denom_sent=sent["rej_tot"],
         ),
-        _RateSpec("fpca_rejection_rate", fpca_rej, fpca_tot, vzd=z_fpca, sent=sent["fpca_rej_tot"]),
+        _RateSpec(
+            "fpca_rejection_rate",
+            fpca_rej,
+            fpca_tot,
+            vzd=z_fpca,
+            sent=sent["fpca_rej_tot"],
+            denom_sent=sent["fpca_tot"],
+        ),
     )
     state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
 
@@ -576,9 +659,9 @@ def compute_uocava_metrics(
     # unit-interval rate > 1.0 OR partition sum > 1.0 (e.g., AR 2020, UT 2022, AZ 2022).
     state_df["uocava_rate_exceeds_one_flag"] = (
         _any_rate_exceeds_one(state_df, _UOCAVA_UNIT_INTERVAL_RATES)
-        | _pair_sum_exceeds_one(state_df, "uocava_count_rate", "uocava_rejection_rate")
-        | _pair_sum_exceeds_one(
-            state_df, "uocava_late_rejection_share", "uocava_signature_rejection_share"
+        | _partition_sum_exceeds_one(state_df, ("uocava_count_rate", "uocava_rejection_rate"))
+        | _partition_sum_exceeds_one(
+            state_df, ("uocava_late_rejection_share", "uocava_signature_rejection_share")
         )
     )
 
@@ -634,13 +717,22 @@ def compute_mail_curing_metrics(
     mail_ret = col_nonneg(sub, "mail_ret").astype("float64")
     fb_w = fallback_weight(sub, gcols, ("mail_ret", "regist_tot", "turnout_tot"))
 
-    # Mutually exclusive cure disposition shares (success + rejection) share one jointly
-    # complete jurisdiction subset (cure_tot > 0 & cure_cnt non-null & cure_rej non-null) so
-    # partial-reporting jurisdictions (e.g. Kauai HI 2024) never inflate their sum past 1.0.
-    cure_joint_ok = cure_cnt.notna() & cure_rej.notna()
-    cure_cnt_joint = cure_cnt.where(cure_joint_ok | ~(cure_tot > 0))
-    cure_rej_joint = cure_rej.where(cure_joint_ok | ~(cure_tot > 0))
-    cure_vzd = (cure_tot == 0) & ~(cure_cnt > 0) & ~(cure_rej > 0)
+    # Intersect mutually exclusive cure disposition shares (success + rejection) ONLY when both
+    # siblings are independently publishable in 2024+ (e.g. HI 2024), preserving single-sibling
+    # publishable states (e.g. IN 2024 mail_cure_rejection_rate) and propagating -99 sentinels.
+    yr_num = pd.to_numeric(sub["Year"], errors="coerce")
+    is_2024_plus = (yr_num >= 2024).fillna(False).astype("bool")
+    cure_joint = _apply_active_sibling_joint_subset(
+        sub,
+        gcols,
+        cure_tot,
+        [("cure_cnt", cure_cnt, eff_cnt), ("cure_rej", cure_rej, eff_rej)],
+        base_vzd=(cure_tot == 0),
+        min_coverage_share=min_coverage_share,
+        active_year_masks={"cure_cnt": is_2024_plus, "cure_rej": is_2024_plus},
+    )
+    cure_cnt_joint, eff_cnt_joint, cure_cnt_vzd = cure_joint["cure_cnt"]
+    cure_rej_joint, eff_rej_joint, cure_rej_vzd = cure_joint["cure_rej"]
 
     state_df = _sum_by_group(
         sub,
@@ -652,8 +744,8 @@ def compute_mail_curing_metrics(
             "mail_cure_success_rate",
             cure_cnt_joint,
             cure_tot,
-            vzd=cure_vzd,
-            sent=eff_cnt,
+            vzd=cure_cnt_vzd,
+            sent=eff_cnt_joint,
             denom_sent=s_tot,
             min_year=2024,
         ),
@@ -661,8 +753,8 @@ def compute_mail_curing_metrics(
             "mail_cure_rejection_rate",
             cure_rej_joint,
             cure_tot,
-            vzd=cure_vzd,
-            sent=eff_rej,
+            vzd=cure_rej_vzd,
+            sent=eff_rej_joint,
             denom_sent=s_tot,
             min_year=2024,
         ),
@@ -688,8 +780,8 @@ def compute_mail_curing_metrics(
     for col in ("mail_cure_not_available_share", "mail_cure_not_applicable_share"):
         cure_sent[col] = cure_sent[col].mask(inactive_2022, np.nan)
     out = state_df.merge(cure_sent, on=gcols, how="left")
-    out["mail_cure_share_sum_exceeds_one_flag"] = _pair_sum_exceeds_one(
-        out, "mail_cure_success_rate", "mail_cure_rejection_rate"
+    out["mail_cure_share_sum_exceeds_one_flag"] = _partition_sum_exceeds_one(
+        out, ("mail_cure_success_rate", "mail_cure_rejection_rate")
     )
     return out
 
@@ -919,24 +1011,28 @@ def compute_confirmation_notice_metrics(
     s_actv = _col_sentinel(sub, "regist_actv", sentinels)
     fb_w = fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
 
-    # Mutually exclusive confirmation-notice disposition shares use the jointly complete
-    # jurisdiction subset (unret/udeliv/nochange non-null for Year < 2024, plus update non-null
-    # for Year >= 2024) so partial-reporting jurisdictions (e.g. OH 2024) never push sums past 1.0.
+    # Intersect mutually exclusive confirmation-notice disposition shares ONLY across active
+    # independently publishable siblings in each (Year, State_Abbr) (e.g. OH 2024 across all 4
+    # outcomes), preserving states that report a valid subset of outcomes and propagating -99.
     yr_num = pd.to_numeric(sub["Year"], errors="coerce")
-    disp_joint_ok = (
-        c_unret.notna() & c_udel.notna() & c_nochg.notna() & ((yr_num < 2024) | c_upd.notna())
+    conf_joint = _apply_active_sibling_joint_subset(
+        sub,
+        gcols,
+        c_tot,
+        [
+            ("c_unret", c_unret, s_unret),
+            ("c_udel", c_udel, s_udel),
+            ("c_nochg", c_nochg, s_nochg),
+            ("c_upd", c_upd, s_upd),
+        ],
+        base_vzd=(c_tot == 0),
+        min_coverage_share=min_coverage_share,
+        active_year_masks={"c_upd": (yr_num >= 2024).fillna(False).astype("bool")},
     )
-    c_unret_joint = c_unret.where(disp_joint_ok | ~(c_tot > 0))
-    c_udel_joint = c_udel.where(disp_joint_ok | ~(c_tot > 0))
-    c_nochg_joint = c_nochg.where(disp_joint_ok | ~(c_tot > 0))
-    c_upd_joint = c_upd.where(disp_joint_ok | ~(c_tot > 0))
-    conf_vzd = (
-        (c_tot == 0)
-        & ~(c_unret > 0)
-        & ~(c_udel > 0)
-        & ~(c_nochg > 0)
-        & ~((yr_num >= 2024) & (c_upd > 0))
-    )
+    c_unret_joint, s_unret_joint, vzd_unret = conf_joint["c_unret"]
+    c_udel_joint, s_udel_joint, vzd_udel = conf_joint["c_udel"]
+    c_nochg_joint, s_nochg_joint, vzd_nochg = conf_joint["c_nochg"]
+    c_upd_joint, s_upd_joint, vzd_upd = conf_joint["c_upd"]
 
     specs: list[_RateSpec] = [
         _RateSpec("confnotc_rate_of_registered", c_tot, reg_tot, sent=s_tot, denom_sent=s_reg),
@@ -944,24 +1040,24 @@ def compute_confirmation_notice_metrics(
             "confnotc_unreturned_share",
             c_unret_joint,
             c_tot,
-            vzd=conf_vzd,
-            sent=s_unret,
+            vzd=vzd_unret,
+            sent=s_unret_joint,
             denom_sent=s_tot,
         ),
         _RateSpec(
             "confnotc_undeliverable_share",
             c_udel_joint,
             c_tot,
-            vzd=conf_vzd,
-            sent=s_udel,
+            vzd=vzd_udel,
+            sent=s_udel_joint,
             denom_sent=s_tot,
         ),
         _RateSpec(
             "confnotc_update_share",
             c_upd_joint,
             c_tot,
-            vzd=conf_vzd,
-            sent=s_upd,
+            vzd=vzd_upd,
+            sent=s_upd_joint,
             denom_sent=s_tot,
             min_year=2024,
         ),
@@ -969,8 +1065,8 @@ def compute_confirmation_notice_metrics(
             "confnotc_nochange_share",
             c_nochg_joint,
             c_tot,
-            vzd=conf_vzd,
-            sent=s_nochg,
+            vzd=vzd_nochg,
+            sent=s_nochg_joint,
             denom_sent=s_tot,
         ),
         _RateSpec("active_share_of_registered", reg_actv, reg_tot, sent=s_actv, denom_sent=s_reg),
@@ -983,6 +1079,25 @@ def compute_confirmation_notice_metrics(
     ) | _partition_sum_exceeds_one(notices_state, _CONFNOTC_OUTCOME_SHARES)
     if policy_survey is not None and not policy_survey.empty:
         notices_state = _join_policy_survey_eric(notices_state, policy_survey)
+    else:
+        eric_years = (
+            pd.to_numeric(notices_state["Year"], errors="coerce")
+            .dropna()
+            .astype(int)
+            .unique()
+            .tolist()
+        )
+        eric_states = (
+            notices_state["State_Abbr"]
+            .astype("string")
+            .str.strip()
+            .str.upper()
+            .dropna()
+            .unique()
+            .tolist()
+        )
+        eric_df = derive_eric_cycle_membership(years=eric_years, states=eric_states)
+        notices_state = _join_policy_survey_eric(notices_state, eric_df)
     notices_state.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
 
     notice_reasons_state = _build_confirmation_notice_reasons(sub, gcols, min_coverage_share)
@@ -1014,14 +1129,21 @@ def compute_sdr_metrics(
     turnout_tot = col_nonneg(sub, "turnout_tot").astype("float64")
     fb_w = fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
 
-    # Mutually exclusive Election Day / non-Election Day SDR shares use the jointly complete
-    # jurisdiction subset (sdr_tot > 0 & sdr_ed non-null & sdr_noed non-null for Year >= 2020,
-    # when both items are active) so mismatched denominators never inflate their sum past 1.0.
+    # Intersect Election Day / non-Election Day SDR shares ONLY when both siblings are
+    # independently publishable (e.g. WY 2020, CA 2020/2022, IL 2022), keeping Election-Day-only
+    # (NH/CT) and early-voting-only (NE/NC) statutory -88 states completely intact.
     yr_num = pd.to_numeric(sub["Year"], errors="coerce")
-    sdr_joint_ok = sdr_ed.notna() & sdr_noed.notna()
-    sdr_ed_joint = sdr_ed.where(sdr_joint_ok | (yr_num < 2020) | ~(sdr_tot > 0))
-    sdr_noed_joint = sdr_noed.where(sdr_joint_ok | ~(sdr_tot > 0))
-    sdr_vzd = (sdr_tot == 0) & ~(sdr_ed > 0) & ~(sdr_noed > 0)
+    sdr_joint = _apply_active_sibling_joint_subset(
+        sub,
+        gcols,
+        sdr_tot,
+        [("sdr_ed", sdr_ed, eff_ed), ("sdr_noed", sdr_noed, eff_noed)],
+        base_vzd=(sdr_tot == 0),
+        min_coverage_share=min_coverage_share,
+        active_year_masks={"sdr_noed": (yr_num >= 2020).fillna(False).astype("bool")},
+    )
+    sdr_ed_joint, eff_ed_joint, sdr_ed_vzd = sdr_joint["sdr_ed"]
+    sdr_noed_joint, eff_noed_joint, sdr_noed_vzd = sdr_joint["sdr_noed"]
 
     state_df = _sum_by_group(
         sub, gcols, {"sdr_tot": sdr_tot, "sdr_ed": sdr_ed, "sdr_noed": sdr_noed}
@@ -1032,16 +1154,16 @@ def compute_sdr_metrics(
             "sdr_election_day_share",
             sdr_ed_joint,
             sdr_tot,
-            vzd=sdr_vzd,
-            sent=eff_ed,
+            vzd=sdr_ed_vzd,
+            sent=eff_ed_joint,
             denom_sent=s_tot,
         ),
         _RateSpec(
             "sdr_non_election_day_share",
             sdr_noed_joint,
             sdr_tot,
-            vzd=sdr_vzd,
-            sent=eff_noed,
+            vzd=sdr_noed_vzd,
+            sent=eff_noed_joint,
             denom_sent=s_tot,
             min_year=2020,
         ),
@@ -1059,7 +1181,7 @@ def compute_sdr_metrics(
     # (sdr_election_day_share + sdr_non_election_day_share) > 1.0 (e.g., IL 2024 1.0609).
     out["sdr_rate_exceeds_one_flag"] = _any_rate_exceeds_one(
         out, _SDR_UNIT_INTERVAL_RATES
-    ) | _pair_sum_exceeds_one(out, "sdr_election_day_share", "sdr_non_election_day_share")
+    ) | _partition_sum_exceeds_one(out, ("sdr_election_day_share", "sdr_non_election_day_share"))
     return out
 
 
@@ -1243,7 +1365,7 @@ def compute_equipment_and_pollworker_metrics(
             "in_person_voters_per_pollworker",
             in_person,
             pw_tot,
-            w=in_person,
+            w=fb_turn,
             sent=s_in_person,
             denom_sent=s_pw,
             fb=fb_turn,
@@ -1252,7 +1374,7 @@ def compute_equipment_and_pollworker_metrics(
             "new_pollworker_share",
             pw_new,
             pw_tot,
-            zd0=True,
+            vzd=(pw_tot == 0),
             sent=s_new,
             denom_sent=s_pw,
             fb=fb_turn,

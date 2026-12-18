@@ -868,7 +868,7 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     assert manifest["schema_version"] == "1.0"
     assert manifest["git_sha"] == "unknown"
     assert manifest["git_dirty"] is None
-    assert manifest["upstream_errata"]["entry_count"] == 15
+    assert manifest["upstream_errata"]["entry_count"] == 16
     input_names = {entry["name"] for entry in manifest["inputs"]}
     output_by_name = {entry["name"]: entry for entry in manifest["outputs"]}
     assert "raw/timeseries/2.0/EAVS_mini.xlsx" in input_names

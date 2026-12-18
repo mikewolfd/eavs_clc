@@ -4,25 +4,36 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from dotenv import load_dotenv
+from eavs.config import (
+    CLEANED_DATA_DIR,
+    DATA_DIR,
+    ENRICHED_DATA_DIR,
+    EXTERNAL_DATA_DIR,
+    PROJ_ROOT,
+    RAW_DATA_DIR,
+)
+from eavs.io import PARQUET_KWARGS
 
-load_dotenv()
+PROJ_CLEANED_DATA_DIR: Path = CLEANED_DATA_DIR
+PROJ_ENRICHED_DATA_DIR: Path = ENRICHED_DATA_DIR
 
-PROJ_ROOT = Path(__file__).resolve().parents[1]
+MEDSL_RAW_DIR: Path = RAW_DATA_DIR / "medsl"
+MEDSL_CLEANED_DIR: Path = EXTERNAL_DATA_DIR / "medsl"
+MEDSL_CLEANED_PARQUET_PATH: Path = MEDSL_CLEANED_DIR / "medsl_countypres_clean.parquet"
+EAVS_MEDSL_PARQUET_PATH: Path = ENRICHED_DATA_DIR / "eavs_medsl_presidential.parquet"
 
-DATA_DIR = PROJ_ROOT / "data"
-PROJ_CLEANED_DATA_DIR = DATA_DIR / "cleaned"
-PROJ_ENRICHED_DATA_DIR = DATA_DIR / "enriched"
-
-MEDSL_RAW_DIR = DATA_DIR / "raw" / "medsl"
-MEDSL_CLEANED_DIR = DATA_DIR / "external" / "medsl"
-MEDSL_CLEANED_PARQUET_PATH = MEDSL_CLEANED_DIR / "medsl_countypres_clean.parquet"
-EAVS_MEDSL_PARQUET_PATH = PROJ_ENRICHED_DATA_DIR / "eavs_medsl_presidential.parquet"
-
-PARQUET_KWARGS: dict[str, object] = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
-}
+__all__ = [
+    "PROJ_ROOT",
+    "DATA_DIR",
+    "RAW_DATA_DIR",
+    "CLEANED_DATA_DIR",
+    "EXTERNAL_DATA_DIR",
+    "ENRICHED_DATA_DIR",
+    "PROJ_CLEANED_DATA_DIR",
+    "PROJ_ENRICHED_DATA_DIR",
+    "MEDSL_RAW_DIR",
+    "MEDSL_CLEANED_DIR",
+    "MEDSL_CLEANED_PARQUET_PATH",
+    "EAVS_MEDSL_PARQUET_PATH",
+    "PARQUET_KWARGS",
+]

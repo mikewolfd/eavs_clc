@@ -16,6 +16,15 @@ Guards empirically verified MEDSL data-quality and geography traps:
   separate from Jackson County (``"29095"``); SD ``"46113"`` -> ``"46102"``; IL city
   boards & CT towns via ``county_fips_2020``; null-FIPS rows excluded with diagnostic
   logging.
+
+Interpretive guardrails for downstream analysis:
+- Large positive or negative ``residual_vote_rate`` outliers (e.g., Potter County SD,
+  certain MO counties) diagnose EAVS ``F1a`` (``turnout_tot``) reporting discrepancies
+  versus certified presidential canvass totals rather than true voter undervotes/overvotes.
+- Non-provisional ``-88`` states (``ID, ME, MN, ND, NH``) lack provisional ballots by
+  statute and intentionally emit ``NA`` for ``total_ballots_rejected`` and
+  ``rejection_to_margin_ratio`` (``both_rejection_modes_reported == False``); use
+  ``known_ballots_rejected`` when analyzing reported mail rejections in those states.
 """
 
 from __future__ import annotations
@@ -29,13 +38,13 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from eavs.fips import TERRITORY_ABBRS, _normalize_fips_scalar, normalize_fips_series
-from eavs.geo_bridge import GEO_BRIDGE_PATH, build_geo_bridge
+from eavs.fips import TERRITORY_ABBRS, normalize_fips_scalar, normalize_fips_series
+from eavs.geo_bridge import GEO_BRIDGE_PATH, align_eavs_geo_bridge
+from eavs.io import apply_arrow_schema, nonneg_float, write_parquet_atomic
 from medsl.config import (
     EAVS_MEDSL_PARQUET_PATH,
     MEDSL_CLEANED_PARQUET_PATH,
     MEDSL_RAW_DIR,
-    PARQUET_KWARGS,
     PROJ_CLEANED_DATA_DIR,
 )
 from medsl.download import MANIFEST_PATH, load_manifest
@@ -66,32 +75,36 @@ _MEDSL_FLOAT_COLS = tuple(
 )
 _MEDSL_VALUE_COLS = ("county_name", "medsl_unit_count", *_MEDSL_FLOAT_COLS)
 
-_CLEAN_SCHEMA: dict[str, pa.DataType] = {
-    "year": pa.int64(),
-    "state_po": pa.string(),
-    "medsl_join_fips": pa.string(),
-    "county_name": pa.string(),
-    "medsl_unit_count": pa.int64(),
-    **dict.fromkeys(_MEDSL_FLOAT_COLS, pa.float64()),
-}
-_JOIN_SCHEMA: dict[str, pa.DataType] = {
-    "Year": pa.int64(),
-    "State_Abbr": pa.string(),
-    "medsl_join_fips": pa.string(),
-    "county_name": pa.string(),
-    "eavs_jurisdiction_count": pa.int64(),
-    "medsl_unit_count": pa.int64(),
-    "medsl_matched": pa.bool_(),
-    **dict.fromkeys((*_EAVS_SUM_COLS, *_MEDSL_FLOAT_COLS), pa.float64()),
-    "residual_vote_count": pa.float64(),
-    "residual_vote_rate": pa.float64(),
-    "negative_residual_flag": pa.bool_(),
-    "total_ballots_rejected": pa.float64(),
-    "known_ballots_rejected": pa.float64(),
-    "both_rejection_modes_reported": pa.bool_(),
-    "rejection_to_margin_ratio": pa.float64(),
-    "material_rejection_flag": pa.bool_(),
-}
+_CLEAN_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("year", pa.int64()),
+        ("state_po", pa.string()),
+        ("medsl_join_fips", pa.string()),
+        ("county_name", pa.string()),
+        ("medsl_unit_count", pa.int64()),
+        *((col, pa.float64()) for col in _MEDSL_FLOAT_COLS),
+    ]
+)
+_JOIN_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("medsl_join_fips", pa.string()),
+        ("county_name", pa.string()),
+        ("eavs_jurisdiction_count", pa.int64()),
+        ("medsl_unit_count", pa.int64()),
+        ("medsl_matched", pa.bool_()),
+        *((col, pa.float64()) for col in (*_EAVS_SUM_COLS, *_MEDSL_FLOAT_COLS)),
+        ("residual_vote_count", pa.float64()),
+        ("residual_vote_rate", pa.float64()),
+        ("negative_residual_flag", pa.bool_()),
+        ("total_ballots_rejected", pa.float64()),
+        ("known_ballots_rejected", pa.float64()),
+        ("both_rejection_modes_reported", pa.bool_()),
+        ("rejection_to_margin_ratio", pa.float64()),
+        ("material_rejection_flag", pa.bool_()),
+    ]
+)
 
 
 def _require_cols(df: pd.DataFrame, required: Sequence[str], label: str) -> None:
@@ -103,43 +116,13 @@ def _safe_sum(s: pd.Series) -> float:
     return 0.0 if pd.isna(val := s.sum(min_count=1)) else float(val)
 
 
-def _clean_nonneg(s: pd.Series) -> pd.Series:
-    num = pd.to_numeric(s, errors="coerce").astype("float64")
-    return num.where(num >= 0.0)
-
-
-def _finalize_arrow_frame(df: pd.DataFrame, schema: dict[str, pa.DataType]) -> pd.DataFrame:
-    """Order columns and cast each column to its canonical nullable Arrow dtype."""
-    if df.empty:
-        return pd.DataFrame({c: pd.Series([], dtype=pd.ArrowDtype(t)) for c, t in schema.items()})
-    cols = {
-        col: (
-            pd.Series(pd.NA, index=df.index, dtype=pd.ArrowDtype(tp))
-            if col not in df.columns
-            else df[col].astype(pd.ArrowDtype(tp))
-            if pa.types.is_string(tp) or pa.types.is_boolean(tp)
-            else pd.to_numeric(df[col], errors="coerce").astype(pd.ArrowDtype(tp))
-        )
-        for col, tp in schema.items()
-    }
-    return pd.DataFrame(cols, index=df.index)
-
-
-def _write_parquet(df: pd.DataFrame, out_path: Path | None, label: str) -> None:
-    if out_path is not None:
-        target = Path(out_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        df.to_parquet(target, **PARQUET_KWARGS)
-        logger.info(f"Saved {label} ({len(df):,} rows): {target}")
-
-
 def normalize_medsl_join_fips(county_fips: pd.Series, state_po: pd.Series) -> pd.Series:
     """Normalize MEDSL ``county_fips`` to canonical EAVS county/board/statewide join keys."""
     if len(county_fips) != len(state_po):
         raise ValueError("county_fips and state_po must have identical lengths.")
     out: list[str | None] = []
     for raw_fips, raw_state in zip(county_fips.tolist(), state_po.tolist(), strict=True):
-        token = _normalize_fips_scalar(raw_fips)
+        token = normalize_fips_scalar(raw_fips)
         state = "" if raw_state is None or pd.isna(raw_state) else str(raw_state).strip().upper()
         if token is None:
             out.append(None)
@@ -171,7 +154,7 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
     if years is not None:
         work = work[work["year"].isin({int(y) for y in years})]
     if work.empty:
-        return _finalize_arrow_frame(pd.DataFrame(), _CLEAN_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), _CLEAN_SCHEMA)
 
     work = work.copy()
     work["year"] = work["year"].astype("int64")
@@ -181,20 +164,22 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
         work[col] = pd.to_numeric(work[col], errors="coerce").astype("float64")
     work["_raw_key"] = [
         tok
-        if (tok := _normalize_fips_scalar(f)) is not None
+        if (tok := normalize_fips_scalar(f)) is not None
         else f"NULL_FIPS::{('UNKNOWN' if n is None or pd.isna(n) else str(n))}"
         for f, n in zip(work["county_fips"].tolist(), work["county_name"].tolist(), strict=True)
     ]
     work["medsl_join_fips"] = normalize_medsl_join_fips(work["county_fips"], work["state_po"])
 
     # Mode collapse checking TOTAL strictly over real candidates so stray TOTAL VOTES CAST
-    # rows never drop split-mode candidates.
+    # rows never drop split-mode candidates (dropna=False guards null state_po rows).
     is_non_cand = work["candidate"].isin(NON_CANDIDATE_LABELS).fillna(False)
     is_total = work["mode"].eq("TOTAL").fillna(False)
     has_total = (
         (is_total & (~is_non_cand))
-        .groupby([work["year"], work["state_po"], work["_raw_key"]], sort=False)
+        .groupby([work["year"], work["state_po"], work["_raw_key"]], sort=False, dropna=False)
         .transform("any")
+        .fillna(False)
+        .astype(bool)
     )
     collapsed = work[(~has_total) | is_total]
 
@@ -211,7 +196,7 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
         )
     valid = collapsed.loc[~null_mask]
     if valid.empty:
-        return _finalize_arrow_frame(pd.DataFrame(), _CLEAN_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), _CLEAN_SCHEMA)
 
     keys = ["year", "state_po", "medsl_join_fips"]
     unit_rollup = (
@@ -264,7 +249,7 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
                 kind="mergesort",
             )
         )
-        ranked["_rank"] = ranked.groupby(keys, sort=False).cumcount()
+        ranked["_rank"] = ranked.groupby(keys, sort=False, dropna=False).cumcount()
         top_piv = (
             ranked.loc[ranked["_rank"] < 2]
             .pivot(index=keys, columns="_rank", values="candidatevotes")
@@ -281,13 +266,13 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
         cand_sum = out["dem_votes"] + out["rep_votes"] + out["other_votes"]
         out["total_pres_votes"] = cand_sum.fillna(out.pop("_raw_tv"))
         out["margin_votes"] = out["top_candidate_votes"] - out["runner_up_votes"]
-        tot = out["total_pres_votes"].to_numpy(dtype=np.float64)
-        mv = out["margin_votes"].to_numpy(dtype=np.float64)
+        tot = out["total_pres_votes"].to_numpy(dtype=np.float64, na_value=np.nan)
+        mv = out["margin_votes"].to_numpy(dtype=np.float64, na_value=np.nan)
         with np.errstate(divide="ignore", invalid="ignore"):
             out["margin_pct"] = np.where((~np.isnan(mv)) & (tot > 0.0), mv / tot, np.nan)
 
     out = out.sort_values(keys, kind="mergesort", na_position="last").reset_index(drop=True)
-    return _finalize_arrow_frame(out, _CLEAN_SCHEMA)
+    return apply_arrow_schema(out, _CLEAN_SCHEMA)
 
 
 def clean_medsl_countypres(
@@ -305,65 +290,34 @@ def clean_medsl_countypres(
     else:
         resolved = Path(raw_path)
     cleaned = _clean_medsl_frame(read_medsl_tsv(resolved), years=years)
-    _write_parquet(cleaned, out_path, "cleaned MEDSL presidential returns")
+    if out_path is not None:
+        target = write_parquet_atomic(cleaned, out_path, single_row_group=True)
+        logger.info(f"Saved cleaned MEDSL presidential returns ({len(cleaned):,} rows): {target}")
     return cleaned
-
-
-def _norm_4tuple(df: pd.DataFrame) -> pd.DataFrame:
-    return pd.DataFrame(
-        {
-            "_Year": pd.to_numeric(df["Year"], errors="coerce").astype("Int64"),
-            "_State_Abbr": df["State_Abbr"].astype("string").str.strip().str.upper(),
-            "_FIPSCode": normalize_fips_series(df["FIPSCode"]).astype("string"),
-            "_Jurisdiction_Name": df["Jurisdiction_Name"].astype("string").str.strip(),
-        },
-        index=df.index,
-    )
 
 
 def _derive_eavs_medsl_join_fips(
     ts_sub: pd.DataFrame, geo_bridge_df: pd.DataFrame | None
 ) -> pd.Series:
     """Attach bitemporal geo bridge and derive EAVS ``medsl_join_fips`` per row."""
-    bridge = (
-        build_geo_bridge(ts_sub, out_path=None) if geo_bridge_df is None else geo_bridge_df.copy()
-    )
-    bcols = [c for c in ("canonical_geo_id", "county_fips_2020") if c in bridge.columns]
-    if "county_fips_2020" not in bcols:
+    if geo_bridge_df is not None and "county_fips_2020" not in geo_bridge_df.columns:
         raise ValueError("geo_bridge_df must include 'county_fips_2020'.")
 
-    work = _norm_4tuple(ts_sub)
-    use_row_id = (
-        "eavs_row_id" in ts_sub.columns
-        and "eavs_row_id" in bridge.columns
-        and ts_sub["eavs_row_id"].notna().any()
-        and bridge["eavs_row_id"].notna().any()
+    joined = align_eavs_geo_bridge(
+        ts_sub,
+        geo_bridge_df,
+        bridge_cols=("canonical_geo_id", "county_fips_2020"),
     )
-    if use_row_id:
-        work["_row_id"] = ts_sub["eavs_row_id"].astype("string")
-        right = bridge.loc[:, ["eavs_row_id", *bcols]].rename(columns={"eavs_row_id": "_row_id"})
-        right["_row_id"] = right["_row_id"].astype("string")
-        joined = work.merge(right.drop_duplicates(subset=["_row_id"]), on="_row_id", how="left")
-    else:
-        _require_cols(bridge, _EAVS_ID_COLS, "geo_bridge_df (4-tuple fallback)")
-        k4 = ["_Year", "_State_Abbr", "_FIPSCode", "_Jurisdiction_Name"]
-        right = (
-            _norm_4tuple(bridge)
-            .reset_index(drop=True)
-            .assign(**{c: bridge[c].to_numpy() for c in bcols})
-        )
-        joined = work.merge(right.drop_duplicates(subset=k4), on=k4, how="left")
-
     cids = (
         joined["canonical_geo_id"].astype("string").str.strip()
         if "canonical_geo_id" in joined.columns
         else pd.Series(pd.NA, index=joined.index, dtype="string")
     )
-    st_s = joined["_State_Abbr"].fillna("")
-    fips_s = joined["_FIPSCode"].fillna("")
+    st_s = joined["State_Abbr"].astype("string").str.strip().str.upper().fillna("")
+    fips_s = normalize_fips_series(joined["FIPSCode"]).fillna("")
     base = pd.Series(
         [
-            None if (t := _normalize_fips_scalar(v)) is None else _SD_LEGACY_TO_MODERN.get(t, t)
+            None if (t := normalize_fips_scalar(v)) is None else _SD_LEGACY_TO_MODERN.get(t, t)
             for v in joined["county_fips_2020"].tolist()
         ],
         index=joined.index,
@@ -396,8 +350,11 @@ def join_medsl_to_eavs(
       ``turnout_tot = NA``).
     - Non-provisional ``-88`` states (``ID, ME, MN, ND, NH``) lack provisional ballots by
       statute; their ``prov_rej`` is ``NA``, ``both_rejection_modes_reported`` is ``False``,
-      and ``total_ballots_rejected`` / ``rejection_to_margin_ratio`` are ``NA``, while their
-      reported mail rejections remain available in ``known_ballots_rejected``.
+      and ``total_ballots_rejected`` / ``rejection_to_margin_ratio`` are intentionally ``NA``,
+      while their reported mail rejections remain available in ``known_ballots_rejected``.
+    - Large positive or negative ``residual_vote_rate`` outliers (e.g., Potter County SD,
+      certain MO counties) diagnose EAVS ``F1a`` (``turnout_tot``) vs. certified canvass
+      discrepancies rather than true voter undervotes or overvotes.
     """
     _require_cols(ts_df, _EAVS_ID_COLS, "ts_df")
     _require_cols(medsl_df, ("year", "state_po", "medsl_join_fips"), "medsl_df")
@@ -405,13 +362,17 @@ def join_medsl_to_eavs(
     year_set = {int(y) for y in years}
     ts_sub = ts_df.loc[pd.to_numeric(ts_df["Year"], errors="coerce").isin(year_set)].copy()
     if ts_sub.empty:
-        return _finalize_arrow_frame(pd.DataFrame(), _JOIN_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), _JOIN_SCHEMA)
 
     ts_sub["Year"] = pd.to_numeric(ts_sub["Year"], errors="coerce").astype("int64")
     ts_sub["State_Abbr"] = ts_sub["State_Abbr"].astype("string").str.strip().str.upper()
     ts_sub["medsl_join_fips"] = _derive_eavs_medsl_join_fips(ts_sub, geo_bridge_df)
     for col in _EAVS_SUM_COLS:
-        ts_sub[col] = _clean_nonneg(ts_sub[col]) if col in ts_sub.columns else np.nan
+        ts_sub[col] = (
+            nonneg_float(ts_sub[col])
+            if col in ts_sub.columns
+            else pd.Series(pd.NA, index=ts_sub.index, dtype="Float64")
+        )
 
     unmapped = ts_sub["medsl_join_fips"].isna()
     if unmapped.any():
@@ -421,11 +382,11 @@ def join_medsl_to_eavs(
         )
     mapped_ts = ts_sub.loc[~unmapped].copy()
     if mapped_ts.empty:
-        return _finalize_arrow_frame(pd.DataFrame(), _JOIN_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), _JOIN_SCHEMA)
 
-    is_active = mapped_ts["turnout_tot"].notna() & (mapped_ts["turnout_tot"] > 0.0)
-    mapped_ts["_inc_mail"] = is_active & mapped_ts["mail_rej_tot"].isna()
-    mapped_ts["_inc_prov"] = is_active & mapped_ts["prov_rej"].isna()
+    is_active = (mapped_ts["turnout_tot"].notna() & (mapped_ts["turnout_tot"] > 0.0)).fillna(False)
+    mapped_ts["_inc_mail"] = (is_active & mapped_ts["mail_rej_tot"].isna()).astype(bool)
+    mapped_ts["_inc_prov"] = (is_active & mapped_ts["prov_rej"].isna()).astype(bool)
 
     join_keys = ["Year", "State_Abbr", "medsl_join_fips"]
     eavs_agg = (
@@ -453,7 +414,7 @@ def join_medsl_to_eavs(
     joined["medsl_matched"] = joined.pop("_matched").notna().to_numpy(dtype=bool)
 
     turnout, pres_tot, margin, mail_rej, prov_rej = (
-        pd.to_numeric(joined[c], errors="coerce").to_numpy(dtype=np.float64)
+        pd.to_numeric(joined[c], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
         for c in ("turnout_tot", "total_pres_votes", "margin_votes", "mail_rej_tot", "prov_rej")
     )
     resid_ok = (~np.isnan(turnout)) & (~np.isnan(pres_tot))
@@ -488,8 +449,10 @@ def join_medsl_to_eavs(
         .sort_values(join_keys, kind="mergesort", na_position="last")
         .reset_index(drop=True)
     )
-    result = _finalize_arrow_frame(joined, _JOIN_SCHEMA)
-    _write_parquet(result, out_path, "EAVS-MEDSL presidential join")
+    result = apply_arrow_schema(joined, _JOIN_SCHEMA)
+    if out_path is not None:
+        target = write_parquet_atomic(result, out_path, single_row_group=True)
+        logger.info(f"Saved EAVS-MEDSL presidential join ({len(result):,} rows): {target}")
     return result
 
 
@@ -501,7 +464,7 @@ def summarize_eavs_medsl_coverage(
     ts_sub = ts_df.assign(
         Year=pd.to_numeric(ts_df["Year"], errors="coerce").astype("Int64"),
         State_Abbr=ts_df["State_Abbr"].astype("string").str.strip().str.upper(),
-        turnout_tot=_clean_nonneg(ts_df["turnout_tot"]),
+        turnout_tot=nonneg_float(ts_df["turnout_tot"]),
     )
     ts_sub = ts_sub.loc[
         ts_sub["Year"].isin(year_set) & (~ts_sub["State_Abbr"].isin(TERRITORY_ABBRS))
@@ -542,7 +505,18 @@ def main(
     )
     bridge_path = Path(geo_bridge_path) if geo_bridge_path is not None else GEO_BRIDGE_PATH
     bridge_df = pd.read_parquet(bridge_path) if bridge_path.exists() else None
-    return join_medsl_to_eavs(medsl_df, ts_df, bridge_df, years=years, out_path=out_path)
+    joined = join_medsl_to_eavs(medsl_df, ts_df, bridge_df, years=years, out_path=out_path)
+    coverage = summarize_eavs_medsl_coverage(joined, ts_df, years=years)
+    for row in coverage.itertuples(index=False):
+        share_str = (
+            f"{row.turnout_match_share:.4%}" if not pd.isna(row.turnout_match_share) else "NA"
+        )
+        logger.info(
+            f"MEDSL coverage {int(row.Year)}: {int(row.matched_units):,} matched units, "
+            f"{row.matched_turnout:,.0f} / {row.eavs_50state_dc_turnout:,.0f} "
+            f"50-state+DC turnout ({share_str})"
+        )
+    return joined
 
 
 def _cli(argv: Sequence[str] | None = None) -> None:

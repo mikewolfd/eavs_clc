@@ -9,8 +9,11 @@ from pathlib import Path
 import warnings
 
 import httpx
+from loguru import logger
+from medsl import config as medsl_config
 from medsl.clean import (
     NON_CANDIDATE_LABELS,
+    _clean_medsl_frame,
     clean_medsl_countypres,
     join_medsl_to_eavs,
     normalize_medsl_join_fips,
@@ -30,8 +33,17 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
+from eavs.config import (
+    CLEANED_DATA_DIR,
+    DATA_DIR,
+    ENRICHED_DATA_DIR,
+    EXTERNAL_DATA_DIR,
+    PROJ_ROOT,
+    RAW_DATA_DIR,
+)
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.geo_bridge import build_geo_bridge
+from eavs.io import PARQUET_KWARGS
 
 _TSV_HEADER = (
     "state\tcounty_name\tyear\tstate_po\tcounty_fips\toffice\t"
@@ -1017,6 +1029,175 @@ def test_legacy_5digit_mo_kc_auto_bridge_empty_and_zero_match_coverage(tmp_path:
     assert cov_zero_match.loc[0, "eavs_50state_dc_turnout"] == pytest.approx(2070.0)
     assert cov_zero_match.loc[0, "matched_turnout"] == 0.0
     assert cov_zero_match.loc[0, "turnout_match_share"] == pytest.approx(0.0)
+
+
+def test_clean_medsl_frame_handles_null_state_po_without_crashing() -> None:
+    """R1-3 WARNING #4(a): null state_po must never crash groupby/transform/cumcount."""
+    raw = pd.DataFrame(
+        [
+            # Valid row alongside two null-state_po units (one with valid FIPS, one with null FIPS).
+            {
+                "year": 2024,
+                "state_po": "AL",
+                "county_name": "AUTAUGA",
+                "county_fips": "1001",
+                "candidate": "DONALD J TRUMP",
+                "party": "REPUBLICAN",
+                "candidatevotes": 700,
+                "totalvotes": 1000,
+                "mode": "TOTAL",
+            },
+            {
+                "year": 2024,
+                "state_po": "AL",
+                "county_name": "AUTAUGA",
+                "county_fips": "1001",
+                "candidate": "KAMALA D HARRIS",
+                "party": "DEMOCRAT",
+                "candidatevotes": 300,
+                "totalvotes": 1000,
+                "mode": "TOTAL",
+            },
+            # Null state_po + non-null county_fips + split modes (no TOTAL row).
+            {
+                "year": 2024,
+                "state_po": None,
+                "county_name": "OVERSEAS COUNTY",
+                "county_fips": "99001",
+                "candidate": "KAMALA D HARRIS",
+                "party": "DEMOCRAT",
+                "candidatevotes": 120,
+                "totalvotes": 200,
+                "mode": "MAIL",
+            },
+            {
+                "year": 2024,
+                "state_po": None,
+                "county_name": "OVERSEAS COUNTY",
+                "county_fips": "99001",
+                "candidate": "DONALD J TRUMP",
+                "party": "REPUBLICAN",
+                "candidatevotes": 80,
+                "totalvotes": 200,
+                "mode": "EDAY",
+            },
+            # Null state_po + null county_fips (excluded cleanly during null-FIPS filter).
+            {
+                "year": 2024,
+                "state_po": None,
+                "county_name": "UNKNOWN UNIT",
+                "county_fips": None,
+                "candidate": "KAMALA D HARRIS",
+                "party": "DEMOCRAT",
+                "candidatevotes": 10,
+                "totalvotes": 10,
+                "mode": "TOTAL",
+            },
+        ]
+    )
+    cleaned = _clean_medsl_frame(raw, years=(2024,))
+    by_fips = cleaned.set_index("medsl_join_fips")
+    assert set(by_fips.index) == {"01001", "99001"}
+    assert by_fips.loc["01001", "margin_votes"] == pytest.approx(400.0)
+    assert pd.isna(by_fips.loc["99001", "state_po"])
+    assert by_fips.loc["99001", "dem_votes"] == pytest.approx(120.0)
+    assert by_fips.loc["99001", "rep_votes"] == pytest.approx(80.0)
+    assert by_fips.loc["99001", "total_pres_votes"] == pytest.approx(200.0)
+    assert by_fips.loc["99001", "margin_votes"] == pytest.approx(40.0)
+
+
+def test_join_medsl_to_eavs_handles_partial_null_and_blank_eavs_row_id(tmp_path: Path) -> None:
+    """R1-3 WARNING #4(b): partial-null / blank eavs_row_id must align all rows cleanly."""
+    medsl_rows = [
+        _r("CT", "FAIRFIELD", 2024, "9001", "KAMALA D HARRIS", "DEMOCRAT", 60000, 100000),
+        _r("CT", "FAIRFIELD", 2024, "9001", "DONALD J TRUMP", "REPUBLICAN", 40000, 100000),
+        _r("MO", "KANSAS CITY", 2024, "36000", "KAMALA D HARRIS", "DEMOCRAT", 95000, 120000),
+        _r("MO", "KANSAS CITY", 2024, "36000", "DONALD J TRUMP", "REPUBLICAN", 25000, 120000),
+        _r("IL", "COOK", 2024, "17031", "KAMALA D HARRIS", "DEMOCRAT", 1450000, 2000000),
+        _r("IL", "COOK", 2024, "17031", "DONALD J TRUMP", "REPUBLICAN", 550000, 2000000),
+    ]
+    medsl_df = clean_medsl_countypres(
+        _write_tsv(tmp_path / "part_id.tab", medsl_rows), years=(2024,)
+    )
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2024, 2024, 2024],
+            "State_Abbr": ["CT", "MO", "IL"],
+            "FIPSCode": ["0900108070", "2938000000", "1714000000"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN", "KANSAS CITY CITY", "CHICAGO CITY"],
+            "turnout_tot": [101000, 121000, 2010000],
+            "regist_tot": [150000, 180000, 2800000],
+            "mail_ret": [20000, 25000, 400000],
+            "mail_rej_tot": [100, 75, 1600],
+            "prov_rej": [20, 270, 1300],
+            "prov_tot": [200, 900, 8000],
+        }
+    )
+    bridge = build_geo_bridge(ts_df, out_path=None)
+    # Give custom non-deterministic bridge IDs so 4-tuple fallback is also exercised directly.
+    bridge_custom = bridge.assign(eavs_row_id=["b_ct", "b_il", "b_mo"])
+
+    for bad_ids in (
+        [None, "2024|MO|2938000000|KANSAS CITY CITY|1", None],
+        ["   ", "b_mo", None],
+    ):
+        ts_partial = ts_df.assign(eavs_row_id=bad_ids)
+        for br in (bridge, bridge_custom):
+            joined = join_medsl_to_eavs(medsl_df, ts_partial, br, years=(2024,)).set_index(
+                "medsl_join_fips"
+            )
+            assert set(joined.index) == {"09001", "29380", "17031"}
+            assert joined["medsl_matched"].all()
+            assert joined.loc["09001", "turnout_tot"] == pytest.approx(101000.0)
+            assert joined.loc["29380", "turnout_tot"] == pytest.approx(121000.0)
+            assert joined.loc["17031", "turnout_tot"] == pytest.approx(2010000.0)
+
+
+def test_medsl_main_logs_coverage_and_config_reuses_eavs_paths(tmp_path: Path) -> None:
+    assert medsl_config.PROJ_ROOT == PROJ_ROOT
+    assert medsl_config.DATA_DIR == DATA_DIR
+    assert medsl_config.RAW_DATA_DIR == RAW_DATA_DIR
+    assert medsl_config.CLEANED_DATA_DIR == CLEANED_DATA_DIR
+    assert medsl_config.EXTERNAL_DATA_DIR == EXTERNAL_DATA_DIR
+    assert medsl_config.ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
+    assert medsl_config.PARQUET_KWARGS == PARQUET_KWARGS
+
+    medsl_rows = [
+        _r("AL", "AUTAUGA", 2024, "1001", "DONALD J TRUMP", "REPUBLICAN", 700, 1000),
+        _r("AL", "AUTAUGA", 2024, "1001", "KAMALA D HARRIS", "DEMOCRAT", 300, 1000),
+    ]
+    raw_tsv = _write_tsv(tmp_path / "cov.tab", medsl_rows)
+    ts_pq = tmp_path / "ts.parquet"
+    pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["AL"],
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA COUNTY"],
+            "turnout_tot": [1050],
+            "regist_tot": [1500],
+            "mail_ret": [100],
+            "mail_rej_tot": [5],
+            "prov_rej": [2],
+            "prov_tot": [20],
+        }
+    ).to_parquet(ts_pq, index=False)
+
+    messages: list[str] = []
+    sink_id = logger.add(messages.append, level="INFO")
+    try:
+        run_medsl_main(
+            raw_path=raw_tsv,
+            ts_path=ts_pq,
+            geo_bridge_path=tmp_path / "missing_bridge.parquet",
+            medsl_out_path=tmp_path / "clean.parquet",
+            out_path=tmp_path / "joined.parquet",
+            years=(2024,),
+        )
+    finally:
+        logger.remove(sink_id)
+
+    assert any("MEDSL coverage 2024:" in msg and "100.0000%" in msg for msg in messages)
 
 
 @pytest.mark.network

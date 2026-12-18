@@ -334,7 +334,13 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     # Tableau export: Parquet-only by default (1 row group), pairwise-matched, provenance flags.
     tb_dir = tmp_path / "tableau"
     out = export_tableau(timeseries_path=ts_path, out_dir=tb_dir, years=[2022, 2024])
-    assert set(out.keys()) == {"totals_parquet", "breakdowns_parquet", "rates_parquet"}
+    assert set(out.keys()) == {
+        "totals_parquet",
+        "breakdowns_parquet",
+        "rates_parquet",
+        "channel_rates_parquet",
+        "mail_reasons_parquet",
+    }
     assert list(tb_dir.glob("*.csv")) == []
     for pq_path in out.values():
         assert pq.ParquetFile(pq_path).metadata.num_row_groups == 1

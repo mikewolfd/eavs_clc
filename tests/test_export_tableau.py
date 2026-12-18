@@ -133,13 +133,25 @@ def test_export_tableau_defaults_to_parquet_only_single_sorted_row_group(
     out_dir = tmp_path / "parquet_only"
 
     paths = export_tableau(timeseries_path=ts_path, out_dir=out_dir, years=[2022, 2024])
-    assert set(paths.keys()) == {"totals_parquet", "breakdowns_parquet", "rates_parquet"}
+    assert set(paths.keys()) == {
+        "totals_parquet",
+        "breakdowns_parquet",
+        "rates_parquet",
+        "channel_rates_parquet",
+        "mail_reasons_parquet",
+    }
     assert list(out_dir.glob("*.csv")) == []
     for path in paths.values():
         pf = pq.ParquetFile(path)
         assert pf.metadata.num_row_groups == 1
         rg = pf.metadata.row_group(0)
         assert {rg.column(i).compression for i in range(rg.num_columns)} == {"ZSTD"}
+
+    # Leading-zero FIPS preserved across the two new tables as well.
+    for key in ("channel_rates_parquet", "mail_reasons_parquet"):
+        df = pd.read_parquet(paths[key])
+        assert set(df["FIPSCode"]) == {"0100100000", "0900104720"}
+        assert df["Year"].isna().sum() == 0
 
     # CLI --with-csv opts into legacy CSV emission.
     csv_dir = tmp_path / "cli_csv"
@@ -149,8 +161,8 @@ def test_export_tableau_defaults_to_parquet_only_single_sorted_row_group(
         ["export_tableau", "--input", str(ts_path), "--out-dir", str(csv_dir), "--with-csv"],
     )
     export_main()
-    assert len(list(csv_dir.glob("*.parquet"))) == 3
-    assert len(list(csv_dir.glob("*.csv"))) == 3
+    assert len(list(csv_dir.glob("*.parquet"))) == 5
+    assert len(list(csv_dir.glob("*.csv"))) == 5
 
 
 def test_pairwise_matched_rates_prevent_utah_rollup_purge_inversion_and_pooled_leakage() -> None:

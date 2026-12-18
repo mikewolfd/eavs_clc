@@ -11,8 +11,8 @@ Key guardrails:
 - Distinguishes standalone paperless DREs (``verifier_has_standalone_paperless_dre``) from hybrid
   optical-scan/assistive-DRE interfaces (``verifier_has_hybrid_paperless_dre``, e.g. Oklahoma's
   77-county Hart InterCivic ``eScan A/T``) alongside their union ``verifier_has_paperless_dre``.
-- Re-exports ``audit_paperless_dre``, ``audit_vendor_missingness``, and ``DRE_AGREEMENT_STATUSES``
-  from ``verified_voting.audit`` for single-module convenience.
+- Re-exports ``audit_paperless_dre``, ``audit_vendor_missingness``, ``DRE_AGREEMENT_STATUSES``,
+  and ``EQUIPMENT_AUDIT_COLUMNS`` from ``verified_voting.audit`` for single-module convenience.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ from eavs.fips import MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS, normalize_fips_series
 from eavs.geo_bridge import CT_TOWN_NAME_TO_COUSUB_FIPS
 from verified_voting.audit import (
     DRE_AGREEMENT_STATUSES,
+    EQUIPMENT_AUDIT_COLUMNS,
     _cast_arrow_schema,
     _is_valid_manufacturer,
     audit_paperless_dre,
@@ -120,6 +121,7 @@ _CLEAN_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 
 __all__ = [
     "DRE_AGREEMENT_STATUSES",
+    "EQUIPMENT_AUDIT_COLUMNS",
     "REQUIRED_JURISDICTION_COLS",
     "REQUIRED_MACHINE_COLS",
     "STATE_FIPS_TO_ABBR",

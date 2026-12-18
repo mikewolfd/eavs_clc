@@ -1,22 +1,29 @@
 """Paperless DRE cross-audit and vendor-stratified EAVS -99/-88 missingness audit.
 
 Audit methodology:
-- ``audit_paperless_dre`` compares Verified Voting Verifier paperless DRE flags
-  (``VVPAT == 'No'``) against EAVS ``drenovvpat_use == 1`` across 6 canonical classes.
-  Oklahoma's 77 counties use Hart InterCivic ``eScan A/T`` (``Hybrid Optical Scan/DRE``
-  assistive interface without VVPAT), which remain explicitly distinguished from
-  standalone paperless DREs via ``verifier_has_hybrid_paperless_dre`` vs
-  ``verifier_has_standalone_paperless_dre``.
+- ``audit_paperless_dre`` evaluates primary agreement strictly against Verified Voting
+  Verifier **standalone** paperless DREs (``verifier_has_standalone_paperless_dre``)
+  versus EAVS ``drenovvpat_use == 1`` across 6 canonical classes. Hybrid-only optical
+  scan/assistive DRE interfaces without VVPAT (notably Oklahoma's 77 counties deploying
+  Hart InterCivic ``eScan A/T`` ``Hybrid Optical Scan/DRE``) are explicitly separated
+  via jurisdiction-level ``hybrid_only_paperless_dre`` and state-level
+  ``verifier_hybrid_paperless_dre_count`` rather than misgraded as standalone DRE
+  discrepancies.
 - ``audit_vendor_missingness`` stratifies EAC ``-99`` (Not Available) separately from
   ``-88`` (Not Applicable), ``-77`` (Valid Skip), and ``-66`` (Not Asked) by voting
-  equipment vendor (Greene 2019; Gill 2019) to separate software-export capacity gaps
-  from statutory non-applicability.
+  equipment vendor (Greene 2019; Gill 2019), supports ``variable_scope`` selection
+  (``"core"`` vs Section F ``"equipment"``), and reports state-confounding controls
+  (``dominant_state``, ``dominant_state_share``, ``within_state_comparable_states``,
+  ``within_state_comparable_jurisdictions``, ``state_adjusted_99_delta``) so raw
+  vendor missingness gaps are not misattributed across state election-administration
+  regimes.
 """
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from loguru import logger
 import numpy as np
@@ -34,6 +41,8 @@ DRE_AGREEMENT_STATUSES: tuple[str, ...] = (
     "eavs_missing",
     "verifier_unmatched",
 )
+EQUIPMENT_AUDIT_COLUMNS: tuple[str, ...] = ("drenovvpat_use", "epb_use")
+_VALID_VARIABLE_SCOPES: frozenset[str] = frozenset({"core", "equipment"})
 _PLACEHOLDER_MFRS: frozenset[str] = frozenset(
     {"", "NOT APPLICABLE", "N/A", "NA", "NONE", "UNKNOWN"}
 )
@@ -52,6 +61,11 @@ _VENDOR_BY_VAR_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("valid_skip_77_count", pa.int64()),
     ("not_asked_66_count", pa.int64()),
     ("not_available_99_of_applicable_rate", pa.float64()),
+    ("dominant_state", pa.string()),
+    ("dominant_state_share", pa.float64()),
+    ("within_state_comparable_states", pa.int64()),
+    ("within_state_comparable_jurisdictions", pa.int64()),
+    ("state_adjusted_99_delta", pa.float64()),
 )
 _VENDOR_OVERALL_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("Year", pa.int64()),
@@ -67,6 +81,11 @@ _VENDOR_OVERALL_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("not_asked_66_count", pa.int64()),
     ("jurisdictions_with_any_99", pa.int64()),
     ("jurisdictions_with_any_99_rate", pa.float64()),
+    ("dominant_state", pa.string()),
+    ("dominant_state_share", pa.float64()),
+    ("within_state_comparable_states", pa.int64()),
+    ("within_state_comparable_jurisdictions", pa.int64()),
+    ("state_adjusted_99_delta", pa.float64()),
 )
 
 
@@ -98,16 +117,33 @@ def _is_valid_manufacturer(name: str | None) -> bool:
 
 
 def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Cross-audit Verifier paperless DREs (``VVPAT == 'No'``) vs EAVS ``drenovvpat_use == 1``.
+    """Cross-audit Verifier **standalone** paperless DREs vs EAVS ``drenovvpat_use == 1``.
 
-    Returns ``(jurisdiction_audit_df, state_summary_df)``. Note that
-    ``eavs_paperless_dre_count`` and ``verifier_paperless_dre_count`` in ``state_summary_df``
-    count **pairwise-comparable** jurisdictions (rows with non-null values on both sides).
-    Oklahoma's 77 counties use Hart InterCivic ``eScan A/T`` (``Hybrid Optical Scan/DRE``
-    assistive interface without VVPAT), which appear as ``verifier_only_paperless_dre`` under
-    ``verifier_has_paperless_dre`` while remaining separated via
-    ``verifier_has_hybrid_paperless_dre`` vs ``verifier_has_standalone_paperless_dre``.
+    Returns ``(jurisdiction_audit_df, state_summary_df)``. Primary agreement metrics
+    (``dre_agreement_status``, ``discrepancy_count``, ``overall_agreement_rate``,
+    ``eavs_positive_agreement_rate``, and ``verifier_standalone_paperless_dre_count``)
+    are evaluated strictly against ``verifier_has_standalone_paperless_dre`` (raising
+    ``ValueError`` fail-closed if that column is absent).
+
+    Hybrid-only optical-scan/assistive-DRE interfaces without VVPAT (such as Oklahoma's
+    77 counties using Hart InterCivic ``eScan A/T`` ``Hybrid Optical Scan/DRE``) are
+    explicitly separated via jurisdiction-level ``hybrid_only_paperless_dre``
+    (``verifier_has_paperless_dre & ~verifier_has_standalone_paperless_dre``, nulls
+    treated as ``False``) and state-level ``verifier_hybrid_paperless_dre_count``
+    (count of matched jurisdictions with ``hybrid_only_paperless_dre == True``).
+
+    Note that ``eavs_paperless_dre_count`` and ``verifier_standalone_paperless_dre_count``
+    in ``state_summary_df`` count **pairwise-comparable** jurisdictions (rows with
+    non-null values on both sides), while ``verifier_hybrid_paperless_dre_count`` counts
+    all matched jurisdictions with hybrid-only paperless DRE interfaces.
     """
+    if "verifier_has_standalone_paperless_dre" not in joined_df.columns:
+        raise ValueError(
+            "joined_df missing required column 'verifier_has_standalone_paperless_dre'; "
+            "pass the output of join_verifier_to_eavs() so standalone paperless DREs are "
+            "audited separately from hybrid optical-scan/DRE systems."
+        )
+
     working = joined_df.copy()
     if "drenovvpat_use" in working.columns:
         eavs_raw = pd.to_numeric(working["drenovvpat_use"], errors="coerce")
@@ -115,13 +151,9 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
     else:
         eavs_clean = pd.Series(np.nan, index=working.index, dtype="float64")
 
-    v_dre = (
-        working["verifier_has_paperless_dre"].tolist()
-        if "verifier_has_paperless_dre" in working.columns
-        else [None] * len(working)
-    )
+    v_standalone = working["verifier_has_standalone_paperless_dre"].tolist()
     statuses: list[str] = []
-    for e_val, v_val in zip(eavs_clean.tolist(), v_dre, strict=True):
+    for e_val, v_val in zip(eavs_clean.tolist(), v_standalone, strict=True):
         if v_val is None or pd.isna(v_val):
             statuses.append("verifier_unmatched")
         elif e_val is None or pd.isna(e_val):
@@ -136,6 +168,18 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
                 statuses.append("verifier_only_paperless_dre")
             else:
                 statuses.append("eavs_only_paperless_dre")
+
+    v_standalone_bool = (
+        working["verifier_has_standalone_paperless_dre"].astype("boolean").fillna(False)
+    )
+    if "verifier_has_paperless_dre" in working.columns:
+        v_any_bool = working["verifier_has_paperless_dre"].astype("boolean").fillna(False)
+        hybrid_only = v_any_bool & ~v_standalone_bool
+    elif "verifier_has_hybrid_paperless_dre" in working.columns:
+        v_hybrid_bool = working["verifier_has_hybrid_paperless_dre"].astype("boolean").fillna(False)
+        hybrid_only = v_hybrid_bool & ~v_standalone_bool
+    else:
+        hybrid_only = pd.Series(False, index=working.index, dtype="boolean")
 
     keep_cols = [
         c
@@ -159,6 +203,7 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
         if c in working.columns
     ]
     jurisdiction_audit = working[keep_cols].copy()
+    jurisdiction_audit["hybrid_only_paperless_dre"] = hybrid_only.astype(pd.ArrowDtype(pa.bool_()))
     jurisdiction_audit["dre_agreement_status"] = pd.Series(
         statuses, index=jurisdiction_audit.index, dtype=pd.ArrowDtype(pa.string())
     )
@@ -171,7 +216,8 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
         ("matched_jurisdictions", pa.int64()),
         ("comparable_jurisdictions", pa.int64()),
         ("eavs_paperless_dre_count", pa.int64()),
-        ("verifier_paperless_dre_count", pa.int64()),
+        ("verifier_standalone_paperless_dre_count", pa.int64()),
+        ("verifier_hybrid_paperless_dre_count", pa.int64()),
         *((status, pa.int64()) for status in DRE_AGREEMENT_STATUSES),
         ("discrepancy_count", pa.int64()),
         ("overall_agreement_rate", pa.float64()),
@@ -192,6 +238,8 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
         v_unm = int(counts.get("verifier_unmatched", 0))
         comparable = agree_pos + agree_neg + v_only + e_only
         eavs_pos = agree_pos + e_only
+        matched_mask = grp["dre_agreement_status"] != "verifier_unmatched"
+        hybrid_count = int((matched_mask & grp["hybrid_only_paperless_dre"].fillna(False)).sum())
         summary_rows.append(
             {
                 **dict(zip(group_cols, key_tuple, strict=True)),
@@ -199,7 +247,8 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
                 "matched_jurisdictions": len(grp) - v_unm,
                 "comparable_jurisdictions": comparable,
                 "eavs_paperless_dre_count": eavs_pos,
-                "verifier_paperless_dre_count": agree_pos + v_only,
+                "verifier_standalone_paperless_dre_count": agree_pos + v_only,
+                "verifier_hybrid_paperless_dre_count": hybrid_count,
                 "agree_paperless_dre": agree_pos,
                 "agree_no_paperless_dre": agree_neg,
                 "verifier_only_paperless_dre": v_only,
@@ -336,25 +385,63 @@ def audit_vendor_missingness(
     joined_df: pd.DataFrame,
     sentinels_df: pd.DataFrame | None = None,
     *,
-    variables: Sequence[str] = CORE_RATE_COLUMNS,
+    variables: Sequence[str] | None = None,
+    variable_scope: Literal["core", "equipment"] = "core",
     manufacturer_col: str = "verifier_manufacturers",
     explode_manufacturers: bool | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Audit EAVS ``-99`` (Not Available) vs ``-88`` (Not Applicable) rates by equipment vendor.
 
     Explodes ``verifier_manufacturers`` per jurisdiction by default (or groups directly on
-    ``verifier_primary_manufacturer``). When ``sentinels_df`` is provided, validates required
-    columns fail-closed and prefers ``eavs_row_id`` only when non-null and unique on
-    ``joined_df`` (otherwise falling back to normalized 4-tuple). When ``sentinels_df`` is
-    ``None``, reads inline negative sentinels directly by positional row index and warns if
-    nulls exist without inline sentinels (cleaned EAVS passed without its sentinel sidecar).
+    ``verifier_primary_manufacturer``). When ``variables`` is ``None``, ``variable_scope``
+    selects either the default core EAVS variables (``"core"`` -> ``CORE_RATE_COLUMNS``) or
+    Section F voting-equipment variables (``"equipment"`` -> ``EQUIPMENT_AUDIT_COLUMNS``:
+    ``("drenovvpat_use", "epb_use")``). Passing explicit ``variables`` alongside a non-default
+    ``variable_scope`` (or an unknown ``variable_scope``) raises ``ValueError`` fail-closed.
+
+    **Ecological confounding & within-state demeaning:** Raw vendor ``-99`` rates are heavily
+    confounded by state election-administration regimes (e.g. ``Dominion`` is ~50% WI,
+    ``ES&S`` is heavily concentrated in WI+ME, ``Premier (Diebold)`` is ~96% CT+NH, and
+    ``Sequoia`` is 100% LA). Both returned tables therefore report state-concentration metrics
+    (``dominant_state``, ``dominant_state_share``) and within-state demeaned differences
+    (``within_state_comparable_states``, ``within_state_comparable_jurisdictions``,
+    ``state_adjusted_99_delta``). For each ``(Year, State_Abbr)``, the state baseline
+    ``state_mean_99`` is computed once per unique vendor-attributed jurisdiction *before*
+    exploding multi-vendor rows so multi-vendor jurisdictions are never double-weighted.
+    Single-vendor monopoly states (and, under exploded attribution, states where a vendor
+    covers 100% of attributed jurisdictions with no in-state counterfactual) are excluded from
+    ``state_adjusted_99_delta`` because subtracting a state's own mean from all of its
+    jurisdictions produces a mathematically tautological ``0.0`` rather than a valid vendor
+    comparison; vendors appearing exclusively in such states receive ``NaN`` with
+    ``within_state_comparable_states == 0``.
+
+    When ``sentinels_df`` is provided, validates required columns fail-closed and prefers
+    ``eavs_row_id`` only when non-null and unique on ``joined_df`` (otherwise falling back to
+    normalized 4-tuple). When ``sentinels_df`` is ``None``, reads inline negative sentinels
+    directly by positional row index and warns if nulls exist without inline sentinels
+    (cleaned EAVS passed without its sentinel sidecar).
     """
+    if variable_scope not in _VALID_VARIABLE_SCOPES:
+        raise ValueError(
+            f"Invalid variable_scope {variable_scope!r}; expected one of "
+            f"{sorted(_VALID_VARIABLE_SCOPES)}."
+        )
+    if variables is not None and variable_scope != "core":
+        raise ValueError(
+            f"Cannot specify both explicit 'variables' and variable_scope={variable_scope!r}; "
+            "omit 'variables' when selecting a non-default variable_scope."
+        )
     if manufacturer_col not in joined_df.columns:
         raise ValueError(f"joined_df missing manufacturer column {manufacturer_col!r}.")
     if "Year" not in joined_df.columns:
         raise ValueError("joined_df must include a 'Year' column for vendor missingness audit.")
 
-    vars_list = list(dict.fromkeys(variables))
+    selected_vars: Sequence[str] = (
+        variables
+        if variables is not None
+        else (CORE_RATE_COLUMNS if variable_scope == "core" else EQUIPMENT_AUDIT_COLUMNS)
+    )
+    vars_list = list(dict.fromkeys(selected_vars))
     working = joined_df.reset_index(drop=True).copy()
     working["Year"] = pd.to_numeric(working["Year"], errors="coerce").astype(
         pd.ArrowDtype(pa.int64())
@@ -385,12 +472,25 @@ def audit_vendor_missingness(
             _cast_arrow_schema(pd.DataFrame(), _VENDOR_OVERALL_SCHEMA),
         )
 
+    raw_states = (
+        working["State_Abbr"].tolist() if "State_Abbr" in working.columns else [None] * len(working)
+    )
+    row_state: dict[int, str | None] = {}
+    for ridx, raw_st in zip(working["_row_idx"].tolist(), raw_states, strict=True):
+        if raw_st is None or pd.isna(raw_st):
+            row_state[int(ridx)] = None
+        else:
+            st_norm = str(raw_st).strip().upper()
+            row_state[int(ridx)] = st_norm if st_norm else None
+
     should_explode = (
         manufacturer_col == "verifier_manufacturers"
         if explode_manufacturers is None
         else bool(explode_manufacturers)
     )
     vendor_rows: dict[tuple[int, str], list[int]] = {}
+    state_ridxs: dict[tuple[int, str], list[int]] = {}
+    state_vendors: dict[tuple[int, str], set[str]] = {}
     for ridx, yr, raw_mfr in zip(
         working["_row_idx"].tolist(),
         working["Year"].tolist(),
@@ -403,12 +503,24 @@ def audit_vendor_missingness(
         if not raw_str:
             continue
         tokens = [t.strip() for t in raw_str.split(";")] if should_explode else [raw_str]
+        valid_tokens: list[str] = []
         seen: set[str] = set()
         for tok in tokens:
             if not _is_valid_manufacturer(tok) or tok in seen:
                 continue
             seen.add(tok)
-            vendor_rows.setdefault((int(yr), tok), []).append(int(ridx))
+            valid_tokens.append(tok)
+        if not valid_tokens:
+            continue
+        yr_int = int(yr)
+        ridx_int = int(ridx)
+        for tok in valid_tokens:
+            vendor_rows.setdefault((yr_int, tok), []).append(ridx_int)
+        st = row_state[ridx_int]
+        if st is not None:
+            state_key = (yr_int, st)
+            state_ridxs.setdefault(state_key, []).append(ridx_int)
+            state_vendors.setdefault(state_key, set()).update(valid_tokens)
 
     if not vendor_rows:
         return (
@@ -416,10 +528,46 @@ def audit_vendor_missingness(
             _cast_arrow_schema(pd.DataFrame(), _VENDOR_OVERALL_SCHEMA),
         )
 
+    n_vars = len(vars_list)
+    state_mean_overall: dict[tuple[int, str], float] = {}
+    state_mean_by_var: dict[tuple[int, str, str], float] = {}
+    ridx_rate_99: dict[int, float] = {}
+    for state_key, s_ridxs in state_ridxs.items():
+        yr_int, st = state_key
+        n_st = len(s_ridxs)
+        st_total_99 = 0
+        for var_name in vars_list:
+            var_99 = sum(1 for r in s_ridxs if row_sentinels.get((r, var_name)) == -99)
+            state_mean_by_var[(yr_int, st, var_name)] = var_99 / n_st
+            st_total_99 += var_99
+        state_mean_overall[state_key] = st_total_99 / (n_st * n_vars)
+        for r in s_ridxs:
+            c99_r = sum(1 for v in vars_list if row_sentinels.get((r, v)) == -99)
+            ridx_rate_99[r] = c99_r / n_vars
+
     by_var_records: list[dict[str, Any]] = []
     overall_records: list[dict[str, Any]] = []
     for (yr, mfr), ridxs in sorted(vendor_rows.items()):
         j_total = len(ridxs)
+        state_counts: Counter[str] = Counter(st for r in ridxs if (st := row_state[r]) is not None)
+        if state_counts:
+            dom_state: str | None = min(state_counts, key=lambda st: (-state_counts[st], st))
+            dom_share: float = state_counts[dom_state] / j_total
+        else:
+            dom_state = None
+            dom_share = np.nan
+
+        comparable_states: set[str] = {
+            st
+            for st, v_count in state_counts.items()
+            if len(state_vendors[(yr, st)]) >= 2 and v_count < len(state_ridxs[(yr, st)])
+        }
+        comparable_pairs: list[tuple[int, str]] = [
+            (r, st) for r in ridxs if (st := row_state[r]) is not None and st in comparable_states
+        ]
+        n_comp_states = len(comparable_states)
+        n_comp_juris = len(comparable_pairs)
+
         ov_99 = ov_88 = ov_77 = ov_66 = 0
         rows_with_any_99: set[int] = set()
         for var_name in vars_list:
@@ -436,6 +584,16 @@ def audit_vendor_missingness(
                 elif code == -66:
                     c66 += 1
             applicable = j_total - c66 - c88 - c77
+            var_delta = (
+                sum(
+                    (1.0 if row_sentinels.get((r, var_name)) == -99 else 0.0)
+                    - state_mean_by_var[(yr, st, var_name)]
+                    for r, st in comparable_pairs
+                )
+                / n_comp_juris
+                if n_comp_juris > 0
+                else np.nan
+            )
             by_var_records.append(
                 {
                     "Year": yr,
@@ -451,6 +609,11 @@ def audit_vendor_missingness(
                     "not_available_99_of_applicable_rate": (
                         c99 / applicable if applicable > 0 else np.nan
                     ),
+                    "dominant_state": dom_state,
+                    "dominant_state_share": dom_share,
+                    "within_state_comparable_states": n_comp_states,
+                    "within_state_comparable_jurisdictions": n_comp_juris,
+                    "state_adjusted_99_delta": var_delta,
                 }
             )
             ov_99 += c99
@@ -458,13 +621,19 @@ def audit_vendor_missingness(
             ov_77 += c77
             ov_66 += c66
 
-        total_cells = j_total * len(vars_list)
+        total_cells = j_total * n_vars
+        overall_delta = (
+            sum(ridx_rate_99[r] - state_mean_overall[(yr, st)] for r, st in comparable_pairs)
+            / n_comp_juris
+            if n_comp_juris > 0
+            else np.nan
+        )
         overall_records.append(
             {
                 "Year": yr,
                 "manufacturer": mfr,
                 "jurisdictions_total": j_total,
-                "variables_audited": len(vars_list),
+                "variables_audited": n_vars,
                 "total_variable_cells": total_cells,
                 "not_available_99_count": ov_99,
                 "not_available_99_rate": ov_99 / total_cells,
@@ -474,6 +643,11 @@ def audit_vendor_missingness(
                 "not_asked_66_count": ov_66,
                 "jurisdictions_with_any_99": len(rows_with_any_99),
                 "jurisdictions_with_any_99_rate": len(rows_with_any_99) / j_total,
+                "dominant_state": dom_state,
+                "dominant_state_share": dom_share,
+                "within_state_comparable_states": n_comp_states,
+                "within_state_comparable_jurisdictions": n_comp_juris,
+                "state_adjusted_99_delta": overall_delta,
             }
         )
 

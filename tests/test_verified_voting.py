@@ -18,6 +18,7 @@ import pyarrow.parquet as pq
 import pytest
 from verified_voting.clean import (
     DRE_AGREEMENT_STATUSES,
+    EQUIPMENT_AUDIT_COLUMNS,
     VERIFIER_JURISDICTIONS_MEMBER,
     VERIFIER_MACHINES_MEMBER,
     audit_paperless_dre,
@@ -44,6 +45,7 @@ from verified_voting.download import (
 
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
+from eavs.sentinels import CORE_RATE_COLUMNS
 
 MACHINES_HEADER = (
     "FIPS code,State,Jurisdiction,Equipment Type,Manufacturer,Model,"
@@ -1086,26 +1088,70 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
 
     assert set(j_audit["dre_agreement_status"].tolist()) == set(DRE_AGREEMENT_STATUSES)
     by_j = j_audit.set_index("Jurisdiction_Name")
-    assert by_j.loc["ADAIR COUNTY", "dre_agreement_status"] == "verifier_only_paperless_dre"
+    # OK Adair County (Hart eScan A/T hybrid) agrees on standalone DREs and is flagged hybrid-only.
+    assert by_j.loc["ADAIR COUNTY", "dre_agreement_status"] == "agree_no_paperless_dre"
+    assert bool(by_j.loc["ADAIR COUNTY", "hybrid_only_paperless_dre"]) is True
     assert bool(by_j.loc["ADAIR COUNTY", "verifier_has_hybrid_paperless_dre"]) is True
     assert bool(by_j.loc["ADAIR COUNTY", "verifier_has_standalone_paperless_dre"]) is False
     assert bool(by_j.loc["ACADIA PARISH", "verifier_has_standalone_paperless_dre"]) is True
+    assert bool(by_j.loc["ACADIA PARISH", "hybrid_only_paperless_dre"]) is False
+    assert bool(by_j.loc["ANDERSON COUNTY", "hybrid_only_paperless_dre"]) is False
+    # Unmatched row treats missing verifier booleans safely as False for hybrid_only_paperless_dre.
+    assert (
+        bool(by_j.loc["VILLAGE OF RIB MOUNTAIN - MARATHON COUNTY", "hybrid_only_paperless_dre"])
+        is False
+    )
 
     s_by_state = s_summary.set_index("State_Abbr")
     assert s_by_state.loc["LA", "agree_paperless_dre"] == 1
+    assert s_by_state.loc["LA", "verifier_standalone_paperless_dre_count"] == 1
+    assert s_by_state.loc["LA", "verifier_hybrid_paperless_dre_count"] == 0
     assert float(s_by_state.loc["LA", "eavs_positive_agreement_rate"]) == pytest.approx(1.0)
+    assert s_by_state.loc["OK", "agree_no_paperless_dre"] == 1
+    assert s_by_state.loc["OK", "verifier_standalone_paperless_dre_count"] == 0
+    assert s_by_state.loc["OK", "verifier_hybrid_paperless_dre_count"] == 1
+    assert s_by_state.loc["OK", "discrepancy_count"] == 0
+    assert float(s_by_state.loc["OK", "overall_agreement_rate"]) == pytest.approx(1.0)
+    assert s_by_state.loc["TX", "verifier_standalone_paperless_dre_count"] == 1
+    assert s_by_state.loc["TX", "verifier_hybrid_paperless_dre_count"] == 0
     assert s_by_state.loc["TX", "discrepancy_count"] == 2
     assert float(s_by_state.loc["TX", "overall_agreement_rate"]) == pytest.approx(1 / 3)
     assert s_by_state.loc["OR", "eavs_missing"] == 1
     assert pd.isna(s_by_state.loc["OR", "overall_agreement_rate"])
     assert s_by_state.loc["WI", "verifier_unmatched"] == 1
 
-    # Missing drenovvpat_use column -> matched become eavs_missing, no KeyError.
-    j_no_col, _ = audit_paperless_dre(joined.drop(columns=["drenovvpat_use"]))
+    # Missing drenovvpat_use column -> matched become eavs_missing, hybrid count preserved.
+    j_no_col, s_no_col = audit_paperless_dre(joined.drop(columns=["drenovvpat_use"]))
     assert j_no_col["dre_agreement_status"].value_counts().to_dict() == {
         "eavs_missing": 7,
         "verifier_unmatched": 1,
     }
+    assert s_no_col.set_index("State_Abbr").loc["OK", "verifier_hybrid_paperless_dre_count"] == 1
+
+    # Fail closed if verifier_has_standalone_paperless_dre is absent (even with union column).
+    with pytest.raises(ValueError, match="verifier_has_standalone_paperless_dre"):
+        audit_paperless_dre(joined.drop(columns=["verifier_has_standalone_paperless_dre"]))
+    with pytest.raises(ValueError, match="verifier_has_standalone_paperless_dre"):
+        audit_paperless_dre(
+            pd.DataFrame({"Year": [], "State_Abbr": [], "verifier_has_paperless_dre": []})
+        )
+
+    # Jurisdiction with BOTH standalone and hybrid DRE is standalone, NOT hybrid_only.
+    both_df = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["XX"],
+            "drenovvpat_use": [1],
+            "verifier_has_paperless_dre": [True],
+            "verifier_has_standalone_paperless_dre": [True],
+            "verifier_has_hybrid_paperless_dre": [True],
+        }
+    )
+    j_both, s_both = audit_paperless_dre(both_df)
+    assert j_both.loc[0, "dre_agreement_status"] == "agree_paperless_dre"
+    assert bool(j_both.loc[0, "hybrid_only_paperless_dre"]) is False
+    assert s_both.loc[0, "verifier_standalone_paperless_dre_count"] == 1
+    assert s_both.loc[0, "verifier_hybrid_paperless_dre_count"] == 0
 
 
 def test_audit_vendor_missingness_row_id_inline_duplicates_and_fail_closed() -> None:
@@ -1257,6 +1303,196 @@ def test_audit_vendor_missingness_row_id_inline_duplicates_and_fail_closed() -> 
     assert ov_fb.set_index("manufacturer").loc["ES&S", "not_available_99_count"] == 1
 
 
+def test_audit_vendor_missingness_state_adjustment_and_variable_scope() -> None:
+    # 1. Exact hand-worked primary-attribution multi-state fixture:
+    #    - LA (single-vendor monopoly): L1 Sequoia (1.0), L2 Sequoia (0.5) -> NaN delta.
+    #    - ME (single-vendor monopoly): M1 ES&S (1.0) -> excluded from ES&S comparable delta.
+    #    - TX (multi-vendor, mean=0.50; var1=0.75, var2=0.25):
+    #        T1 ES&S (1.0), T2 ES&S (0.5), T3 Dominion (0.0), T4 Dominion (0.5)
+    #    - WI (multi-vendor, mean=0.25; var1=0.50, var2=0.00):
+    #        W1 ES&S (0.5), W2 Dominion (0.0)
+    primary_df = pd.DataFrame(
+        {
+            "eavs_row_id": ["L1", "L2", "M1", "T1", "T2", "T3", "T4", "W1", "W2"],
+            "Year": [2024] * 9,
+            "State_Abbr": ["LA", "LA", "ME", "TX", "TX", "TX", "TX", "WI", "WI"],
+            "verifier_primary_manufacturer": [
+                "Sequoia",
+                "Sequoia",
+                "ES&S",
+                "ES&S",
+                "ES&S",
+                "Dominion",
+                "Dominion",
+                "ES&S",
+                "Dominion",
+            ],
+            "mail_rej_tot": [-99, -99, -99, -99, -99, 10, -99, -99, 5],
+            "prov_rej": [-99, 10, -99, -99, 10, 10, 10, 10, 5],
+        }
+    )
+    by_var, overall = audit_vendor_missingness(
+        primary_df,
+        sentinels_df=None,
+        variables=("mail_rej_tot", "prov_rej"),
+        manufacturer_col="verifier_primary_manufacturer",
+    )
+    ov = overall.set_index("manufacturer")
+    bv = by_var.set_index(["manufacturer", "variable"])
+
+    # Sequoia: 100% LA monopoly -> 0 comparable states/jurisdictions and NaN (not 0.0!).
+    assert ov.loc["Sequoia", "dominant_state"] == "LA"
+    assert float(ov.loc["Sequoia", "dominant_state_share"]) == pytest.approx(1.0)
+    assert int(ov.loc["Sequoia", "within_state_comparable_states"]) == 0
+    assert int(ov.loc["Sequoia", "within_state_comparable_jurisdictions"]) == 0
+    assert pd.isna(ov.loc["Sequoia", "state_adjusted_99_delta"])
+    assert pd.isna(bv.loc[("Sequoia", "mail_rej_tot"), "state_adjusted_99_delta"])
+
+    # ES&S: 2 TX, 1 WI, 1 ME -> dominant TX (0.50); comparable = TX + WI (2 states, 3 juris).
+    # Residuals: T1 (+0.50), T2 (0.00), W1 (+0.25) -> mean +0.25.
+    assert ov.loc["ES&S", "dominant_state"] == "TX"
+    assert float(ov.loc["ES&S", "dominant_state_share"]) == pytest.approx(0.5)
+    assert int(ov.loc["ES&S", "within_state_comparable_states"]) == 2
+    assert int(ov.loc["ES&S", "within_state_comparable_jurisdictions"]) == 3
+    assert float(ov.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
+    assert float(bv.loc[("ES&S", "mail_rej_tot"), "state_adjusted_99_delta"]) == pytest.approx(
+        1 / 3
+    )
+    assert float(bv.loc[("ES&S", "prov_rej"), "state_adjusted_99_delta"]) == pytest.approx(1 / 6)
+
+    # Dominion: 2 TX, 1 WI -> dominant TX (2/3); comparable = 2 states, 3 juris; delta = -0.25.
+    assert ov.loc["Dominion", "dominant_state"] == "TX"
+    assert float(ov.loc["Dominion", "dominant_state_share"]) == pytest.approx(2 / 3)
+    assert int(ov.loc["Dominion", "within_state_comparable_states"]) == 2
+    assert int(ov.loc["Dominion", "within_state_comparable_jurisdictions"]) == 3
+    assert float(ov.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.25)
+    assert float(bv.loc[("Dominion", "mail_rej_tot"), "state_adjusted_99_delta"]) == pytest.approx(
+        -1 / 3
+    )
+    assert float(bv.loc[("Dominion", "prov_rej"), "state_adjusted_99_delta"]) == pytest.approx(
+        -1 / 6
+    )
+
+    # 2. Exploded attribution: state baseline uses unique jurisdictions BEFORE exploding
+    #    (no double-weighting of multi-vendor J1) and excludes statewide-uniform LA bundle.
+    #    TX unique jurisdictions: J1=1.0, J2=0.5, J3=0.0 -> state_mean_99_TX = 0.50 (NOT 0.625).
+    #    LA unique jurisdictions: L1=1.0, L2=0.0, both "Dominion; Sequoia" -> non-comparable.
+    exploded_df = pd.DataFrame(
+        {
+            "Year": [2024] * 5,
+            "State_Abbr": ["TX", "TX", "TX", "LA", "LA"],
+            "verifier_manufacturers": [
+                "ES&S; KNOWiNK",
+                "ES&S",
+                "Dominion",
+                "Dominion; Sequoia",
+                "Dominion; Sequoia",
+            ],
+            "mail_rej_tot": [-99, -99, 10, -99, 10],
+            "prov_rej": [-99, 10, 10, -99, 10],
+        }
+    )
+    _, ov_exp_df = audit_vendor_missingness(
+        exploded_df, sentinels_df=None, variables=("mail_rej_tot", "prov_rej")
+    )
+    ov_exp = ov_exp_df.set_index("manufacturer")
+    # ES&S (J1:+0.5, J2:0.0) -> +0.25; KNOWiNK (J1:+0.5) -> +0.50; Dominion (J3:-0.5) -> -0.50.
+    assert int(ov_exp.loc["ES&S", "within_state_comparable_states"]) == 1
+    assert int(ov_exp.loc["ES&S", "within_state_comparable_jurisdictions"]) == 2
+    assert float(ov_exp.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
+    assert int(ov_exp.loc["KNOWiNK", "within_state_comparable_states"]) == 1
+    assert int(ov_exp.loc["KNOWiNK", "within_state_comparable_jurisdictions"]) == 1
+    assert float(ov_exp.loc["KNOWiNK", "state_adjusted_99_delta"]) == pytest.approx(0.5)
+    assert ov_exp.loc["Dominion", "dominant_state"] == "LA"
+    assert float(ov_exp.loc["Dominion", "dominant_state_share"]) == pytest.approx(2 / 3)
+    assert int(ov_exp.loc["Dominion", "within_state_comparable_states"]) == 1
+    assert int(ov_exp.loc["Dominion", "within_state_comparable_jurisdictions"]) == 1
+    assert float(ov_exp.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.5)
+    assert ov_exp.loc["Sequoia", "dominant_state"] == "LA"
+    assert int(ov_exp.loc["Sequoia", "within_state_comparable_states"]) == 0
+    assert int(ov_exp.loc["Sequoia", "within_state_comparable_jurisdictions"]) == 0
+    assert pd.isna(ov_exp.loc["Sequoia", "state_adjusted_99_delta"])
+
+    # 3. Deterministic alphabetical tie-break for dominant_state + per-year state isolation.
+    tie_yr_df = pd.DataFrame(
+        {
+            "Year": [2020, 2020, 2024, 2024],
+            "State_Abbr": ["WI", "AZ", "WI", "WI"],
+            "verifier_primary_manufacturer": ["ES&S", "ES&S", "ES&S", "Dominion"],
+            "mail_rej_tot": [-99, 10, -99, 10],
+        }
+    )
+    _, ov_tie = audit_vendor_missingness(
+        tie_yr_df,
+        sentinels_df=None,
+        variables=("mail_rej_tot",),
+        manufacturer_col="verifier_primary_manufacturer",
+    )
+    ov_tie_idx = ov_tie.set_index(["Year", "manufacturer"])
+    assert ov_tie_idx.loc[(2020, "ES&S"), "dominant_state"] == "AZ"
+    assert float(ov_tie_idx.loc[(2020, "ES&S"), "dominant_state_share"]) == pytest.approx(0.5)
+    assert int(ov_tie_idx.loc[(2020, "ES&S"), "within_state_comparable_states"]) == 0
+    assert pd.isna(ov_tie_idx.loc[(2020, "ES&S"), "state_adjusted_99_delta"])
+    assert int(ov_tie_idx.loc[(2024, "ES&S"), "within_state_comparable_states"]) == 1
+    assert float(ov_tie_idx.loc[(2024, "ES&S"), "state_adjusted_99_delta"]) == pytest.approx(0.5)
+
+    # 4. variable_scope="equipment" vs "core" and fail-closed conflicts/invalid scopes.
+    scope_joined = pd.DataFrame(
+        {
+            "eavs_row_id": ["R1", "R2"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["TX", "TX"],
+            "verifier_primary_manufacturer": ["ES&S", "Dominion"],
+        }
+    )
+    scope_sentinels = pd.DataFrame(
+        {
+            "eavs_row_id": ["R1", "R1", "R2"],
+            "variable": ["drenovvpat_use", "mail_rej_tot", "epb_use"],
+            "sentinel_code": [-99, -99, -88],
+        }
+    )
+    bv_eq, ov_eq = audit_vendor_missingness(
+        scope_joined,
+        scope_sentinels,
+        variable_scope="equipment",
+        manufacturer_col="verifier_primary_manufacturer",
+    )
+    assert set(bv_eq["variable"].tolist()) == set(EQUIPMENT_AUDIT_COLUMNS)
+    assert (ov_eq["variables_audited"] == len(EQUIPMENT_AUDIT_COLUMNS)).all()
+    ov_eq_idx = ov_eq.set_index("manufacturer")
+    assert int(ov_eq_idx.loc["ES&S", "not_available_99_count"]) == 1
+    assert int(ov_eq_idx.loc["Dominion", "not_applicable_88_count"]) == 1
+    # TX equipment state_mean_99 = (0.5 + 0.0) / 2 = 0.25 -> ES&S +0.25, Dominion -0.25.
+    assert float(ov_eq_idx.loc["ES&S", "state_adjusted_99_delta"]) == pytest.approx(0.25)
+    assert float(ov_eq_idx.loc["Dominion", "state_adjusted_99_delta"]) == pytest.approx(-0.25)
+
+    _, ov_core = audit_vendor_missingness(
+        scope_joined,
+        scope_sentinels,
+        variable_scope="core",
+        manufacturer_col="verifier_primary_manufacturer",
+    )
+    assert (ov_core["variables_audited"] == len(CORE_RATE_COLUMNS)).all()
+    assert int(ov_core.set_index("manufacturer").loc["ES&S", "not_available_99_count"]) == 2
+
+    with pytest.raises(ValueError, match="Cannot specify both explicit 'variables'"):
+        audit_vendor_missingness(
+            scope_joined,
+            scope_sentinels,
+            variables=("mail_rej_tot",),
+            variable_scope="equipment",
+            manufacturer_col="verifier_primary_manufacturer",
+        )
+    with pytest.raises(ValueError, match="Invalid variable_scope"):
+        audit_vendor_missingness(
+            scope_joined,
+            scope_sentinels,
+            variable_scope="unknown_scope",  # type: ignore[arg-type]
+            manufacturer_col="verifier_primary_manufacturer",
+        )
+
+
 def test_cli_entrypoints_delegate_cleanly(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     dl_calls: list[tuple[int, Path | None, bool]] = []
 
@@ -1339,11 +1575,21 @@ def test_live_verifier_2024_download_and_real_eavs_audit(tmp_path: Path) -> None
     by_st = s_summary.set_index("State_Abbr")
     assert int(by_st.loc["LA", "agree_paperless_dre"]) == 64
     assert int(by_st.loc["LA", "eavs_paperless_dre_count"]) == 64
+    assert int(by_st.loc["LA", "verifier_standalone_paperless_dre_count"]) == 64
+    assert int(by_st.loc["LA", "verifier_hybrid_paperless_dre_count"]) == 0
     assert float(by_st.loc["LA", "eavs_positive_agreement_rate"]) == pytest.approx(1.0)
     assert int(by_st.loc["LA", "discrepancy_count"]) == 0
 
+    assert int(by_st.loc["OK", "agree_no_paperless_dre"]) == 77
+    assert int(by_st.loc["OK", "verifier_standalone_paperless_dre_count"]) == 0
+    assert int(by_st.loc["OK", "verifier_hybrid_paperless_dre_count"]) == 77
+    assert int(by_st.loc["OK", "discrepancy_count"]) == 0
+    assert float(by_st.loc["OK", "overall_agreement_rate"]) == pytest.approx(1.0)
+
     assert int(by_st.loc["TX", "agree_paperless_dre"]) == 13
     assert int(by_st.loc["TX", "eavs_paperless_dre_count"]) == 14
+    assert int(by_st.loc["TX", "verifier_standalone_paperless_dre_count"]) == 17
+    assert int(by_st.loc["TX", "verifier_hybrid_paperless_dre_count"]) == 0
     assert int(by_st.loc["TX", "verifier_only_paperless_dre"]) == 4
     assert int(by_st.loc["TX", "eavs_only_paperless_dre"]) == 1
     assert float(by_st.loc["TX", "eavs_positive_agreement_rate"]) == pytest.approx(13 / 14)
@@ -1366,3 +1612,9 @@ def test_live_verifier_2024_download_and_real_eavs_audit(tmp_path: Path) -> None
     assert (overall["not_available_99_rate"] <= 1.0).all()
     assert (overall["not_applicable_88_rate"] >= 0.0).all()
     assert (overall["not_applicable_88_rate"] <= 1.0).all()
+    ov_by_mfr = overall.set_index("manufacturer")
+    assert ov_by_mfr.loc["Sequoia", "dominant_state"] == "LA"
+    assert int(ov_by_mfr.loc["Sequoia", "within_state_comparable_states"]) == 0
+    assert pd.isna(ov_by_mfr.loc["Sequoia", "state_adjusted_99_delta"])
+    assert pd.notna(ov_by_mfr.loc["Dominion", "state_adjusted_99_delta"])
+    assert pd.notna(ov_by_mfr.loc["ES&S", "state_adjusted_99_delta"])

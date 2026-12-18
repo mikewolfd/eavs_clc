@@ -752,3 +752,41 @@ def test_sentinel_ledger_captures_fpca_tot_and_canonical_readers_live_in_sentine
     }
     fpca_sent = sentinel_series_for_column(cleaned, "fpca_tot", sentinels=resolved)
     assert fpca_sent.tolist() == [-99.0]
+
+
+def test_coerce_arrow_int_rejects_fractional_and_infinite_float_series() -> None:
+    """R5-2 P1-1: _coerce_arrow_int fails closed on fractional/infinite float Series."""
+    import numpy as np
+
+    from eavs.io import apply_arrow_schema
+
+    schema = pyarrow.schema([("n", pyarrow.int64())])
+
+    # Exact integer float Series (numpy float64, pandas Float64, Arrow float64) and all-NaN succeed.
+    for series in (
+        pd.Series([1.0, 2.0, np.nan], dtype="float64"),
+        pd.Series([1.0, 2.0, pd.NA], dtype="Float64"),
+        pd.Series([1.0, 2.0, pd.NA], dtype=pd.ArrowDtype(pyarrow.float64())),
+    ):
+        out = apply_arrow_schema(pd.DataFrame({"n": series}), schema)
+        assert out["n"].dtype == pd.ArrowDtype(pyarrow.int64())
+        assert int(out["n"].iloc[0]) == 1
+        assert int(out["n"].iloc[1]) == 2
+        assert pd.isna(out["n"].iloc[2])
+
+    all_na = apply_arrow_schema(
+        pd.DataFrame({"n": pd.Series([np.nan, np.nan], dtype="float64")}), schema
+    )
+    assert all_na["n"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert all_na["n"].isna().all()
+
+    # Fractional floats and +/-inf must fail closed with TypeError (never silently truncate).
+    for bad_series in (
+        pd.Series([1.5, 2.0, np.nan], dtype="float64"),
+        pd.Series([1.5, 2.0, pd.NA], dtype="Float64"),
+        pd.Series([1.5, 2.0, pd.NA], dtype=pd.ArrowDtype(pyarrow.float64())),
+        pd.Series([np.inf, 2.0, np.nan], dtype="float64"),
+        pd.Series([-np.inf, 2.0, np.nan], dtype="float64"),
+    ):
+        with pytest.raises(TypeError, match="non-equivalent float"):
+            apply_arrow_schema(pd.DataFrame({"n": bad_series}), schema)

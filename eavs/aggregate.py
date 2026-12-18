@@ -12,9 +12,6 @@ from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
 from eavs.io import col_nonneg, nonneg_float, safe_rate, write_parquet_atomic
 from eavs.sentinels import (
-    SENTINELS_PATH as SENTINELS_PATH,
-)
-from eavs.sentinels import (
     resolve_sentinel_ledger,
     sentinel_series_for_column,
 )
@@ -83,9 +80,31 @@ class MatchedCoverage:
     group: pd.DataFrame
     both_ok: pd.Series
     zero_denom_anomaly: pd.Series
+    numer_gt_denom_anomaly: pd.Series
     verified_zero: pd.Series
     row_coverage_share: pd.Series
     row_meets_coverage_threshold: pd.Series
+
+
+def combine_dual_voter_base_coverage(
+    primary_cov: pd.Series,
+    rt_cov: pd.Series,
+    rt_tot: pd.Series,
+    tt_cov: pd.Series,
+    tt_tot: pd.Series,
+) -> tuple[pd.Series, pd.Series]:
+    """Combine primary coverage with `min(regist_tot_cov, turnout_tot_cov)` dual gate.
+
+    Takes `np.fmin` across whichever voter-base columns have positive group sum, falling back to
+    `primary_cov` ONLY when neither `regist_tot` nor `turnout_tot` sums > 0 (minimal synthetic
+    fixtures). Returns `(voter_base_cov, effective_cov)`.
+    """
+    cov_rt = safe_rate(rt_cov.fillna(0.0), rt_tot).astype("float64")
+    cov_tt = safe_rate(tt_cov.fillna(0.0), tt_tot).astype("float64")
+    vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=primary_cov.index, dtype="float64")
+    vb_cov = vb_raw.where(vb_raw.notna(), primary_cov)
+    eff_cov = pd.Series(np.minimum(primary_cov, vb_cov), index=primary_cov.index, dtype="float64")
+    return vb_cov, eff_cov
 
 
 def load_timeseries(path: Path | None = None) -> pd.DataFrame:
@@ -244,8 +263,8 @@ def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
     1. prov_rej > 0, all non-rejected parts (E1b/E1c/E1e) are NA, and prov_tot is NA or exceeds
        prov_rej (preventing bogus 100% rates such as San Bernardino CA 2022 while preserving
        NJ 2020 / OR 2022–2024 where non-rejected ballots are in E1e).
-    2. Computed sum is 0.0 solely from prov_countpart/prov_oth == 0 while prov_tot, prov_rej,
-       and prov_countfull are all NA (TX 2022 Bell County pattern).
+    2. Computed sum is 0.0 while both prov_tot and prov_rej are NA (e.g., TX 2022 Bell County
+       with prov_countpart == 0, or SD 2024 counties with prov_countfull == 0 and -99 prov_tot/rej).
     """
     parts = ["prov_countfull", "prov_countpart", "prov_rej", "prov_oth"]
     clean = pd.DataFrame(
@@ -258,9 +277,7 @@ def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
     prov_tot = col_nonneg(ts, "prov_tot").astype("float64")
     tot_exceeds_or_na = prov_tot.isna() | (prov_tot > prov_rej)
     incomplete = prov_rej.notna() & (prov_rej > 0) & other_all_na & tot_exceeds_or_na
-    unverified_zero = (denom == 0) & ~(
-        prov_tot.notna() | prov_rej.notna() | clean["prov_countfull"].notna()
-    )
+    unverified_zero = (denom == 0) & prov_tot.isna() & prov_rej.isna()
     return denom.mask(incomplete | unverified_zero, np.nan)
 
 
@@ -306,11 +323,11 @@ def _resolve_sentinel_fallback_weight(
     weight = pd.Series(np.nan, index=ts.index, dtype="float64")
     assigned = pd.Series(False, index=ts.index, dtype="bool")
 
-    # Pass 1: prefer a candidate with positive group sum and zero NaNs on active sentinel rows.
+    # Pass 1: prefer a candidate with positive group sum and positive weights on all sentinel rows.
     for cand in cands:
         grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
         miss_sent = (
-            (sent_row & cand.isna())
+            (sent_row & (cand.isna() | (cand <= 0)))
             .groupby(gkeys, dropna=False)
             .transform("any")
             .fillna(False)
@@ -321,14 +338,32 @@ def _resolve_sentinel_fallback_weight(
             weight = weight.where(~use, cand)
             assigned |= use
 
-    # Pass 2: if no voter-base candidate covers every sentinel row (e.g., all-NA Kalawao HI),
-    # fall back to the first candidate with positive group sum, else unit weight 1.0.
-    for cand in cands:
-        grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
-        use = (~assigned) & grp_pos.notna() & (grp_pos > 0)
-        if use.any():
-            weight = weight.where(~use, cand)
-            assigned |= use
+    # Pass 2: if no candidate covers every active sentinel row (e.g., ME 2024 where tiny townships
+    # lack both regist_tot and turnout_tot while UOCAVA-ME reports turnout_tot=6,589), pick the
+    # positive-sum candidate covering the largest number of active sentinel rows (ties broken in
+    # candidate order), else unit weight 1.0.
+    if (~assigned).any():
+        best_cov = pd.Series(-1, index=ts.index, dtype="int64")
+        best_weight = pd.Series(np.nan, index=ts.index, dtype="float64")
+        best_found = pd.Series(False, index=ts.index, dtype="bool")
+        for cand in cands:
+            grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
+            pos_ok = (~assigned) & grp_pos.notna() & (grp_pos > 0)
+            if not pos_ok.any():
+                continue
+            cov_cnt = (
+                (sent_row & cand.notna() & (cand > 0))
+                .astype(np.int64)
+                .groupby(gkeys, dropna=False)
+                .transform("sum")
+            )
+            better = pos_ok & (cov_cnt > best_cov)
+            if better.any():
+                best_cov = best_cov.where(~better, cov_cnt)
+                best_weight = best_weight.where(~better, cand)
+                best_found |= better
+        weight = weight.where(~best_found, best_weight)
+        assigned |= best_found
 
     return weight.where(assigned, 1.0)
 
@@ -394,19 +429,35 @@ def verified_zero_denom_mask(
     zero_denom_kind: str | None,
     denom: pd.Series,
     numer: pd.Series,
+    numer_sent: pd.Series | None = None,
 ) -> pd.Series:
-    """Identify verified zero-activity jurisdictions counted as covered in voter-base share."""
+    """Identify verified zero-activity jurisdictions counted as covered in voter-base share.
+
+    Excludes rows whose numerator is missing and carries an explicit `-88` (Does Not Apply) or
+    `-99` (Data Not Available) sentinel (either via `numer_sent` or raw `numer`), so statutory
+    inapplicability and missing numerators are never erased as verified zeros.
+    """
     d = nonneg_float(denom).astype("float64")
     n = nonneg_float(numer).astype("float64")
+    raw_n = pd.to_numeric(numer, errors="coerce").reindex(ts.index).astype("float64")
+    sent_bad = raw_n.isin([-88.0, -99.0]).fillna(False)
+    if numer_sent is not None:
+        s_num = pd.to_numeric(numer_sent, errors="coerce").reindex(ts.index).astype("float64")
+        sent_bad |= (n.isna() & s_num.isin([-88.0, -99.0])).fillna(False)
+    not_sent_excluded = ~sent_bad
     if zero_denom_kind == "mail":
         turnout_mail = col_nonneg(ts, "turnout_mail").astype("float64")
-        return ((d == 0) & (turnout_mail == 0) & ~(n > 0)).astype("bool")
+        return ((d == 0) & (turnout_mail == 0) & ~(n > 0) & not_sent_excluded).astype("bool")
     if zero_denom_kind == "prov":
         prov_tot = col_nonneg(ts, "prov_tot").astype("float64")
-        return ((d.isna() | (d == 0)) & (prov_tot == 0) & ~(n > 0)).astype("bool")
+        return ((d.isna() | (d == 0)) & (prov_tot == 0) & ~(n > 0) & not_sent_excluded).astype(
+            "bool"
+        )
     if zero_denom_kind == "reg":
         reg_tot = col_nonneg(ts, "reg_tot").astype("float64")
-        return ((d.isna() | (d == 0)) & (reg_tot == 0) & ~(n > 0)).astype("bool")
+        return ((d.isna() | (d == 0)) & (reg_tot == 0) & ~(n > 0) & not_sent_excluded).astype(
+            "bool"
+        )
     return pd.Series(False, index=ts.index, dtype="bool")
 
 
@@ -421,6 +472,7 @@ def compute_matched_coverage(
     verified_zero_denom: pd.Series | None = None,
     numer_sentinel: pd.Series | None = None,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
+    exclude_numer_gt_denom: bool = False,
 ) -> MatchedCoverage:
     """Compute dual-coverage (metric weight + voter-base weight) with 3-way denom==0 partition.
 
@@ -428,20 +480,34 @@ def compute_matched_coverage(
     1. denom == 0 & numer > 0: excluded anomaly (not in sums, not counted as covered).
     2. denom == 0 & (numer == 0 | numer.isna()): excluded from matched rate sums (no 0/0 rows);
        counted as covered in voter_base_coverage_share iff verified_zero_denom holds.
-    3. denom > 0 & numer.notna(): normal matched valid row (both_ok = True).
+    3. denom > 0 & numer.notna(): normal matched valid row (both_ok = True), except when
+       `exclude_numer_gt_denom=True` excludes strict-binomial `numer > denom` anomalies.
     """
     gcols = list(group_cols)
     n = nonneg_float(numer).astype("float64")
     d = nonneg_float(denom).astype("float64")
     w = d if coverage_weight is None else nonneg_float(coverage_weight).astype("float64")
 
+    numer_gt_denom_anomaly = (d.notna() & (d > 0) & n.notna() & (n > d)).astype("bool")
     both_ok = (d.notna() & (d > 0) & n.notna() & (n >= 0)).astype("bool")
+    if exclude_numer_gt_denom:
+        if numer_gt_denom_anomaly.any():
+            logger.warning(
+                f"Excluded {int(numer_gt_denom_anomaly.sum())} strict-binomial row(s) with "
+                "Numerator > Denominator from matched sums and coverage."
+            )
+        both_ok = (both_ok & ~numer_gt_denom_anomaly).astype("bool")
     zero_denom_anomaly = ((d == 0) & (n > 0)).astype("bool")
     if verified_zero_denom is not None:
         vzd_raw = verified_zero_denom.reindex(ts.index).fillna(False).astype("bool")
     else:
-        vzd_raw = verified_zero_denom_mask(ts, zero_denom_kind, d, n)
-    verified_zero = ((~both_ok) & (~zero_denom_anomaly) & vzd_raw).astype("bool")
+        vzd_raw = verified_zero_denom_mask(ts, zero_denom_kind, d, numer, numer_sent=numer_sentinel)
+    excl_anom = zero_denom_anomaly | (
+        numer_gt_denom_anomaly
+        if exclude_numer_gt_denom
+        else pd.Series(False, index=ts.index, dtype="bool")
+    )
+    verified_zero = ((~both_ok) & (~excl_anom) & vzd_raw).astype("bool")
     vb_covered = both_ok | verified_zero
 
     w_ok = w.notna() & (w >= 0)
@@ -471,13 +537,9 @@ def compute_matched_coverage(
 
     agg = tmp.groupby(gcols, as_index=False)[sum_cols].sum(min_count=1)
     metric_cov = safe_rate(agg["mat_w"].fillna(0.0), agg["tot_w"]).astype("float64")
-    cov_rt = safe_rate(agg["rt_cov"].fillna(0.0), agg["rt_tot"]).astype("float64")
-    cov_tt = safe_rate(agg["tt_cov"].fillna(0.0), agg["tt_tot"]).astype("float64")
-    # min across whichever voter-base columns have state-year sum > 0; fall back to metric_cov
-    # ONLY when neither regist_tot nor turnout_tot sums > 0 (minimal synthetic fixtures).
-    vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=agg.index, dtype="float64")
-    vb_cov = vb_raw.where(vb_raw.notna(), metric_cov)
-    eff_cov = pd.Series(np.minimum(metric_cov, vb_cov), index=agg.index, dtype="float64")
+    vb_cov, eff_cov = combine_dual_voter_base_coverage(
+        metric_cov, agg["rt_cov"], agg["rt_tot"], agg["tt_cov"], agg["tt_tot"]
+    )
     meets = (eff_cov.notna() & (eff_cov >= min_coverage_share)).astype("bool")
     agg["metric_coverage_share"] = metric_cov
     agg["voter_base_coverage_share"] = vb_cov
@@ -493,6 +555,7 @@ def compute_matched_coverage(
         group=agg,
         both_ok=both_ok,
         zero_denom_anomaly=zero_denom_anomaly,
+        numer_gt_denom_anomaly=numer_gt_denom_anomaly,
         verified_zero=verified_zero,
         row_coverage_share=pd.Series(
             row_cov_df["coverage_share"].to_numpy(dtype="float64"), index=ts.index, dtype="float64"
@@ -522,6 +585,7 @@ def build_matched_state_rate(
     scale: float = 1.0,
     min_year: int | None = None,
     max_year: int | None = None,
+    exclude_numer_gt_denom: bool = False,
 ) -> pd.DataFrame:
     """Compute a dual-coverage-gated matched state-year rate with sentinel fallback & -66 guard.
 
@@ -549,6 +613,11 @@ def build_matched_state_rate(
         if coverage_weight is None
         else (coverage_weight.where(active_row, np.nan) if has_cycle_guard else coverage_weight)
     )
+    eff_numer_sent = (
+        numer_sentinel.where(active_row, np.nan)
+        if numer_sentinel is not None and has_cycle_guard
+        else numer_sentinel
+    )
     zd_kind = None if zero_denom_kind in (None, "none") else zero_denom_kind
     if verified_zero_denom is not None:
         eff_vzd: pd.Series | None = (
@@ -556,8 +625,11 @@ def build_matched_state_rate(
             if has_cycle_guard
             else verified_zero_denom
         )
-    elif has_cycle_guard and zd_kind is not None:
-        eff_vzd = verified_zero_denom_mask(ts, zd_kind, eff_denom, eff_numer) & active_row
+    elif zd_kind is not None:
+        vzd_base = verified_zero_denom_mask(
+            ts, zd_kind, eff_denom, eff_numer, numer_sent=eff_numer_sent
+        )
+        eff_vzd = (vzd_base & active_row).astype("bool") if has_cycle_guard else vzd_base
     else:
         eff_vzd = None
 
@@ -575,6 +647,7 @@ def build_matched_state_rate(
         verified_zero_denom=eff_vzd,
         numer_sentinel=combined_sent,
         min_coverage_share=min_coverage_share,
+        exclude_numer_gt_denom=exclude_numer_gt_denom,
     )
     agg = mc.group
     rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64") * scale
@@ -616,7 +689,7 @@ def build_matched_state_rate(
         )
         unw_df = (
             ts[gcols]
-            .assign(_unweighted_sent=(sent_row & eff_w.isna()).astype("bool"))
+            .assign(_unweighted_sent=(sent_row & (eff_w.isna() | (eff_w <= 0))).astype("bool"))
             .groupby(gcols, as_index=False)["_unweighted_sent"]
             .any()
         )
@@ -904,7 +977,8 @@ def aggregate_state_rates(
         else None
     )
 
-    # (rate_name, numer, denom, cov_weight, zero_denom_kind, numer_sent, denom_sent, min_year)
+    # (rate_name, numer, denom, cov_weight, zero_denom_kind, numer_sent, denom_sent, min_year,
+    #  exclude_numer_gt_denom)
     rate_specs: list[
         tuple[
             str,
@@ -915,6 +989,7 @@ def aggregate_state_rates(
             pd.Series | None,
             pd.Series | None,
             int | None,
+            bool,
         ]
     ] = []
     if {"turnout_tot", "regist_tot"}.issubset(ts.columns):
@@ -928,6 +1003,7 @@ def aggregate_state_rates(
                 sent_by_col["turnout_tot"],
                 sent_by_col["regist_tot"],
                 None,
+                False,
             )
         )
     if reg_rej_eff is not None and "reg_tot" in ts.columns:
@@ -941,6 +1017,7 @@ def aggregate_state_rates(
                 sent_by_col["reg_rej"],
                 sent_by_col["reg_tot"],
                 None,
+                True,
             )
         )
     if {"remov_tot", "regist_tot"}.issubset(ts.columns):
@@ -954,6 +1031,7 @@ def aggregate_state_rates(
                 sent_by_col["remov_tot"],
                 sent_by_col["regist_tot"],
                 None,
+                False,
             )
         )
     if {"mail_rej_tot", "mail_ret"}.issubset(ts.columns):
@@ -967,6 +1045,7 @@ def aggregate_state_rates(
                 sent_by_col["mail_rej_tot"],
                 sent_by_col["mail_ret"],
                 None,
+                True,
             )
         )
 
@@ -983,6 +1062,7 @@ def aggregate_state_rates(
                 sent_by_col["reg_rej"],
                 combine_rate_sentinels(sent_by_col["reg_valid"], sent_by_col["reg_tot"]),
                 None,
+                True,
             )
         )
 
@@ -998,6 +1078,7 @@ def aggregate_state_rates(
                 sent_by_col["reg_rej"],
                 combine_rate_sentinels(sent_by_col["reg_updt"], sent_by_col["reg_tot"]),
                 2024,
+                True,
             )
         )
 
@@ -1015,10 +1096,21 @@ def aggregate_state_rates(
                 sent_by_col["prov_rej"],
                 sent_by_col.get("prov_tot"),
                 None,
+                True,
             )
         )
 
-    for name, numer, denom, cov_weight, zd_kind, n_sent, d_sent, min_yr in rate_specs:
+    for (
+        name,
+        numer,
+        denom,
+        cov_weight,
+        zd_kind,
+        n_sent,
+        d_sent,
+        min_yr,
+        excl_gt,
+    ) in rate_specs:
         rate_df = build_matched_state_rate(
             ts,
             _GROUP_COLS,
@@ -1031,6 +1123,7 @@ def aggregate_state_rates(
             denom_sentinel=d_sent,
             min_coverage_share=min_coverage_share,
             min_year=min_yr,
+            exclude_numer_gt_denom=excl_gt,
         )
         merged = merged.merge(rate_df, on=_GROUP_COLS, how="left")
 
@@ -1108,6 +1201,11 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--no-cvap",
+        action="store_true",
+        help="Skip state CVAP loading (leave CVAP columns NA without looking up default CVAP).",
+    )
+    parser.add_argument(
         "--sentinels-path",
         type=Path,
         default=None,
@@ -1120,13 +1218,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"Output state rates Parquet path (default: {OUTPUT_PATH}).",
     )
     args = parser.parse_args(argv)
+    if args.no_cvap and args.cvap_path is not None:
+        parser.error("--no-cvap cannot be combined with --cvap-path.")
 
     logger.info("Starting state-level aggregation")
     ts_path = TIMESERIES_PATH if args.timeseries_path is None else Path(args.timeseries_path)
     ts = load_timeseries(ts_path)
     sentinels = resolve_sentinel_ledger(ts_path, args.sentinels_path)
 
-    cvap = load_cvap(args.cvap_path)
+    cvap = None if args.no_cvap else load_cvap(args.cvap_path)
     df = aggregate_state_rates(ts=ts, cvap=cvap, sentinels=sentinels)
     if df.empty:
         raise ValueError("Aggregation produced no output rows.")

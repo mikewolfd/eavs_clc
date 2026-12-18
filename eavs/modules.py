@@ -28,10 +28,12 @@ import pandas as pd
 from eavs.aggregate import (
     MIN_COVERAGE_SHARE,
     build_matched_state_rate,
+    combine_dual_voter_base_coverage,
     compute_matched_coverage,
     fallback_weight,
     weighted_sentinel_shares,
 )
+from eavs.channel_rates import extract_value
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.fips import classify_geo_resolution
 from eavs.io import col_nonneg, normalize_year_state_keys, safe_rate, write_parquet_atomic
@@ -111,6 +113,9 @@ _NOTICE_REASONS_METRIC_COLS: tuple[str, ...] = (
     "voter_base_coverage_share",
     "reporting_jurisdictions",
     "meets_coverage_threshold",
+    "not_available_share",
+    "not_applicable_share",
+    "confrsn_sum_gt_one_flag",
 )
 _PWORKER_DIFFICULT_LABELS: frozenset[str] = frozenset({"Somewhat difficult", "Very difficult"})
 _PWORKER_LIKERT_LABELS: frozenset[str] = frozenset(
@@ -205,13 +210,13 @@ def _mask_cycle(
 ) -> pd.Series:
     """Enforce EAC -66 active-cycle windows even on 0-filled synthetic fixtures."""
     yr = pd.to_numeric(years, errors="coerce")
-    active = pd.Series(True, index=series.index, dtype="bool")
+    active = pd.Series(yr.notna().to_numpy(dtype=bool), index=series.index, dtype="bool")
     if min_year is not None:
-        active &= yr >= min_year
+        active &= (yr >= min_year).fillna(False).to_numpy(dtype=bool)
     if max_year is not None:
-        active &= yr <= max_year
+        active &= (yr <= max_year).fillna(False).to_numpy(dtype=bool)
     if exclude_years:
-        active &= ~yr.isin(list(exclude_years))
+        active &= (~yr.isin(list(exclude_years))).fillna(False).to_numpy(dtype=bool)
     return series.where(active, np.nan)
 
 
@@ -555,6 +560,12 @@ def compute_uocava_metrics(
     exempt = _uocava_statewide_unit_exempt_mask(
         sub, gcols, trans, col_nonneg(sub, "regist_tot").astype("float64")
     )
+    has_exempt = (
+        exempt.groupby([sub[c] for c in gcols], dropna=False)
+        .transform("any")
+        .fillna(False)
+        .astype("bool")
+    )
 
     quarantine_df = detect_uocava_structural_quarantine(sub)
     anomalies_df = detect_uocava_cross_item_anomalies(sub)
@@ -586,6 +597,23 @@ def compute_uocava_metrics(
     count_joint, s_count_joint, z_count_joint = uoc_joint["count"]
     rej_joint, s_rej_joint, z_rej_joint = uoc_joint["rej"]
 
+    # Intersect mutually exclusive rejection-reason shares (late + signature) ONLY when both
+    # siblings are independently publishable, eliminating mismatched county denominators across
+    # partial-reporting state-years while propagating -99 sentinels.
+    uoc_rej_joint = _apply_active_sibling_joint_subset(
+        sub,
+        gcols,
+        rej,
+        [
+            ("rej_late", rej_late, sent["rej_late_tot"]),
+            ("rej_sign", rej_sign, sent["rej_sign_tot"]),
+        ],
+        base_vzd=z_rej,
+        min_coverage_share=min_coverage_share,
+    )
+    rej_late_joint, s_rej_late_joint, z_rej_late_joint = uoc_rej_joint["rej_late"]
+    rej_sign_joint, s_rej_sign_joint, z_rej_sign_joint = uoc_rej_joint["rej_sign"]
+
     specs = (
         _RateSpec(
             "uocava_return_rate",
@@ -613,18 +641,18 @@ def compute_uocava_metrics(
         ),
         _RateSpec(
             "uocava_late_rejection_share",
-            rej_late,
+            rej_late_joint,
             rej,
-            vzd=z_rej,
-            sent=sent["rej_late_tot"],
+            vzd=z_rej_late_joint,
+            sent=s_rej_late_joint,
             denom_sent=sent["rej_tot"],
         ),
         _RateSpec(
             "uocava_signature_rejection_share",
-            rej_sign,
+            rej_sign_joint,
             rej,
-            vzd=z_rej,
-            sent=sent["rej_sign_tot"],
+            vzd=z_rej_sign_joint,
+            sent=s_rej_sign_joint,
             denom_sent=sent["rej_tot"],
         ),
         _RateSpec(
@@ -634,6 +662,7 @@ def compute_uocava_metrics(
             vzd=z_fpca,
             sent=sent["fpca_rej_tot"],
             denom_sent=sent["fpca_tot"],
+            fb=trans.where(has_exempt, np.nan),
         ),
     )
     state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
@@ -888,6 +917,9 @@ def _build_confirmation_notice_reasons(
     sub: pd.DataFrame,
     gcols: list[str],
     min_coverage_share: float,
+    *,
+    denom_sent: pd.Series | None = None,
+    fallback_sentinel_weight: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Emit the 12 2024+ confirmation-notice reason breakdowns in long format."""
     out_cols = [*gcols, *_NOTICE_REASONS_METRIC_COLS]
@@ -899,48 +931,76 @@ def _build_confirmation_notice_reasons(
         return empty
 
     c_tot = col_nonneg(sub_2024, "confnotc_tot").astype("float64")
+    d_sent = (
+        denom_sent.reindex(sub_2024.index)
+        if denom_sent is not None
+        else pd.Series(np.nan, index=sub_2024.index, dtype="float64")
+    )
+    fb_w = (
+        fallback_sentinel_weight.reindex(sub_2024.index)
+        if fallback_sentinel_weight is not None
+        else fallback_weight(sub_2024, gcols, ("regist_tot", "turnout_tot"))
+    )
     frames: list[pd.DataFrame] = []
     for reason_key, reason_label, src in CONFRSN_SPECS:
-        if isinstance(src, str):
-            r_vals = _col_nonneg(sub_2024, src, min_year=2024)
-        else:
-            oth_df = pd.DataFrame(
-                {c: _col_nonneg(sub_2024, c, min_year=2024) for c in src},
-                index=sub_2024.index,
+        r_vals = extract_value(sub_2024, src).astype("float64")
+        if isinstance(src, str) and src in sub_2024.columns:
+            raw_s = pd.to_numeric(sub_2024[src], errors="coerce").astype("float64")
+            n_sent = _propagate_parent_not_applicable(
+                raw_s.where(raw_s.isin([-99.0, -88.0, -77.0, -66.0]), np.nan),
+                d_sent,
             )
-            r_vals = oth_df.fillna(0.0).sum(axis=1).where(oth_df.notna().any(axis=1))
+        else:
+            n_sent = pd.Series(np.nan, index=sub_2024.index, dtype="float64")
 
         counts = _sum_by_group(sub_2024, gcols, {"count": r_vals})
-        vzd = (c_tot == 0) & ~(r_vals > 0)
-        mc = compute_matched_coverage(
+        vzd = (c_tot == 0) & ~(r_vals > 0) & ~n_sent.isin([-88.0, -99.0]).fillna(False)
+        rate_df = build_matched_state_rate(
             sub_2024,
+            gcols,
+            "share_of_notices",
             r_vals,
             c_tot,
-            group_cols=gcols,
             verified_zero_denom=vzd,
+            numer_sentinel=n_sent,
+            denom_sentinel=d_sent,
+            fallback_sentinel_weight=fb_w,
             min_coverage_share=min_coverage_share,
+            min_year=2024,
+        ).rename(
+            columns={
+                "share_of_notices_coverage_share": "coverage_share",
+                "share_of_notices_metric_coverage_share": "metric_coverage_share",
+                "share_of_notices_voter_base_coverage_share": "voter_base_coverage_share",
+                "share_of_notices_reporting_jurisdictions": "reporting_jurisdictions",
+                "share_of_notices_not_available_share": "not_available_share",
+                "share_of_notices_not_applicable_share": "not_applicable_share",
+            }
         )
-        agg = mc.group
-        rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64")
-        part = agg[gcols].copy()
+        part = rate_df.merge(counts, on=gcols, how="left")
         part["reason_key"] = reason_key
         part["reason_label"] = reason_label
-        part = part.merge(counts, on=gcols, how="left")
-        part["share_of_notices"] = rate.where(agg["meets_coverage_threshold"], np.nan)
-        part["coverage_share"] = agg["coverage_share"]
-        part["metric_coverage_share"] = agg["metric_coverage_share"]
-        part["voter_base_coverage_share"] = agg["voter_base_coverage_share"]
-        part["reporting_jurisdictions"] = agg["n_ok"]
-        part["meets_coverage_threshold"] = agg["meets_coverage_threshold"].astype("bool")
-        frames.append(part[out_cols])
+        part["meets_coverage_threshold"] = (
+            part["coverage_share"].notna() & (part["coverage_share"] >= min_coverage_share)
+        ).astype("bool")
+        frames.append(part)
 
     reasons_df = (
         pd.concat(frames, ignore_index=True)
         .sort_values(["Year", "State_Abbr", "reason_key"], kind="mergesort")
         .reset_index(drop=True)
     )
+    gkeys = [reasons_df[c] for c in gcols]
+    has_any = reasons_df["share_of_notices"].notna().groupby(gkeys, dropna=False).transform("any")
+    sum_shares = (
+        reasons_df["share_of_notices"].fillna(0.0).groupby(gkeys, dropna=False).transform("sum")
+    )
+    reasons_df["confrsn_sum_gt_one_flag"] = (
+        (has_any & (sum_shares > 1.0 + 1e-9)).fillna(False).astype("bool")
+    )
     reasons_df["reason_key"] = reasons_df["reason_key"].astype("string")
     reasons_df["reason_label"] = reasons_df["reason_label"].astype("string")
+    reasons_df = reasons_df[out_cols]
     reasons_df.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
     return reasons_df
 
@@ -1100,7 +1160,9 @@ def compute_confirmation_notice_metrics(
         notices_state = _join_policy_survey_eric(notices_state, eric_df)
     notices_state.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
 
-    notice_reasons_state = _build_confirmation_notice_reasons(sub, gcols, min_coverage_share)
+    notice_reasons_state = _build_confirmation_notice_reasons(
+        sub, gcols, min_coverage_share, denom_sent=s_tot, fallback_sentinel_weight=fb_w
+    )
     return notices_state, notice_reasons_state
 
 
@@ -1324,12 +1386,12 @@ def compute_equipment_and_pollworker_metrics(
     resp_share = safe_rate(
         rec_agg["pworker_recruit_responding_jurisdictions"], rec_agg["_n_jur"]
     ).astype("float64")
-    cov_rt = safe_rate(rec_agg["_rt_info"].fillna(0.0), rec_agg["_rt_tot"]).astype("float64")
-    cov_tt = safe_rate(rec_agg["_tt_info"].fillna(0.0), rec_agg["_tt_tot"]).astype("float64")
-    vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=rec_agg.index, dtype="float64")
-    voter_resp_share = vb_raw.where(vb_raw.notna(), resp_share)
-    eff_resp = pd.Series(
-        np.minimum(resp_share, voter_resp_share), index=rec_agg.index, dtype="float64"
+    voter_resp_share, eff_resp = combine_dual_voter_base_coverage(
+        resp_share,
+        rec_agg["_rt_info"],
+        rec_agg["_rt_tot"],
+        rec_agg["_tt_info"],
+        rec_agg["_tt_tot"],
     )
     rec_ok = eff_resp.notna() & (eff_resp >= min_coverage_share)
     raw_diff_jur_share = safe_rate(

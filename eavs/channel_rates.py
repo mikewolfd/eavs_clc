@@ -191,7 +191,9 @@ def compute_pairwise_rate_columns(
     not_covered: pd.Series | None = None,
     zero_denom_kind: str | None = None,
     verified_zero_denom: pd.Series | None = None,
+    numer_sentinel: pd.Series | None = None,
     binomial: bool = True,
+    exclude_numer_gt_denom: bool = False,
     zero_reconciled: pd.Series | None = None,
     include_not_covered_flag: bool = True,
     include_zero_reconciled: bool = False,
@@ -206,6 +208,7 @@ def compute_pairwise_rate_columns(
     denom = denom_raw.mask(nc, pd.NA)
     numer = numer_raw.mask(nc, pd.NA)
     cov_w = denom if coverage_weight is None else coverage_weight.mask(nc, pd.NA)
+    eff_numer_sent = numer_sentinel.mask(nc, np.nan) if numer_sentinel is not None else None
     den_f = pd.to_numeric(denom, errors="coerce").astype("float64")
     num_f = pd.to_numeric(numer, errors="coerce").astype("float64")
     vzd = (
@@ -221,7 +224,9 @@ def compute_pairwise_rate_columns(
         coverage_weight=cov_w,
         zero_denom_kind=zero_denom_kind,
         verified_zero_denom=vzd,
+        numer_sentinel=eff_numer_sent,
         min_coverage_share=min_coverage_share,
+        exclude_numer_gt_denom=exclude_numer_gt_denom,
     )
     both = (mc.both_ok & ~nc).astype("bool")
     ci_valid = (
@@ -243,7 +248,7 @@ def compute_pairwise_rate_columns(
     cols["High_Variance_Flag"] = (
         both & (den_f >= SMALL_DENOM_THRESHOLD) & (den_f < HIGH_VARIANCE_THRESHOLD)
     ).astype("boolean")
-    cols["Rate_Anomaly_Flag"] = ((mc.zero_denom_anomaly | (both & (num_f > den_f))) & ~nc).astype(
+    cols["Rate_Anomaly_Flag"] = ((mc.zero_denom_anomaly | mc.numer_gt_denom_anomaly) & ~nc).astype(
         "boolean"
     )
     if include_verified_zero:
@@ -308,13 +313,24 @@ def compute_prior_cycle_vbm_share(
         valid_key = left_keys["State_Abbr"].notna() & left_keys["Jurisdiction_Name"].notna()
 
     keep = valid_key & vbm_share.notna() & year_int.notna()
-    right_raw = left_keys.loc[keep].assign(_prior=vbm_share.loc[keep], _y=lambda d: d["_y"] + 2)
-    right_j = right_raw.drop_duplicates(subset=[*key_cols, "_y"], keep="first")
-    n_dropped = len(right_raw) - len(right_j)
-    if n_dropped > 0:
+    right_raw = left_keys.loc[keep].assign(
+        _m=mail_ret_s.loc[keep].to_numpy(dtype="float64", na_value=np.nan),
+        _d=vbm_denom_s.loc[keep].to_numpy(dtype="float64", na_value=np.nan),
+    )
+    right_j = (
+        right_raw.groupby([*key_cols, "_y"], as_index=False, dropna=False)[["_m", "_d"]]
+        .sum(min_count=1)
+        .assign(
+            _prior=lambda d: safe_rate(d["_m"], d["_d"]).to_numpy(dtype="float64", na_value=np.nan),
+            _y=lambda d: d["_y"] + 2,
+        )
+        .drop(columns=["_m", "_d"])
+    )
+    n_dups = len(right_raw) - len(right_j)
+    if n_dups > 0:
         logger.warning(
-            f"Dropped {n_dropped} duplicate prior-cycle VBM key(s) on {key_cols} "
-            f"(keeping first observation per key-year)."
+            f"Aggregated {n_dups} duplicate prior-cycle VBM key(s) on {key_cols} "
+            f"by summing numerators and denominators."
         )
     prior_j = _lookup_float(left_keys, right_j, [*key_cols, "_y"], "_prior", ts.index)
 
@@ -393,6 +409,7 @@ def build_channel_rates_table(
                     not_covered=_is_not_covered(year_num, min_y),
                     min_coverage_share=min_coverage_share,
                     verified_zero_denom=vzd,
+                    exclude_numer_gt_denom=True,
                     include_verified_zero=True,
                 ),
             )

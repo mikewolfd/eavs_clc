@@ -493,8 +493,8 @@ def test_dual_coverage_suppresses_ks_bogus_zero_and_wv_missing_denom_mail() -> N
 def test_verified_zero_denom_preserves_sd_provisional_and_nd_missing_regist_tot() -> None:
     ts = pd.DataFrame(
         [
-            # SD 2022: County 1 has provisionals; County 2 has prov_tot=0 with -99 parts; County 3
-            # has prov_tot=0 with 0 parts; County 4 (Yankton) has prov_tot=1 and missing rej.
+            # SD 2022: County 1 has provisionals; County 2 has prov_tot=0 with -77 valid skips;
+            # County 3 has prov_tot=0 with 0 parts; County 4 (Yankton) has prov_tot=1, NA rej.
             _row(
                 "SOUTH DAKOTA",
                 "SD",
@@ -512,9 +512,9 @@ def test_verified_zero_denom_preserves_sd_provisional_and_nd_missing_regist_tot(
                 regist_tot=200_000,
                 turnout_tot=100_000,
                 prov_tot=0,
-                prov_countfull=-99,
-                prov_countpart=-99,
-                prov_rej=-99,
+                prov_countfull=-77,
+                prov_countpart=-77,
+                prov_rej=-77,
                 prov_oth=np.nan,
             ),
             _row(
@@ -890,7 +890,6 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
     ).to_parquet(ts_path, index=False)
     monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", ts_path)
     monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
-    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
     monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing_cvap.parquet")
     monkeypatch.setattr(agg_mod, "PROCESSED_DATA_DIR", out_path.parent)
     monkeypatch.setattr(agg_mod, "OUTPUT_PATH", out_path)
@@ -1507,7 +1506,6 @@ def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
         ]
     ).to_parquet(global_sent, index=False)
     monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", global_sent)
-    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
 
     custom_ts = tmp_path / "custom" / "mini.parquet"
     custom_ts.parent.mkdir(parents=True)
@@ -1521,8 +1519,9 @@ def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
         ]
     ).to_parquet(custom_ts, index=False)
 
-    # Unused temporary load_sentinel_ledger re-export removed from eavs.aggregate.
+    # Unused temporary re-exports removed from eavs.aggregate.
     assert not hasattr(agg_mod, "load_sentinel_ledger")
+    assert not hasattr(agg_mod, "SENTINELS_PATH")
 
     # Without sibling mini_sentinels.parquet, NEVER falls back to global SENTINELS_PATH.
     assert resolve_sentinel_ledger(custom_ts).empty
@@ -1838,3 +1837,268 @@ def test_r4_partial_denominator_sentinels_nd_fallback_and_actv_cov_weight() -> N
     ar24 = out.loc[("AR", 2024)]
     assert bool(ar24["uses_regist_tot_fallback"]) is True
     assert ar24["turnout_rate_regist_actv"] == pytest.approx(1_200_000 / 1_800_000)
+
+
+def test_r5_strict_binomial_excludes_numer_gt_denom_and_preserves_non_binomial() -> None:
+    """R5-1 MAJOR-1: strict binomial N > D rows excluded; stock/flow & turnout stay intact."""
+    ts = pd.DataFrame(
+        [
+            # AR 2020 Crawford/Lawrence pattern: mail_rej_tot > mail_ret excluded from sums & cov.
+            {
+                **_row(
+                    "ARKANSAS",
+                    "AR",
+                    2020,
+                    regist_tot=900_000,
+                    turnout_tot=600_000,
+                    mail_ret=107_882,
+                    mail_rej_tot=5_029,
+                    remov_tot=10_000,
+                ),
+                "turnout_mail": 102_853,
+            },
+            {
+                **_row(
+                    "ARKANSAS",
+                    "AR",
+                    2020,
+                    regist_tot=35_524,
+                    turnout_tot=23_920,
+                    mail_ret=2_111,
+                    mail_rej_tot=2_152,
+                    remov_tot=500,
+                ),
+                "turnout_mail": 2_000,
+            },
+            {
+                **_row(
+                    "ARKANSAS",
+                    "AR",
+                    2020,
+                    regist_tot=8_502,
+                    turnout_tot=5_208,
+                    mail_ret=350,
+                    mail_rej_tot=351,
+                    remov_tot=100,
+                ),
+                "turnout_mail": 300,
+            },
+            # Stock/flow purge_rate and cross-instrument turnout_rate allow numer > denom.
+            _row(
+                "KANSAS",
+                "KS",
+                2022,
+                regist_tot=1_000,
+                turnout_tot=1_100,
+                remov_tot=1_200,
+                mail_ret=10_000,
+                mail_rej_tot=100,
+            ),
+        ]
+    )
+    mc_strict = compute_matched_coverage(
+        ts[ts["State_Abbr"] == "AR"],
+        ts.loc[ts["State_Abbr"] == "AR", "mail_rej_tot"],
+        ts.loc[ts["State_Abbr"] == "AR", "mail_ret"],
+        zero_denom_kind="mail",
+        exclude_numer_gt_denom=True,
+    )
+    assert mc_strict.both_ok.tolist() == [True, False, False]
+    assert mc_strict.numer_gt_denom_anomaly.tolist() == [False, True, True]
+    assert mc_strict.verified_zero.tolist() == [False, False, False]
+
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2020, 2022]).set_index(
+        ["State_Abbr", "Year"]
+    )
+    ar20 = out.loc[("AR", 2020)]
+    assert ar20["mail_rejection_rate"] == pytest.approx(5_029 / 107_882)
+    assert int(ar20["mail_rejection_rate_reporting_jurisdictions"]) == 1
+
+    ks22 = out.loc[("KS", 2022)]
+    assert ks22["turnout_rate"] == pytest.approx(1_100 / 1_000)
+    assert ks22["purge_rate"] == pytest.approx(1_200 / 1_000)
+
+
+def test_r5_sentinel_verified_zero_prov_denom_pass2_weight_and_no_cvap_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R5-1 MAJOR-2 (a/b/c) & --no-cvap CLI: -88/-99 verified-zero, prov denom, Pass 2 weight."""
+    ts = pd.DataFrame(
+        [
+            # (a) ME 2020: prov_tot=0 with prov_rej=-88 must NOT be erased as verified zero!
+            _row(
+                "MAINE",
+                "ME",
+                2020,
+                regist_tot=80_000,
+                turnout_tot=60_000,
+                prov_tot=0,
+                prov_countfull=-88,
+                prov_countpart=-88,
+                prov_rej=-88,
+                prov_oth=-88,
+            ),
+            _row(
+                "MAINE",
+                "ME",
+                2020,
+                regist_tot=20_000,
+                turnout_tot=15_000,
+                prov_tot=5,
+                prov_countfull=-88,
+                prov_countpart=-88,
+                prov_rej=-88,
+                prov_oth=-88,
+            ),
+            # (a)+(b) SD 2024: reporting + verified zero + (prov_tot=0, prov_rej=-99) +
+            # (prov_tot=-99, prov_rej=-99, prov_countfull=0) -> both -99 patterns preserved!
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2024,
+                regist_tot=80_000,
+                turnout_tot=50_000,
+                prov_tot=100,
+                prov_countfull=50,
+                prov_countpart=0,
+                prov_rej=50,
+                prov_oth=0,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2024,
+                regist_tot=15_000,
+                turnout_tot=10_000,
+                prov_tot=0,
+                prov_countfull=0,
+                prov_countpart=0,
+                prov_rej=0,
+                prov_oth=0,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2024,
+                regist_tot=3_000,
+                turnout_tot=2_000,
+                prov_tot=0,
+                prov_countfull=-99,
+                prov_countpart=-99,
+                prov_rej=-99,
+                prov_oth=np.nan,
+            ),
+            _row(
+                "SOUTH DAKOTA",
+                "SD",
+                2024,
+                regist_tot=2_000,
+                turnout_tot=1_500,
+                prov_tot=-99,
+                prov_countfull=0,
+                prov_countpart=0,
+                prov_rej=-99,
+                prov_oth=np.nan,
+            ),
+            # (c) ME 2024 Pass 2 weight selection: regular town + all-NA township + UOCAVA-ME
+            # (regist_tot=-99, turnout_tot=6,589) -> Pass 2 picks turnout_tot (covers UOCAVA-ME)!
+            {
+                **_row(
+                    "MAINE",
+                    "ME",
+                    2024,
+                    regist_tot=900_000,
+                    turnout_tot=835_858,
+                    mail_ret=200_000,
+                    mail_rej_tot=1_000,
+                ),
+                "turnout_mail": 199_000,
+            },
+            {
+                **_row(
+                    "MAINE",
+                    "ME",
+                    2024,
+                    regist_tot=-99,
+                    turnout_tot=-99,
+                    mail_ret=-99,
+                    mail_rej_tot=-99,
+                ),
+                "turnout_mail": -99,
+            },
+            {
+                **_row(
+                    "MAINE",
+                    "ME",
+                    2024,
+                    regist_tot=-99,
+                    turnout_tot=6_589,
+                    mail_ret=-99,
+                    mail_rej_tot=-99,
+                ),
+                "turnout_mail": -99,
+            },
+        ]
+    )
+
+    # (b) compute_provisional_denominator masks denom==0 when both prov_tot & prov_rej are NA.
+    prov_denoms = compute_provisional_denominator(ts)
+    assert pd.isna(prov_denoms.iloc[5])
+
+    # (a) verified_zero_denom_mask excludes -88 and -99 numerators.
+    vzd_sd = verified_zero_denom_mask(
+        ts.iloc[2:6], "prov", prov_denoms.iloc[2:6], ts.iloc[2:6]["prov_rej"]
+    )
+    assert vzd_sd.tolist() == [False, True, False, False]
+
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2020, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+    me20 = out.loc[("ME", 2020)]
+    assert pd.isna(me20["provisional_rejection_rate"])
+    assert me20["provisional_rejection_rate_not_applicable_share"] == pytest.approx(1.0)
+    assert me20["provisional_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.0)
+
+    sd24 = out.loc[("SD", 2024)]
+    assert sd24["provisional_rejection_rate"] == pytest.approx(0.50)
+    assert sd24["provisional_rejection_rate_not_available_share"] == pytest.approx(5_000 / 100_000)
+
+    me24 = out.loc[("ME", 2024)]
+    expected_uoc_share = 6_589 / (835_858 + 6_589)
+    assert me24["mail_rejection_rate_not_available_share"] == pytest.approx(expected_uoc_share)
+    assert me24["turnout_rate_not_available_share"] == pytest.approx(expected_uoc_share)
+
+    # (d) --no-cvap CLI skips default STATE_CVAP_PARQUET_PATH even when present on disk.
+    ts_path = tmp_path / "ts.parquet"
+    cvap_path = tmp_path / "state_cvap_1yr.parquet"
+    out_path = tmp_path / "state_rates_nocvap.parquet"
+    ts.iloc[:2].to_parquet(ts_path, index=False)
+    pd.DataFrame(
+        {
+            "Year": [2020],
+            "State_Abbr": ["ME"],
+            "state_join": ["Maine"],
+            "cvap_est": [1_100_000],
+            "cvap_moe": [5_000],
+            "cvap_vintage": [2019],
+            "race_schema_vintage": ["spd15_1997"],
+        }
+    ).to_parquet(cvap_path, index=False)
+    monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", cvap_path)
+
+    agg_mod.main(["--timeseries-path", str(ts_path), "--out-path", str(out_path), "--no-cvap"])
+    saved = pd.read_parquet(out_path)
+    assert saved["cvap_est"].isna().all()
+    assert saved["registration_rate"].isna().all()
+
+    with pytest.raises(SystemExit) as exc_info:
+        agg_mod.main(
+            [
+                "--timeseries-path",
+                str(ts_path),
+                "--cvap-path",
+                str(cvap_path),
+                "--no-cvap",
+            ]
+        )
+    assert exc_info.value.code == 2

@@ -460,8 +460,10 @@ def test_reliability_flags_wilson_ci_anomalies_reconciled_and_aggregate_parity()
     assert not bool(c2_prov["Rate_Anomaly_Flag"])
     assert c2_prov["State_Coverage_Share"] == pytest.approx(1.0)
 
-    # N > D (C3 mail 14/11): Rate_Anomaly_Flag=True, null Wilson CI (zero sqrt warnings!).
+    # N > D (C3 mail 14/11): excluded from strict-binomial sums (NA/NA), Rate_Anomaly_Flag=True,
+    # null Wilson CI (zero sqrt warnings!).
     c3_mail = rates.query("FIPSCode=='0500500000' and Metric=='Mail Rejected'").iloc[0]
+    assert pd.isna(c3_mail["Numerator"]) and pd.isna(c3_mail["Denominator"])
     assert bool(c3_mail["Rate_Anomaly_Flag"])
     assert pd.isna(c3_mail["Rate_CI_Low"]) and pd.isna(c3_mail["Rate_CI_High"])
 
@@ -494,9 +496,9 @@ def test_reliability_flags_wilson_ci_anomalies_reconciled_and_aggregate_parity()
             assert tb_rate == pytest.approx(float(sr[sr_col]), abs=1e-12)
         else:
             assert pd.isna(sr[sr_col])
-    # Mail Rejected was suppressed (C2 has 45% of voters and anom -> vb_cov = 0.55 < 0.80).
+    # Mail Rejected was suppressed (C2 45% denom==0 anom + C3 5% N>D anom -> vb_cov = 0.50 < 0.80).
     assert np.isnan(sr["mail_rejection_rate"])
-    assert sr["mail_rejection_rate_coverage_share"] == pytest.approx(0.55)
+    assert sr["mail_rejection_rate_coverage_share"] == pytest.approx(0.50)
 
 
 def test_export_tableau_attaches_geo_bridge_canonical_geo_id_for_prior_vbm(tmp_path: Path) -> None:
@@ -685,7 +687,6 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """R3-1 MAJOR-2, MINOR-5 & R3-3 Findings 2 & 8 regressions."""
-    import eavs.aggregate as agg_mod
     import eavs.export_tableau as exp_mod
 
     ts = pd.DataFrame(
@@ -796,7 +797,6 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
     import eavs.sentinels as sentinels_mod
 
     monkeypatch.setattr(sentinels_mod, "SENTINELS_PATH", global_sent)
-    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
 
     # Explicit --sentinels CLI + atomic CSV writing via write_text_atomic (R3-3 Finding 8).
     explicit_sent = tmp_path / "explicit_sent.parquet"
@@ -837,3 +837,144 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
     assert len(atomic_calls) == 5
     assert all(p.suffix == ".csv" and p.is_file() for p in atomic_calls)
     assert list(cli_out.glob("*.tmp")) == []
+
+
+def test_r5_tableau_rates_strict_binomial_exclusion_and_sentinel_verified_zero_parity() -> None:
+    """R5-1 MAJOR-1 & MAJOR-2(a): exact state_rates <-> tableau_rates parity on N>D & -88/-99."""
+    ts = pd.DataFrame(
+        [
+            # AR 2020 Crawford/Lawrence pattern: healthy + 2 N>D counties.
+            {
+                "FIPSCode": "0511900000",
+                "county_fips": "05119",
+                "Jurisdiction_Name": "PULASKI COUNTY",
+                "State_Full": "ARKANSAS",
+                "State_Abbr": "AR",
+                "Year": 2020,
+                "regist_tot": 900_000,
+                "turnout_tot": 600_000,
+                "turnout_mail": 102_853,
+                "reg_tot": 50_000,
+                "reg_valid": 45_000,
+                "reg_updt": None,
+                "reg_rej": 500,
+                "mail_ret": 107_882,
+                "mail_rej_tot": 5_029,
+                "prov_tot": 200,
+                "prov_countfull": 150,
+                "prov_countpart": 0,
+                "prov_rej": 50,
+                "prov_oth": 0,
+                "remov_tot": 10_000,
+            },
+            {
+                "FIPSCode": "0503300000",
+                "county_fips": "05033",
+                "Jurisdiction_Name": "CRAWFORD COUNTY",
+                "State_Full": "ARKANSAS",
+                "State_Abbr": "AR",
+                "Year": 2020,
+                "regist_tot": 35_524,
+                "turnout_tot": 23_920,
+                "turnout_mail": 2_000,
+                "reg_tot": 2_000,
+                "reg_valid": 1_800,
+                "reg_updt": None,
+                "reg_rej": 20,
+                "mail_ret": 2_111,
+                "mail_rej_tot": 2_152,
+                "prov_tot": 10,
+                "prov_countfull": 8,
+                "prov_countpart": 0,
+                "prov_rej": 2,
+                "prov_oth": 0,
+                "remov_tot": 500,
+            },
+            # SD 2024 cleaned + sentinel ledger: prov_tot=0 with prov_rej=-99 NOT verified zero!
+            {
+                "FIPSCode": "4609900000",
+                "county_fips": "46099",
+                "Jurisdiction_Name": "MINNEHAHA COUNTY",
+                "State_Full": "SOUTH DAKOTA",
+                "State_Abbr": "SD",
+                "Year": 2024,
+                "regist_tot": 90_000,
+                "turnout_tot": 60_000,
+                "turnout_mail": 5_000,
+                "reg_tot": 5_000,
+                "reg_valid": 2_000,
+                "reg_updt": 2_900,
+                "reg_rej": 100,
+                "mail_ret": 5_000,
+                "mail_rej_tot": 25,
+                "prov_tot": 100,
+                "prov_countfull": 60,
+                "prov_countpart": 0,
+                "prov_rej": 40,
+                "prov_oth": 0,
+                "remov_tot": 1_000,
+            },
+            {
+                "FIPSCode": "4600500000",
+                "county_fips": "46005",
+                "Jurisdiction_Name": "BEADLE COUNTY",
+                "State_Full": "SOUTH DAKOTA",
+                "State_Abbr": "SD",
+                "Year": 2024,
+                "regist_tot": 10_000,
+                "turnout_tot": 6_000,
+                "turnout_mail": 500,
+                "reg_tot": 500,
+                "reg_valid": 200,
+                "reg_updt": 290,
+                "reg_rej": 10,
+                "mail_ret": 500,
+                "mail_rej_tot": 5,
+                "prov_tot": 0,
+                "prov_countfull": None,
+                "prov_countpart": None,
+                "prov_rej": None,
+                "prov_oth": None,
+                "remov_tot": 100,
+            },
+        ]
+    )
+    ts["eavs_row_id"] = assign_eavs_row_id(ts)
+    sentinels = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": ts.loc[3, "eavs_row_id"],
+                "Year": 2024,
+                "State_Abbr": "SD",
+                "FIPSCode": "4600500000",
+                "Jurisdiction_Name": "BEADLE COUNTY",
+                "variable": "prov_rej",
+                "sentinel_code": -99,
+            }
+        ]
+    )
+
+    rates = build_tableau_tables(ts, sentinels=sentinels, years=(2020, 2024))["rates"]
+    sr = aggregate_state_rates(ts, cvap=None, sentinels=sentinels, years=[2020, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    ar_mail = rates[(rates["State_Abbr"] == "AR") & (rates["Metric"] == "Mail Rejected")].set_index(
+        "Jurisdiction_Name"
+    )
+    assert pd.isna(ar_mail.loc["CRAWFORD COUNTY", "Numerator"])
+    assert pd.isna(ar_mail.loc["CRAWFORD COUNTY", "Denominator"])
+    assert bool(ar_mail.loc["CRAWFORD COUNTY", "Rate_Anomaly_Flag"]) is True
+    assert pd.isna(ar_mail.loc["CRAWFORD COUNTY", "Rate_CI_Low"])
+    assert float(ar_mail["Numerator"].sum() / ar_mail["Denominator"].sum()) == pytest.approx(
+        float(sr.loc[("AR", 2020), "mail_rejection_rate"]), abs=1e-12
+    )
+    assert float(ar_mail["State_Coverage_Share"].iloc[0]) == pytest.approx(
+        float(sr.loc[("AR", 2020), "mail_rejection_rate_coverage_share"]), abs=1e-12
+    )
+
+    sd_prov = rates[(rates["State_Abbr"] == "SD") & (rates["Metric"] == "Provisional Rejected")]
+    assert float(sd_prov["State_Coverage_Share"].iloc[0]) == pytest.approx(0.90, abs=1e-12)
+    assert float(sd_prov["State_Coverage_Share"].iloc[0]) == pytest.approx(
+        float(sr.loc[("SD", 2024), "provisional_rejection_rate_coverage_share"]), abs=1e-12
+    )

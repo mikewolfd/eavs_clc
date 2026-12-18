@@ -495,6 +495,14 @@ def test_extract_fips_shift_errata_scope_allowlist_and_curated_entries() -> None
     assert ct_row["affected_columns"] == "turnout_tot"
     assert ct_row["severity"] == "moderate"
 
+    assert "AR_2020_CRAWFORD_LAWRENCE_MAIL_REJ_EXCEEDS_RET" in curated.index
+    ar_row = curated.loc["AR_2020_CRAWFORD_LAWRENCE_MAIL_REJ_EXCEEDS_RET"]
+    assert ar_row["state_abbr"] == "AR"
+    assert ar_row["years"] == "2020"
+    assert ar_row["scope"] == "multi_jurisdiction"
+    assert ar_row["affected_columns"] == "mail_ret;mail_rej_tot"
+    assert ar_row["severity"] == "high"
+
     vt_handling = str(curated.loc["VT_S_TOWN_FIPS_SHIFT", "pipeline_handling"])
     assert "ers_fips_shift_erratum_flag" in vt_handling
     assert "county_rate_suppressed_reason" in vt_handling

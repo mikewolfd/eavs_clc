@@ -142,6 +142,8 @@ def test_channel_rates_verified_zero_denom_recovery_and_anomalies() -> None:
                 Jurisdiction_Name="BIG COUNTY",
                 regist_tot=30_000,
                 turnout_tot=20_000,
+                regtot_mail=50,
+                regrej_mail=5,
                 regtot_stagncy=100,
                 regrej_stagncy=20,
                 regtot_recruit=10,
@@ -201,16 +203,22 @@ def test_channel_rates_verified_zero_denom_recovery_and_anomalies() -> None:
     big_af = af[af["Jurisdiction_Name"] == "BIG COUNTY"].iloc[0]
     assert bool(big_af["Small_Denominator_Flag"]) and not bool(big_af["High_Variance_Flag"])
 
-    # NVRA: BIG COUNTY has N > D (60/50) -> Rate_Anomaly_Flag, High_Variance_Flag, null CI.
+    # Mail: BIG COUNTY has valid D=50 in [25, 100) -> High_Variance_Flag=True.
+    mail_big = ch[(ch["Channel"] == "Mail") & (ch["Jurisdiction_Name"] == "BIG COUNTY")].iloc[0]
+    assert bool(mail_big["High_Variance_Flag"]) and not bool(mail_big["Small_Denominator_Flag"])
+
+    # NVRA: BIG COUNTY has N > D (60/50) -> excluded (NA/NA), Rate_Anomaly_Flag=True, null CI.
     # SMALL TOWN A has D==0 & N==5 -> excluded (NA/NA), Rate_Anomaly_Flag=True, NOT verified zero!
     nvra = ch[ch["Channel"] == "NVRA"].set_index("Jurisdiction_Name")
     assert bool(nvra.loc["BIG COUNTY", "Rate_Anomaly_Flag"])
-    assert bool(nvra.loc["BIG COUNTY", "High_Variance_Flag"])
+    assert pd.isna(nvra.loc["BIG COUNTY", "Denominator"])
+    assert pd.isna(nvra.loc["BIG COUNTY", "Numerator"])
+    assert not bool(nvra.loc["BIG COUNTY", "High_Variance_Flag"])
     assert pd.isna(nvra.loc["BIG COUNTY", "Rate_CI_Low"])
     assert pd.isna(nvra.loc["BIG COUNTY", "Rate_CI_High"])
     assert bool(nvra.loc["SMALL TOWN A", "Rate_Anomaly_Flag"])
     assert pd.isna(nvra.loc["SMALL TOWN A", "Denominator"])
-    assert nvra.loc["SMALL TOWN A", "State_Coverage_Share"] == pytest.approx(45 / 70)
+    assert nvra.loc["SMALL TOWN A", "State_Coverage_Share"] == pytest.approx(35 / 100)
 
 
 def test_verified_zero_excludes_minus99_dna_raw_and_via_sentinel_ledger() -> None:
@@ -901,3 +909,84 @@ def test_mail_reasons_decouples_reason_share_from_missing_mail_ret_and_mixed_id_
     assert ids["county_fips"].dtype == pd.ArrowDtype(pa.string())
     assert ids["FIPSCode"].iloc[0] == "100100000"
     assert pd.isna(ids["FIPSCode"].iloc[2])
+
+
+def test_r5_channel_rates_excludes_numer_gt_denom_and_prior_vbm_sums_duplicates() -> None:
+    """R5-1 MAJOR-1 & R5-3 WARNING [3]: channel N>D exclusion + prior VBM duplicate summation."""
+    # 1. Channel N > D row (150/50) excluded from matched sums so state rate stays in [0, 1].
+    ts_ch = pd.DataFrame(
+        [
+            _base_row(
+                FIPSCode="3904900000",
+                Jurisdiction_Name="FRANKLIN",
+                State_Full="OHIO",
+                State_Abbr="OH",
+                Year=2024,
+                regist_tot=900_000,
+                turnout_tot=600_000,
+                regtot_stagncy=500,
+                regrej_stagncy=30,
+            ),
+            _base_row(
+                FIPSCode="3903500000",
+                Jurisdiction_Name="ANOMALY_COUNTY",
+                State_Full="OHIO",
+                State_Abbr="OH",
+                Year=2024,
+                regist_tot=50_000,
+                turnout_tot=30_000,
+                regtot_stagncy=50,
+                regrej_stagncy=150,
+            ),
+        ]
+    )
+    ch = build_channel_rates_table(ts_ch, years=(2024,))
+    dis = ch[ch["Channel_Stem"] == "stagncy"].set_index("Jurisdiction_Name")
+    assert pd.isna(dis.loc["ANOMALY_COUNTY", "Numerator"])
+    assert pd.isna(dis.loc["ANOMALY_COUNTY", "Denominator"])
+    assert bool(dis.loc["ANOMALY_COUNTY", "Rate_Anomaly_Flag"]) is True
+    assert pd.isna(dis.loc["ANOMALY_COUNTY", "Rate_CI_Low"])
+    assert float(dis["Numerator"].sum() / dis["Denominator"].sum()) == pytest.approx(30 / 500)
+    assert bool(dis["Meets_Coverage_Threshold"].iloc[0]) is True
+
+    # 2. Duplicate (canonical_geo_id, Year) prior-cycle rows are summed (100+900)/(1000+3000)=0.25,
+    #    NOT arbitrarily truncated to the first row (100/1000=0.10)!
+    ts_dup = pd.DataFrame(
+        [
+            _base_row(
+                Year=2018,
+                canonical_geo_id="WI_DUP_1",
+                Jurisdiction_Name="SPLIT TOWN PART A",
+                mail_ret=100,
+                turnout_tot=1_000,
+                mail_rej_tot=0,
+            ),
+            _base_row(
+                Year=2018,
+                canonical_geo_id="WI_DUP_1",
+                Jurisdiction_Name="SPLIT TOWN PART B",
+                mail_ret=900,
+                turnout_tot=3_000,
+                mail_rej_tot=0,
+            ),
+            _base_row(
+                Year=2020,
+                canonical_geo_id="WI_DUP_1",
+                Jurisdiction_Name="SPLIT TOWN",
+                mail_ret=2_000,
+                turnout_tot=4_000,
+                mail_rej_tot=0,
+            ),
+        ]
+    )
+    vbm = compute_prior_cycle_vbm_share(ts_dup)
+    assert vbm.loc[2, "VBM_Share"] == pytest.approx(0.50)
+    assert vbm.loc[2, "Prior_Cycle_VBM_Share"] == pytest.approx(0.25)
+    assert vbm.loc[2, "VBM_Expansion_Delta"] == pytest.approx(0.25)
+
+    # Empty valid prior-cycle rows return cleanly with all-NA Prior_Cycle_VBM_Share.
+    ts_empty_prior = pd.DataFrame(
+        [_base_row(Year=2020, canonical_geo_id="X1", mail_ret=None, turnout_tot=1_000)]
+    )
+    vbm_empty = compute_prior_cycle_vbm_share(ts_empty_prior)
+    assert vbm_empty["Prior_Cycle_VBM_Share"].isna().all()

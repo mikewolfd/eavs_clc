@@ -129,7 +129,9 @@ def _pairwise_rate_frame(
     *,
     not_covered: pd.Series | None = None,
     zero_denom_kind: str | None = None,
+    numer_sentinel: pd.Series | None = None,
     binomial: bool = True,
+    exclude_numer_gt_denom: bool = False,
     zero_reconciled: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Emit pairwise-matched Numerator/Denominator, dual-coverage, flags, and Wilson 95% CIs."""
@@ -143,7 +145,9 @@ def _pairwise_rate_frame(
             coverage_weight=coverage_weight,
             not_covered=not_covered,
             zero_denom_kind=zero_denom_kind,
+            numer_sentinel=numer_sentinel,
             binomial=binomial,
+            exclude_numer_gt_denom=exclude_numer_gt_denom,
             zero_reconciled=zero_reconciled,
             include_not_covered_flag=True,
             include_zero_reconciled=True,
@@ -234,6 +238,8 @@ def build_tableau_tables(
     reg_tot, reg_rej_clean = col_nonneg(sub, "reg_tot"), col_nonneg(sub, "reg_rej")
     mail_ret = col_nonneg(sub, "mail_ret")
     reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sentinels)
+    mail_rej_sent = sentinel_series_for_column(sub, "mail_rej_tot", sub["mail_rej_tot"], sentinels)
+    prov_rej_sent = sentinel_series_for_column(sub, "prov_rej", sub["prov_rej"], sentinels)
     reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("Float64")
     reg_rej_reconciled = (reg_rej_clean.isna() & reg_rej.notna()).fillna(False)
 
@@ -256,7 +262,8 @@ def build_tableau_tables(
         )
     )
 
-    # (metric, denom, numer, coverage_weight, zero_denom_kind, binomial, zero_reconciled, not_cov)
+    # (metric, denom, numer, coverage_weight, zero_denom_kind, numer_sent, binomial,
+    #  exclude_numer_gt_denom, zero_reconciled, not_cov)
     rate_specs: list[
         tuple[
             str,
@@ -264,18 +271,33 @@ def build_tableau_tables(
             pd.Series,
             pd.Series,
             str | None,
+            pd.Series | None,
+            bool,
             bool,
             pd.Series | None,
             pd.Series | None,
         ]
     ] = [
-        ("Applicants", reg_tot, reg_rej, reg_tot, "reg", True, reg_rej_reconciled, None),
+        (
+            "Applicants",
+            reg_tot,
+            reg_rej,
+            reg_tot,
+            "reg",
+            reg_rej_sent,
+            True,
+            True,
+            reg_rej_reconciled,
+            None,
+        ),
         (
             "Mail Rejected",
             mail_ret,
             col_nonneg(sub, "mail_rej_tot"),
             mail_ret,
             "mail",
+            mail_rej_sent,
+            True,
             True,
             None,
             None,
@@ -286,6 +308,8 @@ def build_tableau_tables(
             col_nonneg(sub, "prov_rej"),
             prov_weight,
             "prov",
+            prov_rej_sent,
+            True,
             True,
             None,
             None,
@@ -296,11 +320,13 @@ def build_tableau_tables(
             remov_tot,
             regist_tot,
             None,
+            None,
             True,
+            False,
             None,
             None,
         ),
-        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, False, None, None),
+        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, None, False, False, None, None),
     ]
     if "reg_valid" in sub.columns:
         rate_specs.append(
@@ -310,6 +336,8 @@ def build_tableau_tables(
                 reg_rej,
                 reg_tot,
                 "reg",
+                reg_rej_sent,
+                True,
                 True,
                 reg_rej_reconciled,
                 None,
@@ -323,6 +351,8 @@ def build_tableau_tables(
                 reg_rej,
                 reg_tot,
                 "reg",
+                reg_rej_sent,
+                True,
                 True,
                 reg_rej_reconciled,
                 year_num < 2024,
@@ -341,10 +371,12 @@ def build_tableau_tables(
                 min_coverage_share,
                 not_covered=nc,
                 zero_denom_kind=zd_kind,
+                numer_sentinel=n_sent,
                 binomial=is_binom,
+                exclude_numer_gt_denom=excl_gt,
                 zero_reconciled=z_rec,
             )
-            for m, den, num, w, zd_kind, is_binom, z_rec, nc in rate_specs
+            for m, den, num, w, zd_kind, n_sent, is_binom, excl_gt, z_rec, nc in rate_specs
         ],
         ignore_index=True,
     )

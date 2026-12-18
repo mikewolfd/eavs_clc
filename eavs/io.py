@@ -144,6 +144,14 @@ def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
     if pd.api.types.is_integer_dtype(series.dtype):
         return series.astype(dtype)
     if pd.api.types.is_float_dtype(series.dtype):
+        non_null = series.dropna()
+        if not non_null.empty and not is_exact_int_array(
+            non_null.to_numpy(dtype="float64", copy=False)
+        ):
+            raise TypeError(
+                "cannot safely cast non-equivalent float Series (fractional, non-finite, or "
+                "beyond float64 exact-integer precision) to integer"
+            )
         return series.astype("Float64").astype("Int64").astype(dtype)
 
     parsed: list[int | None] = []

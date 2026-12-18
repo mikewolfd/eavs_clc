@@ -3130,3 +3130,198 @@ def test_r4_active_sibling_partitions_inperson_weight_fpca_denom_and_standalone_
     al24 = ep.loc[("AL", 2024)]
     assert pd.isna(al24["new_pollworker_share"])
     assert al24["new_pollworker_share_not_available_share"] == pytest.approx(0.60)
+
+
+def test_r5_uocava_me_fpca_sentinels_rej_subitem_joint_mask_cycle_and_confrsn_qa() -> None:
+    """R5-1 MAJOR-3/MINOR-3 & R5-3 WARNING [1]/NIT: ME FPCA, rej subitems, _mask_cycle, confrsn."""
+    # 1. Maine UOCAVA-ME FPCA -88 (2020) and -99 (2022/2024) emit 1.0 without municipal dilution,
+    #    while non-exempt AR 2024 stays on voter-base fallback!
+    u_ts = pd.DataFrame(
+        [
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2020,
+                "UOCAVA-ME",
+                "23",
+                regist_tot=-88.0,
+                turnout_tot=-88.0,
+                trans_tot=6_421.0,
+                retrn_tot=5_701.0,
+                count_tot=5_674.0,
+                rej_tot=27.0,
+                fpca_tot=-88.0,
+                fpca_rej_tot=-88.0,
+            ),
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2020,
+                "PORTLAND",
+                "2300560545",
+                regist_tot=50_000.0,
+                turnout_tot=40_000.0,
+                trans_tot=-88.0,
+                retrn_tot=-88.0,
+                count_tot=-88.0,
+                rej_tot=-88.0,
+                fpca_tot=-88.0,
+                fpca_rej_tot=-88.0,
+            ),
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2024,
+                "UOCAVA-ME",
+                "23",
+                regist_tot=-99.0,
+                turnout_tot=6_589.0,
+                trans_tot=6_745.0,
+                retrn_tot=6_321.0,
+                count_tot=6_309.0,
+                rej_tot=12.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-99.0,
+            ),
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2024,
+                "PORTLAND",
+                "2300560545",
+                regist_tot=50_000.0,
+                turnout_tot=40_000.0,
+                trans_tot=-99.0,
+                retrn_tot=-99.0,
+                count_tot=-99.0,
+                rej_tot=-99.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-99.0,
+            ),
+            # 2. UOCAVA rej_late / rej_sign active-sibling joint subset (FL 2024 pattern):
+            #    County A complete (90% of rej_tot); County B reports rej_sign but rej_late=-99.
+            _uocava_row(
+                "FLORIDA",
+                "FL",
+                2024,
+                "MIAMI-DADE",
+                "1208600000",
+                regist_tot=900_000.0,
+                turnout_tot=600_000.0,
+                trans_tot=20_000.0,
+                retrn_tot=15_000.0,
+                count_tot=14_100.0,
+                rej_tot=900.0,
+                rej_late_tot=540.0,
+                rej_sign_tot=180.0,
+            ),
+            _uocava_row(
+                "FLORIDA",
+                "FL",
+                2024,
+                "PARTIAL_COUNTY",
+                "1200100000",
+                regist_tot=100_000.0,
+                turnout_tot=65_000.0,
+                trans_tot=2_000.0,
+                retrn_tot=1_500.0,
+                count_tot=1_400.0,
+                rej_tot=100.0,
+                rej_late_tot=-99.0,
+                rej_sign_tot=90.0,
+            ),
+            # Non-exempt state with partial fpca_tot=-99 stays on voter-base fallback (40%).
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                "PULASKI",
+                "0511900000",
+                regist_tot=600_000.0,
+                turnout_tot=400_000.0,
+                fpca_tot=500.0,
+                fpca_rej_tot=5.0,
+            ),
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                "BENTON",
+                "0500700000",
+                regist_tot=400_000.0,
+                turnout_tot=260_000.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-77.0,
+            ),
+        ]
+    )
+    u_df, _ = compute_uocava_metrics(u_ts, years=(2020, 2024))
+    u_sy = u_df.set_index(["State_Abbr", "Year"])
+
+    assert u_sy.loc[("ME", 2020), "fpca_rejection_rate_not_applicable_share"] == pytest.approx(1.0)
+    assert u_sy.loc[("ME", 2020), "fpca_rejection_rate_not_available_share"] == pytest.approx(0.0)
+    assert u_sy.loc[("ME", 2024), "fpca_rejection_rate_not_available_share"] == pytest.approx(1.0)
+    assert u_sy.loc[("ME", 2024), "fpca_rejection_rate_not_applicable_share"] == pytest.approx(0.0)
+    assert u_sy.loc[("AR", 2024), "fpca_rejection_rate_not_available_share"] == pytest.approx(0.40)
+
+    fl24 = u_sy.loc[("FL", 2024)]
+    assert int(fl24["uocava_late_rejection_share_reporting_jurisdictions"]) == 1
+    assert int(fl24["uocava_signature_rejection_share_reporting_jurisdictions"]) == 1
+    assert fl24["uocava_late_rejection_share"] == pytest.approx(540.0 / 900.0)
+    assert fl24["uocava_signature_rejection_share"] == pytest.approx(180.0 / 900.0)
+    assert fl24["uocava_signature_rejection_share_not_available_share"] == pytest.approx(
+        100.0 / 1_000.0
+    )
+
+    # 3. _mask_cycle masks null-year rows even when ONLY exclude_years is provided.
+    vals = pd.Series([1.0, 2.0, 3.0], dtype="float64")
+    yrs = pd.Series([2018, 2020, pd.NA], dtype=pd.ArrowDtype(pa.int64()))
+    masked = modules_mod._mask_cycle(vals, yrs, exclude_years=(2018,))
+    assert pd.isna(masked.iloc[0])
+    assert masked.iloc[1] == pytest.approx(2.0)
+    assert pd.isna(masked.iloc[2])
+
+    # 4. confirmation_notice_reasons_state emits sentinels + confrsn_sum_gt_one_flag.
+    cn_ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "OHIO",
+                "State_Abbr": "OH",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "confnotc_tot": 1_000.0,
+                "confrsn_moved": 700.0,
+                "confrsn_novote": 400.0,  # sum = 1.10 > 1.0!
+            },
+            {
+                "State_Full": "GEORGIA",
+                "State_Abbr": "GA",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "confnotc_tot": 1_000.0,
+                "confrsn_moved": 600.0,
+                "confrsn_novote": 300.0,  # sum = 0.90 <= 1.0
+            },
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 371_974.0,
+                "confnotc_tot": -88.0,
+            },
+        ]
+    )
+    _, reasons = compute_confirmation_notice_metrics(cn_ts, years=(2024,))
+    assert {
+        "not_available_share",
+        "not_applicable_share",
+        "confrsn_sum_gt_one_flag",
+    }.issubset(set(reasons.columns))
+    assert reasons[reasons["State_Abbr"] == "OH"]["confrsn_sum_gt_one_flag"].all()
+    assert (~reasons[reasons["State_Abbr"] == "GA"]["confrsn_sum_gt_one_flag"]).all()
+    nd_r = reasons[reasons["State_Abbr"] == "ND"]
+    assert np.allclose(nd_r["not_applicable_share"], 1.0)
+    assert np.allclose(nd_r["not_available_share"], 0.0)

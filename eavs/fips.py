@@ -85,34 +85,52 @@ _CT_CROSSWALK_PATH = _ASSETS_DIR / "ct_town_planning_region_fips.csv"
 _HISTORICAL_OVERRIDES_PATH = _ASSETS_DIR / "historical_geo_overrides.csv"
 
 
-def _load_municipal_board_registries() -> tuple[dict[str, str], dict[tuple[str, str], str]]:
-    """Load the 7 surviving PLACE-coded municipal boards from `historical_geo_overrides.csv`.
+# Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
+SYNTHETIC_COUNTY_PREFIXES: frozenset[str] = frozenset({"23099"})
+
+
+def _load_historical_geo_registries() -> tuple[
+    dict[str, str], dict[tuple[str, str], str], dict[str, str]
+]:
+    """Load municipal-board and exact 10-digit synthetic-prefix maps from overrides CSV.
 
     EAC encodes independent IL/MO municipal election boards as SS + 5-digit Census PLACE + 000
-    rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10). Reading them from
-    `historical_geo_overrides.csv` keeps one authoritative source across `eavs.fips` and
-    `eavs.geo_bridge`.
+    rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10), and assigns the
+    synthetic county prefix `23099` to 5 Maine unorganized territories (`2309999901..2309999905`).
+    Reading both from `historical_geo_overrides.csv` keeps one authoritative source across
+    `eavs.fips` and `eavs.geo_bridge`.
     """
     place_to_county: dict[str, str] = {}
     name_to_place: dict[tuple[str, str], str] = {}
+    synthetic_to_county: dict[str, str] = {}
     with _HISTORICAL_OVERRIDES_PATH.open("r", encoding="utf-8", newline="") as f:
         for row in csv.DictReader(f):
             cid = row["canonical_geo_id"].strip()
+            county_2022 = row["county_fips_2022"].strip()
             if (
                 row["geo_resolution"].strip() == "municipal_board"
                 and cid.isdigit()
                 and len(cid) == 10
             ):
-                place_to_county[cid] = row["county_fips_2022"].strip()
+                place_to_county[cid] = county_2022
                 key = (row["state_abbr"].strip().upper(), row["jurisdiction_name"].strip().upper())
                 name_to_place[key] = cid
-    return place_to_county, name_to_place
+            elif (
+                cid.isdigit()
+                and len(cid) == 10
+                and cid[:5] in SYNTHETIC_COUNTY_PREFIXES
+                and county_2022.isdigit()
+                and len(county_2022) == 5
+            ):
+                synthetic_to_county[cid] = county_2022
+    return place_to_county, name_to_place, synthetic_to_county
 
 
-PLACE_TO_COUNTY_FIPS, MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS = _load_municipal_board_registries()
-
-# Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
-SYNTHETIC_COUNTY_PREFIXES: frozenset[str] = frozenset({"23099"})
+(
+    PLACE_TO_COUNTY_FIPS,
+    MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS,
+    SYNTHETIC_FIPS_TO_COUNTY_FIPS,
+) = _load_historical_geo_registries()
 
 # Official 72 Wisconsin county FIPS codes (Census national_county2020.txt) plus St. Croix aliases.
 WI_COUNTY_NAME_TO_FIPS: dict[str, str] = {
@@ -304,6 +322,8 @@ def derive_county_fips(
         elif len(code) == 10:
             if code in PLACE_TO_COUNTY_FIPS:
                 out.append(PLACE_TO_COUNTY_FIPS[code])
+            elif code in SYNTHETIC_FIPS_TO_COUNTY_FIPS:
+                out.append(SYNTHETIC_FIPS_TO_COUNTY_FIPS[code])
             elif code in ct_map:
                 out.append(ct_map[code])
             elif code[2:5] == "000" or code[:5] in SYNTHETIC_COUNTY_PREFIXES:

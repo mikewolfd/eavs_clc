@@ -18,6 +18,7 @@ from eavs.fips import (
     STATE_ABBR_TO_FIPS,
     STATE_FIPS_TO_ABBR,
     SYNTHETIC_COUNTY_PREFIXES,
+    SYNTHETIC_FIPS_TO_COUNTY_FIPS,
     WI_COUNTY_NAME_TO_FIPS,
     align_by_eavs_row_id_or_4tuple,
     assign_eavs_row_id,
@@ -395,7 +396,38 @@ def test_canonical_state_and_municipal_board_registries() -> None:
     assert MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS[("IL", "DANVILLE CITY")] == "1718563000"
     assert PLACE_TO_COUNTY_FIPS["1718563000"] == "17183"
     assert "23099" in SYNTHETIC_COUNTY_PREFIXES
+    assert SYNTHETIC_FIPS_TO_COUNTY_FIPS == {
+        "2309999901": "23017",
+        "2309999902": "23005",
+        "2309999903": "23029",
+        "2309999904": "23029",
+        "2309999905": "23025",
+    }
     assert normalize_fips_scalar("100100000.0") == "0100100000"
+
+
+def test_derive_county_fips_resolves_maine_23099_overrides_and_nulls_unknown() -> None:
+    """R5-1 MINOR-1 & R5-2 P1-2: exact 23099* Maine overrides match geo_bridge 1:1."""
+    codes = pd.Series(
+        [
+            "2309999901",  # Albany Twp -> Oxford County (23017)
+            "2309999902",  # Chebeague Island -> Cumberland County (23005)
+            "2309999903",  # Edmunds Twp -> Washington County (23029)
+            "2309999904",  # Indian Township -> Washington County (23029)
+            "2309999905",  # Rockwood Strip Twp -> Somerset County (23025)
+            "2309999999",  # Unmapped synthetic 23099* -> None fail-closed
+            "23099",  # 5-digit synthetic prefix -> None fail-closed
+        ]
+    )
+    states = pd.Series(["ME"] * len(codes))
+    out_with_state = derive_county_fips(codes, states)
+    out_bare = derive_county_fips(codes)
+
+    expected = ["23017", "23005", "23029", "23029", "23025"]
+    assert out_with_state.iloc[:5].tolist() == expected
+    assert out_bare.iloc[:5].tolist() == expected
+    assert out_with_state.iloc[5:].isna().all()
+    assert out_bare.iloc[5:].isna().all()
 
 
 def test_align_by_eavs_row_id_or_4tuple_edge_cases() -> None:

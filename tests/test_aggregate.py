@@ -771,6 +771,7 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
     ).to_parquet(ts_path, index=False)
     monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", ts_path)
     monkeypatch.setattr(agg_mod, "SENTINELS_PATH", tmp_path / "missing_sentinels.parquet")
+    monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing_cvap.parquet")
     monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing_cvap.csv")
     monkeypatch.setattr(agg_mod, "PROCESSED_DATA_DIR", out_path.parent)
     monkeypatch.setattr(agg_mod, "OUTPUT_PATH", out_path)
@@ -785,8 +786,273 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
     assert out_path.exists()
     saved = pd.read_parquet(out_path)
     assert saved["cvap_est"].isna().all()
+    assert saved["cvap_moe"].isna().all()
+    assert saved["cvap_vintage"].isna().all()
+    assert saved["race_schema_vintage"].isna().all()
     assert saved["registration_rate"].isna().all()
+    assert saved["active_registration_rate"].isna().all()
     assert saved["turnout_rate_cvap"].isna().all()
     assert saved["mail_rejection_rate"].iloc[0] == pytest.approx(0.02)
     assert any("CVAP data absent" in m for m in messages)
     assert not any("No states with registration_rate > 1.0" in m for m in messages)
+
+
+def test_year_matched_cvap_dual_turnout_active_reg_and_territories() -> None:
+    ts = pd.DataFrame(
+        [
+            # ND across 2020/2022/2024: no voter registration (-88) -> CVAP turnout populated,
+            # active_registration_rate & registration_rate NA, distinct prior-year CVAPs!
+            _row("NORTH DAKOTA", "ND", 2020, turnout_tot=360_000, regist_tot=-88, regist_actv=-88),
+            _row("NORTH DAKOTA", "ND", 2022, turnout_tot=240_000, regist_tot=-88, regist_actv=-88),
+            _row("NORTH DAKOTA", "ND", 2024, turnout_tot=371_974, regist_tot=-88, regist_actv=-88),
+            # DC 2024: full active & total registration reporting.
+            _row(
+                "DISTRICT OF COLUMBIA",
+                "DC",
+                2024,
+                turnout_tot=325_000,
+                regist_tot=450_000,
+                regist_actv=420_000,
+            ),
+            # UT 2024: regist_tot 100% covered, regist_actv only 70% covered -> active rate
+            # MUST be suppressed (NO fallback to regist_tot!), while registration_rate stays set.
+            _row(
+                "UTAH",
+                "UT",
+                2024,
+                turnout_tot=400_000,
+                regist_tot=700_000,
+                regist_actv=630_000,
+            ),
+            _row(
+                "UTAH",
+                "UT",
+                2024,
+                turnout_tot=100_000,
+                regist_tot=300_000,
+                regist_actv=np.nan,
+            ),
+            # AR 2024: regist_actv completely missing -> uses_regist_tot_fallback=True for
+            # turnout_rate_regist_actv, but active_registration_rate MUST stay NA!
+            _row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                turnout_tot=1_200_000,
+                regist_tot=1_800_000,
+                regist_actv=np.nan,
+            ),
+            # Territories AS/GU/MP/VI: cleanly NA for all CVAP columns & rates.
+            _row(
+                "AMERICAN SAMOA",
+                "AS",
+                2024,
+                turnout_tot=10_000,
+                regist_tot=15_000,
+                regist_actv=14_000,
+            ),
+            _row("GUAM", "GU", 2024, turnout_tot=30_000, regist_tot=55_000, regist_actv=50_000),
+            _row(
+                "NORTHERN MARIANA ISLANDS",
+                "MP",
+                2024,
+                turnout_tot=12_000,
+                regist_tot=18_000,
+                regist_actv=17_000,
+            ),
+            _row(
+                "U.S. VIRGIN ISLANDS",
+                "VI",
+                2024,
+                turnout_tot=20_000,
+                regist_tot=40_000,
+                regist_actv=35_000,
+            ),
+        ]
+    )
+    year_cvap = pd.DataFrame(
+        {
+            "Year": [2020, 2022, 2024, 2024, 2024, 2024],
+            "State_Abbr": ["ND", "ND", "ND", "DC", "UT", "AR"],
+            "state_join": [
+                "North Dakota",
+                "North Dakota",
+                "North Dakota",
+                "District of Columbia",
+                "Utah",
+                "Arkansas",
+            ],
+            "cvap_est": [567_545, 576_588, 589_860, 508_689, 2_300_000, 2_250_000],
+            "cvap_moe": [3_405, 2_518, 3_270, 3_565, 12_000, 11_000],
+            "cvap_vintage": [2019, 2021, 2023, 2023, 2023, 2023],
+            "race_schema_vintage": ["spd15_1997"] * 6,
+        }
+    )
+
+    out = aggregate_state_rates(ts=ts, cvap=year_cvap, years=[2020, 2022, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+    assert "state_join" not in out.columns
+
+    # Mandatory dual turnout + CVAP provenance columns always exposed.
+    for col in (
+        "turnout_rate_cvap",
+        "turnout_rate",
+        "turnout_rate_regist_actv",
+        "registration_rate",
+        "active_registration_rate",
+        "active_registration_rate_coverage_share",
+        "cvap_est",
+        "cvap_moe",
+        "cvap_vintage",
+        "race_schema_vintage",
+    ):
+        assert col in out.columns
+
+    # Prior-year mapping: 2020->2019, 2022->2021, 2024->2023.
+    assert out.loc[("ND", 2020), "cvap_vintage"] == 2019
+    assert out.loc[("ND", 2020), "cvap_est"] == pytest.approx(567_545)
+    assert out.loc[("ND", 2020), "cvap_moe"] == pytest.approx(3_405)
+    assert out.loc[("ND", 2020), "turnout_rate_cvap"] == pytest.approx(360_000 / 567_545)
+    assert out.loc[("ND", 2022), "cvap_vintage"] == 2021
+    assert out.loc[("ND", 2022), "turnout_rate_cvap"] == pytest.approx(240_000 / 576_588)
+    assert out.loc[("ND", 2024), "cvap_vintage"] == 2023
+    assert out.loc[("ND", 2024), "turnout_rate_cvap"] == pytest.approx(371_974 / 589_860)
+    assert pd.isna(out.loc[("ND", 2024), "active_registration_rate"])
+    assert pd.isna(out.loc[("ND", 2024), "registration_rate"])
+    assert pd.isna(out.loc[("ND", 2024), "turnout_rate"])
+
+    # DC 2024: all three turnout rates + active_registration_rate populated.
+    dc = out.loc[("DC", 2024)]
+    assert dc["cvap_est"] == pytest.approx(508_689)
+    assert dc["cvap_moe"] == pytest.approx(3_565)
+    assert dc["race_schema_vintage"] == "spd15_1997"
+    assert dc["active_registration_rate_coverage_share"] == pytest.approx(1.0)
+    assert dc["active_registration_rate"] == pytest.approx(420_000 / 508_689)
+    assert dc["registration_rate"] == pytest.approx(450_000 / 508_689)
+    assert dc["turnout_rate_cvap"] == pytest.approx(325_000 / 508_689)
+    assert dc["turnout_rate"] == pytest.approx(325_000 / 450_000)
+    assert dc["turnout_rate_regist_actv"] == pytest.approx(325_000 / 420_000)
+
+    # UT 2024: partial active coverage (min(700/1000, 400/500) = 0.70 < 0.80) suppresses
+    # active_registration_rate without suppressing registration_rate.
+    ut = out.loc[("UT", 2024)]
+    assert ut["active_registration_rate_coverage_share"] == pytest.approx(0.70)
+    assert pd.isna(ut["active_registration_rate"])
+    assert ut["registration_rate"] == pytest.approx(1_000_000 / 2_300_000)
+
+    # AR 2024: missing regist_actv falls back for turnout_rate_regist_actv ONLY.
+    ar = out.loc[("AR", 2024)]
+    assert bool(ar["uses_regist_tot_fallback"])
+    assert ar["turnout_rate_regist_actv"] == pytest.approx(1_200_000 / 1_800_000)
+    assert pd.isna(ar["active_registration_rate"])
+
+    # Territories AS/GU/MP/VI cleanly NA.
+    for terr in ("AS", "GU", "MP", "VI"):
+        row = out.loc[(terr, 2024)]
+        assert pd.isna(row["cvap_est"])
+        assert pd.isna(row["cvap_moe"])
+        assert pd.isna(row["cvap_vintage"])
+        assert pd.isna(row["race_schema_vintage"])
+        assert pd.isna(row["registration_rate"])
+        assert pd.isna(row["active_registration_rate"])
+        assert pd.isna(row["turnout_rate_cvap"])
+
+
+def test_cvap_vintage_derivation_state_join_merge_legacy_backcompat_and_dup_guard() -> None:
+    ts = pd.DataFrame(
+        [
+            _row("NORTH DAKOTA", "ND", 2020, turnout_tot=360_000, regist_tot=-88, regist_actv=-88),
+            _row("NORTH DAKOTA", "ND", 2024, turnout_tot=371_974, regist_tot=-88, regist_actv=-88),
+        ]
+    )
+
+    # cvap_vintage without Year + state_join without State_Abbr (minimal fixture omitting moe/race).
+    minimal_vintage = pd.DataFrame(
+        {
+            "cvap_vintage": [2019, 2023],
+            "state_join": ["North Dakota", "North Dakota"],
+            "cvap_est": [567_545, 589_860],
+        }
+    )
+    out_min = aggregate_state_rates(ts=ts, cvap=minimal_vintage, years=[2020, 2024]).set_index(
+        "Year"
+    )
+    assert out_min.loc[2020, "turnout_rate_cvap"] == pytest.approx(360_000 / 567_545)
+    assert out_min.loc[2024, "turnout_rate_cvap"] == pytest.approx(371_974 / 589_860)
+    assert out_min["cvap_moe"].isna().all()
+    assert out_min["race_schema_vintage"].isna().all()
+    assert out_min.loc[2020, "cvap_vintage"] == 2019
+    assert out_min.loc[2024, "cvap_vintage"] == 2023
+
+    # Legacy 2-column ["state_join", "cvap_est"] still works identically and backfills metadata NA.
+    out_legacy = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2020, 2024]).set_index("Year")
+    assert out_legacy.loc[2020, "turnout_rate_cvap"] == pytest.approx(360_000 / 589_500)
+    assert out_legacy.loc[2024, "turnout_rate_cvap"] == pytest.approx(371_974 / 589_500)
+    assert out_legacy["cvap_moe"].isna().all()
+    assert out_legacy["cvap_vintage"].isna().all()
+    assert out_legacy["race_schema_vintage"].isna().all()
+
+    # Duplicate right keys fail fast.
+    dup_cvap = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["ND", "ND"],
+            "cvap_est": [589_860, 589_861],
+        }
+    )
+    with pytest.raises(ValueError, match="Duplicate"):
+        aggregate_state_rates(ts=ts, cvap=dup_cvap, years=[2024])
+
+
+def test_load_cvap_precedence_and_legacy_deprecation_warning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pq_path = tmp_path / "state_cvap_1yr.parquet"
+    csv_path = tmp_path / "State.csv"
+
+    pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["ND"],
+            "state_join": ["North Dakota"],
+            "cvap_est": [589_860],
+            "cvap_moe": [3_270],
+            "cvap_vintage": [2023],
+            "race_schema_vintage": ["spd15_1997"],
+        }
+    ).to_parquet(pq_path, index=False)
+
+    csv_path.write_text(
+        "geoname,lntitle,cvap_est\nNorth Dakota,Total,589500\nNorth Dakota,White Alone,450000\n",
+        encoding="latin1",
+    )
+
+    # Explicit path: Parquet vs legacy CSV.
+    df_pq = agg_mod.load_cvap(pq_path)
+    assert int(df_pq["cvap_est"].iloc[0]) == 589_860
+    assert int(df_pq["cvap_vintage"].iloc[0]) == 2023
+
+    df_csv = agg_mod.load_cvap(csv_path)
+    assert list(df_csv.columns) == ["state_join", "cvap_est"]
+    assert len(df_csv) == 1 and int(df_csv["cvap_est"].iloc[0]) == 589_500
+
+    # Default prefers Parquet when both exist.
+    monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", pq_path)
+    monkeypatch.setattr(agg_mod, "CVAP_PATH", csv_path)
+    assert "cvap_vintage" in agg_mod.load_cvap().columns
+
+    # Fallback to legacy CSV logs deprecation warning when Parquet is absent.
+    monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "missing.parquet")
+    messages: list[str] = []
+    sink_id = logger.add(lambda msg: messages.append(str(msg)))
+    try:
+        fallback_df = agg_mod.load_cvap()
+    finally:
+        logger.remove(sink_id)
+    assert list(fallback_df.columns) == ["state_join", "cvap_est"]
+    assert any("deprecated" in m.lower() for m in messages)
+
+    # Neither exists -> empty DataFrame.
+    monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing.csv")
+    assert agg_mod.load_cvap().empty

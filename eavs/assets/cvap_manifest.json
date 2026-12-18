@@ -1,0 +1,44 @@
+{
+  "dataset": "state_cvap_1yr",
+  "source": "U.S. Census Bureau, ACS 1-Year Estimates Table B29001 (Citizen, Voting-Age Population by Age)",
+  "notes": "Zero-key bulk Summary File downloads from www2.census.gov. Prior-year 1-year ACS CVAP vintage is paired with each biennial EAVS election cycle (2020->2019, 2022->2021, 2024->2023, 2026->2025). Never use keyless api.census.gov or 2019 UnitedStates/ files (0 SUMLEVEL=040 state rows).",
+  "vintages": {
+    "2019": {
+      "election_year": 2020,
+      "cvap_vintage": 2019,
+      "format": "legacy_seq_by_state",
+      "base_url": "https://www2.census.gov/programs-surveys/acs/summary_file/2019/data/1_year_seq_by_state/{dir_name}/",
+      "zip_template": "20191{st_lower}0178000.zip",
+      "geo_template": "g20191{st_lower}.csv",
+      "expected_states": 52,
+      "size_bytes": 1507209
+    },
+    "2021": {
+      "election_year": 2022,
+      "cvap_vintage": 2021,
+      "format": "table_based_sf",
+      "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2021/table-based-SF/data/1YRData/acsdt1y2021-b29001.dat",
+      "size_bytes": 572912,
+      "sha256sum": "717fc6159dfe14aea3ded1c942685693812dcc8cd9c022cb9e61bc7e26c9cbdf",
+      "expected_states": 52
+    },
+    "2023": {
+      "election_year": 2024,
+      "cvap_vintage": 2023,
+      "format": "table_based_sf",
+      "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2023/table-based-SF/data/1YRData/acsdt1y2023-b29001.dat",
+      "size_bytes": 583729,
+      "sha256sum": "da3c88696f4514d3aa3dbf7ca99ba96cb95d0c6af6d13ae460ac02d8ef3cc635",
+      "expected_states": 52
+    },
+    "2025": {
+      "election_year": 2026,
+      "cvap_vintage": 2025,
+      "format": "table_based_sf",
+      "url": "https://www2.census.gov/programs-surveys/acs/summary_file/2025/table-based-SF/data/1YRData/acsdt1y2025-b29001.dat",
+      "size_bytes": 593481,
+      "sha256sum": "26523d6887af5a49fb80b43367f2fdc9f48fd91175ea76a198e96b82fc4bfe0d",
+      "expected_states": 52
+    }
+  }
+}

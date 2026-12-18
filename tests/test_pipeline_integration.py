@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
+import json
 from pathlib import Path
 
+import httpx
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 from usda_ers.clean import merge_ERS_to_EAVS
 
-from eavs.aggregate import aggregate_state_rates
+from eavs.aggregate import aggregate_state_rates, load_cvap
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
+from eavs.cvap import STATE_CVAP_STATES, build_state_cvap
 from eavs.export_tableau import export_tableau
 
 
@@ -321,7 +325,11 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     assert rates.loc[("AL", 2024), "reg_rejection_rate_excl_updates"] == pytest.approx(70 / 15_000)
     # ND gets CVAP turnout; DC matches CVAP via _title_fix.
     assert rates.loc[("ND", 2024), "turnout_rate_cvap"] == pytest.approx(371_974 / 589_500)
+    assert pd.isna(rates.loc[("ND", 2024), "active_registration_rate"])
     assert rates.loc[("DC", 2024), "turnout_rate_cvap"] == pytest.approx(325_000 / 530_000)
+    assert rates.loc[("DC", 2024), "active_registration_rate"] == pytest.approx(420_000 / 530_000)
+    assert pd.isna(rates.loc[("AS", 2024), "cvap_est"])
+    assert pd.isna(rates.loc[("AS", 2024), "turnout_rate_cvap"])
 
     # Tableau export: Parquet-only by default (1 row group), pairwise-matched, provenance flags.
     tb_dir = tmp_path / "tableau"
@@ -421,3 +429,94 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     assert enr.loc["CHICAGO CITY", "rural_urban_continuum_code_2023"] == 1
     assert enr.loc["BRIDGEPORT TOWN", "rural_urban_continuum_code_2023"] == 1
     assert pd.isna(enr.loc["ABBOTSFORD", "rural_urban_continuum_code_2023"])
+
+
+def test_year_matched_state_cvap_pipeline_integration(tmp_path: Path) -> None:
+    """End-to-end: build_state_cvap (mocked) -> load_cvap -> aggregate_state_rates."""
+    ts_path = tmp_path / "timeseries.parquet"
+    cleaned = clean_timeseries(raw_path=_write_mini_xlsx(tmp_path / "raw.xlsx"), out_path=ts_path)
+    sentinels = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+
+    def _dat_bytes(vintage: int, overrides: dict[str, tuple[int, int]]) -> bytes:
+        lines = ["GEO_ID|B29001_E001|B29001_M001"]
+        for idx, (fips, abbr, _, _) in enumerate(STATE_CVAP_STATES, start=1):
+            est, moe = overrides.get(abbr, (1_000_000 + idx * 10_000 + vintage, 5_000 + idx))
+            lines.append(f"0400000US{fips}|{est}|{moe}")
+        return ("\n".join(lines) + "\n").encode("utf-8")
+
+    dat_2021 = _dat_bytes(2021, {"AL": (3_750_000, 12_500), "CA": (26_028_290, 39_993)})
+    dat_2023 = _dat_bytes(
+        2023,
+        {
+            "AL": (3_820_000, 13_100),
+            "ND": (589_860, 3_270),
+            "DC": (508_689, 3_565),
+        },
+    )
+    manifest = {
+        "dataset": "state_cvap_1yr",
+        "vintages": {
+            "2021": {
+                "election_year": 2022,
+                "cvap_vintage": 2021,
+                "format": "table_based_sf",
+                "url": "https://example.test/acsdt1y2021-b29001.dat",
+                "sha256sum": sha256(dat_2021).hexdigest(),
+                "expected_states": 52,
+            },
+            "2023": {
+                "election_year": 2024,
+                "cvap_vintage": 2023,
+                "format": "table_based_sf",
+                "url": "https://example.test/acsdt1y2023-b29001.dat",
+                "sha256sum": sha256(dat_2023).hexdigest(),
+                "expected_states": 52,
+            },
+        },
+    }
+    manifest_path = tmp_path / "cvap_manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    payloads = {
+        "/acsdt1y2021-b29001.dat": dat_2021,
+        "/acsdt1y2023-b29001.dat": dat_2023,
+    }
+    cvap_pq = tmp_path / "external" / "state_cvap_1yr.parquet"
+    build_state_cvap(
+        election_years=(2022, 2024),
+        raw_dir=tmp_path / "raw_cvap",
+        out_path=cvap_pq,
+        manifest_path=manifest_path,
+        transport=httpx.MockTransport(
+            lambda req: httpx.Response(200, content=payloads[req.url.path])
+        ),
+    )
+
+    cvap_df = load_cvap(cvap_pq)
+    rates = aggregate_state_rates(
+        ts=cleaned, cvap=cvap_df, sentinels=sentinels, years=[2022, 2024]
+    ).set_index(["State_Abbr", "Year"])
+
+    # AL 2022 uses 2021 ACS CVAP; AL 2024 uses 2023 ACS CVAP.
+    assert rates.loc[("AL", 2022), "cvap_vintage"] == 2021
+    assert rates.loc[("AL", 2022), "cvap_est"] == pytest.approx(3_750_000)
+    assert rates.loc[("AL", 2022), "cvap_moe"] == pytest.approx(12_500)
+    assert rates.loc[("AL", 2022), "active_registration_rate"] == pytest.approx(37_000 / 3_750_000)
+    assert rates.loc[("AL", 2024), "cvap_vintage"] == 2023
+    assert rates.loc[("AL", 2024), "cvap_est"] == pytest.approx(3_820_000)
+    assert rates.loc[("AL", 2024), "cvap_moe"] == pytest.approx(13_100)
+    assert rates.loc[("AL", 2024), "active_registration_rate"] == pytest.approx(38_000 / 3_820_000)
+    assert rates.loc[("AL", 2024), "race_schema_vintage"] == "spd15_1997"
+
+    # ND 2024: dual-turnout contract (CVAP turnout populated, registered & active reg NA).
+    assert rates.loc[("ND", 2024), "turnout_rate_cvap"] == pytest.approx(371_974 / 589_860)
+    assert rates.loc[("ND", 2024), "cvap_moe"] == pytest.approx(3_270)
+    assert pd.isna(rates.loc[("ND", 2024), "active_registration_rate"])
+    assert pd.isna(rates.loc[("ND", 2024), "turnout_rate"])
+
+    # DC 2024 matched; AS 2024 territory cleanly NA.
+    assert rates.loc[("DC", 2024), "turnout_rate_cvap"] == pytest.approx(325_000 / 508_689)
+    assert rates.loc[("DC", 2024), "active_registration_rate"] == pytest.approx(420_000 / 508_689)
+    assert pd.isna(rates.loc[("AS", 2024), "cvap_est"])
+    assert pd.isna(rates.loc[("AS", 2024), "cvap_vintage"])
+    assert pd.isna(rates.loc[("AS", 2024), "turnout_rate_cvap"])

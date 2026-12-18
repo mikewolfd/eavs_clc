@@ -8,13 +8,12 @@ import numpy as np
 import pandas as pd
 
 from eavs.config import CLEANED_DATA_DIR, EXTERNAL_DATA_DIR, PROCESSED_DATA_DIR
+from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
 
-# CVAP: U.S. Census Bureau, "Citizen Voting Age Population by Race and Ethnicity",
-# special tabulation from the 2020-2024 ACS 5-year estimates (State file; only the
-# 'Total' row is used). Source and documentation:
-# https://www.census.gov/programs-surveys/decennial-census/about/voting-rights/cvap/2020-2024-CVAP.html
-# Not fetched by download.py: unzip into data/external/CVAP_2020-2024_ACS_csv_files/.
-
+# Primary state CVAP source: year-matched prior-year 1-year ACS Table B29001 built by
+# `uv run -m eavs.cvap` into `data/external/state_cvap_1yr.parquet`.
+# Legacy fallback: static 2020-2024 ACS 5-year CVAP Special Tabulation (`State.csv`,
+# only `lntitle == "Total"` used); kept strictly for backwards compatibility.
 CVAP_PATH = EXTERNAL_DATA_DIR / "CVAP_2020-2024_ACS_csv_files" / "State.csv"
 TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 SENTINELS_PATH = CLEANED_DATA_DIR / "timeseries_sentinels.parquet"
@@ -72,9 +71,11 @@ def _title_fix(s: str) -> str:
 
 
 def _safe_rate(numer: pd.Series, denom: pd.Series) -> pd.Series:
-    mask = numer.notna() & denom.notna() & (denom > 0)
+    n = pd.to_numeric(numer, errors="coerce").astype("float64")
+    d = pd.to_numeric(denom, errors="coerce").astype("float64")
+    mask = n.notna() & d.notna() & (d > 0)
     return pd.Series(
-        np.where(mask, numer / denom.where(denom > 0, 1), np.nan),
+        np.where(mask, n / d.where(d > 0, 1.0), np.nan),
         index=numer.index,
         dtype="float64",
     )
@@ -117,14 +118,38 @@ def load_sentinel_ledger(path: Path = SENTINELS_PATH) -> pd.DataFrame:
     return pd.read_parquet(path)
 
 
-def load_cvap() -> pd.DataFrame:
-    if not CVAP_PATH.exists():
-        logger.warning(f"CVAP file not found: {CVAP_PATH} — skipping CVAP rates")
-        return pd.DataFrame()
-    logger.info(f"Loading CVAP: {CVAP_PATH}")
-    cvap = pd.read_csv(CVAP_PATH, encoding="latin1")
+def _load_legacy_cvap_csv(path: Path) -> pd.DataFrame:
+    cvap = pd.read_csv(path, encoding="latin1")
     cvap = cvap[cvap["lntitle"] == "Total"][["geoname", "cvap_est"]].copy()
     return cvap.rename(columns={"geoname": "state_join"})
+
+
+def load_cvap(path: Path | None = None) -> pd.DataFrame:
+    """Load year-matched 1-year ACS state CVAP Parquet, with legacy static CSV fallback."""
+    if path is not None:
+        target = Path(path)
+        if target.suffix.lower() == ".parquet":
+            logger.info(f"Loading year-matched state CVAP: {target}")
+            return load_state_cvap(target)
+        logger.info(f"Loading legacy CVAP CSV: {target}")
+        return _load_legacy_cvap_csv(target)
+
+    if STATE_CVAP_PARQUET_PATH.exists():
+        logger.info(f"Loading year-matched state CVAP: {STATE_CVAP_PARQUET_PATH}")
+        return load_state_cvap(STATE_CVAP_PARQUET_PATH)
+
+    if CVAP_PATH.exists():
+        logger.warning(
+            f"Loading deprecated static 5-year CVAP CSV ({CVAP_PATH}); "
+            f"run `uv run -m eavs.cvap` to build year-matched 1-year ACS CVAP at "
+            f"{STATE_CVAP_PARQUET_PATH}."
+        )
+        return _load_legacy_cvap_csv(CVAP_PATH)
+
+    logger.warning(
+        f"CVAP file not found ({STATE_CVAP_PARQUET_PATH} or {CVAP_PATH}) — skipping CVAP rates"
+    )
+    return pd.DataFrame()
 
 
 def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
@@ -410,25 +435,162 @@ def _matched_state_rate(
 
 def _cvap_coverage_shares(ts: pd.DataFrame) -> pd.DataFrame:
     """Compute state-year voter-base reporting coverage for CVAP registration and turnout rates."""
-    rt, tt = _nonneg_float(ts, "regist_tot"), _nonneg_float(ts, "turnout_tot")
+    rt = _nonneg_float(ts, "regist_tot")
+    tt = _nonneg_float(ts, "turnout_tot")
+    actv = _nonneg_float(ts, "regist_actv")
     agg = (
         ts[_GROUP_COLS]
         .assign(
-            rt_sum=rt, tt_sum=tt, tt_with_rt=tt.where(rt.notna()), rt_with_tt=rt.where(tt.notna())
+            rt_sum=rt,
+            tt_sum=tt,
+            actv_sum=actv,
+            tt_with_rt=tt.where(rt.notna()),
+            rt_with_tt=rt.where(tt.notna()),
+            tt_with_actv=tt.where(actv.notna()),
+            rt_with_actv=rt.where(actv.notna()),
         )
-        .groupby(_GROUP_COLS, as_index=False)[["rt_sum", "tt_sum", "tt_with_rt", "rt_with_tt"]]
+        .groupby(_GROUP_COLS, as_index=False)[
+            [
+                "rt_sum",
+                "tt_sum",
+                "actv_sum",
+                "tt_with_rt",
+                "rt_with_tt",
+                "tt_with_actv",
+                "rt_with_actv",
+            ]
+        ]
         .sum(min_count=1)
     )
     reg_by_tt = _safe_rate(agg["tt_with_rt"].fillna(0.0), agg["tt_sum"])
     turn_by_rt = _safe_rate(agg["rt_with_tt"].fillna(0.0), agg["rt_sum"])
+    actv_by_tt = _safe_rate(agg["tt_with_actv"].fillna(0.0), agg["tt_sum"])
+    actv_by_rt = _safe_rate(agg["rt_with_actv"].fillna(0.0), agg["rt_sum"])
+    actv_vb = pd.Series(np.fmin(actv_by_rt, actv_by_tt), index=agg.index, dtype="float64")
     return agg[_GROUP_COLS].assign(
         registration_rate_coverage_share=reg_by_tt.where(
             reg_by_tt.notna(), _safe_rate(agg["rt_sum"].fillna(0.0), agg["rt_sum"])
+        ),
+        active_registration_rate_coverage_share=actv_vb.where(
+            actv_vb.notna(), _safe_rate(agg["actv_sum"].fillna(0.0), agg["actv_sum"])
         ),
         turnout_rate_cvap_coverage_share=turn_by_rt.where(
             turn_by_rt.notna(), _safe_rate(agg["tt_sum"].fillna(0.0), agg["tt_sum"])
         ),
     )
+
+
+def _backfill_cvap_columns(df: pd.DataFrame) -> pd.DataFrame:
+    if "cvap_est" in df.columns:
+        df["cvap_est"] = pd.to_numeric(df["cvap_est"], errors="coerce").astype("float64")
+    else:
+        df["cvap_est"] = np.nan
+    if "cvap_moe" in df.columns:
+        df["cvap_moe"] = pd.to_numeric(df["cvap_moe"], errors="coerce").astype("float64")
+    else:
+        df["cvap_moe"] = np.nan
+    if "cvap_vintage" in df.columns:
+        df["cvap_vintage"] = pd.to_numeric(df["cvap_vintage"], errors="coerce").astype("Int64")
+    else:
+        df["cvap_vintage"] = pd.Series(pd.NA, index=df.index, dtype="Int64")
+    if "race_schema_vintage" in df.columns:
+        df["race_schema_vintage"] = df["race_schema_vintage"].astype("string")
+    else:
+        df["race_schema_vintage"] = pd.Series(pd.NA, index=df.index, dtype="string")
+    return df
+
+
+def _merge_cvap(state_df: pd.DataFrame, cvap_df: pd.DataFrame) -> pd.DataFrame:
+    """Left-merge year-matched or legacy static CVAP onto state-year aggregates."""
+    if cvap_df.empty:
+        return _backfill_cvap_columns(state_df.copy())
+
+    left = state_df.copy()
+    right = cvap_df.copy()
+    is_year_matched = "Year" in right.columns or "cvap_vintage" in right.columns
+
+    if is_year_matched:
+        if "Year" not in right.columns:
+            right["Year"] = (
+                pd.to_numeric(right["cvap_vintage"], errors="coerce").astype("Int64") + 1
+            )
+        right["_cvap_year"] = pd.to_numeric(right["Year"], errors="coerce").astype("Int64")
+        left["_cvap_year"] = pd.to_numeric(left["Year"], errors="coerce").astype("Int64")
+
+        if "State_Abbr" in right.columns:
+            right["_cvap_abbr"] = right["State_Abbr"].astype("string").str.strip().str.upper()
+            left["_cvap_abbr"] = left["State_Abbr"].astype("string").str.strip().str.upper()
+            key_cols = ["_cvap_year", "_cvap_abbr"]
+            if right[key_cols].isna().any().any():
+                raise ValueError("Null (Year, State_Abbr) join key in year-matched CVAP table.")
+            if right.duplicated(subset=key_cols).any():
+                raise ValueError("Duplicate (Year, State_Abbr) keys in year-matched CVAP table.")
+            value_cols = [
+                c
+                for c in right.columns
+                if c not in {"Year", "State_Abbr", "State_Full", "state_join", *key_cols}
+            ]
+            merged = left.merge(right[[*key_cols, *value_cols]], on=key_cols, how="left").drop(
+                columns=key_cols
+            )
+        elif "state_join" in right.columns:
+            right["_cvap_join"] = right["state_join"].astype("string").str.strip()
+            left["_cvap_join"] = left["State_Full"].apply(_title_fix).astype("string").str.strip()
+            key_cols = ["_cvap_year", "_cvap_join"]
+            if right[key_cols].isna().any().any():
+                raise ValueError("Null (Year, state_join) join key in year-matched CVAP table.")
+            if right.duplicated(subset=key_cols).any():
+                raise ValueError("Duplicate (Year, state_join) keys in year-matched CVAP table.")
+            value_cols = [
+                c
+                for c in right.columns
+                if c not in {"Year", "State_Abbr", "State_Full", "state_join", *key_cols}
+            ]
+            merged = left.merge(right[[*key_cols, *value_cols]], on=key_cols, how="left").drop(
+                columns=key_cols
+            )
+        else:
+            raise ValueError(
+                "Year-matched CVAP DataFrame must include 'State_Abbr' or 'state_join'."
+            )
+    else:
+        if "state_join" in right.columns:
+            right["_cvap_join"] = right["state_join"].astype("string").str.strip()
+            left["_cvap_join"] = left["State_Full"].apply(_title_fix).astype("string").str.strip()
+            if right["_cvap_join"].isna().any():
+                raise ValueError("Null state_join key in legacy CVAP table.")
+            if right.duplicated(subset=["_cvap_join"]).any():
+                raise ValueError("Duplicate state_join keys in legacy CVAP table.")
+            value_cols = [
+                c
+                for c in right.columns
+                if c not in {"Year", "State_Abbr", "State_Full", "state_join", "_cvap_join"}
+            ]
+            merged = left.merge(
+                right[["_cvap_join", *value_cols]], on="_cvap_join", how="left"
+            ).drop(columns=["_cvap_join"])
+        elif "State_Abbr" in right.columns:
+            right["_cvap_abbr"] = right["State_Abbr"].astype("string").str.strip().str.upper()
+            left["_cvap_abbr"] = left["State_Abbr"].astype("string").str.strip().str.upper()
+            if right["_cvap_abbr"].isna().any():
+                raise ValueError("Null State_Abbr key in legacy CVAP table.")
+            if right.duplicated(subset=["_cvap_abbr"]).any():
+                raise ValueError("Duplicate State_Abbr keys in legacy CVAP table.")
+            value_cols = [
+                c
+                for c in right.columns
+                if c not in {"Year", "State_Abbr", "State_Full", "state_join", "_cvap_abbr"}
+            ]
+            merged = left.merge(
+                right[["_cvap_abbr", *value_cols]], on="_cvap_abbr", how="left"
+            ).drop(columns=["_cvap_abbr"])
+        else:
+            raise ValueError("Legacy CVAP DataFrame must include 'state_join' or 'State_Abbr'.")
+
+    assert len(merged) == len(state_df), (
+        f"CVAP merge changed row count: {len(state_df)} -> {len(merged)}"
+    )
+    return _backfill_cvap_columns(merged)
 
 
 def aggregate_state_rates(
@@ -470,19 +632,12 @@ def aggregate_state_rates(
 
     state_df = ts.groupby(_GROUP_COLS)[present].sum(min_count=1).reset_index()
 
-    if not cvap_df.empty:
-        state_df["state_join"] = state_df["State_Full"].apply(_title_fix)
-        merged = state_df.merge(cvap_df, on="state_join", how="left").drop(columns="state_join")
-        assert len(merged) == len(state_df), (
-            f"CVAP merge changed row count: {len(state_df)} -> {len(merged)}"
-        )
-    else:
-        merged = state_df.copy()
-        merged["cvap_est"] = np.nan
+    merged = _merge_cvap(state_df, cvap_df)
 
     merged = merged.merge(_cvap_coverage_shares(ts), on=_GROUP_COLS, how="left")
     for rate_col, num_col, cov_col in (
         ("registration_rate", "regist_tot", "registration_rate_coverage_share"),
+        ("active_registration_rate", "regist_actv", "active_registration_rate_coverage_share"),
         ("turnout_rate_cvap", "turnout_tot", "turnout_rate_cvap_coverage_share"),
     ):
         raw_rate = _safe_rate(_nonneg_float(merged, num_col), merged["cvap_est"])
@@ -632,6 +787,12 @@ def aggregate_state_rates(
             if actv_col in merged.columns and tot_col in merged.columns:
                 merged[actv_col] = merged[actv_col].where(~_fallback, merged[tot_col])
 
+    # Mandatory Dual Turnout Contract (Nyhan et al. 2017): always expose all three turnout
+    # columns even on minimal synthetic inputs that omit regist_tot or regist_actv.
+    for col in ("turnout_rate", "turnout_rate_regist_actv"):
+        if col not in merged.columns:
+            merged[col] = np.nan
+
     logger.info(
         f"Aggregated {len(merged)} state-year rows "
         f"({merged['State_Abbr'].nunique()} states, years={year_list})"
@@ -647,13 +808,20 @@ def main():
         return
 
     PROCESSED_DATA_DIR.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(OUTPUT_PATH, index=False, compression="zstd", compression_level=3)
+    df.to_parquet(
+        OUTPUT_PATH,
+        index=False,
+        engine="pyarrow",
+        compression="zstd",
+        compression_level=3,
+        write_statistics=True,
+    )
     logger.info(f"Saved: {OUTPUT_PATH}")
 
     if "cvap_est" not in df.columns or df["cvap_est"].isna().all():
         logger.info(
-            "CVAP data absent — registration_rate and turnout_rate_cvap are NA "
-            "(skipping registration_rate > 1.0 check)."
+            "CVAP data absent — registration_rate, active_registration_rate, and "
+            "turnout_rate_cvap are NA (skipping registration_rate > 1.0 check)."
         )
         return
 

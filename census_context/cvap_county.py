@@ -23,10 +23,14 @@ Methodological guardrails and caveats:
    - Upstream EAC FIPS-shift errata loaded from ``eavs/assets/upstream_errata.csv`` (notably
      ``VT_S_TOWN_FIPS_SHIFT`` in ``2014, 2016, 2020, 2024``) corrupt substate county rollups
      while leaving statewide totals intact.
-   - Multi-jurisdiction counties with strictly partial reporting
-     (``is_partial_county_reporting == True``, e.g., Maine's Aroostook 64/67, Oxford 35/36,
-     Piscataquis 17/18, and Washington 44/45 in 2024) would divide partial numerators by full
-     county CVAP denominators.
+   - Multi-jurisdiction counties with strictly partial reporting across active jurisdictions
+     (``is_partial_county_reporting == True``) would divide partial numerators by full county
+     CVAP denominators. Consolidated jurisdictions where all three metrics (``regist_tot``,
+     ``regist_actv``, ``turnout_tot``) are null and confirmed ``-88`` (*Does not apply*, with no
+     ``-99`` *Data not available* sentinel — e.g., Maine's 6 unorganized townships in 2024 whose
+     votes are reported in sibling towns) are excluded from the active-jurisdiction denominator
+     when evaluating ``is_partial_county_reporting`` while preserving
+     ``eavs_jurisdictions_in_county``.
    - Whenever any of those conditions holds, ``county_registration_rate``,
      ``county_active_registration_rate``, and ``county_turnout_rate_cvap`` are masked to ``<NA>``
      and documented via ``county_rate_suppressed_reason`` with precedence
@@ -57,8 +61,8 @@ Methodological guardrails and caveats:
      (``county_registration_rate``, ``county_active_registration_rate``, or
      ``county_turnout_rate_cvap``) exceeds ``1.0`` (masked rows evaluate to ``False``).
    - ``is_partial_county_reporting``: ``True`` when a multi-jurisdiction county
-     (``eavs_jurisdictions_in_county > 1``) has strictly partial reporting
-     (``0 < reporting < eavs_jurisdictions_in_county``) for any key numerator
+     (``active_jurisdictions > 1``, excluding confirmed all-``-88`` consolidated jurisdictions) has
+     strictly partial reporting (``0 < reporting < active_jurisdictions``) for any key numerator
      (``regist_tot``, ``regist_actv``, or ``turnout_tot``); 0%-reported metrics whose county
      rate is already ``<NA>`` do not falsely flag 100%-reported sibling metrics.
 """
@@ -82,6 +86,7 @@ from census_context.config import (
     MANIFEST_PATH,
     download_manifest_asset,
 )
+from eavs.aggregate import sentinel_series_for_column
 from eavs.cvap import race_schema_vintage_for_acs_year
 from eavs.geo_bridge import align_eavs_geo_bridge
 from eavs.io import (
@@ -112,9 +117,11 @@ CVAP_5YR_METHODOLOGY_NOTE: str = (
     "County CVAP rates are masked to NA with explicit county_rate_suppressed_reason (precedence: "
     "partial_wi_county_mcd_exclusion -> upstream_errata:<id> -> partial_county_reporting) for WI "
     "municipality-based county rollups omitting multi-county MCDs (is_partial_wi_county=True), "
-    "state-years affected by county FIPS-shift upstream errata (e.g., VT_S_TOWN_FIPS_SHIFT in "
-    "2014/2016/2020/2024), and strictly partial multi-jurisdiction county rollups "
-    "(is_partial_county_reporting=True). QA flags highlight high-MOE rural denominators "
+    "state-years affected by multi-jurisdiction or statewide county FIPS-shift upstream errata "
+    "(e.g., VT_S_TOWN_FIPS_SHIFT in 2014/2016/2020/2024), and strictly partial active "
+    "multi-jurisdiction county rollups (is_partial_county_reporting=True; confirmed all--88 "
+    "consolidated townships excluded from the active-jurisdiction denominator). QA flags "
+    "highlight high-MOE rural denominators "
     "(cvap_high_moe_flag when cvap_5yr_rel_moe > 0.20), unmasked rates > 1.0 "
     "(county_rate_exceeds_one_flag, evaluated post-mask), and partial multi-jurisdiction rollups."
 )
@@ -181,12 +188,20 @@ def _validate_year_filter(year: int | Sequence[int] | None) -> list[int] | None:
     return years
 
 
+_STATE_WIDE_ERRATA_SCOPES: frozenset[str] = frozenset({"statewide", "multi_jurisdiction"})
+
+
 def _extract_fips_shift_errata(errata_df: pd.DataFrame) -> dict[tuple[str, int], list[str]]:
-    """Map `(State_Abbr, Year)` to sorted erratum IDs affecting `FIPSCode` county rollups."""
+    """Map `(State_Abbr, Year)` to sorted multi-jurisdiction/statewide `FIPSCode` erratum IDs."""
     if errata_df.empty:
         return {}
+    has_scope = "scope" in errata_df.columns
     mapping: dict[tuple[str, int], set[str]] = {}
     for row in errata_df.itertuples(index=False):
+        if has_scope:
+            scope = str(getattr(row, "scope", "") or "").strip().lower()
+            if scope not in _STATE_WIDE_ERRATA_SCOPES:
+                continue
         affected = {c.strip() for c in str(row.affected_columns).split(";") if c.strip()}
         if "FIPSCode" not in affected:
             continue
@@ -205,6 +220,7 @@ def download_acs5_b29001(
     raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> Path:
     """Download and SHA-256-verify the pinned 5-year ACS B29001 `.dat` file."""
     key = _manifest_key_for_acs5_year(acs_end_year)
@@ -217,6 +233,7 @@ def download_acs5_b29001(
         key_prefix="acs5_b29001_",
         label=f"ACS 5-yr {int(acs_end_year)} B29001",
         transport=transport,
+        offline=offline,
     )
     return dest
 
@@ -272,6 +289,7 @@ def build_county_cvap_5yr(
     out_path: Path | None = COUNTY_CVAP_PARQUET_PATH,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> pd.DataFrame:
     """Download, parse, and optionally write `county_cvap_5yr.parquet` (ZSTD-3, sorted)."""
     key = _manifest_key_for_acs5_year(acs_end_year)
@@ -284,6 +302,7 @@ def build_county_cvap_5yr(
         key_prefix="acs5_b29001_",
         label=f"ACS 5-yr {int(acs_end_year)} B29001",
         transport=transport,
+        offline=offline,
     )
     rounding_grid = int(entry.get("cvap_rounding_grid", DEFAULT_CVAP_ROUNDING_GRID))
     df = parse_acs5_county_b29001(
@@ -322,19 +341,23 @@ def join_county_cvap_to_eavs(
     *,
     year: int | Sequence[int] | None = 2024,
     errata_df: pd.DataFrame | None = None,
+    sentinels_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Roll up EAVS rows to `(Year, State_Abbr, county_fips_2022)` FIRST, then join 5-yr CVAP.
 
     Enforces county-level numerator aggregation before dividing by county CVAP so sub-county
     jurisdictions (CT/MA/ME/NH/RI/VT towns, IL 6 city boards, MO Kansas City + Jackson County,
     and WI single-county MCDs) are never divided individually by a full county or CT Planning
-    Region CVAP denominator. Masks CVAP-denominated county rates to `<NA>` (with explicit
-    `county_rate_suppressed_reason` precedence: `partial_wi_county_mcd_exclusion` ->
+    Region CVAP denominator. Excludes confirmed all-`-88` (*Does not apply*, with no `-99`)
+    consolidated jurisdictions from the active-jurisdiction denominator when evaluating
+    `is_partial_county_reporting` (via inline `-88` or `sentinels_df`), while keeping
+    `eavs_jurisdictions_in_county` intact. Masks CVAP-denominated county rates to `<NA>` (with
+    explicit `county_rate_suppressed_reason` precedence: `partial_wi_county_mcd_exclusion` ->
     `upstream_errata:<id>` -> `partial_county_reporting`) for partial WI MCD-cycle counties,
-    state-years affected by upstream `FIPSCode`-shift errata (`VT_S_TOWN_FIPS_SHIFT`), and
-    partial multi-jurisdiction county reporting, warns when `abs(election_year - acs_end_year) > 2`,
-    nulls negative Census controlled-MOE sentinels (e.g., `-555555555`), and excludes rows
-    without a valid `county_fips_2022`.
+    state-years affected by multi-jurisdiction/statewide upstream `FIPSCode`-shift errata
+    (`VT_S_TOWN_FIPS_SHIFT`), and partial multi-jurisdiction county reporting, warns when
+    `abs(election_year - acs_end_year) > 2`, nulls negative Census controlled-MOE sentinels
+    (e.g., `-555555555`), and excludes rows without a valid `county_fips_2022`.
     """
     years_filter = _validate_year_filter(year)
 
@@ -407,6 +430,47 @@ def join_county_cvap_to_eavs(
     county_rows["_regist_actv"] = col_nonneg(county_rows, "regist_actv")
     county_rows["_turnout_tot"] = col_nonneg(county_rows, "turnout_tot")
 
+    # Identify confirmed all--88 ("Does not apply") consolidated jurisdictions (e.g., Maine
+    # unorganized townships whose votes are reported in a sibling town) so they are excluded
+    # from the active-jurisdiction denominator in `is_partial_county_reporting`.
+    sentinels_active = sentinels_df
+    if sentinels_active is not None and not sentinels_active.empty:
+        if "variable" in sentinels_active.columns:
+            sentinels_active = sentinels_active[
+                sentinels_active["variable"].isin(["regist_tot", "regist_actv", "turnout_tot"])
+            ]
+        if years_filter is not None and "Year" in sentinels_active.columns:
+            sentinels_active = sentinels_active[
+                pd.to_numeric(sentinels_active["Year"], errors="coerce").isin(years_filter)
+            ]
+
+    sent_reg = sentinel_series_for_column(
+        county_rows,
+        "regist_tot",
+        county_rows["regist_tot"] if "regist_tot" in county_rows.columns else None,
+        sentinels_active,
+    )
+    sent_actv = sentinel_series_for_column(
+        county_rows,
+        "regist_actv",
+        county_rows["regist_actv"] if "regist_actv" in county_rows.columns else None,
+        sentinels_active,
+    )
+    sent_turn = sentinel_series_for_column(
+        county_rows,
+        "turnout_tot",
+        county_rows["turnout_tot"] if "turnout_tot" in county_rows.columns else None,
+        sentinels_active,
+    )
+    all_three_null = (
+        county_rows["_regist_tot"].isna()
+        & county_rows["_regist_actv"].isna()
+        & county_rows["_turnout_tot"].isna()
+    )
+    any_na_88 = (sent_reg == -88.0) | (sent_actv == -88.0) | (sent_turn == -88.0)
+    any_dna_99 = (sent_reg == -99.0) | (sent_actv == -99.0) | (sent_turn == -99.0)
+    county_rows["_is_consolidated_88"] = (all_three_null & any_na_88 & ~any_dna_99).fillna(False)
+
     if "geo_resolution" in county_rows.columns:
         res_clean = county_rows["geo_resolution"].astype("string").str.strip()
         county_rows["_is_wi_muni"] = (county_rows["State_Abbr"] == "WI") & (
@@ -419,6 +483,7 @@ def join_county_cvap_to_eavs(
         county_rows.groupby(["Year", "State_Abbr", "county_fips_2022"], sort=True, dropna=False)
         .agg(
             eavs_jurisdictions_in_county=("county_fips_2022", "size"),
+            _consolidated_88_jurisdictions=("_is_consolidated_88", "sum"),
             regist_tot_reporting_jurisdictions=("_regist_tot", "count"),
             regist_actv_reporting_jurisdictions=("_regist_actv", "count"),
             turnout_tot_reporting_jurisdictions=("_turnout_tot", "count"),
@@ -486,16 +551,16 @@ def join_county_cvap_to_eavs(
     merged["county_active_registration_rate"] = safe_rate(merged["regist_actv"], denom)
     merged["county_turnout_rate_cvap"] = safe_rate(merged["turnout_tot"], denom)
 
-    total_juris = merged["eavs_jurisdictions_in_county"]
+    active_juris = merged["eavs_jurisdictions_in_county"] - merged["_consolidated_88_jurisdictions"]
     reg_rep = merged["regist_tot_reporting_jurisdictions"]
     actv_rep = merged["regist_actv_reporting_jurisdictions"]
     turn_rep = merged["turnout_tot_reporting_jurisdictions"]
     merged["is_partial_county_reporting"] = (
-        (total_juris > 1)
+        (active_juris > 1)
         & (
-            ((reg_rep > 0) & (reg_rep < total_juris))
-            | ((actv_rep > 0) & (actv_rep < total_juris))
-            | ((turn_rep > 0) & (turn_rep < total_juris))
+            ((reg_rep > 0) & (reg_rep < active_juris))
+            | ((actv_rep > 0) & (actv_rep < active_juris))
+            | ((turn_rep > 0) & (turn_rep < active_juris))
         )
     ).fillna(False)
 
@@ -599,12 +664,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Download and verify the raw .dat file without writing Parquet.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw Census .dat file SHA-256 offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
     if args.download_only:
         download_acs5_b29001(
             acs_end_year=args.acs_end_year,
             raw_dir=args.raw_dir,
             manifest_path=args.manifest,
+            offline=args.skip_downloads,
         )
         return
     build_county_cvap_5yr(
@@ -612,6 +683,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raw_dir=args.raw_dir,
         out_path=args.out,
         manifest_path=args.manifest,
+        offline=args.skip_downloads,
     )
 
 

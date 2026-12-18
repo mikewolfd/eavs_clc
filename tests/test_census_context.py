@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import inspect
@@ -44,10 +45,15 @@ from census_context import (
     parse_acs5_county_b29001,
     parse_sec203_zip,
     pre_election_window,
+    run_census_context_pipeline,
 )
 import census_context.__main__ as census_context_main_mod
 from census_context.__main__ import main as census_context_main
 import census_context.config as census_context_config
+import census_context.cvap_county as census_context_cvap_mod
+import census_context.openfema as census_context_openfema_mod
+import census_context.pipeline as census_context_pipeline_mod
+import census_context.sec203 as census_context_sec203_mod
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.geo_bridge import build_geo_bridge
@@ -1363,10 +1369,10 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
     assert nc["incident_types"] == "Hurricane"
 
     # AK, PR, and VI statewide/territory rollups!
+    assert "fema_ak_declared_boroughs_count" not in joined_dr.columns
     ak = joined_dr.loc["ALASKA"]
     assert bool(ak["has_pre_election_dr"])
     assert int(ak["dr_count"]) == 1
-    assert int(ak["fema_ak_declared_boroughs_count"]) == 2
     assert int(ak["fema_substate_declared_units_count"]) == 2
     assert int(ak["days_before_election_min"]) == 16
 
@@ -1374,13 +1380,11 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
     assert bool(pr["has_pre_election_dr"])
     assert pr["disaster_numbers"] == "DR-4850-PR"
     assert int(pr["fema_substate_declared_units_count"]) == 2
-    assert int(pr["fema_ak_declared_boroughs_count"]) == 0
 
     vi = joined_dr.loc["U.S. VIRGIN ISLANDS"]
     assert bool(vi["has_pre_election_dr"])
     assert vi["disaster_numbers"] == "DR-4841-VI"
     assert int(vi["fema_substate_declared_units_count"]) == 1
-    assert int(vi["fema_ak_declared_boroughs_count"]) == 0
 
     # Montana tribal 000 declaration surfaces under state_* tribal columns, NEVER county DR!
     mt = joined_dr.loc["YELLOWSTONE COUNTY"]
@@ -1637,6 +1641,7 @@ def test_census_context_submodules_zero_runtime_warnings_and_cli_orchestration(
     """R1-3 WARNING #10 & R1-2 P0 #1: zero runpy RuntimeWarnings + python -m census_context CLI."""
     for mod in (
         "census_context",
+        "census_context.pipeline",
         "census_context.cvap_county",
         "census_context.sec203",
         "census_context.openfema",
@@ -1795,14 +1800,29 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
     )
     for name in removed_reexports:
         assert not hasattr(census_context_config, name), f"Dead re-export still present: {name}"
+    # R3-4 INVARIANT 1: ensure_cached_raw moved to census_context.pipeline; config has zero
+    # census_context imports (no circular import cycle).
+    assert not hasattr(census_context_config, "ensure_cached_raw")
+    config_tree = ast.parse(Path(census_context_config.__file__).read_text(encoding="utf-8"))
+    for node in ast.walk(config_tree):
+        if isinstance(node, ast.ImportFrom) and node.module:
+            assert not node.module.startswith("census_context"), (
+                f"Circular import found in census_context/config.py: {node.module}"
+            )
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not alias.name.startswith("census_context"), (
+                    f"Circular import found in census_context/config.py: {alias.name}"
+                )
 
-    # Single canonical default window across openfema, __main__, and ensure_cached_raw.
+    # Single canonical default window across openfema, pipeline, __main__, and ensure_cached_raw.
     assert DEFAULT_PRE_ELECTION_DAYS == 95
     assert not hasattr(census_context_main_mod, "DEFAULT_OPENFEMA_DAYS_BEFORE")
+    assert run_census_context_pipeline is census_context_pipeline_mod.run_census_context_pipeline
+    assert census_context_main_mod.run_census_context_pipeline is run_census_context_pipeline
+    assert ensure_cached_raw is census_context_pipeline_mod.ensure_cached_raw
     assert (
-        inspect.signature(census_context_main_mod.run_census_context_pipeline)
-        .parameters["days_before"]
-        .default
+        inspect.signature(run_census_context_pipeline).parameters["days_before"].default
         == DEFAULT_PRE_ELECTION_DAYS
     )
     assert (
@@ -2093,6 +2113,591 @@ def test_parsers_and_validation_guards_fail_closed(tmp_path: Path) -> None:
         )
 
 
+def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_errata(
+    tmp_path: Path,
+) -> None:
+    """R3-1 MINOR-1 & R3-2 P2 #4: exclude all--88 townships from partial flag & scope errata."""
+    cvap_df = pd.DataFrame(
+        {
+            "county_fips_2022": ["23003", "23017", "23021", "23029", "23005"],
+            "cvap_5yr_est": [10_000, 10_000, 10_000, 10_000, 10_000],
+            "cvap_5yr_moe": [200, 200, 200, 200, 200],
+            "cvap_5yr_vintage": ["2020-2024"] * 5,
+            "race_schema_vintage": ["spd15_1997"] * 5,
+            "cvap_rounding_grid": [1] * 5,
+        }
+    )
+
+    # 1. Cleaned Parquet + sentinels_df:
+    #    - 23003 (Aroostook): 2 active towns + 1 all--88 consolidated township -> UNMASKED!
+    #    - 23017 (Oxford): 2 active towns + 1 mixed (-88, -88, -99) township -> PARTIAL (masked)!
+    #    - 23021 (Piscataquis): 2 active towns + 1 blank (no -88) township -> PARTIAL (masked)!
+    #    - 23029 (Washington): 2 active towns where 1 has -88 on turnout only -> PARTIAL (masked)!
+    #    - 23005 (Cumberland): 1 active town + 1 all--88 township -> UNMASKED!
+    ts_cleaned = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|ME|2300310565|CARIBOU CITY|1",
+                "2024|ME|2300327050|FORT KENT TOWN|1",
+                "2024|ME|2300313900|CONNOR TWP|1",
+                "2024|ME|2301704545|BETHEL TOWN|1",
+                "2024|ME|2301756205|OXFORD TOWN|1",
+                "2024|ME|2301742835|MAGALLOWAY TWP|1",
+                "2024|ME|2302118475|DOVER-FOXCROFT TOWN|1",
+                "2024|ME|2302129850|GREENVILLE TOWN|1",
+                "2024|ME|2302137095|KINGSBURY PLT|1",
+                "2024|ME|2302909585|CALAIS CITY|1",
+                "2024|ME|2302942450|MACHIAS TOWN|1",
+                "2024|ME|2300560545|PORTLAND CITY|1",
+                "2024|ME|2300599999|UNORG TWP|1",
+            ],
+            "Year": [2024] * 13,
+            "State_Abbr": ["ME"] * 13,
+            "FIPSCode": [
+                "2300310565",
+                "2300327050",
+                "2300313900",
+                "2301704545",
+                "2301756205",
+                "2301742835",
+                "2302118475",
+                "2302129850",
+                "2302137095",
+                "2302909585",
+                "2302942450",
+                "2300560545",
+                "2300599999",
+            ],
+            "Jurisdiction_Name": [
+                "CARIBOU CITY",
+                "FORT KENT TOWN",
+                "CONNOR TWP",
+                "BETHEL TOWN",
+                "OXFORD TOWN",
+                "MAGALLOWAY TWP",
+                "DOVER-FOXCROFT TOWN",
+                "GREENVILLE TOWN",
+                "KINGSBURY PLT",
+                "CALAIS CITY",
+                "MACHIAS TOWN",
+                "PORTLAND CITY",
+                "UNORG TWP",
+            ],
+            "regist_tot": [
+                5_000,
+                3_000,
+                np.nan,
+                4_000,
+                3_500,
+                np.nan,
+                4_000,
+                3_000,
+                np.nan,
+                4_000,
+                3_000,
+                8_000,
+                np.nan,
+            ],
+            "regist_actv": [
+                4_500,
+                2_800,
+                np.nan,
+                3_800,
+                3_200,
+                np.nan,
+                3_800,
+                2_800,
+                np.nan,
+                3_800,
+                2_800,
+                7_500,
+                np.nan,
+            ],
+            "turnout_tot": [
+                4_000,
+                2_900,
+                np.nan,
+                3_200,
+                2_800,
+                np.nan,
+                3_100,
+                2_400,
+                np.nan,
+                3_000,
+                np.nan,
+                7_000,
+                np.nan,
+            ],
+        }
+    )
+    sentinels_df = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|ME|2300313900|CONNOR TWP|1",
+                "2024|ME|2300313900|CONNOR TWP|1",
+                "2024|ME|2300313900|CONNOR TWP|1",
+                "2024|ME|2301742835|MAGALLOWAY TWP|1",
+                "2024|ME|2301742835|MAGALLOWAY TWP|1",
+                "2024|ME|2301742835|MAGALLOWAY TWP|1",
+                "2024|ME|2302942450|MACHIAS TOWN|1",
+                "2024|ME|2300599999|UNORG TWP|1",
+            ],
+            "Year": [2024] * 8,
+            "State_Abbr": ["ME"] * 8,
+            "FIPSCode": [
+                "2300313900",
+                "2300313900",
+                "2300313900",
+                "2301742835",
+                "2301742835",
+                "2301742835",
+                "2302942450",
+                "2300599999",
+            ],
+            "Jurisdiction_Name": [
+                "CONNOR TWP",
+                "CONNOR TWP",
+                "CONNOR TWP",
+                "MAGALLOWAY TWP",
+                "MAGALLOWAY TWP",
+                "MAGALLOWAY TWP",
+                "MACHIAS TOWN",
+                "UNORG TWP",
+            ],
+            "variable": [
+                "regist_tot",
+                "regist_actv",
+                "turnout_tot",
+                "regist_tot",
+                "regist_actv",
+                "turnout_tot",
+                "turnout_tot",
+                "regist_tot",
+            ],
+            "sentinel_code": [-88, -88, -88, -88, -88, -99, -88, -88],
+        }
+    )
+    bridge = build_geo_bridge(ts_cleaned, out_path=None)
+    joined = join_county_cvap_to_eavs(
+        cvap_df, ts_cleaned, bridge, year=2024, sentinels_df=sentinels_df
+    ).set_index("county_fips_2022")
+
+    # 23003: 3 total jurisdictions, 1 all--88 -> 2 active, 2/2 reporting -> UNMASKED!
+    aroostook = joined.loc["23003"]
+    assert int(aroostook["eavs_jurisdictions_in_county"]) == 3
+    assert int(aroostook["turnout_tot_reporting_jurisdictions"]) == 2
+    assert not bool(aroostook["is_partial_county_reporting"])
+    assert pd.isna(aroostook["county_rate_suppressed_reason"])
+    assert float(aroostook["county_registration_rate"]) == pytest.approx(0.80)
+    assert float(aroostook["county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+    # 23005: 2 total jurisdictions, 1 all--88 (confirmed on regist_tot, none -99) -> UNMASKED!
+    cumb = joined.loc["23005"]
+    assert int(cumb["eavs_jurisdictions_in_county"]) == 2
+    assert not bool(cumb["is_partial_county_reporting"])
+    assert float(cumb["county_turnout_rate_cvap"]) == pytest.approx(0.70)
+
+    # 23017 (mixed -88/-99), 23021 (unconfirmed blank), 23029 (single-metric -88) -> ALL MASKED!
+    for fips_partial in ("23017", "23021", "23029"):
+        row = joined.loc[fips_partial]
+        assert bool(row["is_partial_county_reporting"]), f"{fips_partial} must stay partial"
+        assert row["county_rate_suppressed_reason"] == "partial_county_reporting"
+        assert pd.isna(row["county_turnout_rate_cvap"])
+
+    # 2. Inline raw -88 without sentinels_df also excludes consolidated township cleanly!
+    ts_inline = pd.DataFrame(
+        {
+            "Year": [2024, 2024, 2024],
+            "State_Abbr": ["ME", "ME", "ME"],
+            "FIPSCode": ["2300310565", "2300327050", "2300313900"],
+            "Jurisdiction_Name": ["CARIBOU CITY", "FORT KENT TOWN", "CONNOR TWP"],
+            "regist_tot": [5_000, 3_000, -88],
+            "regist_actv": [4_500, 2_800, -88],
+            "turnout_tot": [4_000, 2_900, -88],
+        }
+    )
+    inline_joined = join_county_cvap_to_eavs(cvap_df, ts_inline, year=2024).set_index(
+        "county_fips_2022"
+    )
+    assert not bool(inline_joined.loc["23003", "is_partial_county_reporting"])
+    assert float(inline_joined.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+    # 3. _extract_fips_shift_errata ignores single-jurisdiction scopes ("jurisdiction" and
+    #    "single_jurisdiction") while honoring "multi_jurisdiction" and "statewide"!
+    custom_errata = pd.DataFrame(
+        {
+            "erratum_id": [
+                "ME_SINGLE_COUNTY_FIPS_TYPO",
+                "ME_SINGLE_JURIS_FIPS_TYPO",
+                "VT_MULTI_FIPS_SHIFT",
+                "NH_STATEWIDE_FIPS_SHIFT",
+            ],
+            "state_abbr": ["ME", "ME", "VT", "NH"],
+            "years": ["2024", "2024", "2024", "2024"],
+            "scope": ["jurisdiction", "single_jurisdiction", "multi_jurisdiction", "statewide"],
+            "affected_columns": ["FIPSCode", "FIPSCode", "FIPSCode;regist_tot", "FIPSCode"],
+        }
+    )
+    err_map = census_context_cvap_mod._extract_fips_shift_errata(custom_errata)
+    assert ("ME", 2024) not in err_map
+    assert err_map[("VT", 2024)] == ["VT_MULTI_FIPS_SHIFT"]
+    assert err_map[("NH", 2024)] == ["NH_STATEWIDE_FIPS_SHIFT"]
+
+    me_scoped = join_county_cvap_to_eavs(
+        cvap_df, ts_inline, year=2024, errata_df=custom_errata
+    ).set_index("county_fips_2022")
+    assert pd.isna(me_scoped.loc["23003", "county_rate_suppressed_reason"])
+    assert float(me_scoped.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+    # 4. Pipeline auto-loads sibling *_sentinels.parquet so ME all--88 townships stay unmasked.
+    ts_dir = tmp_path / "cleaned"
+    ts_dir.mkdir()
+    ts_path = ts_dir / "timeseries.parquet"
+    ts_me = ts_cleaned[ts_cleaned["FIPSCode"].str.startswith("23003")].copy()
+    ts_me.to_parquet(ts_path, index=False)
+    sentinels_df[sentinels_df["FIPSCode"].str.startswith("23003")].to_parquet(
+        ts_dir / "timeseries_sentinels.parquet", index=False
+    )
+
+    dat_bytes = ("GEO_ID|B29001_E001|B29001_M001\n0500000US23003|10000|200\n").encode("utf-8")
+    sec_bytes = _make_sec203_zip_bytes()
+    mock_manifest = {
+        "acs5_b29001_2024": {
+            "vintage": "2020-2024",
+            "acs_end_year": 2024,
+            "url": "https://example.test/acs5/acsdt5y2024-b29001.dat",
+            "sha256sum": _sha256(dat_bytes),
+            "cvap_rounding_grid": 1,
+        },
+        "vra_sec203_2021": {
+            "determination_year": 2021,
+            "url": "https://example.test/sec203/Sec203_PUF_2021_12_01.zip",
+            "member_csv": "sect203_Determined_Areas_Only.csv",
+            "encoding": "latin-1",
+            "sha256sum": _sha256(sec_bytes),
+        },
+        "openfema_v2": {
+            "endpoint": "https://example.test/openfema/DisasterDeclarationsSummaries",
+            "county_fips_vintage": "county_fips_2020",
+        },
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(mock_manifest), encoding="utf-8")
+    raw_dir = tmp_path / "raw"
+    acs_raw = manifest_asset_raw_path(
+        "acs5_b29001_2024", raw_dir=raw_dir, manifest_path=manifest_path
+    )
+    acs_raw.parent.mkdir(parents=True, exist_ok=True)
+    acs_raw.write_bytes(dat_bytes)
+    sec_raw = manifest_asset_raw_path(
+        "vra_sec203_2021", raw_dir=raw_dir, manifest_path=manifest_path
+    )
+    sec_raw.parent.mkdir(parents=True, exist_ok=True)
+    sec_raw.write_bytes(sec_bytes)
+    fema_raw = default_openfema_raw_path(2024, 95, raw_dir=raw_dir)
+    fetch_pre_election_disasters(
+        2024,
+        days_before=95,
+        raw_cache_path=fema_raw,
+        manifest_path=manifest_path,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(200, json={"DisasterDeclarationsSummaries": []})
+        ),
+    )
+
+    outputs = run_census_context_pipeline(
+        year=2024,
+        timeseries_parquet=ts_path,
+        raw_dir=raw_dir,
+        external_dir=tmp_path / "external",
+        out_dir=tmp_path / "enriched",
+        manifest_path=manifest_path,
+        skip_downloads=True,
+    )
+    pipe_cvap = pd.read_parquet(outputs["cvap_5yr_county"]).set_index("county_fips_2022")
+    assert not bool(pipe_cvap.loc["23003", "is_partial_county_reporting"])
+    assert pd.isna(pipe_cvap.loc["23003", "county_rate_suppressed_reason"])
+    assert float(pipe_cvap.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+
+def test_openfema_dr_count_includes_unnumbered_declarations_and_deduplicates() -> None:
+    """R3-3 Finding 9: dr_count counts distinct unnumbered declarations alongside numbered ones."""
+    election_day = date(2024, 11, 5)
+    # 1. Mixed: 1 numbered + 1 distinct unnumbered -> dr_count == 2!
+    summary_mixed = census_context_openfema_mod._summarize_declarations(
+        [
+            {
+                "disaster_number": 4820,
+                "fema_declaration_string": "DR-4820-CT",
+                "incident_type": "Severe Storm",
+                "incident_begin_date": "2024-08-18",
+                "incident_end_date": "2024-08-19",
+            },
+            {
+                "disaster_number": None,
+                "fema_declaration_string": "DR-9999-CT",
+                "incident_type": "Flood",
+                "incident_begin_date": "2024-10-01",
+                "incident_end_date": "2024-10-02",
+            },
+        ],
+        election_day,
+    )
+    assert summary_mixed[0] is True
+    assert summary_mixed[1] == 2
+    assert summary_mixed[2] == "DR-4820-CT; DR-9999-CT"
+    assert summary_mixed[3] == "Flood; Severe Storm"
+
+    # 2. Duplicate string across numbered and unnumbered -> deduplicates to dr_count == 1!
+    summary_dup = census_context_openfema_mod._summarize_declarations(
+        [
+            {
+                "disaster_number": 4820,
+                "fema_declaration_string": "DR-4820-CT",
+                "incident_type": "Severe Storm",
+                "incident_begin_date": "2024-08-18",
+            },
+            {
+                "disaster_number": None,
+                "fema_declaration_string": "DR-4820-CT",
+                "incident_type": "Severe Storm",
+                "incident_begin_date": "2024-08-18",
+            },
+        ],
+        election_day,
+    )
+    assert summary_dup[1] == 1
+    assert summary_dup[2] == "DR-4820-CT"
+
+    # 3. End-to-end join_openfema_to_eavs preserves mixed numbered + unnumbered dr_count == 2.
+    fema_df = pd.DataFrame(
+        {
+            "disaster_number": pd.Series([4820, pd.NA], dtype=pd.ArrowDtype(pa.int64())),
+            "fema_declaration_string": pd.Series(
+                ["DR-4820-CT", "DR-9999-CT"], dtype=pd.ArrowDtype(pa.string())
+            ),
+            "state_abbr": pd.Series(["CT", "CT"], dtype=pd.ArrowDtype(pa.string())),
+            "fips_state_code": pd.Series(["09", "09"], dtype=pd.ArrowDtype(pa.string())),
+            "fips_county_code": pd.Series(["001", "001"], dtype=pd.ArrowDtype(pa.string())),
+            "county_fips_2020": pd.Series(["09001", "09001"], dtype=pd.ArrowDtype(pa.string())),
+            "is_statewide_declaration": pd.Series([False, False], dtype=pd.ArrowDtype(pa.bool_())),
+            "is_tribal_noncounty_declaration": pd.Series(
+                [False, False], dtype=pd.ArrowDtype(pa.bool_())
+            ),
+            "declaration_type": pd.Series(["DR", "DR"], dtype=pd.ArrowDtype(pa.string())),
+            "incident_type": pd.Series(["Severe Storm", "Flood"], dtype=pd.ArrowDtype(pa.string())),
+            "incident_begin_date": pd.Series(
+                ["2024-08-18", "2024-10-01"], dtype=pd.ArrowDtype(pa.string())
+            ),
+            "incident_end_date": pd.Series(
+                ["2024-08-19", "2024-10-02"], dtype=pd.ArrowDtype(pa.string())
+            ),
+            "declaration_date": pd.Series(
+                ["2024-09-20", "2024-10-05"], dtype=pd.ArrowDtype(pa.string())
+            ),
+            "designated_area": pd.Series(
+                ["Fairfield County", "Fairfield County"], dtype=pd.ArrowDtype(pa.string())
+            ),
+        }
+    )
+    ts_ct = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["CT"],
+            "FIPSCode": ["0900108070"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN"],
+        }
+    )
+    joined = join_openfema_to_eavs(fema_df, build_geo_bridge(ts_ct, out_path=None), year=2024)
+    assert int(joined.iloc[0]["dr_count"]) == 2
+    assert joined.iloc[0]["disaster_numbers"] == "DR-4820-CT; DR-9999-CT"
+
+
+def test_submodule_clis_skip_downloads_offline_fail_closed_and_zero_http(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Submodule CLIs (`cvap_county`, `sec203`, `openfema`) support `--skip-downloads` offline."""
+    dat_bytes = _make_acs5_b29001_dat()
+    sec_bytes = _make_sec203_zip_bytes()
+    mock_manifest = {
+        "acs5_b29001_2024": {
+            "vintage": "2020-2024",
+            "acs_end_year": 2024,
+            "url": "https://example.test/acs5/acsdt5y2024-b29001.dat",
+            "sha256sum": _sha256(dat_bytes),
+            "cvap_rounding_grid": 1,
+        },
+        "vra_sec203_2021": {
+            "determination_year": 2021,
+            "url": "https://example.test/sec203/Sec203_PUF_2021_12_01.zip",
+            "member_csv": "sect203_Determined_Areas_Only.csv",
+            "encoding": "latin-1",
+            "sha256sum": _sha256(sec_bytes),
+        },
+        "openfema_v2": {
+            "endpoint": "https://example.test/openfema/DisasterDeclarationsSummaries",
+            "county_fips_vintage": "county_fips_2020",
+        },
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(mock_manifest), encoding="utf-8")
+
+    raw_dir = tmp_path / "raw"
+    cvap_out = tmp_path / "out" / "cvap.parquet"
+    sec_out = tmp_path / "out" / "sec203.parquet"
+    fema_out = tmp_path / "out" / "openfema.parquet"
+    fema_raw = default_openfema_raw_path(2024, 95, raw_dir=raw_dir)
+
+    # Trap any HTTP attempt across all 3 submodules.
+    http_hits = 0
+
+    def fail_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_hits
+        http_hits += 1
+        raise AssertionError(f"Unexpected HTTP call in offline mode: {request.url}")
+
+    real_client = httpx.Client
+    monkeypatch.setattr(
+        "census_context.config.build_http_client",
+        lambda *, transport=None: real_client(
+            transport=transport or httpx.MockTransport(fail_http)
+        ),
+    )
+    monkeypatch.setattr(
+        "census_context.openfema.build_http_client",
+        lambda *, transport=None: real_client(
+            transport=transport or httpx.MockTransport(fail_http)
+        ),
+    )
+
+    # 1. Missing raw caches fail closed with FileNotFoundError and 0 HTTP calls.
+    with pytest.raises(FileNotFoundError, match="Offline mode"):
+        census_context_cvap_mod.main(
+            [
+                "--skip-downloads",
+                "--raw-dir",
+                str(raw_dir),
+                "--out",
+                str(cvap_out),
+                "--manifest",
+                str(manifest_path),
+            ]
+        )
+    with pytest.raises(FileNotFoundError, match="Offline mode"):
+        census_context_sec203_mod.main(
+            [
+                "--skip-downloads",
+                "--raw-dir",
+                str(raw_dir),
+                "--out",
+                str(sec_out),
+                "--manifest",
+                str(manifest_path),
+            ]
+        )
+    with pytest.raises(FileNotFoundError, match="Offline mode"):
+        census_context_openfema_mod.main(
+            [
+                "--skip-downloads",
+                "--raw-cache-path",
+                str(fema_raw),
+                "--out",
+                str(fema_out),
+            ]
+        )
+    with pytest.raises(ValueError, match="Conflicting flags"):
+        census_context_openfema_mod.main(
+            [
+                "--skip-downloads",
+                "--refresh",
+                "--raw-cache-path",
+                str(fema_raw),
+                "--out",
+                str(fema_out),
+            ]
+        )
+    assert http_hits == 0
+
+    # 2. Populate valid caches and run all 3 CLIs with --skip-downloads (0 HTTP calls).
+    acs_raw = manifest_asset_raw_path(
+        "acs5_b29001_2024", raw_dir=raw_dir, manifest_path=manifest_path
+    )
+    acs_raw.parent.mkdir(parents=True, exist_ok=True)
+    acs_raw.write_bytes(dat_bytes)
+
+    sec_raw = manifest_asset_raw_path(
+        "vra_sec203_2021", raw_dir=raw_dir, manifest_path=manifest_path
+    )
+    sec_raw.parent.mkdir(parents=True, exist_ok=True)
+    sec_raw.write_bytes(sec_bytes)
+
+    fetch_pre_election_disasters(
+        2024,
+        days_before=95,
+        raw_cache_path=fema_raw,
+        manifest_path=manifest_path,
+        transport=httpx.MockTransport(
+            lambda _: httpx.Response(
+                200,
+                json={
+                    "DisasterDeclarationsSummaries": [
+                        {
+                            "id": "rec-1",
+                            "disasterNumber": 4820,
+                            "femaDeclarationString": "DR-4820-CT",
+                            "state": "CT",
+                            "fipsStateCode": "09",
+                            "fipsCountyCode": "001",
+                            "declarationType": "DR",
+                            "incidentType": "Severe Storm",
+                            "incidentBeginDate": "2024-08-18T00:00:00.000Z",
+                            "incidentEndDate": "2024-08-19T00:00:00.000Z",
+                            "declarationDate": "2024-09-20T00:00:00.000Z",
+                            "designatedArea": "Fairfield County",
+                        }
+                    ]
+                },
+            )
+        ),
+    )
+
+    census_context_cvap_mod.main(
+        [
+            "--skip-downloads",
+            "--raw-dir",
+            str(raw_dir),
+            "--out",
+            str(cvap_out),
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
+    census_context_sec203_mod.main(
+        [
+            "--skip-downloads",
+            "--raw-dir",
+            str(raw_dir),
+            "--out",
+            str(sec_out),
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
+    census_context_openfema_mod.main(
+        [
+            "--skip-downloads",
+            "--raw-cache-path",
+            str(fema_raw),
+            "--out",
+            str(fema_out),
+        ]
+    )
+    assert http_hits == 0
+    assert len(pd.read_parquet(cvap_out)) == 9
+    assert len(pd.read_parquet(sec_out)) == 20
+    assert len(pd.read_parquet(fema_out)) == 1
+
+
 @pytest.mark.network
 def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path) -> None:
     """Opt-in network verification against live Census/OpenFEMA + real 2024 EAVS."""
@@ -2105,6 +2710,11 @@ def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path
     ts_full = pd.read_parquet(ts_path)
     ts24 = ts_full[ts_full["Year"] == 2024].copy()
     bridge24 = build_geo_bridge(ts24, out_path=None)
+    sent_path = ts_path.with_name(f"{ts_path.stem}_sentinels.parquet")
+    sent24 = None
+    if sent_path.is_file():
+        sent_full = pd.read_parquet(sent_path)
+        sent24 = sent_full[sent_full["Year"] == 2024].copy()
 
     # 1. Live 5-year ACS B29001 (2024) SHA-256 verified + >=98% (100%) county match.
     cvap_df = build_county_cvap_5yr(
@@ -2114,7 +2724,7 @@ def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path
     )
     assert len(cvap_df) == 3222
     assert (cvap_df["cvap_rounding_grid"] == 1).all()
-    cvap_joined = join_county_cvap_to_eavs(cvap_df, ts24, bridge24, year=2024)
+    cvap_joined = join_county_cvap_to_eavs(cvap_df, ts24, bridge24, year=2024, sentinels_df=sent24)
     non_wi_terr = cvap_joined[
         ~cvap_joined["State_Abbr"].isin(["WI", "AK", "AS", "GU", "MP", "PR", "VI"])
     ]
@@ -2138,13 +2748,12 @@ def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path
     assert vt_rows["county_turnout_rate_cvap"].isna().all()
     assert not vt_rows["county_rate_exceeds_one_flag"].any()
     assert len(cvap_joined[cvap_joined["State_Abbr"] == "CT"]) == 9  # 9 CT Planning Regions!
-    me_partial = cvap_joined[
-        (cvap_joined["State_Abbr"] == "ME") & cvap_joined["is_partial_county_reporting"]
-    ]
-    assert len(me_partial) == 4
-    assert (me_partial["county_rate_suppressed_reason"] == "partial_county_reporting").all()
-    assert me_partial["county_registration_rate"].isna().all()
-    assert not me_partial["county_rate_exceeds_one_flag"].any()
+    if sent24 is not None:
+        me_rows = cvap_joined[cvap_joined["State_Abbr"] == "ME"].set_index("county_fips_2022")
+        assert not me_rows["is_partial_county_reporting"].any()
+        for fips_me in ("23003", "23017", "23021", "23029"):
+            assert pd.isna(me_rows.loc[fips_me, "county_rate_suppressed_reason"])
+            assert 0.60 <= float(me_rows.loc[fips_me, "county_turnout_rate_cvap"]) <= 0.85
 
     # 2. Live VRA §203 (2021 PUF) SHA-256 verified + 100% coverage mapping across all 3 tiers.
     sec_df = build_sec203_table(
@@ -2225,6 +2834,6 @@ def test_live_substate_cvap_sec203_and_openfema_against_real_eavs(tmp_path: Path
         fema_fall_joined["has_pre_election_dr"] & (fema_fall_joined["State_Abbr"] != "AK")
     ]["county_fips_2020"].nunique()
     assert matched_fall_counties >= 350
+    assert "fema_ak_declared_boroughs_count" not in fema_fall_joined.columns
     ak_fall = fema_fall_joined[fema_fall_joined["State_Abbr"] == "AK"].iloc[0]
-    assert int(ak_fall["fema_ak_declared_boroughs_count"]) == 2
     assert int(ak_fall["fema_substate_declared_units_count"]) == 2

@@ -203,6 +203,7 @@ def download_sec203_zip(
     raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> Path:
     """Download and SHA-256-verify the pinned Census VRA Section 203 determination ZIP."""
     key = manifest_key or _manifest_key_for_year(determination_year)
@@ -216,6 +217,7 @@ def download_sec203_zip(
         key_prefix="vra_sec203_",
         label=f"Census VRA Sec203 {det_year}",
         transport=transport,
+        offline=offline,
     )
     return dest
 
@@ -272,6 +274,7 @@ def build_sec203_table(
     out_path: Path | None = SEC203_PARQUET_PATH,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> pd.DataFrame:
     """Download, parse, and optionally write `vra_sec203.parquet` (ZSTD-3, sorted)."""
     key = manifest_key or _manifest_key_for_year(determination_year)
@@ -284,6 +287,7 @@ def build_sec203_table(
         key_prefix="vra_sec203_",
         label=f"Census VRA Sec203 {int(determination_year)}",
         transport=transport,
+        offline=offline,
     )
     det_year = int(entry.get("determination_year", determination_year))
     member_csv = str(entry.get("member_csv", DEFAULT_MEMBER_CSV))
@@ -660,12 +664,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Download and verify the raw ZIP file without writing Parquet.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw Census Section 203 ZIP SHA-256 offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
     if args.download_only:
         download_sec203_zip(
             determination_year=args.determination_year,
             raw_dir=args.raw_dir,
             manifest_path=args.manifest,
+            offline=args.skip_downloads,
         )
         return
     build_sec203_table(
@@ -673,6 +683,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raw_dir=args.raw_dir,
         out_path=args.out,
         manifest_path=args.manifest,
+        offline=args.skip_downloads,
     )
 
 

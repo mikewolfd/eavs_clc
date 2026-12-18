@@ -31,7 +31,7 @@ Critical vintage & grain rules (verified empirically against live 2024 OpenFEMA 
    Alaska borough/census-area declarations (``fips_state_code == "02"``) and territory
    sub-unit declarations (``PR`` municipios ``72*``, ``VI`` islands ``78*``, ``AS/GU/MP``)
    roll up cleanly onto EAVS's statewide AK and ``territory_statewide`` rows with
-   ``fema_substate_declared_units_count`` (plus ``fema_ak_declared_boroughs_count`` for AK).
+   ``fema_substate_declared_units_count``.
 4. **Strict pre-election cutoff:**
    ``join_openfema_to_eavs`` always enforces ``incident_begin_date <= election_day`` (even when
    ``days_before=None``) so post-election declarations are never flagged as ``has_pre_election_dr``.
@@ -41,7 +41,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -111,7 +111,7 @@ def _coerce_iso_date(val: date | datetime | str, *, field_name: str) -> date:
         raise ValueError(f"Invalid ISO date {val!r} for {field_name}.")
     if isinstance(val, datetime):
         if val.tzinfo is not None:
-            return val.astimezone(timezone.utc).date()
+            return val.astimezone(UTC).date()
         return val.date()
     if isinstance(val, date):
         return val
@@ -133,7 +133,7 @@ def _coerce_iso_date(val: date | datetime | str, *, field_name: str) -> date:
         except ValueError as exc:
             raise ValueError(f"Invalid ISO datetime {val!r} for {field_name}.") from exc
         if parsed.tzinfo is not None:
-            return parsed.astimezone(timezone.utc).date()
+            return parsed.astimezone(UTC).date()
         return parsed.date()
     raise ValueError(f"Invalid ISO date {val!r} for {field_name}.")
 
@@ -194,7 +194,7 @@ def _write_raw_openfema_cache(
             "start_date": start_dt.isoformat(),
             "end_date": end_dt.isoformat(),
             "declaration_types": clean_types,
-            "captured_at_utc": datetime.now(timezone.utc).isoformat(),
+            "captured_at_utc": datetime.now(UTC).isoformat(),
             "record_count": len(records),
             "records_sha256": _records_digest(records),
         },
@@ -377,16 +377,26 @@ def fetch_openfema_disasters(
     manifest_path: Path = MANIFEST_PATH,
     raw_cache_path: Path | None = None,
     refresh: bool = False,
+    offline: bool = False,
     transport: httpx.BaseTransport | None = None,
 ) -> pd.DataFrame:
     """Fetch paginated zero-key OpenFEMA v2 DisasterDeclarationsSummaries rows.
 
-    When ``raw_cache_path`` is provided:
+    When ``offline=True`` (``--skip-downloads``), requires an existing valid JSON capture at
+    ``raw_cache_path``, validates its stored query window and SHA-256 digest fail-closed, and
+    returns normalized records with zero HTTP requests (conflicting ``refresh=True`` raises
+    ``ValueError``).
+
+    When ``raw_cache_path`` is provided with ``offline=False``:
     - If ``raw_cache_path`` already exists and ``refresh=False``, validates its stored query
       window and SHA-256 digest and reuses the cached raw API payload with zero HTTP requests.
     - Otherwise fetches from OpenFEMA and persists the raw API payload + query-window/SHA-256
       metadata atomically to ``raw_cache_path``.
     """
+    if offline and refresh:
+        raise ValueError(
+            "Conflicting flags: --skip-downloads (offline=True) cannot be combined with --refresh."
+        )
     start_dt = _coerce_iso_date(start_date, field_name="start_date")
     end_dt = _coerce_iso_date(end_date, field_name="end_date")
     if start_dt > end_dt:
@@ -399,6 +409,24 @@ def fetch_openfema_disasters(
     max_pg = int(max_pages)
 
     odata_filter = _build_odata_filter(start_dt, end_dt, declaration_types)
+    if offline:
+        if raw_cache_path is None:
+            raise FileNotFoundError(
+                "Offline mode (--skip-downloads) requires an existing OpenFEMA raw_cache_path."
+            )
+        cache_target = Path(raw_cache_path)
+        if not cache_target.is_file():
+            raise FileNotFoundError(
+                f"Offline mode (--skip-downloads): missing cached OpenFEMA raw JSON {cache_target}."
+            )
+        cached_records = _load_raw_openfema_cache(
+            cache_target,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            declaration_types=declaration_types,
+        )
+        return _normalize_openfema_records(cached_records)
+
     if raw_cache_path is not None and Path(raw_cache_path).exists() and not refresh:
         cached_records = _load_raw_openfema_cache(
             Path(raw_cache_path),
@@ -471,6 +499,7 @@ def fetch_pre_election_disasters(
     out_path: Path | None = None,
     raw_cache_path: Path | None = None,
     refresh: bool = False,
+    offline: bool = False,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
 ) -> pd.DataFrame:
@@ -483,6 +512,7 @@ def fetch_pre_election_disasters(
         manifest_path=manifest_path,
         raw_cache_path=raw_cache_path,
         refresh=refresh,
+        offline=offline,
         transport=transport,
     )
     if out_path is not None:
@@ -528,7 +558,8 @@ def _summarize_declarations(
             ends.append(date.fromisoformat(e_str))
 
     dstrs = set(dstr_by_dnum.values()) | dstrs_without_dnum
-    dr_count = len(dnums) if dnums else len(dstrs)
+    unnumbered_extra = dstrs_without_dnum - set(dstr_by_dnum.values())
+    dr_count = len(dnums) + len(unnumbered_extra)
     disaster_numbers = "; ".join(sorted(dstrs)) if dstrs else None
     incident_types = "; ".join(sorted(itypes)) if itypes else None
     earliest_begin = min(begins).isoformat() if begins else None
@@ -561,7 +592,7 @@ def join_openfema_to_eavs(
       `state_tribal_noncounty_areas`) without setting county-level `has_pre_election_dr`.
     - Rolls up sub-state declarations for statewide EAVS rows (`AK` boroughs and
       `territory_statewide` territories `PR`, `VI`, `AS`, `GU`, `MP`) onto their statewide
-      rows, emitting `fema_substate_declared_units_count` and `fema_ak_declared_boroughs_count`.
+      rows, emitting `fema_substate_declared_units_count`.
     - Always enforces `incident_begin_date <= election_day` (and `>= election_day - days_before`
       when `days_before` is provided) so post-election declarations are never flagged as
       pre-election disasters.
@@ -670,7 +701,6 @@ def join_openfema_to_eavs(
     out_latest: list[str | None] = [None] * n_rows
     out_days_min: list[int | None] = [None] * n_rows
     out_substate_cnt: list[int] = [0] * n_rows
-    out_ak_cnt: list[int] = [0] * n_rows
     out_sw_flag: list[bool] = [False] * n_rows
     out_sw_dnums: list[str | None] = [None] * n_rows
     out_tribal_flag: list[bool] = [False] * n_rows
@@ -729,10 +759,7 @@ def join_openfema_to_eavs(
                     combined_st, election_day
                 )
             summary = statewide_summary_cache[st_fips]
-            sub_cnt = len(substate_fips_by_st.get(st_fips, ()))
-            out_substate_cnt[i] = sub_cnt
-            if is_ak:
-                out_ak_cnt[i] = sub_cnt
+            out_substate_cnt[i] = len(substate_fips_by_st.get(st_fips, ()))
         else:
             county_recs = by_county.get(c2020, ()) if c2020 else ()
             if not county_recs and not sw_recs:
@@ -779,9 +806,6 @@ def join_openfema_to_eavs(
     )
     out["fema_substate_declared_units_count"] = pd.Series(
         out_substate_cnt, index=out.index, dtype=pd.ArrowDtype(pa.int64())
-    )
-    out["fema_ak_declared_boroughs_count"] = pd.Series(
-        out_ak_cnt, index=out.index, dtype=pd.ArrowDtype(pa.int64())
     )
     out["has_statewide_declaration"] = pd.Series(
         out_sw_flag, index=out.index, dtype=pd.ArrowDtype(pa.bool_())
@@ -838,6 +862,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Force live OpenFEMA re-fetch even when raw JSON cache already exists.",
     )
     parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help=(
+            "Require and validate existing cached OpenFEMA raw JSON offline with zero HTTP "
+            "requests (cannot be combined with --refresh)."
+        ),
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=OPENFEMA_PARQUET_PATH,
@@ -852,6 +884,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         out_path=args.out,
         raw_cache_path=raw_cache,
         refresh=args.refresh,
+        offline=args.skip_downloads,
     )
 
 

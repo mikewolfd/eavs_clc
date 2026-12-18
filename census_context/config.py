@@ -5,7 +5,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 import json
 from pathlib import Path
-from urllib import parse
 
 import httpx
 
@@ -21,7 +20,12 @@ from eavs.config import (
 from eavs.config import (
     RAW_DATA_DIR as RAW_DATA_DIR,
 )
-from eavs.download import build_http_client, download_verified_file
+from eavs.download import (
+    blocked_network_transport,
+    build_http_client,
+    download_verified_file,
+    url_filename,
+)
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
 
@@ -61,10 +65,7 @@ def _manifest_entry_filename(entry: Mapping[str, object], *, manifest_key: str) 
     url = str(entry.get("url") or "")
     if not url:
         raise ValueError(f"Manifest key {manifest_key!r} does not define a downloadable 'url'.")
-    filename = parse.urlparse(url).path.split("/")[-1]
-    if not filename:
-        raise ValueError(f"Unable to derive filename from manifest URL {url!r}.")
-    return filename
+    return url_filename(url)
 
 
 def _infer_asset_subdirs(
@@ -113,59 +114,6 @@ def manifest_asset_raw_path(
     return dest_dir / filename
 
 
-def ensure_cached_raw(
-    *,
-    year: int = 2024,
-    days_before: int = 95,
-    acs_end_year: int | None = None,
-    sec203_year: int = 2021,
-    raw_dir: Path | None = None,
-    manifest_path: Path = MANIFEST_PATH,
-) -> dict[str, Path]:
-    """Verify all three cached raw census_context inputs exist locally; fail closed if absent."""
-    if isinstance(year, bool):
-        raise ValueError(f"year must be an integer, got bool {year!r}.")
-    if isinstance(days_before, bool) or int(days_before) < 0:
-        raise ValueError(f"days_before must be a non-negative integer, got {days_before!r}.")
-    if acs_end_year is not None and isinstance(acs_end_year, bool):
-        raise ValueError(f"acs_end_year must be an integer, got bool {acs_end_year!r}.")
-    if isinstance(sec203_year, bool):
-        raise ValueError(f"sec203_year must be an integer, got bool {sec203_year!r}.")
-
-    from census_context.cvap_county import DEFAULT_ACS5_END_YEAR
-    from census_context.openfema import default_openfema_raw_path
-
-    raw_root = Path(CENSUS_CONTEXT_RAW_DIR if raw_dir is None else raw_dir)
-    manifest = load_manifest(manifest_path)
-    acs_yr = int(DEFAULT_ACS5_END_YEAR if acs_end_year is None else acs_end_year)
-    sec_yr = int(sec203_year)
-
-    paths = {
-        "acs5_b29001": manifest_asset_raw_path(
-            f"acs5_b29001_{acs_yr}",
-            raw_dir=raw_root,
-            manifest_path=manifest_path,
-            manifest=manifest,
-            key_prefix="acs5_b29001_",
-        ),
-        "vra_sec203": manifest_asset_raw_path(
-            f"vra_sec203_{sec_yr}",
-            raw_dir=raw_root,
-            manifest_path=manifest_path,
-            manifest=manifest,
-            key_prefix="vra_sec203_",
-        ),
-        "openfema": default_openfema_raw_path(int(year), int(days_before), raw_dir=raw_root),
-    }
-    missing = [str(path) for path in paths.values() if not path.is_file()]
-    if missing:
-        raise FileNotFoundError(
-            "Missing cached census_context raw file(s) required for --skip-downloads: "
-            f"{missing}. Run without --skip-downloads (or `just census-context`) first."
-        )
-    return paths
-
-
 def download_manifest_asset(
     *,
     manifest_key: str,
@@ -177,6 +125,7 @@ def download_manifest_asset(
     key_prefix: str | None = None,
     label: str = "",
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> tuple[Path, Mapping[str, object]]:
     """Download and SHA-256-verify a pinned manifest asset, returning `(dest_path, entry)`."""
     entry = _resolve_manifest_entry(
@@ -197,12 +146,14 @@ def download_manifest_asset(
         key_prefix=key_prefix,
     )
 
-    with build_http_client(transport=transport) as client:
+    effective_transport = blocked_network_transport() if offline else transport
+    with build_http_client(transport=effective_transport) as client:
         verified = download_verified_file(
             url,
             dest,
             expected_sha,
             client=client,
             label=label or manifest_key,
+            offline=offline,
         )
     return verified, entry

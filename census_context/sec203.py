@@ -79,6 +79,16 @@ MI_SEC203_MCD_TO_COUNTY: dict[tuple[str, str], str] = {
     ("26", "36280"): "26163",  # Hamtramck city -> Wayne County, MI (Bangladeshi)
 }
 
+# Massachusetts towns that adopted city-charter forms of government received new
+# Census COUSUB/MCD codes (emitted in VRA §203), while EAC EAVS v2.0 retains
+# their legacy town 10-digit FIPSCode:
+#   - Randolph Town:    EAVS 2502155955 -> Census ("25", "56000") Randolph Town city
+#   - Southbridge Town: EAVS 2502763270 -> Census ("25", "63345") Southbridge Town city
+EAVS_TO_CENSUS_MCD_ALIASES: dict[tuple[str, str], tuple[str, str]] = {
+    ("25", "55955"): ("25", "56000"),
+    ("25", "63270"): ("25", "63345"),
+}
+
 REQUIRED_SEC203_COLUMNS: tuple[str, ...] = (
     "SUMLVL",
     "LEVEL",
@@ -494,6 +504,7 @@ def join_sec203_to_eavs(
                 mcd_key = ("55", code)
 
             if mcd_key is not None:
+                mcd_key = EAVS_TO_CENSUS_MCD_ALIASES.get(mcd_key, mcd_key)
                 m_set = mcd_langs.get(mcd_key)
                 if m_set:
                     mcd_hit = True

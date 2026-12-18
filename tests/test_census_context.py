@@ -646,6 +646,37 @@ def test_sec203_blocks_place_as_mcd_collision_handles_float_flag_cov_and_warns_u
     assert any("did not match any EAVS row" in msg for msg in warnings)
 
 
+def test_sec203_maps_renumbered_ma_city_charter_10digit_mcds() -> None:
+    """Real EAVS 10-digit codes for Randolph/Southbridge MA alias to updated Census MCDs."""
+    sec_ma = pd.DataFrame(
+        {
+            "LEVEL": ["MCD", "MCD"],
+            "ST": ["25", "25"],
+            "CNTY": ["000", "000"],
+            "MCD": ["56000", "63345"],
+            "NAMELSAD": ["Randolph Town city", "Southbridge Town city"],
+            "LANGUAGE": ["Vietnamese alone or in combination", "Hispanic"],
+            "FLAG_COV": ["1", "1"],
+        }
+    )
+    ts_ma = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["MA", "MA"],
+            "FIPSCode": ["2502155955", "2502763270"],
+            "Jurisdiction_Name": ["RANDOLPH TOWN", "SOUTHBRIDGE TOWN"],
+        }
+    )
+    bridge_ma = build_geo_bridge(ts_ma, out_path=None)
+    joined = join_sec203_to_eavs(sec_ma, ts_ma, bridge_ma).set_index("Jurisdiction_Name")
+    assert bool(joined.loc["RANDOLPH TOWN", "sec203_covered"])
+    assert joined.loc["RANDOLPH TOWN", "sec203_coverage_level"] == "mcd"
+    assert joined.loc["RANDOLPH TOWN", "sec203_languages"] == "Vietnamese alone or in combination"
+    assert bool(joined.loc["SOUTHBRIDGE TOWN", "sec203_covered"])
+    assert joined.loc["SOUTHBRIDGE TOWN", "sec203_coverage_level"] == "mcd"
+    assert joined.loc["SOUTHBRIDGE TOWN", "sec203_languages"] == "Hispanic"
+
+
 def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guards() -> None:
     assert pre_election_window(2024, days_before=60) == (date(2024, 9, 6), date(2024, 11, 5))
 

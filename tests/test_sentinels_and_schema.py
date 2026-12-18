@@ -351,3 +351,78 @@ def test_pr6a_uocava_curing_and_dropbox_columns_clean_and_validate(tmp_path: Pat
         bad.loc[1, col] = -1
         with pytest.raises(pa.errors.SchemaError):
             schema.validate(bad)
+
+
+def test_pr6b_notices_sdr_pollworker_and_equipment_columns_clean_and_validate(
+    tmp_path: Path,
+) -> None:
+    raw = _write_raw_csv(
+        tmp_path / "raw_pr6b.csv",
+        [
+            {
+                "FIPSCode": "2200100000",
+                "Jurisdiction_Name": "ACADIA PARISH",
+                "State_Full": "LOUISIANA",
+                "State_Abbr": "LA",
+                "Year": 2008,
+                "pworker_tot": 245.5,
+                "pworker_recruit": "Somewhat difficult; Very difficult",
+                "drenovvpat_use": 1,
+                "epb_use": -66,
+                "confnotc_update": -66,
+                "sdr_tot": -88,
+            },
+            {
+                "FIPSCode": "4820100000",
+                "Jurisdiction_Name": "HARRIS COUNTY",
+                "State_Full": "TEXAS",
+                "State_Abbr": "TX",
+                "Year": 2024,
+                "confnotc_tot": 50_000,
+                "confnotc_udeliv": 3_000,
+                "confnotc_unret": 25_000,
+                "confnotc_update": 5_000,
+                "confrsn_moved": 20_000,
+                "sdr_tot": -88,
+                "pworker_tot": 9_000.0,
+                "pworker_recruit": "ITEM NOT COVERED IN EAVS YEAR",
+                "drenovvpat_use": 0,
+                "epb_use": 1,
+            },
+        ],
+    )
+    out = tmp_path / "timeseries.parquet"
+    df = clean_timeseries(raw_path=raw, out_path=out)
+    ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+
+    assert float(df.loc[0, "pworker_tot"]) == pytest.approx(245.5)
+    assert df.loc[0, "pworker_recruit"] == "Somewhat difficult; Very difficult"
+    assert pd.isna(df.loc[1, "pworker_recruit"])
+    assert int(df.loc[0, "drenovvpat_use"]) == 1
+    assert pd.isna(df.loc[0, "epb_use"])
+    assert int(df.loc[1, "epb_use"]) == 1
+
+    ledger_codes = {
+        (int(r.Year), r.State_Abbr, r.variable): int(r.sentinel_code)
+        for r in ledger.itertuples(index=False)
+    }
+    assert ledger_codes[(2008, "LA", "epb_use")] == -66
+    assert ledger_codes[(2008, "LA", "confnotc_update")] == -66
+    assert ledger_codes[(2024, "TX", "sdr_tot")] == -88
+
+    schema = from_yaml(
+        Path(__file__).resolve().parents[1] / "eavs" / "assets" / "timeseries_process_schema.yaml"
+    )
+    # Binary indicators reject >1; confnotc_tot/udeliv/unret and sdr_tot reject negatives.
+    for col, bad_val in (
+        ("drenovvpat_use", 2),
+        ("epb_use", 2),
+        ("sdr_tot", -1),
+        ("confnotc_tot", -1),
+        ("confnotc_udeliv", -1),
+        ("confnotc_unret", -1),
+    ):
+        bad = df.copy()
+        bad.loc[1, col] = bad_val
+        with pytest.raises(pa.errors.SchemaError):
+            schema.validate(bad)

@@ -82,3 +82,43 @@ columns:
   dropbox_ed_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
   dropbox_ev_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
   mail_ret_dropbox_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_udeliv: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_unret: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_nochange: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_update: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confnotc_invalid: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_undeliv: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_moved: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_novote: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_convic: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_voterreq: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_incomp: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_death: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_license: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_nocontct: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_routine: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_duplicate: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_oth1: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_oth2: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  confrsn_oth3: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  sdr_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  sdr_ed: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  sdr_noed: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  pworker_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  pworker_ed: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  pworker_ev: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  pworker_new: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  pworker_recruit: {dtype: str, nullable: true, required: true}
+  drenovvpat_use:
+    nullable: true
+    required: true
+    checks:
+      greater_than_or_equal_to: 0
+      less_than_or_equal_to: 1
+  epb_use:
+    nullable: true
+    required: true
+    checks:
+      greater_than_or_equal_to: 0
+      less_than_or_equal_to: 1

@@ -78,6 +78,19 @@ CORE_RATE_COLUMNS: tuple[str, ...] = (
     "dropbox_ed_tot",
     "dropbox_ev_tot",
     "mail_ret_dropbox_tot",
+    # PR-6b: Confirmation Notices, SDR, Poll Workers, Equipment
+    "confnotc_tot",
+    "confnotc_udeliv",
+    "confnotc_unret",
+    "confnotc_nochange",
+    "confnotc_update",
+    "sdr_tot",
+    "sdr_ed",
+    "sdr_noed",
+    "pworker_tot",
+    "pworker_new",
+    "drenovvpat_use",
+    "epb_use",
 )
 _MISS_COLS = [
     "Year",

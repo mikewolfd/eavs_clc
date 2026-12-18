@@ -4,19 +4,38 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 from usda_ers.clean import merge_ERS_to_EAVS
 
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
 from eavs.fips import (
+    EAVS_STATE_ABBRS,
     GEO_RESOLUTIONS,
+    MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS,
+    PLACE_TO_COUNTY_FIPS,
+    STATE_ABBR_TO_FIPS,
+    STATE_FIPS_TO_ABBR,
+    SYNTHETIC_COUNTY_PREFIXES,
     WI_COUNTY_NAME_TO_FIPS,
+    align_by_eavs_row_id_or_4tuple,
     assign_eavs_row_id,
     classify_geo_resolution,
     derive_county_fips,
+    has_valid_eavs_row_id,
+    make_normalized_4tuple_key,
+    normalize_fips_scalar,
     normalize_fips_series,
     parse_wi_county_fips,
+)
+from eavs.io import (
+    apply_arrow_schema,
+    clean_opt_str,
+    is_exact_int_array,
+    nonneg_float,
+    safe_rate,
 )
 
 
@@ -352,3 +371,172 @@ def test_classify_geo_resolution_covers_all_seven_classes(
     res = classify_geo_resolution(code, state, jname)
     assert res in GEO_RESOLUTIONS
     assert res == expected
+
+
+def test_canonical_state_and_municipal_board_registries() -> None:
+    assert len(STATE_FIPS_TO_ABBR) == 56
+    assert len(STATE_ABBR_TO_FIPS) == 56
+    assert len(EAVS_STATE_ABBRS) == 56
+    assert STATE_FIPS_TO_ABBR["01"] == "AL"
+    assert STATE_FIPS_TO_ABBR["11"] == "DC"
+    assert STATE_FIPS_TO_ABBR["72"] == "PR"
+    assert {"AS", "GU", "MP", "PR", "VI"}.issubset(EAVS_STATE_ABBRS)
+    assert all(STATE_ABBR_TO_FIPS[abbr] == fips for fips, abbr in STATE_FIPS_TO_ABBR.items())
+    assert len(PLACE_TO_COUNTY_FIPS) == 7
+    assert len(MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS) == 7
+    assert MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS[("IL", "DANVILLE CITY")] == "1718563000"
+    assert PLACE_TO_COUNTY_FIPS["1718563000"] == "17183"
+    assert "23099" in SYNTHETIC_COUNTY_PREFIXES
+    assert normalize_fips_scalar("100100000.0") == "0100100000"
+
+
+def test_align_by_eavs_row_id_or_4tuple_edge_cases() -> None:
+    # 1. Exact eavs_row_id match disambiguates duplicate 4-tuples (2004 WI APPLETON).
+    left_dup4 = pd.DataFrame(
+        {
+            "eavs_row_id": ["2004|WI|NA|APPLETON|1", "2004|WI|NA|APPLETON|2"],
+            "Year": [2004, 2004],
+            "State_Abbr": ["WI", "WI"],
+            "FIPSCode": [None, None],
+            "Jurisdiction_Name": ["APPLETON", "APPLETON"],
+        },
+        index=[10, 20],
+    )
+    right_dup4 = pd.DataFrame(
+        {
+            "eavs_row_id": ["2004|WI|NA|APPLETON|2", "2004|WI|NA|APPLETON|1"],
+            "Year": [2004, 2004],
+            "State_Abbr": ["WI", "WI"],
+            "FIPSCode": [None, None],
+            "Jurisdiction_Name": ["APPLETON", "APPLETON"],
+            "val": pd.Series([200, 100], dtype=pd.ArrowDtype(pa.int64())),
+        }
+    )
+    aligned = align_by_eavs_row_id_or_4tuple(left_dup4, right_dup4, value_cols=["val"])
+    assert list(aligned.index) == [10, 20]
+    assert aligned["val"].tolist() == [100, 200]
+
+    # 2. Partial-null, blank/whitespace, and duplicate eavs_row_id all fail validation and
+    #    fall back cleanly to normalized 4-tuple (mixed-case, multi-space, unpadded FIPS).
+    bad_left_cases = [
+        [None, "2024|AL|0100100000|AUTAUGA|1"],  # partial null
+        ["   ", "2024|AL|0100100000|AUTAUGA|1"],  # blank / whitespace
+        ["dup_id", "dup_id"],  # duplicate eavs_row_id
+    ]
+    right_norm = pd.DataFrame(
+        {
+            "eavs_row_id": ["r1", "r2"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["al", "  ca "],
+            "FIPSCode": ["100100000.0", "0600100000"],
+            "Jurisdiction_Name": ["autauga   county", "ALAMEDA COUNTY"],
+            "tag": pd.Series(["MATCH_AL", "MATCH_CA"], dtype=pd.ArrowDtype(pa.string())),
+        }
+    )
+    for bad_ids in bad_left_cases:
+        left_bad = pd.DataFrame(
+            {
+                "eavs_row_id": bad_ids,
+                "Year": [2024, 2024],
+                "State_Abbr": ["AL", "CA"],
+                "FIPSCode": ["0100100000", "600100000"],
+                "Jurisdiction_Name": ["  AUTAUGA\t COUNTY ", "Alameda   County"],
+            }
+        )
+        assert not has_valid_eavs_row_id(left_bad, require_unique=True)
+        res = align_by_eavs_row_id_or_4tuple(left_bad, right_norm, value_cols=["tag"])
+        assert res["tag"].tolist() == ["MATCH_AL", "MATCH_CA"]
+
+    # 3. Duplicate eavs_row_id on left is allowed ONLY when allow_left_duplicates=True.
+    left_multi = pd.DataFrame(
+        {
+            "eavs_row_id": ["r1", "r1"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["XX", "YY"],
+            "FIPSCode": ["01001", "01001"],
+            "Jurisdiction_Name": ["NO_4TUPLE_MATCH_1", "NO_4TUPLE_MATCH_2"],
+        }
+    )
+    assert has_valid_eavs_row_id(left_multi, require_unique=False)
+    res_dup_ok = align_by_eavs_row_id_or_4tuple(
+        left_multi, right_norm, value_cols=["tag"], allow_left_duplicates=True
+    )
+    assert res_dup_ok["tag"].tolist() == ["MATCH_AL", "MATCH_AL"]
+
+    # 4. Duplicate normalized 4-tuple on right raises when require_unique_right=True, deduplicates
+    #    (keep first) when require_unique_right=False.
+    right_dup_4tuple = pd.concat([right_norm.iloc[:1], right_norm.iloc[:1]], ignore_index=True)
+    right_dup_4tuple["tag"] = pd.Series(["FIRST", "SECOND"], dtype=pd.ArrowDtype(pa.string()))
+    left_no_rid = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["AL"],
+            "FIPSCode": ["0100100000"],
+            "Jurisdiction_Name": ["AUTAUGA COUNTY"],
+        }
+    )
+    with pytest.raises(ValueError, match="duplicate normalized 4-tuple keys"):
+        align_by_eavs_row_id_or_4tuple(
+            left_no_rid, right_dup_4tuple, value_cols=["tag"], require_unique_right=True
+        )
+    res_first = align_by_eavs_row_id_or_4tuple(
+        left_no_rid, right_dup_4tuple, value_cols=["tag"], require_unique_right=False
+    )
+    assert res_first["tag"].tolist() == ["FIRST"]
+
+    # make_normalized_4tuple_key handles empty DataFrames cleanly.
+    assert make_normalized_4tuple_key(left_no_rid.iloc[:0]).empty
+
+
+def test_io_arrow_schema_string_numeric_and_exact_int_helpers() -> None:
+    schema = pa.schema(
+        [
+            ("s", pa.string()),
+            ("i", pa.int64()),
+            ("f", pa.float64()),
+            ("b", pa.bool_()),
+        ]
+    )
+    empty = apply_arrow_schema(pd.DataFrame(), schema)
+    assert list(empty.columns) == ["s", "i", "f", "b"]
+    assert empty["s"].dtype == pd.ArrowDtype(pa.string())
+    assert empty["i"].dtype == pd.ArrowDtype(pa.int64())
+    assert empty["f"].dtype == pd.ArrowDtype(pa.float64())
+    assert empty["b"].dtype == pd.ArrowDtype(pa.bool_())
+
+    populated = apply_arrow_schema(
+        pd.DataFrame(
+            {
+                "b": [True, None],
+                "i": pd.Series(["10", None], dtype=pd.ArrowDtype(pa.string())),
+                "s": ["ok", None],
+            }
+        ),
+        schema,
+    )
+    assert list(populated.columns) == ["s", "i", "f", "b"]
+    assert populated["i"].tolist() == [10, pd.NA]
+    assert populated["f"].isna().all()
+    assert populated["b"].tolist() == [True, pd.NA]
+
+    cleaned = clean_opt_str(pd.Series(["  hi  ", "", "   ", "nan", "None", "<NA>", None]))
+    assert cleaned.dtype == pd.ArrowDtype(pa.string())
+    assert cleaned.iloc[0] == "hi"
+    assert cleaned.iloc[1:].isna().all()
+
+    nn = nonneg_float(pd.Series([10, 0, -5, "bad", None]))
+    assert nn.dtype == "Float64"
+    assert nn.iloc[0] == 10.0 and nn.iloc[1] == 0.0
+    assert nn.iloc[2:].isna().all()
+
+    rates = safe_rate(pd.Series([10, 5, 5, None]), pd.Series([20, 0, -2, 10]))
+    assert rates.dtype == "Float64"
+    assert rates.iloc[0] == pytest.approx(0.5)
+    assert rates.iloc[1:].isna().all()
+
+    assert is_exact_int_array(np.array([], dtype=np.float64))
+    assert is_exact_int_array(pd.Series([0.0, 100_000.0, 1_000_000.0]))
+    assert not is_exact_int_array(pd.Series([100_000.5]))
+    assert not is_exact_int_array(pd.Series([10_000.05]))
+    assert not is_exact_int_array(np.array([np.inf]))
+    assert not is_exact_int_array(np.array([float(1 << 54)]))

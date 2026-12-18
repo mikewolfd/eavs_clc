@@ -9,6 +9,8 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
+from eavs.io import apply_arrow_schema, is_exact_int_array
+
 KNOWN_NEGATIVE_SENTINELS: frozenset[int] = frozenset({-66, -77, -88, -99, -99999})
 TEXT_TO_SENTINEL_CODE: dict[str, int] = {
     "DATA NOT AVAILABLE": -99,
@@ -27,7 +29,7 @@ _FIRST_TOKEN = (
     r"|DOES NOT APPLY|DATA NOT AVAILABLE|VALID SKIP|ITEM NOT COVERED IN EAVS YEAR"
     r"|DNA\s*[\(\-]\s*DATA NOT AVAILABLE\s*\)?"
     r"|N/A\s*\(\s*NOT APPLICABLE\s*\)"
-    r"|NOT APPLICABLE|NOT AVAILABLE|N/A|NA"
+    r"|NOT APPLICABLE|NOT AVAILABLE|N/A|NA|DNA"
     r")"
 )
 _CONT_TOKEN = rf"(?:{_FIRST_TOKEN}|-8)"
@@ -92,37 +94,60 @@ CORE_RATE_COLUMNS: tuple[str, ...] = (
     "drenovvpat_use",
     "epb_use",
 )
-_MISS_COLS = [
-    "Year",
-    "State_Abbr",
-    "variable",
-    "total_jurisdictions",
-    "reported",
-    "not_available",
-    "not_applicable",
-    "valid_skip",
-    "not_asked",
-    "negative_anomaly",
-    "blank",
-]
-_ANOM_COLS = [
-    "eavs_row_id",
-    "Year",
-    "State_Abbr",
-    "FIPSCode",
-    "Jurisdiction_Name",
-    "column",
-    "raw_value",
-]
-_LEDGER_COLS = [
-    "eavs_row_id",
-    "Year",
-    "State_Abbr",
-    "FIPSCode",
-    "Jurisdiction_Name",
-    "variable",
-    "sentinel_code",
-]
+# All 11 named registration-channel rejection columns (`eavs.channel_rates`).
+REGREJ_CHANNEL_COLUMNS: tuple[str, ...] = (
+    "regrej_mail",
+    "regrej_inpers",
+    "regrej_online",
+    "regrej_automatic",
+    "regrej_dmv",
+    "regrej_nvra",
+    "regrej_stagncy",
+    "regrej_recruit",
+    "regrej_nonnvra",
+    "regrej_drives",
+    "regrej_polls",
+)
+SENTINEL_LEDGER_COLUMNS: tuple[str, ...] = tuple(
+    dict.fromkeys((*CORE_RATE_COLUMNS, *REGREJ_CHANNEL_COLUMNS))
+)
+_MISS_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("variable", pa.string()),
+        ("total_jurisdictions", pa.int64()),
+        ("reported", pa.int64()),
+        ("not_available", pa.int64()),
+        ("not_applicable", pa.int64()),
+        ("valid_skip", pa.int64()),
+        ("not_asked", pa.int64()),
+        ("negative_anomaly", pa.int64()),
+        ("blank", pa.int64()),
+    ]
+)
+_ANOM_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("eavs_row_id", pa.string()),
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("FIPSCode", pa.string()),
+        ("Jurisdiction_Name", pa.string()),
+        ("column", pa.string()),
+        ("raw_value", pa.float64()),
+    ]
+)
+_LEDGER_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("eavs_row_id", pa.string()),
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("FIPSCode", pa.string()),
+        ("Jurisdiction_Name", pa.string()),
+        ("variable", pa.string()),
+        ("sentinel_code", pa.int64()),
+    ]
+)
 
 
 def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
@@ -136,7 +161,7 @@ def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
 
 def extract_sentinel_ledger(
     df: pd.DataFrame,
-    columns: Sequence[str] = CORE_RATE_COLUMNS,
+    columns: Sequence[str] = SENTINEL_LEDGER_COLUMNS,
 ) -> pd.DataFrame:
     """Record sparse jurisdiction-level EAC sentinel codes (-66/-77/-88/-99) before nulling."""
     frames: list[pd.DataFrame] = []
@@ -173,13 +198,8 @@ def extract_sentinel_ledger(
             )
         )
     if not frames:
-        return pd.DataFrame(columns=_LEDGER_COLS)
-    out = pd.concat(frames, ignore_index=True)
-    for col in ("eavs_row_id", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "variable"):
-        out[col] = out[col].astype(pd.ArrowDtype(pa.string()))
-    for col in ("Year", "sentinel_code"):
-        out[col] = pd.to_numeric(out[col], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
-    return out
+        return apply_arrow_schema(pd.DataFrame(), _LEDGER_SCHEMA)
+    return apply_arrow_schema(pd.concat(frames, ignore_index=True), _LEDGER_SCHEMA)
 
 
 def clean_sentinels_and_summarize(
@@ -211,14 +231,23 @@ def clean_sentinels_and_summarize(
     )
 
     has_groups = {"Year", "State_Abbr"}.issubset(cleaned.columns)
-    if has_groups:
-        gidx = pd.MultiIndex.from_arrays(
-            [cleaned["Year"].to_numpy(), cleaned["State_Abbr"].astype(str).to_numpy()]
+    if has_groups and not cleaned.empty:
+        group_keys = pd.DataFrame(
+            {
+                "Year": pd.to_numeric(cleaned["Year"], errors="coerce").astype("Int64"),
+                "State_Abbr": cleaned["State_Abbr"].astype("string"),
+            },
+            index=cleaned.index,
         )
-        uniq, gcodes = np.unique(gidx.to_numpy(), return_inverse=True)
-        n_groups = len(uniq)
-        g_years = [g[0] for g in uniq]
-        g_states = [g[1] for g in uniq]
+        gcodes = (
+            group_keys.groupby(["Year", "State_Abbr"], dropna=False, sort=True)
+            .ngroup()
+            .to_numpy(dtype=np.int64)
+        )
+        n_groups = int(gcodes.max()) + 1
+        reps = group_keys.assign(_g=gcodes).drop_duplicates(subset=["_g"]).sort_values("_g")
+        g_years = reps["Year"].tolist()
+        g_states = reps["State_Abbr"].tolist()
         g_totals = np.bincount(gcodes, minlength=n_groups)
     else:
         gcodes, n_groups, g_years, g_states, g_totals = (
@@ -293,10 +322,12 @@ def clean_sentinels_and_summarize(
         else:
             valid = num_series.mask(pd.Series(is_neg, index=cleaned.index))
             non_na = valid.dropna()
-            is_int = non_na.empty or np.all(np.isclose(non_na, np.round(non_na)))
-            cleaned[col] = valid.astype(
-                pd.ArrowDtype(pa.int64()) if is_int else pd.ArrowDtype(pa.float64())
-            )
+            if is_exact_int_array(non_na):
+                cleaned[col] = (
+                    valid.astype("Float64").astype("Int64").astype(pd.ArrowDtype(pa.int64()))
+                )
+            else:
+                cleaned[col] = valid.astype("Float64").astype(pd.ArrowDtype(pa.float64()))
 
     for col in string_cols:
         s = cleaned[col].astype(pd.ArrowDtype(pa.string()))
@@ -312,27 +343,12 @@ def clean_sentinels_and_summarize(
                 s = s.mask(s.isin(bad_vals).fillna(False))
         cleaned[col] = s
 
-    missingness_df = (
-        pd.concat(summary_frames, ignore_index=True)
-        if summary_frames
-        else pd.DataFrame(columns=_MISS_COLS)
+    missingness_df = apply_arrow_schema(
+        pd.concat(summary_frames, ignore_index=True) if summary_frames else pd.DataFrame(),
+        _MISS_SCHEMA,
     )
-    if not missingness_df.empty:
-        for col in ("State_Abbr", "variable"):
-            missingness_df[col] = missingness_df[col].astype(pd.ArrowDtype(pa.string()))
-        for col in [c for c in _MISS_COLS if c not in ("State_Abbr", "variable")]:
-            missingness_df[col] = missingness_df[col].astype(pd.ArrowDtype(pa.int64()))
-
-    if anomalies:
-        anomalies_df = pd.DataFrame(anomalies, columns=_ANOM_COLS)
-        for col in ("eavs_row_id", "State_Abbr", "FIPSCode", "Jurisdiction_Name", "column"):
-            anomalies_df[col] = anomalies_df[col].astype(pd.ArrowDtype(pa.string()))
-        anomalies_df["Year"] = pd.to_numeric(anomalies_df["Year"], errors="coerce").astype(
-            pd.ArrowDtype(pa.int64())
-        )
-        anomalies_df["raw_value"] = pd.to_numeric(
-            anomalies_df["raw_value"], errors="coerce"
-        ).astype("float64")
-    else:
-        anomalies_df = pd.DataFrame(columns=_ANOM_COLS)
+    anomalies_df = apply_arrow_schema(
+        pd.DataFrame(anomalies) if anomalies else pd.DataFrame(),
+        _ANOM_SCHEMA,
+    )
     return cleaned, missingness_df, anomalies_df

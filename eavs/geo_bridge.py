@@ -32,25 +32,30 @@ import pyarrow as pa
 
 from eavs.config import CLEANED_DATA_DIR
 from eavs.fips import (
-    _SYNTHETIC_COUNTY_PREFIXES,
     GEO_RESOLUTIONS,
+    SYNTHETIC_COUNTY_PREFIXES,
+    align_by_eavs_row_id_or_4tuple,
     assign_eavs_row_id,
     classify_geo_resolution,
     derive_county_fips,
+    has_valid_eavs_row_id,
     load_ct_planning_region_map,
+    load_ct_town_name_map,
     normalize_fips_series,
 )
+from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
+from eavs.io import clean_opt_str, clean_opt_str_scalar, write_parquet_atomic
 
 OVERRIDES_PATH: Path = Path(__file__).parent / "assets" / "historical_geo_overrides.csv"
 GEO_BRIDGE_PATH: Path = CLEANED_DATA_DIR / "eavs_geo_bridge.parquet"
 
-PARQUET_KWARGS = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
-}
+DEFAULT_BRIDGE_ATTACH_COLS: tuple[str, ...] = (
+    "canonical_geo_id",
+    "county_fips_2020",
+    "county_fips_2022",
+    "geo_resolution",
+    "regist_tot_jump_flag",
+)
 
 _REQUIRED_OVERRIDE_COLS = (
     "state_abbr",
@@ -67,179 +72,9 @@ _FIPS5_RE = re.compile(r"^\d{5}$")
 _SLUG_RE = re.compile(r"[^A-Z0-9]+")
 
 # Official Census mapping from Connecticut's 169 town names to 10-digit legacy COUSUB GEOIDs
-# (Census ct_cou_to_cousub_crosswalk.txt). Used as a fallback ONLY when a legacy input file
-# truncated CT town FIPSCode to 5 digits (`09001–09015`) instead of 10-digit COUSUB codes.
-CT_TOWN_NAME_TO_COUSUB_FIPS: dict[str, str] = {
-    "ANDOVER TOWN": "0901301080",
-    "ANSONIA TOWN": "0900901220",
-    "ASHFORD TOWN": "0901501430",
-    "AVON TOWN": "0900302060",
-    "BARKHAMSTED TOWN": "0900502760",
-    "BEACON FALLS TOWN": "0900903250",
-    "BERLIN TOWN": "0900304300",
-    "BETHANY TOWN": "0900904580",
-    "BETHEL TOWN": "0900104720",
-    "BETHLEHEM TOWN": "0900504930",
-    "BLOOMFIELD TOWN": "0900305910",
-    "BOLTON TOWN": "0901306260",
-    "BOZRAH TOWN": "0901106820",
-    "BRANFORD TOWN": "0900907310",
-    "BRIDGEPORT TOWN": "0900108070",
-    "BRIDGEWATER TOWN": "0900508210",
-    "BRISTOL TOWN": "0900308490",
-    "BROOKFIELD TOWN": "0900108980",
-    "BROOKLYN TOWN": "0901509190",
-    "BURLINGTON TOWN": "0900310100",
-    "CANAAN TOWN": "0900510940",
-    "CANTERBURY TOWN": "0901512130",
-    "CANTON TOWN": "0900312270",
-    "CHAPLIN TOWN": "0901513810",
-    "CHESHIRE TOWN": "0900914160",
-    "CHESTER TOWN": "0900714300",
-    "CLINTON TOWN": "0900715350",
-    "COLCHESTER TOWN": "0901115910",
-    "COLEBROOK TOWN": "0900516050",
-    "COLUMBIA TOWN": "0901316400",
-    "CORNWALL TOWN": "0900517240",
-    "COVENTRY TOWN": "0901317800",
-    "CROMWELL TOWN": "0900718080",
-    "DANBURY TOWN": "0900118500",
-    "DARIEN TOWN": "0900118850",
-    "DEEP RIVER TOWN": "0900719130",
-    "DERBY TOWN": "0900919550",
-    "DURHAM TOWN": "0900720810",
-    "EAST GRANBY TOWN": "0900322070",
-    "EAST HADDAM TOWN": "0900722280",
-    "EAST HAMPTON TOWN": "0900722490",
-    "EAST HARTFORD TOWN": "0900322630",
-    "EAST HAVEN TOWN": "0900922910",
-    "EAST LYME TOWN": "0901123400",
-    "EAST WINDSOR TOWN": "0900324800",
-    "EASTFORD TOWN": "0901521860",
-    "EASTON TOWN": "0900123890",
-    "ELLINGTON TOWN": "0901325360",
-    "ENFIELD TOWN": "0900325990",
-    "ESSEX TOWN": "0900726270",
-    "FAIRFIELD TOWN": "0900126620",
-    "FARMINGTON TOWN": "0900327600",
-    "FRANKLIN TOWN": "0901129910",
-    "GLASTONBURY TOWN": "0900331240",
-    "GOSHEN TOWN": "0900532290",
-    "GRANBY TOWN": "0900332640",
-    "GREENWICH TOWN": "0900133620",
-    "GRISWOLD TOWN": "0901133900",
-    "GROTON TOWN": "0901134250",
-    "GUILFORD TOWN": "0900934950",
-    "HADDAM TOWN": "0900735230",
-    "HAMDEN TOWN": "0900935650",
-    "HAMPTON TOWN": "0901536000",
-    "HARTFORD TOWN": "0900337070",
-    "HARTLAND TOWN": "0900337140",
-    "HARWINTON TOWN": "0900537280",
-    "HEBRON TOWN": "0901337910",
-    "KENT TOWN": "0900540290",
-    "KILLINGLY TOWN": "0901540500",
-    "KILLINGWORTH TOWN": "0900740710",
-    "LEBANON TOWN": "0901142390",
-    "LEDYARD TOWN": "0901142600",
-    "LISBON TOWN": "0901143230",
-    "LITCHFIELD TOWN": "0900543370",
-    "LYME TOWN": "0901144210",
-    "MADISON TOWN": "0900944560",
-    "MANCHESTER TOWN": "0900344700",
-    "MANSFIELD TOWN": "0901344910",
-    "MARLBOROUGH TOWN": "0900345820",
-    "MERIDEN TOWN": "0900946520",
-    "MIDDLEBURY TOWN": "0900946940",
-    "MIDDLEFIELD TOWN": "0900747080",
-    "MIDDLETOWN TOWN": "0900747360",
-    "MILFORD TOWN": "0900947535",
-    "MONROE TOWN": "0900148620",
-    "MONTVILLE TOWN": "0901148900",
-    "MORRIS TOWN": "0900549460",
-    "NAUGATUCK TOWN": "0900949950",
-    "NEW BRITAIN TOWN": "0900350440",
-    "NEW CANAAN TOWN": "0900150580",
-    "NEW FAIRFIELD TOWN": "0900150860",
-    "NEW HARTFORD TOWN": "0900551350",
-    "NEW HAVEN TOWN": "0900952070",
-    "NEW LONDON TOWN": "0901152350",
-    "NEW MILFORD TOWN": "0900552630",
-    "NEWINGTON TOWN": "0900352140",
-    "NEWTOWN TOWN": "0900152980",
-    "NORFOLK TOWN": "0900553470",
-    "NORTH BRANFORD TOWN": "0900953890",
-    "NORTH CANAAN TOWN": "0900554030",
-    "NORTH HAVEN TOWN": "0900954870",
-    "NORTH STONINGTON TOWN": "0901155500",
-    "NORWALK TOWN": "0900156060",
-    "NORWICH TOWN": "0901156270",
-    "OLD LYME TOWN": "0901157040",
-    "OLD SAYBROOK TOWN": "0900757320",
-    "ORANGE TOWN": "0900957600",
-    "OXFORD TOWN": "0900958300",
-    "PLAINFIELD TOWN": "0901559980",
-    "PLAINVILLE TOWN": "0900360120",
-    "PLYMOUTH TOWN": "0900560750",
-    "POMFRET TOWN": "0901561030",
-    "PORTLAND TOWN": "0900761800",
-    "PRESTON TOWN": "0901162150",
-    "PROSPECT TOWN": "0900962290",
-    "PUTNAM TOWN": "0901562710",
-    "REDDING TOWN": "0900163480",
-    "RIDGEFIELD TOWN": "0900163970",
-    "ROCKY HILL TOWN": "0900365370",
-    "ROXBURY TOWN": "0900565930",
-    "SALEM TOWN": "0901166210",
-    "SALISBURY TOWN": "0900566420",
-    "SCOTLAND TOWN": "0901567400",
-    "SEYMOUR TOWN": "0900967610",
-    "SHARON TOWN": "0900567960",
-    "SHELTON TOWN": "0900168170",
-    "SHERMAN TOWN": "0900168310",
-    "SIMSBURY TOWN": "0900368940",
-    "SOMERS TOWN": "0901369220",
-    "SOUTH WINDSOR TOWN": "0900371390",
-    "SOUTHBURY TOWN": "0900969640",
-    "SOUTHINGTON TOWN": "0900370550",
-    "SPRAGUE TOWN": "0901171670",
-    "STAFFORD TOWN": "0901372090",
-    "STAMFORD TOWN": "0900173070",
-    "STERLING TOWN": "0901573420",
-    "STONINGTON TOWN": "0901173770",
-    "STRATFORD TOWN": "0900174190",
-    "SUFFIELD TOWN": "0900374540",
-    "THOMASTON TOWN": "0900575730",
-    "THOMPSON TOWN": "0901575870",
-    "TOLLAND TOWN": "0901376290",
-    "TORRINGTON TOWN": "0900576570",
-    "TRUMBULL TOWN": "0900177200",
-    "UNION TOWN": "0901377830",
-    "VERNON TOWN": "0901378250",
-    "VOLUNTOWN TOWN": "0901178600",
-    "WALLINGFORD TOWN": "0900978740",
-    "WARREN TOWN": "0900579510",
-    "WASHINGTON TOWN": "0900579720",
-    "WATERBURY TOWN": "0900980070",
-    "WATERFORD TOWN": "0901180280",
-    "WATERTOWN TOWN": "0900580490",
-    "WEST HARTFORD TOWN": "0900382590",
-    "WEST HAVEN TOWN": "0900982870",
-    "WESTBROOK TOWN": "0900781680",
-    "WESTON TOWN": "0900183430",
-    "WESTPORT TOWN": "0900183500",
-    "WETHERSFIELD TOWN": "0900384900",
-    "WILLINGTON TOWN": "0901385950",
-    "WILTON TOWN": "0900186370",
-    "WINCHESTER TOWN": "0900586440",
-    "WINDHAM TOWN": "0901586790",
-    "WINDSOR LOCKS TOWN": "0900387070",
-    "WINDSOR TOWN": "0900387000",
-    "WOLCOTT TOWN": "0900987560",
-    "WOODBRIDGE TOWN": "0900987700",
-    "WOODBURY TOWN": "0900587910",
-    "WOODSTOCK TOWN": "0901588190",
-}
+# loaded from `eavs/assets/ct_town_planning_region_fips.csv`. Used as a fallback ONLY when a
+# legacy input file truncated CT town FIPSCode to 5 digits (`09001–09015`).
+CT_TOWN_NAME_TO_COUSUB_FIPS: dict[str, str] = load_ct_town_name_map()
 
 
 @dataclass(frozen=True)
@@ -250,13 +85,6 @@ class _GeoOverride:
     county_fips_2020: str | None
     county_fips_2022: str | None
     geo_resolution: str
-
-
-def _clean_optional_str(val: object) -> str | None:
-    if val is None or pd.isna(val):
-        return None
-    text = str(val).strip()
-    return text if text else None
 
 
 def load_historical_overrides(path: Path = OVERRIDES_PATH) -> pd.DataFrame:
@@ -271,21 +99,9 @@ def load_historical_overrides(path: Path = OVERRIDES_PATH) -> pd.DataFrame:
     out["jurisdiction_name"] = out["jurisdiction_name"].astype("string").str.strip().str.upper()
     out["canonical_geo_id"] = out["canonical_geo_id"].astype("string").str.strip()
     out["geo_resolution"] = out["geo_resolution"].astype("string").str.strip()
-    out["county_fips_2020"] = pd.Series(
-        [_clean_optional_str(v) for v in out["county_fips_2020"].tolist()],
-        index=out.index,
-        dtype=pd.ArrowDtype(pa.string()),
-    )
-    out["county_fips_2022"] = pd.Series(
-        [_clean_optional_str(v) for v in out["county_fips_2022"].tolist()],
-        index=out.index,
-        dtype=pd.ArrowDtype(pa.string()),
-    )
-    out["notes"] = pd.Series(
-        [_clean_optional_str(v) for v in out["notes"].tolist()],
-        index=out.index,
-        dtype=pd.ArrowDtype(pa.string()),
-    )
+    out["county_fips_2020"] = clean_opt_str(out["county_fips_2020"])
+    out["county_fips_2022"] = clean_opt_str(out["county_fips_2022"])
+    out["notes"] = clean_opt_str(out["notes"])
     out["min_year"] = pd.to_numeric(out["min_year"], errors="raise").astype(
         pd.ArrowDtype(pa.int64())
     )
@@ -329,8 +145,8 @@ def _index_overrides(overrides_df: pd.DataFrame) -> dict[tuple[str, str], list[_
             min_year=int(row.min_year),
             max_year=int(row.max_year),
             canonical_geo_id=str(row.canonical_geo_id),
-            county_fips_2020=_clean_optional_str(row.county_fips_2020),
-            county_fips_2022=_clean_optional_str(row.county_fips_2022),
+            county_fips_2020=clean_opt_str_scalar(row.county_fips_2020),
+            county_fips_2022=clean_opt_str_scalar(row.county_fips_2022),
             geo_resolution=str(row.geo_resolution),
         )
         index.setdefault(key, []).append(entry)
@@ -379,10 +195,8 @@ def flag_regist_tot_jumps(
     if bridge_df.empty or metric_col not in ts_df.columns:
         return pd.Series(False, index=bridge_df.index, dtype=pd.ArrowDtype(pa.bool_()))
 
-    if (
-        "eavs_row_id" in bridge_df.columns
-        and "eavs_row_id" in ts_df.columns
-        and ts_df["eavs_row_id"].is_unique
+    if has_valid_eavs_row_id(bridge_df, require_unique=False) and has_valid_eavs_row_id(
+        ts_df, require_unique=True
     ):
         metric_map = ts_df.set_index("eavs_row_id")[metric_col]
         metric_vals = bridge_df["eavs_row_id"].map(metric_map)
@@ -483,11 +297,7 @@ def build_geo_bridge(
         dtype=pd.ArrowDtype(pa.string()),
     )
 
-    if (
-        "eavs_row_id" in source_ts.columns
-        and source_ts["eavs_row_id"].notna().all()
-        and source_ts["eavs_row_id"].is_unique
-    ):
+    if has_valid_eavs_row_id(source_ts, require_unique=True):
         row_ids = source_ts["eavs_row_id"].astype(pd.ArrowDtype(pa.string()))
     else:
         row_ids = assign_eavs_row_id(
@@ -561,14 +371,14 @@ def build_geo_bridge(
             code_str is not None
             and code_str.isdigit()
             and len(code_str) == 10
-            and code_str[:5] not in _SYNTHETIC_COUNTY_PREFIXES
+            and code_str[:5] not in SYNTHETIC_COUNTY_PREFIXES
         ):
             cid = code_str
         elif (
             code_str is not None
             and code_str.isdigit()
             and len(code_str) == 5
-            and code_str not in _SYNTHETIC_COUNTY_PREFIXES
+            and code_str not in SYNTHETIC_COUNTY_PREFIXES
             and not (st_up != "WI" and code_str.startswith("000"))
         ):
             if st_up == "WI":
@@ -621,12 +431,59 @@ def build_geo_bridge(
     ).reset_index(drop=True)
 
     if out_path is not None:
-        target = Path(out_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        bridge.to_parquet(target, **PARQUET_KWARGS)
+        target = write_parquet_atomic(bridge, Path(out_path), single_row_group=True)
         logger.info(f"Saved EAVS geo bridge ({len(bridge):,} rows): {target}")
 
     return bridge
+
+
+def align_eavs_geo_bridge(
+    ts_df: pd.DataFrame,
+    geo_bridge_df: pd.DataFrame | None = None,
+    *,
+    bridge_cols: Sequence[str] | None = None,
+) -> pd.DataFrame:
+    """Attach bitemporal `eavs_geo_bridge` columns 1:1 onto an EAVS timeseries DataFrame.
+
+    Auto-builds the bridge via `build_geo_bridge(ts_df, out_path=None)` when `geo_bridge_df`
+    is None. Prefers exact `eavs_row_id` alignment (deriving deterministic IDs when `ts_df`
+    omits `eavs_row_id` while `geo_bridge_df` carries valid unique IDs) and falls back cleanly
+    to normalized 4-tuple alignment via `align_by_eavs_row_id_or_4tuple`.
+    """
+    requested = tuple(DEFAULT_BRIDGE_ATTACH_COLS if bridge_cols is None else bridge_cols)
+    bridge = build_geo_bridge(ts_df, out_path=None) if geo_bridge_df is None else geo_bridge_df
+    keep_bridge = [c for c in requested if c in bridge.columns]
+    if not keep_bridge:
+        return ts_df.copy()
+
+    work = ts_df.copy()
+    overlap = [c for c in keep_bridge if c in work.columns]
+    if overlap:
+        work = work.drop(columns=overlap)
+
+    left_for_align = work
+    if (
+        not has_valid_eavs_row_id(work, require_unique=True)
+        and has_valid_eavs_row_id(bridge, require_unique=True)
+        and {"Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}.issubset(work.columns)
+    ):
+        derived_rid = assign_eavs_row_id(work)
+        bridge_rid_set = set(bridge["eavs_row_id"].astype("string").str.strip().tolist())
+        if work.empty or derived_rid.isin(bridge_rid_set).any():
+            left_for_align = work.assign(eavs_row_id=derived_rid)
+
+    use_row_id = has_valid_eavs_row_id(left_for_align, require_unique=True) and (
+        has_valid_eavs_row_id(bridge, require_unique=True)
+    )
+    aligned = align_by_eavs_row_id_or_4tuple(
+        left_for_align,
+        bridge,
+        value_cols=keep_bridge,
+        require_unique_right=use_row_id,
+    )
+    for col in keep_bridge:
+        work[col] = aligned[col]
+    return work
 
 
 def allocate_split_district_with_bounds(

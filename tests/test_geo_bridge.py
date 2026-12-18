@@ -12,6 +12,7 @@ import pytest
 from eavs.fips import GEO_RESOLUTIONS, load_ct_planning_region_map
 from eavs.geo_bridge import (
     CT_TOWN_NAME_TO_COUSUB_FIPS,
+    align_eavs_geo_bridge,
     allocate_split_district_with_bounds,
     build_geo_bridge,
     flag_regist_tot_jumps,
@@ -647,3 +648,56 @@ def test_allocate_split_district_fails_closed_on_missing_constituent_counties() 
         assert int(pa16["n_counties_reporting"]) == 1
         assert pa16["point_rate"] == pytest.approx(552 / 50_000)
         assert pa16["whole_county_denominator_share"] == pytest.approx(1.0)
+
+
+def test_align_eavs_geo_bridge_autobuild_row_id_and_4tuple_fallback() -> None:
+    ts = pd.DataFrame(
+        {
+            "Year": [2024, 2004, 2004],
+            "State_Abbr": ["CT", "WI", "WI"],
+            "FIPSCode": ["0900108070", None, None],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN", "APPLETON", "APPLETON"],
+            "regist_tot": [80_000, 30_000, 12_000],
+        }
+    )
+
+    # 1. Auto-build when geo_bridge_df is None.
+    auto = align_eavs_geo_bridge(ts, None, bridge_cols=("canonical_geo_id", "county_fips_2022"))
+    assert len(auto) == 3
+    assert auto.loc[0, "county_fips_2022"] == "09120"
+    assert auto.loc[0, "canonical_geo_id"] == "0900108070"
+    assert pd.isna(auto.loc[1, "county_fips_2022"])
+
+    # 2. Pre-built bridge with distinct per-row values on duplicate 4-tuples matches via
+    #    deterministic eavs_row_id even when ts omits eavs_row_id.
+    bridge = build_geo_bridge(ts, out_path=None)
+    bridge["custom_tag"] = [rid.rsplit("|", 1)[-1] for rid in bridge["eavs_row_id"].tolist()]
+    attached = align_eavs_geo_bridge(
+        ts, bridge, bridge_cols=("canonical_geo_id", "county_fips_2020", "custom_tag")
+    )
+    assert "eavs_row_id" not in attached.columns
+    assert attached["custom_tag"].tolist() == ["1", "1", "2"]
+    assert attached.loc[0, "county_fips_2020"] == "09001"
+
+    # 3. Minimal synthetic bridge without eavs_row_id falls back to normalized 4-tuple and
+    #    overwrites pre-existing stale bridge columns idempotently.
+    ts_with_stale = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["ct"],
+            "FIPSCode": ["900108070"],
+            "Jurisdiction_Name": ["  Bridgeport   Town "],
+            "county_fips_2022": ["STALE"],
+        }
+    )
+    min_bridge = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["CT"],
+            "FIPSCode": ["0900108070"],
+            "Jurisdiction_Name": ["BRIDGEPORT TOWN"],
+            "county_fips_2022": ["09120"],
+        }
+    )
+    reattached = align_eavs_geo_bridge(ts_with_stale, min_bridge, bridge_cols=("county_fips_2022",))
+    assert reattached["county_fips_2022"].tolist() == ["09120"]

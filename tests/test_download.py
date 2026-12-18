@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import io
 import json
 from pathlib import Path
+import zipfile
 
 import httpx
+import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 from usda_ers.download import (
     MANIFEST_PATH as ERS_MANIFEST_PATH,
@@ -29,6 +33,7 @@ from eavs.download import (
 from eavs.download import (
     main as eavs_download_main,
 )
+from eavs.io import file_sha256, find_zip_member, write_parquet_atomic
 
 
 def _sha256(payload: bytes) -> str:
@@ -314,6 +319,42 @@ def test_eavs_download_cli_flags_delegate_correctly(monkeypatch: pytest.MonkeyPa
         ("all", False),
         ("timeseries", True),
     ]
+
+
+def test_io_file_sha256_find_zip_member_and_write_parquet_atomic(tmp_path: Path) -> None:
+    sample = tmp_path / "payload.bin"
+    payload = b"hello-eavs-sha256" * 5000
+    sample.write_bytes(payload)
+    assert file_sha256(sample) == _sha256(payload)
+
+    # Atomic Parquet write creates parent dirs, single row group, ZSTD, stats, no .tmp left.
+    df = pd.DataFrame({"a": [1, 2, 3], "b": ["x", "y", "z"]})
+    out_pq = tmp_path / "nested" / "out.parquet"
+    written = write_parquet_atomic(df, out_pq, single_row_group=True)
+    assert written == out_pq
+    assert not list(out_pq.parent.glob("*.tmp"))
+    pf = pq.ParquetFile(out_pq)
+    assert pf.metadata.num_row_groups == 1
+    rg = pf.metadata.row_group(0)
+    assert {rg.column(i).compression for i in range(rg.num_columns)} == {"ZSTD"}
+    assert all(rg.column(i).is_stats_set for i in range(rg.num_columns))
+
+    # find_zip_member matches deterministically by basename, suffix, or predicate; fails on 0 or >1.
+    zbuf = io.BytesIO()
+    with zipfile.ZipFile(zbuf, "w") as zf:
+        zf.writestr("sub/", "")
+        zf.writestr("sub/Data_File.CSV", "a,b\n1,2\n")
+        zf.writestr("sub/notes.txt", "readme")
+    with zipfile.ZipFile(io.BytesIO(zbuf.getvalue()), "r") as zf:
+        assert find_zip_member(zf, basename="data_file.csv") == "sub/Data_File.CSV"
+        assert find_zip_member(zf, suffix=".txt") == "sub/notes.txt"
+        assert find_zip_member(zf, predicate=lambda n: "Data_File" in n) == "sub/Data_File.CSV"
+        with pytest.raises(ValueError, match="Expected exactly 1 ZIP member"):
+            find_zip_member(zf, suffix=".json")
+        with pytest.raises(ValueError, match="Expected exactly 1 ZIP member"):
+            find_zip_member(zf, predicate=lambda n: n.startswith("sub/"))
+        with pytest.raises(ValueError, match="requires at least one"):
+            find_zip_member(zf)
 
 
 @pytest.mark.network

@@ -12,6 +12,7 @@ from loguru import logger
 import pandas as pd
 
 from eavs.config import RAW_DATA_DIR
+from eavs.io import file_sha256
 
 MANIFEST_PATH = Path(__file__).parent / "assets" / "manifest.jsonl"
 DEFAULT_USER_AGENT = "civictechdc-eavs-clc/1.0 (+https://github.com/civictechdc/eavs_clc)"
@@ -29,12 +30,7 @@ def build_http_client(transport: httpx.BaseTransport | None = None) -> httpx.Cli
     )
 
 
-def _file_sha256(path: Path) -> str:
-    hasher = sha256()
-    with path.open("rb") as f:
-        for chunk in iter(lambda: f.read(65_536), b""):
-            hasher.update(chunk)
-    return hasher.hexdigest()
+_file_sha256 = file_sha256
 
 
 def download_verified_file(
@@ -53,7 +49,7 @@ def download_verified_file(
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.exists():
         logger.info(f"{dest} already exists, verifying checksum.")
-        actual = _file_sha256(dest)
+        actual = file_sha256(dest)
         if actual.lower() != expected.lower():
             raise ValueError(
                 f"Existing file checksum mismatch for {dest}: "

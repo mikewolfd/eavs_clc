@@ -7,11 +7,18 @@ from pathlib import Path
 import pandas as pd
 import pandera as pa
 from pandera.io import from_yaml
+import pyarrow as pyarrow
 import pyarrow.parquet as pq
 import pytest
 
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
-from eavs.sentinels import clean_sentinels_and_summarize, extract_sentinel_ledger
+from eavs.sentinels import (
+    CORE_RATE_COLUMNS,
+    REGREJ_CHANNEL_COLUMNS,
+    SENTINEL_LEDGER_COLUMNS,
+    clean_sentinels_and_summarize,
+    extract_sentinel_ledger,
+)
 
 
 def _write_raw_csv(path: Path, rows: list[dict[str, object]]) -> Path:
@@ -426,3 +433,114 @@ def test_pr6b_notices_sdr_pollworker_and_equipment_columns_clean_and_validate(
         bad.loc[1, col] = bad_val
         with pytest.raises(pa.errors.SchemaError):
             schema.validate(bad)
+
+
+def test_sentinel_ledger_captures_all_11_regrej_channel_columns(tmp_path: Path) -> None:
+    expected_regrej = (
+        "regrej_mail",
+        "regrej_inpers",
+        "regrej_online",
+        "regrej_automatic",
+        "regrej_dmv",
+        "regrej_nvra",
+        "regrej_stagncy",
+        "regrej_recruit",
+        "regrej_nonnvra",
+        "regrej_drives",
+        "regrej_polls",
+    )
+    assert REGREJ_CHANNEL_COLUMNS == expected_regrej
+    assert set(CORE_RATE_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
+    assert set(REGREJ_CHANNEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
+    # CORE_RATE_COLUMNS retains its core audit semantics without inflating variables_audited.
+    assert set(REGREJ_CHANNEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+
+    row: dict[str, object] = {
+        "FIPSCode": "0600100000",
+        "Jurisdiction_Name": "ALAMEDA",
+        "State_Full": "CALIFORNIA",
+        "State_Abbr": "CA",
+        "Year": 2024,
+    }
+    sentinel_cycle = (-99, -88, -77, -66)
+    for idx, col in enumerate(expected_regrej):
+        row[col] = sentinel_cycle[idx % len(sentinel_cycle)]
+
+    raw = _write_raw_csv(tmp_path / "raw_regrej.csv", [row])
+    out = tmp_path / "timeseries.parquet"
+    df = clean_timeseries(raw_path=raw, out_path=out)
+    ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+
+    for idx, col in enumerate(expected_regrej):
+        assert pd.isna(df.loc[0, col])
+        matched = ledger[ledger["variable"] == col]
+        assert len(matched) == 1
+        assert int(matched["sentinel_code"].iloc[0]) == sentinel_cycle[idx % len(sentinel_cycle)]
+
+
+def test_sentinels_fractional_large_float_string_column_does_not_truncate_or_crash() -> None:
+    df = pd.DataFrame(
+        {
+            "Year": pd.Series([2024, 2024, 2024], dtype=pd.ArrowDtype(pyarrow.int64())),
+            "State_Abbr": pd.Series(["CA", "CA", "CA"], dtype=pd.ArrowDtype(pyarrow.string())),
+            "metric_str": pd.Series(
+                ["100000.5", "-99", "10000.05"], dtype=pd.ArrowDtype(pyarrow.string())
+            ),
+        }
+    )
+    cleaned, missingness, anomalies = clean_sentinels_and_summarize(
+        df, numeric_hint_cols=["metric_str"]
+    )
+    assert cleaned["metric_str"].dtype == pd.ArrowDtype(pyarrow.float64())
+    assert float(cleaned["metric_str"].iloc[0]) == pytest.approx(100_000.5)
+    assert pd.isna(cleaned["metric_str"].iloc[1])
+    assert float(cleaned["metric_str"].iloc[2]) == pytest.approx(10_000.05)
+    assert int(missingness["not_available"].iloc[0]) == 1
+    assert anomalies.empty
+
+
+def test_sentinels_null_year_grouping_arrow_empty_returns_and_bare_dna() -> None:
+    # Null Year / State_Abbr rows group cleanly without TypeError, and bare "DNA" is nulled
+    # while genuine prose containing "DNA" survives.
+    df = pd.DataFrame(
+        {
+            "Year": pd.Series([2024, pd.NA, pd.NA], dtype=pd.ArrowDtype(pyarrow.int64())),
+            "State_Abbr": pd.Series(["AL", "AL", pd.NA], dtype=pd.ArrowDtype(pyarrow.string())),
+            "reg_rej": pd.Series([10, -99, 5], dtype=pd.ArrowDtype(pyarrow.int64())),
+            "reg_com": pd.Series(
+                ["DNA", "dna; N/A", "DNA testing required"],
+                dtype=pd.ArrowDtype(pyarrow.string()),
+            ),
+        }
+    )
+    cleaned, missingness, anomalies = clean_sentinels_and_summarize(df)
+    assert len(missingness) == 3
+    assert missingness["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert missingness["State_Abbr"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert missingness["Year"].isna().sum() == 2
+    assert pd.isna(cleaned["reg_com"].iloc[0])
+    assert pd.isna(cleaned["reg_com"].iloc[1])
+    assert cleaned["reg_com"].iloc[2] == "DNA testing required"
+
+    # Empty ledger, empty missingness, and empty anomalies all carry explicit Arrow dtypes.
+    clean_no_sent = pd.DataFrame(
+        {
+            "eavs_row_id": pd.Series(["2024|AL|0100100000|AUTAUGA|1"], dtype="string"),
+            "reg_rej": pd.Series([10], dtype=pd.ArrowDtype(pyarrow.int64())),
+        }
+    )
+    empty_ledger = extract_sentinel_ledger(clean_no_sent)
+    _, empty_miss, empty_anom = clean_sentinels_and_summarize(clean_no_sent)
+    assert empty_ledger.empty
+    assert empty_ledger["eavs_row_id"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert empty_ledger["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert empty_ledger["sentinel_code"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert empty_miss.empty
+    assert empty_miss["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert empty_miss["State_Abbr"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert empty_miss["reported"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert empty_anom.empty
+    assert empty_anom["eavs_row_id"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert empty_anom["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert empty_anom["raw_value"].dtype == pd.ArrowDtype(pyarrow.float64())
+    assert anomalies["raw_value"].dtype == pd.ArrowDtype(pyarrow.float64())

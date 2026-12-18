@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 import csv
 from functools import lru_cache
 from pathlib import Path
@@ -10,39 +11,108 @@ import re
 import pandas as pd
 import pyarrow as pa
 
+# Canonical 56 EAVS jurisdictions (50 states + DC + PR + AS/GU/MP/VI).
+STATE_FIPS_TO_ABBR: dict[str, str] = {
+    "01": "AL",
+    "02": "AK",
+    "04": "AZ",
+    "05": "AR",
+    "06": "CA",
+    "08": "CO",
+    "09": "CT",
+    "10": "DE",
+    "11": "DC",
+    "12": "FL",
+    "13": "GA",
+    "15": "HI",
+    "16": "ID",
+    "17": "IL",
+    "18": "IN",
+    "19": "IA",
+    "20": "KS",
+    "21": "KY",
+    "22": "LA",
+    "23": "ME",
+    "24": "MD",
+    "25": "MA",
+    "26": "MI",
+    "27": "MN",
+    "28": "MS",
+    "29": "MO",
+    "30": "MT",
+    "31": "NE",
+    "32": "NV",
+    "33": "NH",
+    "34": "NJ",
+    "35": "NM",
+    "36": "NY",
+    "37": "NC",
+    "38": "ND",
+    "39": "OH",
+    "40": "OK",
+    "41": "OR",
+    "42": "PA",
+    "44": "RI",
+    "45": "SC",
+    "46": "SD",
+    "47": "TN",
+    "48": "TX",
+    "49": "UT",
+    "50": "VT",
+    "51": "VA",
+    "53": "WA",
+    "54": "WV",
+    "55": "WI",
+    "56": "WY",
+    "60": "AS",
+    "66": "GU",
+    "69": "MP",
+    "72": "PR",
+    "78": "VI",
+}
+STATE_ABBR_TO_FIPS: dict[str, str] = {abbr: fips for fips, abbr in STATE_FIPS_TO_ABBR.items()}
+EAVS_STATE_ABBRS: frozenset[str] = frozenset(STATE_ABBR_TO_FIPS)
+
 STATE_FULL_FIXES: dict[str, str] = {
     "AMERICAN SAOMOA": "AMERICAN SAMOA",
     "VIRGIN ISLANDS": "U.S. VIRGIN ISLANDS",
 }
 _NULL_TOKENS = frozenset({"", "nan", "none", "<na>", "0<na>", "na", "null"})
+_ASSETS_DIR = Path(__file__).parent / "assets"
+_CT_CROSSWALK_PATH = _ASSETS_DIR / "ct_town_planning_region_fips.csv"
+_HISTORICAL_OVERRIDES_PATH = _ASSETS_DIR / "historical_geo_overrides.csv"
 
-# Independent municipal election boards encoded by EAC as SS + 5-digit Census PLACE + 000
-# rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10).
-# Kansas City Election Board (2938000000) reports the Jackson County portion of Kansas City.
-PLACE_TO_COUNTY_FIPS: dict[str, str] = {
-    "1706613000": "17113",  # Bloomington City, IL -> McLean County
-    "1714000000": "17031",  # Chicago City, IL -> Cook County
-    "1718563000": "17183",  # Danville City, IL -> Vermilion County (avoids Wabash 17185 collision)
-    "1722255000": "17163",  # East St. Louis City, IL -> St. Clair County
-    "1728326000": "17095",  # Galesburg City, IL -> Knox County
-    "1765000000": "17201",  # Rockford City, IL -> Winnebago County
-    "2938000000": "29095",  # Kansas City Election Board, MO -> Jackson County
-}
-# Exact (State_Abbr, uppercase Jurisdiction_Name) -> 10-digit PLACE FIPS for the 7 surviving
-# municipal boards so legacy 5-digit FIPS inputs resolve identically to 10-digit inputs
-# (preventing e.g. Danville City IL `17185` from colliding with Wabash County IL `17185`).
-MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS: dict[tuple[str, str], str] = {
-    ("IL", "BLOOMINGTON CITY"): "1706613000",
-    ("IL", "CHICAGO CITY"): "1714000000",
-    ("IL", "DANVILLE CITY"): "1718563000",
-    ("IL", "EAST ST. LOUIS CITY"): "1722255000",
-    ("IL", "GALESBURG CITY"): "1728326000",
-    ("IL", "ROCKFORD CITY"): "1765000000",
-    ("MO", "KANSAS CITY CITY"): "2938000000",
-}
+
+def _load_municipal_board_registries() -> tuple[dict[str, str], dict[tuple[str, str], str]]:
+    """Load the 7 surviving PLACE-coded municipal boards from `historical_geo_overrides.csv`.
+
+    EAC encodes independent IL/MO municipal election boards as SS + 5-digit Census PLACE + 000
+    rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10). Reading them from
+    `historical_geo_overrides.csv` keeps one authoritative source across `eavs.fips` and
+    `eavs.geo_bridge`.
+    """
+    place_to_county: dict[str, str] = {}
+    name_to_place: dict[tuple[str, str], str] = {}
+    with _HISTORICAL_OVERRIDES_PATH.open("r", encoding="utf-8", newline="") as f:
+        for row in csv.DictReader(f):
+            cid = row["canonical_geo_id"].strip()
+            if (
+                row["geo_resolution"].strip() == "municipal_board"
+                and cid.isdigit()
+                and len(cid) == 10
+            ):
+                place_to_county[cid] = row["county_fips_2022"].strip()
+                key = (row["state_abbr"].strip().upper(), row["jurisdiction_name"].strip().upper())
+                name_to_place[key] = cid
+    return place_to_county, name_to_place
+
+
+PLACE_TO_COUNTY_FIPS, MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS = _load_municipal_board_registries()
+
 # Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
-_SYNTHETIC_COUNTY_PREFIXES = frozenset({"23099"})
-_CT_CROSSWALK_PATH = Path(__file__).parent / "assets" / "ct_town_planning_region_fips.csv"
+SYNTHETIC_COUNTY_PREFIXES: frozenset[str] = frozenset({"23099"})
+# Temporary backwards-compat alias until downstream connectors migrate in Phase B.
+_SYNTHETIC_COUNTY_PREFIXES = SYNTHETIC_COUNTY_PREFIXES
 
 # Official 72 Wisconsin county FIPS codes (Census national_county2020.txt) plus St. Croix aliases.
 WI_COUNTY_NAME_TO_FIPS: dict[str, str] = {
@@ -146,7 +216,17 @@ def load_ct_planning_region_map() -> dict[str, str]:
         return {row["legacy_cousub_fips"]: row["planning_region_fips"] for row in csv.DictReader(f)}
 
 
-def _normalize_fips_scalar(raw: object) -> str | None:
+@lru_cache(maxsize=1)
+def load_ct_town_name_map() -> dict[str, str]:
+    """Load official Census mapping from CT uppercase town name to 10-digit legacy COUSUB FIPS."""
+    with _CT_CROSSWALK_PATH.open("r", encoding="utf-8", newline="") as f:
+        return {
+            row["town_name"].strip().upper(): row["legacy_cousub_fips"].strip()
+            for row in csv.DictReader(f)
+        }
+
+
+def normalize_fips_scalar(raw: object) -> str | None:
     """Normalize a single raw EAVS FIPS value to a 2-, 5-, or 10-digit string or None."""
     if raw is None or pd.isna(raw):
         return None
@@ -163,9 +243,13 @@ def _normalize_fips_scalar(raw: object) -> str | None:
     return text
 
 
+# Temporary backwards-compat alias until downstream connectors migrate in Phase B.
+_normalize_fips_scalar = normalize_fips_scalar
+
+
 def normalize_fips_series(series: pd.Series) -> pd.Series:
     """Keep valid 2-, 5-, and 10-digit EAVS FIPS codes as nullable Arrow strings."""
-    out = [_normalize_fips_scalar(raw) for raw in series.tolist()]
+    out = [normalize_fips_scalar(raw) for raw in series.tolist()]
     return pd.Series(out, index=series.index, dtype=pd.ArrowDtype(pa.string()))
 
 
@@ -226,7 +310,7 @@ def derive_county_fips(
                 out.append(PLACE_TO_COUNTY_FIPS[code])
             elif code in ct_map:
                 out.append(ct_map[code])
-            elif code[2:5] == "000" or code[:5] in _SYNTHETIC_COUNTY_PREFIXES:
+            elif code[2:5] == "000" or code[:5] in SYNTHETIC_COUNTY_PREFIXES:
                 out.append(None)
             else:
                 out.append(code[:5])
@@ -237,7 +321,7 @@ def derive_county_fips(
                 if st_up is None
                 or code[2:5] == "000"
                 or code.startswith("000")
-                or code in _SYNTHETIC_COUNTY_PREFIXES
+                or code in SYNTHETIC_COUNTY_PREFIXES
                 else code
             )
         else:
@@ -256,7 +340,7 @@ def classify_geo_resolution(
         if state_abbr is not None and not pd.isna(state_abbr)
         else ""
     )
-    code = _normalize_fips_scalar(fips_code)
+    code = normalize_fips_scalar(fips_code)
     jname = (
         str(jurisdiction_name).strip()
         if jurisdiction_name is not None and not pd.isna(jurisdiction_name)
@@ -291,13 +375,13 @@ def classify_geo_resolution(
             return "county"
         return "unmapped"
     if code is not None and code.isdigit() and len(code) == 10:
-        if code[:5] in _SYNTHETIC_COUNTY_PREFIXES:
+        if code[:5] in SYNTHETIC_COUNTY_PREFIXES:
             return "unmapped"
         if code.endswith("00000"):
             return "county"
         return "municipality_single_county"
     if code is not None and code.isdigit() and len(code) == 5:
-        if code in _SYNTHETIC_COUNTY_PREFIXES:
+        if code in SYNTHETIC_COUNTY_PREFIXES:
             return "unmapped"
         return "county"
     return "unmapped"
@@ -372,6 +456,94 @@ def assign_eavs_row_id(df: pd.DataFrame) -> pd.Series:
         )
     ]
     return pd.Series(ids, index=df.index, dtype=pd.ArrowDtype(pa.string()))
+
+
+_WHITESPACE_RE = re.compile(r"\s+")
+_FOUR_TUPLE_COLS: tuple[str, ...] = ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
+
+
+def has_valid_eavs_row_id(df: pd.DataFrame, *, require_unique: bool = True) -> bool:
+    """Return True iff `df` has non-null, non-blank (and optionally unique) `eavs_row_id`."""
+    if "eavs_row_id" not in df.columns:
+        return False
+    series = df["eavs_row_id"]
+    if series.isna().any():
+        return False
+    stripped = series.astype("string").str.strip()
+    if (stripped == "").any():
+        return False
+    return not require_unique or bool(stripped.is_unique)
+
+
+def make_normalized_4tuple_key(df: pd.DataFrame) -> pd.Series:
+    """Build canonical key from `(Year, State_Abbr, FIPSCode, Jurisdiction_Name)`."""
+    missing = [col for col in _FOUR_TUPLE_COLS if col not in df.columns]
+    if missing:
+        raise ValueError(f"make_normalized_4tuple_key missing required column(s): {missing}")
+    if df.empty:
+        return pd.Series([], index=df.index, dtype=pd.ArrowDtype(pa.string()))
+
+    years_num = pd.to_numeric(df["Year"], errors="coerce")
+    years = [str(int(v)) if v is not None and not pd.isna(v) else "" for v in years_num.tolist()]
+    states = [
+        "" if v is None or pd.isna(v) else str(v).strip().upper() for v in df["State_Abbr"].tolist()
+    ]
+    fips_vals = [normalize_fips_scalar(v) or "" for v in df["FIPSCode"].tolist()]
+    jnames = [
+        "" if v is None or pd.isna(v) else _WHITESPACE_RE.sub(" ", str(v).strip()).upper()
+        for v in df["Jurisdiction_Name"].tolist()
+    ]
+    keys = [
+        f"{yr}\x1f{st}\x1f{code}\x1f{jn}"
+        for yr, st, code, jn in zip(years, states, fips_vals, jnames, strict=True)
+    ]
+    return pd.Series(keys, index=df.index, dtype=pd.ArrowDtype(pa.string()))
+
+
+def align_by_eavs_row_id_or_4tuple(
+    left_df: pd.DataFrame,
+    right_df: pd.DataFrame,
+    *,
+    value_cols: Sequence[str],
+    require_unique_right: bool = True,
+    allow_left_duplicates: bool = False,
+) -> pd.DataFrame:
+    """Align `value_cols` from `right_df` onto `left_df.index` via `eavs_row_id` or 4-tuple.
+
+    Uses `eavs_row_id` ONLY when `has_valid_eavs_row_id` holds on both sides (respecting
+    `allow_left_duplicates` and `require_unique_right`); otherwise falls back to
+    `make_normalized_4tuple_key`, raising `ValueError` on duplicate right keys when
+    `require_unique_right=True`.
+    """
+    cols = list(value_cols)
+    missing_vals = [c for c in cols if c not in right_df.columns]
+    if missing_vals:
+        raise ValueError(f"right_df missing requested value column(s): {missing_vals}")
+    if not cols:
+        return pd.DataFrame(index=left_df.index)
+
+    use_row_id = has_valid_eavs_row_id(
+        left_df, require_unique=not allow_left_duplicates
+    ) and has_valid_eavs_row_id(right_df, require_unique=require_unique_right)
+
+    if use_row_id:
+        left_keys = left_df["eavs_row_id"].astype("string").str.strip()
+        right_keys = right_df["eavs_row_id"].astype("string").str.strip()
+    else:
+        left_keys = make_normalized_4tuple_key(left_df)
+        right_keys = make_normalized_4tuple_key(right_df)
+        if require_unique_right and not right_keys.is_unique:
+            raise ValueError(
+                "right_df contains duplicate normalized 4-tuple keys; cannot align uniquely."
+            )
+
+    lookup = right_df.loc[:, cols].copy()
+    lookup.index = pd.Index(right_keys.tolist())
+    if not require_unique_right:
+        lookup = lookup[~lookup.index.duplicated(keep="first")]
+    aligned = lookup.reindex(left_keys.tolist())
+    aligned.index = left_df.index
+    return aligned
 
 
 def normalize_state_full(df: pd.DataFrame) -> pd.DataFrame:

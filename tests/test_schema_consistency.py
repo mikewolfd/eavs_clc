@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 import json
 from pathlib import Path
 import re
@@ -181,3 +182,29 @@ def test_eavs_and_usda_ers_manifests_have_valid_schema_and_sha256() -> None:
         key = (str(entry["measure"]), int(entry["year"]), str(entry["version"]))
         assert key not in ers_keys, f"Duplicate ERS manifest entry: {key}"
         ers_keys.add(key)
+
+
+def test_cvap_manifest_and_ct_town_crosswalk_asset_consistency() -> None:
+    cvap_manifest = json.loads((EAVS_ASSETS / "cvap_manifest.json").read_text(encoding="utf-8"))
+    vintages = cvap_manifest["vintages"]
+    v19_hashes = vintages["2019"]["sha256"]
+    assert isinstance(v19_hashes, dict) and len(v19_hashes) == 104
+    assert all(SHA256_RE.match(str(v)) for v in v19_hashes.values())
+    for vintage_key in ("2021", "2023", "2025"):
+        assert SHA256_RE.match(str(vintages[vintage_key]["sha256sum"]))
+
+    with (EAVS_ASSETS / "ct_town_planning_region_fips.csv").open(
+        "r", encoding="utf-8", newline=""
+    ) as handle:
+        reader = csv.DictReader(handle)
+        assert reader.fieldnames == ["legacy_cousub_fips", "planning_region_fips", "town_name"]
+        rows = list(reader)
+    assert len(rows) == 169
+    assert len({r["legacy_cousub_fips"] for r in rows}) == 169
+    assert len({r["town_name"] for r in rows}) == 169
+    assert all(
+        len(r["legacy_cousub_fips"]) == 10 and r["legacy_cousub_fips"].isdigit() for r in rows
+    )
+    assert all(
+        len(r["planning_region_fips"]) == 5 and r["planning_region_fips"].isdigit() for r in rows
+    )

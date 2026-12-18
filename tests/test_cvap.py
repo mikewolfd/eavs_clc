@@ -16,6 +16,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+import eavs.cvap as cvap_mod
 from eavs.cvap import (
     CVAP_MANIFEST_PATH,
     ELECTION_TO_CVAP_VINTAGE,
@@ -33,6 +34,7 @@ from eavs.cvap import (
     main as cvap_main,
 )
 from eavs.download import DEFAULT_USER_AGENT
+from eavs.io import parse_acs_b29001_dat, parse_nonneg_int
 
 
 def _sha256(payload: bytes) -> str:
@@ -139,7 +141,9 @@ def test_cvap_manifest_structure_urls_sha256_and_52_state_table() -> None:
     dc_entry = [row for row in STATE_CVAP_STATES if row[1] == "DC"][0]
     assert dc_entry == ("11", "DC", "District of Columbia", "DistrictofColumbia")
 
-    # 2019 legacy per-state config never points at UnitedStates/ or api.census.gov.
+    # 2019 legacy per-state config never points at UnitedStates/ or api.census.gov,
+    # and pins exact 64-hex SHA-256 digests for all 104 files (52 .zip + 52 .csv).
+    hex64 = re.compile(r"^[0-9a-f]{64}$")
     v19 = vintages["2019"]
     assert v19["election_year"] == 2020
     assert v19["format"] == "legacy_seq_by_state"
@@ -148,9 +152,17 @@ def test_cvap_manifest_structure_urls_sha256_and_52_state_table() -> None:
     assert "UnitedStates" not in v19["base_url"]
     assert "{dir_name}" in v19["base_url"]
     assert v19["expected_states"] == 52
+    assert isinstance(v19.get("sha256"), dict)
+    expected_2019_files = {
+        *(f"20191{abbr.lower()}0178000.zip" for _, abbr, _, _ in STATE_CVAP_STATES),
+        *(f"g20191{abbr.lower()}.csv" for _, abbr, _, _ in STATE_CVAP_STATES),
+    }
+    assert set(v19["sha256"].keys()) == expected_2019_files
+    assert len(v19["sha256"]) == 104
+    assert all(hex64.match(str(digest)) for digest in v19["sha256"].values())
+    assert not hasattr(cvap_mod, "_download_atomic_file")
 
     # 2021 / 2023 / 2025 table-based SF configs carry valid URLs and 64-hex SHA-256s.
-    hex64 = re.compile(r"^[0-9a-f]{64}$")
     for vintage_key, expected_ey in (("2021", 2022), ("2023", 2024), ("2025", 2026)):
         entry = vintages[vintage_key]
         assert entry["election_year"] == expected_ey
@@ -275,14 +287,19 @@ def test_parse_acs1_2019_state_b29001_latin1_and_error_guards(tmp_path: Path) ->
 def test_build_state_cvap_offline_mock_4_cycles_caching_and_hash_guards(tmp_path: Path) -> None:
     payloads: dict[str, bytes] = {}
 
-    # 2019 legacy per-state pairs for all 52 states.
+    # 2019 legacy per-state pairs for all 52 states (all 104 SHA-256 digests pinned).
+    sha256_2019: dict[str, str] = {}
     for idx, (fips, abbr, join_name, acs_dir) in enumerate(STATE_CVAP_STATES, start=1):
         est = 567_545 if abbr == "ND" else 200_000 * idx
         moe = 3_405 if abbr == "ND" else 2_000 + idx
         zbytes, gbytes = _make_legacy_2019_pair(fips, abbr, join_name, est=est, moe=moe)
         base = f"/acs/2019/{acs_dir}"
-        payloads[f"{base}/20191{abbr.lower()}0178000.zip"] = zbytes
-        payloads[f"{base}/g20191{abbr.lower()}.csv"] = gbytes
+        zname = f"20191{abbr.lower()}0178000.zip"
+        gname = f"g20191{abbr.lower()}.csv"
+        payloads[f"{base}/{zname}"] = zbytes
+        payloads[f"{base}/{gname}"] = gbytes
+        sha256_2019[zname] = _sha256(zbytes)
+        sha256_2019[gname] = _sha256(gbytes)
 
     # 2021, 2023, 2025 table-based SF files.
     dat_2021 = _make_table_dat(2021, overrides={"ND": (576_588, 2_518)})
@@ -303,12 +320,7 @@ def test_build_state_cvap_offline_mock_4_cycles_caching_and_hash_guards(tmp_path
                 "zip_template": "20191{st_lower}0178000.zip",
                 "geo_template": "g20191{st_lower}.csv",
                 "expected_states": 52,
-                # Exercise optional per-file sha256 delegation for ND.
-                "sha256": {
-                    "20191nd0178000.zip": _sha256(
-                        payloads["/acs/2019/NorthDakota/20191nd0178000.zip"]
-                    ),
-                },
+                "sha256": sha256_2019,
             },
             "2021": {
                 "election_year": 2022,
@@ -416,6 +428,62 @@ def test_build_state_cvap_offline_mock_4_cycles_caching_and_hash_guards(tmp_path
             transport=httpx.MockTransport(lambda _: httpx.Response(404)),
         )
     assert not list(bad_404_dir.rglob("*.tmp"))
+
+    # Hash mismatch on legacy 2019 fails closed and leaves no files or tmp behind.
+    bad_2019_dir = tmp_path / "raw_bad_2019_hash"
+    with pytest.raises(ValueError, match="Checksum mismatch"):
+        download_state_cvap_sources(
+            election_years=(2020,),
+            raw_dir=bad_2019_dir,
+            manifest_path=manifest_path,
+            transport=httpx.MockTransport(lambda _: httpx.Response(200, content=b"tampered-2019")),
+        )
+    assert not list(bad_2019_dir.rglob("*.zip"))
+    assert not list(bad_2019_dir.rglob("*.tmp"))
+
+    # Missing pinned SHA-256 on legacy 2019 fails closed (no unverified download fallback).
+    missing_hash_manifest = json.loads(json.dumps(mock_manifest))
+    del missing_hash_manifest["vintages"]["2019"]["sha256"]["20191al0178000.zip"]
+    missing_hash_path = tmp_path / "missing_2019_sha.json"
+    missing_hash_path.write_text(json.dumps(missing_hash_manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="Missing pinned sha256"):
+        download_state_cvap_sources(
+            election_years=(2020,),
+            raw_dir=tmp_path / "raw_missing_sha",
+            manifest_path=missing_hash_path,
+            transport=httpx.MockTransport(handler),
+        )
+
+
+def test_shared_io_parse_nonneg_int_and_parse_acs_b29001_dat_both_sumlevels(
+    tmp_path: Path,
+) -> None:
+    assert parse_nonneg_int("0") == 0
+    assert parse_nonneg_int(" 12345 ") == 12345
+    assert parse_nonneg_int(7) == 7
+    assert parse_nonneg_int("-5") is None
+    assert parse_nonneg_int("12.5") is None
+    assert parse_nonneg_int("NA") is None
+    assert parse_nonneg_int(None) is None
+    assert parse_nonneg_int(True) is None
+
+    dat_path = tmp_path / "mixed.dat"
+    dat_path.write_text(
+        "GEO_ID|B29001_E001|B29001_M001\n"
+        "0400000US01|3800000|12000\n"
+        "0500000US01001|42000|500\n"
+        "0500000US09110|720000|3100\n",
+        encoding="utf-8",
+    )
+    st_df = parse_acs_b29001_dat(dat_path, sumlevel="040", geoid_len=2)
+    assert st_df["geo_fips"].tolist() == ["01"]
+    assert st_df["cvap_est"].tolist() == [3_800_000]
+    assert st_df["cvap_moe"].tolist() == [12_000]
+
+    cnty_df = parse_acs_b29001_dat(dat_path, sumlevel="050", geoid_len=5, header_label="ACS 5-yr")
+    assert cnty_df["geo_fips"].tolist() == ["01001", "09110"]
+    assert cnty_df["cvap_est"].tolist() == [42_000, 720_000]
+    assert cnty_df["cvap_moe"].tolist() == [500, 3_100]
 
 
 def test_cvap_cli_flags_delegate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:

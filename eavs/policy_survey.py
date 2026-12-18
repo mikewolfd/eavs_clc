@@ -2,10 +2,14 @@
 
 Ingests `Policy_Survey_Time_Series_2008_2024.xlsx`, masks all five survey sentinels
 (`-100/-88/-77/-66/-55` plus text/stringified variants) into nullable Arrow columns with a
-sparse sentinel ledger, derives analytical policy indicators (`avr_policy_tier`,
+sparse sentinel ledger, derives analytical policy indicators (`eac_selfreported_autoreg_tier`,
 `has_voter_id`, `voter_id_policy`), and joins an audited bitemporal ERIC timeline.
 
 GUARDRAILS:
+- DO NOT treat `eac_selfreported_autoreg_tier` as statutory Automatic Voter Registration (AVR)
+  status: it reflects unverified state Policy Survey self-reports (e.g., AR/FL/SC/SD self-report
+  opt-out responses while statutory AVR states such as VT/NY report not available). Always pair
+  with external statutory AVR sources before causal or policy-classification claims.
 - DO NOT use `ineligsource_eric` as an ERIC membership indicator: it is retained verbatim
   after `-55` cleaning ONLY as raw survey telemetry (`-55` pre-2020; 7+ errors in 2024:
   false positives `AL, LA, WV, MS`, false negatives `IL, MA, NJ`). Always use
@@ -32,10 +36,12 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from eavs.clean_timeseries import PARQUET_KWARGS
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
 from eavs.download import build_http_client, download_verified_file
+from eavs.fips import EAVS_STATE_ABBRS as EAVS_STATE_ABBRS
 from eavs.fips import normalize_state_full
+from eavs.io import apply_arrow_schema, is_exact_int_array, write_parquet_atomic
+from eavs.io import federal_general_election_day as federal_general_election_day
 
 POLICY_MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "policy_survey_manifest.json"
 ERIC_TIMELINE_PATH: Path = Path(__file__).parent / "assets" / "eric_membership_timeline.csv"
@@ -63,16 +69,6 @@ _ALL_STR_SENTINELS: dict[str, int] = {
 }
 _TEXT_TO_STR_CODE: dict[str, str] = {k: str(v) for k, v in POLICY_TEXT_SENTINELS.items()}
 
-# Canonical 56 EAVS jurisdictions (50 states + DC + 5 territories).
-EAVS_STATE_ABBRS: frozenset[str] = frozenset(
-    "AK AL AR AS AZ CA CO CT DC DE FL GA GU HI IA ID IL IN KS KY LA MA MD ME MI MN MO MP "
-    "MS MT NC ND NE NH NJ NM NV NY OH OK OR PA PR RI SC SD TN TX UT VA VI VT WA WI WV WY".split()
-)
-
-POLICY_AVR_FLAG_COLUMNS: tuple[str, ...] = tuple(
-    "autoreg_optoutinter autoreg_optinout autoreg_optoutmail "
-    "autoreg_automatic autoreg_oth autoreg_notavailable".split()
-)
 POLICY_STRING_COLUMNS: tuple[str, ...] = tuple(
     "autoreg_oth_str cure_deadline maildeadline_postmark "
     "maildeadline_receipt maildeadline_com".split()
@@ -104,9 +100,6 @@ ERIC_TIMELINE_COLUMNS: tuple[str, ...] = tuple(
 ERIC_DERIVED_COLUMNS: tuple[str, ...] = tuple(
     "eric_member_election_day eric_member_intercycle eric_membership_spell eric_join_date "
     "eric_exit_announced_date eric_exit_effective_date eric_exit_operational_date".split()
-)
-_SENTINEL_LEDGER_COLUMNS: tuple[str, ...] = tuple(
-    "Year State_Abbr variable sentinel_code sentinel_label".split()
 )
 _VALID_JOIN_PRECISIONS = frozenset({"day", "month", "year"})
 _FIPS2_RE = re.compile(r"^\d{2}$")
@@ -148,18 +141,41 @@ class _EricSpell:
         )
 
 
-def _arrow_frame(
+def _rows_to_arrow_frame(
     rows: list[tuple[object, ...]],
-    columns: Sequence[str],
-    *,
-    int_cols: Sequence[str] = (),
-    bool_cols: Sequence[str] = (),
+    schema: pa.Schema,
 ) -> pd.DataFrame:
-    df = pd.DataFrame(rows, columns=list(columns))
-    for col in columns:
-        t = pa.int64() if col in int_cols else pa.bool_() if col in bool_cols else pa.string()
-        df[col] = df[col].astype(pd.ArrowDtype(t))
-    return df
+    return apply_arrow_schema(pd.DataFrame(rows, columns=list(schema.names)), schema)
+
+
+_ERIC_TIMELINE_SCHEMA: pa.Schema = pa.schema(
+    [
+        (col, pa.int64() if col == "membership_spell" else pa.string())
+        for col in ERIC_TIMELINE_COLUMNS
+    ]
+)
+_ERIC_CYCLE_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("eric_member_election_day", pa.bool_()),
+        ("eric_member_intercycle", pa.string()),
+        ("eric_membership_spell", pa.int64()),
+        ("eric_join_date", pa.string()),
+        ("eric_exit_announced_date", pa.string()),
+        ("eric_exit_effective_date", pa.string()),
+        ("eric_exit_operational_date", pa.string()),
+    ]
+)
+_SENTINEL_LEDGER_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("variable", pa.string()),
+        ("sentinel_code", pa.int64()),
+        ("sentinel_label", pa.string()),
+    ]
+)
 
 
 def _arrow_select(
@@ -203,13 +219,6 @@ def _manifest_raw_path(manifest: dict[str, object], raw_dir: Path) -> Path:
     if not filename:
         raise ValueError(f"Unable to derive filename from manifest URL {manifest['url']!r}.")
     return Path(raw_dir) / "policy_survey" / str(manifest["version"]) / filename
-
-
-def federal_general_election_day(year: int) -> date:
-    """Return Tuesday after the first Monday in November for even `year` (e.g. 2024-11-05)."""
-    if not isinstance(year, int) or isinstance(year, bool) or year % 2 != 0:
-        raise ValueError(f"Federal general election year must be an even integer, got {year!r}.")
-    return date(year, 11, 2 + (7 - date(year, 11, 1).weekday()) % 7)
 
 
 def load_eric_timeline(path: Path = ERIC_TIMELINE_PATH) -> pd.DataFrame:
@@ -271,7 +280,7 @@ def load_eric_timeline(path: Path = ERIC_TIMELINE_PATH) -> pd.DataFrame:
             if not ends or max(ends) > curr.join_dt:
                 raise ValueError(f"Overlapping ERIC spells for {st}: {prev.spell} vs {curr.spell}.")
 
-    return _arrow_frame(cleaned_rows, ERIC_TIMELINE_COLUMNS, int_cols=("membership_spell",))
+    return _rows_to_arrow_frame(cleaned_rows, _ERIC_TIMELINE_SCHEMA)
 
 
 def derive_eric_cycle_membership(
@@ -341,12 +350,7 @@ def derive_eric_cycle_membership(
             meta = rel.meta_tuple() if rel else (None, None, None, None, None)
             out_rows.append((year, st, member_ed, intercycle, *meta))
 
-    out = _arrow_frame(
-        out_rows,
-        ("Year", "State_Abbr", *ERIC_DERIVED_COLUMNS),
-        int_cols=("Year", "eric_membership_spell"),
-        bool_cols=("eric_member_election_day",),
-    )
+    out = _rows_to_arrow_frame(out_rows, _ERIC_CYCLE_SCHEMA)
     return out.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
 
 
@@ -395,10 +399,10 @@ def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
 
         valid = num_series.mask(pd.Series(is_sent, index=cleaned.index))
         non_na = valid.dropna()
-        is_int = non_na.empty or bool(np.all(np.isclose(non_na, np.round(non_na))))
-        cleaned[col] = (valid.round() if is_int else valid).astype(
-            pd.ArrowDtype(pa.int64() if is_int else pa.float64())
-        )
+        if is_exact_int_array(non_na):
+            cleaned[col] = valid.astype("Float64").astype("Int64").astype(pd.ArrowDtype(pa.int64()))
+        else:
+            cleaned[col] = valid.astype("Float64").astype(pd.ArrowDtype(pa.float64()))
 
     if unexpected_negatives:
         raise ValueError(f"Unexpected non-sentinel negative value(s): {unexpected_negatives}")
@@ -411,7 +415,7 @@ def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
             ledger_rows.append((years[idx], states[idx], col, code, POLICY_SENTINELS[code]))
         cleaned[col] = s_clean.mask(codes.notna() | (s_clean == ""))
 
-    ledger = _arrow_frame(ledger_rows, _SENTINEL_LEDGER_COLUMNS, int_cols=("Year", "sentinel_code"))
+    ledger = _rows_to_arrow_frame(ledger_rows, _SENTINEL_LEDGER_SCHEMA)
     if not ledger.empty:
         ledger = ledger.sort_values(["Year", "State_Abbr", "variable"], kind="mergesort")
         ledger = ledger.reset_index(drop=True)
@@ -419,12 +423,17 @@ def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
 
 
 def _add_derived_policy_columns(df: pd.DataFrame) -> pd.DataFrame:
-    """Attach analytical derived policy indicators onto the cleaned Policy Survey table."""
+    """Attach analytical derived policy indicators onto the cleaned Policy Survey table.
+
+    Note: `eac_selfreported_autoreg_tier` summarizes unverified state Policy Survey self-reports
+    (e.g., AR/FL/SC/SD self-report opt-out while VT/NY report not available), NOT statutory AVR
+    status.
+    """
     out = df.copy()
     eq = out.__getitem__
     optout_cols = ["autoreg_optoutinter", "autoreg_optoutmail", "autoreg_automatic", "autoreg_oth"]
     is_optout = out[optout_cols].eq(1).fillna(False).any(axis=1)
-    out["avr_policy_tier"] = _arrow_select(
+    out["eac_selfreported_autoreg_tier"] = _arrow_select(
         [is_optout, eq("autoreg_optinout") == 1, eq("autoreg_notavailable") == 1],
         ["optout_avr", "prompted_optinout_only", "none"],
         out.index,
@@ -542,11 +551,11 @@ def clean_policy_survey(
         raise ValueError("Negative values remain after Policy Survey sentinel cleaning.")
 
     if out_path is not None:
-        target = Path(out_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        df.to_parquet(target, **PARQUET_KWARGS)
-        sentinel_ledger.to_parquet(
-            target.with_name(f"{target.stem}_sentinels.parquet"), **PARQUET_KWARGS
+        target = write_parquet_atomic(df, Path(out_path), single_row_group=True)
+        write_parquet_atomic(
+            sentinel_ledger,
+            target.with_name(f"{target.stem}_sentinels.parquet"),
+            single_row_group=True,
         )
         logger.info(
             f"Saved {len(df)}x{len(df.columns)} + {len(sentinel_ledger)} sentinels: {target}"

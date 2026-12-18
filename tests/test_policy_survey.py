@@ -11,17 +11,19 @@ import re
 
 import httpx
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
+from eavs.io import federal_general_election_day as io_federal_general_election_day
+import eavs.policy_survey as policy_survey_mod
 from eavs.policy_survey import (
     EAVS_STATE_ABBRS,
     ERIC_DERIVED_COLUMNS,
     ERIC_TIMELINE_COLUMNS,
     ERIC_TIMELINE_PATH,
-    POLICY_AVR_FLAG_COLUMNS,
     POLICY_EXTRACT_COLUMNS,
     POLICY_MANIFEST_PATH,
     POLICY_SENTINELS,
@@ -36,6 +38,15 @@ from eavs.policy_survey import (
 )
 from eavs.policy_survey import (
     main as policy_survey_main,
+)
+
+_TEST_AVR_FLAG_COLUMNS: tuple[str, ...] = (
+    "autoreg_optoutinter",
+    "autoreg_optinout",
+    "autoreg_optoutmail",
+    "autoreg_automatic",
+    "autoreg_oth",
+    "autoreg_notavailable",
 )
 
 SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -56,7 +67,7 @@ def _base_policy_row(**overrides: object) -> dict[str, object]:
     for col in POLICY_EXTRACT_COLUMNS:
         if col in POLICY_STRING_COLUMNS:
             row[col] = None
-        elif col in POLICY_AVR_FLAG_COLUMNS:
+        elif col in _TEST_AVR_FLAG_COLUMNS:
             row[col] = 0
         elif col in ("cure_use", "sdr_use", "dropbox_use", "allmail_use", "idreq_use"):
             row[col] = 2
@@ -168,7 +179,7 @@ def test_clean_policy_survey_sentinels_state_full_fixes_and_derived_fields(
     tmp_path: Path,
 ) -> None:
     rows = [
-        # 2020 row: all 6 Q8_1..Q8_6 flags are -55 -> avr_policy_tier must be NA.
+        # 2020 row: all 6 Q8_1..Q8_6 flags are -55 -> eac_selfreported_autoreg_tier must be NA.
         _base_policy_row(
             Year=2020,
             STATE=" vi ",
@@ -300,17 +311,19 @@ def test_clean_policy_survey_sentinels_state_full_fixes_and_derived_fields(
 
     by_key = df.set_index(["Year", "State_Abbr"])
 
-    # Check 3-tier AVR classification + preserved raw flags.
-    assert pd.isna(by_key.loc[(2020, "VI"), "avr_policy_tier"])
+    # Check 3-tier self-reported autoreg classification + preserved raw flags (old name removed).
+    assert "avr_policy_tier" not in df.columns
+    assert not hasattr(policy_survey_mod, "POLICY_AVR_FLAG_COLUMNS")
+    assert pd.isna(by_key.loc[(2020, "VI"), "eac_selfreported_autoreg_tier"])
     assert pd.isna(by_key.loc[(2020, "VI"), "autoreg_optoutinter"])
-    assert by_key.loc[(2024, "CO"), "avr_policy_tier"] == "optout_avr"
+    assert by_key.loc[(2024, "CO"), "eac_selfreported_autoreg_tier"] == "optout_avr"
     assert int(by_key.loc[(2024, "CO"), "autoreg_optoutinter"]) == 1
     assert int(by_key.loc[(2024, "CO"), "autoreg_optinout"]) == 1
     assert int(by_key.loc[(2024, "CO"), "autoreg_optoutmail"]) == 1
-    assert by_key.loc[(2024, "NV"), "avr_policy_tier"] == "optout_avr"
+    assert by_key.loc[(2024, "NV"), "eac_selfreported_autoreg_tier"] == "optout_avr"
     assert by_key.loc[(2024, "NV"), "autoreg_oth_str"] == "Drop-box opt-out at agency."
-    assert by_key.loc[(2024, "NC"), "avr_policy_tier"] == "prompted_optinout_only"
-    assert by_key.loc[(2024, "VI"), "avr_policy_tier"] == "none"
+    assert by_key.loc[(2024, "NC"), "eac_selfreported_autoreg_tier"] == "prompted_optinout_only"
+    assert by_key.loc[(2024, "VI"), "eac_selfreported_autoreg_tier"] == "none"
 
     # Check derived policy indicators.
     assert bool(by_key.loc[(2024, "CO"), "has_ballot_curing"]) is True
@@ -469,9 +482,24 @@ def test_federal_general_election_day() -> None:
     }
     for year, expected_dt in expected.items():
         assert federal_general_election_day(year) == expected_dt
+        assert io_federal_general_election_day(year) == expected_dt
 
     with pytest.raises(ValueError, match="even integer"):
         federal_general_election_day(2023)
+
+
+def test_policy_survey_large_fractional_float_preserves_float64(tmp_path: Path) -> None:
+    raw_csv = tmp_path / "frac_policy.csv"
+    cols = ["Year", "STATE", "STATE_FULL", *POLICY_EXTRACT_COLUMNS]
+    rows = [
+        _base_policy_row(Year=2024, STATE="CO", STATE_FULL="COLORADO", dropbox_quant="100000.5"),
+        _base_policy_row(Year=2024, STATE="NV", STATE_FULL="NEVADA", dropbox_quant="-77"),
+    ]
+    pd.DataFrame(rows)[cols].to_csv(raw_csv, index=False)
+    df = clean_policy_survey(raw_path=raw_csv, out_path=None).set_index("State_Abbr")
+    assert df["dropbox_quant"].dtype == pd.ArrowDtype(pa.float64())
+    assert float(df.loc["CO", "dropbox_quant"]) == pytest.approx(100_000.5)
+    assert pd.isna(df.loc["NV", "dropbox_quant"])
 
 
 def test_eric_timeline_asset_integrity_and_cycle_derivation() -> None:
@@ -763,11 +791,11 @@ def test_live_policy_survey_v2_download_clean_and_verify(tmp_path: Path) -> None
             assert not (df[col] < 0).fillna(False).any(), f"Negative remained in {col}"
     assert set(sentinels["sentinel_code"].unique().tolist()) == set(POLICY_SENTINELS.keys())
 
-    # Exact 2024 3-tier AVR and voter ID counts, and pre-2022 NA.
+    # Exact 2024 3-tier self-reported autoreg and voter ID counts, and pre-2022 NA.
     d24 = df[df["Year"] == 2024]
-    avr_2024 = d24["avr_policy_tier"].value_counts(dropna=False).to_dict()
+    avr_2024 = d24["eac_selfreported_autoreg_tier"].value_counts(dropna=False).to_dict()
     assert avr_2024 == {"none": 24, "optout_avr": 23, "prompted_optinout_only": 9}
-    assert df[df["Year"] < 2022]["avr_policy_tier"].isna().all()
+    assert df[df["Year"] < 2022]["eac_selfreported_autoreg_tier"].isna().all()
     assert d24["voter_id_policy"].value_counts(dropna=False).to_dict() == {
         "photo_id": 26,
         "none": 17,
@@ -798,7 +826,7 @@ def test_live_policy_survey_v2_download_clean_and_verify(tmp_path: Path) -> None
         ts = pd.read_parquet(ts_path, columns=["Year", "State_Abbr"])
         ts_keys = ts[ts["Year"] >= 2008][["Year", "State_Abbr"]].drop_duplicates()
         joined = ts_keys.merge(
-            df[["Year", "State_Abbr", "avr_policy_tier", "eric_member_election_day"]],
+            df[["Year", "State_Abbr", "eac_selfreported_autoreg_tier", "eric_member_election_day"]],
             on=["Year", "State_Abbr"],
             how="left",
             indicator=True,

@@ -13,15 +13,9 @@ from eavs.fips import (
     normalize_fips_series,
     normalize_state_full,
 )
+from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
+from eavs.io import write_parquet_atomic
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
-
-PARQUET_KWARGS = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
-}
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
 
@@ -208,16 +202,21 @@ def clean_timeseries(
     target_path = (
         Path(out_path) if out_path is not None else CLEANED_DATA_DIR / "timeseries.parquet"
     )
-    target_path.parent.mkdir(parents=True, exist_ok=True)
-    df.to_parquet(target_path, **PARQUET_KWARGS)
-    missingness_df.to_parquet(
-        target_path.with_name(f"{target_path.stem}_missingness.parquet"), **PARQUET_KWARGS
+    write_parquet_atomic(df, target_path, single_row_group=True)
+    write_parquet_atomic(
+        missingness_df,
+        target_path.with_name(f"{target_path.stem}_missingness.parquet"),
+        single_row_group=True,
     )
-    sentinel_ledger_df.to_parquet(
-        target_path.with_name(f"{target_path.stem}_sentinels.parquet"), **PARQUET_KWARGS
+    write_parquet_atomic(
+        sentinel_ledger_df,
+        target_path.with_name(f"{target_path.stem}_sentinels.parquet"),
+        single_row_group=True,
     )
-    anomalies_df.to_parquet(
-        target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"), **PARQUET_KWARGS
+    write_parquet_atomic(
+        anomalies_df,
+        target_path.with_name(f"{target_path.stem}_negative_anomalies.parquet"),
+        single_row_group=True,
     )
     logger.info(f"Saved ZSTD timeseries parquet + missingness/sentinel/anomaly logs: {target_path}")
 

@@ -52,91 +52,101 @@ import pyarrow as pa
 
 from eavs.config import EXTERNAL_DATA_DIR, RAW_DATA_DIR
 from eavs.download import build_http_client, download_verified_file
+from eavs.fips import STATE_FIPS_TO_ABBR
+from eavs.io import PARQUET_KWARGS as PARQUET_KWARGS
+from eavs.io import (
+    apply_arrow_schema,
+    find_zip_member,
+    parse_acs_b29001_dat,
+    parse_nonneg_int,
+    write_parquet_atomic,
+)
 
 CVAP_MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "cvap_manifest.json"
 STATE_CVAP_RAW_DIR: Path = RAW_DATA_DIR / "census_cvap"
 STATE_CVAP_PARQUET_PATH: Path = EXTERNAL_DATA_DIR / "state_cvap_1yr.parquet"
 ELECTION_TO_CVAP_VINTAGE: dict[int, int] = {2020: 2019, 2022: 2021, 2024: 2023, 2026: 2025}
 
-PARQUET_KWARGS: dict[str, object] = {
-    "index": False,
-    "engine": "pyarrow",
-    "compression": "zstd",
-    "compression_level": 3,
-    "write_statistics": True,
+# Canonical 52-state ACS CVAP display names (50 states + DC + PR; excludes AS/GU/MP/VI).
+# Note lowercase 'o' in "DistrictofColumbia" (exact `state_join.replace(" ", "")`) on
+# www2.census.gov 2019 Apache index.
+_STATE_CVAP_JOIN_NAMES: dict[str, str] = {
+    "01": "Alabama",
+    "02": "Alaska",
+    "04": "Arizona",
+    "05": "Arkansas",
+    "06": "California",
+    "08": "Colorado",
+    "09": "Connecticut",
+    "10": "Delaware",
+    "11": "District of Columbia",
+    "12": "Florida",
+    "13": "Georgia",
+    "15": "Hawaii",
+    "16": "Idaho",
+    "17": "Illinois",
+    "18": "Indiana",
+    "19": "Iowa",
+    "20": "Kansas",
+    "21": "Kentucky",
+    "22": "Louisiana",
+    "23": "Maine",
+    "24": "Maryland",
+    "25": "Massachusetts",
+    "26": "Michigan",
+    "27": "Minnesota",
+    "28": "Mississippi",
+    "29": "Missouri",
+    "30": "Montana",
+    "31": "Nebraska",
+    "32": "Nevada",
+    "33": "New Hampshire",
+    "34": "New Jersey",
+    "35": "New Mexico",
+    "36": "New York",
+    "37": "North Carolina",
+    "38": "North Dakota",
+    "39": "Ohio",
+    "40": "Oklahoma",
+    "41": "Oregon",
+    "42": "Pennsylvania",
+    "44": "Rhode Island",
+    "45": "South Carolina",
+    "46": "South Dakota",
+    "47": "Tennessee",
+    "48": "Texas",
+    "49": "Utah",
+    "50": "Vermont",
+    "51": "Virginia",
+    "53": "Washington",
+    "54": "West Virginia",
+    "55": "Wisconsin",
+    "56": "Wyoming",
+    "72": "Puerto Rico",
 }
 
-# Verified 52-state canonical table (50 states + DC + PR; excludes AS/GU/MP/VI).
-# Note lowercase 'o' in "DistrictofColumbia" on www2.census.gov 2019 Apache index.
 # Tuple format: (state_fips, State_Abbr, state_join, acs_2019_dir)
-STATE_CVAP_STATES: tuple[tuple[str, str, str, str], ...] = (
-    ("01", "AL", "Alabama", "Alabama"),
-    ("02", "AK", "Alaska", "Alaska"),
-    ("04", "AZ", "Arizona", "Arizona"),
-    ("05", "AR", "Arkansas", "Arkansas"),
-    ("06", "CA", "California", "California"),
-    ("08", "CO", "Colorado", "Colorado"),
-    ("09", "CT", "Connecticut", "Connecticut"),
-    ("10", "DE", "Delaware", "Delaware"),
-    ("11", "DC", "District of Columbia", "DistrictofColumbia"),
-    ("12", "FL", "Florida", "Florida"),
-    ("13", "GA", "Georgia", "Georgia"),
-    ("15", "HI", "Hawaii", "Hawaii"),
-    ("16", "ID", "Idaho", "Idaho"),
-    ("17", "IL", "Illinois", "Illinois"),
-    ("18", "IN", "Indiana", "Indiana"),
-    ("19", "IA", "Iowa", "Iowa"),
-    ("20", "KS", "Kansas", "Kansas"),
-    ("21", "KY", "Kentucky", "Kentucky"),
-    ("22", "LA", "Louisiana", "Louisiana"),
-    ("23", "ME", "Maine", "Maine"),
-    ("24", "MD", "Maryland", "Maryland"),
-    ("25", "MA", "Massachusetts", "Massachusetts"),
-    ("26", "MI", "Michigan", "Michigan"),
-    ("27", "MN", "Minnesota", "Minnesota"),
-    ("28", "MS", "Mississippi", "Mississippi"),
-    ("29", "MO", "Missouri", "Missouri"),
-    ("30", "MT", "Montana", "Montana"),
-    ("31", "NE", "Nebraska", "Nebraska"),
-    ("32", "NV", "Nevada", "Nevada"),
-    ("33", "NH", "New Hampshire", "NewHampshire"),
-    ("34", "NJ", "New Jersey", "NewJersey"),
-    ("35", "NM", "New Mexico", "NewMexico"),
-    ("36", "NY", "New York", "NewYork"),
-    ("37", "NC", "North Carolina", "NorthCarolina"),
-    ("38", "ND", "North Dakota", "NorthDakota"),
-    ("39", "OH", "Ohio", "Ohio"),
-    ("40", "OK", "Oklahoma", "Oklahoma"),
-    ("41", "OR", "Oregon", "Oregon"),
-    ("42", "PA", "Pennsylvania", "Pennsylvania"),
-    ("44", "RI", "Rhode Island", "RhodeIsland"),
-    ("45", "SC", "South Carolina", "SouthCarolina"),
-    ("46", "SD", "South Dakota", "SouthDakota"),
-    ("47", "TN", "Tennessee", "Tennessee"),
-    ("48", "TX", "Texas", "Texas"),
-    ("49", "UT", "Utah", "Utah"),
-    ("50", "VT", "Vermont", "Vermont"),
-    ("51", "VA", "Virginia", "Virginia"),
-    ("53", "WA", "Washington", "Washington"),
-    ("54", "WV", "West Virginia", "WestVirginia"),
-    ("55", "WI", "Wisconsin", "Wisconsin"),
-    ("56", "WY", "Wyoming", "Wyoming"),
-    ("72", "PR", "Puerto Rico", "PuertoRico"),
+STATE_CVAP_STATES: tuple[tuple[str, str, str, str], ...] = tuple(
+    (fips, STATE_FIPS_TO_ABBR[fips], state_join, state_join.replace(" ", ""))
+    for fips, state_join in _STATE_CVAP_JOIN_NAMES.items()
 )
 
 STATE_FIPS_TO_META: dict[str, tuple[str, str]] = {
     fips: (abbr, state_join) for fips, abbr, state_join, _ in STATE_CVAP_STATES
 }
 
-_SCHEMA_COLUMNS: tuple[tuple[str, pa.DataType], ...] = (
-    ("Year", pa.int64()),
-    ("State_Abbr", pa.string()),
-    ("state_join", pa.string()),
-    ("cvap_est", pa.int64()),
-    ("cvap_moe", pa.int64()),
-    ("cvap_vintage", pa.int64()),
-    ("race_schema_vintage", pa.string()),
+_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("state_join", pa.string()),
+        ("cvap_est", pa.int64()),
+        ("cvap_moe", pa.int64()),
+        ("cvap_vintage", pa.int64()),
+        ("race_schema_vintage", pa.string()),
+    ]
 )
+_SCHEMA_COLS: tuple[str, ...] = tuple(_SCHEMA.names)
 
 
 def race_schema_vintage_for_acs_year(acs_year: int) -> str:
@@ -155,48 +165,17 @@ def load_cvap_manifest(manifest_path: Path = CVAP_MANIFEST_PATH) -> dict:
     return data
 
 
-def _parse_nonneg_int(raw_value: str, *, field_name: str, context: str) -> int:
-    text = raw_value.strip()
-    if not text:
-        raise ValueError(f"Missing integer for {field_name} in {context}.")
-    try:
-        value = int(text)
-    except ValueError as exc:
-        raise ValueError(f"Non-integer value {raw_value!r} for {field_name} in {context}.") from exc
-    if value < 0:
-        raise ValueError(f"Negative value {value} for {field_name} in {context}.")
-    return value
-
-
 def _to_canonical_cvap_df(records: Sequence[dict[str, object]]) -> pd.DataFrame:
     if not records:
-        return pd.DataFrame(
-            {col: pd.Series([], dtype=pd.ArrowDtype(pa_type)) for col, pa_type in _SCHEMA_COLUMNS}
-        )
-    df = pd.DataFrame(records)
-    for col, pa_type in _SCHEMA_COLUMNS:
-        if col not in df.columns:
+        return apply_arrow_schema(pd.DataFrame(), _SCHEMA)
+    raw = pd.DataFrame(records)
+    for col in _SCHEMA_COLS:
+        if col not in raw.columns:
             raise ValueError(f"Missing required CVAP output column: {col!r}")
-        if pa.types.is_integer(pa_type):
-            if df[col].isna().any():
-                raise ValueError(f"Null value in non-nullable CVAP column {col!r}.")
-            df[col] = pd.Series(
-                [int(v) for v in df[col]],
-                index=df.index,
-                dtype=pd.ArrowDtype(pa_type),
-            )
-        else:
-            if df[col].isna().any():
-                raise ValueError(f"Null value in non-nullable CVAP column {col!r}.")
-            df[col] = pd.Series(
-                [str(v) for v in df[col]],
-                index=df.index,
-                dtype=pd.ArrowDtype(pa_type),
-            )
-    ordered = df[[col for col, _ in _SCHEMA_COLUMNS]].sort_values(
-        ["Year", "State_Abbr"], kind="mergesort"
-    )
-    ordered = ordered.reset_index(drop=True)
+        if raw[col].isna().any():
+            raise ValueError(f"Null value in non-nullable CVAP column {col!r}.")
+    df = apply_arrow_schema(raw, _SCHEMA)
+    ordered = df.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
     if ordered.duplicated(subset=["Year", "State_Abbr"]).any():
         dups = ordered[ordered.duplicated(subset=["Year", "State_Abbr"], keep=False)][
             ["Year", "State_Abbr"]
@@ -218,75 +197,34 @@ def parse_acs1_table_b29001(
     resolved_election_year = vintage + 1 if election_year is None else int(election_year)
     race_vintage = race_schema_vintage_for_acs_year(vintage)
 
+    parsed = parse_acs_b29001_dat(source_path, sumlevel="040", geoid_len=2, header_label="ACS")
     records: list[dict[str, object]] = []
-    seen_fips: set[str] = set()
-
-    with source_path.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.reader(handle, delimiter="|")
-        header = next(reader, None)
-        if header is None or len(header) < 3:
-            raise ValueError(f"Empty or truncated header in {source_path}.")
-        if (header[0], header[1], header[2]) != ("GEO_ID", "B29001_E001", "B29001_M001"):
+    for row in parsed.itertuples(index=False):
+        state_fips = str(row.geo_fips)
+        meta = STATE_FIPS_TO_META.get(state_fips)
+        if meta is None:
             raise ValueError(
-                f"Unexpected ACS B29001 header in {source_path}: "
-                f"got {header[:3]!r}, expected ['GEO_ID', 'B29001_E001', 'B29001_M001']."
+                f"Unknown state FIPS {state_fips!r} (GEO_ID=0400000US{state_fips}) "
+                f"in {source_path}."
             )
-
-        for line_no, row in enumerate(reader, start=2):
-            if not row:
-                continue
-            geo_id = row[0].strip()
-            if not geo_id.startswith("0400000US"):
-                continue
-            if len(row) < 3:
-                raise ValueError(f"Truncated state row at line {line_no} of {source_path}.")
-            if len(geo_id) != 11:
-                raise ValueError(
-                    f"Malformed state GEO_ID {geo_id!r} at line {line_no} of {source_path}."
-                )
-            state_fips = geo_id[-2:]
-            meta = STATE_FIPS_TO_META.get(state_fips)
-            if meta is None:
-                raise ValueError(
-                    f"Unknown state FIPS {state_fips!r} (GEO_ID={geo_id!r}) in {source_path}."
-                )
-            if state_fips in seen_fips:
-                raise ValueError(
-                    f"Duplicate state FIPS {state_fips!r} (GEO_ID={geo_id!r}) in {source_path}."
-                )
-            seen_fips.add(state_fips)
-
-            state_abbr, state_join = meta
-            ctx = f"{source_path}:{line_no} ({state_abbr})"
-            cvap_est = _parse_nonneg_int(row[1], field_name="B29001_E001", context=ctx)
-            cvap_moe = _parse_nonneg_int(row[2], field_name="B29001_M001", context=ctx)
-            records.append(
-                {
-                    "Year": resolved_election_year,
-                    "State_Abbr": state_abbr,
-                    "state_join": state_join,
-                    "cvap_est": cvap_est,
-                    "cvap_moe": cvap_moe,
-                    "cvap_vintage": vintage,
-                    "race_schema_vintage": race_vintage,
-                }
-            )
+        state_abbr, state_join = meta
+        records.append(
+            {
+                "Year": resolved_election_year,
+                "State_Abbr": state_abbr,
+                "state_join": state_join,
+                "cvap_est": int(row.cvap_est),
+                "cvap_moe": int(row.cvap_moe),
+                "cvap_vintage": vintage,
+                "race_schema_vintage": race_vintage,
+            }
+        )
 
     if expected_states is not None and len(records) != expected_states:
         raise ValueError(
             f"Expected {expected_states} state rows in {source_path}, found {len(records)}."
         )
     return _to_canonical_cvap_df(records)
-
-
-def _find_zip_member(zf: zipfile.ZipFile, expected_basename: str) -> str:
-    target = expected_basename.lower()
-    matches = [name for name in zf.namelist() if Path(name).name.lower() == target]
-    if len(matches) != 1:
-        raise ValueError(
-            f"Expected exactly 1 zip member matching {expected_basename!r}, found {matches!r}."
-        )
-    return matches[0]
 
 
 def _extract_legacy_seq_value(
@@ -301,9 +239,7 @@ def _extract_legacy_seq_value(
     with zf.open(member_name, "r") as raw_stream:
         text_stream = io.TextIOWrapper(raw_stream, encoding="latin-1", newline="")
         for row in csv.reader(text_stream):
-            if not row:
-                continue
-            if len(row) < 7:
+            if not row or len(row) < 7:
                 continue
             if row[5].strip() == logrecno:
                 matched.append(row)
@@ -312,9 +248,11 @@ def _extract_legacy_seq_value(
             f"Expected exactly 1 row for LOGRECNO={logrecno!r} in {member_name} ({context}), "
             f"found {len(matched)}."
         )
-    return _parse_nonneg_int(
+    parsed = parse_nonneg_int(
         matched[0][6], field_name=field_name, context=f"{context}:{member_name}"
     )
+    assert parsed is not None
+    return parsed
 
 
 def parse_acs1_2019_state_b29001(
@@ -368,8 +306,12 @@ def parse_acs1_2019_state_b29001(
     st_lower = state_abbr.lower()
 
     with zipfile.ZipFile(zpath, "r") as zf:
-        e_member = _find_zip_member(zf, f"e20191{st_lower}0178000.txt")
-        m_member = _find_zip_member(zf, f"m20191{st_lower}0178000.txt")
+        e_member = find_zip_member(
+            zf, basename=f"e20191{st_lower}0178000.txt", description=str(zpath)
+        )
+        m_member = find_zip_member(
+            zf, basename=f"m20191{st_lower}0178000.txt", description=str(zpath)
+        )
         cvap_est = _extract_legacy_seq_value(
             zf, e_member, logrecno, field_name="B29001_001E", context=str(zpath)
         )
@@ -386,34 +328,6 @@ def parse_acs1_2019_state_b29001(
         "cvap_vintage": 2019,
         "race_schema_vintage": race_schema_vintage_for_acs_year(2019),
     }
-
-
-def _download_atomic_file(
-    url: str,
-    dest: Path,
-    *,
-    client: httpx.Client,
-    label: str = "",
-) -> Path:
-    """Download `url` to `dest` via a `.tmp` file with fail-closed cleanup; reuse if present."""
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and dest.stat().st_size > 0:
-        return dest
-
-    tmp_path = dest.with_suffix(f"{dest.suffix}.tmp")
-    context = f" ({label})" if label else ""
-    logger.debug(f"Downloading {url}{context} to {dest}.")
-    try:
-        with client.stream("GET", url) as resp:
-            resp.raise_for_status()
-            with tmp_path.open("wb") as out_f:
-                for chunk in resp.iter_bytes():
-                    out_f.write(chunk)
-        tmp_path.replace(dest)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
-    return dest
 
 
 def _manifest_entry_for_election_year(manifest: dict, election_year: int) -> tuple[int, dict]:
@@ -466,7 +380,9 @@ def download_state_cvap_sources(
                 geo_tpl = str(entry["geo_template"])
                 file_hashes = entry.get("sha256")
                 if not isinstance(file_hashes, dict):
-                    file_hashes = {}
+                    raise ValueError(
+                        f"CVAP manifest vintage {cvap_vintage} missing required 'sha256' mapping."
+                    )
 
                 state_pairs: list[tuple[str, Path, Path]] = []
                 logger.info(
@@ -484,21 +400,18 @@ def download_state_cvap_sources(
                     for fname, dest in ((zip_name, zip_dest), (geo_name, geo_dest)):
                         url = f"{dir_base}{fname}"
                         pinned_sha = file_hashes.get(fname)
-                        if pinned_sha:
-                            download_verified_file(
-                                url,
-                                dest,
-                                str(pinned_sha),
-                                client=client,
-                                label=f"ACS {cvap_vintage} {state_abbr} {fname}",
+                        if not isinstance(pinned_sha, str) or not pinned_sha.strip():
+                            raise ValueError(
+                                f"Missing pinned sha256 in CVAP manifest for ACS {cvap_vintage} "
+                                f"file {fname!r}."
                             )
-                        else:
-                            _download_atomic_file(
-                                url,
-                                dest,
-                                client=client,
-                                label=f"ACS {cvap_vintage} {state_abbr} {fname}",
-                            )
+                        download_verified_file(
+                            url,
+                            dest,
+                            pinned_sha,
+                            client=client,
+                            label=f"ACS {cvap_vintage} {state_abbr} {fname}",
+                        )
                     state_pairs.append((state_fips, zip_dest, geo_dest))
                 results[ey] = state_pairs
             else:
@@ -564,15 +477,7 @@ def build_state_cvap(
         out_df = _to_canonical_cvap_df([])
 
     if out_path is not None:
-        target = Path(out_path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = target.with_suffix(f"{target.suffix}.tmp")
-        try:
-            out_df.to_parquet(tmp_path, **PARQUET_KWARGS)
-            tmp_path.replace(target)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
+        target = write_parquet_atomic(out_df, Path(out_path), single_row_group=True)
         logger.success(f"Saved {len(out_df)} state-year CVAP rows to {target}.")
 
     return out_df
@@ -582,7 +487,7 @@ def load_state_cvap(path: Path = STATE_CVAP_PARQUET_PATH) -> pd.DataFrame:
     """Load validated year-matched state CVAP Parquet with canonical Arrow dtypes."""
     target = Path(path)
     df = pd.read_parquet(target, engine="pyarrow", dtype_backend="pyarrow")
-    expected_cols = [col for col, _ in _SCHEMA_COLUMNS]
+    expected_cols = list(_SCHEMA_COLS)
     missing = [col for col in expected_cols if col not in df.columns]
     if missing:
         raise ValueError(f"State CVAP Parquet {target} is missing required columns: {missing}")

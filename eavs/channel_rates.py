@@ -8,7 +8,8 @@ Builds two validated, sorted Tableau-ready long tables from EAVS timeseries data
 - tableau_mail_reasons: pairwise-matched decomposed mail rejection shares (`mail_rej_* / mail_ret`
   and paired `Reason_Share_Numerator / Total_Mail_Rejected_Matched`) across all 18 EAC reason items
   grouped into 8 analytical families with true EAC active-year `-66` guards and aligned prior-cycle
-  VBM share (`mail_ret / (turnout_tot + mail_rej_tot.fillna(0))`, matched on `Year - 2`).
+  VBM share (`mail_ret / (turnout_tot + mail_rej_tot.fillna(0))`, matched on the adjacent biennial
+  cycle `Year - 2`, e.g. presidential 2024 vs. midterm 2022, NOT same-election-type `Year - 4`).
 """
 
 from __future__ import annotations
@@ -21,6 +22,7 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage, sentinel_series_for_column
+from eavs.io import nonneg_float, safe_rate
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (
@@ -135,8 +137,7 @@ def clean_nonneg(df: pd.DataFrame, col: str) -> pd.Series:
     """Return nullable Float64 Series masking negative EAC sentinels/anomalies to `pd.NA`."""
     if col not in df.columns:
         return pd.Series(pd.NA, index=df.index, dtype="Float64")
-    s = pd.to_numeric(df[col], errors="coerce").astype("Float64")
-    return s.where(s >= 0)
+    return nonneg_float(df[col])
 
 
 def extract_value(df: pd.DataFrame, source: str | tuple[str, ...]) -> pd.Series:
@@ -186,19 +187,31 @@ def _is_not_covered(
     return nc
 
 
-def _compute_rate_columns(
+def compute_pairwise_rate_columns(
     sub: pd.DataFrame,
     denom_raw: pd.Series,
     numer_raw: pd.Series,
-    not_covered: pd.Series,
-    min_coverage_share: float,
     *,
+    min_coverage_share: float = MIN_COVERAGE_SHARE,
+    coverage_weight: pd.Series | None = None,
+    not_covered: pd.Series | None = None,
     zero_denom_kind: str | None = None,
     verified_zero_denom: pd.Series | None = None,
+    binomial: bool = True,
+    zero_reconciled: pd.Series | None = None,
+    include_not_covered_flag: bool = True,
+    include_zero_reconciled: bool = False,
+    include_verified_zero: bool = False,
 ) -> dict[str, pd.Series]:
-    nc = not_covered.fillna(False).astype("bool")
+    """Assemble pairwise-matched Numerator/Denominator, dual coverage, flags, and Wilson 95% CIs."""
+    nc = (
+        not_covered.fillna(False).astype("bool")
+        if not_covered is not None
+        else pd.Series(False, index=sub.index, dtype="bool")
+    )
     denom = denom_raw.mask(nc, pd.NA)
     numer = numer_raw.mask(nc, pd.NA)
+    cov_w = denom if coverage_weight is None else coverage_weight.mask(nc, pd.NA)
     den_f = pd.to_numeric(denom, errors="coerce").astype("float64")
     num_f = pd.to_numeric(numer, errors="coerce").astype("float64")
     vzd = (
@@ -211,51 +224,75 @@ def _compute_rate_columns(
         sub,
         numer,
         denom,
-        coverage_weight=denom,
+        coverage_weight=cov_w,
         zero_denom_kind=zero_denom_kind,
         verified_zero_denom=vzd,
         min_coverage_share=min_coverage_share,
     )
     both = (mc.both_ok & ~nc).astype("bool")
-    ci_low, ci_high = wilson_ci_95(
-        num_f, den_f, both & (den_f > 0.0) & (num_f >= 0.0) & (num_f <= den_f)
+    ci_valid = (
+        both & (den_f > 0.0) & (num_f >= 0.0) & (num_f <= den_f)
+        if binomial
+        else pd.Series(False, index=sub.index, dtype="bool")
     )
-    return {
+    ci_low, ci_high = wilson_ci_95(num_f, den_f, ci_valid)
+
+    cols: dict[str, pd.Series] = {
         "Denominator": denom.where(both).astype("Float64"),
         "Numerator": numer.where(both).astype("Float64"),
         "State_Coverage_Share": mc.row_coverage_share.mask(nc, np.nan).astype("Float64"),
         "Meets_Coverage_Threshold": (mc.row_meets_coverage_threshold & ~nc).astype("boolean"),
-        "Item_Not_Covered_Flag": nc.astype("boolean"),
-        "Small_Denominator_Flag": (both & (den_f < SMALL_DENOM_THRESHOLD)).astype("boolean"),
-        "High_Variance_Flag": (
-            both & (den_f >= SMALL_DENOM_THRESHOLD) & (den_f < HIGH_VARIANCE_THRESHOLD)
-        ).astype("boolean"),
-        "Rate_Anomaly_Flag": ((mc.zero_denom_anomaly | (both & (num_f > den_f))) & ~nc).astype(
-            "boolean"
-        ),
-        "Rate_CI_Low": ci_low,
-        "Rate_CI_High": ci_high,
     }
+    if include_not_covered_flag:
+        cols["Item_Not_Covered_Flag"] = nc.astype("boolean")
+    cols["Small_Denominator_Flag"] = (both & (den_f < SMALL_DENOM_THRESHOLD)).astype("boolean")
+    cols["High_Variance_Flag"] = (
+        both & (den_f >= SMALL_DENOM_THRESHOLD) & (den_f < HIGH_VARIANCE_THRESHOLD)
+    ).astype("boolean")
+    cols["Rate_Anomaly_Flag"] = ((mc.zero_denom_anomaly | (both & (num_f > den_f))) & ~nc).astype(
+        "boolean"
+    )
+    if include_verified_zero:
+        cols["Verified_Zero_Denom"] = (mc.verified_zero & ~nc).astype("boolean")
+    if include_zero_reconciled:
+        is_zero_rec = (
+            both & zero_reconciled.reindex(sub.index).fillna(False).astype("bool")
+            if zero_reconciled is not None
+            else pd.Series(False, index=sub.index, dtype="bool")
+        )
+        cols["Is_Zero_Reconciled"] = is_zero_rec.astype("boolean")
+    cols["Rate_CI_Low"] = ci_low
+    cols["Rate_CI_High"] = ci_high
+    return cols
 
 
 def compute_prior_cycle_vbm_share(
     ts: pd.DataFrame, *, min_coverage_share: float = MIN_COVERAGE_SHARE
 ) -> pd.DataFrame:
-    """Compute aligned jurisdiction/state VBM share (`C1b / (F1a + C9a)`) and `Year - 2` prior."""
-    mail_ret = clean_nonneg(ts, "mail_ret").to_numpy(dtype="float64", na_value=np.nan)
-    turnout = clean_nonneg(ts, "turnout_tot").to_numpy(dtype="float64", na_value=np.nan)
-    mail_rej = clean_nonneg(ts, "mail_rej_tot").to_numpy(dtype="float64", na_value=np.nan)
+    """Compute aligned jurisdiction/state VBM share (`C1b / (F1a + C9a)`) and `Year - 2` prior.
+
+    Note
+    ----
+    ``Prior_Cycle_VBM_Share`` (and ``State_Prior_Cycle_VBM_Share`` / ``VBM_Expansion_Delta``)
+    compares each election against the **adjacent biennial federal cycle (``Year - 2``)** —
+    e.g., presidential 2024 vs. midterm 2022, or midterm 2022 vs. presidential 2020 — NOT
+    same-election-type (``Year - 4``). Interpret cross-cycle deltas with presidential vs. midterm
+    composition shifts in mind.
+    """
+    mail_ret_s = clean_nonneg(ts, "mail_ret")
+    turnout_s = clean_nonneg(ts, "turnout_tot")
+    mail_rej_s = clean_nonneg(ts, "mail_rej_tot")
+    mail_ret = mail_ret_s.to_numpy(dtype="float64", na_value=np.nan)
+    turnout = turnout_s.to_numpy(dtype="float64", na_value=np.nan)
+    mail_rej = mail_rej_s.to_numpy(dtype="float64", na_value=np.nan)
     # Align C1b (returned incl. rejected) with F1a (counted) + C9a (rejected mail) so all-mail
     # states (OR/WA/CO/CA/HI) stay in [0, 1] while 10x upstream data-entry anomalies mask to NA.
     vbm_denom = turnout + np.where(np.isfinite(mail_rej), mail_rej, 0.0)
     valid_j = (
         np.isfinite(mail_ret) & np.isfinite(vbm_denom) & (vbm_denom > 0.0) & (mail_ret <= vbm_denom)
     )
-    vbm_share = pd.Series(
-        np.where(valid_j, mail_ret / np.where(valid_j, vbm_denom, 1.0), np.nan),
-        index=ts.index,
-        dtype="Float64",
-    )
+    vbm_denom_s = pd.Series(vbm_denom, index=ts.index, dtype="Float64")
+    vbm_share = safe_rate(mail_ret_s.where(valid_j), vbm_denom_s.where(valid_j))
 
     year_int = pd.to_numeric(ts["Year"], errors="coerce").astype("Int64")
     if "canonical_geo_id" in ts.columns:
@@ -301,13 +338,11 @@ def compute_prior_cycle_vbm_share(
         .groupby(["_st", "_y"], as_index=False)[["_m", "_d", "_t_tot", "_t_cov"]]
         .sum(min_count=1)
     )
-    st_cov_ok = (st_agg["_t_tot"] > 0.0) & (
-        (st_agg["_t_cov"].fillna(0.0) / st_agg["_t_tot"].where(st_agg["_t_tot"] > 0.0, 1.0))
-        >= min_coverage_share
-    )
-    st_ok = st_cov_ok & st_agg["_m"].notna() & st_agg["_d"].notna() & (st_agg["_d"] > 0.0)
+    st_cov = safe_rate(st_agg["_t_cov"].fillna(0.0), st_agg["_t_tot"])
+    st_cov_ok = (st_cov >= min_coverage_share).fillna(False)
+    st_rate = safe_rate(st_agg["_m"], st_agg["_d"]).where(st_cov_ok, pd.NA)
     st_cur = st_agg[["_st", "_y"]].assign(
-        _st_vbm=np.where(st_ok, st_agg["_m"] / st_agg["_d"].where(st_ok, 1.0), np.nan)
+        _st_vbm=st_rate.to_numpy(dtype="float64", na_value=np.nan)
     )
     st_prior = st_cur.dropna(subset=["_st_vbm", "_y"]).assign(_y=lambda d: d["_y"] + 2)
 
@@ -357,13 +392,14 @@ def build_channel_rates_table(
             ids.assign(
                 Channel=label,
                 Channel_Stem=stem,
-                **_compute_rate_columns(
+                **compute_pairwise_rate_columns(
                     sub,
                     denom_raw,
                     numer_raw,
-                    _is_not_covered(year_num, min_y),
-                    min_coverage_share,
+                    not_covered=_is_not_covered(year_num, min_y),
+                    min_coverage_share=min_coverage_share,
                     verified_zero_denom=vzd,
+                    include_verified_zero=True,
                 ),
             )
         )
@@ -383,7 +419,11 @@ def build_mail_reasons_table(
     years: Sequence[int] = DEFAULT_YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
-    """Build decomposed mail rejection reason shares (18 reasons) with prior-cycle VBM share."""
+    """Build decomposed mail rejection reason shares (18 reasons) with prior-cycle VBM share.
+
+    ``Prior_Cycle_VBM_Share`` uses the adjacent biennial cycle (``Year - 2``, e.g., 2024 vs.
+    2022), not same-election-type (``Year - 4``).
+    """
     year_mask = ts["Year"].isin(list(years)).to_numpy(dtype="bool")
     if not year_mask.any():
         raise ValueError(f"No timeseries rows found for years={list(years)}")
@@ -402,8 +442,13 @@ def build_mail_reasons_table(
     frames: list[pd.DataFrame] = []
     for label, src, group, min_y, max_y, inactive_years in MAIL_REASON_SPECS:
         nc = _is_not_covered(year_num, min_y, max_y, inactive_years)
-        cols = _compute_rate_columns(
-            sub, mail_ret, extract_value(sub, src), nc, min_coverage_share, zero_denom_kind="mail"
+        cols = compute_pairwise_rate_columns(
+            sub,
+            mail_ret,
+            extract_value(sub, src),
+            not_covered=nc,
+            min_coverage_share=min_coverage_share,
+            zero_denom_kind="mail",
         )
         # Pairwise-matched Share of Rejections pair (excludes 0/NA mail_rej_tot).
         share_ok = (cols["Numerator"].notna() & mail_rej_tot.notna() & (mail_rej_tot > 0)).fillna(
@@ -489,10 +534,15 @@ def validate_rate_table(
                 if c in df.columns
             ]
             false_cols = [
-                "Meets_Coverage_Threshold",
-                "Small_Denominator_Flag",
-                "High_Variance_Flag",
-                "Rate_Anomaly_Flag",
+                c
+                for c in (
+                    "Meets_Coverage_Threshold",
+                    "Small_Denominator_Flag",
+                    "High_Variance_Flag",
+                    "Rate_Anomaly_Flag",
+                    "Verified_Zero_Denom",
+                )
+                if c in df.columns
             ]
             if (
                 df.loc[nc, null_cols].notna().any().any()

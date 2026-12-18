@@ -10,16 +10,21 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
+from eavs.channel_rates import REGISTRATION_CHANNEL_SPECS
 from eavs.fips import assign_eavs_row_id
 from eavs.modules import (
+    CONFRSN_SPECS,
     LIST_MAINTENANCE_METHODOLOGY_NOTE,
     UOCAVA_QUARANTINE_REASON,
     UPSTREAM_ERRATA_COLUMNS,
     UPSTREAM_ERRATA_PATH,
+    build_all_modules,
     build_jurisdiction_transparency_scorecard,
     build_state_transparency_scorecard,
+    collect_manifest_files,
     compute_confirmation_notice_metrics,
     compute_dropbox_metrics,
     compute_equipment_and_pollworker_metrics,
@@ -31,7 +36,13 @@ from eavs.modules import (
     load_upstream_errata,
     write_build_manifest,
 )
-from eavs.sentinels import CORE_RATE_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
+from eavs.modules import main as modules_main
+from eavs.sentinels import (
+    CORE_RATE_COLUMNS,
+    SENTINEL_LEDGER_COLUMNS,
+    clean_sentinels_and_summarize,
+    extract_sentinel_ledger,
+)
 
 
 def _uocava_row(
@@ -484,31 +495,113 @@ def test_dropbox_metrics_cycle_guard_and_density() -> None:
     assert tx24["dropboxes_per_100k_registered_not_applicable_share"] == pytest.approx(1.0)
 
 
-def test_every_sentinel_queried_column_in_modules_is_in_core_rate_columns() -> None:
-    """P0-2 invariant: every column queried via sentinel helpers is extracted in ledger."""
-    src_path = Path(__file__).resolve().parents[1] / "eavs" / "modules.py"
-    tree = ast.parse(src_path.read_text(encoding="utf-8"))
-    queried: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
-            if (
-                node.func.id in {"_col_sentinel", "sentinel_series_for_column"}
-                and len(node.args) >= 2
-            ):
-                arg = node.args[1]
-                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
-                    queried.add(arg.value)
-        elif isinstance(node, ast.Assign):
-            for target in node.targets:
-                if isinstance(target, ast.Name) and target.id == "sent_cols":
-                    if isinstance(node.value, (ast.Tuple, ast.List)):
-                        for elt in node.value.elts:
-                            if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                                queried.add(elt.value)
-    assert queried, "Expected to discover sentinel-queried columns in eavs/modules.py"
-    missing = sorted(queried - set(CORE_RATE_COLUMNS))
+def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -> None:
+    """Every sentinel_series_for_column target across analytics modules is in ledger columns."""
+    eavs_dir = Path(__file__).resolve().parents[1] / "eavs"
+    target_files = ("aggregate.py", "channel_rates.py", "export_tableau.py", "modules.py")
+    queried_by_file: dict[str, set[str]] = {}
+    unresolved: list[str] = []
+
+    def _str_literals(node: ast.AST) -> set[str]:
+        if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+            out: set[str] = set()
+            for elt in node.elts:
+                if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
+                    out.add(elt.value)
+            return out
+        return set()
+
+    for fname in target_files:
+        tree = ast.parse((eavs_dir / fname).read_text(encoding="utf-8"))
+        # Build parent pointers and local tuple-literal bindings.
+        parents: dict[ast.AST, ast.AST] = {}
+        tuple_vars: dict[str, set[str]] = {}
+        for parent in ast.walk(tree):
+            for child in ast.iter_child_nodes(parent):
+                parents[child] = parent
+            if isinstance(parent, ast.Assign):
+                lits = _str_literals(parent.value)
+                if lits:
+                    for tgt in parent.targets:
+                        if isinstance(tgt, ast.Name):
+                            tuple_vars[tgt.id] = lits
+
+        found: set[str] = set()
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            if node.func.id not in {"_col_sentinel", "sentinel_series_for_column"}:
+                continue
+            if len(node.args) < 2:
+                unresolved.append(f"{fname}:{node.lineno} missing column arg")
+                continue
+
+            arg = node.args[1]
+            # 1. Direct string literal column name.
+            if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                found.add(arg.value)
+                continue
+
+            # 2. Helper forwarding `col` (`_col_sentinel` -> `sentinel_series_for_column`).
+            if isinstance(arg, ast.Name) and arg.id == "col":
+                cur: ast.AST | None = node
+                in_helper = False
+                while cur is not None:
+                    if isinstance(cur, ast.FunctionDef) and cur.name == "_col_sentinel":
+                        in_helper = True
+                        break
+                    cur = parents.get(cur)
+                if in_helper:
+                    continue
+
+            # 3. Comprehension / loop variable bound to literal tuple or named tuple var.
+            if isinstance(arg, ast.Name):
+                resolved_var = False
+                cur = node
+                while cur is not None:
+                    if isinstance(cur, (ast.DictComp, ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+                        for gen in cur.generators:
+                            if isinstance(gen.target, ast.Name) and gen.target.id == arg.id:
+                                if lits := _str_literals(gen.iter):
+                                    found.update(lits)
+                                    resolved_var = True
+                                elif isinstance(gen.iter, ast.Name) and gen.iter.id in tuple_vars:
+                                    found.update(tuple_vars[gen.iter.id])
+                                    resolved_var = True
+                    elif isinstance(cur, ast.FunctionDef):
+                        if (
+                            fname == "channel_rates.py"
+                            and cur.name == "build_channel_rates_table"
+                            and arg.id == "regrej_col"
+                        ):
+                            found.update(
+                                f"regrej_{stem}" for _, stem, _ in REGISTRATION_CHANNEL_SPECS
+                            )
+                            resolved_var = True
+                        elif (
+                            fname == "modules.py"
+                            and cur.name == "build_jurisdiction_transparency_scorecard"
+                            and arg.id == "var"
+                        ):
+                            found.update(CORE_RATE_COLUMNS)
+                            resolved_var = True
+                    if resolved_var:
+                        break
+                    cur = parents.get(cur)
+                if resolved_var:
+                    continue
+
+            unresolved.append(f"{fname}:{node.lineno} unresolved arg {ast.dump(arg)}")
+
+        assert found, f"Expected to discover sentinel-queried columns in eavs/{fname}"
+        queried_by_file[fname] = found
+
+    assert not unresolved, f"Unresolved sentinel_series_for_column call(s): {unresolved}"
+    all_queried = set().union(*queried_by_file.values())
+    assert "regrej_drives" in all_queried
+    missing = sorted(all_queried - set(SENTINEL_LEDGER_COLUMNS))
     assert not missing, (
-        f"Columns queried for sentinels but absent from CORE_RATE_COLUMNS: {missing}"
+        f"Columns queried for sentinels but absent from SENTINEL_LEDGER_COLUMNS: {missing}"
     )
 
 
@@ -879,9 +972,14 @@ def test_confirmation_notices_rates_cycle_guards_and_huber_methodology_note() ->
         ]
     )
 
-    out = compute_confirmation_notice_metrics(ts, years=(2022, 2024))
-    assert out.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
-    by_sy = out.set_index(["State_Abbr", "Year"])
+    notices, reasons = compute_confirmation_notice_metrics(ts, years=(2022, 2024))
+    assert notices.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    assert reasons.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    # Slim notices_state drops all 60+ sparse 2024-only confrsn_* wide columns.
+    assert not [c for c in notices.columns if c.startswith("confrsn_")]
+    assert len(notices.columns) <= 55
+
+    by_sy = notices.set_index(["State_Abbr", "Year"])
 
     ga22 = by_sy.loc[("GA", 2022)]
     assert ga22["confnotc_rate_of_registered"] == pytest.approx(0.10)
@@ -891,21 +989,67 @@ def test_confirmation_notices_rates_cycle_guards_and_huber_methodology_note() ->
     assert ga22["active_share_of_registered"] == pytest.approx(0.90)
     assert pd.isna(ga22["confnotc_update"])
     assert pd.isna(ga22["confnotc_update_share"])
-    assert pd.isna(ga22["confrsn_moved_share"])
 
     ga24 = by_sy.loc[("GA", 2024)]
     assert ga24["confnotc_rate_of_registered"] == pytest.approx(0.20)
     assert ga24["confnotc_update_share"] == pytest.approx(0.15)
-    assert ga24["confrsn_moved_share"] == pytest.approx(0.40)
-    assert ga24["confrsn_novote_share"] == pytest.approx(0.20)
-    assert ga24["confrsn_undeliv_share"] == pytest.approx(0.10)
-    assert ga24["confrsn_routine_share"] == pytest.approx(0.05)
-    assert ga24["confrsn_duplicate_share"] == pytest.approx(0.025)
-    assert ga24["confrsn_other_share"] == pytest.approx(0.025)
 
     nd24 = by_sy.loc[("ND", 2024)]
     assert nd24["confnotc_rate_of_registered_not_applicable_share"] == pytest.approx(1.0)
     assert nd24["confnotc_unreturned_share_not_applicable_share"] == pytest.approx(1.0)
+
+    # Long notice_reasons_state emits 12 2024+ reasons only (2022 excluded by -66 cycle guard!).
+    assert (reasons["Year"] >= 2024).all()
+    assert len(reasons) == 2 * len(CONFRSN_SPECS)  # GA 2024 + ND 2024
+    ga24_r = reasons[(reasons["State_Abbr"] == "GA") & (reasons["Year"] == 2024)].set_index(
+        "reason_key"
+    )
+    assert len(ga24_r) == 12
+    assert ga24_r.loc["confrsn_moved", "count"] == pytest.approx(80_000.0)
+    assert ga24_r.loc["confrsn_moved", "share_of_notices"] == pytest.approx(0.40)
+    assert bool(ga24_r.loc["confrsn_moved", "meets_coverage_threshold"]) is True
+    assert ga24_r.loc["confrsn_novote", "share_of_notices"] == pytest.approx(0.20)
+    assert ga24_r.loc["confrsn_undeliv", "share_of_notices"] == pytest.approx(0.10)
+    assert ga24_r.loc["confrsn_routine", "share_of_notices"] == pytest.approx(0.05)
+    assert ga24_r.loc["confrsn_duplicate", "share_of_notices"] == pytest.approx(0.025)
+    assert ga24_r.loc["confrsn_other", "count"] == pytest.approx(5_000.0)
+    assert ga24_r.loc["confrsn_other", "share_of_notices"] == pytest.approx(0.025)
+
+    # Optional policy_survey ERIC join works with canonical eavs.policy_survey columns
+    # (`eric_member_election_day`, `eric_member_intercycle`) AND custom `eric_member_audited`.
+    ps_canonical = pd.DataFrame(
+        {
+            "Year": [2022, 2024, 2024],
+            "State_Abbr": ["GA", "GA", "ND"],
+            "eric_member_election_day": [True, True, False],
+            "eric_member_intercycle": ["full_cycle_member", "full_cycle_member", "non_member"],
+        }
+    )
+    n_eric, _ = compute_confirmation_notice_metrics(
+        ts, policy_survey=ps_canonical, years=(2022, 2024)
+    )
+    n_eric_sy = n_eric.set_index(["State_Abbr", "Year"])
+    assert bool(n_eric_sy.loc[("GA", 2024), "eric_member_election_day"]) is True
+    assert n_eric_sy.loc[("GA", 2024), "eric_member_intercycle"] == "full_cycle_member"
+    assert bool(n_eric_sy.loc[("ND", 2024), "eric_member_election_day"]) is False
+
+    ps_audited = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["GA", "ND"],
+            "eric_member_audited": [True, False],
+            "eric_event_type": ["member", "never_joined"],
+        }
+    )
+    n_aud, _ = compute_confirmation_notice_metrics(ts, policy_survey=ps_audited, years=(2024,))
+    n_aud_sy = n_aud.set_index(["State_Abbr", "Year"])
+    assert bool(n_aud_sy.loc[("GA", 2024), "eric_member_audited"]) is True
+    assert n_aud_sy.loc[("GA", 2024), "eric_event_type"] == "member"
+    assert bool(n_aud_sy.loc[("ND", 2024), "eric_member_audited"]) is False
+
+    dup_ps = pd.concat([ps_audited, ps_audited.iloc[[0]]], ignore_index=True)
+    with pytest.raises(ValueError, match="duplicate"):
+        compute_confirmation_notice_metrics(ts, policy_survey=dup_ps, years=(2024,))
 
 
 def test_sdr_metrics_rates_cycle_guard_and_99_vs_88_separation() -> None:
@@ -985,6 +1129,8 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
                 "Year": 2020,
                 "regist_tot": 100_000.0,
                 "turnout_tot": 60_000.0,
+                "turnout_ed": 40_000.0,
+                "turnout_ev": 14_000.0,
                 "pworker_tot": 300.0,
                 "pworker_ed": 250.0,
                 "pworker_ev": 50.0,
@@ -999,6 +1145,8 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
                 "Year": 2024,
                 "regist_tot": 60_000.0,
                 "turnout_tot": 40_000.0,
+                "turnout_ed": 24_000.0,
+                "turnout_ev": 12_000.0,
                 "pworker_tot": 200.0,
                 "pworker_ed": 160.0,
                 "pworker_ev": 40.0,
@@ -1013,6 +1161,8 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
                 "Year": 2024,
                 "regist_tot": 40_000.0,
                 "turnout_tot": 20_000.0,
+                "turnout_ed": 12_000.0,
+                "turnout_ev": 6_000.0,
                 "pworker_tot": 100.0,
                 "pworker_ed": 80.0,
                 "pworker_ev": 20.0,
@@ -1027,6 +1177,8 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
                 "Year": 2024,
                 "regist_tot": 10_000.0,
                 "turnout_tot": 5_000.0,
+                "turnout_ed": 3_000.0,
+                "turnout_ev": 1_500.0,
                 "pworker_tot": 25.0,
                 "pworker_ed": 20.0,
                 "pworker_ev": 5.0,
@@ -1041,6 +1193,8 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
                 "Year": 2024,
                 "regist_tot": 10_000.0,
                 "turnout_tot": 5_000.0,
+                "turnout_ed": 3_000.0,
+                "turnout_ev": 1_500.0,
                 "pworker_tot": 25.0,
                 "pworker_ed": 20.0,
                 "pworker_ev": 5.0,
@@ -1055,8 +1209,11 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
     out = compute_equipment_and_pollworker_metrics(ts, years=(2020, 2024)).set_index(
         ["State_Abbr", "Year"]
     )
+    assert "voters_per_pollworker" not in out.columns
     la20 = out.loc[("LA", 2020)]
-    assert la20["voters_per_pollworker"] == pytest.approx(200.0)
+    assert la20["in_person_voters_per_pollworker"] == pytest.approx(54_000.0 / 300.0)
+    assert la20["pworker_recruit_response_share"] == pytest.approx(1.0)
+    assert la20["pworker_recruit_difficult_share"] == pytest.approx(1.0)
     assert pd.isna(la20["pworker_new"])
     assert pd.isna(la20["new_pollworker_share"])
     assert pd.isna(la20["epb_jurisdictions"])
@@ -1064,11 +1221,13 @@ def test_equipment_and_pollworker_metrics_dre_epb_and_ambiguous_recruit() -> Non
     assert int(la20["paperless_dre_jurisdictions"]) == 1
 
     la24 = out.loc[("LA", 2024)]
-    assert la24["voters_per_pollworker"] == pytest.approx(70_000.0 / 350.0)
+    assert la24["in_person_voters_per_pollworker"] == pytest.approx(63_000.0 / 350.0)
     assert la24["new_pollworker_share"] == pytest.approx(70.0 / 350.0)
     assert int(la24["pworker_recruit_responding_jurisdictions"]) == 2
     assert int(la24["pworker_recruit_ambiguous_count"]) == 1
-    assert la24["pworker_recruit_difficult_share"] == pytest.approx(0.50)
+    # 2/4 = 50% response share < 80% threshold -> pworker_recruit_difficult_share suppressed!
+    assert la24["pworker_recruit_response_share"] == pytest.approx(0.50)
+    assert pd.isna(la24["pworker_recruit_difficult_share"])
     assert int(la24["paperless_dre_jurisdictions"]) == 2
     assert la24["paperless_dre_registered_voters"] == pytest.approx(100_000.0)
     assert la24["paperless_dre_voter_share"] == pytest.approx(100_000.0 / 120_000.0)
@@ -1613,3 +1772,314 @@ def test_uocava_and_sdr_rate_exceeds_one_flags_are_non_destructive() -> None:
     assert bool(sdr_df.loc[("MN", 2024), "sdr_rate_exceeds_one_flag"]) is False
     assert sdr_df.loc[("MN", 2024), "sdr_election_day_share"] == pytest.approx(1.0)
     assert bool(sdr_df.loc[("TX", 2024), "sdr_rate_exceeds_one_flag"]) is False
+
+
+def test_module_rate_integrity_fixes_mail_cure_sdr_inperson_recruit_and_null_jkey() -> None:
+    # 1. Mail curing: non-destructive mail_cure_share_sum_exceeds_one_flag (HI 2024 pattern).
+    mc_ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "HAWAII",
+                "State_Abbr": "HI",
+                "Year": 2024,
+                "regist_tot": 800_000.0,
+                "turnout_tot": 500_000.0,
+                "mail_ret": 480_000.0,
+                "turnout_mail": 470_000.0,
+                "mail_cure_tot": 1_000.0,
+                "mail_cure_count": 416.0,
+                "mail_cure_rej": 597.0,  # 0.416 + 0.597 = 1.013 > 1.0!
+            },
+            {
+                "State_Full": "KENTUCKY",
+                "State_Abbr": "KY",
+                "Year": 2024,
+                "regist_tot": 800_000.0,
+                "turnout_tot": 500_000.0,
+                "mail_ret": 50_000.0,
+                "turnout_mail": 49_000.0,
+                "mail_cure_tot": 100.0,
+                "mail_cure_count": 75.0,
+                "mail_cure_rej": 25.0,  # Exact 1.0 -> NOT flagged.
+            },
+        ]
+    )
+    mc = compute_mail_curing_metrics(mc_ts, years=(2024,)).set_index("State_Abbr")
+    assert bool(mc.loc["HI", "mail_cure_share_sum_exceeds_one_flag"]) is True
+    assert mc.loc["HI", "mail_cure_success_rate"] == pytest.approx(0.416)
+    assert mc.loc["HI", "mail_cure_rejection_rate"] == pytest.approx(0.597)
+    assert bool(mc.loc["KY", "mail_cure_share_sum_exceeds_one_flag"]) is False
+
+    # 2. SDR partition sum > 1.0 when each individual share < 1.0 (IL 2024 pattern).
+    sdr_ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "ILLINOIS",
+                "State_Abbr": "IL",
+                "Year": 2024,
+                "regist_tot": 1_000_000.0,
+                "turnout_tot": 800_000.0,
+                "sdr_tot": 1_000.0,
+                "sdr_ed": 470.0,
+                "sdr_noed": 591.0,  # 0.470 + 0.591 = 1.061 > 1.0!
+            },
+            {
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2024,
+                "regist_tot": 1_000_000.0,
+                "turnout_tot": 800_000.0,
+                "sdr_tot": 1_000.0,
+                "sdr_ed": 750.0,
+                "sdr_noed": 250.0,  # Exact 1.0 -> NOT flagged.
+            },
+        ]
+    )
+    sdr = compute_sdr_metrics(sdr_ts, years=(2024,)).set_index("State_Abbr")
+    assert bool(sdr.loc["IL", "sdr_rate_exceeds_one_flag"]) is True
+    assert sdr.loc["IL", "sdr_election_day_share"] == pytest.approx(0.470)
+    assert sdr.loc["IL", "sdr_non_election_day_share"] == pytest.approx(0.591)
+    assert bool(sdr.loc["WI", "sdr_rate_exceeds_one_flag"]) is False
+
+    # 3. In-person voters per pollworker + 80% pworker_recruit response gate.
+    ep_ts = pd.DataFrame(
+        [
+            # HI 2024 all-mail state: turnout_tot=520k, in-person (0 + 39k) / 300 = 130 (no 7,944!).
+            # 4/5 counties respond (exact 80% boundary) -> difficult share publishes!
+            *[
+                {
+                    "State_Full": "HAWAII",
+                    "State_Abbr": "HI",
+                    "Year": 2024,
+                    "regist_tot": 150_000.0,
+                    "turnout_tot": 130_000.0,
+                    "turnout_ed": 0.0,
+                    "turnout_ev": 9_750.0,
+                    "pworker_tot": 75.0,
+                    "pworker_recruit": "Very difficult" if i < 3 else "Somewhat easy",
+                }
+                for i in range(4)
+            ],
+            {
+                "State_Full": "HAWAII",
+                "State_Abbr": "HI",
+                "Year": 2024,
+                "regist_tot": np.nan,
+                "turnout_tot": np.nan,
+                "turnout_ed": np.nan,
+                "turnout_ev": np.nan,
+                "pworker_tot": np.nan,
+                "pworker_recruit": "Not enough information to answer",
+            },
+            # PA 2022: no early voting (turnout_ev == -88) -> uses turnout_ed cleanly!
+            {
+                "State_Full": "PENNSYLVANIA",
+                "State_Abbr": "PA",
+                "Year": 2022,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 80_000.0,
+                "turnout_ed": 50_000.0,
+                "turnout_ev": -88.0,
+                "pworker_tot": 500.0,
+                "pworker_recruit": "Very easy",
+            },
+            # NJ 2024: raw -99 missing turnout_ev -> MUST fail closed (NOT fabricate 0!).
+            {
+                "State_Full": "NEW JERSEY",
+                "State_Abbr": "NJ",
+                "Year": 2024,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 80_000.0,
+                "turnout_ed": 50_000.0,
+                "turnout_ev": -99.0,
+                "pworker_tot": 500.0,
+                "pworker_recruit": "Very easy",
+            },
+            # CT 2024: cleaned missing turnout_ed with turnout_ev > 0 -> MUST fail closed!
+            {
+                "State_Full": "CONNECTICUT",
+                "State_Abbr": "CT",
+                "Year": 2024,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 80_000.0,
+                "turnout_ed": np.nan,
+                "turnout_ev": 30_000.0,
+                "pworker_tot": 300.0,
+                "pworker_recruit": "Somewhat easy",
+            },
+        ]
+    )
+    ep = compute_equipment_and_pollworker_metrics(ep_ts, years=(2022, 2024)).set_index(
+        ["State_Abbr", "Year"]
+    )
+    assert ep.loc[("HI", 2024), "in_person_voters_per_pollworker"] == pytest.approx(130.0)
+    assert ep.loc[("HI", 2024), "pworker_recruit_response_share"] == pytest.approx(0.80)
+    assert ep.loc[("HI", 2024), "pworker_recruit_difficult_share"] == pytest.approx(0.75)
+    assert ep.loc[("PA", 2022), "in_person_voters_per_pollworker"] == pytest.approx(100.0)
+    assert pd.isna(ep.loc[("NJ", 2024), "in_person_voters_per_pollworker"])
+    assert pd.isna(ep.loc[("CT", 2024), "in_person_voters_per_pollworker"])
+
+    # 4. Null j_key guard: absent eavs_row_id + null FIPSCode/Jurisdiction_Name never yields 0!
+    null_uocava = pd.DataFrame(
+        [
+            {
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2024,
+                "FIPSCode": None,
+                "Jurisdiction_Name": None,
+                "regist_tot": 10_000.0,
+                "turnout_tot": 7_000.0,
+                "trans_tot": 100.0,
+                "retrn_tot": 80.0,
+                "count_tot": 70.0,
+                "rej_tot": 5.0,
+                "rej_late_tot": 12.0,  # cross-item anomaly!
+            }
+        ]
+    )
+    u_state, u_anom = compute_uocava_metrics(null_uocava, years=(2024,))
+    assert len(u_anom) >= 1
+    assert int(u_state["uocava_cross_item_anomaly_count"].iloc[0]) == len(u_anom)
+    assert int(u_state["uocava_cross_item_anomaly_jurisdictions"].iloc[0]) >= 1
+
+
+def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    raw_file = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
+    raw_file.parent.mkdir(parents=True, exist_ok=True)
+    raw_file.write_bytes(b"synthetic-eavs-raw")
+    ers_raw = data_dir / "external" / "usda_ers" / "raw" / "RUCC" / "2023.xlsx"
+    ers_raw.parent.mkdir(parents=True, exist_ok=True)
+    ers_raw.write_bytes(b"synthetic-ers-raw")
+
+    ext_pq = data_dir / "external" / "state_cvap_1yr.parquet"
+    ext_pq.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"], "cvap_est": [8_000_000]}).to_parquet(
+        ext_pq, index=False
+    )
+    enr_pq = data_dir / "enriched" / "enr_eavs.parquet"
+    enr_pq.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"]}).to_parquet(enr_pq, index=False)
+    sr_pq = data_dir / "processed" / "state_rates.parquet"
+    sr_pq.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"]}).to_parquet(sr_pq, index=False)
+
+    cleaned_dir = data_dir / "cleaned"
+    cleaned_dir.mkdir(parents=True, exist_ok=True)
+    raw_ts = pd.DataFrame(
+        [
+            {
+                **_uocava_row("GEORGIA", "GA", 2024, "FULTON", "1312100000"),
+                "turnout_ed": 3_000.0,
+                "turnout_ev": 3_000.0,
+                "regist_actv": 9_000.0,
+                "mail_cure_tot": 100.0,
+                "mail_cure_count": 80.0,
+                "mail_cure_rej": 20.0,
+                "dropbox_tot": 10.0,
+                "dropbox_ed_tot": 10.0,
+                "dropbox_ev_tot": 8.0,
+                "mail_ret_dropbox_tot": 300.0,
+                "confnotc_tot": 1_000.0,
+                "confnotc_udeliv": 100.0,
+                "confnotc_unret": 500.0,
+                "confnotc_nochange": 50.0,
+                "confnotc_update": 150.0,
+                "confnotc_invalid": 10.0,
+                "confrsn_moved": 400.0,
+                "sdr_tot": -88.0,
+                "sdr_ed": -77.0,
+                "sdr_noed": -77.0,
+                "pworker_tot": 100.0,
+                "pworker_ed": 80.0,
+                "pworker_ev": 20.0,
+                "pworker_new": 25.0,
+                "pworker_recruit": "Very easy",
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            }
+        ]
+    )
+    raw_ts["eavs_row_id"] = assign_eavs_row_id(raw_ts)
+    ledger = extract_sentinel_ledger(raw_ts)
+    cleaned_ts, miss_df, _ = clean_sentinels_and_summarize(raw_ts)
+    ts_path = cleaned_dir / "timeseries.parquet"
+    cleaned_ts.to_parquet(ts_path, index=False)
+    ledger.to_parquet(cleaned_dir / "timeseries_sentinels.parquet", index=False)
+    miss_df.to_parquet(cleaned_dir / "timeseries_missingness.parquet", index=False)
+
+    ps_path = cleaned_dir / "policy_survey.parquet"
+    pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["GA"],
+            "eric_member_election_day": [True],
+            "eric_member_intercycle": ["full_cycle_member"],
+        }
+    ).to_parquet(ps_path, index=False)
+
+    out_dir = data_dir / "processed" / "modules"
+    manifest_out = data_dir / "processed" / "build_manifest.json"
+    modules_main(
+        [
+            "--input",
+            str(ts_path),
+            "--out-dir",
+            str(out_dir),
+            "--manifest-out",
+            str(manifest_out),
+            "--data-dir",
+            str(data_dir),
+            "--years",
+            "2024",
+        ]
+    )
+
+    expected_parquets = {
+        "uocava_state.parquet",
+        "uocava_anomalies.parquet",
+        "mail_curing_state.parquet",
+        "dropbox_state.parquet",
+        "confirmation_notices_state.parquet",
+        "confirmation_notice_reasons_state.parquet",
+        "sdr_state.parquet",
+        "equipment_pollworkers_state.parquet",
+        "transparency_scorecard_state.parquet",
+        "transparency_scorecard_jurisdiction.parquet",
+    }
+    assert {p.name for p in out_dir.glob("*.parquet")} == expected_parquets
+    for p in out_dir.glob("*.parquet"):
+        assert pq.ParquetFile(p).metadata.num_row_groups <= 1
+
+    # Policy Survey ERIC columns were auto-loaded and joined onto confirmation_notices_state!
+    notices = pd.read_parquet(out_dir / "confirmation_notices_state.parquet")
+    assert bool(notices["eric_member_election_day"].iloc[0]) is True
+    assert notices["eric_member_intercycle"].iloc[0] == "full_cycle_member"
+    assert not [c for c in notices.columns if c.startswith("confrsn_")]
+
+    reasons = pd.read_parquet(out_dir / "confirmation_notice_reasons_state.parquet")
+    assert len(reasons) == 12
+
+    # Build manifest catalogs ALL raw inputs and ALL cleaned/external/processed/enriched outputs
+    # without self-referencing build_manifest.json.
+    manifest = json.loads(manifest_out.read_text(encoding="utf-8"))
+    inp_names = {entry["name"] for entry in manifest["inputs"]}
+    out_names = {entry["name"] for entry in manifest["outputs"]}
+    assert "raw/timeseries/2.0/EAVS.xlsx" in inp_names
+    assert "external/usda_ers/raw/RUCC/2023.xlsx" in inp_names
+    assert "cleaned/timeseries.parquet" in out_names
+    assert "cleaned/policy_survey.parquet" in out_names
+    assert "external/state_cvap_1yr.parquet" in out_names
+    assert "enriched/enr_eavs.parquet" in out_names
+    assert "processed/state_rates.parquet" in out_names
+    for fname in expected_parquets:
+        assert f"processed/modules/{fname}" in out_names
+    assert "processed/build_manifest.json" not in out_names
+
+    # Direct collect_manifest_files check & fail-closed missing timeseries check.
+    inps, outs = collect_manifest_files(data_dir)
+    assert set(inps) == inp_names
+    assert set(outs) == out_names
+    with pytest.raises(FileNotFoundError, match="timeseries"):
+        build_all_modules(timeseries_path=tmp_path / "missing.parquet", out_dir=out_dir)

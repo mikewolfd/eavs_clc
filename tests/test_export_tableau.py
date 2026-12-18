@@ -14,6 +14,7 @@ import pytest
 from eavs.aggregate import aggregate_state_rates
 from eavs.export_tableau import build_tableau_tables, export_tableau
 from eavs.export_tableau import main as export_main
+from eavs.fips import assign_eavs_row_id
 
 
 def _make_ts() -> pd.DataFrame:
@@ -104,9 +105,11 @@ def test_separates_totals_breakdowns_and_weighted_rates() -> None:
     assert al_other == pytest.approx(3.0)
     assert pd.isna(ct_other)
 
-    # Both EAC (removed/registered) and CLC (removed/(registered+removed)) purge denominators exist.
+    # Both EAC (removed/registered) and CLC (removed/(registered+removed)) purge denominators exist,
+    # with explicit formula labels ('Purged (CLC)' and 'Purged (EAC)', never bare 'Purged').
+    assert "Purged" not in set(rates["Metric"])
     al_eac = rates.query("FIPSCode=='0100100000' and Metric=='Purged (EAC)'").iloc[0]
-    al_clc = rates.query("FIPSCode=='0100100000' and Metric=='Purged'").iloc[0]
+    al_clc = rates.query("FIPSCode=='0100100000' and Metric=='Purged (CLC)'").iloc[0]
     assert al_eac["Denominator"] == pytest.approx(40_000)
     assert al_clc["Denominator"] == pytest.approx(43_000)
 
@@ -295,7 +298,7 @@ def test_pairwise_matched_rates_prevent_utah_rollup_purge_inversion_and_pooled_l
 
     # UT 2024 Purge: Purged (EAC) = 500/14000 > Purged (CLC) = 500/14500 (never inverted).
     ut_eac = rates.query("State_Abbr=='UT' and Metric=='Purged (EAC)'")
-    ut_clc = rates.query("State_Abbr=='UT' and Metric=='Purged'")
+    ut_clc = rates.query("State_Abbr=='UT' and Metric=='Purged (CLC)'")
     eac_r = ut_eac["Numerator"].sum() / ut_eac["Denominator"].sum()
     clc_r = ut_clc["Numerator"].sum() / ut_clc["Denominator"].sum()
     assert eac_r == pytest.approx(500 / 14_000)
@@ -441,7 +444,7 @@ def test_reliability_flags_wilson_ci_anomalies_reconciled_and_aggregate_parity()
 
     # Stock/flow Purged (EAC) has null CI; binomial Purged (CLC) has valid CI.
     c1_eac = rates.query("FIPSCode=='0500100000' and Metric=='Purged (EAC)'").iloc[0]
-    c1_clc = rates.query("FIPSCode=='0500100000' and Metric=='Purged'").iloc[0]
+    c1_clc = rates.query("FIPSCode=='0500100000' and Metric=='Purged (CLC)'").iloc[0]
     assert pd.isna(c1_eac["Rate_CI_Low"]) and pd.isna(c1_eac["Rate_CI_High"])
     assert c1_clc["Rate_CI_Low"] < (500 / 50_500) < c1_clc["Rate_CI_High"]
 
@@ -494,3 +497,171 @@ def test_reliability_flags_wilson_ci_anomalies_reconciled_and_aggregate_parity()
     # Mail Rejected was suppressed (C2 has 45% of voters and anom -> vb_cov = 0.55 < 0.80).
     assert np.isnan(sr["mail_rejection_rate"])
     assert sr["mail_rejection_rate_coverage_share"] == pytest.approx(0.55)
+
+
+def test_export_tableau_attaches_geo_bridge_canonical_geo_id_for_prior_vbm(tmp_path: Path) -> None:
+    """Activate canonical_geo_id seam: renamed jurisdictions match Year - 2 VBM via geo_bridge."""
+    ts = pd.DataFrame(
+        [
+            {
+                "FIPSCode": "5109700000",
+                "county_fips": "51097",
+                "Jurisdiction_Name": "KING & QUEEN COUNTY",
+                "State_Full": "VIRGINIA",
+                "State_Abbr": "VA",
+                "Year": 2018,
+                "regist_tot": 5_000,
+                "turnout_tot": 4_000,
+                "reg_tot": 500,
+                "reg_valid": 450,
+                "reg_updt": None,
+                "reg_rej": 5,
+                "mail_ret": 400,
+                "mail_rej_tot": 0,
+                "prov_tot": 10,
+                "prov_countfull": 8,
+                "prov_countpart": 0,
+                "prov_rej": 2,
+                "prov_oth": 0,
+                "remov_tot": 100,
+            },
+            {
+                "FIPSCode": "5109700000",
+                "county_fips": "51097",
+                "Jurisdiction_Name": "KING AND QUEEN COUNTY",
+                "State_Full": "VIRGINIA",
+                "State_Abbr": "VA",
+                "Year": 2020,
+                "regist_tot": 5_200,
+                "turnout_tot": 5_000,
+                "reg_tot": 600,
+                "reg_valid": 550,
+                "reg_updt": None,
+                "reg_rej": 6,
+                "mail_ret": 2_000,
+                "mail_rej_tot": 0,
+                "prov_tot": 12,
+                "prov_countfull": 10,
+                "prov_countpart": 0,
+                "prov_rej": 2,
+                "prov_oth": 0,
+                "remov_tot": 120,
+            },
+        ]
+    )
+    ts["eavs_row_id"] = assign_eavs_row_id(ts)
+    bridge = pd.DataFrame(
+        {
+            "eavs_row_id": ts["eavs_row_id"],
+            "canonical_geo_id": ["51097", "51097"],
+            "Year": ts["Year"],
+            "State_Abbr": ts["State_Abbr"],
+            "FIPSCode": ts["FIPSCode"],
+            "Jurisdiction_Name": ts["Jurisdiction_Name"],
+        }
+    )
+
+    # Without geo_bridge, name change prevents 2018 -> 2020 jurisdiction VBM match.
+    mr_no_bridge = build_tableau_tables(ts, years=(2020,))["mail_reasons"]
+    assert mr_no_bridge["Prior_Cycle_VBM_Share"].isna().all()
+
+    # With geo_bridge passed directly to build_tableau_tables, canonical_geo_id matches 400/4000!
+    mr_direct = build_tableau_tables(ts, geo_bridge=bridge, years=(2020,))["mail_reasons"]
+    late = mr_direct[mr_direct["Reason"] == "Late / Missed Deadline"].iloc[0]
+    assert late["VBM_Share"] == pytest.approx(0.40)
+    assert late["Prior_Cycle_VBM_Share"] == pytest.approx(0.10)
+    assert late["VBM_Expansion_Delta"] == pytest.approx(0.30)
+
+    # Via export_tableau with explicit geo_bridge_path AND automatic sibling discovery.
+    ts_path = tmp_path / "timeseries.parquet"
+    ts.to_parquet(ts_path, index=False)
+    explicit_bridge_path = tmp_path / "custom_bridge.parquet"
+    bridge.to_parquet(explicit_bridge_path, index=False)
+
+    paths_explicit = export_tableau(
+        timeseries_path=ts_path,
+        out_dir=tmp_path / "out_explicit",
+        geo_bridge_path=explicit_bridge_path,
+        years=(2020,),
+    )
+    mr_exp = pd.read_parquet(paths_explicit["mail_reasons_parquet"])
+    assert mr_exp["Prior_Cycle_VBM_Share"].iloc[0] == pytest.approx(0.10)
+
+    sibling_bridge_path = tmp_path / "eavs_geo_bridge.parquet"
+    bridge.to_parquet(sibling_bridge_path, index=False)
+    paths_auto = export_tableau(
+        timeseries_path=ts_path, out_dir=tmp_path / "out_auto", years=(2020,)
+    )
+    mr_auto = pd.read_parquet(paths_auto["mail_reasons_parquet"])
+    assert mr_auto["Prior_Cycle_VBM_Share"].iloc[0] == pytest.approx(0.10)
+
+    with pytest.raises(FileNotFoundError, match="Geo bridge"):
+        export_tableau(
+            timeseries_path=ts_path,
+            out_dir=tmp_path / "out_missing",
+            geo_bridge_path=tmp_path / "missing_bridge.parquet",
+            years=(2020,),
+        )
+
+
+def test_export_tableau_excl_updates_zero_denom_flags_anomaly_with_aggregate_parity() -> None:
+    ts = pd.DataFrame(
+        [
+            {
+                "FIPSCode": "4200100000",
+                "county_fips": "42001",
+                "Jurisdiction_Name": "GOOD COUNTY",
+                "State_Full": "PENNSYLVANIA",
+                "State_Abbr": "PA",
+                "Year": 2024,
+                "regist_tot": 50_000,
+                "turnout_tot": 30_000,
+                "reg_tot": 1_000,
+                "reg_valid": 450,
+                "reg_updt": 500,
+                "reg_rej": 50,
+                "mail_ret": 500,
+                "mail_rej_tot": 5,
+                "prov_tot": 50,
+                "prov_countfull": 45,
+                "prov_countpart": 0,
+                "prov_rej": 5,
+                "prov_oth": 0,
+                "remov_tot": 200,
+            },
+            {
+                "FIPSCode": "4200300000",
+                "county_fips": "42003",
+                "Jurisdiction_Name": "ZERO EXCL ANOMALY",
+                "State_Full": "PENNSYLVANIA",
+                "State_Abbr": "PA",
+                "Year": 2024,
+                "regist_tot": 50_000,
+                "turnout_tot": 30_000,
+                "reg_tot": 1_000,
+                "reg_valid": 0,
+                "reg_updt": 1_000,
+                "reg_rej": 15,
+                "mail_ret": 500,
+                "mail_rej_tot": 5,
+                "prov_tot": 50,
+                "prov_countfull": 45,
+                "prov_countpart": 0,
+                "prov_rej": 5,
+                "prov_oth": 0,
+                "remov_tot": 200,
+            },
+        ]
+    )
+    rates = build_tableau_tables(ts, years=(2024,))["rates"]
+    excl = rates[rates["Metric"] == "Applicants (Excl Updates)"].set_index("Jurisdiction_Name")
+    anom = excl.loc["ZERO EXCL ANOMALY"]
+    assert pd.isna(anom["Denominator"]) and pd.isna(anom["Numerator"])
+    assert bool(anom["Rate_Anomaly_Flag"]) is True
+    assert pd.isna(anom["Rate_CI_Low"]) and pd.isna(anom["Rate_CI_High"])
+    assert excl["State_Coverage_Share"].iloc[0] == pytest.approx(0.50)
+    assert not bool(excl["Meets_Coverage_Threshold"].iloc[0])
+
+    sr = aggregate_state_rates(ts, cvap=None, years=[2024]).iloc[0]
+    assert sr["reg_rejection_rate_excl_updates_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(sr["reg_rejection_rate_excl_updates"])

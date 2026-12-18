@@ -24,36 +24,38 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from loguru import logger
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 
 from eavs.aggregate import (
     MIN_COVERAGE_SHARE,
-    compute_matched_coverage,
+    compute_excl_updates_denom,
+    compute_new_app_denom,
     compute_provisional_denominator,
+    compute_provisional_weight,
     load_sentinel_ledger,
     reconcile_not_applicable_reg_rej,
     sentinel_series_for_column,
 )
 from eavs.channel_rates import (
     DEFAULT_YEARS,
-    HIGH_VARIANCE_THRESHOLD,
-    SMALL_DENOM_THRESHOLD,
+    MAIL_REASON_SPECS,
+    REGISTRATION_CHANNEL_SPECS,
     build_channel_rates_table,
     build_id_frame,
     build_mail_reasons_table,
     clean_nonneg,
+    compute_pairwise_rate_columns,
     extract_value,
     validate_channel_and_mail_tables,
     validate_rate_table,
-    wilson_ci_95,
 )
 from eavs.channel_rates import (
     ID_COLS as ID_COLS,
 )
-from eavs.clean_timeseries import PARQUET_KWARGS
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
+from eavs.geo_bridge import GEO_BRIDGE_PATH, align_eavs_geo_bridge
+from eavs.io import write_parquet_atomic
 
 DEFAULT_TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_OUT_DIR = PROCESSED_DATA_DIR / "tableau"
@@ -67,17 +69,7 @@ TOTAL_SPECS: tuple[tuple[str, str], ...] = (
 )
 
 _REG_CHANNELS: tuple[tuple[str, str | tuple[str, ...]], ...] = (
-    ("Mail", "mail"),
-    ("In Person", "inpers"),
-    ("Online", "online"),
-    ("Automatic Registration", "automatic"),
-    ("DMV", "dmv"),
-    ("NVRA", "nvra"),
-    ("Disabilities", "stagncy"),
-    ("Armed Forces", "recruit"),
-    ("Non-NVRA", "nonnvra"),
-    ("Registered Drives", "drives"),
-    ("Polling Places", "polls"),
+    *[(label, stem) for label, stem, _ in REGISTRATION_CHANNEL_SPECS],
     ("Other", ("oth1", "oth2", "oth3")),
 )
 
@@ -94,28 +86,7 @@ BREAKDOWN_SPECS: tuple[tuple[str, str, str | tuple[str, ...]], ...] = (
         ("Registrations Rejected", label, _channel_source("regrej", suf))
         for label, suf in _REG_CHANNELS
     ],
-    ("Mail Rejected", "Late / Missed Deadline", "mail_rej_late"),
-    ("Mail Rejected", "No Voter Signature", "mail_rej_novotersign"),
-    ("Mail Rejected", "No Witness Signature", "mail_rej_nowitnsign"),
-    ("Mail Rejected", "Non-Matching Signature", "mail_rej_nomatchsign"),
-    ("Mail Rejected", "Unofficial Envelope", "mail_rej_unofenvel"),
-    ("Mail Rejected", "Ballot Missing from Envelope", "mail_rej_missballot"),
-    ("Mail Rejected", "No Secrecy Envelope", "mail_rej_nosecrenvel"),
-    ("Mail Rejected", "Multiple Ballots in Envelope", "mail_rej_multballot"),
-    ("Mail Rejected", "Envelope Not Sealed", "mail_rej_unsealenvel"),
-    ("Mail Rejected", "Missing/Illegible Postmark", "mail_rej_postmark"),
-    ("Mail Rejected", "No Address on Envelope", "mail_rej_noaddress"),
-    ("Mail Rejected", "Voter Deceased", "mail_rej_death"),
-    ("Mail Rejected", "Already Voted", "mail_rej_othcounted"),
-    ("Mail Rejected", "Missing Documentation", "mail_rej_noreqdoc"),
-    ("Mail Rejected", "Voter Ineligible", "mail_rej_ineligible"),
-    ("Mail Rejected", "No Ballot Application", "mail_rej_noapp"),
-    ("Mail Rejected", "No Election Official Signature", "mail_rej_noeosign"),
-    (
-        "Mail Rejected",
-        "Other",
-        ("mail_rej_oth1", "mail_rej_oth2", "mail_rej_oth3", "mail_rej_oth4"),
-    ),
+    *[("Mail Rejected", label, src) for label, src, *_ in MAIL_REASON_SPECS],
     ("Provisional Rejected", "Not Registered", "prov_rej_notreginstate"),
     ("Provisional Rejected", "Wrong Jurisdiction", "prov_rej_wrongjuris"),
     ("Provisional Rejected", "Wrong Precinct", "prov_rej_wrongprecinct"),
@@ -165,51 +136,20 @@ def _pairwise_rate_frame(
     zero_reconciled: pd.Series | None = None,
 ) -> pd.DataFrame:
     """Emit pairwise-matched Numerator/Denominator, dual-coverage, flags, and Wilson 95% CIs."""
-    mc = compute_matched_coverage(
-        sub,
-        numer,
-        denom,
-        coverage_weight=coverage_weight,
-        zero_denom_kind=zero_denom_kind,
-        min_coverage_share=min_coverage_share,
-    )
-    den_f = pd.to_numeric(denom, errors="coerce").astype("float64")
-    num_f = pd.to_numeric(numer, errors="coerce").astype("float64")
-    both = mc.both_ok
-
-    matched_den = denom.where(both).astype("Float64")
-    matched_num = numer.where(both).astype("Float64")
-
-    small_denom = (both & (den_f < SMALL_DENOM_THRESHOLD)).astype("boolean")
-    high_var = (both & (den_f >= SMALL_DENOM_THRESHOLD) & (den_f < HIGH_VARIANCE_THRESHOLD)).astype(
-        "boolean"
-    )
-    rate_anom = (mc.zero_denom_anomaly | (both & (num_f > den_f))).astype("boolean")
-    if zero_reconciled is not None:
-        is_zero_rec = both & zero_reconciled.reindex(sub.index).fillna(False).astype("bool")
-    else:
-        is_zero_rec = pd.Series(False, index=sub.index, dtype="bool")
-
-    # Jurisdiction Wilson 95% CI: valid only on binomial subset proportions with 0 <= k <= n.
-    ci_valid = (
-        both & (den_f > 0) & (num_f >= 0) & (num_f <= den_f)
-        if binomial
-        else pd.Series(False, index=sub.index, dtype="bool")
-    )
-    ci_low, ci_high = wilson_ci_95(num_f, den_f, ci_valid)
-
     return ids.assign(
         Metric=metric,
-        Denominator=matched_den,
-        Numerator=matched_num,
-        State_Coverage_Share=mc.row_coverage_share.astype("Float64"),
-        Meets_Coverage_Threshold=mc.row_meets_coverage_threshold.astype("boolean"),
-        Small_Denominator_Flag=small_denom,
-        High_Variance_Flag=high_var,
-        Rate_Anomaly_Flag=rate_anom,
-        Is_Zero_Reconciled=is_zero_rec.astype("boolean"),
-        Rate_CI_Low=ci_low,
-        Rate_CI_High=ci_high,
+        **compute_pairwise_rate_columns(
+            sub,
+            denom,
+            numer,
+            min_coverage_share=min_coverage_share,
+            coverage_weight=coverage_weight,
+            zero_denom_kind=zero_denom_kind,
+            binomial=binomial,
+            zero_reconciled=zero_reconciled,
+            include_not_covered_flag=False,
+            include_zero_reconciled=True,
+        ),
     )
 
 
@@ -247,11 +187,20 @@ def build_tableau_tables(
     ts: pd.DataFrame,
     *,
     sentinels: pd.DataFrame | None = None,
+    geo_bridge: pd.DataFrame | None = None,
     years: Sequence[int] = DEFAULT_YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> dict[str, pd.DataFrame]:
     """Build validated totals, breakdowns, rates, channel_rates, and mail_reasons DataFrames."""
-    sub = ts[ts["Year"].isin(list(years))].copy().reset_index(drop=True)
+    ts_work = ts
+    if (
+        geo_bridge is not None
+        and not geo_bridge.empty
+        and "canonical_geo_id" not in ts_work.columns
+    ):
+        ts_work = align_eavs_geo_bridge(ts_work, geo_bridge, bridge_cols=("canonical_geo_id",))
+
+    sub = ts_work[ts_work["Year"].isin(list(years))].copy().reset_index(drop=True)
     if sub.empty:
         raise ValueError(f"No timeseries rows found for years={list(years)}")
 
@@ -290,16 +239,11 @@ def build_tableau_tables(
     reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("Float64")
     reg_rej_reconciled = (reg_rej_clean.isna() & reg_rej.notna()).fillna(False)
 
-    # Shared EAC Appendix D provisional denominator with incomplete-disposition guard.
+    # Shared EAC Appendix D provisional denominator & coverage weight with incomplete guard.
     prov_parts = {"prov_countfull", "prov_countpart", "prov_rej", "prov_oth"}
     if prov_parts.issubset(sub.columns):
         prov_denom = compute_provisional_denominator(sub).astype("Float64")
-        prov_tot = clean_nonneg(sub, "prov_tot")
-        prov_weight = pd.Series(
-            np.maximum(prov_tot.fillna(0.0), prov_denom.fillna(0.0)),
-            index=sub.index,
-            dtype="Float64",
-        ).where(prov_tot.notna() | prov_denom.notna())
+        prov_weight = compute_provisional_weight(sub, prov_denom).astype("Float64")
     else:
         prov_denom = clean_nonneg(sub, "prov_tot")
         prov_weight = prov_denom
@@ -328,7 +272,7 @@ def build_tableau_tables(
             None,
         ),
         (
-            "Purged",
+            "Purged (CLC)",
             (regist_tot + remov_tot).astype("Float64"),
             remov_tot,
             regist_tot,
@@ -339,14 +283,10 @@ def build_tableau_tables(
         ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, False, None),
     ]
     if "reg_valid" in sub.columns:
-        reg_valid = clean_nonneg(sub, "reg_valid")
-        new_app_denom = (
-            (reg_rej + reg_valid).where(reg_rej.notna() & reg_valid.notna()).astype("Float64")
-        )
         rate_specs.append(
             (
                 "Applicants (New + Rejected)",
-                new_app_denom,
+                compute_new_app_denom(sub, reg_rej).astype("Float64"),
                 reg_rej,
                 reg_tot,
                 "reg",
@@ -355,11 +295,10 @@ def build_tableau_tables(
             )
         )
     if "reg_updt" in sub.columns:
-        excl = (reg_tot - clean_nonneg(sub, "reg_updt")).astype("Float64")
         rate_specs.append(
             (
                 "Applicants (Excl Updates)",
-                excl.where(excl > 0),
+                compute_excl_updates_denom(sub).astype("Float64"),
                 reg_rej,
                 reg_tot,
                 "reg",
@@ -400,12 +339,15 @@ def build_tableau_tables(
     }
     _validate_tables(core_tables, len(sub), len(rate_specs))
 
-    # Pass year-filtered `sub` + `sentinels` to build_channel_rates_table; keep unfiltered `ts`
-    # for build_mail_reasons_table so Year - 2 prior-cycle VBM shares (e.g., 2018 -> 2020) match.
+    # Pass year-filtered `sub` + `sentinels` to build_channel_rates_table; keep unfiltered
+    # `ts_work` (with canonical_geo_id attached when available) for build_mail_reasons_table
+    # so Year - 2 prior-cycle VBM shares (e.g., 2018 -> 2020) align across renames/FIPS shifts.
     channel_rates = build_channel_rates_table(
         sub, sentinels=sentinels, years=years, min_coverage_share=min_coverage_share
     )
-    mail_reasons = build_mail_reasons_table(ts, years=years, min_coverage_share=min_coverage_share)
+    mail_reasons = build_mail_reasons_table(
+        ts_work, years=years, min_coverage_share=min_coverage_share
+    )
     validate_channel_and_mail_tables(channel_rates, mail_reasons, len(sub))
     return {
         **core_tables,
@@ -419,6 +361,7 @@ def export_tableau(
     out_dir: Path = DEFAULT_OUT_DIR,
     *,
     sentinels_path: Path | None = None,
+    geo_bridge_path: Path | None = None,
     years: Sequence[int] = DEFAULT_YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
     write_csv: bool = False,
@@ -434,9 +377,24 @@ def export_tableau(
         else ts_path.with_name(f"{ts_path.stem}_sentinels.parquet")
     )
     sentinels = load_sentinel_ledger(s_path)
+
+    ts_df = pd.read_parquet(ts_path)
+    bridge_df: pd.DataFrame | None = None
+    if "canonical_geo_id" not in ts_df.columns:
+        if geo_bridge_path is not None:
+            b_path = Path(geo_bridge_path)
+            if not b_path.exists():
+                raise FileNotFoundError(f"Geo bridge parquet not found: {b_path}")
+            bridge_df = pd.read_parquet(b_path)
+        else:
+            default_bridge = ts_path.with_name(GEO_BRIDGE_PATH.name)
+            if default_bridge.exists():
+                bridge_df = pd.read_parquet(default_bridge)
+
     tables = build_tableau_tables(
-        pd.read_parquet(ts_path),
+        ts_df,
         sentinels=sentinels,
+        geo_bridge=bridge_df,
         years=years,
         min_coverage_share=min_coverage_share,
     )
@@ -445,11 +403,8 @@ def export_tableau(
 
     written: dict[str, Path] = {}
     for name, df in tables.items():
-        pq_path = target_dir / f"tableau_{name}.parquet"
-        df.to_parquet(
-            pq_path,
-            **PARQUET_KWARGS,
-            row_group_size=max(len(df), 1),
+        pq_path = write_parquet_atomic(
+            df, target_dir / f"tableau_{name}.parquet", single_row_group=True
         )
         written[f"{name}_parquet"] = pq_path
         if write_csv:
@@ -466,6 +421,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build reproducible Tableau export tables.")
     parser.add_argument("--input", type=Path, default=DEFAULT_TIMESERIES_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument(
+        "--geo-bridge",
+        type=Path,
+        default=None,
+        help="Optional geo bridge Parquet (defaults to sibling eavs_geo_bridge.parquet).",
+    )
     parser.add_argument("--years", type=int, nargs="+", default=list(DEFAULT_YEARS))
     parser.add_argument(
         "--with-csv",
@@ -476,6 +437,7 @@ def main() -> None:
     export_tableau(
         timeseries_path=args.input,
         out_dir=args.out_dir,
+        geo_bridge_path=args.geo_bridge,
         years=args.years,
         write_csv=args.with_csv,
     )

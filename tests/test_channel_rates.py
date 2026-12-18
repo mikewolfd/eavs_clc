@@ -19,6 +19,8 @@ from eavs.channel_rates import (
     wilson_ci_95,
 )
 from eavs.export_tableau import build_tableau_tables
+from eavs.fips import assign_eavs_row_id
+from eavs.sentinels import clean_sentinels_and_summarize, extract_sentinel_ledger
 
 
 def _base_row(**overrides: object) -> dict[str, object]:
@@ -648,3 +650,62 @@ def test_validate_channel_and_mail_tables_rejects_broken_invariants() -> None:
         bad_vbm.loc[0, col] = 1.05
         with pytest.raises(ValueError, match=f"{col} outside"):
             validate_channel_and_mail_tables(ch, bad_vbm, n_rows=1)
+
+
+def test_end_to_end_sentinel_ledger_blocks_minus99_verified_zero_for_regrej_drives() -> None:
+    """End-to-end BLOCKER #1 regression: extract_sentinel_ledger + clean -> build_channel_rates."""
+    raw = pd.DataFrame(
+        [
+            _base_row(
+                FIPSCode="1800100000",
+                Jurisdiction_Name="ADAMS",
+                State_Full="INDIANA",
+                State_Abbr="IN",
+                Year=2024,
+                regist_tot=40_000,
+                turnout_tot=20_000,
+                regtot_drives=100,
+                regrej_drives=10,
+            ),
+            _base_row(
+                FIPSCode="1800300000",
+                Jurisdiction_Name="ALLEN",
+                State_Full="INDIANA",
+                State_Abbr="IN",
+                Year=2024,
+                regist_tot=60_000,
+                turnout_tot=30_000,
+                regtot_drives=0,
+                regrej_drives=-99,  # DNA must NEVER become Verified_Zero_Denom after cleaning!
+            ),
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+
+    ledger = extract_sentinel_ledger(raw)
+    cleaned, _, _ = clean_sentinels_and_summarize(raw)
+    assert pd.isna(cleaned.loc[1, "regrej_drives"])
+    assert (ledger["variable"] == "regrej_drives").any()
+
+    ch = build_channel_rates_table(cleaned, sentinels=ledger, years=(2024,))
+    drives = ch[ch["Channel_Stem"] == "drives"].set_index("Jurisdiction_Name")
+    assert bool(drives.loc["ALLEN", "Verified_Zero_Denom"]) is False
+    assert bool(drives.loc["ALLEN", "Meets_Coverage_Threshold"]) is False
+    assert drives.loc["ALLEN", "State_Coverage_Share"] == pytest.approx(0.40)
+
+    # Contrast: -77 (Valid Skip) through the exact same pipeline IS credited as verified zero.
+    raw_77 = raw.copy()
+    raw_77.loc[1, "regrej_drives"] = -77
+    ledger_77 = extract_sentinel_ledger(raw_77)
+    cleaned_77, _, _ = clean_sentinels_and_summarize(raw_77)
+    ch_77 = build_channel_rates_table(cleaned_77, sentinels=ledger_77, years=(2024,))
+    drives_77 = ch_77[ch_77["Channel_Stem"] == "drives"].set_index("Jurisdiction_Name")
+    assert bool(drives_77.loc["ALLEN", "Verified_Zero_Denom"]) is True
+    assert bool(drives_77.loc["ALLEN", "Meets_Coverage_Threshold"]) is True
+    assert drives_77.loc["ALLEN", "State_Coverage_Share"] == pytest.approx(1.0)
+
+
+def test_prior_cycle_vbm_share_docstring_documents_biennial_year_minus_2() -> None:
+    doc = compute_prior_cycle_vbm_share.__doc__ or ""
+    assert "Year - 2" in doc
+    assert "Year - 4" in doc

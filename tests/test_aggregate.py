@@ -14,7 +14,11 @@ from eavs.aggregate import (
     MIN_CVAP_COVERAGE_SHARE,
     SUM_COLS,
     aggregate_state_rates,
+    compute_excl_updates_denom,
+    compute_matched_coverage,
+    compute_new_app_denom,
     compute_provisional_denominator,
+    compute_provisional_weight,
     reconciled_reg_rej_mask,
     verified_zero_denom_mask,
 )
@@ -1275,3 +1279,139 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
         sent_bad = base_sent.assign(eavs_row_id=bad_sub_ids)
         out = agg_mod.sentinel_series_for_column(ts_ok, "reg_rej", sentinels=sent_bad)
         assert out.tolist() == [-99.0, -88.0]
+
+
+def test_missing_timeseries_fails_closed_in_load_and_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    missing_ts = tmp_path / "does_not_exist.parquet"
+    monkeypatch.setattr(agg_mod, "TIMESERIES_PATH", missing_ts)
+    with pytest.raises(FileNotFoundError, match="timeseries"):
+        agg_mod.load_timeseries()
+    with pytest.raises(FileNotFoundError, match="timeseries"):
+        agg_mod.main()
+
+
+def test_excl_updates_zero_denom_triggers_anomaly_and_shared_denom_helpers() -> None:
+    ts = pd.DataFrame(
+        [
+            # Normal county: reg_tot=1000, reg_updt=500 -> excl_denom=500, reg_rej=50.
+            _row(
+                "PENNSYLVANIA",
+                "PA",
+                2024,
+                regist_tot=50_000,
+                turnout_tot=30_000,
+                reg_tot=1_000,
+                reg_valid=450,
+                reg_updt=500,
+                reg_rej=50,
+                prov_tot=120,
+                prov_countfull=90,
+                prov_countpart=0,
+                prov_rej=10,
+                prov_oth=0,
+            ),
+            # Anomaly county: reg_tot == reg_updt == 1000 with reg_rej=15 > 0 ->
+            # excl_denom == 0 must trigger zero_denom_anomaly (NOT silently NA!),
+            # remain excluded from both_ok, and drop state coverage to 50% (< 80% -> suppressed).
+            _row(
+                "PENNSYLVANIA",
+                "PA",
+                2024,
+                regist_tot=50_000,
+                turnout_tot=30_000,
+                reg_tot=1_000,
+                reg_valid=0,
+                reg_updt=1_000,
+                reg_rej=15,
+                prov_tot=80,
+                prov_countfull=80,
+                prov_countpart=10,
+                prov_rej=10,
+                prov_oth=0,
+            ),
+            # Negative difference (reg_tot < reg_updt) stays NA.
+            _row(
+                "UTAH",
+                "UT",
+                2024,
+                regist_tot=10_000,
+                turnout_tot=7_000,
+                reg_tot=100,
+                reg_valid=50,
+                reg_updt=150,
+                reg_rej=5,
+                prov_tot=np.nan,
+                prov_countfull=20,
+                prov_countpart=0,
+                prov_rej=5,
+                prov_oth=0,
+            ),
+        ]
+    )
+
+    excl = compute_excl_updates_denom(ts)
+    assert excl.iloc[0] == pytest.approx(500.0)
+    assert excl.iloc[1] == pytest.approx(0.0)
+    assert pd.isna(excl.iloc[2])
+
+    mc = compute_matched_coverage(
+        ts.iloc[:2],
+        ts.iloc[:2]["reg_rej"],
+        excl.iloc[:2],
+        coverage_weight=ts.iloc[:2]["reg_tot"],
+        zero_denom_kind="reg",
+    )
+    assert mc.both_ok.tolist() == [True, False]
+    assert mc.zero_denom_anomaly.tolist() == [False, True]
+    assert mc.verified_zero.tolist() == [False, False]
+
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2024]).set_index("State_Abbr")
+    pa = out.loc["PA"]
+    assert pd.isna(pa["reg_rejection_rate_excl_updates"])
+    assert pa["reg_rejection_rate_excl_updates_coverage_share"] == pytest.approx(0.50)
+
+    new_app = compute_new_app_denom(ts)
+    assert new_app.tolist() == [pytest.approx(500.0), pytest.approx(15.0), pytest.approx(55.0)]
+    prov_w = compute_provisional_weight(ts)
+    assert prov_w.tolist() == [pytest.approx(120.0), pytest.approx(100.0), pytest.approx(25.0)]
+
+
+def test_nd_partial_cvap_coverage_uses_unit_response_fallback_not_fail_open_one() -> None:
+    ts = pd.DataFrame(
+        [
+            # Partial ND 2024: 1/2 counties reports turnout_tot with all-null regist_tot (-88) ->
+            # coverage MUST be 0.50 (unit response), NOT 1.0, suppressing turnout_rate_cvap!
+            _row("NORTH DAKOTA", "ND", 2024, turnout_tot=200_000, regist_tot=-88, regist_actv=-88),
+            _row("NORTH DAKOTA", "ND", 2024, turnout_tot=-99, regist_tot=-88, regist_actv=-88),
+            # Full ND 2022: 2/2 counties report turnout_tot with all-null regist_tot -> 1.0!
+            _row("NORTH DAKOTA", "ND", 2022, turnout_tot=120_000, regist_tot=-88, regist_actv=-88),
+            _row("NORTH DAKOTA", "ND", 2022, turnout_tot=130_000, regist_tot=-88, regist_actv=-88),
+            # Partial registration with all-null turnout_tot -> unit-response fallback 0.50!
+            _row("IDAHO", "ID", 2024, turnout_tot=-99, regist_tot=500_000, regist_actv=450_000),
+            _row("IDAHO", "ID", 2024, turnout_tot=-99, regist_tot=-99, regist_actv=-99),
+            # Partial active_registration with all-null turnout_tot & regist_tot -> 0.50!
+            _row("KANSAS", "KS", 2024, turnout_tot=-99, regist_tot=-99, regist_actv=700_000),
+            _row("KANSAS", "KS", 2024, turnout_tot=-99, regist_tot=-99, regist_actv=-99),
+        ]
+    )
+    out = aggregate_state_rates(ts=ts, cvap=_CVAP, years=[2022, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    nd24 = out.loc[("ND", 2024)]
+    assert nd24["turnout_rate_cvap_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(nd24["turnout_rate_cvap"])
+
+    nd22 = out.loc[("ND", 2022)]
+    assert nd22["turnout_rate_cvap_coverage_share"] == pytest.approx(1.0)
+    assert nd22["turnout_rate_cvap"] == pytest.approx(250_000 / 589_500)
+
+    id24 = out.loc[("ID", 2024)]
+    assert id24["registration_rate_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(id24["registration_rate"])
+
+    ks24 = out.loc[("KS", 2024)]
+    assert ks24["active_registration_rate_coverage_share"] == pytest.approx(0.50)
+    assert pd.isna(ks24["active_registration_rate"])

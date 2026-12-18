@@ -5,13 +5,13 @@
     "2024": {
       "year": 2024,
       "url": "https://verifiedvoting.org/wp-content/themes/dt-the7-child/verifier/api/api_sandbox.php?advanced&year=2024&download=csv",
-      "size_bytes": 285862,
-      "sha256sum": "0b41b6228b1abf7ab6be97cde7b306c2ad619366551838ca9d00ec85fc619a98",
+      "size_bytes": 285861,
+      "sha256sum": "ad5f772239b60866430deba262add4697a445a1867451d20d0c14db6c6da1142",
       "member_body_sha256": {
-        "verifier-machines.csv": "76f88d19502da8f4c3ee7cb7bbabae70f96f588cb6584cbf9b62c7e6451aca02",
+        "verifier-machines.csv": "35bda110e2173e37f3475fc7e2d2d48cc2a29b76c202fd79a712208dc18495e8",
         "verifier-jurisdictions.csv": "8096947980212b3b74f5544c812e459f70dd0089ac9dca8363038b5258561a85"
       },
-      "notes": "api_sandbox.php builds the ZIP dynamically per request (embedding live server DOS timestamps in ZIP headers and 'Data as of <date>' on line 0). Outer ZIP SHA-256 is verified first; when outer ZIP metadata timestamps vary on live downloads, fail-closed cryptographic verification validates line-0 snapshot year and exact SHA-256 of both inner CSV bodies (lines 1:)."
+      "notes": "api_sandbox.php builds the ZIP dynamically from Verified Voting's live-curated 2024 Verifier database (embedding server DOS timestamps in ZIP headers and 'Data as of <date>' on line 0). Outer ZIP SHA-256 is verified first; when outer ZIP timestamps vary on live downloads, fail-closed verification validates line-0 snapshot year and exact SHA-256 of both inner CSV bodies (lines 1:). Pin updated 2026-12-18 after Wheeler County, TX EPB update ('Data Unavailable' -> 'KNOWiNK Poll Pad')."
     }
   }
 }

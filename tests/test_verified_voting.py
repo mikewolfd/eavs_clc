@@ -551,9 +551,9 @@ def test_pinned_manifest_uses_historical_bulk_csv_and_blocks_info_only() -> None
         "verifier/api/api_sandbox.php?advanced&year=2024&download=csv"
     )
     assert snap_2024["url"] == expected_url
-    assert snap_2024["size_bytes"] == 285862
+    assert snap_2024["size_bytes"] == 285861
     assert (
-        snap_2024["sha256sum"] == "0b41b6228b1abf7ab6be97cde7b306c2ad619366551838ca9d00ec85fc619a98"
+        snap_2024["sha256sum"] == "ad5f772239b60866430deba262add4697a445a1867451d20d0c14db6c6da1142"
     )
     assert set(snap_2024["member_body_sha256"].keys()) == {
         VERIFIER_MACHINES_MEMBER,

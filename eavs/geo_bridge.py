@@ -1,4 +1,4 @@
-"""Bitemporal EAVS geography bridge, boundary-changepoint QA, and Duncan–Davis split bounds.
+"""Bitemporal EAVS geography bridge, `regist_tot` jump QA, and Duncan–Davis split bounds.
 
 Maps every EAVS timeseries row (`2004–2024`) to:
 - `eavs_row_id`: unique 1:1 intra-build foreign key back to `timeseries.parquet`
@@ -8,7 +8,10 @@ Maps every EAVS timeseries row (`2004–2024`) to:
 - `county_fips_2022`: 2022+ modern 5-digit county / CT Planning Region vintage (e.g., CT
   `09110–09190`, VA Bedford County `51019`, SD Oglala Lakota County `46102`)
 - `geo_resolution`: 7-class granularity enum (`eavs.fips.GEO_RESOLUTIONS`)
-- `boundary_changepoint_flag`: longitudinal denominator-jump QA flag (`> ±15%`, prior `>= 100`)
+- `regist_tot_jump_flag`: consecutive-biennial-cycle (`year_diff == 2`) `regist_tot` jump QA flag
+  (`> ±15%`, prior `>= 100`); flags single-cycle denominator jumps that can arise from AVR
+  adoption, list maintenance purges, reporting-unit changes, or boundary shifts — NOT confirmed
+  geographic boundary changes
 
 Also provides VAP-weighted Duncan–Davis partial-identification bounds for splitting
 county-level EAVS counts across congressional or legislative districts.
@@ -351,7 +354,7 @@ def _name_slug(jname_upper: str) -> str:
     return slug or "UNKNOWN"
 
 
-def flag_boundary_changepoints(
+def flag_regist_tot_jumps(
     bridge_df: pd.DataFrame,
     ts_df: pd.DataFrame,
     *,
@@ -359,12 +362,19 @@ def flag_boundary_changepoints(
     max_rel_jump: float = 0.15,
     min_prior_value: float = 100.0,
 ) -> pd.Series:
-    """Flag consecutive-cycle denominator jumps > ±15% on canonical_geo_id (Wilkie et al. 2026).
+    """Flag consecutive-biennial-cycle jumps > ±15% in `regist_tot` on `canonical_geo_id`.
+
+    Flags single-cycle jumps in `metric_col` (default `regist_tot`, > ±15% with
+    `prior >= min_prior_value`), which can arise from Automatic Voter Registration (AVR)
+    adoption, list maintenance purges, reporting-unit changes, or boundary shifts — NOT
+    confirmed geographic boundary changes.
 
     Aggregates non-negative observations of `metric_col` to `(canonical_geo_id, Year)`,
     compares each observed cycle to the immediately preceding observed cycle for the same
-    `canonical_geo_id`, and returns `True` when `prior >= min_prior_value` and
-    `abs(current - prior) / prior > max_rel_jump`.
+    `canonical_geo_id`, and returns `True` ONLY when the two cycles are strictly consecutive
+    biennial elections (`current_year - prior_year == 2`), `prior >= min_prior_value`, and
+    `abs(current - prior) / prior > max_rel_jump`. Non-consecutive reporting gaps (e.g.,
+    `2004 -> 2012` or `2016 -> 2020` with `2018` missing) evaluate to `False`.
     """
     if bridge_df.empty or metric_col not in ts_df.columns:
         return pd.Series(False, index=bridge_df.index, dtype=pd.ArrowDtype(pa.bool_()))
@@ -380,7 +390,7 @@ def flag_boundary_changepoints(
         metric_vals = ts_df[metric_col]
     else:
         raise ValueError(
-            "flag_boundary_changepoints requires unique 'eavs_row_id' in both DataFrames "
+            "flag_regist_tot_jumps requires unique 'eavs_row_id' in both DataFrames "
             "or identical index alignment between bridge_df and ts_df."
         )
 
@@ -409,8 +419,15 @@ def flag_boundary_changepoints(
     if observed.empty:
         return pd.Series(False, index=bridge_df.index, dtype=pd.ArrowDtype(pa.bool_()))
 
-    prior = observed.groupby("canonical_geo_id", sort=False)["_val"].shift(1)
-    valid_prior = prior.notna() & (prior > 0.0) & (prior >= float(min_prior_value))
+    grouped_obs = observed.groupby("canonical_geo_id", sort=False)
+    prior = grouped_obs["_val"].shift(1)
+    prior_year = grouped_obs["Year"].shift(1)
+    # Require strictly consecutive biennial cycles so multi-cycle reporting gaps
+    # (e.g., 2004 -> 2012 or 2016 -> 2020) are never treated as single-cycle jumps.
+    is_consecutive_biennial = (observed["Year"] - prior_year).eq(2).fillna(False)
+    valid_prior = (
+        prior.notna() & is_consecutive_biennial & (prior > 0.0) & (prior >= float(min_prior_value))
+    )
     with np.errstate(divide="ignore", invalid="ignore"):
         rel_jump = np.where(valid_prior, (observed["_val"] - prior).abs() / prior, np.nan)
     # Guard exact boundary equality (e.g., 15.00% = 0.15) against IEEE-754 rounding drift.
@@ -592,7 +609,7 @@ def build_geo_bridge(
     )
 
     ts_for_qa = source_ts.assign(eavs_row_id=row_ids)
-    bridge["boundary_changepoint_flag"] = flag_boundary_changepoints(
+    bridge["regist_tot_jump_flag"] = flag_regist_tot_jumps(
         bridge,
         ts_for_qa,
         metric_col=metric_col,
@@ -846,13 +863,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--metric-col",
         type=str,
         default="regist_tot",
-        help="Denominator column for longitudinal boundary-changepoint QA.",
+        help="Denominator column for longitudinal single-cycle jump QA.",
     )
     parser.add_argument(
         "--max-rel-jump",
         type=float,
         default=0.15,
-        help="Relative consecutive-cycle jump threshold for boundary-changepoint QA.",
+        help="Relative consecutive-biennial-cycle jump threshold for regist_tot jump QA.",
     )
     args = parser.parse_args(argv)
     ts_df = pd.read_parquet(args.input) if args.input is not None else None
@@ -866,7 +883,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     logger.info(
         f"Geo bridge built: {len(bridge):,} rows, "
         f"{bridge['canonical_geo_id'].nunique():,} canonical entities, "
-        f"{int(bridge['boundary_changepoint_flag'].sum()):,} boundary changepoints flagged."
+        f"{int(bridge['regist_tot_jump_flag'].sum()):,} consecutive-cycle regist_tot jumps flagged."
     )
 
 

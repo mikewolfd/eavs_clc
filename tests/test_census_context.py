@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 import zipfile
 
 from census_context import (
+    CD119_METHODOLOGY_NOTE,
     GEOCORR_WEIGHT_BASIS,
     MANIFEST_PATH,
     MI_SEC203_MCD_TO_COUNTY,
@@ -400,6 +401,9 @@ def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path
     assert float(ct["county_registration_rate"]) == pytest.approx(144_000 / 720_000)
     assert float(ct["county_turnout_rate_cvap"]) == pytest.approx(72_000 / 720_000)
     assert int(ct["cvap_rounding_grid"]) == 1
+    assert not bool(ct["cvap_high_moe_flag"])
+    assert not bool(ct["county_rate_exceeds_one_flag"])
+    assert bool(ct["is_partial_county_reporting"])
 
     # IL Cook County combines Chicago City + suburban Cook County -> 2,880,000 / 3,600,000 = 0.80.
     il = joined.loc[(2024, "17031")]
@@ -407,6 +411,9 @@ def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path
     assert int(il["regist_tot_reporting_jurisdictions"]) == 2
     assert float(il["county_registration_rate"]) == pytest.approx(0.80)
     assert float(il["county_turnout_rate_cvap"]) == pytest.approx(2_160_000 / 3_600_000)
+    assert not bool(il["cvap_high_moe_flag"])
+    assert not bool(il["county_rate_exceeds_one_flag"])
+    assert not bool(il["is_partial_county_reporting"])
 
     # MO Jackson County: -555555555 controlled-MOE sentinel nulled along with cvap_5yr_rel_moe!
     mo = joined.loc[(2024, "29095")]
@@ -414,6 +421,9 @@ def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path
     assert float(mo["county_registration_rate"]) == pytest.approx(0.80)
     assert pd.isna(mo["cvap_5yr_moe"])
     assert pd.isna(mo["cvap_5yr_rel_moe"])
+    assert not bool(mo["cvap_high_moe_flag"])
+    assert not bool(mo["county_rate_exceeds_one_flag"])
+    assert not bool(mo["is_partial_county_reporting"])
 
     # WI 2024 municipality rollup is partial, whereas WI 2008 whole-county row is NOT partial!
     assert bool(joined.loc[(2024, "55079"), "is_partial_wi_county"])
@@ -424,10 +434,121 @@ def test_acs5_b29001_parse_download_sha256_and_county_rollup_first_join(tmp_path
     assert empty_joined.empty
     assert empty_joined["Year"].dtype == pd.ArrowDtype(pa.int64())
     assert empty_joined["is_partial_wi_county"].dtype == pd.ArrowDtype(pa.bool_())
+    assert empty_joined["cvap_high_moe_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    assert empty_joined["county_rate_exceeds_one_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    assert empty_joined["is_partial_county_reporting"].dtype == pd.ArrowDtype(pa.bool_())
     assert empty_joined["regist_tot_reporting_jurisdictions"].dtype == pd.ArrowDtype(pa.int64())
 
     with pytest.raises(ValueError, match="bool"):
         join_county_cvap_to_eavs(cvap_df, ts_df, geo_bridge, year=True)
+
+
+def test_county_cvap_qa_flags_high_moe_exceeds_one_and_partial_reporting() -> None:
+    """Verify non-destructive CVAP QA flags preserve raw rates and honor exact boundaries."""
+    cvap_df = pd.DataFrame(
+        {
+            "county_fips_2022": [
+                "48301",  # Loving TX-like: rel_moe = 30/33 = 0.909 > 0.20, rates > 1.0
+                "08111",  # San Juan CO-like: rel_moe = 119/580 = 0.205 > 0.20, turnout > 1.0
+                "01001",  # Exact boundary: rel_moe = 100/500 = 0.20 (NOT >0.20), rate = 1.0
+                "15005",  # Zero CVAP: rel_moe is NA -> cvap_high_moe_flag = False
+                "38001",  # Single-jurisdiction ND county missing regist_tot -> NOT partial rollup
+                "23003",  # Multi-jurisdiction ME county with 1/2 turnout missing -> partial
+                "23017",  # Multi-jurisdiction ME county with 1/2 regist_tot missing -> partial
+                "01003",  # Active registration rate > 1.0 only -> county_rate_exceeds_one_flag
+            ],
+            "cvap_5yr_est": [33, 580, 500, 0, 1_000, 10_000, 10_000, 1_000],
+            "cvap_5yr_moe": [30, 119, 100, 10, 50, 200, 200, 50],
+            "cvap_5yr_vintage": ["2020-2024"] * 8,
+            "race_schema_vintage": ["spd15_1997"] * 8,
+            "cvap_rounding_grid": [1] * 8,
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2024] * 10,
+            "State_Abbr": ["TX", "CO", "AL", "HI", "ND", "ME", "ME", "ME", "ME", "AL"],
+            "FIPSCode": [
+                "4830100000",
+                "0811100000",
+                "0100100000",
+                "1500500000",
+                "3800100000",
+                "2300310565",
+                "2300327050",
+                "2301704545",
+                "2301756205",
+                "0100300000",
+            ],
+            "Jurisdiction_Name": [
+                "LOVING COUNTY",
+                "SAN JUAN COUNTY",
+                "AUTAUGA COUNTY",
+                "KALAWAO COUNTY",
+                "ADAMS COUNTY",
+                "CARIBOU CITY",
+                "FORT KENT TOWN",
+                "BETHEL TOWN",
+                "OXFORD TOWN",
+                "BALDWIN COUNTY",
+            ],
+            "regist_tot": [128, 828, 500, np.nan, np.nan, 4_000, 3_000, 4_000, -99, 950],
+            "regist_actv": [111, 740, 500, np.nan, np.nan, 3_500, 2_500, 3_500, 2_500, 1_050],
+            "turnout_tot": [114, 597, 500, np.nan, 750, 2_500, np.nan, 2_500, 1_800, 700],
+        }
+    )
+    bridge = build_geo_bridge(ts_df, out_path=None)
+    joined = join_county_cvap_to_eavs(cvap_df, ts_df, bridge, year=2024).set_index(
+        "county_fips_2022"
+    )
+
+    for flag_col in (
+        "cvap_high_moe_flag",
+        "county_rate_exceeds_one_flag",
+        "is_partial_county_reporting",
+    ):
+        assert joined[flag_col].dtype == pd.ArrowDtype(pa.bool_())
+
+    # Loving TX: high MOE + exceeds 1.0, raw rates preserved intact (never nulled).
+    tx = joined.loc["48301"]
+    assert bool(tx["cvap_high_moe_flag"])
+    assert bool(tx["county_rate_exceeds_one_flag"])
+    assert not bool(tx["is_partial_county_reporting"])
+    assert float(tx["county_registration_rate"]) == pytest.approx(128 / 33)
+    assert float(tx["county_turnout_rate_cvap"]) == pytest.approx(114 / 33)
+
+    # San Juan CO: rel_moe = 0.2052 > 0.20 -> flagged.
+    co = joined.loc["08111"]
+    assert bool(co["cvap_high_moe_flag"])
+    assert bool(co["county_rate_exceeds_one_flag"])
+
+    # Exact boundary: rel_moe == 0.20 and rates == 1.0 are NOT flagged.
+    bnd = joined.loc["01001"]
+    assert not bool(bnd["cvap_high_moe_flag"])
+    assert not bool(bnd["county_rate_exceeds_one_flag"])
+    assert not bool(bnd["is_partial_county_reporting"])
+
+    # Null rel_moe (zero CVAP) -> False, not NA.
+    hi = joined.loc["15005"]
+    assert not bool(hi["cvap_high_moe_flag"])
+    assert not bool(hi["county_rate_exceeds_one_flag"])
+    assert not bool(hi["is_partial_county_reporting"])
+
+    # Single-jurisdiction ND county missing registration -> NOT a partial multi-jurisdiction rollup.
+    nd = joined.loc["38001"]
+    assert int(nd["eavs_jurisdictions_in_county"]) == 1
+    assert int(nd["regist_tot_reporting_jurisdictions"]) == 0
+    assert not bool(nd["is_partial_county_reporting"])
+
+    # Multi-jurisdiction ME counties with missing turnout or masked regist_tot -> partial = True.
+    assert bool(joined.loc["23003", "is_partial_county_reporting"])
+    assert bool(joined.loc["23017", "is_partial_county_reporting"])
+
+    # Active registration rate > 1.0 triggers county_rate_exceeds_one_flag even if reg_rate <= 1.0.
+    al_actv = joined.loc["01003"]
+    assert float(al_actv["county_registration_rate"]) == pytest.approx(0.95)
+    assert float(al_actv["county_active_registration_rate"]) == pytest.approx(1.05)
+    assert bool(al_actv["county_rate_exceeds_one_flag"])
 
 
 def test_sec203_latin1_parse_download_and_3tier_eavs_join(tmp_path: Path) -> None:
@@ -675,6 +796,78 @@ def test_sec203_maps_renumbered_ma_city_charter_10digit_mcds() -> None:
     assert bool(joined.loc["SOUTHBRIDGE TOWN", "sec203_covered"])
     assert joined.loc["SOUTHBRIDGE TOWN", "sec203_coverage_level"] == "mcd"
     assert joined.loc["SOUTHBRIDGE TOWN", "sec203_languages"] == "Hispanic"
+
+
+def test_sec203_slim_default_vs_include_all_eavs_cols() -> None:
+    """Default join emits slim 19-column schema; include_all_eavs_cols=True keeps full width."""
+    sec_df = pd.DataFrame(
+        {
+            "LEVEL": ["MCD", "MCD", "County"],
+            "ST": ["25", "25", "35"],
+            "CNTY": ["000", "000", "013"],
+            "MCD": ["56000", "63345", "00000"],
+            "NAMELSAD": ["Randolph Town city", "Southbridge Town city", "Doña Ana County"],
+            "LANGUAGE": ["Vietnamese alone or in combination", "Hispanic", "Hispanic"],
+            "FLAG_COV": ["1", "1", "1"],
+        }
+    )
+    ts_wide = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|MA|2502155955|RANDOLPH TOWN|1",
+                "2024|MA|2502763270|SOUTHBRIDGE TOWN|1",
+                "2024|NM|3501300000|DONA ANA COUNTY|1",
+            ],
+            "Year": [2024, 2024, 2024],
+            "State_Abbr": ["MA", "MA", "NM"],
+            "FIPSCode": ["2502155955", "2502763270", "3501300000"],
+            "Jurisdiction_Name": ["RANDOLPH TOWN", "SOUTHBRIDGE TOWN", "DONA ANA COUNTY"],
+            "regist_tot": [22_000, 11_000, 130_000],
+            "turnout_tot": [15_000, 7_500, 75_000],
+            "mail_count": [6_000, 2_000, 20_000],
+            "extra_eavs_col": ["a", "b", "c"],
+        }
+    )
+    bridge = build_geo_bridge(ts_wide, out_path=None)
+
+    slim = join_sec203_to_eavs(sec_df, ts_wide, bridge)
+    expected_slim_cols = [
+        "eavs_row_id",
+        "Year",
+        "State_Abbr",
+        "FIPSCode",
+        "Jurisdiction_Name",
+        "canonical_geo_id",
+        "county_fips_2020",
+        "county_fips_2022",
+        "geo_resolution",
+        "sec203_covered",
+        "sec203_coverage_level",
+        "sec203_languages",
+        "sec203_partial_county_mcd",
+        "sec203_partial_county_mcds",
+        "sec203_statewide_covered",
+        "sec203_statewide_languages",
+        "sec203_county_covered",
+        "sec203_ak_covered_boroughs_count",
+        "sec203_ak_languages",
+    ]
+    assert list(slim.columns) == expected_slim_cols
+    assert len(slim.columns) == 19
+    assert "regist_tot" not in slim.columns
+    assert "extra_eavs_col" not in slim.columns
+
+    wide = join_sec203_to_eavs(sec_df, ts_wide, bridge, include_all_eavs_cols=True)
+    for extra in ("regist_tot", "turnout_tot", "mail_count", "extra_eavs_col"):
+        assert extra in wide.columns
+    assert len(wide.columns) == len(ts_wide.columns) + 4 + 10
+    assert wide["sec203_covered"].tolist() == slim["sec203_covered"].tolist() == [True, True, True]
+    assert (
+        wide["sec203_coverage_level"].tolist()
+        == slim["sec203_coverage_level"].tolist()
+        == ["mcd", "mcd", "county"]
+    )
+    assert wide["sec203_languages"].tolist() == slim["sec203_languages"].tolist()
 
 
 def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guards() -> None:
@@ -994,6 +1187,8 @@ def test_geocorr_cd119_url_parsing_fetch_and_duncan_davis_delegation() -> None:
     assert qs["filefmt"] == ["csv"]
     assert qs["kiloms"] == ["0"]  # Mandatory SAS EDTPARMS parameter!
     assert "latitude" in qs and "longitude" in qs
+    assert "cousub20" in CD119_METHODOLOGY_NOTE
+    assert "cousub23" in CD119_METHODOLOGY_NOTE
 
     # Verify HTML CSV extraction handles trailing whitespace inside href, custom ports, and errors.
     html_ok = (

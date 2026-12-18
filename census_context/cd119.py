@@ -13,6 +13,34 @@ NOT 18+ Voting-Age Population (VAP). Total-population weights are typically with
 of VAP weights except in counties split across large college, military, or high-youth areas.
 Gold-standard block-level VAP weights require Census ``NationalCD119.txt`` + 2020 P.L. 94-171
 ``P3_001N``. Every DataFrame returned by this module explicitly tags ``weight_basis = "pop20"``.
+
+Sub-County / MCD Limitation (Why ``g1_=county`` Is Used):
+Live probing against MCDC Geocorr 2022 (``apps.geocorr2022.sas``, version 1.9; ``state=Wi55``,
+``g2_=cd119``) established that MCD-level allocation cannot be supported cleanly via Geocorr:
+1. ``g1_=cousub20`` (as well as ``cousub`` and ``mcd``) is **rejected** by Geocorr SAS with
+   ``"This request completed with errors."`` and SAS log ``ERROR: Variable COUSUB20 not found.``
+2. Geocorr 2022's actual MCD geography parameter is ``g1_=cousub23`` (labeled
+   ``"County subdivision (2020)"`` in CSV row 1), which returns 5-digit ``county`` + 5-digit
+   ``cousub23`` rows whose ``afact`` sums to ``1.0`` per 10-digit ``(county, cousub23)`` pair
+   rather than per 5-digit WI EAVS MCD: 45 multi-county Wisconsin municipalities split across
+   2–4 county rows (15 spanning multiple CD119 districts), whereas WI EAVS reports 58
+   multi-county municipalities as single 5-digit rows without ``county_fips_2022``.
+3. Even after ``pop20`` re-weighting ``cousub23`` to 5-digit WI MCDs (1,849 unique codes),
+   post-2020 municipal incorporations/dissolutions cause vintage drift against 2024 WI EAVS
+   (1,847 / 1,851 match): 4 newly incorporated WI villages are absent from Geocorr ``cousub23``
+   (``31375`` Greenleaf, ``31525`` Greenville, ``44847`` Lisbon, ``67320`` Rib Mountain), while
+   2 dissolved/superseded Geocorr towns are absent from WI 2024 EAVS (``48025`` Town of Madison
+   in ``WI-02``; ``31550`` Town of Greenville in ``WI-08``) and 2 superseded towns (``44850``
+   Town of Lisbon in ``WI-05``; ``67325`` Town of Rib Mountain in ``WI-07``) plus 2 zero-mail
+   tiny MCDs (``25575`` Town of Fence, ``50800`` Village of Melvina) carry zero denominator,
+   causing 5 of 8 WI CD119 districts (``WI-02``, ``WI-03``, ``WI-05``, ``WI-07``, ``WI-08``) to
+   fail closed under ``allocate_split_district_with_bounds``. Analogous vintage/prefix drift
+   affects CT (0 / 169 10-digit match: Planning Regions ``09110–09190`` vs EAVS legacy
+   ``09001–09015``) and MA (334 / 351 match: 17 city-charter COUSUB renumberings).
+4. This module therefore stays at ``g1_=county`` (``county_fips_2022``) with deterministic
+   Duncan–Davis bounds rather than hacking fragile municipal-incorporation aliases. True
+   MCD-level CD119 allocation requires vintage-matched Census 2024 TIGER/BAF block-to-COUSUB +
+   ``NationalCD119.txt`` + P.L. 94-171 VAP weights.
 """
 
 from __future__ import annotations
@@ -51,7 +79,10 @@ CD119_METHODOLOGY_NOTE: str = (
     "2020 P.L. 94-171 P3_001N). All CD119 rates are computed via "
     "eavs.geo_bridge.allocate_split_district_with_bounds and always include "
     "Duncan-Davis bounds [dd_rate_lb, dd_rate_ub], whole_county_denominator_share, "
-    "and fail-closed missing-county guards."
+    "and fail-closed missing-county guards. Uses g1_=county intentionally: live Geocorr 2022 "
+    "rejects g1_=cousub20 (SAS ERROR: Variable COUSUB20 not found), and its g1_=cousub23 "
+    "MCD table splits multi-county WI MCDs by county and has post-2020 municipal incorporation/"
+    "dissolution drift against 2024 WI EAVS (causing 5/8 WI CD119 districts to fail closed)."
 )
 
 _GEOCORR_CODE_RE = re.compile(r"^([A-Za-z]{2})(\d{2})$")
@@ -108,7 +139,13 @@ def build_geocorr_cd119_url(
     endpoint: str | None = None,
     manifest_path: Path = MANIFEST_PATH,
 ) -> str:
-    """Build the verified zero-key MCDC Geocorr 2022 County -> CD119 URL (with `kiloms=0`)."""
+    """Build the verified zero-key MCDC Geocorr 2022 County -> CD119 URL (with `kiloms=0`).
+
+    Intentionally queries `g1_=county` rather than sub-county MCDs: live Geocorr 2022 rejects
+    `g1_=cousub20` (`ERROR: Variable COUSUB20 not found.`), and `g1_=cousub23` splits
+    multi-county WI MCDs across counties and has post-2020 incorporation/dissolution drift vs
+    2024 WI EAVS (see module docstring).
+    """
     normalized_state = state_to_geocorr_code(state_geocorr_code)
     manifest = load_manifest(manifest_path)
     entry = manifest.get("geocorr_2022_cd119", {})

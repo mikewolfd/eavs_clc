@@ -14,7 +14,7 @@ from eavs.geo_bridge import (
     CT_TOWN_NAME_TO_COUSUB_FIPS,
     allocate_split_district_with_bounds,
     build_geo_bridge,
-    flag_boundary_changepoints,
+    flag_regist_tot_jumps,
     load_historical_overrides,
     main,
 )
@@ -211,7 +211,7 @@ def test_wi_rows_and_parquet_contract_and_cli(tmp_path: Path) -> None:
         "county_fips_2020",
         "county_fips_2022",
         "geo_resolution",
-        "boundary_changepoint_flag",
+        "regist_tot_jump_flag",
     ]
     assert list(bridge.columns) == expected_cols
     assert bridge["eavs_row_id"].is_unique and bridge["eavs_row_id"].notna().all()
@@ -251,7 +251,7 @@ def test_wi_rows_and_parquet_contract_and_cli(tmp_path: Path) -> None:
     assert all(rg.column(i).is_stats_set for i in range(rg.num_columns))
 
 
-def test_flag_boundary_changepoints_thresholds_and_guards() -> None:
+def test_flag_regist_tot_jumps_thresholds_and_guards() -> None:
     ts = pd.DataFrame(
         {
             "Year": [2020, 2022, 2024, 2020, 2022, 2020, 2022, 2020, 2022, 2020, 2022],
@@ -287,18 +287,16 @@ def test_flag_boundary_changepoints_thresholds_and_guards() -> None:
     )
     bridge = build_geo_bridge(ts, out_path=None).set_index("eavs_row_id")
 
-    assert not bool(bridge.loc["2020|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
-    assert not bool(bridge.loc["2022|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
-    assert bool(bridge.loc["2024|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
-    assert bool(bridge.loc["2022|AL|0100300000|BALDWIN|1", "boundary_changepoint_flag"])
-    assert not bool(bridge.loc["2022|AL|0100500000|BARBOUR|1", "boundary_changepoint_flag"])
-    assert not bool(bridge.loc["2022|AL|0100700000|BIBB|1", "boundary_changepoint_flag"])
-    assert bool(bridge.loc["2022|AL|0100900000|BLOUNT|1", "boundary_changepoint_flag"])
+    assert not bool(bridge.loc["2020|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2022|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2024|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2022|AL|0100300000|BALDWIN|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2022|AL|0100500000|BARBOUR|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2022|AL|0100700000|BIBB|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2022|AL|0100900000|BLOUNT|1", "regist_tot_jump_flag"])
 
     # Missing metric_col returns all-False cleanly without error.
-    no_metric_flags = flag_boundary_changepoints(
-        bridge.reset_index(), ts.drop(columns=["regist_tot"])
-    )
+    no_metric_flags = flag_regist_tot_jumps(bridge.reset_index(), ts.drop(columns=["regist_tot"]))
     assert not no_metric_flags.any()
 
     # Zero prior with min_prior_value=0.0 never divides by zero or flags 0 -> 50.
@@ -312,10 +310,69 @@ def test_flag_boundary_changepoints_thresholds_and_guards() -> None:
         }
     )
     zero_bridge = build_geo_bridge(zero_ts, out_path=None)
-    assert not flag_boundary_changepoints(zero_bridge, zero_ts, min_prior_value=0.0).any()
+    assert not flag_regist_tot_jumps(zero_bridge, zero_ts, min_prior_value=0.0).any()
 
 
-def test_stale_or_nullable_eavs_row_id_does_not_disable_changepoint_flags() -> None:
+def test_flag_regist_tot_jumps_requires_consecutive_biennial_cycles() -> None:
+    """A >15% jump across a multi-cycle gap (e.g. 2016->2020) must NOT be flagged; 2020->2022 IS."""
+    ts = pd.DataFrame(
+        {
+            "Year": [
+                2016,
+                2020,  # 4-year gap (2018 absent): +50% -> NOT flagged
+                2022,  # consecutive 2-year cycle (2020->2022): +20% -> flagged
+                2016,
+                2018,  # negative sentinel (-99) makes 2018 unobserved
+                2020,  # 4-year observed gap (2016->2020): +60% -> NOT flagged
+                2022,  # consecutive 2-year cycle (2020->2022): -25% -> flagged
+                2004,
+                2012,  # 8-year gap (2004->2012): +100% -> NOT flagged
+            ],
+            "State_Abbr": ["AL"] * 9,
+            "FIPSCode": [
+                "0100100000",
+                "0100100000",
+                "0100100000",
+                "0100300000",
+                "0100300000",
+                "0100300000",
+                "0100300000",
+                "0100500000",
+                "0100500000",
+            ],
+            "Jurisdiction_Name": [
+                "AUTAUGA",
+                "AUTAUGA",
+                "AUTAUGA",
+                "BALDWIN",
+                "BALDWIN",
+                "BALDWIN",
+                "BALDWIN",
+                "BARBOUR",
+                "BARBOUR",
+            ],
+            "regist_tot": [1_000, 1_500, 1_800, 1_000, -99, 1_600, 1_200, 1_000, 2_000],
+        }
+    )
+    bridge = build_geo_bridge(ts, out_path=None).set_index("eavs_row_id")
+
+    # Absent 2018 row: 2016 -> 2020 (+50%) is NOT flagged, 2020 -> 2022 (+20%) IS flagged.
+    assert not bool(bridge.loc["2016|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2020|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2022|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+
+    # Masked 2018 sentinel row: 2016 -> 2020 (+60%) is NOT flagged, 2020 -> 2022 (-25%) IS flagged.
+    assert not bool(bridge.loc["2016|AL|0100300000|BALDWIN|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2018|AL|0100300000|BALDWIN|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2020|AL|0100300000|BALDWIN|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2022|AL|0100300000|BALDWIN|1", "regist_tot_jump_flag"])
+
+    # 8-year gap (2004 -> 2012, +100%): NOT flagged.
+    assert not bool(bridge.loc["2004|AL|0100500000|BARBOUR|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2012|AL|0100500000|BARBOUR|1", "regist_tot_jump_flag"])
+
+
+def test_stale_or_nullable_eavs_row_id_does_not_disable_jump_flags() -> None:
     ts = pd.DataFrame(
         {
             "eavs_row_id": [None, "stale_dup", "stale_dup"],
@@ -328,9 +385,9 @@ def test_stale_or_nullable_eavs_row_id_does_not_disable_changepoint_flags() -> N
     )
     bridge = build_geo_bridge(ts, out_path=None).set_index("eavs_row_id")
     assert bridge.index.is_unique and bridge.index.notna().all()
-    assert not bool(bridge.loc["2020|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
-    assert not bool(bridge.loc["2022|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
-    assert bool(bridge.loc["2024|AL|0100100000|AUTAUGA|1", "boundary_changepoint_flag"])
+    assert not bool(bridge.loc["2020|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert not bool(bridge.loc["2022|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
+    assert bool(bridge.loc["2024|AL|0100100000|AUTAUGA|1", "regist_tot_jump_flag"])
 
 
 def test_surviving_municipal_boards_avoid_danville_wabash_collision_on_legacy_5digit_fips() -> None:

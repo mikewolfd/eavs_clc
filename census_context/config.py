@@ -60,7 +60,7 @@ _BRIDGE_ATTACH_COLS: tuple[str, ...] = (
     "county_fips_2020",
     "county_fips_2022",
     "geo_resolution",
-    "boundary_changepoint_flag",
+    "regist_tot_jump_flag",
 )
 
 

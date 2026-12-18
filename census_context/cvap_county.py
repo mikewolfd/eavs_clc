@@ -36,6 +36,22 @@ Methodological guardrails and caveats:
 5. **OMB SPD 15 race-schema provenance:**
    ``race_schema_vintage`` is derived from ``eavs.cvap.race_schema_vintage_for_acs_year``
    (``"spd15_1997"`` for ACS end year ``< 2027``; ``"spd15_2024"`` for ``>= 2027``).
+6. **Non-destructive county QA flags (raw rates preserved intact):**
+   - ``cvap_high_moe_flag``: ``True`` when ``cvap_5yr_rel_moe > 0.20`` (90% MOE exceeds 20% of
+     the ACS 5-year CVAP point estimate; ``False`` when ``<= 0.20`` or null). A 20% relative
+     90% MOE threshold flags small rural counties where noisy 5-year ACS CVAP denominators
+     produce unreliable registration and turnout rates (e.g., in 2024: Loving County TX
+     ``90.9%``, Kenedy County TX ``58.4%``, McMullen County TX ``34.2%``, Edwards County TX
+     ``20.9%``, and San Juan County CO ``20.5%`` — five of the six counties nationally whose
+     CVAP-denominated turnout rate exceeds 1.0).
+   - ``county_rate_exceeds_one_flag``: ``True`` when any CVAP-denominated county rate
+     (``county_registration_rate``, ``county_active_registration_rate``, or
+     ``county_turnout_rate_cvap``) exceeds ``1.0`` (raw rates remain unmasked for transparency).
+   - ``is_partial_county_reporting``: ``True`` when a multi-jurisdiction county
+     (``eavs_jurisdictions_in_county > 1``) has fewer reporting jurisdictions than total EAVS
+     jurisdictions in that county for any key numerator
+     (``regist_tot_reporting_jurisdictions``, ``regist_actv_reporting_jurisdictions``, or
+     ``turnout_tot_reporting_jurisdictions``).
 """
 
 from __future__ import annotations
@@ -64,6 +80,7 @@ from eavs.cvap import race_schema_vintage_for_acs_year
 
 DEFAULT_ACS5_END_YEAR: int = 2024
 DEFAULT_CVAP_ROUNDING_GRID: int = 1
+CVAP_HIGH_MOE_THRESHOLD: float = 0.20
 
 CVAP_5YR_METHODOLOGY_NOTE: str = (
     "5-year ACS Table-Based Summary File B29001 county CVAP pools 60 months of survey samples, "
@@ -73,7 +90,11 @@ CVAP_5YR_METHODOLOGY_NOTE: str = (
     "(cvap_rounding_grid=1; distinct from Census's separate CVAP Special Tabulation County.csv "
     "which applies 5-unit rounding, Gordon 2026). Multi-jurisdiction EAVS rows are rolled up to "
     "county_fips_2022 before rate division with explicit per-metric reporting jurisdiction counts; "
-    "WI municipality-based county rollups omit multi-county MCDs (is_partial_wi_county=True)."
+    "WI municipality-based county rollups omit multi-county MCDs (is_partial_wi_county=True). "
+    "Non-destructive QA flags highlight high-MOE rural denominators (cvap_high_moe_flag when "
+    "cvap_5yr_rel_moe > 0.20, e.g., Loving/Kenedy/McMullen/Edwards TX and San Juan CO), "
+    "rates > 1.0 (county_rate_exceeds_one_flag), and partial multi-jurisdiction rollups "
+    "(is_partial_county_reporting) without masking raw rates."
 )
 
 _COUNTY_CVAP_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
@@ -108,6 +129,9 @@ _JOINED_CVAP_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("county_registration_rate", pa.float64()),
     ("county_active_registration_rate", pa.float64()),
     ("county_turnout_rate_cvap", pa.float64()),
+    ("cvap_high_moe_flag", pa.bool_()),
+    ("county_rate_exceeds_one_flag", pa.bool_()),
+    ("is_partial_county_reporting", pa.bool_()),
 )
 
 
@@ -429,6 +453,31 @@ def join_county_cvap_to_eavs(
     merged["county_turnout_rate_cvap"] = _safe_rate(
         pd.to_numeric(merged["turnout_tot"], errors="coerce"), denom
     )
+
+    # Non-destructive boolean QA flags (preserve raw rates intact for downstream consumers).
+    rel_moe_num = pd.to_numeric(merged["cvap_5yr_rel_moe"], errors="coerce")
+    merged["cvap_high_moe_flag"] = (rel_moe_num > CVAP_HIGH_MOE_THRESHOLD).fillna(False)
+
+    reg_rate_gt1 = (
+        pd.to_numeric(merged["county_registration_rate"], errors="coerce") > 1.0
+    ).fillna(False)
+    actv_rate_gt1 = (
+        pd.to_numeric(merged["county_active_registration_rate"], errors="coerce") > 1.0
+    ).fillna(False)
+    turnout_rate_gt1 = (
+        pd.to_numeric(merged["county_turnout_rate_cvap"], errors="coerce") > 1.0
+    ).fillna(False)
+    merged["county_rate_exceeds_one_flag"] = reg_rate_gt1 | actv_rate_gt1 | turnout_rate_gt1
+
+    total_juris = merged["eavs_jurisdictions_in_county"]
+    merged["is_partial_county_reporting"] = (
+        (total_juris > 1)
+        & (
+            (merged["regist_tot_reporting_jurisdictions"] < total_juris)
+            | (merged["regist_actv_reporting_jurisdictions"] < total_juris)
+            | (merged["turnout_tot_reporting_jurisdictions"] < total_juris)
+        )
+    ).fillna(False)
 
     merged = apply_arrow_schema(merged, _JOINED_CVAP_SCHEMA)
     merged = merged.sort_values(

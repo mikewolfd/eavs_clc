@@ -119,6 +119,34 @@ _NON_MCD_GEO_RESOLUTIONS: frozenset[str] = frozenset(
     {"municipal_board", "unmapped", "statewide", "territory_statewide"}
 )
 
+# Core EAVS + geo_bridge identification columns retained by default when
+# `join_sec203_to_eavs(..., include_all_eavs_cols=False)` builds a slim join table
+# (matching `openfema_pre_election_2024.parquet` hygiene: <=19 columns instead of 600+).
+_SLIM_EAVS_ID_COLS: tuple[str, ...] = (
+    "eavs_row_id",
+    "Year",
+    "State_Abbr",
+    "FIPSCode",
+    "Jurisdiction_Name",
+    "canonical_geo_id",
+    "county_fips_2020",
+    "county_fips_2022",
+    "geo_resolution",
+)
+
+_SEC203_OUTPUT_COLS: tuple[str, ...] = (
+    "sec203_covered",
+    "sec203_coverage_level",
+    "sec203_languages",
+    "sec203_partial_county_mcd",
+    "sec203_partial_county_mcds",
+    "sec203_statewide_covered",
+    "sec203_statewide_languages",
+    "sec203_county_covered",
+    "sec203_ak_covered_boroughs_count",
+    "sec203_ak_languages",
+)
+
 _SEC203_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("SUMLVL", pa.string()),
     ("LEVEL", pa.string()),
@@ -287,6 +315,7 @@ def join_sec203_to_eavs(
     geo_bridge_df: pd.DataFrame,
     *,
     mi_mcd_to_county: Mapping[tuple[str, str], str] = MI_SEC203_MCD_TO_COUNTY,
+    include_all_eavs_cols: bool = False,
 ) -> pd.DataFrame:
     """Join 3-tier VRA Section 203 coverage (Statewide, County/AK, MCD/MI) 1:1 onto EAVS rows.
 
@@ -296,6 +325,14 @@ def join_sec203_to_eavs(
     - `sec203_statewide_covered`, `sec203_statewide_languages`
     - `sec203_county_covered`
     - `sec203_ak_covered_boroughs_count`, `sec203_ak_languages`
+
+    When `include_all_eavs_cols=False` (default), returns a slim join table containing only
+    core EAVS/bridge identification columns (`eavs_row_id`, `Year`, `State_Abbr`, `FIPSCode`,
+    `Jurisdiction_Name`, `canonical_geo_id`, `county_fips_2020`, `county_fips_2022`,
+    `geo_resolution` — whichever are present on the joined frame) plus all `sec203_*` output
+    columns (up to 19 columns total, matching `openfema_pre_election_2024.parquet` hygiene).
+    Pass `include_all_eavs_cols=True` to retain all EAVS timeseries columns alongside the
+    `sec203_*` columns.
 
     Precedence for `sec203_coverage_level`:
     `"statewide"` > `"county"` > `"mcd"` > `"partial_county_mcd"` >
@@ -590,6 +627,9 @@ def join_sec203_to_eavs(
     out["sec203_ak_languages"] = pd.Series(
         out_ak_langs, index=out.index, dtype=pd.ArrowDtype(pa.string())
     )
+    if not include_all_eavs_cols:
+        keep_cols = [c for c in _SLIM_EAVS_ID_COLS if c in out.columns] + list(_SEC203_OUTPUT_COLS)
+        return out.loc[:, keep_cols]
     return out
 
 

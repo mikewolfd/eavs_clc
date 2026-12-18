@@ -2102,3 +2102,65 @@ def test_r5_sentinel_verified_zero_prov_denom_pass2_weight_and_no_cvap_cli(
             ]
         )
     assert exc_info.value.code == 2
+
+
+def test_r6_centralized_vzd_sentinel_exclusion_exempt_rows_and_binomial_ast_contract() -> None:
+    """R6 Root Cause 2: compute_matched_coverage excludes -88/-99 on custom VZD unless exempt."""
+    import ast
+
+    ts = pd.DataFrame(
+        [
+            _row("TEST", "TS", 2024, regist_tot=60_000, turnout_tot=40_000),
+            _row("TEST", "TS", 2024, regist_tot=20_000, turnout_tot=10_000),
+            _row("TEST", "TS", 2024, regist_tot=20_000, turnout_tot=10_000),
+        ]
+    )
+    numer = pd.Series([10.0, np.nan, np.nan], dtype="float64")
+    denom = pd.Series([100.0, 0.0, 0.0], dtype="float64")
+    vzd = pd.Series([False, True, True], dtype="bool")
+    sent = pd.Series([np.nan, -99.0, -88.0], dtype="float64")
+
+    # Without exempt_rows, BOTH -99 and -88 are centrally excluded from custom verified_zero_denom.
+    mc_strict = compute_matched_coverage(
+        ts,
+        numer,
+        denom,
+        verified_zero_denom=vzd,
+        numer_sentinel=sent,
+        exclude_numer_gt_denom=True,
+    )
+    assert mc_strict.verified_zero.tolist() == [False, False, False]
+    assert mc_strict.group["voter_base_coverage_share"].iloc[0] == pytest.approx(0.60)
+
+    # Explicit exempt_rows overrides sentinel exclusion ONLY on exempted rows (Maine UOCAVA-ME).
+    exempt = pd.Series([False, True, False], dtype="bool")
+    mc_ex = compute_matched_coverage(
+        ts,
+        numer,
+        denom,
+        verified_zero_denom=vzd,
+        exempt_rows=exempt,
+        numer_sentinel=sent,
+        exclude_numer_gt_denom=True,
+    )
+    assert mc_ex.verified_zero.tolist() == [False, True, False]
+    assert mc_ex.group["voter_base_coverage_share"].iloc[0] == pytest.approx(0.80)
+
+    # AST contract: EVERY call to compute_matched_coverage or compute_pairwise_rate_columns across
+    # `eavs/` must explicitly declare `exclude_numer_gt_denom=...` (never silently omitted).
+    eavs_dir = Path(__file__).resolve().parents[1] / "eavs"
+    missing_kw: list[str] = []
+    call_count = 0
+    for py_path in sorted(eavs_dir.glob("*.py")):
+        tree = ast.parse(py_path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)):
+                continue
+            if node.func.id not in {"compute_matched_coverage", "compute_pairwise_rate_columns"}:
+                continue
+            call_count += 1
+            kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
+            if "exclude_numer_gt_denom" not in kw_names:
+                missing_kw.append(f"{py_path.name}:{node.lineno} {node.func.id}()")
+    assert call_count >= 7
+    assert not missing_kw, f"Missing explicit exclude_numer_gt_denom kwarg: {missing_kw}"

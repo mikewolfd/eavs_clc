@@ -401,7 +401,7 @@ def build_tableau_tables(
         sub, sentinels=sentinels, years=years, min_coverage_share=min_coverage_share
     )
     mail_reasons = build_mail_reasons_table(
-        ts_work, years=years, min_coverage_share=min_coverage_share
+        ts_work, sentinels=sentinels, years=years, min_coverage_share=min_coverage_share
     )
     validate_channel_and_mail_tables(channel_rates, mail_reasons, len(sub))
     return {
@@ -451,12 +451,15 @@ def export_tableau(
             df, target_dir / f"tableau_{name}.parquet", single_row_group=True
         )
         written[f"{name}_parquet"] = pq_path
+        csv_path = target_dir / f"tableau_{name}.csv"
         if write_csv:
-            csv_path = target_dir / f"tableau_{name}.csv"
             write_text_atomic(df.to_csv(index=False), csv_path)
             written[f"{name}_csv"] = csv_path
             logger.info(f"Wrote {pq_path} and {csv_path} ({len(df):,} rows)")
         else:
+            if csv_path.exists():
+                csv_path.unlink()
+                logger.info(f"Pruned stale legacy CSV: {csv_path}")
             logger.info(f"Wrote {pq_path} ({len(df):,} rows)")
     return written
 

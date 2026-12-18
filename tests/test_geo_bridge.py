@@ -23,7 +23,7 @@ from eavs.geo_bridge import (
 
 def test_load_historical_overrides_integrity_and_validation(tmp_path: Path) -> None:
     overrides = load_historical_overrides()
-    assert len(overrides) == 91
+    assert len(overrides) == 92
     assert set(overrides["geo_resolution"]).issubset(GEO_RESOLUTIONS)
 
     # Verify all 67 New England 2006 county rows are present.
@@ -643,3 +643,28 @@ def test_maine_synthetic_23099_townships_map_to_real_counties_without_leaking_23
     assert pd.isna(unknown["county_fips_2020"])
     assert pd.isna(unknown["county_fips_2022"])
     assert unknown["geo_resolution"] == "unmapped"
+
+
+def test_nh_low_and_burbanks_grant_override_and_single_owner_parity() -> None:
+    """R6 Root Cause 3: NH LOW & BURBANKS GRANT 00 resolves to Coos County (33007) across years."""
+    from eavs.fips import derive_county_fips
+
+    ts = pd.DataFrame(
+        {
+            "Year": [2020, 2024],
+            "State_Abbr": ["NH", "NH"],
+            "FIPSCode": [None, "3300743620"],
+            "Jurisdiction_Name": ["LOW & BURBANKS GRANT 00", "LOW & BURBANKS GRANT 00"],
+            "regist_tot": [0, 0],
+        }
+    )
+    bridge = build_geo_bridge(ts, out_path=None).set_index("Year")
+    derived = derive_county_fips(
+        ts["FIPSCode"], ts["State_Abbr"], ts["Jurisdiction_Name"], year=ts["Year"]
+    )
+    assert derived.tolist() == ["33007", "33007"]
+    for yr in (2020, 2024):
+        assert bridge.loc[yr, "canonical_geo_id"] == "3300743620"
+        assert bridge.loc[yr, "county_fips_2020"] == "33007"
+        assert bridge.loc[yr, "county_fips_2022"] == "33007"
+        assert bridge.loc[yr, "geo_resolution"] == "municipality_single_county"

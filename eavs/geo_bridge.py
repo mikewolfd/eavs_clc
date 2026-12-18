@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Sequence
-from dataclasses import dataclass
 from pathlib import Path
 import re
 
@@ -29,20 +28,25 @@ import pyarrow as pa
 
 from eavs.config import CLEANED_DATA_DIR
 from eavs.fips import (
-    GEO_RESOLUTIONS,
+    HISTORICAL_OVERRIDES_PATH as OVERRIDES_PATH,
+)
+from eavs.fips import (
     SYNTHETIC_COUNTY_PREFIXES,
+    SYNTHETIC_FIPS_TO_COUNTY_FIPS,
     align_by_eavs_row_id_or_4tuple,
     assign_eavs_row_id,
     classify_geo_resolution,
     derive_county_fips,
     has_valid_eavs_row_id,
+    index_historical_overrides,
     load_ct_planning_region_map,
     load_ct_town_name_map,
+    load_historical_overrides,
+    match_historical_override,
     normalize_fips_series,
 )
-from eavs.io import clean_opt_str, clean_opt_str_scalar, write_parquet_atomic
+from eavs.io import write_parquet_atomic
 
-OVERRIDES_PATH: Path = Path(__file__).parent / "assets" / "historical_geo_overrides.csv"
 GEO_BRIDGE_PATH: Path = CLEANED_DATA_DIR / "eavs_geo_bridge.parquet"
 
 DEFAULT_BRIDGE_ATTACH_COLS: tuple[str, ...] = (
@@ -53,112 +57,12 @@ DEFAULT_BRIDGE_ATTACH_COLS: tuple[str, ...] = (
     "regist_tot_jump_flag",
 )
 
-_REQUIRED_OVERRIDE_COLS = (
-    "state_abbr",
-    "jurisdiction_name",
-    "min_year",
-    "max_year",
-    "canonical_geo_id",
-    "county_fips_2020",
-    "county_fips_2022",
-    "geo_resolution",
-    "notes",
-)
-_FIPS5_RE = re.compile(r"^\d{5}$")
 _SLUG_RE = re.compile(r"[^A-Z0-9]+")
 
 # Official Census mapping from Connecticut's 169 town names to 10-digit legacy COUSUB GEOIDs
 # loaded from `eavs/assets/ct_town_planning_region_fips.csv`. Used as a fallback ONLY when a
 # legacy input file truncated CT town FIPSCode to 5 digits (`09001–09015`).
 CT_TOWN_NAME_TO_COUSUB_FIPS: dict[str, str] = load_ct_town_name_map()
-
-
-@dataclass(frozen=True)
-class _GeoOverride:
-    min_year: int
-    max_year: int
-    canonical_geo_id: str
-    county_fips_2020: str | None
-    county_fips_2022: str | None
-    geo_resolution: str
-
-
-def load_historical_overrides(path: Path = OVERRIDES_PATH) -> pd.DataFrame:
-    """Load and validate the curated historical EAVS geography override table."""
-    df = pd.read_csv(path, dtype=str, keep_default_na=True)
-    missing = [col for col in _REQUIRED_OVERRIDE_COLS if col not in df.columns]
-    if missing:
-        raise ValueError(f"historical_geo_overrides CSV missing column(s): {missing}")
-
-    out = df.loc[:, list(_REQUIRED_OVERRIDE_COLS)].copy()
-    out["state_abbr"] = out["state_abbr"].astype("string").str.strip().str.upper()
-    out["jurisdiction_name"] = out["jurisdiction_name"].astype("string").str.strip().str.upper()
-    out["canonical_geo_id"] = out["canonical_geo_id"].astype("string").str.strip()
-    out["geo_resolution"] = out["geo_resolution"].astype("string").str.strip()
-    out["county_fips_2020"] = clean_opt_str(out["county_fips_2020"])
-    out["county_fips_2022"] = clean_opt_str(out["county_fips_2022"])
-    out["notes"] = clean_opt_str(out["notes"])
-    out["min_year"] = pd.to_numeric(out["min_year"], errors="raise").astype(
-        pd.ArrowDtype(pa.int64())
-    )
-    out["max_year"] = pd.to_numeric(out["max_year"], errors="raise").astype(
-        pd.ArrowDtype(pa.int64())
-    )
-
-    for col in ("state_abbr", "jurisdiction_name", "canonical_geo_id", "geo_resolution"):
-        if out[col].isna().any() or (out[col] == "").any():
-            raise ValueError(f"historical_geo_overrides column '{col}' contains empty/null values.")
-        out[col] = out[col].astype(pd.ArrowDtype(pa.string()))
-
-    if (out["min_year"] > out["max_year"]).any():
-        raise ValueError("historical_geo_overrides contains row(s) with min_year > max_year.")
-
-    bad_res = sorted(set(out["geo_resolution"].tolist()) - GEO_RESOLUTIONS)
-    if bad_res:
-        raise ValueError(f"historical_geo_overrides contains invalid geo_resolution: {bad_res}")
-
-    for fcol in ("county_fips_2020", "county_fips_2022"):
-        non_null = out[fcol].dropna().tolist()
-        bad_fips = [v for v in non_null if not _FIPS5_RE.match(str(v))]
-        if bad_fips:
-            raise ValueError(f"historical_geo_overrides '{fcol}' has non-5-digit FIPS: {bad_fips}")
-
-    # Ensure year intervals do not overlap for any (state_abbr, jurisdiction_name).
-    for key, grp in out.groupby(["state_abbr", "jurisdiction_name"], sort=False):
-        intervals = sorted(zip(grp["min_year"].tolist(), grp["max_year"].tolist(), strict=True))
-        for (_, prev_max), (curr_min, _) in zip(intervals, intervals[1:], strict=False):
-            if curr_min <= prev_max:
-                raise ValueError(f"Overlapping override year intervals for {key}: {intervals}")
-
-    return out
-
-
-def _index_overrides(overrides_df: pd.DataFrame) -> dict[tuple[str, str], list[_GeoOverride]]:
-    index: dict[tuple[str, str], list[_GeoOverride]] = {}
-    for row in overrides_df.itertuples(index=False):
-        key = (str(row.state_abbr), str(row.jurisdiction_name))
-        entry = _GeoOverride(
-            min_year=int(row.min_year),
-            max_year=int(row.max_year),
-            canonical_geo_id=str(row.canonical_geo_id),
-            county_fips_2020=clean_opt_str_scalar(row.county_fips_2020),
-            county_fips_2022=clean_opt_str_scalar(row.county_fips_2022),
-            geo_resolution=str(row.geo_resolution),
-        )
-        index.setdefault(key, []).append(entry)
-    return index
-
-
-def _match_override(
-    override_index: dict[tuple[str, str], list[_GeoOverride]],
-    state_abbr: str,
-    jname_upper: str,
-    year: int,
-) -> _GeoOverride | None:
-    for entry in override_index.get((state_abbr, jname_upper), ()):
-        if entry.min_year <= year <= entry.max_year:
-            return entry
-    return None
 
 
 def _name_slug(jname_upper: str) -> str:
@@ -271,7 +175,7 @@ def build_geo_bridge(
         raise ValueError(f"build_geo_bridge input missing required column(s): {missing}")
 
     overrides_df = load_historical_overrides(overrides_path)
-    override_index = _index_overrides(overrides_df)
+    override_index = index_historical_overrides(overrides_df)
     ct_map = load_ct_planning_region_map()
 
     years = pd.to_numeric(source_ts["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
@@ -308,7 +212,7 @@ def build_geo_bridge(
             )
         )
 
-    derived_fips = derive_county_fips(norm_fips, states, jnames)
+    derived_fips = derive_county_fips(norm_fips, states, jnames, year=years)
 
     canonical_ids: list[str] = []
     fips_2020: list[str | None] = []
@@ -331,7 +235,7 @@ def build_geo_bridge(
         yr_int = int(yr) if yr is not None and not pd.isna(yr) else -1
 
         # 1. Historical override match has highest priority.
-        override = _match_override(override_index, st_up, jname_up, yr_int)
+        override = match_historical_override(override_index, st_up, jname_up, yr_int)
         if override is not None:
             canonical_ids.append(override.canonical_geo_id)
             fips_2020.append(override.county_fips_2020)
@@ -357,7 +261,9 @@ def build_geo_bridge(
                 continue
 
         # 3. General resolution + cross-cycle canonical_geo_id.
-        res = classify_geo_resolution(code_str, st_up, jname_str)
+        res = classify_geo_resolution(
+            code_str, st_up, jname_str, year=yr_int if yr_int >= 0 else None
+        )
         c2020 = derived_str
         c2022 = derived_str
 
@@ -367,7 +273,10 @@ def build_geo_bridge(
             code_str is not None
             and code_str.isdigit()
             and len(code_str) == 10
-            and code_str[:5] not in SYNTHETIC_COUNTY_PREFIXES
+            and (
+                code_str[:5] not in SYNTHETIC_COUNTY_PREFIXES
+                or code_str in SYNTHETIC_FIPS_TO_COUNTY_FIPS
+            )
         ):
             cid = code_str
         elif (

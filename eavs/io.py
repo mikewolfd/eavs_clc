@@ -26,6 +26,13 @@ PARQUET_KWARGS: dict[str, Any] = {
 
 _OPT_STR_NULL_TOKENS: frozenset[str] = frozenset({"", "nan", "none", "<na>"})
 _EXACT_INT_FLOAT64_LIMIT: float = float(1 << 53)
+DEFAULT_FILE_MODE: int = 0o644
+
+
+def apply_default_file_mode(path: Path) -> None:
+    """Ensure atomically written files get readable `0o644` permissions instead of `0o600`."""
+    if os.name == "posix":
+        os.chmod(path, DEFAULT_FILE_MODE)
 
 
 def write_parquet_atomic(
@@ -51,6 +58,7 @@ def write_parquet_atomic(
 
     try:
         df.to_parquet(tmp_path, **kwargs)
+        apply_default_file_mode(tmp_path)
         os.replace(tmp_path, target)
     except BaseException:
         tmp_path.unlink(missing_ok=True)
@@ -79,6 +87,7 @@ def write_text_atomic(
         ) as tmp_file:
             tmp_path = Path(tmp_file.name)
             tmp_file.write(content)
+        apply_default_file_mode(tmp_path)
         os.replace(tmp_path, target)
     except BaseException:
         if tmp_path is not None:
@@ -169,7 +178,11 @@ def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
             if np.isnan(val):
                 parsed.append(None)
                 continue
-            if not np.isfinite(val) or val != np.trunc(val):
+            if (
+                not np.isfinite(val)
+                or val != np.trunc(val)
+                or abs(float(val)) >= _EXACT_INT_FLOAT64_LIMIT
+            ):
                 raise TypeError(f"cannot safely cast non-equivalent float {val!r} to integer")
             parsed.append(int(val))
             continue
@@ -193,7 +206,7 @@ def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
         if np.isnan(fval):
             parsed.append(None)
             continue
-        if not np.isfinite(fval) or fval != np.trunc(fval):
+        if not np.isfinite(fval) or fval != np.trunc(fval) or abs(fval) >= _EXACT_INT_FLOAT64_LIMIT:
             raise TypeError(f"cannot safely cast non-equivalent float {text!r} to integer")
         parsed.append(int(fval))
     return pd.Series(parsed, index=series.index, dtype=dtype)
@@ -336,7 +349,7 @@ def parse_nonneg_int(
     """
     strict = field_name is not None
     ctx = f" in {context}" if context else ""
-    if value is None or isinstance(value, bool):
+    if value is None or isinstance(value, (bool, np.bool_)):
         if strict:
             raise ValueError(f"Missing integer for {field_name}{ctx}.")
         return None
@@ -348,7 +361,11 @@ def parse_nonneg_int(
             return None
         return ival
     if isinstance(value, (float, np.floating)):
-        if not np.isfinite(value) or value != np.trunc(value):
+        if (
+            not np.isfinite(value)
+            or value != np.trunc(value)
+            or abs(float(value)) >= _EXACT_INT_FLOAT64_LIMIT
+        ):
             if strict:
                 raise ValueError(f"Non-integer value {value!r} for {field_name}{ctx}.")
             return None

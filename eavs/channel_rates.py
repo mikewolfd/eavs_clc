@@ -23,7 +23,7 @@ import pyarrow as pa
 
 from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage
 from eavs.io import col_nonneg, safe_rate, to_arrow_string
-from eavs.sentinels import sentinel_series_for_column
+from eavs.sentinels import combine_multi_slot_sentinels, sentinel_series_for_column
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (
@@ -395,9 +395,7 @@ def build_channel_rates_table(
         num_f = pd.to_numeric(numer_raw, errors="coerce").astype("float64")
         regrej_col = f"regrej_{stem}"
         regrej_sent = sentinel_series_for_column(sub, regrej_col, sub.get(regrej_col), sentinels)
-        # Cast sentinel check via eq(-99).fillna(False) so Arrow <NA> stays eligible (not -99 DNA).
-        not_dna = ~pd.to_numeric(regrej_sent, errors="coerce").eq(-99).fillna(False).astype("bool")
-        vzd = (den_f == 0.0) & ~(num_f > 0.0) & not_dna
+        vzd = (den_f == 0.0) & ~(num_f > 0.0)
         frames.append(
             ids.assign(
                 Channel=label,
@@ -409,6 +407,7 @@ def build_channel_rates_table(
                     not_covered=_is_not_covered(year_num, min_y),
                     min_coverage_share=min_coverage_share,
                     verified_zero_denom=vzd,
+                    numer_sentinel=regrej_sent,
                     exclude_numer_gt_denom=True,
                     include_verified_zero=True,
                 ),
@@ -427,6 +426,7 @@ def build_channel_rates_table(
 def build_mail_reasons_table(
     ts: pd.DataFrame,
     *,
+    sentinels: pd.DataFrame | None = None,
     years: Sequence[int] = DEFAULT_YEARS,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
@@ -456,6 +456,13 @@ def build_mail_reasons_table(
     for label, src, group, min_y, max_y, inactive_years in MAIL_REASON_SPECS:
         nc = _is_not_covered(year_num, min_y, max_y, inactive_years)
         reason_vals = extract_value(sub, src)
+        if isinstance(src, str):
+            reason_sent = sentinel_series_for_column(sub, src, sub.get(src), sentinels)
+        else:
+            reason_sent = combine_multi_slot_sentinels(
+                [sentinel_series_for_column(sub, c, sub.get(c), sentinels) for c in src],
+                reason_vals,
+            )
         cols = compute_pairwise_rate_columns(
             sub,
             mail_ret,
@@ -463,6 +470,8 @@ def build_mail_reasons_table(
             not_covered=nc,
             min_coverage_share=min_coverage_share,
             zero_denom_kind="mail",
+            numer_sentinel=reason_sent,
+            exclude_numer_gt_denom=True,
         )
         # Dedicated coverage & anomaly gating for Share of Rejections
         # (Reason_Share_Numerator / Total_Mail_Rejected_Matched, denominator = mail_rej_tot).
@@ -483,11 +492,13 @@ def build_mail_reasons_table(
             rs_num,
             rs_den,
             verified_zero_denom=vzd_share,
+            numer_sentinel=reason_sent.mask(nc, np.nan),
             min_coverage_share=min_coverage_share,
+            exclude_numer_gt_denom=True,
         )
         share_ok = (mc_share.both_ok & ~nc).astype("bool")
         reason_share_anom = (
-            (mc_share.zero_denom_anomaly | (share_ok & (rs_num_f > rs_den_f))) & ~nc
+            (mc_share.zero_denom_anomaly | mc_share.numer_gt_denom_anomaly) & ~nc
         ).astype("boolean")
         ordered = {
             "Reason": label,
@@ -621,6 +632,26 @@ def validate_channel_and_mail_tables(
         raise ValueError("Unmatched Reason_Share_Numerator/Total_Mail_Rejected_Matched row")
     if (mail_reasons["Total_Mail_Rejected_Matched"] == 0).fillna(False).any():
         raise ValueError("Zero Total_Mail_Rejected_Matched row detected in 'mail_reasons'")
+    if (
+        channel_rates["Numerator"].notna()
+        & channel_rates["Denominator"].notna()
+        & (channel_rates["Numerator"] > channel_rates["Denominator"])
+    ).any():
+        raise ValueError("Populated Numerator > Denominator row detected in 'channel_rates'")
+    if (
+        mail_reasons["Numerator"].notna()
+        & mail_reasons["Denominator"].notna()
+        & (mail_reasons["Numerator"] > mail_reasons["Denominator"])
+    ).any():
+        raise ValueError("Populated Numerator > Denominator row detected in 'mail_reasons'")
+    if (
+        mail_reasons["Reason_Share_Numerator"].notna()
+        & mail_reasons["Total_Mail_Rejected_Matched"].notna()
+        & (mail_reasons["Reason_Share_Numerator"] > mail_reasons["Total_Mail_Rejected_Matched"])
+    ).any():
+        raise ValueError(
+            "Populated Reason_Share_Numerator > Total_Mail_Rejected_Matched row in 'mail_reasons'"
+        )
     for col in (
         "Reason_Share_Coverage_Share",
         "VBM_Share",

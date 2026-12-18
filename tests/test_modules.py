@@ -13,7 +13,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from eavs.channel_rates import REGISTRATION_CHANNEL_SPECS
+from eavs.channel_rates import MAIL_REASON_SPECS, REGISTRATION_CHANNEL_SPECS
 from eavs.fips import assign_eavs_row_id
 import eavs.modules as modules_mod
 from eavs.modules import (
@@ -43,9 +43,7 @@ from eavs.provenance import (
 )
 from eavs.sentinels import (
     CORE_RATE_COLUMNS,
-    SENTINEL_LEDGER_COLUMNS,
     clean_sentinels_and_summarize,
-    extract_sentinel_ledger,
 )
 
 
@@ -500,7 +498,7 @@ def test_dropbox_metrics_cycle_guard_and_density() -> None:
 
 
 def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -> None:
-    """Every sentinel_series_for_column target across analytics modules is in ledger columns."""
+    """Every sentinel-queried column across analytics modules is captured losslessly by cleaning."""
     eavs_dir = Path(__file__).resolve().parents[1] / "eavs"
     target_files = ("aggregate.py", "channel_rates.py", "export_tableau.py", "modules.py")
     queried_by_file: dict[str, set[str]] = {}
@@ -558,7 +556,7 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
                 if in_helper:
                     continue
 
-            # 3. Comprehension / loop variable bound to literal tuple or named tuple var.
+            # 3. Comprehension / loop variable bound to literal tuple or spec table.
             if isinstance(arg, ast.Name):
                 resolved_var = False
                 cur = node
@@ -583,6 +581,28 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
                             )
                             resolved_var = True
                         elif (
+                            fname == "channel_rates.py"
+                            and cur.name == "build_mail_reasons_table"
+                            and arg.id in {"src", "c"}
+                        ):
+                            for _, src, *_ in MAIL_REASON_SPECS:
+                                if isinstance(src, str):
+                                    found.add(src)
+                                else:
+                                    found.update(src)
+                            resolved_var = True
+                        elif (
+                            fname == "modules.py"
+                            and cur.name == "_build_confirmation_notice_reasons"
+                            and arg.id in {"src", "c"}
+                        ):
+                            for _, _, src in CONFRSN_SPECS:
+                                if isinstance(src, str):
+                                    found.add(src)
+                                else:
+                                    found.update(src)
+                            resolved_var = True
+                        elif (
                             fname == "modules.py"
                             and cur.name == "build_jurisdiction_transparency_scorecard"
                             and arg.id == "var"
@@ -602,11 +622,36 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
 
     assert not unresolved, f"Unresolved sentinel_series_for_column call(s): {unresolved}"
     all_queried = set().union(*queried_by_file.values())
-    assert {"regrej_drives", "turnout_ed", "turnout_ev", "fpca_tot"}.issubset(all_queried)
-    missing = sorted(all_queried - set(SENTINEL_LEDGER_COLUMNS))
-    assert not missing, (
-        f"Columns queried for sentinels but absent from SENTINEL_LEDGER_COLUMNS: {missing}"
-    )
+    assert {
+        "regrej_drives",
+        "turnout_ed",
+        "turnout_ev",
+        "fpca_tot",
+        "confrsn_undeliv",
+        "confrsn_oth1",
+        "mail_rej_late",
+        "mail_rej_oth1",
+    }.issubset(all_queried)
+
+    # Lossless single-pass matrix captures EVERY queried column plus unlisted columns.
+    row_data: dict[str, object] = {
+        "eavs_row_id": "2024|AL|0100100000|AUTAUGA|1",
+        "Year": 2024,
+        "State_Abbr": "AL",
+        "FIPSCode": "0100100000",
+        "Jurisdiction_Name": "AUTAUGA",
+        "unlisted_future_col": -99,
+    }
+    for col in sorted(all_queried):
+        row_data[col] = -99
+    raw_df = pd.DataFrame([row_data])
+    cleaned, _, _, sent_matrix = clean_sentinels_and_summarize(raw_df)
+    missing = sorted((all_queried | {"unlisted_future_col"}) - set(sent_matrix.columns))
+    assert not missing, f"Columns missed by lossless wide sentinel matrix: {missing}"
+    for col in sorted(all_queried):
+        assert pd.isna(cleaned.loc[0, col])
+        assert int(sent_matrix.loc[0, col]) == -99
+        assert sent_matrix[col].dtype == pd.ArrowDtype(pa.int8())
 
 
 def test_uocava_maine_statewide_unit_publishes_while_il2022_and_nan_77_stay_suppressed() -> None:
@@ -884,8 +929,7 @@ def test_per_state_year_fallback_weight_and_cleaned_arrow_ledger_parity() -> Non
         else:
             arrow_raw[col] = arrow_raw[col].astype(pd.ArrowDtype(pa.string()))
 
-    ledger = extract_sentinel_ledger(arrow_raw)
-    cleaned, _, _ = clean_sentinels_and_summarize(arrow_raw)
+    cleaned, _, _, ledger = clean_sentinels_and_summarize(arrow_raw)
 
     # Raw vs cleaned-Arrow + ledger must have ZERO drift across all PR-6a modules!
     u_raw, ua_raw = compute_uocava_metrics(raw, years=(2024,))
@@ -2019,8 +2063,7 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
         ]
     )
     raw_ts["eavs_row_id"] = assign_eavs_row_id(raw_ts)
-    ledger = extract_sentinel_ledger(raw_ts)
-    cleaned_ts, miss_df, _ = clean_sentinels_and_summarize(raw_ts)
+    cleaned_ts, miss_df, _, ledger = clean_sentinels_and_summarize(raw_ts)
     ts_path = cleaned_dir / "timeseries.parquet"
     cleaned_ts.to_parquet(ts_path, index=False)
     ledger.to_parquet(cleaned_dir / "timeseries_sentinels.parquet", index=False)
@@ -2166,10 +2209,9 @@ def test_in_person_turnout_cleaned_and_ledger_sentinel_end_to_end() -> None:
         ]
     )
     raw["eavs_row_id"] = assign_eavs_row_id(raw)
-    ledger = extract_sentinel_ledger(raw)
-    cleaned, _, _ = clean_sentinels_and_summarize(raw)
+    cleaned, _, _, ledger = clean_sentinels_and_summarize(raw)
 
-    assert {"turnout_ed", "turnout_ev"}.issubset(set(ledger["variable"]))
+    assert {"turnout_ed", "turnout_ev"}.issubset(set(ledger.columns))
     ep = compute_equipment_and_pollworker_metrics(
         cleaned, sentinels=ledger, years=(2022, 2024)
     ).set_index(["State_Abbr", "Year"])
@@ -3325,3 +3367,158 @@ def test_r5_uocava_me_fpca_sentinels_rej_subitem_joint_mask_cycle_and_confrsn_qa
     nd_r = reasons[reasons["State_Abbr"] == "ND"]
     assert np.allclose(nd_r["not_applicable_share"], 1.0)
     assert np.allclose(nd_r["not_available_share"], 0.0)
+
+
+def test_r6_confrsn_cleaned_ledger_and_centralized_vzd_exclusion_across_modules() -> None:
+    """R6 Root Causes 1 & 2: cleaned confrsn_* + wide ledger, and -88/-99 VZD exclusion."""
+    # 1. Cleaned timeseries + wide sentinel matrix for confirmation_notice_reasons_state:
+    #    - AL 2024: confnotc_tot > 0, confrsn_undeliv=-99 -> not_available_share==1.0
+    #    - NH 2024: confnotc_tot == 0, confrsn_moved=-88, confrsn_oth1..3=(-88,-77,-77) ->
+    #      NOT verified zero, voter_base_coverage_share==0.0, not_applicable_share==1.0
+    #    - AR 2024: mixed -99 / -88 on confrsn_oth1..3 & confrsn_undeliv, plus valid-skip -77 on
+    #      confnotc_tot==0 (which IS credited as verified zero!).
+    raw_cn = pd.DataFrame(
+        [
+            {
+                "State_Full": "ALABAMA",
+                "State_Abbr": "AL",
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "Year": 2024,
+                "regist_tot": 50_000.0,
+                "turnout_tot": 35_000.0,
+                "confnotc_tot": 500.0,
+                "confrsn_undeliv": -99.0,
+                "confrsn_moved": -99.0,
+                "confrsn_oth1": -99.0,
+                "confrsn_oth2": -88.0,
+                "confrsn_oth3": -77.0,
+            },
+            {
+                "State_Full": "NEW HAMPSHIRE",
+                "State_Abbr": "NH",
+                "FIPSCode": "3300100000",
+                "Jurisdiction_Name": "BELKNAP",
+                "Year": 2024,
+                "regist_tot": 40_000.0,
+                "turnout_tot": 30_000.0,
+                "confnotc_tot": 0.0,
+                "confrsn_undeliv": -77.0,  # Valid skip on 0 notices -> verified zero!
+                "confrsn_moved": -88.0,  # Statutory -88 on 0 notices -> NOT verified zero!
+                "confrsn_oth1": -88.0,
+                "confrsn_oth2": -77.0,
+                "confrsn_oth3": -77.0,
+            },
+            # ME 2020 confnotc_undeliverable_share: confnotc_tot=0, confnotc_udeliv=-88 ->
+            # voter_base_coverage_share==0.0, not_applicable_share==1.0 (NOT verified zero!).
+            {
+                "State_Full": "MAINE",
+                "State_Abbr": "ME",
+                "FIPSCode": "2300560545",
+                "Jurisdiction_Name": "PORTLAND",
+                "Year": 2020,
+                "regist_tot": 50_000.0,
+                "turnout_tot": 40_000.0,
+                "confnotc_tot": 0.0,
+                "confnotc_udeliv": -88.0,
+                "confnotc_unret": 0.0,
+                "confnotc_nochange": 0.0,
+            },
+        ]
+    )
+    raw_cn["eavs_row_id"] = assign_eavs_row_id(raw_cn)
+    cleaned_cn, _, _, sent_cn = clean_sentinels_and_summarize(raw_cn)
+    assert pd.isna(cleaned_cn.loc[0, "confrsn_undeliv"])
+    assert pd.isna(cleaned_cn.loc[1, "confrsn_moved"])
+
+    notices_cln, reasons_cln = compute_confirmation_notice_metrics(
+        cleaned_cn, sentinels=sent_cn, years=(2020, 2024)
+    )
+    notices_raw, reasons_raw = compute_confirmation_notice_metrics(raw_cn, years=(2020, 2024))
+    pd.testing.assert_frame_equal(notices_raw, notices_cln, check_dtype=False)
+    pd.testing.assert_frame_equal(reasons_raw, reasons_cln, check_dtype=False)
+
+    r_idx = reasons_cln.set_index(["State_Abbr", "reason_key"])
+    assert r_idx.loc[("AL", "confrsn_undeliv"), "not_available_share"] == pytest.approx(1.0)
+    assert r_idx.loc[("AL", "confrsn_other"), "not_available_share"] == pytest.approx(1.0)
+    assert r_idx.loc[("NH", "confrsn_moved"), "voter_base_coverage_share"] == pytest.approx(0.0)
+    assert r_idx.loc[("NH", "confrsn_moved"), "not_applicable_share"] == pytest.approx(1.0)
+    assert r_idx.loc[("NH", "confrsn_other"), "voter_base_coverage_share"] == pytest.approx(0.0)
+    assert r_idx.loc[("NH", "confrsn_other"), "not_applicable_share"] == pytest.approx(1.0)
+    assert r_idx.loc[("NH", "confrsn_undeliv"), "voter_base_coverage_share"] == pytest.approx(1.0)
+
+    me20_n = notices_cln.set_index(["State_Abbr", "Year"]).loc[("ME", 2020)]
+    assert me20_n["confnotc_undeliverable_share_voter_base_coverage_share"] == pytest.approx(0.0)
+    assert me20_n["confnotc_undeliverable_share_not_applicable_share"] == pytest.approx(1.0)
+
+    # 2. Mail curing KS 2024 pattern: mail_cure_tot==0 & mail_cure_count/rej==-99 -> NOT VZD!
+    raw_mc = pd.DataFrame(
+        [
+            {
+                "State_Full": "KANSAS",
+                "State_Abbr": "KS",
+                "FIPSCode": "2009100000",
+                "Jurisdiction_Name": "JOHNSON",
+                "Year": 2024,
+                "regist_tot": 450_000.0,
+                "turnout_tot": 350_000.0,
+                "mail_ret": 100_000.0,
+                "turnout_mail": 99_000.0,
+                "mail_cure_tot": 0.0,
+                "mail_cure_count": -99.0,
+                "mail_cure_rej": -99.0,
+            }
+        ]
+    )
+    raw_mc["eavs_row_id"] = assign_eavs_row_id(raw_mc)
+    cleaned_mc, _, _, sent_mc = clean_sentinels_and_summarize(raw_mc)
+    mc_out = compute_mail_curing_metrics(cleaned_mc, sentinels=sent_mc, years=(2024,)).iloc[0]
+    assert mc_out["mail_cure_success_rate_voter_base_coverage_share"] == pytest.approx(0.0)
+    assert mc_out["mail_cure_success_rate_not_available_share"] == pytest.approx(1.0)
+    assert mc_out["mail_cure_rejection_rate_voter_base_coverage_share"] == pytest.approx(0.0)
+    assert mc_out["mail_cure_rejection_rate_not_available_share"] == pytest.approx(1.0)
+
+    # 3. UOCAVA AR 2024 pattern: rej_tot==0 & rej_sign==-99 -> excluded from VZD (cov=0.75 < 0.80,
+    #    suppressed), while sibling rej_late (cov=1.0 via -77/0) stays publishable!
+    raw_uoc = pd.DataFrame(
+        [
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                "PULASKI",
+                "0511900000",
+                regist_tot=75_000.0,
+                turnout_tot=50_000.0,
+                trans_tot=1_000.0,
+                retrn_tot=800.0,
+                count_tot=700.0,
+                rej_tot=100.0,
+                rej_late_tot=40.0,
+                rej_sign_tot=20.0,
+            ),
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2024,
+                "ZERO_REJ_DNA",
+                "0500100000",
+                regist_tot=25_000.0,
+                turnout_tot=15_000.0,
+                trans_tot=100.0,
+                retrn_tot=80.0,
+                count_tot=80.0,
+                rej_tot=0.0,
+                rej_late_tot=0.0,
+                rej_sign_tot=-99.0,
+            ),
+        ]
+    )
+    raw_uoc["eavs_row_id"] = assign_eavs_row_id(raw_uoc)
+    cleaned_uoc, _, _, sent_uoc = clean_sentinels_and_summarize(raw_uoc)
+    u_out, _ = compute_uocava_metrics(cleaned_uoc, sentinels=sent_uoc, years=(2024,))
+    ar24 = u_out.iloc[0]
+    assert ar24["uocava_late_rejection_share"] == pytest.approx(0.40)
+    assert pd.isna(ar24["uocava_signature_rejection_share"])
+    assert ar24["uocava_signature_rejection_share_voter_base_coverage_share"] == pytest.approx(0.75)
+    assert ar24["uocava_signature_rejection_share_not_available_share"] == pytest.approx(0.25)

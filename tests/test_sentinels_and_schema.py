@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pandera as pa
 from pandera.io import from_yaml
@@ -20,12 +21,15 @@ from eavs.clean_timeseries import (
     main as clean_timeseries_main,
 )
 from eavs.sentinels import (
+    CONFRSN_SENTINEL_COLUMNS,
     CORE_RATE_COLUMNS,
     IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
     REGREJ_CHANNEL_COLUMNS,
     SENTINEL_LEDGER_COLUMNS,
+    SENTINEL_MATRIX_KEY_COLUMNS,
     UOCAVA_DENOM_SENTINEL_COLUMNS,
     clean_sentinels_and_summarize,
+    combine_multi_slot_sentinels,
     extract_sentinel_ledger,
     load_sentinel_ledger,
     resolve_sentinel_ledger,
@@ -197,13 +201,18 @@ def test_preserves_jurisdiction_sentinel_ledger_tracks_all_numeric_and_cleans_te
     ut_rem = miss.query("State_Abbr=='UT' and variable=='remov_tot'").iloc[0]
     assert int(ut_rem["not_applicable"]) == 1 and int(ut_rem["blank"]) == 0
 
-    # Sparse jurisdiction-level sentinel ledger preserves exact -88 vs -99 codes downstream.
+    # Wide int8 sentinel matrix preserves exact -88 vs -99 codes across ALL sentinel-bearing cols.
     ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
-    ar_code = int(ledger.query("State_Abbr=='AR' and variable=='reg_rej'")["sentinel_code"].iloc[0])
-    ut_code = int(ledger.query("State_Abbr=='UT' and variable=='reg_rej'")["sentinel_code"].iloc[0])
-    assert ar_code == -88 and ut_code == -99
+    assert len(ledger) == len(df)
+    assert ledger["reg_rej"].dtype == pd.ArrowDtype(pyarrow.int8())
+    assert ledger["extra_numeric_metric"].dtype == pd.ArrowDtype(pyarrow.int8())
+    by_st = ledger.set_index("State_Abbr")
+    assert int(by_st.loc["AR", "reg_rej"]) == -88
+    assert int(by_st.loc["UT", "reg_rej"]) == -99
+    assert int(by_st.loc["AR", "extra_numeric_metric"]) == -99
+    assert int(by_st.loc["UT", "remov_tot"]) == -88
     assert "eavs_row_id" in ledger.columns and ledger["eavs_row_id"].notna().all()
-    assert set(ledger["eavs_row_id"]).issubset(set(df["eavs_row_id"]))
+    assert ledger["eavs_row_id"].tolist() == df["eavs_row_id"].tolist()
 
 
 def test_eavs_row_id_disambiguates_duplicates_across_timeseries_and_sidecars(
@@ -266,10 +275,12 @@ def test_eavs_row_id_disambiguates_duplicates_across_timeseries_and_sidecars(
     by_id = df.set_index("eavs_row_id")
     assert pd.isna(by_id.loc["2004|WI|NA|APPLETON|1", "reg_rej"])
     assert int(by_id.loc["2004|WI|NA|APPLETON|2", "reg_rej"]) == 42
-    assert set(ledger["eavs_row_id"]) == {
-        "2004|WI|NA|APPLETON|1",
-        "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
-    }
+    assert ledger["eavs_row_id"].tolist() == df["eavs_row_id"].tolist()
+    sent_by_id = ledger.set_index("eavs_row_id")
+    assert int(sent_by_id.loc["2004|WI|NA|APPLETON|1", "reg_rej"]) == -99
+    assert pd.isna(sent_by_id.loc["2004|WI|NA|APPLETON|2", "reg_rej"])
+    assert int(sent_by_id.loc["2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1", "reg_rej"]) == -88
+    assert pd.isna(sent_by_id.loc["2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|2", "reg_rej"])
     assert anomalies["eavs_row_id"].tolist() == ["2004|WI|NA|APPLETON|1"]
 
     # Pandera schema enforces non-null, pattern-valid, unique eavs_row_id.
@@ -302,8 +313,10 @@ def test_sentinels_helpers_remain_backwards_compatible_without_eavs_row_id() -> 
         }
     )
     ledger = extract_sentinel_ledger(df)
-    _, _, anomalies = clean_sentinels_and_summarize(df)
+    _, _, anomalies, sent_matrix = clean_sentinels_and_summarize(df)
+    pd.testing.assert_frame_equal(ledger, sent_matrix)
     assert "eavs_row_id" in ledger.columns and ledger["eavs_row_id"].isna().all()
+    assert int(ledger["reg_rej"].iloc[0]) == -99
     assert "eavs_row_id" in anomalies.columns and anomalies["eavs_row_id"].isna().all()
 
 
@@ -354,13 +367,12 @@ def test_pr6a_uocava_curing_and_dropbox_columns_clean_and_validate(tmp_path: Pat
     assert pd.isna(df.loc[1, "retrn_tot"])
     assert pd.isna(df.loc[1, "mail_ret_dropbox_tot"])
 
-    ledger_codes = {
-        (int(r.Year), r.variable): int(r.sentinel_code) for r in ledger.itertuples(index=False)
-    }
-    assert ledger_codes[(2008, "mail_cure_tot")] == -66
-    assert ledger_codes[(2008, "dropbox_tot")] == -66
-    assert ledger_codes[(2024, "retrn_tot")] == -77
-    assert ledger_codes[(2024, "mail_ret_dropbox_tot")] == -99
+    assert ledger["eavs_row_id"].tolist() == df["eavs_row_id"].tolist()
+    by_yr = ledger.set_index("Year")
+    assert int(by_yr.loc[2008, "mail_cure_tot"]) == -66
+    assert int(by_yr.loc[2008, "dropbox_tot"]) == -66
+    assert int(by_yr.loc[2024, "retrn_tot"]) == -77
+    assert int(by_yr.loc[2024, "mail_ret_dropbox_tot"]) == -99
 
     schema = from_yaml(
         Path(__file__).resolve().parents[1] / "eavs" / "assets" / "timeseries_process_schema.yaml"
@@ -421,13 +433,11 @@ def test_pr6b_notices_sdr_pollworker_and_equipment_columns_clean_and_validate(
     assert pd.isna(df.loc[0, "epb_use"])
     assert int(df.loc[1, "epb_use"]) == 1
 
-    ledger_codes = {
-        (int(r.Year), r.State_Abbr, r.variable): int(r.sentinel_code)
-        for r in ledger.itertuples(index=False)
-    }
-    assert ledger_codes[(2008, "LA", "epb_use")] == -66
-    assert ledger_codes[(2008, "LA", "confnotc_update")] == -66
-    assert ledger_codes[(2024, "TX", "sdr_tot")] == -88
+    by_st = ledger.set_index(["Year", "State_Abbr"])
+    assert int(by_st.loc[(2008, "LA"), "epb_use"]) == -66
+    assert int(by_st.loc[(2008, "LA"), "confnotc_update"]) == -66
+    assert int(by_st.loc[(2024, "TX"), "sdr_tot"]) == -88
+    assert int(by_st.loc[(2024, "TX"), "pworker_recruit"]) == -66
 
     schema = from_yaml(
         Path(__file__).resolve().parents[1] / "eavs" / "assets" / "timeseries_process_schema.yaml"
@@ -485,9 +495,9 @@ def test_sentinel_ledger_captures_all_11_regrej_channel_columns(tmp_path: Path) 
 
     for idx, col in enumerate(expected_regrej):
         assert pd.isna(df.loc[0, col])
-        matched = ledger[ledger["variable"] == col]
-        assert len(matched) == 1
-        assert int(matched["sentinel_code"].iloc[0]) == sentinel_cycle[idx % len(sentinel_cycle)]
+        assert col in ledger.columns
+        assert ledger[col].dtype == pd.ArrowDtype(pyarrow.int8())
+        assert int(ledger.loc[0, col]) == sentinel_cycle[idx % len(sentinel_cycle)]
 
 
 def test_sentinels_fractional_large_float_string_column_does_not_truncate_or_crash() -> None:
@@ -500,7 +510,7 @@ def test_sentinels_fractional_large_float_string_column_does_not_truncate_or_cra
             ),
         }
     )
-    cleaned, missingness, anomalies = clean_sentinels_and_summarize(
+    cleaned, missingness, anomalies, _ = clean_sentinels_and_summarize(
         df, numeric_hint_cols=["metric_str"]
     )
     assert cleaned["metric_str"].dtype == pd.ArrowDtype(pyarrow.float64())
@@ -525,7 +535,7 @@ def test_sentinels_null_year_grouping_arrow_empty_returns_and_bare_dna() -> None
             ),
         }
     )
-    cleaned, missingness, anomalies = clean_sentinels_and_summarize(df)
+    cleaned, missingness, anomalies, _ = clean_sentinels_and_summarize(df)
     assert len(missingness) == 3
     assert missingness["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
     assert missingness["State_Abbr"].dtype == pd.ArrowDtype(pyarrow.string())
@@ -534,19 +544,21 @@ def test_sentinels_null_year_grouping_arrow_empty_returns_and_bare_dna() -> None
     assert pd.isna(cleaned["reg_com"].iloc[1])
     assert cleaned["reg_com"].iloc[2] == "DNA testing required"
 
-    # Empty ledger, empty missingness, and empty anomalies all carry explicit Arrow dtypes.
+    # Zero-sentinel input produces wide matrix with only the 5 typed key columns (0 data cols).
     clean_no_sent = pd.DataFrame(
         {
             "eavs_row_id": pd.Series(["2024|AL|0100100000|AUTAUGA|1"], dtype="string"),
             "reg_rej": pd.Series([10], dtype=pd.ArrowDtype(pyarrow.int64())),
         }
     )
-    empty_ledger = extract_sentinel_ledger(clean_no_sent)
-    _, empty_miss, empty_anom = clean_sentinels_and_summarize(clean_no_sent)
-    assert empty_ledger.empty
-    assert empty_ledger["eavs_row_id"].dtype == pd.ArrowDtype(pyarrow.string())
-    assert empty_ledger["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
-    assert empty_ledger["sentinel_code"].dtype == pd.ArrowDtype(pyarrow.int64())
+    no_sent_matrix = extract_sentinel_ledger(clean_no_sent)
+    _, empty_miss, empty_anom, no_sent_single = clean_sentinels_and_summarize(clean_no_sent)
+    pd.testing.assert_frame_equal(no_sent_matrix, no_sent_single)
+    assert tuple(no_sent_matrix.columns) == SENTINEL_MATRIX_KEY_COLUMNS
+    assert len(no_sent_matrix) == 1
+    assert no_sent_matrix["eavs_row_id"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert no_sent_matrix["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert extract_sentinel_ledger(clean_no_sent.iloc[:0]).empty
     assert empty_miss.empty
     assert empty_miss["Year"].dtype == pd.ArrowDtype(pyarrow.int64())
     assert empty_miss["State_Abbr"].dtype == pd.ArrowDtype(pyarrow.string())
@@ -578,16 +590,11 @@ def test_sentinel_ledger_captures_in_person_turnout_columns_without_changing_cor
         }
     )
     direct_ledger = extract_sentinel_ledger(direct_df)
-    by_key = {
-        (r.State_Abbr, r.variable): int(r.sentinel_code)
-        for r in direct_ledger.itertuples(index=False)
-    }
-    assert by_key == {
-        ("OR", "turnout_ed"): -88,
-        ("OR", "turnout_ev"): -99,
-        ("AL", "turnout_ed"): -99,
-        ("AL", "turnout_ev"): -88,
-    }
+    by_st = direct_ledger.set_index("State_Abbr")
+    assert int(by_st.loc["OR", "turnout_ed"]) == -88
+    assert int(by_st.loc["OR", "turnout_ev"]) == -99
+    assert int(by_st.loc["AL", "turnout_ed"]) == -99
+    assert int(by_st.loc["AL", "turnout_ev"]) == -88
 
     # Verify clean_timeseries also writes turnout_ed/turnout_ev sentinels to sidecar Parquet.
     raw = _write_raw_csv(
@@ -608,10 +615,8 @@ def test_sentinel_ledger_captures_in_person_turnout_columns_without_changing_cor
     cleaned = clean_timeseries(raw_path=raw, out_path=out)
     assert pd.isna(cleaned.loc[0, "turnout_ed"]) and pd.isna(cleaned.loc[0, "turnout_ev"])
     ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
-    assert {r.variable: int(r.sentinel_code) for r in ledger.itertuples(index=False)} == {
-        "turnout_ed": -88,
-        "turnout_ev": -99,
-    }
+    assert int(ledger.loc[0, "turnout_ed"]) == -88
+    assert int(ledger.loc[0, "turnout_ev"]) == -99
 
 
 def test_clean_timeseries_cli_help_and_args_delegate(
@@ -671,7 +676,7 @@ def test_sentinels_classify_dna_and_na_in_numeric_hint_and_handle_mixed_object_s
     )
 
     ledger = extract_sentinel_ledger(df, columns=["reg_rej"])
-    cleaned, missingness, anomalies = clean_sentinels_and_summarize(
+    cleaned, missingness, anomalies, full_matrix = clean_sentinels_and_summarize(
         df, numeric_hint_cols=["reg_rej"]
     )
 
@@ -686,15 +691,16 @@ def test_sentinels_classify_dna_and_na_in_numeric_hint_and_handle_mixed_object_s
     assert int(reg_miss["reported"]) == 1
     assert int(reg_miss["blank"]) == 0
 
-    ledger_by_j = {
-        r.Jurisdiction_Name: int(r.sentinel_code) for r in ledger.itertuples(index=False)
-    }
-    assert ledger_by_j == {
-        "ALAMEDA": -99,
-        "MONTEREY": -99,
-        "SAN FRANCISCO": -88,
-        "LOS ANGELES": -88,
-    }
+    assert ledger["reg_rej"].dtype == pd.ArrowDtype(pyarrow.int8())
+    by_j = ledger.set_index("Jurisdiction_Name")
+    assert int(by_j.loc["ALAMEDA", "reg_rej"]) == -99
+    assert int(by_j.loc["MONTEREY", "reg_rej"]) == -99
+    assert int(by_j.loc["SAN FRANCISCO", "reg_rej"]) == -88
+    assert int(by_j.loc["LOS ANGELES", "reg_rej"]) == -88
+    assert pd.isna(by_j.loc["SAN DIEGO", "reg_rej"])
+    # Single-pass matrix captures string-column sentinels as well (-88/-99 on reg_com).
+    assert int(full_matrix.set_index("Jurisdiction_Name").loc["MONTEREY", "reg_com"]) == -88
+    assert int(full_matrix.set_index("Jurisdiction_Name").loc["SAN DIEGO", "reg_com"]) == -99
 
     # Mixed-type object string column converted cleanly via to_arrow_string without ArrowTypeError.
     assert cleaned["reg_com"].dtype == pd.ArrowDtype(pyarrow.string())
@@ -746,18 +752,14 @@ def test_sentinel_ledger_captures_fpca_tot_and_canonical_readers_live_in_sentine
     loaded = load_sentinel_ledger(ledger_path)
     resolved = resolve_sentinel_ledger(out)
     pd.testing.assert_frame_equal(loaded, resolved)
-    assert {r.variable: int(r.sentinel_code) for r in resolved.itertuples(index=False)} == {
-        "fpca_tot": -99,
-        "fpca_rej_tot": -77,
-    }
+    assert int(resolved.loc[0, "fpca_tot"]) == -99
+    assert int(resolved.loc[0, "fpca_rej_tot"]) == -77
     fpca_sent = sentinel_series_for_column(cleaned, "fpca_tot", sentinels=resolved)
     assert fpca_sent.tolist() == [-99.0]
 
 
 def test_coerce_arrow_int_rejects_fractional_and_infinite_float_series() -> None:
     """R5-2 P1-1: _coerce_arrow_int fails closed on fractional/infinite float Series."""
-    import numpy as np
-
     from eavs.io import apply_arrow_schema
 
     schema = pyarrow.schema([("n", pyarrow.int64())])
@@ -780,13 +782,153 @@ def test_coerce_arrow_int_rejects_fractional_and_infinite_float_series() -> None
     assert all_na["n"].dtype == pd.ArrowDtype(pyarrow.int64())
     assert all_na["n"].isna().all()
 
-    # Fractional floats and +/-inf must fail closed with TypeError (never silently truncate).
+    # Fractional floats, +/-inf, and float64 >= 2^53 (float OR object/string) fail closed.
     for bad_series in (
         pd.Series([1.5, 2.0, np.nan], dtype="float64"),
         pd.Series([1.5, 2.0, pd.NA], dtype="Float64"),
         pd.Series([1.5, 2.0, pd.NA], dtype=pd.ArrowDtype(pyarrow.float64())),
         pd.Series([np.inf, 2.0, np.nan], dtype="float64"),
         pd.Series([-np.inf, 2.0, np.nan], dtype="float64"),
+        pd.Series([float(1 << 53), 2.0], dtype="float64"),
+        pd.Series([float(1 << 53), None], dtype=object),
+        pd.Series(["9007199254740992.0", None], dtype=object),
+        pd.Series(["-9007199254740992.0", None], dtype=pd.ArrowDtype(pyarrow.string())),
     ):
         with pytest.raises(TypeError, match="non-equivalent float"):
             apply_arrow_schema(pd.DataFrame({"n": bad_series}), schema)
+
+    # parse_nonneg_int rejects numpy.bool_ identically to Python bool, and rejects float >= 2^53.
+    from eavs.io import parse_nonneg_int
+
+    assert parse_nonneg_int(np.bool_(True)) is None
+    assert parse_nonneg_int(np.bool_(False)) is None
+    assert parse_nonneg_int(float(1 << 53)) is None
+    with pytest.raises(ValueError, match="Missing integer"):
+        parse_nonneg_int(np.bool_(True), field_name="flag")
+    with pytest.raises(ValueError, match="Non-integer value"):
+        parse_nonneg_int(float(1 << 53), field_name="big")
+
+
+def test_r6_wide_sentinel_matrix_lossless_confrsn_text_parity_and_multi_slot(
+    tmp_path: Path,
+) -> None:
+    """R6 Root Cause 1: lossless wide int8 matrix, text sentinel parity, and multi-slot merge."""
+    assert len(CONFRSN_SENTINEL_COLUMNS) == 14
+    assert set(CONFRSN_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
+    assert set(CONFRSN_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert len(CORE_RATE_COLUMNS) == 42
+
+    # 1. Text sentinels work identically in sentinel_series_for_column with OR without a ledger.
+    raw_text_df = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|AL|0100100000|A|1",
+                "2024|NH|3300100000|B|1",
+                "2024|GA|1300100000|C|1",
+                "2024|GA|1300300000|D|1",
+                "2024|GA|1300500000|E|1",
+                "2024|GA|1300700000|F|1",
+            ],
+            "Year": [2024] * 6,
+            "State_Abbr": ["AL", "NH", "GA", "GA", "GA", "GA"],
+            "FIPSCode": [
+                "0100100000",
+                "3300100000",
+                "1300100000",
+                "1300300000",
+                "1300500000",
+                "1300700000",
+            ],
+            "Jurisdiction_Name": ["A", "B", "C", "D", "E", "F"],
+            "confrsn_undeliv": [
+                "Data not available",
+                "Does not apply",
+                "Valid skip",
+                "Item not covered in EAVS year",
+                "-99999",
+                "42",
+            ],
+            # Arbitrary column outside any historical whitelist is STILL captured losslessly!
+            "unlisted_custom_metric": [-99, -88, 5, 10, -77, -66],
+        }
+    )
+    direct_sent = sentinel_series_for_column(
+        raw_text_df, "confrsn_undeliv", raw_series=raw_text_df["confrsn_undeliv"]
+    )
+    assert direct_sent.iloc[:5].tolist() == [-99.0, -88.0, -77.0, -66.0, -99.0]
+    assert pd.isna(direct_sent.iloc[5])
+
+    cleaned, miss, anom, wide_matrix = clean_sentinels_and_summarize(
+        raw_text_df, numeric_hint_cols=["confrsn_undeliv"]
+    )
+    assert anom.empty
+    assert "unlisted_custom_metric" in wide_matrix.columns
+    assert wide_matrix["confrsn_undeliv"].dtype == pd.ArrowDtype(pyarrow.int8())
+    assert wide_matrix["unlisted_custom_metric"].dtype == pd.ArrowDtype(pyarrow.int8())
+    from_matrix = sentinel_series_for_column(
+        cleaned, "confrsn_undeliv", raw_series=cleaned["confrsn_undeliv"], sentinels=wide_matrix
+    )
+    pd.testing.assert_series_equal(direct_sent, from_matrix)
+
+    # Subset / reordered lookup aligns via eavs_row_id cleanly; missing column returns all-NA.
+    sub_reordered = cleaned.iloc[[4, 1, 0]].copy()
+    sub_sent = sentinel_series_for_column(sub_reordered, "confrsn_undeliv", sentinels=wide_matrix)
+    assert sub_sent.tolist() == [-99.0, -88.0, -99.0]
+    assert (
+        sentinel_series_for_column(cleaned, "no_sentinels_col", sentinels=wide_matrix).isna().all()
+    )
+
+    # Legacy long-format sentinel ledger still works identically as fallback.
+    legacy_long = pd.DataFrame(
+        {
+            "eavs_row_id": ["2024|AL|0100100000|A|1", "2024|NH|3300100000|B|1"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["AL", "NH"],
+            "FIPSCode": ["0100100000", "3300100000"],
+            "Jurisdiction_Name": ["A", "B"],
+            "variable": ["confrsn_undeliv", "confrsn_undeliv"],
+            "sentinel_code": [-99, -88],
+        }
+    )
+    legacy_out = sentinel_series_for_column(cleaned, "confrsn_undeliv", sentinels=legacy_long)
+    assert legacy_out.iloc[:2].tolist() == [-99.0, -88.0]
+    assert legacy_out.iloc[2:].isna().all()
+
+    # 2. combine_multi_slot_sentinels precedence: -99 > (-88 w/ -77/-66) > (-77 w/ -66) > NaN.
+    vals = pd.Series([pd.NA, pd.NA, pd.NA, pd.NA, pd.NA, 5.0], dtype="Float64")
+    s1 = pd.Series([-99.0, -88.0, -77.0, -88.0, -66.0, -99.0])
+    s2 = pd.Series([-88.0, -77.0, -77.0, np.nan, -66.0, -88.0])
+    s3 = pd.Series([-66.0, -66.0, -66.0, -66.0, -66.0, -66.0])
+    comb = combine_multi_slot_sentinels([s1, s2, s3], vals)
+    assert comb.iloc[0] == -99.0
+    assert comb.iloc[1] == -88.0
+    assert comb.iloc[2] == -77.0
+    assert pd.isna(comb.iloc[3])
+    assert pd.isna(comb.iloc[4])
+    assert pd.isna(comb.iloc[5])
+
+    # 3. clean_timeseries persists all 14 confrsn_* + arbitrary columns in wide int8 matrix.
+    raw_csv = _write_raw_csv(
+        tmp_path / "raw_confrsn.csv",
+        [
+            {
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "State_Full": "ALABAMA",
+                "State_Abbr": "AL",
+                "Year": 2024,
+                "confrsn_undeliv": -99,
+                "confrsn_moved": -88,
+                "confrsn_oth1": -99,
+                "confrsn_oth2": -77,
+                "confrsn_oth3": -77,
+            }
+        ],
+    )
+    cleaned_ts = clean_timeseries(raw_path=raw_csv, out_path=tmp_path / "ts.parquet")
+    saved_sent = pd.read_parquet(tmp_path / "ts_sentinels.parquet")
+    assert saved_sent["eavs_row_id"].tolist() == cleaned_ts["eavs_row_id"].tolist()
+    assert int(saved_sent.loc[0, "confrsn_undeliv"]) == -99
+    assert int(saved_sent.loc[0, "confrsn_moved"]) == -88
+    assert int(saved_sent.loc[0, "confrsn_oth1"]) == -99
+    assert saved_sent["confrsn_undeliv"].dtype == pd.ArrowDtype(pyarrow.int8())

@@ -5,6 +5,7 @@ from __future__ import annotations
 from hashlib import sha256
 import io
 import json
+import os
 from pathlib import Path
 import zipfile
 
@@ -403,6 +404,8 @@ def test_url_filename_blocked_transport_stream_atomic_and_offline_mode(tmp_path:
     assert dest_ok.read_bytes() == body
     assert len(seen_validator) == 1 and seen_validator[0][2] is False
     assert not list(dest_ok.parent.glob("*.tmp"))
+    if os.name == "posix":
+        assert (dest_ok.stat().st_mode & 0o777) == 0o644
 
     dest_fail = tmp_path / "stream" / "fail.bin"
 
@@ -488,12 +491,14 @@ def test_config_resolve_data_dir_and_write_text_atomic(
     assert layout.modules_dir == resolved_root / "processed" / "modules"
     assert layout.build_manifest_json == resolved_root / "processed" / "build_manifest.json"
 
-    # Atomic text writer creates parent dirs, replaces atomically, and cleans temp on error.
+    # Atomic text writer creates parent dirs, replaces atomically, sets 0o644, cleans tmp on error.
     text_out = tmp_path / "nested_txt" / "out.json"
     written = write_text_atomic('{"ok": true}\n', text_out)
     assert written == text_out
     assert text_out.read_text(encoding="utf-8") == '{"ok": true}\n'
     assert not list(text_out.parent.glob("*.tmp"))
+    if os.name == "posix":
+        assert (text_out.stat().st_mode & 0o777) == 0o644
 
     # Encoding error leaves prior target untouched and removes temporary file.
     with pytest.raises(UnicodeEncodeError):
@@ -514,6 +519,8 @@ def test_io_file_sha256_find_zip_member_and_write_parquet_atomic(tmp_path: Path)
     written = write_parquet_atomic(df, out_pq, single_row_group=True)
     assert written == out_pq
     assert not list(out_pq.parent.glob("*.tmp"))
+    if os.name == "posix":
+        assert (out_pq.stat().st_mode & 0o777) == 0o644
     pf = pq.ParquetFile(out_pq)
     assert pf.metadata.num_row_groups == 1
     rg = pf.metadata.row_group(0)

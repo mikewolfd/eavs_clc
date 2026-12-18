@@ -14,7 +14,7 @@ from loguru import logger
 import pandas as pd
 
 from eavs.config import RAW_DATA_DIR
-from eavs.io import file_sha256
+from eavs.io import apply_default_file_mode, file_sha256
 
 MANIFEST_PATH = Path(__file__).parent / "assets" / "manifest.jsonl"
 DEFAULT_USER_AGENT = "civictechdc-eavs-clc/1.0 (+https://github.com/civictechdc/eavs_clc)"
@@ -84,6 +84,7 @@ def stream_to_file_atomic(
         actual_sha256 = hasher.hexdigest()
         if validator is not None:
             validator(tmp_path, actual_sha256)
+        apply_default_file_mode(tmp_path)
         os.replace(tmp_path, target)
         tmp_path = None
     except BaseException:

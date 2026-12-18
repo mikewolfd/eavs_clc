@@ -470,6 +470,7 @@ def compute_matched_coverage(
     coverage_weight: pd.Series | None = None,
     zero_denom_kind: str | None = None,
     verified_zero_denom: pd.Series | None = None,
+    exempt_rows: pd.Series | None = None,
     numer_sentinel: pd.Series | None = None,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
     exclude_numer_gt_denom: bool = False,
@@ -479,7 +480,9 @@ def compute_matched_coverage(
     3-way denominator partition (shared verbatim by aggregate.py and export_tableau.py):
     1. denom == 0 & numer > 0: excluded anomaly (not in sums, not counted as covered).
     2. denom == 0 & (numer == 0 | numer.isna()): excluded from matched rate sums (no 0/0 rows);
-       counted as covered in voter_base_coverage_share iff verified_zero_denom holds.
+       counted as covered in voter_base_coverage_share iff verified_zero_denom holds AND the
+       missing numerator does NOT carry an explicit `-88`/`-99` sentinel (unless `exempt_rows`
+       is explicitly True, e.g. Maine domestic municipalities for `UOCAVA-ME`).
     3. denom > 0 & numer.notna(): normal matched valid row (both_ok = True), except when
        `exclude_numer_gt_denom=True` excludes strict-binomial `numer > denom` anomalies.
     """
@@ -498,6 +501,16 @@ def compute_matched_coverage(
             )
         both_ok = (both_ok & ~numer_gt_denom_anomaly).astype("bool")
     zero_denom_anomaly = ((d == 0) & (n > 0)).astype("bool")
+    raw_n = pd.to_numeric(numer, errors="coerce").reindex(ts.index).astype("float64")
+    sent_bad = raw_n.isin([-88.0, -99.0]).fillna(False).astype("bool")
+    if numer_sentinel is not None:
+        s_num = pd.to_numeric(numer_sentinel, errors="coerce").reindex(ts.index).astype("float64")
+        sent_bad = (sent_bad | (n.isna() & s_num.isin([-88.0, -99.0]).fillna(False))).astype("bool")
+    exempt = (
+        exempt_rows.reindex(ts.index).fillna(False).astype("bool")
+        if exempt_rows is not None
+        else pd.Series(False, index=ts.index, dtype="bool")
+    )
     if verified_zero_denom is not None:
         vzd_raw = verified_zero_denom.reindex(ts.index).fillna(False).astype("bool")
     else:
@@ -507,7 +520,7 @@ def compute_matched_coverage(
         if exclude_numer_gt_denom
         else pd.Series(False, index=ts.index, dtype="bool")
     )
-    verified_zero = ((~both_ok) & (~excl_anom) & vzd_raw).astype("bool")
+    verified_zero = ((~both_ok) & (~excl_anom) & ((vzd_raw & ~sent_bad) | exempt)).astype("bool")
     vb_covered = both_ok | verified_zero
 
     w_ok = w.notna() & (w >= 0)
@@ -578,6 +591,7 @@ def build_matched_state_rate(
     coverage_weight: pd.Series | None = None,
     zero_denom_kind: str | None = "none",
     verified_zero_denom: pd.Series | None = None,
+    exempt_rows: pd.Series | None = None,
     numer_sentinel: pd.Series | None = None,
     denom_sentinel: pd.Series | None = None,
     fallback_sentinel_weight: pd.Series | None = None,
@@ -633,6 +647,11 @@ def build_matched_state_rate(
     else:
         eff_vzd = None
 
+    eff_exempt = (
+        exempt_rows.reindex(ts.index).fillna(False).astype("bool") & active_row
+        if exempt_rows is not None and has_cycle_guard
+        else exempt_rows
+    )
     combined_sent = combine_rate_sentinels(numer_sentinel, denom_sentinel)
     if combined_sent is not None and has_cycle_guard:
         combined_sent = combined_sent.where(active_row, np.nan)
@@ -645,6 +664,7 @@ def build_matched_state_rate(
         coverage_weight=eff_cov_w,
         zero_denom_kind=None if eff_vzd is not None else zd_kind,
         verified_zero_denom=eff_vzd,
+        exempt_rows=eff_exempt,
         numer_sentinel=combined_sent,
         min_coverage_share=min_coverage_share,
         exclude_numer_gt_denom=exclude_numer_gt_denom,

@@ -46,6 +46,7 @@ from eavs.provenance import (
 from eavs.sentinels import (
     CORE_RATE_COLUMNS,
     PURE_STRING_SENTINEL_RE,
+    combine_multi_slot_sentinels,
     resolve_sentinel_ledger,
     sentinel_series_for_column,
 )
@@ -145,6 +146,7 @@ class _RateSpec:
     w: pd.Series | None = None
     zd_kind: str | None = None
     vzd: pd.Series | None = None
+    exempt: pd.Series | None = None
     sent: pd.Series | None = None
     denom_sent: pd.Series | None = None
     fb: pd.Series | None = None
@@ -278,13 +280,15 @@ def _apply_active_sibling_joint_subset(
     items: Sequence[tuple[str, pd.Series, pd.Series]],
     *,
     base_vzd: pd.Series | None = None,
+    exempt_rows: pd.Series | None = None,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
     active_year_masks: Mapping[str, pd.Series] | None = None,
 ) -> dict[str, tuple[pd.Series, pd.Series, pd.Series | None]]:
     """Intersect mutually exclusive partition siblings ONLY across independently publishable items.
 
     1. Evaluates each sibling independently via `compute_matched_coverage` (respecting any
-       `active_year_masks`) to determine which siblings are publishable per `(Year, State_Abbr)`.
+       `active_year_masks`, `exempt_rows`, and explicit `-88`/`-99` numerator exclusions on
+       non-exempt `base_vzd` rows) to determine publishable siblings per `(Year, State_Abbr)`.
     2. Treats a row as satisfied for sibling `i` when `numer[i].notna()` OR `sent[i]` is `-88`/`-77`
        so statutory non-applicability / valid skips never disqualify active siblings.
     3. Intersects rows (`denom > 0`) ONLY in groups where >= 2 siblings are independently
@@ -294,6 +298,11 @@ def _apply_active_sibling_joint_subset(
        `*_not_available_share` accurately reports the exclusion reason.
     """
     d_f = _to_np_float(denom)
+    ex = (
+        exempt_rows.reindex(sub.index).fillna(False).astype("bool")
+        if exempt_rows is not None
+        else pd.Series(False, index=sub.index, dtype="bool")
+    )
     active_masks: list[pd.Series] = []
     numers: list[pd.Series] = []
     sents: list[pd.Series] = []
@@ -309,14 +318,25 @@ def _apply_active_sibling_joint_subset(
         n_eff = _to_np_float(numer).where(am, np.nan)
         d_eff = d_f.where(am, np.nan)
         s_eff = _to_np_float(sent).where(am, np.nan)
-        vzd_i = (base_vzd & ~(n_eff > 0) & am) if base_vzd is not None else None
+        ex_eff = (ex & am).astype("bool")
+        sent_excl = (n_eff.isna() & s_eff.isin([-88.0, -99.0]).fillna(False) & ~ex_eff).astype(
+            "bool"
+        )
+        vzd_i = (
+            (base_vzd & ~(n_eff > 0).fillna(False) & ~sent_excl & am)
+            if base_vzd is not None
+            else None
+        )
         mc = compute_matched_coverage(
             sub,
             n_eff,
             d_eff,
             group_cols=gcols,
             verified_zero_denom=vzd_i,
+            exempt_rows=ex_eff,
+            numer_sentinel=s_eff,
             min_coverage_share=min_coverage_share,
+            exclude_numer_gt_denom=False,
         )
         active_masks.append(am)
         numers.append(n_eff)
@@ -350,7 +370,13 @@ def _apply_active_sibling_joint_subset(
         else:
             in_joint_grp = (n_pub >= 2) & pub
             other_anom = any_pub_pos_numer & in_joint_grp
-            vzd_out = (base_vzd & ~(num > 0).fillna(False) & ~other_anom & am).astype("bool")
+            ex_eff = (ex & am).astype("bool")
+            sent_excl = (num.isna() & s_eff.isin([-88.0, -99.0]).fillna(False) & ~ex_eff).astype(
+                "bool"
+            )
+            vzd_out = (base_vzd & ~(num > 0).fillna(False) & ~other_anom & ~sent_excl & am).astype(
+                "bool"
+            )
         out[key] = (n_out, s_out, vzd_out)
     return out
 
@@ -377,6 +403,7 @@ def _merge_rate_specs(
             coverage_weight=sp.w,
             zero_denom_kind=sp.zd_kind,
             verified_zero_denom=vzd,
+            exempt_rows=sp.exempt,
             numer_sentinel=sp.sent,
             denom_sentinel=sp.denom_sent,
             fallback_sentinel_weight=sp.fb if sp.fb is not None else default_fb,
@@ -579,7 +606,7 @@ def compute_uocava_metrics(
     }
     state_df = _sum_by_group(sub, gcols, raw_sums).merge(quarantine_df, on=gcols, how="left")
 
-    z_tr, z_fpca = (trans == 0) | exempt, (fpca_tot == 0) | exempt
+    z_tr, z_fpca = (trans == 0), (fpca_tot == 0)
     z_ret = z_tr | (retrn == 0)
     z_rej = z_ret | (rej == 0)
 
@@ -592,6 +619,7 @@ def compute_uocava_metrics(
         retrn,
         [("count", count, sent["count_tot"]), ("rej", rej, sent["rej_tot"])],
         base_vzd=z_ret,
+        exempt_rows=exempt,
         min_coverage_share=min_coverage_share,
     )
     count_joint, s_count_joint, z_count_joint = uoc_joint["count"]
@@ -609,6 +637,7 @@ def compute_uocava_metrics(
             ("rej_sign", rej_sign, sent["rej_sign_tot"]),
         ],
         base_vzd=z_rej,
+        exempt_rows=exempt,
         min_coverage_share=min_coverage_share,
     )
     rej_late_joint, s_rej_late_joint, z_rej_late_joint = uoc_rej_joint["rej_late"]
@@ -620,6 +649,7 @@ def compute_uocava_metrics(
             retrn,
             trans,
             vzd=z_tr,
+            exempt=exempt,
             sent=sent["retrn_tot"],
             denom_sent=sent["trans_tot"],
         ),
@@ -628,6 +658,7 @@ def compute_uocava_metrics(
             count_joint,
             retrn,
             vzd=z_count_joint,
+            exempt=exempt,
             sent=s_count_joint,
             denom_sent=sent["retrn_tot"],
         ),
@@ -636,6 +667,7 @@ def compute_uocava_metrics(
             rej_joint,
             retrn,
             vzd=z_rej_joint,
+            exempt=exempt,
             sent=s_rej_joint,
             denom_sent=sent["retrn_tot"],
         ),
@@ -644,6 +676,7 @@ def compute_uocava_metrics(
             rej_late_joint,
             rej,
             vzd=z_rej_late_joint,
+            exempt=exempt,
             sent=s_rej_late_joint,
             denom_sent=sent["rej_tot"],
         ),
@@ -652,6 +685,7 @@ def compute_uocava_metrics(
             rej_sign_joint,
             rej,
             vzd=z_rej_sign_joint,
+            exempt=exempt,
             sent=s_rej_sign_joint,
             denom_sent=sent["rej_tot"],
         ),
@@ -660,6 +694,7 @@ def compute_uocava_metrics(
             fpca_rej,
             fpca_tot,
             vzd=z_fpca,
+            exempt=exempt,
             sent=sent["fpca_rej_tot"],
             denom_sent=sent["fpca_tot"],
             fb=trans.where(has_exempt, np.nan),
@@ -918,6 +953,7 @@ def _build_confirmation_notice_reasons(
     gcols: list[str],
     min_coverage_share: float,
     *,
+    sentinels: pd.DataFrame | None = None,
     denom_sent: pd.Series | None = None,
     fallback_sentinel_weight: pd.Series | None = None,
 ) -> pd.DataFrame:
@@ -944,17 +980,17 @@ def _build_confirmation_notice_reasons(
     frames: list[pd.DataFrame] = []
     for reason_key, reason_label, src in CONFRSN_SPECS:
         r_vals = extract_value(sub_2024, src).astype("float64")
-        if isinstance(src, str) and src in sub_2024.columns:
-            raw_s = pd.to_numeric(sub_2024[src], errors="coerce").astype("float64")
-            n_sent = _propagate_parent_not_applicable(
-                raw_s.where(raw_s.isin([-99.0, -88.0, -77.0, -66.0]), np.nan),
-                d_sent,
-            )
+        if isinstance(src, str):
+            raw_n_sent = _col_sentinel(sub_2024, src, sentinels)
         else:
-            n_sent = pd.Series(np.nan, index=sub_2024.index, dtype="float64")
+            raw_n_sent = combine_multi_slot_sentinels(
+                [_col_sentinel(sub_2024, c, sentinels) for c in src],
+                r_vals,
+            )
+        n_sent = _propagate_parent_not_applicable(raw_n_sent, d_sent)
 
         counts = _sum_by_group(sub_2024, gcols, {"count": r_vals})
-        vzd = (c_tot == 0) & ~(r_vals > 0) & ~n_sent.isin([-88.0, -99.0]).fillna(False)
+        vzd = (c_tot == 0) & ~(r_vals > 0)
         rate_df = build_matched_state_rate(
             sub_2024,
             gcols,
@@ -1161,7 +1197,12 @@ def compute_confirmation_notice_metrics(
     notices_state.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
 
     notice_reasons_state = _build_confirmation_notice_reasons(
-        sub, gcols, min_coverage_share, denom_sent=s_tot, fallback_sentinel_weight=fb_w
+        sub,
+        gcols,
+        min_coverage_share,
+        sentinels=sentinels,
+        denom_sent=s_tot,
+        fallback_sentinel_weight=fb_w,
     )
     return notices_state, notice_reasons_state
 
@@ -1559,17 +1600,31 @@ def build_jurisdiction_transparency_scorecard(
     if sub.empty or not vars_present:
         return pd.DataFrame(columns=out_cols)
 
+    is_long = (
+        sentinels is not None
+        and not sentinels.empty
+        and {"variable", "sentinel_code"}.issubset(sentinels.columns)
+    )
     sent_by_var: dict[str, pd.DataFrame] = {}
-    if sentinels is not None and not sentinels.empty and "variable" in sentinels.columns:
+    wide_sent: pd.DataFrame | None = None
+    if is_long:
+        assert sentinels is not None
         sent_sub = sentinels[sentinels["variable"].isin(vars_present)]
         if "Year" in sent_sub.columns:
             sent_sub = sent_sub[sent_sub["Year"].isin(list(years))]
         sent_by_var = {str(v): grp for v, grp in sent_sub.groupby("variable", sort=False)}
+    elif sentinels is not None and not sentinels.empty:
+        wide_sent = sentinels
+        if "Year" in wide_sent.columns:
+            wide_sent = wide_sent[wide_sent["Year"].isin(list(years))]
 
     n_66, n_77, n_88, n_99, n_rep, n_blk = (np.zeros(len(sub), dtype=np.int64) for _ in range(6))
     for var in vars_present:
         s_arr = sentinel_series_for_column(
-            sub, var, raw_series=sub[var], sentinels=sent_by_var.get(var)
+            sub,
+            var,
+            raw_series=sub[var],
+            sentinels=sent_by_var.get(var) if is_long else wide_sent,
         ).to_numpy(dtype="float64", na_value=np.nan)
         val_ok = col_nonneg(sub, var).notna().to_numpy(dtype=bool)
         is_66, is_77, is_88, is_99 = s_arr == -66.0, s_arr == -77.0, s_arr == -88.0, s_arr == -99.0

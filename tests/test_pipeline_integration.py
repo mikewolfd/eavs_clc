@@ -328,10 +328,9 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     anomalies = pd.read_parquet(tmp_path / "timeseries_negative_anomalies.parquet")
     assert {"reg_updt", "remov_duplicate", "regtot_automatic"}.issubset(set(miss["variable"]))
     assert len(anomalies) == 1 and anomalies["raw_value"].iloc[0] == -63584.0
-    assert (
-        int(sentinels.query("State_Abbr=='AR' and variable=='reg_rej'")["sentinel_code"].iloc[0])
-        == -88
-    )
+    assert sentinels["eavs_row_id"].tolist() == cleaned["eavs_row_id"].tolist()
+    ar_sent = sentinels.query("State_Abbr=='AR'")["reg_rej"].dropna()
+    assert len(ar_sent) >= 1 and int(ar_sent.iloc[0]) == -88
 
     cvap = pd.DataFrame(
         {
@@ -745,10 +744,9 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     cleaned = clean_timeseries(raw_path=raw_xlsx, out_path=ts_path)
     sentinels = pd.read_parquet(data_dir / "cleaned" / "timeseries_sentinels.parquet")
     kq_sent = sentinels.query(
-        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
-        "and variable=='regrej_drives'"
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY'"
     )
-    assert len(kq_sent) == 1 and int(kq_sent["sentinel_code"].iloc[0]) == -99
+    assert len(kq_sent) == 1 and int(kq_sent["regrej_drives"].iloc[0]) == -99
 
     # 2. Build bitemporal geo bridge alongside timeseries.parquet.
     bridge_path = data_dir / "cleaned" / "eavs_geo_bridge.parquet"

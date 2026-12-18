@@ -978,3 +978,26 @@ def test_r5_tableau_rates_strict_binomial_exclusion_and_sentinel_verified_zero_p
     assert float(sd_prov["State_Coverage_Share"].iloc[0]) == pytest.approx(
         float(sr.loc[("SD", 2024), "provisional_rejection_rate_coverage_share"]), abs=1e-12
     )
+
+
+def test_r6_export_tableau_prunes_stale_csvs_when_write_csv_false(tmp_path: Path) -> None:
+    """R6 Root Cause 4: default Parquet-only export removes stale legacy CSVs from prior runs."""
+    ts_path = tmp_path / "timeseries.parquet"
+    _make_ts().to_parquet(ts_path, index=False)
+    out_dir = tmp_path / "tableau_out"
+
+    # First run with --with-csv creates 5 Parquets + 5 CSVs (plus an unrelated note file).
+    export_tableau(timeseries_path=ts_path, out_dir=out_dir, years=[2022, 2024], write_csv=True)
+    assert len(list(out_dir.glob("tableau_*.csv"))) == 5
+    unrelated = out_dir / "keep_me.csv"
+    unrelated.write_text("do_not_delete\n", encoding="utf-8")
+
+    # Second run with write_csv=False prunes all 5 stale tableau_*.csv while preserving Parquets
+    # and leaving unrelated files untouched.
+    paths = export_tableau(
+        timeseries_path=ts_path, out_dir=out_dir, years=[2022, 2024], write_csv=False
+    )
+    assert len(paths) == 5
+    assert list(out_dir.glob("tableau_*.csv")) == []
+    assert len(list(out_dir.glob("tableau_*.parquet"))) == 5
+    assert unrelated.is_file()

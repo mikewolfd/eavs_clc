@@ -18,7 +18,7 @@ from eavs.fips import (
     normalize_state_full,
 )
 from eavs.io import to_arrow_string, write_parquet_atomic
-from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
+from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
 
@@ -144,6 +144,10 @@ def clean_timeseries(
             "Check that the timeseries.yaml raw_name values match the actual file columns."
         )
 
+    # Use Arrow int64 for Year before county_fips / eavs_row_id so overrides match cleanly.
+    if "Year" in df.columns:
+        df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
+
     # Preserve full jurisdiction FIPS codes and derive 5-digit county_fips for joins.
     if "FIPSCode" in df.columns:
         df["FIPSCode"] = normalize_fips_series(df["FIPSCode"])
@@ -151,14 +155,11 @@ def clean_timeseries(
             df["FIPSCode"],
             df["State_Abbr"] if "State_Abbr" in df.columns else None,
             df["Jurisdiction_Name"] if "Jurisdiction_Name" in df.columns else None,
+            year=df["Year"] if "Year" in df.columns else None,
         )
         df.insert(df.columns.get_loc("FIPSCode") + 1, "county_fips", county_fips)
 
     df = normalize_state_full(df)
-
-    # Use Arrow int64 for Year so boolean masks match the Arrow column backend.
-    if "Year" in df.columns:
-        df["Year"] = pd.to_numeric(df["Year"], errors="coerce").astype(pd.ArrowDtype(pa.int64()))
 
     # Assign deterministic intra-build eavs_row_id BEFORE sentinel/anomaly extraction so
     # timeseries.parquet and sidecar ledgers share an exact 1:1 row key.
@@ -170,8 +171,7 @@ def clean_timeseries(
         for c in metadata
         if not c.get("dtype", "").startswith("str") and c["raw_name"] != "Year"
     ]
-    sentinel_ledger_df = extract_sentinel_ledger(df)
-    df, missingness_df, anomalies_df = clean_sentinels_and_summarize(
+    df, missingness_df, anomalies_df, sentinel_ledger_df = clean_sentinels_and_summarize(
         df, summary_cols=None, numeric_hint_cols=tracked_numeric
     )
     if not anomalies_df.empty:
@@ -179,7 +179,13 @@ def clean_timeseries(
 
     sort_cols = [c for c in ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name") if c in df]
     if sort_cols:
-        df = df.sort_values(sort_cols, kind="mergesort", na_position="last").reset_index(drop=True)
+        order = (
+            df.reset_index(drop=True)
+            .sort_values(sort_cols, kind="mergesort", na_position="last")
+            .index.to_numpy()
+        )
+        df = df.iloc[order].reset_index(drop=True)
+        sentinel_ledger_df = sentinel_ledger_df.iloc[order].reset_index(drop=True)
 
     # Fail fast on any surviving negative numeric values or Pandera schema errors.
     neg_cols = {

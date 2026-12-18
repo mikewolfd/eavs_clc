@@ -21,7 +21,7 @@ from eavs.channel_rates import (
 )
 from eavs.export_tableau import build_tableau_tables
 from eavs.fips import assign_eavs_row_id
-from eavs.sentinels import clean_sentinels_and_summarize, extract_sentinel_ledger
+from eavs.sentinels import clean_sentinels_and_summarize
 
 
 def _base_row(**overrides: object) -> dict[str, object]:
@@ -696,10 +696,9 @@ def test_end_to_end_sentinel_ledger_blocks_minus99_verified_zero_for_regrej_driv
     )
     raw["eavs_row_id"] = assign_eavs_row_id(raw)
 
-    ledger = extract_sentinel_ledger(raw)
-    cleaned, _, _ = clean_sentinels_and_summarize(raw)
+    cleaned, _, _, ledger = clean_sentinels_and_summarize(raw)
     assert pd.isna(cleaned.loc[1, "regrej_drives"])
-    assert (ledger["variable"] == "regrej_drives").any()
+    assert "regrej_drives" in ledger.columns and int(ledger.loc[1, "regrej_drives"]) == -99
 
     ch = build_channel_rates_table(cleaned, sentinels=ledger, years=(2024,))
     drives = ch[ch["Channel_Stem"] == "drives"].set_index("Jurisdiction_Name")
@@ -707,11 +706,20 @@ def test_end_to_end_sentinel_ledger_blocks_minus99_verified_zero_for_regrej_driv
     assert bool(drives.loc["ALLEN", "Meets_Coverage_Threshold"]) is False
     assert drives.loc["ALLEN", "State_Coverage_Share"] == pytest.approx(0.40)
 
+    # -88 (Does Not Apply) through the same pipeline is ALSO excluded from Verified_Zero_Denom.
+    raw_88 = raw.copy()
+    raw_88.loc[1, "regrej_drives"] = -88
+    cleaned_88, _, _, ledger_88 = clean_sentinels_and_summarize(raw_88)
+    ch_88 = build_channel_rates_table(cleaned_88, sentinels=ledger_88, years=(2024,))
+    drives_88 = ch_88[ch_88["Channel_Stem"] == "drives"].set_index("Jurisdiction_Name")
+    assert bool(drives_88.loc["ALLEN", "Verified_Zero_Denom"]) is False
+    assert bool(drives_88.loc["ALLEN", "Meets_Coverage_Threshold"]) is False
+    assert drives_88.loc["ALLEN", "State_Coverage_Share"] == pytest.approx(0.40)
+
     # Contrast: -77 (Valid Skip) through the exact same pipeline IS credited as verified zero.
     raw_77 = raw.copy()
     raw_77.loc[1, "regrej_drives"] = -77
-    ledger_77 = extract_sentinel_ledger(raw_77)
-    cleaned_77, _, _ = clean_sentinels_and_summarize(raw_77)
+    cleaned_77, _, _, ledger_77 = clean_sentinels_and_summarize(raw_77)
     ch_77 = build_channel_rates_table(cleaned_77, sentinels=ledger_77, years=(2024,))
     drives_77 = ch_77[ch_77["Channel_Stem"] == "drives"].set_index("Jurisdiction_Name")
     assert bool(drives_77.loc["ALLEN", "Verified_Zero_Denom"]) is True
@@ -821,13 +829,14 @@ def test_mail_reasons_reason_share_coverage_gate_and_anomaly_flag() -> None:
     ks_unseal = mr[(mr["State_Abbr"] == "KS") & (mr["Reason"] == "Envelope Not Sealed")].set_index(
         "Jurisdiction_Name"
     )
-    assert ks_unseal.loc["MCPHERSON", "Reason_Share_Numerator"] == pytest.approx(52.0)
-    assert ks_unseal.loc["MCPHERSON", "Total_Mail_Rejected_Matched"] == pytest.approx(2.0)
+    # R6 strict-binomial guard: McPherson (52/2) is flagged AND nulled from matched sums/coverage.
+    assert pd.isna(ks_unseal.loc["MCPHERSON", "Reason_Share_Numerator"])
+    assert pd.isna(ks_unseal.loc["MCPHERSON", "Total_Mail_Rejected_Matched"])
     assert bool(ks_unseal.loc["MCPHERSON", "Reason_Share_Anomaly_Flag"]) is True
     assert bool(ks_unseal.loc["MCPHERSON", "Rate_Anomaly_Flag"]) is False
     assert bool(ks_unseal.loc["ALLEN", "Reason_Share_Anomaly_Flag"]) is False
-    assert ks_unseal["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(1.0)
-    assert bool(ks_unseal["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is True
+    assert ks_unseal["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(0.0)
+    assert bool(ks_unseal["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False
 
     ks_late = mr[(mr["State_Abbr"] == "KS") & (mr["Reason"] == "Late / Missed Deadline")].set_index(
         "Jurisdiction_Name"
@@ -990,3 +999,87 @@ def test_r5_channel_rates_excludes_numer_gt_denom_and_prior_vbm_sums_duplicates(
     )
     vbm_empty = compute_prior_cycle_vbm_share(ts_empty_prior)
     assert vbm_empty["Prior_Cycle_VBM_Share"].isna().all()
+
+
+def test_r6_mail_reasons_strict_binomial_and_sentinel_vzd_exclusion() -> None:
+    """R6 Root Causes 1 & 2: mail_reasons enforces N<=D on both ratios + excludes -88/-99 VZD."""
+    raw = pd.DataFrame(
+        [
+            _base_row(
+                FIPSCode="2000100000",
+                county_fips="20001",
+                Jurisdiction_Name="CLEAN COUNTY",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=60_000,
+                turnout_tot=40_000,
+                turnout_mail=500,
+                mail_ret=500,
+                mail_rej_tot=100,
+                mail_rej_unsealenvel=10,
+                mail_rej_oth1=5,
+                mail_rej_oth2=0,
+                mail_rej_oth3=0,
+                mail_rej_oth4=-66,
+            ),
+            # Both reason > mail_ret AND reason > mail_rej_tot -> nulled & both anomaly flags True!
+            _base_row(
+                FIPSCode="2000300000",
+                county_fips="20003",
+                Jurisdiction_Name="EXCEEDS BOTH",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=10_000,
+                turnout_tot=6_000,
+                turnout_mail=20,
+                mail_ret=20,
+                mail_rej_tot=5,
+                mail_rej_unsealenvel=50,
+                mail_rej_oth1=0,
+                mail_rej_oth2=0,
+                mail_rej_oth3=0,
+                mail_rej_oth4=-66,
+            ),
+            # mail_rej_tot==0 & reason==-99 / other=(-88,-88,-88,-66) -> NEVER verified zero!
+            _base_row(
+                FIPSCode="2000500000",
+                county_fips="20005",
+                Jurisdiction_Name="ZERO REJ SENTINEL",
+                State_Full="KANSAS",
+                State_Abbr="KS",
+                Year=2024,
+                regist_tot=30_000,
+                turnout_tot=20_000,
+                turnout_mail=400,
+                mail_ret=400,
+                mail_rej_tot=0,
+                mail_rej_unsealenvel=-99,
+                mail_rej_oth1=-88,
+                mail_rej_oth2=-88,
+                mail_rej_oth3=-88,
+                mail_rej_oth4=-66,
+            ),
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+    cleaned, _, _, sent = clean_sentinels_and_summarize(raw)
+
+    mr = build_mail_reasons_table(cleaned, sentinels=sent, years=(2024,))
+    unseal = mr[mr["Reason"] == "Envelope Not Sealed"].set_index("Jurisdiction_Name")
+    assert pd.isna(unseal.loc["EXCEEDS BOTH", "Numerator"])
+    assert pd.isna(unseal.loc["EXCEEDS BOTH", "Denominator"])
+    assert bool(unseal.loc["EXCEEDS BOTH", "Rate_Anomaly_Flag"]) is True
+    assert pd.isna(unseal.loc["EXCEEDS BOTH", "Reason_Share_Numerator"])
+    assert pd.isna(unseal.loc["EXCEEDS BOTH", "Total_Mail_Rejected_Matched"])
+    assert bool(unseal.loc["EXCEEDS BOTH", "Reason_Share_Anomaly_Flag"]) is True
+    # ZERO REJ SENTINEL (-99) excluded from VZD -> voter_base_cov = 60k / 100k = 0.60 < 0.80.
+    assert unseal["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(0.60)
+    assert bool(unseal["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False
+
+    # Other (-88, -88, -88, -66) also excluded from verified zero ->
+    # dual voter_base_cov = min(70k/100k, 46k/66k) = 46/66 (< 0.80).
+    other = mr[mr["Reason"] == "Other"]
+    assert other["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(46_000 / 66_000)
+    assert bool(other["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False

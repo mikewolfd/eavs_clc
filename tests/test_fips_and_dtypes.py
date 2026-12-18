@@ -369,9 +369,12 @@ def test_assign_eavs_row_id_disambiguates_duplicates_nulls_blanks_and_pipes() ->
         ("00023", "ME", "UOCAVA-ME", "statewide"),
         (None, "PR", "PUERTO RICO", "territory_statewide"),
         ("60000", "AS", "AMERICAN SAMOA", "territory_statewide"),
-        ("2309999901", "ME", "ALBANY TWP", "unmapped"),
+        ("2309999901", "ME", "ALBANY TWP", "municipality_single_county"),
+        ("2309999901", "ME", None, "municipality_single_county"),
+        ("2309999999", "ME", "UNKNOWN TWP", "unmapped"),
         ("23099", "ME", "ALBANY TWP", "unmapped"),
-        (None, "NH", "LOW & BURBANKS GRANT 00", "unmapped"),
+        (None, "NH", "LOW & BURBANKS GRANT 00", "municipality_single_county"),
+        (None, "NH", "UNKNOWN UNINCORPORATED", "unmapped"),
     ],
 )
 def test_classify_geo_resolution_covers_all_seven_classes(

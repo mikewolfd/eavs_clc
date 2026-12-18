@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 import csv
+from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import re
@@ -11,7 +12,7 @@ import re
 import pandas as pd
 import pyarrow as pa
 
-from eavs.io import to_arrow_string
+from eavs.io import clean_opt_str, clean_opt_str_scalar, to_arrow_string
 
 # Canonical 56 EAVS jurisdictions (50 states + DC + PR + AS/GU/MP/VI).
 STATE_FIPS_TO_ABBR: dict[str, str] = {
@@ -82,55 +83,186 @@ STATE_FULL_FIXES: dict[str, str] = {
 _NULL_TOKENS = frozenset({"", "nan", "none", "<na>", "0<na>", "na", "null"})
 _ASSETS_DIR = Path(__file__).parent / "assets"
 _CT_CROSSWALK_PATH = _ASSETS_DIR / "ct_town_planning_region_fips.csv"
-_HISTORICAL_OVERRIDES_PATH = _ASSETS_DIR / "historical_geo_overrides.csv"
+HISTORICAL_OVERRIDES_PATH: Path = _ASSETS_DIR / "historical_geo_overrides.csv"
 
+GEO_RESOLUTIONS: frozenset[str] = frozenset(
+    {
+        "county",
+        "municipality_single_county",
+        "multi_county",
+        "municipal_board",
+        "statewide",
+        "territory_statewide",
+        "unmapped",
+    }
+)
+TERRITORY_ABBRS: frozenset[str] = frozenset({"AS", "GU", "MP", "PR", "VI"})
 
 # Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
 SYNTHETIC_COUNTY_PREFIXES: frozenset[str] = frozenset({"23099"})
 
+_REQUIRED_OVERRIDE_COLS: tuple[str, ...] = (
+    "state_abbr",
+    "jurisdiction_name",
+    "min_year",
+    "max_year",
+    "canonical_geo_id",
+    "county_fips_2020",
+    "county_fips_2022",
+    "geo_resolution",
+    "notes",
+)
+_FIPS5_RE = re.compile(r"^\d{5}$")
 
-def _load_historical_geo_registries() -> tuple[
-    dict[str, str], dict[tuple[str, str], str], dict[str, str]
-]:
-    """Load municipal-board and exact 10-digit synthetic-prefix maps from overrides CSV.
 
-    EAC encodes independent IL/MO municipal election boards as SS + 5-digit Census PLACE + 000
-    rather than SSCCC county FIPS (2024 EAVS Report, Ch. 5, p. 240 fn. 10), and assigns the
-    synthetic county prefix `23099` to 5 Maine unorganized territories (`2309999901..2309999905`).
-    Reading both from `historical_geo_overrides.csv` keeps one authoritative source across
-    `eavs.fips` and `eavs.geo_bridge`.
-    """
+@dataclass(frozen=True)
+class GeoOverride:
+    """Validated historical geography override entry from `historical_geo_overrides.csv`."""
+
+    min_year: int
+    max_year: int
+    canonical_geo_id: str
+    county_fips_2020: str | None
+    county_fips_2022: str | None
+    geo_resolution: str
+
+
+def load_historical_overrides(path: Path = HISTORICAL_OVERRIDES_PATH) -> pd.DataFrame:
+    """Load and validate the curated historical EAVS geography override table (single owner)."""
+    df = pd.read_csv(path, dtype=str, keep_default_na=True)
+    missing = [col for col in _REQUIRED_OVERRIDE_COLS if col not in df.columns]
+    if missing:
+        raise ValueError(f"historical_geo_overrides CSV missing column(s): {missing}")
+
+    out = df.loc[:, list(_REQUIRED_OVERRIDE_COLS)].copy()
+    out["state_abbr"] = out["state_abbr"].astype("string").str.strip().str.upper()
+    out["jurisdiction_name"] = out["jurisdiction_name"].astype("string").str.strip().str.upper()
+    out["canonical_geo_id"] = out["canonical_geo_id"].astype("string").str.strip()
+    out["geo_resolution"] = out["geo_resolution"].astype("string").str.strip()
+    out["county_fips_2020"] = clean_opt_str(out["county_fips_2020"])
+    out["county_fips_2022"] = clean_opt_str(out["county_fips_2022"])
+    out["notes"] = clean_opt_str(out["notes"])
+    out["min_year"] = pd.to_numeric(out["min_year"], errors="raise").astype(
+        pd.ArrowDtype(pa.int64())
+    )
+    out["max_year"] = pd.to_numeric(out["max_year"], errors="raise").astype(
+        pd.ArrowDtype(pa.int64())
+    )
+
+    for col in ("state_abbr", "jurisdiction_name", "canonical_geo_id", "geo_resolution"):
+        if out[col].isna().any() or (out[col] == "").any():
+            raise ValueError(f"historical_geo_overrides column '{col}' contains empty/null values.")
+        out[col] = out[col].astype(pd.ArrowDtype(pa.string()))
+
+    if (out["min_year"] > out["max_year"]).any():
+        raise ValueError("historical_geo_overrides contains row(s) with min_year > max_year.")
+
+    bad_res = sorted(set(out["geo_resolution"].tolist()) - GEO_RESOLUTIONS)
+    if bad_res:
+        raise ValueError(f"historical_geo_overrides contains invalid geo_resolution: {bad_res}")
+
+    for fcol in ("county_fips_2020", "county_fips_2022"):
+        non_null = out[fcol].dropna().tolist()
+        bad_fips = [v for v in non_null if not _FIPS5_RE.match(str(v))]
+        if bad_fips:
+            raise ValueError(f"historical_geo_overrides '{fcol}' has non-5-digit FIPS: {bad_fips}")
+
+    # Ensure year intervals do not overlap for any (state_abbr, jurisdiction_name).
+    for key, grp in out.groupby(["state_abbr", "jurisdiction_name"], sort=False):
+        intervals = sorted(zip(grp["min_year"].tolist(), grp["max_year"].tolist(), strict=True))
+        for (_, prev_max), (curr_min, _) in zip(intervals, intervals[1:], strict=False):
+            if curr_min <= prev_max:
+                raise ValueError(f"Overlapping override year intervals for {key}: {intervals}")
+
+    return out
+
+
+def index_historical_overrides(
+    overrides_df: pd.DataFrame,
+) -> dict[tuple[str, str], list[GeoOverride]]:
+    """Index validated override rows by `(state_abbr, jurisdiction_name)` for O(1) lookup."""
+    index: dict[tuple[str, str], list[GeoOverride]] = {}
+    for row in overrides_df.itertuples(index=False):
+        key = (str(row.state_abbr), str(row.jurisdiction_name))
+        entry = GeoOverride(
+            min_year=int(row.min_year),
+            max_year=int(row.max_year),
+            canonical_geo_id=str(row.canonical_geo_id),
+            county_fips_2020=clean_opt_str_scalar(row.county_fips_2020),
+            county_fips_2022=clean_opt_str_scalar(row.county_fips_2022),
+            geo_resolution=str(row.geo_resolution),
+        )
+        index.setdefault(key, []).append(entry)
+    return index
+
+
+def match_historical_override(
+    override_index: dict[tuple[str, str], list[GeoOverride]],
+    state_abbr: str,
+    jname_upper: str,
+    year: int | None = None,
+) -> GeoOverride | None:
+    """Match an override by `(state_abbr, jname_upper)` and optional `year`."""
+    entries = override_index.get((state_abbr, jname_upper), ())
+    if not entries:
+        return None
+    if year is not None:
+        for entry in entries:
+            if entry.min_year <= year <= entry.max_year:
+                return entry
+        return None
+    if len(entries) == 1 and entries[0].min_year <= 2004 and entries[0].max_year >= 2030:
+        return entries[0]
+    return None
+
+
+def _override_code_compatible(override: GeoOverride, code: str | None) -> bool:
+    """Return True when `code` is absent or consistent with `override` (prevents 5-digit drift)."""
+    if code is None or pd.isna(code):
+        return True
+    code_str = str(code)
+    if code_str == override.canonical_geo_id:
+        return True
+    if override.geo_resolution == "municipal_board" and code_str == override.canonical_geo_id[:5]:
+        return True
+    return code_str in {
+        v for v in (override.county_fips_2020, override.county_fips_2022) if v is not None
+    }
+
+
+def _build_override_registries(
+    overrides_df: pd.DataFrame,
+) -> tuple[dict[str, str], dict[tuple[str, str], str], dict[str, str]]:
+    """Derive municipal-board and exact 10-digit synthetic-prefix maps from validated overrides."""
     place_to_county: dict[str, str] = {}
     name_to_place: dict[tuple[str, str], str] = {}
     synthetic_to_county: dict[str, str] = {}
-    with _HISTORICAL_OVERRIDES_PATH.open("r", encoding="utf-8", newline="") as f:
-        for row in csv.DictReader(f):
-            cid = row["canonical_geo_id"].strip()
-            county_2022 = row["county_fips_2022"].strip()
-            if (
-                row["geo_resolution"].strip() == "municipal_board"
-                and cid.isdigit()
-                and len(cid) == 10
-            ):
-                place_to_county[cid] = county_2022
-                key = (row["state_abbr"].strip().upper(), row["jurisdiction_name"].strip().upper())
-                name_to_place[key] = cid
-            elif (
-                cid.isdigit()
-                and len(cid) == 10
-                and cid[:5] in SYNTHETIC_COUNTY_PREFIXES
-                and county_2022.isdigit()
-                and len(county_2022) == 5
-            ):
-                synthetic_to_county[cid] = county_2022
+    for row in overrides_df.itertuples(index=False):
+        cid = str(row.canonical_geo_id)
+        county_2022 = clean_opt_str_scalar(row.county_fips_2022) or ""
+        if str(row.geo_resolution) == "municipal_board" and cid.isdigit() and len(cid) == 10:
+            place_to_county[cid] = county_2022
+            name_to_place[(str(row.state_abbr), str(row.jurisdiction_name))] = cid
+        elif (
+            cid.isdigit()
+            and len(cid) == 10
+            and cid[:5] in SYNTHETIC_COUNTY_PREFIXES
+            and county_2022.isdigit()
+            and len(county_2022) == 5
+        ):
+            synthetic_to_county[cid] = county_2022
     return place_to_county, name_to_place, synthetic_to_county
 
 
+_DEFAULT_OVERRIDES_DF: pd.DataFrame = load_historical_overrides()
+_DEFAULT_OVERRIDE_INDEX: dict[tuple[str, str], list[GeoOverride]] = index_historical_overrides(
+    _DEFAULT_OVERRIDES_DF
+)
 (
     PLACE_TO_COUNTY_FIPS,
     MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS,
     SYNTHETIC_FIPS_TO_COUNTY_FIPS,
-) = _load_historical_geo_registries()
+) = _build_override_registries(_DEFAULT_OVERRIDES_DF)
 
 # Official 72 Wisconsin county FIPS codes (Census national_county2020.txt) plus St. Croix aliases.
 WI_COUNTY_NAME_TO_FIPS: dict[str, str] = {
@@ -213,19 +345,6 @@ _WI_MULTI_COUNTY_RE = re.compile(r"\bMULTIPLE COUNTIES\b", re.IGNORECASE)
 _WI_SINGLE_COUNTY_RE = re.compile(r"\s*-\s*([A-Z.\s']+?)\s+COUNTY\s*$", re.IGNORECASE)
 _WI_BARE_COUNTY_RE = re.compile(r"^\s*([A-Z.\s']+?)\s+COUNTY\s*$", re.IGNORECASE)
 
-GEO_RESOLUTIONS: frozenset[str] = frozenset(
-    {
-        "county",
-        "municipality_single_county",
-        "multi_county",
-        "municipal_board",
-        "statewide",
-        "territory_statewide",
-        "unmapped",
-    }
-)
-TERRITORY_ABBRS: frozenset[str] = frozenset({"AS", "GU", "MP", "PR", "VI"})
-
 
 @lru_cache(maxsize=1)
 def load_ct_planning_region_map() -> dict[str, str]:
@@ -289,33 +408,43 @@ def derive_county_fips(
     fips_series: pd.Series,
     state_abbr: pd.Series | None = None,
     jurisdiction_name: pd.Series | None = None,
+    year: pd.Series | None = None,
 ) -> pd.Series:
     """Derive 5-digit county-equivalent FIPS (SSCCC) for county/ERS joins.
 
-    Maps EAC PLACE-coded municipal boards to their counties, maps Connecticut's
-    169 legacy town FIPS codes to 2022+ Census Planning Regions (09110–09190) for
-    compatibility with USDA ERS 2023 RUCC / 2024 UIC, parses Wisconsin single-county
-    MCDs (`" - <COUNTY> COUNTY"`) and bare WI counties when `jurisdiction_name` is
-    provided (including 2012–2016 null-FIPS dissolved WI towns), and returns NA for
-    WI multi-county MCDs, 5-digit codes lacking state context, synthetic placeholders,
-    and statewide pools.
+    Consults the single shared `historical_geo_overrides.csv` registry (matching year-bounded
+    historical overrides when `year` is supplied and permanent overrides always), maps EAC
+    PLACE-coded municipal boards and Maine synthetic `23099*` townships to their counties, maps
+    Connecticut's 169 legacy town FIPS codes to 2022+ Census Planning Regions (09110–09190) for
+    compatibility with USDA ERS 2023 RUCC / 2024 UIC, parses Wisconsin single-county MCDs
+    (`" - <COUNTY> COUNTY"`) and bare WI counties when `jurisdiction_name` is provided, and
+    returns NA for WI multi-county MCDs, 5-digit codes lacking state context, unmapped
+    synthetic placeholders, and statewide pools.
     """
     norm = normalize_fips_series(fips_series)
     states = state_abbr.tolist() if state_abbr is not None else [None] * len(norm)
     jnames = jurisdiction_name.tolist() if jurisdiction_name is not None else [None] * len(norm)
+    years_num = (
+        pd.to_numeric(year, errors="coerce").tolist() if year is not None else [None] * len(norm)
+    )
     ct_map = load_ct_planning_region_map()
     out: list[str | None] = []
-    for code, st, jname in zip(norm.tolist(), states, jnames, strict=True):
+    for code, st, jname, yr in zip(norm.tolist(), states, jnames, years_num, strict=True):
         st_up = str(st).strip().upper() if st is not None and not pd.isna(st) else None
         jname_up = str(jname).strip().upper() if jname is not None and not pd.isna(jname) else ""
+        yr_int = int(yr) if yr is not None and not pd.isna(yr) else None
         if st_up == "WI":
             # WI uses 5-digit MCDs (and null FIPS for 15 dissolved 2012-2016 towns and
             # 2006-2010 county rows); always resolve via jurisdiction_name first.
             out.append(parse_wi_county_fips(jname))
             continue
-        board_place = MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS.get((st_up, jname_up)) if st_up else None
-        if board_place is not None and (code is None or code in (board_place, board_place[:5])):
-            out.append(PLACE_TO_COUNTY_FIPS[board_place])
+        override = (
+            match_historical_override(_DEFAULT_OVERRIDE_INDEX, st_up, jname_up, yr_int)
+            if st_up and jname_up
+            else None
+        )
+        if override is not None and _override_code_compatible(override, code):
+            out.append(override.county_fips_2022)
             continue
         if code is None or pd.isna(code) or not code.isdigit():
             out.append(None)
@@ -349,6 +478,7 @@ def classify_geo_resolution(
     fips_code: str | None,
     state_abbr: str | None,
     jurisdiction_name: str | None = None,
+    year: int | None = None,
 ) -> str:
     """Classify an EAVS jurisdiction into one of the 7 canonical `GEO_RESOLUTIONS` classes."""
     st_up = (
@@ -365,12 +495,14 @@ def classify_geo_resolution(
 
     if st_up in TERRITORY_ABBRS:
         return "territory_statewide"
-    board_place = (
-        MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS.get((st_up, jname.upper())) if st_up and jname else None
+    override = (
+        match_historical_override(_DEFAULT_OVERRIDE_INDEX, st_up, jname.upper(), year)
+        if st_up and jname
+        else None
     )
-    if (code is not None and code in PLACE_TO_COUNTY_FIPS) or (
-        board_place is not None and (code is None or code in (board_place, board_place[:5]))
-    ):
+    if override is not None and _override_code_compatible(override, code):
+        return override.geo_resolution
+    if code is not None and code in PLACE_TO_COUNTY_FIPS:
         return "municipal_board"
     if st_up == "AK" or (
         code is not None
@@ -391,6 +523,8 @@ def classify_geo_resolution(
             return "county"
         return "unmapped"
     if code is not None and code.isdigit() and len(code) == 10:
+        if code in SYNTHETIC_FIPS_TO_COUNTY_FIPS:
+            return "municipality_single_county"
         if code[:5] in SYNTHETIC_COUNTY_PREFIXES:
             return "unmapped"
         if code.endswith("00000"):

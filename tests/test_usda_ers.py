@@ -20,6 +20,7 @@ from eavs.config import (
     EXTERNAL_DATA_DIR,
 )
 from eavs.geo_bridge import build_geo_bridge
+from usda_ers import clean as ers_clean_mod
 from usda_ers import config as ers_config
 from usda_ers.clean import (
     ERSCT_2025_SHEET,
@@ -368,7 +369,8 @@ def test_merge_ers_emits_fips_shift_erratum_flag_for_vt_and_respects_scope() -> 
         False,
     ]
 
-    # Single-jurisdiction scope errata (both "jurisdiction" and "single_jurisdiction") are excluded.
+    # Single-jurisdiction and unknown scopes are excluded via canonical extract_fips_shift_errata.
+    assert not hasattr(ers_clean_mod, "_extract_fips_shift_state_years")
     custom_errata = pd.DataFrame(
         [
             {
@@ -383,6 +385,13 @@ def test_merge_ers_emits_fips_shift_erratum_flag_for_vt_and_respects_scope() -> 
                 "state_abbr": "VT",
                 "years": "2022",
                 "scope": "jurisdiction",
+                "affected_columns": "FIPSCode",
+            },
+            {
+                "erratum_id": "VT_UNKNOWN_SCOPE",
+                "state_abbr": "VT",
+                "years": "2018",
+                "scope": "custom_unknown",
                 "affected_columns": "FIPSCode",
             },
             {

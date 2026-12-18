@@ -35,10 +35,10 @@ from census_context.sec203 import (
     build_sec203_table,
     join_sec203_to_eavs,
 )
-from eavs.aggregate import load_sentinel_ledger
 from eavs.download import blocked_network_transport
 from eavs.geo_bridge import load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
+from eavs.sentinels import resolve_sentinel_ledger
 
 DEFAULT_YEAR: int = 2024
 DEFAULT_CENSUS_CONTEXT_OUT_DIR: Path = ENRICHED_DATA_DIR / "census_context"
@@ -102,6 +102,7 @@ def run_census_context_pipeline(
     determination_year: int = DEFAULT_DETERMINATION_YEAR,
     timeseries_parquet: Path = CLEANED_DATA_DIR / "timeseries.parquet",
     geo_bridge_parquet: Path | None = None,
+    sentinels_path: Path | None = None,
     raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
     external_dir: Path = EXTERNAL_DATA_DIR,
     out_dir: Path = DEFAULT_CENSUS_CONTEXT_OUT_DIR,
@@ -140,11 +141,10 @@ def run_census_context_pipeline(
         ts_path=ts_path,
         geo_bridge_path=geo_bridge_parquet,
     )
-    sibling_sentinels = ts_path.with_name(f"{ts_path.stem}_sentinels.parquet")
-    sentinels_df = load_sentinel_ledger(sibling_sentinels) if sibling_sentinels.is_file() else None
+    sentinels_df = resolve_sentinel_ledger(ts_path, sentinels_path)
     sentinels_year = (
         sentinels_df[pd.to_numeric(sentinels_df["Year"], errors="coerce") == year_int].copy()
-        if sentinels_df is not None and not sentinels_df.empty and "Year" in sentinels_df.columns
+        if not sentinels_df.empty and "Year" in sentinels_df.columns
         else sentinels_df
     )
 
@@ -288,6 +288,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--sentinels-path",
+        type=Path,
+        default=None,
+        help=(
+            "Optional sentinel ledger Parquet path "
+            "(defaults to sibling *_sentinels.parquet next to --timeseries-parquet if present; "
+            "fails closed if explicitly provided and missing)."
+        ),
+    )
+    parser.add_argument(
         "--raw-dir",
         type=Path,
         default=CENSUS_CONTEXT_RAW_DIR,
@@ -332,6 +342,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         determination_year=args.determination_year,
         timeseries_parquet=args.timeseries_parquet,
         geo_bridge_parquet=args.geo_bridge_parquet,
+        sentinels_path=args.sentinels_path,
         raw_dir=args.raw_dir,
         external_dir=args.external_dir,
         out_dir=args.out_dir,

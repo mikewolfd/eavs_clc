@@ -207,15 +207,17 @@ def download_sec203_zip(
 ) -> Path:
     """Download and SHA-256-verify the pinned Census VRA Section 203 determination ZIP."""
     key = manifest_key or _manifest_key_for_year(determination_year)
-    det_year = int(determination_year)
+    label = (
+        f"Census VRA Sec203 ({key})"
+        if manifest_key
+        else f"Census VRA Sec203 {int(determination_year)}"
+    )
     dest, _entry = download_manifest_asset(
         manifest_key=key,
-        subdir="vra_sec203",
-        version_subdir=str(det_year),
         raw_dir=raw_dir,
         manifest_path=manifest_path,
         key_prefix="vra_sec203_",
-        label=f"Census VRA Sec203 {det_year}",
+        label=label,
         transport=transport,
         offline=offline,
     )
@@ -278,14 +280,17 @@ def build_sec203_table(
 ) -> pd.DataFrame:
     """Download, parse, and optionally write `vra_sec203.parquet` (ZSTD-3, sorted)."""
     key = manifest_key or _manifest_key_for_year(determination_year)
+    label = (
+        f"Census VRA Sec203 ({key})"
+        if manifest_key
+        else f"Census VRA Sec203 {int(determination_year)}"
+    )
     zip_path, entry = download_manifest_asset(
         manifest_key=key,
-        subdir="vra_sec203",
-        version_subdir=str(int(determination_year)),
         raw_dir=raw_dir,
         manifest_path=manifest_path,
         key_prefix="vra_sec203_",
-        label=f"Census VRA Sec203 {int(determination_year)}",
+        label=label,
         transport=transport,
         offline=offline,
     )

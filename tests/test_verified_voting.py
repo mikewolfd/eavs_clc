@@ -1078,8 +1078,9 @@ def test_verifier_receipt_fail_closed_backfill_and_offline_mode(tmp_path: Path) 
     assert not called
     assert not raw_missing.exists()
 
-    # 3. Pre-existing structurally valid ZIP with NO sibling receipt automatically backfills
-    #    its atomic .sha256.json receipt in offline mode (and online cache reuse) with zero HTTP.
+    # 3. Pre-existing structurally valid ZIP with NO sibling receipt fails closed in offline=True
+    #    mode with FileNotFoundError (zero HTTP, zero writes), while online cache reuse
+    #    (offline=False) backfills the atomic .sha256.json receipt with zero HTTP.
     raw_backfill = tmp_path / "raw_backfill"
     dest = raw_backfill / "2024" / "verifier_2024.zip"
     dest.parent.mkdir(parents=True)
@@ -1087,12 +1088,26 @@ def test_verifier_receipt_fail_closed_backfill_and_offline_mode(tmp_path: Path) 
     rpath = receipt_path_for(dest)
     assert not rpath.exists()
 
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing capture receipt",
+    ):
+        download_verifier_snapshot(
+            year=2024,
+            raw_dir=raw_backfill,
+            manifest_path=manifest,
+            transport=httpx.MockTransport(fail_if_called),
+            offline=True,
+        )
+    assert not called
+    assert not rpath.exists()
+
     verified_dest = download_verifier_snapshot(
         year=2024,
         raw_dir=raw_backfill,
         manifest_path=manifest,
         transport=httpx.MockTransport(fail_if_called),
-        offline=True,
+        offline=False,
     )
     assert verified_dest == dest
     assert not called
@@ -1448,30 +1463,61 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
     )
 
     s_by_state = s_summary.set_index("State_Abbr")
+    assert s_by_state["eavs_paperless_dre_count"].dtype == pd.ArrowDtype(pa.int64())
     assert s_by_state.loc["LA", "agree_paperless_dre"] == 1
+    assert s_by_state.loc["LA", "eavs_paperless_dre_count"] == 1
     assert s_by_state.loc["LA", "verifier_standalone_paperless_dre_count"] == 1
     assert s_by_state.loc["LA", "verifier_hybrid_paperless_dre_count"] == 0
     assert float(s_by_state.loc["LA", "eavs_positive_agreement_rate"]) == pytest.approx(1.0)
     assert s_by_state.loc["OK", "agree_no_paperless_dre"] == 1
+    assert s_by_state.loc["OK", "eavs_paperless_dre_count"] == 0
     assert s_by_state.loc["OK", "verifier_standalone_paperless_dre_count"] == 0
     assert s_by_state.loc["OK", "verifier_hybrid_paperless_dre_count"] == 1
     assert s_by_state.loc["OK", "discrepancy_count"] == 0
     assert float(s_by_state.loc["OK", "overall_agreement_rate"]) == pytest.approx(1.0)
+    assert s_by_state.loc["TX", "eavs_paperless_dre_count"] == 1
     assert s_by_state.loc["TX", "verifier_standalone_paperless_dre_count"] == 1
     assert s_by_state.loc["TX", "verifier_hybrid_paperless_dre_count"] == 0
     assert s_by_state.loc["TX", "discrepancy_count"] == 2
     assert float(s_by_state.loc["TX", "overall_agreement_rate"]) == pytest.approx(1 / 3)
     assert s_by_state.loc["OR", "eavs_missing"] == 1
+    assert s_by_state.loc["OR", "comparable_jurisdictions"] == 0
+    assert pd.isna(s_by_state.loc["OR", "eavs_paperless_dre_count"])
     assert pd.isna(s_by_state.loc["OR", "overall_agreement_rate"])
     assert s_by_state.loc["WI", "verifier_unmatched"] == 1
+    assert pd.isna(s_by_state.loc["WI", "eavs_paperless_dre_count"])
 
-    # Missing drenovvpat_use column -> matched become eavs_missing, hybrid count preserved.
+    # Missing drenovvpat_use column -> matched become eavs_missing, eavs_paperless_dre_count is NA,
+    # while BOTH verifier_standalone and verifier_hybrid counts stay preserved across matched rows!
     j_no_col, s_no_col = audit_paperless_dre(joined.drop(columns=["drenovvpat_use"]))
     assert j_no_col["dre_agreement_status"].value_counts().to_dict() == {
         "eavs_missing": 7,
         "verifier_unmatched": 1,
     }
-    assert s_no_col.set_index("State_Abbr").loc["OK", "verifier_hybrid_paperless_dre_count"] == 1
+    s_no_col_st = s_no_col.set_index("State_Abbr")
+    assert s_no_col_st["eavs_paperless_dre_count"].isna().all()
+    assert s_no_col_st.loc["LA", "verifier_standalone_paperless_dre_count"] == 1
+    assert s_no_col_st.loc["TX", "verifier_standalone_paperless_dre_count"] == 1
+    assert s_no_col_st.loc["OK", "verifier_standalone_paperless_dre_count"] == 0
+    assert s_no_col_st.loc["OK", "verifier_hybrid_paperless_dre_count"] == 1
+
+    # Mixed state: 1 comparable agree_no_paperless_dre + 1 eavs_missing standalone DRE ->
+    # eavs_paperless_dre_count == 0 (comparable > 0) and verifier_standalone counts ALL matched (1).
+    mixed_df = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["ZZ", "ZZ"],
+            "drenovvpat_use": [0, -99],
+            "verifier_has_paperless_dre": [False, True],
+            "verifier_has_standalone_paperless_dre": [False, True],
+            "verifier_has_hybrid_paperless_dre": [False, False],
+        }
+    )
+    _, s_mixed = audit_paperless_dre(mixed_df)
+    assert s_mixed.loc[0, "matched_jurisdictions"] == 2
+    assert s_mixed.loc[0, "comparable_jurisdictions"] == 1
+    assert s_mixed.loc[0, "eavs_paperless_dre_count"] == 0
+    assert s_mixed.loc[0, "verifier_standalone_paperless_dre_count"] == 1
 
     # Fail closed if verifier_has_standalone_paperless_dre is absent (even with union column).
     with pytest.raises(ValueError, match="verifier_has_standalone_paperless_dre"):
@@ -1726,6 +1772,11 @@ def test_config_paths_no_import_cycle_and_cli_zero_warnings(
     # R2-4: clean.py no longer imports audit.py (zero import cycle).
     assert not hasattr(vv_clean_mod, "audit_paperless_dre")
     assert not hasattr(vv_clean_mod, "DRE_AGREEMENT_STATUSES")
+    # R4 B1: verified_voting/__init__.py is docstring-only (no unused lazy-export facade).
+    import verified_voting as vv_pkg
+
+    assert not hasattr(vv_pkg, "_LAZY_EXPORTS")
+    assert not hasattr(vv_pkg, "__getattr__")
 
     dl_calls: list[tuple[int, Path | None, bool, bool]] = []
 

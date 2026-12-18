@@ -44,7 +44,7 @@ from yaml import safe_load
 from eavs.fips import derive_county_fips, normalize_fips_series
 from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
-from eavs.provenance import load_upstream_errata
+from eavs.provenance import extract_fips_shift_errata
 from usda_ers.config import (
     CLEANED_DATA_DIR,
     ENRICHED_DATA_DIR,
@@ -329,26 +329,6 @@ def _compute_vintage_applicable(df: pd.DataFrame) -> pd.Series:
     return years.ge(ERS_VINTAGE_MIN_YEAR).astype(pd.ArrowDtype(pa.bool_()))
 
 
-def _extract_fips_shift_state_years(errata_df: pd.DataFrame) -> set[tuple[str, int]]:
-    """Return `(State_Abbr, Year)` pairs with multi-unit/statewide `FIPSCode`-shift errata."""
-    if errata_df.empty:
-        return set()
-    flagged: set[tuple[str, int]] = set()
-    for row in errata_df.itertuples(index=False):
-        scope = str(getattr(row, "scope", "")).strip().lower()
-        if scope in {"jurisdiction", "single_jurisdiction"}:
-            continue
-        affected = {c.strip() for c in str(row.affected_columns).split(";") if c.strip()}
-        if "FIPSCode" not in affected:
-            continue
-        state = str(row.state_abbr).strip().upper()
-        for yr_tok in str(row.years).split(";"):
-            yr_str = yr_tok.strip()
-            if yr_str.isdigit():
-                flagged.add((state, int(yr_str)))
-    return flagged
-
-
 def _compute_fips_shift_erratum_flag(
     df: pd.DataFrame,
     *,
@@ -364,8 +344,7 @@ def _compute_fips_shift_erratum_flag(
     if year_col is None or state_col is None or df.empty:
         return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
 
-    active_errata = load_upstream_errata() if errata_df is None else errata_df
-    flagged_pairs = _extract_fips_shift_state_years(active_errata)
+    flagged_pairs = set(extract_fips_shift_errata(errata_df))
     if not flagged_pairs:
         return pd.Series([False] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.bool_()))
 

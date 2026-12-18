@@ -22,10 +22,10 @@ from eavs.aggregate import (
     compute_provisional_denominator,
     compute_provisional_weight,
     reconciled_reg_rej_mask,
-    resolve_sentinel_ledger,
     verified_zero_denom_mask,
 )
 import eavs.sentinels as sentinels_mod
+from eavs.sentinels import resolve_sentinel_ledger, sentinel_series_for_column
 
 _CVAP = pd.DataFrame(
     {
@@ -1208,7 +1208,7 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
             "sentinel_code": [-99, -88, -77],
         }
     )
-    resolved = agg_mod.sentinel_series_for_column(ts, "reg_rej", sentinels=sentinels)
+    resolved = sentinel_series_for_column(ts, "reg_rej", sentinels=sentinels)
     assert resolved.iloc[0] == -99.0
     assert resolved.iloc[1] == -88.0
     assert resolved.iloc[2] == -77.0
@@ -1217,7 +1217,7 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
     # Backwards-compatible 4-tuple fallback when eavs_row_id is absent or all-null.
     ts_legacy = ts.iloc[[0, 2]].drop(columns=["eavs_row_id"]).reset_index(drop=True)
     sent_legacy = sentinels.iloc[[0, 2]].assign(eavs_row_id=pd.NA)
-    fallback = agg_mod.sentinel_series_for_column(ts_legacy, "reg_rej", sentinels=sent_legacy)
+    fallback = sentinel_series_for_column(ts_legacy, "reg_rej", sentinels=sent_legacy)
     assert fallback.iloc[0] == -99.0
     assert fallback.iloc[1] == -77.0
     assert fallback.dtype == np.dtype("float64")
@@ -1229,7 +1229,7 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
     ts_arrow["reg_rej"] = pd.Series([pd.NA, -66], dtype=pd.ArrowDtype(pa.int64()))
     sent_arrow = sentinels.iloc[[0, 2]].copy().reset_index(drop=True)
     sent_arrow["sentinel_code"] = sent_arrow["sentinel_code"].astype(pd.ArrowDtype(pa.int64()))
-    arrow_out = agg_mod.sentinel_series_for_column(
+    arrow_out = sentinel_series_for_column(
         ts_arrow, "reg_rej", raw_series=ts_arrow["reg_rej"], sentinels=sent_arrow
     )
     assert arrow_out.dtype == np.dtype("float64")
@@ -1263,14 +1263,14 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
         ["DUP_ID", "DUP_ID"],  # duplicate eavs_row_id on ts
     ):
         ts_bad = base_ts.assign(eavs_row_id=bad_ids)
-        out = agg_mod.sentinel_series_for_column(ts_bad, "reg_rej", sentinels=base_sent)
+        out = sentinel_series_for_column(ts_bad, "reg_rej", sentinels=base_sent)
         assert out.tolist() == [-99.0, -88.0]
 
     # Partial-null / empty eavs_row_id on sentinel ledger sub also falls back to 4-tuple.
     ts_ok = base_ts.assign(eavs_row_id=["STALE_A", "STALE_B"])
     for bad_sub_ids in (["ID_A", pd.NA], ["ID_A", ""]):
         sent_bad = base_sent.assign(eavs_row_id=bad_sub_ids)
-        out = agg_mod.sentinel_series_for_column(ts_ok, "reg_rej", sentinels=sent_bad)
+        out = sentinel_series_for_column(ts_ok, "reg_rej", sentinels=sent_bad)
         assert out.tolist() == [-99.0, -88.0]
 
 
@@ -1520,6 +1520,9 @@ def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
             }
         ]
     ).to_parquet(custom_ts, index=False)
+
+    # Unused temporary load_sentinel_ledger re-export removed from eavs.aggregate.
+    assert not hasattr(agg_mod, "load_sentinel_ledger")
 
     # Without sibling mini_sentinels.parquet, NEVER falls back to global SENTINELS_PATH.
     assert resolve_sentinel_ledger(custom_ts).empty

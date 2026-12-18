@@ -421,10 +421,11 @@ def download_verifier_snapshot(
     - Reuses an existing cached ZIP with zero HTTP requests when ``refresh=False`` after
       validating ZIP structure, CSV schemas/FIPS rows, optional ``expected_member_body_sha256``,
       and any sibling ``{dest}.sha256.json`` capture receipt (atomically backfilling the
-      sibling receipt if absent).
-    - When ``offline=True`` (``--skip-downloads``), verifies cached ZIP structure and receipt
-      with zero HTTP traffic, raising ``FileNotFoundError`` if missing and ``ValueError`` if
-      combined with ``refresh=True``.
+      sibling receipt if absent when ``offline=False``).
+    - When ``offline=True`` (``--skip-downloads``), verifies cached ZIP structure and sibling
+      ``{dest}.sha256.json`` capture receipt with zero HTTP traffic and zero writes, failing
+      closed with ``FileNotFoundError`` if either the ZIP or its sibling receipt is missing
+      and ``ValueError`` if combined with ``refresh=True``.
     - Streams fresh captures atomically via :func:`eavs.download.stream_to_file_atomic`
       (cleaning up on ``BaseException``) and writes an atomic sibling receipt
       ``{dest}.sha256.json`` recording ``url``, ``year``, ``captured_at_utc``, ``size_bytes``,
@@ -463,6 +464,13 @@ def download_verifier_snapshot(
 
     if dest.exists() and not refresh:
         existing_receipt = _verify_existing_receipt(dest, year=year_int)
+        if existing_receipt is None and offline:
+            rpath = receipt_path_for(dest)
+            raise FileNotFoundError(
+                f"Offline mode (--skip-downloads): missing capture receipt {rpath} for cached "
+                f"Verifier ZIP {dest} ({label}); re-run online (without --skip-downloads) to "
+                "verify and stamp the capture receipt."
+            )
         meta = verify_verifier_zip_structure(
             dest,
             year=year_int,

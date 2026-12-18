@@ -603,6 +603,83 @@ def test_active_constituent_rejection_completeness_gate_knox_il_and_inactive_me(
     assert hancock["known_ballots_rejected"] == pytest.approx(18.0)
 
 
+def test_active_constituent_na_turnout_and_zero_turnout_rejection_gate(
+    tmp_path: Path,
+) -> None:
+    """R4 B1: turnout_tot=NA + activity is an active constituent; turnout_tot==0 stays excluded."""
+    medsl_rows = [
+        # Knox IL (17095): active Galesburg has turnout_tot=-99 (NA) + regist_tot>0, missing
+        # mail_rej, reported prov_rej -> gates mail_rej_tot to NA while retaining prov_rej sum.
+        _r("IL", "KNOX", 2024, "17095", "DONALD J TRUMP", "REPUBLICAN", 12000, 22000),
+        _r("IL", "KNOX", 2024, "17095", "KAMALA D HARRIS", "DEMOCRAT", 10000, 22000),
+        # Cook IL (17031): active Chicago City has turnout_tot=-99 (NA) + positive mail/prov ->
+        # retains both mail_rej_tot and prov_rej sums while gating turnout_tot to NA.
+        _r("IL", "COOK", 2024, "17031", "KAMALA D HARRIS", "DEMOCRAT", 42000, 80000),
+        _r("IL", "COOK", 2024, "17031", "DONALD J TRUMP", "REPUBLICAN", 38000, 80000),
+        # Hancock ME (23009): explicit zero-turnout row (turnout_tot==0, regist_tot>0, rej NA) ->
+        # stays excluded from active-constituent gate so sibling rejections are preserved.
+        _r("ME", "HANCOCK", 2024, "23009", "KAMALA D HARRIS", "DEMOCRAT", 3000, 4950),
+        _r("ME", "HANCOCK", 2024, "23009", "DONALD J TRUMP", "REPUBLICAN", 1950, 4950),
+    ]
+    medsl = clean_medsl_countypres(_write_tsv(tmp_path / "gate_r4.tab", medsl_rows), years=(2024,))
+
+    ts = pd.DataFrame(
+        {
+            "Year": [2024] * 6,
+            "State_Abbr": ["IL", "IL", "IL", "IL", "ME", "ME"],
+            "FIPSCode": [
+                "1709500000",
+                "1728326000",
+                "1703100000",
+                "1714000000",
+                "2300908780",
+                "2300999999",
+            ],
+            "Jurisdiction_Name": [
+                "KNOX COUNTY",
+                "GALESBURG CITY",
+                "COOK COUNTY",
+                "CHICAGO CITY",
+                "BUCKSPORT",
+                "ZERO TURNOUT TWP",
+            ],
+            "turnout_tot": [12_000, -99, 40_000, -99, 5_000, 0],
+            "regist_tot": [16_000, 14_000, 50_000, 60_000, 6_200, 50],
+            "mail_ret": [1_200, 2_000, 5_000, 7_000, 1_000, -99],
+            "mail_rej_tot": [10, -99, 25, 35, 18, -99],
+            "prov_rej": [3, 4, 8, 12, 2, -99],
+            "prov_tot": [20, 30, 50, 80, 10, -99],
+        }
+    )
+    joined = join_medsl_to_eavs(medsl, ts, years=(2024,)).set_index("medsl_join_fips")
+
+    # Knox IL (17095): Galesburg has turnout_tot=NA + activity & missing mail_rej_tot ->
+    # county mail_rej_tot is gated to NA while complete prov_rej (3 + 4 = 7) is retained.
+    knox = joined.loc["17095"]
+    assert pd.isna(knox["turnout_tot"])
+    assert pd.isna(knox["mail_rej_tot"])
+    assert knox["prov_rej"] == pytest.approx(7.0)
+    assert bool(knox["both_rejection_modes_reported"]) is False
+    assert knox["known_ballots_rejected"] == pytest.approx(7.0)
+
+    # Cook IL (17031): Chicago City has turnout_tot=NA + positive mail/prov counts ->
+    # complete mail_rej_tot (60) and prov_rej (20) are retained while turnout_tot is gated NA.
+    cook = joined.loc["17031"]
+    assert pd.isna(cook["turnout_tot"])
+    assert cook["mail_rej_tot"] == pytest.approx(60.0)
+    assert cook["prov_rej"] == pytest.approx(20.0)
+    assert bool(cook["both_rejection_modes_reported"]) is True
+    assert cook["total_ballots_rejected"] == pytest.approx(80.0)
+
+    # Hancock ME (23009): explicit turnout_tot==0 constituent stays excluded from active gate.
+    hancock = joined.loc["23009"]
+    assert hancock["turnout_tot"] == pytest.approx(5_000.0)
+    assert hancock["mail_rej_tot"] == pytest.approx(18.0)
+    assert hancock["prov_rej"] == pytest.approx(2.0)
+    assert bool(hancock["both_rejection_modes_reported"]) is True
+    assert hancock["total_ballots_rejected"] == pytest.approx(20.0)
+
+
 def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_path: Path) -> None:
     medsl_rows = [
         # Bucks PA 2024 (8.69x material rejection ratio)

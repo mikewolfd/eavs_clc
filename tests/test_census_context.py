@@ -56,6 +56,7 @@ import census_context.sec203 as census_context_sec203_mod
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.geo_bridge import build_geo_bridge
+from eavs.provenance import extract_fips_shift_errata
 
 
 def _resolve_real_timeseries_path() -> Path:
@@ -802,6 +803,43 @@ def test_sec203_latin1_parse_download_and_3tier_eavs_join(tmp_path: Path) -> Non
     assert "Doña Ana County" in set(sec_df["NAMELSAD"].tolist())
     assert "Autauga County" not in set(sec_df["NAMELSAD"].tolist())
     assert (sec_df["determination_year"] == 2021).all()
+    assert (tmp_path / "raw" / "vra_sec203" / "2021" / "Sec203_PUF_2021_12_01.zip").is_file()
+
+    # R4 B1: Explicit manifest_key override infers subdir/version from the manifest entry.
+    manifest_2026 = tmp_path / "manifest_2026.json"
+    manifest_2026.write_text(
+        json.dumps(
+            {
+                "vra_sec203_2026": {
+                    "determination_year": 2026,
+                    "url": "https://example.test/rdo/Sec203_PUF_2026_12_01.zip",
+                    "member_csv": "sect203_Determined_Areas_Only.csv",
+                    "encoding": "latin-1",
+                    "sha256sum": zip_sha,
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    raw_2026 = tmp_path / "raw_2026"
+    dl_2026 = download_sec203_zip(
+        manifest_key="vra_sec203_2026",
+        raw_dir=raw_2026,
+        manifest_path=manifest_2026,
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=zip_bytes)),
+    )
+    assert dl_2026 == raw_2026 / "vra_sec203" / "2026" / "Sec203_PUF_2026_12_01.zip"
+    assert dl_2026 == manifest_asset_raw_path(
+        "vra_sec203_2026", raw_dir=raw_2026, manifest_path=manifest_2026
+    )
+    sec_2026 = build_sec203_table(
+        manifest_key="vra_sec203_2026",
+        raw_dir=raw_2026,
+        out_path=None,
+        manifest_path=manifest_2026,
+        offline=True,
+    )
+    assert (sec_2026["determination_year"] == 2026).all()
 
     # Verify fail-closed checksum on download_sec203_zip.
     with pytest.raises(ValueError, match="Checksum mismatch"):
@@ -2251,9 +2289,10 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
                 "2024|ME|2301742835|MAGALLOWAY TWP|1",
                 "2024|ME|2302942450|MACHIAS TOWN|1",
                 "2024|ME|2300599999|UNORG TWP|1",
+                "2024|ME|2300599999|UNORG TWP|1",
             ],
-            "Year": [2024] * 8,
-            "State_Abbr": ["ME"] * 8,
+            "Year": [2024] * 9,
+            "State_Abbr": ["ME"] * 9,
             "FIPSCode": [
                 "2300313900",
                 "2300313900",
@@ -2262,6 +2301,7 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
                 "2301742835",
                 "2301742835",
                 "2302942450",
+                "2300599999",
                 "2300599999",
             ],
             "Jurisdiction_Name": [
@@ -2273,6 +2313,7 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
                 "MAGALLOWAY TWP",
                 "MACHIAS TOWN",
                 "UNORG TWP",
+                "UNORG TWP",
             ],
             "variable": [
                 "regist_tot",
@@ -2283,8 +2324,9 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
                 "turnout_tot",
                 "turnout_tot",
                 "regist_tot",
+                "turnout_tot",
             ],
-            "sentinel_code": [-88, -88, -88, -88, -88, -99, -88, -88],
+            "sentinel_code": [-88, -88, -88, -88, -88, -99, -88, -88, -77],
         }
     )
     bridge = build_geo_bridge(ts_cleaned, out_path=None)
@@ -2301,7 +2343,7 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
     assert float(aroostook["county_registration_rate"]) == pytest.approx(0.80)
     assert float(aroostook["county_turnout_rate_cvap"]) == pytest.approx(0.69)
 
-    # 23005: 2 total jurisdictions, 1 all--88 (confirmed on regist_tot, none -99) -> UNMASKED!
+    # 23005: 2 jurisdictions, 1 consolidated (-88 regist_tot, -77 turnout_tot) -> UNMASKED!
     cumb = joined.loc["23005"]
     assert int(cumb["eavs_jurisdictions_in_county"]) == 2
     assert not bool(cumb["is_partial_county_reporting"])
@@ -2332,8 +2374,9 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
     assert not bool(inline_joined.loc["23003", "is_partial_county_reporting"])
     assert float(inline_joined.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
 
-    # 3. _extract_fips_shift_errata ignores single-jurisdiction scopes ("jurisdiction" and
-    #    "single_jurisdiction") while honoring "multi_jurisdiction" and "statewide"!
+    # 3. Canonical extract_fips_shift_errata (replacing private _extract_fips_shift_errata)
+    #    ignores single-jurisdiction scopes while honoring "multi_jurisdiction" and "statewide"!
+    assert not hasattr(census_context_cvap_mod, "_extract_fips_shift_errata")
     custom_errata = pd.DataFrame(
         {
             "erratum_id": [
@@ -2348,7 +2391,7 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
             "affected_columns": ["FIPSCode", "FIPSCode", "FIPSCode;regist_tot", "FIPSCode"],
         }
     )
-    err_map = census_context_cvap_mod._extract_fips_shift_errata(custom_errata)
+    err_map = extract_fips_shift_errata(custom_errata)
     assert ("ME", 2024) not in err_map
     assert err_map[("VT", 2024)] == ["VT_MULTI_FIPS_SHIFT"]
     assert err_map[("NH", 2024)] == ["NH_STATEWIDE_FIPS_SHIFT"]
@@ -2428,6 +2471,137 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
     assert not bool(pipe_cvap.loc["23003", "is_partial_county_reporting"])
     assert pd.isna(pipe_cvap.loc["23003", "county_rate_suppressed_reason"])
     assert float(pipe_cvap.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+    # 5. Pipeline --sentinels-path fails closed when missing and loads an explicit non-sibling file.
+    with pytest.raises(FileNotFoundError, match="Sentinel ledger"):
+        run_census_context_pipeline(
+            year=2024,
+            timeseries_parquet=ts_path,
+            sentinels_path=tmp_path / "missing_sentinels.parquet",
+            raw_dir=raw_dir,
+            external_dir=tmp_path / "external_missing_sent",
+            out_dir=tmp_path / "enriched_missing_sent",
+            manifest_path=manifest_path,
+            skip_downloads=True,
+        )
+
+    alt_ts_dir = tmp_path / "cleaned_no_sibling"
+    alt_ts_dir.mkdir()
+    alt_ts_path = alt_ts_dir / "timeseries.parquet"
+    ts_me.to_parquet(alt_ts_path, index=False)
+    explicit_sent_path = tmp_path / "external_sentinels_ledger.parquet"
+    sentinels_df[sentinels_df["FIPSCode"].str.startswith("23003")].to_parquet(
+        explicit_sent_path, index=False
+    )
+    explicit_out_dir = tmp_path / "enriched_explicit_sent"
+    census_context_main(
+        [
+            "--year",
+            "2024",
+            "--timeseries-parquet",
+            str(alt_ts_path),
+            "--sentinels-path",
+            str(explicit_sent_path),
+            "--raw-dir",
+            str(raw_dir),
+            "--external-dir",
+            str(tmp_path / "external_explicit_sent"),
+            "--out-dir",
+            str(explicit_out_dir),
+            "--manifest",
+            str(manifest_path),
+            "--skip-downloads",
+        ]
+    )
+    explicit_cvap = pd.read_parquet(explicit_out_dir / "cvap_5yr_county_2024.parquet").set_index(
+        "county_fips_2022"
+    )
+    assert not bool(explicit_cvap.loc["23003", "is_partial_county_reporting"])
+    assert pd.isna(explicit_cvap.loc["23003", "county_rate_suppressed_reason"])
+    assert float(explicit_cvap.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
+
+
+def test_county_cvap_tightened_88_guard_rejects_regist_actv_only_and_partial_sentinels() -> None:
+    """R4 B1: regist_actv=-88 alone or partial/-77-only sentinels never exclude active units."""
+    cvap_df = pd.DataFrame(
+        {
+            "county_fips_2022": ["23003", "23005", "23007", "23009", "23011"],
+            "cvap_5yr_est": [10_000] * 5,
+            "cvap_5yr_moe": [200] * 5,
+            "cvap_5yr_vintage": ["2020-2024"] * 5,
+            "race_schema_vintage": ["spd15_1997"] * 5,
+            "cvap_rounding_grid": [1] * 5,
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                # 23003: Town 2 has regist_actv=-88 alone with blank reg/turnout -> PARTIAL!
+                "2024|ME|2300310565|CARIBOU|1",
+                "2024|ME|2300313900|ACTV88_BLANK|1",
+                # 23005: Town 2 has regist_actv=-88 while regist_tot/turnout_tot are -99 -> PARTIAL!
+                "2024|ME|2300560545|PORTLAND|1",
+                "2024|ME|2300599999|ACTV88_99|1",
+                # 23007: Town 2 has regist_actv=-88 with valid positive reg/turnout -> UNMASKED!
+                "2024|ME|2300700001|TOWN_A|1",
+                "2024|ME|2300700002|ACTV88_VALID|1",
+                # 23009: Town 2 has regist_tot=-88 only while turnout_tot is blank -> PARTIAL!
+                "2024|ME|2300908780|BUCKSPORT|1",
+                "2024|ME|2300999999|REG88_ONLY|1",
+                # 23011: Town 2 has regist_tot=-77 and turnout_tot=-77 (no -88) -> PARTIAL!
+                "2024|ME|2301100001|AUGUSTA|1",
+                "2024|ME|2301199999|SKIP77_ONLY|1",
+            ],
+            "Year": [2024] * 10,
+            "State_Abbr": ["ME"] * 10,
+            "FIPSCode": [
+                "2300310565",
+                "2300313900",
+                "2300560545",
+                "2300599999",
+                "2300700001",
+                "2300700002",
+                "2300908780",
+                "2300999999",
+                "2301100001",
+                "2301199999",
+            ],
+            "Jurisdiction_Name": [
+                "CARIBOU",
+                "ACTV88_BLANK",
+                "PORTLAND",
+                "ACTV88_99",
+                "TOWN_A",
+                "ACTV88_VALID",
+                "BUCKSPORT",
+                "REG88_ONLY",
+                "AUGUSTA",
+                "SKIP77_ONLY",
+            ],
+            "regist_tot": [5_000, np.nan, 5_000, -99, 4_000, 3_000, 5_000, -88, 5_000, -77],
+            "regist_actv": [4_500, -88, 4_500, -88, -88, -88, 4_500, -88, 4_500, -77],
+            "turnout_tot": [4_000, np.nan, 4_000, -99, 3_000, 2_500, 4_000, np.nan, 4_000, -77],
+        }
+    )
+    bridge = build_geo_bridge(ts_df, out_path=None)
+    joined = join_county_cvap_to_eavs(cvap_df, ts_df, bridge, year=2024).set_index(
+        "county_fips_2022"
+    )
+
+    for fips_partial in ("23003", "23005", "23009", "23011"):
+        row = joined.loc[fips_partial]
+        assert bool(row["is_partial_county_reporting"]), f"{fips_partial} must remain partial"
+        assert row["county_rate_suppressed_reason"] == "partial_county_reporting"
+        assert pd.isna(row["county_turnout_rate_cvap"])
+
+    # 23007: both towns report valid regist_tot & turnout_tot while regist_actv=-88 -> NOT dropped!
+    c23007 = joined.loc["23007"]
+    assert not bool(c23007["is_partial_county_reporting"])
+    assert pd.isna(c23007["county_rate_suppressed_reason"])
+    assert int(c23007["turnout_tot_reporting_jurisdictions"]) == 2
+    assert float(c23007["county_turnout_rate_cvap"]) == pytest.approx(0.55)
+    assert float(c23007["county_registration_rate"]) == pytest.approx(0.70)
+    assert pd.isna(c23007["county_active_registration_rate"])
 
 
 def test_openfema_dr_count_includes_unnumbered_declarations_and_deduplicates() -> None:

@@ -117,7 +117,7 @@ def manifest_asset_raw_path(
 def download_manifest_asset(
     *,
     manifest_key: str,
-    subdir: str,
+    subdir: str | None = None,
     version_subdir: str | None = None,
     raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
     manifest_path: Path = MANIFEST_PATH,

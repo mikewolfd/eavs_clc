@@ -59,10 +59,11 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
     treated as ``False``) and state-level ``verifier_hybrid_paperless_dre_count``
     (count of matched jurisdictions with ``hybrid_only_paperless_dre == True``).
 
-    Note that ``eavs_paperless_dre_count`` and ``verifier_standalone_paperless_dre_count``
-    in ``state_summary_df`` count **pairwise-comparable** jurisdictions (rows with
-    non-null values on both sides), while ``verifier_hybrid_paperless_dre_count`` counts
-    all matched jurisdictions with hybrid-only paperless DRE interfaces.
+    Note that ``eavs_paperless_dre_count`` in ``state_summary_df`` counts EAVS
+    paperless DRE jurisdictions across **pairwise-comparable** rows and emits ``<NA>``
+    (nullable ``int64``) when ``comparable_jurisdictions == 0`` (e.g., states where EAVS
+    equipment fields are all ``-99``), while both ``verifier_standalone_paperless_dre_count``
+    and ``verifier_hybrid_paperless_dre_count`` count across all ``matched_jurisdictions``.
     """
     if "verifier_has_standalone_paperless_dre" not in joined_df.columns:
         raise ValueError(
@@ -164,6 +165,12 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
         comparable = agree_pos + agree_neg + v_only + e_only
         eavs_pos = agree_pos + e_only
         matched_mask = grp["dre_agreement_status"] != "verifier_unmatched"
+        standalone_count = int(
+            (
+                matched_mask
+                & grp["verifier_has_standalone_paperless_dre"].astype("boolean").fillna(False)
+            ).sum()
+        )
         hybrid_count = int((matched_mask & grp["hybrid_only_paperless_dre"].fillna(False)).sum())
         summary_rows.append(
             {
@@ -171,8 +178,8 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
                 "eavs_jurisdictions": len(grp),
                 "matched_jurisdictions": len(grp) - v_unm,
                 "comparable_jurisdictions": comparable,
-                "eavs_paperless_dre_count": eavs_pos,
-                "verifier_standalone_paperless_dre_count": agree_pos + v_only,
+                "eavs_paperless_dre_count": eavs_pos if comparable > 0 else pd.NA,
+                "verifier_standalone_paperless_dre_count": standalone_count,
                 "verifier_hybrid_paperless_dre_count": hybrid_count,
                 "agree_paperless_dre": agree_pos,
                 "agree_no_paperless_dre": agree_neg,

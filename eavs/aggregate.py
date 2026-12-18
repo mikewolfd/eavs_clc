@@ -15,13 +15,8 @@ from eavs.sentinels import (
     SENTINELS_PATH as SENTINELS_PATH,
 )
 from eavs.sentinels import (
-    load_sentinel_ledger as load_sentinel_ledger,
-)
-from eavs.sentinels import (
-    resolve_sentinel_ledger as resolve_sentinel_ledger,
-)
-from eavs.sentinels import (
-    sentinel_series_for_column as sentinel_series_for_column,
+    resolve_sentinel_ledger,
+    sentinel_series_for_column,
 )
 
 # State CVAP source: year-matched prior-year 1-year ACS Table B29001 built by

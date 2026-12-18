@@ -26,11 +26,12 @@ Methodological guardrails and caveats:
    - Multi-jurisdiction counties with strictly partial reporting across active jurisdictions
      (``is_partial_county_reporting == True``) would divide partial numerators by full county
      CVAP denominators. Consolidated jurisdictions where all three metrics (``regist_tot``,
-     ``regist_actv``, ``turnout_tot``) are null and confirmed ``-88`` (*Does not apply*, with no
-     ``-99`` *Data not available* sentinel — e.g., Maine's 6 unorganized townships in 2024 whose
-     votes are reported in sibling towns) are excluded from the active-jurisdiction denominator
-     when evaluating ``is_partial_county_reporting`` while preserving
-     ``eavs_jurisdictions_in_county``.
+     ``regist_actv``, ``turnout_tot``) are null and both primary voter-base fields
+     (``regist_tot`` and ``turnout_tot``) carry confirmed ``-88``/``-77`` sentinels with at least
+     one ``-88`` (*Does not apply*) and no ``-99`` (*Data not available* — e.g., Maine's 6
+     unorganized townships in 2024 whose votes are reported in sibling towns) are excluded from
+     the active-jurisdiction denominator when evaluating ``is_partial_county_reporting`` while
+     preserving ``eavs_jurisdictions_in_county``.
    - Whenever any of those conditions holds, ``county_registration_rate``,
      ``county_active_registration_rate``, and ``county_turnout_rate_cvap`` are masked to ``<NA>``
      and documented via ``county_rate_suppressed_reason`` with precedence
@@ -86,7 +87,6 @@ from census_context.config import (
     MANIFEST_PATH,
     download_manifest_asset,
 )
-from eavs.aggregate import sentinel_series_for_column
 from eavs.cvap import race_schema_vintage_for_acs_year
 from eavs.geo_bridge import align_eavs_geo_bridge
 from eavs.io import (
@@ -96,7 +96,8 @@ from eavs.io import (
     safe_rate,
     write_parquet_atomic,
 )
-from eavs.provenance import load_upstream_errata
+from eavs.provenance import extract_fips_shift_errata
+from eavs.sentinels import sentinel_series_for_column
 
 DEFAULT_ACS5_END_YEAR: int = 2024
 DEFAULT_CVAP_ROUNDING_GRID: int = 1
@@ -186,32 +187,6 @@ def _validate_year_filter(year: int | Sequence[int] | None) -> list[int] | None:
             raise ValueError(f"year sequence elements must be ints, got {item!r}.")
         years.append(int(item))
     return years
-
-
-_STATE_WIDE_ERRATA_SCOPES: frozenset[str] = frozenset({"statewide", "multi_jurisdiction"})
-
-
-def _extract_fips_shift_errata(errata_df: pd.DataFrame) -> dict[tuple[str, int], list[str]]:
-    """Map `(State_Abbr, Year)` to sorted multi-jurisdiction/statewide `FIPSCode` erratum IDs."""
-    if errata_df.empty:
-        return {}
-    has_scope = "scope" in errata_df.columns
-    mapping: dict[tuple[str, int], set[str]] = {}
-    for row in errata_df.itertuples(index=False):
-        if has_scope:
-            scope = str(getattr(row, "scope", "") or "").strip().lower()
-            if scope not in _STATE_WIDE_ERRATA_SCOPES:
-                continue
-        affected = {c.strip() for c in str(row.affected_columns).split(";") if c.strip()}
-        if "FIPSCode" not in affected:
-            continue
-        state = str(row.state_abbr).strip().upper()
-        erratum_id = str(row.erratum_id).strip()
-        for yr_tok in str(row.years).split(";"):
-            yr_str = yr_tok.strip()
-            if yr_str.isdigit():
-                mapping.setdefault((state, int(yr_str)), set()).add(erratum_id)
-    return {k: sorted(v) for k, v in mapping.items()}
 
 
 def download_acs5_b29001(
@@ -348,11 +323,12 @@ def join_county_cvap_to_eavs(
     Enforces county-level numerator aggregation before dividing by county CVAP so sub-county
     jurisdictions (CT/MA/ME/NH/RI/VT towns, IL 6 city boards, MO Kansas City + Jackson County,
     and WI single-county MCDs) are never divided individually by a full county or CT Planning
-    Region CVAP denominator. Excludes confirmed all-`-88` (*Does not apply*, with no `-99`)
-    consolidated jurisdictions from the active-jurisdiction denominator when evaluating
-    `is_partial_county_reporting` (via inline `-88` or `sentinels_df`), while keeping
-    `eavs_jurisdictions_in_county` intact. Masks CVAP-denominated county rates to `<NA>` (with
-    explicit `county_rate_suppressed_reason` precedence: `partial_wi_county_mcd_exclusion` ->
+    Region CVAP denominator. Excludes confirmed consolidated `-88` jurisdictions (all three
+    numeric metrics null, both primary voter-base `regist_tot` and `turnout_tot` in `{-88, -77}`
+    with at least one `-88`, and no `-99`) from the active-jurisdiction denominator when
+    evaluating `is_partial_county_reporting` (via inline sentinels or `sentinels_df`), while
+    keeping `eavs_jurisdictions_in_county` intact. Masks CVAP-denominated county rates to `<NA>`
+    (with explicit `county_rate_suppressed_reason` precedence: `partial_wi_county_mcd_exclusion` ->
     `upstream_errata:<id>` -> `partial_county_reporting`) for partial WI MCD-cycle counties,
     state-years affected by multi-jurisdiction/statewide upstream `FIPSCode`-shift errata
     (`VT_S_TOWN_FIPS_SHIFT`), and partial multi-jurisdiction county reporting, warns when
@@ -467,9 +443,12 @@ def join_county_cvap_to_eavs(
         & county_rows["_regist_actv"].isna()
         & county_rows["_turnout_tot"].isna()
     )
-    any_na_88 = (sent_reg == -88.0) | (sent_actv == -88.0) | (sent_turn == -88.0)
+    primary_na_or_skip = sent_reg.isin([-88.0, -77.0]) & sent_turn.isin([-88.0, -77.0])
+    primary_has_88 = (sent_reg == -88.0) | (sent_turn == -88.0)
     any_dna_99 = (sent_reg == -99.0) | (sent_actv == -99.0) | (sent_turn == -99.0)
-    county_rows["_is_consolidated_88"] = (all_three_null & any_na_88 & ~any_dna_99).fillna(False)
+    county_rows["_is_consolidated_88"] = (
+        all_three_null & primary_na_or_skip & primary_has_88 & ~any_dna_99
+    ).fillna(False)
 
     if "geo_resolution" in county_rows.columns:
         res_clean = county_rows["geo_resolution"].astype("string").str.strip()
@@ -567,8 +546,7 @@ def join_county_cvap_to_eavs(
     # Mask corrupted/truncated county CVAP rates (partial WI MCD cycles, upstream FIPS-shift
     # errata such as VT_S_TOWN_FIPS_SHIFT, and partial multi-jurisdiction county reporting) while
     # preserving raw counts and documenting the highest-precedence suppression reason.
-    active_errata = load_upstream_errata() if errata_df is None else errata_df
-    fips_shift_map = _extract_fips_shift_errata(active_errata)
+    fips_shift_map = extract_fips_shift_errata(errata_df)
     suppression_reasons: list[str | None] = []
     for yr_val, st_val, is_wi_partial, is_partial_rep in zip(
         merged["Year"].tolist(),

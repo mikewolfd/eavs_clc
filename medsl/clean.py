@@ -354,11 +354,12 @@ def join_medsl_to_eavs(
       a county sum (e.g., suppresses partial Cook County IL 2008 when Chicago City omits
       ``turnout_tot`` while preserving Maine counties whose ``-88`` consolidated townships have
       all counts null because their votes are reported under sibling municipalities).
-    - County-level ``mail_rej_tot`` and ``prov_rej`` require every constituent jurisdiction
-      with ``turnout_tot > 0`` to have a non-null count before emitting a county sum (e.g.,
-      suppresses partial Knox County IL 2024 ``mail_rej_tot`` when Galesburg City is null,
-      while preserving Maine counties whose inactive ``-88`` unorganized townships have
-      ``turnout_tot = NA``).
+    - County-level ``mail_rej_tot`` and ``prov_rej`` require every active constituent
+      jurisdiction (``turnout_tot > 0``, or ``turnout_tot`` null with positive registration,
+      mail, or provisional activity) to have a non-null count before emitting a county sum
+      (e.g., suppresses partial Knox County IL 2024 ``mail_rej_tot`` when Galesburg City is
+      null, while preserving Maine counties whose inactive ``-88`` unorganized townships have
+      all counts null and excluding explicit zero-turnout rows with ``turnout_tot == 0``).
     - Non-provisional ``-88`` states (``ID, ME, MN, ND, NH``) lack provisional ballots by
       statute; their ``prov_rej`` is ``NA``, ``both_rejection_modes_reported`` is ``False``,
       and ``total_ballots_rejected`` / ``rejection_to_margin_ratio`` are intentionally ``NA``,
@@ -402,9 +403,10 @@ def join_medsl_to_eavs(
         has_other_activity |= (mapped_ts[act_col].notna() & (mapped_ts[act_col] > 0.0)).fillna(
             False
         )
+    is_active_constituent = is_active | (has_other_activity & mapped_ts["turnout_tot"].isna())
     mapped_ts["_inc_turnout"] = (has_other_activity & mapped_ts["turnout_tot"].isna()).astype(bool)
-    mapped_ts["_inc_mail"] = (is_active & mapped_ts["mail_rej_tot"].isna()).astype(bool)
-    mapped_ts["_inc_prov"] = (is_active & mapped_ts["prov_rej"].isna()).astype(bool)
+    mapped_ts["_inc_mail"] = (is_active_constituent & mapped_ts["mail_rej_tot"].isna()).astype(bool)
+    mapped_ts["_inc_prov"] = (is_active_constituent & mapped_ts["prov_rej"].isna()).astype(bool)
 
     join_keys = ["Year", "State_Abbr", "medsl_join_fips"]
     eavs_agg = (

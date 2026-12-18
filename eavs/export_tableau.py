@@ -34,8 +34,8 @@ from eavs.aggregate import (
     compute_new_app_denom,
     compute_provisional_denominator,
     compute_provisional_weight,
-    load_sentinel_ledger,
     reconcile_not_applicable_reg_rej,
+    resolve_sentinel_ledger,
     sentinel_series_for_column,
 )
 from eavs.channel_rates import (
@@ -52,7 +52,7 @@ from eavs.channel_rates import (
 )
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
-from eavs.io import col_nonneg, write_parquet_atomic
+from eavs.io import col_nonneg, write_parquet_atomic, write_text_atomic
 
 DEFAULT_TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_OUT_DIR = PROCESSED_DATA_DIR / "tableau"
@@ -128,6 +128,7 @@ def _pairwise_rate_frame(
     coverage_weight: pd.Series,
     min_coverage_share: float,
     *,
+    not_covered: pd.Series | None = None,
     zero_denom_kind: str | None = None,
     binomial: bool = True,
     zero_reconciled: pd.Series | None = None,
@@ -141,10 +142,11 @@ def _pairwise_rate_frame(
             numer,
             min_coverage_share=min_coverage_share,
             coverage_weight=coverage_weight,
+            not_covered=not_covered,
             zero_denom_kind=zero_denom_kind,
             binomial=binomial,
             zero_reconciled=zero_reconciled,
-            include_not_covered_flag=False,
+            include_not_covered_flag=True,
             include_zero_reconciled=True,
         ),
     )
@@ -245,11 +247,30 @@ def build_tableau_tables(
         prov_denom = col_nonneg(sub, "prov_tot")
         prov_weight = prov_denom
 
-    # (metric, denom, numer, coverage_weight, zero_denom_kind, binomial, zero_reconciled)
+    year_num = pd.to_numeric(sub["Year"], errors="raise")
+    clc_purge_denom = (
+        (regist_tot + remov_tot)
+        .astype("Float64")
+        .mask(
+            ((regist_tot == 0) & (remov_tot > 0)).fillna(False),
+            0.0,
+        )
+    )
+
+    # (metric, denom, numer, coverage_weight, zero_denom_kind, binomial, zero_reconciled, not_cov)
     rate_specs: list[
-        tuple[str, pd.Series, pd.Series, pd.Series, str | None, bool, pd.Series | None]
+        tuple[
+            str,
+            pd.Series,
+            pd.Series,
+            pd.Series,
+            str | None,
+            bool,
+            pd.Series | None,
+            pd.Series | None,
+        ]
     ] = [
-        ("Applicants", reg_tot, reg_rej, reg_tot, "reg", True, reg_rej_reconciled),
+        ("Applicants", reg_tot, reg_rej, reg_tot, "reg", True, reg_rej_reconciled, None),
         (
             "Mail Rejected",
             mail_ret,
@@ -257,6 +278,7 @@ def build_tableau_tables(
             mail_ret,
             "mail",
             True,
+            None,
             None,
         ),
         (
@@ -267,17 +289,19 @@ def build_tableau_tables(
             "prov",
             True,
             None,
+            None,
         ),
         (
             "Purged (CLC)",
-            (regist_tot + remov_tot).astype("Float64"),
+            clc_purge_denom,
             remov_tot,
             regist_tot,
             None,
             True,
             None,
+            None,
         ),
-        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, False, None),
+        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, False, None, None),
     ]
     if "reg_valid" in sub.columns:
         rate_specs.append(
@@ -289,6 +313,7 @@ def build_tableau_tables(
                 "reg",
                 True,
                 reg_rej_reconciled,
+                None,
             )
         )
     if "reg_updt" in sub.columns:
@@ -301,6 +326,7 @@ def build_tableau_tables(
                 "reg",
                 True,
                 reg_rej_reconciled,
+                year_num < 2024,
             )
         )
 
@@ -314,11 +340,12 @@ def build_tableau_tables(
                 num,
                 w,
                 min_coverage_share,
+                not_covered=nc,
                 zero_denom_kind=zd_kind,
                 binomial=is_binom,
                 zero_reconciled=z_rec,
             )
-            for m, den, num, w, zd_kind, is_binom, z_rec in rate_specs
+            for m, den, num, w, zd_kind, is_binom, z_rec, nc in rate_specs
         ],
         ignore_index=True,
     )
@@ -368,12 +395,7 @@ def export_tableau(
     if not ts_path.exists():
         raise FileNotFoundError(f"Cleaned timeseries parquet not found: {ts_path}")
 
-    s_path = (
-        Path(sentinels_path)
-        if sentinels_path is not None
-        else ts_path.with_name(f"{ts_path.stem}_sentinels.parquet")
-    )
-    sentinels = load_sentinel_ledger(s_path)
+    sentinels = resolve_sentinel_ledger(ts_path, sentinels_path)
 
     ts_df = pd.read_parquet(ts_path)
     bridge_df: pd.DataFrame | None = None
@@ -400,7 +422,7 @@ def export_tableau(
         written[f"{name}_parquet"] = pq_path
         if write_csv:
             csv_path = target_dir / f"tableau_{name}.csv"
-            df.to_csv(csv_path, index=False)
+            write_text_atomic(df.to_csv(index=False), csv_path)
             written[f"{name}_csv"] = csv_path
             logger.info(f"Wrote {pq_path} and {csv_path} ({len(df):,} rows)")
         else:
@@ -412,6 +434,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Build reproducible Tableau export tables.")
     parser.add_argument("--input", type=Path, default=DEFAULT_TIMESERIES_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
+    parser.add_argument(
+        "--sentinels",
+        type=Path,
+        default=None,
+        help="Optional sentinel ledger Parquet (defaults to sibling *_sentinels.parquet).",
+    )
     parser.add_argument(
         "--geo-bridge",
         type=Path,
@@ -428,6 +456,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     export_tableau(
         timeseries_path=args.input,
         out_dir=args.out_dir,
+        sentinels_path=args.sentinels,
         geo_bridge_path=args.geo_bridge,
         years=args.years,
         write_csv=args.with_csv,

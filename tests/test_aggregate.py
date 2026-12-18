@@ -14,12 +14,15 @@ from eavs.aggregate import (
     MIN_CVAP_COVERAGE_SHARE,
     SUM_COLS,
     aggregate_state_rates,
+    build_matched_state_rate,
+    combine_rate_sentinels,
     compute_excl_updates_denom,
     compute_matched_coverage,
     compute_new_app_denom,
     compute_provisional_denominator,
     compute_provisional_weight,
     reconciled_reg_rej_mask,
+    resolve_sentinel_ledger,
     verified_zero_denom_mask,
 )
 
@@ -893,7 +896,7 @@ def test_reconciled_reg_rej_mask_null_group_keys_and_main_without_cvap(
     messages: list[str] = []
     sink_id = logger.add(lambda msg: messages.append(str(msg)))
     try:
-        agg_mod.main()
+        agg_mod.main([])
     finally:
         logger.remove(sink_id)
 
@@ -1277,7 +1280,7 @@ def test_missing_timeseries_fails_closed_in_load_and_main(
     with pytest.raises(FileNotFoundError, match="timeseries"):
         agg_mod.load_timeseries()
     with pytest.raises(FileNotFoundError, match="timeseries"):
-        agg_mod.main()
+        agg_mod.main([])
 
 
 def test_excl_updates_zero_denom_triggers_anomaly_and_shared_denom_helpers() -> None:
@@ -1482,3 +1485,215 @@ def test_arrow_int64_regist_tot_na_preserves_active_turnout_and_cli_args(tmp_pat
     saved = pd.read_parquet(out_path).set_index("State_Abbr")
     assert saved.loc["ID", "turnout_rate_cvap"] == pytest.approx(60_000 / 1_400_000)
     assert bool(saved.loc["UT", "uses_regist_tot_fallback"]) is False
+
+
+def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-2 P1.3 & R3-3 Finding 2: fail-closed explicit path, no global fallback, standard argv."""
+    global_sent = tmp_path / "global_sentinels.parquet"
+    pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "OR",
+                "FIPSCode": "4105100000",
+                "Jurisdiction_Name": "MULTNOMAH",
+                "variable": "reg_rej",
+                "sentinel_code": -88,
+            }
+        ]
+    ).to_parquet(global_sent, index=False)
+    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
+
+    custom_ts = tmp_path / "custom" / "mini.parquet"
+    custom_ts.parent.mkdir(parents=True)
+    pd.DataFrame(
+        [
+            {
+                **_row("OREGON", "OR", 2024, regist_tot=10_000, reg_tot=1_000, reg_rej=np.nan),
+                "FIPSCode": "4105100000",
+                "Jurisdiction_Name": "MULTNOMAH",
+            }
+        ]
+    ).to_parquet(custom_ts, index=False)
+
+    # Without sibling mini_sentinels.parquet, NEVER falls back to global SENTINELS_PATH.
+    assert resolve_sentinel_ledger(custom_ts).empty
+
+    # Missing explicit sentinels_path fails closed with FileNotFoundError.
+    with pytest.raises(FileNotFoundError, match="Sentinel ledger"):
+        resolve_sentinel_ledger(custom_ts, tmp_path / "nonexistent_sentinels.parquet")
+
+    # Standard sys.argv parsing when argv=None (no custom []-hack).
+    out_path = tmp_path / "out_sys_argv.parquet"
+    monkeypatch.setattr(agg_mod, "STATE_CVAP_PARQUET_PATH", tmp_path / "no_cvap.parquet")
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "eavs.aggregate",
+            "--timeseries-path",
+            str(custom_ts),
+            "--out-path",
+            str(out_path),
+        ],
+    )
+    agg_mod.main()
+    saved = pd.read_parquet(out_path)
+    # Global -88 sentinel must NOT have leaked into custom_ts output.
+    assert saved["reg_rejection_rate_not_applicable_share"].iloc[0] == pytest.approx(0.0)
+
+    # Sibling mini_sentinels.parquet IS discovered automatically.
+    sibling_sent = custom_ts.with_name("mini_sentinels.parquet")
+    pd.read_parquet(global_sent).to_parquet(sibling_sent, index=False)
+    assert len(resolve_sentinel_ledger(custom_ts)) == 1
+    agg_mod.main(["--timeseries-path", str(custom_ts), "--out-path", str(out_path)])
+    saved_sib = pd.read_parquet(out_path)
+    assert saved_sib["reg_rejection_rate_not_applicable_share"].iloc[0] == pytest.approx(1.0)
+
+
+def test_combine_rate_sentinels_voter_base_fallback_and_minus66_active_cycle_guard() -> None:
+    """R3-1 MAJOR-1 & MAJOR-2: denominator sentinels, 0 NaN sentinel shares, and -66 guard."""
+    # Direct unit test of combine_rate_sentinels priority rules.
+    n_s = pd.Series([np.nan, -88.0, -99.0, -77.0, -77.0, -99.0], dtype="float64")
+    d_s = pd.Series([-99.0, -99.0, -88.0, -99.0, -77.0, np.nan], dtype="float64")
+    comb = combine_rate_sentinels(n_s, d_s)
+    assert comb is not None
+    assert comb.tolist() == [-99.0, -88.0, -88.0, -99.0, -77.0, -99.0]
+
+    ts = pd.DataFrame(
+        [
+            # VT 2024: prov_tot=-99, prov_rej=-99 -> fallback gives not_available=1.0 (not NaN!).
+            _row(
+                "VERMONT",
+                "VT",
+                2024,
+                regist_tot=500_000,
+                turnout_tot=350_000,
+                prov_tot=-99,
+                prov_countfull=-99,
+                prov_countpart=-99,
+                prov_rej=-99,
+                prov_oth=-99,
+            ),
+            # ID 2024: prov_tot=-88, prov_rej=-88 -> fallback gives not_applicable=1.0 (not NaN!).
+            _row(
+                "IDAHO",
+                "ID",
+                2024,
+                regist_tot=1_000_000,
+                turnout_tot=700_000,
+                prov_tot=-88,
+                prov_countfull=-88,
+                prov_countpart=-88,
+                prov_rej=-88,
+                prov_oth=-88,
+            ),
+            # ND 2024: regist_tot=-88, turnout_tot>0 -> turnout_rate & purge_rate -88 = 1.0!
+            _row(
+                "NORTH DAKOTA",
+                "ND",
+                2024,
+                regist_tot=-88,
+                regist_actv=-88,
+                turnout_tot=371_974,
+                remov_tot=-88,
+                reg_tot=-88,
+                reg_valid=-88,
+                reg_updt=-88,
+                reg_rej=-88,
+            ),
+            # AL 2024: mail_ret=-99 with reported mail_rej_tot=50 -> mail_rejection_rate -99 = 1.0!
+            _row(
+                "ALABAMA",
+                "AL",
+                2024,
+                regist_tot=3_000_000,
+                turnout_tot=2_000_000,
+                mail_ret=-99,
+                mail_rej_tot=50,
+            ),
+            # MO 2024: reg_tot & reg_rej reported, reg_updt=-99 -> excl_updates -99 = 1.0!
+            _row(
+                "MISSOURI",
+                "MO",
+                2024,
+                regist_tot=4_000_000,
+                turnout_tot=3_000_000,
+                reg_tot=500_000,
+                reg_valid=250_000,
+                reg_updt=-99,
+                reg_rej=1_000,
+            ),
+            # PA 2020 & 2022: reg_updt is -66 (not asked) even with reg_tot=0 or synthetic data ->
+            # excl_updates rate, coverage, and sentinel shares MUST all be NaN!
+            _row(
+                "PENNSYLVANIA",
+                "PA",
+                2020,
+                regist_tot=500_000,
+                turnout_tot=400_000,
+                reg_tot=0,
+                reg_valid=0,
+                reg_updt=-66,
+                reg_rej=0,
+            ),
+            _row(
+                "PENNSYLVANIA",
+                "PA",
+                2022,
+                regist_tot=500_000,
+                turnout_tot=350_000,
+                reg_tot=10_000,
+                reg_valid=5_000,
+                reg_updt=2_000,  # Synthetic noise in inactive 2022 MUST be masked by min_year=2024!
+                reg_rej=50,
+            ),
+        ]
+    )
+
+    out = aggregate_state_rates(ts=ts, cvap=None, years=[2020, 2022, 2024]).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    assert out.loc[("VT", 2024), "provisional_rejection_rate_not_available_share"] == pytest.approx(
+        1.0
+    )
+    assert out.loc[
+        ("VT", 2024), "provisional_rejection_rate_not_applicable_share"
+    ] == pytest.approx(0.0)
+    assert out.loc[
+        ("ID", 2024), "provisional_rejection_rate_not_applicable_share"
+    ] == pytest.approx(1.0)
+    assert out.loc[("ND", 2024), "turnout_rate_not_applicable_share"] == pytest.approx(1.0)
+    assert out.loc[("ND", 2024), "purge_rate_not_applicable_share"] == pytest.approx(1.0)
+    assert out.loc[("AL", 2024), "mail_rejection_rate_not_available_share"] == pytest.approx(1.0)
+    assert out.loc[
+        ("MO", 2024), "reg_rejection_rate_excl_updates_not_available_share"
+    ] == pytest.approx(1.0)
+
+    for yr in (2020, 2022):
+        row = out.loc[("PA", yr)]
+        assert pd.isna(row["reg_rejection_rate_excl_updates"])
+        assert pd.isna(row["reg_rejection_rate_excl_updates_coverage_share"])
+        assert pd.isna(row["reg_rejection_rate_excl_updates_metric_coverage_share"])
+        assert pd.isna(row["reg_rejection_rate_excl_updates_voter_base_coverage_share"])
+        assert pd.isna(row["reg_rejection_rate_excl_updates_not_available_share"])
+        assert pd.isna(row["reg_rejection_rate_excl_updates_not_applicable_share"])
+        assert int(row["reg_rejection_rate_excl_updates_reporting_jurisdictions"]) == 0
+
+    # Direct build_matched_state_rate max_year guard test as well.
+    direct = build_matched_state_rate(
+        ts[ts["State_Abbr"] == "PA"],
+        ["State_Full", "State_Abbr", "Year"],
+        "test_metric",
+        pd.Series([10.0, 20.0], index=ts[ts["State_Abbr"] == "PA"].index),
+        pd.Series([100.0, 200.0], index=ts[ts["State_Abbr"] == "PA"].index),
+        numer_sentinel=pd.Series([np.nan, -99.0], index=ts[ts["State_Abbr"] == "PA"].index),
+        max_year=2020,
+    ).set_index("Year")
+    assert direct.loc[2020, "test_metric"] == pytest.approx(0.10)
+    assert pd.isna(direct.loc[2022, "test_metric"])
+    assert pd.isna(direct.loc[2022, "test_metric_coverage_share"])
+    assert pd.isna(direct.loc[2022, "test_metric_not_available_share"])
+    assert int(direct.loc[2022, "test_metric_reporting_jurisdictions"]) == 0

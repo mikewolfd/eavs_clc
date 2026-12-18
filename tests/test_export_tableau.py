@@ -679,3 +679,158 @@ def test_export_tableau_excl_updates_zero_denom_flags_anomaly_with_aggregate_par
     sr = aggregate_state_rates(ts, cvap=None, years=[2024]).iloc[0]
     assert sr["reg_rejection_rate_excl_updates_coverage_share"] == pytest.approx(0.50)
     assert pd.isna(sr["reg_rejection_rate_excl_updates"])
+
+
+def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_atomic_csv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """R3-1 MAJOR-2, MINOR-5 & R3-3 Findings 2 & 8 regressions."""
+    import eavs.aggregate as agg_mod
+    import eavs.export_tableau as exp_mod
+
+    ts = pd.DataFrame(
+        [
+            # 2022 WI Town of Williamstown pattern: regist_tot=0, remov_tot=2 -> BOTH Purged (EAC)
+            # and Purged (CLC) must null Numerator/Denominator and set Rate_Anomaly_Flag=True!
+            # Also synthetic reg_updt=50 in 2022 must still be masked (-66) on Excl Updates!
+            {
+                "FIPSCode": "5502787325",
+                "county_fips": None,
+                "Jurisdiction_Name": "TOWN OF WILLIAMSTOWN",
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2022,
+                "regist_tot": 0,
+                "turnout_tot": 100,
+                "reg_tot": 100,
+                "reg_valid": 40,
+                "reg_updt": 50,
+                "reg_rej": 10,
+                "mail_ret": 20,
+                "mail_rej_tot": 1,
+                "prov_tot": 0,
+                "prov_countfull": 0,
+                "prov_countpart": 0,
+                "prov_rej": 0,
+                "prov_oth": 0,
+                "remov_tot": 2,
+            },
+            # 2024 WI normal county for active-cycle comparison.
+            {
+                "FIPSCode": "5502500000",
+                "county_fips": "55025",
+                "Jurisdiction_Name": "DANE COUNTY",
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2024,
+                "regist_tot": 10_000,
+                "turnout_tot": 8_000,
+                "reg_tot": 1_000,
+                "reg_valid": 450,
+                "reg_updt": 500,
+                "reg_rej": 50,
+                "mail_ret": 2_000,
+                "mail_rej_tot": 10,
+                "prov_tot": 20,
+                "prov_countfull": 18,
+                "prov_countpart": 0,
+                "prov_rej": 2,
+                "prov_oth": 0,
+                "remov_tot": 300,
+            },
+        ]
+    )
+    rates = build_tableau_tables(ts, years=(2022, 2024))["rates"]
+
+    # R3-1 MAJOR-2: Excl Updates in 2022 emits Item_Not_Covered_Flag=True & State_Coverage_Share=NA.
+    excl22 = rates[(rates["Metric"] == "Applicants (Excl Updates)") & (rates["Year"] == 2022)].iloc[
+        0
+    ]
+    excl24 = rates[(rates["Metric"] == "Applicants (Excl Updates)") & (rates["Year"] == 2024)].iloc[
+        0
+    ]
+    assert bool(excl22["Item_Not_Covered_Flag"]) is True
+    assert pd.isna(excl22["State_Coverage_Share"])
+    assert pd.isna(excl22["Denominator"]) and pd.isna(excl22["Numerator"])
+    assert bool(excl22["Meets_Coverage_Threshold"]) is False
+    assert bool(excl24["Item_Not_Covered_Flag"]) is False
+    assert excl24["Denominator"] == pytest.approx(500.0)
+    assert excl24["Numerator"] == pytest.approx(50.0)
+
+    # R3-1 MINOR-5: Purged (CLC) matches Purged (EAC) anomaly guard on regist_tot==0 & remov_tot>0.
+    will = rates[
+        (rates["Jurisdiction_Name"] == "TOWN OF WILLIAMSTOWN")
+        & (rates["Metric"].isin(["Purged (CLC)", "Purged (EAC)"]))
+    ].set_index("Metric")
+    for metric in ("Purged (CLC)", "Purged (EAC)"):
+        row = will.loc[metric]
+        assert pd.isna(row["Denominator"]) and pd.isna(row["Numerator"])
+        assert bool(row["Rate_Anomaly_Flag"]) is True
+        assert pd.isna(row["Rate_CI_Low"]) and pd.isna(row["Rate_CI_High"])
+
+    # R3-3 Finding 2: missing explicit sentinels_path raises FileNotFoundError;
+    # --sentinels CLI works and never falls back to global SENTINELS_PATH.
+    ts_path = tmp_path / "mini_ts.parquet"
+    ts.to_parquet(ts_path, index=False)
+    with pytest.raises(FileNotFoundError, match="Sentinel ledger"):
+        export_tableau(
+            timeseries_path=ts_path,
+            out_dir=tmp_path / "fail_out",
+            sentinels_path=tmp_path / "missing_sent.parquet",
+            years=(2024,),
+        )
+
+    global_sent = tmp_path / "global_sent.parquet"
+    pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "5502500000",
+                "Jurisdiction_Name": "DANE COUNTY",
+                "variable": "reg_rej",
+                "sentinel_code": -88,
+            }
+        ]
+    ).to_parquet(global_sent, index=False)
+    monkeypatch.setattr(agg_mod, "SENTINELS_PATH", global_sent)
+
+    # Explicit --sentinels CLI + atomic CSV writing via write_text_atomic (R3-3 Finding 8).
+    explicit_sent = tmp_path / "explicit_sent.parquet"
+    pd.DataFrame(
+        columns=[
+            "eavs_row_id",
+            "Year",
+            "State_Abbr",
+            "FIPSCode",
+            "Jurisdiction_Name",
+            "variable",
+            "sentinel_code",
+        ]
+    ).to_parquet(explicit_sent, index=False)
+
+    atomic_calls: list[Path] = []
+    real_write_text = exp_mod.write_text_atomic
+
+    def _spy_write_text(content: str, path: Path, *, encoding: str = "utf-8") -> Path:
+        atomic_calls.append(Path(path))
+        return real_write_text(content, path, encoding=encoding)
+
+    monkeypatch.setattr(exp_mod, "write_text_atomic", _spy_write_text)
+    cli_out = tmp_path / "cli_sent_out"
+    export_main(
+        [
+            "--input",
+            str(ts_path),
+            "--out-dir",
+            str(cli_out),
+            "--sentinels",
+            str(explicit_sent),
+            "--years",
+            "2024",
+            "--with-csv",
+        ]
+    )
+    assert len(atomic_calls) == 5
+    assert all(p.suffix == ".csv" and p.is_file() for p in atomic_calls)
+    assert list(cli_out.glob("*.tmp")) == []

@@ -22,7 +22,7 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage, sentinel_series_for_column
-from eavs.io import col_nonneg, safe_rate
+from eavs.io import col_nonneg, safe_rate, to_arrow_string
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (
@@ -152,7 +152,7 @@ def build_id_frame(sub: pd.DataFrame) -> pd.DataFrame:
         else:
             raise KeyError(f"Missing required ID column: {col}")
     for col in ("FIPSCode", "county_fips", "Jurisdiction_Name", "State_Full", "State_Abbr"):
-        ids[col] = ids[col].astype(pd.ArrowDtype(pa.string()))
+        ids[col] = to_arrow_string(ids[col])
     ids["Year"] = pd.to_numeric(ids["Year"], errors="raise").astype(pd.ArrowDtype(pa.int64()))
     return ids
 
@@ -437,17 +437,20 @@ def build_mail_reasons_table(
     frames: list[pd.DataFrame] = []
     for label, src, group, min_y, max_y, inactive_years in MAIL_REASON_SPECS:
         nc = _is_not_covered(year_num, min_y, max_y, inactive_years)
+        reason_vals = extract_value(sub, src)
         cols = compute_pairwise_rate_columns(
             sub,
             mail_ret,
-            extract_value(sub, src),
+            reason_vals,
             not_covered=nc,
             min_coverage_share=min_coverage_share,
             zero_denom_kind="mail",
         )
         # Dedicated coverage & anomaly gating for Share of Rejections
         # (Reason_Share_Numerator / Total_Mail_Rejected_Matched, denominator = mail_rej_tot).
-        rs_num = cols["Numerator"]
+        # Decoupled from `mail_ret` so jurisdictions reporting both `mail_rej_tot` and reason
+        # counts while missing `mail_ret` (e.g., Weber UT 2024, Kanawha WV 2022) are retained.
+        rs_num = reason_vals.mask(nc, pd.NA)
         rs_den = mail_rej_tot.mask(nc, pd.NA)
         rs_num_f = pd.to_numeric(rs_num, errors="coerce").astype("float64")
         rs_den_f = pd.to_numeric(rs_den, errors="coerce").astype("float64")
@@ -600,14 +603,6 @@ def validate_channel_and_mail_tables(
         raise ValueError("Unmatched Reason_Share_Numerator/Total_Mail_Rejected_Matched row")
     if (mail_reasons["Total_Mail_Rejected_Matched"] == 0).fillna(False).any():
         raise ValueError("Zero Total_Mail_Rejected_Matched row detected in 'mail_reasons'")
-    if (
-        mail_reasons["Numerator"].isna()
-        & (
-            mail_reasons["Total_Mail_Rejected_Matched"].notna()
-            | mail_reasons["Reason_Share_Numerator"].notna()
-        )
-    ).any():
-        raise ValueError("Reason share populated on null Numerator row in 'mail_reasons'")
     for col in (
         "Reason_Share_Coverage_Share",
         "VBM_Share",

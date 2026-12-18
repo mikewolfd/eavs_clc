@@ -9,10 +9,9 @@ Covers:
   and Same-Day Registration (SDR).
 - Sections D & F: Poll workers, recruitment difficulty, paperless DREs, and electronic poll books.
 - State & Jurisdiction Data Transparency Scorecards (closed 1.0 partitions, -99 vs -88).
-- Reproducible build_manifest.json with SHA-256 checksums, git SHA, Parquet metadata counts,
-  and validated upstream EAC errata registry metadata (`eavs/assets/upstream_errata.csv`).
-- Non-destructive `> 1.0` QA flags (`uocava_rate_exceeds_one_flag`, `sdr_rate_exceeds_one_flag`)
-  preserving raw EAC rates while surfacing upstream numerator-exceeds-denominator anomalies.
+- Non-destructive `> 1.0` QA flags (`uocava_rate_exceeds_one_flag`, `sdr_rate_exceeds_one_flag`,
+  `mail_cure_share_sum_exceeds_one_flag`, `confnotc_share_sum_exceeds_one_flag`) preserving raw
+  EAC rates while surfacing upstream numerator-exceeds-denominator or partition-sum anomalies.
 """
 
 from __future__ import annotations
@@ -28,15 +27,18 @@ import pandas as pd
 
 from eavs.aggregate import (
     MIN_COVERAGE_SHARE,
+    build_matched_state_rate,
     compute_matched_coverage,
+    fallback_weight,
+    resolve_sentinel_ledger,
     sentinel_series_for_column,
+    weighted_sentinel_shares,
 )
 from eavs.config import CLEANED_DATA_DIR, DATA_DIR, PROCESSED_DATA_DIR
 from eavs.fips import classify_geo_resolution
-from eavs.io import col_nonneg, safe_rate, write_parquet_atomic
+from eavs.io import col_nonneg, normalize_year_state_keys, safe_rate, write_parquet_atomic
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
 from eavs.provenance import (
-    DEFAULT_MANIFEST_PATH,
     LIST_MAINTENANCE_METHODOLOGY_NOTE,
     UOCAVA_QUARANTINE_REASON,
     UOCAVA_QUARANTINE_THRESHOLD,
@@ -61,6 +63,12 @@ _SDR_UNIT_INTERVAL_RATES: tuple[str, ...] = (
     "sdr_share_of_turnout",
     "sdr_election_day_share",
     "sdr_non_election_day_share",
+)
+_CONFNOTC_OUTCOME_SHARES: tuple[str, ...] = (
+    "confnotc_unreturned_share",
+    "confnotc_undeliverable_share",
+    "confnotc_nochange_share",
+    "confnotc_update_share",
 )
 
 _UOCAVA_REJ_SUBITEMS: tuple[tuple[str, str], ...] = (
@@ -133,8 +141,11 @@ class _RateSpec:
     vzd: pd.Series | None = None
     zd0: bool = False
     sent: pd.Series | None = None
+    denom_sent: pd.Series | None = None
     fb: pd.Series | None = None
     scale: float = 1.0
+    min_year: int | None = None
+    max_year: int | None = None
 
 
 def _group_cols_for(df: pd.DataFrame) -> list[str]:
@@ -172,6 +183,26 @@ def _pair_sum_exceeds_one(df: pd.DataFrame, col_a: str, col_b: str) -> pd.Series
     b = _to_np_float(df[col_b])
     return pd.Series(
         (a.notna() & b.notna() & ((a + b) > 1.0 + 1e-12)).fillna(False).to_numpy(dtype=bool),
+        index=df.index,
+        dtype="bool",
+    )
+
+
+def _partition_sum_exceeds_one(
+    df: pd.DataFrame,
+    cols: Sequence[str],
+    *,
+    tol: float = 1e-9,
+) -> pd.Series:
+    """Return True where the sum of non-null partition shares exceeds `1 + tol`."""
+    present = [c for c in cols if c in df.columns]
+    if not present:
+        return pd.Series(False, index=df.index, dtype="bool")
+    parts = pd.DataFrame({c: _to_np_float(df[c]) for c in present}, index=df.index)
+    has_any = parts.notna().any(axis=1)
+    total = parts.fillna(0.0).sum(axis=1).where(has_any, np.nan)
+    return pd.Series(
+        (total > 1.0 + tol).fillna(False).to_numpy(dtype=bool),
         index=df.index,
         dtype="bool",
     )
@@ -237,46 +268,6 @@ def _propagate_parent_not_applicable(child: pd.Series, parent: pd.Series) -> pd.
     return c.mask(((c == -77.0) & (p == -88.0)).fillna(False).to_numpy(dtype=bool), -88.0)
 
 
-def _fallback_weight(
-    df: pd.DataFrame, group_cols: list[str], preferred_cols: Sequence[str]
-) -> pd.Series:
-    """Pick per-(state, year) positive row weight from preferred_cols, else 1.0."""
-    weight = pd.Series(np.nan, index=df.index, dtype="float64")
-    assigned = pd.Series(False, index=df.index, dtype="bool")
-    gkeys = [df[c] for c in group_cols]
-    for col in preferred_cols:
-        if col not in df.columns:
-            continue
-        cand = col_nonneg(df, col).astype("float64")
-        grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
-        use = (~assigned) & grp_pos.notna() & (grp_pos > 0)
-        if use.any():
-            weight = weight.where(~use, cand)
-            assigned |= use
-    return weight.where(assigned, 1.0)
-
-
-def _weighted_sentinel_shares(
-    df: pd.DataFrame, group_cols: list[str], sentinel: pd.Series, weight: pd.Series
-) -> pd.DataFrame:
-    """Compute state-year weighted shares of -99 (not available) and -88 (not applicable)."""
-    sent_num, w = _to_np_float(sentinel), _to_np_float(weight)
-    w_ok = w.notna() & (w >= 0)
-    agg = _sum_by_group(
-        df,
-        group_cols,
-        {
-            "_w_tot": w.where(w_ok),
-            "_w_99": w.where(w_ok & (sent_num == -99.0)),
-            "_w_88": w.where(w_ok & (sent_num == -88.0)),
-        },
-    )
-    return agg[group_cols].assign(
-        _fb_99=safe_rate(agg["_w_99"].fillna(0.0), agg["_w_tot"]).astype("float64"),
-        _fb_88=safe_rate(agg["_w_88"].fillna(0.0), agg["_w_tot"]).astype("float64"),
-    )
-
-
 def _sum_by_group(
     sub: pd.DataFrame, group_cols: list[str], cols_map: Mapping[str, pd.Series]
 ) -> pd.DataFrame:
@@ -297,7 +288,7 @@ def _merge_rate_specs(
     *,
     default_fb: pd.Series | None = None,
 ) -> pd.DataFrame:
-    """Compute and merge dual-coverage-gated matched state-year rates with sentinel shares."""
+    """Compute and merge dual-coverage-gated matched state-year rates via shared builder."""
     out = state_df
     for sp in specs:
         vzd: pd.Series | None = None
@@ -305,38 +296,23 @@ def _merge_rate_specs(
             vzd = (((sp.denom == 0) | sp.vzd) if sp.zd0 else sp.vzd) & ~(sp.numer > 0)
         elif sp.zd0:
             vzd = (sp.denom == 0) & ~(sp.numer > 0)
-        agg = compute_matched_coverage(
+        part = build_matched_state_rate(
             sub,
+            group_cols,
+            sp.name,
             sp.numer,
             sp.denom,
-            group_cols=group_cols,
             coverage_weight=sp.w,
             zero_denom_kind=sp.zd_kind,
             verified_zero_denom=vzd,
             numer_sentinel=sp.sent,
+            denom_sentinel=sp.denom_sent,
+            fallback_sentinel_weight=sp.fb if sp.fb is not None else default_fb,
             min_coverage_share=min_coverage_share,
-        ).group
-        part = agg[group_cols].copy()
-        rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64") * sp.scale
-        part[sp.name] = rate.where(agg["meets_coverage_threshold"], np.nan)
-        part[f"{sp.name}_coverage_share"] = agg["coverage_share"]
-        part[f"{sp.name}_metric_coverage_share"] = agg["metric_coverage_share"]
-        part[f"{sp.name}_voter_base_coverage_share"] = agg["voter_base_coverage_share"]
-        part[f"{sp.name}_reporting_jurisdictions"] = agg["n_ok"]
-        if sp.sent is not None:
-            s99 = safe_rate(agg["w_99"].fillna(0.0), agg["tot_w"]).astype("float64")
-            s88 = safe_rate(agg["w_88"].fillna(0.0), agg["tot_w"]).astype("float64")
-            fb_w = sp.fb if sp.fb is not None else default_fb
-            if fb_w is not None:
-                fb = part[group_cols].merge(
-                    _weighted_sentinel_shares(sub, group_cols, sp.sent, fb_w),
-                    on=group_cols,
-                    how="left",
-                )
-                s99 = s99.where(s99.notna(), fb["_fb_99"].to_numpy(dtype="float64"))
-                s88 = s88.where(s88.notna(), fb["_fb_88"].to_numpy(dtype="float64"))
-            part[f"{sp.name}_not_available_share"] = s99
-            part[f"{sp.name}_not_applicable_share"] = s88
+            scale=sp.scale,
+            min_year=sp.min_year,
+            max_year=sp.max_year,
+        )
         out = out.merge(part, on=group_cols, how="left")
     return out
 
@@ -491,6 +467,7 @@ def compute_uocava_metrics(
 
     gcols = _group_cols_for(sub)
     sent_cols = (
+        "trans_tot",
         "retrn_tot",
         "count_tot",
         "rej_tot",
@@ -526,15 +503,55 @@ def compute_uocava_metrics(
     z_tr, z_fpca = (trans == 0) | exempt, (fpca_tot == 0) | exempt
     z_ret = z_tr | (retrn == 0)
     z_rej = z_ret | (rej == 0)
+
+    # Mutually exclusive returned-ballot dispositions (counted + rejected) share one jointly
+    # complete jurisdiction subset (retrn_tot > 0 & count_tot non-null & rej_tot non-null) so
+    # mismatched reporting subsets (e.g. CA 2020) never inflate their sum past 1.0.
+    uoc_joint_ok = count.notna() & rej.notna()
+    count_joint = count.where(uoc_joint_ok | ~(retrn > 0))
+    rej_joint = rej.where(uoc_joint_ok | ~(retrn > 0))
+    z_ret_joint = z_ret & ~(count > 0) & ~(rej > 0)
+
     specs = (
-        _RateSpec("uocava_return_rate", retrn, trans, vzd=z_tr, sent=sent["retrn_tot"]),
-        _RateSpec("uocava_count_rate", count, retrn, vzd=z_ret, sent=sent["count_tot"]),
-        _RateSpec("uocava_rejection_rate", rej, retrn, vzd=z_ret, sent=sent["rej_tot"]),
         _RateSpec(
-            "uocava_late_rejection_share", rej_late, rej, vzd=z_rej, sent=sent["rej_late_tot"]
+            "uocava_return_rate",
+            retrn,
+            trans,
+            vzd=z_tr,
+            sent=sent["retrn_tot"],
+            denom_sent=sent["trans_tot"],
         ),
         _RateSpec(
-            "uocava_signature_rejection_share", rej_sign, rej, vzd=z_rej, sent=sent["rej_sign_tot"]
+            "uocava_count_rate",
+            count_joint,
+            retrn,
+            vzd=z_ret_joint,
+            sent=sent["count_tot"],
+            denom_sent=sent["retrn_tot"],
+        ),
+        _RateSpec(
+            "uocava_rejection_rate",
+            rej_joint,
+            retrn,
+            vzd=z_ret_joint,
+            sent=sent["rej_tot"],
+            denom_sent=sent["retrn_tot"],
+        ),
+        _RateSpec(
+            "uocava_late_rejection_share",
+            rej_late,
+            rej,
+            vzd=z_rej,
+            sent=sent["rej_late_tot"],
+            denom_sent=sent["rej_tot"],
+        ),
+        _RateSpec(
+            "uocava_signature_rejection_share",
+            rej_sign,
+            rej,
+            vzd=z_rej,
+            sent=sent["rej_sign_tot"],
+            denom_sent=sent["rej_tot"],
         ),
         _RateSpec("fpca_rejection_rate", fpca_rej, fpca_tot, vzd=z_fpca, sent=sent["fpca_rej_tot"]),
     )
@@ -608,6 +625,7 @@ def compute_mail_curing_metrics(
     gcols = _group_cols_for(sub)
     s_tot = _col_sentinel(sub, "mail_cure_tot", sentinels, min_year=2024)
     s_cnt = _col_sentinel(sub, "mail_cure_count", sentinels, min_year=2022)
+    s_mail_ret = _col_sentinel(sub, "mail_ret", sentinels)
     eff_cnt = _propagate_parent_not_applicable(s_cnt, s_tot)
     eff_rej = _propagate_parent_not_applicable(
         _col_sentinel(sub, "mail_cure_rej", sentinels, min_year=2024), s_tot
@@ -616,7 +634,7 @@ def compute_mail_curing_metrics(
     cure_cnt = _col_nonneg(sub, "mail_cure_count", min_year=2022)
     cure_rej = _col_nonneg(sub, "mail_cure_rej", min_year=2024)
     mail_ret = col_nonneg(sub, "mail_ret").astype("float64")
-    fb_w = _fallback_weight(sub, gcols, ("mail_ret", "regist_tot", "turnout_tot"))
+    fb_w = fallback_weight(sub, gcols, ("mail_ret", "regist_tot", "turnout_tot"))
 
     # Mutually exclusive cure disposition shares (success + rejection) share one jointly
     # complete jurisdiction subset (cure_tot > 0 & cure_cnt non-null & cure_rej non-null) so
@@ -632,18 +650,45 @@ def compute_mail_curing_metrics(
         {"mail_cure_tot": cure_tot, "mail_cure_count": cure_cnt, "mail_cure_rej": cure_rej},
     )
     specs = (
-        _RateSpec("mail_cure_success_rate", cure_cnt_joint, cure_tot, vzd=cure_vzd, sent=eff_cnt),
-        _RateSpec("mail_cure_rejection_rate", cure_rej_joint, cure_tot, vzd=cure_vzd, sent=eff_rej),
-        _RateSpec("cured_share_of_returned_mail", cure_cnt, mail_ret, zd_kind="mail", sent=eff_cnt),
+        _RateSpec(
+            "mail_cure_success_rate",
+            cure_cnt_joint,
+            cure_tot,
+            vzd=cure_vzd,
+            sent=eff_cnt,
+            denom_sent=s_tot,
+            min_year=2024,
+        ),
+        _RateSpec(
+            "mail_cure_rejection_rate",
+            cure_rej_joint,
+            cure_tot,
+            vzd=cure_vzd,
+            sent=eff_rej,
+            denom_sent=s_tot,
+            min_year=2024,
+        ),
+        _RateSpec(
+            "cured_share_of_returned_mail",
+            cure_cnt,
+            mail_ret,
+            zd_kind="mail",
+            sent=eff_cnt,
+            denom_sent=s_mail_ret,
+            min_year=2022,
+        ),
     )
     state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share, default_fb=fb_w)
     primary = s_tot.where(pd.to_numeric(sub["Year"], errors="coerce") >= 2024, s_cnt)
-    cure_sent = _weighted_sentinel_shares(sub, gcols, primary, fb_w).rename(
+    cure_sent = weighted_sentinel_shares(sub, gcols, primary, fb_w).rename(
         columns={
-            "_fb_99": "mail_cure_not_available_share",
-            "_fb_88": "mail_cure_not_applicable_share",
+            "not_available_share": "mail_cure_not_available_share",
+            "not_applicable_share": "mail_cure_not_applicable_share",
         }
     )
+    inactive_2022 = pd.to_numeric(cure_sent["Year"], errors="coerce") < 2022
+    for col in ("mail_cure_not_available_share", "mail_cure_not_applicable_share"):
+        cure_sent[col] = cure_sent[col].mask(inactive_2022, np.nan)
     out = state_df.merge(cure_sent, on=gcols, how="left")
     out["mail_cure_share_sum_exceeds_one_flag"] = _pair_sum_exceeds_one(
         out, "mail_cure_success_rate", "mail_cure_rejection_rate"
@@ -666,12 +711,14 @@ def compute_dropbox_metrics(
     gcols = _group_cols_for(sub)
     s_ret = _col_sentinel(sub, "mail_ret_dropbox_tot", sentinels, min_year=2022)
     s_tot = _col_sentinel(sub, "dropbox_tot", sentinels, min_year=2022)
+    s_mail_ret = _col_sentinel(sub, "mail_ret", sentinels)
+    s_reg = _col_sentinel(sub, "regist_tot", sentinels)
     db_tot = _col_nonneg(sub, "dropbox_tot", min_year=2022)
     db_ret = _col_nonneg(sub, "mail_ret_dropbox_tot", min_year=2022)
     mail_ret = col_nonneg(sub, "mail_ret").astype("float64")
     regist_tot = col_nonneg(sub, "regist_tot").astype("float64")
-    fb_mail = _fallback_weight(sub, gcols, ("mail_ret", "regist_tot", "turnout_tot"))
-    fb_reg = _fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
+    fb_mail = fallback_weight(sub, gcols, ("mail_ret", "regist_tot", "turnout_tot"))
+    fb_reg = fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
 
     state_df = _sum_by_group(
         sub,
@@ -691,15 +738,19 @@ def compute_dropbox_metrics(
             w=mail_ret,
             zd_kind="mail",
             sent=s_ret,
+            denom_sent=s_mail_ret,
             fb=fb_mail,
+            min_year=2022,
         ),
         _RateSpec(
             "dropboxes_per_100k_registered",
             db_tot,
             regist_tot,
             sent=s_tot,
+            denom_sent=s_reg,
             fb=fb_reg,
             scale=100_000.0,
+            min_year=2022,
         ),
     )
     return _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
@@ -707,10 +758,8 @@ def compute_dropbox_metrics(
 
 def _join_policy_survey_eric(notices_df: pd.DataFrame, policy_survey: pd.DataFrame) -> pd.DataFrame:
     """Left-join audited ERIC context columns from `policy_survey` onto `(Year, State_Abbr)`."""
-    req_keys = ("Year", "State_Abbr")
-    missing_keys = [c for c in req_keys if c not in policy_survey.columns]
-    if missing_keys:
-        raise ValueError(f"policy_survey missing required join key column(s): {missing_keys}")
+    if not {"Year", "State_Abbr"}.issubset(policy_survey.columns):
+        normalize_year_state_keys(policy_survey, context="policy_survey", require_unique=True)
     eric_cols = [c for c in _POLICY_SURVEY_ERIC_COLS if c in policy_survey.columns]
     if not eric_cols:
         raise ValueError(
@@ -718,23 +767,26 @@ def _join_policy_survey_eric(notices_df: pd.DataFrame, policy_survey: pd.DataFra
             f"{list(_POLICY_SURVEY_ERIC_COLS)}."
         )
 
-    right = policy_survey.loc[:, [*req_keys, *eric_cols]].copy()
-    right["_eric_y"] = pd.to_numeric(right["Year"], errors="raise").astype("Int64")
-    right["_eric_st"] = right["State_Abbr"].astype("string").str.strip().str.upper()
-    if right[["_eric_y", "_eric_st"]].isna().any().any() or (right["_eric_st"] == "").any():
-        raise ValueError("policy_survey contains null or blank (Year, State_Abbr) join keys.")
-    if right.duplicated(subset=["_eric_y", "_eric_st"]).any():
-        raise ValueError("policy_survey contains duplicate (Year, State_Abbr) keys.")
-
-    left = notices_df.copy()
-    left["_eric_y"] = pd.to_numeric(left["Year"], errors="coerce").astype("Int64")
-    left["_eric_st"] = left["State_Abbr"].astype("string").str.strip().str.upper()
-    merged = left.merge(
-        right[["_eric_y", "_eric_st", *eric_cols]],
-        on=["_eric_y", "_eric_st"],
-        how="left",
-        validate="many_to_one",
-    ).drop(columns=["_eric_y", "_eric_st"])
+    right = normalize_year_state_keys(
+        policy_survey.loc[:, ["Year", "State_Abbr", *eric_cols]],
+        context="policy_survey",
+        require_unique=True,
+    ).rename(columns={"Year": "_eric_y", "State_Abbr": "_eric_st"})
+    left_keys = normalize_year_state_keys(
+        notices_df.loc[:, ["Year", "State_Abbr"]],
+        context="confirmation_notices_state",
+        require_unique=False,
+    )
+    merged = (
+        notices_df.assign(_eric_y=left_keys["Year"], _eric_st=left_keys["State_Abbr"])
+        .merge(
+            right[["_eric_y", "_eric_st", *eric_cols]],
+            on=["_eric_y", "_eric_st"],
+            how="left",
+            validate="many_to_one",
+        )
+        .drop(columns=["_eric_y", "_eric_st"])
+    )
     if len(merged) != len(notices_df):
         raise RuntimeError(
             f"Policy Survey ERIC join changed row count: {len(notices_df)} -> {len(merged)}"
@@ -853,6 +905,7 @@ def compute_confirmation_notice_metrics(
         },
     )
     s_tot = _col_sentinel(sub, "confnotc_tot", sentinels)
+    s_reg = _col_sentinel(sub, "regist_tot", sentinels)
     s_unret = _propagate_parent_not_applicable(
         _col_sentinel(sub, "confnotc_unret", sentinels), s_tot
     )
@@ -866,19 +919,70 @@ def compute_confirmation_notice_metrics(
         _col_sentinel(sub, "confnotc_nochange", sentinels), s_tot
     )
     s_actv = _col_sentinel(sub, "regist_actv", sentinels)
-    fb_w = _fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
+    fb_w = fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
+
+    # Mutually exclusive confirmation-notice disposition shares use the jointly complete
+    # jurisdiction subset (unret/udeliv/nochange non-null for Year < 2024, plus update non-null
+    # for Year >= 2024) so partial-reporting jurisdictions (e.g. OH 2024) never push sums past 1.0.
+    yr_num = pd.to_numeric(sub["Year"], errors="coerce")
+    disp_joint_ok = (
+        c_unret.notna() & c_udel.notna() & c_nochg.notna() & ((yr_num < 2024) | c_upd.notna())
+    )
+    c_unret_joint = c_unret.where(disp_joint_ok | ~(c_tot > 0))
+    c_udel_joint = c_udel.where(disp_joint_ok | ~(c_tot > 0))
+    c_nochg_joint = c_nochg.where(disp_joint_ok | ~(c_tot > 0))
+    c_upd_joint = c_upd.where(disp_joint_ok | ~(c_tot > 0))
+    conf_vzd = (
+        (c_tot == 0)
+        & ~(c_unret > 0)
+        & ~(c_udel > 0)
+        & ~(c_nochg > 0)
+        & ~((yr_num >= 2024) & (c_upd > 0))
+    )
 
     specs: list[_RateSpec] = [
-        _RateSpec("confnotc_rate_of_registered", c_tot, reg_tot, sent=s_tot),
-        _RateSpec("confnotc_unreturned_share", c_unret, c_tot, zd0=True, sent=s_unret),
-        _RateSpec("confnotc_undeliverable_share", c_udel, c_tot, zd0=True, sent=s_udel),
-        _RateSpec("confnotc_update_share", c_upd, c_tot, zd0=True, sent=s_upd),
-        _RateSpec("confnotc_nochange_share", c_nochg, c_tot, zd0=True, sent=s_nochg),
-        _RateSpec("active_share_of_registered", reg_actv, reg_tot, sent=s_actv),
+        _RateSpec("confnotc_rate_of_registered", c_tot, reg_tot, sent=s_tot, denom_sent=s_reg),
+        _RateSpec(
+            "confnotc_unreturned_share",
+            c_unret_joint,
+            c_tot,
+            vzd=conf_vzd,
+            sent=s_unret,
+            denom_sent=s_tot,
+        ),
+        _RateSpec(
+            "confnotc_undeliverable_share",
+            c_udel_joint,
+            c_tot,
+            vzd=conf_vzd,
+            sent=s_udel,
+            denom_sent=s_tot,
+        ),
+        _RateSpec(
+            "confnotc_update_share",
+            c_upd_joint,
+            c_tot,
+            vzd=conf_vzd,
+            sent=s_upd,
+            denom_sent=s_tot,
+            min_year=2024,
+        ),
+        _RateSpec(
+            "confnotc_nochange_share",
+            c_nochg_joint,
+            c_tot,
+            vzd=conf_vzd,
+            sent=s_nochg,
+            denom_sent=s_tot,
+        ),
+        _RateSpec("active_share_of_registered", reg_actv, reg_tot, sent=s_actv, denom_sent=s_reg),
     ]
     notices_state = _merge_rate_specs(
         state_df, sub, gcols, specs, min_coverage_share, default_fb=fb_w
     )
+    notices_state["confnotc_share_sum_exceeds_one_flag"] = _any_rate_exceeds_one(
+        notices_state, _CONFNOTC_OUTCOME_SHARES
+    ) | _partition_sum_exceeds_one(notices_state, _CONFNOTC_OUTCOME_SHARES)
     if policy_survey is not None and not policy_survey.empty:
         notices_state = _join_policy_survey_eric(notices_state, policy_survey)
     notices_state.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
@@ -901,6 +1005,7 @@ def compute_sdr_metrics(
 
     gcols = _group_cols_for(sub)
     s_tot = _col_sentinel(sub, "sdr_tot", sentinels)
+    s_turn = _col_sentinel(sub, "turnout_tot", sentinels)
     eff_ed = _propagate_parent_not_applicable(_col_sentinel(sub, "sdr_ed", sentinels), s_tot)
     eff_noed = _propagate_parent_not_applicable(
         _col_sentinel(sub, "sdr_noed", sentinels, min_year=2020), s_tot
@@ -909,7 +1014,7 @@ def compute_sdr_metrics(
     sdr_ed = col_nonneg(sub, "sdr_ed").astype("float64")
     sdr_noed = _col_nonneg(sub, "sdr_noed", min_year=2020)
     turnout_tot = col_nonneg(sub, "turnout_tot").astype("float64")
-    fb_w = _fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
+    fb_w = fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
 
     # Mutually exclusive Election Day / non-Election Day SDR shares use the jointly complete
     # jurisdiction subset (sdr_tot > 0 & sdr_ed non-null & sdr_noed non-null for Year >= 2020,
@@ -924,15 +1029,31 @@ def compute_sdr_metrics(
         sub, gcols, {"sdr_tot": sdr_tot, "sdr_ed": sdr_ed, "sdr_noed": sdr_noed}
     )
     specs = (
-        _RateSpec("sdr_share_of_turnout", sdr_tot, turnout_tot, sent=s_tot),
-        _RateSpec("sdr_election_day_share", sdr_ed_joint, sdr_tot, vzd=sdr_vzd, sent=eff_ed),
+        _RateSpec("sdr_share_of_turnout", sdr_tot, turnout_tot, sent=s_tot, denom_sent=s_turn),
         _RateSpec(
-            "sdr_non_election_day_share", sdr_noed_joint, sdr_tot, vzd=sdr_vzd, sent=eff_noed
+            "sdr_election_day_share",
+            sdr_ed_joint,
+            sdr_tot,
+            vzd=sdr_vzd,
+            sent=eff_ed,
+            denom_sent=s_tot,
+        ),
+        _RateSpec(
+            "sdr_non_election_day_share",
+            sdr_noed_joint,
+            sdr_tot,
+            vzd=sdr_vzd,
+            sent=eff_noed,
+            denom_sent=s_tot,
+            min_year=2020,
         ),
     )
     state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share, default_fb=fb_w)
-    sdr_sent = _weighted_sentinel_shares(sub, gcols, s_tot, fb_w).rename(
-        columns={"_fb_99": "sdr_not_available_share", "_fb_88": "sdr_not_applicable_share"}
+    sdr_sent = weighted_sentinel_shares(sub, gcols, s_tot, fb_w).rename(
+        columns={
+            "not_available_share": "sdr_not_available_share",
+            "not_applicable_share": "sdr_not_applicable_share",
+        }
     )
     out = state_df.merge(sdr_sent, on=gcols, how="left")
     # Non-destructive QA flag: preserve raw SDR shares while flagging either any individual
@@ -946,8 +1067,8 @@ def compute_sdr_metrics(
 
 def _compute_in_person_turnout(
     sub: pd.DataFrame, *, sentinels: pd.DataFrame | None = None
-) -> pd.Series:
-    """Compute in-person turnout (`turnout_ed + turnout_ev`) with sentinel-aware zero handling.
+) -> tuple[pd.Series, pd.Series]:
+    """Compute in-person turnout (`turnout_ed + turnout_ev`) and its combined EAC sentinel.
 
     - Both `turnout_ed` and `turnout_ev` non-null -> `turnout_ed + turnout_ev`.
     - `turnout_ed` non-null and `turnout_ev` null -> `turnout_ed` ONLY when `turnout_ev`'s
@@ -956,6 +1077,9 @@ def _compute_in_person_turnout(
     - `turnout_ed` null and `turnout_ev` non-null -> `turnout_ev` ONLY when `turnout_ed`'s
       sentinel (raw or from sentinel ledger) is explicitly `-88` or `-77` (e.g., all-mail
       jurisdictions); otherwise `NaN` so missing Election Day turnout fails closed.
+    - Combined sentinel (evaluated on rows where in-person turnout is `NaN`): `-99` if either
+      `turnout_ed` or `turnout_ev` is `-99`, else `-88` when both are inapplicable/skipped with
+      at least one `-88`.
     """
     ed = col_nonneg(sub, "turnout_ed").astype("float64")
     ev = col_nonneg(sub, "turnout_ev").astype("float64")
@@ -972,7 +1096,16 @@ def _compute_in_person_turnout(
     out = out.mask(both, ed + ev)
     out = out.mask(ed_only_ok, ed)
     out = out.mask(ev_only_ok, ev)
-    return out
+
+    comb_sent = pd.Series(np.nan, index=sub.index, dtype="float64")
+    both_inappl = (
+        ((sent_ed == -88.0) & ev_is_na_sent) | ((sent_ev == -88.0) & ed_is_na_sent)
+    ).fillna(False)
+    any_dna = ((sent_ed == -99.0) | (sent_ev == -99.0)).fillna(False)
+    comb_sent = comb_sent.mask(both_inappl, -88.0)
+    comb_sent = comb_sent.mask(any_dna, -99.0)
+    comb_sent = comb_sent.where(out.isna(), np.nan)
+    return out, comb_sent
 
 
 def _classify_pworker_recruit(series: pd.Series) -> tuple[pd.Series, pd.Series, pd.Series]:
@@ -1012,7 +1145,8 @@ def compute_equipment_and_pollworker_metrics(
     s_epb = _col_sentinel(sub, "epb_use", sentinels, min_year=2024)
 
     reg_tot = col_nonneg(sub, "regist_tot").astype("float64")
-    in_person = _compute_in_person_turnout(sub, sentinels=sentinels)
+    turnout_tot = col_nonneg(sub, "turnout_tot").astype("float64")
+    in_person, s_in_person = _compute_in_person_turnout(sub, sentinels=sentinels)
     pw_tot = col_nonneg(sub, "pworker_tot").astype("float64")
     pw_new = _col_nonneg(sub, "pworker_new", min_year=2022)
     dre_use = (
@@ -1021,10 +1155,12 @@ def compute_equipment_and_pollworker_metrics(
         .where(lambda s: s.isin([0.0, 1.0]), np.nan)
     )
     epb_use = _col_nonneg(sub, "epb_use", min_year=2024).where(lambda s: s.isin([0.0, 1.0]), np.nan)
+    fb_turn = fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
+    fb_reg = fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
     dre_v = reg_tot.where(dre_use == 1.0, 0.0).where(dre_use.notna() & reg_tot.notna())
     epb_v = reg_tot.where(epb_use == 1.0, 0.0).where(epb_use.notna() & reg_tot.notna())
-    fb_turn = _fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
-    fb_reg = _fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
+    dre_w_num = fb_reg.where(dre_use == 1.0, 0.0).where(dre_use.notna() & fb_reg.notna())
+    epb_w_num = fb_reg.where(epb_use == 1.0, 0.0).where(epb_use.notna() & fb_reg.notna())
 
     state_df = _sum_by_group(
         sub,
@@ -1057,7 +1193,10 @@ def compute_equipment_and_pollworker_metrics(
             "_diff": is_diff.astype(np.int64),
             "pworker_recruit_responding_jurisdictions": is_info.astype(np.int64),
             "pworker_recruit_ambiguous_count": is_ambig.astype(np.int64),
-            "_w_tot": fb_reg.where(w_ok),
+            "_rt_tot": reg_tot,
+            "_rt_info": reg_tot.where(is_info),
+            "_tt_tot": turnout_tot,
+            "_tt_info": turnout_tot.where(is_info),
             "_w_info": fb_reg.where(w_ok & is_info),
             "_w_diff": fb_reg.where(w_ok & is_diff),
         },
@@ -1065,9 +1204,10 @@ def compute_equipment_and_pollworker_metrics(
     resp_share = safe_rate(
         rec_agg["pworker_recruit_responding_jurisdictions"], rec_agg["_n_jur"]
     ).astype("float64")
-    voter_resp_share = safe_rate(rec_agg["_w_info"].fillna(0.0), rec_agg["_w_tot"]).astype(
-        "float64"
-    )
+    cov_rt = safe_rate(rec_agg["_rt_info"].fillna(0.0), rec_agg["_rt_tot"]).astype("float64")
+    cov_tt = safe_rate(rec_agg["_tt_info"].fillna(0.0), rec_agg["_tt_tot"]).astype("float64")
+    vb_raw = pd.Series(np.fmin(cov_rt, cov_tt), index=rec_agg.index, dtype="float64")
+    voter_resp_share = vb_raw.where(vb_raw.notna(), resp_share)
     eff_resp = pd.Series(
         np.minimum(resp_share, voter_resp_share), index=rec_agg.index, dtype="float64"
     )
@@ -1085,7 +1225,18 @@ def compute_equipment_and_pollworker_metrics(
     )
     rec_agg["pworker_recruit_difficult_voter_share"] = raw_diff_voter_share.where(rec_ok, np.nan)
     state_df = state_df.merge(
-        rec_agg.drop(columns=["_diff", "_n_jur", "_w_tot", "_w_info", "_w_diff"]),
+        rec_agg.drop(
+            columns=[
+                "_diff",
+                "_n_jur",
+                "_rt_tot",
+                "_rt_info",
+                "_tt_tot",
+                "_tt_info",
+                "_w_info",
+                "_w_diff",
+            ]
+        ),
         on=gcols,
         how="left",
     )
@@ -1095,12 +1246,22 @@ def compute_equipment_and_pollworker_metrics(
             in_person,
             pw_tot,
             w=in_person,
-            sent=s_pw,
+            sent=s_in_person,
+            denom_sent=s_pw,
             fb=fb_turn,
         ),
-        _RateSpec("new_pollworker_share", pw_new, pw_tot, zd0=True, sent=s_new, fb=fb_turn),
-        _RateSpec("paperless_dre_voter_share", dre_v, reg_tot, sent=s_dre, fb=fb_reg),
-        _RateSpec("epb_voter_share", epb_v, reg_tot, sent=s_epb, fb=fb_reg),
+        _RateSpec(
+            "new_pollworker_share",
+            pw_new,
+            pw_tot,
+            zd0=True,
+            sent=s_new,
+            denom_sent=s_pw,
+            fb=fb_turn,
+            min_year=2022,
+        ),
+        _RateSpec("paperless_dre_voter_share", dre_w_num, fb_reg, sent=s_dre, fb=fb_reg),
+        _RateSpec("epb_voter_share", epb_w_num, fb_reg, sent=s_epb, fb=fb_reg, min_year=2024),
     )
     return _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
 
@@ -1263,13 +1424,13 @@ def build_all_modules(
     sentinels_path: Path | None = None,
     missingness_path: Path | None = None,
     policy_survey_path: Path | None = None,
-    manifest_path: Path | None = DEFAULT_MANIFEST_PATH,
+    manifest_path: Path | None = None,
     data_dir: Path = DATA_DIR,
     repo_root: Path | None = None,
     years: Sequence[int] = (2020, 2022, 2024),
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> dict[str, Path]:
-    """Run all 6 domain modules + 2 transparency scorecards, write 10 Parquets + build manifest."""
+    """Run all 6 domain modules + 2 transparency scorecards and write 10 module Parquets."""
     ts_path = Path(timeseries_path)
     if not ts_path.is_file():
         raise FileNotFoundError(f"Cleaned timeseries parquet not found: {ts_path}")
@@ -1285,9 +1446,7 @@ def build_all_modules(
         return pd.read_parquet(default_path) if default_path.is_file() else None
 
     ts = pd.read_parquet(ts_path)
-    sentinels = _load_optional(
-        sentinels_path, ts_path.with_name(f"{ts_path.stem}_sentinels.parquet"), "Sentinel ledger"
-    )
+    sentinels = resolve_sentinel_ledger(ts_path, sentinels_path)
     missingness = _load_optional(
         missingness_path,
         ts_path.with_name(f"{ts_path.stem}_missingness.parquet"),
@@ -1374,20 +1533,16 @@ def build_all_modules(
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Build all EAVS domain-module Parquets, transparency scorecards, and manifest."
+        description="Build all EAVS domain-module Parquets and transparency scorecards."
     )
     parser.add_argument("--input", type=Path, default=DEFAULT_TIMESERIES_PATH)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_MODULES_DIR)
     parser.add_argument("--sentinels", type=Path, default=None)
     parser.add_argument("--missingness", type=Path, default=None)
     parser.add_argument("--policy-survey", type=Path, default=None)
-    parser.add_argument("--manifest-out", type=Path, default=DEFAULT_MANIFEST_PATH)
-    parser.add_argument(
-        "--no-manifest",
-        action="store_true",
-        help="Skip writing build_manifest.json (e.g., when a caller refreshes the manifest later).",
-    )
-    parser.add_argument("--data-dir", type=Path, default=DATA_DIR)
+    # Transitional no-op flag retained until run_pipeline.py drops `--no-manifest`;
+    # eavs.provenance is the single owner of build_manifest.json.
+    parser.add_argument("--no-manifest", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--years", type=int, nargs="+", default=[2020, 2022, 2024])
     parser.add_argument("--min-coverage-share", type=float, default=MIN_COVERAGE_SHARE)
     args = parser.parse_args(argv)
@@ -1397,8 +1552,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         sentinels_path=args.sentinels,
         missingness_path=args.missingness,
         policy_survey_path=args.policy_survey,
-        manifest_path=None if args.no_manifest else args.manifest_out,
-        data_dir=args.data_dir,
+        manifest_path=None,
         years=args.years,
         min_coverage_share=args.min_coverage_share,
     )

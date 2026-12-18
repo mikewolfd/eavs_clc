@@ -13,6 +13,7 @@ from eavs.channel_rates import (
     MAIL_REASON_SPECS,
     REGISTRATION_CHANNEL_SPECS,
     build_channel_rates_table,
+    build_id_frame,
     build_mail_reasons_table,
     compute_prior_cycle_vbm_share,
     validate_channel_and_mail_tables,
@@ -834,3 +835,69 @@ def test_mail_reasons_reason_share_coverage_gate_and_anomaly_flag() -> None:
     assert eo24["Reason_Share_Coverage_Share"].isna().all()
     assert (~eo24["Meets_Reason_Share_Coverage_Threshold"]).all()
     assert (~eo24["Reason_Share_Anomaly_Flag"]).all()
+
+
+def test_mail_reasons_decouples_reason_share_from_missing_mail_ret_and_mixed_id_frame() -> None:
+    """R3-1 MINOR-4 & R3-3 Finding 3: retain Weber UT / Kanawha WV reason shares + mixed IDs."""
+    ts = pd.DataFrame(
+        [
+            # UT 2024 Weber County pattern: mail_ret is missing, mail_rej_tot=1015, late=147.
+            _base_row(
+                FIPSCode="4905700000",
+                county_fips="49057",
+                Jurisdiction_Name="WEBER COUNTY",
+                State_Full="UTAH",
+                State_Abbr="UT",
+                Year=2024,
+                regist_tot=150_000,
+                turnout_tot=110_000,
+                turnout_mail=None,
+                mail_ret=None,
+                mail_rej_tot=1_015,
+                mail_rej_late=147,
+            ),
+            # WV 2022 Kanawha County pattern: mail_ret is missing, mail_rej_tot=9, late=3.
+            _base_row(
+                FIPSCode="5403900000",
+                county_fips="54039",
+                Jurisdiction_Name="KANAWHA COUNTY",
+                State_Full="WEST VIRGINIA",
+                State_Abbr="WV",
+                Year=2022,
+                regist_tot=120_000,
+                turnout_tot=60_000,
+                turnout_mail=None,
+                mail_ret=None,
+                mail_rej_tot=9,
+                mail_rej_late=3,
+            ),
+        ]
+    )
+    ch = build_channel_rates_table(ts, years=(2022, 2024))
+    mr = build_mail_reasons_table(ts, years=(2022, 2024))
+    validate_channel_and_mail_tables(ch, mr, n_rows=len(ts))
+
+    late = mr[mr["Reason"] == "Late / Missed Deadline"].set_index("Jurisdiction_Name")
+    for jn, exp_num, exp_den in (("WEBER COUNTY", 147.0, 1_015.0), ("KANAWHA COUNTY", 3.0, 9.0)):
+        row = late.loc[jn]
+        assert pd.isna(row["Denominator"]) and pd.isna(row["Numerator"])
+        assert row["Reason_Share_Numerator"] == pytest.approx(exp_num)
+        assert row["Total_Mail_Rejected_Matched"] == pytest.approx(exp_den)
+        assert bool(row["Meets_Reason_Share_Coverage_Threshold"]) is True
+
+    # Mixed-type object IDs (int + str + None) convert safely via to_arrow_string.
+    mixed = pd.DataFrame(
+        {
+            "FIPSCode": [100100000, "4905700000", None],
+            "county_fips": [1001, "49057", None],
+            "Jurisdiction_Name": ["AUTAUGA", "WEBER", "TEST"],
+            "State_Full": ["ALABAMA", "UTAH", "UTAH"],
+            "State_Abbr": ["AL", "UT", "UT"],
+            "Year": [2024, 2024, 2024],
+        }
+    )
+    ids = build_id_frame(mixed)
+    assert ids["FIPSCode"].dtype == pd.ArrowDtype(pa.string())
+    assert ids["county_fips"].dtype == pd.ArrowDtype(pa.string())
+    assert ids["FIPSCode"].iloc[0] == "100100000"
+    assert pd.isna(ids["FIPSCode"].iloc[2])

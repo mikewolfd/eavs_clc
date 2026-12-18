@@ -2032,17 +2032,12 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     ).to_parquet(ps_path, index=False)
 
     out_dir = data_dir / "processed" / "modules"
-    manifest_out = data_dir / "processed" / "build_manifest.json"
     modules_main(
         [
             "--input",
             str(ts_path),
             "--out-dir",
             str(out_dir),
-            "--manifest-out",
-            str(manifest_out),
-            "--data-dir",
-            str(data_dir),
             "--years",
             "2024",
         ]
@@ -2063,6 +2058,8 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     assert {p.name for p in out_dir.glob("*.parquet")} == expected_parquets
     for p in out_dir.glob("*.parquet"):
         assert pq.ParquetFile(p).metadata.num_row_groups <= 1
+    # eavs.modules owns module Parquets only (build_manifest.json is owned by eavs.provenance).
+    assert not (data_dir / "processed" / "build_manifest.json").exists()
 
     # Policy Survey ERIC columns were auto-loaded and joined onto confirmation_notices_state!
     notices = pd.read_parquet(out_dir / "confirmation_notices_state.parquet")
@@ -2073,8 +2070,11 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     reasons = pd.read_parquet(out_dir / "confirmation_notice_reasons_state.parquet")
     assert len(reasons) == 12
 
-    # Build manifest catalogs ALL raw inputs and ALL cleaned/external/processed/enriched outputs
+    # eavs.provenance catalogs ALL raw inputs and ALL cleaned/external/processed/enriched outputs
     # without self-referencing build_manifest.json.
+    manifest_out = data_dir / "processed" / "build_manifest.json"
+    inps, outs = collect_manifest_files(data_dir, exclude_paths=(manifest_out,))
+    write_build_manifest(inputs=inps, outputs=outs, out_path=manifest_out, repo_root=tmp_path)
     manifest = json.loads(manifest_out.read_text(encoding="utf-8"))
     inp_names = {entry["name"] for entry in manifest["inputs"]}
     out_names = {entry["name"] for entry in manifest["outputs"]}
@@ -2089,33 +2089,23 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
         assert f"processed/modules/{fname}" in out_names
     assert "processed/build_manifest.json" not in out_names
 
-    # Direct collect_manifest_files check & fail-closed missing timeseries check.
-    inps, outs = collect_manifest_files(data_dir)
-    assert set(inps) == inp_names
-    assert set(outs) == out_names
+    # Direct fail-closed missing timeseries check & transitional --no-manifest no-op flag.
     with pytest.raises(FileNotFoundError, match="timeseries"):
         build_all_modules(timeseries_path=tmp_path / "missing.parquet", out_dir=out_dir)
 
-    # --no-manifest writes all 10 Parquets without creating build_manifest.json.
     no_man_dir = tmp_path / "no_manifest_modules"
-    no_man_path = tmp_path / "no_manifest_out.json"
     modules_main(
         [
             "--input",
             str(ts_path),
             "--out-dir",
             str(no_man_dir),
-            "--manifest-out",
-            str(no_man_path),
             "--no-manifest",
-            "--data-dir",
-            str(data_dir),
             "--years",
             "2024",
         ]
     )
     assert {p.name for p in no_man_dir.glob("*.parquet")} == expected_parquets
-    assert not no_man_path.exists()
 
 
 def test_in_person_turnout_cleaned_and_ledger_sentinel_end_to_end() -> None:
@@ -2274,7 +2264,8 @@ def test_pworker_recruit_voter_weighted_gate_and_urban_weighting() -> None:
 
     ca22 = ep.loc[("CA", 2022)]
     assert ca22["pworker_recruit_response_share"] == pytest.approx(0.80)
-    assert ca22["pworker_recruit_voter_response_share"] == pytest.approx(0.70)
+    # Dual voter response share takes min(cov_rt=0.70, cov_tt=400k/580k).
+    assert ca22["pworker_recruit_voter_response_share"] == pytest.approx(400_000.0 / 580_000.0)
     assert pd.isna(ca22["pworker_recruit_difficult_jurisdiction_share"])
     assert pd.isna(ca22["pworker_recruit_difficult_voter_share"])
 
@@ -2431,3 +2422,419 @@ def test_common_denominator_partitions_and_uocava_sum_exceeds_one() -> None:
     assert ar_anom.iloc[0]["total_value"] == pytest.approx(100.0)
     assert bool(u_sy.loc[("AR", 2020), "uocava_rate_exceeds_one_flag"]) is True
     assert bool(u_sy.loc[("AZ", 2022), "uocava_rate_exceeds_one_flag"]) is True
+
+
+def test_r3_uocava_sentinel_fallback_and_ca2020_joint_count_rejection_partition() -> None:
+    """R3-1 MAJOR-1 & MAJOR-3: 0 NaN sentinel shares in UOCAVA + CA 2020 joint count/rej subset."""
+    ts = pd.DataFrame(
+        [
+            # CA 2020: 2 complete counties (90% of voters) + 1 partial county missing rej_tot.
+            # Jointly complete subset keeps count_rate + rejection_rate <= 1.0 and flag=False!
+            _uocava_row(
+                "CALIFORNIA",
+                "CA",
+                2020,
+                "LOS ANGELES",
+                "0603700000",
+                regist_tot=5_000_000.0,
+                turnout_tot=4_000_000.0,
+                trans_tot=60_000.0,
+                retrn_tot=50_000.0,
+                count_tot=49_000.0,
+                rej_tot=990.0,
+            ),
+            _uocava_row(
+                "CALIFORNIA",
+                "CA",
+                2020,
+                "ORANGE",
+                "0605900000",
+                regist_tot=4_000_000.0,
+                turnout_tot=3_200_000.0,
+                trans_tot=40_000.0,
+                retrn_tot=30_000.0,
+                count_tot=29_400.0,
+                rej_tot=590.0,
+            ),
+            _uocava_row(
+                "CALIFORNIA",
+                "CA",
+                2020,
+                "PARTIAL COUNTY",
+                "0600100000",
+                regist_tot=500_000.0,
+                turnout_tot=400_000.0,
+                trans_tot=2_000.0,
+                retrn_tot=1_500.0,
+                count_tot=1_500.0,
+                rej_tot=-99.0,  # Without joint subset, count_rate uses 81.5k & rej_rate uses 80k!
+            ),
+            # IA 2024: all UOCAVA counts -99 -> voter-base fallback gives 1.0 -99 (no NaN!).
+            _uocava_row(
+                "IOWA",
+                "IA",
+                2024,
+                "POLK",
+                "1915300000",
+                regist_tot=300_000.0,
+                turnout_tot=220_000.0,
+                trans_tot=-99.0,
+                retrn_tot=-99.0,
+                count_tot=-99.0,
+                rej_tot=-99.0,
+                rej_late_tot=-99.0,
+                rej_sign_tot=-99.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-99.0,
+            ),
+            # AL 2024: retrn_tot=-99 while count_tot is reported -> denom_sent catches -99 = 1.0!
+            _uocava_row(
+                "ALABAMA",
+                "AL",
+                2024,
+                "AUTAUGA",
+                "0100100000",
+                regist_tot=40_000.0,
+                turnout_tot=28_000.0,
+                mail_trans_tot=2_000.0,
+                trans_tot=2_000.0,
+                retrn_tot=-99.0,
+                count_tot=1_500.0,
+                rej_tot=-99.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-99.0,
+            ),
+        ]
+    )
+    u_df, _ = compute_uocava_metrics(ts, years=(2020, 2024))
+    u_sy = u_df.set_index(["State_Abbr", "Year"])
+
+    # Zero NaN sentinel cells anywhere in uocava_state.
+    for col in u_df.columns:
+        if col.endswith("_not_available_share") or col.endswith("_not_applicable_share"):
+            assert u_df[col].notna().all(), f"Unexpected NaN in {col}"
+
+    ca20 = u_sy.loc[("CA", 2020)]
+    assert int(ca20["uocava_count_rate_reporting_jurisdictions"]) == 2
+    assert int(ca20["uocava_rejection_rate_reporting_jurisdictions"]) == 2
+    assert ca20["uocava_count_rate"] == pytest.approx(78_400.0 / 80_000.0)
+    assert ca20["uocava_rejection_rate"] == pytest.approx(1_580.0 / 80_000.0)
+    assert ca20["uocava_count_rate"] + ca20["uocava_rejection_rate"] <= 1.0
+    assert bool(ca20["uocava_rate_exceeds_one_flag"]) is False
+
+    ia24 = u_sy.loc[("IA", 2024)]
+    assert ia24["uocava_return_rate_not_available_share"] == pytest.approx(1.0)
+    assert ia24["fpca_rejection_rate_not_available_share"] == pytest.approx(1.0)
+
+    al24 = u_sy.loc[("AL", 2024)]
+    assert al24["uocava_count_rate_not_available_share"] == pytest.approx(1.0)
+    assert al24["uocava_rejection_rate_not_available_share"] == pytest.approx(1.0)
+
+
+def test_r3_confirmation_notices_oh2024_joint_subset_flag_and_minus66_guards() -> None:
+    """R3-1 MAJOR-2 & MAJOR-3: OH 2024 joint subset, overflow flag, and -66 pre-2024 masking."""
+    ts = pd.DataFrame(
+        [
+            # OH 2024 pattern: County A complete (90% weight, sum=0.90); County B missing update
+            # (10% weight, unret=100%) -> without joint subset, unret+udel+nochg+upd > 1.0!
+            {
+                "State_Full": "OHIO",
+                "State_Abbr": "OH",
+                "Year": 2024,
+                "regist_tot": 900_000.0,
+                "turnout_tot": 600_000.0,
+                "confnotc_tot": 90_000.0,
+                "confnotc_unret": 45_000.0,
+                "confnotc_udeliv": 18_000.0,
+                "confnotc_nochange": 9_000.0,
+                "confnotc_update": 9_000.0,
+            },
+            {
+                "State_Full": "OHIO",
+                "State_Abbr": "OH",
+                "Year": 2024,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 65_000.0,
+                "confnotc_tot": 10_000.0,
+                "confnotc_unret": 10_000.0,
+                "confnotc_udeliv": 0.0,
+                "confnotc_nochange": 0.0,
+                "confnotc_update": -99.0,
+            },
+            # Genuine upstream overflow within a complete county -> non-destructive flag=True!
+            {
+                "State_Full": "TEXAS",
+                "State_Abbr": "TX",
+                "Year": 2024,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "confnotc_tot": 1_000.0,
+                "confnotc_unret": 600.0,
+                "confnotc_udeliv": 300.0,
+                "confnotc_nochange": 150.0,
+                "confnotc_update": 50.0,  # sum = 1.10 > 1.0!
+            },
+            # Pre-2024 (-66) cycle for confnotc_update_share -> coverage & sentinels strictly NaN!
+            {
+                "State_Full": "OHIO",
+                "State_Abbr": "OH",
+                "Year": 2022,
+                "regist_tot": 900_000.0,
+                "turnout_tot": 500_000.0,
+                "confnotc_tot": 50_000.0,
+                "confnotc_unret": 30_000.0,
+                "confnotc_udeliv": 10_000.0,
+                "confnotc_nochange": 5_000.0,
+                "confnotc_update": 2_000.0,  # Synthetic noise in 2022 MUST be masked (-66)!
+            },
+        ]
+    )
+    notices, _ = compute_confirmation_notice_metrics(ts, years=(2022, 2024))
+    by_sy = notices.set_index(["State_Abbr", "Year"])
+
+    oh24 = by_sy.loc[("OH", 2024)]
+    assert int(oh24["confnotc_unreturned_share_reporting_jurisdictions"]) == 1
+    assert int(oh24["confnotc_update_share_reporting_jurisdictions"]) == 1
+    assert oh24["confnotc_unreturned_share"] == pytest.approx(0.50)
+    assert oh24["confnotc_undeliverable_share"] == pytest.approx(0.20)
+    assert oh24["confnotc_nochange_share"] == pytest.approx(0.10)
+    assert oh24["confnotc_update_share"] == pytest.approx(0.10)
+    assert bool(oh24["confnotc_share_sum_exceeds_one_flag"]) is False
+
+    tx24 = by_sy.loc[("TX", 2024)]
+    assert bool(tx24["confnotc_share_sum_exceeds_one_flag"]) is True
+    assert tx24["confnotc_unreturned_share"] == pytest.approx(0.60)
+
+    oh22 = by_sy.loc[("OH", 2022)]
+    assert oh22["confnotc_unreturned_share"] == pytest.approx(0.60)
+    assert bool(oh22["confnotc_share_sum_exceeds_one_flag"]) is False
+    for suf in (
+        "",
+        "_coverage_share",
+        "_metric_coverage_share",
+        "_voter_base_coverage_share",
+        "_not_available_share",
+        "_not_applicable_share",
+    ):
+        assert pd.isna(oh22[f"confnotc_update_share{suf}"])
+    assert int(oh22["confnotc_update_share_reporting_jurisdictions"]) == 0
+
+
+def test_r3_equipment_inperson_sentinels_ut2022_dual_recruit_gate_and_nd_dre_epb() -> None:
+    """R3-1 MAJOR-1/MAJOR-2/MINOR-3 & R3-3 Finding 1 in equipment/pollworker & dropbox modules."""
+    ts = pd.DataFrame(
+        [
+            # UT 2022 pattern: 9 small responding counties (regist_tot=100, turnout_tot=100) +
+            # 1 huge non-responding county with regist_tot=NA & turnout_tot=125_335!
+            # Dual cov_tt = 900 / 126_235 < 0.80 MUST suppress BOTH difficulty shares!
+            *[
+                {
+                    "State_Full": "UTAH",
+                    "State_Abbr": "UT",
+                    "Year": 2022,
+                    "regist_tot": 100.0,
+                    "turnout_tot": 100.0,
+                    "pworker_recruit": "Very difficult",
+                }
+                for _ in range(9)
+            ],
+            {
+                "State_Full": "UTAH",
+                "State_Abbr": "UT",
+                "Year": 2022,
+                "regist_tot": np.nan,
+                "turnout_tot": 125_335.0,
+                "pworker_recruit": "Not enough information to answer",
+            },
+            # CT 2024: turnout_ed=-99, turnout_ev reported, pworker_tot reported -> -99 share = 1.0!
+            {
+                "State_Full": "CONNECTICUT",
+                "State_Abbr": "CT",
+                "Year": 2024,
+                "regist_tot": 200_000.0,
+                "turnout_tot": 150_000.0,
+                "turnout_ed": -99.0,
+                "turnout_ev": 60_000.0,
+                "pworker_tot": 1_000.0,
+                "pworker_new": 200.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+            # MT 2024: both turnout_ed & turnout_ev = -99, pworker_tot reported -> -99 share = 1.0!
+            {
+                "State_Full": "MONTANA",
+                "State_Abbr": "MT",
+                "Year": 2024,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 80_000.0,
+                "turnout_ed": -99.0,
+                "turnout_ev": -99.0,
+                "pworker_tot": 500.0,
+            },
+            # PA 2022: valid turnout_ed + -88 turnout_ev + -99 pworker_tot -> -99 (NOT -88)!
+            {
+                "State_Full": "PENNSYLVANIA",
+                "State_Abbr": "PA",
+                "Year": 2022,
+                "regist_tot": 100_000.0,
+                "turnout_tot": 80_000.0,
+                "turnout_ed": 50_000.0,
+                "turnout_ev": -88.0,
+                "pworker_tot": -99.0,
+            },
+            # ND 2020 & 2024: regist_tot=-88, turnout_tot>0 -> publishes voter-weighted DRE & EPB!
+            # Also 2020 new_pollworker_share & 2020 epb_voter_share strictly NaN (-66)!
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2020,
+                "regist_tot": -88.0,
+                "turnout_tot": 360_000.0,
+                "turnout_ed": 100_000.0,
+                "turnout_ev": 100_000.0,
+                "pworker_tot": 2_000.0,
+                "pworker_new": 500.0,  # -66 in 2020
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,  # -66 in 2020
+            },
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 300_000.0,
+                "turnout_ed": 100_000.0,
+                "turnout_ev": 100_000.0,
+                "pworker_tot": 2_000.0,
+                "pworker_new": 400.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+                "dropbox_tot": 30.0,
+                "mail_ret": 100_000.0,
+                "mail_ret_dropbox_tot": 20_000.0,
+            },
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 100_000.0,
+                "turnout_ed": 40_000.0,
+                "turnout_ev": 30_000.0,
+                "pworker_tot": 500.0,
+                "pworker_new": 100.0,
+                "drenovvpat_use": 1.0,
+                "epb_use": 0.0,
+                "dropbox_tot": 10.0,
+                "mail_ret": 25_000.0,
+                "mail_ret_dropbox_tot": 5_000.0,
+            },
+        ]
+    )
+
+    ep = compute_equipment_and_pollworker_metrics(ts, years=(2020, 2022, 2024)).set_index(
+        ["State_Abbr", "Year"]
+    )
+
+    ut22 = ep.loc[("UT", 2022)]
+    assert ut22["pworker_recruit_response_share"] == pytest.approx(0.90)
+    assert ut22["pworker_recruit_voter_response_share"] == pytest.approx(900.0 / 126_235.0)
+    assert pd.isna(ut22["pworker_recruit_difficult_jurisdiction_share"])
+    assert pd.isna(ut22["pworker_recruit_difficult_voter_share"])
+
+    for st in ("CT", "MT"):
+        row = ep.loc[(st, 2024)]
+        assert pd.isna(row["in_person_voters_per_pollworker"])
+        assert row["in_person_voters_per_pollworker_not_available_share"] == pytest.approx(1.0)
+        assert row["in_person_voters_per_pollworker_not_applicable_share"] == pytest.approx(0.0)
+
+    pa22 = ep.loc[("PA", 2022)]
+    assert pa22["in_person_voters_per_pollworker_not_available_share"] == pytest.approx(1.0)
+    assert pa22["in_person_voters_per_pollworker_not_applicable_share"] == pytest.approx(0.0)
+
+    # ND 2024: turnout-weighted DRE (100k/400k=0.25) & EPB (300k/400k=0.75) publish cleanly!
+    nd24 = ep.loc[("ND", 2024)]
+    assert nd24["paperless_dre_voter_share"] == pytest.approx(0.25)
+    assert nd24["epb_voter_share"] == pytest.approx(0.75)
+    assert pd.isna(nd24["paperless_dre_registered_voters"])
+    assert pd.isna(nd24["epb_registered_voters"])
+
+    # ND 2020: -66 guards keep new_pollworker_share and epb_voter_share completely NaN!
+    nd20 = ep.loc[("ND", 2020)]
+    for base in ("new_pollworker_share", "epb_voter_share"):
+        for suf in (
+            "",
+            "_coverage_share",
+            "_metric_coverage_share",
+            "_voter_base_coverage_share",
+            "_not_available_share",
+            "_not_applicable_share",
+        ):
+            assert pd.isna(nd20[f"{base}{suf}"])
+        assert int(nd20[f"{base}_reporting_jurisdictions"]) == 0
+
+    # ND 2024 dropbox_state: dropboxes_per_100k_registered gets not_applicable_share == 1.0!
+    db = compute_dropbox_metrics(ts, years=(2024,)).set_index(["State_Abbr", "Year"])
+    assert pd.isna(db.loc[("ND", 2024), "dropboxes_per_100k_registered"])
+    assert db.loc[("ND", 2024), "dropboxes_per_100k_registered_not_applicable_share"] == (
+        pytest.approx(1.0)
+    )
+
+
+def test_r3_mail_curing_2022_and_sdr_2018_minus66_guards_never_leak_false_not_available() -> None:
+    """R3-1 MAJOR-2: 2022 mail_curing (mail_cure_tot=-66) and 2018 sdr_noed (-66) emit NaN."""
+    ts = pd.DataFrame(
+        [
+            {
+                "State_Full": "NEW YORK",
+                "State_Abbr": "NY",
+                "Year": 2022,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 300_000.0,
+                "mail_ret": 50_000.0,
+                "turnout_mail": 49_000.0,
+                "mail_cure_tot": -66.0,
+                "mail_cure_count": -99.0,  # Active -99 in 2022 must NOT leak into 2024-only rates!
+                "mail_cure_rej": -66.0,
+            },
+            {
+                "State_Full": "WISCONSIN",
+                "State_Abbr": "WI",
+                "Year": 2018,
+                "regist_tot": 500_000.0,
+                "turnout_tot": 350_000.0,
+                "sdr_tot": 10_000.0,
+                "sdr_ed": 10_000.0,
+                "sdr_noed": -66.0,
+            },
+        ]
+    )
+    mc = compute_mail_curing_metrics(ts, years=(2022,)).set_index(["State_Abbr", "Year"])
+    ny22 = mc.loc[("NY", 2022)]
+    for base in ("mail_cure_success_rate", "mail_cure_rejection_rate"):
+        for suf in (
+            "",
+            "_coverage_share",
+            "_metric_coverage_share",
+            "_voter_base_coverage_share",
+            "_not_available_share",
+            "_not_applicable_share",
+        ):
+            assert pd.isna(ny22[f"{base}{suf}"])
+        assert int(ny22[f"{base}_reporting_jurisdictions"]) == 0
+    # Active 2022 metric cured_share_of_returned_mail DOES report -99 = 1.0!
+    assert ny22["cured_share_of_returned_mail_not_available_share"] == pytest.approx(1.0)
+
+    sdr = compute_sdr_metrics(ts, years=(2018,)).set_index(["State_Abbr", "Year"])
+    wi18 = sdr.loc[("WI", 2018)]
+    for suf in (
+        "",
+        "_coverage_share",
+        "_metric_coverage_share",
+        "_voter_base_coverage_share",
+        "_not_available_share",
+        "_not_applicable_share",
+    ):
+        assert pd.isna(wi18[f"sdr_non_election_day_share{suf}"])
+    assert int(wi18["sdr_non_election_day_share_reporting_jurisdictions"]) == 0
+    assert wi18["sdr_election_day_share"] == pytest.approx(1.0)

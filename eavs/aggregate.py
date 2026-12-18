@@ -3,7 +3,6 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
-import sys
 
 from loguru import logger
 import numpy as np
@@ -97,6 +96,124 @@ def load_sentinel_ledger(path: Path | None = None) -> pd.DataFrame:
     if not target.exists():
         return pd.DataFrame()
     return pd.read_parquet(target)
+
+
+def resolve_sentinel_ledger(
+    ts_path: Path,
+    sentinels_path: Path | None = None,
+) -> pd.DataFrame:
+    """Resolve a sentinel ledger for `ts_path` without falling back to global `SENTINELS_PATH`.
+
+    When `sentinels_path` is explicitly provided, fails closed with `FileNotFoundError` if missing.
+    Otherwise checks ONLY the sibling `<ts_path.stem>_sentinels.parquet`, returning an empty
+    DataFrame when absent so custom timeseries paths never leak a stale global sentinel ledger.
+    """
+    if sentinels_path is not None:
+        target = Path(sentinels_path)
+        if not target.is_file():
+            raise FileNotFoundError(f"Sentinel ledger parquet not found: {target}")
+        return load_sentinel_ledger(target)
+    sibling = Path(ts_path).with_name(f"{Path(ts_path).stem}_sentinels.parquet")
+    if sibling.is_file():
+        return load_sentinel_ledger(sibling)
+    return pd.DataFrame()
+
+
+def fallback_weight(
+    df: pd.DataFrame,
+    group_cols: Sequence[str],
+    candidates: Sequence[str],
+) -> pd.Series:
+    """Pick per-group positive row weight from `candidates`, falling back to `1.0`."""
+    weight = pd.Series(np.nan, index=df.index, dtype="float64")
+    assigned = pd.Series(False, index=df.index, dtype="bool")
+    gkeys = [df[c] for c in group_cols]
+    for col in candidates:
+        if col not in df.columns:
+            continue
+        cand = col_nonneg(df, col).astype("float64")
+        grp_pos = cand.groupby(gkeys, dropna=False).transform("sum", min_count=1)
+        use = (~assigned) & grp_pos.notna() & (grp_pos > 0)
+        if use.any():
+            weight = weight.where(~use, cand)
+            assigned |= use
+    return weight.where(assigned, 1.0)
+
+
+def combine_rate_sentinels(
+    numer_sentinel: pd.Series | None,
+    denom_sentinel: pd.Series | None,
+) -> pd.Series | None:
+    """Combine numerator and denominator EAC sentinel codes for ratio missingness accounting.
+
+    Prioritizes `-88` (Does Not Apply) whenever `denom_sentinel == -88`, keeps `numer_sentinel`
+    where present (preferring `-99` from `denom_sentinel` over child `-77` valid skips), and
+    fills remaining gaps from `denom_sentinel`.
+    """
+    if numer_sentinel is None and denom_sentinel is None:
+        return None
+    if denom_sentinel is None:
+        assert numer_sentinel is not None
+        arr = pd.to_numeric(numer_sentinel, errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        return pd.Series(arr, index=numer_sentinel.index, dtype="float64")
+    if numer_sentinel is None:
+        arr = pd.to_numeric(denom_sentinel, errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        return pd.Series(arr, index=denom_sentinel.index, dtype="float64")
+
+    n_arr = pd.to_numeric(numer_sentinel, errors="coerce").to_numpy(
+        dtype="float64", na_value=np.nan
+    )
+    d_arr = pd.to_numeric(denom_sentinel, errors="coerce").to_numpy(
+        dtype="float64", na_value=np.nan
+    )
+    n_s = pd.Series(n_arr, index=numer_sentinel.index, dtype="float64")
+    d_s = pd.Series(d_arr, index=denom_sentinel.index, dtype="float64").reindex(n_s.index)
+    out = n_s.fillna(d_s)
+    # If the child numerator was skipped (-77) while the denominator itself is -99 (DNA),
+    # attribute missingness to -99 rather than a valid skip.
+    out = out.mask(((n_s == -77.0) & (d_s == -99.0)).fillna(False), -99.0)
+    # Legal denominator inapplicability (-88) makes the entire ratio inapplicable.
+    out = out.mask((d_s == -88.0).fillna(False), -88.0)
+    return out.astype("float64")
+
+
+def weighted_sentinel_shares(
+    df: pd.DataFrame,
+    group_cols: Sequence[str],
+    sentinel: pd.Series,
+    weight: pd.Series,
+) -> pd.DataFrame:
+    """Compute group-level weighted shares of `-99` (not available) and `-88` (not applicable)."""
+    gcols = list(group_cols)
+    sent_num = pd.Series(
+        pd.to_numeric(sentinel, errors="coerce").to_numpy(dtype="float64", na_value=np.nan),
+        index=df.index,
+        dtype="float64",
+    )
+    w = pd.Series(
+        pd.to_numeric(weight, errors="coerce").to_numpy(dtype="float64", na_value=np.nan),
+        index=df.index,
+        dtype="float64",
+    )
+    w_ok = w.notna() & (w >= 0)
+    agg = (
+        df[gcols]
+        .assign(
+            _w_tot=w.where(w_ok),
+            _w_99=w.where(w_ok & (sent_num == -99.0)),
+            _w_88=w.where(w_ok & (sent_num == -88.0)),
+        )
+        .groupby(gcols, as_index=False)[["_w_tot", "_w_99", "_w_88"]]
+        .sum(min_count=1)
+    )
+    return agg[gcols].assign(
+        not_available_share=safe_rate(agg["_w_99"].fillna(0.0), agg["_w_tot"]).astype("float64"),
+        not_applicable_share=safe_rate(agg["_w_88"].fillna(0.0), agg["_w_tot"]).astype("float64"),
+    )
 
 
 def load_cvap(path: Path | None = None) -> pd.DataFrame:
@@ -402,55 +519,121 @@ def compute_matched_coverage(
     )
 
 
-def _matched_state_rate(
+def build_matched_state_rate(
     ts: pd.DataFrame,
+    group_cols: Sequence[str],
+    name: str,
     numer: pd.Series,
     denom: pd.Series,
-    rate_name: str,
-    min_coverage_share: float,
     *,
     coverage_weight: pd.Series | None = None,
-    zero_denom_kind: str | None = None,
+    zero_denom_kind: str | None = "none",
+    verified_zero_denom: pd.Series | None = None,
     numer_sentinel: pd.Series | None = None,
+    denom_sentinel: pd.Series | None = None,
+    fallback_sentinel_weight: pd.Series | None = None,
+    min_coverage_share: float = MIN_COVERAGE_SHARE,
+    scale: float = 1.0,
+    min_year: int | None = None,
+    max_year: int | None = None,
 ) -> pd.DataFrame:
-    """Compute a state rate strictly over matched jurisdictions under dual-coverage gating."""
+    """Compute a dual-coverage-gated matched state-year rate with sentinel fallback & -66 guard.
+
+    - Combines numerator and denominator sentinels via `combine_rate_sentinels`.
+    - Defaults `fallback_sentinel_weight` to voter-base `fallback_weight(ts, group_cols,
+      ("regist_tot", "turnout_tot"))` when metric weight sums to 0/NA (all-`-88`/all-`-99` states).
+    - Enforces `-66` active-cycle windows (`min_year`/`max_year`) cleanly before verified-zero
+      accounting and after grouping so inactive cycles emit `NaN` for rate, coverage, and sentinel
+      shares with `reporting_jurisdictions = 0`.
+    """
+    gcols = list(group_cols)
+    has_cycle_guard = (min_year is not None or max_year is not None) and ("Year" in ts.columns)
+    active_row = pd.Series(True, index=ts.index, dtype="bool")
+    if has_cycle_guard:
+        yr_row = pd.to_numeric(ts["Year"], errors="coerce")
+        if min_year is not None:
+            active_row &= (yr_row >= min_year).fillna(False).to_numpy(dtype=bool)
+        if max_year is not None:
+            active_row &= (yr_row <= max_year).fillna(False).to_numpy(dtype=bool)
+
+    eff_numer = numer.where(active_row, np.nan) if has_cycle_guard else numer
+    eff_denom = denom.where(active_row, np.nan) if has_cycle_guard else denom
+    eff_cov_w = (
+        None
+        if coverage_weight is None
+        else (coverage_weight.where(active_row, np.nan) if has_cycle_guard else coverage_weight)
+    )
+    zd_kind = None if zero_denom_kind in (None, "none") else zero_denom_kind
+    if verified_zero_denom is not None:
+        eff_vzd: pd.Series | None = (
+            verified_zero_denom.reindex(ts.index).fillna(False).astype("bool") & active_row
+            if has_cycle_guard
+            else verified_zero_denom
+        )
+    elif has_cycle_guard and zd_kind is not None:
+        eff_vzd = verified_zero_denom_mask(ts, zd_kind, eff_denom, eff_numer) & active_row
+    else:
+        eff_vzd = None
+
+    combined_sent = combine_rate_sentinels(numer_sentinel, denom_sentinel)
+    if combined_sent is not None and has_cycle_guard:
+        combined_sent = combined_sent.where(active_row, np.nan)
+
     mc = compute_matched_coverage(
         ts,
-        numer,
-        denom,
-        group_cols=_GROUP_COLS,
-        coverage_weight=coverage_weight,
-        zero_denom_kind=zero_denom_kind,
-        numer_sentinel=numer_sentinel,
+        eff_numer,
+        eff_denom,
+        group_cols=gcols,
+        coverage_weight=eff_cov_w,
+        zero_denom_kind=None if eff_vzd is not None else zd_kind,
+        verified_zero_denom=eff_vzd,
+        numer_sentinel=combined_sent,
         min_coverage_share=min_coverage_share,
     )
     agg = mc.group
-    rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64")
+    rate = safe_rate(agg["mat_n"], agg["mat_d"]).astype("float64") * scale
     suppressed = ~agg["meets_coverage_threshold"]
-    if (rate.notna() & suppressed).any():
+
+    inactive_grp = pd.Series(False, index=agg.index, dtype="bool")
+    if has_cycle_guard and "Year" in agg.columns:
+        yr_grp = pd.to_numeric(agg["Year"], errors="coerce")
+        if min_year is not None:
+            inactive_grp |= (yr_grp < min_year).fillna(False).to_numpy(dtype=bool)
+        if max_year is not None:
+            inactive_grp |= (yr_grp > max_year).fillna(False).to_numpy(dtype=bool)
+
+    active_suppressed = rate.notna() & suppressed & (~inactive_grp)
+    if active_suppressed.any():
         logger.warning(
-            f"Suppressed {int((rate.notna() & suppressed).sum())} row(s) for "
-            f"'{rate_name}' (coverage < {min_coverage_share:.0%})"
+            f"Suppressed {int(active_suppressed.sum())} row(s) for "
+            f"'{name}' (coverage < {min_coverage_share:.0%})"
         )
-    out = pd.DataFrame(
-        {
-            "State_Full": agg["State_Full"],
-            "State_Abbr": agg["State_Abbr"],
-            "Year": agg["Year"],
-            rate_name: rate.where(~suppressed, np.nan),
-            f"{rate_name}_coverage_share": agg["coverage_share"],
-            f"{rate_name}_metric_coverage_share": agg["metric_coverage_share"],
-            f"{rate_name}_voter_base_coverage_share": agg["voter_base_coverage_share"],
-            f"{rate_name}_reporting_jurisdictions": agg["n_ok"],
-        }
+
+    out = agg[gcols].copy()
+    out[name] = rate.where((~suppressed) & (~inactive_grp), np.nan)
+    out[f"{name}_coverage_share"] = agg["coverage_share"].where(~inactive_grp, np.nan)
+    out[f"{name}_metric_coverage_share"] = agg["metric_coverage_share"].where(~inactive_grp, np.nan)
+    out[f"{name}_voter_base_coverage_share"] = agg["voter_base_coverage_share"].where(
+        ~inactive_grp, np.nan
     )
-    if numer_sentinel is not None:
-        out[f"{rate_name}_not_available_share"] = safe_rate(
-            agg["w_99"].fillna(0.0), agg["tot_w"]
-        ).astype("float64")
-        out[f"{rate_name}_not_applicable_share"] = safe_rate(
-            agg["w_88"].fillna(0.0), agg["tot_w"]
-        ).astype("float64")
+    out[f"{name}_reporting_jurisdictions"] = agg["n_ok"].where(~inactive_grp, 0).astype(np.int64)
+    if combined_sent is not None:
+        s99 = safe_rate(agg["w_99"].fillna(0.0), agg["tot_w"]).astype("float64")
+        s88 = safe_rate(agg["w_88"].fillna(0.0), agg["tot_w"]).astype("float64")
+        fb_w = (
+            fallback_weight(ts, gcols, ("regist_tot", "turnout_tot"))
+            if fallback_sentinel_weight is None
+            else fallback_sentinel_weight
+        )
+        fb = out[gcols].merge(
+            weighted_sentinel_shares(ts, gcols, combined_sent.mask(mc.both_ok, np.nan), fb_w),
+            on=gcols,
+            how="left",
+        )
+        s99 = s99.where(s99.notna(), fb["not_available_share"].to_numpy(dtype="float64"))
+        s88 = s88.where(s88.notna(), fb["not_applicable_share"].to_numpy(dtype="float64"))
+        out[f"{name}_not_available_share"] = s99.where(~inactive_grp, np.nan)
+        out[f"{name}_not_applicable_share"] = s88.where(~inactive_grp, np.nan)
     return out
 
 
@@ -618,7 +801,7 @@ def aggregate_state_rates(
     if ts is None:
         ts = load_timeseries()
         if sentinels is None:
-            sentinels = load_sentinel_ledger()
+            sentinels = resolve_sentinel_ledger(TIMESERIES_PATH)
         if cvap is None:
             cvap = load_cvap()
     else:
@@ -634,11 +817,21 @@ def aggregate_state_rates(
         return pd.DataFrame()
 
     # Preserve any raw sentinel codes on uncleaned inputs before defensive masking.
-    raw_cols = {
-        c: ts[c].copy()
-        for c in ("turnout_tot", "reg_rej", "remov_tot", "mail_rej_tot", "prov_rej")
-        if c in ts.columns
-    }
+    sent_cols = (
+        "turnout_tot",
+        "regist_tot",
+        "regist_actv",
+        "reg_tot",
+        "reg_valid",
+        "reg_updt",
+        "reg_rej",
+        "remov_tot",
+        "mail_ret",
+        "mail_rej_tot",
+        "prov_tot",
+        "prov_rej",
+    )
+    raw_cols = {c: ts[c].copy() for c in sent_cols if c in ts.columns}
     present = [c for c in SUM_COLS if c in ts.columns]
     for col in present:
         ts[col] = pd.to_numeric(ts[col], errors="coerce")
@@ -692,7 +885,7 @@ def aggregate_state_rates(
 
     sent_by_col = {
         c: sentinel_series_for_column(ts, c, raw_cols.get(c), sentinels)
-        for c in ("turnout_tot", "reg_rej", "remov_tot", "mail_rej_tot", "prov_rej")
+        for c in sent_cols
         if c in ts.columns
     }
     reg_rej_eff = (
@@ -701,9 +894,18 @@ def aggregate_state_rates(
         else None
     )
 
-    # (rate_name, numer, denom, coverage_weight, zero_denom_kind, numer_sentinel)
+    # (rate_name, numer, denom, cov_weight, zero_denom_kind, numer_sent, denom_sent, min_year)
     rate_specs: list[
-        tuple[str, pd.Series, pd.Series, pd.Series | None, str | None, pd.Series | None]
+        tuple[
+            str,
+            pd.Series,
+            pd.Series,
+            pd.Series | None,
+            str | None,
+            pd.Series | None,
+            pd.Series | None,
+            int | None,
+        ]
     ] = []
     if {"turnout_tot", "regist_tot"}.issubset(ts.columns):
         rate_specs.append(
@@ -714,15 +916,35 @@ def aggregate_state_rates(
                 None,
                 None,
                 sent_by_col["turnout_tot"],
+                sent_by_col["regist_tot"],
+                None,
             )
         )
     if reg_rej_eff is not None and "reg_tot" in ts.columns:
         rate_specs.append(
-            ("reg_rejection_rate", reg_rej_eff, ts["reg_tot"], None, "reg", sent_by_col["reg_rej"])
+            (
+                "reg_rejection_rate",
+                reg_rej_eff,
+                ts["reg_tot"],
+                None,
+                "reg",
+                sent_by_col["reg_rej"],
+                sent_by_col["reg_tot"],
+                None,
+            )
         )
     if {"remov_tot", "regist_tot"}.issubset(ts.columns):
         rate_specs.append(
-            ("purge_rate", ts["remov_tot"], ts["regist_tot"], None, None, sent_by_col["remov_tot"])
+            (
+                "purge_rate",
+                ts["remov_tot"],
+                ts["regist_tot"],
+                None,
+                None,
+                sent_by_col["remov_tot"],
+                sent_by_col["regist_tot"],
+                None,
+            )
         )
     if {"mail_rej_tot", "mail_ret"}.issubset(ts.columns):
         rate_specs.append(
@@ -733,6 +955,8 @@ def aggregate_state_rates(
                 None,
                 "mail",
                 sent_by_col["mail_rej_tot"],
+                sent_by_col["mail_ret"],
+                None,
             )
         )
 
@@ -747,6 +971,8 @@ def aggregate_state_rates(
                 ts["reg_tot"],
                 "reg",
                 sent_by_col["reg_rej"],
+                combine_rate_sentinels(sent_by_col["reg_valid"], sent_by_col["reg_tot"]),
+                None,
             )
         )
 
@@ -760,6 +986,8 @@ def aggregate_state_rates(
                 ts["reg_tot"],
                 "reg",
                 sent_by_col["reg_rej"],
+                combine_rate_sentinels(sent_by_col["reg_updt"], sent_by_col["reg_tot"]),
+                2024,
             )
         )
 
@@ -775,31 +1003,40 @@ def aggregate_state_rates(
                 compute_provisional_weight(ts, prov_denom),
                 "prov",
                 sent_by_col["prov_rej"],
+                sent_by_col.get("prov_tot"),
+                None,
             )
         )
 
-    for name, numer, denom, cov_weight, zd_kind, n_sent in rate_specs:
-        rate_df = _matched_state_rate(
+    for name, numer, denom, cov_weight, zd_kind, n_sent, d_sent, min_yr in rate_specs:
+        rate_df = build_matched_state_rate(
             ts,
+            _GROUP_COLS,
+            name,
             numer,
             denom,
-            name,
-            min_coverage_share,
             coverage_weight=cov_weight,
             zero_denom_kind=zd_kind,
             numer_sentinel=n_sent,
+            denom_sentinel=d_sent,
+            min_coverage_share=min_coverage_share,
+            min_year=min_yr,
         )
         merged = merged.merge(rate_df, on=_GROUP_COLS, how="left")
 
     if {"turnout_tot", "regist_tot", "regist_actv"}.issubset(merged.columns):
-        actv_df = _matched_state_rate(
+        actv_df = build_matched_state_rate(
             ts,
+            _GROUP_COLS,
+            "turnout_rate_regist_actv",
             ts["turnout_tot"],
             ts["regist_actv"],
-            "turnout_rate_regist_actv",
-            min_coverage_share,
             coverage_weight=ts["regist_tot"],
             numer_sentinel=sent_by_col["turnout_tot"],
+            denom_sentinel=combine_rate_sentinels(
+                sent_by_col["regist_actv"], sent_by_col["regist_tot"]
+            ),
+            min_coverage_share=min_coverage_share,
         )
         merged = merged.merge(actv_df, on=_GROUP_COLS, how="left")
         _fallback = (
@@ -857,10 +1094,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--sentinels-path",
         type=Path,
         default=None,
-        help=(
-            "Optional sentinel ledger Parquet path "
-            f"(default: sibling *_sentinels.parquet or {SENTINELS_PATH})."
-        ),
+        help="Optional sentinel ledger Parquet path (default: sibling *_sentinels.parquet).",
     )
     parser.add_argument(
         "--out-path",
@@ -868,24 +1102,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help=f"Output state rates Parquet path (default: {OUTPUT_PATH}).",
     )
-    # Default to empty args when invoked directly from Python (e.g. run_pipeline.py or tests)
-    # so caller CLI flags never leak into aggregate; __main__ forwards sys.argv[1:].
-    args = parser.parse_args([] if argv is None else list(argv))
+    args = parser.parse_args(argv)
 
     logger.info("Starting state-level aggregation")
-    ts = load_timeseries(args.timeseries_path)
-    if args.sentinels_path is not None:
-        s_path = Path(args.sentinels_path)
-        if not s_path.is_file():
-            raise FileNotFoundError(f"Sentinel ledger parquet not found: {s_path}")
-        sentinels = pd.read_parquet(s_path)
-    elif args.timeseries_path is not None:
-        sibling = Path(args.timeseries_path).with_name(
-            f"{Path(args.timeseries_path).stem}_sentinels.parquet"
-        )
-        sentinels = load_sentinel_ledger(sibling if sibling.exists() else SENTINELS_PATH)
-    else:
-        sentinels = load_sentinel_ledger(SENTINELS_PATH)
+    ts_path = TIMESERIES_PATH if args.timeseries_path is None else Path(args.timeseries_path)
+    ts = load_timeseries(ts_path)
+    sentinels = resolve_sentinel_ledger(ts_path, args.sentinels_path)
 
     cvap = load_cvap(args.cvap_path)
     df = aggregate_state_rates(ts=ts, cvap=cvap, sentinels=sentinels)
@@ -911,4 +1133,4 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

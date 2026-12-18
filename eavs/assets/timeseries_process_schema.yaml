@@ -62,3 +62,23 @@ columns:
   prov_countpart: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
   prov_rej: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
   prov_oth: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  trans_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  retrn_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  count_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  rej_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  rej_late_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  rej_sign_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  rej_postmark_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  rej_oth_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  fpca_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  fpca_rej_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  fwab_rec_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  fwab_count_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  fwab_rej_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  mail_cure_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  mail_cure_count: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  mail_cure_rej: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  dropbox_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  dropbox_ed_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  dropbox_ev_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}
+  mail_ret_dropbox_tot: {nullable: true, required: true, checks: {greater_than_or_equal_to: 0}}

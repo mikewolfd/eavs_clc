@@ -286,3 +286,68 @@ def test_sentinels_helpers_remain_backwards_compatible_without_eavs_row_id() -> 
     _, _, anomalies = clean_sentinels_and_summarize(df)
     assert "eavs_row_id" in ledger.columns and ledger["eavs_row_id"].isna().all()
     assert "eavs_row_id" in anomalies.columns and anomalies["eavs_row_id"].isna().all()
+
+
+def test_pr6a_uocava_curing_and_dropbox_columns_clean_and_validate(tmp_path: Path) -> None:
+    raw = _write_raw_csv(
+        tmp_path / "raw_pr6a.csv",
+        [
+            {
+                "FIPSCode": "0600100000",
+                "Jurisdiction_Name": "ALAMEDA",
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2008,
+                "trans_tot": 125.5,
+                "retrn_tot": 100.5,
+                "count_tot": 95.5,
+                "rej_tot": 5.0,
+                "fwab_rec_tot": 12.5,
+                "fwab_count_tot": 10.5,
+                "mail_cure_tot": -66,
+                "dropbox_tot": -66,
+            },
+            {
+                "FIPSCode": "0605300000",
+                "Jurisdiction_Name": "MONTEREY",
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "Year": 2024,
+                "trans_tot": 0,
+                "retrn_tot": -77,
+                "count_tot": -77,
+                "rej_tot": -77,
+                "mail_cure_tot": 200,
+                "mail_cure_count": 150,
+                "mail_cure_rej": 50,
+                "dropbox_tot": 18,
+                "mail_ret_dropbox_tot": -99,
+            },
+        ],
+    )
+    out = tmp_path / "timeseries.parquet"
+    df = clean_timeseries(raw_path=raw, out_path=out)
+    ledger = pd.read_parquet(tmp_path / "timeseries_sentinels.parquet")
+
+    assert float(df.loc[0, "trans_tot"]) == pytest.approx(125.5)
+    assert float(df.loc[0, "fwab_rec_tot"]) == pytest.approx(12.5)
+    assert pd.isna(df.loc[0, "mail_cure_tot"])
+    assert pd.isna(df.loc[1, "retrn_tot"])
+    assert pd.isna(df.loc[1, "mail_ret_dropbox_tot"])
+
+    ledger_codes = {
+        (int(r.Year), r.variable): int(r.sentinel_code) for r in ledger.itertuples(index=False)
+    }
+    assert ledger_codes[(2008, "mail_cure_tot")] == -66
+    assert ledger_codes[(2008, "dropbox_tot")] == -66
+    assert ledger_codes[(2024, "retrn_tot")] == -77
+    assert ledger_codes[(2024, "mail_ret_dropbox_tot")] == -99
+
+    schema = from_yaml(
+        Path(__file__).resolve().parents[1] / "eavs" / "assets" / "timeseries_process_schema.yaml"
+    )
+    for col in ("trans_tot", "mail_cure_tot", "dropbox_tot"):
+        bad = df.copy()
+        bad.loc[1, col] = -1
+        with pytest.raises(pa.errors.SchemaError):
+            schema.validate(bad)

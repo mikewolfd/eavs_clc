@@ -383,3 +383,66 @@ columns:
 
   - raw_name: prov_rej_oth4
     dtype: int64
+
+  # --- Section B: UOCAVA ---
+  - raw_name: trans_tot
+    dtype: float64
+
+  - raw_name: retrn_tot
+    dtype: float64
+
+  - raw_name: count_tot
+    dtype: float64
+
+  - raw_name: rej_tot
+    dtype: float64
+
+  - raw_name: rej_late_tot
+    dtype: int64
+
+  - raw_name: rej_sign_tot
+    dtype: int64
+
+  - raw_name: rej_postmark_tot
+    dtype: int64
+
+  - raw_name: rej_oth_tot
+    dtype: int64
+
+  - raw_name: fpca_tot
+    dtype: int64
+
+  - raw_name: fpca_rej_tot
+    dtype: int64
+
+  - raw_name: fwab_rec_tot
+    dtype: float64
+
+  - raw_name: fwab_count_tot
+    dtype: float64
+
+  - raw_name: fwab_rej_tot
+    dtype: int64
+
+  # --- Section C: Mail ballot curing (2022/2024) ---
+  - raw_name: mail_cure_tot
+    dtype: int64
+
+  - raw_name: mail_cure_count
+    dtype: int64
+
+  - raw_name: mail_cure_rej
+    dtype: int64
+
+  # --- Section C: Ballot drop boxes (2022+) ---
+  - raw_name: dropbox_tot
+    dtype: int64
+
+  - raw_name: dropbox_ed_tot
+    dtype: int64
+
+  - raw_name: dropbox_ev_tot
+    dtype: int64
+
+  - raw_name: mail_ret_dropbox_tot
+    dtype: int64

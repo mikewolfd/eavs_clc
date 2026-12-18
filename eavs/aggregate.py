@@ -179,6 +179,16 @@ def compute_provisional_denominator(ts: pd.DataFrame) -> pd.Series:
     return denom.mask(incomplete | unverified_zero, np.nan)
 
 
+def _valid_row_ids(series: pd.Series, *, require_unique: bool = False) -> bool:
+    """Return True iff every eavs_row_id is non-null, non-empty (and unique if required)."""
+    if series.empty or series.isna().any():
+        return False
+    stripped = series.astype("string").str.strip()
+    if (stripped == "").any():
+        return False
+    return not require_unique or bool(stripped.is_unique)
+
+
 def sentinel_series_for_column(
     ts: pd.DataFrame,
     col: str,
@@ -188,30 +198,51 @@ def sentinel_series_for_column(
     """Return jurisdiction-level EAC sentinel codes (-66/-77/-88/-99) aligned to `ts`."""
     codes = pd.Series(np.nan, index=ts.index, dtype="float64")
     if raw_series is not None:
-        raw_num = pd.to_numeric(raw_series, errors="coerce")
-        is_sent = raw_num.isin([-66, -77, -88, -99, -99999])
+        raw_arr = pd.to_numeric(raw_series, errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        raw_num = pd.Series(raw_arr, index=ts.index, dtype="float64")
+        is_sent = raw_num.isin([-66.0, -77.0, -88.0, -99.0, -99999.0])
         if is_sent.any():
-            codes = codes.mask(is_sent, raw_num.replace(-99999, -99))
+            codes = codes.mask(is_sent, raw_num.replace(-99999.0, -99.0))
     if sentinels is not None and not sentinels.empty and "variable" in sentinels.columns:
         sub = sentinels[sentinels["variable"] == col]
-        join_cols = [
-            c
-            for c in ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
-            if c in ts.columns and c in sub.columns
-        ]
+        use_row_id = (
+            not sub.empty
+            and "eavs_row_id" in ts.columns
+            and "eavs_row_id" in sub.columns
+            and _valid_row_ids(ts["eavs_row_id"], require_unique=True)
+            and _valid_row_ids(sub["eavs_row_id"], require_unique=False)
+        )
+        if use_row_id:
+            join_cols = ["eavs_row_id"]
+        else:
+            join_cols = [
+                c
+                for c in ("Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name")
+                if c in ts.columns and c in sub.columns
+            ]
         if not sub.empty and join_cols:
-            right = sub[[*join_cols, "sentinel_code"]].drop_duplicates(subset=join_cols)
+            right = sub[[*join_cols, "sentinel_code"]].copy()
             left = ts[join_cols].copy()
             for c in join_cols:
                 if c == "Year":
                     left[c] = pd.to_numeric(left[c], errors="coerce").astype("Int64")
                     right[c] = pd.to_numeric(right[c], errors="coerce").astype("Int64")
+                elif c == "eavs_row_id":
+                    left[c] = left[c].astype("string").str.strip()
+                    right[c] = right[c].astype("string").str.strip()
                 else:
                     left[c] = left[c].astype("string")
                     right[c] = right[c].astype("string")
+            right = right.drop_duplicates(subset=join_cols)
             matched = left.merge(right, on=join_cols, how="left")["sentinel_code"]
-            matched.index = ts.index
-            codes = codes.fillna(pd.to_numeric(matched, errors="coerce"))
+            matched_num = pd.to_numeric(matched, errors="coerce").to_numpy(
+                dtype="float64", na_value=np.nan
+            )
+            codes = codes.fillna(pd.Series(matched_num, index=ts.index, dtype="float64")).astype(
+                "float64"
+            )
     return codes
 
 

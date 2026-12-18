@@ -63,6 +63,21 @@ CORE_RATE_COLUMNS: tuple[str, ...] = (
     "prov_countpart",
     "prov_rej",
     "prov_oth",
+    # PR-6a: UOCAVA, Mail Curing, Drop Boxes
+    "trans_tot",
+    "retrn_tot",
+    "count_tot",
+    "rej_tot",
+    "rej_late_tot",
+    "rej_sign_tot",
+    "fpca_rej_tot",
+    "mail_cure_tot",
+    "mail_cure_count",
+    "mail_cure_rej",
+    "dropbox_tot",
+    "dropbox_ed_tot",
+    "dropbox_ev_tot",
+    "mail_ret_dropbox_tot",
 )
 _MISS_COLS = [
     "Year",

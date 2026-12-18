@@ -1056,3 +1056,111 @@ def test_load_cvap_precedence_and_legacy_deprecation_warning(
     # Neither exists -> empty DataFrame.
     monkeypatch.setattr(agg_mod, "CVAP_PATH", tmp_path / "missing.csv")
     assert agg_mod.load_cvap().empty
+
+
+def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back() -> None:
+    # Reproduces 2004 WI (null FIPS) and 2012 NH duplicate 4-tuple rows; eavs_row_id must
+    # preserve both rows without colliding on drop_duplicates(subset=4-tuple).
+    ts = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2004|WI|NA|APPLETON|1",
+                "2004|WI|NA|APPLETON|2",
+                "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
+                "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|2",
+            ],
+            "Year": [2004, 2004, 2012, 2012],
+            "State_Abbr": ["WI", "WI", "NH", "NH"],
+            "FIPSCode": [pd.NA, pd.NA, "33007", "33007"],
+            "Jurisdiction_Name": [
+                "APPLETON",
+                "APPLETON",
+                "THOMPSON & MESERVE'S PURCHASE 00",
+                "THOMPSON & MESERVE'S PURCHASE 00",
+            ],
+            "reg_rej": [np.nan, np.nan, np.nan, 0.0],
+        }
+    )
+    sentinels = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2004|WI|NA|APPLETON|1",
+                "2004|WI|NA|APPLETON|2",
+                "2012|NH|33007|THOMPSON & MESERVE'S PURCHASE 00|1",
+            ],
+            "Year": [2004, 2004, 2012],
+            "State_Abbr": ["WI", "WI", "NH"],
+            "FIPSCode": [pd.NA, pd.NA, "33007"],
+            "Jurisdiction_Name": [
+                "APPLETON",
+                "APPLETON",
+                "THOMPSON & MESERVE'S PURCHASE 00",
+            ],
+            "variable": ["reg_rej", "reg_rej", "reg_rej"],
+            "sentinel_code": [-99, -88, -77],
+        }
+    )
+    resolved = agg_mod.sentinel_series_for_column(ts, "reg_rej", sentinels=sentinels)
+    assert resolved.iloc[0] == -99.0
+    assert resolved.iloc[1] == -88.0
+    assert resolved.iloc[2] == -77.0
+    assert pd.isna(resolved.iloc[3])
+
+    # Backwards-compatible 4-tuple fallback when eavs_row_id is absent or all-null.
+    ts_legacy = ts.iloc[[0, 2]].drop(columns=["eavs_row_id"]).reset_index(drop=True)
+    sent_legacy = sentinels.iloc[[0, 2]].assign(eavs_row_id=pd.NA)
+    fallback = agg_mod.sentinel_series_for_column(ts_legacy, "reg_rej", sentinels=sent_legacy)
+    assert fallback.iloc[0] == -99.0
+    assert fallback.iloc[1] == -77.0
+    assert fallback.dtype == np.dtype("float64")
+
+    # P0-1: Arrow-backed sentinel_code + raw_series must still return plain numpy float64.
+    import pyarrow as pa
+
+    ts_arrow = ts.iloc[[0, 2]].copy().reset_index(drop=True)
+    ts_arrow["reg_rej"] = pd.Series([pd.NA, -66], dtype=pd.ArrowDtype(pa.int64()))
+    sent_arrow = sentinels.iloc[[0, 2]].copy().reset_index(drop=True)
+    sent_arrow["sentinel_code"] = sent_arrow["sentinel_code"].astype(pd.ArrowDtype(pa.int64()))
+    arrow_out = agg_mod.sentinel_series_for_column(
+        ts_arrow, "reg_rej", raw_series=ts_arrow["reg_rej"], sentinels=sent_arrow
+    )
+    assert arrow_out.dtype == np.dtype("float64")
+    assert arrow_out.iloc[0] == -99.0
+    assert arrow_out.iloc[1] == -66.0
+
+    # P1-2: partial-null, empty-string, and duplicate eavs_row_id on ts (or partial-null on sub)
+    # must fall back cleanly to the 4-tuple key instead of mismatching or silently dropping rows.
+    base_ts = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["AL", "AL"],
+            "FIPSCode": ["0100100000", "0100300000"],
+            "Jurisdiction_Name": ["AUTAUGA", "BALDWIN"],
+        }
+    )
+    base_sent = pd.DataFrame(
+        {
+            "eavs_row_id": ["ID_A", "ID_B"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["AL", "AL"],
+            "FIPSCode": ["0100100000", "0100300000"],
+            "Jurisdiction_Name": ["AUTAUGA", "BALDWIN"],
+            "variable": ["reg_rej", "reg_rej"],
+            "sentinel_code": [-99, -88],
+        }
+    )
+    for bad_ids in (
+        ["WRONG_1", pd.NA],  # partial-null on ts
+        ["WRONG_1", "   "],  # empty/whitespace on ts
+        ["DUP_ID", "DUP_ID"],  # duplicate eavs_row_id on ts
+    ):
+        ts_bad = base_ts.assign(eavs_row_id=bad_ids)
+        out = agg_mod.sentinel_series_for_column(ts_bad, "reg_rej", sentinels=base_sent)
+        assert out.tolist() == [-99.0, -88.0]
+
+    # Partial-null / empty eavs_row_id on sentinel ledger sub also falls back to 4-tuple.
+    ts_ok = base_ts.assign(eavs_row_id=["STALE_A", "STALE_B"])
+    for bad_sub_ids in (["ID_A", pd.NA], ["ID_A", ""]):
+        sent_bad = base_sent.assign(eavs_row_id=bad_sub_ids)
+        out = agg_mod.sentinel_series_for_column(ts_ok, "reg_rej", sentinels=sent_bad)
+        assert out.tolist() == [-99.0, -88.0]

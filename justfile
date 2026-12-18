@@ -32,13 +32,13 @@ clean-timeseries:
 cvap *args:
     uv run -m eavs.cvap {{ args }}
 
-# Download and clean EAC Policy Survey v2.0 + audited ERIC timeline
-policy-survey *args:
-    uv run -m eavs.policy_survey {{ args }}
-
 # Build bitemporal 2004-2024 geography bridge (dual 2020/2022 FIPS + WI counties)
 geo-bridge *args:
     uv run -m eavs.geo_bridge {{ args }}
+
+# Download and clean EAC Policy Survey v2.0 + audited ERIC timeline
+policy-survey *args:
+    uv run -m eavs.policy_survey {{ args }}
 
 # Compute state-year rates with year-matched CVAP denominators
 aggregate:
@@ -48,20 +48,34 @@ aggregate:
 export-tableau *args:
     uv run -m eavs.export_tableau {{ args }}
 
+# Build all 10 domain-module & transparency scorecard Parquets + build_manifest.json
+modules *args:
+    uv run -m eavs.modules {{ args }}
+
 # Download and clean USDA ERS county metadata (RUCC, UIC, ERSCT) and join to EAVS
 ers:
     uv run -m usda_ers.download
     uv run -m usda_ers.clean
 
 # Download and join MIT MEDSL County Presidential Returns
-medsl *args:
-    uv run -m medsl.download {{ args }}
+medsl:
+    uv run -m medsl.download
     uv run -m medsl.clean
 
-# Download and run Verified Voting Verifier equipment/DRE/vendor audit
-verified-voting *args:
-    uv run -m verified_voting.download {{ args }}
-    uv run -m verified_voting.clean
+# Download, clean, and run Verified Voting Verifier equipment/paperless DRE cross-audit
+verified-voting year="2024":
+    uv run -m verified_voting.download --year {{ year }}
+    uv run -m verified_voting.clean --year {{ year }}
+    uv run -m verified_voting.audit --year {{ year }}
 
-# Run the full EAVS v2.0 timeseries pipeline (clean -> aggregate -> export-tableau)
-pipeline: clean-timeseries aggregate export-tableau
+# Run all substate census_context connectors (ACS 5-yr CVAP, VRA Sec 203, OpenFEMA v2)
+census-context *args:
+    uv run -m census_context {{ args }}
+
+# Run the full EAVS v2.0 core pipeline (pass --skip-downloads for offline reruns)
+pipeline *args:
+    uv run python run_pipeline.py {{ args }}
+
+# Run the full EAVS v2.0 core pipeline + all opt-in connectors + manifest refresh
+pipeline-all *args:
+    uv run python run_pipeline.py --with-connectors {{ args }}

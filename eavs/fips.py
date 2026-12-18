@@ -111,8 +111,6 @@ PLACE_TO_COUNTY_FIPS, MUNICIPAL_BOARD_NAME_TO_PLACE_FIPS = _load_municipal_board
 
 # Synthetic EAC county prefix for 5 Maine unorganized territories (2309999901..2309999905).
 SYNTHETIC_COUNTY_PREFIXES: frozenset[str] = frozenset({"23099"})
-# Temporary backwards-compat alias until downstream connectors migrate in Phase B.
-_SYNTHETIC_COUNTY_PREFIXES = SYNTHETIC_COUNTY_PREFIXES
 
 # Official 72 Wisconsin county FIPS codes (Census national_county2020.txt) plus St. Croix aliases.
 WI_COUNTY_NAME_TO_FIPS: dict[str, str] = {
@@ -241,10 +239,6 @@ def normalize_fips_scalar(raw: object) -> str | None:
         elif len(text) in (3, 4):
             text = text.zfill(5)
     return text
-
-
-# Temporary backwards-compat alias until downstream connectors migrate in Phase B.
-_normalize_fips_scalar = normalize_fips_scalar
 
 
 def normalize_fips_series(series: pd.Series) -> pd.Series:

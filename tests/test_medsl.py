@@ -10,6 +10,21 @@ import warnings
 
 import httpx
 from loguru import logger
+import pandas as pd
+import pyarrow.parquet as pq
+import pytest
+
+from eavs.config import (
+    CLEANED_DATA_DIR,
+    DATA_DIR,
+    ENRICHED_DATA_DIR,
+    EXTERNAL_DATA_DIR,
+    PROJ_ROOT,
+    RAW_DATA_DIR,
+)
+from eavs.download import DEFAULT_USER_AGENT
+from eavs.geo_bridge import build_geo_bridge
+from eavs.io import PARQUET_KWARGS
 from medsl import config as medsl_config
 from medsl.clean import (
     NON_CANDIDATE_LABELS,
@@ -29,21 +44,6 @@ from medsl.download import (
     download_medsl_countypres,
     load_manifest,
 )
-import pandas as pd
-import pyarrow.parquet as pq
-import pytest
-
-from eavs.config import (
-    CLEANED_DATA_DIR,
-    DATA_DIR,
-    ENRICHED_DATA_DIR,
-    EXTERNAL_DATA_DIR,
-    PROJ_ROOT,
-    RAW_DATA_DIR,
-)
-from eavs.download import DEFAULT_USER_AGENT
-from eavs.geo_bridge import build_geo_bridge
-from eavs.io import PARQUET_KWARGS
 
 _TSV_HEADER = (
     "state\tcounty_name\tyear\tstate_po\tcounty_fips\toffice\t"

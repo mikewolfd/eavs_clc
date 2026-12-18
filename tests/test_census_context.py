@@ -14,6 +14,14 @@ import sys
 from urllib.parse import parse_qs, urlparse
 import zipfile
 
+import httpx
+from loguru import logger
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+
 from census_context import (
     MANIFEST_PATH,
     MI_SEC203_MCD_TO_COUNTY,
@@ -34,14 +42,6 @@ from census_context import (
     pre_election_window,
 )
 from census_context.__main__ import main as census_context_main
-import httpx
-from loguru import logger
-import numpy as np
-import pandas as pd
-import pyarrow as pa
-import pyarrow.parquet as pq
-import pytest
-
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.geo_bridge import build_geo_bridge

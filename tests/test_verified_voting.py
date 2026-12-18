@@ -17,6 +17,9 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+
+from eavs.config import CLEANED_DATA_DIR
+from eavs.download import DEFAULT_USER_AGENT
 from verified_voting.audit import (
     DRE_AUDIT_JURISDICTION_FILENAME,
     DRE_AUDIT_STATE_FILENAME,
@@ -47,9 +50,6 @@ from verified_voting.download import (
 from verified_voting.download import (
     main as download_main,
 )
-
-from eavs.config import CLEANED_DATA_DIR
-from eavs.download import DEFAULT_USER_AGENT
 
 MACHINES_HEADER = (
     "FIPS code,State,Jurisdiction,Equipment Type,Manufacturer,Model,"

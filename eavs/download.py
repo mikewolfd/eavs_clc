@@ -30,9 +30,6 @@ def build_http_client(transport: httpx.BaseTransport | None = None) -> httpx.Cli
     )
 
 
-_file_sha256 = file_sha256
-
-
 def download_verified_file(
     url: str,
     dest: Path,

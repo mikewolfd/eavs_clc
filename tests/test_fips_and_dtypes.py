@@ -8,7 +8,6 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pytest
-from usda_ers.clean import merge_ERS_to_EAVS
 
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
 from eavs.fips import (
@@ -37,6 +36,7 @@ from eavs.io import (
     nonneg_float,
     safe_rate,
 )
+from usda_ers.clean import merge_ERS_to_EAVS
 
 
 def _write_raw_csv(path: Path, rows: list[dict[str, object]]) -> Path:

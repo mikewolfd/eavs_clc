@@ -15,12 +15,10 @@ requires-python = "~=3.12.0"
 dependencies = [
     "httpx",
     "loguru",
-    "pandas",
-    "pandera[io]",
+    "pandas>=2.2,<3",
+    "pandera[io]>=0.23,<0.24",
     "pyarrow",
     "python-calamine",
-    "python-dotenv",
-    "openpyxl",
     "pyyaml",
 ]
 
@@ -28,26 +26,23 @@ dependencies = [
 requires = ["hatchling"]
 build-backend = "hatchling.build"
 
+[tool.hatch.build.targets.wheel]
+packages = ["eavs", "usda_ers", "medsl", "verified_voting", "census_context"]
+
 [dependency-groups]
 dev = [
     "jupyterlab",
     "ruff",
 ]
 tests = [
+    "openpyxl",
     "pytest",
 ]
 
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-src = [
-    "eavs/**/*.py",
-    "usda_ers/**/*.py",
-    "medsl/**/*.py",
-    "verified_voting/**/*.py",
-    "census_context/**/*.py",
-    "tests/**/*.py",
-]
+src = ["."]
 
 [tool.ruff.lint]
 select = [
@@ -58,7 +53,7 @@ select = [
 unfixable = ["F"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["eavs"]
+known-first-party = ["eavs", "usda_ers", "medsl", "verified_voting", "census_context"]
 force-sort-within-sections = true
 
 [tool.pytest.ini_options]

@@ -7,6 +7,15 @@ from pathlib import Path
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+
+from eavs.config import (
+    CLEANED_DATA_DIR,
+    DATA_DIR,
+    ENRICHED_DATA_DIR,
+    EXTERNAL_DATA_DIR,
+    PROJ_ROOT,
+)
+from eavs.geo_bridge import build_geo_bridge
 from usda_ers import config as ers_config
 from usda_ers.clean import (
     ERSCT_2025_SHEET,
@@ -21,15 +30,6 @@ from usda_ers.clean import (
 from usda_ers.clean import (
     main as run_ers_main,
 )
-
-from eavs.config import (
-    CLEANED_DATA_DIR,
-    DATA_DIR,
-    ENRICHED_DATA_DIR,
-    EXTERNAL_DATA_DIR,
-    PROJ_ROOT,
-)
-from eavs.geo_bridge import build_geo_bridge
 
 
 def _write_rucc_xlsx(path: Path) -> Path:

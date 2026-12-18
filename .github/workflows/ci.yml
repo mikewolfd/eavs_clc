@@ -33,5 +33,49 @@ jobs:
           uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
           uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
 
+      - name: Build wheel and run non-editable import smoke test
+        run: |
+          uv build --wheel --out-dir dist
+          uv export --locked --no-dev --no-group tests --no-emit-project --no-hashes -o dist/runtime-requirements.txt
+          uv venv dist/.wheel-venv --python 3.12
+          uv pip install --python dist/.wheel-venv/bin/python -r dist/runtime-requirements.txt
+          uv pip install --python dist/.wheel-venv/bin/python --no-deps ./dist/*.whl
+          dist/.wheel-venv/bin/python -P -c '
+          import importlib.util
+          from pathlib import Path
+          import census_context
+          import eavs
+          import medsl
+          import usda_ers
+          import verified_voting
+          from eavs.clean_timeseries import load_column_mapping
+          from eavs.cvap import load_cvap_manifest
+          from eavs.fips import load_ct_planning_region_map
+          from eavs.modules import load_upstream_errata
+          from medsl.download import load_manifest as load_medsl_manifest
+          from pandera.io import from_yaml
+          from usda_ers.download import load_manifest as load_ers_manifest
+          from verified_voting.download import load_manifest as load_vv_manifest
+
+          for pkg in (eavs, usda_ers, medsl, verified_voting, census_context):
+              pkg_path = Path(pkg.__file__).resolve()
+              assert "site-packages" in pkg_path.parts, f"{pkg.__name__} not loaded from wheel: {pkg_path}"
+
+          assert importlib.util.find_spec("dotenv") is None, "python-dotenv must not be a runtime dep"
+          assert importlib.util.find_spec("openpyxl") is None, "openpyxl must not be a runtime dep"
+
+          assert len(load_column_mapping("timeseries", "2.0")) > 0
+          assert len(from_yaml(Path(eavs.__file__).parent / "assets" / "timeseries_process_schema.yaml").columns) > 0
+          assert len(load_upstream_errata()) > 0
+          assert len(load_ct_planning_region_map()) == 169
+          assert "2023" in load_cvap_manifest()["vintages"]
+          assert len(load_ers_manifest()) == 3
+          assert (Path(usda_ers.__file__).parent / "assets" / "column_mappings" / "RUCC" / "2023.yaml").is_file()
+          assert load_medsl_manifest()["dataset"] == "medsl_countypres_2000_2024"
+          assert "2024" in load_vv_manifest()["snapshots"]
+          assert "acs5_b29001_2024" in census_context.load_manifest()
+          print("Non-editable wheel import and packaged-asset smoke test passed.")
+          '
+
       - name: Run pytest regression suite
         run: uv run pytest -v

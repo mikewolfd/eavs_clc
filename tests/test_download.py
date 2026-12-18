@@ -12,15 +12,6 @@ import httpx
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
-from usda_ers.download import (
-    MANIFEST_PATH as ERS_MANIFEST_PATH,
-)
-from usda_ers.download import (
-    download_data as download_ers_data,
-)
-from usda_ers.download import (
-    load_manifest as load_ers_manifest,
-)
 
 from eavs.download import (
     DEFAULT_USER_AGENT,
@@ -34,6 +25,15 @@ from eavs.download import (
     main as eavs_download_main,
 )
 from eavs.io import file_sha256, find_zip_member, write_parquet_atomic
+from usda_ers.download import (
+    MANIFEST_PATH as ERS_MANIFEST_PATH,
+)
+from usda_ers.download import (
+    download_data as download_ers_data,
+)
+from usda_ers.download import (
+    load_manifest as load_ers_manifest,
+)
 
 
 def _sha256(payload: bytes) -> str:

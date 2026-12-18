@@ -5,17 +5,24 @@ from __future__ import annotations
 from hashlib import sha256
 import json
 from pathlib import Path
+import subprocess
+import sys
 
 import httpx
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
-from usda_ers.clean import merge_ERS_to_EAVS
 
 from eavs.aggregate import aggregate_state_rates, load_cvap
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
 from eavs.cvap import STATE_CVAP_STATES, build_state_cvap
-from eavs.export_tableau import export_tableau
+from eavs.export_tableau import build_tableau_tables, export_tableau
+from eavs.geo_bridge import build_geo_bridge
+from eavs.io import write_parquet_atomic
+from eavs.modules import build_all_modules
+from eavs.policy_survey import POLICY_EXTRACT_COLUMNS, clean_policy_survey
+import run_pipeline as run_pipeline_mod
+from usda_ers.clean import merge_ERS_to_EAVS
 
 
 def _write_mini_xlsx(path: Path) -> Path:
@@ -404,7 +411,7 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     assert not ut_app["Meets_Coverage_Threshold"].any()
 
     ut_eac = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Purged (EAC)'")
-    ut_clc = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Purged'")
+    ut_clc = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Purged (CLC)'")
     assert (ut_eac["Numerator"].sum() / ut_eac["Denominator"].sum()) > (
         ut_clc["Numerator"].sum() / ut_clc["Denominator"].sum()
     )
@@ -526,3 +533,478 @@ def test_year_matched_state_cvap_pipeline_integration(tmp_path: Path) -> None:
     assert pd.isna(rates.loc[("AS", 2024), "cvap_est"])
     assert pd.isna(rates.loc[("AS", 2024), "cvap_vintage"])
     assert pd.isna(rates.loc[("AS", 2024), "turnout_rate_cvap"])
+
+
+def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
+    tmp_path: Path,
+) -> None:
+    """Offline core pipeline: clean -> geo_bridge -> policy -> aggregate -> tableau -> modules."""
+    data_dir = tmp_path / "data"
+    raw_xlsx = data_dir / "raw" / "timeseries" / "2.0" / "EAVS_mini.xlsx"
+    raw_xlsx.parent.mkdir(parents=True, exist_ok=True)
+
+    cols = [c["raw_name"] for c in load_column_mapping("timeseries", "2.0")]
+    base: dict[str, object] = {c: 0 for c in cols}
+    base["pworker_recruit"] = None
+
+    rows = [
+        # 2022 VA: "KING & QUEEN COUNTY" (renamed to "KING AND QUEEN COUNTY" in 2024).
+        base
+        | {
+            "FIPSCode": "5109700000",
+            "Jurisdiction_Name": "KING & QUEEN COUNTY",
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "Year": 2022,
+            "turnout_tot": 4_000,
+            "regist_tot": 5_000,
+            "regist_actv": 4_800,
+            "reg_tot": 500,
+            "reg_valid": 490,
+            "reg_updt": -66,
+            "reg_rej": 10,
+            "regtot_drives": 0,
+            "regrej_drives": -77,
+            "mail_ret": 400,
+            "mail_rej_tot": 0,
+            "prov_tot": 20,
+            "prov_countfull": 18,
+            "prov_rej": 2,
+            "remov_tot": 100,
+            "confnotc_tot": 500,
+            "confnotc_udeliv": 50,
+            "confnotc_unret": 200,
+            "confnotc_nochange": 250,
+            "confnotc_update": -66,
+        },
+        # 2024 VA: renamed "KING AND QUEEN COUNTY" + regtot_drives=0, regrej_drives=-99 (DNA!).
+        base
+        | {
+            "FIPSCode": "5109700000",
+            "Jurisdiction_Name": "KING AND QUEEN COUNTY",
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "Year": 2024,
+            "turnout_tot": 5_000,
+            "regist_tot": 5_200,
+            "regist_actv": 5_000,
+            "reg_tot": 600,
+            "reg_valid": 400,
+            "reg_updt": 190,
+            "reg_rej": 10,
+            "regtot_drives": 0,
+            "regrej_drives": -99,
+            "mail_ret": 2_000,
+            "mail_rej_tot": 20,
+            "mail_rej_late": 12,
+            "prov_tot": 25,
+            "prov_countfull": 20,
+            "prov_rej": 5,
+            "remov_tot": 120,
+            "confnotc_tot": 1_000,
+            "confnotc_udeliv": 100,
+            "confnotc_unret": 400,
+            "confnotc_nochange": 300,
+            "confnotc_update": 200,
+            "confrsn_undeliv": 350,
+            "confrsn_moved": 450,
+            "confrsn_novote": 200,
+        },
+        # 2024 VA: Henrico with verified-zero drives (regtot_drives=0, regrej_drives=-77).
+        base
+        | {
+            "FIPSCode": "5108700000",
+            "Jurisdiction_Name": "HENRICO COUNTY",
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "Year": 2024,
+            "turnout_tot": 100_000,
+            "regist_tot": 120_000,
+            "regist_actv": 115_000,
+            "reg_tot": 20_000,
+            "reg_valid": 10_000,
+            "reg_updt": 9_900,
+            "reg_rej": 100,
+            "regtot_drives": 0,
+            "regrej_drives": -77,
+            "mail_ret": 25_000,
+            "mail_rej_tot": 100,
+            "mail_rej_late": 40,
+            "prov_tot": 500,
+            "prov_countfull": 450,
+            "prov_rej": 50,
+            "remov_tot": 4_000,
+            "confnotc_tot": 5_000,
+            "confnotc_udeliv": 500,
+            "confnotc_unret": 2_000,
+            "confnotc_nochange": 1_500,
+            "confnotc_update": 1_000,
+            "confrsn_undeliv": 1_500,
+            "confrsn_moved": 2_500,
+            "confrsn_novote": 1_000,
+        },
+        # 2024 CO: full-cycle ERIC member + active domain modules.
+        base
+        | {
+            "FIPSCode": "0803100000",
+            "Jurisdiction_Name": "DENVER COUNTY",
+            "State_Full": "COLORADO",
+            "State_Abbr": "CO",
+            "Year": 2024,
+            "turnout_tot": 350_000,
+            "regist_tot": 450_000,
+            "regist_actv": 420_000,
+            "reg_tot": 80_000,
+            "reg_valid": 40_000,
+            "reg_updt": 39_500,
+            "reg_rej": 500,
+            "regtot_drives": 1_000,
+            "regrej_drives": 10,
+            "mail_ret": 330_000,
+            "mail_rej_tot": 1_000,
+            "mail_rej_late": 300,
+            "prov_tot": 1_000,
+            "prov_countfull": 900,
+            "prov_rej": 100,
+            "remov_tot": 15_000,
+            "trans_tot": 5_000,
+            "retrn_tot": 4_000,
+            "count_tot": 3_900,
+            "rej_tot": 100,
+            "mail_cure_tot": 800,
+            "mail_cure_count": 600,
+            "mail_cure_rej": 200,
+            "dropbox_tot": 40,
+            "mail_ret_dropbox_tot": 200_000,
+            "confnotc_tot": 10_000,
+            "confnotc_udeliv": 1_000,
+            "confnotc_unret": 3_000,
+            "confnotc_nochange": 4_000,
+            "confnotc_update": 2_000,
+            "confrsn_undeliv": 2_000,
+            "confrsn_moved": 6_000,
+            "confrsn_novote": 2_000,
+            "sdr_tot": 12_000,
+            "sdr_ed": 7_000,
+            "sdr_noed": 5_000,
+            "pworker_tot": 2_000,
+            "pworker_new": 500,
+            "pworker_recruit": "Somewhat difficult",
+            "drenovvpat_use": 0,
+            "epb_use": 1,
+        },
+    ]
+    pd.DataFrame(rows)[cols].to_excel(raw_xlsx, index=False)
+
+    # 1. Clean timeseries + real sidecar ledgers.
+    ts_path = data_dir / "cleaned" / "timeseries.parquet"
+    cleaned = clean_timeseries(raw_path=raw_xlsx, out_path=ts_path)
+    sentinels = pd.read_parquet(data_dir / "cleaned" / "timeseries_sentinels.parquet")
+    kq_sent = sentinels.query(
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
+        "and variable=='regrej_drives'"
+    )
+    assert len(kq_sent) == 1 and int(kq_sent["sentinel_code"].iloc[0]) == -99
+
+    # 2. Build bitemporal geo bridge alongside timeseries.parquet.
+    bridge_path = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
+    bridge = build_geo_bridge(cleaned, out_path=bridge_path)
+    va_kq_ids = bridge.query("FIPSCode=='5109700000'")["canonical_geo_id"].unique().tolist()
+    assert va_kq_ids == ["51097"]
+
+    # 3. Clean Policy Survey + audited ERIC timeline.
+    policy_raw_csv = data_dir / "raw" / "policy_survey" / "2.0" / "policy_mini.csv"
+    policy_raw_csv.parent.mkdir(parents=True, exist_ok=True)
+    ps_base = {col: 1 for col in POLICY_EXTRACT_COLUMNS}
+    for s_col in (
+        "autoreg_oth_str",
+        "cure_deadline",
+        "maildeadline_postmark",
+        "maildeadline_receipt",
+        "maildeadline_com",
+    ):
+        ps_base[s_col] = ""
+    pd.DataFrame(
+        [
+            {"Year": 2022, "STATE": "VA", "STATE_FULL": "VIRGINIA", **ps_base},
+            {"Year": 2024, "STATE": "VA", "STATE_FULL": "VIRGINIA", **ps_base},
+            {"Year": 2024, "STATE": "CO", "STATE_FULL": "COLORADO", **ps_base},
+        ]
+    ).to_csv(policy_raw_csv, index=False)
+    policy_path = data_dir / "cleaned" / "policy_survey.parquet"
+    clean_policy_survey(raw_path=policy_raw_csv, out_path=policy_path)
+
+    # 4. Aggregate state rates and persist under data/processed/.
+    state_rates = aggregate_state_rates(
+        ts=cleaned, cvap=None, sentinels=sentinels, years=[2022, 2024]
+    )
+    state_rates_path = data_dir / "processed" / "state_rates.parquet"
+    write_parquet_atomic(state_rates, state_rates_path, single_row_group=True)
+
+    # 5. Export Tableau: auto-attaches sibling eavs_geo_bridge + timeseries_sentinels Parquets.
+    tb_dir = data_dir / "processed" / "tableau"
+    tb_written = export_tableau(timeseries_path=ts_path, out_dir=tb_dir, years=[2022, 2024])
+
+    # 5a. Prove geo_bridge canonical_geo_id attachment preserves Year - 2 VBM across rename!
+    mail_reasons = pd.read_parquet(tb_written["mail_reasons_parquet"])
+    kq_2024_mail = mail_reasons.query(
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
+        "and Reason=='Late / Missed Deadline'"
+    ).iloc[0]
+    assert kq_2024_mail["Prior_Cycle_VBM_Share"] == pytest.approx(400 / 4_000)
+    assert kq_2024_mail["VBM_Share"] == pytest.approx(2_000 / 5_020)
+    assert kq_2024_mail["VBM_Expansion_Delta"] == pytest.approx((2_000 / 5_020) - 0.10)
+
+    # Contrast without geo_bridge: rename breaks Prior_Cycle_VBM_Share linkage!
+    no_bridge_mail = build_tableau_tables(
+        cleaned, sentinels=sentinels, geo_bridge=None, years=[2022, 2024]
+    )["mail_reasons"]
+    kq_no_bridge = no_bridge_mail.query(
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
+        "and Reason=='Late / Missed Deadline'"
+    ).iloc[0]
+    assert pd.isna(kq_no_bridge["Prior_Cycle_VBM_Share"])
+
+    # 5b. Prove end-to-end regtot_drives=0, regrej_drives=-99 exclusion via real sentinel ledger!
+    ch_rates = pd.read_parquet(tb_written["channel_rates_parquet"])
+    kq_drives = ch_rates.query(
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
+        "and Channel_Stem=='drives'"
+    ).iloc[0]
+    henrico_drives = ch_rates.query(
+        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='HENRICO COUNTY' "
+        "and Channel_Stem=='drives'"
+    ).iloc[0]
+    assert not bool(kq_drives["Verified_Zero_Denom"])
+    assert bool(henrico_drives["Verified_Zero_Denom"])
+
+    # 6. Build all 10 domain modules + scorecards + complete build_manifest.json.
+    mod_dir = data_dir / "processed" / "modules"
+    manifest_path = data_dir / "processed" / "build_manifest.json"
+    mod_written = build_all_modules(
+        timeseries_path=ts_path,
+        out_dir=mod_dir,
+        policy_survey_path=policy_path,
+        manifest_path=manifest_path,
+        data_dir=data_dir,
+        repo_root=tmp_path,
+        years=(2022, 2024),
+    )
+    assert len(mod_written) == 11  # 10 module/scorecard Parquets + build_manifest
+
+    # 6a. Verify confirmation_notice_reasons_state long table + Policy Survey ERIC join.
+    reasons_df = pd.read_parquet(mod_written["confirmation_notice_reasons_state"])
+    assert len(reasons_df) == 24  # 12 reasons x 2 states (CO, VA) in 2024
+    va_moved = reasons_df.query(
+        "State_Abbr=='VA' and Year==2024 and reason_key=='confrsn_moved'"
+    ).iloc[0]
+    assert va_moved["count"] == pytest.approx(2_950)
+    assert va_moved["share_of_notices"] == pytest.approx(2_950 / 6_000)
+    assert bool(va_moved["meets_coverage_threshold"])
+
+    notices_df = pd.read_parquet(mod_written["confirmation_notices_state"]).set_index(
+        ["State_Abbr", "Year"]
+    )
+    assert bool(notices_df.loc[("VA", 2022), "eric_member_election_day"]) is True
+    assert notices_df.loc[("VA", 2022), "eric_member_intercycle"] == "full_cycle_member"
+    assert bool(notices_df.loc[("VA", 2024), "eric_member_election_day"]) is False
+    assert notices_df.loc[("VA", 2024), "eric_member_intercycle"] == "exited_mid_cycle"
+    assert bool(notices_df.loc[("CO", 2024), "eric_member_election_day"]) is True
+    assert notices_df.loc[("CO", 2024), "eric_member_intercycle"] == "full_cycle_member"
+
+    # 6b. Verify complete build_manifest.json covers raw inputs, cleaned, tableau, and modules.
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == "1.0"
+    assert manifest["upstream_errata"]["entry_count"] == 15
+    input_names = {entry["name"] for entry in manifest["inputs"]}
+    output_by_name = {entry["name"]: entry for entry in manifest["outputs"]}
+    assert "raw/timeseries/2.0/EAVS_mini.xlsx" in input_names
+    assert "raw/policy_survey/2.0/policy_mini.csv" in input_names
+    for expected_out in (
+        "cleaned/timeseries.parquet",
+        "cleaned/timeseries_sentinels.parquet",
+        "cleaned/eavs_geo_bridge.parquet",
+        "cleaned/policy_survey.parquet",
+        "processed/state_rates.parquet",
+        "processed/tableau/tableau_channel_rates.parquet",
+        "processed/tableau/tableau_mail_reasons.parquet",
+        "processed/modules/confirmation_notices_state.parquet",
+        "processed/modules/confirmation_notice_reasons_state.parquet",
+    ):
+        assert expected_out in output_by_name
+        assert len(output_by_name[expected_out]["sha256"]) == 64
+        assert output_by_name[expected_out]["row_count"] is not None
+
+
+def test_cli_help_zero_warnings_and_run_pipeline_wiring(tmp_path: Path) -> None:
+    """Verify `-W error --help` CLIs emit zero warnings and `run_pipeline` wires all stages."""
+    repo_root = Path(__file__).resolve().parents[1]
+    for cmd in (
+        [sys.executable, "-W", "error", "-m", "eavs.modules", "--help"],
+        [sys.executable, "-W", "error", str(repo_root / "run_pipeline.py"), "--help"],
+    ):
+        proc = subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"Command {cmd} failed:\n{proc.stderr}"
+        assert proc.stderr == "", f"Unexpected stderr for {cmd}:\n{proc.stderr}"
+        assert "usage:" in proc.stdout.lower()
+
+    # 1. Core default pipeline order.
+    calls: list[str] = []
+    ps_argvs: list[list[str]] = []
+
+    def _rec(name: str):
+        return lambda: calls.append(name)
+
+    def _ps(argv: list[str] | tuple[str, ...]) -> None:
+        calls.append("policy_survey")
+        ps_argvs.append(list(argv))
+
+    executed = run_pipeline_mod.run_pipeline(
+        clean_timeseries_fn=_rec("clean_timeseries"),
+        cvap_fn=_rec("cvap"),
+        geo_bridge_fn=_rec("geo_bridge"),
+        policy_survey_fn=_ps,
+        aggregate_fn=_rec("aggregate"),
+        export_tableau_fn=_rec("export_tableau"),
+        modules_fn=_rec("modules"),
+        state_cvap_path=tmp_path / "missing_cvap.parquet",
+        legacy_cvap_path=tmp_path / "missing_legacy.csv",
+    )
+    expected_core = [
+        "clean_timeseries",
+        "cvap",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "export_tableau",
+        "modules",
+    ]
+    assert executed == expected_core
+    assert calls == expected_core
+    assert ps_argvs == [[]]
+
+    # 2. --skip-downloads with cached CVAP + cached raw Policy Survey.
+    cached_cvap = tmp_path / "state_cvap_1yr.parquet"
+    cached_cvap.write_bytes(b"cached")
+    cached_ps_raw = tmp_path / "Policy_Survey_Time_Series_2008_2024.xlsx"
+    cached_ps_raw.write_bytes(b"cached")
+    calls.clear()
+    ps_argvs.clear()
+    executed_offline = run_pipeline_mod.run_pipeline(
+        skip_downloads=True,
+        clean_timeseries_fn=_rec("clean_timeseries"),
+        cvap_fn=_rec("cvap"),
+        geo_bridge_fn=_rec("geo_bridge"),
+        policy_survey_fn=_ps,
+        aggregate_fn=_rec("aggregate"),
+        export_tableau_fn=_rec("export_tableau"),
+        modules_fn=_rec("modules"),
+        state_cvap_path=cached_cvap,
+        policy_survey_raw_path=cached_ps_raw,
+        policy_survey_out_path=tmp_path / "missing_ps.parquet",
+    )
+    assert "cvap" not in executed_offline
+    assert "policy_survey" in executed_offline
+    assert ps_argvs == [["--clean-only", "--raw-path", str(cached_ps_raw)]]
+
+    # 3. --skip-downloads degrades gracefully when Policy Survey raw + parquet are absent.
+    calls.clear()
+    ps_argvs.clear()
+    executed_graceful = run_pipeline_mod.run_pipeline(
+        skip_downloads=True,
+        clean_timeseries_fn=_rec("clean_timeseries"),
+        cvap_fn=_rec("cvap"),
+        geo_bridge_fn=_rec("geo_bridge"),
+        policy_survey_fn=_ps,
+        aggregate_fn=_rec("aggregate"),
+        export_tableau_fn=_rec("export_tableau"),
+        modules_fn=_rec("modules"),
+        state_cvap_path=cached_cvap,
+        policy_survey_raw_path=tmp_path / "absent_ps.xlsx",
+        policy_survey_out_path=tmp_path / "absent_ps.parquet",
+    )
+    assert executed_graceful == [
+        "clean_timeseries",
+        "geo_bridge",
+        "aggregate",
+        "export_tableau",
+        "modules",
+    ]
+    assert ps_argvs == []
+
+    # 4. --with-connectors executes all 4 opt-in connectors and refreshes build_manifest.json.
+    calls.clear()
+    ps_argvs.clear()
+    executed_all = run_pipeline_mod.run_pipeline(
+        with_connectors=True,
+        clean_timeseries_fn=_rec("clean_timeseries"),
+        cvap_fn=_rec("cvap"),
+        geo_bridge_fn=_rec("geo_bridge"),
+        policy_survey_fn=_ps,
+        aggregate_fn=_rec("aggregate"),
+        export_tableau_fn=_rec("export_tableau"),
+        modules_fn=_rec("modules"),
+        ers_download_fn=_rec("usda_ers.download"),
+        ers_clean_fn=_rec("usda_ers.clean"),
+        medsl_download_fn=_rec("medsl.download"),
+        medsl_clean_fn=_rec("medsl.clean"),
+        vv_download_fn=_rec("verified_voting.download"),
+        vv_clean_fn=_rec("verified_voting.clean"),
+        vv_audit_fn=_rec("verified_voting.audit"),
+        census_context_fn=_rec("census_context"),
+        manifest_refresh_fn=_rec("build_manifest_refresh"),
+        state_cvap_path=cached_cvap,
+    )
+    expected_all = [
+        *expected_core,
+        "usda_ers.download",
+        "usda_ers.clean",
+        "medsl.download",
+        "medsl.clean",
+        "verified_voting.download",
+        "verified_voting.clean",
+        "verified_voting.audit",
+        "census_context",
+        "build_manifest_refresh",
+    ]
+    assert executed_all == expected_all
+    assert calls == expected_all
+
+    # 5. --with-connectors --skip-downloads skips all network downloaders cleanly.
+    calls.clear()
+    executed_all_offline = run_pipeline_mod.run_pipeline(
+        with_connectors=True,
+        skip_downloads=True,
+        clean_timeseries_fn=_rec("clean_timeseries"),
+        cvap_fn=_rec("cvap"),
+        geo_bridge_fn=_rec("geo_bridge"),
+        policy_survey_fn=_ps,
+        aggregate_fn=_rec("aggregate"),
+        export_tableau_fn=_rec("export_tableau"),
+        modules_fn=_rec("modules"),
+        ers_download_fn=_rec("usda_ers.download"),
+        ers_clean_fn=_rec("usda_ers.clean"),
+        medsl_download_fn=_rec("medsl.download"),
+        medsl_clean_fn=_rec("medsl.clean"),
+        vv_download_fn=_rec("verified_voting.download"),
+        vv_clean_fn=_rec("verified_voting.clean"),
+        vv_audit_fn=_rec("verified_voting.audit"),
+        census_context_fn=_rec("census_context"),
+        manifest_refresh_fn=_rec("build_manifest_refresh"),
+        state_cvap_path=cached_cvap,
+        policy_survey_raw_path=cached_ps_raw,
+    )
+    assert executed_all_offline == [
+        "clean_timeseries",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "export_tableau",
+        "modules",
+        "usda_ers.clean",
+        "medsl.clean",
+        "verified_voting.clean",
+        "verified_voting.audit",
+        "census_context",
+        "build_manifest_refresh",
+    ]

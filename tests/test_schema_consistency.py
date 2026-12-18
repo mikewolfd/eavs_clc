@@ -9,8 +9,9 @@ import re
 
 from pandera.io import from_yaml
 import pytest
-from usda_ers.clean import PROCESSING_FNS
 import yaml
+
+from usda_ers.clean import PROCESSING_FNS
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 EAVS_ASSETS = REPO_ROOT / "eavs" / "assets"

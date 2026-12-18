@@ -15,7 +15,7 @@ Methodological guardrails and caveats:
    jurisdiction counts (``regist_tot_reporting_jurisdictions``,
    ``regist_actv_reporting_jurisdictions``, ``turnout_tot_reporting_jurisdictions``) alongside
    ``eavs_jurisdictions_in_county`` so partial multi-jurisdiction rollups are never silent.
-2. **Wisconsin MCD-cycle suppression & upstream FIPS-shift errata suppression:**
+2. **Wisconsin MCD-cycle, upstream FIPS-shift errata, and partial-reporting suppression:**
    - In MCD-level cycles (e.g., 2012–2024), Wisconsin's ~58 multi-county municipalities carry
      ``county_fips_2022 = NA`` in ``eavs_geo_bridge.parquet`` and cannot be assigned to a single
      county without double-counting; ``is_partial_wi_county`` flags WI county rollups built from
@@ -23,11 +23,17 @@ Methodological guardrails and caveats:
    - Upstream EAC FIPS-shift errata loaded from ``eavs/assets/upstream_errata.csv`` (notably
      ``VT_S_TOWN_FIPS_SHIFT`` in ``2014, 2016, 2020, 2024``) corrupt substate county rollups
      while leaving statewide totals intact.
-   - Whenever ``is_partial_wi_county == True`` or ``(State_Abbr, Year)`` is affected by a
-     ``FIPSCode``-shift upstream erratum, ``county_registration_rate``,
+   - Multi-jurisdiction counties with strictly partial reporting
+     (``is_partial_county_reporting == True``, e.g., Maine's Aroostook 64/67, Oxford 35/36,
+     Piscataquis 17/18, and Washington 44/45 in 2024) would divide partial numerators by full
+     county CVAP denominators.
+   - Whenever any of those conditions holds, ``county_registration_rate``,
      ``county_active_registration_rate``, and ``county_turnout_rate_cvap`` are masked to ``<NA>``
-     and documented via ``county_rate_suppressed_reason`` (``"partial_wi_county_mcd_exclusion"``
-     or ``"upstream_errata:VT_S_TOWN_FIPS_SHIFT"``), while raw county counts remain preserved.
+     and documented via ``county_rate_suppressed_reason`` with precedence
+     ``"partial_wi_county_mcd_exclusion"`` -> ``"upstream_errata:<erratum_id>"`` ->
+     ``"partial_county_reporting"``, while raw county counts remain preserved.
+   - ``join_county_cvap_to_eavs`` also logs a warning whenever the joined election year differs
+     from the ACS 5-year end year by more than 2 years (``abs(election_year - acs_end_year) > 2``).
 3. **CVAP vs. Voting-Eligible Population (VEP) gap (McDonald 2002; Fowler & Southern 2025):**
    ACS CVAP counts adult U.S. citizens residing domestically: it *includes* citizens
    disenfranchised under state felony/incompetence laws and *excludes* eligible UOCAVA citizens
@@ -62,6 +68,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from pathlib import Path
+import re
 
 import httpx
 from loguru import logger
@@ -79,17 +86,20 @@ from eavs.cvap import race_schema_vintage_for_acs_year
 from eavs.geo_bridge import align_eavs_geo_bridge
 from eavs.io import (
     apply_arrow_schema,
-    nonneg_float,
+    col_nonneg,
     parse_acs_b29001_dat,
     safe_rate,
     write_parquet_atomic,
 )
-from eavs.modules import load_upstream_errata
+from eavs.provenance import load_upstream_errata
 
 DEFAULT_ACS5_END_YEAR: int = 2024
 DEFAULT_CVAP_ROUNDING_GRID: int = 1
 CVAP_HIGH_MOE_THRESHOLD: float = 0.20
+CVAP_VINTAGE_GAP_WARN_YEARS: int = 2
 WI_PARTIAL_SUPPRESSION_REASON: str = "partial_wi_county_mcd_exclusion"
+PARTIAL_COUNTY_REPORTING_SUPPRESSION_REASON: str = "partial_county_reporting"
+_ACS_VINTAGE_END_YEAR_RE = re.compile(r"^\d{4}-(\d{4})$")
 
 CVAP_5YR_METHODOLOGY_NOTE: str = (
     "5-year ACS Table-Based Summary File B29001 county CVAP pools 60 months of survey samples, "
@@ -99,13 +109,14 @@ CVAP_5YR_METHODOLOGY_NOTE: str = (
     "(cvap_rounding_grid=1; distinct from Census's separate CVAP Special Tabulation County.csv "
     "which applies 5-unit rounding, Gordon 2026). Multi-jurisdiction EAVS rows are rolled up to "
     "county_fips_2022 before rate division with explicit per-metric reporting jurisdiction counts. "
-    "County CVAP rates are masked to NA with explicit county_rate_suppressed_reason for WI "
-    "municipality-based county rollups omitting multi-county MCDs (is_partial_wi_county=True) "
-    "and for state-years affected by county FIPS-shift upstream errata (e.g., "
-    "VT_S_TOWN_FIPS_SHIFT in 2014/2016/2020/2024). QA flags highlight high-MOE rural "
-    "denominators (cvap_high_moe_flag when cvap_5yr_rel_moe > 0.20), unmasked rates > 1.0 "
-    "(county_rate_exceeds_one_flag), and strictly partial multi-jurisdiction rollups "
-    "(is_partial_county_reporting when 0 < reporting < eavs_jurisdictions_in_county)."
+    "County CVAP rates are masked to NA with explicit county_rate_suppressed_reason (precedence: "
+    "partial_wi_county_mcd_exclusion -> upstream_errata:<id> -> partial_county_reporting) for WI "
+    "municipality-based county rollups omitting multi-county MCDs (is_partial_wi_county=True), "
+    "state-years affected by county FIPS-shift upstream errata (e.g., VT_S_TOWN_FIPS_SHIFT in "
+    "2014/2016/2020/2024), and strictly partial multi-jurisdiction county rollups "
+    "(is_partial_county_reporting=True). QA flags highlight high-MOE rural denominators "
+    "(cvap_high_moe_flag when cvap_5yr_rel_moe > 0.20), unmasked rates > 1.0 "
+    "(county_rate_exceeds_one_flag, evaluated post-mask), and partial multi-jurisdiction rollups."
 )
 
 _COUNTY_CVAP_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
@@ -286,11 +297,22 @@ def build_county_cvap_5yr(
     return df
 
 
-def _clean_nonneg_col(df: pd.DataFrame, col: str) -> pd.Series:
-    """Coerce an optional EAVS count column to nullable Float64, masking negatives to pd.NA."""
-    if col not in df.columns:
-        return pd.Series(pd.NA, index=df.index, dtype="Float64")
-    return nonneg_float(df[col])
+def _extract_row_acs_end_years(cvap_df: pd.DataFrame) -> pd.Series:
+    """Extract nullable Int64 ACS end years from `acs_end_year` or `cvap_5yr_vintage`."""
+    explicit = (
+        pd.to_numeric(cvap_df["acs_end_year"], errors="coerce").astype("Int64")
+        if "acs_end_year" in cvap_df.columns
+        else pd.Series(pd.NA, index=cvap_df.index, dtype="Int64")
+    )
+    fallback_vals: list[int | None] = []
+    for raw in cvap_df["cvap_5yr_vintage"].tolist():
+        if raw is None or pd.isna(raw):
+            fallback_vals.append(None)
+            continue
+        match = _ACS_VINTAGE_END_YEAR_RE.match(str(raw).strip())
+        fallback_vals.append(int(match.group(1)) if match else None)
+    fallback = pd.Series(fallback_vals, index=cvap_df.index, dtype="Int64")
+    return explicit.combine_first(fallback).astype("Int64")
 
 
 def join_county_cvap_to_eavs(
@@ -307,8 +329,10 @@ def join_county_cvap_to_eavs(
     jurisdictions (CT/MA/ME/NH/RI/VT towns, IL 6 city boards, MO Kansas City + Jackson County,
     and WI single-county MCDs) are never divided individually by a full county or CT Planning
     Region CVAP denominator. Masks CVAP-denominated county rates to `<NA>` (with explicit
-    `county_rate_suppressed_reason`) for partial WI MCD-cycle counties (`is_partial_wi_county`)
-    and state-years affected by upstream `FIPSCode`-shift errata (`VT_S_TOWN_FIPS_SHIFT`),
+    `county_rate_suppressed_reason` precedence: `partial_wi_county_mcd_exclusion` ->
+    `upstream_errata:<id>` -> `partial_county_reporting`) for partial WI MCD-cycle counties,
+    state-years affected by upstream `FIPSCode`-shift errata (`VT_S_TOWN_FIPS_SHIFT`), and
+    partial multi-jurisdiction county reporting, warns when `abs(election_year - acs_end_year) > 2`,
     nulls negative Census controlled-MOE sentinels (e.g., `-555555555`), and excludes rows
     without a valid `county_fips_2022`.
     """
@@ -348,6 +372,7 @@ def join_county_cvap_to_eavs(
     moe_clean = moe_num.mask(neg_moe_mask)
     cvap_right["cvap_5yr_moe"] = moe_clean.round().astype(pd.ArrowDtype(pa.int64()))
     cvap_right["cvap_5yr_rel_moe"] = safe_rate(moe_clean, est_num)
+    cvap_right["_acs_end_year"] = _extract_row_acs_end_years(cvap_right)
 
     attached = align_eavs_geo_bridge(
         ts_df,
@@ -378,9 +403,9 @@ def join_county_cvap_to_eavs(
     if county_rows.empty:
         return apply_arrow_schema(pd.DataFrame(), _JOINED_CVAP_SCHEMA)
 
-    county_rows["_regist_tot"] = _clean_nonneg_col(county_rows, "regist_tot")
-    county_rows["_regist_actv"] = _clean_nonneg_col(county_rows, "regist_actv")
-    county_rows["_turnout_tot"] = _clean_nonneg_col(county_rows, "turnout_tot")
+    county_rows["_regist_tot"] = col_nonneg(county_rows, "regist_tot")
+    county_rows["_regist_actv"] = col_nonneg(county_rows, "regist_actv")
+    county_rows["_turnout_tot"] = col_nonneg(county_rows, "turnout_tot")
 
     if "geo_resolution" in county_rows.columns:
         res_clean = county_rows["geo_resolution"].astype("string").str.strip()
@@ -413,6 +438,7 @@ def join_county_cvap_to_eavs(
         "cvap_5yr_vintage",
         "cvap_rounding_grid",
         "race_schema_vintage",
+        "_acs_end_year",
     ]
     rolled["county_fips_2022"] = rolled["county_fips_2022"].astype(pd.ArrowDtype(pa.string()))
     merged = rolled.merge(
@@ -422,34 +448,87 @@ def join_county_cvap_to_eavs(
         validate="many_to_one",
     )
 
+    # Vintage-alignment guard: warn whenever joined election year and ACS end year diverge by > 2y.
+    vintage_gap_pairs = sorted(
+        {
+            (int(elec_yr), int(acs_yr))
+            for elec_yr, acs_yr in zip(
+                merged["Year"].tolist(),
+                merged["_acs_end_year"].tolist(),
+                strict=True,
+            )
+            if elec_yr is not None
+            and not pd.isna(elec_yr)
+            and acs_yr is not None
+            and not pd.isna(acs_yr)
+            and abs(int(elec_yr) - int(acs_yr)) > CVAP_VINTAGE_GAP_WARN_YEARS
+        }
+    )
+    if not vintage_gap_pairs and merged["_acs_end_year"].isna().all():
+        right_end_years = sorted({int(v) for v in cvap_right["_acs_end_year"].dropna().tolist()})
+        merged_elec_years = sorted({int(v) for v in merged["Year"].dropna().tolist()})
+        vintage_gap_pairs = [
+            (elec_yr, acs_yr)
+            for elec_yr in merged_elec_years
+            for acs_yr in right_end_years
+            if abs(elec_yr - acs_yr) > CVAP_VINTAGE_GAP_WARN_YEARS
+        ]
+    for elec_yr, acs_yr in vintage_gap_pairs:
+        logger.warning(
+            f"ACS 5-yr CVAP vintage gap exceeds {CVAP_VINTAGE_GAP_WARN_YEARS} years: "
+            f"joining election_year={elec_yr} against acs_end_year={acs_yr} "
+            f"(gap={abs(elec_yr - acs_yr)} years); county CVAP denominators may reflect "
+            "multi-year demographic shifts."
+        )
+
     denom = pd.to_numeric(merged["cvap_5yr_est"], errors="coerce")
     merged["county_registration_rate"] = safe_rate(merged["regist_tot"], denom)
     merged["county_active_registration_rate"] = safe_rate(merged["regist_actv"], denom)
     merged["county_turnout_rate_cvap"] = safe_rate(merged["turnout_tot"], denom)
 
-    # Mask corrupted/truncated county CVAP rates (partial WI MCD cycles & upstream FIPS-shift
-    # errata such as VT_S_TOWN_FIPS_SHIFT) while preserving raw counts and documenting why.
+    total_juris = merged["eavs_jurisdictions_in_county"]
+    reg_rep = merged["regist_tot_reporting_jurisdictions"]
+    actv_rep = merged["regist_actv_reporting_jurisdictions"]
+    turn_rep = merged["turnout_tot_reporting_jurisdictions"]
+    merged["is_partial_county_reporting"] = (
+        (total_juris > 1)
+        & (
+            ((reg_rep > 0) & (reg_rep < total_juris))
+            | ((actv_rep > 0) & (actv_rep < total_juris))
+            | ((turn_rep > 0) & (turn_rep < total_juris))
+        )
+    ).fillna(False)
+
+    # Mask corrupted/truncated county CVAP rates (partial WI MCD cycles, upstream FIPS-shift
+    # errata such as VT_S_TOWN_FIPS_SHIFT, and partial multi-jurisdiction county reporting) while
+    # preserving raw counts and documenting the highest-precedence suppression reason.
     active_errata = load_upstream_errata() if errata_df is None else errata_df
     fips_shift_map = _extract_fips_shift_errata(active_errata)
     suppression_reasons: list[str | None] = []
-    for yr_val, st_val, is_wi_partial in zip(
+    for yr_val, st_val, is_wi_partial, is_partial_rep in zip(
         merged["Year"].tolist(),
         merged["State_Abbr"].tolist(),
         merged["is_partial_wi_county"].fillna(False).tolist(),
+        merged["is_partial_county_reporting"].fillna(False).tolist(),
         strict=True,
     ):
-        reasons: list[str] = []
         if bool(is_wi_partial):
-            reasons.append(WI_PARTIAL_SUPPRESSION_REASON)
+            suppression_reasons.append(WI_PARTIAL_SUPPRESSION_REASON)
+            continue
+        err_ids: list[str] = []
         if (
             yr_val is not None
             and not pd.isna(yr_val)
             and st_val is not None
             and not pd.isna(st_val)
         ):
-            for err_id in fips_shift_map.get((str(st_val).strip().upper(), int(yr_val)), ()):
-                reasons.append(f"upstream_errata:{err_id}")
-        suppression_reasons.append("; ".join(reasons) if reasons else None)
+            err_ids = fips_shift_map.get((str(st_val).strip().upper(), int(yr_val)), [])
+        if err_ids:
+            suppression_reasons.append("; ".join(f"upstream_errata:{err_id}" for err_id in err_ids))
+        elif bool(is_partial_rep):
+            suppression_reasons.append(PARTIAL_COUNTY_REPORTING_SUPPRESSION_REASON)
+        else:
+            suppression_reasons.append(None)
 
     merged["county_rate_suppressed_reason"] = pd.Series(
         suppression_reasons,
@@ -479,19 +558,6 @@ def join_county_cvap_to_eavs(
         pd.to_numeric(merged["county_turnout_rate_cvap"], errors="coerce") > 1.0
     ).fillna(False)
     merged["county_rate_exceeds_one_flag"] = reg_rate_gt1 | actv_rate_gt1 | turnout_rate_gt1
-
-    total_juris = merged["eavs_jurisdictions_in_county"]
-    reg_rep = merged["regist_tot_reporting_jurisdictions"]
-    actv_rep = merged["regist_actv_reporting_jurisdictions"]
-    turn_rep = merged["turnout_tot_reporting_jurisdictions"]
-    merged["is_partial_county_reporting"] = (
-        (total_juris > 1)
-        & (
-            ((reg_rep > 0) & (reg_rep < total_juris))
-            | ((actv_rep > 0) & (actv_rep < total_juris))
-            | ((turn_rep > 0) & (turn_rep < total_juris))
-        )
-    ).fillna(False)
 
     merged = apply_arrow_schema(merged, _JOINED_CVAP_SCHEMA)
     merged = merged.sort_values(

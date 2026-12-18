@@ -17,10 +17,16 @@ Critical vintage & grain rules (verified empirically against live 2024 OpenFEMA 
    ``DR-4847-MT`` ``Crow Indian Reservation``, ``DR-4840-AZ`` ``Havasupai Indian Reservation``,
    ``DR-4827-NC`` ``Eastern Band of Cherokee Indians``, ``DR-4818-NY`` ``St. Regis Mohawk Indian
    Reservation``, ``DR-4829-SC`` ``Catawba Indian Nation``). Both set ``county_fips_2020 = <NA>``
-   so they never stamp county-designated flags, while strictly separating genuine statewide rows
-   (``is_statewide_declaration`` -> ``has_statewide_declaration``) from tribal/non-county rows
-   (``is_tribal_noncounty_declaration`` -> ``has_tribal_noncounty_declaration``,
-   ``tribal_noncounty_disaster_numbers``, ``tribal_noncounty_areas``).
+   in the normalized declarations table, while ``join_openfema_to_eavs`` handles them distinctly:
+   genuine ``"Statewide"`` declarations (``is_statewide_declaration``) populate BOTH
+   ``has_statewide_declaration`` / ``statewide_disaster_numbers`` AND every jurisdiction's
+   pre-election summary (``has_pre_election_dr``, ``dr_count``, ``disaster_numbers``,
+   ``incident_types``, ``earliest_incident_begin``, ``latest_incident_end``,
+   ``days_before_election_min``, deduplicated by ``disaster_number`` alongside county rows),
+   whereas tribal/non-county declarations (``is_tribal_noncounty_declaration``) never set
+   county-level ``has_pre_election_dr`` and are surfaced explicitly at state scope via
+   ``state_has_tribal_noncounty_declaration``, ``state_tribal_noncounty_disaster_numbers``, and
+   ``state_tribal_noncounty_areas``.
 3. **Alaska & territory statewide rollups:**
    Alaska borough/census-area declarations (``fips_state_code == "02"``) and territory
    sub-unit declarations (``PR`` municipios ``72*``, ``VI`` islands ``78*``, ``AS/GU/MP``)
@@ -38,10 +44,8 @@ from collections.abc import Mapping, Sequence
 from datetime import date, datetime, timedelta, timezone
 from hashlib import sha256
 import json
-import os
 from pathlib import Path
 import re
-import tempfile
 
 import httpx
 from loguru import logger
@@ -63,11 +67,12 @@ from eavs.io import (
     federal_general_election_day,
     file_sha256,
     write_parquet_atomic,
+    write_text_atomic,
 )
 
 DEFAULT_OPENFEMA_ENDPOINT: str = "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries"
 DEFAULT_PAGE_SIZE: int = 1000
-DEFAULT_PRE_ELECTION_DAYS: int = 60
+DEFAULT_PRE_ELECTION_DAYS: int = 95
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]")
@@ -180,8 +185,6 @@ def _write_raw_openfema_cache(
     declaration_types: Sequence[str],
 ) -> Path:
     """Persist raw OpenFEMA API payload with query window and SHA-256 metadata atomically."""
-    target = Path(cache_path)
-    target.parent.mkdir(parents=True, exist_ok=True)
     clean_types = sorted({str(t).strip().upper() for t in declaration_types if str(t).strip()})
     doc = {
         "metadata": {
@@ -198,27 +201,7 @@ def _write_raw_openfema_cache(
         "records": list(records),
     }
     encoded = json.dumps(doc, indent=2, sort_keys=True) + "\n"
-
-    with tempfile.NamedTemporaryFile(
-        mode="w",
-        encoding="utf-8",
-        dir=target.parent,
-        prefix=f".{target.name}.",
-        suffix=".tmp",
-        delete=False,
-    ) as tmp_file:
-        tmp_path = Path(tmp_file.name)
-        try:
-            tmp_file.write(encoded)
-        except BaseException:
-            tmp_path.unlink(missing_ok=True)
-            raise
-
-    try:
-        os.replace(tmp_path, target)
-    except BaseException:
-        tmp_path.unlink(missing_ok=True)
-        raise
+    target = write_text_atomic(encoded, Path(cache_path), encoding="utf-8")
 
     logger.info(
         f"Persisted raw OpenFEMA JSON capture ({len(records):,} records, "
@@ -516,18 +499,24 @@ def _summarize_declarations(
         return (False, 0, None, None, None, None, None)
 
     dnums: set[int] = set()
-    dstrs: set[str] = set()
+    dstr_by_dnum: dict[int, str] = {}
+    dstrs_without_dnum: set[str] = set()
     itypes: set[str] = set()
     begins: list[date] = []
     ends: list[date] = []
 
     for rec in records:
         dnum = rec.get("disaster_number")
-        if dnum is not None and not pd.isna(dnum):
-            dnums.add(int(dnum))
         dstr = _synthesize_declaration_string(rec)
-        if dstr:
-            dstrs.add(dstr)
+        if dnum is not None and not pd.isna(dnum):
+            dnum_int = int(dnum)
+            dnums.add(dnum_int)
+            if dstr:
+                prev = dstr_by_dnum.get(dnum_int)
+                if prev is None or len(dstr) > len(prev):
+                    dstr_by_dnum[dnum_int] = dstr
+        elif dstr:
+            dstrs_without_dnum.add(dstr)
         itype = clean_opt_str_scalar(rec.get("incident_type"))
         if itype:
             itypes.add(itype)
@@ -538,6 +527,7 @@ def _summarize_declarations(
         if e_str:
             ends.append(date.fromisoformat(e_str))
 
+    dstrs = set(dstr_by_dnum.values()) | dstrs_without_dnum
     dr_count = len(dnums) if dnums else len(dstrs)
     disaster_numbers = "; ".join(sorted(dstrs)) if dstrs else None
     incident_types = "; ".join(sorted(itypes)) if itypes else None
@@ -561,10 +551,14 @@ def join_openfema_to_eavs(
       `geo_bridge.county_fips_2020` (NOT `county_fips_2022`). Auto-attaches `county_fips_2020`
       and `geo_resolution` via `eavs.geo_bridge.align_eavs_geo_bridge` if passed a raw EAVS
       timeseries frame containing `(Year, State_Abbr, FIPSCode, Jurisdiction_Name)`.
-    - Strictly separates genuine `"Statewide"` `000` declarations (`has_statewide_declaration`,
-      `statewide_disaster_numbers`) from tribal/non-county `000` declarations
-      (`has_tribal_noncounty_declaration`, `tribal_noncounty_disaster_numbers`,
-      `tribal_noncounty_areas`).
+    - Includes genuine `"Statewide"` `000` declarations in every jurisdiction's pre-election
+      summary (`has_pre_election_dr`, `dr_count`, `disaster_numbers`, `incident_types`,
+      `earliest_incident_begin`, `latest_incident_end`, `days_before_election_min`, deduplicated
+      by `disaster_number` if a disaster also has county rows) alongside
+      `has_statewide_declaration` / `statewide_disaster_numbers`.
+    - Strictly separates tribal/non-county `000` declarations into state-scoped columns
+      (`state_has_tribal_noncounty_declaration`, `state_tribal_noncounty_disaster_numbers`,
+      `state_tribal_noncounty_areas`) without setting county-level `has_pre_election_dr`.
     - Rolls up sub-state declarations for statewide EAVS rows (`AK` boroughs and
       `territory_statewide` territories `PR`, `VI`, `AS`, `GU`, `MP`) onto their statewide
       rows, emitting `fema_substate_declared_units_count` and `fema_ak_declared_boroughs_count`.
@@ -616,6 +610,7 @@ def join_openfema_to_eavs(
     by_state_substate: dict[str, list[dict[str, object]]] = {}
     substate_fips_by_st: dict[str, set[str]] = {}
     statewide_by_st: dict[str, set[str]] = {}
+    statewide_records_by_st: dict[str, list[dict[str, object]]] = {}
     tribal_by_st: dict[str, set[str]] = {}
     tribal_areas_by_st: dict[str, set[str]] = {}
 
@@ -645,8 +640,10 @@ def join_openfema_to_eavs(
 
         if is_sw:
             dstr = _synthesize_declaration_string(rec)
-            if st_fips and dstr:
-                statewide_by_st.setdefault(st_fips, set()).add(dstr)
+            if st_fips:
+                statewide_records_by_st.setdefault(st_fips, []).append(rec)
+                if dstr:
+                    statewide_by_st.setdefault(st_fips, set()).add(dstr)
             continue
 
         if is_tribal:
@@ -693,6 +690,9 @@ def join_openfema_to_eavs(
     statewide_summary_cache: dict[
         str, tuple[bool, int, str | None, str | None, str | None, str | None, int | None]
     ] = {}
+    pure_statewide_summary_cache: dict[
+        str, tuple[bool, int, str | None, str | None, str | None, str | None, int | None]
+    ] = {}
 
     for i, (st_abbr, c2020_val, gres_val) in enumerate(
         zip(states_col, c2020_col, geo_res_col, strict=True)
@@ -702,9 +702,11 @@ def join_openfema_to_eavs(
         geo_res = clean_opt_str_scalar(gres_val)
         st_fips = STATE_ABBR_TO_FIPS.get(st_up) if st_up else (c2020[:2] if c2020 else None)
 
-        if st_fips and st_fips in statewide_by_st:
+        sw_recs = statewide_records_by_st.get(st_fips, ()) if st_fips else ()
+        if sw_recs:
             out_sw_flag[i] = True
-            out_sw_dnums[i] = "; ".join(sorted(statewide_by_st[st_fips]))
+            sw_dnums = statewide_by_st.get(st_fips or "", set())
+            out_sw_dnums[i] = "; ".join(sorted(sw_dnums)) if sw_dnums else None
 
         if st_fips and (st_fips in tribal_by_st or st_fips in tribal_areas_by_st):
             out_tribal_flag[i] = True
@@ -722,18 +724,30 @@ def join_openfema_to_eavs(
             if not st_fips:
                 continue
             if st_fips not in statewide_summary_cache:
+                combined_st = [*by_state_substate.get(st_fips, ()), *sw_recs]
                 statewide_summary_cache[st_fips] = _summarize_declarations(
-                    by_state_substate.get(st_fips, ()), election_day
+                    combined_st, election_day
                 )
             summary = statewide_summary_cache[st_fips]
             sub_cnt = len(substate_fips_by_st.get(st_fips, ()))
             out_substate_cnt[i] = sub_cnt
             if is_ak:
                 out_ak_cnt[i] = sub_cnt
-        elif c2020 and c2020 in by_county:
-            summary = _summarize_declarations(by_county[c2020], election_day)
         else:
-            continue
+            county_recs = by_county.get(c2020, ()) if c2020 else ()
+            if not county_recs and not sw_recs:
+                continue
+            if not county_recs:
+                assert st_fips is not None
+                if st_fips not in pure_statewide_summary_cache:
+                    pure_statewide_summary_cache[st_fips] = _summarize_declarations(
+                        sw_recs, election_day
+                    )
+                summary = pure_statewide_summary_cache[st_fips]
+            elif not sw_recs:
+                summary = _summarize_declarations(county_recs, election_day)
+            else:
+                summary = _summarize_declarations([*county_recs, *sw_recs], election_day)
 
         (
             out_has_dr[i],
@@ -775,13 +789,13 @@ def join_openfema_to_eavs(
     out["statewide_disaster_numbers"] = pd.Series(
         out_sw_dnums, index=out.index, dtype=pd.ArrowDtype(pa.string())
     )
-    out["has_tribal_noncounty_declaration"] = pd.Series(
+    out["state_has_tribal_noncounty_declaration"] = pd.Series(
         out_tribal_flag, index=out.index, dtype=pd.ArrowDtype(pa.bool_())
     )
-    out["tribal_noncounty_disaster_numbers"] = pd.Series(
+    out["state_tribal_noncounty_disaster_numbers"] = pd.Series(
         out_tribal_dnums, index=out.index, dtype=pd.ArrowDtype(pa.string())
     )
-    out["tribal_noncounty_areas"] = pd.Series(
+    out["state_tribal_noncounty_areas"] = pd.Series(
         out_tribal_areas, index=out.index, dtype=pd.ArrowDtype(pa.string())
     )
     return out

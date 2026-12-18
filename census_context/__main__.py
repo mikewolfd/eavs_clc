@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Sequence
 from pathlib import Path
 
+import httpx
 from loguru import logger
 import pandas as pd
 
@@ -15,6 +16,7 @@ from census_context.config import (
     ENRICHED_DATA_DIR,
     EXTERNAL_DATA_DIR,
     MANIFEST_PATH,
+    ensure_cached_raw,
 )
 from census_context.cvap_county import (
     DEFAULT_ACS5_END_YEAR,
@@ -22,6 +24,7 @@ from census_context.cvap_county import (
     join_county_cvap_to_eavs,
 )
 from census_context.openfema import (
+    DEFAULT_PRE_ELECTION_DAYS,
     default_openfema_raw_path,
     fetch_pre_election_disasters,
     join_openfema_to_eavs,
@@ -31,18 +34,23 @@ from census_context.sec203 import (
     build_sec203_table,
     join_sec203_to_eavs,
 )
-from eavs.geo_bridge import GEO_BRIDGE_PATH, build_geo_bridge
+from eavs.geo_bridge import load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
 
 DEFAULT_YEAR: int = 2024
-DEFAULT_OPENFEMA_DAYS_BEFORE: int = 95
 DEFAULT_CENSUS_CONTEXT_OUT_DIR: Path = ENRICHED_DATA_DIR / "census_context"
+
+
+def _blocked_network_handler(request: httpx.Request) -> httpx.Response:
+    raise RuntimeError(
+        f"Network request blocked under --skip-downloads: {request.method} {request.url}"
+    )
 
 
 def run_census_context_pipeline(
     *,
     year: int = DEFAULT_YEAR,
-    days_before: int = DEFAULT_OPENFEMA_DAYS_BEFORE,
+    days_before: int = DEFAULT_PRE_ELECTION_DAYS,
     acs_end_year: int = DEFAULT_ACS5_END_YEAR,
     determination_year: int = DEFAULT_DETERMINATION_YEAR,
     timeseries_parquet: Path = CLEANED_DATA_DIR / "timeseries.parquet",
@@ -52,30 +60,45 @@ def run_census_context_pipeline(
     out_dir: Path = DEFAULT_CENSUS_CONTEXT_OUT_DIR,
     manifest_path: Path = MANIFEST_PATH,
     refresh_openfema: bool = False,
+    skip_downloads: bool = False,
 ) -> dict[str, Path]:
     """Run ACS 5-yr County CVAP, VRA §203, and OpenFEMA v2 connectors + EAVS joins atomically."""
+    if skip_downloads and refresh_openfema:
+        raise ValueError(
+            "Conflicting flags: --skip-downloads cannot be combined with --refresh-openfema."
+        )
+
     year_int = int(year)
     days_int = int(days_before)
+    ext_root = Path(external_dir)
+    out_root = Path(out_dir)
+    raw_root = Path(raw_dir)
 
-    ts_df = pd.read_parquet(Path(timeseries_parquet))
+    offline_transport: httpx.BaseTransport | None = None
+    if skip_downloads:
+        ensure_cached_raw(
+            year=year_int,
+            days_before=days_int,
+            acs_end_year=acs_end_year,
+            sec203_year=determination_year,
+            raw_dir=raw_root,
+            manifest_path=manifest_path,
+        )
+        offline_transport = httpx.MockTransport(_blocked_network_handler)
+
+    ts_path = Path(timeseries_parquet)
+    ts_df = pd.read_parquet(ts_path)
+    bridge_df = load_or_build_geo_bridge(
+        ts_df,
+        ts_path=ts_path,
+        geo_bridge_path=geo_bridge_parquet,
+    )
     ts_year = ts_df[pd.to_numeric(ts_df["Year"], errors="coerce") == year_int].copy()
-
-    if geo_bridge_parquet is not None:
-        bridge_df = pd.read_parquet(Path(geo_bridge_parquet))
-    elif GEO_BRIDGE_PATH.exists():
-        bridge_df = pd.read_parquet(GEO_BRIDGE_PATH)
-    else:
-        bridge_df = build_geo_bridge(ts_year, out_path=None)
-
     bridge_year = (
         bridge_df[pd.to_numeric(bridge_df["Year"], errors="coerce") == year_int].copy()
         if "Year" in bridge_df.columns
         else bridge_df.copy()
     )
-
-    ext_root = Path(external_dir)
-    out_root = Path(out_dir)
-    raw_root = Path(raw_dir)
 
     # 1. ACS 5-yr County CVAP (B29001) + county-rollup-first EAVS join
     cvap_ext_path = ext_root / "county_cvap_5yr.parquet"
@@ -84,6 +107,7 @@ def run_census_context_pipeline(
         raw_dir=raw_root,
         out_path=cvap_ext_path,
         manifest_path=manifest_path,
+        transport=offline_transport,
     )
     cvap_joined = join_county_cvap_to_eavs(cvap_df, ts_year, bridge_year, year=year_int)
     cvap_out = write_parquet_atomic(
@@ -99,6 +123,7 @@ def run_census_context_pipeline(
         raw_dir=raw_root,
         out_path=sec_ext_path,
         manifest_path=manifest_path,
+        transport=offline_transport,
     )
     sec_joined = join_sec203_to_eavs(sec_df, ts_year, bridge_year)
     sec_out = write_parquet_atomic(
@@ -115,8 +140,9 @@ def run_census_context_pipeline(
         days_before=days_int,
         out_path=fema_ext_path,
         raw_cache_path=fema_raw_path,
-        refresh=refresh_openfema,
+        refresh=False if skip_downloads else refresh_openfema,
         manifest_path=manifest_path,
+        transport=offline_transport,
     )
     fema_joined = join_openfema_to_eavs(
         fema_df,
@@ -164,10 +190,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--days-before",
         type=int,
-        default=DEFAULT_OPENFEMA_DAYS_BEFORE,
+        default=DEFAULT_PRE_ELECTION_DAYS,
         help=(
-            "Pre-election OpenFEMA window length in days "
-            f"(default: {DEFAULT_OPENFEMA_DAYS_BEFORE})."
+            f"Pre-election OpenFEMA window length in days (default: {DEFAULT_PRE_ELECTION_DAYS})."
         ),
     )
     parser.add_argument(
@@ -194,7 +219,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help=(
             "Optional pre-built eavs_geo_bridge.parquet path "
-            "(defaults to data/cleaned/eavs_geo_bridge.parquet if present, else auto-builds)."
+            "(defaults to sibling eavs_geo_bridge.parquet next to --timeseries-parquet if "
+            "present, else auto-builds from the full timeseries)."
         ),
     )
     parser.add_argument(
@@ -226,6 +252,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Force live OpenFEMA re-fetch even if raw JSON capture already exists.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help=(
+            "Validate all cached raw inputs fail-closed and run offline with zero HTTP requests "
+            "(cannot be combined with --refresh-openfema)."
+        ),
+    )
     args = parser.parse_args(argv)
     run_census_context_pipeline(
         year=args.year,
@@ -239,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         out_dir=args.out_dir,
         manifest_path=args.manifest,
         refresh_openfema=args.refresh_openfema,
+        skip_downloads=args.skip_downloads,
     )
 
 

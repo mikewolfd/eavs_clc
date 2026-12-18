@@ -1,0 +1,17 @@
+{
+  "dataset": "verified_voting_verifier",
+  "url_template": "https://verifiedvoting.org/wp-content/themes/dt-the7-child/verifier/api/api_sandbox.php?advanced&year={year}&download=csv",
+  "snapshots": {
+    "2024": {
+      "year": 2024,
+      "url": "https://verifiedvoting.org/wp-content/themes/dt-the7-child/verifier/api/api_sandbox.php?advanced&year=2024&download=csv",
+      "size_bytes": 285862,
+      "sha256sum": "0b41b6228b1abf7ab6be97cde7b306c2ad619366551838ca9d00ec85fc619a98",
+      "member_body_sha256": {
+        "verifier-machines.csv": "76f88d19502da8f4c3ee7cb7bbabae70f96f588cb6584cbf9b62c7e6451aca02",
+        "verifier-jurisdictions.csv": "8096947980212b3b74f5544c812e459f70dd0089ac9dca8363038b5258561a85"
+      },
+      "notes": "api_sandbox.php builds the ZIP dynamically per request (embedding live server DOS timestamps in ZIP headers and 'Data as of <date>' on line 0). Outer ZIP SHA-256 is verified first; when outer ZIP metadata timestamps vary on live downloads, fail-closed cryptographic verification validates line-0 snapshot year and exact SHA-256 of both inner CSV bodies (lines 1:)."
+    }
+  }
+}

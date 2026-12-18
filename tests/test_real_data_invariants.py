@@ -19,8 +19,9 @@ import pytest
 from eavs.config import resolve_data_dir
 from eavs.io import file_sha256
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
-from eavs.provenance import load_upstream_errata
+from eavs.provenance import collect_manifest_files, load_upstream_errata
 from medsl.clean import summarize_eavs_medsl_coverage
+from usda_ers.clean import ERSCT_2025_TYPOLOGY_COLS
 
 pytestmark = pytest.mark.real_data
 
@@ -38,6 +39,25 @@ _CONFNOTC_OUTCOME_COLS: tuple[str, ...] = (
     "confnotc_undeliverable_share",
     "confnotc_nochange_share",
     "confnotc_update_share",
+)
+_EXPECTED_ME_SYNTHETIC_COUNTIES: dict[str, str] = {
+    "2309999901": "23017",
+    "2309999902": "23005",
+    "2309999903": "23029",
+    "2309999904": "23029",
+    "2309999905": "23025",
+}
+_SCORECARD_ASKED_SHARES: tuple[str, ...] = (
+    "reported_share",
+    "not_available_share",
+    "not_applicable_share",
+    "valid_skip_share",
+    "blank_and_anomaly_share",
+)
+_SCORECARD_APPLICABLE_SHARES: tuple[str, ...] = (
+    "reported_of_applicable_share",
+    "not_available_of_applicable_share",
+    "blank_and_anomaly_of_applicable_share",
 )
 
 
@@ -89,13 +109,32 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
 
     expected_errata_count = len(load_upstream_errata())
     recorded_errata_count = int(manifest["upstream_errata"]["entry_count"])
-    assert expected_errata_count >= 16
+    assert expected_errata_count >= 17
     assert recorded_errata_count == expected_errata_count
 
     inputs = manifest.get("inputs", [])
     outputs = manifest.get("outputs", [])
     assert inputs, "build_manifest.json inputs list must not be empty"
     assert outputs, "build_manifest.json outputs list must not be empty"
+
+    # Reverse disk -> manifest parity: zero unmanifested files within build scope.
+    discovered_inputs, discovered_outputs = collect_manifest_files(
+        real_data_dir,
+        exclude_paths=(manifest_path,),
+        include_connectors=bool(manifest.get("with_connectors", True)),
+    )
+    manifest_input_names = {str(entry["name"]) for entry in inputs}
+    manifest_output_names = {str(entry["name"]) for entry in outputs}
+    assert set(discovered_inputs) == manifest_input_names, (
+        "Disk vs manifest input mismatch: "
+        f"only_on_disk={sorted(set(discovered_inputs) - manifest_input_names)}, "
+        f"only_in_manifest={sorted(manifest_input_names - set(discovered_inputs))}"
+    )
+    assert set(discovered_outputs) == manifest_output_names, (
+        "Disk vs manifest output mismatch: "
+        f"only_on_disk={sorted(set(discovered_outputs) - manifest_output_names)}, "
+        f"only_in_manifest={sorted(manifest_output_names - set(discovered_outputs))}"
+    )
 
     for entry in inputs:
         path = real_data_dir / str(entry["name"])
@@ -183,6 +222,12 @@ def test_state_rates_algebraic_and_fallback_invariants(real_data_dir: Path) -> N
 
     ut_2022_cov = float(sr_idx.loc[(2022, "UT"), "turnout_rate_regist_actv_metric_coverage_share"])
     assert ut_2022_cov >= 0.991
+
+    # AR 2020 mail_rejection_rate excludes binomial-exceeding Crawford/Lawrence anomalies (~4.66%).
+    ar_2020_mail = float(sr_idx.loc[(2020, "AR"), "mail_rejection_rate"])
+    assert 0.045 <= ar_2020_mail <= 0.048, (
+        f"Expected AR 2020 mail_rejection_rate in [0.045, 0.048], got {ar_2020_mail}"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -284,6 +329,15 @@ def test_uocava_state_active_sibling_invariants(real_data_dir: Path) -> None:
     for yr in (2020, 2022, 2024):
         assert float(uoc_idx.loc[(yr, "ME"), "uocava_count_rate_not_available_share"]) == 0.0
 
+    # ME FPCA sentinel shares: -88 in 2020 (not applicable) and -99 in 2022/2024 (not available).
+    assert float(uoc_idx.loc[(2020, "ME"), "fpca_rejection_rate_not_applicable_share"]) == (
+        pytest.approx(1.0, abs=1e-12)
+    )
+    for yr in (2022, 2024):
+        assert float(uoc_idx.loc[(yr, "ME"), "fpca_rejection_rate_not_available_share"]) == (
+            pytest.approx(1.0, abs=1e-12)
+        )
+
     _assert_no_unflagged_partition_sum_gt_one(
         uoc,
         ("uocava_count_rate", "uocava_rejection_rate"),
@@ -359,6 +413,15 @@ def test_partial_denominator_and_weight_not_available_telemetry(real_data_dir: P
     assert float(sr_idx.loc[(2022, "UT"), "turnout_rate_not_available_share"]) >= 0.10
     assert float(sr_idx.loc[(2022, "WV"), "mail_rejection_rate_not_available_share"]) >= 0.20
     assert float(sr_idx.loc[(2024, "UT"), "mail_rejection_rate_not_available_share"]) >= 0.05
+    for yr in (2020, 2022, 2024):
+        assert float(sr_idx.loc[(yr, "ME"), "provisional_rejection_rate_not_applicable_share"]) >= (
+            0.99
+        )
+    assert float(sr_idx.loc[(2024, "SD"), "provisional_rejection_rate_not_available_share"]) >= 0.04
+    # ME 2024 Pass-2 fallback weight catches UOCAVA-ME -99 non-zero telemetry (no 0.0 regression).
+    assert float(sr_idx.loc[(2024, "ME"), "turnout_rate_not_available_share"]) >= 0.007
+    assert float(sr_idx.loc[(2024, "ME"), "turnout_rate_regist_actv_not_available_share"]) >= 0.007
+    assert float(sr_idx.loc[(2024, "ME"), "mail_rejection_rate_not_available_share"]) >= 0.007
 
     uoc_idx = pd.read_parquet(
         real_data_dir / "processed" / "modules" / "uocava_state.parquet"
@@ -368,33 +431,123 @@ def test_partial_denominator_and_weight_not_available_telemetry(real_data_dir: P
     assert float(uoc_idx.loc[(2024, "SD"), "fpca_rejection_rate_not_available_share"]) >= 0.40
 
 
+def test_transparency_scorecard_state_jurisdiction_parity(real_data_dir: Path) -> None:
+    """State and jurisdiction transparency scorecards match 1:1 with closed 1.0 partitions."""
+    st = pd.read_parquet(
+        real_data_dir / "processed" / "modules" / "transparency_scorecard_state.parquet"
+    )
+    ju = pd.read_parquet(
+        real_data_dir / "processed" / "modules" / "transparency_scorecard_jurisdiction.parquet"
+    )
+    assert not st.empty and not ju.empty
+
+    rolled = ju.groupby(["Year", "State_Abbr"], as_index=False).agg(
+        jurisdictions=("eavs_row_id", "count"),
+        asked_cells=("n_asked", "sum"),
+        applicable_cells=("n_applicable", "sum"),
+        reported=("n_reported", "sum"),
+        not_available=("n_not_available", "sum"),
+        not_applicable=("n_not_applicable", "sum"),
+        valid_skip=("n_valid_skip", "sum"),
+        not_asked=("n_not_asked", "sum"),
+        blank_plus_anomaly=("n_blank", "sum"),
+    )
+    merged = st.merge(rolled, on=["Year", "State_Abbr"], how="outer", suffixes=("_st", "_ju"))
+    assert len(merged) == len(st) == len(rolled)
+    for col in (
+        "jurisdictions",
+        "asked_cells",
+        "applicable_cells",
+        "reported",
+        "not_available",
+        "not_applicable",
+        "valid_skip",
+        "not_asked",
+    ):
+        assert int((merged[f"{col}_st"] - merged[f"{col}_ju"]).abs().max()) == 0, (
+            f"State vs jurisdiction transparency scorecard count drift on {col}"
+        )
+    assert (
+        int(
+            ((merged["blank"] + merged["negative_anomaly"]) - merged["blank_plus_anomaly"])
+            .abs()
+            .max()
+        )
+        == 0
+    )
+    cell_sum = (
+        st["reported"]
+        + st["not_available"]
+        + st["not_applicable"]
+        + st["valid_skip"]
+        + st["not_asked"]
+        + st["negative_anomaly"]
+        + st["blank"]
+    )
+    assert int((st["total_cells"] - cell_sum).abs().max()) == 0
+
+    for label, df, asked_col, appl_col in (
+        ("state", st, "asked_cells", "applicable_cells"),
+        ("jurisdiction", ju, "n_asked", "n_applicable"),
+    ):
+        has_asked = df[asked_col] > 0
+        asked_sum = df.loc[has_asked, list(_SCORECARD_ASKED_SHARES)].sum(axis=1)
+        assert float((asked_sum - 1.0).abs().max()) <= 1e-9, f"{label} asked partition != 1.0"
+        has_appl = df[appl_col] > 0
+        appl_sum = df.loc[has_appl, list(_SCORECARD_APPLICABLE_SHARES)].sum(axis=1)
+        assert float((appl_sum - 1.0).abs().max()) <= 1e-9, f"{label} applicable partition != 1.0"
+
+
+def test_policy_survey_zero_negatives_and_2024_eric_count(real_data_dir: Path) -> None:
+    """`policy_survey.parquet` has 0 negative numeric values and exactly 25 active ERIC states."""
+    ps_path = real_data_dir / "cleaned" / "policy_survey.parquet"
+    assert ps_path.is_file(), f"Missing core output: {ps_path}"
+    ps = pd.read_parquet(ps_path)
+    assert not ps.duplicated(subset=["Year", "State_Abbr"]).any()
+    for col in ps.columns:
+        if pd.api.types.is_numeric_dtype(ps[col]) and not pd.api.types.is_bool_dtype(ps[col]):
+            assert not (ps[col] < 0).fillna(False).any(), (
+                f"Negative value survived in policy_survey.{col}"
+            )
+    ps_2024 = ps[ps["Year"] == 2024]
+    assert int(ps_2024["eric_member_election_day"].sum()) == 25
+
+
 # ---------------------------------------------------------------------------
 # E. Geo bridge & optional connector invariants
 # ---------------------------------------------------------------------------
 
 
 def test_geo_bridge_maine_synthetic_overrides(real_data_dir: Path) -> None:
-    """Maine 23099* synthetic townships resolve to real counties with zero 23099 leakage."""
+    """Maine 23099* townships resolve to real counties across bridge, timeseries, and tableau."""
     gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
-    expected_me = {
-        "2309999901": "23017",
-        "2309999902": "23005",
-        "2309999903": "23029",
-        "2309999904": "23029",
-        "2309999905": "23025",
-    }
-    for fips_code, expected_county in expected_me.items():
+    for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
         sub = gb[gb["FIPSCode"] == fips_code]
-        assert not sub.empty, f"Expected Maine rows for FIPSCode={fips_code}"
+        assert not sub.empty, f"Expected Maine rows in geo_bridge for FIPSCode={fips_code}"
         assert set(sub["county_fips_2020"].dropna().astype(str)) == {expected_county}
         assert set(sub["county_fips_2022"].dropna().astype(str)) == {expected_county}
 
     assert int((gb["county_fips_2020"] == "23099").fillna(False).sum()) == 0
     assert int((gb["county_fips_2022"] == "23099").fillna(False).sum()) == 0
 
+    for rel_path in ("cleaned/timeseries.parquet", "processed/tableau/tableau_totals.parquet"):
+        df = pd.read_parquet(real_data_dir / rel_path, columns=["FIPSCode", "county_fips"])
+        assert int((df["county_fips"] == "23099").fillna(False).sum()) == 0, (
+            f"23099 county_fips leak in {rel_path}"
+        )
+        for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
+            sub = df[df["FIPSCode"] == fips_code]
+            assert not sub.empty, f"Expected Maine rows in {rel_path} for FIPSCode={fips_code}"
+            assert sub["county_fips"].notna().all(), (
+                f"Null county_fips on {fips_code} in {rel_path}"
+            )
+            assert set(sub["county_fips"].astype(str)) == {expected_county}, (
+                f"Wrong county_fips on {fips_code} in {rel_path}"
+            )
+
 
 def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Path) -> None:
-    """Maine consolidated counties are unmasked while WI & VT county CVAP remain masked."""
+    """Maine consolidated counties are unmasked, WI/VT masked, and zero active>total inversions."""
     cvap_path = real_data_dir / "enriched" / "census_context" / "cvap_5yr_county_2024.parquet"
     if not cvap_path.is_file():
         pytest.skip(f"Optional connector output not present: {cvap_path.name}")
@@ -405,6 +558,12 @@ def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Pa
         "county_active_registration_rate",
         "county_turnout_rate_cvap",
     )
+    both = df["county_registration_rate"].notna() & df["county_active_registration_rate"].notna()
+    inversions = df.loc[
+        both & (df["county_active_registration_rate"] > df["county_registration_rate"] + 1e-12)
+    ]
+    assert inversions.empty, f"Found county active > total registration inversions:\n{inversions}"
+
     me = df[df["county_fips_2022"].isin(["23003", "23017", "23021", "23029"])]
     assert set(me["county_fips_2022"].astype(str)) == {"23003", "23017", "23021", "23029"}
     assert me["county_rate_suppressed_reason"].isna().all()
@@ -419,6 +578,111 @@ def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Pa
         assert sub["county_rate_suppressed_reason"].notna().all()
         for col in rate_cols:
             assert sub[col].isna().all(), f"Expected masked {col} for {st}"
+
+
+def test_connector_usda_ers_ct_towns_pre2020_masking_and_maine_overrides(
+    real_data_dir: Path,
+) -> None:
+    """`enr_eavs.parquet`: 169/169 CT towns non-null, 0 pre-2020 leaks, ME overrides intact."""
+    enr_path = real_data_dir / "enriched" / "enr_eavs.parquet"
+    if not enr_path.is_file():
+        pytest.skip(f"Optional connector output not present: {enr_path.name}")
+
+    enr = pd.read_parquet(enr_path)
+    ers_cols = (
+        "rural_urban_continuum_code_2023",
+        "rural_urban_continuum_desc_2023",
+        "is_in_metro_2023",
+        "urban_influence_code_2024",
+        "urban_influence_desc_2024",
+        "metro_2023",
+        *ERSCT_2025_TYPOLOGY_COLS,
+    )
+    ct24 = enr[(enr["Year"] == 2024) & (enr["State_Abbr"] == "CT")]
+    assert len(ct24) == 169
+    for col in ers_cols:
+        assert int(ct24[col].isna().sum()) == 0, f"CT 2024 null leak in enr_eavs.{col}"
+
+    pre2020 = enr[enr["Year"] < 2020]
+    assert not pre2020.empty
+    for col in ers_cols:
+        assert int(pre2020[col].notna().sum()) == 0, f"Pre-2020 non-null leak in enr_eavs.{col}"
+
+    assert int((enr["county_fips"] == "23099").fillna(False).sum()) == 0
+    assert int((enr["county_fips_2022"] == "23099").fillna(False).sum()) == 0
+    for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
+        sub = enr[enr["FIPSCode"] == fips_code]
+        assert not sub.empty, f"Expected Maine rows in enr_eavs for FIPSCode={fips_code}"
+        assert sub["county_fips"].notna().all(), f"Null county_fips on {fips_code} in enr_eavs"
+        assert sub["county_fips_2022"].notna().all(), (
+            f"Null county_fips_2022 on {fips_code} in enr_eavs"
+        )
+        assert set(sub["county_fips"].astype(str)) == {expected_county}
+        assert set(sub["county_fips_2022"].astype(str)) == {expected_county}
+
+
+def test_connector_sec203_exact_tier_match_counts(real_data_dir: Path) -> None:
+    """`sec203_eavs_2024.parquet` matches exact 3-state, 232-county, 13-AK, and 86-MCD counts."""
+    sec_path = real_data_dir / "enriched" / "census_context" / "sec203_eavs_2024.parquet"
+    if not sec_path.is_file():
+        pytest.skip(f"Optional connector output not present: {sec_path.name}")
+
+    df = pd.read_parquet(sec_path)
+    statewide_states = set(
+        df.loc[df["sec203_statewide_covered"].fillna(False), "State_Abbr"].astype(str)
+    )
+    assert statewide_states == {"CA", "FL", "TX"}
+
+    covered_non_ak_counties = (
+        df.loc[df["sec203_county_covered"].fillna(False), "county_fips_2020"].dropna().nunique()
+    )
+    assert int(covered_non_ak_counties) == 232
+
+    ak_rows = df[df["State_Abbr"] == "AK"]
+    assert len(ak_rows) == 1
+    assert ak_rows.iloc[0]["sec203_coverage_level"] == "statewide_ak_boroughs"
+    assert int(ak_rows.iloc[0]["sec203_ak_covered_boroughs_count"]) == 13
+
+    direct_mcds = int((df["sec203_coverage_level"] == "mcd").sum())
+    assert direct_mcds == 82
+    mi_partial = df[df["sec203_partial_county_mcd"].fillna(False)]
+    assert set(mi_partial["county_fips_2020"].astype(str)) == {"26005", "26159", "26163"}
+    mi_mcd_count = sum(
+        len([tok for tok in str(val).split("; ") if tok.strip()])
+        for val in mi_partial["sec203_partial_county_mcds"].dropna().tolist()
+    )
+    assert mi_mcd_count == 4
+    assert direct_mcds + mi_mcd_count == 86
+
+
+def test_connector_openfema_ct_dr4820_and_tribal_separation(real_data_dir: Path) -> None:
+    """`openfema_pre_election_2024.parquet` matches DR-4820-CT and separates tribal 000 rows."""
+    fema_path = real_data_dir / "enriched" / "census_context" / "openfema_pre_election_2024.parquet"
+    if not fema_path.is_file():
+        pytest.skip(f"Optional connector output not present: {fema_path.name}")
+
+    df = pd.read_parquet(fema_path)
+    ct_dr = df[(df["State_Abbr"] == "CT") & df["has_pre_election_dr"].fillna(False)]
+    assert not ct_dr.empty, "Expected CT towns matched to DR-4820-CT"
+    assert set(ct_dr["county_fips_2020"].astype(str)) == {"09001", "09005", "09009"}
+    assert ct_dr["disaster_numbers"].astype(str).str.contains("DR-4820-CT").all()
+
+    # Zero genuine statewide DRs in 2024; tribal 000 rows never bleed into county DR indicators.
+    assert int(df["has_statewide_declaration"].fillna(False).sum()) == 0
+    assert int(df["state_has_tribal_noncounty_declaration"].fillna(False).sum()) > 0
+    for tribal_only_state in ("AZ", "MT"):
+        sub = df[df["State_Abbr"] == tribal_only_state]
+        assert not sub.empty
+        assert sub["state_has_tribal_noncounty_declaration"].fillna(False).all()
+        assert not sub["has_pre_election_dr"].fillna(False).any(), (
+            f"Tribal 000 declaration bled into county has_pre_election_dr for {tribal_only_state}"
+        )
+        assert sub["disaster_numbers"].isna().all()
+    county_dr_strings = df["disaster_numbers"].dropna().astype(str)
+    for tribal_dr_id in ("DR-4840-AZ", "DR-4847-MT", "DR-4818-NY"):
+        assert not county_dr_strings.str.contains(tribal_dr_id).any(), (
+            f"Tribal declaration {tribal_dr_id} leaked into county disaster_numbers"
+        )
 
 
 def test_connector_verified_voting_dre_audit_al_and_ok(real_data_dir: Path) -> None:

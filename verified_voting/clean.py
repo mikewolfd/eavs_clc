@@ -94,9 +94,6 @@ _CLEAN_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 )
 
 __all__ = [
-    "REQUIRED_JURISDICTION_COLS",
-    "REQUIRED_MACHINE_COLS",
-    "STATE_FIPS_TO_ABBR",
     "VERIFIER_JURISDICTIONS_MEMBER",
     "VERIFIER_MACHINES_MEMBER",
     "clean_verifier_zip",

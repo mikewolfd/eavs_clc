@@ -13,7 +13,8 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from eavs.config import resolve_data_dir
+from eavs.clean_timeseries import main as clean_timeseries_main
+from eavs.config import DataLayout, resolve_data_dir
 from eavs.download import (
     DEFAULT_USER_AGENT,
     blocked_network_transport,
@@ -301,32 +302,57 @@ def test_usda_ers_download_strips_query_string_and_fails_closed(tmp_path: Path) 
         )
 
 
-def test_eavs_download_cli_flags_delegate_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str | None, bool]] = []
+def test_eavs_download_cli_flags_delegate_correctly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: list[tuple[str, str | None, Path | None, bool]] = []
 
     def fake_download(
         dataset: str = "timeseries",
         *,
         version: str | None = "2.0",
+        raw_data_dir: Path | None = None,
         offline: bool = False,
     ) -> list[Path]:
-        calls.append((dataset, version, offline))
+        calls.append((dataset, version, raw_data_dir, offline))
         return []
 
     monkeypatch.setattr("eavs.download.download_data", fake_download)
+    custom_raw = tmp_path / "custom_raw"
     eavs_download_main([])
     eavs_download_main(["--dataset", "timeseries"])
     eavs_download_main(["--dataset", "timeseries", "--version", "3.0"])
-    eavs_download_main(["--skip-downloads"])
+    eavs_download_main(["--skip-downloads", "--raw-dir", str(custom_raw)])
 
     assert calls == [
-        ("timeseries", "2.0", False),
-        ("timeseries", "2.0", False),
-        ("timeseries", "3.0", False),
-        ("timeseries", "2.0", True),
+        ("timeseries", "2.0", None, False),
+        ("timeseries", "2.0", None, False),
+        ("timeseries", "3.0", None, False),
+        ("timeseries", "2.0", custom_raw, True),
     ]
     with pytest.raises(SystemExit):
         eavs_download_main(["--all"])
+
+    # clean_timeseries CLI forwards --raw-dir cleanly and rejects --raw-dir + --raw-path together.
+    clean_calls: list[tuple[Path | None, Path | None, Path | None]] = []
+
+    def fake_clean_ts(
+        raw_path: Path | None = None,
+        out_path: Path | None = None,
+        *,
+        raw_dir: Path | None = None,
+    ) -> pd.DataFrame:
+        clean_calls.append((raw_path, out_path, raw_dir))
+        return pd.DataFrame()
+
+    monkeypatch.setattr("eavs.clean_timeseries.clean_timeseries", fake_clean_ts)
+    out_pq = tmp_path / "ts.parquet"
+    clean_timeseries_main(["--raw-dir", str(custom_raw), "--out-path", str(out_pq)])
+    assert clean_calls == [(None, out_pq, custom_raw)]
+    with pytest.raises(SystemExit):
+        clean_timeseries_main(
+            ["--raw-dir", str(custom_raw), "--raw-path", str(tmp_path / "a.xlsx")]
+        )
 
 
 def test_url_filename_blocked_transport_stream_atomic_and_offline_mode(tmp_path: Path) -> None:
@@ -442,6 +468,25 @@ def test_config_resolve_data_dir_and_write_text_atomic(
     workdir = tmp_path / "user_cwd"
     workdir.mkdir()
     assert resolve_data_dir(proj_root=site_pkg, cwd=workdir) == workdir / "data"
+
+    # 4. DataLayout.from_root derives canonical core directories and artifact paths from one root.
+    layout = DataLayout.from_root(override_dir)
+    resolved_root = override_dir.resolve()
+    assert layout.data_dir == resolved_root
+    assert layout.raw_dir == resolved_root / "raw"
+    assert layout.cleaned_dir == resolved_root / "cleaned"
+    assert layout.enriched_dir == resolved_root / "enriched"
+    assert layout.processed_dir == resolved_root / "processed"
+    assert layout.external_dir == resolved_root / "external"
+    assert layout.timeseries_parquet == resolved_root / "cleaned" / "timeseries.parquet"
+    assert layout.geo_bridge_parquet == resolved_root / "cleaned" / "eavs_geo_bridge.parquet"
+    assert layout.policy_survey_parquet == resolved_root / "cleaned" / "policy_survey.parquet"
+    assert layout.state_cvap_raw_dir == resolved_root / "raw" / "census_cvap"
+    assert layout.state_cvap_parquet == resolved_root / "external" / "state_cvap_1yr.parquet"
+    assert layout.state_rates_parquet == resolved_root / "processed" / "state_rates.parquet"
+    assert layout.tableau_dir == resolved_root / "processed" / "tableau"
+    assert layout.modules_dir == resolved_root / "processed" / "modules"
+    assert layout.build_manifest_json == resolved_root / "processed" / "build_manifest.json"
 
     # Atomic text writer creates parent dirs, replaces atomically, and cleans temp on error.
     text_out = tmp_path / "nested_txt" / "out.json"

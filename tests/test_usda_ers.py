@@ -687,6 +687,12 @@ def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     assert ers_config.USDA_ERS_DIR == EXTERNAL_DATA_DIR / "usda_ers"
     assert ers_config.RAW_DATA_DIR == ers_config.USDA_ERS_DIR / "raw"
     assert ers_config.PROC_DATA_DIR == ers_config.USDA_ERS_DIR / "processed"
+    custom_paths = ers_config.paths_for(tmp_path / "custom_root")
+    resolved_custom = (tmp_path / "custom_root").resolve()
+    assert custom_paths.ers_dir == resolved_custom / "external" / "usda_ers"
+    assert custom_paths.raw_dir == resolved_custom / "external" / "usda_ers" / "raw"
+    assert custom_paths.proc_dir == resolved_custom / "external" / "usda_ers" / "processed"
+    assert custom_paths.enriched_parquet == resolved_custom / "enriched" / "enr_eavs.parquet"
     for removed in (
         "PROJ_RAW_DATA_DIR",
         "PROJ_CLEANED_DATA_DIR",
@@ -806,17 +812,23 @@ def test_usda_ers_download_offline_mode_url_guard_and_cli_flag(
     with pytest.raises(ValueError, match="Unable to derive filename"):
         download_ers_data(raw_data_dir=tmp_path / "bad_raw", manifest_path=bad_manifest)
 
-    # CLI --skip-downloads flag delegates offline=True cleanly and passes -W error --help.
-    calls: list[tuple[str | None, bool]] = []
+    # CLI --skip-downloads and --raw-dir flags delegate cleanly and pass -W error --help.
+    calls: list[tuple[str | None, Path | None, bool]] = []
 
-    def fake_download(*, measure: str | None = None, offline: bool = False) -> list[Path]:
-        calls.append((measure, offline))
+    def fake_download(
+        *,
+        measure: str | None = None,
+        raw_data_dir: Path | None = None,
+        offline: bool = False,
+    ) -> list[Path]:
+        calls.append((measure, raw_data_dir, offline))
         return []
 
     monkeypatch.setattr("usda_ers.download.download_data", fake_download)
+    custom_raw = tmp_path / "custom_ers_raw"
     ers_download_main([])
-    ers_download_main(["--measure", "RUCC", "--skip-downloads"])
-    assert calls == [(None, False), ("RUCC", True)]
+    ers_download_main(["--measure", "RUCC", "--raw-dir", str(custom_raw), "--skip-downloads"])
+    assert calls == [(None, None, False), ("RUCC", custom_raw, True)]
 
     res = subprocess.run(
         [sys.executable, "-W", "error", "-m", "usda_ers.download", "--help"],
@@ -827,3 +839,4 @@ def test_usda_ers_download_offline_mode_url_guard_and_cli_flag(
     assert res.returncode == 0, f"usda_ers.download --help failed: {res.stderr}"
     assert res.stderr == ""
     assert "--skip-downloads" in res.stdout
+    assert "--raw-dir" in res.stdout

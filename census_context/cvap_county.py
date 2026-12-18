@@ -28,15 +28,23 @@ Methodological guardrails and caveats:
      CVAP denominators. Consolidated jurisdictions where all three metrics (``regist_tot``,
      ``regist_actv``, ``turnout_tot``) are null and both primary voter-base fields
      (``regist_tot`` and ``turnout_tot``) carry confirmed ``-88``/``-77`` sentinels with at least
-     one ``-88`` (*Does not apply*) and no ``-99`` (*Data not available* — e.g., Maine's 6
-     unorganized townships in 2024 whose votes are reported in sibling towns) are excluded from
-     the active-jurisdiction denominator when evaluating ``is_partial_county_reporting`` while
-     preserving ``eavs_jurisdictions_in_county``.
+     one ``-88`` (*Does not apply*) and no ``-99`` (*Data not available* — e.g., Maine's
+     consolidated unorganized townships whose votes are reported in sibling towns) are excluded
+     from the active-jurisdiction denominator across all metrics while preserving
+     ``eavs_jurisdictions_in_county``. Townships whose registration counts are reported
+     numerically while ``turnout_tot`` is null with a confirmed ``-88`` sentinel and no ``-99``
+     (as in 2022 Maine) are excluded from the turnout active-jurisdiction denominator without
+     masking 100%-reported county registration rates.
    - Whenever any of those conditions holds, ``county_registration_rate``,
      ``county_active_registration_rate``, and ``county_turnout_rate_cvap`` are masked to ``<NA>``
      and documented via ``county_rate_suppressed_reason`` with precedence
      ``"partial_wi_county_mcd_exclusion"`` -> ``"upstream_errata:<erratum_id>"`` ->
      ``"partial_county_reporting"``, while raw county counts remain preserved.
+   - Hard monotonic guard: wherever both ``county_registration_rate`` and
+     ``county_active_registration_rate`` are non-null and
+     ``county_active_registration_rate > county_registration_rate + 1e-12``, both registration
+     rates are nulled to ``<NA>`` (evaluated before ``county_rate_exceeds_one_flag``) while
+     preserving raw counts and ``county_turnout_rate_cvap``.
    - ``join_county_cvap_to_eavs`` also logs a warning whenever the joined election year differs
      from the ACS 5-year end year by more than 2 years (``abs(election_year - acs_end_year) > 2``).
 3. **CVAP vs. Voting-Eligible Population (VEP) gap (McDonald 2002; Fowler & Southern 2025):**
@@ -201,8 +209,6 @@ def download_acs5_b29001(
     key = _manifest_key_for_acs5_year(acs_end_year)
     dest, _entry = download_manifest_asset(
         manifest_key=key,
-        subdir="acs5_b29001",
-        version_subdir=str(int(acs_end_year)),
         raw_dir=raw_dir,
         manifest_path=manifest_path,
         key_prefix="acs5_b29001_",
@@ -270,8 +276,6 @@ def build_county_cvap_5yr(
     key = _manifest_key_for_acs5_year(acs_end_year)
     dat_path, entry = download_manifest_asset(
         manifest_key=key,
-        subdir="acs5_b29001",
-        version_subdir=str(int(acs_end_year)),
         raw_dir=raw_dir,
         manifest_path=manifest_path,
         key_prefix="acs5_b29001_",
@@ -449,6 +453,17 @@ def join_county_cvap_to_eavs(
     county_rows["_is_consolidated_88"] = (
         all_three_null & primary_na_or_skip & primary_has_88 & ~any_dna_99
     ).fillna(False)
+    # Turnout-only consolidated townships (e.g., 2022 Maine unorganized townships whose
+    # registration counts are reported separately while turnout_tot == -88 is consolidated into
+    # a sibling town) are excluded from the turnout active-jurisdiction denominator without
+    # masking 100%-reported county registration rates.
+    county_rows["_is_turnout_consolidated_88"] = (
+        ~county_rows["_is_consolidated_88"]
+        & county_rows["_turnout_tot"].isna()
+        & (sent_turn == -88.0)
+        & county_rows["_regist_tot"].notna()
+        & ~any_dna_99
+    ).fillna(False)
 
     if "geo_resolution" in county_rows.columns:
         res_clean = county_rows["geo_resolution"].astype("string").str.strip()
@@ -463,6 +478,7 @@ def join_county_cvap_to_eavs(
         .agg(
             eavs_jurisdictions_in_county=("county_fips_2022", "size"),
             _consolidated_88_jurisdictions=("_is_consolidated_88", "sum"),
+            _turnout_consolidated_88_jurisdictions=("_is_turnout_consolidated_88", "sum"),
             regist_tot_reporting_jurisdictions=("_regist_tot", "count"),
             regist_actv_reporting_jurisdictions=("_regist_actv", "count"),
             turnout_tot_reporting_jurisdictions=("_turnout_tot", "count"),
@@ -530,17 +546,15 @@ def join_county_cvap_to_eavs(
     merged["county_active_registration_rate"] = safe_rate(merged["regist_actv"], denom)
     merged["county_turnout_rate_cvap"] = safe_rate(merged["turnout_tot"], denom)
 
-    active_juris = merged["eavs_jurisdictions_in_county"] - merged["_consolidated_88_jurisdictions"]
+    reg_active = merged["eavs_jurisdictions_in_county"] - merged["_consolidated_88_jurisdictions"]
+    turn_active = reg_active - merged["_turnout_consolidated_88_jurisdictions"]
     reg_rep = merged["regist_tot_reporting_jurisdictions"]
     actv_rep = merged["regist_actv_reporting_jurisdictions"]
     turn_rep = merged["turnout_tot_reporting_jurisdictions"]
     merged["is_partial_county_reporting"] = (
-        (active_juris > 1)
-        & (
-            ((reg_rep > 0) & (reg_rep < active_juris))
-            | ((actv_rep > 0) & (actv_rep < active_juris))
-            | ((turn_rep > 0) & (turn_rep < active_juris))
-        )
+        ((reg_active > 1) & ((reg_rep > 0) & (reg_rep < reg_active)))
+        | ((reg_active > 1) & ((actv_rep > 0) & (actv_rep < reg_active)))
+        | ((turn_active > 1) & ((turn_rep > 0) & (turn_rep < turn_active)))
     ).fillna(False)
 
     # Mask corrupted/truncated county CVAP rates (partial WI MCD cycles, upstream FIPS-shift
@@ -586,6 +600,37 @@ def join_county_cvap_to_eavs(
             "county_turnout_rate_cvap",
         ):
             merged[rate_col] = merged[rate_col].mask(suppressed_mask, pd.NA)
+
+    # Hard monotonic algebraic invariant: active registered voters are a subset of total
+    # registered voters, so county_active_registration_rate must never exceed
+    # county_registration_rate. Null both registration rates on invalid inversions while
+    # preserving raw counts and county_turnout_rate_cvap.
+    reg_rate_num = pd.to_numeric(merged["county_registration_rate"], errors="coerce")
+    actv_rate_num = pd.to_numeric(merged["county_active_registration_rate"], errors="coerce")
+    inv_mask = reg_rate_num.notna() & actv_rate_num.notna() & (actv_rate_num > reg_rate_num + 1e-12)
+    if inv_mask.any():
+        inv_labels = [
+            f"{st} {fips} ({int(yr)})"
+            for st, fips, yr in zip(
+                merged.loc[inv_mask, "State_Abbr"],
+                merged.loc[inv_mask, "county_fips_2022"],
+                merged.loc[inv_mask, "Year"],
+                strict=True,
+            )
+        ]
+        preview = ", ".join(inv_labels[:10])
+        suffix = "..." if len(inv_labels) > 10 else ""
+        logger.warning(
+            f"Suppressed {int(inv_mask.sum())} county registration rate pair(s) "
+            "(monotonic invariant violation: county_active_registration_rate > "
+            f"county_registration_rate; {preview}{suffix})"
+        )
+        merged["county_registration_rate"] = merged["county_registration_rate"].mask(
+            inv_mask, pd.NA
+        )
+        merged["county_active_registration_rate"] = merged["county_active_registration_rate"].mask(
+            inv_mask, pd.NA
+        )
 
     # Boolean QA flags evaluated on post-suppression rates so masked rows evaluate to False.
     rel_moe_num = pd.to_numeric(merged["cvap_5yr_rel_moe"], errors="coerce")

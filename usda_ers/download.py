@@ -20,8 +20,9 @@ from usda_ers.config import RAW_DATA_DIR
 MANIFEST_PATH = Path(__file__).parent / "assets" / "manifest.json"
 
 
-def load_manifest(manifest_path: Path = MANIFEST_PATH) -> pd.DataFrame:
-    records = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+def load_manifest(manifest_path: Path | None = None) -> pd.DataFrame:
+    target = MANIFEST_PATH if manifest_path is None else Path(manifest_path)
+    records = json.loads(target.read_text(encoding="utf-8"))
     return pd.DataFrame(records)
 
 
@@ -29,7 +30,7 @@ def download_data(
     *,
     measure: str | None = None,
     raw_data_dir: Path | None = None,
-    manifest_path: Path = MANIFEST_PATH,
+    manifest_path: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
 ) -> list[Path]:
@@ -77,12 +78,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Optional measure filter (RUCC, UIC, or ERSCT). Downloads all measures by default.",
     )
     parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help=f"Root raw directory for USDA ERS downloads (default: {RAW_DATA_DIR}).",
+    )
+    parser.add_argument(
         "--skip-downloads",
         action="store_true",
         help="Verify cached raw file SHA-256 offline with zero HTTP requests.",
     )
     args = parser.parse_args(argv)
-    download_data(measure=args.measure, offline=args.skip_downloads)
+    download_data(measure=args.measure, raw_data_dir=args.raw_dir, offline=args.skip_downloads)
 
 
 if __name__ == "__main__":

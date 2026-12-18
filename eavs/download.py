@@ -142,11 +142,10 @@ def download_verified_file(
     return verified_path
 
 
-def load_manifest(manifest_path: Path = MANIFEST_PATH) -> pd.DataFrame:
+def load_manifest(manifest_path: Path | None = None) -> pd.DataFrame:
+    target = MANIFEST_PATH if manifest_path is None else Path(manifest_path)
     records = [
-        json.loads(line)
-        for line in Path(manifest_path).read_text(encoding="utf-8").splitlines()
-        if line.strip()
+        json.loads(line) for line in target.read_text(encoding="utf-8").splitlines() if line.strip()
     ]
     return pd.DataFrame(records)
 
@@ -172,7 +171,7 @@ def download_data(
     *,
     version: str | None = LATEST_TIMESERIES_VERSION,
     raw_data_dir: Path | None = None,
-    manifest_path: Path = MANIFEST_PATH,
+    manifest_path: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
 ) -> list[Path]:
@@ -222,12 +221,23 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f'Manifest dataset version to download (default: "{LATEST_TIMESERIES_VERSION}").',
     )
     parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help=f"Root raw data directory (default: {RAW_DATA_DIR}).",
+    )
+    parser.add_argument(
         "--skip-downloads",
         action="store_true",
         help="Verify cached raw file SHA-256 offline with zero HTTP requests.",
     )
     args = parser.parse_args(argv)
-    download_data(dataset=args.dataset, version=args.version, offline=args.skip_downloads)
+    download_data(
+        dataset=args.dataset,
+        version=args.version,
+        raw_data_dir=args.raw_dir,
+        offline=args.skip_downloads,
+    )
 
 
 if __name__ == "__main__":

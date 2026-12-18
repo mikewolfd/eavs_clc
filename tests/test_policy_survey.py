@@ -812,13 +812,19 @@ def test_policy_survey_cli_flags_delegate_correctly(
 ) -> None:
     calls: list[tuple[str, object]] = []
     fake_raw = tmp_path / "fake.xlsx"
+    custom_raw_dir = tmp_path / "custom_raw"
 
-    def fake_download(*, offline: bool = False) -> Path:
-        calls.append(("download", offline))
+    def fake_download(*, raw_dir: Path | None = None, offline: bool = False) -> Path:
+        calls.append(("download", (raw_dir, offline)))
         return fake_raw
 
-    def fake_clean(raw_path: Path | None = None, out_path: Path | None = None) -> pd.DataFrame:
-        calls.append(("clean", (raw_path, out_path)))
+    def fake_clean(
+        raw_path: Path | None = None,
+        out_path: Path | None = None,
+        *,
+        raw_dir: Path | None = None,
+    ) -> pd.DataFrame:
+        calls.append(("clean", (raw_path, out_path, raw_dir)))
         return pd.DataFrame()
 
     monkeypatch.setattr("eavs.policy_survey.download_policy_survey", fake_download)
@@ -826,26 +832,46 @@ def test_policy_survey_cli_flags_delegate_correctly(
 
     policy_survey_main(["--download-only"])
     policy_survey_main(["--clean-only", "--raw-path", str(fake_raw), "--out-path", str(tmp_path)])
+    policy_survey_main(
+        [
+            "--clean-only",
+            "--raw-dir",
+            str(custom_raw_dir),
+            "--out-path",
+            str(tmp_path / "c.parquet"),
+        ]
+    )
     policy_survey_main(["--raw-path", str(fake_raw), "--out-path", str(tmp_path / "local.parquet")])
     policy_survey_main(["--out-path", str(tmp_path / "out.parquet")])
-    policy_survey_main(["--skip-downloads", "--out-path", str(tmp_path / "offline.parquet")])
-    policy_survey_main(["--skip-downloads", "--download-only"])
+    policy_survey_main(
+        [
+            "--skip-downloads",
+            "--raw-dir",
+            str(custom_raw_dir),
+            "--out-path",
+            str(tmp_path / "offline.parquet"),
+        ]
+    )
+    policy_survey_main(["--skip-downloads", "--download-only", "--raw-dir", str(custom_raw_dir)])
 
     assert calls == [
-        ("download", False),
-        ("clean", (fake_raw, tmp_path)),
-        ("clean", (fake_raw, tmp_path / "local.parquet")),
-        ("download", False),
-        ("clean", (fake_raw, tmp_path / "out.parquet")),
-        ("download", True),
-        ("clean", (fake_raw, tmp_path / "offline.parquet")),
-        ("download", True),
+        ("download", (None, False)),
+        ("clean", (fake_raw, tmp_path, None)),
+        ("clean", (None, tmp_path / "c.parquet", custom_raw_dir)),
+        ("clean", (fake_raw, tmp_path / "local.parquet", None)),
+        ("download", (None, False)),
+        ("clean", (fake_raw, tmp_path / "out.parquet", None)),
+        ("download", (custom_raw_dir, True)),
+        ("clean", (fake_raw, tmp_path / "offline.parquet", custom_raw_dir)),
+        ("download", (custom_raw_dir, True)),
     ]
 
     with pytest.raises(SystemExit):
         policy_survey_main(["--download-only", "--clean-only"])
     with pytest.raises(SystemExit):
         policy_survey_main(["--download-only", "--raw-path", str(fake_raw)])
+    with pytest.raises(SystemExit):
+        policy_survey_main(["--raw-path", str(fake_raw), "--raw-dir", str(custom_raw_dir)])
     with pytest.raises(SystemExit):
         policy_survey_main(["--skip-downloads", "--clean-only"])
 

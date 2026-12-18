@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 import json
 from pathlib import Path
 
@@ -12,14 +13,15 @@ from eavs.config import (
     CLEANED_DATA_DIR as CLEANED_DATA_DIR,
 )
 from eavs.config import (
+    DATA_DIR as _DATA_DIR,
+)
+from eavs.config import (
     ENRICHED_DATA_DIR as ENRICHED_DATA_DIR,
 )
 from eavs.config import (
     EXTERNAL_DATA_DIR as EXTERNAL_DATA_DIR,
 )
-from eavs.config import (
-    RAW_DATA_DIR as RAW_DATA_DIR,
-)
+from eavs.config import DataLayout
 from eavs.download import (
     blocked_network_transport,
     build_http_client,
@@ -29,10 +31,37 @@ from eavs.download import (
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
 
-CENSUS_CONTEXT_RAW_DIR: Path = RAW_DATA_DIR / "census_context"
-COUNTY_CVAP_PARQUET_PATH: Path = EXTERNAL_DATA_DIR / "county_cvap_5yr.parquet"
-SEC203_PARQUET_PATH: Path = EXTERNAL_DATA_DIR / "vra_sec203.parquet"
-OPENFEMA_PARQUET_PATH: Path = EXTERNAL_DATA_DIR / "openfema_disasters.parquet"
+
+@dataclass(frozen=True)
+class CensusContextPaths:
+    """Canonical ``census_context`` connector paths rooted at a single ``data_dir``."""
+
+    raw_dir: Path
+    external_dir: Path
+    out_dir: Path
+    county_cvap_parquet: Path
+    sec203_parquet: Path
+    openfema_parquet: Path
+
+
+def paths_for(data_dir: Path) -> CensusContextPaths:
+    """Return canonical ``census_context`` paths rooted under ``data_dir``."""
+    layout = DataLayout.from_root(data_dir)
+    return CensusContextPaths(
+        raw_dir=layout.raw_dir / "census_context",
+        external_dir=layout.external_dir,
+        out_dir=layout.enriched_dir / "census_context",
+        county_cvap_parquet=layout.external_dir / "county_cvap_5yr.parquet",
+        sec203_parquet=layout.external_dir / "vra_sec203.parquet",
+        openfema_parquet=layout.external_dir / "openfema_disasters.parquet",
+    )
+
+
+_DEFAULT_PATHS: CensusContextPaths = paths_for(_DATA_DIR)
+CENSUS_CONTEXT_RAW_DIR: Path = _DEFAULT_PATHS.raw_dir
+COUNTY_CVAP_PARQUET_PATH: Path = _DEFAULT_PATHS.county_cvap_parquet
+SEC203_PARQUET_PATH: Path = _DEFAULT_PATHS.sec203_parquet
+OPENFEMA_PARQUET_PATH: Path = _DEFAULT_PATHS.openfema_parquet
 
 
 def load_manifest(manifest_path: Path = MANIFEST_PATH) -> dict[str, dict[str, object]]:

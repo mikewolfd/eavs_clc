@@ -52,7 +52,7 @@ uv sync --group dev --group tests
 
 ### Data Directory & Wheel Installs
 
-`eavs.config.resolve_data_dir()` resolves the writable data root safely in both source checkouts and non-editable wheel installs (where the packaged `eavs-pipeline` console script and `python -m eavs` run directly from `site-packages/`):
+`eavs.config.resolve_data_dir()` and `eavs.config.DataLayout.from_root(data_dir)` (paired with each connector's `paths_for(data_dir)` helper) resolve and route every input, output, and manifest path explicitly in both source checkouts and non-editable wheel installs (where the packaged `eavs-pipeline` console script and `python -m eavs` run directly from `site-packages/`):
 
 1. If `EAVS_DATA_DIR` is set, all five packages read and write under that directory.
 2. Otherwise, inside a repository checkout (`pyproject.toml` present), outputs live under `<repo>/data/`.
@@ -123,7 +123,7 @@ just test                    # Offline pytest regression suite (network tests ex
 uv run pytest -m real_data   # Empirical non-regression invariants against locally built EAVS Parquets
 ```
 
-`tests/test_real_data_invariants.py` (marked `real_data`) verifies manifest disk parity, `state_rates`/`tableau_rates` parity, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge overrides, and optional connector checks against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
+`tests/test_real_data_invariants.py` (marked `real_data`) verifies bidirectional manifest/disk parity, `state_rates`/`tableau_rates` parity, transparency scorecard parity, Policy Survey/ERIC invariants, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge/county-FIPS overrides, and optional connector checks (USDA ERS, MEDSL, Verified Voting, ACS 5-yr County CVAP, VRA §203, OpenFEMA) against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
 
 ## Notebooks
 

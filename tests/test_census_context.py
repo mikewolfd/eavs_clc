@@ -513,7 +513,7 @@ def test_county_cvap_qa_flags_high_moe_exceeds_one_and_partial_reporting() -> No
                 "OXFORD TOWN",
                 "BALDWIN COUNTY",
             ],
-            "regist_tot": [128, 828, 500, np.nan, np.nan, 4_000, 3_000, 4_000, -99, 950],
+            "regist_tot": [128, 828, 500, np.nan, np.nan, 4_000, 3_000, 4_000, -99, np.nan],
             "regist_actv": [111, 740, 500, np.nan, np.nan, 3_500, 2_500, 3_500, 2_500, 1_050],
             "turnout_tot": [114, 597, 500, np.nan, 750, 2_500, np.nan, 2_500, 1_800, 700],
         }
@@ -572,9 +572,9 @@ def test_county_cvap_qa_flags_high_moe_exceeds_one_and_partial_reporting() -> No
         assert pd.isna(me_row["county_turnout_rate_cvap"])
         assert not bool(me_row["county_rate_exceeds_one_flag"])
 
-    # Active registration rate > 1.0 triggers county_rate_exceeds_one_flag even if reg_rate <= 1.0.
+    # Active registration rate > 1.0 triggers county_rate_exceeds_one_flag when reg_rate is NA.
     al_actv = joined.loc["01003"]
-    assert float(al_actv["county_registration_rate"]) == pytest.approx(0.95)
+    assert pd.isna(al_actv["county_registration_rate"])
     assert float(al_actv["county_active_registration_rate"]) == pytest.approx(1.05)
     assert bool(al_actv["county_rate_exceeds_one_flag"])
 
@@ -1826,6 +1826,7 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
 ) -> None:
     """R2-2 P2 #6 & R2-4 BLOCKER #1: no dead eavs re-exports, single 95d default, cached guard."""
     removed_reexports = (
+        "RAW_DATA_DIR",
         "STATE_ABBR_TO_FIPS",
         "STATE_FIPS_TO_ABBR",
         "align_eavs_geo_bridge",
@@ -1837,6 +1838,14 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
     )
     for name in removed_reexports:
         assert not hasattr(census_context_config, name), f"Dead re-export still present: {name}"
+    cc_paths = census_context_config.paths_for(tmp_path / "cc_root")
+    cc_root = (tmp_path / "cc_root").resolve()
+    assert cc_paths.raw_dir == cc_root / "raw" / "census_context"
+    assert cc_paths.external_dir == cc_root / "external"
+    assert cc_paths.out_dir == cc_root / "enriched" / "census_context"
+    assert cc_paths.county_cvap_parquet == cc_root / "external" / "county_cvap_5yr.parquet"
+    assert cc_paths.sec203_parquet == cc_root / "external" / "vra_sec203.parquet"
+    assert cc_paths.openfema_parquet == cc_root / "external" / "openfema_disasters.parquet"
     # R3-4 INVARIANT 1: ensure_cached_raw moved to census_context.pipeline; config has zero
     # census_context imports (no circular import cycle).
     assert not hasattr(census_context_config, "ensure_cached_raw")
@@ -2180,7 +2189,8 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
     #    - 23003 (Aroostook): 2 active towns + 1 all--88 consolidated township -> UNMASKED!
     #    - 23017 (Oxford): 2 active towns + 1 mixed (-88, -88, -99) township -> PARTIAL (masked)!
     #    - 23021 (Piscataquis): 2 active towns + 1 blank (no -88) township -> PARTIAL (masked)!
-    #    - 23029 (Washington): 2 active towns where 1 has -88 on turnout only -> PARTIAL (masked)!
+    #    - 23029 (Washington): 2 active towns where 1 reports reg/actv and has turnout_tot=-88
+    #      (2022 ME turnout-only consolidation pattern) -> UNMASKED!
     #    - 23005 (Cumberland): 1 active town + 1 all--88 township -> UNMASKED!
     ts_cleaned = pd.DataFrame(
         {
@@ -2349,8 +2359,20 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
     assert not bool(cumb["is_partial_county_reporting"])
     assert float(cumb["county_turnout_rate_cvap"]) == pytest.approx(0.70)
 
-    # 23017 (mixed -88/-99), 23021 (unconfirmed blank), 23029 (single-metric -88) -> ALL MASKED!
-    for fips_partial in ("23017", "23021", "23029"):
+    # 23029: 2022 ME turnout-only consolidation (numeric reg/actv, turnout_tot=-88, no -99) ->
+    # excluded from turnout active denominator without masking 100%-reported registration rates!
+    wash = joined.loc["23029"]
+    assert int(wash["eavs_jurisdictions_in_county"]) == 2
+    assert int(wash["regist_tot_reporting_jurisdictions"]) == 2
+    assert int(wash["turnout_tot_reporting_jurisdictions"]) == 1
+    assert not bool(wash["is_partial_county_reporting"])
+    assert pd.isna(wash["county_rate_suppressed_reason"])
+    assert float(wash["county_registration_rate"]) == pytest.approx(0.70)
+    assert float(wash["county_active_registration_rate"]) == pytest.approx(0.66)
+    assert float(wash["county_turnout_rate_cvap"]) == pytest.approx(0.30)
+
+    # 23017 (mixed -88/-99) and 23021 (unconfirmed blank) -> STILL MASKED!
+    for fips_partial in ("23017", "23021"):
         row = joined.loc[fips_partial]
         assert bool(row["is_partial_county_reporting"]), f"{fips_partial} must stay partial"
         assert row["county_rate_suppressed_reason"] == "partial_county_reporting"
@@ -2602,6 +2624,97 @@ def test_county_cvap_tightened_88_guard_rejects_regist_actv_only_and_partial_sen
     assert float(c23007["county_turnout_rate_cvap"]) == pytest.approx(0.55)
     assert float(c23007["county_registration_rate"]) == pytest.approx(0.70)
     assert pd.isna(c23007["county_active_registration_rate"])
+
+
+def test_county_cvap_2022_me_turnout_consolidation_and_monotonic_guard() -> None:
+    """R5 B: 2022 ME turnout -88 consolidation unmasks clean counties; active>total guard nulls."""
+    cvap_df = pd.DataFrame(
+        {
+            "county_fips_2022": ["23003", "23017", "24039", "01001"],
+            "cvap_5yr_est": [10_000, 10_000, 1_000, 1_000],
+            "cvap_5yr_moe": [200, 200, 50, 50],
+            "cvap_5yr_vintage": ["2020-2024"] * 4,
+            "race_schema_vintage": ["spd15_1997"] * 4,
+            "cvap_rounding_grid": [1] * 4,
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2022, 2022, 2022, 2022, 2022, 2022, 2022, 2022],
+            "State_Abbr": ["ME", "ME", "ME", "ME", "ME", "ME", "MD", "AL"],
+            "FIPSCode": [
+                # 23003: 2 active towns + 1 turnout-consolidated (-88) township -> UNMASKED!
+                "2300310565",
+                "2300327050",
+                "2300313900",
+                # 23017: 1 active + 1 turnout-consolidated (-88) + 1 missing (-99) -> MASKED!
+                "2301704545",
+                "2301742835",
+                "2301756205",
+                # 24039: Somerset MD-like active > total inversion -> both reg rates nulled!
+                "2403900000",
+                # 01001: Exact active == total equality -> both reg rates preserved!
+                "0100100000",
+            ],
+            "Jurisdiction_Name": [
+                "CARIBOU CITY",
+                "FORT KENT TOWN",
+                "CONNOR TWP",
+                "BETHEL TOWN",
+                "MAGALLOWAY TWP",
+                "OXFORD TOWN",
+                "SOMERSET COUNTY",
+                "AUTAUGA COUNTY",
+            ],
+            "regist_tot": [4_000, 3_670, 330, 4_000, 32, 3_000, 950, 1_000],
+            "regist_actv": [3_800, 3_457, 243, 3_800, 26, 2_800, 1_050, 1_000],
+            "turnout_tot": [3_000, 2_500, -88, 2_800, -88, -99, 700, 800],
+        }
+    )
+    bridge = build_geo_bridge(ts_df, out_path=None)
+
+    warnings: list[str] = []
+    sink_id = logger.add(warnings.append, level="WARNING")
+    try:
+        joined = join_county_cvap_to_eavs(cvap_df, ts_df, bridge, year=2022).set_index(
+            "county_fips_2022"
+        )
+    finally:
+        logger.remove(sink_id)
+
+    # 23003: 2022 ME consolidation unmasks registration AND turnout without distorting counts.
+    c23003 = joined.loc["23003"]
+    assert int(c23003["eavs_jurisdictions_in_county"]) == 3
+    assert int(c23003["regist_tot_reporting_jurisdictions"]) == 3
+    assert int(c23003["turnout_tot_reporting_jurisdictions"]) == 2
+    assert not bool(c23003["is_partial_county_reporting"])
+    assert pd.isna(c23003["county_rate_suppressed_reason"])
+    assert float(c23003["county_registration_rate"]) == pytest.approx(0.80)
+    assert float(c23003["county_active_registration_rate"]) == pytest.approx(0.75)
+    assert float(c23003["county_turnout_rate_cvap"]) == pytest.approx(0.55)
+
+    # 23017: genuine -99 missing turnout still triggers partial_county_reporting masking.
+    c23017 = joined.loc["23017"]
+    assert bool(c23017["is_partial_county_reporting"])
+    assert c23017["county_rate_suppressed_reason"] == "partial_county_reporting"
+    assert pd.isna(c23017["county_registration_rate"])
+    assert pd.isna(c23017["county_turnout_rate_cvap"])
+
+    # 24039: monotonic guard suppresses BOTH registration rates while preserving turnout & counts.
+    md = joined.loc["24039"]
+    assert pd.isna(md["county_registration_rate"])
+    assert pd.isna(md["county_active_registration_rate"])
+    assert float(md["county_turnout_rate_cvap"]) == pytest.approx(0.70)
+    assert float(md["regist_tot"]) == pytest.approx(950.0)
+    assert float(md["regist_actv"]) == pytest.approx(1_050.0)
+    assert not bool(md["county_rate_exceeds_one_flag"])
+    assert any("monotonic invariant violation" in msg and "MD 24039" in msg for msg in warnings)
+
+    # 01001: exact equality (active == total) is NOT suppressed.
+    al = joined.loc["01001"]
+    assert float(al["county_registration_rate"]) == pytest.approx(1.0)
+    assert float(al["county_active_registration_rate"]) == pytest.approx(1.0)
+    assert float(al["county_turnout_rate_cvap"]) == pytest.approx(0.80)
 
 
 def test_openfema_dr_count_includes_unnumbered_declarations_and_deduplicates() -> None:

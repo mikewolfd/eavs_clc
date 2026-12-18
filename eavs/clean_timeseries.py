@@ -53,6 +53,8 @@ def load_column_mapping(year: str, version: str) -> list:
 def clean_timeseries(
     raw_path: Path | None = None,
     out_path: Path | None = None,
+    *,
+    raw_dir: Path | None = None,
 ) -> pd.DataFrame:
     """Clean the EAVS timeseries dataset (version 2.0, covering 2004–2024).
 
@@ -86,7 +88,8 @@ def clean_timeseries(
         data_path = Path(raw_path)
     else:
         # Find raw file — exactly one spreadsheet must be present in the version folder.
-        raw_ts_dir = RAW_DATA_DIR / "timeseries" / version
+        raw_root = RAW_DATA_DIR if raw_dir is None else Path(raw_dir)
+        raw_ts_dir = raw_root / "timeseries" / version
         # Exclude _Appended_Labels variants — same data, different column-naming convention,
         # not used by this pipeline.
         files = (
@@ -229,14 +232,28 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Optional local raw EAVS timeseries .xlsx/.csv file path.",
     )
     parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Root raw data directory containing timeseries/2.0/ "
+            f"(default: {RAW_DATA_DIR}; mutually exclusive with --raw-path)."
+        ),
+    )
+    parser.add_argument(
         "--out-path",
         type=Path,
         default=None,
         help=(f"Output cleaned Parquet path (default: {CLEANED_DATA_DIR / 'timeseries.parquet'})."),
     )
     args = parser.parse_args(argv)
+    if args.raw_path is not None and args.raw_dir is not None:
+        parser.error("--raw-path and --raw-dir are mutually exclusive.")
     logger.info("Starting timeseries cleaning")
-    df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path)
+    if args.raw_dir is not None:
+        df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path, raw_dir=args.raw_dir)
+    else:
+        df = clean_timeseries(raw_path=args.raw_path, out_path=args.out_path)
     logger.info(f"Timeseries cleaned: {len(df)} rows, {len(df.columns)} cols")
 
 

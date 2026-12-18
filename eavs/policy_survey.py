@@ -196,12 +196,13 @@ def _arrow_select(
     return pd.Series(arr, index=index, dtype=pd.ArrowDtype(pa_type))
 
 
-def load_policy_survey_manifest(manifest_path: Path = POLICY_MANIFEST_PATH) -> dict[str, object]:
+def load_policy_survey_manifest(manifest_path: Path | None = None) -> dict[str, object]:
     """Load and validate the EAC Policy Survey JSON manifest."""
-    data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+    target = POLICY_MANIFEST_PATH if manifest_path is None else Path(manifest_path)
+    data = json.loads(target.read_text(encoding="utf-8"))
     req = {"dataset", "version", "format", "sheet", "years", "url", "sha256sum"}
     if missing := sorted(req - set(data)):
-        raise ValueError(f"Policy Survey manifest {manifest_path} missing key(s): {missing}")
+        raise ValueError(f"Policy Survey manifest {target} missing key(s): {missing}")
     return data
 
 
@@ -359,14 +360,14 @@ def derive_eric_cycle_membership(
 
 def download_policy_survey(
     *,
-    raw_dir: Path = RAW_DATA_DIR,
-    manifest_path: Path = POLICY_MANIFEST_PATH,
+    raw_dir: Path | None = None,
+    manifest_path: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
 ) -> Path:
     """Download and SHA-256-verify the EAC Policy Survey workbook via `eavs.download`."""
     m = load_policy_survey_manifest(manifest_path)
-    dest = manifest_raw_path(raw_dir=raw_dir, manifest=m)
+    dest = manifest_raw_path(raw_dir=RAW_DATA_DIR if raw_dir is None else raw_dir, manifest=m)
     url, sha, label = str(m["url"]), str(m["sha256sum"]), f"EAC Policy Survey v{m['version']}"
     effective_transport = blocked_network_transport() if offline else transport
     with build_http_client(transport=effective_transport) as client:
@@ -510,11 +511,16 @@ def clean_policy_survey(
     raw_path: Path | None = None,
     out_path: Path | None = POLICY_PARQUET_PATH,
     *,
+    raw_dir: Path | None = None,
     eric_timeline_path: Path = ERIC_TIMELINE_PATH,
 ) -> pd.DataFrame:
     """Clean EAC Policy Survey v2.0 (2008–2024), join audited ERIC timeline, and write Parquet."""
     manifest = load_policy_survey_manifest()
-    data_path = manifest_raw_path(manifest=manifest) if raw_path is None else Path(raw_path)
+    data_path = (
+        manifest_raw_path(raw_dir=raw_dir, manifest=manifest)
+        if raw_path is None
+        else Path(raw_path)
+    )
     if not data_path.exists():
         raise FileNotFoundError(
             f"Policy Survey raw file not found: {data_path}. Run download_policy_survey() first."
@@ -578,20 +584,31 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Verify cached raw workbook SHA-256 offline (zero HTTP) before cleaning.",
     )
     parser.add_argument("--raw-path", type=Path, default=None, help="Local raw .xlsx/.csv path.")
+    parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help=(
+            "Root raw data directory containing policy_survey/ "
+            f"(default: {RAW_DATA_DIR}; mutually exclusive with --raw-path)."
+        ),
+    )
     parser.add_argument("--out-path", type=Path, default=POLICY_PARQUET_PATH, help="Output path.")
     args = parser.parse_args(argv)
     if args.download_only and args.clean_only:
         parser.error("--download-only and --clean-only are mutually exclusive.")
     if args.download_only and args.raw_path is not None:
         parser.error("--download-only cannot be combined with --raw-path.")
+    if args.raw_path is not None and args.raw_dir is not None:
+        parser.error("--raw-path and --raw-dir are mutually exclusive.")
     if args.skip_downloads and args.clean_only:
         parser.error("--skip-downloads and --clean-only are mutually exclusive.")
 
     raw_file = args.raw_path
     if not args.clean_only and raw_file is None:
-        raw_file = download_policy_survey(offline=args.skip_downloads)
+        raw_file = download_policy_survey(raw_dir=args.raw_dir, offline=args.skip_downloads)
     if not args.download_only:
-        df = clean_policy_survey(raw_path=raw_file, out_path=args.out_path)
+        df = clean_policy_survey(raw_path=raw_file, out_path=args.out_path, raw_dir=args.raw_dir)
         logger.success(f"Policy Survey complete: {len(df)} rows × {len(df.columns)} cols.")
 
 

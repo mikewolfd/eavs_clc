@@ -299,6 +299,7 @@ source = { editable = "." }
 dependencies = [
     { name = "httpx" },
     { name = "loguru" },
+    { name = "numpy" },
     { name = "pandas" },
     { name = "pandera", extra = ["io"] },
     { name = "pyarrow" },
@@ -320,6 +321,7 @@ tests = [
 requires-dist = [
     { name = "httpx" },
     { name = "loguru" },
+    { name = "numpy", specifier = ">=1.26" },
     { name = "pandas", specifier = ">=2.2,<3" },
     { name = "pandera", extras = ["io"], specifier = ">=0.23,<0.24" },
     { name = "pyarrow" },

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from hashlib import sha256
+import inspect
 import json
 import os
 from pathlib import Path
@@ -14,7 +15,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-import census_context.__main__ as census_context_main
+import census_context.pipeline as census_context_pipeline
 from eavs import (
     aggregate as eavs_aggregate,
 )
@@ -35,6 +36,9 @@ from eavs import (
 )
 from eavs import (
     modules as eavs_modules,
+)
+from eavs import (
+    pipeline as eavs_pipeline,
 )
 from eavs import (
     policy_survey as eavs_policy_survey,
@@ -814,19 +818,30 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     assert not bool(kq_drives["Verified_Zero_Denom"])
     assert bool(henrico_drives["Verified_Zero_Denom"])
 
-    # 6. Build all 10 domain modules + scorecards + complete build_manifest.json.
+    # 6. Build all 10 domain modules + scorecards, then write scoped build_manifest.json.
     mod_dir = data_dir / "processed" / "modules"
     manifest_path = data_dir / "processed" / "build_manifest.json"
     mod_written = build_all_modules(
         timeseries_path=ts_path,
         out_dir=mod_dir,
         policy_survey_path=policy_path,
-        manifest_path=manifest_path,
-        data_dir=data_dir,
-        repo_root=tmp_path,
         years=(2022, 2024),
     )
-    assert len(mod_written) == 11  # 10 module/scorecard Parquets + build_manifest
+    assert len(mod_written) == 10  # 10 module/scorecard Parquets (eavs.provenance owns manifest)
+    assert not manifest_path.exists()
+    manifest_inputs, manifest_outputs = eavs_provenance.collect_manifest_files(
+        data_dir,
+        exclude_paths=(manifest_path,),
+        include_connectors=False,
+    )
+    eavs_provenance.write_build_manifest(
+        inputs=manifest_inputs,
+        outputs=manifest_outputs,
+        out_path=manifest_path,
+        repo_root=tmp_path,
+        data_dir=data_dir,
+        with_connectors=False,
+    )
 
     # 6a. Verify confirmation_notice_reasons_state long table + Policy Survey ERIC join.
     reasons_df = pd.read_parquet(mod_written["confirmation_notice_reasons_state"])
@@ -875,6 +890,9 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
 
 
 RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
+    "eavs",
+    "eavs.pipeline",
+    "eavs.provenance",
     "eavs.download",
     "eavs.clean_timeseries",
     "eavs.cvap",
@@ -891,6 +909,7 @@ RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
     "verified_voting.clean",
     "verified_voting.audit",
     "census_context",
+    "census_context.pipeline",
     "census_context.cvap_county",
     "census_context.sec203",
     "census_context.openfema",
@@ -913,15 +932,42 @@ def test_all_runnable_clis_help_zero_warnings(cli_target: str) -> None:
     assert "usage:" in proc.stdout.lower()
 
 
+def test_eavs_pipeline_console_script_help_zero_warnings() -> None:
+    """Installed `[project.scripts]` entrypoint `eavs-pipeline --help` exits 0 cleanly."""
+    script_path = Path(sys.executable).parent / "eavs-pipeline"
+    assert script_path.is_file(), f"Expected installed console script at {script_path}"
+    env = {**os.environ, "PYTHONWARNINGS": "error"}
+    proc = subprocess.run(
+        [str(script_path), "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+        env=env,
+    )
+    assert proc.returncode == 0, f"eavs-pipeline --help failed:\n{proc.stderr}"
+    assert proc.stderr == "", f"Unexpected stderr for eavs-pipeline --help:\n{proc.stderr}"
+    assert "usage:" in proc.stdout.lower()
+
+
 def _install_pipeline_spies(
     monkeypatch: pytest.MonkeyPatch,
     *,
     data_dir: Path,
     manifest_path: Path,
-) -> tuple[list[str], dict[str, list[list[str] | None]], list[bool], list[dict[str, object]]]:
+    repo_root: Path | None = None,
+) -> tuple[
+    list[str],
+    dict[str, list[list[str] | None]],
+    list[bool],
+    list[dict[str, object]],
+    list[dict[str, object]],
+    list[dict[str, object]],
+]:
     calls: list[str] = []
     argvs: dict[str, list[list[str] | None]] = {}
     census_skip_flags: list[bool] = []
+    collect_calls: list[dict[str, object]] = []
+    manifest_kwargs: list[dict[str, object]] = []
     manifest_calls: list[dict[str, object]] = []
 
     def _main_spy(name: str):
@@ -956,47 +1002,95 @@ def _install_pipeline_spies(
         census_skip_flags.append(skip_downloads)
         return {}
 
-    monkeypatch.setattr(census_context_main, "run_census_context_pipeline", _census_spy)
+    monkeypatch.setattr(census_context_pipeline, "run_census_context_pipeline", _census_spy)
+
+    real_collect_manifest = eavs_provenance.collect_manifest_files
+
+    def _collect_spy(
+        target_dir: Path,
+        *,
+        exclude_paths: tuple[Path, ...] = (),
+        include_connectors: bool = True,
+    ) -> tuple[dict[str, Path], dict[str, Path]]:
+        collect_calls.append(
+            {
+                "data_dir": target_dir,
+                "exclude_paths": exclude_paths,
+                "include_connectors": include_connectors,
+            }
+        )
+        return real_collect_manifest(
+            target_dir,
+            exclude_paths=exclude_paths,
+            include_connectors=include_connectors,
+        )
 
     real_write_manifest = eavs_provenance.write_build_manifest
 
     def _manifest_spy(**kwargs: object) -> dict[str, object]:
         calls.append("build_manifest")
+        manifest_kwargs.append(dict(kwargs))
         result = real_write_manifest(**kwargs)
         manifest_calls.append(result)
         return result
 
+    monkeypatch.setattr(eavs_provenance, "collect_manifest_files", _collect_spy)
     monkeypatch.setattr(eavs_provenance, "write_build_manifest", _manifest_spy)
-    monkeypatch.setattr(run_pipeline_mod, "DATA_DIR", data_dir)
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_MANIFEST_PATH", manifest_path)
-    return calls, argvs, census_skip_flags, manifest_calls
+    monkeypatch.setattr(eavs_pipeline, "DATA_DIR", data_dir)
+    monkeypatch.setattr(eavs_pipeline, "DEFAULT_MANIFEST_PATH", manifest_path)
+    if repo_root is not None:
+        monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", repo_root)
+    return calls, argvs, census_skip_flags, collect_calls, manifest_kwargs, manifest_calls
 
 
 def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify run_pipeline orchestration, offline branches, delegation, and single-pass manifest."""
-    assert not hasattr(run_pipeline_mod, "DEFAULT_LEGACY_CVAP_PATH")
-    assert not hasattr(run_pipeline_mod, "_ensure_census_context_cached_raw")
-    assert not hasattr(run_pipeline_mod, "_default_policy_survey_raw_path")
+    """Verify packaged eavs.pipeline wiring, unified --skip-downloads, and scoped manifest."""
+    assert run_pipeline_mod.run_pipeline is eavs_pipeline.run_pipeline
+    assert run_pipeline_mod.main is eavs_pipeline.main
+    assert not hasattr(eavs_pipeline, "DEFAULT_LEGACY_CVAP_PATH")
+    assert not hasattr(eavs_pipeline, "DEFAULT_STATE_CVAP_PATH")
+    assert not hasattr(eavs_pipeline, "DEFAULT_POLICY_SURVEY_PATH")
+    assert not hasattr(eavs_pipeline, "_ensure_census_context_cached_raw")
+    assert not hasattr(eavs_pipeline, "_default_policy_survey_raw_path")
     assert not hasattr(eavs_modules, "load_upstream_errata")
+    assert "manifest_path" not in inspect.signature(eavs_modules.build_all_modules).parameters
 
     data_dir = tmp_path / "data"
     manifest_path = data_dir / "processed" / "build_manifest.json"
-    calls, argvs, census_skip_flags, manifest_calls = _install_pipeline_spies(
-        monkeypatch, data_dir=data_dir, manifest_path=manifest_path
-    )
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "missing_cvap.pq")
-    monkeypatch.setattr(
-        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "missing_ps.parquet"
-    )
-    monkeypatch.setattr(
-        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "missing_ps.xlsx"
+    # Populate core + stale connector files to verify core-only runs never stamp connectors.
+    core_raw = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
+    core_raw.parent.mkdir(parents=True, exist_ok=True)
+    core_raw.write_bytes(b"core-raw")
+    core_out = data_dir / "cleaned" / "timeseries.parquet"
+    core_out.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024]}).to_parquet(core_out, index=False)
+    stale_conn_raw = data_dir / "raw" / "medsl" / "2024.tab"
+    stale_conn_raw.parent.mkdir(parents=True, exist_ok=True)
+    stale_conn_raw.write_bytes(b"stale-medsl-raw")
+    stale_conn_ext = data_dir / "external" / "county_cvap_5yr.parquet"
+    stale_conn_ext.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024]}).to_parquet(stale_conn_ext, index=False)
+    stale_conn_enr = data_dir / "enriched" / "enr_eavs.parquet"
+    stale_conn_enr.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"Year": [2024]}).to_parquet(stale_conn_enr, index=False)
+
+    (
+        calls,
+        argvs,
+        census_skip_flags,
+        collect_calls,
+        manifest_kwargs,
+        manifest_calls,
+    ) = _install_pipeline_spies(
+        monkeypatch,
+        data_dir=data_dir,
+        manifest_path=manifest_path,
+        repo_root=tmp_path,
     )
 
-    # 1. Core default pipeline: eavs.download runs first, modules skips manifest, written once.
-    executed = run_pipeline_mod.run_pipeline()
     expected_core = [
         "eavs.download",
         "clean_timeseries",
@@ -1008,86 +1102,6 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "modules",
         "build_manifest",
     ]
-    assert executed == expected_core
-    assert calls == expected_core
-    assert argvs["eavs.download"] == [[]]
-    assert argvs["policy_survey"] == [[]]
-    assert argvs["modules"] == [["--no-manifest"]]
-    assert len(manifest_calls) == 1
-    assert manifest_path.is_file()
-    assert all(all(a is not None for a in recorded) for recorded in argvs.values()), (
-        "Stage main() must always receive an explicit argv list, never None"
-    )
-
-    # 2. --skip-downloads with cached CVAP + cached raw Policy Survey uses manifest_raw_path().
-    cached_cvap = tmp_path / "state_cvap_1yr.parquet"
-    cached_cvap.write_bytes(b"cached")
-    cached_ps_raw = tmp_path / "Policy_Survey_Time_Series_2008_2024.xlsx"
-    cached_ps_raw.write_bytes(b"cached")
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", cached_cvap)
-    monkeypatch.setattr(eavs_policy_survey, "manifest_raw_path", lambda: cached_ps_raw)
-
-    calls.clear()
-    argvs.clear()
-    manifest_calls.clear()
-    executed_offline = run_pipeline_mod.run_pipeline(skip_downloads=True)
-    assert executed_offline == [
-        "clean_timeseries",
-        "geo_bridge",
-        "policy_survey",
-        "aggregate",
-        "export_tableau",
-        "modules",
-        "build_manifest",
-    ]
-    assert "eavs.download" not in executed_offline
-    assert "cvap" not in executed_offline
-    assert argvs["policy_survey"] == [["--clean-only", "--raw-path", str(cached_ps_raw)]]
-    assert argvs["modules"] == [["--no-manifest"]]
-    assert len(manifest_calls) == 1
-
-    # 3. --skip-downloads reuses existing cleaned Policy Survey Parquet when raw workbook is absent.
-    cached_ps_parquet = tmp_path / "policy_survey.parquet"
-    cached_ps_parquet.write_bytes(b"cached")
-    monkeypatch.setattr(
-        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "absent_ps.xlsx"
-    )
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", cached_ps_parquet)
-
-    calls.clear()
-    argvs.clear()
-    manifest_calls.clear()
-    executed_reuse_ps = run_pipeline_mod.run_pipeline(skip_downloads=True)
-    assert "policy_survey" not in executed_reuse_ps
-    assert "policy_survey" not in argvs
-    assert len(manifest_calls) == 1
-
-    # 4. --skip-downloads degrades gracefully when Policy Survey raw + parquet and CVAP are absent.
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "absent_cvap.pq")
-    monkeypatch.setattr(
-        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "absent_ps.parquet"
-    )
-    calls.clear()
-    argvs.clear()
-    manifest_calls.clear()
-    executed_graceful = run_pipeline_mod.run_pipeline(skip_downloads=True)
-    assert executed_graceful == [
-        "clean_timeseries",
-        "geo_bridge",
-        "aggregate",
-        "export_tableau",
-        "modules",
-        "build_manifest",
-    ]
-    assert "policy_survey" not in argvs
-    assert len(manifest_calls) == 1
-
-    # 5. --with-connectors runs all 4 opt-in connectors and still writes build_manifest ONCE.
-    calls.clear()
-    argvs.clear()
-    census_skip_flags.clear()
-    manifest_calls.clear()
-    executed_all = run_pipeline_mod.run_pipeline(with_connectors=True)
     expected_all = [
         "eavs.download",
         "clean_timeseries",
@@ -1107,26 +1121,115 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "census_context",
         "build_manifest",
     ]
-    assert executed_all == expected_all
-    assert calls == expected_all
-    assert argvs["modules"] == [["--no-manifest"]]
-    assert census_skip_flags == [False]
+
+    # 1. Core default pipeline: runs all 9 core stages, modules receives [], manifest excludes
+    # stale connector files and records executed_steps + with_connectors=False.
+    executed = eavs_pipeline.run_pipeline()
+    assert executed == expected_core
+    assert calls == expected_core
+    for stage in ("eavs.download", "cvap", "policy_survey", "modules"):
+        assert argvs[stage] == [[]]
+    assert collect_calls == [
+        {
+            "data_dir": data_dir,
+            "exclude_paths": (manifest_path,),
+            "include_connectors": False,
+        }
+    ]
+    assert len(manifest_calls) == 1
+    assert manifest_kwargs[0]["with_connectors"] is False
+    assert manifest_kwargs[0]["executed_steps"] == expected_core
+    assert manifest_kwargs[0]["data_dir"] == data_dir
+    assert manifest_kwargs[0]["repo_root"] == tmp_path
+    assert manifest_path.is_file()
+    core_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert core_manifest["with_connectors"] is False
+    assert core_manifest["executed_steps"] == expected_core
+    assert {e["name"] for e in core_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
+    assert {e["name"] for e in core_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
+    assert all(all(a is not None for a in recorded) for recorded in argvs.values()), (
+        "Stage main() must always receive an explicit argv list, never None"
+    )
+
+    # 2. Core --skip-downloads: unified fail-closed contract passes ["--skip-downloads"] to
+    # eavs.download, eavs.cvap, and eavs.policy_survey, and still runs every core stage in order.
+    calls.clear()
+    argvs.clear()
+    collect_calls.clear()
+    manifest_kwargs.clear()
+    manifest_calls.clear()
+    executed_offline = eavs_pipeline.run_pipeline(skip_downloads=True)
+    assert executed_offline == expected_core
+    assert calls == expected_core
+    assert argvs["eavs.download"] == [["--skip-downloads"]]
+    assert argvs["cvap"] == [["--skip-downloads"]]
+    assert argvs["policy_survey"] == [["--skip-downloads"]]
+    for stage in ("clean_timeseries", "geo_bridge", "aggregate", "export_tableau", "modules"):
+        assert argvs[stage] == [[]]
+    assert collect_calls[0]["include_connectors"] is False
+    assert manifest_kwargs[0]["with_connectors"] is False
+    assert manifest_kwargs[0]["executed_steps"] == expected_core
     assert len(manifest_calls) == 1
 
-    # 6. CLI main() with sys.argv --with-connectors --skip-downloads skips all downloaders,
-    # delegates skip_downloads=True to census_context, and never bleeds CLI flags into stages.
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", cached_cvap)
-    monkeypatch.setattr(eavs_policy_survey, "manifest_raw_path", lambda: cached_ps_raw)
-    monkeypatch.setattr(sys, "argv", ["run_pipeline.py", "--with-connectors", "--skip-downloads"])
+    # 3. --with-connectors runs all 4 opt-in connectors and scopes manifest to include connectors.
     calls.clear()
     argvs.clear()
     census_skip_flags.clear()
+    collect_calls.clear()
+    manifest_kwargs.clear()
+    manifest_calls.clear()
+    executed_all = eavs_pipeline.run_pipeline(with_connectors=True)
+    assert executed_all == expected_all
+    assert calls == expected_all
+    for stage in (
+        "eavs.download",
+        "cvap",
+        "policy_survey",
+        "modules",
+        "usda_ers.download",
+        "medsl.download",
+        "verified_voting.download",
+    ):
+        assert argvs[stage] == [[]]
+    assert census_skip_flags == [False]
+    assert collect_calls[0]["include_connectors"] is True
+    assert manifest_kwargs[0]["with_connectors"] is True
+    assert manifest_kwargs[0]["executed_steps"] == expected_all
+    assert len(manifest_calls) == 1
+    full_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert full_manifest["with_connectors"] is True
+    assert full_manifest["executed_steps"] == expected_all
+    assert "raw/medsl/2024.tab" in {e["name"] for e in full_manifest["inputs"]}
+    assert {
+        "cleaned/timeseries.parquet",
+        "external/county_cvap_5yr.parquet",
+        "enriched/enr_eavs.parquet",
+    } == {e["name"] for e in full_manifest["outputs"]}
+
+    # 4. CLI main() with --with-connectors --skip-downloads passes ["--skip-downloads"] to all 6
+    # download stages, delegates skip_downloads=True to census_context.pipeline, and never bleeds
+    # CLI flags into downstream clean/transform stages.
+    monkeypatch.setattr(sys, "argv", ["eavs-pipeline", "--with-connectors", "--skip-downloads"])
+    calls.clear()
+    argvs.clear()
+    census_skip_flags.clear()
+    collect_calls.clear()
+    manifest_kwargs.clear()
     manifest_calls.clear()
     run_pipeline_mod.main()
-    assert calls == [
+    assert calls == expected_all
+    for dl_stage in (
+        "eavs.download",
+        "cvap",
+        "policy_survey",
+        "usda_ers.download",
+        "medsl.download",
+        "verified_voting.download",
+    ):
+        assert argvs[dl_stage] == [["--skip-downloads"]]
+    for transform_stage in (
         "clean_timeseries",
         "geo_bridge",
-        "policy_survey",
         "aggregate",
         "export_tableau",
         "modules",
@@ -1134,28 +1237,32 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "medsl.clean",
         "verified_voting.clean",
         "verified_voting.audit",
-        "census_context",
-        "build_manifest",
-    ]
+    ):
+        assert argvs[transform_stage] == [[]]
     assert census_skip_flags == [True]
+    assert collect_calls[0]["include_connectors"] is True
+    assert manifest_kwargs[0]["with_connectors"] is True
+    assert manifest_kwargs[0]["executed_steps"] == expected_all
     assert len(manifest_calls) == 1
     assert all(all(a is not None for a in recorded) for recorded in argvs.values())
 
-    # 7. Fail-closed census_context --skip-downloads errors propagate directly from delegation.
+    # 5. Fail-closed errors from census_context.pipeline propagate without writing a manifest.
     def _census_missing(*, skip_downloads: bool = False, **_kwargs: object) -> dict[str, Path]:
         assert skip_downloads is True
         raise FileNotFoundError("Missing cached census_context raw file(s)")
 
-    monkeypatch.setattr(census_context_main, "run_census_context_pipeline", _census_missing)
+    manifest_calls.clear()
+    monkeypatch.setattr(census_context_pipeline, "run_census_context_pipeline", _census_missing)
     with pytest.raises(FileNotFoundError, match="Missing cached census_context raw file"):
-        run_pipeline_mod.run_pipeline(with_connectors=True, skip_downloads=True)
+        eavs_pipeline.run_pipeline(with_connectors=True, skip_downloads=True)
+    assert manifest_calls == []
 
 
 def test_run_pipeline_build_manifest_records_git_dirty(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """run_pipeline writes build_manifest.json once with accurate git_sha and git_dirty."""
+    """run_pipeline writes scoped build_manifest.json once with accurate git_sha and git_dirty."""
     git_repo = tmp_path / "repo"
     git_repo.mkdir()
     git_env = {
@@ -1190,33 +1297,37 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     out_pq = data_dir / "cleaned" / "timeseries.parquet"
     out_pq.parent.mkdir(parents=True)
     pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(out_pq, index=False)
+    conn_pq = data_dir / "enriched" / "enr_eavs.parquet"
+    conn_pq.parent.mkdir(parents=True)
+    pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(conn_pq, index=False)
     manifest_path = data_dir / "processed" / "build_manifest.json"
 
-    _, _, _, manifest_calls = _install_pipeline_spies(
-        monkeypatch, data_dir=data_dir, manifest_path=manifest_path
-    )
-    monkeypatch.setattr(eavs_provenance, "PROJ_ROOT", git_repo)
-    monkeypatch.setattr(run_pipeline_mod, "DEFAULT_STATE_CVAP_PATH", tmp_path / "absent_cvap.pq")
-    monkeypatch.setattr(
-        run_pipeline_mod, "DEFAULT_POLICY_SURVEY_PATH", tmp_path / "absent_ps.parquet"
-    )
-    monkeypatch.setattr(
-        eavs_policy_survey, "manifest_raw_path", lambda: tmp_path / "absent_ps.xlsx"
+    _, _, _, _, _, manifest_calls = _install_pipeline_spies(
+        monkeypatch,
+        data_dir=data_dir,
+        manifest_path=manifest_path,
+        repo_root=git_repo,
     )
 
-    run_pipeline_mod.run_pipeline(with_connectors=True, skip_downloads=True)
+    eavs_pipeline.run_pipeline(with_connectors=True, skip_downloads=True)
     assert len(manifest_calls) == 1
     clean_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert len(clean_manifest["git_sha"]) == 40
     assert clean_manifest["git_dirty"] is False
+    assert clean_manifest["with_connectors"] is True
     assert {e["name"] for e in clean_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
-    assert {e["name"] for e in clean_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
+    assert {e["name"] for e in clean_manifest["outputs"]} == {
+        "cleaned/timeseries.parquet",
+        "enriched/enr_eavs.parquet",
+    }
 
-    # Dirty tracked file -> git_dirty flips to True on the next single-pass run.
+    # Dirty tracked file + core-only run -> git_dirty flips to True and connector output excluded.
     (git_repo / ".gitignore").write_text("data/\n*.tmp\n", encoding="utf-8")
     manifest_calls.clear()
-    run_pipeline_mod.run_pipeline(with_connectors=False, skip_downloads=True)
+    eavs_pipeline.run_pipeline(with_connectors=False, skip_downloads=True)
     assert len(manifest_calls) == 1
     dirty_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert dirty_manifest["git_sha"] == clean_manifest["git_sha"]
     assert dirty_manifest["git_dirty"] is True
+    assert dirty_manifest["with_connectors"] is False
+    assert {e["name"] for e in dirty_manifest["outputs"]} == {"cleaned/timeseries.parquet"}

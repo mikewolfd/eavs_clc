@@ -34,7 +34,7 @@ from eavs.aggregate import (
     sentinel_series_for_column,
     weighted_sentinel_shares,
 )
-from eavs.config import CLEANED_DATA_DIR, DATA_DIR, PROCESSED_DATA_DIR
+from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.fips import classify_geo_resolution
 from eavs.io import col_nonneg, normalize_year_state_keys, safe_rate, write_parquet_atomic
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
@@ -42,8 +42,6 @@ from eavs.provenance import (
     LIST_MAINTENANCE_METHODOLOGY_NOTE,
     UOCAVA_QUARANTINE_REASON,
     UOCAVA_QUARANTINE_THRESHOLD,
-    collect_manifest_files,
-    write_build_manifest,
 )
 from eavs.sentinels import CORE_RATE_COLUMNS, PURE_STRING_SENTINEL_RE
 
@@ -1424,9 +1422,6 @@ def build_all_modules(
     sentinels_path: Path | None = None,
     missingness_path: Path | None = None,
     policy_survey_path: Path | None = None,
-    manifest_path: Path | None = None,
-    data_dir: Path = DATA_DIR,
-    repo_root: Path | None = None,
     years: Sequence[int] = (2020, 2022, 2024),
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> dict[str, Path]:
@@ -1511,23 +1506,6 @@ def build_all_modules(
         written[name] = pq_path
         logger.info(f"Wrote {pq_path} ({len(df):,} rows × {len(df.columns)} cols)")
 
-    if manifest_path is not None:
-        m_path = Path(manifest_path)
-        inputs, outputs = collect_manifest_files(data_dir, exclude_paths=(m_path,))
-        resolved_outputs = {p.resolve() for p in outputs.values()}
-        for name, pq_path in written.items():
-            if pq_path.resolve() not in resolved_outputs:
-                outputs[f"modules/{name}.parquet"] = pq_path
-        write_build_manifest(
-            inputs=inputs,
-            outputs=outputs,
-            out_path=m_path,
-            repo_root=repo_root,
-        )
-        written["build_manifest"] = m_path
-        logger.info(
-            f"Wrote build manifest: {m_path} ({len(inputs)} inputs, {len(outputs)} outputs)"
-        )
     return written
 
 
@@ -1540,9 +1518,6 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--sentinels", type=Path, default=None)
     parser.add_argument("--missingness", type=Path, default=None)
     parser.add_argument("--policy-survey", type=Path, default=None)
-    # Transitional no-op flag retained until run_pipeline.py drops `--no-manifest`;
-    # eavs.provenance is the single owner of build_manifest.json.
-    parser.add_argument("--no-manifest", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--years", type=int, nargs="+", default=[2020, 2022, 2024])
     parser.add_argument("--min-coverage-share", type=float, default=MIN_COVERAGE_SHARE)
     args = parser.parse_args(argv)
@@ -1552,7 +1527,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         sentinels_path=args.sentinels,
         missingness_path=args.missingness,
         policy_survey_path=args.policy_survey,
-        manifest_path=None,
         years=args.years,
         min_coverage_share=args.min_coverage_share,
     )

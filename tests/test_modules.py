@@ -2089,23 +2089,13 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
         assert f"processed/modules/{fname}" in out_names
     assert "processed/build_manifest.json" not in out_names
 
-    # Direct fail-closed missing timeseries check & transitional --no-manifest no-op flag.
+    # Direct fail-closed missing timeseries check & transitional --no-manifest flag removed.
     with pytest.raises(FileNotFoundError, match="timeseries"):
         build_all_modules(timeseries_path=tmp_path / "missing.parquet", out_dir=out_dir)
 
-    no_man_dir = tmp_path / "no_manifest_modules"
-    modules_main(
-        [
-            "--input",
-            str(ts_path),
-            "--out-dir",
-            str(no_man_dir),
-            "--no-manifest",
-            "--years",
-            "2024",
-        ]
-    )
-    assert {p.name for p in no_man_dir.glob("*.parquet")} == expected_parquets
+    with pytest.raises(SystemExit) as exc_info:
+        modules_main(["--no-manifest"])
+    assert exc_info.value.code == 2
 
 
 def test_in_person_turnout_cleaned_and_ledger_sentinel_end_to_end() -> None:

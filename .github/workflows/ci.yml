@@ -40,7 +40,8 @@ jobs:
           uv venv dist/.wheel-venv --python 3.12
           uv pip install --python dist/.wheel-venv/bin/python -r dist/runtime-requirements.txt
           uv pip install --python dist/.wheel-venv/bin/python --no-deps ./dist/*.whl
-          wheel_py="$(pwd)/dist/.wheel-venv/bin/python"
+          wheel_bin="$(pwd)/dist/.wheel-venv/bin"
+          wheel_py="$wheel_bin/python"
           smoke_cwd="$(mktemp -d)"
           override_dir="$(mktemp -d)"
           trap 'rm -rf "$smoke_cwd" "$override_dir"' EXIT
@@ -53,6 +54,7 @@ jobs:
           import census_context
           import eavs
           import eavs.config
+          import eavs.pipeline
           import eavs.provenance
           import medsl
           import usda_ers
@@ -69,7 +71,15 @@ jobs:
           from usda_ers.download import load_manifest as load_ers_manifest
           from verified_voting.download import load_manifest as load_vv_manifest
 
-          for pkg in (eavs, eavs.provenance, usda_ers, medsl, verified_voting, census_context):
+          for pkg in (
+              eavs,
+              eavs.pipeline,
+              eavs.provenance,
+              usda_ers,
+              medsl,
+              verified_voting,
+              census_context,
+          ):
               pkg_path = Path(pkg.__file__).resolve()
               assert "site-packages" in pkg_path.parts, f"{pkg.__name__} not loaded from wheel: {pkg_path}"
 
@@ -113,6 +123,73 @@ jobs:
           assert eavs.config.DATA_DIR == expected
           assert eavs.config.PROCESSED_DATA_DIR == expected / "processed"
           print("Wheel EAVS_DATA_DIR import-time override check passed.")
+          '
+            "$wheel_py" -P -c '
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+          import sys
+          import pandas as pd
+          import eavs.provenance as provenance
+
+          wheel_bin = Path(sys.executable).parent
+          cli_checks = (
+              [str(wheel_bin / "eavs-pipeline"), "--help"],
+              [sys.executable, "-W", "error", "-P", "-m", "eavs", "--help"],
+              [sys.executable, "-W", "error", "-P", "-m", "eavs.provenance", "--help"],
+          )
+          env = {**os.environ, "PYTHONWARNINGS": "error"}
+          for cmd in cli_checks:
+              proc = subprocess.run(cmd, capture_output=True, text=True, check=False, env=env)
+              assert proc.returncode == 0, f"Wheel CLI failed ({cmd}):\n{proc.stderr}"
+              assert proc.stderr == "", f"Unexpected stderr for {cmd}:\n{proc.stderr}"
+              assert "usage:" in proc.stdout.lower(), f"Missing usage output for {cmd}"
+
+          data_dir = Path.cwd().resolve() / "data"
+          raw_file = data_dir / "raw" / "timeseries" / "2.0" / "sample.xlsx"
+          raw_file.parent.mkdir(parents=True, exist_ok=True)
+          raw_file.write_bytes(b"synthetic-eavs-raw")
+          cleaned_pq = data_dir / "cleaned" / "timeseries.parquet"
+          cleaned_pq.parent.mkdir(parents=True, exist_ok=True)
+          pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(cleaned_pq, index=False)
+          stale_conn = data_dir / "enriched" / "enr_eavs.parquet"
+          stale_conn.parent.mkdir(parents=True, exist_ok=True)
+          pd.DataFrame({"Year": [2024]}).to_parquet(stale_conn, index=False)
+
+          manifest_out = data_dir / "processed" / "build_manifest.json"
+          inputs, outputs = provenance.collect_manifest_files(
+              data_dir,
+              exclude_paths=(manifest_out,),
+              include_connectors=False,
+          )
+          manifest = provenance.write_build_manifest(
+              inputs=inputs,
+              outputs=outputs,
+              out_path=manifest_out,
+              data_dir=data_dir,
+              executed_steps=["eavs.download", "clean_timeseries", "build_manifest"],
+              with_connectors=False,
+          )
+          loaded = json.loads(manifest_out.read_text(encoding="utf-8"))
+          assert loaded == manifest
+          assert loaded["git_sha"] == "unknown"
+          assert loaded["git_dirty"] is None
+          assert loaded["with_connectors"] is False
+          assert loaded["executed_steps"] == ["eavs.download", "clean_timeseries", "build_manifest"]
+          assert {e["name"] for e in loaded["inputs"]} == {"raw/timeseries/2.0/sample.xlsx"}
+          assert {e["name"] for e in loaded["outputs"]} == {"cleaned/timeseries.parquet"}
+
+          bad_prefixes = ("/", "/tmp", "/private", "/home", "/var")
+          for entry in (*loaded["inputs"], *loaded["outputs"]):
+              rel_path = str(entry["path"])
+              assert rel_path.startswith("data/"), f"Non-portable wheel manifest path: {rel_path}"
+              assert not rel_path.startswith(bad_prefixes), f"Absolute host path leaked: {rel_path}"
+              assert "site-packages" not in rel_path
+
+          errata_path = str(loaded["upstream_errata"]["path"])
+          assert errata_path == "eavs/assets/upstream_errata.csv", f"Non-portable errata path: {errata_path}"
+          print("Wheel CLI entrypoints and portable build_manifest provenance check passed.")
           '
           )
 

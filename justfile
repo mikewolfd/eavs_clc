@@ -48,9 +48,13 @@ aggregate *args:
 export-tableau *args:
     uv run -m eavs.export_tableau {{ args }}
 
-# Build all 10 domain-module & transparency scorecard Parquets + build_manifest.json
+# Build all 10 domain-module & transparency scorecard Parquets
 modules *args:
     uv run -m eavs.modules {{ args }}
+
+# Write deterministic build_manifest.json from existing data artifacts (pass --core-only for core scope)
+manifest *args:
+    uv run -m eavs.provenance {{ args }}
 
 # Download and clean USDA ERS county metadata (RUCC, UIC, ERSCT) and join to EAVS
 ers:
@@ -62,7 +66,7 @@ medsl:
     uv run -m medsl.download
     uv run -m medsl.clean
 
-# Download, clean (data/external/verified_voting/), and run year-scoped Verified Voting DRE audit
+# Download, clean (data/external/verified_voting/), and run year-scoped Verified Voting DRE audit (default: 2024 snapshot)
 verified-voting year="2024":
     uv run -m verified_voting.download --year {{ year }}
     uv run -m verified_voting.clean --year {{ year }}
@@ -72,10 +76,10 @@ verified-voting year="2024":
 census-context *args:
     uv run -m census_context {{ args }}
 
-# Run one-command EAVS v2.0 core pipeline (pass --skip-downloads for offline reruns)
+# Run one-command EAVS v2.0 core pipeline (pass --skip-downloads for fail-closed offline reruns)
 pipeline *args:
-    uv run python run_pipeline.py {{ args }}
+    uv run eavs-pipeline {{ args }}
 
 # Run one-command EAVS v2.0 core pipeline + all opt-in connectors + build_manifest.json
 pipeline-all *args:
-    uv run python run_pipeline.py --with-connectors {{ args }}
+    uv run eavs-pipeline --with-connectors {{ args }}

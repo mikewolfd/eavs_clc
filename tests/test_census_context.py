@@ -47,12 +47,11 @@ from census_context import (
     pre_election_window,
     run_census_context_pipeline,
 )
-import census_context.__main__ as census_context_main_mod
-from census_context.__main__ import main as census_context_main
 import census_context.config as census_context_config
 import census_context.cvap_county as census_context_cvap_mod
 import census_context.openfema as census_context_openfema_mod
 import census_context.pipeline as census_context_pipeline_mod
+from census_context.pipeline import main as census_context_main
 import census_context.sec203 as census_context_sec203_mod
 from eavs.config import CLEANED_DATA_DIR
 from eavs.download import DEFAULT_USER_AGENT
@@ -1815,11 +1814,22 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
                     f"Circular import found in census_context/config.py: {alias.name}"
                 )
 
-    # Single canonical default window across openfema, pipeline, __main__, and ensure_cached_raw.
+    # Single canonical default window across openfema, pipeline, and ensure_cached_raw,
+    # and __main__.py remains a pure CLI delegator without transitional re-exports.
     assert DEFAULT_PRE_ELECTION_DAYS == 95
-    assert not hasattr(census_context_main_mod, "DEFAULT_OPENFEMA_DAYS_BEFORE")
+    main_tree = ast.parse(
+        (Path(census_context_pipeline_mod.__file__).parent / "__main__.py").read_text(
+            encoding="utf-8"
+        )
+    )
+    main_imported = {
+        alias.name
+        for node in ast.walk(main_tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    }
+    assert main_imported == {"annotations", "main"}
     assert run_census_context_pipeline is census_context_pipeline_mod.run_census_context_pipeline
-    assert census_context_main_mod.run_census_context_pipeline is run_census_context_pipeline
     assert ensure_cached_raw is census_context_pipeline_mod.ensure_cached_raw
     assert (
         inspect.signature(run_census_context_pipeline).parameters["days_before"].default

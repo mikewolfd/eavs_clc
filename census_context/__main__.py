@@ -2,12 +2,7 @@
 
 from __future__ import annotations
 
-from census_context.pipeline import (
-    main as main,
-)
-from census_context.pipeline import (
-    run_census_context_pipeline as run_census_context_pipeline,
-)
+from census_context.pipeline import main
 
 if __name__ == "__main__":
     main()

@@ -15,12 +15,16 @@ requires-python = "~=3.12.0"
 dependencies = [
     "httpx",
     "loguru",
+    "numpy>=1.26",
     "pandas>=2.2,<3",
     "pandera[io]>=0.23,<0.24",
     "pyarrow",
     "python-calamine",
     "pyyaml",
 ]
+
+[project.scripts]
+eavs-pipeline = "eavs.pipeline:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -46,8 +50,8 @@ src = ["."]
 
 [tool.ruff.lint]
 select = [
-    "E", # Pyflakes
-    "F", # Pycodestyle
+    "E", # Pycodestyle
+    "F", # Pyflakes
     "I", # isort
 ]
 unfixable = ["F"]

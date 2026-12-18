@@ -24,7 +24,7 @@ uv sync --group dev --group tests
 ```
 
 > [!TIP]
-> This project uses [Just](https://github.com/casey/just) as a task runner. Run `just` to list all recipes in [`justfile`](./justfile) (including `just lint`, `just format`, `just test`, `just pipeline`, and `just pipeline-all`).
+> This project uses [Just](https://github.com/casey/just) as a task runner. Run `just` to list all recipes in [`justfile`](./justfile) (including `just lint`, `just format`, `just test`, `just manifest`, `just pipeline`, and `just pipeline-all`).
 
 ## Project Organization
 
@@ -32,19 +32,19 @@ uv sync --group dev --group tests
 ├── LICENSE              <- MIT license
 ├── README.md            <- Developer and pipeline overview
 ├── justfile             <- Task recipes for downloading, building, linting, and testing
-├── pyproject.toml       <- Hatchling packaging (all 5 packages), Ruff, and pytest config
-├── run_pipeline.py      <- One-command CLI orchestrator for core pipeline + opt-in connectors
+├── pyproject.toml       <- Hatchling packaging (all 5 packages + `eavs-pipeline` CLI), Ruff, and pytest config
+├── run_pipeline.py      <- Backwards-compatible root wrapper delegating to `eavs.pipeline`
 ├── data/                <- Default data root (repo `data/`, wheel `cwd/data`, or `$EAVS_DATA_DIR`)
 │   ├── raw/             <- Original source archives & live-capture raw caches/receipts
 │   ├── external/        <- External reference Parquets (CVAP, ERS, MEDSL, `verified_voting/`, VRA §203, OpenFEMA)
 │   ├── cleaned/         <- Cleaned EAVS timeseries, sidecars, geo bridge, & Policy Survey
 │   ├── processed/       <- State rates, Tableau Parquets, domain modules, & `build_manifest.json`
 │   └── enriched/        <- Opt-in connector joins (ERS, MEDSL, year-scoped DRE audits, `census_context/`)
-├── eavs/                <- Core pipeline (`config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, stages, & `assets/`)
+├── eavs/                <- Core pipeline (`pipeline.py`, `__main__.py`, `config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, stages, & `assets/`)
 ├── usda_ers/            <- Opt-in USDA ERS county metadata connector (RUCC, UIC, ERSCT) & `assets/`
 ├── medsl/               <- Opt-in MIT MEDSL County Presidential Returns connector & `assets/`
 ├── verified_voting/     <- Opt-in Verified Voting Verifier equipment & paperless DRE audit & `assets/`
-├── census_context/      <- Opt-in substate ACS 5-yr CVAP, VRA §203, & OpenFEMA v2 connectors & `assets/`
+├── census_context/      <- Opt-in substate ACS 5-yr CVAP, VRA §203, & OpenFEMA v2 connectors (`pipeline.py`, stages, & `assets/`)
 ├── tests/               <- Offline pytest regression suite (`just test`)
 ├── notebooks/           <- Exploratory Jupyter notebooks (gitignored except `.gitkeep`)
 └── notes/               <- Technical findings and implementation notes
@@ -52,7 +52,7 @@ uv sync --group dev --group tests
 
 ### Data Directory & Wheel Installs
 
-`eavs.config.resolve_data_dir()` resolves the writable data root safely in both source checkouts and non-editable wheel installs:
+`eavs.config.resolve_data_dir()` resolves the writable data root safely in both source checkouts and non-editable wheel installs (where the packaged `eavs-pipeline` console script and `python -m eavs` run directly from `site-packages/`):
 
 1. If `EAVS_DATA_DIR` is set, all five packages read and write under that directory.
 2. Otherwise, inside a repository checkout (`pyproject.toml` present), outputs live under `<repo>/data/`.
@@ -64,10 +64,10 @@ The **Election Administration and Voting Survey (EAVS) Time Series v2.0** workbo
 
 ### Core Pipeline (`eavs/`)
 
-Run the full core pipeline in one command from a fresh clone (downloads the verified EAVS workbook automatically when online; pass `--skip-downloads` for offline reruns using already-cached raw files):
+Run the full core pipeline in one command from a fresh clone or installed wheel via `just pipeline`, `eavs-pipeline`, or `python -m eavs` (`run_pipeline.py` remains a thin backwards-compatible wrapper). Passing `--skip-downloads` applies one unified fail-closed offline verification contract across every stage — verifying every cached raw file's SHA-256 digest (including all 107 raw 1-year ACS files in `eavs.cvap` and the cached Policy Survey workbook) with zero HTTP requests and rebuilding all derived Parquets:
 
 ```bash
-just pipeline                # or: uv run python run_pipeline.py
+just pipeline                # or: uv run eavs-pipeline  |  uv run python -m eavs
 just pipeline --skip-downloads
 ```
 
@@ -81,32 +81,33 @@ just geo-bridge              # eavs.geo_bridge       -> data/cleaned/eavs_geo_br
 just policy-survey           # eavs.policy_survey    -> data/cleaned/policy_survey.parquet (+ audited ERIC timeline)
 just aggregate               # eavs.aggregate        -> data/processed/state_rates.parquet
 just export-tableau          # eavs.export_tableau   -> data/processed/tableau/tableau_*.parquet (5 tables; --with-csv optional)
-just modules                 # eavs.modules          -> data/processed/modules/*.parquet (10 tables) + build_manifest.json
+just modules                 # eavs.modules          -> data/processed/modules/*.parquet (10 tables)
+just manifest                # eavs.provenance       -> data/processed/build_manifest.json (--core-only optional)
 ```
 
-`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` while emitting sparse sentinel/missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate` and `export_tableau` share exact pairwise-matched rate logic with dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage) and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when CVAP is absent).
+`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` while emitting sparse sentinel/missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate` and `export_tableau` share exact pairwise-matched rate logic with dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage) and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs).
 
 ### Opt-In Connectors
 
-Run the core pipeline **plus** every opt-in connector in one command (writing `data/processed/build_manifest.json` once at the very end across all discovered artifacts):
+Run the core pipeline **plus** every opt-in connector in one command (writing scoped `data/processed/build_manifest.json` once at the very end across all discovered core and connector artifacts; `--skip-downloads` verifies every connector's cached raw archives / capture receipts fail-closed offline):
 
 ```bash
-just pipeline-all            # or: uv run python run_pipeline.py --with-connectors
+just pipeline-all            # or: uv run eavs-pipeline --with-connectors
 just pipeline-all --skip-downloads
 ```
 
 Or run any connector independently after building the core timeseries and geo bridge:
 
-- **USDA ERS County Metadata (`just ers`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`) and joins dual-vintage CT-coalesced county codes onto EAVS (`usda_ers.clean` -> `data/enriched/enr_eavs.parquet`).
-- **MIT MEDSL Presidential Returns (`just medsl`):** Downloads verified 2000–2024 county returns (`medsl.download`) and computes residual votes and margin materiality (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
-- **Verified Voting Verifier (`just verified-voting` or `just verified-voting 2024`):** Captures and structurally validates the Verifier snapshot (`verified_voting.download`), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
-- **Substate Census & Disaster Context (`just census-context`):** Runs zero-key 5-year ACS County CVAP (`B29001`), VRA Section 203 language coverage, and OpenFEMA v2 95-day pre-election disaster declarations (`python -m census_context`, passing `--skip-downloads` for fail-closed offline runs -> `data/enriched/census_context/`).
+- **USDA ERS County Metadata (`just ers`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, supporting `--skip-downloads`) and joins dual-vintage CT-coalesced county codes onto EAVS (`usda_ers.clean` -> `data/enriched/enr_eavs.parquet`).
+- **MIT MEDSL Presidential Returns (`just medsl`):** Downloads verified 2000–2024 county returns (`medsl.download`, supporting `--skip-downloads`) and computes residual votes and margin materiality (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
+- **Verified Voting Verifier (`just verified-voting`, default `2024` snapshot, or `just verified-voting <year>`):** Captures and structurally validates the Verifier snapshot (`verified_voting.download`, supporting `--skip-downloads` receipt verification), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
+- **Substate Census & Disaster Context (`just census-context`):** Orchestrated via `census_context/pipeline.py` (`python -m census_context` or `python -m census_context.pipeline`), running zero-key 5-year ACS County CVAP (`B29001`), VRA Section 203 language coverage, and OpenFEMA v2 95-day pre-election disaster declarations (passing `--skip-downloads` for fail-closed offline runs -> `data/enriched/census_context/`).
 
 ## Data-Quality Guardrails
 
 - **Bitemporal Geography Bridge (`data/cleaned/eavs_geo_bridge.parquet`):** Maps 2004–2024 jurisdictions to stable `canonical_geo_id` keys and dual `county_fips_2020`/`county_fips_2022` vintages (resolving Connecticut's 2022 Planning Regions, Wisconsin single-county MCDs, IL/MO municipal boards, and historical renames).
 - **Upstream EAC Errata Registry (`eavs/assets/upstream_errata.csv`):** Codifies verified upstream EAC reporting anomalies (such as VT S-town FIPS shifts, AL 2024 UOCAVA mail duplication, KS 2020 Johnson County, CA 2022 San Bernardino, and UT 2022 `regist_tot` inversion) and validates the registry via `eavs/provenance.py` on every manifest build.
-- **Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Written atomically via `eavs/io.py` and `eavs/provenance.py` in a single pass at the end of `run_pipeline.py`, recording SHA-256 checksums, `git_sha`, `git_dirty`, Parquet row/column counts, methodology notes, and validated upstream errata metadata across all discovered raw inputs and built outputs.
+- **Scoped Atomic Provenance Manifest (`data/processed/build_manifest.json`):** Owned exclusively by `eavs/provenance.py` (`just manifest`, or written once at the end of `eavs.pipeline`), recording SHA-256 checksums, `executed_steps`, `with_connectors`, `git_sha`, `git_dirty`, Parquet row/column counts, wheel-portable relative paths (`data/...`), methodology notes, and validated upstream errata metadata. Core-only builds (`just pipeline` / `just manifest --core-only`) exclude connector paths so stale files in `data/enriched/` or `data/external/` are never stamped into a core build manifest.
 - **Fail-Closed Source Verification:**
   - *Static SHA-256 pinned archives:* EAVS Time Series v2.0, EAC Policy Survey v2.0, 1-year and 5-year ACS `B29001` CVAP, USDA ERS (RUCC/UIC/ERSCT), MIT MEDSL County Presidential Returns, and VRA §203 determinations all verify pinned SHA-256 digests fail-closed against packaged manifests.
   - *Live-curated captures:* OpenFEMA v2 (95-day pre-election window) and Verified Voting Verifier query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes.

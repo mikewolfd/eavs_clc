@@ -21,16 +21,14 @@ from eavs.clean_timeseries import (
     main as clean_timeseries_main,
 )
 from eavs.sentinels import (
-    CONFRSN_SENTINEL_COLUMNS,
     CORE_RATE_COLUMNS,
-    IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
-    REGREJ_CHANNEL_COLUMNS,
-    SENTINEL_LEDGER_COLUMNS,
     SENTINEL_MATRIX_KEY_COLUMNS,
-    UOCAVA_DENOM_SENTINEL_COLUMNS,
+    _parse_string_sentinel_code,
     clean_sentinels_and_summarize,
     combine_multi_slot_sentinels,
     extract_sentinel_ledger,
+    filter_sentinel_ledger_by_years,
+    is_long_sentinel_ledger,
     load_sentinel_ledger,
     resolve_sentinel_ledger,
     sentinel_series_for_column,
@@ -471,11 +469,8 @@ def test_sentinel_ledger_captures_all_11_regrej_channel_columns(tmp_path: Path) 
         "regrej_drives",
         "regrej_polls",
     )
-    assert REGREJ_CHANNEL_COLUMNS == expected_regrej
-    assert set(CORE_RATE_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
-    assert set(REGREJ_CHANNEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
     # CORE_RATE_COLUMNS retains its core audit semantics without inflating variables_audited.
-    assert set(REGREJ_CHANNEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert set(expected_regrej).isdisjoint(set(CORE_RATE_COLUMNS))
 
     row: dict[str, object] = {
         "FIPSCode": "0600100000",
@@ -573,9 +568,7 @@ def test_sentinels_null_year_grouping_arrow_empty_returns_and_bare_dna() -> None
 def test_sentinel_ledger_captures_in_person_turnout_columns_without_changing_core_rates(
     tmp_path: Path,
 ) -> None:
-    assert IN_PERSON_TURNOUT_SENTINEL_COLUMNS == ("turnout_ed", "turnout_ev")
-    assert set(IN_PERSON_TURNOUT_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
-    assert set(IN_PERSON_TURNOUT_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert {"turnout_ed", "turnout_ev"}.isdisjoint(set(CORE_RATE_COLUMNS))
     assert len(CORE_RATE_COLUMNS) == 42
 
     direct_df = pd.DataFrame(
@@ -725,9 +718,7 @@ def test_sentinels_classify_dna_and_na_in_numeric_hint_and_handle_mixed_object_s
 def test_sentinel_ledger_captures_fpca_tot_and_canonical_readers_live_in_sentinels(
     tmp_path: Path,
 ) -> None:
-    assert UOCAVA_DENOM_SENTINEL_COLUMNS == ("fpca_tot",)
-    assert set(UOCAVA_DENOM_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
-    assert set(UOCAVA_DENOM_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
+    assert "fpca_tot" not in set(CORE_RATE_COLUMNS)
     assert len(CORE_RATE_COLUMNS) == 42
 
     raw = _write_raw_csv(
@@ -813,9 +804,6 @@ def test_r6_wide_sentinel_matrix_lossless_confrsn_text_parity_and_multi_slot(
     tmp_path: Path,
 ) -> None:
     """R6 Root Cause 1: lossless wide int8 matrix, text sentinel parity, and multi-slot merge."""
-    assert len(CONFRSN_SENTINEL_COLUMNS) == 14
-    assert set(CONFRSN_SENTINEL_COLUMNS).issubset(set(SENTINEL_LEDGER_COLUMNS))
-    assert set(CONFRSN_SENTINEL_COLUMNS).isdisjoint(set(CORE_RATE_COLUMNS))
     assert len(CORE_RATE_COLUMNS) == 42
 
     # 1. Text sentinels work identically in sentinel_series_for_column with OR without a ledger.
@@ -932,3 +920,144 @@ def test_r6_wide_sentinel_matrix_lossless_confrsn_text_parity_and_multi_slot(
     assert int(saved_sent.loc[0, "confrsn_moved"]) == -88
     assert int(saved_sent.loc[0, "confrsn_oth1"]) == -99
     assert saved_sent["confrsn_undeliv"].dtype == pd.ArrowDtype(pyarrow.int8())
+
+
+def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
+    tmp_path: Path,
+) -> None:
+    """R7: 100% string-sentinel int8 coverage, retired whitelists, fast-path guard, ~$ skip."""
+    import eavs.sentinels as sent_mod
+
+    for retired in (
+        "REGREJ_CHANNEL_COLUMNS",
+        "IN_PERSON_TURNOUT_SENTINEL_COLUMNS",
+        "UOCAVA_DENOM_SENTINEL_COLUMNS",
+        "CONFRSN_SENTINEL_COLUMNS",
+        "SENTINEL_LEDGER_COLUMNS",
+    ):
+        assert not hasattr(sent_mod, retired)
+
+    # 1. Unified _parse_string_sentinel_code covers single & compound tokens with -99>-88>-77>-66.
+    cases = [
+        ("-88. -88", -88),
+        ("-88. -8", -88),
+        ("-88888. -88. -88. -88", -88),
+        ("-99999.. -99999.", -99),
+        ("-999999", -99),
+        ("N/A,N/A,N/A,N/A,N/A", -88),
+        ("na", -88),
+        ("DOES NOT APPLY.", -88),
+        ("DATA NOT AVAILABLE.", -99),
+        ("Does not apply; Valid skip", -88),
+        ("VALID SKIP; DOES NOT APPLY", -88),
+        ("Does not apply; Data not available", -99),
+        ("N/A. Data not available", -99),
+        ("-777777; -66", -77),
+        ("ITEM NOT COVERED IN EAVS YEAR", -66),
+        ("DNA testing required", None),
+        ("-8", None),
+    ]
+    for raw_text, expected_code in cases:
+        assert _parse_string_sentinel_code(raw_text) == expected_code, raw_text
+
+    str_df = pd.DataFrame(
+        {
+            "eavs_row_id": [f"2024|AL|0100100000|R{i}|1" for i in range(len(cases))],
+            "Year": [2024] * len(cases),
+            "State_Abbr": ["AL"] * len(cases),
+            "FIPSCode": ["0100100000"] * len(cases),
+            "Jurisdiction_Name": [f"R{i}" for i in range(len(cases))],
+            "reg_com": pd.Series([c[0] for c in cases], dtype="string"),
+        }
+    )
+    cleaned_s, _, _, wide_s = clean_sentinels_and_summarize(str_df)
+    extracted_s = extract_sentinel_ledger(str_df)
+    pd.testing.assert_frame_equal(wide_s, extracted_s)
+    # Exact 1:1 parity: every nulled string-sentinel cell has its int8 code and vice versa.
+    assert (cleaned_s["reg_com"].isna() == wide_s["reg_com"].notna()).all()
+    for idx, (_, exp) in enumerate(cases):
+        if exp is None:
+            assert pd.notna(cleaned_s.loc[idx, "reg_com"])
+            assert pd.isna(wide_s.loc[idx, "reg_com"])
+        else:
+            assert pd.isna(cleaned_s.loc[idx, "reg_com"])
+            assert int(wide_s.loc[idx, "reg_com"]) == exp
+
+    # 2. Positional fast-path guard rejects blank/duplicate eavs_row_id and falls back to 4-tuple.
+    for bad_ids in (["", ""], ["   ", "   "], ["DUP", "DUP"]):
+        ts_bad = pd.DataFrame(
+            {
+                "eavs_row_id": bad_ids,
+                "Year": [2024, 2024],
+                "State_Abbr": ["AL", "AL"],
+                "FIPSCode": ["0100100000", "0100300000"],
+                "Jurisdiction_Name": ["AUTAUGA", "BALDWIN"],
+            }
+        )
+        # Reversed row order in wide sentinel matrix: positional lookup would return [-88, -99]!
+        wide_rev = pd.DataFrame(
+            {
+                "eavs_row_id": bad_ids,
+                "Year": [2024, 2024],
+                "State_Abbr": ["AL", "AL"],
+                "FIPSCode": ["0100300000", "0100100000"],
+                "Jurisdiction_Name": ["BALDWIN", "AUTAUGA"],
+                "reg_rej": pd.Series([-88, -99], dtype=pd.ArrowDtype(pyarrow.int8())),
+            }
+        )
+        resolved = sentinel_series_for_column(ts_bad, "reg_rej", sentinels=wide_rev)
+        assert resolved.tolist() == [-99.0, -88.0]
+
+    # 3. is_long_sentinel_ledger & filter_sentinel_ledger_by_years handle wide and long cleanly.
+    wide_multi = pd.DataFrame(
+        {
+            "eavs_row_id": ["2020|AL|0100100000|A|1", "2024|AL|0100100000|A|1"],
+            "Year": [2020, 2024],
+            "State_Abbr": ["AL", "AL"],
+            "FIPSCode": ["0100100000", "0100100000"],
+            "Jurisdiction_Name": ["A", "A"],
+            "reg_rej": pd.Series([-88, -99], dtype=pd.ArrowDtype(pyarrow.int8())),
+        }
+    )
+    assert is_long_sentinel_ledger(wide_multi) is False
+    filtered_wide = filter_sentinel_ledger_by_years(wide_multi, (2024,))
+    assert filtered_wide is not None and filtered_wide["Year"].tolist() == [2024]
+
+    long_multi = pd.DataFrame(
+        {
+            "eavs_row_id": ["2020|AL|0100100000|A|1", "2024|AL|0100100000|A|1"],
+            "Year": [2020, 2024],
+            "State_Abbr": ["AL", "AL"],
+            "FIPSCode": ["0100100000", "0100100000"],
+            "Jurisdiction_Name": ["A", "A"],
+            "variable": ["reg_rej", "mail_ret"],
+            "sentinel_code": [-88, -99],
+        }
+    )
+    assert is_long_sentinel_ledger(long_multi) is True
+    filtered_long = filter_sentinel_ledger_by_years(
+        long_multi, (2020, 2024), variables=("mail_ret",)
+    )
+    assert filtered_long is not None and filtered_long["variable"].tolist() == ["mail_ret"]
+
+    # 4. Excel lockfile (~$*.xlsx) is skipped by clean_timeseries(raw_dir=...).
+    raw_dir = tmp_path / "raw_root"
+    ts_dir = raw_dir / "timeseries" / "2.0"
+    ts_dir.mkdir(parents=True)
+    _write_raw_csv(
+        ts_dir / "EAVS_Time_Series_2004_2024.csv",
+        [
+            {
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "State_Full": "ALABAMA",
+                "State_Abbr": "AL",
+                "Year": 2024,
+                "reg_rej": 5,
+            }
+        ],
+    )
+    (ts_dir / "~$EAVS_Time_Series_2004_2024.xlsx").write_bytes(b"excel-lockfile-garbage")
+    out_lock = tmp_path / "lock_test.parquet"
+    cleaned_lock = clean_timeseries(raw_dir=raw_dir, out_path=out_lock)
+    assert len(cleaned_lock) == 1 and int(cleaned_lock.loc[0, "reg_rej"]) == 5

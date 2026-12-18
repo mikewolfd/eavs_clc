@@ -2164,3 +2164,85 @@ def test_r6_centralized_vzd_sentinel_exclusion_exempt_rows_and_binomial_ast_cont
                 missing_kw.append(f"{py_path.name}:{node.lineno} {node.func.id}()")
     assert call_count >= 7
     assert not missing_kw, f"Missing explicit exclude_numer_gt_denom kwarg: {missing_kw}"
+
+
+def test_r7_provisional_denom_sentinel_folds_incomplete_parts_with_precedence() -> None:
+    """R7: prov_denom.isna() folds -99/-88 from prov_countfull/part/oth (CA 2022 San Bernardino)."""
+    from eavs.sentinels import clean_sentinels_and_summarize
+
+    raw = pd.DataFrame(
+        [
+            # CA 2022 Los Angeles: valid provisional counts (90% of prov_tot weight)
+            _row(
+                "CALIFORNIA",
+                "CA",
+                2022,
+                FIPSCode="0603700000",
+                Jurisdiction_Name="LOS ANGELES COUNTY",
+                regist_tot=900_000,
+                turnout_tot=450_000,
+                prov_tot=27_000,
+                prov_countfull=24_000,
+                prov_countpart=500,
+                prov_rej=2_500,
+                prov_oth=0,
+            ),
+            # CA 2022 San Bernardino: prov_tot=3006 & prov_rej=464 valid, parts=-99 -> prov_denom=NA
+            _row(
+                "CALIFORNIA",
+                "CA",
+                2022,
+                FIPSCode="0607100000",
+                Jurisdiction_Name="SAN BERNARDINO COUNTY",
+                regist_tot=100_000,
+                turnout_tot=50_000,
+                prov_tot=3_000,
+                prov_countfull=-99,
+                prov_countpart=-99,
+                prov_rej=464,
+                prov_oth=np.nan,
+            ),
+            # Precedence check (-99 > -88) when prov_tot=-88 and parts=-99 vs all parts=-88
+            _row(
+                "TESTSTATE",
+                "TS",
+                2022,
+                FIPSCode="9900100000",
+                Jurisdiction_Name="ALPHA",
+                regist_tot=50_000,
+                turnout_tot=25_000,
+                prov_tot=-88,
+                prov_countfull=-99,
+                prov_countpart=-88,
+                prov_rej=np.nan,
+                prov_oth=-77,
+            ),
+            _row(
+                "TESTSTATE",
+                "TS",
+                2022,
+                FIPSCode="9900300000",
+                Jurisdiction_Name="BETA",
+                regist_tot=50_000,
+                turnout_tot=25_000,
+                prov_tot=np.nan,
+                prov_countfull=-88,
+                prov_countpart=-88,
+                prov_rej=np.nan,
+                prov_oth=-77,
+            ),
+        ]
+    )
+    cleaned, _, _, sent = clean_sentinels_and_summarize(raw)
+    sr = aggregate_state_rates(cleaned, cvap=None, sentinels=sent, years=[2022]).set_index(
+        "State_Abbr"
+    )
+
+    # CA 2022 gets non-zero not_available_share (3000 / 30000 = 0.10) instead of 0.0!
+    assert sr.loc["CA", "provisional_rejection_rate"] == pytest.approx(2_500 / 27_000)
+    assert sr.loc["CA", "provisional_rejection_rate_not_available_share"] == pytest.approx(0.10)
+    assert sr.loc["CA", "provisional_rejection_rate_not_applicable_share"] == pytest.approx(0.0)
+
+    # TS 2022: ALPHA gets -99 (-99 > -88 precedence), BETA gets -88 -> 50% / 50%!
+    assert sr.loc["TS", "provisional_rejection_rate_not_available_share"] == pytest.approx(0.50)
+    assert sr.loc["TS", "provisional_rejection_rate_not_applicable_share"] == pytest.approx(0.50)

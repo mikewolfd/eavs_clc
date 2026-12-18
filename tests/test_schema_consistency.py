@@ -16,6 +16,7 @@ import pytest
 import yaml
 
 from eavs.provenance import (
+    CURATED_ASSET_REL_PATHS,
     UPSTREAM_ERRATA_COLUMNS,
     UPSTREAM_ERRATA_PATH,
     _portable_rel_path,
@@ -237,9 +238,9 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     with pytest.raises(FileNotFoundError):
         load_upstream_errata(tmp_path / "missing_errata.csv")
 
-    # Non-git directory and nested non-git subdir inside the real repo both return (None, None).
-    assert _resolve_git_status(tmp_path) == (None, None)
-    assert _resolve_git_status(REPO_ROOT / "tests") == (None, None)
+    # Non-git directory and nested non-git subdir inside the real repo return (None, None, None).
+    assert _resolve_git_status(tmp_path) == (None, None, None)
+    assert _resolve_git_status(REPO_ROOT / "tests") == (None, None, None)
 
     # Fresh clean temporary git repo reports (40-hex SHA, False), then dirty -> (40-hex SHA, True).
     git_repo = tmp_path / "git_checkout"
@@ -294,9 +295,10 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
         check=True,
         env=git_env,
     )
-    clean_sha, clean_dirty = _resolve_git_status(git_repo)
+    clean_sha, clean_dirty, clean_untracked = _resolve_git_status(git_repo)
     assert clean_sha is not None and len(clean_sha) == 40
     assert clean_dirty is False
+    assert clean_untracked is False
 
     fixed_ts = "2026-12-18T00:00:00+00:00"
     clean_manifest_path = data_dir / "processed" / "build_manifest.json"
@@ -309,7 +311,17 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     )
     assert clean_manifest["git_sha"] == clean_sha
     assert clean_manifest["git_dirty"] is False
+    assert clean_manifest["git_has_untracked"] is False
+    assert clean_manifest["package_version"] == "0.2.0"
     assert clean_manifest["schema_version"] == "1.0"
+    curated_assets = clean_manifest["curated_assets"]
+    assert set(curated_assets.keys()) == set(CURATED_ASSET_REL_PATHS)
+    assert len(curated_assets) == 6
+    for rel_path, meta in curated_assets.items():
+        disk_path = REPO_ROOT / rel_path
+        assert disk_path.is_file()
+        assert int(meta["bytes"]) == disk_path.stat().st_size
+        assert meta["sha256"] == hashlib.sha256(disk_path.read_bytes()).hexdigest()
     assert clean_manifest["inputs"][0]["path"] == "data/external/usda_ers/raw/RUCC/2023.xlsx"
     assert clean_manifest["outputs"][0]["path"] == "data/cleaned/timeseries.parquet"
     assert clean_manifest["outputs"][0]["row_count"] == 2
@@ -320,11 +332,30 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     assert json.loads(clean_manifest_path.read_text(encoding="utf-8")) == clean_manifest
     assert not list(clean_manifest_path.parent.glob("*.tmp"))
 
-    # Modify tracked file -> git_dirty flips to True.
+    # Add untracked file only -> git_dirty stays False while git_has_untracked flips to True!
+    untracked_note = git_repo / "local_scratch.txt"
+    untracked_note.write_text("unrelated download\n", encoding="utf-8")
+    ut_sha, ut_dirty, ut_untracked = _resolve_git_status(git_repo)
+    assert ut_sha == clean_sha
+    assert ut_dirty is False
+    assert ut_untracked is True
+    untracked_manifest = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=clean_manifest_path,
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+    )
+    assert untracked_manifest["git_dirty"] is False
+    assert untracked_manifest["git_has_untracked"] is True
+
+    # Modify tracked file (removing untracked) -> git_dirty flips True, git_has_untracked False.
+    untracked_note.unlink()
     (git_repo / ".gitignore").write_text("data/\n*.tmp\n", encoding="utf-8")
-    dirty_sha, dirty_flag = _resolve_git_status(git_repo)
+    dirty_sha, dirty_flag, dirty_untracked = _resolve_git_status(git_repo)
     assert dirty_sha == clean_sha
     assert dirty_flag is True
+    assert dirty_untracked is False
     dirty_manifest = write_build_manifest(
         inputs=inputs,
         outputs=outputs,
@@ -334,8 +365,9 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     )
     assert dirty_manifest["git_sha"] == clean_sha
     assert dirty_manifest["git_dirty"] is True
+    assert dirty_manifest["git_has_untracked"] is False
 
-    # Non-git repo_root records git_sha="unknown" and git_dirty=None.
+    # Non-git repo_root records git_sha="unknown", git_dirty=None, and git_has_untracked=None.
     non_git_manifest = write_build_manifest(
         inputs={"raw": raw_file},
         outputs={"out": out_pq},
@@ -345,6 +377,9 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     )
     assert non_git_manifest["git_sha"] == "unknown"
     assert non_git_manifest["git_dirty"] is None
+    assert non_git_manifest["git_has_untracked"] is None
+    assert non_git_manifest["package_version"] == "0.2.0"
+    assert len(non_git_manifest["curated_assets"]) == 6
 
     # Missing manifest input fails closed.
     with pytest.raises(FileNotFoundError):
@@ -502,6 +537,17 @@ def test_extract_fips_shift_errata_scope_allowlist_and_curated_entries() -> None
     assert ar_row["scope"] == "multi_jurisdiction"
     assert ar_row["affected_columns"] == "mail_ret;mail_rej_tot"
     assert ar_row["severity"] == "high"
+
+    for new_id, st, yrs, scope in (
+        ("UT_2022_WASHINGTON_MAIL_RET_MISENTRY", "UT", "2022", "jurisdiction"),
+        ("UT_2024_UTAH_COUNTY_DROPBOX_EXCEEDS_MAIL_RET", "UT", "2024", "jurisdiction"),
+        ("IL_2020_SDR_ED_ROW_SHIFT", "IL", "2020", "multi_jurisdiction"),
+    ):
+        assert new_id in curated.index
+        assert curated.loc[new_id, "state_abbr"] == st
+        assert curated.loc[new_id, "years"] == yrs
+        assert curated.loc[new_id, "scope"] == scope
+    assert len(curated) >= 20
 
     vt_handling = str(curated.loc["VT_S_TOWN_FIPS_SHIFT", "pipeline_handling"])
     assert "ers_fips_shift_erratum_flag" in vt_handling

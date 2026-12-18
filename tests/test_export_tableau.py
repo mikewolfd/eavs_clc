@@ -1001,3 +1001,80 @@ def test_r6_export_tableau_prunes_stale_csvs_when_write_csv_false(tmp_path: Path
     assert list(out_dir.glob("tableau_*.csv")) == []
     assert len(list(out_dir.glob("tableau_*.parquet"))) == 5
     assert unrelated.is_file()
+
+
+def test_r7_tableau_denom_sentinel_parity_on_new_applicants_and_excl_updates() -> None:
+    """R7: Tableau combines denom_sentinel on New Applicants & Excl Updates matching state_rates."""
+    from eavs.sentinels import clean_sentinels_and_summarize
+
+    raw = pd.DataFrame(
+        [
+            # County A (75% voter base): normal reporting
+            {
+                "FIPSCode": "0100100000",
+                "county_fips": "01001",
+                "Jurisdiction_Name": "AUTAUGA",
+                "State_Full": "ALABAMA",
+                "State_Abbr": "AL",
+                "Year": 2024,
+                "regist_tot": 75_000.0,
+                "turnout_tot": 45_000.0,
+                "turnout_mail": 500.0,
+                "reg_tot": 1_000.0,
+                "reg_valid": 450.0,
+                "reg_updt": 500.0,
+                "reg_rej": 50.0,
+                "mail_ret": 500.0,
+                "mail_rej_tot": 5.0,
+                "prov_tot": 100.0,
+                "prov_countfull": 80.0,
+                "prov_countpart": 0.0,
+                "prov_rej": 20.0,
+                "prov_oth": 0.0,
+                "remov_tot": 100.0,
+            },
+            # County B (25% voter base): reg_tot == 0, reg_rej == -77 (valid skip),
+            # BUT reg_valid == -99 and reg_updt == -88 -> NOT verified zero for either derived rate!
+            {
+                "FIPSCode": "0100300000",
+                "county_fips": "01003",
+                "Jurisdiction_Name": "BALDWIN",
+                "State_Full": "ALABAMA",
+                "State_Abbr": "AL",
+                "Year": 2024,
+                "regist_tot": 25_000.0,
+                "turnout_tot": 15_000.0,
+                "turnout_mail": 0.0,
+                "reg_tot": 0.0,
+                "reg_valid": -99.0,
+                "reg_updt": -88.0,
+                "reg_rej": -77.0,
+                "mail_ret": 0.0,
+                "mail_rej_tot": 0.0,
+                "prov_tot": 0.0,
+                "prov_countfull": -99.0,
+                "prov_countpart": -99.0,
+                "prov_rej": -77.0,
+                "prov_oth": -77.0,
+                "remov_tot": 0.0,
+            },
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+    cleaned, _, _, sent = clean_sentinels_and_summarize(raw)
+
+    sr = aggregate_state_rates(cleaned, cvap=None, sentinels=sent, years=[2024]).iloc[0]
+    tb = build_tableau_tables(cleaned, sentinels=sent, years=[2024])["rates"]
+
+    for tb_metric, sr_col in (
+        ("Applicants (New + Rejected)", "reg_rejection_rate_new_applicants"),
+        ("Applicants (Excl Updates)", "reg_rejection_rate_excl_updates"),
+        ("Provisional Rejected", "provisional_rejection_rate"),
+    ):
+        sub = tb[tb["Metric"] == tb_metric]
+        tb_cov = float(sub["State_Coverage_Share"].iloc[0])
+        sr_cov = float(sr[f"{sr_col}_coverage_share"])
+        assert tb_cov == pytest.approx(0.75, abs=1e-12), f"{tb_metric} leaked VZD: {tb_cov}"
+        assert tb_cov == pytest.approx(sr_cov, abs=1e-12)
+        assert bool(sub["Meets_Coverage_Threshold"].iloc[0]) is False
+        assert pd.isna(sr[sr_col])

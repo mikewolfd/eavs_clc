@@ -105,7 +105,7 @@ from eavs.io import (
     write_parquet_atomic,
 )
 from eavs.provenance import extract_fips_shift_errata
-from eavs.sentinels import sentinel_series_for_column
+from eavs.sentinels import filter_sentinel_ledger_by_years, sentinel_series_for_column
 
 DEFAULT_ACS5_END_YEAR: int = 2024
 DEFAULT_CVAP_ROUNDING_GRID: int = 1
@@ -413,16 +413,11 @@ def join_county_cvap_to_eavs(
     # Identify confirmed all--88 ("Does not apply") consolidated jurisdictions (e.g., Maine
     # unorganized townships whose votes are reported in a sibling town) so they are excluded
     # from the active-jurisdiction denominator in `is_partial_county_reporting`.
-    sentinels_active = sentinels_df
-    if sentinels_active is not None and not sentinels_active.empty:
-        if "variable" in sentinels_active.columns:
-            sentinels_active = sentinels_active[
-                sentinels_active["variable"].isin(["regist_tot", "regist_actv", "turnout_tot"])
-            ]
-        if years_filter is not None and "Year" in sentinels_active.columns:
-            sentinels_active = sentinels_active[
-                pd.to_numeric(sentinels_active["Year"], errors="coerce").isin(years_filter)
-            ]
+    sentinels_active = filter_sentinel_ledger_by_years(
+        sentinels_df,
+        years_filter,
+        variables=("regist_tot", "regist_actv", "turnout_tot"),
+    )
 
     sent_reg = sentinel_series_for_column(
         county_rows,

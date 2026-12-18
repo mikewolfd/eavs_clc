@@ -868,10 +868,13 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     # 6b. Verify complete build_manifest.json covers raw inputs, cleaned, tableau, and modules.
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema_version"] == "1.0"
+    assert manifest["package_version"] == "0.2.0"
+    assert len(manifest["curated_assets"]) == 6
     assert manifest["git_sha"] == "unknown"
     assert manifest["git_dirty"] is None
+    assert manifest["git_has_untracked"] is None
     expected_errata_count = len(eavs_provenance.load_upstream_errata())
-    assert expected_errata_count >= 16
+    assert expected_errata_count >= 20
     assert manifest["upstream_errata"]["entry_count"] == expected_errata_count
     input_names = {entry["name"] for entry in manifest["inputs"]}
     output_by_name = {entry["name"]: entry for entry in manifest["outputs"]}
@@ -1371,6 +1374,9 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     clean_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert len(clean_manifest["git_sha"]) == 40
     assert clean_manifest["git_dirty"] is False
+    assert clean_manifest["git_has_untracked"] is False
+    assert clean_manifest["package_version"] == "0.2.0"
+    assert len(clean_manifest["curated_assets"]) == 6
     assert clean_manifest["with_connectors"] is True
     assert {e["name"] for e in clean_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
     assert {e["name"] for e in clean_manifest["outputs"]} == {
@@ -1386,6 +1392,7 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     dirty_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert dirty_manifest["git_sha"] == clean_manifest["git_sha"]
     assert dirty_manifest["git_dirty"] is True
+    assert dirty_manifest["git_has_untracked"] is False
     assert dirty_manifest["with_connectors"] is False
     assert {e["name"] for e in dirty_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
 

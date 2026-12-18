@@ -98,6 +98,7 @@ def clean_timeseries(
                 for f in raw_ts_dir.glob("*")
                 if f.suffix.lower() in (".csv", ".xls", ".xlsx")
                 and "_Appended_Labels" not in f.name
+                and not f.name.startswith("~$")
             ]
             if raw_ts_dir.exists()
             else []

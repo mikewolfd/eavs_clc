@@ -9,6 +9,7 @@ GitHub Actions CI or a fresh worktree), and automatically runs locally whenever 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 
@@ -18,11 +19,12 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+import eavs
 from eavs.config import resolve_data_dir
 from eavs.io import file_sha256
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
-from eavs.provenance import collect_manifest_files, load_upstream_errata
-from eavs.sentinels import SENTINEL_MATRIX_KEY_COLUMNS
+from eavs.provenance import CURATED_ASSET_REL_PATHS, collect_manifest_files, load_upstream_errata
+from eavs.sentinels import PURE_STRING_SENTINEL_RE, SENTINEL_MATRIX_KEY_COLUMNS
 from medsl.clean import summarize_eavs_medsl_coverage
 from usda_ers.clean import ERSCT_2025_TYPOLOGY_COLS
 
@@ -109,10 +111,30 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
 
     git_sha = str(manifest.get("git_sha") or "")
     assert _SHA_HEX_RE.match(git_sha), f"Expected 40-char hex git_sha, got {git_sha!r}"
+    assert manifest.get("git_dirty") is False, (
+        f"Expected clean git_dirty=False, got {manifest.get('git_dirty')!r}"
+    )
+    assert manifest.get("package_version") == "0.2.0", (
+        f"Expected package_version=='0.2.0', got {manifest.get('package_version')!r}"
+    )
+
+    curated_assets = manifest.get("curated_assets", {})
+    assert isinstance(curated_assets, dict) and len(curated_assets) == 6
+    assert set(curated_assets.keys()) == set(CURATED_ASSET_REL_PATHS)
+    pkg_dir = Path(eavs.__file__).resolve().parent
+    for rel_path, meta in curated_assets.items():
+        asset_path = pkg_dir / str(rel_path).removeprefix("eavs/")
+        assert asset_path.is_file(), f"Curated asset missing on disk: {asset_path}"
+        assert asset_path.stat().st_size == int(meta["bytes"]), (
+            f"Size mismatch for curated asset {rel_path}"
+        )
+        assert file_sha256(asset_path) == meta["sha256"], (
+            f"SHA-256 mismatch for curated asset {rel_path}"
+        )
 
     expected_errata_count = len(load_upstream_errata())
     recorded_errata_count = int(manifest["upstream_errata"]["entry_count"])
-    assert expected_errata_count >= 17
+    assert expected_errata_count >= 20
     assert recorded_errata_count == expected_errata_count
 
     inputs = manifest.get("inputs", [])
@@ -142,12 +164,20 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
     for entry in inputs:
         path = real_data_dir / str(entry["name"])
         assert path.is_file(), f"Manifest input missing on disk: {path}"
+        if os.name == "posix":
+            assert (os.stat(path).st_mode & 0o444) == 0o444, (
+                f"Manifest input not world-readable: {entry['name']}"
+            )
         assert path.stat().st_size == int(entry["size_bytes"]), f"Size mismatch for {entry['name']}"
         assert file_sha256(path) == entry["sha256"], f"SHA-256 mismatch for input {entry['name']}"
 
     for entry in outputs:
         path = real_data_dir / str(entry["name"])
         assert path.is_file(), f"Manifest output missing on disk: {path}"
+        if os.name == "posix":
+            assert (os.stat(path).st_mode & 0o444) == 0o444, (
+                f"Manifest output not world-readable: {entry['name']}"
+            )
         assert path.stat().st_size == int(entry["size_bytes"]), f"Size mismatch for {entry['name']}"
         assert file_sha256(path) == entry["sha256"], f"SHA-256 mismatch for output {entry['name']}"
         if path.suffix.lower() == ".parquet":
@@ -480,6 +510,24 @@ def test_mail_curing_state_active_sibling_and_cycle_guard_invariants(real_data_d
         assert float(ks24[f"{base}_not_available_share"]) == pytest.approx(1.0, abs=1e-12)
 
 
+def test_dropbox_state_strict_binomial_ut_suppression_and_ks_retention(real_data_dir: Path) -> None:
+    """R7: UT 2022/2024 dropbox_mail_return_share suppressed (<80% cov); KS 2022 stays published."""
+    db_idx = pd.read_parquet(
+        real_data_dir / "processed" / "modules" / "dropbox_state.parquet"
+    ).set_index(["Year", "State_Abbr"])
+    for yr in (2022, 2024):
+        row = db_idx.loc[(yr, "UT")]
+        assert pd.isna(row["dropbox_mail_return_share"]), (
+            f"Expected UT {yr} dropbox_mail_return_share suppressed, "
+            f"got {row['dropbox_mail_return_share']}"
+        )
+        assert float(row["dropbox_mail_return_share_coverage_share"]) < 0.80
+
+    ks22 = db_idx.loc[(2022, "KS")]
+    assert 0.28 <= float(ks22["dropbox_mail_return_share"]) <= 0.29
+    assert float(ks22["dropbox_mail_return_share_coverage_share"]) >= 0.85
+
+
 # ---------------------------------------------------------------------------
 # D. Partial-denominator & weight -99 sentinel telemetry non-regression
 # ---------------------------------------------------------------------------
@@ -513,11 +561,15 @@ def test_partial_denominator_and_weight_not_available_telemetry(real_data_dir: P
         float(pw_idx.loc[(2022, "AZ"), "in_person_voters_per_pollworker_not_available_share"])
         >= 0.55
     )
+    assert float(pw_idx.loc[(2022, "UT"), "paperless_dre_voter_share_not_available_share"]) >= 0.10
 
     sr_idx = pd.read_parquet(real_data_dir / "processed" / "state_rates.parquet").set_index(
         ["Year", "State_Abbr"]
     )
     assert float(sr_idx.loc[(2022, "UT"), "turnout_rate_not_available_share"]) >= 0.10
+    assert (
+        float(sr_idx.loc[(2022, "CA"), "provisional_rejection_rate_not_available_share"]) >= 0.035
+    )
     assert float(sr_idx.loc[(2022, "WV"), "mail_rejection_rate_not_available_share"]) >= 0.20
     assert float(sr_idx.loc[(2024, "UT"), "mail_rejection_rate_not_available_share"]) >= 0.05
     for yr in (2020, 2022, 2024):
@@ -668,6 +720,30 @@ def test_universal_sentinel_matrix_conservation(real_data_dir: Path) -> None:
         if got != exp:
             mismatches.append((str(var), got, exp))
     assert not mismatches, f"Sentinel matrix vs missingness mismatches: {mismatches[:10]}"
+
+    # R7 string-sentinel conservation: zero surviving pure string sentinels in cleaned timeseries
+    # AND all compound/variant string sentinels carry int8 codes in timeseries_sentinels.
+    ts_str_cols = ("reg_com", "mail_rej_oth1_str", "pworker_recruit")
+    ts_str = pd.read_parquet(
+        real_data_dir / "cleaned" / "timeseries.parquet", columns=list(ts_str_cols)
+    )
+    for col in ts_str_cols:
+        surviving = [
+            v
+            for v in ts_str[col].dropna().astype("string").unique().tolist()
+            if PURE_STRING_SENTINEL_RE.match(str(v).strip())
+        ]
+        assert not surviving, f"Surviving uncleaned string sentinels in {col}: {surviving[:5]}"
+        assert col in sent.columns, f"Expected string sentinel column {col} in timeseries_sentinels"
+        assert sent[col].dtype == pd.ArrowDtype(pa.int8())
+        assert int(sent[col].notna().sum()) > 0
+    num_vars = set(miss["variable"].unique())
+    str_sent_cols = [c for c in data_cols if c not in num_vars]
+    total_str_codes = int(sum(sent[c].notna().sum() for c in str_sent_cols))
+    assert total_str_codes >= 5_184_000, (
+        f"Expected >= 5,184,000 recorded string sentinel cells (including 17,468 compound tokens), "
+        f"got {total_str_codes:,}"
+    )
 
 
 def test_universal_state_table_sentinel_conservation(real_data_dir: Path) -> None:

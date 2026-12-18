@@ -3,7 +3,7 @@
 Builds two validated, sorted Tableau-ready long tables from EAVS timeseries data:
 - tableau_channel_rates: pairwise-matched registration rejection rates (`regrej_* / regtot_*`)
   across all 11 named EAC channels with true EAC active-year `-66` guards, sentinel-aware
-  verified-zero denominator exemption (excluding `-99` DNA), dual-coverage gating, small-N/anomaly
+  verified-zero denominator exemption (excluding `-88`/`-99`), dual-coverage gating, small-N/anomaly
   flags, and jurisdiction Wilson 95% score bounds.
 - tableau_mail_reasons: pairwise-matched decomposed mail rejection shares (`mail_rej_* / mail_ret`
   and paired `Reason_Share_Numerator / Total_Mail_Rejected_Matched`) across all 18 EAC reason items
@@ -21,9 +21,13 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from eavs.aggregate import MIN_COVERAGE_SHARE, compute_matched_coverage
+from eavs.aggregate import MIN_COVERAGE_SHARE, combine_rate_sentinels, compute_matched_coverage
 from eavs.io import col_nonneg, safe_rate, to_arrow_string
-from eavs.sentinels import combine_multi_slot_sentinels, sentinel_series_for_column
+from eavs.sentinels import (
+    combine_multi_slot_sentinels,
+    filter_sentinel_ledger_by_years,
+    sentinel_series_for_column,
+)
 
 DEFAULT_YEARS: tuple[int, ...] = (2020, 2022, 2024)
 ID_COLS: tuple[str, ...] = (
@@ -192,6 +196,7 @@ def compute_pairwise_rate_columns(
     zero_denom_kind: str | None = None,
     verified_zero_denom: pd.Series | None = None,
     numer_sentinel: pd.Series | None = None,
+    denom_sentinel: pd.Series | None = None,
     binomial: bool = True,
     exclude_numer_gt_denom: bool = False,
     zero_reconciled: pd.Series | None = None,
@@ -208,7 +213,8 @@ def compute_pairwise_rate_columns(
     denom = denom_raw.mask(nc, pd.NA)
     numer = numer_raw.mask(nc, pd.NA)
     cov_w = denom if coverage_weight is None else coverage_weight.mask(nc, pd.NA)
-    eff_numer_sent = numer_sentinel.mask(nc, np.nan) if numer_sentinel is not None else None
+    combined_sent = combine_rate_sentinels(numer_sentinel, denom_sentinel)
+    eff_numer_sent = combined_sent.mask(nc, np.nan) if combined_sent is not None else None
     den_f = pd.to_numeric(denom, errors="coerce").astype("float64")
     num_f = pd.to_numeric(numer, errors="coerce").astype("float64")
     vzd = (
@@ -384,6 +390,7 @@ def build_channel_rates_table(
     sub = ts.iloc[year_mask].copy().reset_index(drop=True)
     if sub.empty:
         raise ValueError(f"No timeseries rows found for years={list(years)}")
+    sent_sub = filter_sentinel_ledger_by_years(sentinels, years)
 
     ids = build_id_frame(sub)
     year_num = pd.to_numeric(sub["Year"], errors="raise")
@@ -394,7 +401,7 @@ def build_channel_rates_table(
         den_f = pd.to_numeric(denom_raw, errors="coerce").astype("float64")
         num_f = pd.to_numeric(numer_raw, errors="coerce").astype("float64")
         regrej_col = f"regrej_{stem}"
-        regrej_sent = sentinel_series_for_column(sub, regrej_col, sub.get(regrej_col), sentinels)
+        regrej_sent = sentinel_series_for_column(sub, regrej_col, sub.get(regrej_col), sent_sub)
         vzd = (den_f == 0.0) & ~(num_f > 0.0)
         frames.append(
             ids.assign(
@@ -445,6 +452,7 @@ def build_mail_reasons_table(
         .reset_index(drop=True)
     )
     sub = ts.iloc[year_mask].copy().reset_index(drop=True)
+    sent_sub = filter_sentinel_ledger_by_years(sentinels, years)
     ids = build_id_frame(sub)
     year_num = pd.to_numeric(sub["Year"], errors="raise")
     mail_ret, mail_rej_tot = col_nonneg(sub, "mail_ret"), col_nonneg(sub, "mail_rej_tot")
@@ -457,10 +465,10 @@ def build_mail_reasons_table(
         nc = _is_not_covered(year_num, min_y, max_y, inactive_years)
         reason_vals = extract_value(sub, src)
         if isinstance(src, str):
-            reason_sent = sentinel_series_for_column(sub, src, sub.get(src), sentinels)
+            reason_sent = sentinel_series_for_column(sub, src, sub.get(src), sent_sub)
         else:
             reason_sent = combine_multi_slot_sentinels(
-                [sentinel_series_for_column(sub, c, sub.get(c), sentinels) for c in src],
+                [sentinel_series_for_column(sub, c, sub.get(c), sent_sub) for c in src],
                 reason_vals,
             )
         cols = compute_pairwise_rate_columns(

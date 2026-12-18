@@ -47,6 +47,7 @@ from eavs.sentinels import (
     CORE_RATE_COLUMNS,
     PURE_STRING_SENTINEL_RE,
     combine_multi_slot_sentinels,
+    filter_sentinel_ledger_by_years,
     resolve_sentinel_ledger,
     sentinel_series_for_column,
 )
@@ -153,6 +154,7 @@ class _RateSpec:
     scale: float = 1.0
     min_year: int | None = None
     max_year: int | None = None
+    exclude_numer_gt_denom: bool = False
 
 
 def _group_cols_for(df: pd.DataFrame) -> list[str]:
@@ -165,6 +167,15 @@ def _group_cols_for(df: pd.DataFrame) -> list[str]:
 
 def _filter_years(ts: pd.DataFrame, years: Sequence[int]) -> pd.DataFrame:
     return ts.copy() if ts.empty else ts[ts["Year"].isin(list(years))].copy()
+
+
+def _filter_ts_and_sentinels(
+    ts: pd.DataFrame,
+    sentinels: pd.DataFrame | None,
+    years: Sequence[int],
+) -> tuple[pd.DataFrame, pd.DataFrame | None]:
+    sub = _filter_years(ts, years)
+    return sub, filter_sentinel_ledger_by_years(sentinels, years)
 
 
 def _to_np_float(series: pd.Series) -> pd.Series:
@@ -289,13 +300,15 @@ def _apply_active_sibling_joint_subset(
     1. Evaluates each sibling independently via `compute_matched_coverage` (respecting any
        `active_year_masks`, `exempt_rows`, and explicit `-88`/`-99` numerator exclusions on
        non-exempt `base_vzd` rows) to determine publishable siblings per `(Year, State_Abbr)`.
-    2. Treats a row as satisfied for sibling `i` when `numer[i].notna()` OR `sent[i]` is `-88`/`-77`
-       so statutory non-applicability / valid skips never disqualify active siblings.
+    2. Treats a row as satisfied for an independently publishable sibling `i` ONLY when
+       `numer[i].notna()`, so dual-publishable siblings share exact matched county denominators
+       even when one sibling marks isolated counties `-88` (while non-publishable statutory `-88`
+       siblings like NH/CT/NE/NC are already skipped via `(~pub) | sat`).
     3. Intersects rows (`denom > 0`) ONLY in groups where >= 2 siblings are independently
        publishable, keeping single-publishable-sibling state-years completely intact.
     4. On rows excluded from sibling `i` by cross-sibling intersection where `sent[i]` is `NaN`,
-       propagates `-99` from any active publishable sibling carrying `-99` so
-       `*_not_available_share` accurately reports the exclusion reason.
+       propagates `-99` or `-88` (with precedence `-99 > -88`) from any active publishable sibling
+       so `*_not_available_share` / `*_not_applicable_share` accurately report exclusion reasons.
     """
     d_f = _to_np_float(denom)
     ex = (
@@ -342,7 +355,7 @@ def _apply_active_sibling_joint_subset(
         numers.append(n_eff)
         sents.append(s_eff)
         row_pubs.append((mc.row_meets_coverage_threshold & am).astype("bool"))
-        sats.append((n_eff.notna() | s_eff.isin([-88.0, -77.0])).astype("bool"))
+        sats.append(n_eff.notna().astype("bool"))
 
     n_pub = pd.Series(0, index=sub.index, dtype="int64")
     for pub in row_pubs:
@@ -350,10 +363,12 @@ def _apply_active_sibling_joint_subset(
 
     joint_ok = pd.Series(True, index=sub.index, dtype="bool")
     any_pub_sibling_99 = pd.Series(False, index=sub.index, dtype="bool")
+    any_pub_sibling_88 = pd.Series(False, index=sub.index, dtype="bool")
     any_pub_pos_numer = pd.Series(False, index=sub.index, dtype="bool")
     for pub, sat, num, s_eff in zip(row_pubs, sats, numers, sents, strict=True):
         joint_ok &= (~pub) | sat
         any_pub_sibling_99 |= pub & (~sat) & (s_eff == -99.0)
+        any_pub_sibling_88 |= pub & (~sat) & (s_eff == -88.0)
         any_pub_pos_numer |= pub & (num > 0).fillna(False)
 
     apply_joint = (n_pub >= 2) & (d_f > 0).fillna(False)
@@ -364,7 +379,8 @@ def _apply_active_sibling_joint_subset(
     ):
         excluded = apply_joint & pub & (~joint_ok)
         n_out = num.where(~excluded, np.nan)
-        s_out = s_eff.mask(excluded & s_eff.isna() & any_pub_sibling_99, -99.0)
+        s_out = s_eff.mask(excluded & s_eff.isna() & any_pub_sibling_88, -88.0)
+        s_out = s_out.mask(excluded & s_eff.isna() & any_pub_sibling_99, -99.0)
         if base_vzd is None:
             vzd_out = None
         else:
@@ -411,6 +427,7 @@ def _merge_rate_specs(
             scale=sp.scale,
             min_year=sp.min_year,
             max_year=sp.max_year,
+            exclude_numer_gt_denom=sp.exclude_numer_gt_denom,
         )
         out = out.merge(part, on=group_cols, how="left")
     return out
@@ -560,7 +577,7 @@ def compute_uocava_metrics(
     are retained in raw EAVS state sums and rates to preserve published EAC totals while surfaced
     in `anomalies_df` and `uocava_cross_item_anomaly_count`.
     """
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     if sub.empty:
         return pd.DataFrame(), detect_uocava_cross_item_anomalies(sub)
 
@@ -697,10 +714,16 @@ def compute_uocava_metrics(
             exempt=exempt,
             sent=sent["fpca_rej_tot"],
             denom_sent=sent["fpca_tot"],
-            fb=trans.where(has_exempt, np.nan),
         ),
     )
-    state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
+    state_df = _merge_rate_specs(
+        state_df,
+        sub,
+        gcols,
+        specs,
+        min_coverage_share,
+        default_fb=trans.where(has_exempt, np.nan),
+    )
 
     q_mask = state_df["uocava_structural_quarantine_flag"].fillna(False).astype("bool")
     for base_col in ("trans_tot", "retrn_tot", "count_tot", "rej_tot"):
@@ -763,7 +786,7 @@ def compute_mail_curing_metrics(
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
     """Compute cycle-guarded state-year mail ballot curing metrics (2022/2024)."""
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     if sub.empty:
         return pd.DataFrame()
 
@@ -812,6 +835,7 @@ def compute_mail_curing_metrics(
             sent=eff_cnt_joint,
             denom_sent=s_tot,
             min_year=2024,
+            exclude_numer_gt_denom=True,
         ),
         _RateSpec(
             "mail_cure_rejection_rate",
@@ -821,6 +845,7 @@ def compute_mail_curing_metrics(
             sent=eff_rej_joint,
             denom_sent=s_tot,
             min_year=2024,
+            exclude_numer_gt_denom=True,
         ),
         _RateSpec(
             "cured_share_of_returned_mail",
@@ -830,6 +855,7 @@ def compute_mail_curing_metrics(
             sent=eff_cnt,
             denom_sent=s_mail_ret,
             min_year=2022,
+            exclude_numer_gt_denom=True,
         ),
     )
     state_df = _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share, default_fb=fb_w)
@@ -858,7 +884,7 @@ def compute_dropbox_metrics(
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
     """Compute cycle-guarded state-year ballot drop box metrics (active 2022+; -66 in 2020)."""
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     if sub.empty:
         return pd.DataFrame()
 
@@ -895,6 +921,7 @@ def compute_dropbox_metrics(
             denom_sent=s_mail_ret,
             fb=fb_mail,
             min_year=2022,
+            exclude_numer_gt_denom=True,
         ),
         _RateSpec(
             "dropboxes_per_100k_registered",
@@ -965,6 +992,10 @@ def _build_confirmation_notice_reasons(
         empty = pd.DataFrame(columns=out_cols)
         empty.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
         return empty
+    years_2024 = sorted(
+        pd.to_numeric(sub_2024["Year"], errors="coerce").dropna().astype(int).unique().tolist()
+    )
+    sentinels_2024 = filter_sentinel_ledger_by_years(sentinels, years_2024)
 
     c_tot = col_nonneg(sub_2024, "confnotc_tot").astype("float64")
     d_sent = (
@@ -981,10 +1012,10 @@ def _build_confirmation_notice_reasons(
     for reason_key, reason_label, src in CONFRSN_SPECS:
         r_vals = extract_value(sub_2024, src).astype("float64")
         if isinstance(src, str):
-            raw_n_sent = _col_sentinel(sub_2024, src, sentinels)
+            raw_n_sent = _col_sentinel(sub_2024, src, sentinels_2024)
         else:
             raw_n_sent = combine_multi_slot_sentinels(
-                [_col_sentinel(sub_2024, c, sentinels) for c in src],
+                [_col_sentinel(sub_2024, c, sentinels_2024) for c in src],
                 r_vals,
             )
         n_sent = _propagate_parent_not_applicable(raw_n_sent, d_sent)
@@ -1061,7 +1092,7 @@ def compute_confirmation_notice_metrics(
 
     Always attaches ``LIST_MAINTENANCE_METHODOLOGY_NOTE`` (Huber et al. 2021; Stewart 2018/2019).
     """
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     gcols = _group_cols_for(sub) if not sub.empty else ["State_Full", "State_Abbr", "Year"]
     if sub.empty:
         out = pd.DataFrame()
@@ -1215,7 +1246,7 @@ def compute_sdr_metrics(
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
     """Compute state-year Same-Day Registration (SDR) metrics preserving -99 vs -88."""
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     if sub.empty:
         return pd.DataFrame()
 
@@ -1357,7 +1388,7 @@ def compute_equipment_and_pollworker_metrics(
     min_coverage_share: float = MIN_COVERAGE_SHARE,
 ) -> pd.DataFrame:
     """Compute state-year poll worker, paperless DRE, and electronic poll book metrics."""
-    sub = _filter_years(ts, years)
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
     if sub.empty:
         return pd.DataFrame()
 
@@ -1366,6 +1397,8 @@ def compute_equipment_and_pollworker_metrics(
     s_new = _col_sentinel(sub, "pworker_new", sentinels, min_year=2022)
     s_dre = _col_sentinel(sub, "drenovvpat_use", sentinels)
     s_epb = _col_sentinel(sub, "epb_use", sentinels, min_year=2024)
+    s_reg = _col_sentinel(sub, "regist_tot", sentinels)
+    s_turn = _col_sentinel(sub, "turnout_tot", sentinels)
 
     reg_tot = col_nonneg(sub, "regist_tot").astype("float64")
     turnout_tot = col_nonneg(sub, "turnout_tot").astype("float64")
@@ -1380,6 +1413,16 @@ def compute_equipment_and_pollworker_metrics(
     epb_use = _col_nonneg(sub, "epb_use", min_year=2024).where(lambda s: s.isin([0.0, 1.0]), np.nan)
     fb_turn = fallback_weight(sub, gcols, ("turnout_tot", "regist_tot"))
     fb_reg = fallback_weight(sub, gcols, ("regist_tot", "turnout_tot"))
+    gkeys = [sub[c] for c in gcols]
+    reg_grp_pos = (
+        reg_tot.groupby(gkeys, dropna=False).transform("sum", min_count=1).gt(0).fillna(False)
+    )
+    turn_grp_pos = (
+        turnout_tot.groupby(gkeys, dropna=False).transform("sum", min_count=1).gt(0).fillna(False)
+    )
+    s_fb_reg = pd.Series(np.nan, index=sub.index, dtype="float64")
+    s_fb_reg = s_fb_reg.where(~reg_grp_pos, s_reg)
+    s_fb_reg = s_fb_reg.where(~((~reg_grp_pos) & turn_grp_pos), s_turn)
     dre_v = reg_tot.where(dre_use == 1.0, 0.0).where(dre_use.notna() & reg_tot.notna())
     epb_v = reg_tot.where(epb_use == 1.0, 0.0).where(epb_use.notna() & reg_tot.notna())
     dre_w_num = fb_reg.where(dre_use == 1.0, 0.0).where(dre_use.notna() & fb_reg.notna())
@@ -1482,9 +1525,25 @@ def compute_equipment_and_pollworker_metrics(
             denom_sent=s_pw,
             fb=fb_turn,
             min_year=2022,
+            exclude_numer_gt_denom=True,
         ),
-        _RateSpec("paperless_dre_voter_share", dre_w_num, fb_reg, sent=s_dre, fb=fb_reg),
-        _RateSpec("epb_voter_share", epb_w_num, fb_reg, sent=s_epb, fb=fb_reg, min_year=2024),
+        _RateSpec(
+            "paperless_dre_voter_share",
+            dre_w_num,
+            fb_reg,
+            sent=s_dre,
+            denom_sent=s_fb_reg,
+            fb=fb_reg,
+        ),
+        _RateSpec(
+            "epb_voter_share",
+            epb_w_num,
+            fb_reg,
+            sent=s_epb,
+            denom_sent=s_fb_reg,
+            fb=fb_reg,
+            min_year=2024,
+        ),
     )
     return _merge_rate_specs(state_df, sub, gcols, specs, min_coverage_share)
 
@@ -1600,23 +1659,7 @@ def build_jurisdiction_transparency_scorecard(
     if sub.empty or not vars_present:
         return pd.DataFrame(columns=out_cols)
 
-    is_long = (
-        sentinels is not None
-        and not sentinels.empty
-        and {"variable", "sentinel_code"}.issubset(sentinels.columns)
-    )
-    sent_by_var: dict[str, pd.DataFrame] = {}
-    wide_sent: pd.DataFrame | None = None
-    if is_long:
-        assert sentinels is not None
-        sent_sub = sentinels[sentinels["variable"].isin(vars_present)]
-        if "Year" in sent_sub.columns:
-            sent_sub = sent_sub[sent_sub["Year"].isin(list(years))]
-        sent_by_var = {str(v): grp for v, grp in sent_sub.groupby("variable", sort=False)}
-    elif sentinels is not None and not sentinels.empty:
-        wide_sent = sentinels
-        if "Year" in wide_sent.columns:
-            wide_sent = wide_sent[wide_sent["Year"].isin(list(years))]
+    sent_sub = filter_sentinel_ledger_by_years(sentinels, years, variables=vars_present)
 
     n_66, n_77, n_88, n_99, n_rep, n_blk = (np.zeros(len(sub), dtype=np.int64) for _ in range(6))
     for var in vars_present:
@@ -1624,7 +1667,7 @@ def build_jurisdiction_transparency_scorecard(
             sub,
             var,
             raw_series=sub[var],
-            sentinels=sent_by_var.get(var) if is_long else wide_sent,
+            sentinels=sent_sub,
         ).to_numpy(dtype="float64", na_value=np.nan)
         val_ok = col_nonneg(sub, var).notna().to_numpy(dtype=bool)
         is_66, is_77, is_88, is_99 = s_arr == -66.0, s_arr == -77.0, s_arr == -88.0, s_arr == -99.0
@@ -1694,34 +1737,42 @@ def build_all_modules(
 
     year_tuple = tuple(int(y) for y in years)
     years_2022_plus = tuple(y for y in year_tuple if y >= 2022) or year_tuple
+    ts_years, sent_years = _filter_ts_and_sentinels(ts, sentinels, year_tuple)
+    ts_2022_plus, sent_2022_plus = _filter_ts_and_sentinels(ts_years, sent_years, years_2022_plus)
 
     uocava_state, uocava_anomalies = compute_uocava_metrics(
-        ts, sentinels=sentinels, years=year_tuple, min_coverage_share=min_coverage_share
+        ts_years, sentinels=sent_years, years=year_tuple, min_coverage_share=min_coverage_share
     )
     mail_curing_state = compute_mail_curing_metrics(
-        ts, sentinels=sentinels, years=years_2022_plus, min_coverage_share=min_coverage_share
+        ts_2022_plus,
+        sentinels=sent_2022_plus,
+        years=years_2022_plus,
+        min_coverage_share=min_coverage_share,
     )
     dropbox_state = compute_dropbox_metrics(
-        ts, sentinels=sentinels, years=years_2022_plus, min_coverage_share=min_coverage_share
+        ts_2022_plus,
+        sentinels=sent_2022_plus,
+        years=years_2022_plus,
+        min_coverage_share=min_coverage_share,
     )
     notices_state, notice_reasons_state = compute_confirmation_notice_metrics(
-        ts,
-        sentinels=sentinels,
+        ts_years,
+        sentinels=sent_years,
         policy_survey=policy_survey,
         years=year_tuple,
         min_coverage_share=min_coverage_share,
     )
     sdr_state = compute_sdr_metrics(
-        ts, sentinels=sentinels, years=year_tuple, min_coverage_share=min_coverage_share
+        ts_years, sentinels=sent_years, years=year_tuple, min_coverage_share=min_coverage_share
     )
     equipment_state = compute_equipment_and_pollworker_metrics(
-        ts, sentinels=sentinels, years=year_tuple, min_coverage_share=min_coverage_share
+        ts_years, sentinels=sent_years, years=year_tuple, min_coverage_share=min_coverage_share
     )
     state_scorecard = build_state_transparency_scorecard(
         pd.DataFrame() if missingness is None else missingness, years=year_tuple
     )
     jurisdiction_scorecard = build_jurisdiction_transparency_scorecard(
-        ts, sentinels=sentinels, years=year_tuple
+        ts_years, sentinels=sent_years, years=year_tuple
     )
 
     tables: dict[str, pd.DataFrame] = {

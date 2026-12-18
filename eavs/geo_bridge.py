@@ -33,6 +33,7 @@ from eavs.fips import (
 from eavs.fips import (
     SYNTHETIC_COUNTY_PREFIXES,
     SYNTHETIC_FIPS_TO_COUNTY_FIPS,
+    _override_code_compatible,
     align_by_eavs_row_id_or_4tuple,
     assign_eavs_row_id,
     classify_geo_resolution,
@@ -212,7 +213,9 @@ def build_geo_bridge(
             )
         )
 
-    derived_fips = derive_county_fips(norm_fips, states, jnames, year=years)
+    derived_fips = derive_county_fips(
+        norm_fips, states, jnames, year=years, override_index=override_index
+    )
 
     canonical_ids: list[str] = []
     fips_2020: list[str | None] = []
@@ -234,9 +237,9 @@ def build_geo_bridge(
         derived_str = None if derived is None or pd.isna(derived) else str(derived)
         yr_int = int(yr) if yr is not None and not pd.isna(yr) else -1
 
-        # 1. Historical override match has highest priority.
+        # 1. Historical override match has highest priority when FIPS code is compatible.
         override = match_historical_override(override_index, st_up, jname_up, yr_int)
-        if override is not None:
+        if override is not None and _override_code_compatible(override, code_str):
             canonical_ids.append(override.canonical_geo_id)
             fips_2020.append(override.county_fips_2020)
             fips_2022.append(override.county_fips_2022)
@@ -262,7 +265,11 @@ def build_geo_bridge(
 
         # 3. General resolution + cross-cycle canonical_geo_id.
         res = classify_geo_resolution(
-            code_str, st_up, jname_str, year=yr_int if yr_int >= 0 else None
+            code_str,
+            st_up,
+            jname_str,
+            year=yr_int if yr_int >= 0 else None,
+            override_index=override_index,
         )
         c2020 = derived_str
         c2022 = derived_str

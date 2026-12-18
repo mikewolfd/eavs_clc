@@ -1566,8 +1566,13 @@ def test_load_upstream_errata_curated_asset_and_schema_validation(tmp_path: Path
         "VT_2024_UOCAVA_COUNT_EXCEEDS_ONE",
         "VT_2024_SDR_ED_EXCEEDS_ONE",
         "CT_2024_TURNOUT_ANOMALY",
+        "AR_2020_CRAWFORD_LAWRENCE_MAIL_REJ_EXCEEDS_RET",
+        "UT_2022_WASHINGTON_MAIL_RET_MISENTRY",
+        "UT_2024_UTAH_COUNTY_DROPBOX_EXCEEDS_MAIL_RET",
+        "IL_2020_SDR_ED_ROW_SHIFT",
     ):
         assert expected_id in by_id.index
+    assert len(df) >= 20
 
     assert by_id.loc["VT_S_TOWN_FIPS_SHIFT", "years"] == "2014;2016;2020;2024"
     assert by_id.loc["AL_2024_UOCAVA_MAIL_DUPLICATION", "affected_columns"] == (
@@ -3522,3 +3527,355 @@ def test_r6_confrsn_cleaned_ledger_and_centralized_vzd_exclusion_across_modules(
     assert pd.isna(ar24["uocava_signature_rejection_share"])
     assert ar24["uocava_signature_rejection_share_voter_base_coverage_share"] == pytest.approx(0.75)
     assert ar24["uocava_signature_rejection_share_not_available_share"] == pytest.approx(0.25)
+
+
+def test_r7_strict_binomial_modules_vs_raw_retained_modules() -> None:
+    """R7: strict-binomial N>D excluded on dropbox/curing/pollworkers; kept on SDR/UOCAVA/CN."""
+    # 1. Dropbox: UT 2022/2024 large-county N>D suppresses state; KS 2022 tiny N>D stays live.
+    ts_db = pd.DataFrame(
+        [
+            # UT 2022: Salt Lake valid (79% voter base), Washington misentry 42802 > 943 (21%)
+            {
+                "State_Full": "UTAH",
+                "State_Abbr": "UT",
+                "FIPSCode": "4903500000",
+                "Jurisdiction_Name": "SALT LAKE COUNTY",
+                "Year": 2022,
+                "regist_tot": 790_000.0,
+                "turnout_tot": 400_000.0,
+                "turnout_mail": 350_000.0,
+                "mail_ret": 350_000.0,
+                "mail_ret_dropbox_tot": 175_000.0,
+                "dropbox_tot": 25.0,
+            },
+            {
+                "State_Full": "UTAH",
+                "State_Abbr": "UT",
+                "FIPSCode": "4905300000",
+                "Jurisdiction_Name": "WASHINGTON COUNTY",
+                "Year": 2022,
+                "regist_tot": 210_000.0,
+                "turnout_tot": 100_000.0,
+                "turnout_mail": 90_000.0,
+                "mail_ret": 943.0,
+                "mail_ret_dropbox_tot": 42_802.0,
+                "dropbox_tot": 17.0,
+            },
+            # KS 2022: Johnson valid (95% base), tiny Wallace 17 > 10 (5% base) -> stays published
+            {
+                "State_Full": "KANSAS",
+                "State_Abbr": "KS",
+                "FIPSCode": "2009100000",
+                "Jurisdiction_Name": "JOHNSON COUNTY",
+                "Year": 2022,
+                "regist_tot": 95_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_mail": 10_000.0,
+                "mail_ret": 10_000.0,
+                "mail_ret_dropbox_tot": 2_855.0,
+                "dropbox_tot": 10.0,
+            },
+            {
+                "State_Full": "KANSAS",
+                "State_Abbr": "KS",
+                "FIPSCode": "2019900000",
+                "Jurisdiction_Name": "WALLACE COUNTY",
+                "Year": 2022,
+                "regist_tot": 5_000.0,
+                "turnout_tot": 3_000.0,
+                "turnout_mail": 10.0,
+                "mail_ret": 10.0,
+                "mail_ret_dropbox_tot": 17.0,
+                "dropbox_tot": 1.0,
+            },
+        ]
+    )
+    db = compute_dropbox_metrics(ts_db, years=(2022,)).set_index("State_Abbr")
+    assert pd.isna(db.loc["UT", "dropbox_mail_return_share"])
+    assert db.loc["UT", "dropbox_mail_return_share_coverage_share"] == pytest.approx(0.79)
+    assert db.loc["KS", "dropbox_mail_return_share"] == pytest.approx(0.2855)
+    assert db.loc["KS", "dropbox_mail_return_share_coverage_share"] == pytest.approx(0.95)
+
+    # 2. Mail curing & new_pollworker_share exclude N>D rows.
+    ts_strict = pd.DataFrame(
+        [
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TS",
+                "FIPSCode": "9900100000",
+                "Jurisdiction_Name": "GOOD",
+                "Year": 2024,
+                "regist_tot": 90_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_mail": 10_000.0,
+                "mail_ret": 10_000.0,
+                "mail_cure_tot": 1_000.0,
+                "mail_cure_count": 700.0,
+                "mail_cure_rej": 300.0,
+                "pworker_tot": 200.0,
+                "pworker_new": 40.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 10_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TS",
+                "FIPSCode": "9900300000",
+                "Jurisdiction_Name": "BAD_GT",
+                "Year": 2024,
+                "regist_tot": 10_000.0,
+                "turnout_tot": 6_000.0,
+                "turnout_mail": 100.0,
+                "mail_ret": 100.0,
+                "mail_cure_tot": 50.0,
+                "mail_cure_count": 150.0,
+                "mail_cure_rej": 80.0,
+                "pworker_tot": 20.0,
+                "pworker_new": 50.0,
+                "turnout_ed": 2_000.0,
+                "turnout_ev": 1_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+        ]
+    )
+    mc = compute_mail_curing_metrics(ts_strict, years=(2024,)).iloc[0]
+    assert mc["mail_cure_success_rate"] == pytest.approx(0.70)
+    assert mc["mail_cure_rejection_rate"] == pytest.approx(0.30)
+    assert mc["cured_share_of_returned_mail"] == pytest.approx(700.0 / 10_000.0)
+    eq = compute_equipment_and_pollworker_metrics(ts_strict, years=(2024,)).iloc[0]
+    assert eq["new_pollworker_share"] == pytest.approx(40.0 / 200.0)
+
+    # 3. SDR (IL 2020 row shift), UOCAVA, and Confirmation Notices retain raw N>D rows.
+    ts_raw = pd.DataFrame(
+        [
+            {
+                "State_Full": "ILLINOIS",
+                "State_Abbr": "IL",
+                "FIPSCode": "1713700000",
+                "Jurisdiction_Name": "MORGAN",
+                "Year": 2020,
+                "regist_tot": 50_000.0,
+                "turnout_tot": 30_000.0,
+                "sdr_tot": 993.0,
+                "sdr_ed": 56.0,
+                "sdr_noed": np.nan,
+                "trans_tot": 100.0,
+                "retrn_tot": 120.0,
+                "count_tot": 100.0,
+                "rej_tot": 10.0,
+                "confnotc_tot": 100.0,
+                "confnotc_unret": 120.0,
+                "confnotc_udeliv": 10.0,
+                "confnotc_nochange": 10.0,
+                "confnotc_update": np.nan,
+                "regist_actv": 45_000.0,
+            },
+            {
+                "State_Full": "ILLINOIS",
+                "State_Abbr": "IL",
+                "FIPSCode": "1713900000",
+                "Jurisdiction_Name": "MOULTRIE",
+                "Year": 2020,
+                "regist_tot": 50_000.0,
+                "turnout_tot": 30_000.0,
+                "sdr_tot": 130.0,
+                "sdr_ed": 993.0,
+                "sdr_noed": np.nan,
+                "trans_tot": 100.0,
+                "retrn_tot": 90.0,
+                "count_tot": 80.0,
+                "rej_tot": 5.0,
+                "confnotc_tot": 100.0,
+                "confnotc_unret": 50.0,
+                "confnotc_udeliv": 10.0,
+                "confnotc_nochange": 10.0,
+                "confnotc_update": np.nan,
+                "regist_actv": 45_000.0,
+            },
+        ]
+    )
+    sdr_out = compute_sdr_metrics(ts_raw, years=(2020,)).iloc[0]
+    assert sdr_out["sdr_election_day_share"] == pytest.approx((56.0 + 993.0) / (993.0 + 130.0))
+    uoc_out, _ = compute_uocava_metrics(ts_raw, years=(2020,))
+    assert uoc_out.iloc[0]["uocava_return_rate"] == pytest.approx(210.0 / 200.0)
+    assert bool(uoc_out.iloc[0]["uocava_rate_exceeds_one_flag"]) is True
+    cn_out, _ = compute_confirmation_notice_metrics(ts_raw, years=(2020,))
+    assert cn_out.iloc[0]["confnotc_unreturned_share"] == pytest.approx(170.0 / 200.0)
+
+
+def test_r7_equipment_denom_sent_uocava_default_fb_and_active_sibling_88() -> None:
+    """R7: DRE/EPB group-aligned denom_sent, UOCAVA default_fb, and active-sibling -88 alignment."""
+    # 1. Equipment DRE/EPB: UT missing regist_tot=-99 reports non-zero DNA share; ND fallback
+    #    to turnout_tot keeps not_applicable_share=0.0 (does NOT leak regist_tot=-88).
+    raw_eq = pd.DataFrame(
+        [
+            {
+                "State_Full": "UTAH",
+                "State_Abbr": "UT",
+                "FIPSCode": "4903500000",
+                "Jurisdiction_Name": "SALT LAKE",
+                "Year": 2024,
+                "regist_tot": 800_000.0,
+                "turnout_tot": 440_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+                "pworker_tot": 1_000.0,
+                "pworker_new": 200.0,
+                "turnout_ed": 50_000.0,
+                "turnout_ev": 50_000.0,
+            },
+            {
+                "State_Full": "UTAH",
+                "State_Abbr": "UT",
+                "FIPSCode": "4901100000",
+                "Jurisdiction_Name": "DAVIS",
+                "Year": 2024,
+                "regist_tot": -99.0,
+                "turnout_tot": 60_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+                "pworker_tot": 100.0,
+                "pworker_new": 20.0,
+                "turnout_ed": 5_000.0,
+                "turnout_ev": 5_000.0,
+            },
+            {
+                "State_Full": "NORTH DAKOTA",
+                "State_Abbr": "ND",
+                "FIPSCode": "3801700000",
+                "Jurisdiction_Name": "CASS",
+                "Year": 2024,
+                "regist_tot": -88.0,
+                "turnout_tot": 100_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+                "pworker_tot": 500.0,
+                "pworker_new": 100.0,
+                "turnout_ed": 40_000.0,
+                "turnout_ev": 30_000.0,
+            },
+        ]
+    )
+    raw_eq["eavs_row_id"] = assign_eavs_row_id(raw_eq)
+    cln_eq, _, _, sent_eq = clean_sentinels_and_summarize(raw_eq)
+    eq = compute_equipment_and_pollworker_metrics(
+        cln_eq, sentinels=sent_eq, years=(2024,)
+    ).set_index("State_Abbr")
+    assert eq.loc["UT", "paperless_dre_voter_share_not_available_share"] == pytest.approx(
+        60_000.0 / 500_000.0
+    )
+    assert eq.loc["UT", "epb_voter_share_not_available_share"] == pytest.approx(
+        60_000.0 / 500_000.0
+    )
+    assert eq.loc["ND", "paperless_dre_voter_share_not_applicable_share"] == pytest.approx(0.0)
+    assert eq.loc["ND", "epb_voter_share_not_applicable_share"] == pytest.approx(0.0)
+
+    # 2. UOCAVA default_fb=trans.where(has_exempt, np.nan) applies to all 6 UOCAVA specs (Maine).
+    raw_me = pd.DataFrame(
+        [
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2024,
+                "UOCAVA-ME",
+                "23",
+                regist_tot=np.nan,
+                turnout_tot=np.nan,
+                trans_tot=5_000.0,
+                retrn_tot=-99.0,
+                count_tot=-99.0,
+                rej_tot=-99.0,
+                fpca_tot=-99.0,
+                fpca_rej_tot=-99.0,
+            ),
+            _uocava_row(
+                "MAINE",
+                "ME",
+                2024,
+                "PORTLAND",
+                "2300560545",
+                regist_tot=50_000.0,
+                turnout_tot=35_000.0,
+                trans_tot=0.0,
+                retrn_tot=-77.0,
+                count_tot=-77.0,
+                rej_tot=-77.0,
+                fpca_tot=-77.0,
+                fpca_rej_tot=-77.0,
+            ),
+        ]
+    )
+    raw_me["eavs_row_id"] = assign_eavs_row_id(raw_me)
+    cln_me, _, _, sent_me = clean_sentinels_and_summarize(raw_me)
+    me_uoc, _ = compute_uocava_metrics(cln_me, sentinels=sent_me, years=(2024,))
+    assert me_uoc.iloc[0]["uocava_return_rate_not_available_share"] == pytest.approx(1.0)
+    assert me_uoc.iloc[0]["uocava_count_rate_not_available_share"] == pytest.approx(1.0)
+
+    # 3. Active-sibling -88 alignment: dual-publishable AR-like state excludes isolated -88 county
+    #    from BOTH siblings & propagates -88, while NH-like statutory -88 SDR stays 100% live.
+    raw_sib = pd.DataFrame(
+        [
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2022,
+                "PULASKI",
+                "0511900000",
+                regist_tot=90_000.0,
+                turnout_tot=60_000.0,
+                trans_tot=1_000.0,
+                retrn_tot=900.0,
+                count_tot=810.0,
+                rej_tot=90.0,
+            ),
+            _uocava_row(
+                "ARKANSAS",
+                "AR",
+                2022,
+                "BAXTER",
+                "0500500000",
+                regist_tot=10_000.0,
+                turnout_tot=6_000.0,
+                trans_tot=120.0,
+                retrn_tot=100.0,
+                count_tot=100.0,
+                rej_tot=-88.0,
+            ),
+        ]
+    )
+    raw_sib["eavs_row_id"] = assign_eavs_row_id(raw_sib)
+    cln_sib, _, _, sent_sib = clean_sentinels_and_summarize(raw_sib)
+    sib_uoc, _ = compute_uocava_metrics(cln_sib, sentinels=sent_sib, years=(2022,))
+    ar22 = sib_uoc.iloc[0]
+    assert int(ar22["uocava_count_rate_reporting_jurisdictions"]) == 1
+    assert int(ar22["uocava_rejection_rate_reporting_jurisdictions"]) == 1
+    assert ar22["uocava_count_rate"] == pytest.approx(810.0 / 900.0)
+    assert ar22["uocava_rejection_rate"] == pytest.approx(90.0 / 900.0)
+    assert ar22["uocava_count_rate_not_applicable_share"] == pytest.approx(100.0 / 1_000.0)
+    assert ar22["uocava_rejection_rate_not_applicable_share"] == pytest.approx(100.0 / 1_000.0)
+
+    # Single-publishable statutory -88 SDR (NH pattern) stays 100% published.
+    raw_nh = pd.DataFrame(
+        [
+            {
+                "State_Full": "NEW HAMPSHIRE",
+                "State_Abbr": "NH",
+                "FIPSCode": "3301100000",
+                "Jurisdiction_Name": "MANCHESTER",
+                "Year": 2024,
+                "regist_tot": 70_000.0,
+                "turnout_tot": 50_000.0,
+                "sdr_tot": 4_000.0,
+                "sdr_ed": 4_000.0,
+                "sdr_noed": -88.0,
+            }
+        ]
+    )
+    raw_nh["eavs_row_id"] = assign_eavs_row_id(raw_nh)
+    cln_nh, _, _, sent_nh = clean_sentinels_and_summarize(raw_nh)
+    nh_sdr = compute_sdr_metrics(cln_nh, sentinels=sent_nh, years=(2024,)).iloc[0]
+    assert nh_sdr["sdr_election_day_share"] == pytest.approx(1.0)
+    assert pd.isna(nh_sdr["sdr_non_election_day_share"])

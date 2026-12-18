@@ -668,3 +668,69 @@ def test_nh_low_and_burbanks_grant_override_and_single_owner_parity() -> None:
         assert bridge.loc[yr, "county_fips_2020"] == "33007"
         assert bridge.loc[yr, "county_fips_2022"] == "33007"
         assert bridge.loc[yr, "geo_resolution"] == "municipality_single_county"
+
+
+def test_r7_override_year_validation_and_geo_bridge_code_compatibility(tmp_path: Path) -> None:
+    """R7: reject blank/fractional min/max_year; enforce _override_code_compatible in geo_bridge."""
+    header = (
+        "state_abbr,jurisdiction_name,min_year,max_year,canonical_geo_id,"
+        "county_fips_2020,county_fips_2022,geo_resolution,notes\n"
+    )
+    for fname, row_str, match in (
+        (
+            "blank_min.csv",
+            "IL,PEORIA CITY,,2016,IL_BOARD_PEORIA,17143,17143,municipal_board,blank\n",
+            "empty/null",
+        ),
+        (
+            "blank_max.csv",
+            "IL,PEORIA CITY,2004,,IL_BOARD_PEORIA,17143,17143,municipal_board,blank\n",
+            "empty/null",
+        ),
+        (
+            "float_min.csv",
+            "IL,PEORIA CITY,2004.5,2016,IL_BOARD_PEORIA,17143,17143,municipal_board,frac\n",
+            "non-integer",
+        ),
+        (
+            "float_max.csv",
+            "IL,PEORIA CITY,2004,2016.25,IL_BOARD_PEORIA,17143,17143,municipal_board,frac\n",
+            "non-integer",
+        ),
+    ):
+        p = tmp_path / fname
+        p.write_text(header + row_str, encoding="utf-8")
+        with pytest.raises(ValueError, match=match):
+            load_historical_overrides(p)
+
+    # Custom overrides: statewide 10-digit 0200000000 matches AK override, while an incompatible
+    # county FIPS on a matching jurisdiction name does NOT trigger the override.
+    custom_ov = tmp_path / "custom_overrides.csv"
+    custom_ov.write_text(
+        header
+        + "AK,ALASKA,2004,2030,02000,,,statewide,ak\n"
+        + "PR,PUERTO RICO,2004,2030,72000,,,territory_statewide,pr\n"
+        + "NH,CUSTOM GRANT,2020,2024,3300799999,33007,33007,municipality_single_county,nh\n",
+        encoding="utf-8",
+    )
+    ts = pd.DataFrame(
+        {
+            "Year": [2024, 2024, 2022, 2022],
+            "State_Abbr": ["AK", "PR", "NH", "NH"],
+            "FIPSCode": ["0200000000", "7200000000", None, "3301500000"],
+            "Jurisdiction_Name": ["ALASKA", "PUERTO RICO", "CUSTOM GRANT", "CUSTOM GRANT"],
+            "regist_tot": [100_000, 100_000, 10, 500],
+        }
+    )
+    bridge = build_geo_bridge(ts, out_path=None, overrides_path=custom_ov).set_index("eavs_row_id")
+    assert bridge.loc["2024|AK|0200000000|ALASKA|1", "canonical_geo_id"] == "02000"
+    assert bridge.loc["2024|AK|0200000000|ALASKA|1", "geo_resolution"] == "statewide"
+    assert bridge.loc["2024|PR|7200000000|PUERTO RICO|1", "canonical_geo_id"] == "72000"
+    assert bridge.loc["2024|PR|7200000000|PUERTO RICO|1", "geo_resolution"] == "territory_statewide"
+    # Compatible null FIPS uses custom NH override.
+    assert bridge.loc["2022|NH|NA|CUSTOM GRANT|1", "canonical_geo_id"] == "3300799999"
+    assert bridge.loc["2022|NH|NA|CUSTOM GRANT|1", "county_fips_2022"] == "33007"
+    # Incompatible Rockingham County FIPS 3301500000 is NOT hijacked by Coos override 33007!
+    assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "canonical_geo_id"] == "33015"
+    assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "county_fips_2022"] == "33015"
+    assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "geo_resolution"] == "county"

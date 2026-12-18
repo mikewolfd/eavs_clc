@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as _dist_version
 import json
 from pathlib import Path
 import re
@@ -32,7 +34,16 @@ LIST_MAINTENANCE_METHODOLOGY_NOTE: str = (
     "regist_actv / regist_tot, and Policy Survey / ERIC context."
 )
 
-UPSTREAM_ERRATA_PATH: Path = Path(__file__).parent / "assets" / "upstream_errata.csv"
+_EAVS_PKG_DIR: Path = Path(__file__).parent
+UPSTREAM_ERRATA_PATH: Path = _EAVS_PKG_DIR / "assets" / "upstream_errata.csv"
+CURATED_ASSET_REL_PATHS: tuple[str, ...] = (
+    "eavs/assets/column_mappings/timeseries.yaml",
+    "eavs/assets/ct_town_planning_region_fips.csv",
+    "eavs/assets/eric_membership_timeline.csv",
+    "eavs/assets/historical_geo_overrides.csv",
+    "eavs/assets/timeseries_process_schema.yaml",
+    "eavs/assets/upstream_errata.csv",
+)
 UPSTREAM_ERRATA_COLUMNS: tuple[str, ...] = (
     "erratum_id",
     "state_abbr",
@@ -169,11 +180,33 @@ def extract_fips_shift_errata(
     return {k: sorted(v) for k, v in sorted(mapping.items())}
 
 
-def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None]:
-    """Resolve `(git_sha, git_dirty)` only when `repo_root` itself is a Git checkout/worktree."""
+def _resolve_package_version(dist_name: str = "eavs") -> str:
+    """Return the installed package version string, or 'unknown' when uninstalled."""
+    try:
+        return _dist_version(dist_name)
+    except PackageNotFoundError:
+        return "unknown"
+
+
+def _collect_curated_assets() -> dict[str, dict[str, object]]:
+    """Hash all 6 packaged curated rule/schema assets relative to the installed `eavs` package."""
+    assets: dict[str, dict[str, object]] = {}
+    for rel_path in sorted(CURATED_ASSET_REL_PATHS):
+        asset_path = _EAVS_PKG_DIR / rel_path.removeprefix("eavs/")
+        if not asset_path.is_file():
+            raise FileNotFoundError(f"Packaged curated asset not found: {asset_path}")
+        assets[rel_path] = {
+            "bytes": int(asset_path.stat().st_size),
+            "sha256": file_sha256(asset_path),
+        }
+    return assets
+
+
+def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None, bool | None]:
+    """Resolve `(git_sha, git_dirty, git_has_untracked)` when `repo_root` is a Git checkout."""
     root = Path(repo_root)
     if not (root / ".git").exists():
-        return None, None
+        return None, None, None
     try:
         sha_res = subprocess.run(
             ["git", "rev-parse", "HEAD"],
@@ -184,23 +217,36 @@ def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None]:
         )
         sha = sha_res.stdout.strip()
         if not sha:
-            return None, None
+            return None, None, None
     except (OSError, subprocess.SubprocessError):
-        return None, None
+        return None, None, None
 
     try:
-        status_res = subprocess.run(
-            ["git", "status", "--porcelain"],
+        tracked_res = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=no"],
             cwd=root,
             check=True,
             capture_output=True,
             text=True,
         )
-        dirty: bool | None = bool(status_res.stdout.strip())
+        tracked_stdout = tracked_res.stdout
+        dirty: bool | None = bool(tracked_stdout.strip())
     except (OSError, subprocess.SubprocessError):
-        dirty = None
+        return sha, None, None
 
-    return sha, dirty
+    try:
+        all_res = subprocess.run(
+            ["git", "status", "--porcelain", "--untracked-files=normal"],
+            cwd=root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        has_untracked: bool | None = all_res.stdout != tracked_stdout
+    except (OSError, subprocess.SubprocessError):
+        has_untracked = None
+
+    return sha, dirty, has_untracked
 
 
 _CORE_RAW_SUBDIRS: frozenset[str] = frozenset({"timeseries", "census_cvap", "policy_survey"})
@@ -357,7 +403,7 @@ def write_build_manifest(
         "states": sorted(errata_df["state_abbr"].astype(str).unique().tolist()),
     }
 
-    git_sha_raw, git_dirty = _resolve_git_status(root)
+    git_sha_raw, git_dirty, git_has_untracked = _resolve_git_status(root)
     notes = (
         dict(methodology_notes)
         if methodology_notes is not None
@@ -372,14 +418,17 @@ def write_build_manifest(
     )
 
     manifest: dict[str, object] = {
+        "curated_assets": _collect_curated_assets(),
         "generated_at_utc": (
             generated_at if generated_at is not None else datetime.now(UTC).isoformat()
         ),
         "git_dirty": git_dirty,
+        "git_has_untracked": git_has_untracked,
         "git_sha": git_sha_raw if git_sha_raw is not None else "unknown",
         "inputs": [_entry(n, inputs[n], include_shape=False) for n in sorted(inputs)],
         "methodology_notes": notes,
         "outputs": [_entry(n, outputs[n], include_shape=True) for n in sorted(outputs)],
+        "package_version": _resolve_package_version(),
         "schema_version": "1.0",
         "upstream_errata": upstream_errata_summary,
     }

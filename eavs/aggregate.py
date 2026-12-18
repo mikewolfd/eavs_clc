@@ -1,5 +1,5 @@
 import argparse
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 import re
@@ -12,6 +12,8 @@ from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
 from eavs.io import col_nonneg, nonneg_float, safe_rate, write_parquet_atomic
 from eavs.sentinels import (
+    combine_multi_slot_sentinels,
+    filter_sentinel_ledger_by_years,
     resolve_sentinel_ledger,
     sentinel_series_for_column,
 )
@@ -305,6 +307,46 @@ def compute_provisional_weight(
     ).where(prov_tot.notna() | denom.notna())
 
 
+def compute_provisional_denom_sentinel(
+    ts: pd.DataFrame,
+    prov_denom: pd.Series,
+    sentinels: pd.DataFrame | None = None,
+    *,
+    sent_by_col: Mapping[str, pd.Series] | None = None,
+) -> pd.Series:
+    """Combine `prov_tot` and Appendix D part sentinels (`-99 > -88`) when `prov_denom` is NA."""
+    part_cols = ("prov_countfull", "prov_countpart", "prov_oth")
+    parts_sent = combine_multi_slot_sentinels(
+        [
+            sent_by_col[c]
+            if sent_by_col is not None and c in sent_by_col
+            else sentinel_series_for_column(ts, c, ts[c] if c in ts.columns else None, sentinels)
+            for c in part_cols
+        ],
+        prov_denom,
+    )
+    if "prov_tot" not in ts.columns:
+        return parts_sent
+    raw_tot_sent = (
+        sent_by_col["prov_tot"]
+        if sent_by_col is not None and "prov_tot" in sent_by_col
+        else sentinel_series_for_column(ts, "prov_tot", ts["prov_tot"], sentinels)
+    )
+    tot_f = pd.Series(
+        pd.to_numeric(raw_tot_sent, errors="coerce").to_numpy(dtype="float64", na_value=np.nan),
+        index=ts.index,
+        dtype="float64",
+    )
+    is_na_denom = prov_denom.isna().fillna(False)
+    out = tot_f.copy()
+    out = out.mask(
+        is_na_denom & (~tot_f.isin([-99.0, -88.0]).fillna(False)) & parts_sent.notna(),
+        parts_sent,
+    )
+    out = out.mask(is_na_denom & (parts_sent == -99.0).fillna(False), -99.0)
+    return out.astype("float64")
+
+
 def _resolve_sentinel_fallback_weight(
     ts: pd.DataFrame,
     gcols: Sequence[str],
@@ -424,6 +466,24 @@ def reconcile_not_applicable_reg_rej(
     return reg_rej_clean.mask(reconciles, 0.0)
 
 
+def _sentinel_bad_mask(
+    index: pd.Index,
+    numer: pd.Series,
+    clean_numer: pd.Series,
+    numer_sentinel: pd.Series | None,
+) -> pd.Series:
+    """Return True where `numer` carries raw `-88`/`-99` or is NA with `-88`/`-99` sentinel."""
+    raw_n = pd.to_numeric(numer, errors="coerce").reindex(index).astype("float64")
+    sent_bad = raw_n.isin([-88.0, -99.0]).fillna(False).astype("bool")
+    if numer_sentinel is not None:
+        s_num = pd.to_numeric(numer_sentinel, errors="coerce").reindex(index).astype("float64")
+        sent_bad = (
+            sent_bad
+            | (clean_numer.reindex(index).isna() & s_num.isin([-88.0, -99.0]).fillna(False))
+        ).astype("bool")
+    return sent_bad
+
+
 def verified_zero_denom_mask(
     ts: pd.DataFrame,
     zero_denom_kind: str | None,
@@ -439,12 +499,7 @@ def verified_zero_denom_mask(
     """
     d = nonneg_float(denom).astype("float64")
     n = nonneg_float(numer).astype("float64")
-    raw_n = pd.to_numeric(numer, errors="coerce").reindex(ts.index).astype("float64")
-    sent_bad = raw_n.isin([-88.0, -99.0]).fillna(False)
-    if numer_sent is not None:
-        s_num = pd.to_numeric(numer_sent, errors="coerce").reindex(ts.index).astype("float64")
-        sent_bad |= (n.isna() & s_num.isin([-88.0, -99.0])).fillna(False)
-    not_sent_excluded = ~sent_bad
+    not_sent_excluded = ~_sentinel_bad_mask(ts.index, numer, n, numer_sent)
     if zero_denom_kind == "mail":
         turnout_mail = col_nonneg(ts, "turnout_mail").astype("float64")
         return ((d == 0) & (turnout_mail == 0) & ~(n > 0) & not_sent_excluded).astype("bool")
@@ -501,11 +556,7 @@ def compute_matched_coverage(
             )
         both_ok = (both_ok & ~numer_gt_denom_anomaly).astype("bool")
     zero_denom_anomaly = ((d == 0) & (n > 0)).astype("bool")
-    raw_n = pd.to_numeric(numer, errors="coerce").reindex(ts.index).astype("float64")
-    sent_bad = raw_n.isin([-88.0, -99.0]).fillna(False).astype("bool")
-    if numer_sentinel is not None:
-        s_num = pd.to_numeric(numer_sentinel, errors="coerce").reindex(ts.index).astype("float64")
-        sent_bad = (sent_bad | (n.isna() & s_num.isin([-88.0, -99.0]).fillna(False))).astype("bool")
+    sent_bad = _sentinel_bad_mask(ts.index, numer, n, numer_sentinel)
     exempt = (
         exempt_rows.reindex(ts.index).fillna(False).astype("bool")
         if exempt_rows is not None
@@ -918,6 +969,7 @@ def aggregate_state_rates(
     ts = ts[ts["Year"].isin(year_list)].copy()
     if ts.empty:
         return pd.DataFrame()
+    sentinels = filter_sentinel_ledger_by_years(sentinels, year_list)
 
     # Preserve any raw sentinel codes on uncleaned inputs before defensive masking.
     sent_cols = (
@@ -932,7 +984,10 @@ def aggregate_state_rates(
         "mail_ret",
         "mail_rej_tot",
         "prov_tot",
+        "prov_countfull",
+        "prov_countpart",
         "prov_rej",
+        "prov_oth",
     )
     raw_cols = {c: ts[c].copy() for c in sent_cols if c in ts.columns}
     present = [c for c in SUM_COLS if c in ts.columns]
@@ -1106,6 +1161,9 @@ def aggregate_state_rates(
     prov_parts = {"prov_countfull", "prov_countpart", "prov_rej", "prov_oth"}
     if prov_parts.issubset(ts.columns):
         prov_denom = compute_provisional_denominator(ts)
+        prov_denom_sent = compute_provisional_denom_sentinel(
+            ts, prov_denom, sent_by_col=sent_by_col
+        )
         rate_specs.append(
             (
                 "provisional_rejection_rate",
@@ -1114,7 +1172,7 @@ def aggregate_state_rates(
                 compute_provisional_weight(ts, prov_denom),
                 "prov",
                 sent_by_col["prov_rej"],
-                sent_by_col.get("prov_tot"),
+                prov_denom_sent,
                 None,
                 True,
             )

@@ -702,3 +702,81 @@ def test_to_arrow_string_normalize_year_state_keys_and_mixed_state_full() -> Non
     assert empty_keys.empty
     assert empty_keys["Year"].dtype == pd.ArrowDtype(pa.int64())
     assert empty_keys["State_Abbr"].dtype == pd.ArrowDtype(pa.string())
+
+
+def test_r7_nonneg_float_inf_place_none_and_override_code_compatibility() -> None:
+    """R7: nonneg_float rejects +inf/-inf; PLACE_TO_COUNTY_FIPS stores None; statewide 00000 ok."""
+    from eavs.fips import (
+        GeoOverride,
+        _build_override_registries,
+        _override_code_compatible,
+        index_historical_overrides,
+    )
+
+    # 1. nonneg_float masks +inf and -inf as well as negative values.
+    out = nonneg_float(pd.Series([0.0, 42.5, -1.0, np.inf, -np.inf, np.nan]))
+    assert out.iloc[0] == pytest.approx(0.0)
+    assert out.iloc[1] == pytest.approx(42.5)
+    assert out.iloc[2:].isna().all()
+
+    # 2. _build_override_registries stores None (never "") in PLACE_TO_COUNTY_FIPS when blank.
+    custom_ov_df = pd.DataFrame(
+        [
+            {
+                "state_abbr": "IL",
+                "jurisdiction_name": "BLANK COUNTY BOARD",
+                "min_year": 2004,
+                "max_year": 2030,
+                "canonical_geo_id": "1799999999",
+                "county_fips_2020": None,
+                "county_fips_2022": None,
+                "geo_resolution": "municipal_board",
+                "notes": "test",
+            }
+        ]
+    )
+    place_map, _, _ = _build_override_registries(custom_ov_df)
+    assert place_map == {"1799999999": None}
+    assert all(
+        v is None or (isinstance(v, str) and len(v) == 5) for v in PLACE_TO_COUNTY_FIPS.values()
+    )
+
+    # 3. _override_code_compatible accepts 10-digit SS00000000 for statewide/territory_statewide.
+    ak_ov = GeoOverride(2004, 2030, "02000", None, None, "statewide")
+    pr_ov = GeoOverride(2004, 2030, "72000", None, None, "territory_statewide")
+    assert _override_code_compatible(ak_ov, "02000") is True
+    assert _override_code_compatible(ak_ov, "0200000000") is True
+    assert _override_code_compatible(ak_ov, "0201300000") is False
+    assert _override_code_compatible(pr_ov, "7200000000") is True
+    assert _override_code_compatible(pr_ov, "7200100000") is False
+
+    # 4. derive_county_fips & classify_geo_resolution accept custom override_index.
+    custom_idx = index_historical_overrides(
+        pd.DataFrame(
+            [
+                {
+                    "state_abbr": "NH",
+                    "jurisdiction_name": "CUSTOM GRANT",
+                    "min_year": 2020,
+                    "max_year": 2024,
+                    "canonical_geo_id": "3300799999",
+                    "county_fips_2020": "33007",
+                    "county_fips_2022": "33007",
+                    "geo_resolution": "municipality_single_county",
+                    "notes": "custom",
+                }
+            ]
+        )
+    )
+    derived = derive_county_fips(
+        pd.Series([None, "3300799999"]),
+        pd.Series(["NH", "NH"]),
+        pd.Series(["CUSTOM GRANT", "CUSTOM GRANT"]),
+        year=pd.Series([2022, 2024]),
+        override_index=custom_idx,
+    )
+    assert derived.tolist() == ["33007", "33007"]
+    assert (
+        classify_geo_resolution(None, "NH", "CUSTOM GRANT", year=2022, override_index=custom_idx)
+        == "municipality_single_county"
+    )

@@ -314,9 +314,11 @@ def clean_opt_str(series: pd.Series) -> pd.Series:
 
 
 def nonneg_float(series: pd.Series) -> pd.Series:
-    """Coerce `series` to nullable `Float64`, masking negative values to `pd.NA`."""
+    """Coerce `series` to nullable `Float64`, masking negative or non-finite values to `pd.NA`."""
     vals = pd.to_numeric(series, errors="coerce").astype("Float64")
-    return vals.mask(vals < 0, pd.NA)
+    arr = vals.to_numpy(dtype="float64", na_value=np.nan)
+    bad = (~np.isfinite(arr)) | (arr < 0)
+    return vals.mask(pd.Series(bad, index=vals.index, dtype="bool"), pd.NA)
 
 
 def col_nonneg(df: pd.DataFrame, col: str) -> pd.Series:

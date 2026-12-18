@@ -30,8 +30,10 @@ import pyarrow as pa
 
 from eavs.aggregate import (
     MIN_COVERAGE_SHARE,
+    combine_rate_sentinels,
     compute_excl_updates_denom,
     compute_new_app_denom,
+    compute_provisional_denom_sentinel,
     compute_provisional_denominator,
     compute_provisional_weight,
     reconcile_not_applicable_reg_rej,
@@ -51,7 +53,11 @@ from eavs.channel_rates import (
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
 from eavs.io import col_nonneg, write_parquet_atomic, write_text_atomic
-from eavs.sentinels import resolve_sentinel_ledger, sentinel_series_for_column
+from eavs.sentinels import (
+    filter_sentinel_ledger_by_years,
+    resolve_sentinel_ledger,
+    sentinel_series_for_column,
+)
 
 DEFAULT_TIMESERIES_PATH = CLEANED_DATA_DIR / "timeseries.parquet"
 DEFAULT_OUT_DIR = PROCESSED_DATA_DIR / "tableau"
@@ -130,6 +136,7 @@ def _pairwise_rate_frame(
     not_covered: pd.Series | None = None,
     zero_denom_kind: str | None = None,
     numer_sentinel: pd.Series | None = None,
+    denom_sentinel: pd.Series | None = None,
     binomial: bool = True,
     exclude_numer_gt_denom: bool = False,
     zero_reconciled: pd.Series | None = None,
@@ -146,6 +153,7 @@ def _pairwise_rate_frame(
             not_covered=not_covered,
             zero_denom_kind=zero_denom_kind,
             numer_sentinel=numer_sentinel,
+            denom_sentinel=denom_sentinel,
             binomial=binomial,
             exclude_numer_gt_denom=exclude_numer_gt_denom,
             zero_reconciled=zero_reconciled,
@@ -205,6 +213,7 @@ def build_tableau_tables(
     sub = ts_work[ts_work["Year"].isin(list(years))].copy().reset_index(drop=True)
     if sub.empty:
         raise ValueError(f"No timeseries rows found for years={list(years)}")
+    sub_sentinels = filter_sentinel_ledger_by_years(sentinels, years)
 
     missing_required = [c for c in _REQUIRED_RATE_COLS if c not in sub.columns]
     if missing_required:
@@ -237,9 +246,13 @@ def build_tableau_tables(
     regist_tot, remov_tot = col_nonneg(sub, "regist_tot"), col_nonneg(sub, "remov_tot")
     reg_tot, reg_rej_clean = col_nonneg(sub, "reg_tot"), col_nonneg(sub, "reg_rej")
     mail_ret = col_nonneg(sub, "mail_ret")
-    reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sentinels)
-    mail_rej_sent = sentinel_series_for_column(sub, "mail_rej_tot", sub["mail_rej_tot"], sentinels)
-    prov_rej_sent = sentinel_series_for_column(sub, "prov_rej", sub["prov_rej"], sentinels)
+    reg_tot_sent = sentinel_series_for_column(sub, "reg_tot", sub["reg_tot"], sub_sentinels)
+    reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sub_sentinels)
+    mail_ret_sent = sentinel_series_for_column(sub, "mail_ret", sub["mail_ret"], sub_sentinels)
+    mail_rej_sent = sentinel_series_for_column(
+        sub, "mail_rej_tot", sub["mail_rej_tot"], sub_sentinels
+    )
+    prov_rej_sent = sentinel_series_for_column(sub, "prov_rej", sub["prov_rej"], sub_sentinels)
     reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("Float64")
     reg_rej_reconciled = (reg_rej_clean.isna() & reg_rej.notna()).fillna(False)
 
@@ -248,9 +261,17 @@ def build_tableau_tables(
     if prov_parts.issubset(sub.columns):
         prov_denom = compute_provisional_denominator(sub).astype("Float64")
         prov_weight = compute_provisional_weight(sub, prov_denom).astype("Float64")
+        prov_denom_sent: pd.Series | None = compute_provisional_denom_sentinel(
+            sub, prov_denom, sub_sentinels
+        )
     else:
         prov_denom = col_nonneg(sub, "prov_tot")
         prov_weight = prov_denom
+        prov_denom_sent = (
+            sentinel_series_for_column(sub, "prov_tot", sub["prov_tot"], sub_sentinels)
+            if "prov_tot" in sub.columns
+            else None
+        )
 
     year_num = pd.to_numeric(sub["Year"], errors="raise")
     clc_purge_denom = (
@@ -262,7 +283,7 @@ def build_tableau_tables(
         )
     )
 
-    # (metric, denom, numer, coverage_weight, zero_denom_kind, numer_sent, binomial,
+    # (metric, denom, numer, coverage_weight, zero_denom_kind, numer_sent, denom_sent, binomial,
     #  exclude_numer_gt_denom, zero_reconciled, not_cov)
     rate_specs: list[
         tuple[
@@ -271,6 +292,7 @@ def build_tableau_tables(
             pd.Series,
             pd.Series,
             str | None,
+            pd.Series | None,
             pd.Series | None,
             bool,
             bool,
@@ -285,6 +307,7 @@ def build_tableau_tables(
             reg_tot,
             "reg",
             reg_rej_sent,
+            reg_tot_sent,
             True,
             True,
             reg_rej_reconciled,
@@ -297,6 +320,7 @@ def build_tableau_tables(
             mail_ret,
             "mail",
             mail_rej_sent,
+            mail_ret_sent,
             True,
             True,
             None,
@@ -309,6 +333,7 @@ def build_tableau_tables(
             prov_weight,
             "prov",
             prov_rej_sent,
+            prov_denom_sent,
             True,
             True,
             None,
@@ -321,14 +346,30 @@ def build_tableau_tables(
             regist_tot,
             None,
             None,
+            None,
             True,
             False,
             None,
             None,
         ),
-        ("Purged (EAC)", regist_tot, remov_tot, regist_tot, None, None, False, False, None, None),
+        (
+            "Purged (EAC)",
+            regist_tot,
+            remov_tot,
+            regist_tot,
+            None,
+            None,
+            None,
+            False,
+            False,
+            None,
+            None,
+        ),
     ]
     if "reg_valid" in sub.columns:
+        reg_valid_sent = sentinel_series_for_column(
+            sub, "reg_valid", sub["reg_valid"], sub_sentinels
+        )
         rate_specs.append(
             (
                 "Applicants (New + Rejected)",
@@ -337,6 +378,7 @@ def build_tableau_tables(
                 reg_tot,
                 "reg",
                 reg_rej_sent,
+                combine_rate_sentinels(reg_valid_sent, reg_tot_sent),
                 True,
                 True,
                 reg_rej_reconciled,
@@ -344,6 +386,7 @@ def build_tableau_tables(
             )
         )
     if "reg_updt" in sub.columns:
+        reg_updt_sent = sentinel_series_for_column(sub, "reg_updt", sub["reg_updt"], sub_sentinels)
         rate_specs.append(
             (
                 "Applicants (Excl Updates)",
@@ -352,6 +395,7 @@ def build_tableau_tables(
                 reg_tot,
                 "reg",
                 reg_rej_sent,
+                combine_rate_sentinels(reg_updt_sent, reg_tot_sent),
                 True,
                 True,
                 reg_rej_reconciled,
@@ -372,11 +416,12 @@ def build_tableau_tables(
                 not_covered=nc,
                 zero_denom_kind=zd_kind,
                 numer_sentinel=n_sent,
+                denom_sentinel=d_sent,
                 binomial=is_binom,
                 exclude_numer_gt_denom=excl_gt,
                 zero_reconciled=z_rec,
             )
-            for m, den, num, w, zd_kind, n_sent, is_binom, excl_gt, z_rec, nc in rate_specs
+            for m, den, num, w, zd_kind, n_sent, d_sent, is_binom, excl_gt, z_rec, nc in rate_specs
         ],
         ignore_index=True,
     )
@@ -398,10 +443,10 @@ def build_tableau_tables(
     # `ts_work` (with canonical_geo_id attached when available) for build_mail_reasons_table
     # so Year - 2 prior-cycle VBM shares (e.g., 2018 -> 2020) align across renames/FIPS shifts.
     channel_rates = build_channel_rates_table(
-        sub, sentinels=sentinels, years=years, min_coverage_share=min_coverage_share
+        sub, sentinels=sub_sentinels, years=years, min_coverage_share=min_coverage_share
     )
     mail_reasons = build_mail_reasons_table(
-        ts_work, sentinels=sentinels, years=years, min_coverage_share=min_coverage_share
+        ts_work, sentinels=sub_sentinels, years=years, min_coverage_share=min_coverage_share
     )
     validate_channel_and_mail_tables(channel_rates, mail_reasons, len(sub))
     return {

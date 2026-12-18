@@ -11,7 +11,7 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.config import CLEANED_DATA_DIR
-from eavs.fips import align_by_eavs_row_id_or_4tuple
+from eavs.fips import align_by_eavs_row_id_or_4tuple, has_valid_eavs_row_id
 from eavs.io import apply_arrow_schema, is_exact_int_array, to_arrow_string
 
 SENTINELS_PATH: Path = CLEANED_DATA_DIR / "timeseries_sentinels.parquet"
@@ -44,6 +44,29 @@ _CONT_TOKEN = rf"(?:{_FIRST_TOKEN}|-8)"
 PURE_STRING_SENTINEL_RE = re.compile(
     rf"^{_FIRST_TOKEN}(?:[\s\.,;:\-/]+{_CONT_TOKEN})*[\s\.,;:\-]*$", re.IGNORECASE
 )
+_SENTINEL_TOKEN_RE = re.compile(_CONT_TOKEN, re.IGNORECASE)
+_SENTINEL_PRECEDENCE: dict[int, int] = {-99: 0, -88: 1, -77: 2, -66: 3}
+_TOKEN_TO_SENTINEL_CODE: dict[str, int] = {
+    "-999999": -99,
+    "-99999": -99,
+    "-99": -99,
+    "DNA": -99,
+    "DATA NOT AVAILABLE": -99,
+    "NOT AVAILABLE": -99,
+    "-888888": -88,
+    "-88888": -88,
+    "-88": -88,
+    "-8": -88,
+    "DOES NOT APPLY": -88,
+    "N/A": -88,
+    "NA": -88,
+    "NOT APPLICABLE": -88,
+    "-777777": -77,
+    "-77": -77,
+    "VALID SKIP": -77,
+    "-66": -66,
+    "ITEM NOT COVERED IN EAVS YEAR": -66,
+}
 ID_COLUMNS: frozenset[str] = frozenset(
     {
         "eavs_row_id",
@@ -101,54 +124,6 @@ CORE_RATE_COLUMNS: tuple[str, ...] = (
     "drenovvpat_use",
     "epb_use",
 )
-# All 11 named registration-channel rejection columns (`eavs.channel_rates`).
-REGREJ_CHANNEL_COLUMNS: tuple[str, ...] = (
-    "regrej_mail",
-    "regrej_inpers",
-    "regrej_online",
-    "regrej_automatic",
-    "regrej_dmv",
-    "regrej_nvra",
-    "regrej_stagncy",
-    "regrej_recruit",
-    "regrej_nonnvra",
-    "regrej_drives",
-    "regrej_polls",
-)
-# In-person turnout mode columns queried downstream for sentinel-aware mode decomposition.
-IN_PERSON_TURNOUT_SENTINEL_COLUMNS: tuple[str, ...] = ("turnout_ed", "turnout_ev")
-# UOCAVA denominator column queried downstream for sentinel-aware FPCA rejection missingness.
-UOCAVA_DENOM_SENTINEL_COLUMNS: tuple[str, ...] = ("fpca_tot",)
-# 2024+ confirmation-notice reason columns queried downstream for sentinel-aware shares.
-CONFRSN_SENTINEL_COLUMNS: tuple[str, ...] = (
-    "confrsn_undeliv",
-    "confrsn_moved",
-    "confrsn_novote",
-    "confrsn_convic",
-    "confrsn_voterreq",
-    "confrsn_incomp",
-    "confrsn_death",
-    "confrsn_license",
-    "confrsn_nocontct",
-    "confrsn_routine",
-    "confrsn_duplicate",
-    "confrsn_oth1",
-    "confrsn_oth2",
-    "confrsn_oth3",
-)
-# Legacy compatibility tuple of highlighted rate/reason columns; production sentinel capture
-# (`clean_sentinels_and_summarize` / `extract_sentinel_ledger`) is lossless across ALL columns.
-SENTINEL_LEDGER_COLUMNS: tuple[str, ...] = tuple(
-    dict.fromkeys(
-        (
-            *CORE_RATE_COLUMNS,
-            *REGREJ_CHANNEL_COLUMNS,
-            *IN_PERSON_TURNOUT_SENTINEL_COLUMNS,
-            *UOCAVA_DENOM_SENTINEL_COLUMNS,
-            *CONFRSN_SENTINEL_COLUMNS,
-        )
-    )
-)
 SENTINEL_MATRIX_KEY_COLUMNS: tuple[str, ...] = (
     "eavs_row_id",
     "Year",
@@ -204,18 +179,46 @@ def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
     return pd.to_numeric(mapped, errors="coerce")
 
 
+def _sentinel_token_to_code(token: str) -> int:
+    """Map a single matched EAC string-sentinel token to `-99/-88/-77/-66`."""
+    norm = " ".join(token.strip().upper().split())
+    code = _TOKEN_TO_SENTINEL_CODE.get(norm)
+    if code is not None:
+        return code
+    if norm.startswith("DNA"):
+        return -99
+    if norm.startswith("N/A"):
+        return -88
+    raise ValueError(f"Unrecognized EAC sentinel token: {token!r}")
+
+
 def _parse_string_sentinel_code(text: str) -> int | None:
-    """Map a stripped string value to normalized EAC sentinel code (-66/-77/-88/-99) or None."""
-    upper = text.upper()
-    if upper in _TEXT_TO_SENTINEL_UPPER:
-        return _TEXT_TO_SENTINEL_UPPER[upper]
-    try:
-        val = float(upper)
-    except ValueError:
+    """Map a pure EAC string-sentinel cell (single or compound) to `-66/-77/-88/-99` or None.
+
+    Uses deterministic token precedence `-99 > -88 > -77 > -66` across all tokens matched inside
+    any string satisfying `PURE_STRING_SENTINEL_RE`.
+    """
+    stripped = text.strip()
+    if not stripped or not PURE_STRING_SENTINEL_RE.match(stripped):
         return None
-    if val in KNOWN_NEGATIVE_SENTINELS:
-        return -99 if val == -99999 else int(val)
-    return None
+    codes = [_sentinel_token_to_code(tok) for tok in _SENTINEL_TOKEN_RE.findall(stripped)]
+    if not codes:
+        return None
+    return min(codes, key=_SENTINEL_PRECEDENCE.__getitem__)
+
+
+def _extract_string_sentinel_codes(series: pd.Series) -> tuple[pd.Series, dict[str, int]]:
+    """Convert `series` to Arrow string and map every pure string-sentinel value to `int8` code."""
+    s = to_arrow_string(series)
+    non_null = s.dropna()
+    if non_null.empty:
+        return s, {}
+    code_map: dict[str, int] = {}
+    for v in non_null.unique().tolist():
+        parsed_code = _parse_string_sentinel_code(str(v))
+        if parsed_code is not None:
+            code_map[v] = parsed_code
+    return s, code_map
 
 
 def _build_wide_sentinel_frame(
@@ -242,8 +245,42 @@ def _build_wide_sentinel_frame(
     return pd.DataFrame(data, index=df.index)
 
 
-def _is_long_sentinel_ledger(sentinels: pd.DataFrame) -> bool:
-    return {"variable", "sentinel_code"}.issubset(sentinels.columns)
+def is_long_sentinel_ledger(sentinels: pd.DataFrame | None) -> bool:
+    """Return True iff `sentinels` is a non-empty legacy long-format (`variable`, `sentinel_code`)
+    ledger.
+    """
+    return (
+        sentinels is not None
+        and not sentinels.empty
+        and {"variable", "sentinel_code"}.issubset(sentinels.columns)
+    )
+
+
+def filter_sentinel_ledger_by_years(
+    sentinels: pd.DataFrame | None,
+    years: Sequence[int] | None,
+    *,
+    variables: Sequence[str] | None = None,
+) -> pd.DataFrame | None:
+    """Filter a wide or legacy long sentinel ledger by `years` (and optional `variables`).
+
+    Preserves relative row order so wide `int8` sentinel matrices stay positionally aligned with
+    year-filtered timeseries DataFrames for O(1) lookup in `sentinel_series_for_column`.
+    """
+    if sentinels is None or sentinels.empty:
+        return sentinels
+    out = sentinels
+    if variables is not None and is_long_sentinel_ledger(out):
+        out = out[out["variable"].isin(list(variables))]
+    if years is not None and "Year" in out.columns:
+        year_list = list(years)
+        yr_col = out["Year"]
+        if pd.api.types.is_numeric_dtype(yr_col.dtype):
+            mask = yr_col.isin(year_list).fillna(False)
+        else:
+            mask = pd.to_numeric(yr_col, errors="coerce").isin(year_list).fillna(False)
+        out = out.loc[mask]
+    return out
 
 
 def extract_sentinel_ledger(
@@ -267,26 +304,34 @@ def extract_sentinel_ledger(
     )
     sentinel_cols: dict[str, pa.Array] = {}
     for col in target_cols:
-        arr = _coerce_numeric_with_text_sentinels(df[col]).to_numpy(
-            dtype=np.float64, na_value=np.nan
-        )
-        is_na = np.isnan(arr)
-        is_neg = (~is_na) & (arr < 0)
-        if not is_neg.any():
-            continue
-        is_66 = is_neg & (arr == -66)
-        is_77 = is_neg & (arr == -77)
-        is_88 = is_neg & (arr == -88)
-        is_99 = is_neg & ((arr == -99) | (arr == -99999))
-        is_sent = is_66 | is_77 | is_88 | is_99
-        if not is_sent.any():
-            continue
-        codes = np.zeros(len(arr), dtype=np.int8)
-        codes[is_66] = -66
-        codes[is_77] = -77
-        codes[is_88] = -88
-        codes[is_99] = -99
-        sentinel_cols[col] = pa.array(codes, mask=~is_sent, type=pa.int8())
+        if pd.api.types.is_numeric_dtype(df[col].dtype):
+            arr = pd.to_numeric(df[col], errors="coerce").to_numpy(
+                dtype=np.float64, na_value=np.nan
+            )
+            is_na = np.isnan(arr)
+            is_neg = (~is_na) & (arr < 0)
+            if not is_neg.any():
+                continue
+            is_66 = is_neg & (arr == -66)
+            is_77 = is_neg & (arr == -77)
+            is_88 = is_neg & (arr == -88)
+            is_99 = is_neg & ((arr == -99) | (arr == -99999))
+            is_sent = is_66 | is_77 | is_88 | is_99
+            if not is_sent.any():
+                continue
+            codes = np.zeros(len(arr), dtype=np.int8)
+            codes[is_66] = -66
+            codes[is_77] = -77
+            codes[is_88] = -88
+            codes[is_99] = -99
+            sentinel_cols[col] = pa.array(codes, mask=~is_sent, type=pa.int8())
+        else:
+            s, code_map = _extract_string_sentinel_codes(df[col])
+            if code_map:
+                sentinel_cols[col] = pa.array(
+                    [code_map.get(v) for v in s.tolist()],
+                    type=pa.int8(),
+                )
     return _build_wide_sentinel_frame(df, sentinel_cols)
 
 
@@ -345,7 +390,7 @@ def sentinel_series_for_column(
         if is_sent.any():
             codes = codes.mask(is_sent, raw_num.replace(-99999.0, -99.0))
     if sentinels is not None and not sentinels.empty and not ts.empty:
-        if _is_long_sentinel_ledger(sentinels):
+        if is_long_sentinel_ledger(sentinels):
             sub = sentinels[sentinels["variable"] == col]
             if not sub.empty:
                 aligned = align_by_eavs_row_id_or_4tuple(
@@ -365,9 +410,8 @@ def sentinel_series_for_column(
         ):
             if (
                 len(sentinels) == len(ts)
-                and "eavs_row_id" in ts.columns
+                and has_valid_eavs_row_id(ts, require_unique=True)
                 and "eavs_row_id" in sentinels.columns
-                and ts["eavs_row_id"].notna().all()
                 and sentinels["eavs_row_id"].notna().all()
                 and (
                     ts["eavs_row_id"].to_numpy(dtype=object)
@@ -591,26 +635,15 @@ def clean_sentinels_and_summarize(
                 cleaned[col] = valid.astype("Float64").astype(pd.ArrowDtype(pa.float64()))
 
     for col in string_cols:
-        s = to_arrow_string(cleaned[col])
-        # Use Python matching on unique non-null values to avoid Arrow regex quirks and stay fast.
-        non_null = s.dropna()
-        if not non_null.empty:
-            bad_vals: list[str] = []
-            code_map: dict[str, int] = {}
-            for v in non_null.unique().tolist():
-                stripped = str(v).strip()
-                if PURE_STRING_SENTINEL_RE.match(stripped):
-                    bad_vals.append(v)
-                parsed_code = _parse_string_sentinel_code(stripped)
-                if parsed_code is not None:
-                    code_map[v] = parsed_code
-            if code_map:
-                sentinel_cols[col] = pa.array(
-                    [code_map.get(v) for v in s.tolist()],
-                    type=pa.int8(),
-                )
-            if bad_vals:
-                s = s.mask(s.isin(bad_vals).fillna(False))
+        # Drive both nulling and int8 code extraction from _parse_string_sentinel_code so every
+        # nulled pure string-sentinel cell (single or compound) gets its deterministic int8 code.
+        s, code_map = _extract_string_sentinel_codes(cleaned[col])
+        if code_map:
+            sentinel_cols[col] = pa.array(
+                [code_map.get(v) for v in s.tolist()],
+                type=pa.int8(),
+            )
+            s = s.mask(s.isin(list(code_map)).fillna(False))
         cleaned[col] = s
 
     missingness_df = apply_arrow_schema(

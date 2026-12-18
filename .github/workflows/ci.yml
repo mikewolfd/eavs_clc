@@ -30,8 +30,8 @@ jobs:
 
       - name: Lint and check formatting
         run: |
-          uv run ruff check eavs/ usda_ers/ tests/
-          uv run ruff format --check eavs/ usda_ers/ tests/
+          uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
+          uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
 
       - name: Run pytest regression suite
         run: uv run pytest -v

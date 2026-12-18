@@ -43,6 +43,9 @@ target-version = "py312"
 src = [
     "eavs/**/*.py",
     "usda_ers/**/*.py",
+    "medsl/**/*.py",
+    "verified_voting/**/*.py",
+    "census_context/**/*.py",
     "tests/**/*.py",
 ]
 

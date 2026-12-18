@@ -86,15 +86,21 @@ After downloading the EAC Time Series v2.0 file, run the pipeline steps (or `jus
 
 ```bash
 uv run -m eavs.clean_timeseries   # or: just clean-timeseries -> data/cleaned/timeseries.parquet (+ sidecar logs)
+uv run -m eavs.cvap               # or: just cvap             -> zero-key 1-yr ACS State CVAP (2019-2025)
 uv run -m eavs.aggregate          # or: just aggregate        -> data/processed/state_rates.parquet
-uv run -m eavs.export_tableau     # or: just export-tableau   -> data/processed/tableau/tableau_{totals,breakdowns,rates}.{parquet,csv}
+uv run -m eavs.export_tableau     # or: just export-tableau   -> data/processed/tableau/*.parquet (--with-csv optional)
 ```
 
-`clean_timeseries` keeps the EAC's column names, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, and stops with one error listing any expected columns missing from the raw file. `aggregate` builds state-year rates for 2020, 2022 and 2024 and needs the CVAP file described below.
+`clean_timeseries` keeps the EAC's column names, assigns intra-build `eavs_row_id` keys, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, and stops with one error listing any expected columns missing from the raw file. `aggregate` builds state-year rates with dual coverage gating (`>=80%` metric and voter-base coverage) and uses year-matched prior-year 1-year ACS CVAP (`eavs.cvap`, zero API key required) when available, still publishing all non-CVAP rates when CVAP is absent.
 
-#### CVAP input (external)
+#### Companion Spines & Opt-In Connectors
 
-`aggregate` reads the Census Bureau's [CVAP special tabulation](https://www.census.gov/programs-surveys/decennial-census/about/voting-rights/cvap/2020-2024-CVAP.html) from the 2020-2024 ACS 5-year estimates (only the `Total` row of the State file is used). This file is not fetched by `eavs.download`. Download the [CSV zip](https://www2.census.gov/programs-surveys/decennial/rdo/datasets/2024/2024-cvap/CVAP_2020-2024_ACS_csv_files.zip) (57.5 MB) and unzip it into `data/external/CVAP_2020-2024_ACS_csv_files/`. The `State.csv` used here has SHA-256 `5790ddaa5455bea0342b7408fa618e635f4ee7271aab1bffef47b9439aab5300`.
+- **EAC Policy Survey v2.0 + ERIC timeline:** `uv run -m eavs.policy_survey` (`just policy-survey`)
+- **Bitemporal 2004–2024 geography bridge (`county_fips_2020`/`county_fips_2022`, WI counties, Duncan–Davis bounds):** `uv run -m eavs.geo_bridge` (`just geo-bridge`)
+- **Untapped EAVS modules & transparency scorecard:** `eavs.modules` (UOCAVA, mail curing, drop boxes, confirmation notices, SDR, poll workers, paperless DREs, `build_manifest.json`)
+- **MIT MEDSL presidential returns (residual votes & margin materiality):** `just medsl`
+- **Verified Voting Verifier (equipment, paperless DRE cross-audit, vendor `-99` audit):** `just verified-voting`
+- **Substate Census 5-yr CVAP, VRA §203, OpenFEMA v2, & Geocorr CD119:** `census_context` package (`census_context.{cvap_county,sec203,openfema,cd119}`)
 
 ## USDA county metadata
 

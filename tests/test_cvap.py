@@ -407,6 +407,42 @@ def test_build_state_cvap_offline_mock_4_cycles_caching_and_hash_guards(tmp_path
     )
     assert seen_paths == []
 
+    # Offline rebuild (--skip-downloads) verifies all 107 cached SHA-256s with zero HTTP calls.
+    offline_out = tmp_path / "external" / "state_cvap_offline.parquet"
+    offline_df = build_state_cvap(
+        election_years=(2020, 2022, 2024, 2026),
+        raw_dir=raw_dir,
+        out_path=offline_out,
+        manifest_path=manifest_path,
+        offline=True,
+    )
+    pd.testing.assert_frame_equal(df, offline_df)
+    assert offline_out.is_file()
+
+    # Offline rebuild fails closed with FileNotFoundError when any cached raw file is missing.
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        build_state_cvap(
+            election_years=(2024,),
+            raw_dir=tmp_path / "empty_offline_raw",
+            out_path=None,
+            manifest_path=manifest_path,
+            offline=True,
+        )
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        build_state_cvap(
+            election_years=(2020,),
+            raw_dir=tmp_path / "empty_offline_raw_2019",
+            out_path=None,
+            manifest_path=manifest_path,
+            offline=True,
+        )
+
     # Hash mismatch on table_based_sf fails closed and leaves no files behind.
     bad_dir = tmp_path / "raw_bad_hash"
     with pytest.raises(ValueError, match="Checksum mismatch"):
@@ -488,14 +524,14 @@ def test_shared_io_parse_nonneg_int_and_parse_acs_b29001_dat_both_sumlevels(
 
 
 def test_cvap_cli_flags_delegate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    calls: list[tuple[str, list[int]]] = []
+    calls: list[tuple[str, list[int], bool]] = []
 
     def fake_dl(**kwargs):
-        calls.append(("download", list(kwargs["election_years"])))
+        calls.append(("download", list(kwargs["election_years"]), bool(kwargs.get("offline"))))
         return {}
 
     def fake_build(**kwargs):
-        calls.append(("build", list(kwargs["election_years"])))
+        calls.append(("build", list(kwargs["election_years"]), bool(kwargs.get("offline"))))
         return pd.DataFrame()
 
     monkeypatch.setattr("eavs.cvap.download_state_cvap_sources", fake_dl)
@@ -503,7 +539,14 @@ def test_cvap_cli_flags_delegate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 
     cvap_main(["--years", "2020", "2024", "--download-only", "--raw-dir", str(tmp_path)])
     cvap_main(["--years", "2022", "--out", str(tmp_path / "cvap.parquet")])
-    assert calls == [("download", [2020, 2024]), ("build", [2022])]
+    cvap_main(["--years", "2024", "--skip-downloads", "--out", str(tmp_path / "offline.parquet")])
+    cvap_main(["--years", "2020", "--download-only", "--skip-downloads"])
+    assert calls == [
+        ("download", [2020, 2024], False),
+        ("build", [2022], False),
+        ("build", [2024], True),
+        ("download", [2020], True),
+    ]
 
 
 @pytest.mark.network

@@ -17,7 +17,7 @@ from eavs.fips import (
     normalize_fips_series,
     normalize_state_full,
 )
-from eavs.io import write_parquet_atomic
+from eavs.io import to_arrow_string, write_parquet_atomic
 from eavs.sentinels import ID_COLUMNS, clean_sentinels_and_summarize, extract_sentinel_ledger
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
@@ -42,13 +42,8 @@ def load_column_mapping(year: str, version: str) -> list:
         return []
     with config_file.open("r") as f:
         data = safe_load(f)
-    if isinstance(data, dict) and "columns" in data:
-        if data.get("version") == version:
-            return data.get("columns", [])
-    if isinstance(data, list):
-        for dataset in data:
-            if dataset.get("version") == version:
-                return dataset.get("columns", [])
+    if isinstance(data, dict) and "columns" in data and data.get("version") == version:
+        return data.get("columns", [])
     raise RuntimeError(
         f"Mapping file {config_file} exists but contains no entry for version '{version}'. "
         "Check that the YAML has a matching `version:` key."
@@ -134,10 +129,7 @@ def clean_timeseries(
     # Post-load type enforcement for string columns (Arrow compatibility fix).
     for raw_col in string_raw_names:
         if raw_col in df.columns:
-            try:
-                df[raw_col] = df[raw_col].astype(pd.ArrowDtype(pa.string()))
-            except Exception as e:
-                logger.warning(f"Arrow string cast failed for column '{raw_col}': {e}")
+            df[raw_col] = to_arrow_string(df[raw_col])
 
     # Load-time check: every column listed in the YAML must exist in the file.
     all_raw_names = [col["raw_name"] for col in metadata]

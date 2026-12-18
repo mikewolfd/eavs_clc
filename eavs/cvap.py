@@ -42,7 +42,6 @@ import csv
 import io
 import json
 from pathlib import Path
-from urllib import parse
 import zipfile
 
 import httpx
@@ -51,7 +50,12 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.config import EXTERNAL_DATA_DIR, RAW_DATA_DIR
-from eavs.download import build_http_client, download_verified_file
+from eavs.download import (
+    blocked_network_transport,
+    build_http_client,
+    download_verified_file,
+    url_filename,
+)
 from eavs.fips import STATE_FIPS_TO_ABBR
 from eavs.io import (
     apply_arrow_schema,
@@ -348,13 +352,15 @@ def download_state_cvap_sources(
     raw_dir: Path = STATE_CVAP_RAW_DIR,
     manifest_path: Path = CVAP_MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> dict[int, Path | list[tuple[str, Path, Path]]]:
     """Download zero-key Census 1-year ACS B29001 raw sources for requested election years."""
     manifest = load_cvap_manifest(manifest_path)
     root = Path(raw_dir)
     results: dict[int, Path | list[tuple[str, Path, Path]]] = {}
+    effective_transport = blocked_network_transport() if offline else transport
 
-    with build_http_client(transport=transport) as client:
+    with build_http_client(transport=effective_transport) as client:
         for election_year in election_years:
             ey = int(election_year)
             cvap_vintage, entry = _manifest_entry_for_election_year(manifest, ey)
@@ -364,7 +370,7 @@ def download_state_cvap_sources(
             if fmt == "table_based_sf":
                 url = str(entry["url"])
                 expected_sha = str(entry.get("sha256sum") or entry.get("sha256") or "")
-                filename = parse.urlparse(url).path.split("/")[-1]
+                filename = url_filename(url)
                 dest = vintage_dir / filename
                 results[ey] = download_verified_file(
                     url,
@@ -372,6 +378,7 @@ def download_state_cvap_sources(
                     expected_sha,
                     client=client,
                     label=f"ACS {cvap_vintage} 1-yr B29001",
+                    offline=offline,
                 )
             elif fmt == "legacy_seq_by_state":
                 base_url = str(entry["base_url"])
@@ -410,6 +417,7 @@ def download_state_cvap_sources(
                             pinned_sha,
                             client=client,
                             label=f"ACS {cvap_vintage} {state_abbr} {fname}",
+                            offline=offline,
                         )
                     state_pairs.append((state_fips, zip_dest, geo_dest))
                 results[ey] = state_pairs
@@ -426,6 +434,7 @@ def build_state_cvap(
     out_path: Path | None = STATE_CVAP_PARQUET_PATH,
     manifest_path: Path = CVAP_MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> pd.DataFrame:
     """Download, parse, validate, and optionally write ``state_cvap_1yr.parquet``."""
     manifest = load_cvap_manifest(manifest_path)
@@ -434,6 +443,7 @@ def build_state_cvap(
         raw_dir=raw_dir,
         manifest_path=manifest_path,
         transport=transport,
+        offline=offline,
     )
 
     frames: list[pd.DataFrame] = []
@@ -527,12 +537,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Download raw Census files only without writing the output Parquet.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw Census files offline (SHA-256) with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
     if args.download_only:
         download_state_cvap_sources(
             election_years=args.years,
             raw_dir=args.raw_dir,
             manifest_path=args.manifest,
+            offline=args.skip_downloads,
         )
         return
     build_state_cvap(
@@ -540,6 +556,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         raw_dir=args.raw_dir,
         out_path=args.out,
         manifest_path=args.manifest,
+        offline=args.skip_downloads,
     )
 
 

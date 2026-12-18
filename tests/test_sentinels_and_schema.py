@@ -631,3 +631,82 @@ def test_clean_timeseries_cli_help_and_args_delegate(
     out_p = tmp_path / "out.parquet"
     clean_timeseries_main(["--raw-path", str(raw_p), "--out-path", str(out_p)])
     assert calls == [(raw_p, out_p)]
+
+
+def test_sentinels_classify_dna_and_na_in_numeric_hint_and_handle_mixed_object_strings(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    df = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|CA|0600100000|ALAMEDA|1",
+                "2024|CA|0605300000|MONTEREY|1",
+                "2024|CA|0607500000|SAN FRANCISCO|1",
+                "2024|CA|0603700000|LOS ANGELES|1",
+                "2024|CA|0607300000|SAN DIEGO|1",
+            ],
+            "Year": pd.Series([2024] * 5, dtype=pd.ArrowDtype(pyarrow.int64())),
+            "State_Abbr": pd.Series(["CA"] * 5, dtype=pd.ArrowDtype(pyarrow.string())),
+            "FIPSCode": pd.Series(
+                ["0600100000", "0605300000", "0607500000", "0603700000", "0607300000"],
+                dtype=pd.ArrowDtype(pyarrow.string()),
+            ),
+            "Jurisdiction_Name": pd.Series(
+                ["ALAMEDA", "MONTEREY", "SAN FRANCISCO", "LOS ANGELES", "SAN DIEGO"],
+                dtype=pd.ArrowDtype(pyarrow.string()),
+            ),
+            # String-typed numeric column with uppercase/lowercase DNA and N/A tokens.
+            "reg_rej": pd.Series(
+                ["DNA", "dna", "N/A", " n/a ", "42"],
+                dtype=pd.ArrowDtype(pyarrow.string()),
+            ),
+            # Mixed-type object column (strings + negative int sentinel + None) must not crash.
+            "reg_com": pd.Series(["Reported", -88, None, "Reported", -99], dtype=object),
+        }
+    )
+
+    ledger = extract_sentinel_ledger(df, columns=["reg_rej"])
+    cleaned, missingness, anomalies = clean_sentinels_and_summarize(
+        df, numeric_hint_cols=["reg_rej"]
+    )
+
+    assert anomalies.empty
+    assert cleaned["reg_rej"].dtype == pd.ArrowDtype(pyarrow.int64())
+    assert cleaned["reg_rej"].iloc[:4].isna().all()
+    assert int(cleaned["reg_rej"].iloc[4]) == 42
+
+    reg_miss = missingness.query("variable == 'reg_rej'").iloc[0]
+    assert int(reg_miss["not_available"]) == 2
+    assert int(reg_miss["not_applicable"]) == 2
+    assert int(reg_miss["reported"]) == 1
+    assert int(reg_miss["blank"]) == 0
+
+    ledger_by_j = {
+        r.Jurisdiction_Name: int(r.sentinel_code) for r in ledger.itertuples(index=False)
+    }
+    assert ledger_by_j == {
+        "ALAMEDA": -99,
+        "MONTEREY": -99,
+        "SAN FRANCISCO": -88,
+        "LOS ANGELES": -88,
+    }
+
+    # Mixed-type object string column converted cleanly via to_arrow_string without ArrowTypeError.
+    assert cleaned["reg_com"].dtype == pd.ArrowDtype(pyarrow.string())
+    assert cleaned["reg_com"].iloc[0] == "Reported"
+    assert pd.isna(cleaned["reg_com"].iloc[1])
+    assert pd.isna(cleaned["reg_com"].iloc[2])
+    assert cleaned["reg_com"].iloc[3] == "Reported"
+    assert pd.isna(cleaned["reg_com"].iloc[4])
+
+    # Legacy list-format column mapping YAML is rejected cleanly (dead branch removed).
+    legacy_dir = tmp_path / "legacy_maps"
+    legacy_dir.mkdir()
+    (legacy_dir / "legacy.yaml").write_text(
+        "- version: '2.0'\n  columns:\n    - raw_name: Year\n      dtype: int64\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(clean_timeseries_mod, "COLUMN_METADATA_DIR", legacy_dir)
+    with pytest.raises(RuntimeError, match="contains no entry for version"):
+        load_column_mapping("legacy", "2.0")

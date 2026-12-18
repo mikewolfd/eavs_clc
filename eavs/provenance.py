@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 import json
@@ -9,6 +10,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from loguru import logger
 import pandas as pd
 import pyarrow.parquet as pq
 
@@ -151,23 +153,78 @@ def _resolve_git_status(repo_root: Path) -> tuple[str | None, bool | None]:
     return sha, dirty
 
 
-def _portable_rel_path(path: Path, root: Path) -> str:
+_CONNECTOR_RAW_SUBDIRS: frozenset[str] = frozenset({"medsl", "verified_voting", "census_context"})
+_CONNECTOR_EXTERNAL_SUBDIRS: frozenset[str] = frozenset({"medsl", "usda_ers", "verified_voting"})
+_CONNECTOR_EXTERNAL_FILES: frozenset[str] = frozenset(
+    {
+        "county_cvap_5yr.parquet",
+        "vra_sec203.parquet",
+        "openfema_disasters.parquet",
+    }
+)
+
+
+def _is_connector_rel_path(rel: Path) -> bool:
+    """Return True when `rel` (relative to `data_dir`) belongs to an opt-in connector."""
+    parts = rel.parts
+    if not parts:
+        return False
+    top = parts[0]
+    if top == "enriched":
+        return True
+    if top == "raw" and len(parts) >= 2 and parts[1] in _CONNECTOR_RAW_SUBDIRS:
+        return True
+    if top == "external" and len(parts) >= 2:
+        if parts[1] in _CONNECTOR_EXTERNAL_SUBDIRS:
+            return True
+        if len(parts) == 2 and parts[1] in _CONNECTOR_EXTERNAL_FILES:
+            return True
+    return False
+
+
+def _default_fallback_root(out_path: Path, data_dir: Path | None) -> Path:
+    """Choose a portable non-root fallback base directory for wheel / external data installs."""
+    if data_dir is not None:
+        resolved_data = Path(data_dir).resolve()
+        parent = resolved_data.parent
+        return parent if parent.parent != parent else resolved_data
+    resolved_out = Path(out_path).resolve()
+    grandparent = resolved_out.parent.parent
+    return grandparent if grandparent.parent != grandparent else resolved_out.parent
+
+
+def _portable_rel_path(
+    path: Path,
+    repo_root: Path,
+    *,
+    fallback_root: Path | None = None,
+) -> str:
+    resolved = Path(path).resolve()
     try:
-        return path.resolve().relative_to(root).as_posix()
+        return resolved.relative_to(Path(repo_root).resolve()).as_posix()
     except ValueError:
-        return str(path)
+        pass
+    if fallback_root is not None:
+        try:
+            return resolved.relative_to(Path(fallback_root).resolve()).as_posix()
+        except ValueError:
+            pass
+    return str(path)
 
 
 def collect_manifest_files(
     data_dir: Path = DATA_DIR,
     *,
     exclude_paths: Sequence[Path] = (),
+    include_connectors: bool = True,
 ) -> tuple[dict[str, Path], dict[str, Path]]:
-    """Discover all existing raw inputs and built data outputs under `data_dir`.
+    """Discover existing raw inputs and built data outputs under `data_dir`.
 
     Inputs include files under ``raw/`` and ``external/**/raw/``. Outputs include built files
     under ``cleaned/``, ``external/`` (excluding ``raw/`` subtrees), ``processed/`` (excluding
     ``build_manifest.json``), and ``enriched/``. Hidden files and ``*.tmp`` files are skipped.
+    When ``include_connectors=False``, opt-in connector inputs and outputs are excluded so a
+    core-only build never stamps its git SHA onto stale connector artifacts.
     """
     base = Path(data_dir).resolve()
     excluded = {Path(p).resolve() for p in exclude_paths}
@@ -184,6 +241,8 @@ def collect_manifest_files(
             rel = p.relative_to(base)
             if any(part.startswith(".") for part in rel.parts) or p.name.endswith(".tmp"):
                 continue
+            if not include_connectors and _is_connector_rel_path(rel):
+                continue
             if p.resolve() in excluded:
                 continue
             found.append(p)
@@ -197,7 +256,7 @@ def collect_manifest_files(
             rel = p.relative_to(base)
             if subdir_name == "processed" and rel.as_posix() == "processed/build_manifest.json":
                 continue
-            if subdir_name == "external" and "raw" in rel.parts[1:]:
+            if subdir_name == "external" and "raw" in rel.parts[1:-1]:
                 inputs[rel.as_posix()] = p
             else:
                 outputs[rel.as_posix()] = p
@@ -211,12 +270,17 @@ def write_build_manifest(
     outputs: Mapping[str, Path],
     out_path: Path = DEFAULT_MANIFEST_PATH,
     repo_root: Path | None = None,
+    data_dir: Path | None = None,
     generated_at: str | None = None,
     upstream_errata_path: Path | None = None,
     methodology_notes: Mapping[str, str] | None = None,
+    executed_steps: Sequence[str] | None = None,
+    with_connectors: bool | None = None,
 ) -> dict[str, object]:
     """Write deterministic atomic build_manifest.json with SHA-256, git status, and Parquet meta."""
     root = Path(repo_root).resolve() if repo_root is not None else PROJ_ROOT.resolve()
+    target_path = Path(out_path)
+    fallback_root = _default_fallback_root(target_path, data_dir)
 
     def _entry(name: str, raw_path: Path, *, include_shape: bool) -> dict[str, object]:
         path = Path(raw_path)
@@ -226,7 +290,7 @@ def write_build_manifest(
             )
         rec: dict[str, object] = {
             "name": name,
-            "path": _portable_rel_path(path, root),
+            "path": _portable_rel_path(path, root, fallback_root=fallback_root),
             "sha256": file_sha256(path),
             "size_bytes": path.stat().st_size,
         }
@@ -242,7 +306,7 @@ def write_build_manifest(
     errata_df = load_upstream_errata(errata_path)
     upstream_errata_summary: dict[str, object] = {
         "entry_count": int(len(errata_df)),
-        "path": _portable_rel_path(errata_path, root),
+        "path": _portable_rel_path(errata_path, root, fallback_root=fallback_root),
         "sha256": file_sha256(errata_path),
         "states": sorted(errata_df["state_abbr"].astype(str).unique().tolist()),
     }
@@ -273,9 +337,65 @@ def write_build_manifest(
         "schema_version": "1.0",
         "upstream_errata": upstream_errata_summary,
     }
+    if executed_steps is not None:
+        manifest["executed_steps"] = [str(step) for step in executed_steps]
+    if with_connectors is not None:
+        manifest["with_connectors"] = bool(with_connectors)
+
     write_text_atomic(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
-        Path(out_path),
+        target_path,
         encoding="utf-8",
     )
     return manifest
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Write deterministic build_manifest.json from existing EAVS data artifacts."
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=DATA_DIR,
+        help=f"Root data directory to hash (default: {DATA_DIR}).",
+    )
+    parser.add_argument(
+        "--out-path",
+        type=Path,
+        default=None,
+        help=(
+            "Output build_manifest.json path (default: <data-dir>/processed/build_manifest.json)."
+        ),
+    )
+    parser.add_argument(
+        "--core-only",
+        action="store_true",
+        help="Exclude opt-in connector inputs and outputs from the manifest.",
+    )
+    args = parser.parse_args(argv)
+    out_path = (
+        args.out_path
+        if args.out_path is not None
+        else Path(args.data_dir) / "processed" / "build_manifest.json"
+    )
+    include_connectors = not args.core_only
+    inputs, outputs = collect_manifest_files(
+        args.data_dir,
+        exclude_paths=(out_path,),
+        include_connectors=include_connectors,
+    )
+    write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=out_path,
+        data_dir=args.data_dir,
+        with_connectors=include_connectors,
+    )
+    logger.success(
+        f"Wrote build manifest: {out_path} ({len(inputs)} inputs, {len(outputs)} outputs)"
+    )
+
+
+if __name__ == "__main__":
+    main()

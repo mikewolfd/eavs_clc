@@ -198,6 +198,29 @@ def test_download_policy_survey_mock_transport_and_fail_closed(tmp_path: Path) -
     assert dest_cached == expected_dest
     assert seen_requests == []
 
+    # Offline mode verifies cached SHA-256 with zero HTTP and fails closed on missing/corrupt.
+    dest_offline = download_policy_survey(
+        raw_dir=raw_dir, manifest_path=manifest_path, offline=True
+    )
+    assert dest_offline == expected_dest
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        download_policy_survey(
+            raw_dir=tmp_path / "raw_missing_offline",
+            manifest_path=manifest_path,
+            offline=True,
+        )
+    corrupt_dir = tmp_path / "raw_corrupt_offline"
+    corrupt_dest = (
+        corrupt_dir / "policy_survey" / "2.0" / "Policy_Survey_Time_Series_2008_2024.xlsx"
+    )
+    corrupt_dest.parent.mkdir(parents=True)
+    corrupt_dest.write_bytes(b"corrupt")
+    with pytest.raises(ValueError, match="Existing file checksum mismatch"):
+        download_policy_survey(raw_dir=corrupt_dir, manifest_path=manifest_path, offline=True)
+
     # SHA-256 mismatch fails closed and cleans up temporary file.
     bad_raw = tmp_path / "raw_bad_hash"
     with pytest.raises(ValueError, match="Checksum mismatch"):
@@ -772,8 +795,8 @@ def test_policy_survey_cli_flags_delegate_correctly(
     calls: list[tuple[str, object]] = []
     fake_raw = tmp_path / "fake.xlsx"
 
-    def fake_download() -> Path:
-        calls.append(("download", None))
+    def fake_download(*, offline: bool = False) -> Path:
+        calls.append(("download", offline))
         return fake_raw
 
     def fake_clean(raw_path: Path | None = None, out_path: Path | None = None) -> pd.DataFrame:
@@ -787,19 +810,47 @@ def test_policy_survey_cli_flags_delegate_correctly(
     policy_survey_main(["--clean-only", "--raw-path", str(fake_raw), "--out-path", str(tmp_path)])
     policy_survey_main(["--raw-path", str(fake_raw), "--out-path", str(tmp_path / "local.parquet")])
     policy_survey_main(["--out-path", str(tmp_path / "out.parquet")])
+    policy_survey_main(["--skip-downloads", "--out-path", str(tmp_path / "offline.parquet")])
+    policy_survey_main(["--skip-downloads", "--download-only"])
 
     assert calls == [
-        ("download", None),
+        ("download", False),
         ("clean", (fake_raw, tmp_path)),
         ("clean", (fake_raw, tmp_path / "local.parquet")),
-        ("download", None),
+        ("download", False),
         ("clean", (fake_raw, tmp_path / "out.parquet")),
+        ("download", True),
+        ("clean", (fake_raw, tmp_path / "offline.parquet")),
+        ("download", True),
     ]
 
     with pytest.raises(SystemExit):
         policy_survey_main(["--download-only", "--clean-only"])
     with pytest.raises(SystemExit):
         policy_survey_main(["--download-only", "--raw-path", str(fake_raw)])
+    with pytest.raises(SystemExit):
+        policy_survey_main(["--skip-downloads", "--clean-only"])
+
+
+def test_policy_survey_clean_sentinels_handles_mixed_object_columns() -> None:
+    base = _base_policy_row(Year=2024, STATE="CO", STATE_FULL="COLORADO")
+    row1 = {**base, "State_Abbr": "CO", "State_Full": "COLORADO"}
+    row2 = {**base, "Year": 2022, "State_Abbr": "NV", "State_Full": "NEVADA"}
+    df = pd.DataFrame([row1, row2])
+    df["cure_deadline"] = pd.Series(["11/13/2024", -77], dtype=object)
+    df["dropbox_quant"] = pd.Series([4, "VALID SKIP"], dtype=object)
+
+    cleaned, ledger = policy_survey_mod._clean_policy_sentinels(df)
+    assert cleaned["cure_deadline"].dtype == pd.ArrowDtype(pa.string())
+    assert cleaned["cure_deadline"].iloc[0] == "11/13/2024"
+    assert pd.isna(cleaned["cure_deadline"].iloc[1])
+    assert cleaned["dropbox_quant"].dtype == pd.ArrowDtype(pa.int64())
+    assert int(cleaned["dropbox_quant"].iloc[0]) == 4
+    assert pd.isna(cleaned["dropbox_quant"].iloc[1])
+    assert set(zip(ledger["State_Abbr"].tolist(), ledger["variable"].tolist(), strict=True)) >= {
+        ("NV", "cure_deadline"),
+        ("NV", "dropbox_quant"),
+    }
 
 
 @pytest.mark.network

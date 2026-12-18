@@ -191,6 +191,47 @@ def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
     return pd.Series(parsed, index=series.index, dtype=dtype)
 
 
+def to_arrow_string(series: pd.Series) -> pd.Series:
+    """Safely cast any Series (including mixed-type object Series) to nullable Arrow string."""
+    target_dtype = pd.ArrowDtype(pa.string())
+    if series.dtype == target_dtype:
+        return series
+    return series.astype("string").astype(target_dtype)
+
+
+def normalize_year_state_keys(
+    df: pd.DataFrame,
+    *,
+    context: str = "DataFrame",
+    require_unique: bool = True,
+) -> pd.DataFrame:
+    """Validate non-null `(Year, State_Abbr)` keys, normalize types/case, and check uniqueness."""
+    out = df.copy()
+    for col in ("Year", "State_Abbr"):
+        if col not in out.columns:
+            raise ValueError(f"{context} missing required join key column {col!r}.")
+        if out[col].isna().any():
+            raise ValueError(f"{context} contains null {col} values.")
+    if pd.api.types.is_bool_dtype(out["Year"].dtype) or (
+        out["Year"].dtype == object
+        and any(isinstance(v, (bool, np.bool_)) for v in out["Year"].tolist())
+    ):
+        raise ValueError(f"{context} contains boolean Year values.")
+    year_num = pd.to_numeric(out["Year"], errors="raise")
+    if not is_exact_int_array(year_num):
+        raise ValueError(f"{context} contains non-integer Year values.")
+    out["Year"] = year_num.astype("Int64").astype(pd.ArrowDtype(pa.int64()))
+    out["State_Abbr"] = to_arrow_string(out["State_Abbr"]).str.strip().str.upper()
+    if (out["State_Abbr"] == "").fillna(True).any():
+        raise ValueError(f"{context} contains blank State_Abbr values.")
+    if require_unique:
+        dup_mask = out.duplicated(subset=["Year", "State_Abbr"], keep=False)
+        if dup_mask.any():
+            dups = out.loc[dup_mask, ["Year", "State_Abbr"]].drop_duplicates().to_dict("records")
+            raise ValueError(f"{context} contains duplicate (Year, State_Abbr) key(s): {dups}")
+    return out
+
+
 def apply_arrow_schema(
     df: pd.DataFrame,
     schema: pa.Schema | Sequence[tuple[str, pa.DataType]],
@@ -223,7 +264,9 @@ def apply_arrow_schema(
             out[col] = pd.to_numeric(out[col], errors="coerce").astype("Float64").astype(dtype)
         elif pa.types.is_boolean(pa_type):
             out[col] = out[col].astype("boolean").astype(dtype)
-        elif pa.types.is_string(pa_type) or pa.types.is_large_string(pa_type):
+        elif pa.types.is_string(pa_type):
+            out[col] = to_arrow_string(out[col])
+        elif pa.types.is_large_string(pa_type):
             out[col] = out[col].astype("string").astype(dtype)
         else:
             out[col] = out[col].astype(dtype)

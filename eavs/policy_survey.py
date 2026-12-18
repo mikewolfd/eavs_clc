@@ -28,7 +28,6 @@ from datetime import date
 import json
 from pathlib import Path
 import re
-from urllib import parse
 
 import httpx
 from loguru import logger
@@ -37,10 +36,21 @@ import pandas as pd
 import pyarrow as pa
 
 from eavs.config import CLEANED_DATA_DIR, RAW_DATA_DIR
-from eavs.download import build_http_client, download_verified_file
+from eavs.download import (
+    blocked_network_transport,
+    build_http_client,
+    download_verified_file,
+    url_filename,
+)
 from eavs.fips import EAVS_STATE_ABBRS as EAVS_STATE_ABBRS
 from eavs.fips import normalize_state_full
-from eavs.io import apply_arrow_schema, is_exact_int_array, write_parquet_atomic
+from eavs.io import (
+    apply_arrow_schema,
+    is_exact_int_array,
+    normalize_year_state_keys,
+    to_arrow_string,
+    write_parquet_atomic,
+)
 from eavs.io import federal_general_election_day as federal_general_election_day
 
 POLICY_MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "policy_survey_manifest.json"
@@ -186,25 +196,6 @@ def _arrow_select(
     return pd.Series(arr, index=index, dtype=pd.ArrowDtype(pa_type))
 
 
-def _normalize_year_state_keys(df: pd.DataFrame, *, label: str) -> pd.DataFrame:
-    """Validate non-null `(Year, State_Abbr)` keys, normalize case/types, reject duplicates."""
-    out = df.copy()
-    for col in ("Year", "State_Abbr"):
-        if col not in out.columns:
-            raise ValueError(f"{label} missing required join key column {col!r}.")
-        if out[col].isna().any():
-            raise ValueError(f"{label} contains null {col} values.")
-    out["Year"] = pd.to_numeric(out["Year"], errors="raise").astype(pd.ArrowDtype(pa.int64()))
-    out["State_Abbr"] = out["State_Abbr"].astype(pd.ArrowDtype(pa.string())).str.strip().str.upper()
-    if (out["State_Abbr"] == "").fillna(True).any():
-        raise ValueError(f"{label} contains blank State_Abbr values.")
-    dup_mask = out.duplicated(subset=["Year", "State_Abbr"], keep=False)
-    if dup_mask.any():
-        dups = out.loc[dup_mask, ["Year", "State_Abbr"]].drop_duplicates().to_dict("records")
-        raise ValueError(f"{label} contains duplicate (Year, State_Abbr) key(s): {dups}")
-    return out
-
-
 def load_policy_survey_manifest(manifest_path: Path = POLICY_MANIFEST_PATH) -> dict[str, object]:
     """Load and validate the EAC Policy Survey JSON manifest."""
     data = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
@@ -215,9 +206,7 @@ def load_policy_survey_manifest(manifest_path: Path = POLICY_MANIFEST_PATH) -> d
 
 
 def _raw_path_from_manifest(manifest: dict[str, object], raw_dir: Path) -> Path:
-    filename = parse.urlparse(str(manifest["url"])).path.split("/")[-1]
-    if not filename:
-        raise ValueError(f"Unable to derive filename from manifest URL {manifest['url']!r}.")
+    filename = url_filename(str(manifest["url"]))
     return Path(raw_dir) / "policy_survey" / str(manifest["version"]) / filename
 
 
@@ -370,13 +359,15 @@ def download_policy_survey(
     raw_dir: Path = RAW_DATA_DIR,
     manifest_path: Path = POLICY_MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> Path:
     """Download and SHA-256-verify the EAC Policy Survey workbook via `eavs.download`."""
     m = load_policy_survey_manifest(manifest_path)
     dest = _raw_path_from_manifest(m, raw_dir)
     url, sha, label = str(m["url"]), str(m["sha256sum"]), f"EAC Policy Survey v{m['version']}"
-    with build_http_client(transport=transport) as client:
-        return download_verified_file(url, dest, sha, client=client, label=label)
+    effective_transport = blocked_network_transport() if offline else transport
+    with build_http_client(transport=effective_transport) as client:
+        return download_verified_file(url, dest, sha, client=client, label=label, offline=offline)
 
 
 def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -391,7 +382,7 @@ def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
         if pd.api.types.is_numeric_dtype(series.dtype) and not pd.api.types.is_bool_dtype(series):
             num_series = pd.to_numeric(series, errors="coerce")
         else:
-            s_text = series.astype(pd.ArrowDtype(pa.string())).str.strip()
+            s_text = to_arrow_string(series).str.strip()
             num_series = pd.to_numeric(
                 s_text.str.upper().replace(_TEXT_TO_STR_CODE), errors="coerce"
             )
@@ -419,7 +410,7 @@ def _clean_policy_sentinels(df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFram
         raise ValueError(f"Unexpected non-sentinel negative value(s): {unexpected_negatives}")
 
     for col in POLICY_STRING_COLUMNS:
-        s_clean = cleaned[col].astype(pd.ArrowDtype(pa.string())).str.strip()
+        s_clean = to_arrow_string(cleaned[col]).str.strip()
         codes = s_clean.str.upper().map(_ALL_STR_SENTINELS)
         for idx in np.flatnonzero(codes.notna().to_numpy()):
             code = int(codes.iloc[idx])
@@ -494,7 +485,7 @@ def join_policy_and_eric(
     eric_cycle_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Left-join audited cycle-level ERIC membership onto Policy Survey on `(Year, State_Abbr)`."""
-    base = _normalize_year_state_keys(policy_df, label="policy_df").drop(
+    base = normalize_year_state_keys(policy_df, context="policy_df").drop(
         columns=[c for c in ERIC_DERIVED_COLUMNS if c in policy_df.columns], errors="ignore"
     )
     if eric_cycle_df is None:
@@ -502,7 +493,7 @@ def join_policy_and_eric(
             years=base["Year"].unique().tolist(), states=base["State_Abbr"].unique().tolist()
         )
     else:
-        eric_norm = _normalize_year_state_keys(eric_cycle_df, label="eric_cycle_df")
+        eric_norm = normalize_year_state_keys(eric_cycle_df, context="eric_cycle_df")
         cols = ["Year", "State_Abbr", *[c for c in ERIC_DERIVED_COLUMNS if c in eric_norm.columns]]
         eric_right = eric_norm[cols]
 
@@ -546,8 +537,8 @@ def clean_policy_survey(
     df = raw_df[list(required_raw)].rename(
         columns={"STATE": "State_Abbr", "STATE_FULL": "State_Full"}
     )
-    df = _normalize_year_state_keys(df, label="Policy Survey")
-    df["State_Full"] = df["State_Full"].astype(pd.ArrowDtype(pa.string())).str.strip()
+    df = normalize_year_state_keys(df, context="Policy Survey")
+    df["State_Full"] = to_arrow_string(df["State_Full"]).str.strip()
     df = normalize_state_full(df)
 
     df, sentinel_ledger = _clean_policy_sentinels(df)
@@ -580,6 +571,11 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description="Download/clean EAC Policy Survey v2.0 + ERIC.")
     parser.add_argument("--download-only", action="store_true", help="Download and verify only.")
     parser.add_argument("--clean-only", action="store_true", help="Clean existing file only.")
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw workbook SHA-256 offline (zero HTTP) before cleaning.",
+    )
     parser.add_argument("--raw-path", type=Path, default=None, help="Local raw .xlsx/.csv path.")
     parser.add_argument("--out-path", type=Path, default=POLICY_PARQUET_PATH, help="Output path.")
     args = parser.parse_args(argv)
@@ -587,10 +583,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         parser.error("--download-only and --clean-only are mutually exclusive.")
     if args.download_only and args.raw_path is not None:
         parser.error("--download-only cannot be combined with --raw-path.")
+    if args.skip_downloads and args.clean_only:
+        parser.error("--skip-downloads and --clean-only are mutually exclusive.")
 
     raw_file = args.raw_path
     if not args.clean_only and raw_file is None:
-        raw_file = download_policy_survey()
+        raw_file = download_policy_survey(offline=args.skip_downloads)
     if not args.download_only:
         df = clean_policy_survey(raw_path=raw_file, out_path=args.out_path)
         logger.success(f"Policy Survey complete: {len(df)} rows × {len(df.columns)} cols.")

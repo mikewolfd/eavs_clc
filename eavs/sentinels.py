@@ -9,15 +9,17 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 
-from eavs.io import apply_arrow_schema, is_exact_int_array
+from eavs.io import apply_arrow_schema, is_exact_int_array, to_arrow_string
 
 KNOWN_NEGATIVE_SENTINELS: frozenset[int] = frozenset({-66, -77, -88, -99, -99999})
 TEXT_TO_SENTINEL_CODE: dict[str, int] = {
     "DATA NOT AVAILABLE": -99,
+    "DNA": -99,
     "DNA (DATA NOT AVAILABLE)": -99,
     "DNA - DATA NOT AVAILABLE": -99,
     "NOT AVAILABLE": -99,
     "DOES NOT APPLY": -88,
+    "N/A": -88,
     "N/A (NOT APPLICABLE)": -88,
     "NOT APPLICABLE": -88,
     "VALID SKIP": -77,
@@ -159,7 +161,7 @@ def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
     if pd.api.types.is_numeric_dtype(series.dtype):
         return pd.to_numeric(series, errors="coerce")
     upper = series.astype("string").str.strip().str.upper()
-    mapped = upper.replace({k: str(v) for k, v in TEXT_TO_SENTINEL_CODE.items()})
+    mapped = upper.replace({k.strip().upper(): str(v) for k, v in TEXT_TO_SENTINEL_CODE.items()})
     return pd.to_numeric(mapped, errors="coerce")
 
 
@@ -334,7 +336,7 @@ def clean_sentinels_and_summarize(
                 cleaned[col] = valid.astype("Float64").astype(pd.ArrowDtype(pa.float64()))
 
     for col in string_cols:
-        s = cleaned[col].astype(pd.ArrowDtype(pa.string()))
+        s = to_arrow_string(cleaned[col])
         # Use Python matching on unique non-null values to avoid Arrow regex quirks and stay fast.
         non_null = s.dropna()
         if not non_null.empty:

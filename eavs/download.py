@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from hashlib import sha256
 import json
 import os
@@ -22,6 +22,26 @@ DEFAULT_TIMEOUT = 60.0
 LATEST_TIMESERIES_VERSION = "2.0"
 
 
+def url_filename(url: str) -> str:
+    """Extract a safe single-segment filename from `url`'s path, failing closed if invalid."""
+    path = parse.urlparse(str(url).strip()).path
+    filename = path.rsplit("/", 1)[-1]
+    if not filename or not filename.strip() or filename in {".", ".."} or "\\" in filename:
+        raise ValueError(f"Unable to derive filename from URL {url!r}.")
+    return filename
+
+
+def _blocked_network_handler(request: httpx.Request) -> httpx.Response:
+    raise RuntimeError(
+        f"Offline mode (--skip-downloads) blocked unexpected HTTP request to {request.url}"
+    )
+
+
+def blocked_network_transport() -> httpx.MockTransport:
+    """Return an httpx transport that fails closed if any HTTP request is attempted."""
+    return httpx.MockTransport(_blocked_network_handler)
+
+
 def build_http_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
     """Create a hardened HTTP client with explicit User-Agent, redirects, and timeout."""
     return httpx.Client(
@@ -32,41 +52,27 @@ def build_http_client(transport: httpx.BaseTransport | None = None) -> httpx.Cli
     )
 
 
-def download_verified_file(
+def stream_to_file_atomic(
     url: str,
     dest: Path,
-    expected_sha256: str,
     *,
     client: httpx.Client,
     label: str = "",
-) -> Path:
-    """Download `url` to `dest` via a `.tmp` file, verifying SHA-256 fail-closed."""
-    expected = expected_sha256.strip() if isinstance(expected_sha256, str) else ""
-    if not expected:
-        raise ValueError(f"Missing expected_sha256 for {dest}.")
-
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        logger.info(f"{dest} already exists, verifying checksum.")
-        actual = file_sha256(dest)
-        if actual.lower() != expected.lower():
-            raise ValueError(
-                f"Existing file checksum mismatch for {dest}: "
-                f"expected {expected}, got {actual}; "
-                "delete the file and re-run to re-download."
-            )
-        return dest
-
+    validator: Callable[[Path, str], None] | None = None,
+) -> tuple[Path, str]:
+    """Stream HTTP GET to a sibling temp file, hash + validate, then `os.replace` atomically."""
+    target = Path(dest)
+    target.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     context = f" ({label})" if label else ""
-    logger.info(f"Downloading {url}{context} to {dest}.")
+    logger.info(f"Downloading {url}{context} to {target}.")
     try:
         hasher = sha256()
         with client.stream("GET", url) as resp:
             resp.raise_for_status()
             with tempfile.NamedTemporaryFile(
-                dir=dest.parent,
-                prefix=f".{dest.name}.",
+                dir=target.parent,
+                prefix=f".{target.name}.",
                 suffix=".tmp",
                 delete=False,
             ) as tmp_file:
@@ -74,16 +80,66 @@ def download_verified_file(
                 for chunk in resp.iter_bytes():
                     tmp_file.write(chunk)
                     hasher.update(chunk)
-        actual = hasher.hexdigest()
-        if actual.lower() != expected.lower():
-            raise ValueError(f"Checksum mismatch for {dest}: expected {expected}, got {actual}.")
         assert tmp_path is not None
-        os.replace(tmp_path, dest)
+        actual_sha256 = hasher.hexdigest()
+        if validator is not None:
+            validator(tmp_path, actual_sha256)
+        os.replace(tmp_path, target)
+        tmp_path = None
     except BaseException:
         if tmp_path is not None:
             tmp_path.unlink(missing_ok=True)
         raise
-    return dest
+    return target, actual_sha256
+
+
+def download_verified_file(
+    url: str,
+    dest: Path,
+    expected_sha256: str,
+    *,
+    client: httpx.Client | None = None,
+    label: str = "",
+    offline: bool = False,
+) -> Path:
+    """Download `url` to `dest` via a `.tmp` file (or verify offline), checking SHA-256."""
+    expected = expected_sha256.strip() if isinstance(expected_sha256, str) else ""
+    if not expected:
+        raise ValueError(f"Missing expected_sha256 for {dest}.")
+
+    target = Path(dest)
+    if target.exists():
+        logger.info(f"{target} already exists, verifying checksum.")
+        actual = file_sha256(target)
+        if actual.lower() != expected.lower():
+            raise ValueError(
+                f"Existing file checksum mismatch for {target}: "
+                f"expected {expected}, got {actual}; "
+                "delete the file and re-run to re-download."
+            )
+        return target
+
+    if offline:
+        context = f" ({label})" if label else ""
+        raise FileNotFoundError(
+            f"Offline mode (--skip-downloads): missing cached raw file {target}{context}."
+        )
+
+    if client is None:
+        raise ValueError("HTTP client is required when offline=False.")
+
+    def _verify_sha256(_tmp_path: Path, actual: str) -> None:
+        if actual.lower() != expected.lower():
+            raise ValueError(f"Checksum mismatch for {target}: expected {expected}, got {actual}.")
+
+    verified_path, _ = stream_to_file_atomic(
+        url,
+        target,
+        client=client,
+        label=label,
+        validator=_verify_sha256,
+    )
+    return verified_path
 
 
 def load_manifest(manifest_path: Path = MANIFEST_PATH) -> pd.DataFrame:
@@ -118,6 +174,7 @@ def download_data(
     raw_data_dir: Path | None = None,
     manifest_path: Path = MANIFEST_PATH,
     transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
 ) -> list[Path]:
     target_root = Path(raw_data_dir) if raw_data_dir is not None else RAW_DATA_DIR
     df = select_manifest_entries(
@@ -126,10 +183,11 @@ def download_data(
         version=version,
     )
     downloaded: list[Path] = []
-    with build_http_client(transport=transport) as client:
+    effective_transport = blocked_network_transport() if offline else transport
+    with build_http_client(transport=effective_transport) as client:
         for row in df.itertuples():
             url = str(row.url)
-            filename = parse.urlparse(url).path.split("/")[-1]
+            filename = url_filename(url)
             dest = target_root / str(row.year) / str(row.version) / filename
             manifest_sha = getattr(row, "sha256sum", None)
             if not manifest_sha or pd.isna(manifest_sha):
@@ -141,9 +199,13 @@ def download_data(
                     str(manifest_sha),
                     client=client,
                     label=f"EAVS {row.year} v{row.version}",
+                    offline=offline,
                 )
             )
-    logger.success(f"Data download complete ({len(downloaded)} file(s)).")
+    logger.success(
+        f"{'Offline verification' if offline else 'Data download'} complete "
+        f"({len(downloaded)} file(s))."
+    )
     return downloaded
 
 
@@ -159,8 +221,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=LATEST_TIMESERIES_VERSION,
         help=f'Manifest dataset version to download (default: "{LATEST_TIMESERIES_VERSION}").',
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Verify cached raw file SHA-256 offline with zero HTTP requests.",
+    )
     args = parser.parse_args(argv)
-    download_data(dataset=args.dataset, version=args.version)
+    download_data(dataset=args.dataset, version=args.version, offline=args.skip_downloads)
 
 
 if __name__ == "__main__":

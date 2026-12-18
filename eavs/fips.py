@@ -11,6 +11,8 @@ import re
 import pandas as pd
 import pyarrow as pa
 
+from eavs.io import to_arrow_string
+
 # Canonical 56 EAVS jurisdictions (50 states + DC + PR + AS/GU/MP/VI).
 STATE_FIPS_TO_ABBR: dict[str, str] = {
     "01": "AL",
@@ -544,7 +546,7 @@ def normalize_state_full(df: pd.DataFrame) -> pd.DataFrame:
     """Standardize State_Full spellings and assert one name per State_Abbr."""
     if "State_Full" not in df.columns:
         return df
-    df["State_Full"] = df["State_Full"].replace(STATE_FULL_FIXES).astype(pd.ArrowDtype(pa.string()))
+    df["State_Full"] = to_arrow_string(df["State_Full"]).replace(STATE_FULL_FIXES)
     if "State_Abbr" in df.columns:
         bad = df.groupby("State_Abbr", dropna=True)["State_Full"].nunique()
         bad = bad[bad > 1]

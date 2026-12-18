@@ -16,8 +16,11 @@ import pytest
 from eavs.config import resolve_data_dir
 from eavs.download import (
     DEFAULT_USER_AGENT,
+    blocked_network_transport,
     build_http_client,
     download_verified_file,
+    stream_to_file_atomic,
+    url_filename,
 )
 from eavs.download import (
     download_data as download_eavs_data,
@@ -299,24 +302,120 @@ def test_usda_ers_download_strips_query_string_and_fails_closed(tmp_path: Path) 
 
 
 def test_eavs_download_cli_flags_delegate_correctly(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[str, str | None]] = []
+    calls: list[tuple[str, str | None, bool]] = []
 
-    def fake_download(dataset: str = "timeseries", *, version: str | None = "2.0") -> list[Path]:
-        calls.append((dataset, version))
+    def fake_download(
+        dataset: str = "timeseries",
+        *,
+        version: str | None = "2.0",
+        offline: bool = False,
+    ) -> list[Path]:
+        calls.append((dataset, version, offline))
         return []
 
     monkeypatch.setattr("eavs.download.download_data", fake_download)
     eavs_download_main([])
     eavs_download_main(["--dataset", "timeseries"])
     eavs_download_main(["--dataset", "timeseries", "--version", "3.0"])
+    eavs_download_main(["--skip-downloads"])
 
     assert calls == [
-        ("timeseries", "2.0"),
-        ("timeseries", "2.0"),
-        ("timeseries", "3.0"),
+        ("timeseries", "2.0", False),
+        ("timeseries", "2.0", False),
+        ("timeseries", "3.0", False),
+        ("timeseries", "2.0", True),
     ]
     with pytest.raises(SystemExit):
         eavs_download_main(["--all"])
+
+
+def test_url_filename_blocked_transport_stream_atomic_and_offline_mode(tmp_path: Path) -> None:
+    assert url_filename("https://example.test/eavs/ts_v2.xlsx?v=123") == "ts_v2.xlsx"
+    assert url_filename("  https://example.test/path/file.csv  ") == "file.csv"
+    for bad_url in (
+        "https://example.test/eac/",
+        "https://example.test/",
+        "https://example.test",
+        "https://example.test/a/.",
+        "https://example.test/a/..",
+        "https://example.test/   ",
+        "",
+    ):
+        with pytest.raises(ValueError, match="Unable to derive filename"):
+            url_filename(bad_url)
+
+    # blocked_network_transport fails closed on any HTTP attempt.
+    with build_http_client(transport=blocked_network_transport()) as blocked_client:
+        with pytest.raises(
+            RuntimeError,
+            match=r"Offline mode \(--skip-downloads\) blocked unexpected HTTP request",
+        ):
+            blocked_client.get("https://example.test/blocked.xlsx")
+
+    # stream_to_file_atomic runs validator BEFORE os.replace and cleans up tmp on validator error.
+    body = b"atomic-stream-payload"
+    seen_validator: list[tuple[Path, str, bool]] = []
+
+    def ok_validator(tmp_file: Path, actual_sha: str) -> None:
+        seen_validator.append((tmp_file, actual_sha, dest_ok.exists()))
+        assert tmp_file.is_file()
+        assert tmp_file.name.endswith(".tmp")
+
+    dest_ok = tmp_path / "stream" / "ok.bin"
+    with build_http_client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        out_path, digest = stream_to_file_atomic(
+            "https://example.test/ok.bin",
+            dest_ok,
+            client=client,
+            label="unit-ok",
+            validator=ok_validator,
+        )
+    assert out_path == dest_ok
+    assert digest == _sha256(body)
+    assert dest_ok.read_bytes() == body
+    assert len(seen_validator) == 1 and seen_validator[0][2] is False
+    assert not list(dest_ok.parent.glob("*.tmp"))
+
+    dest_fail = tmp_path / "stream" / "fail.bin"
+
+    def bad_validator(_tmp_file: Path, _actual_sha: str) -> None:
+        raise ValueError("rejected before replace")
+
+    with build_http_client(
+        transport=httpx.MockTransport(lambda _: httpx.Response(200, content=body))
+    ) as client:
+        with pytest.raises(ValueError, match="rejected before replace"):
+            stream_to_file_atomic(
+                "https://example.test/fail.bin",
+                dest_fail,
+                client=client,
+                label="unit-fail",
+                validator=bad_validator,
+            )
+    assert not dest_fail.exists()
+    assert not list(dest_fail.parent.glob("*.tmp"))
+
+    # Offline mode verifies cached SHA-256 with zero HTTP and fails closed on missing/corrupt.
+    manifest = _write_eavs_manifest(tmp_path / "manifest.jsonl", {"/eavs/ts_v2.xlsx": body})
+    offline_raw = tmp_path / "offline_raw"
+    with pytest.raises(
+        FileNotFoundError,
+        match=r"Offline mode \(--skip-downloads\): missing cached raw file",
+    ):
+        download_eavs_data(raw_data_dir=offline_raw, manifest_path=manifest, offline=True)
+    assert not offline_raw.exists()
+
+    cached = offline_raw / "timeseries" / "2.0" / "ts_v2.xlsx"
+    cached.parent.mkdir(parents=True)
+    cached.write_bytes(body)
+    verified = download_eavs_data(raw_data_dir=offline_raw, manifest_path=manifest, offline=True)
+    assert verified == [cached]
+
+    cached.write_bytes(b"corrupted")
+    with pytest.raises(ValueError, match="Existing file checksum mismatch"):
+        download_eavs_data(raw_data_dir=offline_raw, manifest_path=manifest, offline=True)
 
 
 def test_config_resolve_data_dir_and_write_text_atomic(

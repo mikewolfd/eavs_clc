@@ -18,10 +18,14 @@ import yaml
 from eavs.provenance import (
     UPSTREAM_ERRATA_COLUMNS,
     UPSTREAM_ERRATA_PATH,
+    _portable_rel_path,
     _resolve_git_status,
     collect_manifest_files,
     load_upstream_errata,
     write_build_manifest,
+)
+from eavs.provenance import (
+    main as provenance_main,
 )
 from usda_ers.clean import PROCESSING_FNS
 
@@ -349,3 +353,125 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
             out_path=tmp_path / "fail.json",
             repo_root=tmp_path,
         )
+
+
+def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_path: Path) -> None:
+    data_dir = tmp_path / "workspace" / "data"
+    # Core inputs & outputs
+    core_raw_ts = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
+    core_raw_cvap = data_dir / "raw" / "census_cvap" / "2023" / "acs.dat"
+    core_raw_ps = data_dir / "raw" / "policy_survey" / "2.0" / "policy.xlsx"
+    core_cleaned = data_dir / "cleaned" / "timeseries.parquet"
+    core_cvap_out = data_dir / "external" / "state_cvap_1yr.parquet"
+    core_proc = data_dir / "processed" / "eavs_agg_state.parquet"
+    # File literally named "raw" under external/ must be an output (rel.parts[1:-1], not [1:]).
+    literal_raw_file = data_dir / "external" / "custom" / "raw"
+
+    # Connector inputs & outputs (excluded when include_connectors=False)
+    conn_files = [
+        data_dir / "raw" / "medsl" / "2024.tab",
+        data_dir / "raw" / "verified_voting" / "2024" / "verifier_2024.zip",
+        data_dir / "raw" / "census_context" / "openfema_2024_90d.json",
+        data_dir / "external" / "usda_ers" / "raw" / "RUCC" / "2023.xlsx",
+        data_dir / "external" / "usda_ers" / "processed" / "rucc.parquet",
+        data_dir / "external" / "medsl" / "presidential_2024.parquet",
+        data_dir / "external" / "verified_voting" / "verifier_2024.parquet",
+        data_dir / "external" / "county_cvap_5yr.parquet",
+        data_dir / "external" / "vra_sec203.parquet",
+        data_dir / "external" / "openfema_disasters.parquet",
+        data_dir / "enriched" / "enr_eavs.parquet",
+        data_dir / "enriched" / "census_context" / "cvap_5yr_county_2024.parquet",
+    ]
+    for p in (core_raw_ts, core_raw_cvap, core_raw_ps, literal_raw_file, *conn_files):
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.suffix == ".parquet":
+            pd.DataFrame({"a": [1]}).to_parquet(p, index=False)
+        else:
+            p.write_bytes(b"fixture")
+    for pq_path in (core_cleaned, core_cvap_out, core_proc):
+        pq_path.parent.mkdir(parents=True, exist_ok=True)
+        pd.DataFrame({"a": [1, 2]}).to_parquet(pq_path, index=False)
+
+    # Full collection includes connectors AND classifies literal "raw" file as output.
+    all_inputs, all_outputs = collect_manifest_files(data_dir, include_connectors=True)
+    assert "external/custom/raw" in all_outputs
+    assert "external/custom/raw" not in all_inputs
+    assert "external/usda_ers/raw/RUCC/2023.xlsx" in all_inputs
+    assert "raw/medsl/2024.tab" in all_inputs
+    assert "enriched/enr_eavs.parquet" in all_outputs
+    assert "external/county_cvap_5yr.parquet" in all_outputs
+
+    # Core-only collection excludes all connector inputs and outputs.
+    core_inputs, core_outputs = collect_manifest_files(data_dir, include_connectors=False)
+    assert set(core_inputs) == {
+        "raw/timeseries/2.0/EAVS.xlsx",
+        "raw/census_cvap/2023/acs.dat",
+        "raw/policy_survey/2.0/policy.xlsx",
+    }
+    assert set(core_outputs) == {
+        "cleaned/timeseries.parquet",
+        "external/state_cvap_1yr.parquet",
+        "external/custom/raw",
+        "processed/eavs_agg_state.parquet",
+    }
+
+    # Wheel-safe fallback_root produces portable relative paths when data_dir != repo_root.
+    site_packages = tmp_path / "venv" / "site-packages"
+    site_packages.mkdir(parents=True)
+    assert _portable_rel_path(core_cleaned, site_packages, fallback_root=data_dir.parent) == (
+        "data/cleaned/timeseries.parquet"
+    )
+    out_manifest = data_dir / "processed" / "build_manifest.json"
+    wheel_manifest = write_build_manifest(
+        inputs=core_inputs,
+        outputs=core_outputs,
+        out_path=out_manifest,
+        repo_root=site_packages,
+        data_dir=data_dir,
+        generated_at="2026-12-18T00:00:00+00:00",
+        executed_steps=["clean_timeseries", "build_manifest"],
+        with_connectors=False,
+    )
+    assert wheel_manifest["executed_steps"] == ["clean_timeseries", "build_manifest"]
+    assert wheel_manifest["with_connectors"] is False
+    for entry in (*wheel_manifest["inputs"], *wheel_manifest["outputs"]):
+        rel_str = str(entry["path"])
+        assert rel_str.startswith("data/")
+        assert not rel_str.startswith("/")
+
+    # Without explicit data_dir, fallback_root derives from out_path.parent.parent (portable!).
+    no_datadir_manifest = write_build_manifest(
+        inputs=core_inputs,
+        outputs=core_outputs,
+        out_path=out_manifest,
+        repo_root=site_packages,
+        generated_at="2026-12-18T00:00:00+00:00",
+    )
+    assert "executed_steps" not in no_datadir_manifest
+    assert "with_connectors" not in no_datadir_manifest
+    for entry in (*no_datadir_manifest["inputs"], *no_datadir_manifest["outputs"]):
+        rel_str = str(entry["path"])
+        assert not rel_str.startswith("/")
+        assert "tmp" not in rel_str
+
+    # Standalone CLI supports --help, --data-dir, --out-path, and --core-only.
+    with pytest.raises(SystemExit) as exc_info:
+        provenance_main(["--help"])
+    assert exc_info.value.code == 0
+
+    cli_manifest_path = data_dir / "processed" / "cli_core_manifest.json"
+    provenance_main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--out-path",
+            str(cli_manifest_path),
+            "--core-only",
+        ]
+    )
+    cli_loaded = json.loads(cli_manifest_path.read_text(encoding="utf-8"))
+    assert cli_loaded["with_connectors"] is False
+    assert {e["name"] for e in cli_loaded["outputs"]} == set(core_outputs)
+    assert all(
+        not str(e["path"]).startswith("/") for e in (*cli_loaded["inputs"], *cli_loaded["outputs"])
+    )

@@ -27,6 +27,7 @@ from eavs.fips import (
     make_normalized_4tuple_key,
     normalize_fips_scalar,
     normalize_fips_series,
+    normalize_state_full,
     parse_wi_county_fips,
 )
 from eavs.io import (
@@ -35,8 +36,10 @@ from eavs.io import (
     col_nonneg,
     is_exact_int_array,
     nonneg_float,
+    normalize_year_state_keys,
     parse_nonneg_int,
     safe_rate,
+    to_arrow_string,
 )
 from usda_ers.clean import merge_ERS_to_EAVS
 
@@ -603,3 +606,61 @@ def test_io_arrow_schema_string_numeric_and_exact_int_helpers() -> None:
 
     with pytest.raises(TypeError, match="non-equivalent float"):
         apply_arrow_schema(pd.DataFrame({"i": ["1.5"]}), pa.schema([("i", pa.int64())]))
+
+
+def test_to_arrow_string_normalize_year_state_keys_and_mixed_state_full() -> None:
+    mixed = pd.Series(["Reported", -88, 3.5, None, np.nan, pd.NA], dtype=object)
+    arrow_s = to_arrow_string(mixed)
+    assert arrow_s.dtype == pd.ArrowDtype(pa.string())
+    assert arrow_s.iloc[:3].tolist() == ["Reported", "-88", "3.5"]
+    assert arrow_s.iloc[3:].isna().all()
+
+    null_arrow = to_arrow_string(pd.Series([None, None], dtype=pd.ArrowDtype(pa.null())))
+    assert null_arrow.dtype == pd.ArrowDtype(pa.string())
+    assert null_arrow.isna().all()
+
+    # normalize_state_full handles mixed-type object Series without ArrowTypeError.
+    sf_df = pd.DataFrame(
+        {
+            "State_Abbr": ["AS", "VI", "XX", None],
+            "State_Full": pd.Series(["AMERICAN SAOMOA", "VIRGIN ISLANDS", 99, None], dtype=object),
+        }
+    )
+    sf_norm = normalize_state_full(sf_df)
+    assert sf_norm["State_Full"].dtype == pd.ArrowDtype(pa.string())
+    assert sf_norm["State_Full"].iloc[:3].tolist() == [
+        "AMERICAN SAMOA",
+        "U.S. VIRGIN ISLANDS",
+        "99",
+    ]
+    assert pd.isna(sf_norm["State_Full"].iloc[3])
+
+    # normalize_year_state_keys normalizes types/case, checks uniqueness, and validates errors.
+    raw_keys = pd.DataFrame({"Year": ["2024", 2022.0], "State_Abbr": [" co ", "va"]})
+    norm_keys = normalize_year_state_keys(raw_keys, context="test_table")
+    assert norm_keys["Year"].dtype == pd.ArrowDtype(pa.int64())
+    assert norm_keys["State_Abbr"].dtype == pd.ArrowDtype(pa.string())
+    assert norm_keys["Year"].tolist() == [2024, 2022]
+    assert norm_keys["State_Abbr"].tolist() == ["CO", "VA"]
+
+    dup_keys = pd.DataFrame({"Year": [2024, 2024], "State_Abbr": ["co", " CO "]})
+    with pytest.raises(ValueError, match=r"test_table contains duplicate \(Year, State_Abbr\)"):
+        normalize_year_state_keys(dup_keys, context="test_table", require_unique=True)
+    allowed_dups = normalize_year_state_keys(dup_keys, context="test_table", require_unique=False)
+    assert allowed_dups["State_Abbr"].tolist() == ["CO", "CO"]
+
+    for bad_df, match in (
+        (pd.DataFrame({"Year": [2024]}), "missing required join key"),
+        (pd.DataFrame({"Year": [None], "State_Abbr": ["CO"]}), "null Year"),
+        (pd.DataFrame({"Year": [2024], "State_Abbr": [None]}), "null State_Abbr"),
+        (pd.DataFrame({"Year": [2024], "State_Abbr": ["   "]}), "blank State_Abbr"),
+        (pd.DataFrame({"Year": [2024.5], "State_Abbr": ["CO"]}), "non-integer Year"),
+        (pd.DataFrame({"Year": [True], "State_Abbr": ["CO"]}), "boolean Year"),
+    ):
+        with pytest.raises(ValueError, match=match):
+            normalize_year_state_keys(bad_df, context="bad_table")
+
+    empty_keys = normalize_year_state_keys(pd.DataFrame({"Year": [], "State_Abbr": []}))
+    assert empty_keys.empty
+    assert empty_keys["Year"].dtype == pd.ArrowDtype(pa.int64())
+    assert empty_keys["State_Abbr"].dtype == pd.ArrowDtype(pa.string())

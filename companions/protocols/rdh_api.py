@@ -74,6 +74,66 @@ RDH_USERNAME_ENV_VAR: str = "RDH_USERNAME"
 RDH_PASSWORD_ENV_VAR: str = "RDH_PASSWORD"
 DEFAULT_TIMEOUT: float = 120.0
 
+STATE_NAME_TO_ABBR: dict[str, str] = {
+    "ALABAMA": "AL",
+    "ALASKA": "AK",
+    "ARIZONA": "AZ",
+    "ARKANSAS": "AR",
+    "CALIFORNIA": "CA",
+    "COLORADO": "CO",
+    "CONNECTICUT": "CT",
+    "DELAWARE": "DE",
+    "DISTRICT OF COLUMBIA": "DC",
+    "FLORIDA": "FL",
+    "GEORGIA": "GA",
+    "HAWAII": "HI",
+    "IDAHO": "ID",
+    "ILLINOIS": "IL",
+    "INDIANA": "IN",
+    "IOWA": "IA",
+    "KANSAS": "KS",
+    "KENTUCKY": "KY",
+    "LOUISIANA": "LA",
+    "MAINE": "ME",
+    "MARYLAND": "MD",
+    "MASSACHUSETTS": "MA",
+    "MICHIGAN": "MI",
+    "MINNESOTA": "MN",
+    "MISSISSIPPI": "MS",
+    "MISSOURI": "MO",
+    "MONTANA": "MT",
+    "NEBRASKA": "NE",
+    "NEVADA": "NV",
+    "NEW HAMPSHIRE": "NH",
+    "NEW JERSEY": "NJ",
+    "NEW MEXICO": "NM",
+    "NEW YORK": "NY",
+    "NORTH CAROLINA": "NC",
+    "NORTH DAKOTA": "ND",
+    "OHIO": "OH",
+    "OKLAHOMA": "OK",
+    "OREGON": "OR",
+    "PENNSYLVANIA": "PA",
+    "RHODE ISLAND": "RI",
+    "SOUTH CAROLINA": "SC",
+    "SOUTH DAKOTA": "SD",
+    "TENNESSEE": "TN",
+    "TEXAS": "TX",
+    "UTAH": "UT",
+    "VERMONT": "VT",
+    "VIRGINIA": "VA",
+    "WASHINGTON": "WA",
+    "WEST VIRGINIA": "WV",
+    "WISCONSIN": "WI",
+    "WYOMING": "WY",
+    "AMERICAN SAMOA": "AS",
+    "GUAM": "GU",
+    "NORTHERN MARIANA ISLANDS": "MP",
+    "PUERTO RICO": "PR",
+    "U.S. VIRGIN ISLANDS": "VI",
+    "VIRGIN ISLANDS": "VI",
+}
+
 _SECRET_QUERY_KEYS: frozenset[str] = frozenset(
     {
         "username",
@@ -388,6 +448,22 @@ def _extract_dataset_id(raw_url: str) -> str | None:
     return None
 
 
+def normalize_rdh_state_abbr(raw_state: Any, *, fallback: str | None = None) -> str | None:
+    """Normalize RDH ``State`` values (full state names like ``'Delaware'`` or 2-letter abbrs)."""
+    text = clean_opt_str_scalar(raw_state)
+    if text:
+        up = " ".join(text.upper().split())
+        if up in EAVS_STATE_ABBRS:
+            return up
+        if up in STATE_NAME_TO_ABBR:
+            return STATE_NAME_TO_ABBR[up]
+    if fallback:
+        fb = fallback.strip().upper()
+        if fb in EAVS_STATE_ABBRS:
+            return fb
+    return None
+
+
 def parse_rdh_catalog_entries(
     entries: Sequence[Mapping[str, Any]],
     *,
@@ -398,10 +474,12 @@ def parse_rdh_catalog_entries(
     for item in entries:
         if not isinstance(item, Mapping):
             continue
-        raw_st = clean_opt_str_scalar(item.get("State")) or default_state
-        if not raw_st or len(raw_st) != 2:
+        st = normalize_rdh_state_abbr(
+            item.get("State"),
+            fallback=clean_opt_str_scalar(item.get("_queried_state")) or default_state,
+        )
+        if not st:
             continue
-        st = raw_st.upper()
         title = clean_opt_str_scalar(item.get("Title")) or ""
         source = clean_opt_str_scalar(item.get("Source"))
         fmt = (clean_opt_str_scalar(item.get("Format")) or "").upper() or "UNKNOWN"
@@ -546,11 +624,16 @@ def fetch_rdh_catalog(
                     raise ValueError(f"RDH catalog returned HTML/WAF payload for {safe_url}.")
                 payload = resp.json()
                 if isinstance(payload, Mapping) and ("code" in payload or "error" in payload):
+                    code_val = str(payload.get("code") or "")
                     msg = sanitize_rdh_text(
-                        str(payload.get("message") or payload.get("code") or payload),
+                        str(payload.get("message") or code_val or payload),
                         secrets=(user, pwd),
                     )
-                    raise RuntimeError(f"RDH catalog API error for {st}: {msg}")
+                    if code_val == "state_filter_bad" and len(clean_states) > 1:
+                        logger.warning(f"RDH catalog does not index jurisdiction {st!r}: {msg}")
+                        payload = []
+                    else:
+                        raise RuntimeError(f"RDH catalog API error for {st}: {msg}")
 
                 # Persist sanitized JSON cache (scrub any echoed secrets from URL fields)
                 if isinstance(payload, list):
@@ -582,6 +665,7 @@ def fetch_rdh_catalog(
             for entry in payload:
                 if isinstance(entry, Mapping):
                     rec = dict(entry)
+                    rec["_queried_state"] = st
                     rec.setdefault("State", st)
                     all_entries.append(rec)
     finally:

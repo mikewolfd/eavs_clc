@@ -29,7 +29,6 @@ import argparse
 from collections.abc import Mapping, Sequence
 import csv
 from dataclasses import dataclass
-from hashlib import sha256
 import json
 from pathlib import Path
 import re
@@ -691,7 +690,7 @@ def parse_ballot_items_json(
                         continue
                     gid = clean_opt_str_scalar(grp.get("groupId"))
                     raw_mode = (
-                        clean_opt_str_scalar(grp.get("groupName"))
+                        extract_localized_text(grp.get("groupName"))
                         or (group_map.get(gid) if gid else None)
                         or gid
                         or "Total"
@@ -812,7 +811,7 @@ def parse_az_export_json(
                             for grp in groups:
                                 if not isinstance(grp, Mapping):
                                     continue
-                                raw_mode = clean_opt_str_scalar(grp.get("groupName")) or "Total"
+                                raw_mode = extract_localized_text(grp.get("groupName")) or "Total"
                                 rows.append(
                                     {
                                         "Year": int(inferred_year),
@@ -870,7 +869,7 @@ def parse_az_export_json(
                     for grp in groups:
                         if not isinstance(grp, Mapping):
                             continue
-                        raw_mode = clean_opt_str_scalar(grp.get("groupName")) or "Total"
+                        raw_mode = extract_localized_text(grp.get("groupName")) or "Total"
                         rows.append(
                             {
                                 "Year": int(inferred_year),
@@ -1525,6 +1524,7 @@ def run_enhanced_voting(
     ut_canvass_shas: dict[str, str] = {}
     ut_cvr_urls: list[str] = []
     ut_cvr_shas: dict[str, str] = {}
+    ut_refused_reports: list[dict[str, Any]] = []
     wa_sentinels_dropped = 0
 
     try:
@@ -1687,17 +1687,35 @@ def run_enhanced_voting(
                     per_kind_seen[rep.report_kind] += 1
                     safe_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", rep.county_name or rep.blob_name)
                     dest_xlsx = t_raw / rep.report_kind / f"{safe_slug}.xlsx"
-                    xlsx_path, digest = fetch_with_content_guard(
-                        rep.download_url,
-                        dest_xlsx,
-                        tier=CONNECTOR_TIER,
-                        expected_kind="xlsx",
-                        client=active_client,
-                        transport=eff_transport,
-                        timeout=timeout,
-                        offline=offline,
-                        label=f"UT {rep.report_kind} {rep.county_name}",
-                    )
+                    try:
+                        xlsx_path, digest = fetch_with_content_guard(
+                            rep.download_url,
+                            dest_xlsx,
+                            tier=CONNECTOR_TIER,
+                            expected_kind="xlsx",
+                            client=active_client,
+                            transport=eff_transport,
+                            timeout=timeout,
+                            offline=offline,
+                            label=f"UT {rep.report_kind} {rep.county_name}",
+                        )
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code in {403, 404}:
+                            logger.warning(
+                                f"UT {rep.report_kind} refused (HTTP {exc.response.status_code}) "
+                                f"for {rep.county_name}: {rep.download_url}"
+                            )
+                            ut_refused_reports.append(
+                                {
+                                    "report_kind": rep.report_kind,
+                                    "county_name": rep.county_name,
+                                    "blob_name": rep.blob_name,
+                                    "status_code": int(exc.response.status_code),
+                                    "url": rep.download_url,
+                                }
+                            )
+                            continue
+                        raise
                     if rep.report_kind == "canvass_stats":
                         ut_canvass_urls.append(rep.download_url)
                         ut_canvass_shas[dest_xlsx.name] = digest
@@ -1795,7 +1813,13 @@ def run_enhanced_voting(
             entity_grain=ENTITY_GRAIN,
             tier=CONNECTOR_TIER,
             raw_sha256=ut_canvass_shas,
-            extra_meta={"connector": CONNECTOR_NAME, "county_count": len(ut_canvass_frames)},
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "county_count": len(ut_canvass_frames),
+                "refused_reports": [
+                    r for r in ut_refused_reports if r["report_kind"] == "canvass_stats"
+                ],
+            },
         )
         outputs["ut_canvass_parquet"] = pq_path
         outputs["ut_canvass_receipt"] = rec_path
@@ -1812,17 +1836,19 @@ def run_enhanced_voting(
             entity_grain=ENTITY_GRAIN,
             tier=CONNECTOR_TIER,
             raw_sha256=ut_cvr_shas,
-            extra_meta={"connector": CONNECTOR_NAME, "county_count": len(ut_cvr_frames)},
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "county_count": len(ut_cvr_frames),
+                "refused_reports": [
+                    r for r in ut_refused_reports if r["report_kind"] == "public_cvr"
+                ],
+            },
         )
         outputs["ut_cvr_parquet"] = pq_path
         outputs["ut_cvr_receipt"] = rec_path
 
     logger.success(f"Enhanced Voting run complete ({len(outputs) // 2} table(s)).")
     return outputs
-
-
-def _sha256_bytes(data: bytes) -> str:
-    return sha256(data).hexdigest()
 
 
 def main(argv: Sequence[str] | None = None) -> None:

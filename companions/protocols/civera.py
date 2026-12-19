@@ -125,6 +125,20 @@ _BUILTIN_CIVERA_FIPS: dict[tuple[str, str], str] = {
 }
 
 _YEAR_RE = re.compile(r"\b(1[789]\d{2}|20\d{2})\b")
+_CIVERA_SUMMARY_CANDIDATES: frozenset[str] = frozenset(
+    {
+        "total votes cast",
+        "total ballots cast",
+        "total votes",
+        "total ballots",
+        "total",
+        "undervotes",
+        "overvotes",
+        "spoiled ballots",
+        "blank ballots",
+        "blanks",
+    }
+)
 
 CIVERA_RESULTS_SCHEMA: pa.Schema = pa.schema(
     [
@@ -143,6 +157,7 @@ CIVERA_RESULTS_SCHEMA: pa.Schema = pa.schema(
         ("candidate_name", pa.string()),
         ("party", pa.string()),
         ("is_winner", pa.bool_()),
+        ("is_summary_row", pa.bool_()),
         ("vote_mode", pa.string()),
         ("votes", pa.int64()),
         ("votes_election_day", pa.int64()),
@@ -190,6 +205,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Bulk download_search.csv with division_type='grand_total' emits contest-level "
             "totals; statewide rows carry null county_fips_2022.",
+            "Civera interleaves synthetic summary rows ('Total Votes Cast', 'Total Ballots Cast') "
+            "in candidate_name; filter is_summary_row==False before summing candidate votes.",
             "Civera enforces strict per-IP HTTP 429 rate limits; use cached raw CSVs and "
             "polite request delays.",
         ),
@@ -408,7 +425,9 @@ def parse_civera_csv(
         col_map,
         ("candidate_name", "candidate", "retention_candidate_name", "choice_name"),
     )
-    party_col = _first_present(col_map, ("party_name", "party", "primary_party"))
+    party_col = _first_present(
+        col_map, ("candidate_party_name", "party_name", "party", "primary_party")
+    )
     winner_col = _first_present(col_map, ("is_winner", "winner"))
     channel_col = _first_present(col_map, ("vote_channel", "vote_mode", "voting_method", "channel"))
 
@@ -464,6 +483,8 @@ def parse_civera_csv(
         elif mode == "provisional" and v_prov is None:
             v_prov = v_tot
 
+        cand_val = _get(row_dict, cand_col) or ""
+        is_summary = cand_val.strip().lower() in _CIVERA_SUMMARY_CANDIDATES
         records.append(
             {
                 "State_Abbr": st,
@@ -478,9 +499,10 @@ def parse_civera_csv(
                 "division_type": div_type,
                 "jurisdiction_name": jur_name,
                 "county_fips_2022": cfips,
-                "candidate_name": _get(row_dict, cand_col) or "",
+                "candidate_name": cand_val,
                 "party": _get(row_dict, party_col) or "",
                 "is_winner": _coerce_opt_bool(row_dict.get(winner_col)) if winner_col else None,
+                "is_summary_row": is_summary,
                 "vote_mode": mode,
                 "votes": v_tot,
                 "votes_election_day": v_ed,

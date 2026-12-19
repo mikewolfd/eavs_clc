@@ -298,7 +298,12 @@ def test_enhanced_voting_all_five_states_wa_sentinel_filter_ut_xlsx_and_odcs(
                         "reportName": "Piute County Standardized Statistics",
                         "county": "Piute County",
                         "blobName": ut_stat_blob,
-                    }
+                    },
+                    {
+                        "reportName": "Cache County Standardized Statistics",
+                        "county": "Cache County",
+                        "blobName": "Cache_403_Refused.xlsx",
+                    },
                 ],
             },
             {
@@ -316,7 +321,34 @@ def test_enhanced_voting_all_five_states_wa_sentinel_filter_ut_xlsx_and_odcs(
     ut_ballot_items = {"data": []}
 
     va_summary = {"jurisdictionId": "va-jid"}
-    va_ballot_items = {"data": []}
+    va_ballot_items = {
+        "data": [
+            {
+                "id": "va-sen",
+                "parentJurisdictionName": "",
+                "name": [{"languageId": "en", "text": "U.S. Senator"}],
+                "voteTotal": 500,
+                "summaryResults": {
+                    "ballotOptions": [
+                        {
+                            "name": [{"languageId": "en", "text": "VA Cand"}],
+                            "party": {"abbreviation": "DEM"},
+                            "groupResults": [
+                                {
+                                    "groupId": "va-ev",
+                                    "groupName": [
+                                        {"languageId": "en", "text": "Early Voting"},
+                                        {"languageId": "1", "text": "Voto anticipado"},
+                                    ],
+                                    "voteCount": 500,
+                                }
+                            ],
+                        }
+                    ]
+                },
+            }
+        ]
+    }
     va_vr = {
         "data": [
             {
@@ -422,6 +454,8 @@ def test_enhanced_voting_all_five_states_wa_sentinel_filter_ut_xlsx_and_odcs(
             return httpx.Response(200, json=ut_ballot_items)
         if parse.quote(ut_stat_blob) in u:
             return httpx.Response(200, content=ut_stat_bytes)
+        if "Cache_403_Refused.xlsx" in u:
+            return httpx.Response(403, text="Access Denied", request=request)
         if parse.quote(ut_cvr_blob) in u:
             return httpx.Response(200, content=ut_cvr_bytes)
         if u.endswith("/2026-November-General"):
@@ -496,9 +530,17 @@ def test_enhanced_voting_all_five_states_wa_sentinel_filter_ut_xlsx_and_odcs(
     assert len(st_df) == 2
     assert set(st_df["county_fips_2022"].tolist()) == {"51059", "53001"}
 
-    # Check UT Canvass Standardized Statistics (including redacted cell!)
+    # Check UT Canvass Standardized Statistics (including redacted cell + graceful 403 refusal!)
     ut_canv = pd.read_parquet(out["ut_canvass_parquet"])
     assert set(ut_canv["county_fips_2022"].tolist()) == {"49031"}
+    ut_canv_rec = verify_parquet_receipt(out["ut_canvass_parquet"])
+    refused = ut_canv_rec["extra_meta"]["refused_reports"]
+    assert len(refused) == 1 and refused[0]["county_name"] == "Cache County"
+    assert refused[0]["status_code"] == 403
+
+    # Check VA multilingual groupName list parsed cleanly
+    va_res_rows = res_df.loc[res_df["State_Abbr"] == "VA"]
+    assert len(va_res_rows) == 1 and va_res_rows["vote_mode"].iloc[0] == "early_voting"
     red_row = ut_canv.loc[
         ut_canv["statistic_name"] == "Disability ballots counted returned electronically"
     ].iloc[0]
@@ -586,16 +628,19 @@ def test_civera_va_vt_search_envelope_mode_splits_429_offline_and_odcs(tmp_path:
 
     va_csv = (
         "contest_id,election_id,election_date,election_type,office_name,district_type,"
-        "district_name,candidate_name,division_type,division_name,is_winner,party_name,"
+        "district_name,candidate_name,division_type,division_name,is_winner,candidate_party_name,"
         "votes,election_day_votes,early_votes,absentee_votes,provisional_votes\n"
         "101,55,2026-11-03T00:00:00Z,General Election,U.S. Senator,State,Virginia,"
         "Candidate VA,County,Fairfax County,true,Democratic,350000,120000,150000,75000,5000\n"
+        "101,55,2026-11-03T00:00:00Z,General Election,U.S. Senator,State,Virginia,"
+        "Total Votes Cast,County,Fairfax County,false,,350000,,,,\n"
         "101,55,2026-11-03T00:00:00Z,General Election,U.S. Senator,State,Virginia,"
         "Candidate VA,City,Fairfax City,true,Democratic,10000,4000,4000,1900,100\n"
     )
     vt_csv = (
         "contest_id,election_id,election_date,election_type,office_name,district_type,"
-        "district_name,candidate_name,division_type,division_name,is_winner,party_name,votes\n"
+        "district_name,candidate_name,division_type,division_name,is_winner,candidate_party_name,"
+        "votes\n"
         "162777,327,2026-11-03T00:00:00Z,General Election,Representative to Congress,"
         "State,Vermont,Becca Balint,State,Vermont,true,Democratic,198758\n"
         "162777,327,2026-11-03T00:00:00Z,General Election,Representative to Congress,"
@@ -630,10 +675,12 @@ def test_civera_va_vt_search_envelope_mode_splits_429_offline_and_odcs(tmp_path:
 
     df = pd.read_parquet(out["parquet"])
     assert set(df["State_Abbr"].tolist()) == {"VA", "VT"}
-    assert len(df) == 4
+    assert len(df) == 5
+    assert int(df["is_summary_row"].sum()) == 1
 
-    ffx_co = df.loc[df["jurisdiction_name"] == "Fairfax County"].iloc[0]
+    ffx_co = df.loc[(df["jurisdiction_name"] == "Fairfax County") & (~df["is_summary_row"])].iloc[0]
     assert ffx_co["county_fips_2022"] == "51059"
+    assert ffx_co["party"] == "Democratic"
     assert int(ffx_co["votes"]) == 350000
     assert int(ffx_co["votes_early"]) == 150000
     assert int(ffx_co["votes_provisional"]) == 5000
@@ -1104,12 +1151,12 @@ def test_rdh_api_tier_b_auth_secret_free_receipts_csv_dbf_shred_offline_and_odcs
 
     list_payload = [
         {
-            "State": "DE",
+            "State": "Delaware",
             "Title": "Delaware 2026 General Election Precinct Results",
             "Source": "RDH",
             "Format": "CSV",
-            "SizeMB": "1.2",
-            "Updated": "2026-12-01",
+            "SizeMB": ".1",
+            "Updated": "20261117",
             "Filename": "de_2026_gen_prec.zip",
             "URL": (
                 "https://redistrictingdatahub.org/wp-json/download/file/"
@@ -1117,12 +1164,12 @@ def test_rdh_api_tier_b_auth_secret_free_receipts_csv_dbf_shred_offline_and_odcs
             ),
         },
         {
-            "State": "DE",
+            "State": "Delaware",
             "Title": "Delaware 2026 General Election Precinct Shapefile",
             "Source": "RDH",
             "Format": "SHP",
             "SizeMB": "4.5",
-            "Updated": "2026-12-01",
+            "Updated": "20261117",
             "Filename": "de_2026_gen_prec.zip",
             "URL": (
                 "https://redistrictingdatahub.org/wp-json/download/file/"
@@ -1245,6 +1292,23 @@ def test_rdh_api_tier_b_auth_secret_free_receipts_csv_dbf_shred_offline_and_odcs
     # Required state validation (empty states rejected before HTTP)
     with pytest.raises(ValueError, match="at least one 2-letter state"):
         rdh_api.fetch_rdh_catalog((), env_file=env_file)
+
+    # Multi-state catalog gracefully skips RDH state_filter_bad jurisdictions (e.g. DC)
+    def dc_skip_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("states") == "DC":
+            return httpx.Response(
+                200,
+                json={"code": "state_filter_bad", "message": "Filter by state found 0 states."},
+            )
+        return httpx.Response(200, json=list_payload)
+
+    multi_cat, _, _ = rdh_api.fetch_rdh_catalog(
+        ("DE", "DC"),
+        keywords="2026",
+        env_file=env_file,
+        transport=httpx.MockTransport(dc_skip_handler),
+    )
+    assert set(multi_cat["State_Abbr"].tolist()) == {"DE"}
 
     # Fail-closed offline=True works WITHOUT credentials on cached catalog, fails on missing cache
     offline_cat = rdh_api.run_rdh_api(

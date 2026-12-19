@@ -646,6 +646,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="MIT SPAE state & HUD-bridged county wait times, difficulty, and confidence.",
     ),
     CompanionModuleEntry(
+        module="companions.crosswalks.precinct_block_spine",
+        pillar="crosswalks",
+        tier="C",
+        subdir="crosswalks/precinct_block_spine",
+        description=(
+            "Canonical precinct-to-2020-block crosswalk, NLCD/areal block VAP weights, "
+            "and DAS small-area risk flags."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.cvr.stream_ak",
         pillar="cvr",
         tier="C",

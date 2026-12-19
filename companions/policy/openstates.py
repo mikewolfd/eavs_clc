@@ -207,6 +207,21 @@ def _infer_bill_year(*candidates: object) -> int | None:
     return None
 
 
+def _parse_opt_bool(value: object) -> bool:
+    """Parse CSV/JSON boolean flags strictly (``NaN``, ``'false'``, ``'0'`` -> ``False``)."""
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        if pd.isna(value):
+            return False
+        return bool(value)
+    if pd.isna(value):
+        return False
+    return str(value).strip().lower() in {"true", "1", "yes", "t", "y"}
+
+
 def _extract_sponsor_fields(
     sponsorships: Sequence[Mapping[str, Any]] | None,
 ) -> dict[str, Any]:
@@ -221,7 +236,7 @@ def _extract_sponsor_fields(
     ordered = sorted(
         sponsorships,
         key=lambda sp: (
-            0 if bool(sp.get("primary")) else 1,
+            0 if _parse_opt_bool(sp.get("primary")) else 1,
             str(sp.get("classification") or "").lower() != "primary",
             str(sp.get("name") or ""),
         ),
@@ -443,7 +458,7 @@ def parse_openstates_bulk_zip(zip_path: Path) -> pd.DataFrame:
                     {
                         "name": row.get("name"),
                         "entity_type": row.get("entity_type"),
-                        "primary": bool(row.get("primary")),
+                        "primary": _parse_opt_bool(row.get("primary")),
                         "classification": row.get("classification"),
                     }
                 )

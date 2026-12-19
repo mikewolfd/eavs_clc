@@ -21,17 +21,21 @@ from companions.common import (
 )
 from companions.policy import covi, jloffredo, legiscan, map_scores, openstates, sdi
 
-HARVEST_ROOT = Path(
-    "/Users/mikewolfd/.gemini/antigravity/brain/"
-    "37ea9f70-3944-42c3-b6a6-3feefdd6c252/scratch/browser_harvest"
-)
-COVI_HARVEST_DIR = HARVEST_ROOT / "covi"
-SDI_HARVEST_DIR = HARVEST_ROOT / "sdi_grumbach"
-MAP_HARVEST_CSV = HARVEST_ROOT / "map_democracy_maps" / "map_overall_policy_scores_2026.csv"
-JLOFFREDO_HARVEST_DIR = HARVEST_ROOT / "jloffredo_laws"
-LEGISCAN_CATALOG_JSON = HARVEST_ROOT / "api_schemas" / "legiscan_dataset_catalog.json"
-LEGISCAN_SAMPLE_ZIP = HARVEST_ROOT / "legiscan_sample" / "DC_2198_2025_2026_legiscan_csv.zip"
-OPENSTATES_SAMPLE_ZIP = HARVEST_ROOT / "openstates_sample" / "DC_26_2025_2026_openstates.zip"
+_HARVEST_ENV = os.environ.get("EAVS_HARVEST_DIR", "").strip()
+HARVEST_ROOT: Path | None = Path(_HARVEST_ENV).expanduser() if _HARVEST_ENV else None
+
+
+def _harvest_path(*parts: str) -> Path | None:
+    return HARVEST_ROOT.joinpath(*parts) if HARVEST_ROOT is not None else None
+
+
+COVI_HARVEST_DIR = _harvest_path("covi")
+SDI_HARVEST_DIR = _harvest_path("sdi_grumbach")
+MAP_HARVEST_CSV = _harvest_path("map_democracy_maps", "map_overall_policy_scores_2026.csv")
+JLOFFREDO_HARVEST_DIR = _harvest_path("jloffredo_laws")
+LEGISCAN_CATALOG_JSON = _harvest_path("api_schemas", "legiscan_dataset_catalog.json")
+LEGISCAN_SAMPLE_ZIP = _harvest_path("legiscan_sample", "DC_2198_2025_2026_legiscan_csv.zip")
+OPENSTATES_SAMPLE_ZIP = _harvest_path("openstates_sample", "DC_26_2025_2026_openstates.zip")
 
 
 # ---------------------------------------------------------------------------
@@ -220,12 +224,25 @@ def test_covi_calamine_parse_and_mock_run(tmp_path: Path) -> None:
     outputs_off = covi.run(tmp_path, offline=True)
     assert outputs_off == outputs
 
+    # Mismatched duplicate State reference column fails closed
+    bad_wb = openpyxl.Workbook()
+    bad_ws = bad_wb.active
+    bad_ws.title = "2022"
+    bad_ws.append(["statenu", "State", "Year", "NoSameDayReg", "State"])
+    bad_ws.append([1.0, "AL", 2022.0, 1.0, "VA"])
+    bad_xlsx = tmp_path / "bad_master.xlsx"
+    bad_wb.save(bad_xlsx)
+    with pytest.raises(ValueError, match="duplicate State column"):
+        covi.parse_covi_master(bad_xlsx)
 
+
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not (COVI_HARVEST_DIR / "COVI_Values_1996-2024.xlsx").is_file(),
-    reason="Harvested COVI reference workbooks not present locally",
+    COVI_HARVEST_DIR is None or not (COVI_HARVEST_DIR / "COVI_Values_1996-2024.xlsx").is_file(),
+    reason="Set EAVS_HARVEST_DIR to run real COVI reference workbook test",
 )
 def test_covi_real_harvested_workbooks(tmp_path: Path) -> None:
+    assert COVI_HARVEST_DIR is not None
     outputs = covi.run(
         tmp_path,
         values_path=COVI_HARVEST_DIR / "COVI_Values_1996-2024.xlsx",
@@ -296,11 +313,13 @@ def test_sdi_mock_run_and_pii_safe_renaming(tmp_path: Path) -> None:
         verify_parquet_receipt(p)
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not (SDI_HARVEST_DIR / "SDI_2.0.csv").is_file(),
-    reason="Harvested SDI 2.0 reference CSVs not present locally",
+    SDI_HARVEST_DIR is None or not (SDI_HARVEST_DIR / "SDI_2.0.csv").is_file(),
+    reason="Set EAVS_HARVEST_DIR to run real SDI 2.0 reference CSV test",
 )
 def test_sdi_real_harvested_csvs(tmp_path: Path) -> None:
+    assert SDI_HARVEST_DIR is not None
     outputs = sdi.run(
         tmp_path,
         scores_path=SDI_HARVEST_DIR / "SDI_2.0.csv",
@@ -377,11 +396,13 @@ def test_map_fraction_parser_and_tier_c_roundtrip(tmp_path: Path) -> None:
     assert "NY" in set(eric["State_Abbr"])
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not MAP_HARVEST_CSV.is_file(),
-    reason="Harvested MAP Democracy Maps 2026 CSV not present locally",
+    MAP_HARVEST_CSV is None or not MAP_HARVEST_CSV.is_file(),
+    reason="Set EAVS_HARVEST_DIR to run real MAP Democracy Maps CSV test",
 )
 def test_map_scores_real_harvested_csv(tmp_path: Path) -> None:
+    assert MAP_HARVEST_CSV is not None
     outputs = map_scores.run(tmp_path, source_csv=MAP_HARVEST_CSV, year=2026)
     wide = pd.read_parquet(outputs["map_scores"])
     long_df = pd.read_parquet(outputs["map_scores_long"])
@@ -474,11 +495,14 @@ def test_jloffredo_dedup_federal_filter_and_orphan_vrl_uuids(tmp_path: Path) -> 
         verify_parquet_receipt(p)
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not (JLOFFREDO_HARVEST_DIR / "ncsl_bill_database_2011_2024.csv").is_file(),
-    reason="Harvested jloffredo reference CSVs not present locally",
+    JLOFFREDO_HARVEST_DIR is None
+    or not (JLOFFREDO_HARVEST_DIR / "ncsl_bill_database_2011_2024.csv").is_file(),
+    reason="Set EAVS_HARVEST_DIR to run real jloffredo 6-CSV test",
 )
 def test_jloffredo_real_harvested_six_csvs(tmp_path: Path) -> None:
+    assert JLOFFREDO_HARVEST_DIR is not None
     outputs = jloffredo.run(tmp_path, local_dir=JLOFFREDO_HARVEST_DIR)
     ncsl_df = pd.read_parquet(outputs["ncsl_bills"])
     vrl_df = pd.read_parquet(outputs["vrl_bills"])
@@ -615,11 +639,15 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
     assert offline_out == outputs
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not (LEGISCAN_CATALOG_JSON.is_file() and LEGISCAN_SAMPLE_ZIP.is_file()),
-    reason="Harvested LegiScan catalog/sample ZIP not present locally",
+    LEGISCAN_CATALOG_JSON is None
+    or LEGISCAN_SAMPLE_ZIP is None
+    or not (LEGISCAN_CATALOG_JSON.is_file() and LEGISCAN_SAMPLE_ZIP.is_file()),
+    reason="Set EAVS_HARVEST_DIR to run real LegiScan catalog/sample ZIP test",
 )
 def test_legiscan_real_catalog_and_dc_sample_zip() -> None:
+    assert LEGISCAN_CATALOG_JSON is not None and LEGISCAN_SAMPLE_ZIP is not None
     catalog = json.loads(LEGISCAN_CATALOG_JSON.read_text(encoding="utf-8"))
     selected = legiscan.filter_sessions(catalog["datasetlist"], min_year=2025, max_year=2026)
     assert len(selected) == 109
@@ -757,12 +785,35 @@ def test_openstates_pagination_header_auth_and_offline(
     monkeypatch.delenv("OPENSTATES_API_KEY", raising=False)
     assert openstates.run(tmp_path, offline=True) == outputs
 
+    # Bulk ZIP sponsorship parser handles string "false" and NaN without treating them as primary
+    bulk_zip = tmp_path / "synthetic_openstates.zip"
+    with zipfile.ZipFile(bulk_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "VA/2025/VA_2025_bills.csv",
+            "id,identifier,title,classification,subject,session_identifier,jurisdiction,"
+            "organization_classification\n"
+            "ocd-bill/99,HB 99,Ballot Access Act,"
+            "\"['bill']\",\"['Elections']\",2025,Virginia,lower\n",
+        )
+        zf.writestr(
+            "VA/2025/VA_2025_bill_sponsorships.csv",
+            "id,name,entity_type,organization_id,person_id,bill_id,primary,classification\n"
+            "s1,Aaron Cosponsor,person,,p1,ocd-bill/99,false,cosponsor\n"
+            "s2,Blake BlankFlag,person,,p2,ocd-bill/99,,cosponsor\n"
+            "s3,Zara Primary,person,,p3,ocd-bill/99,true,primary\n",
+        )
+    bulk_df = openstates.parse_openstates_bulk_zip(bulk_zip)
+    assert len(bulk_df) == 1
+    assert bulk_df.at[0, "sponsor_name"] == "Zara Primary"
 
+
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not OPENSTATES_SAMPLE_ZIP.is_file(),
-    reason="Harvested OpenStates DC bulk ZIP not present locally",
+    OPENSTATES_SAMPLE_ZIP is None or not OPENSTATES_SAMPLE_ZIP.is_file(),
+    reason="Set EAVS_HARVEST_DIR to run real OpenStates DC bulk ZIP test",
 )
 def test_openstates_real_dc_bulk_zip(tmp_path: Path) -> None:
+    assert OPENSTATES_SAMPLE_ZIP is not None
     outputs = openstates.run(tmp_path, bulk_zip_path=OPENSTATES_SAMPLE_ZIP)
     df = pd.read_parquet(outputs["openstates_bills"])
     assert len(df) == 2080

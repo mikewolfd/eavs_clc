@@ -246,6 +246,7 @@ def parse_covi_master(
         col_map: list[tuple[int, str]] = []
         seen_names: set[str] = set()
         state_idx: int | None = None
+        dup_state_idxs: list[int] = []
         year_idx: int | None = None
         statenu_idx: int | None = None
 
@@ -256,6 +257,8 @@ def parse_covi_master(
             if norm == "state":
                 if state_idx is None:
                     state_idx = idx
+                else:
+                    dup_state_idxs.append(idx)
                 continue
             if norm == "year":
                 if year_idx is None:
@@ -285,6 +288,17 @@ def parse_covi_master(
             state_str = str(state_val).strip().upper()
             if len(state_str) != 2 or not state_str.isalpha():
                 continue
+
+            for dup_idx in dup_state_idxs:
+                if dup_idx < len(raw_row):
+                    dup_val = raw_row[dup_idx]
+                    if not _cell_is_blank(dup_val):
+                        dup_str = str(dup_val).strip().upper()
+                        if dup_str != state_str:
+                            raise ValueError(
+                                f"COVI master sheet {sheet_name!r} duplicate State column "
+                                f"{dup_idx} mismatch: {dup_str!r} != {state_str!r}."
+                            )
 
             rec: dict[str, Any] = {
                 "Year": _coerce_opt_int(year_val),

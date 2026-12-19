@@ -761,6 +761,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Census Bureau Individual Unit Government Finance (ALFIN/COG) county panel.",
     ),
     CompanionModuleEntry(
+        module="companions.finance.budget_harmonizer",
+        pillar="finance",
+        tier="C",
+        subdir="finance/budget_harmonizer",
+        description=(
+            "Harmonized county election budgets (4-yr cycle metrics, COA tiers, ALFIN "
+            "denominators) and voting-system vendor contract pricing."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.shocks_polls.wait_times_ingest",
         pillar="shocks_polls",
         tier="C",

@@ -2,10 +2,18 @@
 
 from __future__ import annotations
 
+import bz2
+import csv
+from datetime import date
+from hashlib import sha256
+import io
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
+import zipfile
 
+import httpx
 import pandas as pd
 import pyarrow as pa
 import pytest
@@ -889,3 +897,527 @@ def test_live_w7a_harvest_invariants() -> None:
     assert receipt["citation_parse_gate"]["tpm_events"]["statutory_parse_rate"] >= 0.95
     assert receipt["tpm_interval_reconstruction_check"]["parity_rate"] == 1.0
     assert receipt["hygiene_checks"]["disk_floor_passed"] is True
+
+
+# ---------------------------------------------------------------------------
+# SCDB UTF-8/contract & CourtListener multi-stream bzip2/CSV regression tests
+# ---------------------------------------------------------------------------
+
+
+def _build_scdb_zip(
+    headers: tuple[str, ...],
+    rows: list[dict[str, str]],
+    *,
+    encoding: str = "utf-8",
+    member_name: str = "SCDB_2026_01_caseCentered_Citation.csv",
+) -> bytes:
+    text_buf = io.StringIO(newline="")
+    writer = csv.writer(text_buf)
+    writer.writerow(headers)
+    for row in rows:
+        writer.writerow([row.get(col, "") for col in headers])
+    raw_csv = text_buf.getvalue().encode(encoding)
+    zip_buf = io.BytesIO()
+    with zipfile.ZipFile(zip_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(member_name, raw_csv)
+    return zip_buf.getvalue()
+
+
+def test_harvest_scdb_voting_utf8_decoding_and_header_validation() -> None:
+    """Modern SCDB_2026_01 decodes strictly as UTF-8 (no latin-1 mojibake) and enforces schema."""
+    from scripts.dreams.law_in_force import harvest_litigation as hl
+
+    assert len(hl.SCDB_CASE_CENTERED_HEADERS) == 53
+    utf8_zip = _build_scdb_zip(
+        hl.SCDB_CASE_CENTERED_HEADERS,
+        [
+            {
+                "caseId": "2024-001",
+                "dateDecision": "6/22/2024",
+                "usCite": "601 U.S. 1",
+                "sctCite": "144 S. Ct. 1",
+                "term": "2024",
+                "docket": "23-100",
+                "caseName": "L\u00d3PEZ v. MONTEREY COUNTY\u2014PART II",
+                "caseOriginState": "6",
+                "issue": "20020",
+                "majVotes": "6",
+                "minVotes": "3",
+            },
+        ],
+        encoding="utf-8-sig",
+    )
+    utf8_sha = sha256(utf8_zip).hexdigest()
+
+    # Exercise standalone fallback explicitly (and auto mode, which delegates if spicy_docs exists).
+    for mode in (False, None):
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=utf8_zip))
+        ) as client:
+            rows, shas = hl.harvest_scdb_voting(
+                client=client,
+                expected_zip_sha256=f"sha256:{utf8_sha}",
+                use_spicy_docs=mode,
+            )
+
+        assert len(rows) == 1
+        assert rows[0]["case_name"] == "L\u00d3PEZ v. MONTEREY COUNTY - PART II"
+        assert rows[0]["State_Abbr"] == "CA"
+        assert shas == {"SCDB_2026_01_caseCentered_Citation.csv.zip": utf8_sha}
+
+        # Pinned digest mismatch must fail closed.
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=utf8_zip))
+        ) as client:
+            with pytest.raises(ValueError, match="digest"):
+                hl.harvest_scdb_voting(
+                    client=client,
+                    expected_zip_sha256="sha256:" + "0" * 64,
+                    use_spicy_docs=mode,
+                )
+
+    # Non-UTF-8 bytes (e.g., raw cp1252 section sign 0xa7) must fail closed instead of mojibake.
+    cp1252_zip = _build_scdb_zip(
+        hl.SCDB_CASE_CENTERED_HEADERS,
+        [
+            {
+                "caseId": "1999-001",
+                "dateDecision": "5/15/1999",
+                "term": "1998",
+                "caseName": "VOTERS v. BOARD",
+                "lawMinor": "\u00a7 2 of the VRA",
+                "issue": "20020",
+                "majVotes": "5",
+                "minVotes": "4",
+            },
+        ],
+        encoding="cp1252",
+    )
+    for mode in (False, None):
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=cp1252_zip))
+        ) as client:
+            with pytest.raises(ValueError, match="utf-8|UTF-8"):
+                hl.harvest_scdb_voting(client=client, use_spicy_docs=mode)
+
+    # Missing required SCDB headers must fail closed instead of silently returning 0 rows.
+    bad_header_zip = _build_scdb_zip(("wrongCol", "otherCol"), [{"wrongCol": "1", "otherCol": "2"}])
+    for mode in (False, None):
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=bad_header_zip))
+        ) as client:
+            with pytest.raises(ValueError, match="header|column"):
+                hl.harvest_scdb_voting(client=client, use_spicy_docs=mode)
+
+    # Ragged SCDB rows must fail closed.
+    ragged_buf = io.BytesIO()
+    with zipfile.ZipFile(ragged_buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(
+            "SCDB_2026_01_caseCentered_Citation.csv",
+            (",".join(hl.SCDB_CASE_CENTERED_HEADERS) + "\n2024-001,only_two_cols\n").encode(
+                "utf-8"
+            ),
+        )
+    for mode in (False, None):
+        with httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, content=ragged_buf.getvalue())
+            )
+        ) as client:
+            with pytest.raises(ValueError, match="columns"):
+                hl.harvest_scdb_voting(client=client, use_spicy_docs=mode)
+
+    # Custom/future snapshot with strict_headers=False accepts required subset and rejects gaps.
+    minimal_headers = tuple(sorted(hl.SCDB_REQUIRED_HEADERS))
+    minimal_zip = _build_scdb_zip(
+        minimal_headers,
+        [
+            {
+                "caseId": "2027-001",
+                "dateDecision": "6/15/2027",
+                "usCite": "549 U.S. 1",
+                "sctCite": "127 S. Ct. 5",
+                "term": "2026",
+                "docket": "06-532",
+                "caseName": "PURCELL v. GONZALEZ",
+                "caseOriginState": "4",
+                "issue": "90330",
+                "majVotes": "9",
+                "minVotes": "0",
+            }
+        ],
+        member_name="SCDB_2027_01_caseCentered_Citation.csv",
+    )
+    custom_url = "https://example.org/SCDB_2027_01_caseCentered_Citation.csv.zip"
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=minimal_zip))
+    ) as client:
+        custom_rows, custom_shas = hl.harvest_scdb_voting(
+            client=client,
+            zip_url=custom_url,
+            strict_headers=False,
+            use_spicy_docs=False,
+        )
+    assert len(custom_rows) == 1
+    assert bool(custom_rows[0]["purcell_mentioned_flag"]) is True
+    assert "SCDB_2027_01_caseCentered_Citation.csv.zip" in custom_shas
+
+    missing_issue_zip = _build_scdb_zip(
+        tuple(c for c in minimal_headers if c != "issue"),
+        [{"caseId": "2027-001"}],
+        member_name="SCDB_2027_01_caseCentered_Citation.csv",
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=missing_issue_zip))
+    ) as client:
+        with pytest.raises(ValueError, match="missing required columns"):
+            hl.harvest_scdb_voting(
+                client=client,
+                zip_url=custom_url,
+                strict_headers=False,
+                use_spicy_docs=False,
+            )
+
+
+class _ChunkedByteStream(httpx.SyncByteStream):
+    """Yield a byte payload in fixed small slices to exercise stream-boundary handling."""
+
+    def __init__(self, payload: bytes, *, chunk_size: int = 17) -> None:
+        self._payload = payload
+        self._chunk_size = chunk_size
+
+    def __iter__(self):
+        for offset in range(0, len(self._payload), self._chunk_size):
+            yield self._payload[offset : offset + self._chunk_size]
+
+
+def test_courtlistener_s3_multistream_bzip2_quoted_csv_and_partial_provenance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S3 bzip2 reader harvests concatenated streams, handles quoted commas, and labels timeouts."""
+    from scripts.dreams.law_in_force import harvest_litigation as hl
+
+    # Two independent bzip2 streams concatenated (pbzip2/lbzip2 format), plus quoted commas.
+    stream_1 = bz2.compress(
+        (
+            '"id","depth","cited_opinion_id","citing_opinion_id"\n'
+            '"1,001","4","145774","900001"\n'
+            '"1002","1","99999999","900002"\n'
+        ).encode("utf-8")
+    )
+    stream_2 = bz2.compress(
+        ('"2,001","2","4523017","900003"\n"2002","3","145774","900004"\n').encode("utf-8")
+    )
+    concat_bz2 = stream_1 + stream_2
+
+    def _stream_handler(request: httpx.Request) -> httpx.Response:
+        assert str(request.url) == hl.CL_S3_CITATION_MAP_URL
+        return httpx.Response(200, stream=_ChunkedByteStream(concat_bz2, chunk_size=17))
+
+    for mode in (False, None):
+        with httpx.Client(transport=httpx.MockTransport(_stream_handler)) as client:
+            res = hl._harvest_courtlistener_from_s3_stream(
+                timeout_seconds=30.0,
+                client=client,
+                use_spicy_docs=mode,
+            )
+
+        assert res.provenance_mode == "s3_bz2_memory_stream"
+        assert sorted(res.df["edge_uid"].tolist()) == [
+            "cl_edge:145774:900001",
+            "cl_edge:145774:900004",
+            "cl_edge:4523017:900003",
+        ]
+        row_1 = res.df.loc[res.df["edge_uid"] == "cl_edge:145774:900001"].iloc[0]
+        assert int(row_1["citation_depth"]) == 4
+        assert set(res.df["provenance_source"].tolist()) == {"courtlistener_s3_stream_full"}
+
+    # Timeout after row 1 must mark ALL harvested rows as courtlistener_s3_stream_partial.
+    for mode in (False, None):
+        clock_calls = 0
+
+        def _advancing_clock() -> float:
+            nonlocal clock_calls
+            clock_calls += 1
+            return 0.0 if clock_calls == 1 else 25.0
+
+        with monkeypatch.context() as mp:
+            mp.setattr(hl.time, "monotonic", _advancing_clock)
+            with httpx.Client(
+                transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=concat_bz2))
+            ) as client:
+                partial = hl._harvest_courtlistener_from_s3_stream(
+                    timeout_seconds=5.0,
+                    client=client,
+                    use_spicy_docs=mode,
+                )
+
+        assert partial.provenance_mode == "s3_bz2_memory_stream_partial"
+        assert len(partial.df) >= 1
+        assert set(partial.df["provenance_source"].tolist()) == {"courtlistener_s3_stream_partial"}
+
+    # Truncated or corrupt bzip2 streams (no timeout) must fail closed.
+    truncated_bz2 = stream_1[:-10]
+    for mode in (False, None):
+        with httpx.Client(
+            transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=truncated_bz2))
+        ) as client:
+            with pytest.raises(EOFError, match="incomplete bzip2"):
+                hl._harvest_courtlistener_from_s3_stream(
+                    timeout_seconds=30.0, client=client, use_spicy_docs=mode
+                )
+
+        with httpx.Client(
+            transport=httpx.MockTransport(
+                lambda _req: httpx.Response(200, content=b"not-a-bzip2-stream")
+            )
+        ) as client:
+            with pytest.raises(OSError, match="Invalid data stream"):
+                hl._harvest_courtlistener_from_s3_stream(
+                    timeout_seconds=30.0, client=client, use_spicy_docs=mode
+                )
+
+
+def test_spicy_docs_delegation_adapters_mocked(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify SCDB and CourtListener delegate cleanly to spicy_docs APIs when installed."""
+    from scripts.dreams.law_in_force import harvest_litigation as hl
+
+    # 1. Mocked spicy_docs.sources.scdb delegation
+    scdb_calls: list[tuple[bytes, str]] = []
+    scdb_zip = _build_scdb_zip(
+        hl.SCDB_CASE_CENTERED_HEADERS,
+        [
+            {
+                "caseId": "2024-099",
+                "dateDecision": "6/10/2024",
+                "usCite": "549 U.S. 1",
+                "term": "2024",
+                "docket": "24-1",
+                "caseName": "PURCELL v. GONZALEZ",
+                "caseOriginState": "4",
+                "issue": "90330",
+                "majVotes": "9",
+                "minVotes": "0",
+            }
+        ],
+    )
+    scdb_sha = sha256(scdb_zip).hexdigest()
+
+    def _fake_iter_scdb_csv_bytes(raw_bytes: bytes, *, edition_key: str):
+        scdb_calls.append((raw_bytes, edition_key))
+        yield {
+            "caseId": "2024-099",
+            "dateDecision": "6/10/2024",
+            "usCite": "549 U.S. 1",
+            "sctCite": "",
+            "term": "2024",
+            "docket": "24-1",
+            "caseName": "PURCELL v. GONZALEZ",
+            "caseOriginState": "4",
+            "issue": "90330",
+            "majVotes": "9",
+            "minVotes": "0",
+        }
+
+    fake_scdb = SimpleNamespace(
+        MAX_ZIP_BYTES=16 * 1024 * 1024,
+        MAX_CSV_BYTES=128 * 1024 * 1024,
+        EDITIONS={
+            "modern_case_centered": SimpleNamespace(
+                key="modern_case_centered",
+                member_name="SCDB_2026_01_caseCentered_Citation.csv",
+                expected_zip_sha256=f"sha256:{scdb_sha}",
+            )
+        },
+        iter_scdb_csv_bytes=_fake_iter_scdb_csv_bytes,
+    )
+    monkeypatch.setattr(hl, "_load_spicy_docs_scdb", lambda: fake_scdb)
+
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=scdb_zip))
+    ) as client:
+        scdb_rows, _ = hl.harvest_scdb_voting(client=client, use_spicy_docs=True)
+    assert len(scdb_calls) == 1
+    assert scdb_calls[0][1] == "modern_case_centered"
+    assert len(scdb_rows) == 1
+    assert scdb_rows[0]["source_case_id"] == "2024-099"
+
+    # 2. Mocked spicy_docs.sources.courtlistener.{bulk,csv,listing} delegation
+    reader_inits: list[tuple[str, date]] = []
+    pg_csv_calls = 0
+
+    class _FakeBulkReader:
+        def __init__(self, dataset: str, *, dump_date: date, row_filter=None) -> None:
+            reader_inits.append((dataset, dump_date))
+            self._row_filter = row_filter
+            self.source_url = f"https://storage.courtlistener.com/bulk-data/{dataset}-{dump_date.isoformat()}.csv.bz2"
+            self.stopped_early = False
+
+        def iter_records(self):
+            sample = [
+                {
+                    "id": "1,0",
+                    "depth": "3",
+                    "cited_opinion_id": "145774",
+                    "citing_opinion_id": "555",
+                },
+                {"id": "2", "depth": "1", "cited_opinion_id": "999999", "citing_opinion_id": "556"},
+                {
+                    "id": "3",
+                    "depth": "2",
+                    "cited_opinion_id": "4523017",
+                    "citing_opinion_id": "557",
+                },
+            ]
+            for row in sample:
+                if self._row_filter is None or self._row_filter(row):
+                    yield row
+
+    def _fake_iter_postgres_csv(raw_stream, *, is_truncated):
+        nonlocal pg_csv_calls
+        pg_csv_calls += 1
+        assert callable(is_truncated)
+        with io.TextIOWrapper(raw_stream, encoding="utf-8", errors="strict", newline="") as fh:
+            yield from csv.reader(fh)
+
+    fake_obj = SimpleNamespace(
+        key="bulk-data/citation-map-2026-11-30.csv.bz2",
+        url="https://storage.courtlistener.com/bulk-data/citation-map-2026-11-30.csv.bz2",
+        dataset="citation-map",
+        dump_date=date(2026, 11, 30),
+    )
+    fake_bulk = SimpleNamespace(
+        list_bulk_dumps=lambda prefix="": [fake_obj],
+        latest_dump_date=lambda objs, ds: date(2026, 11, 30),
+        find_dump=lambda objs, ds, dt: fake_obj,
+        CourtListenerBulkReader=_FakeBulkReader,
+    )
+    fake_csv = SimpleNamespace(iter_postgres_csv=_fake_iter_postgres_csv)
+    fake_listing = SimpleNamespace(BULK_PREFIX="bulk-data/")
+    monkeypatch.setattr(
+        hl, "_load_spicy_docs_courtlistener", lambda: (fake_bulk, fake_csv, fake_listing)
+    )
+
+    cl_res = hl._harvest_courtlistener_from_s3_stream(timeout_seconds=30.0, use_spicy_docs=True)
+    assert reader_inits == [("citation-map", date(2026, 11, 30))]
+    assert cl_res.raw_sha256 == {
+        "courtlistener_s3_key": "bulk-data/citation-map-2026-11-30.csv.bz2"
+    }
+    assert cl_res.provenance_mode == "s3_bz2_memory_stream"
+    assert sorted(cl_res.df["edge_uid"].tolist()) == [
+        "cl_edge:145774:555",
+        "cl_edge:4523017:557",
+    ]
+    assert set(cl_res.df["provenance_source"].tolist()) == {"courtlistener_s3_stream_full"}
+
+    # Cliented stream delegates CSV decoding to spicy_docs iter_postgres_csv.
+    sample_bz2 = bz2.compress(
+        '"id","depth","cited_opinion_id","citing_opinion_id"\n"1","2","145774","558"\n'.encode(
+            "utf-8"
+        )
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=sample_bz2))
+    ) as client:
+        streamed = hl._harvest_courtlistener_from_s3_stream(
+            timeout_seconds=30.0, client=client, use_spicy_docs=True
+        )
+    assert pg_csv_calls == 1
+    assert streamed.df["edge_uid"].tolist() == ["cl_edge:145774:558"]
+
+    # Timeout during delegated CourtListenerBulkReader marks EVERY yielded row as partial.
+    ticks = iter([0.0, 12.0])
+    monkeypatch.setattr(hl.time, "monotonic", lambda: next(ticks, 12.0))
+    cl_partial = hl._harvest_courtlistener_from_s3_stream(timeout_seconds=5.0, use_spicy_docs=True)
+    assert cl_partial.provenance_mode == "s3_bz2_memory_stream_partial"
+    assert len(cl_partial.df) == 1
+    assert set(cl_partial.df["provenance_source"].tolist()) == {"courtlistener_s3_stream_partial"}
+
+
+def test_spicy_docs_real_delegation_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Exercise real spicy_docs.sources.{scdb,courtlistener} when installed in builder env."""
+    from scripts.dreams.law_in_force import harvest_litigation as hl
+
+    if hl._load_spicy_docs_scdb() is None or hl._load_spicy_docs_courtlistener() is None:
+        pytest.skip("spicy_docs not installed in standalone wheel environment.")
+
+    from spicy_docs.sources import scdb as real_scdb
+    from spicy_docs.sources.courtlistener import bulk as real_bulk
+
+    # Standalone constants stay in lockstep with spicy_docs SCDB modern edition.
+    assert hl.SCDB_CASE_CENTERED_HEADERS == real_scdb.CASE_CENTERED_HEADERS
+    assert hl.SCDB_2026_01_EXPECTED_ZIP_SHA256 == (
+        real_scdb.EDITIONS["modern_case_centered"].expected_zip_sha256.removeprefix("sha256:")
+    )
+
+    # Real spicy_docs.sources.scdb path
+    utf8_zip = _build_scdb_zip(
+        hl.SCDB_CASE_CENTERED_HEADERS,
+        [
+            {
+                "caseId": "2024-077",
+                "dateDecision": "6/27/2024",
+                "usCite": "602 U.S. 1",
+                "term": "2024",
+                "docket": "23-77",
+                "caseName": "P\u00c9REZ v. STATE",
+                "caseOriginState": "51",
+                "issue": "20020",
+                "majVotes": "5",
+                "minVotes": "4",
+            }
+        ],
+    )
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=utf8_zip))
+    ) as client:
+        rows, _ = hl.harvest_scdb_voting(client=client, use_spicy_docs=True)
+    assert len(rows) == 1
+    assert rows[0]["case_name"] == "P\u00c9REZ v. STATE"
+    assert rows[0]["State_Abbr"] == "TX"
+
+    # Real spicy_docs.sources.courtlistener.{bulk,csv} over concatenated multi-stream bzip2
+    multi_bz2 = bz2.compress(
+        '"id","depth","cited_opinion_id","citing_opinion_id"\n"1,1","2","145774","810001"\n'.encode(
+            "utf-8"
+        )
+    ) + bz2.compress('"2,2","6","4523017","810002"\n'.encode("utf-8"))
+
+    class _FakeUrlopenResp(io.BytesIO):
+        def __init__(self, data: bytes, url: str) -> None:
+            super().__init__(data)
+            self.status = 200
+            self._url = url
+            self.headers = {
+                "ETag": '"real-spicy-docs-etag"',
+                "Content-Length": str(len(data)),
+            }
+
+        def geturl(self) -> str:
+            return self._url
+
+    monkeypatch.setattr(real_bulk, "_open", lambda url, **_kw: _FakeUrlopenResp(multi_bz2, url))
+    res = hl._harvest_courtlistener_from_s3_stream(
+        timeout_seconds=30.0,
+        s3_key="bulk-data/citation-map-2026-09-30.csv.bz2",
+        discover_latest=False,
+        use_spicy_docs=True,
+    )
+    assert res.provenance_mode == "s3_bz2_memory_stream"
+    assert sorted(res.df["edge_uid"].tolist()) == [
+        "cl_edge:145774:810001",
+        "cl_edge:4523017:810002",
+    ]
+    assert set(res.df["provenance_source"].tolist()) == {"courtlistener_s3_stream_full"}
+
+    # Cliented streaming path with real spicy_docs iter_postgres_csv
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _req: httpx.Response(200, content=multi_bz2))
+    ) as client:
+        res_csv = hl._harvest_courtlistener_from_s3_stream(
+            timeout_seconds=30.0, client=client, use_spicy_docs=True
+        )
+    assert sorted(res_csv.df["edge_uid"].tolist()) == [
+        "cl_edge:145774:810001",
+        "cl_edge:4523017:810002",
+    ]

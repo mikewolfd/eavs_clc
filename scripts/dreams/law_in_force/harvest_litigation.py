@@ -5,33 +5,38 @@ free) across six live zero-auth judicial sources:
 
 1. Democracy Docket WP-JSON (~1,250 election cases, 2019-2026, Purcell mentions & order PDFs)
 2. Stanford/MIT Healthy Elections 2020 COVID Case Tracker (628 structured 2020 cases)
-3. Supreme Court Database (SCDB 2026_01) voting/VRA/ballot/reapportionment + Purcell landmarks
+3. Supreme Court Database (SCDB 2026_01, strict UTF-8 & 53-column contract) voting/VRA/ballot/
+   reapportionment + Purcell landmarks (delegates to ``spicy_docs.sources.scdb`` when installed)
 4. Federal Judicial Center (FJC) Integrated Database civil cases filtered to NOS == 441
    (Civil Rights: Voting), stream-and-shredding the 333 MB zip inside ``try/finally``
 5. SCOTUS Shadow Docket Database v2.0 (doi:10.7910/DVN/89VEX8, 278 MB CSV streamed strictly
    in memory with ZERO raw write to disk -> filtered election/Purcell orders + annual rollup)
 6. CourtListener citation network citing Purcell v. Gonzalez (549 U.S. 1) + 17 voting-rights
-   Supreme Court landmarks (reuses verified local CourtListener Parquets when present, with
-   in-memory streaming ``bz2.BZ2Decompressor`` fallback against S3 ``citation-map-2026-09-30``)
+   Supreme Court landmarks (reuses verified local CourtListener Parquets when present; delegates
+   S3 streaming to ``spicy_docs.sources.courtlistener`` when installed, with a lean multi-stream
+   bzip2 + RFC-4180 CSV standalone fallback)
 """
 
 from __future__ import annotations
 
 import bz2
+from collections.abc import Iterator
 import csv
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 import html
 import io
 from pathlib import Path
+import posixpath
 import re
 import shutil
 import tempfile
 import time
 from typing import Any
+from urllib.parse import urlsplit
 import zipfile
 
-from bs4 import BeautifulSoup
 import httpx
 from loguru import logger
 import pandas as pd
@@ -48,7 +53,11 @@ from companions.litigation.purcell_shadow_docket import (
 )
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar
-from harvest_policy import STATE_NAME_TO_ABBR, sanitize_ascii_dashes
+
+try:
+    from ._text_helpers import STATE_NAME_TO_ABBR, sanitize_ascii_dashes
+except ImportError:
+    from _text_helpers import STATE_NAME_TO_ABBR, sanitize_ascii_dashes
 
 MIN_FREE_DISK_GIB_W7A: float = 21.5
 
@@ -58,6 +67,29 @@ HE_AJAX_URL: str = "https://healthyelections-case-tracker.stanford.edu/ajax.json
 SCDB_ZIP_URL: str = (
     "http://scdb.wustl.edu/_brickFiles/2026_01/SCDB_2026_01_caseCentered_Citation.csv.zip"
 )
+SCDB_EDITION_KEY: str = "modern_case_centered"
+SCDB_2026_01_MEMBER_NAME: str = "SCDB_2026_01_caseCentered_Citation.csv"
+SCDB_2026_01_EXPECTED_ZIP_SHA256: str = (
+    "4d8f34d56363f8c140917bb556c530ee120aaaed6ed564a27866c0e5155e73f7"
+)
+SCDB_MAX_ZIP_BYTES: int = 16 * 1024 * 1024
+SCDB_MAX_CSV_BYTES: int = 128 * 1024 * 1024
+SCDB_MAX_RECORDS: int = 500_000
+SCDB_CASE_CENTERED_HEADERS: tuple[str, ...] = tuple(
+    (
+        "caseId docketId caseIssuesId voteId dateDecision decisionType usCite sctCite ledCite "
+        "lexisCite term naturalCourt chief docket caseName dateArgument dateRearg petitioner "
+        "petitionerState respondent respondentState jurisdiction adminAction adminActionState "
+        "threeJudgeFdc caseOrigin caseOriginState caseSource caseSourceState lcDisagreement "
+        "certReason lcDisposition lcDispositionDirection declarationUncon caseDisposition "
+        "caseDispositionUnusual partyWinning precedentAlteration voteUnclear issue issueArea "
+        "decisionDirection decisionDirectionDissent authorityDecision1 authorityDecision2 "
+        "lawType lawSupp lawMinor majOpinWriter majOpinAssigner splitVote majVotes minVotes"
+    ).split()
+)
+SCDB_REQUIRED_HEADERS: frozenset[str] = frozenset(
+    "caseId dateDecision usCite sctCite term docket caseName caseOriginState issue majVotes minVotes".split()
+)
 FJC_CV88_ZIP_URL: str = "https://www.fjc.gov/sites/default/files/idb/textfiles/cv88on_0.zip"
 SHADOW_DOCKET_CSV_URL: str = "https://dataverse.harvard.edu/api/access/datafile/13204527"
 SHADOW_DOCKET_DOI_URL: str = "https://doi.org/10.7910/DVN/89VEX8"
@@ -65,6 +97,8 @@ CL_S3_CITATION_MAP_KEY: str = "bulk-data/citation-map-2026-09-30.csv.bz2"
 CL_S3_CITATION_MAP_URL: str = (
     f"https://com-courtlistener-storage.s3-us-west-2.amazonaws.com/{CL_S3_CITATION_MAP_KEY}"
 )
+CL_BZ2_DECOMPRESSED_CHUNK: int = 64 * 1024
+_SHA256_HEX_RE = re.compile(r"^[0-9a-f]{64}$")
 
 # Verified SCDB voting/election/reapportionment issue codes (excluding housing/employment/debtors):
 # 20010=Voting, 20020=Voting Rights Act, 20030=Ballot access, 20090=Reapportionment.
@@ -393,6 +427,8 @@ def _build_client(timeout: float = 60.0) -> httpx.Client:
 def _strip_html(raw_html: str | None) -> str:
     if not raw_html:
         return ""
+    from bs4 import BeautifulSoup
+
     soup = BeautifulSoup(html.unescape(raw_html), "html.parser")
     text = " ".join(soup.get_text(" ", strip=True).split())
     return sanitize_ascii_dashes(text) or ""
@@ -749,86 +785,226 @@ def harvest_healthy_elections_2020(
             http.close()
 
 
+def _load_spicy_docs_scdb() -> Any | None:
+    try:
+        from spicy_docs.sources import scdb as spicy_scdb
+    except ImportError:
+        return None
+    return spicy_scdb
+
+
+def _load_spicy_docs_courtlistener() -> tuple[Any, Any, Any] | None:
+    try:
+        from spicy_docs.sources.courtlistener import bulk, listing
+        from spicy_docs.sources.courtlistener import csv as cl_csv
+    except ImportError:
+        return None
+    return bulk, cl_csv, listing
+
+
+def _normalize_sha256_hex(digest: str) -> str:
+    raw = digest.strip().lower().removeprefix("sha256:")
+    if not _SHA256_HEX_RE.fullmatch(raw):
+        raise ValueError(f"Invalid SHA-256 digest {digest!r}; expected 64 lowercase hex chars")
+    return raw
+
+
+def _extract_scdb_csv_bytes_from_zip(
+    zip_bytes: bytes, *, expected_member: str | None = None
+) -> bytes:
+    """Extract the single safe CSV member from an SCDB ZIP, refusing traversal and zip bombs."""
+    if not zip_bytes or len(zip_bytes) > SCDB_MAX_ZIP_BYTES:
+        raise ValueError(f"SCDB ZIP size {len(zip_bytes):,} B outside (0, {SCDB_MAX_ZIP_BYTES:,}]")
+    try:
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            members = [info for info in zf.infolist() if not info.is_dir()]
+            if len(members) != 1:
+                raise ValueError(f"SCDB archive must contain 1 CSV member, got {len(members)}")
+            info = members[0]
+            name = info.filename
+            if (
+                name.startswith("/")
+                or "\\" in name
+                or ".." in posixpath.normpath(name).split("/")
+                or not name.lower().endswith(".csv")
+            ):
+                raise ValueError(f"SCDB archive member {name!r} is not a safe CSV filename")
+            if expected_member is not None and posixpath.basename(name) != expected_member:
+                raise ValueError(f"SCDB archive member {name!r} != expected {expected_member!r}")
+            if info.file_size > SCDB_MAX_CSV_BYTES:
+                raise ValueError(f"SCDB CSV {name!r} exceeds {SCDB_MAX_CSV_BYTES:,} B limit")
+            with zf.open(info, "r") as stream:
+                raw = stream.read(SCDB_MAX_CSV_BYTES + 1)
+    except zipfile.BadZipFile as exc:
+        raise ValueError(f"Invalid SCDB ZIP archive: {exc}") from exc
+    if len(raw) > SCDB_MAX_CSV_BYTES:
+        raise ValueError(f"SCDB CSV {name!r} decompressed beyond {SCDB_MAX_CSV_BYTES:,} B limit")
+    return raw
+
+
+def _iter_scdb_rows_standalone(
+    raw_csv_bytes: bytes, *, strict_headers: bool = True
+) -> Iterator[dict[str, str]]:
+    """Strictly decode Modern SCDB CSV as UTF-8 and enforce the 53-header/row contract."""
+    try:
+        text = raw_csv_bytes.decode("utf-8", errors="strict").removeprefix("\ufeff")
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"SCDB CSV failed strict utf-8 decoding: {exc}") from exc
+    reader = csv.reader(io.StringIO(text, newline=""))
+    try:
+        header = next(reader, None)
+        if not header:
+            raise ValueError("SCDB CSV is empty (missing header)")
+        actual = tuple(header)
+        if strict_headers:
+            if actual != SCDB_CASE_CENTERED_HEADERS:
+                missing = sorted(set(SCDB_CASE_CENTERED_HEADERS) - set(actual))
+                extra = sorted(set(actual) - set(SCDB_CASE_CENTERED_HEADERS))
+                raise ValueError(
+                    f"SCDB CSV header differs from expected {len(SCDB_CASE_CENTERED_HEADERS)} "
+                    f"columns (missing={missing[:10]}, extra={extra[:10]})"
+                )
+        else:
+            if any(not col for col in actual) or len(set(actual)) != len(actual):
+                raise ValueError("SCDB CSV header names must be nonempty and unique")
+            missing_req = sorted(SCDB_REQUIRED_HEADERS - set(actual))
+            if missing_req:
+                raise ValueError(f"SCDB CSV missing required columns: {missing_req}")
+        width = len(actual)
+        for ordinal, row in enumerate(reader, start=1):
+            if ordinal > SCDB_MAX_RECORDS:
+                raise ValueError(f"SCDB CSV exceeds {SCDB_MAX_RECORDS:,} record bound")
+            if len(row) != width:
+                raise ValueError(
+                    f"SCDB CSV record {ordinal + 1}: expected {width} columns, got {len(row)}"
+                )
+            yield dict(zip(actual, row, strict=True))
+    except csv.Error as exc:
+        raise ValueError(f"SCDB CSV syntax error: {exc}") from exc
+
+
 def harvest_scdb_voting(
-    *, client: httpx.Client | None = None
+    *,
+    client: httpx.Client | None = None,
+    zip_url: str = SCDB_ZIP_URL,
+    expected_zip_sha256: str | None = None,
+    strict_headers: bool = True,
+    use_spicy_docs: bool | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, str]]:
-    """Harvest SCDB 2026_01 voting/VRA/ballot-access/reapportionment + landmark election cases."""
+    """Harvest SCDB 2026_01 voting/VRA/ballot-access/reapportionment + landmark election cases.
+
+    Delegates strict UTF-8 decoding and 53-column validation to ``spicy_docs.sources.scdb`` when
+    installed, with a fail-closed standalone fallback.
+    """
+    spicy_scdb = None if use_spicy_docs is False else _load_spicy_docs_scdb()
+    if use_spicy_docs is True and spicy_scdb is None:
+        raise ImportError("spicy_docs.sources.scdb is not installed in this environment")
     own = client is None
     http = _build_client(timeout=45.0) if own else client
     assert http is not None
     records: list[dict[str, Any]] = []
     try:
-        logger.info(f"Fetching SCDB 2026_01 zip: {SCDB_ZIP_URL}")
-        resp = http.get(SCDB_ZIP_URL)
+        logger.info(f"Fetching SCDB 2026_01 zip: {zip_url}")
+        resp = http.get(zip_url)
         resp.raise_for_status()
-        zip_sha = sha256(resp.content).hexdigest()
-        zf = zipfile.ZipFile(io.BytesIO(resp.content))
-        csv_name = [n for n in zf.namelist() if n.lower().endswith(".csv")][0]
-        with zf.open(csv_name) as fh:
-            for row in csv.DictReader(io.TextIOWrapper(fh, encoding="latin-1")):
-                iss_str = (row.get("issue") or "").strip()
-                iss_int = int(iss_str) if iss_str.isdigit() else None
-                us_cite = clean_opt_str_scalar(row.get("usCite"))
-                is_target_issue = iss_int in SCDB_VOTING_ISSUES
-                is_extra_landmark = us_cite in SCDB_EXTRA_ELECTION_US_CITES
-                if not (is_target_issue or is_extra_landmark):
-                    continue
-                case_id = clean_opt_str_scalar(row.get("caseId")) or ""
-                case_name = sanitize_ascii_dashes(clean_opt_str_scalar(row.get("caseName")))
-                dec_iso, dec_yr = _parse_iso_or_mdy_date(row.get("dateDecision"))
-                term_str = (row.get("term") or "").strip()
-                yr = dec_yr or (int(term_str) if term_str.isdigit() else None)
-                orig_st_raw = (row.get("caseOriginState") or "").strip()
-                st_abbr = (
-                    SCDB_STATE_CODE_TO_ABBR.get(int(orig_st_raw)) if orig_st_raw.isdigit() else None
+        zip_bytes = resp.content
+        zip_sha = sha256(zip_bytes).hexdigest()
+
+        edition = spicy_scdb.EDITIONS[SCDB_EDITION_KEY] if spicy_scdb is not None else None
+        pinned_hex = _normalize_sha256_hex(
+            edition.expected_zip_sha256 if edition is not None else SCDB_2026_01_EXPECTED_ZIP_SHA256
+        )
+        member_default = edition.member_name if edition is not None else SCDB_2026_01_MEMBER_NAME
+        if expected_zip_sha256 is not None:
+            expected_hex = _normalize_sha256_hex(expected_zip_sha256)
+            if zip_sha != expected_hex:
+                raise ValueError(
+                    f"SCDB archive digest sha256:{zip_sha} != expected sha256:{expected_hex}"
                 )
-                issue_label = {
-                    20010: "scdb_voting",
-                    20020: "scdb_voting_rights_act",
-                    20030: "scdb_ballot_access",
-                    20090: "scdb_reapportionment",
-                }.get(iss_int or -1, f"scdb_landmark_issue_{iss_str}")
-                sct_cite = clean_opt_str_scalar(row.get("sctCite"))
-                cite_primary = us_cite or sct_cite
-                is_purcell = bool(
-                    (us_cite == "549 U.S. 1") or (case_name and _PURCELL_RE.search(case_name))
-                )
-                records.append(
-                    {
-                        "case_uid": f"scdb_2026_01:{case_id}",
-                        "source_feed": "scdb_2026_01",
-                        "source_case_id": case_id,
-                        "State_Abbr": st_abbr,
-                        "federal_circuit": None,
-                        "court_name": "Supreme Court of the United States",
-                        "court_level": "scotus",
-                        "case_name": case_name,
-                        "case_parties": case_name,
-                        "docket_number": clean_opt_str_scalar(row.get("docket")),
-                        "Year": yr,
-                        "date_filed": None,
-                        "date_decided": dec_iso,
-                        "effective_date": dec_iso,
-                        "end_date": None,
-                        "ends_kind": None,
-                        "source_type": "court_order",
-                        "status": "decided",
-                        "topics": issue_label,
-                        "purcell_mentioned_flag": is_purcell,
-                        "emergency_relief_flag": us_cite in {"549 U.S. 1", "589 U.S. 423"},
-                        "is_voting_rights_case": True,
-                        "court_order_urls": None,
-                        "citation_primary": cite_primary,
-                        "source_url": SCDB_ZIP_URL,
-                        "summary_excerpt": (
-                            f"SCDB term={term_str}; issue={iss_str}; "
-                            f"votes={row.get('majVotes')}-{row.get('minVotes')}"
-                        ),
-                        "data_license": "Public Research (WashU SCDB)",
-                    }
-                )
+        elif zip_url == SCDB_ZIP_URL and zip_sha != pinned_hex:
+            logger.warning(
+                f"SCDB 2026_01 ZIP SHA-256 {zip_sha} differs from pinned {pinned_hex} "
+                "(upstream release update or synthetic fixture)."
+            )
+
+        raw_csv_bytes = _extract_scdb_csv_bytes_from_zip(
+            zip_bytes, expected_member=member_default if zip_url == SCDB_ZIP_URL else None
+        )
+        if spicy_scdb is not None and strict_headers:
+            row_iter: Iterator[dict[str, str]] = spicy_scdb.iter_scdb_csv_bytes(
+                raw_csv_bytes, edition_key=SCDB_EDITION_KEY
+            )
+        else:
+            row_iter = _iter_scdb_rows_standalone(raw_csv_bytes, strict_headers=strict_headers)
+
+        for row in row_iter:
+            iss_str = (row.get("issue") or "").strip()
+            iss_int = int(iss_str) if iss_str.isdigit() else None
+            us_cite = clean_opt_str_scalar(row.get("usCite"))
+            is_target_issue = iss_int in SCDB_VOTING_ISSUES
+            is_extra_landmark = us_cite in SCDB_EXTRA_ELECTION_US_CITES
+            if not (is_target_issue or is_extra_landmark):
+                continue
+            case_id = clean_opt_str_scalar(row.get("caseId")) or ""
+            case_name = sanitize_ascii_dashes(clean_opt_str_scalar(row.get("caseName")))
+            dec_iso, dec_yr = _parse_iso_or_mdy_date(row.get("dateDecision"))
+            term_str = (row.get("term") or "").strip()
+            yr = dec_yr or (int(term_str) if term_str.isdigit() else None)
+            orig_st_raw = (row.get("caseOriginState") or "").strip()
+            st_abbr = (
+                SCDB_STATE_CODE_TO_ABBR.get(int(orig_st_raw)) if orig_st_raw.isdigit() else None
+            )
+            issue_label = {
+                20010: "scdb_voting",
+                20020: "scdb_voting_rights_act",
+                20030: "scdb_ballot_access",
+                20090: "scdb_reapportionment",
+            }.get(iss_int or -1, f"scdb_landmark_issue_{iss_str}")
+            sct_cite = clean_opt_str_scalar(row.get("sctCite"))
+            cite_primary = us_cite or sct_cite
+            is_purcell = bool(
+                (us_cite == "549 U.S. 1") or (case_name and _PURCELL_RE.search(case_name))
+            )
+            records.append(
+                {
+                    "case_uid": f"scdb_2026_01:{case_id}",
+                    "source_feed": "scdb_2026_01",
+                    "source_case_id": case_id,
+                    "State_Abbr": st_abbr,
+                    "federal_circuit": None,
+                    "court_name": "Supreme Court of the United States",
+                    "court_level": "scotus",
+                    "case_name": case_name,
+                    "case_parties": case_name,
+                    "docket_number": clean_opt_str_scalar(row.get("docket")),
+                    "Year": yr,
+                    "date_filed": None,
+                    "date_decided": dec_iso,
+                    "effective_date": dec_iso,
+                    "end_date": None,
+                    "ends_kind": None,
+                    "source_type": "court_order",
+                    "status": "decided",
+                    "topics": issue_label,
+                    "purcell_mentioned_flag": is_purcell,
+                    "emergency_relief_flag": us_cite in {"549 U.S. 1", "589 U.S. 423"},
+                    "is_voting_rights_case": True,
+                    "court_order_urls": None,
+                    "citation_primary": cite_primary,
+                    "source_url": zip_url,
+                    "summary_excerpt": (
+                        f"SCDB term={term_str}; issue={iss_str}; "
+                        f"votes={row.get('majVotes')}-{row.get('minVotes')}"
+                    ),
+                    "data_license": "Public Research (WashU SCDB)",
+                }
+            )
+        archive_key = (
+            posixpath.basename(urlsplit(zip_url).path)
+            or "SCDB_2026_01_caseCentered_Citation.csv.zip"
+        )
         logger.info(f"SCDB 2026_01 voting cases harvested: {len(records)}.")
-        return records, {"SCDB_2026_01_caseCentered_Citation.csv.zip": zip_sha}
+        return records, {archive_key: zip_sha}
     finally:
         if own:
             http.close()
@@ -1488,92 +1664,265 @@ def _harvest_courtlistener_from_local_parquets(base: Path) -> CourtListenerCitat
     )
 
 
+class _CourtListenerStreamTimeout(Exception):
+    """Internal control-flow signal to stop a delegated bulk reader cleanly on timeout."""
+
+
+class _MultiStreamBz2IO(io.RawIOBase):
+    """Decompress single or concatenated multi-stream bzip2 bytes without silent truncation."""
+
+    def __init__(self, byte_iter: Iterator[bytes], *, t0: float, timeout_seconds: float) -> None:
+        self._iter = iter(byte_iter)
+        self._decompressor = bz2.BZ2Decompressor()
+        self._buffer = b""
+        self._t0, self._timeout = t0, timeout_seconds
+        self._exhausted = self.timed_out = False
+        self.compressed_bytes = 0
+
+    def readable(self) -> bool:
+        return True
+
+    def expired(self) -> bool:
+        return time.monotonic() - self._t0 > self._timeout
+
+    def readinto(self, target: Any) -> int:
+        while not self._buffer and not self._exhausted:
+            chunk = b""
+            member_finished = self._decompressor.eof
+            if member_finished:
+                chunk = self._decompressor.unused_data
+                self._decompressor = bz2.BZ2Decompressor()
+            if not chunk and self._decompressor.needs_input:
+                if self.compressed_bytes > 0 and self.expired():
+                    self.timed_out = self._exhausted = True
+                    break
+                chunk = next((c for c in self._iter if c), b"")
+                if not chunk:
+                    if not member_finished:
+                        raise EOFError("CourtListener bulk: incomplete bzip2 member at source EOF")
+                    self._exhausted = True
+                    break
+                self.compressed_bytes += len(chunk)
+            self._buffer = self._decompressor.decompress(
+                chunk, max_length=CL_BZ2_DECOMPRESSED_CHUNK
+            )
+        if not self._buffer:
+            return 0
+        size = min(len(target), len(self._buffer))
+        target[:size] = self._buffer[:size]
+        self._buffer = self._buffer[size:]
+        return size
+
+
+def _append_citation_edge(
+    records: list[dict[str, Any]],
+    landmark_counts: dict[str, int],
+    cited: str,
+    citing: str,
+    depth_s: str,
+) -> None:
+    name, cite_str, cited_cid, is_purcell = COURTLISTENER_S3_FALLBACK_OIDS[cited]
+    landmark_counts[name] = landmark_counts.get(name, 0) + 1
+    records.append(
+        {
+            "edge_uid": f"cl_edge:{cited}:{citing}",
+            "cited_landmark_name": name,
+            "cited_landmark_citation": cite_str,
+            "cited_cluster_id": cited_cid,
+            "cited_opinion_id": cited,
+            "citing_opinion_id": citing,
+            "citation_depth": int(depth_s) if depth_s.isdigit() else None,
+            "is_purcell_citation": is_purcell,
+            "source_type": "court_order",
+            "provenance_source": "",
+            "data_license": "Public Domain / Free Law Project (CourtListener)",
+        }
+    )
+
+
+def _harvest_courtlistener_via_spicy_docs(
+    spicy_cl: tuple[Any, Any, Any],
+    timeout_seconds: float,
+    s3_key: str | None,
+    discover_latest: bool,
+    records: list[dict[str, Any]],
+    landmark_counts: dict[str, int],
+) -> tuple[str, str, bool]:
+    """Delegate uncliented S3 streaming directly to spicy_docs.sources.courtlistener."""
+    cl_bulk, _, cl_listing = spicy_cl
+    targets = set(COURTLISTENER_S3_FALLBACK_OIDS)
+    resolved_key, resolved_url = s3_key or CL_S3_CITATION_MAP_KEY, CL_S3_CITATION_MAP_URL
+    dump_date: date | None = None
+    if s3_key is None and discover_latest:
+        try:
+            objects = cl_bulk.list_bulk_dumps(prefix=f"{cl_listing.BULK_PREFIX}citation-map-")
+            latest = cl_bulk.latest_dump_date(objects, "citation-map")
+            chosen = cl_bulk.find_dump(objects, "citation-map", latest) if latest else None
+            if chosen is not None:
+                resolved_key, resolved_url, dump_date = chosen.key, chosen.url, latest
+        except Exception as exc:
+            logger.warning(f"spicy_docs S3 listing failed ({exc}); falling back to {resolved_key}.")
+    if dump_date is None:
+        m_date = re.search(r"citation-map-(\d{4}-\d{2}-\d{2})\.csv\.bz2$", resolved_key)
+        if m_date is None:
+            raise ValueError(f"Cannot determine citation-map dump_date from key {resolved_key!r}")
+        dump_date = date.fromisoformat(m_date.group(1))
+
+    t0, checked_schema, scanned = time.monotonic(), False, 0
+
+    def _row_filter(row: dict[str, Any]) -> bool:
+        nonlocal checked_schema, scanned
+        if not checked_schema:
+            missing = [c for c in ("cited_opinion_id", "citing_opinion_id") if c not in row]
+            if missing:
+                raise ValueError(f"CourtListener citation-map CSV missing columns {missing}")
+            checked_schema = True
+        scanned += 1
+        if scanned % 4096 == 0 and time.monotonic() - t0 > timeout_seconds:
+            raise _CourtListenerStreamTimeout()
+        return (row.get("cited_opinion_id") or "").strip() in targets
+
+    reader = cl_bulk.CourtListenerBulkReader(
+        "citation-map", dump_date=dump_date, row_filter=_row_filter
+    )
+    timed_out = False
+    try:
+        for row in reader.iter_records():
+            _append_citation_edge(
+                records,
+                landmark_counts,
+                (row.get("cited_opinion_id") or "").strip(),
+                (row.get("citing_opinion_id") or "").strip(),
+                (row.get("depth") or "").strip(),
+            )
+            if time.monotonic() - t0 > timeout_seconds:
+                timed_out = True
+                break
+    except _CourtListenerStreamTimeout:
+        timed_out = True
+    if timed_out:
+        logger.warning(f"CourtListener S3 stream hit {timeout_seconds}s guard; stopping cleanly.")
+    return (
+        resolved_key,
+        getattr(reader, "source_url", None) or resolved_url,
+        timed_out or bool(getattr(reader, "stopped_early", False)),
+    )
+
+
+def _consume_citation_map_rows(
+    rows: Iterator[Any],
+    bz2_io: _MultiStreamBz2IO,
+    records: list[dict[str, Any]],
+    landmark_counts: dict[str, int],
+) -> bool:
+    targets = set(COURTLISTENER_S3_FALLBACK_OIDS)
+    hit_timeout = False
+    try:
+        header_row = next(rows, None)
+        if header_row is None:
+            if bz2_io.timed_out:
+                return True
+            raise ValueError("CourtListener citation-map CSV is empty (missing header)")
+        cols = ["" if c is None else c.removeprefix("\ufeff").strip() for c in header_row]
+        if not cols or any(not c for c in cols) or len(set(cols)) != len(cols):
+            raise ValueError("CourtListener citation-map header must be nonempty and unique")
+        idx = {name: pos for pos, name in enumerate(cols)}
+        missing = [c for c in ("cited_opinion_id", "citing_opinion_id") if c not in idx]
+        if missing:
+            raise ValueError(f"CourtListener citation-map CSV missing required columns {missing}")
+        cited_i, citing_i = idx["cited_opinion_id"], idx["citing_opinion_id"]
+        depth_i = idx.get("depth")
+        for row_num, row in enumerate(rows, start=2):
+            if len(row) != len(cols):
+                if bz2_io.timed_out:
+                    return True
+                raise ValueError(
+                    f"CourtListener citation-map record {row_num}: expected {len(cols)} cols, got {len(row)}"
+                )
+            cited = (row[cited_i] or "").strip()
+            if cited in targets:
+                depth_s = (row[depth_i] or "").strip() if depth_i is not None else ""
+                _append_citation_edge(
+                    records, landmark_counts, cited, (row[citing_i] or "").strip(), depth_s
+                )
+            if bz2_io.expired():
+                hit_timeout = True
+                logger.warning("CourtListener S3 stream hit timeout guard; stopping cleanly.")
+                break
+    except (UnicodeDecodeError, csv.Error):
+        if bz2_io.timed_out:
+            return True
+        raise
+    return hit_timeout or bz2_io.timed_out
+
+
 def _harvest_courtlistener_from_s3_stream(
     *,
     timeout_seconds: float = 90.0,
     client: httpx.Client | None = None,
+    s3_key: str | None = None,
+    discover_latest: bool = True,
+    use_spicy_docs: bool | None = None,
 ) -> CourtListenerCitationsResult:
-    """Stream CourtListener S3 citation-map-2026-09-30.csv.bz2 strictly in memory."""
-    own = client is None
-    http = _build_client(timeout=timeout_seconds + 15.0) if own else client
-    assert http is not None
-    targets = set(COURTLISTENER_S3_FALLBACK_OIDS.keys())
-    decomp = bz2.BZ2Decompressor()
-    t0 = time.monotonic()
+    """Stream CourtListener S3 citation-map .csv.bz2 strictly in memory.
+
+    Delegates to ``spicy_docs.sources.courtlistener`` when installed; falls back to direct
+    ``http.stream`` + ``_MultiStreamBz2IO`` + RFC-4180 ``csv.reader`` otherwise.
+    """
+    spicy_cl = None if use_spicy_docs is False else _load_spicy_docs_courtlistener()
+    if use_spicy_docs is True and spicy_cl is None:
+        raise ImportError("spicy_docs.sources.courtlistener is not installed in this environment")
     records: list[dict[str, Any]] = []
     landmark_counts: dict[str, int] = {}
-    rem = b""
-    truncated = False
 
-    try:
-        with http.stream("GET", CL_S3_CITATION_MAP_URL) as resp:
-            resp.raise_for_status()
-            for chunk in resp.iter_bytes(65_536):
-                data = rem + decomp.decompress(chunk)
-                lines = data.split(b"\n")
-                rem = lines.pop()
-                for ln in lines:
-                    parts = ln.split(b",")
-                    if len(parts) < 4:
-                        continue
-                    cited = parts[2].strip(b'"').decode("ascii", "ignore")
-                    if cited not in targets:
-                        continue
-                    citing = parts[3].strip(b'"').decode("ascii", "ignore")
-                    depth_s = parts[1].strip(b'"').decode("ascii", "ignore")
-                    name, cite_str, cited_cid, is_purcell = COURTLISTENER_S3_FALLBACK_OIDS[cited]
-                    landmark_counts[name] = landmark_counts.get(name, 0) + 1
-                    records.append(
-                        {
-                            "edge_uid": f"cl_edge:{cited}:{citing}",
-                            "cited_landmark_name": name,
-                            "cited_landmark_citation": cite_str,
-                            "cited_cluster_id": cited_cid,
-                            "cited_opinion_id": cited,
-                            "citing_opinion_id": citing,
-                            "citing_cluster_id": None,
-                            "citation_depth": int(depth_s) if depth_s.isdigit() else None,
-                            "is_purcell_citation": is_purcell,
-                            "Year": None,
-                            "date_filed": None,
-                            "effective_date": None,
-                            "end_date": None,
-                            "ends_kind": None,
-                            "source_type": "court_order",
-                            "State_Abbr": None,
-                            "federal_circuit": None,
-                            "court_id": None,
-                            "court_level": None,
-                            "case_name": None,
-                            "precedential_status": None,
-                            "parenthetical_text": None,
-                            "provenance_source": (
-                                "courtlistener_s3_stream_partial"
-                                if truncated
-                                else "courtlistener_s3_stream_full"
-                            ),
-                            "data_license": "Public Domain / Free Law Project (CourtListener)",
-                        }
-                    )
-                if time.monotonic() - t0 > timeout_seconds:
-                    truncated = True
-                    logger.warning(
-                        f"CourtListener S3 stream hit {timeout_seconds}s guard; stopping cleanly."
-                    )
-                    break
-        out = apply_arrow_schema(pd.DataFrame(records), CL_PURCELL_CITATIONS_SCHEMA)
-        purcell_cnt = int(out["is_purcell_citation"].fillna(False).astype(bool).sum())
-        return CourtListenerCitationsResult(
-            df=out,
-            raw_sha256={"courtlistener_s3_key": CL_S3_CITATION_MAP_KEY},
-            source_urls=[CL_S3_CITATION_MAP_URL],
-            provenance_mode="s3_bz2_memory_stream_partial" if truncated else "s3_bz2_memory_stream",
-            purcell_edge_count=purcell_cnt,
-            landmark_counts=dict(sorted(landmark_counts.items())),
+    if spicy_cl is not None and client is None:
+        resolved_key, resolved_url, truncated = _harvest_courtlistener_via_spicy_docs(
+            spicy_cl, timeout_seconds, s3_key, discover_latest, records, landmark_counts
         )
-    finally:
-        if own:
-            http.close()
+    else:
+        own = client is None
+        http = _build_client(timeout=timeout_seconds + 15.0) if own else client
+        assert http is not None
+        resolved_key, resolved_url = s3_key or CL_S3_CITATION_MAP_KEY, CL_S3_CITATION_MAP_URL
+        cl_csv = spicy_cl[1] if spicy_cl is not None else None
+        try:
+            t0 = time.monotonic()
+            with http.stream("GET", resolved_url) as resp:
+                resp.raise_for_status()
+                bz2_io = _MultiStreamBz2IO(
+                    resp.iter_bytes(65_536), t0=t0, timeout_seconds=timeout_seconds
+                )
+                with io.BufferedReader(bz2_io) as raw_stream:
+                    if cl_csv is not None:
+                        pg_rows = cl_csv.iter_postgres_csv(
+                            raw_stream, is_truncated=lambda: bz2_io.timed_out
+                        )
+                        truncated = _consume_citation_map_rows(
+                            pg_rows, bz2_io, records, landmark_counts
+                        )
+                    else:
+                        with io.TextIOWrapper(
+                            raw_stream, encoding="utf-8", errors="strict", newline=""
+                        ) as tf:
+                            truncated = _consume_citation_map_rows(
+                                csv.reader(tf), bz2_io, records, landmark_counts
+                            )
+        finally:
+            if own:
+                http.close()
+
+    prov = "courtlistener_s3_stream_partial" if truncated else "courtlistener_s3_stream_full"
+    for rec in records:
+        rec["provenance_source"] = prov
+    out = apply_arrow_schema(pd.DataFrame(records), CL_PURCELL_CITATIONS_SCHEMA)
+    return CourtListenerCitationsResult(
+        df=out,
+        raw_sha256={"courtlistener_s3_key": resolved_key},
+        source_urls=[resolved_url],
+        provenance_mode="s3_bz2_memory_stream_partial" if truncated else "s3_bz2_memory_stream",
+        purcell_edge_count=int(out["is_purcell_citation"].fillna(False).astype(bool).sum()),
+        landmark_counts=dict(sorted(landmark_counts.items())),
+    )
 
 
 @dataclass(frozen=True)
@@ -1605,9 +1954,7 @@ def harvest_all_litigation(
             disk_probe_dir=disk_probe_dir, client=http
         )
         shadow_res = harvest_scotus_shadow_docket(disk_probe_dir=disk_probe_dir, client=http)
-        cl_res = harvest_courtlistener_purcell_citations(
-            local_courts_dir=local_courts_dir, client=http
-        )
+        cl_res = harvest_courtlistener_purcell_citations(local_courts_dir=local_courts_dir)
 
     all_cases = dd_rows + he_rows + scdb_rows + fjc_rows
     cases_df = apply_arrow_schema(pd.DataFrame(all_cases), PURCELL_CASES_SCHEMA)

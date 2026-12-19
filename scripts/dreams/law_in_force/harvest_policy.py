@@ -41,6 +41,11 @@ from companions.policy.law_in_force import (
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar, federal_general_election_day
 
+try:
+    from ._text_helpers import STATE_NAME_TO_ABBR, sanitize_ascii_dashes
+except ImportError:
+    from _text_helpers import STATE_NAME_TO_ABBR, sanitize_ascii_dashes
+
 TPM_BASE_URL: str = "https://timesplacesandmanner.org/api/v1"
 TPM_CONTEXT_LAYERS: tuple[str, ...] = (
     "mail_processing",
@@ -63,69 +68,6 @@ _ISSUE_AREA_PREFIX_RE = re.compile(r"^issue_area_+\d+_+")
 _CYCLE_SHEET_RE = re.compile(r"^(19|20)\d{2}$")
 _COVID_SHEET_RE = re.compile(r"^(19|20)\d{2}CCOVI$", re.IGNORECASE)
 
-STATE_NAME_TO_ABBR: dict[str, str] = {
-    "ALABAMA": "AL",
-    "ALASKA": "AK",
-    "AMERICAN SAMOA": "AS",
-    "ARIZONA": "AZ",
-    "ARKANSAS": "AR",
-    "CALIFORNIA": "CA",
-    "COLORADO": "CO",
-    "CONNECTICUT": "CT",
-    "DELAWARE": "DE",
-    "DISTRICT OF COLUMBIA": "DC",
-    "WASHINGTON DC": "DC",
-    "WASHINGTON D C": "DC",
-    "FLORIDA": "FL",
-    "GEORGIA": "GA",
-    "GUAM": "GU",
-    "HAWAII": "HI",
-    "IDAHO": "ID",
-    "ILLINOIS": "IL",
-    "INDIANA": "IN",
-    "IOWA": "IA",
-    "KANSAS": "KS",
-    "KENTUCKY": "KY",
-    "LOUISIANA": "LA",
-    "MAINE": "ME",
-    "MARYLAND": "MD",
-    "MASSACHUSETTS": "MA",
-    "MICHIGAN": "MI",
-    "MINNESOTA": "MN",
-    "MISSISSIPPI": "MS",
-    "MISSOURI": "MO",
-    "MONTANA": "MT",
-    "NEBRASKA": "NE",
-    "NEVADA": "NV",
-    "NEW HAMPSHIRE": "NH",
-    "NEW JERSEY": "NJ",
-    "NEW MEXICO": "NM",
-    "NEW YORK": "NY",
-    "NORTH CAROLINA": "NC",
-    "NORTH DAKOTA": "ND",
-    "NORTHERN MARIANA ISLANDS": "MP",
-    "OHIO": "OH",
-    "OKLAHOMA": "OK",
-    "OREGON": "OR",
-    "PENNSYLVANIA": "PA",
-    "PUERTO RICO": "PR",
-    "RHODE ISLAND": "RI",
-    "SOUTH CAROLINA": "SC",
-    "SOUTH DAKOTA": "SD",
-    "TENNESSEE": "TN",
-    "TEXAS": "TX",
-    "U S VIRGIN ISLANDS": "VI",
-    "US VIRGIN ISLANDS": "VI",
-    "VIRGIN ISLANDS": "VI",
-    "UTAH": "UT",
-    "VERMONT": "VT",
-    "VIRGINIA": "VA",
-    "WASHINGTON": "WA",
-    "WEST VIRGINIA": "WV",
-    "WISCONSIN": "WI",
-    "WYOMING": "WY",
-}
-
 _COVI_HEADER_TYPO_ALIASES: dict[str, str] = {
     "rerqtrain": "reqtrain",
     "addreguirements4mailballotreturn": "addrequirements4mailballotreturn",
@@ -138,13 +80,6 @@ _COVI_HEADER_TYPO_ALIASES: dict[str, str] = {
     "noautomaticregdmv": "noautomaticreg",
     "sec5reducepollingloc_gt_50_someareas": "reducepollingloc_gt_50_someareas",
 }
-
-
-def sanitize_ascii_dashes(text: str | None) -> str | None:
-    """Replace Unicode em/en-dashes with ASCII hyphens for clean receipts and prose."""
-    if text is None:
-        return None
-    return text.replace("\u2014", " - ").replace("\u2013", "-")
 
 
 def _clean_policy_val(value: object) -> str | None:

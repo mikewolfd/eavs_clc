@@ -716,6 +716,7 @@ class SuppressionPlan:
     t1_roles: dict[tuple[str, str, str], str]
     td_roles: dict[str, dict[tuple[str, str, str, str], str]]
     suppressed_county_t0_totals: set[str]
+    blackout_t0_counties: set[str] = field(default_factory=set)
 
 
 def compute_leak_proof_suppression(
@@ -753,10 +754,13 @@ def compute_leak_proof_suppression(
        (or suppresses ``county_t0_total`` if none exists), closing both single-dimension and
        multi-dimension cross-table lower-bound differencing attacks.
     6. For every county with ``1 <= n_prot < min_k`` excluded protected voters (Utah MN2),
-       suppresses ``county_t0_total`` AND enforces ``|H| >= 1`` and
-       ``R_H - sum_{tk in H} LB(tk) >= min_k`` (or blacks out all ``t0_panel`` transitions in that
-       county so ``pub_sum == 0``), propagating via Step 3 to all 2D tables so an adversary knowing
-       external public county total ``T_public`` cannot recover or tightly upper-bound ``n_prot``.
+       suppresses ``county_t0_total`` AND enforces ``|H_reg| >= 1`` and
+       ``R_H_reg - sum_{tk in H_reg} LB(tk) >= min_k`` over the registered ``t0_panel``
+       sub-cohort (``active_to_*`` + ``inactive_to_*``, excluding ``removed_to_*`` decoys so
+       EAVS ``A1a`` external-total differencing is blocked alongside full ``T_public``). When
+       no registered ``t0_panel`` transitions exist or full suppression still has slack < ``min_k``,
+       adds the county to ``blackout_t0_counties`` so all ``t0_panel`` rows (1D, 2D, and
+       pre-seeded zeros) are omitted on disk, preventing row-existence lower-bound leaks.
     """
     if min_k < 2:
         raise ValueError(f"min_k must be >= 2, got {min_k}")
@@ -766,6 +770,7 @@ def compute_leak_proof_suppression(
     suppressed_t0_totals: set[str] = {
         county for county, total in county_t0_totals.items() if total < min_k
     }
+    blackout_t0_counties: set[str] = set()
     if protected_t0_counts:
         for county, n_prot in protected_t0_counts.items():
             if 1 <= int(n_prot) < min_k:
@@ -904,44 +909,57 @@ def compute_leak_proof_suppression(
                 else:
                     break
 
-        # Step 4b: Utah MN2 external-total differencing shield.
-        # When 1 <= n_prot < min_k, an adversary with external public county total T_public
-        # observes R_ext = T_public - pub_sum = r_h + n_prot, yielding upper bound
-        # n_prot <= n_prot + (r_h - sum_lb). Require len(hidden) >= 1 AND (r_h - sum_lb) >= min_k
-        # (or suppress ALL t0_panel transitions in the county so pub_sum == 0).
+        # Step 4b: Utah MN2 external-total & EAVS A1a registered sub-cohort differencing shield.
+        # When 1 <= n_prot < min_k, an adversary with external public total T_public OR EAVS A1a
+        # registered total T_reg (active + inactive, excluding historical REMOVED rows) observes
+        # R_reg_ext = T_reg - pub_sum_reg = r_h_reg + n_prot_reg, yielding upper bound
+        # n_prot_reg <= n_prot_reg + (r_h_reg - sum_lb_reg). Enforce len(hidden_reg) >= 1 AND
+        # (r_h_reg - sum_lb_reg) >= min_k over registered transitions (active_to_* + inactive_to_*).
+        # If no registered transitions exist or full suppression still has slack < min_k, add the
+        # county to blackout_t0_counties so all t0_panel rows (1D + 2D + pre-seeded zeros) are
+        # omitted on disk, preventing row-existence lower-bound leaks.
         if protected_t0_counts:
             for county in sorted(protected_t0_counts.keys()):
                 n_prot = int(protected_t0_counts.get(county, 0))
                 if not (1 <= n_prot < min_k):
                     continue
+                if county in blackout_t0_counties:
+                    continue
                 grp_keys = t1_by_county_cohort.get((county, "t0_panel"), ())
-                if not grp_keys:
+                reg_keys = [
+                    tk for tk in grp_keys if tk[2].startswith(("active_to_", "inactive_to_"))
+                ]
+                if not reg_keys:
+                    blackout_t0_counties.add(county)
+                    for tk in grp_keys:
+                        if _mark_t1(tk, "secondary_protected_margin"):
+                            changed = True
                     continue
-                hidden = [tk for tk in grp_keys if tk in t1_roles]
-                if len(hidden) == len(grp_keys):
-                    continue
-                r_h = sum(t1_counts[tk] for tk in hidden)
-                sum_lb = sum(_transition_lb(tk) for tk in hidden)
-                while len(hidden) == 0 or (r_h - sum_lb) < min_k:
+                hidden_reg = [tk for tk in reg_keys if tk in t1_roles]
+                r_h_reg = sum(t1_counts[tk] for tk in hidden_reg)
+                sum_lb_reg = sum(_transition_lb(tk) for tk in hidden_reg)
+                while len(hidden_reg) == 0 or (r_h_reg - sum_lb_reg) < min_k:
                     cands = sorted(
                         (
                             tk
-                            for tk in grp_keys
+                            for tk in reg_keys
                             if tk not in t1_roles and (t1_counts[tk] - _transition_lb(tk)) > 0
                         ),
                         key=lambda tk: (t1_counts[tk], tk),
                     )
                     if not cands:
-                        # Cannot guarantee slack >= min_k: black out all remaining t0_panel cells.
+                        # Cannot guarantee registered slack >= min_k: omit all t0_panel rows
+                        # (1D + 2D + zeros) so sum_lb == 0 and no existence-oracle leak occurs.
+                        blackout_t0_counties.add(county)
                         for tk in grp_keys:
                             if _mark_t1(tk, "secondary_protected_margin"):
                                 changed = True
                         break
                     pick = cands[0]
                     if _mark_t1(pick, "secondary_protected_margin"):
-                        hidden.append(pick)
-                        r_h += t1_counts[pick]
-                        sum_lb += _transition_lb(pick)
+                        hidden_reg.append(pick)
+                        r_h_reg += t1_counts[pick]
+                        sum_lb_reg += _transition_lb(pick)
                         changed = True
                     else:
                         break
@@ -950,6 +968,7 @@ def compute_leak_proof_suppression(
         t1_roles=t1_roles,
         td_roles=td_roles,
         suppressed_county_t0_totals=suppressed_t0_totals,
+        blackout_t0_counties=blackout_t0_counties,
     )
 
 
@@ -1535,6 +1554,8 @@ def export_partner_churn(
     )
     t1_cols: dict[str, list[Any]] = {f.name: [] for f in t1_schema}
     for (county, cohort, trans), exact_cnt in sorted(t1_counts.items()):
+        if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+            continue
         role = plan.t1_roles.get((county, cohort, trans), "none")
         is_supp = role != "none"
         pub_role = "suppressed" if is_supp else "none"
@@ -1655,6 +1676,8 @@ def export_partner_churn(
         counts_d = td_counts[dim_key]
         roles_d = plan.td_roles[dim_key]
         for (county, cohort, dim_val, trans), exact_cnt in sorted(counts_d.items()):
+            if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+                continue
             role = roles_d.get((county, cohort, dim_val, trans), "none")
             is_supp = role != "none"
             pub_role = "suppressed" if is_supp else "none"

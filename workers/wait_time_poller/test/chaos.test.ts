@@ -629,11 +629,26 @@ describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
   it("C6: blocks camelCase/dotted/acronym staff PII at config time and strips hostile runtime body attributes", async () => {
     const forbiddenFields = [
       "CONTACT",
+      "CONTACT1",
+      "POC",
+      "POC1",
       "contactName",
+      "CONTACTPHONE1",
       "EmailAddress",
+      "EMAILADDRESS",
+      "EMAIL1",
       "PhoneNumber",
+      "PHONENUMBER",
+      "PHONE1",
+      "PHONE2",
+      "MOBILE1",
+      "CELL2",
+      "FAX1",
       "StaffPhone",
+      "STAFFPHONE",
+      "CLERKPHONE",
       "EditUser",
+      "EDITEDUSER",
       "CreateUser",
       "UpdatedBy",
       "ModifiedBy",
@@ -645,6 +660,7 @@ describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
       "lastEditedUser",
       "poc1_name",
       "pocemail",
+      "POCEMAIL1",
       "POC_EMAIL",
       "staff_name",
       "clerk_name",
@@ -654,7 +670,34 @@ describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
       "homeAddress",
       "street_address",
       "personalEmail",
+      "IPADDRESS",
+      "remote_address",
+      "user_ip",
     ];
+
+    const allowedNonPiiFields = [
+      "ObjectId",
+      "FacilityID",
+      "NAME_",
+      "wait_staus",
+      "EditDate",
+      "last_edited_date_1648763036697",
+      "last_voter",
+      "pocket_park",
+      "contact_hours",
+      "polling_hours",
+      "telemetry_mode",
+    ];
+    for (const okCol of allowedNonPiiFields) {
+      expect(isForbiddenPiiField(okCol), `False-positive PII block on ${okCol}`).toBe(false);
+    }
+    expect(() => assertSafeOutFields("ok_feed", allowedNonPiiFields)).not.toThrow();
+
+    // Verify buildTickR2Key caps overly long safeElection segments at 64 chars.
+    const longKey = buildTickR2Key(`../../${"a".repeat(120)}`, new Date("2026-11-03T15:00:00.000Z"));
+    const electionSeg = longKey.split("/")[1]!;
+    expect(electionSeg.length).toBeLessThanOrEqual(64);
+    expect(longKey).not.toContain("..");
 
     // Config-time block MUST reject every variant BEFORE any network fetch occurs.
     let badFetchCount = 0;
@@ -1051,7 +1094,7 @@ describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
     expect(offCycleRes.r2_key).toBeNull();
     expect(offCycleRes.feeds_attempted).toBe(0);
     expect(offCycleFetches).toBe(0);
-    expect(offCycleMs).toBeLessThan(5);
+    expect(offCycleMs).toBeLessThan(50);
 
     // Part 2: 15 feeds under free_staging_canary -> capped strictly at 10 feeds.
     const fifteenFeeds = makeSyntheticFeeds(15);

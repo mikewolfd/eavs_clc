@@ -135,6 +135,8 @@ def _materialize_plan_rows(
 
     t1_rows: list[dict[str, Any]] = []
     for (county, cohort, trans), exact_cnt in sorted(t1_counts.items()):
+        if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+            continue
         role = plan.t1_roles.get((county, cohort, trans), "none")
         is_supp = role != "none"
         pub_cnt = None if is_supp else exact_cnt
@@ -163,6 +165,8 @@ def _materialize_plan_rows(
         roles_d = plan.td_roles[dim_key]
         out_rows: list[dict[str, Any]] = []
         for (county, cohort, dim_val, trans), exact_cnt in sorted(counts_d.items()):
+            if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+                continue
             role = roles_d.get((county, cohort, dim_val, trans), "none")
             is_supp = role != "none"
             pub_cnt = None if is_supp else exact_cnt
@@ -207,6 +211,7 @@ def solve_adversary_bounds(
     *,
     min_k: int = kit.DEFAULT_MIN_CELL_K,
     external_public_totals: Mapping[str, int] | None = None,
+    external_registered_totals: Mapping[str, int] | None = None,
     protected_counties: Mapping[str, int] | None = None,
 ) -> AdversaryReport:
     """Blind algebraic LP/bound adversary inspecting ONLY emitted Parquet rows.
@@ -217,7 +222,8 @@ def solve_adversary_bounds(
     3. Rate-inversion check (voter_count / voter_churn_rate or rate * county_t0_total).
     4. Exact 2D-slice LP bounds against published Table 1 counts.
     5. Cross-2D lower-bound union + 1D marginal subtraction against published county_t0_total.
-    6. Utah MN2 external-total differencing against T_public for counties with 1 <= n_prot < min_k.
+    6. Utah MN2 external-total differencing against BOTH full T_public AND EAVS A1a registered
+       sub-cohort T_reg (active + inactive), with NO pub_sum > 0 bypass and full 2D UB checks.
     """
     violations: list[str] = []
     exact_recoveries: list[str] = []
@@ -294,6 +300,8 @@ def solve_adversary_bounds(
     # Index 2D tables and compute per-dimension suppressed counts and slice LP bounds.
     dim_slice_supp_counts: dict[str, dict[tuple[str, str, str], int]] = {}
     lb_obs_by_t1_key: dict[tuple[str, str, str], int] = defaultdict(lambda: 1)
+    emitted_2d_t0_by_county: dict[str, int] = defaultdict(int)
+    emitted_2d_t0_reg_by_county: dict[str, int] = defaultdict(int)
 
     for dim_key, rows in td_rows_by_dim.items():
         by_slice: dict[tuple[str, str, str], list[Mapping[str, Any]]] = defaultdict(list)
@@ -303,6 +311,10 @@ def solve_adversary_bounds(
             county = str(row["county_fips_2022"])
             cohort = str(row["cohort_group"])
             trans = str(row["status_transition"])
+            if cohort == "t0_panel":
+                emitted_2d_t0_by_county[county] += 1
+                if trans.startswith(("active_to_", "inactive_to_")):
+                    emitted_2d_t0_reg_by_county[county] += 1
             if row["county_t0_total"] != pub_total_by_county.get(county):
                 violations.append(
                     f"county_{dim_key}_transitions: county_t0_total mismatch vs Table 1 in {county}"
@@ -348,8 +360,85 @@ def solve_adversary_bounds(
                             f"(R={r_slice}, |S|={n_s})"
                         )
 
-    # Cross-2D lower-bound union + 1D marginal subtraction for published county_t0_total.
-    for county, grp_rows in sorted(t1_by_county_t0.items()):
+    def _audit_mn2_external_total(
+        *,
+        label: str,
+        county: str,
+        t_ext: int,
+        n_prot: int,
+        sub_rows: Sequence[Mapping[str, Any]],
+        emitted_2d_count: int,
+        pub_tot: int | None,
+    ) -> None:
+        if pub_tot is not None:
+            mn2_leaks.append(
+                f"{label} county {county} (n_prot={n_prot}): county_t0_total was NOT NULL!"
+            )
+        sub_hidden = [
+            (county, "t0_panel", str(r["status_transition"]))
+            for r in sub_rows
+            if r["is_suppressed"]
+        ]
+        sub_pub_sum = sum(int(r["voter_count"]) for r in sub_rows if not r["is_suppressed"])
+        sum_lb_ext = sum(max(1, lb_obs_by_t1_key.get(tk, 1)) for tk in sub_hidden)
+
+        if not sub_rows:
+            # True blackout county: ZERO 1D or 2D rows emitted so sum_lb == 0!
+            if emitted_2d_count > 0:
+                mn2_leaks.append(
+                    f"{label} county {county}: blackout omitted Table 1 but leaked "
+                    f"{emitted_2d_count} 2D row(s)"
+                )
+            if t_ext >= min_k and (t_ext - sum_lb_ext) < min_k:
+                mn2_leaks.append(
+                    f"{label} county {county}: blackout UB(n_prot)={t_ext - sum_lb_ext} < {min_k}"
+                )
+            return
+
+        # Non-blackout county: NO pub_sum > 0 escape hatch! Even when pub_sum == 0,
+        # emitted suppressed rows reveal sum_lb_ext >= 1 and cap n_prot <= T_ext - sum_lb_ext.
+        r_ext = t_ext - sub_pub_sum
+        ub_n_prot = r_ext - sum_lb_ext
+        if not sub_hidden:
+            mn2_leaks.append(
+                f"{label} county {county}: 0 hidden transitions -> exact leak "
+                f"T_ext({t_ext}) - pub_sum({sub_pub_sum}) = {r_ext}"
+            )
+            return
+        if t_ext < min_k:
+            mn2_leaks.append(
+                f"{label} county {county}: emitted {len(sub_rows)} t0_panel row(s) with "
+                f"sum_LB={sum_lb_ext} despite T_ext={t_ext} < {min_k}"
+            )
+            return
+        if ub_n_prot < min_k or (r_ext - sum_lb_ext - n_prot) < min_k:
+            mn2_leaks.append(
+                f"{label} county {county}: tight external-total leak UB(n_prot)={ub_n_prot} "
+                f"(R_ext={r_ext}, sum_LB={sum_lb_ext}, n_prot={n_prot})"
+            )
+        for tk in sub_hidden:
+            lb_tk = max(1, lb_obs_by_t1_key.get(tk, 1))
+            ub_tk_ext = r_ext - (sum_lb_ext - lb_tk)
+            if ub_tk_ext < min_k or lb_tk == ub_tk_ext:
+                mn2_leaks.append(f"{label} county {county} {tk}: UB_ext={ub_tk_ext} < {min_k}")
+            for dim_key, slice_counts in dim_slice_supp_counts.items():
+                m_d = slice_counts.get(tk, 0)
+                if m_d > 0:
+                    ub_2d_cell_ext = ub_tk_ext - (m_d - 1)
+                    if ub_2d_cell_ext < min_k or ub_2d_cell_ext == 1:
+                        mn2_leaks.append(
+                            f"{label} county {county} 2D {dim_key} {tk}: "
+                            f"UB_2d_ext={ub_2d_cell_ext} < {min_k} (UB_tk={ub_tk_ext}, m_d={m_d})"
+                        )
+
+    # Cross-2D lower-bound union + 1D marginal subtraction + MN2 total & EAVS A1a checks.
+    all_counties = sorted(
+        set(t1_by_county_t0.keys())
+        | set((external_public_totals or {}).keys())
+        | set((external_registered_totals or {}).keys())
+    )
+    for county in all_counties:
+        grp_rows = t1_by_county_t0.get(county, [])
         pub_tot = pub_total_by_county.get(county)
         hidden_keys = [
             (county, "t0_panel", str(r["status_transition"]))
@@ -393,37 +482,33 @@ def solve_adversary_bounds(
                                 f"(UB_tk={ub_tk}, m_d={m_d})"
                             )
 
-        # External public-total differencing attack for Utah MN2 protected counties.
-        if external_public_totals and county in external_public_totals:
-            t_public = int(external_public_totals[county])
-            n_prot = int((protected_counties or {}).get(county, 0))
-            if 1 <= n_prot < min_k:
-                if pub_tot is not None:
-                    mn2_leaks.append(
-                        f"MN2 county {county} (n_prot={n_prot}): county_t0_total was NOT NULL!"
-                    )
-                if pub_sum > 0:
-                    r_ext = t_public - pub_sum
-                    sum_lb_ext = sum(max(1, lb_obs_by_t1_key.get(tk, 1)) for tk in hidden_keys)
-                    ub_n_prot = r_ext - sum_lb_ext
-                    if len(hidden_keys) == 0:
-                        mn2_leaks.append(
-                            f"MN2 county {county}: 0 hidden transitions -> exact leak "
-                            f"T_public({t_public}) - pub_sum({pub_sum}) = {r_ext}"
-                        )
-                    elif ub_n_prot < min_k or (r_ext - sum_lb_ext - n_prot) < min_k:
-                        mn2_leaks.append(
-                            f"MN2 county {county}: tight external-total leak UB(n_prot)="
-                            f"{ub_n_prot} (R_ext={r_ext}, sum_LB={sum_lb_ext}, n_prot={n_prot})"
-                        )
-                    # Also check every hidden transition's UB under known T_public (n_prot >= 0).
-                    for tk in hidden_keys:
-                        lb_tk = max(1, lb_obs_by_t1_key.get(tk, 1))
-                        ub_tk_ext = r_ext - (sum_lb_ext - lb_tk)
-                        if ub_tk_ext < min_k or lb_tk == ub_tk_ext:
-                            mn2_leaks.append(
-                                f"MN2 county {county} {tk}: UB_ext={ub_tk_ext} < {min_k}"
-                            )
+        n_prot = int((protected_counties or {}).get(county, 0))
+        if 1 <= n_prot < min_k:
+            if external_public_totals and county in external_public_totals:
+                _audit_mn2_external_total(
+                    label="MN2_total",
+                    county=county,
+                    t_ext=int(external_public_totals[county]),
+                    n_prot=n_prot,
+                    sub_rows=grp_rows,
+                    emitted_2d_count=emitted_2d_t0_by_county.get(county, 0),
+                    pub_tot=pub_tot,
+                )
+            if external_registered_totals and county in external_registered_totals:
+                reg_rows = [
+                    r
+                    for r in grp_rows
+                    if str(r["status_transition"]).startswith(("active_to_", "inactive_to_"))
+                ]
+                _audit_mn2_external_total(
+                    label="MN2_eavs_a1a_reg",
+                    county=county,
+                    t_ext=int(external_registered_totals[county]),
+                    n_prot=n_prot,
+                    sub_rows=reg_rows,
+                    emitted_2d_count=emitted_2d_t0_reg_by_county.get(county, 0),
+                    pub_tot=pub_tot,
+                )
 
     return AdversaryReport(
         violations=tuple(violations),
@@ -550,8 +635,7 @@ def test_f1_attack_a_slack_stealing_5_variants(tmp_path: Path) -> None:
                 for idx, band in enumerate(ALL_15_AGE_BANDS[:8])
             },
             **{
-                ("37002", "t0_panel", band, "active_to_removed"): 1
-                for band in ALL_15_AGE_BANDS[:3]
+                ("37002", "t0_panel", band, "active_to_removed"): 1 for band in ALL_15_AGE_BANDS[:3]
             },
         },
         "party": {
@@ -656,10 +740,7 @@ def test_f1_attack_a_slack_stealing_5_variants(tmp_path: Path) -> None:
             ("37005", "t0_panel", "25-29", "active_to_inactive"): 12,
             ("37005", "t0_panel", "30-34", "active_to_inactive"): 2,
             ("37005", "t0_panel", "35-39", "active_to_inactive"): 1,
-            **{
-                ("37005", "t0_panel", band, "inactive_to_active"): 1
-                for band in ALL_15_AGE_BANDS
-            },
+            **{("37005", "t0_panel", band, "inactive_to_active"): 1 for band in ALL_15_AGE_BANDS},
         },
         "party": {
             ("37005", "t0_panel", "DEM", "active_to_active"): 100,
@@ -835,8 +916,7 @@ def test_f3_utah_mn2_external_total_differencing_5_cases(tmp_path: Path) -> None
                 for idx, band in enumerate(ALL_15_AGE_BANDS[:12])
             },
             **{
-                ("49011", "t0_panel", band, "active_to_removed"): 1
-                for band in ALL_15_AGE_BANDS[:4]
+                ("49011", "t0_panel", band, "active_to_removed"): 1 for band in ALL_15_AGE_BANDS[:4]
             },
         },
         "party": {
@@ -858,49 +938,169 @@ def test_f3_utah_mn2_external_total_differencing_5_cases(tmp_path: Path) -> None
     )
     assert rep_c2.is_clean, f"C2 failed: {rep_c2}"
 
-    # C3: tiny county T_public=15, n_prot=2, non-protected=[13] -> full county blackout (pub_sum=0).
+    # C3: tiny county T_public=15, n_prot=2, non-protected=[13] spread across 13 distinct age
+    # bands -> full blackout omits ALL t0_panel rows (1D + 2D + zeros) so sum_LB == 0!
     voters_c3: list[dict[str, Any]] = [
-        {"county": "49009", "st0": "A", "st1": "A"} for _ in range(13)
-    ] + [
-        {"county": "49009", "st0": "A", "st1": "R", "reason1": "safe_at_home"} for _ in range(2)
-    ]
+        {"county": "49009", "st0": "A", "st1": "A", "age_band": band}
+        for band in ALL_15_AGE_BANDS[:13]
+    ] + [{"county": "49009", "st0": "A", "st1": "R", "reason1": "safe_at_home"} for _ in range(2)]
     out_c3, _res_c3 = _export_synthetic_nc_panel(tmp_path, "f3_c3", voters_c3)
     c3_t1, c3_td = load_emitted_rows(out_c3)
+    assert [r for r in c3_t1 if r["cohort_group"] == "t0_panel"] == []
+    for dim_name, drows in c3_td.items():
+        assert [r for r in drows if r["cohort_group"] == "t0_panel"] == [], dim_name
     rep_c3 = solve_adversary_bounds(
         c3_t1,
         c3_td,
         external_public_totals={"49009": 15},
+        external_registered_totals={"49009": 15},
         protected_counties={"49009": 2},
     )
-    assert rep_c3.is_clean, f"C3 failed: {rep_c3}"
-    c3_pub_sum = sum(
-        int(r["voter_count"])
-        for r in c3_t1
-        if r["cohort_group"] == "t0_panel" and not r["is_suppressed"]
+    assert rep_c3.is_clean, f"C3 blackout existence-oracle failed: {rep_c3}"
+
+    # Negative control for C3: prove blind adversary catches row-existence leak if suppressed 2D
+    # rows (13 age bands) had been emitted alongside pub_sum=0 -> UB(n_prot)=15-13=2 < 11!
+    leaked_c3_t1 = [
+        {
+            "county_fips_2022": "49009",
+            "cohort_group": "t0_panel",
+            "status_transition": "active_to_active",
+            "voter_count": None,
+            "is_suppressed": True,
+            "suppression_role": "suppressed",
+            "county_t0_total": None,
+            "voter_churn_rate": None,
+        }
+    ]
+    leaked_c3_age = [
+        {
+            "county_fips_2022": "49009",
+            "cohort_group": "t0_panel",
+            "age_band_5yr": band,
+            "status_transition": "active_to_active",
+            "voter_count": None,
+            "is_suppressed": True,
+            "suppression_role": "suppressed",
+            "county_t0_total": None,
+            "voter_churn_rate": None,
+        }
+        for band in ALL_15_AGE_BANDS[:13]
+    ]
+    neg_c3 = solve_adversary_bounds(
+        leaked_c3_t1,
+        {"age": leaked_c3_age},
+        external_public_totals={"49009": 15},
+        protected_counties={"49009": 2},
     )
-    assert c3_pub_sum == 0, f"Expected full county blackout on C3, got pub_sum={c3_pub_sum}"
+    assert neg_c3.mn2_leaks, "Adversary failed to catch blackout 2D existence-oracle leak!"
+
+    # C3b: Zero non-protected t0 voters + n_prot=3 + 15 t1_entrants (exact-recovery repro).
+    # Must omit all t0_panel rows (including pre-seeded zeros!) while keeping t1_entrants intact!
+    voters_c3b: list[dict[str, Any]] = [
+        {"county": "49017", "st0": "A", "st1": "R", "reason1": "voters_removed_at_risk"}
+        for _ in range(3)
+    ] + [{"county": "49017", "st0": None, "st1": "A", "age_band": "25-29"} for _ in range(15)]
+    out_c3b, _res_c3b = _export_synthetic_nc_panel(tmp_path, "f3_c3b_zero_t0", voters_c3b)
+    c3b_t1, c3b_td = load_emitted_rows(out_c3b)
+    assert [r for r in c3b_t1 if r["cohort_group"] == "t0_panel"] == []
+    c3b_entrants = [r for r in c3b_t1 if r["cohort_group"] == "t1_entrants"]
+    assert any(
+        r["status_transition"] == "new_active" and r["voter_count"] == 15 for r in c3b_entrants
+    )
+    for dim_name, drows in c3b_td.items():
+        assert [r for r in drows if r["cohort_group"] == "t0_panel"] == [], dim_name
+    rep_c3b = solve_adversary_bounds(
+        c3b_t1,
+        c3b_td,
+        external_public_totals={"49017": 3},
+        external_registered_totals={"49017": 3},
+        protected_counties={"49017": 3},
+    )
+    assert rep_c3b.is_clean, f"C3b zero-nonprotected-t0 failed: {rep_c3b}"
+
+    # C3c (MAJOR-1 repro): EAVS A1a registered sub-cohort differencing with removed_to_* decoys!
+    # 49035: active_to_active=60, active_to_inactive=20, inactive_to_active=17 (T_reg=100),
+    # removed_to_removed=12, removed_to_dropped_from_file=13 (T_public=125), n_prot=3.
+    # Step 4b MUST suppress inside active_to_*/inactive_to_*, NEVER solely removed_to_* decoys!
+    voters_c3c: list[dict[str, Any]] = (
+        [{"county": "49035", "st0": "A", "st1": "A"} for _ in range(60)]
+        + [{"county": "49035", "st0": "A", "st1": "I"} for _ in range(20)]
+        + [{"county": "49035", "st0": "I", "st1": "A"} for _ in range(17)]
+        + [{"county": "49035", "st0": "R", "st1": "R"} for _ in range(12)]
+        + [{"county": "49035", "st0": "R", "st1": None} for _ in range(13)]
+        + [
+            {"county": "49035", "st0": "A", "st1": "R", "reason1": "voters_removed_at_risk"}
+            for _ in range(3)
+        ]
+    )
+    out_c3c, _res_c3c = _export_synthetic_nc_panel(tmp_path, "f3_c3c_eavs_a1a", voters_c3c)
+    c3c_t1, c3c_td = load_emitted_rows(out_c3c)
+    c3c_reg_supp = [
+        r
+        for r in c3c_t1
+        if r["cohort_group"] == "t0_panel"
+        and r["status_transition"].startswith(("active_to_", "inactive_to_"))
+        and r["is_suppressed"]
+    ]
+    assert len(c3c_reg_supp) >= 1, "MAJOR-1 regression: Step 4b failed to suppress registered row!"
+    rep_c3c = solve_adversary_bounds(
+        c3c_t1,
+        c3c_td,
+        external_public_totals={"49035": 125},
+        external_registered_totals={"49035": 100},
+        protected_counties={"49035": 3},
+    )
+    assert rep_c3c.is_clean, f"C3c EAVS A1a decoy failed: {rep_c3c}"
+
+    # Negative control for C3c: prove adversary catches suppressing ONLY removed_to_* decoys.
+    decoy_only_rows = [
+        {
+            "county_fips_2022": "49035",
+            "cohort_group": "t0_panel",
+            "status_transition": tr,
+            "voter_count": cnt,
+            "is_suppressed": cnt is None,
+            "suppression_role": "suppressed" if cnt is None else "none",
+            "county_t0_total": None,
+            "voter_churn_rate": None,
+        }
+        for tr, cnt in (
+            ("active_to_active", 60),
+            ("active_to_inactive", 20),
+            ("inactive_to_active", 17),
+            ("removed_to_removed", None),
+            ("removed_to_dropped_from_file", None),
+        )
+    ]
+    neg_c3c = solve_adversary_bounds(
+        decoy_only_rows,
+        {},
+        external_public_totals={"49035": 125},
+        external_registered_totals={"49035": 100},
+        protected_counties={"49035": 3},
+    )
+    assert neg_c3c.mn2_leaks, "Adversary failed to catch EAVS A1a removed_to_* decoy leak!"
 
     # C4: BOOL_OR conflict where voter is flagged confidential at t0 only OR t1 only
     # (including duplicate voter_key row with unprotected twin).
-    voters_c4: list[dict[str, Any]] = [
-        {"county": "49049", "st0": "A", "st1": "A"} for _ in range(50)
-    ] + [
-        {"county": "49049", "st0": "A", "st1": "I"} for _ in range(25)
-    ] + [
-        {"county": "49049", "st0": "I", "st1": "A"} for _ in range(20)
-    ] + [
-        # Confidential at t0 ONLY, unprotected at t1.
-        {"county": "49049", "st0": "A", "st1": "A", "conf0": "Y", "conf1": "N"},
-        # Unprotected at t0, confidential at t1 ONLY with unprotected duplicate twin!
-        {
-            "county": "49049",
-            "st0": "A",
-            "st1": "A",
-            "conf0": "N",
-            "conf1": "Y",
-            "extra_t1": [{"status_cd": "A", "confidential_ind": "N"}],
-        },
-    ]
+    voters_c4: list[dict[str, Any]] = (
+        [{"county": "49049", "st0": "A", "st1": "A"} for _ in range(50)]
+        + [{"county": "49049", "st0": "A", "st1": "I"} for _ in range(25)]
+        + [{"county": "49049", "st0": "I", "st1": "A"} for _ in range(20)]
+        + [
+            # Confidential at t0 ONLY, unprotected at t1.
+            {"county": "49049", "st0": "A", "st1": "A", "conf0": "Y", "conf1": "N"},
+            # Unprotected at t0, confidential at t1 ONLY with unprotected duplicate twin!
+            {
+                "county": "49049",
+                "st0": "A",
+                "st1": "A",
+                "conf0": "N",
+                "conf1": "Y",
+                "extra_t1": [{"status_cd": "A", "confidential_ind": "N"}],
+            },
+        ]
+    )
     out_c4, _res_c4 = _export_synthetic_nc_panel(tmp_path, "f3_c4", voters_c4)
     c4_t1, c4_td = load_emitted_rows(out_c4)
     rep_c4 = solve_adversary_bounds(
@@ -926,11 +1126,7 @@ def test_f3_utah_mn2_external_total_differencing_5_cases(tmp_path: Path) -> None
         ("49053", "t0_panel", "active_to_inactive"): 20,
         ("49053", "t0_panel", "inactive_to_active"): 17,
     }
-    td_c5 = {
-        "age": {
-            (c, coh, "30-34", tr): cnt for (c, coh, tr), cnt in t1_c5.items()
-        }
-    }
+    td_c5 = {"age": {(c, coh, "30-34", tr): cnt for (c, coh, tr), cnt in t1_c5.items()}}
     plan_c5 = kit.compute_leak_proof_suppression(
         t1_c5,
         td_c5,
@@ -999,6 +1195,7 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
         county_t0_totals: dict[str, int] = {}
         protected_t0_counts: dict[str, int] = {}
         external_public_totals: dict[str, int] = {}
+        external_registered_totals: dict[str, int] = {}
         run_duckdb = trial < 10
         voters_for_duckdb: list[dict[str, Any]] = []
 
@@ -1012,6 +1209,7 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
 
             # Guarantee non-empty county with heavy sparse mass across all 15/5/7 buckets.
             t0_sum = 0
+            t0_reg_sum = 0
             for coh, tr, st0, st1 in transition_specs:
                 cnt = _draw_zipf_sparse_count(rng)
                 if cnt == 0:
@@ -1019,6 +1217,8 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
                 t1_counts[(county, coh, tr)] = cnt
                 if coh == "t0_panel":
                     t0_sum += cnt
+                    if tr.startswith(("active_to_", "inactive_to_")):
+                        t0_reg_sum += cnt
                 # Randomly choose concentrated vs maximally spread dimension assignment
                 # to stress both single-cell and slack-stealing regimes!
                 spread_mode = rng.choice(("spread_age", "spread_all", "concentrated"))
@@ -1067,6 +1267,7 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
                 cnt = rng.randint(1, 14)
                 t1_counts[(county, "t0_panel", "active_to_active")] = cnt
                 t0_sum = cnt
+                t0_reg_sum = cnt
                 for _ in range(cnt):
                     band = rng.choice(ALL_15_AGE_BANDS)
                     pty = rng.choice(ALL_5_PARTIES)
@@ -1097,6 +1298,7 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
             if n_prot > 0:
                 protected_t0_counts[county] = n_prot
             external_public_totals[county] = t0_sum + n_prot
+            external_registered_totals[county] = t0_reg_sum + n_prot
             if run_duckdb:
                 for p_i in range(n_prot):
                     voters_for_duckdb.append(
@@ -1126,13 +1328,16 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
             rows_td,
             min_k=11,
             external_public_totals=external_public_totals,
+            external_registered_totals=external_registered_totals,
             protected_counties=protected_t0_counts,
         )
         assert rep.is_clean, f"Trial {trial} leaked: {rep}"
 
         # 2. Run full end-to-end DuckDB export_partner_churn on 10 representative trials.
-        if run_duckdb and any(v["st0"] is not None for v in voters_for_duckdb) and any(
-            v["st1"] is not None for v in voters_for_duckdb
+        if (
+            run_duckdb
+            and any(v["st0"] is not None for v in voters_for_duckdb)
+            and any(v["st1"] is not None for v in voters_for_duckdb)
         ):
             out_dir, _res = _export_synthetic_nc_panel(
                 tmp_path,
@@ -1146,6 +1351,7 @@ def test_f4_100_trial_randomized_sparse_county_fuzz(tmp_path: Path) -> None:
                 disk_td,
                 min_k=11,
                 external_public_totals=external_public_totals,
+                external_registered_totals=external_registered_totals,
                 protected_counties=protected_t0_counts,
             )
             assert disk_rep.is_clean, f"End-to-end DuckDB trial {trial} leaked: {disk_rep}"
@@ -1174,9 +1380,7 @@ def _resign_receipt(pq_path: Path) -> None:
 def _run_eavs_ingestor_probe(repo_root: Path, code: str) -> subprocess.CompletedProcess[str]:
     """Run a probe against companions.state_admin.voter_panel_agg_ingest in repo env."""
     clean_env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in {"UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}
+        k: v for k, v in os.environ.items() if k not in {"UV_PROJECT_ENVIRONMENT", "VIRTUAL_ENV"}
     }
     return subprocess.run(
         ["uv", "--directory", str(repo_root), "run", "--frozen", "python", "-c", code],
@@ -1244,6 +1448,28 @@ def test_f5_cross_repo_handshake_and_6_tampered_fail_closed_drills(tmp_path: Pat
                 "age_band": "18-19",
                 "party": "UNA",
                 "race": "HISPANIC",
+            }
+        )
+    # Include a blackout t0 county (37099: 0 non-protected t0, 3 protected t0, 15 t1_entrants)
+    # to prove blackout_t0_counties + t1_entrants ingests cleanly into voter_panel_agg_ingest.
+    for _ in range(3):
+        voters.append(
+            {
+                "county": "37099",
+                "st0": "A",
+                "st1": "R",
+                "reason1": "voters_removed_at_risk",
+            }
+        )
+    for _ in range(15):
+        voters.append(
+            {
+                "county": "37099",
+                "st0": None,
+                "st1": "A",
+                "age_band": "25-29",
+                "party": "DEM",
+                "race": "WHITE",
             }
         )
 
@@ -1370,7 +1596,7 @@ from companions.odcs import verify_odcs_arrow_parity
 from companions.state_admin import voter_panel_agg_ingest as vpa
 
 clean_dir = Path({str(clean_dir)!r})
-data_dir = Path({str(tmp_path / 'staged_clean')!r})
+data_dir = Path({str(tmp_path / "staged_clean")!r})
 
 # 0. Verify partner-kit .odcs.json passes verify_odcs_arrow_parity with 0 errors.
 for tbl_name, fname in vpa.TABLE_FILENAMES.items():

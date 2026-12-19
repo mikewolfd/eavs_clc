@@ -275,7 +275,7 @@ export async function pollSingleFeed(
       lastStatus = response.status;
 
       if (!response.ok) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${response.status} from ${feed.feed_id}`);
       }
 

@@ -390,14 +390,18 @@ def rake_cps_to_vep(
     vep_df: pd.DataFrame | None = None,
     *,
     vep_rate_col: str = "vep_turnout_rate",
+    fallback_highest_office: bool = True,
 ) -> pd.DataFrame:
     """Apply Hur & Achen (2013) state-year post-stratification raking to match VEP turnout.
 
     Adjusts valid-response CPS voter weights by ``m_V = T_VEP / p_raw`` and non-voter weights
     by ``m_N = (1 - T_VEP) / (1 - p_raw)`` for each ``(Year, State_Abbr)`` present in
-    ``vep_df``. Preserves total state weight while eliminating aggregate non-response and
-    social-desirability overreporting bias, and propagates the exact multipliers to disability
-    overall and all 6 disability subtype turnout rates.
+    ``vep_df``. When ``vep_rate_col`` is null (e.g. CT, MS, TX in UF Election Lab 2008 where
+    ``total_ballots_counted`` is unavailable) and ``fallback_highest_office=True``, falls back
+    to ``highest_office_votes / vep`` when both columns are present. Preserves total state
+    weight while eliminating aggregate non-response and social-desirability overreporting
+    bias, and propagates the exact multipliers to disability overall and all 6 disability
+    subtype turnout rates.
     """
     if cps_state_df.empty:
         return apply_arrow_schema(pd.DataFrame(), CPS_STATE_SCHEMA)
@@ -407,13 +411,29 @@ def rake_cps_to_vep(
         for req in ("Year", "State_Abbr", vep_rate_col):
             if req not in vep_df.columns:
                 raise ValueError(f"vep_df missing required column {req!r} for Hur-Achen raking.")
-        bench = vep_df.loc[:, ["Year", "State_Abbr", vep_rate_col]].copy()
+        take_cols = ["Year", "State_Abbr", vep_rate_col]
+        if (
+            fallback_highest_office
+            and "highest_office_votes" in vep_df.columns
+            and "vep" in vep_df.columns
+        ):
+            take_cols.extend(["highest_office_votes", "vep"])
+        bench = vep_df.loc[:, take_cols].copy()
         bench["Year"] = pd.to_numeric(bench["Year"], errors="coerce").astype("Int64")
         bench["State_Abbr"] = normalize_state_abbr(bench["State_Abbr"])
         bench["_vep_rate"] = pd.to_numeric(bench[vep_rate_col], errors="coerce").astype("float64")
         # Accept percentage-scaled VEP rates (e.g. 64.2 -> 0.642) defensively.
         pct_mask = bench["_vep_rate"] > 1.5
         bench.loc[pct_mask, "_vep_rate"] = bench.loc[pct_mask, "_vep_rate"] / 100.0
+        if (
+            fallback_highest_office
+            and "highest_office_votes" in bench.columns
+            and "vep" in bench.columns
+        ):
+            ho = pd.to_numeric(bench["highest_office_votes"], errors="coerce").astype("float64")
+            vp = pd.to_numeric(bench["vep"], errors="coerce").astype("float64")
+            ho_rate = ho / vp.where(vp > 0.0)
+            bench["_vep_rate"] = bench["_vep_rate"].where(bench["_vep_rate"].notna(), ho_rate)
         bench = bench.dropna(subset=["Year", "State_Abbr"]).drop_duplicates(
             subset=["Year", "State_Abbr"], keep="last"
         )

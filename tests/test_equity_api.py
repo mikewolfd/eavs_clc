@@ -510,9 +510,29 @@ def test_cps_disability_all_four_drift_rules_raking_and_odcs(tmp_path: Path) -> 
 
     vep_bench = pd.DataFrame(
         [
-            {"Year": 2008, "State_Abbr": "DC", "vep_turnout_rate": 0.58},
-            {"Year": 2020, "State_Abbr": "DC", "vep_turnout_rate": 0.64},
-            {"Year": 2024, "State_Abbr": "DC", "vep_turnout_rate": 0.60},
+            # Simulates live UF VEP 2008 CT/MS/TX where vep_turnout_rate is null but
+            # highest_office_votes and vep are populated (580 / 1000 == 0.58).
+            {
+                "Year": 2008,
+                "State_Abbr": "DC",
+                "vep_turnout_rate": np.nan,
+                "highest_office_votes": 580,
+                "vep": 1000,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "DC",
+                "vep_turnout_rate": 0.64,
+                "highest_office_votes": 640,
+                "vep": 1000,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "DC",
+                "vep_turnout_rate": 0.60,
+                "highest_office_votes": 600,
+                "vep": 1000,
+            },
         ]
     )
 
@@ -539,6 +559,7 @@ def test_cps_disability_all_four_drift_rules_raking_and_odcs(tmp_path: Path) -> 
     assert pd.isna(r08["raw_disability_turnout_rate"])
     assert r08["nonvote_illness_disability_share"] == pytest.approx(1.0)
     assert pd.isna(r08["nonvote_covid_share"])
+    assert r08["raked_turnout_rate"] == pytest.approx(0.58)
 
     # 2020 COVID recode checks
     r20 = st_df.loc[st_df["Year"] == 2020].iloc[0]

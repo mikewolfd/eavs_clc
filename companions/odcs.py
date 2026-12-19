@@ -37,6 +37,7 @@ from typing import Any, Literal
 
 from loguru import logger
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from companions.common import ConnectorTier, EntityGrain, receipt_path_for
@@ -2240,6 +2241,23 @@ def _is_dataset_spec(obj: object) -> bool:
 
 _VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
 _HIVE_PARTITION_STEM_RE = re.compile(r"^[a-z0-9_]+=[a-z0-9_-]+$")
+_HIVE_PARENT_SPEC_ALIASES: dict[str, str] = {
+    "precinct_2024_block_weights": "precinct_block_weights_2020",
+}
+
+# Case-sensitive exact sentinel strings that indicate accidental stringification of NaN/None/NA.
+# Case-sensitive matching intentionally preserves legitimate uppercase surnames (e.g., "NULL",
+# "NAN", "NONE") in internal name-prior lookup tables.
+LITERAL_NULL_STRINGS: frozenset[str] = frozenset({"nan", "NaN", "None", "<NA>", "null"})
+STRUCTURAL_GEO_ID_COLUMNS: tuple[str, ...] = (
+    "State_Abbr",
+    "state_abbr",
+    "county_fips_2022",
+    "county_fips_2020",
+    "cd118_geoid",
+    "cd119_geoid",
+    "cd120_geoid",
+)
 
 
 def discover_registered_dataset_specs_with_diagnostics() -> tuple[
@@ -2365,6 +2383,7 @@ def _resolve_spec_for_parquet(
             reg = CORE_DATASET_SPECS.get(spec_key)
             break
     partition_token: str | None = None
+    partition_parent_override: str | None = None
     if reg is None:
         stem_low = pq_path.stem.lower()
         reg = registered.get(pq_path.name.lower()) or registered.get(stem_low)
@@ -2377,6 +2396,11 @@ def _resolve_spec_for_parquet(
         if reg is None and _HIVE_PARTITION_STEM_RE.fullmatch(stem_low):
             parent_low = pq_path.parent.name.lower()
             reg = registered.get(parent_low) or registered.get(f"{parent_low}.parquet")
+            if reg is None and parent_low in _HIVE_PARENT_SPEC_ALIASES:
+                alias_key = _HIVE_PARENT_SPEC_ALIASES[parent_low]
+                reg = registered.get(alias_key) or registered.get(f"{alias_key}.parquet")
+                if reg is not None:
+                    partition_parent_override = parent_low
             if reg is not None:
                 partition_token = re.sub(r"[^a-z0-9]+", "_", stem_low).strip("_")
     if reg is not None:
@@ -2386,11 +2410,14 @@ def _resolve_spec_for_parquet(
         )
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
         if partition_token:
-            base_ds_id = f"{reg.dataset_id}__{partition_token}"
+            if partition_parent_override:
+                base_ds_id = f"{reg.dataset_id}__{partition_parent_override}__{partition_token}"
+                raw_table_name = f"{partition_parent_override}__{partition_token}"
+            else:
+                base_ds_id = f"{reg.dataset_id}__{partition_token}"
+                raw_table_name = f"{reg.table_name}__{partition_token}"
             ds_id = base_ds_id if base_ds_id not in seen_dataset_ids else fallback_id
-            out_table_name = _sanitize_odcs_table_name(
-                f"{reg.table_name}__{partition_token}", rel=rel
-            )
+            out_table_name = _sanitize_odcs_table_name(raw_table_name, rel=rel)
         else:
             ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
             out_table_name = reg.table_name
@@ -3229,13 +3256,194 @@ def emit_catalog_odcs_contracts(
     }
 
 
+def _extract_contract_primary_key(
+    contract: Mapping[str, Any],
+    *,
+    table_name: str | None = None,
+) -> tuple[str, ...]:
+    """Return ordered declared `primaryKey` column names from an ODCS v3.2.0 contract."""
+    schema_list = contract.get("schema")
+    if not isinstance(schema_list, Sequence) or not schema_list:
+        return ()
+    target_obj: Mapping[str, Any] | None = None
+    if table_name is None:
+        if len(schema_list) == 1 and isinstance(schema_list[0], Mapping):
+            target_obj = schema_list[0]
+    else:
+        for obj in schema_list:
+            if isinstance(obj, Mapping) and obj.get("name") == table_name:
+                target_obj = obj
+                break
+    if target_obj is None:
+        return ()
+    props = target_obj.get("properties") or ()
+    pk_pairs = sorted(
+        (int(p.get("primaryKeyPosition", 999)), str(p.get("name") or ""))
+        for p in props
+        if isinstance(p, Mapping) and p.get("primaryKey") is True and p.get("name")
+    )
+    return tuple(name for _, name in pk_pairs)
+
+
+def verify_parquet_structural_invariants(
+    parquet_path: Path,
+    contract: Mapping[str, Any],
+    *,
+    table_name: str | None = None,
+) -> list[str]:
+    """Verify PK non-nullness, PK uniqueness, and zero literal-null strings via columnar read.
+
+    Reads ONLY declared ``primaryKey`` columns and recognized geographic identifier columns
+    (``STRUCTURAL_GEO_ID_COLUMNS``) using PyArrow columnar projection so wide Parquets never
+    trigger full-table reads.
+    """
+    pq_path = Path(parquet_path)
+    pk_cols = _extract_contract_primary_key(contract, table_name=table_name)
+    actual_schema = pq.read_schema(pq_path)
+    actual_names = set(actual_schema.names)
+    errors: list[str] = []
+
+    missing_pk = [c for c in pk_cols if c not in actual_names]
+    if missing_pk:
+        errors.append(f"Declared primaryKey column(s) missing from Parquet: {missing_pk}")
+    present_pk = [c for c in pk_cols if c in actual_names]
+    geo_cols = [c for c in STRUCTURAL_GEO_ID_COLUMNS if c in actual_names]
+    cols_to_read = list(dict.fromkeys([*present_pk, *geo_cols]))
+    if not cols_to_read:
+        return errors
+
+    meta = pq.read_metadata(pq_path)
+    if int(meta.num_rows) == 0:
+        return errors
+
+    tbl = pq.read_table(pq_path, columns=cols_to_read)
+    n_rows = int(tbl.num_rows)
+
+    # 1. Zero null values (or float NaNs) in any declared primaryKey column.
+    for col in present_pk:
+        arr = tbl[col]
+        nc = int(arr.null_count)
+        if nc > 0:
+            errors.append(f"Null primaryKey value(s) in {col!r}: {nc} null row(s) of {n_rows}.")
+        if pa.types.is_floating(arr.type):
+            nan_cnt = int(pc.sum(pc.is_nan(arr)).as_py() or 0)
+            if nan_cnt > 0:
+                errors.append(
+                    f"NaN primaryKey value(s) in {col!r}: {nan_cnt} NaN row(s) of {n_rows}."
+                )
+
+    # 2. Zero duplicate rows on the full declared primaryKey.
+    if pk_cols and not missing_pk and n_rows > 1:
+        if len(pk_cols) == 1:
+            n_unique = int(pc.count_distinct(tbl[pk_cols[0]], mode="all").as_py())
+        else:
+            n_unique = int(tbl.select(list(pk_cols)).group_by(list(pk_cols)).aggregate([]).num_rows)
+        dup_rows = n_rows - n_unique
+        if dup_rows > 0:
+            errors.append(
+                f"Duplicate primaryKey rows on {list(pk_cols)!r}: {dup_rows} duplicate row(s) "
+                f"({n_rows} total vs {n_unique} unique)."
+            )
+
+    # 3. Zero literal "nan"/"NaN"/"None"/"<NA>"/"null" strings in PK or geo ID columns.
+    bad_utf8 = pa.array(sorted(LITERAL_NULL_STRINGS), type=pa.string())
+    bad_large_utf8 = pa.array(sorted(LITERAL_NULL_STRINGS), type=pa.large_string())
+    for col in cols_to_read:
+        arr = tbl[col]
+        atype = arr.type
+        if pa.types.is_dictionary(atype):
+            val_type = atype.value_type
+            if not (pa.types.is_string(val_type) or pa.types.is_large_string(val_type)):
+                continue
+            arr = arr.cast(val_type)
+            atype = val_type
+        if pa.types.is_string(atype):
+            bad_set = bad_utf8
+        elif pa.types.is_large_string(atype):
+            bad_set = bad_large_utf8
+        else:
+            continue
+        trimmed = pc.utf8_trim_whitespace(arr)
+        is_bad = pc.is_in(trimmed, value_set=bad_set)
+        bad_count = int(pc.sum(is_bad).as_py() or 0)
+        if bad_count > 0:
+            examples = pc.unique(pc.filter(trimmed, is_bad)).to_pylist()[:3]
+            errors.append(
+                f"Literal null string(s) in {col!r}: {bad_count} row(s) matching {examples!r}."
+            )
+
+    return errors
+
+
+def verify_catalog_structural_invariants(
+    parquets_or_data_dir: Path | str | Mapping[str, Path],
+    contracts_by_rel: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    odcs_dir: Path | None = None,
+    include_tiers: Collection[str] | None = None,
+) -> dict[str, list[str]]:
+    """Verify structural PK uniqueness/non-nullness and zero literal-null strings across a catalog.
+
+    Accepts either:
+    - ``(parquet_paths_by_rel, contracts_by_rel)`` mappings (zero duplicate manifest/JSON reads), or
+    - ``(data_dir, odcs_dir=...)`` to load the emitted manifest and verify every Parquet on disk.
+
+    Returns a mapping of ``parquet_rel_path -> list[str]`` (empty dict == 100% structurally clean).
+    """
+    if isinstance(parquets_or_data_dir, (Path, str)):
+        base = Path(parquets_or_data_dir).resolve()
+        target_odcs = default_odcs_dir(base) if odcs_dir is None else Path(odcs_dir).resolve()
+        manifest_path = target_odcs / "manifest.json"
+        if not manifest_path.is_file():
+            return {"manifest.json": [f"Missing ODCS catalog manifest: {manifest_path}"]}
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        tiers_to_check = (
+            _normalize_manifest_tiers(include_tiers)
+            if include_tiers is not None
+            else _normalize_manifest_tiers(manifest.get("include_tiers") or VALID_MANIFEST_TIERS)
+        )
+        expected_parquets = {
+            rel.as_posix(): pq_path
+            for pq_path, rel, _rel_tier in _discover_catalog_parquets(
+                base, active_tiers=tiers_to_check
+            )
+        }
+        loaded_contracts: dict[str, Mapping[str, Any]] = {}
+        for entry in manifest.get("contracts", []):
+            rel_str = str(entry.get("parquet_rel_path") or "")
+            if rel_str not in expected_parquets:
+                continue
+            c_path = target_odcs / str(entry.get("contract_rel_path") or "")
+            if c_path.is_file():
+                doc = json.loads(c_path.read_text(encoding="utf-8"))
+                if isinstance(doc, Mapping):
+                    loaded_contracts[rel_str] = doc
+        pq_map: Mapping[str, Path] = expected_parquets
+        contract_map: Mapping[str, Mapping[str, Any]] = loaded_contracts
+    else:
+        if contracts_by_rel is None:
+            raise ValueError(
+                "contracts_by_rel is required when passing a parquet_paths_by_rel mapping."
+            )
+        pq_map = parquets_or_data_dir
+        contract_map = contracts_by_rel
+
+    structural_errors: dict[str, list[str]] = {}
+    for rel_str in sorted(set(pq_map) & set(contract_map)):
+        errs = verify_parquet_structural_invariants(pq_map[rel_str], contract_map[rel_str])
+        if errs:
+            structural_errors[rel_str] = errs
+    return structural_errors
+
+
 def verify_catalog_odcs_parity(
     data_dir: Path,
     *,
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
+    check_structural: bool = True,
 ) -> dict[str, Any]:
-    """Verify every catalog Parquet matches its emitted ODCS contract, concepts, and graph."""
+    """Verify every catalog Parquet matches its emitted ODCS contract, concepts, graph, and PKs."""
     base = Path(data_dir).resolve()
     target_odcs = default_odcs_dir(base) if odcs_dir is None else Path(odcs_dir).resolve()
     manifest_path = target_odcs / "manifest.json"
@@ -3250,6 +3458,9 @@ def verify_catalog_odcs_parity(
             "parity_errors": {"manifest.json": [f"Missing ODCS catalog manifest: {manifest_path}"]},
             "concept_type_errors": [],
             "graph_topology_errors": [],
+            "structural_errors": {},
+            "structural_checked_count": 0,
+            "structural_pk_checked_count": 0,
         }
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -3354,6 +3565,19 @@ def verify_catalog_odcs_parity(
                     f"SHA-256 mismatch on {ext_links_rel}: manifest does not match file on disk."
                 )
 
+    structural_errors: dict[str, list[str]] = {}
+    structural_checked_count = 0
+    structural_pk_checked_count = 0
+    if check_structural and loaded_contracts:
+        structural_checked_count = len(loaded_contracts)
+        structural_pk_checked_count = sum(
+            1 for contract in loaded_contracts.values() if _extract_contract_primary_key(contract)
+        )
+        structural_errors = verify_catalog_structural_invariants(
+            expected_parquets,
+            loaded_contracts,
+        )
+
     ok = (
         not missing_contracts
         and not stale_contracts
@@ -3361,6 +3585,7 @@ def verify_catalog_odcs_parity(
         and not parity_errors
         and not concept_type_errors
         and not graph_topology_errors
+        and not structural_errors
         and verified_count == len(expected_parquets)
     )
     return {
@@ -3373,6 +3598,9 @@ def verify_catalog_odcs_parity(
         "parity_errors": parity_errors,
         "concept_type_errors": concept_type_errors,
         "graph_topology_errors": graph_topology_errors,
+        "structural_errors": structural_errors,
+        "structural_checked_count": structural_checked_count,
+        "structural_pk_checked_count": structural_pk_checked_count,
     }
 
 
@@ -3381,12 +3609,14 @@ def assert_catalog_odcs_parity(
     *,
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
+    check_structural: bool = True,
 ) -> dict[str, Any]:
-    """Fail closed if catalog ODCS contracts drift from Parquet schemas, concepts, or graph."""
+    """Fail closed if catalog ODCS contracts drift from Parquet schemas, concepts, graph, or PKs."""
     report = verify_catalog_odcs_parity(
         data_dir,
         odcs_dir=odcs_dir,
         include_tiers=include_tiers,
+        check_structural=check_structural,
     )
     if not report["ok"]:
         details: list[str] = []
@@ -3403,6 +3633,9 @@ def assert_catalog_odcs_parity(
             details.append(f"concept_type_errors={report['concept_type_errors'][:5]}")
         if report["graph_topology_errors"]:
             details.append(f"graph_topology_errors={report['graph_topology_errors'][:5]}")
+        if report.get("structural_errors"):
+            s_sample = list(report["structural_errors"].items())[:5]
+            details.append(f"structural_errors={s_sample}")
         raise ValueError("Catalog ODCS Arrow parity failure: " + "; ".join(details))
     return report
 
@@ -3455,7 +3688,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
         logger.success(
             f"Verified {report['verified_count']} ODCS {ODCS_API_VERSION} contract(s) with 100% "
-            "Arrow parity."
+            f"Arrow parity and structural PK/null/nan gate clean "
+            f"({report['structural_pk_checked_count']} PK table(s) checked)."
         )
         return
     emit_tiers = args.tiers if args.tiers is not None else sorted(VALID_MANIFEST_TIERS)

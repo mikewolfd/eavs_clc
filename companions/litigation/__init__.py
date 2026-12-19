@@ -4,6 +4,7 @@ from __future__ import annotations
 
 PILLAR_MODULES: tuple[str, ...] = (
     "companions.litigation.courtlistener",
+    "companions.litigation.purcell_shadow_docket",
     "companions.litigation.umich_vra",
 )
 

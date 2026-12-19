@@ -5,21 +5,24 @@ strictly excluding Drop Box and UOCAVA on ``domestic_mail`` rows and excluding u
 ``rej_postal_late`` rows) with:
 1. ``usps_spm_county_rollup.parquet`` (HUD 2026 Q3 COUNTY->ZIP residential-weighted USPS SPM
    scores across 2024 and 2026 election windows, filtering out the 4 Pacific ``^00`` HUD codes).
-2. ``usps_modernization_facilities_2026.parquet`` (180 active S&DCs, active/proceeding MPFR/LPC
-   consolidations, and 506 PRC FY26Q4 Suspended Post Offices).
-3. ``usps_zip_delivery_consolidation_2026_by_zip.parquet`` (HUD residential-weighted share of
-   county ZIPs with consolidated delivery or S&DC service).
+2. ``usps_modernization_facilities_2026.parquet`` (time-aligned strictly by
+   ``effective_date <= election_date`` for 2024-11-05 vs 2026-11-03; excludes ``Not Implemented``,
+   ``Decision Not to Proceed``, and ``Notice of Intent`` from MPFR/LPC exposure).
+3. ``usps_zip_delivery_consolidation_2026_by_zip.parquet`` (2026-10 vintage snapshot joined
+   strictly onto ``Year == 2026`` rows; left strictly NULL on ``Year == 2024`` to prevent
+   temporal look-ahead).
 4. ``noaa_ghcn_election_window_2004_2026.parquet`` (T-14..T-0 daily station-averaged county
-   precipitation and snowfall exposure).
+   precipitation and snowfall exposure, strictly preserving NaN when a county has zero valid
+   precip/snow observations rather than coercing missingness to 0.0).
 
 Runs an honest Leave-One-State-Out CV oracle with nested inner-LOSO Ridge regularization (zero
-target, scaling, or hyperparameter leakage across states) and applies the hard KILL gate:
+target, scaling, temporal, or hyperparameter leakage across states) and applies the hard KILL gate:
     KILL national predicted late-ballot imputation if LOSO MAE > 1.5 pp OR LOSO R^2 <= 0.
 
-Always emits verified empirical USPS SPM scores, deterministic USPS modernization risk tiers,
-NOAA election-window storm exposure, and observed 7-state funnel actuals across all 3,144 US
-counties (50 states + DC, 9/9 CT Planning Regions ``09110-09190``, 0 ``^00`` codes), strictly
-NULLing predicted late-rejection shares and intervals whenever the KILL gate trips.
+Always emits verified empirical USPS SPM scores, deterministic time-aligned USPS modernization
+risk tiers, NOAA election-window storm exposure, and observed 7-state funnel actuals across all
+3,144 US counties (50 states + DC, 9/9 CT Planning Regions ``09110-09190``, 0 ``^00`` codes),
+strictly NULLing predicted late-rejection shares and intervals whenever the KILL gate trips.
 """
 
 from __future__ import annotations
@@ -27,7 +30,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -62,6 +65,26 @@ ORACLE_JSON_NAME: str = "w2_d4_mail_oracle.json"
 
 DEFAULT_ALPHA_GRID: tuple[float, ...] = (0.1, 1.0, 5.0, 10.0, 50.0, 100.0, 500.0)
 
+ELECTION_CUTOFF_DATES: dict[int, date] = {
+    2024: date(2024, 11, 5),
+    2026: date(2026, 11, 3),
+}
+
+# Time-aligned physical postal + modernization + NOAA features observed cleanly in BOTH 2024 & 2026
+# (zero 2026-snapshot temporal look-ahead into 2024 folds!).
+TIME_ALIGNED_POSTAL_WEATHER_FEATURES: tuple[str, ...] = (
+    "usps_spm_fcm_on_time_pct",
+    "usps_spm_em_on_time_pct",
+    "usps_spm_avg_days_to_deliver",
+    "usps_mpfr_lpc_affected_flag",
+    "usps_suspended_po_count",
+    "noaa_ev_rainy_day_share",
+    "noaa_ev_snow_day_share",
+    "noaa_ev_heavy_precip_days",
+)
+
+# Full 2026 physical postal + modernization + ZIP consolidation + NOAA features
+# (valid strictly for Year == 2026 where S&DC and ZIP consolidation 2026-10 snapshots apply).
 PRIMARY_POSTAL_WEATHER_FEATURES: tuple[str, ...] = (
     "usps_spm_fcm_on_time_pct",
     "usps_spm_em_on_time_pct",
@@ -76,7 +99,7 @@ PRIMARY_POSTAL_WEATHER_FEATURES: tuple[str, ...] = (
 )
 
 STATUTORY_RURAL_FEATURES: tuple[str, ...] = (
-    *PRIMARY_POSTAL_WEATHER_FEATURES,
+    *TIME_ALIGNED_POSTAL_WEATHER_FEATURES,
     "postmark_grace_days",
     "pct_rural_pop_cen_2020",
 )
@@ -120,7 +143,28 @@ STATE_FUNNEL_SOURCE_MAP: dict[str, str] = {
     "CA": "ca_votecal",
 }
 
-EXCLUDED_MPFR_STATUSES: frozenset[str] = frozenset({"Not Implemented", "Decision Not to Proceed"})
+# MINOR-1: Exclude Notice of Intent (Bemidji, MN) alongside Not Implemented / Not to Proceed
+EXCLUDED_MPFR_STATUSES: frozenset[str] = frozenset(
+    {"Not Implemented", "Decision Not to Proceed", "Notice of Intent"}
+)
+
+_WASHOE_STATUS_PRIORITY: dict[str, int] = {
+    "Accepted": 90,
+    "Rejected": 85,
+    "Surrendered and Voted in Person": 80,
+    "Voted In Person": 75,
+    "Signature Cure Needed": 70,
+    "Contact County Clerk": 68,
+    "Under Review": 60,
+    "Returned": 55,
+    "Received": 50,
+    "Returned Undeliverable": 40,
+    "Mailed": 30,
+    "Sent": 25,
+    "Canceled": 20,
+    "Created but not yet Mailed": 10,
+    "Queued": 5,
+}
 
 
 @dataclass(frozen=True)
@@ -258,7 +302,7 @@ def evaluate_mail_late_risk_loso(
     df: pd.DataFrame,
     *,
     target_col: str = "rej_postal_late_rate",
-    feature_cols: Sequence[str] = PRIMARY_POSTAL_WEATHER_FEATURES,
+    feature_cols: Sequence[str] = TIME_ALIGNED_POSTAL_WEATHER_FEATURES,
     state_col: str = "State_Abbr",
     weight_col: str = "stage_4_returned_count",
     alpha_grid: Sequence[float] = DEFAULT_ALPHA_GRID,
@@ -296,7 +340,10 @@ def evaluate_mail_late_risk_loso(
         ballot_w = np.ones_like(y_all, dtype=float)
 
     x_all = np.column_stack(
-        [pd.to_numeric(valid[col], errors="coerce").to_numpy(dtype=float) for col in feats]
+        [
+            pd.to_numeric(valid[col], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            for col in feats
+        ]
     )
 
     preds = np.empty_like(y_all, dtype=float)
@@ -326,7 +373,6 @@ def evaluate_mail_late_risk_loso(
         med, mu, sd, y_mu, coef = _solve_ridge(x_all[tr], y_tr_fit, best_alpha)
         preds[te] = _predict_ridge(x_all[te], med, mu, sd, y_mu, coef, logit_target=logit_target)
 
-    # Overall unweighted and ballot-weighted metrics
     ss_tot = float(np.sum((y_all - np.mean(y_all)) ** 2))
     ss_res = float(np.sum((y_all - preds) ** 2))
     ss_const = float(np.sum((y_all - const_preds) ** 2))
@@ -430,7 +476,10 @@ def fit_and_predict_national_if_passed(
     feats = gate_result.feature_names
     valid = train_df[train_df[target_col].notna()].copy()
     x_tr = np.column_stack(
-        [pd.to_numeric(valid[c], errors="coerce").to_numpy(dtype=float) for c in feats]
+        [
+            pd.to_numeric(valid[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            for c in feats
+        ]
     )
     y_tr = pd.to_numeric(valid[target_col], errors="coerce").to_numpy(dtype=float)
     st_tr = valid["State_Abbr"].astype(str).to_numpy()
@@ -438,11 +487,13 @@ def fit_and_predict_national_if_passed(
     med, mu, sd, y_mu, coef = _solve_ridge(x_tr, y_tr, best_alpha)
 
     x_nat = np.column_stack(
-        [pd.to_numeric(out[c], errors="coerce").to_numpy(dtype=float) for c in feats]
+        [
+            pd.to_numeric(out[c], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+            for c in feats
+        ]
     )
     preds = _predict_ridge(x_nat, med, mu, sd, y_mu, coef, logit_target=False)
 
-    # Empirical 90% conformal residual half-width from out-of-fold LOSO errors
     oof_abs_err = np.abs(
         oof_df["observed_rate"].to_numpy(dtype=float)
         - oof_df["loso_pred_rate"].to_numpy(dtype=float)
@@ -459,9 +510,9 @@ def fit_and_predict_national_if_passed(
 
 
 def classify_postal_delay_risk_tier(df: pd.DataFrame) -> pd.Series:
-    """Assign deterministic USPS postal delay & modernization risk tiers across counties.
+    """Assign deterministic time-aligned USPS postal delay & modernization risk tiers.
 
-    Scoring rubric (auditable, non-parametric):
+    Scoring rubric (auditable, non-parametric; NULL 2026-only fields contribute 0 on 2024 rows):
       +2 if usps_spm_fcm_on_time_pct < 75.0 else +1 if < 82.0
       +1 if usps_spm_avg_days_to_deliver >= 3.25
       +1 if usps_sdc_active_flag OR usps_mpfr_lpc_affected_flag
@@ -473,17 +524,19 @@ def classify_postal_delay_risk_tier(df: pd.DataFrame) -> pd.Series:
       - elevated: score == 1
       - low:      score == 0
     """
-    fcm_ot = pd.to_numeric(df["usps_spm_fcm_on_time_pct"], errors="coerce").to_numpy(dtype=float)
-    avg_d = pd.to_numeric(df["usps_spm_avg_days_to_deliver"], errors="coerce").to_numpy(dtype=float)
+    fcm_ot = pd.to_numeric(df["usps_spm_fcm_on_time_pct"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    avg_d = pd.to_numeric(df["usps_spm_avg_days_to_deliver"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
     sdc = df["usps_sdc_active_flag"].astype("boolean").fillna(False).to_numpy(dtype=bool)
     mpfr = df["usps_mpfr_lpc_affected_flag"].astype("boolean").fillna(False).to_numpy(dtype=bool)
     susp = (
         pd.to_numeric(df["usps_suspended_po_count"], errors="coerce").fillna(0).to_numpy(dtype=int)
     )
-    cons = (
-        pd.to_numeric(df["usps_zip_consolidated_res_share"], errors="coerce")
-        .fillna(0.0)
-        .to_numpy(dtype=float)
+    cons = pd.to_numeric(df["usps_zip_consolidated_res_share"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
     )
 
     pts = np.zeros(len(df), dtype=int)
@@ -495,7 +548,7 @@ def classify_postal_delay_risk_tier(df: pd.DataFrame) -> pd.Series:
     pts += np.where(np.isfinite(avg_d) & (avg_d >= 3.25), 1, 0)
     pts += np.where(sdc | mpfr, 1, 0)
     pts += np.where(susp >= 2, 2, np.where(susp >= 1, 1, 0))
-    pts += np.where(cons >= 0.50, 1, 0)
+    pts += np.where(np.isfinite(cons) & (cons >= 0.50), 1, 0)
 
     tiers = np.where(
         (pts >= 4) | (np.isfinite(fcm_ot) & (fcm_ot < 70.0)),
@@ -506,16 +559,28 @@ def classify_postal_delay_risk_tier(df: pd.DataFrame) -> pd.Series:
 
 
 def classify_noaa_storm_exposure_tier(df: pd.DataFrame) -> pd.Series:
-    """Assign deterministic NOAA election-window (T-14..T-0) storm exposure tier."""
-    rain = pd.to_numeric(df["noaa_ev_rainy_day_share"], errors="coerce").to_numpy(dtype=float)
-    snow = pd.to_numeric(df["noaa_ev_snow_day_share"], errors="coerce").to_numpy(dtype=float)
-    heavy = pd.to_numeric(df["noaa_ev_heavy_precip_days"], errors="coerce").to_numpy(dtype=float)
-    maxp = pd.to_numeric(df["noaa_ev_max_daily_prcp_mm"], errors="coerce").to_numpy(dtype=float)
+    """Assign deterministic NOAA election-window (T-14..T-0) storm exposure tier.
 
-    unobs = ~np.isfinite(rain)
+    MAJOR-1: Any county-year with missing precipitation observations (``rain`` or ``maxp`` NaN)
+    is classified strictly as ``unobserved_no_station``, never coerced to ``none``.
+    """
+    rain = pd.to_numeric(df["noaa_ev_rainy_day_share"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    snow = pd.to_numeric(df["noaa_ev_snow_day_share"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    heavy = pd.to_numeric(df["noaa_ev_heavy_precip_days"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+    maxp = pd.to_numeric(df["noaa_ev_max_daily_prcp_mm"], errors="coerce").to_numpy(
+        dtype=float, na_value=np.nan
+    )
+
+    unobs = (~np.isfinite(rain)) | (~np.isfinite(maxp))
     severe = (~unobs) & (
         (np.isfinite(heavy) & (heavy >= 2.0))
-        | (np.isfinite(maxp) & (maxp >= 50.0))
+        | (maxp >= 50.0)
         | (np.isfinite(snow) & (snow >= 0.20))
     )
     moderate = (
@@ -570,7 +635,6 @@ def aggregate_usps_spm_county(spm_df: pd.DataFrame) -> pd.DataFrame:
         .drop(columns=["mail_class", "avg_days", "native_zcta3_share"])
     )
     wide = fcm.merge(em, on=["Year", "county_fips_2022"], how="outer")
-    # If all ZCTA3s in a county were flagged low_volume_ind==True (share >= 0.9999), mask EM score
     if "usps_spm_em_low_volume_share" in wide.columns:
         all_lv = wide["usps_spm_em_low_volume_share"].notna() & (
             wide["usps_spm_em_low_volume_share"] >= 0.9999
@@ -579,39 +643,11 @@ def aggregate_usps_spm_county(spm_df: pd.DataFrame) -> pd.DataFrame:
     return wide
 
 
-def aggregate_usps_modernization_county(
-    mod_df: pd.DataFrame,
+def _compute_2026_zdc_county_shares(
     zdc_zip_df: pd.DataFrame,
     hud_county_zip_df: pd.DataFrame,
 ) -> pd.DataFrame:
-    """Compute county-level S&DC, active MPFR/LPC, suspended PO, and ZIP consolidation exposure."""
-    mod = mod_df.copy()
-    mod = mod[mod["county_fips_2022"].notna()].copy()
-    mod["county_fips_2022"] = mod["county_fips_2022"].astype(str).str.strip().str.zfill(5)
-    mod = mod[~mod["county_fips_2022"].str.startswith("00")].copy()
-
-    sdc_fac = (
-        mod[mod["facility_type"] == "S&DC"]
-        .groupby("county_fips_2022")
-        .size()
-        .rename("_sdc_fac_cnt")
-    )
-    mpfr_fac = (
-        mod[
-            mod["facility_type"].isin(["MPFR_LPC", "LPC"])
-            & (~mod["status"].isin(EXCLUDED_MPFR_STATUSES))
-        ]
-        .groupby("county_fips_2022")
-        .size()
-        .rename("_mpfr_fac_cnt")
-    )
-    susp_po = (
-        mod[mod["facility_type"] == "Post Office"]
-        .groupby("county_fips_2022")
-        .size()
-        .rename("usps_suspended_po_count")
-    )
-
+    """Compute HUD residential-weighted 2026-10 ZIP consolidation and S&DC/LPC shares."""
     hud = hud_county_zip_df.copy()
     fips_col = "geoid" if "geoid" in hud.columns else "county_fips_2022"
     zip_col = "zip5" if "zip5" in hud.columns else "zip"
@@ -635,11 +671,65 @@ def aggregate_usps_modernization_county(
     hz["_sdc_w"] = hz["_wn"] * hz["any_sdc"].astype("boolean").fillna(False).astype(float)
     hz["_lpc_w"] = hz["_wn"] * hz["any_lpc"].astype("boolean").fillna(False).astype(float)
 
-    zdc_c = hz.groupby("county_fips_2022", as_index=False).agg(
+    return hz.groupby("county_fips_2022", as_index=False).agg(
         usps_zip_consolidated_res_share=("_cons_w", "sum"),
         usps_sdc_zip_res_share=("_sdc_w", "sum"),
         _lpc_zip_res_share=("_lpc_w", "sum"),
     )
+
+
+def aggregate_usps_modernization_county(
+    mod_df: pd.DataFrame,
+    zdc_zip_df: pd.DataFrame,
+    hud_county_zip_df: pd.DataFrame,
+    *,
+    election_year: int = 2026,
+) -> pd.DataFrame:
+    """Compute time-aligned county S&DC, active MPFR/LPC, suspended PO, and ZIP consolidation.
+
+    MAJOR-3: Filters ``usps_modernization_facilities_2026`` strictly by
+    ``effective_date <= election_date`` (2024-11-05 for 2024 vs 2026-11-03 for 2026). For
+    ``election_year < 2026``, 2026-10 snapshot-only columns (``usps_sdc_active_flag``,
+    ``usps_zip_consolidated_res_share``, ``usps_sdc_zip_res_share``) are left strictly NULL so
+    zero post-2024 look-ahead enters 2024 rows.
+    """
+    cutoff = pd.Timestamp(
+        ELECTION_CUTOFF_DATES.get(int(election_year), date(int(election_year), 11, 3))
+    )
+
+    mod = mod_df.copy()
+    mod = mod[mod["county_fips_2022"].notna()].copy()
+    mod["county_fips_2022"] = mod["county_fips_2022"].astype(str).str.strip().str.zfill(5)
+    mod = mod[~mod["county_fips_2022"].str.startswith("00")].copy()
+
+    if "effective_date" in mod.columns:
+        eff_dt = pd.to_datetime(mod["effective_date"], format="mixed", errors="coerce")
+        mod = mod[eff_dt.notna() & (eff_dt <= cutoff)].copy()
+
+    sdc_fac = (
+        mod[mod["facility_type"] == "S&DC"]
+        .groupby("county_fips_2022")
+        .size()
+        .rename("_sdc_fac_cnt")
+    )
+    mpfr_fac = (
+        mod[
+            mod["facility_type"].isin(["MPFR_LPC", "LPC"])
+            & (~mod["status"].isin(EXCLUDED_MPFR_STATUSES))
+        ]
+        .groupby("county_fips_2022")
+        .size()
+        .rename("_mpfr_fac_cnt")
+    )
+    susp_po = (
+        mod[mod["facility_type"] == "Post Office"]
+        .groupby("county_fips_2022")
+        .size()
+        .rename("usps_suspended_po_count")
+    )
+
+    is_2026_snapshot_valid = int(election_year) >= 2026
+    zdc_c = _compute_2026_zdc_county_shares(zdc_zip_df, hud_county_zip_df)
 
     all_fips = sorted(
         set(zdc_c["county_fips_2022"].tolist())
@@ -647,20 +737,36 @@ def aggregate_usps_modernization_county(
         | set(mpfr_fac.index.tolist())
         | set(susp_po.index.tolist())
     )
-    out = pd.DataFrame({"county_fips_2022": all_fips})
-    out = out.merge(zdc_c, on="county_fips_2022", how="left")
+    out = pd.DataFrame({"Year": int(election_year), "county_fips_2022": all_fips})
     out["_sdc_fac_cnt"] = out["county_fips_2022"].map(sdc_fac).fillna(0).astype(int)
     out["_mpfr_fac_cnt"] = out["county_fips_2022"].map(mpfr_fac).fillna(0).astype(int)
     out["usps_suspended_po_count"] = out["county_fips_2022"].map(susp_po).fillna(0).astype(int)
-    out["usps_zip_consolidated_res_share"] = (
-        out["usps_zip_consolidated_res_share"].fillna(0.0).clip(0.0, 1.0)
-    )
-    out["usps_sdc_zip_res_share"] = out["usps_sdc_zip_res_share"].fillna(0.0).clip(0.0, 1.0)
-    out["usps_sdc_active_flag"] = (out["_sdc_fac_cnt"] > 0) | (out["usps_sdc_zip_res_share"] > 0.0)
-    out["usps_mpfr_lpc_affected_flag"] = (out["_mpfr_fac_cnt"] > 0) | (
-        out["_lpc_zip_res_share"].fillna(0.0) > 0.0
-    )
-    return out.drop(columns=["_sdc_fac_cnt", "_mpfr_fac_cnt", "_lpc_zip_res_share"])
+
+    if is_2026_snapshot_valid:
+        out = out.merge(zdc_c, on="county_fips_2022", how="left")
+        out["usps_zip_consolidated_res_share"] = (
+            out["usps_zip_consolidated_res_share"].fillna(0.0).clip(0.0, 1.0)
+        )
+        out["usps_sdc_zip_res_share"] = out["usps_sdc_zip_res_share"].fillna(0.0).clip(0.0, 1.0)
+        out["usps_sdc_active_flag"] = pd.Series(
+            (out["_sdc_fac_cnt"] > 0) | (out["usps_sdc_zip_res_share"] > 0.0),
+            index=out.index,
+            dtype="boolean",
+        )
+        out["usps_mpfr_lpc_affected_flag"] = (out["_mpfr_fac_cnt"] > 0) | (
+            out["_lpc_zip_res_share"].fillna(0.0) > 0.0
+        )
+        out = out.drop(columns=["_lpc_zip_res_share"])
+    else:
+        # Strict zero look-ahead on Year < 2026: 2026-10 S&DC and ZIP consolidation fields are NULL
+        out["usps_zip_consolidated_res_share"] = np.nan
+        out["usps_sdc_zip_res_share"] = np.nan
+        out["usps_sdc_active_flag"] = pd.Series(
+            [pd.NA] * len(out), index=out.index, dtype="boolean"
+        )
+        out["usps_mpfr_lpc_affected_flag"] = out["_mpfr_fac_cnt"] > 0
+
+    return out.drop(columns=["_sdc_fac_cnt", "_mpfr_fac_cnt"])
 
 
 def aggregate_noaa_election_window_county(
@@ -670,7 +776,12 @@ def aggregate_noaa_election_window_county(
     min_day_offset: int = -14,
     max_day_offset: int = 0,
 ) -> pd.DataFrame:
-    """Aggregate NOAA GHCN daily station records to county T-14..T-0 storm exposure."""
+    """Aggregate NOAA GHCN daily station records to county T-14..T-0 storm exposure.
+
+    MAJOR-1: Computes rainy/heavy/snow indicators strictly over non-null ``prcp_mm`` / ``snow_mm``
+    observations so temperature-only stations preserve ``NaN`` rather than coercing missing
+    precipitation to ``0.0``.
+    """
     sub = noaa_df[
         noaa_df["Year"].isin(list(years))
         & noaa_df["days_from_election_day"].between(min_day_offset, max_day_offset)
@@ -692,26 +803,195 @@ def aggregate_noaa_election_window_county(
         prcp_mm=("prcp_mm", "mean"),
         snow_mm=("snow_mm", "mean"),
     )
-    daily["_rainy"] = (daily["prcp_mm"].fillna(0.0) >= 2.5).astype(float)
-    daily["_heavy"] = (daily["prcp_mm"].fillna(0.0) >= 25.0).astype(int)
-    daily["_snowy"] = (daily["snow_mm"].fillna(0.0) >= 5.0).astype(float)
+    prcp_valid = daily["prcp_mm"].notna()
+    snow_valid = daily["snow_mm"].notna()
+    daily["_rainy"] = np.where(prcp_valid, (daily["prcp_mm"] >= 2.5).astype(float), np.nan)
+    daily["_heavy"] = np.where(prcp_valid, (daily["prcp_mm"] >= 25.0).astype(float), np.nan)
+    daily["_snowy"] = np.where(snow_valid, (daily["snow_mm"] >= 5.0).astype(float), np.nan)
+
     agg = daily.groupby(["Year", "county_fips_2022"], as_index=False).agg(
         noaa_ev_rainy_day_share=("_rainy", "mean"),
         noaa_ev_snow_day_share=("_snowy", "mean"),
-        noaa_ev_heavy_precip_days=("_heavy", "sum"),
+        noaa_ev_heavy_precip_days=("_heavy", lambda s: s.sum(min_count=1)),
         noaa_ev_max_daily_prcp_mm=("prcp_mm", "max"),
     )
     return agg
 
 
+def _compute_nc_inclusive_arrival_windows(
+    nc_panel_path: Path | None,
+) -> dict[tuple[int, str], tuple[float, float, float, float]]:
+    """Compute exact inclusive [ED-7, ED], [ED-3, ED], [ED-1, ED], and >ED shares for NC."""
+    if nc_panel_path is None or not nc_panel_path.is_file():
+        return {}
+    df = pd.read_parquet(
+        nc_panel_path,
+        columns=[
+            "election_year",
+            "county_fips_2022",
+            "voting_method",
+            "uocava_flag",
+            "ballot_status",
+            "ballot_rtn_dt",
+        ],
+    )
+    vm = df["voting_method"].fillna("").astype(str).str.strip().str.upper()
+    uo = df["uocava_flag"].astype("boolean").fillna(False)
+    st = df["ballot_status"].fillna("").astype(str).str.strip().str.upper()
+    non_ret = (
+        (st == "")
+        | st.isin(["UNKNOWN", "PENDING", "NOT RETURNED"])
+        | st.str.contains(
+            "UNDELIVERABLE|SPOILED|CANCELLED|CANCELED|NOT VOTED|DUPLICATE", regex=True
+        )
+    )
+    dom = df[(vm == "MAIL") & (~uo) & (~non_ret)].copy()
+    if dom.empty:
+        return {}
+    dom["Year"] = pd.to_numeric(dom["election_year"], errors="coerce").astype(int)
+    dom["county_fips_2022"] = dom["county_fips_2022"].astype(str).str.strip().str.zfill(5)
+    rtn_dt = pd.to_datetime(dom["ballot_rtn_dt"], format="%Y-%m-%d", errors="coerce")
+    eday_ts = dom["Year"].map(
+        {yr: pd.Timestamp(dt.isoformat()) for yr, dt in ELECTION_CUTOFF_DATES.items()}
+    )
+    delta = (rtn_dt - eday_ts).dt.days
+    valid = rtn_dt.notna() & delta.between(-180, 180)
+    dom = dom[valid].copy()
+    d = delta[valid]
+    dom["_t7"] = d.between(-7, 0).astype(int)
+    dom["_t3"] = d.between(-3, 0).astype(int)
+    dom["_t1"] = d.between(-1, 0).astype(int)
+    dom["_post"] = (d > 0).astype(int)
+
+    grp = dom.groupby(["Year", "county_fips_2022"], as_index=False).agg(
+        n=("_t7", "count"),
+        t7=("_t7", "sum"),
+        t3=("_t3", "sum"),
+        t1=("_t1", "sum"),
+        post=("_post", "sum"),
+    )
+    out: dict[tuple[int, str], tuple[float, float, float, float]] = {}
+    for rec in grp.to_dict(orient="records"):
+        n = int(rec["n"])
+        if n <= 0:
+            continue
+        out[(int(rec["Year"]), str(rec["county_fips_2022"]))] = (
+            round(int(rec["t7"]) / n, 6),
+            round(int(rec["t3"]) / n, 6),
+            round(int(rec["t1"]) / n, 6),
+            round(int(rec["post"]) / n, 6),
+        )
+    return out
+
+
+def _compute_nv_washoe_inclusive_arrival_windows(
+    nv_panel_path: Path | None,
+) -> dict[tuple[int, str], tuple[float, float, float, float]]:
+    """Compute exact inclusive [ED-7, ED], [ED-3, ED], [ED-1, ED], and >ED shares for Washoe NV."""
+    if nv_panel_path is None or not nv_panel_path.is_file():
+        return {}
+    df = pd.read_parquet(
+        nv_panel_path,
+        columns=[
+            "voter_hmac",
+            "election",
+            "report_type",
+            "last_snapshot_date",
+            "uocava_flag",
+            "voting_method",
+            "ballot_status",
+            "cure_status",
+            "ballot_returned_date",
+        ],
+    )
+    mbd = df[
+        (df["report_type"] == "mail_ballot_detail") & (df["election"] == "2026_general")
+    ].copy()
+    if mbd.empty:
+        return {}
+    mbd["_prio"] = mbd["ballot_status"].map(_WASHOE_STATUS_PRIORITY).fillna(0).astype(int)
+    mbd["_last_dt"] = mbd["last_snapshot_date"].astype(str).fillna("")
+    mbd["_cured_prio"] = (mbd["cure_status"].astype(str) == "CURED").astype(int)
+    term = (
+        mbd.sort_values(
+            ["voter_hmac", "_last_dt", "_prio", "_cured_prio"],
+            ascending=[True, True, True, True],
+            kind="mergesort",
+        )
+        .drop_duplicates(subset=["voter_hmac"], keep="last")
+        .reset_index(drop=True)
+    )
+    vm = term["voting_method"].fillna("").astype(str)
+    bs = term["ballot_status"].fillna("").astype(str)
+    uo = term["uocava_flag"].astype("boolean").fillna(False).astype(bool)
+    is_dropbox = vm == "Drop Box"
+    is_uocava = (~is_dropbox) & (
+        vm.isin(
+            [
+                "Mail_UOCAVA",
+                "EASE Military Domestic",
+                "EASE Military Overseas",
+                "EASE Overseas Citizen",
+            ]
+        )
+        | uo
+    )
+    is_dom_surr = (
+        (~is_dropbox)
+        & (~is_uocava)
+        & (
+            (vm == "Surrendered_In_Person")
+            | ((vm == "Mail") & (bs == "Surrendered and Voted in Person"))
+        )
+    )
+    is_dom_mail = (~is_dropbox) & (~is_uocava) & (~is_dom_surr) & (vm == "Mail")
+    returned_statuses = {
+        "Accepted",
+        "Rejected",
+        "Signature Cure Needed",
+        "Contact County Clerk",
+        "Returned",
+        "Received",
+        "Under Review",
+    }
+    sub = term[is_dom_mail & bs.isin(returned_statuses)].copy()
+    if sub.empty:
+        return {}
+    rtn_dt = pd.to_datetime(
+        sub["ballot_returned_date"].astype(str).str[:10], format="%Y-%m-%d", errors="coerce"
+    )
+    eday_ts = pd.Timestamp(ELECTION_CUTOFF_DATES[2026].isoformat())
+    delta = (rtn_dt - eday_ts).dt.days
+    valid = rtn_dt.notna() & delta.between(-180, 180)
+    d = delta[valid]
+    n = int(len(d))
+    if n <= 0:
+        return {}
+    return {
+        (2026, "32031"): (
+            round(int(d.between(-7, 0).sum()) / n, 6),
+            round(int(d.between(-3, 0).sum()) / n, 6),
+            round(int(d.between(-1, 0).sum()) / n, 6),
+            round(int((d > 0).sum()) / n, 6),
+        )
+    }
+
+
 def _prepare_7state_general_funnel(
     funnel_df: pd.DataFrame,
-    nc_arrival_df: pd.DataFrame | None = None,
+    inclusive_arrival_map: Mapping[tuple[int, str], tuple[float, float, float, float]]
+    | None = None,
     nc_first_time_share: Mapping[tuple[int, str], float] | None = None,
     *,
     years: Sequence[int] = (2024, 2026),
 ) -> pd.DataFrame:
-    """Filter 7-state funnel to general elections excluding Drop Box/UOCAVA/untracked late."""
+    """Filter 7-state funnel to general elections excluding Drop Box/UOCAVA/untracked late.
+
+    MAJOR-2: Populates ``arrival_share_t7_to_t0``, ``arrival_share_t3_to_t0``, and
+    ``arrival_share_t1_to_t0`` strictly from exact inclusive ``[ED-K, ED]`` daily-date windows
+    (leaving them NULL when only cumulative ``<= ED-K`` endpoints are available, preventing
+    off-by-one boundary mismatch between states).
+    """
     allowed_eids = {f"{yr}_general" for yr in years}
     sub = funnel_df[
         funnel_df["election_id"].isin(allowed_eids)
@@ -721,7 +1001,6 @@ def _prepare_7state_general_funnel(
     if sub.empty:
         return pd.DataFrame()
 
-    # Prefer domestic_mail over mail_combined_unsplit if both ever existed for a county-year
     sub["_chan_prio"] = np.where(sub["mail_channel"] == "domestic_mail", 0, 1)
     sub = (
         sub.sort_values(["Year", "county_fips_2022", "_chan_prio"], kind="mergesort")
@@ -730,27 +1009,7 @@ def _prepare_7state_general_funnel(
         .reset_index(drop=True)
     )
 
-    # Exact NC [ED-7, ED], [ED-3, ED], [ED-1, ED] shares from nc_mail_arrival_county_agg
-    nc_window_map: dict[tuple[int, str], tuple[float, float, float, float]] = {}
-    if nc_arrival_df is not None and not nc_arrival_df.empty:
-        nc_dom = nc_arrival_df[nc_arrival_df["mail_channel"] == "domestic_mail"]
-        for rec in nc_dom.to_dict(orient="records"):
-            n_d = int(rec.get("returned_with_dates") or 0)
-            if n_d <= 0:
-                continue
-            t64 = int(rec.get("arrived_t6_to_t4") or 0)
-            t3 = int(rec.get("arrived_t3") or 0)
-            t2 = int(rec.get("arrived_t2") or 0)
-            t1 = int(rec.get("arrived_t1") or 0)
-            t0 = int(rec.get("arrived_t0") or 0)
-            post = int(rec.get("arrived_post_eday") or 0)
-            nc_window_map[(int(rec["Year"]), str(rec["county_fips_2022"]).zfill(5))] = (
-                round((t64 + t3 + t2 + t1 + t0) / n_d, 6),
-                round((t3 + t2 + t1 + t0) / n_d, 6),
-                round((t1 + t0) / n_d, 6),
-                round(post / n_d, 6),
-            )
-
+    arr_map = inclusive_arrival_map or {}
     rows: list[dict[str, Any]] = []
     for rec in sub.to_dict(orient="records"):
         yr = int(rec["Year"])
@@ -787,7 +1046,6 @@ def _prepare_7state_general_funnel(
             else None
         )
 
-        # Strictly require non-null rej_postal_late and positive stage_4_returned for rate
         late_rate = (
             round(float(rej_late) / float(s4), 6)
             if (rej_late is not None and s4 is not None and s4 > 0)
@@ -804,30 +1062,14 @@ def _prepare_7state_general_funnel(
             else None
         )
 
-        # Arrival shares in [ED-7, ED], [ED-3, ED], [ED-1, ED], and >ED
-        if (yr, cfips) in nc_window_map:
-            a_t7_t0, a_t3_t0, a_t1_t0, a_post = nc_window_map[(yr, cfips)]
+        # MAJOR-2: Exact inclusive [ED-7, ED], [ED-3, ED], [ED-1, ED] windows only (no off-by-one!)
+        if (yr, cfips) in arr_map:
+            a_t7_t0, a_t3_t0, a_t1_t0, a_post = arr_map[(yr, cfips)]
         else:
-            b7 = rec.get("arrival_share_by_t7")
-            b3 = rec.get("arrival_share_by_t3")
-            b1 = rec.get("arrival_share_by_t1")
-            b0 = rec.get("arrival_share_by_t0")
+            a_t7_t0 = None
+            a_t3_t0 = None
+            a_t1_t0 = None
             bp = rec.get("arrival_share_post_t0")
-            a_t7_t0 = (
-                round(float(np.clip(float(b0) - float(b7), 0.0, 1.0)), 6)
-                if (pd.notna(b0) and pd.notna(b7))
-                else None
-            )
-            a_t3_t0 = (
-                round(float(np.clip(float(b0) - float(b3), 0.0, 1.0)), 6)
-                if (pd.notna(b0) and pd.notna(b3))
-                else None
-            )
-            a_t1_t0 = (
-                round(float(np.clip(float(b0) - float(b1), 0.0, 1.0)), 6)
-                if (pd.notna(b0) and pd.notna(b1))
-                else None
-            )
             a_post = round(float(bp), 6) if pd.notna(bp) else None
 
         ft_share = nc_first_time_share.get((yr, cfips)) if nc_first_time_share is not None else None
@@ -888,7 +1130,7 @@ def _prepare_7state_general_funnel(
 def _compute_nc_2026_first_time_vbm_share(
     nc_panel_path: Path | None,
 ) -> dict[tuple[int, str], float]:
-    """Compute county first-time-in-2026 VBM share via NC 2024->2026 voter_hmac linkage."""
+    """Compute county 1-cycle (2024->2026) NC first-time VBM share via voter_hmac linkage."""
     if nc_panel_path is None or not nc_panel_path.is_file():
         return {}
     df = pd.read_parquet(
@@ -921,13 +1163,14 @@ def build_national_late_risk_panel(
     noaa_window_df: pd.DataFrame,
     pdb_county_df: pd.DataFrame | None = None,
     eavs_mail_share_df: pd.DataFrame | None = None,
-    nc_arrival_df: pd.DataFrame | None = None,
+    inclusive_arrival_map: Mapping[tuple[int, str], tuple[float, float, float, float]]
+    | None = None,
     nc_first_time_share: Mapping[tuple[int, str], float] | None = None,
     years: Sequence[int] = (2024, 2026),
     mae_pp_ceiling: float = 1.5,
     r2_floor: float = 0.0,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build the full 3,144-county late-risk panel and run the honest LOSO CV oracle suite."""
+    """Build the full 3,144-county time-aligned late-risk panel and run the honest LOSO suite."""
     spine_base = dim_county_2022_df[dim_county_2022_df["State_Abbr"].isin(US_50_STATES_AND_DC)][
         ["county_fips_2022", "State_Abbr", "county_name"]
     ].copy()
@@ -957,28 +1200,41 @@ def build_national_late_risk_panel(
     spm_wide = aggregate_usps_spm_county(usps_spm_county_df)
     panel = panel.merge(spm_wide, on=["Year", "county_fips_2022"], how="left")
 
-    # Join USPS modernization facilities + HUD-weighted ZIP delivery consolidation
-    mod_county = aggregate_usps_modernization_county(
-        usps_mod_df, usps_zdc_zip_df, hud_county_zip_df
-    )
-    panel = panel.merge(mod_county, on="county_fips_2022", how="left")
-    panel["usps_sdc_active_flag"] = panel["usps_sdc_active_flag"].astype("boolean").fillna(False)
+    # MAJOR-3: Time-aligned USPS modernization per Year (zero 2026 look-ahead on Year == 2024!)
+    mod_by_year_frames = [
+        aggregate_usps_modernization_county(
+            usps_mod_df, usps_zdc_zip_df, hud_county_zip_df, election_year=int(yr)
+        )
+        for yr in years
+    ]
+    mod_by_year = pd.concat(mod_by_year_frames, ignore_index=True)
+    panel = panel.merge(mod_by_year, on=["Year", "county_fips_2022"], how="left")
+
+    is_2026_row = panel["Year"] >= 2026
+    panel["usps_sdc_active_flag"] = panel["usps_sdc_active_flag"].astype("boolean")
+    panel.loc[is_2026_row, "usps_sdc_active_flag"] = panel.loc[
+        is_2026_row, "usps_sdc_active_flag"
+    ].fillna(False)
     panel["usps_mpfr_lpc_affected_flag"] = (
         panel["usps_mpfr_lpc_affected_flag"].astype("boolean").fillna(False)
     )
     panel["usps_suspended_po_count"] = (
         pd.to_numeric(panel["usps_suspended_po_count"], errors="coerce").fillna(0).astype(int)
     )
-    panel["usps_zip_consolidated_res_share"] = (
-        pd.to_numeric(panel["usps_zip_consolidated_res_share"], errors="coerce")
-        .fillna(0.0)
-        .round(6)
-    )
-    panel["usps_sdc_zip_res_share"] = (
-        pd.to_numeric(panel["usps_sdc_zip_res_share"], errors="coerce").fillna(0.0).round(6)
-    )
+    panel["usps_zip_consolidated_res_share"] = pd.to_numeric(
+        panel["usps_zip_consolidated_res_share"], errors="coerce"
+    ).round(6)
+    panel.loc[is_2026_row, "usps_zip_consolidated_res_share"] = panel.loc[
+        is_2026_row, "usps_zip_consolidated_res_share"
+    ].fillna(0.0)
+    panel["usps_sdc_zip_res_share"] = pd.to_numeric(
+        panel["usps_sdc_zip_res_share"], errors="coerce"
+    ).round(6)
+    panel.loc[is_2026_row, "usps_sdc_zip_res_share"] = panel.loc[
+        is_2026_row, "usps_sdc_zip_res_share"
+    ].fillna(0.0)
 
-    # Join NOAA GHCN election-window storm exposure (T-14..T-0)
+    # Join NOAA GHCN election-window storm exposure (T-14..T-0, strictly preserving NaN precip)
     noaa_agg = aggregate_noaa_election_window_county(noaa_window_df, years=years)
     panel = panel.merge(noaa_agg, on=["Year", "county_fips_2022"], how="left")
 
@@ -987,14 +1243,14 @@ def build_national_late_risk_panel(
         panel["State_Abbr"].map(STATE_POSTMARK_GRACE_DAYS).fillna(0).astype(int)
     )
 
-    # Deterministic risk tiers
+    # Deterministic risk tiers (time-aligned: 2024 uses strictly pre-2024-11-05 inputs)
     panel["postal_delay_risk_tier"] = classify_postal_delay_risk_tier(panel)
     panel["noaa_ev_storm_exposure_tier"] = classify_noaa_storm_exposure_tier(panel)
 
     # Join observed 7-state administrative funnel actuals
     funnel_obs = _prepare_7state_general_funnel(
         funnel_df,
-        nc_arrival_df=nc_arrival_df,
+        inclusive_arrival_map=inclusive_arrival_map,
         nc_first_time_share=nc_first_time_share,
         years=years,
     )
@@ -1057,19 +1313,18 @@ def build_national_late_risk_panel(
     else:
         diag_panel["eavs_mail_share"] = np.nan
 
-    # Observed rows with valid rej_postal_late_rate (strictly excluding NaN/untracked)
     obs_df = diag_panel[
         diag_panel["rej_postal_late_rate"].notna()
         & (pd.to_numeric(diag_panel["stage_4_returned_count"], errors="coerce").fillna(0) > 0)
     ].copy()
 
-    # 1. Primary LOSO Oracle: physical USPS SPM + modernization + ZIP consolidation + NOAA weather
+    # 1. Primary LOSO Oracle: time-aligned USPS SPM + dated mod + NOAA (ZERO look-ahead!)
     primary_gate, primary_oof = evaluate_mail_late_risk_loso(
         obs_df,
-        feature_cols=PRIMARY_POSTAL_WEATHER_FEATURES,
+        feature_cols=TIME_ALIGNED_POSTAL_WEATHER_FEATURES,
         mae_pp_ceiling=mae_pp_ceiling,
         r2_floor=r2_floor,
-        model_family="nested_loso_ridge_linear_postal_mod_weather",
+        model_family="nested_loso_ridge_linear_time_aligned_postal_mod_weather",
     )
 
     # 2. Ablation diagnostics for complete scientific transparency
@@ -1115,7 +1370,7 @@ def build_national_late_risk_panel(
     if dom_only["State_Abbr"].nunique() >= 2:
         dom_gate, _ = evaluate_mail_late_risk_loso(
             dom_only,
-            feature_cols=PRIMARY_POSTAL_WEATHER_FEATURES,
+            feature_cols=TIME_ALIGNED_POSTAL_WEATHER_FEATURES,
             mae_pp_ceiling=mae_pp_ceiling,
             r2_floor=r2_floor,
             model_family="nested_loso_ridge_strict_domestic_mail_only",
@@ -1129,7 +1384,7 @@ def build_national_late_risk_panel(
             feature_cols=PRIMARY_POSTAL_WEATHER_FEATURES,
             mae_pp_ceiling=mae_pp_ceiling,
             r2_floor=r2_floor,
-            model_family="nested_loso_ridge_2026_native_zcta3_only",
+            model_family="nested_loso_ridge_2026_native_zcta3_with_sdc_consolidation",
         )
         ablations["year_2026_native_zcta3_only"] = y26_gate.to_dict()
 
@@ -1141,7 +1396,6 @@ def build_national_late_risk_panel(
         primary_oof,
     )
 
-    # Round floats cleanly
     for col in (
         "usps_spm_fcm_on_time_pct",
         "usps_spm_em_on_time_pct",
@@ -1156,7 +1410,6 @@ def build_national_late_risk_panel(
 
     final_panel = apply_arrow_schema(final_panel, MAIL_LIFECYCLE_LATE_RISK_SCHEMA)
 
-    # Summarize national risk tiers and coverage
     tier_counts_by_year = {
         str(int(yr)): {
             str(k): int(v)
@@ -1171,10 +1424,28 @@ def build_national_late_risk_panel(
         }
         for yr, grp in final_panel.groupby("Year", sort=True)
     }
+    mod_by_year_summary = {
+        str(int(yr)): {
+            "usps_sdc_active_counties": int(
+                grp["usps_sdc_active_flag"].astype("boolean").fillna(False).sum()
+            ),
+            "usps_sdc_nonnull_rows": int(grp["usps_sdc_active_flag"].notna().sum()),
+            "usps_mpfr_lpc_affected_counties": int(
+                grp["usps_mpfr_lpc_affected_flag"].astype("boolean").fillna(False).sum()
+            ),
+            "usps_suspended_po_counties": int((grp["usps_suspended_po_count"] > 0).sum()),
+            "usps_suspended_po_total": int(grp["usps_suspended_po_count"].sum()),
+            "usps_zip_consolidated_nonnull_rows": int(
+                grp["usps_zip_consolidated_res_share"].notna().sum()
+            ),
+        }
+        for yr, grp in final_panel.groupby("Year", sort=True)
+    }
 
     oracle_summary: dict[str, Any] = {
         "oracle_id": "w2_d4_mail_late_arrival_loso_oracle",
         "generated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "temporal_lookahead_eliminated": True,
         "verdict": (
             "PASS_NATIONAL_LATE_IMPUTATION_ENABLED"
             if primary_gate.kill_gate_passed
@@ -1197,35 +1468,23 @@ def build_national_late_risk_panel(
             ),
             "observed_7state_county_cycles": int(len(obs_df)),
             "usps_spm_fcm_nonnull_rows": int(final_panel["usps_spm_fcm_on_time_pct"].notna().sum()),
-            "usps_sdc_active_counties": int(
-                final_panel.loc[final_panel["Year"] == max(years), "usps_sdc_active_flag"].sum()
-            ),
-            "usps_mpfr_lpc_affected_counties": int(
-                final_panel.loc[
-                    final_panel["Year"] == max(years), "usps_mpfr_lpc_affected_flag"
-                ].sum()
-            ),
-            "usps_suspended_po_counties": int(
-                (
-                    final_panel.loc[final_panel["Year"] == max(years), "usps_suspended_po_count"]
-                    > 0
-                ).sum()
-            ),
+            "modernization_by_year": mod_by_year_summary,
             "postal_delay_risk_tiers_by_year": tier_counts_by_year,
             "noaa_storm_exposure_tiers_by_year": storm_counts_by_year,
             "predicted_nonnull_rows": int(final_panel["predicted_late_rej_share"].notna().sum()),
         },
         "scientific_interpretation": (
-            "Under strict Leave-One-State-Out CV across the 7-state administrative mail funnel, "
-            "USPS SPM county scores, USPS modernization/consolidation exposure, and NOAA GHCN "
-            "election-window weather yield negative out-of-state R^2 (worse than constant-mean "
-            "baseline) both overall and on 2026 native ZCTA3 scores. Cross-state late-rejection "
-            "rates are dominated by statutory receipt deadlines, voter mailing-date distributions, "
-            "and drop-box channel share rather than aggregate first-class mail on-time scores. "
-            "Accordingly, the hard KILL gate trips and predicted_late_rej_share / "
+            "Under strict time-aligned Leave-One-State-Out CV across the 7-state administrative "
+            "mail funnel (zero 2026 look-ahead on 2024 rows), USPS SPM county scores, dated USPS "
+            "modernization exposure, and NOAA GHCN election-window weather yield negative "
+            "out-of-state R^2 (worse than constant-mean baseline) both overall and on 2026 native "
+            "ZCTA3 scores with full S&DC and ZIP consolidation features. Cross-state "
+            "late-rejection rates are dominated by statutory receipt deadlines, voter mailing-date "
+            "distributions, and drop-box channel share rather than aggregate first-class mail "
+            "on-time scores. Accordingly, the hard KILL gate trips and predicted_late_rej_share / "
             "predicted_late_rejection_rate are NULLed nationwide while retaining verified "
-            "empirical USPS SPM scores, modernization risk tiers, NOAA storm exposure, and "
-            "observed 7-state administrative funnel actuals."
+            "empirical USPS SPM scores, time-aligned modernization risk tiers, NOAA storm "
+            "exposure, and observed 7-state administrative funnel actuals."
             if not primary_gate.kill_gate_passed
             else "Primary LOSO CV passed both MAE <= 1.5 pp and R^2 > 0 thresholds."
         ),
@@ -1265,7 +1524,6 @@ def run_calibrate_late_risk(
     d4_dir = corpora_dir / "w6_dreams" / "d4_mail_lifecycle"
     paths: dict[str, Path] = {
         "mail_lifecycle_funnel_7state.parquet": d4_dir / "mail_lifecycle_funnel_7state.parquet",
-        "nc_mail_arrival_county_agg.parquet": d4_dir / "nc_mail_arrival_county_agg.parquet",
         "usps_spm_county_rollup.parquet": d4_dir / "usps_spm_county_rollup.parquet",
         "usps_modernization_facilities_2026.parquet": (
             corpora_dir
@@ -1314,7 +1572,6 @@ def run_calibrate_late_risk(
 
     dim_df = pd.read_parquet(paths["dim_county_2022.parquet"])
     funnel_df = pd.read_parquet(paths["mail_lifecycle_funnel_7state.parquet"])
-    nc_arr_df = pd.read_parquet(paths["nc_mail_arrival_county_agg.parquet"])
     spm_df = pd.read_parquet(paths["usps_spm_county_rollup.parquet"])
     mod_df = pd.read_parquet(paths["usps_modernization_facilities_2026.parquet"])
     zdc_df = pd.read_parquet(paths["usps_zip_delivery_consolidation_2026_by_zip.parquet"])
@@ -1340,10 +1597,17 @@ def run_calibrate_late_risk(
     )
     eavs_mail_df = _load_eavs_2024_mail_share(eavs_workspace_dir)
 
+    # MAJOR-2: Compute exact inclusive [ED-7, ED], [ED-3, ED], [ED-1, ED] arrival curves
     nc_panel_path = private_panel_dir / "nc_absentee_panel.parquet"
-    nc_first_time = _compute_nc_2026_first_time_vbm_share(nc_panel_path)
+    nv_panel_path = private_panel_dir / "nv_washoe_mail_panel.parquet"
+    inclusive_arrival_map: dict[tuple[int, str], tuple[float, float, float, float]] = {}
     if nc_panel_path.is_file():
         input_sha256["nc_absentee_panel.parquet"] = file_sha256(nc_panel_path)
+        inclusive_arrival_map.update(_compute_nc_inclusive_arrival_windows(nc_panel_path))
+    if nv_panel_path.is_file():
+        input_sha256["nv_washoe_mail_panel.parquet"] = file_sha256(nv_panel_path)
+        inclusive_arrival_map.update(_compute_nv_washoe_inclusive_arrival_windows(nv_panel_path))
+    nc_first_time = _compute_nc_2026_first_time_vbm_share(nc_panel_path)
 
     panel_df, oracle_summary = build_national_late_risk_panel(
         dim_county_2022_df=dim_df,
@@ -1355,7 +1619,7 @@ def run_calibrate_late_risk(
         noaa_window_df=noaa_df,
         pdb_county_df=pdb_df,
         eavs_mail_share_df=eavs_mail_df,
-        nc_arrival_df=nc_arr_df,
+        inclusive_arrival_map=inclusive_arrival_map,
         nc_first_time_share=nc_first_time,
         years=(2024, 2026),
     )
@@ -1390,6 +1654,7 @@ def run_calibrate_late_risk(
             "national_late_imputation_killed": oracle_summary["primary_loso_oracle"][
                 "national_late_imputation_killed"
             ],
+            "temporal_lookahead_eliminated": True,
         },
     )
     verify_parquet_receipt(target_pq)

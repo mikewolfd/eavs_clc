@@ -3,15 +3,17 @@
 Reads and validates the two offline-generated Dream #4A Tier C analytical Parquets:
 1. ``mail_lifecycle_late_risk.parquet``: National 3,144-county (50 states + DC, 9/9 CT Planning
    Regions ``09110-09190``, 0 ``^00`` codes) panel combining HUD-weighted USPS SPM ZCTA3/District
-   scores, USPS S&DC/MPFR/suspended-PO modernization risk tiers, USPS ZIP delivery consolidation,
-   NOAA GHCN election-window storm exposure, observed 7-state administrative mail funnels, and
-   honest Leave-One-State-Out (LOSO) late-arrival risk gating (NULLing all predicted rates and
-   intervals whenever LOSO MAE > 1.5 pp or R^2 <= 0).
-2. ``mail_lifecycle_birdie_disparities_k11.parquet``: Strict ``k >= 11`` primary and 2D
-   complementary suppressed county-by-race and state-by-race mail rejection and cure disparities
-   computed exclusively from self-reported race ground truth (NC, FL, SC), explicitly recording
-   ``race_taxonomy_vintage="state_voter_file_legacy"``, ``lost_votes_understatement_flag=True``
-   (Meredith et al. 2024 >= 47% caveat), and
+   scores, time-aligned USPS S&DC/MPFR/suspended-PO modernization risk tiers, 2026 USPS ZIP
+   delivery consolidation, NOAA GHCN election-window storm exposure, observed 7-state
+   administrative mail funnels, and honest Leave-One-State-Out (LOSO) late-arrival risk gating
+   (NULLing all predicted rates and intervals whenever LOSO MAE > 1.5 pp or R^2 <= 0).
+2. ``mail_lifecycle_birdie_disparities_k11.parquet``: Strict ``k >= 11`` primary (including
+   binary-complement ``0 < denom - num < 11`` and 100% attribute ``num == denom`` disclosure
+   guards) and 3D iterative complementary suppressed county-by-race and state-by-race mail
+   rejection and cure disparities computed exclusively from self-reported race ground truth
+   (NC, FL, SC), with opaque ``suppression_reason="k11_suppressed"``, explicit ``election_type``
+   and ``return_channel_scope``, ``race_taxonomy_vintage="state_voter_file_legacy"``,
+   ``lost_votes_understatement_flag=True`` (Meredith et al. 2024 >= 47% caveat), and
    ``birdie_race_free_states_status="gated_on_tract_bg_priors"`` honoring W1-D6's blind oracle
    (-1.52 pp Black-White bias from coarse county Census priors).
 """
@@ -133,6 +135,10 @@ CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
 VALID_RETURN_CHANNEL_SCOPES: frozenset[str] = frozenset(
     {"mail_only_excl_dropbox_uocava", "all_absentee_county_agg", "dropbox_only", "eavs_usps_only"}
 )
+VALID_DISPARITY_CHANNEL_SCOPES: frozenset[str] = frozenset(
+    {"mail_only_excl_dropbox_uocava", "all_mail_absentee_county_agg"}
+)
+VALID_ELECTION_TYPES: frozenset[str] = frozenset({"general", "primary"})
 VALID_RISK_TIERS: frozenset[str] = frozenset({"low", "elevated", "high", "critical"})
 VALID_STORM_TIERS: frozenset[str] = frozenset(
     {"none", "moderate", "severe", "unobserved_no_station"}
@@ -147,19 +153,22 @@ VALID_OUTCOME_METRICS: frozenset[str] = frozenset(
         "rej_total_mail_rate",
     }
 )
+SHARED_REJECTION_BREAKDOWN_METRICS: frozenset[str] = frozenset(
+    {
+        "rej_postal_late_rate",
+        "rej_signature_mismatch_rate",
+        "rej_objective_envelope_rate",
+    }
+)
 VALID_RACE_GROUPS: frozenset[str] = frozenset(
     {"white_nh", "black_nh", "hispanic", "asian_nh", "aian_other_nh"}
 )
 VALID_ESTIMATOR_METHODS: frozenset[str] = frozenset(
     {"self_reported_exact", "birdie_mr_dual_bootstrap", "ebisg_birdie_dual_bootstrap"}
 )
+# Opaque public suppression tokens: NEVER expose primary vs complementary on disk!
 VALID_SUPPRESSION_REASONS: frozenset[str] = frozenset(
-    {
-        "none",
-        "primary_k_lt_11",
-        "complementary_differencing_guard",
-        "birdie_kill_gate_tripped",
-    }
+    {"none", "k11_suppressed", "birdie_kill_gate_tripped"}
 )
 
 _FIPS5_RE = re.compile(r"^\d{5}$")
@@ -225,10 +234,12 @@ MAIL_LIFECYCLE_LATE_RISK_SCHEMA: pa.Schema = pa.schema(
 MAIL_LIFECYCLE_BIRDIE_DISPARITIES_K11_SCHEMA: pa.Schema = pa.schema(
     [
         ("Year", pa.int64()),
+        ("election_type", pa.string()),
         ("State_Abbr", pa.string()),
         ("geo_level", pa.string()),
         ("geo_id", pa.string()),
         ("county_fips_2022", pa.string()),
+        ("return_channel_scope", pa.string()),
         ("outcome_metric", pa.string()),
         ("race_group", pa.string()),
         ("race_taxonomy_vintage", pa.string()),
@@ -289,10 +300,27 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "rej_objective_envelope_defect_count (Shino et al. 2021; Herndon et al. 2025).",
             "median_send_to_return_days includes voter home holding time and MUST NEVER be "
             "interpreted as pure USPS transit time; median_postmark_to_receipt_days is populated "
-            "ONLY when true postmark dates exist.",
+            "ONLY when true postmark dates exist. arrival_share_t7_to_t0, arrival_share_t3_to_t0, "
+            "and arrival_share_t1_to_t0 measure inclusive [ED-7, ED], [ED-3, ED], and [ED-1, ED] "
+            "windows computed consistently from daily ballot return dates (NULL if only cumulative "
+            "thresholds exist).",
             "Drop Box and UOCAVA returns are excluded from "
             "return_channel_scope='mail_only_excl_dropbox_uocava'; counties where upstream admin "
             "sources bundle Drop Box returns are tagged 'all_absentee_county_agg'.",
+            "USPS SPM structural break: Year=2024 historical scores are 100% District-widened "
+            "(usps_spm_fcm_native_zcta3_share == 0.0), whereas Year=2026 scores are 99.9% native "
+            "ZCTA3. To eliminate temporal look-ahead, USPS modernization facilities are filtered "
+            "strictly to effective_date <= election_date (2024-11-05 vs 2026-11-03), and "
+            "2026-10 snapshot-only fields (usps_sdc_active_flag, usps_zip_consolidated_res_share, "
+            "usps_sdc_zip_res_share) are left strictly NULL on Year=2024 rows.",
+            "usps_mpfr_lpc_affected_flag includes strictly Implemented, Decision to Proceed, and "
+            "Active LPC actions (excluding Notice of Intent, Not Implemented, and Decision Not to "
+            "Proceed), and omits 4 regional multi-county MPFR Decision to Proceed records with "
+            "NULL upstream county_fips_2022 (Eastern Maine ME, NW Arkansas AR, Quad Cities IL, "
+            "South Jersey NJ).",
+            "first_time_vbm_share (NC 2026) is a 1-cycle (2024->2026) voter_hmac repeat-mail "
+            "indicator rather than lifetime voting history; postmark_grace_days reflects static "
+            "2024/2026 general-election domestic-mail statutory rules.",
             "predicted_late_rej_share, predicted_late_rejection_rate, and 90% prediction "
             "intervals are strictly NULL across all rows whenever the Leave-One-State-Out CV "
             "KILL gate trips (LOSO MAE > 1.5 pp OR LOSO R^2 <= 0); synthetic national lost-ballot "
@@ -301,9 +329,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         description=(
             "National 3,144-county (2024 and 2026) mail late-arrival risk panel combining "
-            "HUD-weighted USPS SPM ZCTA3/District on-time scores, USPS S&DC/MPFR/suspended-PO "
-            "modernization risk tiers, ZIP delivery consolidation, NOAA GHCN election-window "
-            "storm exposure, observed 7-state administrative funnels, and LOSO-gated predictions."
+            "HUD-weighted USPS SPM ZCTA3/District on-time scores, time-aligned USPS "
+            "S&DC/MPFR/suspended-PO modernization risk tiers, 2026 ZIP delivery consolidation, "
+            "NOAA GHCN election-window storm exposure, observed 7-state administrative funnels, "
+            "and LOSO-gated predictions."
         ),
     ),
     "mail_lifecycle_birdie_disparities_k11": build_state_admin_spec(
@@ -314,6 +343,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=(
             "Year",
+            "election_type",
             "State_Abbr",
             "geo_level",
             "geo_id",
@@ -342,25 +372,38 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "race_taxonomy_vintage": "race-taxonomy-vintage",
         },
         caveats=(
-            "Computed strictly from self-reported race ground truth (NC 2024/2026 domestic mail, "
-            "FL 2016/2020 primary mail, SC 2026 general mail); race-free states are held at "
-            "birdie_race_free_states_status='gated_on_tract_bg_priors' honoring W1-D6's blind "
-            "oracle finding that coarse county Census priors induced -1.52 pp Black-White bias "
-            "on BIRDiE full-cohort attrition.",
+            "Computed strictly from self-reported race ground truth: NC 2024/2026 general "
+            "domestic mail (return_channel_scope='mail_only_excl_dropbox_uocava'), FL 2016/2020 "
+            "presidential primary mail ('all_mail_absentee_county_agg'), and SC 2026 general "
+            "preliminary Nov 4 Election Day absentee counts ('all_mail_absentee_county_agg'). "
+            "Race-free states are held at birdie_race_free_states_status="
+            "'gated_on_tract_bg_priors' honoring W1-D6's blind oracle (-1.52 pp Black-White bias "
+            "from coarse county Census priors).",
+            "NC cure_completion_rate restricts its denominator strictly to statutorily curable "
+            "mail defects (accepted_cured + witness/notary/ID/affidavit/signature defects), "
+            "excluding statutorily uncurable RETURNED AFTER DEADLINE ballots under N.C.G.S. "
+            "163-231 / SB 747.",
+            "rate_se_dual_bootstrap holds analytical binomial SE sqrt(p*(1-p)/n) with Wilson 95% "
+            "proportion CIs and Newcombe-Wilson 95% disparity CIs for self_reported_exact rows "
+            "(reserving Lu et al. 2024 dual-bootstrap SEs for future tract/BG-prior BIRDiE rows).",
             "Raw BISG weighted means and thresholded race labels are strictly banned "
             "(Argyle & Barber 2023; McCartan et al. 2024; Lu et al. 2024).",
-            "Enforces k >= 11 primary suppression (1 <= denominator_n < 11 or "
-            "1 <= numerator_n < 11) plus 2D iterative complementary suppression across both "
-            "race groups within each geography and counties within each state so no hidden "
-            "small cell can be recovered by differencing.",
+            "Enforces k >= 11 primary suppression on denominator (1 <= denom < 11), numerator "
+            "(1 <= num < 11), binary complement (1 <= denom - num < 11), and 100% attribute "
+            "disclosure (num == denom for denom > 0), plus 3D iterative complementary suppression "
+            "across race groups within each geography, across counties within each state "
+            "(whether state total is published or suppressed), and across shared-denominator "
+            "rejection reasons. Public suppression_reason emits strictly opaque 'k11_suppressed' "
+            "so primary vs complementary cells cannot be distinguished.",
             "GA healthy_elections_2020_ga_county_stats.parquet publishes pre-computed county "
             "rejection ratios without integer race-by-mail denominators and is excluded rather "
             "than releasing unverifiable k < 11 cells.",
             MEREDITH_UNDERSTATEMENT_CAVEAT,
         ),
         description=(
-            "k >= 11 primary and 2D complementary suppressed state and county mail-ballot "
-            "rejection, late-arrival, and cure disparities by self-reported race/ethnicity."
+            "k >= 11 primary and 3D complementary suppressed state and county mail-ballot "
+            "rejection, late-arrival, and curable-defect cure disparities by self-reported "
+            "race/ethnicity."
         ),
     ),
 }
@@ -470,7 +513,7 @@ def audit_k11_disparities_suppression(
     *,
     k_min: int = K_SUPPRESSION_THRESHOLD,
 ) -> dict[str, int]:
-    """Audit k>=11 suppression, 2D single-cell differencing guards, and BIRDiE gating."""
+    """Audit k>=11 primary, complement, 100% attribute, 3D differencing, and BIRDiE guards."""
     if df.empty:
         return {
             "total_rows": 0,
@@ -478,10 +521,14 @@ def audit_k11_disparities_suppression(
             "published_rows": 0,
             "unsuppressed_small_denom_cells": 0,
             "unsuppressed_small_num_cells": 0,
+            "unsuppressed_small_complement_cells": 0,
+            "unsuppressed_100pct_attribute_cells": 0,
             "suppressed_non_null_value_leaks": 0,
             "single_cell_within_stratum_leaks": 0,
             "single_cell_cross_county_leaks": 0,
+            "single_cell_cross_metric_leaks": 0,
             "suppressed_white_disparity_leaks": 0,
+            "non_opaque_suppression_reason_leaks": 0,
             "unvalidated_birdie_race_free_rows": 0,
         }
 
@@ -490,9 +537,21 @@ def audit_k11_disparities_suppression(
         dtype=float, na_value=np.nan
     )
     num = pd.to_numeric(df["numerator_n"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+    comp = denom - num
 
     small_denom = int(np.sum((~sup) & np.isfinite(denom) & (denom > 0.0) & (denom < k_min)))
     small_num = int(np.sum((~sup) & np.isfinite(num) & (num > 0.0) & (num < k_min)))
+    small_comp = int(np.sum((~sup) & np.isfinite(comp) & (comp > 0.0) & (comp < k_min)))
+    attr_100pct = int(
+        np.sum((~sup) & np.isfinite(denom) & np.isfinite(num) & (denom > 0.0) & (num >= denom))
+    )
+
+    # Check opaque suppression_reason alignment
+    rsn = df["suppression_reason"].fillna("").astype(str).to_numpy()
+    non_opaque = int(
+        np.sum((~sup) & (rsn != "none"))
+        + np.sum(sup & (~np.isin(rsn, ["k11_suppressed", "birdie_kill_gate_tripped"])))
+    )
 
     masked_cols = (
         "denominator_n",
@@ -511,9 +570,13 @@ def audit_k11_disparities_suppression(
             col_notna = df[col].notna().to_numpy(dtype=bool)
             non_null_leaks += int(np.sum(sup & col_notna))
 
-    # 1. Within-stratum (geo x outcome x estimator) single-cell suppression check
+    has_etype = "election_type" in df.columns
+    etype_cols = ["election_type"] if has_etype else []
+
+    # 1. Within-stratum (geo x outcome x estimator) single-cell suppression + white-ref guard
     stratum_cols = [
         "Year",
+        *etype_cols,
         "State_Abbr",
         "geo_level",
         "geo_id",
@@ -540,33 +603,42 @@ def audit_k11_disparities_suppression(
                 ):
                     white_disp_leaks += int(grp[disp_col].notna().sum())
 
-    # 2. Cross-geography (state total published + exactly 1 county suppressed) leak check
+    # 2. Cross-county check across ALL state x metric x race county slices (pub OR sup!)
     cross_county_leaks = 0
-    state_pub = df[
-        (df["geo_level"].astype(str) == "state")
-        & (~df["is_k11_suppressed"].astype("boolean").fillna(False))
-    ]
-    pub_state_keys = set(
-        zip(
-            state_pub["Year"].tolist(),
-            state_pub["State_Abbr"].astype(str).tolist(),
-            state_pub["outcome_metric"].astype(str).tolist(),
-            state_pub["race_group"].astype(str).tolist(),
-            state_pub["estimator_method"].astype(str).tolist(),
-            strict=True,
-        )
-    )
     county_df = df[df["geo_level"].astype(str) == "county"]
-    if not county_df.empty and pub_state_keys:
-        c_cols = ["Year", "State_Abbr", "outcome_metric", "race_group", "estimator_method"]
-        for key, grp in county_df.groupby(c_cols, sort=False, dropna=False):
-            if key not in pub_state_keys:
-                continue
+    if not county_df.empty:
+        c_cols = [
+            "Year",
+            *etype_cols,
+            "State_Abbr",
+            "outcome_metric",
+            "race_group",
+            "estimator_method",
+        ]
+        for _, grp in county_df.groupby(c_cols, sort=False, dropna=False):
             n_sup = int(grp["is_k11_suppressed"].astype("boolean").fillna(False).sum())
             if len(grp) >= 2 and n_sup == 1:
                 cross_county_leaks += 1
 
-    # 3. Unvalidated BIRDiE guard: non-self-reported rows must NEVER be published unless MAE <= 1.5
+    # 3. Cross-metric shared-denominator rejection breakdown check
+    cross_metric_leaks = 0
+    rej_df = df[df["outcome_metric"].astype(str).isin(SHARED_REJECTION_BREAKDOWN_METRICS)]
+    if not rej_df.empty:
+        m_cols = [
+            "Year",
+            *etype_cols,
+            "State_Abbr",
+            "geo_level",
+            "geo_id",
+            "race_group",
+            "estimator_method",
+        ]
+        for _, grp in rej_df.groupby(m_cols, sort=False, dropna=False):
+            n_sup = int(grp["is_k11_suppressed"].astype("boolean").fillna(False).sum())
+            if len(grp) >= 2 and n_sup == 1:
+                cross_metric_leaks += 1
+
+    # 4. Unvalidated BIRDiE guard: non-self-reported rows must NEVER be published unless MAE <= 1.5
     est = df["estimator_method"].astype(str).to_numpy()
     mae = pd.to_numeric(df["birdie_validation_mae_pp"], errors="coerce").to_numpy(
         dtype=float, na_value=np.nan
@@ -581,10 +653,14 @@ def audit_k11_disparities_suppression(
         "published_rows": int((~sup).sum()),
         "unsuppressed_small_denom_cells": small_denom,
         "unsuppressed_small_num_cells": small_num,
+        "unsuppressed_small_complement_cells": small_comp,
+        "unsuppressed_100pct_attribute_cells": attr_100pct,
         "suppressed_non_null_value_leaks": non_null_leaks,
         "single_cell_within_stratum_leaks": within_leaks,
         "single_cell_cross_county_leaks": cross_county_leaks,
+        "single_cell_cross_metric_leaks": cross_metric_leaks,
         "suppressed_white_disparity_leaks": white_disp_leaks,
+        "non_opaque_suppression_reason_leaks": non_opaque,
         "unvalidated_birdie_race_free_rows": unval_birdie,
     }
 
@@ -594,7 +670,7 @@ def validate_birdie_disparities_frame(
     *,
     k_min: int = K_SUPPRESSION_THRESHOLD,
 ) -> pd.DataFrame:
-    """Validate Arrow schema, PII, enums, metadata caveats, and k>=11 suppression invariants."""
+    """Validate Arrow schema, PII, enums, metadata caveats, and 3D k>=11 suppression invariants."""
     projected = project_allowlist_columns(df, BIRDIE_DISPARITIES_ALLOWLIST, strict=True)
     typed = apply_arrow_schema(projected, MAIL_LIFECYCLE_BIRDIE_DISPARITIES_K11_SCHEMA)
     assert_entity_grain_pii_clean(typed, entity_grain=ENTITY_GRAIN)
@@ -604,6 +680,7 @@ def validate_birdie_disparities_frame(
 
     pk_cols = [
         "Year",
+        "election_type",
         "State_Abbr",
         "geo_level",
         "geo_id",
@@ -621,6 +698,16 @@ def validate_birdie_disparities_frame(
             f"{int(dups.sum())}"
         )
 
+    bad_etype = set(typed["election_type"].dropna().astype(str)) - VALID_ELECTION_TYPES
+    if bad_etype:
+        raise ValueError(f"Invalid election_type values: {sorted(bad_etype)}")
+    if typed["return_channel_scope"].isna().any():
+        raise ValueError("return_channel_scope must be non-null on all disparity rows.")
+    bad_chan = (
+        set(typed["return_channel_scope"].dropna().astype(str)) - VALID_DISPARITY_CHANNEL_SCOPES
+    )
+    if bad_chan:
+        raise ValueError(f"Invalid return_channel_scope values: {sorted(bad_chan)}")
     bad_geo = set(typed["geo_level"].dropna().astype(str)) - {"state", "county"}
     if bad_geo:
         raise ValueError(f"Invalid geo_level values: {sorted(bad_geo)}")
@@ -643,10 +730,10 @@ def validate_birdie_disparities_frame(
     if is_state.any():
         if typed.loc[is_state, "county_fips_2022"].notna().any():
             raise ValueError("State-level rows must have NULL county_fips_2022.")
-        if (
-            typed.loc[is_state, "geo_id"].astype(str)
-            != typed.loc[is_state, "State_Abbr"].astype(str)
-        ).any():
+        state_gid_mismatch = typed.loc[is_state, "geo_id"].astype(str) != typed.loc[
+            is_state, "State_Abbr"
+        ].astype(str)
+        if state_gid_mismatch.any():
             raise ValueError("State-level rows must have geo_id == State_Abbr.")
     is_county = typed["geo_level"].astype(str) == "county"
     if is_county.any():
@@ -671,10 +758,14 @@ def validate_birdie_disparities_frame(
     violation_keys = (
         "unsuppressed_small_denom_cells",
         "unsuppressed_small_num_cells",
+        "unsuppressed_small_complement_cells",
+        "unsuppressed_100pct_attribute_cells",
         "suppressed_non_null_value_leaks",
         "single_cell_within_stratum_leaks",
         "single_cell_cross_county_leaks",
+        "single_cell_cross_metric_leaks",
         "suppressed_white_disparity_leaks",
+        "non_opaque_suppression_reason_leaks",
         "unvalidated_birdie_race_free_rows",
     )
     violations = {k: audit[k] for k in violation_keys if audit[k] > 0}

@@ -1,18 +1,30 @@
-"""Self-reported race mail-rejection and cure disparity builder with 2D k>=11 suppression.
+"""Self-reported race mail-rejection and cure disparity builder with 3D k>=11 suppression.
 
 Computes ``mail_lifecycle_birdie_disparities_k11.parquet`` strictly from verified self-reported
 race ground truth:
 1. North Carolina (``nc_absentee_panel.parquet``, 2024 & 2026 general elections): filtered
    strictly to ``voting_method == "MAIL"`` and ``uocava_flag == False`` (domestic mail only,
-   excluding Early Voting / In-Person, Drop Box, and UOCAVA), with strict ``ballot_send_dt`` and
+   excluding Early Voting / In-Person, Drop Box, and UOCAVA;
+   ``return_channel_scope="mail_only_excl_dropbox_uocava"``), with strict ``ballot_send_dt`` and
    ``ballot_rtn_dt`` date-window validation for ``late_arrival_t3_t0_share``, plus separated
    ``rej_postal_late_rate``, ``rej_signature_mismatch_rate``, ``rej_objective_envelope_rate``,
-   and ``cure_completion_rate``.
+   and curable-only ``cure_completion_rate`` (excluding statutorily uncurable
+   ``RETURNED AFTER DEADLINE`` ballots under N.C.G.S. 163-231 / SB 747).
 2. Florida (``healthy_elections_2020_fl_aggregate.parquet``, 2016 & 2020 presidential primaries,
-   all 67 counties): exact integer self-reported race counts of mail ballots accepted (``A``) vs.
-   not counted/rejected (``B``) -> ``rej_total_mail_rate``.
-3. South Carolina (``sc_absentee_race.parquet``, 2026 general election, all 46 counties): exact
-   integer self-reported race absentee returned vs. rejected counts -> ``rej_total_mail_rate``.
+   all 67 counties; ``election_type="primary"``,
+   ``return_channel_scope="all_mail_absentee_county_agg"``): exact integer self-reported race
+   counts of mail ballots accepted (``A``) vs. not counted/rejected (``B``).
+3. South Carolina (``sc_absentee_race.parquet``, 2026 general election preliminary Nov 4 count,
+   all 46 counties; ``election_type="general"``,
+   ``return_channel_scope="all_mail_absentee_county_agg"``): exact integer self-reported race
+   absentee returned vs. rejected counts.
+
+Enforces strict k >= 11 primary suppression on denominator (1 <= denom < 11), numerator
+(1 <= num < 11), binary complement (1 <= denom - num < 11), and 100% attribute disclosure
+(num == denom for denom > 0), followed by 3D iterative complementary suppression (within
+geography across race groups, across counties within each state regardless of state-row status,
+and across shared-denominator rejection reasons) with strictly opaque
+``suppression_reason="k11_suppressed"``.
 
 Honoring W1-D6's blind oracle KILL (coarse county Census priors induced -1.52 pp Black-White bias
 on BIRDiE full-cohort attrition), ZERO unvalidated coarse-county BIRDiE disparities are published
@@ -20,10 +32,6 @@ for race-free states (ME, NV, PA, CA); every row explicitly records
 ``race_taxonomy_vintage="state_voter_file_legacy"``, ``lost_votes_understatement_flag=True``
 (Meredith et al. 2024 >= 47% caveat), and
 ``birdie_race_free_states_status="gated_on_tract_bg_priors"``.
-
-Georgia ``healthy_elections_2020_ga_county_stats.parquet`` is explicitly excluded because it
-publishes pre-computed county-by-race rejection ratios without integer race-by-mail denominators,
-preventing k >= 11 small-cell disclosure control.
 """
 
 from __future__ import annotations
@@ -57,6 +65,7 @@ from companions.state_admin.mail_late_risk_ingest import (
     K_SUPPRESSION_THRESHOLD,
     MAIL_LIFECYCLE_BIRDIE_DISPARITIES_K11_SCHEMA,
     RACE_TAXONOMY_VINTAGE_LEGACY,
+    SHARED_REJECTION_BREAKDOWN_METRICS,
     audit_k11_disparities_suppression,
     validate_birdie_disparities_frame,
 )
@@ -277,9 +286,10 @@ def build_nc_self_reported_disparity_counts(
     dom["is_sig_mm"] = dom["outcome"] == "rej_signature_mismatch"
     dom["is_env_obj"] = dom["outcome"].isin(["rej_envelope_objective", "rej_signature_missing"])
     dom["is_cured"] = dom["outcome"] == "accepted_cured"
-    dom["is_flagged"] = (
+    # BLOCKER-4: Strictly exclude statutorily uncurable RETURNED AFTER DEADLINE (is_late)
+    # under N.C.G.S. 163-231 / SB 747 from the cure_completion_rate denominator!
+    dom["is_curable_flagged"] = (
         dom["is_cured"]
-        | dom["is_late"]
         | dom["is_sig_mm"]
         | dom["is_env_obj"]
         | (dom["outcome"] == "rej_other_admin")
@@ -307,19 +317,18 @@ def build_nc_self_reported_disparity_counts(
         ("rej_postal_late_rate", "is_late", "is_returned"),
         ("rej_signature_mismatch_rate", "is_sig_mm", "is_returned"),
         ("rej_objective_envelope_rate", "is_env_obj", "is_returned"),
-        ("cure_completion_rate", "is_cured", "is_flagged"),
+        ("cure_completion_rate", "is_cured", "is_curable_flagged"),
         ("late_arrival_t3_t0_share", "is_arrived_t3_t0", "has_valid_dates"),
     )
 
     raw_rows: list[dict[str, Any]] = []
-    # County level
     c_agg = dom.groupby(["Year", "county_fips_2022", "race_group"], as_index=False).agg(
         is_returned=("is_returned", "sum"),
         is_late=("is_late", "sum"),
         is_sig_mm=("is_sig_mm", "sum"),
         is_env_obj=("is_env_obj", "sum"),
         is_cured=("is_cured", "sum"),
-        is_flagged=("is_flagged", "sum"),
+        is_curable_flagged=("is_curable_flagged", "sum"),
         has_valid_dates=("has_valid_dates", "sum"),
         is_arrived_t3_t0=("is_arrived_t3_t0", "sum"),
     )
@@ -335,10 +344,12 @@ def build_nc_self_reported_disparity_counts(
             raw_rows.append(
                 {
                     "Year": yr,
+                    "election_type": "general",
                     "State_Abbr": "NC",
                     "geo_level": "county",
                     "geo_id": cfips,
                     "county_fips_2022": cfips,
+                    "return_channel_scope": "mail_only_excl_dropbox_uocava",
                     "outcome_metric": metric_name,
                     "race_group": rg,
                     "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -353,14 +364,13 @@ def build_nc_self_reported_disparity_counts(
                 }
             )
 
-    # State level
     s_agg = dom.groupby(["Year", "race_group"], as_index=False).agg(
         is_returned=("is_returned", "sum"),
         is_late=("is_late", "sum"),
         is_sig_mm=("is_sig_mm", "sum"),
         is_env_obj=("is_env_obj", "sum"),
         is_cured=("is_cured", "sum"),
-        is_flagged=("is_flagged", "sum"),
+        is_curable_flagged=("is_curable_flagged", "sum"),
         has_valid_dates=("has_valid_dates", "sum"),
         is_arrived_t3_t0=("is_arrived_t3_t0", "sum"),
     )
@@ -375,10 +385,12 @@ def build_nc_self_reported_disparity_counts(
             raw_rows.append(
                 {
                     "Year": yr,
+                    "election_type": "general",
                     "State_Abbr": "NC",
                     "geo_level": "state",
                     "geo_id": "NC",
                     "county_fips_2022": None,
+                    "return_channel_scope": "mail_only_excl_dropbox_uocava",
                     "outcome_metric": metric_name,
                     "race_group": rg,
                     "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -437,10 +449,12 @@ def build_fl_self_reported_disparity_counts(fl_agg_df: pd.DataFrame) -> pd.DataF
         raw_rows.append(
             {
                 "Year": yr,
+                "election_type": "primary",
                 "State_Abbr": "FL",
                 "geo_level": "county",
                 "geo_id": cfips,
                 "county_fips_2022": cfips,
+                "return_channel_scope": "all_mail_absentee_county_agg",
                 "outcome_metric": "rej_total_mail_rate",
                 "race_group": str(rec["race_group"]),
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -467,10 +481,12 @@ def build_fl_self_reported_disparity_counts(fl_agg_df: pd.DataFrame) -> pd.DataF
         raw_rows.append(
             {
                 "Year": yr,
+                "election_type": "primary",
                 "State_Abbr": "FL",
                 "geo_level": "state",
                 "geo_id": "FL",
                 "county_fips_2022": None,
+                "return_channel_scope": "all_mail_absentee_county_agg",
                 "outcome_metric": "rej_total_mail_rate",
                 "race_group": str(rec["race_group"]),
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -517,10 +533,12 @@ def build_sc_self_reported_disparity_counts(sc_race_df: pd.DataFrame) -> pd.Data
         raw_rows.append(
             {
                 "Year": yr,
+                "election_type": "general",
                 "State_Abbr": "SC",
                 "geo_level": "county",
                 "geo_id": cfips,
                 "county_fips_2022": cfips,
+                "return_channel_scope": "all_mail_absentee_county_agg",
                 "outcome_metric": "rej_total_mail_rate",
                 "race_group": str(rec["race_canon"]),
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -547,10 +565,12 @@ def build_sc_self_reported_disparity_counts(sc_race_df: pd.DataFrame) -> pd.Data
         raw_rows.append(
             {
                 "Year": yr,
+                "election_type": "general",
                 "State_Abbr": "SC",
                 "geo_level": "state",
                 "geo_id": "SC",
                 "county_fips_2022": None,
+                "return_channel_scope": "all_mail_absentee_county_agg",
                 "outcome_metric": "rej_total_mail_rate",
                 "race_group": str(rec["race_canon"]),
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -572,23 +592,32 @@ def apply_2d_k11_disparity_suppression(
     *,
     k_min: int = K_SUPPRESSION_THRESHOLD,
 ) -> pd.DataFrame:
-    """Compute rates, CIs, disparities vs white_nh, and enforce 2D k>=11 suppression.
+    """Compute rates, CIs, disparities vs white_nh, and enforce 3D opaque k>=11 suppression.
 
     Guarantees:
-    1. Primary suppression: any cell with ``1 <= denominator_n < k_min`` OR
-       ``1 <= numerator_n < k_min`` is marked ``primary_k_lt_11``.
-    2. Iterative 2D complementary suppression (to fixed point):
-       - Within each ``(Year, State_Abbr, geo_level, geo_id, outcome_metric, estimator_method)``
-         stratum with ``>= 2`` race rows, if exactly 1 cell is suppressed, complementarily
-         suppress the smallest remaining cell (preferring positive numerator, then smallest
-         denominator).
-       - Across ``geo_level == "county"`` within each
-         ``(Year, State_Abbr, outcome_metric, race_group, estimator_method)`` whenever the
-         corresponding ``geo_level == "state"`` total is unsuppressed, if exactly 1 county is
-         suppressed, complementarily suppress the smallest remaining county.
-    3. White-reference guard: whenever ``white_nh`` is suppressed (or absent) in a stratum,
+    1. Primary suppression: any cell with:
+       - ``1 <= denominator_n < k_min``, OR
+       - ``1 <= numerator_n < k_min``, OR
+       - ``1 <= (denominator_n - numerator_n) < k_min`` (binary complement guard), OR
+       - ``denominator_n > 0 and numerator_n >= denominator_n`` (100% attribute disclosure guard)
+       is suppressed.
+    2. Iterative 3D complementary suppression (to fixed point):
+       - Dim 1 (Within geography x metric across ``race_group``): if ``len >= 2`` and
+         ``n_suppressed == 1``, complementarily suppress the smallest remaining cell.
+       - Dim 2 (Across ``county`` rows within each ``(Year, election_type, State_Abbr,
+         outcome_metric, race_group, estimator_method)`` regardless of whether the state total is
+         published or suppressed): if ``len >= 2`` and ``n_suppressed == 1``, complementarily
+         suppress the smallest remaining county.
+       - Dim 3 (Across shared-denominator rejection metrics
+         ``{rej_postal_late_rate, rej_signature_mismatch_rate, rej_objective_envelope_rate}``
+         within each geography x ``race_group``): if ``len >= 2`` and ``n_suppressed == 1``,
+         complementarily suppress a second rejection metric.
+    3. Opaque public token: ALL small-cell and complementary suppressions emit strictly
+       ``suppression_reason = "k11_suppressed"`` so primary vs complementary cells cannot be
+       distinguished on disk.
+    4. White-reference guard: whenever ``white_nh`` is suppressed (or absent) in a stratum,
        ``disparity_vs_white_pp`` and its 95% CI are strictly NULL for all race rows in that
-       stratum so the hidden white rate cannot be recovered by arithmetic.
+       stratum.
     """
     if raw_df.empty:
         return apply_arrow_schema(
@@ -601,19 +630,24 @@ def apply_2d_k11_disparity_suppression(
     denoms = pd.to_numeric(out["denominator_n"], errors="coerce").fillna(0).astype(int).to_numpy()
     nums = pd.to_numeric(out["numerator_n"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
 
-    # Step 1: Primary k < 11 check on BOTH denominator and numerator
+    # Step 1: Primary k < 11 check on denom, num, binary complement (denom - num), & 100% attr
     suppressed = np.zeros(n_rows, dtype=bool)
-    reasons = ["none"] * n_rows
     for i in range(n_rows):
         d_i = int(denoms[i])
         n_i = float(nums[i])
-        if (0 < d_i < k_min) or (0.0 < n_i < float(k_min)):
+        comp_i = float(d_i) - n_i
+        if (
+            (0 < d_i < k_min)
+            or (0.0 < n_i < float(k_min))
+            or (0.0 < comp_i < float(k_min))
+            or (d_i > 0 and n_i >= float(d_i))
+        ):
             suppressed[i] = True
-            reasons[i] = "primary_k_lt_11"
 
-    # Pre-compute grouping index lists for fast fixed-point convergence
-    stratum_cols = [
+    # Pre-compute 3D grouping index lists for fast fixed-point convergence
+    within_cols = [
         "Year",
+        "election_type",
         "State_Abbr",
         "geo_level",
         "geo_id",
@@ -621,31 +655,47 @@ def apply_2d_k11_disparity_suppression(
         "estimator_method",
     ]
     within_groups = [
-        list(idxs) for idxs in out.groupby(stratum_cols, sort=False, dropna=False).indices.values()
+        list(idxs) for idxs in out.groupby(within_cols, sort=False, dropna=False).indices.values()
     ]
 
-    # Map state-level row index by (Year, State_Abbr, outcome_metric, race_group, estimator_method)
-    cross_cols = ["Year", "State_Abbr", "outcome_metric", "race_group", "estimator_method"]
-    state_row_idx: dict[tuple[Any, ...], int] = {}
-    is_state_arr = (out["geo_level"].astype(str) == "state").to_numpy()
-    for i in range(n_rows):
-        if is_state_arr[i]:
-            key = tuple(out.at[i, c] for c in cross_cols)
-            state_row_idx[key] = i
-
-    county_indices_df = out[~is_state_arr]
-    cross_groups: list[tuple[tuple[Any, ...], list[int]]] = [
-        (key, list(idxs))
-        for key, idxs in county_indices_df.groupby(
-            cross_cols, sort=False, dropna=False
-        ).indices.items()
+    is_county_arr = (out["geo_level"].astype(str) == "county").to_numpy()
+    county_slice = out[is_county_arr]
+    county_orig_idx = county_slice.index.to_numpy()
+    cross_county_cols = [
+        "Year",
+        "election_type",
+        "State_Abbr",
+        "outcome_metric",
+        "race_group",
+        "estimator_method",
     ]
-    # Note: groupby on slice returns positional indices into slice; map back to out.index!
-    slice_orig_idx = county_indices_df.index.to_numpy()
-    cross_groups = [(key, [int(slice_orig_idx[pos]) for pos in idxs]) for key, idxs in cross_groups]
+    cross_county_groups: list[list[int]] = [
+        [int(county_orig_idx[pos]) for pos in idxs]
+        for idxs in county_slice.groupby(
+            cross_county_cols, sort=False, dropna=False
+        ).indices.values()
+    ]
+
+    is_rej_metric = (
+        out["outcome_metric"].astype(str).isin(SHARED_REJECTION_BREAKDOWN_METRICS).to_numpy()
+    )
+    rej_slice = out[is_rej_metric]
+    rej_orig_idx = rej_slice.index.to_numpy()
+    cross_metric_cols = [
+        "Year",
+        "election_type",
+        "State_Abbr",
+        "geo_level",
+        "geo_id",
+        "race_group",
+        "estimator_method",
+    ]
+    cross_metric_groups: list[list[int]] = [
+        [int(rej_orig_idx[pos]) for pos in idxs]
+        for idxs in rej_slice.groupby(cross_metric_cols, sort=False, dropna=False).indices.values()
+    ]
 
     def _pick_complementary_partner(candidates: list[int]) -> int:
-        # Prefer smallest positive numerator first; if none have positive numerator, smallest denom
         pos_num = [i for i in candidates if nums[i] > 0.0]
         pool = pos_num if pos_num else candidates
         pool.sort(
@@ -654,42 +704,25 @@ def apply_2d_k11_disparity_suppression(
                 denoms[idx],
                 str(out.at[idx, "geo_id"]),
                 str(out.at[idx, "race_group"]),
+                str(out.at[idx, "outcome_metric"]),
             )
         )
         return pool[0]
 
-    # Step 2: Fixed-point 2D complementary suppression loop
-    for _ in range(25):
+    # Step 2: Fixed-point 3D complementary suppression loop
+    for _ in range(50):
         changed = False
-        # Dimension 1: within-stratum across race_group
-        for idxs in within_groups:
-            if len(idxs) < 2:
-                continue
-            sup_in = [i for i in idxs if suppressed[i]]
-            if len(sup_in) == 1:
-                unsup_in = [i for i in idxs if not suppressed[i]]
-                if unsup_in:
-                    partner = _pick_complementary_partner(unsup_in)
-                    suppressed[partner] = True
-                    reasons[partner] = "complementary_differencing_guard"
-                    changed = True
-
-        # Dimension 2: cross-county against published state total
-        for key, idxs in cross_groups:
-            if len(idxs) < 2:
-                continue
-            st_idx = state_row_idx.get(key)
-            if st_idx is None or suppressed[st_idx]:
-                continue
-            sup_in = [i for i in idxs if suppressed[i]]
-            if len(sup_in) == 1:
-                unsup_in = [i for i in idxs if not suppressed[i]]
-                if unsup_in:
-                    partner = _pick_complementary_partner(unsup_in)
-                    suppressed[partner] = True
-                    reasons[partner] = "complementary_differencing_guard"
-                    changed = True
-
+        for group_set in (within_groups, cross_county_groups, cross_metric_groups):
+            for idxs in group_set:
+                if len(idxs) < 2:
+                    continue
+                sup_in = [i for i in idxs if suppressed[i]]
+                if len(sup_in) == 1:
+                    unsup_in = [i for i in idxs if not suppressed[i]]
+                    if unsup_in:
+                        partner = _pick_complementary_partner(unsup_in)
+                        suppressed[partner] = True
+                        changed = True
         if not changed:
             break
 
@@ -713,7 +746,7 @@ def apply_2d_k11_disparity_suppression(
         rate_lo[i] = round(lo, 6)
         rate_hi[i] = round(hi, 6)
 
-    # Disparity vs white_nh strictly when BOTH self and white_nh are unsuppressed!
+    # Disparity vs white_nh strictly when BOTH self and white_nh are unsuppressed
     for idxs in within_groups:
         white_idx: int | None = None
         for i in idxs:
@@ -735,7 +768,7 @@ def apply_2d_k11_disparity_suppression(
             disp_lo[i] = round(d_lo, 4)
             disp_hi[i] = round(d_hi, 4)
 
-    # Step 4: Mask all numeric fields on suppressed rows
+    # Step 4: Mask all numeric fields on suppressed rows and emit strictly opaque reason token
     out["denominator_n"] = pd.Series(
         [pd.NA if suppressed[i] else int(denoms[i]) for i in range(n_rows)],
         dtype="Int64",
@@ -749,10 +782,18 @@ def apply_2d_k11_disparity_suppression(
     out["disparity_ci95_lo_pp"] = disp_lo
     out["disparity_ci95_hi_pp"] = disp_hi
     out["is_k11_suppressed"] = suppressed
-    out["suppression_reason"] = reasons
+    out["suppression_reason"] = np.where(suppressed, "k11_suppressed", "none")
 
     out = out.sort_values(
-        ["State_Abbr", "Year", "geo_level", "geo_id", "outcome_metric", "race_group"],
+        [
+            "State_Abbr",
+            "Year",
+            "election_type",
+            "geo_level",
+            "geo_id",
+            "outcome_metric",
+            "race_group",
+        ],
         kind="mergesort",
     ).reset_index(drop=True)
     return apply_arrow_schema(out, MAIL_LIFECYCLE_BIRDIE_DISPARITIES_K11_SCHEMA)
@@ -765,7 +806,7 @@ def build_mail_disparities_table(
     sc_race_df: pd.DataFrame | None = None,
     k_min: int = K_SUPPRESSION_THRESHOLD,
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
-    """Build, 2D k>=11 suppress, and validate the multi-state self-reported race disparity table."""
+    """Build, 3D k>=11 suppress, and validate the multi-state self-reported race disparity table."""
     frames: list[pd.DataFrame] = []
     if nc_panel_df is not None and not nc_panel_df.empty:
         frames.append(build_nc_self_reported_disparity_counts(nc_panel_df))

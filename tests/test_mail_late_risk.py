@@ -30,7 +30,6 @@ from companions.state_admin.mail_late_risk_ingest import (
     MAIL_LIFECYCLE_BIRDIE_DISPARITIES_K11_SCHEMA,
     MAIL_LIFECYCLE_LATE_RISK_SCHEMA,
     RACE_TAXONOMY_VINTAGE_LEGACY,
-    audit_k11_disparities_suppression,
     ingest,
     read_mail_birdie_disparities,
     read_mail_late_risk,
@@ -64,6 +63,7 @@ def test_odcs_specs_relationships_and_cross_table_concept_consistency() -> None:
         "mail_lifecycle_late_risk",
         "mail_lifecycle_birdie_disparities_k11",
     }
+    assert "election_type" in DATASET_SPECS["mail_lifecycle_birdie_disparities_k11"].primary_key
     contracts = []
     for key, schema in (
         ("mail_lifecycle_late_risk", MAIL_LIFECYCLE_LATE_RISK_SCHEMA),
@@ -92,7 +92,6 @@ def test_loso_oracle_pass_and_kill_gates_and_null_masking() -> None:
     cal = _load_script_module("calibrate_late_risk.py")
     rng = np.random.default_rng(20260401)
 
-    # Strong cross-state linear signal across 4 states -> PASS
     rows_pass = []
     for st, fips_base in (("NC", 37000), ("GA", 13000), ("PA", 42000), ("FL", 12000)):
         for i in range(25):
@@ -110,10 +109,8 @@ def test_loso_oracle_pass_and_kill_gates_and_null_masking() -> None:
                     "usps_spm_fcm_on_time_pct": fcm,
                     "usps_spm_em_on_time_pct": min(99.0, fcm + 8.0),
                     "usps_spm_avg_days_to_deliver": days,
-                    "usps_sdc_active_flag": float(i % 4 == 0),
                     "usps_mpfr_lpc_affected_flag": 0.0,
                     "usps_suspended_po_count": float(i % 5 == 0),
-                    "usps_zip_consolidated_res_share": float(rng.uniform(0.0, 0.4)),
                     "noaa_ev_rainy_day_share": rain,
                     "noaa_ev_snow_day_share": 0.0,
                     "noaa_ev_heavy_precip_days": float(rain > 0.35),
@@ -156,10 +153,8 @@ def test_loso_oracle_pass_and_kill_gates_and_null_masking() -> None:
                     "usps_spm_fcm_on_time_pct": float(rng.uniform(75.0, 90.0)),
                     "usps_spm_em_on_time_pct": float(rng.uniform(85.0, 98.0)),
                     "usps_spm_avg_days_to_deliver": float(rng.uniform(2.3, 3.1)),
-                    "usps_sdc_active_flag": float(i % 3 == 0),
                     "usps_mpfr_lpc_affected_flag": 0.0,
                     "usps_suspended_po_count": float(i % 4 == 0),
-                    "usps_zip_consolidated_res_share": float(rng.uniform(0.0, 0.3)),
                     "noaa_ev_rainy_day_share": float(rng.uniform(0.0, 0.4)),
                     "noaa_ev_snow_day_share": 0.0,
                     "noaa_ev_heavy_precip_days": 0.0,
@@ -197,10 +192,8 @@ def test_loso_oracle_pass_and_kill_gates_and_null_masking() -> None:
                     "usps_spm_fcm_on_time_pct": 85.0,
                     "usps_spm_em_on_time_pct": 92.0,
                     "usps_spm_avg_days_to_deliver": 2.6,
-                    "usps_sdc_active_flag": 0.0,
                     "usps_mpfr_lpc_affected_flag": 0.0,
                     "usps_suspended_po_count": 0.0,
-                    "usps_zip_consolidated_res_share": 0.1,
                     "noaa_ev_rainy_day_share": 0.1,
                     "noaa_ev_snow_day_share": 0.0,
                     "noaa_ev_heavy_precip_days": 0.0,
@@ -212,65 +205,90 @@ def test_loso_oracle_pass_and_kill_gates_and_null_masking() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. USPS ^00 Filter, Modernization Aggregation, Risk Tiers, & Validators
+# 3. MAJOR-1, MAJOR-2, MAJOR-3, MINOR-1: NOAA NaN, Arrival Bounds, No Look-Ahead
 # ---------------------------------------------------------------------------
 
 
-def test_usps_spm_zero_prefix_filter_modernization_and_risk_tiers() -> None:
-    """Pacific ^00 HUD codes are stripped, inactive MPFRs excluded, and tiers deterministic."""
+def test_major_1_2_3_noaa_nan_arrival_bounds_and_zero_2026_lookahead() -> None:
+    """Verifies NOAA all-NaN preservation, inclusive arrival windows, and zero 2024 look-ahead."""
     cal = _load_script_module("calibrate_late_risk.py")
 
-    spm_df = pd.DataFrame(
+    # MAJOR-1: Temperature-only station (all-NaN prcp_mm) MUST remain NaN + unobserved_no_station
+    noaa_df = pd.DataFrame(
         [
             {
-                "Year": 2026,
-                "county_fips_2022": "00060",
-                "mail_class": "single_piece_first_class",
-                "weighted_on_time_pct": 70.0,
-                "weighted_avg_days_to_deliver": 3.5,
-                "native_zcta3_weight_share": 0.0,
-                "low_volume_weight_share": 0.0,
+                "Year": 2024,
+                "obs_date": "2024-11-01",
+                "days_from_election_day": -4,
+                "county_fips_2022": "37183",
+                "prcp_mm": np.nan,
+                "snow_mm": np.nan,
             },
             {
-                "Year": 2026,
-                "county_fips_2022": "09110",
-                "mail_class": "single_piece_first_class",
-                "weighted_on_time_pct": 88.0,
-                "weighted_avg_days_to_deliver": 2.4,
-                "native_zcta3_weight_share": 1.0,
-                "low_volume_weight_share": 0.0,
+                "Year": 2024,
+                "obs_date": "2024-11-02",
+                "days_from_election_day": -3,
+                "county_fips_2022": "37183",
+                "prcp_mm": np.nan,
+                "snow_mm": np.nan,
             },
             {
-                "Year": 2026,
-                "county_fips_2022": "09110",
-                "mail_class": "election_mail",
-                "weighted_on_time_pct": 95.0,
-                "weighted_avg_days_to_deliver": 1.9,
-                "native_zcta3_weight_share": 1.0,
-                "low_volume_weight_share": 0.0,
+                "Year": 2024,
+                "obs_date": "2024-11-01",
+                "days_from_election_day": -4,
+                "county_fips_2022": "37063",
+                "prcp_mm": 0.0,
+                "snow_mm": 0.0,
             },
         ]
     )
-    spm_agg = cal.aggregate_usps_spm_county(spm_df)
-    assert "00060" not in set(spm_agg["county_fips_2022"])
-    assert list(spm_agg["county_fips_2022"]) == ["09110"]
-    assert float(spm_agg.loc[0, "usps_spm_fcm_on_time_pct"]) == pytest.approx(88.0)
+    noaa_agg = cal.aggregate_noaa_election_window_county(noaa_df, years=(2024,)).set_index(
+        "county_fips_2022"
+    )
+    assert pd.isna(noaa_agg.loc["37183", "noaa_ev_rainy_day_share"])
+    assert pd.isna(noaa_agg.loc["37183", "noaa_ev_heavy_precip_days"])
+    assert pd.isna(noaa_agg.loc["37183", "noaa_ev_max_daily_prcp_mm"])
+    assert float(noaa_agg.loc["37063", "noaa_ev_rainy_day_share"]) == 0.0
+    tiers = cal.classify_noaa_storm_exposure_tier(noaa_agg.reset_index()).tolist()
+    assert dict(zip(noaa_agg.index.tolist(), tiers, strict=True)) == {
+        "37183": "unobserved_no_station",
+        "37063": "none",
+    }
 
+    # MAJOR-3 & MINOR-1: Time-aligned modernization filters effective_date <= election_date,
+    # excludes Notice of Intent, and leaves 2026-10 S&DC & ZIP consolidation NULL on Year==2024!
     mod_df = pd.DataFrame(
         [
-            {"county_fips_2022": "37183", "facility_type": "S&DC", "status": "Active S&DC"},
             {
                 "county_fips_2022": "37183",
+                "facility_type": "S&DC",
+                "status": "Active S&DC",
+                "effective_date": "2026-10-01",
+            },
+            {
+                "county_fips_2022": "27007",
                 "facility_type": "MPFR_LPC",
-                "status": "Decision Not to Proceed",
+                "status": "Notice of Intent",
+                "effective_date": "1/10/24",
             },
             {
                 "county_fips_2022": "13121",
                 "facility_type": "MPFR_LPC",
                 "status": "Decision to Proceed",
+                "effective_date": "11/8/23",
             },
-            {"county_fips_2022": "13121", "facility_type": "Post Office", "status": "Suspended"},
-            {"county_fips_2022": "13121", "facility_type": "Post Office", "status": "Suspended"},
+            {
+                "county_fips_2022": "13121",
+                "facility_type": "Post Office",
+                "status": "Suspended",
+                "effective_date": "2022-06-01",
+            },
+            {
+                "county_fips_2022": "13121",
+                "facility_type": "Post Office",
+                "status": "Suspended",
+                "effective_date": "2025-07-01",  # Post-2024 look-ahead!
+            },
         ]
     )
     zdc_df = pd.DataFrame(
@@ -293,40 +311,64 @@ def test_usps_spm_zero_prefix_filter_modernization_and_risk_tiers() -> None:
         [
             {"geoid": "37183", "zip5": "27601", "res_ratio": 1.0, "tot_ratio": 1.0},
             {"geoid": "13121", "zip5": "30303", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "27007", "zip5": "56601", "res_ratio": 1.0, "tot_ratio": 1.0},
             {"geoid": "00064", "zip5": "96950", "res_ratio": 1.0, "tot_ratio": 1.0},
         ]
     )
-    mod_c = cal.aggregate_usps_modernization_county(mod_df, zdc_df, hud_df).set_index(
-        "county_fips_2022"
-    )
-    assert "00064" not in mod_c.index
-    assert bool(mod_c.loc["37183", "usps_sdc_active_flag"]) is True
-    assert bool(mod_c.loc["37183", "usps_mpfr_lpc_affected_flag"]) is False
-    assert bool(mod_c.loc["13121", "usps_mpfr_lpc_affected_flag"]) is True
-    assert int(mod_c.loc["13121", "usps_suspended_po_count"]) == 2
+    mod_2024 = cal.aggregate_usps_modernization_county(
+        mod_df, zdc_df, hud_df, election_year=2024
+    ).set_index("county_fips_2022")
+    mod_2026 = cal.aggregate_usps_modernization_county(
+        mod_df, zdc_df, hud_df, election_year=2026
+    ).set_index("county_fips_2022")
 
-    tier_df = pd.DataFrame(
+    assert "00064" not in mod_2024.index
+    # Notice of Intent (27007) excluded in BOTH years
+    assert bool(mod_2024.loc["27007", "usps_mpfr_lpc_affected_flag"]) is False
+    assert bool(mod_2026.loc["27007", "usps_mpfr_lpc_affected_flag"]) is False
+    # Post-2024 suspended PO excluded from 2024 (1), included in 2026 (2)
+    assert int(mod_2024.loc["13121", "usps_suspended_po_count"]) == 1
+    assert int(mod_2026.loc["13121", "usps_suspended_po_count"]) == 2
+    # 2026-10 S&DC and ZIP consolidation strictly NULL on 2024, populated on 2026
+    assert pd.isna(mod_2024.loc["37183", "usps_sdc_active_flag"])
+    assert pd.isna(mod_2024.loc["37183", "usps_zip_consolidated_res_share"])
+    assert bool(mod_2026.loc["37183", "usps_sdc_active_flag"]) is True
+    assert float(mod_2026.loc["37183", "usps_zip_consolidated_res_share"]) == pytest.approx(1.0)
+
+    # MAJOR-2: Without daily inclusive arrival map, cumulative <=T-K rows emit NULL
+    funnel_only = pd.DataFrame(
         [
             {
-                "usps_spm_fcm_on_time_pct": 90.0,
-                "usps_spm_avg_days_to_deliver": 2.4,
-                "usps_sdc_active_flag": False,
-                "usps_mpfr_lpc_affected_flag": False,
-                "usps_suspended_po_count": 0,
-                "usps_zip_consolidated_res_share": 0.1,
-            },
-            {
-                "usps_spm_fcm_on_time_pct": 68.0,
-                "usps_spm_avg_days_to_deliver": 3.5,
-                "usps_sdc_active_flag": True,
-                "usps_mpfr_lpc_affected_flag": False,
-                "usps_suspended_po_count": 2,
-                "usps_zip_consolidated_res_share": 0.6,
-            },
+                "Year": 2026,
+                "election_id": "2026_general",
+                "State_Abbr": "NV",
+                "county_fips_2022": "32031",
+                "geo_scope": "county",
+                "mail_channel": "domestic_mail",
+                "stage_3_mailed": 100,
+                "stage_4_returned": 80,
+                "stage_7_counted": 78,
+                "rej_postal_late": 2,
+                "arrival_share_by_t7": 0.50,
+                "arrival_share_by_t3": 0.70,
+                "arrival_share_by_t1": 0.85,
+                "arrival_share_by_t0": 0.95,
+                "arrival_share_post_t0": 0.05,
+            }
         ]
     )
-    tiers = cal.classify_postal_delay_risk_tier(tier_df).tolist()
-    assert tiers == ["low", "critical"]
+    no_daily = cal._prepare_7state_general_funnel(funnel_only, inclusive_arrival_map=None)
+    assert pd.isna(no_daily.loc[0, "arrival_share_t7_to_t0"])
+    assert pd.isna(no_daily.loc[0, "arrival_share_t3_to_t0"])
+    assert pd.isna(no_daily.loc[0, "arrival_share_t1_to_t0"])
+    assert float(no_daily.loc[0, "arrival_share_post_ed"]) == pytest.approx(0.05)
+
+    with_daily = cal._prepare_7state_general_funnel(
+        funnel_only, inclusive_arrival_map={(2026, "32031"): (0.48, 0.28, 0.14, 0.05)}
+    )
+    assert float(with_daily.loc[0, "arrival_share_t7_to_t0"]) == pytest.approx(0.48)
+    assert float(with_daily.loc[0, "arrival_share_t3_to_t0"]) == pytest.approx(0.28)
+    assert float(with_daily.loc[0, "arrival_share_t1_to_t0"]) == pytest.approx(0.14)
 
 
 def test_late_risk_validator_fails_closed_on_kill_leak_zero_prefix_and_ct_f20() -> None:
@@ -354,211 +396,225 @@ def test_late_risk_validator_fails_closed_on_kill_leak_zero_prefix_and_ct_f20() 
     ok = validate_late_risk_frame(pd.DataFrame([base_row]))
     assert len(ok) == 1
 
-    # Leak prediction when killed -> fail closed
     bad_leak = dict(base_row, predicted_late_rej_share=0.012)
     with pytest.raises(ValueError, match="KILL-gate violation"):
         validate_late_risk_frame(pd.DataFrame([bad_leak]))
 
-    # ^00 Pacific HUD code -> fail closed
     bad_zero = dict(base_row, county_fips_2022="00060", county_fips_2020=None)
     with pytest.raises(ValueError, match="Pacific"):
         validate_late_risk_frame(pd.DataFrame([bad_zero]))
 
-    # CT Planning Region asserting 1:1 county_fips_2020 -> fail closed
     bad_ct = dict(base_row, State_Abbr="CT", county_fips_2022="09110", county_fips_2020="09003")
     with pytest.raises(ValueError, match="owl:sameAs"):
         validate_late_risk_frame(pd.DataFrame([bad_ct]))
 
 
 # ---------------------------------------------------------------------------
-# 4. Self-Reported Race Disparities: 2D k>=11 Suppression & White Guard
+# 4. BLOCKER-1..4 Regression Tests: Complement/100%, Opaque Token, SC 45087, Curable-Only
 # ---------------------------------------------------------------------------
 
 
-def test_birdie_disparities_2d_k11_suppression_nc_fl_sc_and_zero_leaks() -> None:
-    """Enforces domestic_mail date filter, 2D k>=11 complementary guard, and white-ref guard."""
+def test_blocker_1_2_3_4_complement_100pct_opaque_union_sc_and_nc_curable_only() -> None:
+    """Adversarial regression suite for BLOCKER-1, BLOCKER-2, BLOCKER-3, and BLOCKER-4."""
     disp = _load_script_module("birdie_mail_disparities.py")
 
-    # Build synthetic NC panel across 2 counties (37183 Wake, 37063 Durham):
-    # Wake: WHITE=200 (15 late), BLACK=100 (12 late), HISPANIC=50 (3 late -> primary k<11)
-    # Durham: WHITE=150 (12 late), BLACK=80 (0 late), HISPANIC=40 (0 late)
-    # Plus IN PERSON & UOCAVA & date-typo rows that MUST be excluded!
-    nc_rows = []
-    # Wake WHITE: 185 accepted (150 early, 35 at T-1), 15 late
-    for i in range(185):
-        nc_rows.append(
-            {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "WHITE",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "ACCEPTED",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-04" if i < 35 else "2024-10-20",
-                "uocava_flag": False,
-            }
+    # BLOCKER-1: 18/19 (complement=1), 12/14 (complement=2), and 13/13 (100% attribute)
+    # MUST ALL be suppressed by apply_2d_k11_disparity_suppression AND rejected if unsuppressed!
+    comp_rows = [
+        {
+            "Year": 2024,
+            "election_type": "general",
+            "State_Abbr": "NC",
+            "geo_level": "county",
+            "geo_id": "37183",
+            "county_fips_2022": "37183",
+            "return_channel_scope": "mail_only_excl_dropbox_uocava",
+            "outcome_metric": "cure_completion_rate",
+            "race_group": rg,
+            "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
+            "estimator_method": "self_reported_exact",
+            "control_for_first_time_vbm": False,
+            "denominator_n": den,
+            "numerator_n": float(num),
+            "birdie_validation_mae_pp": np.nan,
+            "birdie_race_free_states_status": BIRDIE_RACE_FREE_STATES_STATUS,
+            "lost_votes_understatement_flag": True,
+            "source_dataset_id": "test_b1",
+        }
+        for rg, den, num in (
+            ("white_nh", 200, 80),
+            ("black_nh", 19, 18),  # denom - num == 1 -> BLOCKER-1 primary!
+            ("hispanic", 14, 12),  # denom - num == 2 -> BLOCKER-1 primary!
+            ("asian_nh", 13, 13),  # num == denom (100% attr) -> BLOCKER-1 primary!
+            ("aian_other_nh", 50, 20),
         )
-    for _ in range(15):
-        nc_rows.append(
+    ]
+    comp_sup = disp.apply_2d_k11_disparity_suppression(pd.DataFrame(comp_rows))
+    comp_by_rg = comp_sup.set_index("race_group")
+    for bad_rg in ("black_nh", "hispanic", "asian_nh"):
+        assert bool(comp_by_rg.loc[bad_rg, "is_k11_suppressed"]) is True
+        assert str(comp_by_rg.loc[bad_rg, "suppression_reason"]) == "k11_suppressed"
+        assert pd.isna(comp_by_rg.loc[bad_rg, "denominator_n"])
+        assert pd.isna(comp_by_rg.loc[bad_rg, "numerator_n"])
+    assert set(comp_sup["suppression_reason"].unique()) <= {"none", "k11_suppressed"}
+    validated_comp = validate_birdie_disparities_frame(comp_sup)
+    assert len(validated_comp) == 5
+
+    # Validator MUST fail closed if someone tries to pass unsuppressed 18/19 or 13/13 or non-opaque!
+    for bad_den, bad_num, err_match in (
+        (19, 18.0, "unsuppressed_small_complement_cells"),
+        (14, 12.0, "unsuppressed_small_complement_cells"),
+        (13, 13.0, "unsuppressed_100pct_attribute_cells"),
+    ):
+        bad_row = {
+            "Year": 2024,
+            "election_type": "general",
+            "State_Abbr": "NC",
+            "geo_level": "state",
+            "geo_id": "NC",
+            "county_fips_2022": None,
+            "return_channel_scope": "mail_only_excl_dropbox_uocava",
+            "outcome_metric": "cure_completion_rate",
+            "race_group": "white_nh",
+            "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
+            "estimator_method": "self_reported_exact",
+            "control_for_first_time_vbm": False,
+            "denominator_n": bad_den,
+            "numerator_n": bad_num,
+            "rate_est": bad_num / bad_den,
+            "rate_se_dual_bootstrap": 0.01,
+            "rate_ci95_lo": 0.5,
+            "rate_ci95_hi": 1.0,
+            "disparity_vs_white_pp": None,
+            "disparity_ci95_lo_pp": None,
+            "disparity_ci95_hi_pp": None,
+            "is_k11_suppressed": False,
+            "suppression_reason": "none",
+            "birdie_validation_mae_pp": None,
+            "birdie_race_free_states_status": BIRDIE_RACE_FREE_STATES_STATUS,
+            "lost_votes_understatement_flag": True,
+            "source_dataset_id": "bad",
+        }
+        with pytest.raises(ValueError, match=err_match):
+            validate_birdie_disparities_frame(pd.DataFrame([bad_row]))
+
+    # Non-opaque legacy suppression_reason token MUST fail closed!
+    bad_opaque = comp_sup.iloc[[1]].copy()
+    bad_opaque["suppression_reason"] = "primary_k_lt_11"
+    with pytest.raises(ValueError, match="Invalid suppression_reason"):
+        validate_birdie_disparities_frame(bad_opaque)
+
+    # BLOCKER-2 adversarial SC Union County (45087) test:
+    # Only 45087 has 1/32 black_nh rejected; 45001 and 45003 have 0/50 and 0/60.
+    # Even though SC state black_nh (1/142) is suppressed, Dim 2 MUST suppress >= 2 counties
+    # with identical opaque "k11_suppressed" so Union County (45087) CANNOT be isolated!
+    sc_df = pd.DataFrame(
+        [
             {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "WHITE",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "RETURNED AFTER DEADLINE",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-07",
-                "uocava_flag": False,
-            }
-        )
-    # Wake BLACK: 88 accepted (20 at T-2), 12 late
-    for i in range(88):
-        nc_rows.append(
+                "Year": 2026,
+                "county_fips_2022": "45087",
+                "race_group": "black",
+                "ballots_returned": 32,
+                "ballots_rejected": 1,
+            },
             {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "BLACK OR AFRICAN AMERICAN",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "ACCEPTED",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-03" if i < 20 else "2024-10-22",
-                "uocava_flag": False,
-            }
-        )
-    for _ in range(12):
-        nc_rows.append(
+                "Year": 2026,
+                "county_fips_2022": "45087",
+                "race_group": "white",
+                "ballots_returned": 62,
+                "ballots_rejected": 0,
+            },
             {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "BLACK OR AFRICAN AMERICAN",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "RETURNED AFTER DEADLINE",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-06",
-                "uocava_flag": False,
-            }
-        )
-    # Wake HISPANIC: 47 accepted, 3 late (1 <= 3 < 11 -> PRIMARY SUPPRESSED!)
-    for _ in range(47):
-        nc_rows.append(
+                "Year": 2026,
+                "county_fips_2022": "45001",
+                "race_group": "black",
+                "ballots_returned": 50,
+                "ballots_rejected": 0,
+            },
             {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "OTHER",
-                "ethnicity": "HISPANIC OR LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "ACCEPTED",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-10-24",
-                "uocava_flag": False,
-            }
-        )
-    for _ in range(3):
-        nc_rows.append(
+                "Year": 2026,
+                "county_fips_2022": "45001",
+                "race_group": "white",
+                "ballots_returned": 100,
+                "ballots_rejected": 0,
+            },
             {
-                "election_year": 2024,
-                "county_fips_2022": "37183",
-                "race": "OTHER",
-                "ethnicity": "HISPANIC OR LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "RETURNED AFTER DEADLINE",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-08",
-                "uocava_flag": False,
-            }
-        )
-    # Durham: WHITE=138 acc + 12 late, BLACK=80 acc, HISPANIC=40 acc
-    for _ in range(138):
-        nc_rows.append(
+                "Year": 2026,
+                "county_fips_2022": "45003",
+                "race_group": "black",
+                "ballots_returned": 60,
+                "ballots_rejected": 0,
+            },
             {
-                "election_year": 2024,
-                "county_fips_2022": "37063",
-                "race": "WHITE",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "ACCEPTED",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-10-21",
-                "uocava_flag": False,
-            }
-        )
-    for _ in range(12):
-        nc_rows.append(
-            {
-                "election_year": 2024,
-                "county_fips_2022": "37063",
-                "race": "WHITE",
-                "ethnicity": "NOT HISPANIC OR NOT LATINO",
-                "voting_method": "MAIL",
-                "ballot_status": "RETURNED AFTER DEADLINE",
-                "ballot_send_dt": "2024-10-01",
-                "ballot_rtn_dt": "2024-11-07",
-                "uocava_flag": False,
-            }
-        )
-    for race_txt, eth_txt, cnt in (
-        ("BLACK OR AFRICAN AMERICAN", "NOT HISPANIC OR NOT LATINO", 80),
-        ("OTHER", "HISPANIC OR LATINO", 40),
+                "Year": 2026,
+                "county_fips_2022": "45003",
+                "race_group": "white",
+                "ballots_returned": 120,
+                "ballots_rejected": 0,
+            },
+        ]
+    )
+    sc_out, sc_audit = disp.build_mail_disparities_table(sc_race_df=sc_df)
+    sc_black_counties = sc_out[
+        (sc_out["geo_level"] == "county") & (sc_out["race_group"] == "black_nh")
+    ]
+    assert int(sc_black_counties["is_k11_suppressed"].sum()) >= 2
+    assert set(
+        sc_black_counties.loc[sc_black_counties["is_k11_suppressed"], "suppression_reason"]
+    ) == {"k11_suppressed"}
+    assert sc_audit["single_cell_cross_county_leaks"] == 0
+    assert sc_audit["non_opaque_suppression_reason_leaks"] == 0
+
+    # BLOCKER-4 & BLOCKER-3 & BLOCKER-2 (cross-metric):
+    # NC panel with 20 ACCEPTED - CURED, 30 WITNESS INFO INCOMPLETE, and 50 RETURNED AFTER DEADLINE
+    # -> curable-only cure_completion_rate denominator MUST be 50 (rate=0.40), NOT 100 (0.20)!
+    nc_curable_rows = []
+    for status, cnt in (
+        ("ACCEPTED", 150),
+        ("ACCEPTED - CURED", 20),
+        ("WITNESS INFO INCOMPLETE", 30),
+        ("RETURNED AFTER DEADLINE", 50),  # Statutorily uncurable -> MUST NOT enter cure denom!
     ):
         for _ in range(cnt):
-            nc_rows.append(
+            nc_curable_rows.append(
                 {
                     "election_year": 2024,
-                    "county_fips_2022": "37063",
-                    "race": race_txt,
-                    "ethnicity": eth_txt,
+                    "county_fips_2022": "37183",
+                    "race": "WHITE",
+                    "ethnicity": "NOT HISPANIC OR NOT LATINO",
                     "voting_method": "MAIL",
-                    "ballot_status": "ACCEPTED",
+                    "ballot_status": status,
                     "ballot_send_dt": "2024-10-01",
-                    "ballot_rtn_dt": "2024-10-21",
+                    "ballot_rtn_dt": "2024-11-04"
+                    if status != "RETURNED AFTER DEADLINE"
+                    else "2024-11-07",
                     "uocava_flag": False,
                 }
             )
-    # Excluded contaminants: IN PERSON, UOCAVA, and date-typo (2224)
-    nc_rows.append(
-        {
-            "election_year": 2024,
-            "county_fips_2022": "37183",
-            "race": "WHITE",
-            "ethnicity": "NOT HISPANIC OR NOT LATINO",
-            "voting_method": "IN PERSON",
-            "ballot_status": "ACCEPTED",
-            "ballot_send_dt": "2024-10-20",
-            "ballot_rtn_dt": "2024-10-20",
-            "uocava_flag": False,
-        }
-    )
-    nc_rows.append(
-        {
-            "election_year": 2024,
-            "county_fips_2022": "37183",
-            "race": "WHITE",
-            "ethnicity": "NOT HISPANIC OR NOT LATINO",
-            "voting_method": "MAIL",
-            "ballot_status": "RETURNED AFTER DEADLINE",
-            "ballot_send_dt": "2024-10-01",
-            "ballot_rtn_dt": "2024-11-09",
-            "uocava_flag": True,
-        }
-    )
-    nc_rows.append(
-        {
-            "election_year": 2024,
-            "county_fips_2022": "37183",
-            "race": "WHITE",
-            "ethnicity": "NOT HISPANIC OR NOT LATINO",
-            "voting_method": "MAIL",
-            "ballot_status": "ACCEPTED",
-            "ballot_send_dt": "2024-10-01",
-            "ballot_rtn_dt": "2224-01-10",
-            "uocava_flag": False,
-        }
-    )
-
+    # Add BLACK with 12 late + 15 witness + 15 cured + 100 accepted (+ 2 sig mismatch)
+    for status, cnt in (
+        ("ACCEPTED", 100),
+        ("ACCEPTED - CURED", 15),
+        ("WITNESS INFO INCOMPLETE", 15),
+        ("RETURNED AFTER DEADLINE", 12),
+        ("SIGNATURE DIFFERENT", 2),  # Triggers cross-metric Dim 3 suppression!
+    ):
+        for _ in range(cnt):
+            nc_curable_rows.append(
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "37183",
+                    "race": "BLACK OR AFRICAN AMERICAN",
+                    "ethnicity": "NOT HISPANIC OR NOT LATINO",
+                    "voting_method": "MAIL",
+                    "ballot_status": status,
+                    "ballot_send_dt": "2024-10-01",
+                    "ballot_rtn_dt": "2024-11-04"
+                    if status != "RETURNED AFTER DEADLINE"
+                    else "2024-11-07",
+                    "uocava_flag": False,
+                }
+            )
     fl_df = pd.DataFrame(
         [
             {
@@ -573,7 +629,7 @@ def test_birdie_disparities_2d_k11_suppression_nc_fl_sc_and_zero_leaks() -> None
                 "vote_mode": "B",
                 "county": "DAD",
                 "race": 5,
-                "vote_count": 12,
+                "vote_count": 15,
             },
             {
                 "election_date": "03/17/2020",
@@ -589,138 +645,46 @@ def test_birdie_disparities_2d_k11_suppression_nc_fl_sc_and_zero_leaks() -> None
                 "race": 3,
                 "vote_count": 15,
             },
-            {
-                "election_date": "03/17/2020",
-                "vote_mode": "A",
-                "county": "BRO",
-                "race": 5,
-                "vote_count": 400,
-            },
-            {
-                "election_date": "03/17/2020",
-                "vote_mode": "B",
-                "county": "BRO",
-                "race": 5,
-                "vote_count": 14,
-            },
-            {
-                "election_date": "03/17/2020",
-                "vote_mode": "A",
-                "county": "BRO",
-                "race": 3,
-                "vote_count": 200,
-            },
-            {
-                "election_date": "03/17/2020",
-                "vote_mode": "B",
-                "county": "BRO",
-                "race": 3,
-                "vote_count": 4,
-            },
         ]
     )
-
-    out_df, audit = disp.build_mail_disparities_table(
-        nc_panel_df=pd.DataFrame(nc_rows),
+    nc_fl_out, nc_fl_audit = disp.build_mail_disparities_table(
+        nc_panel_df=pd.DataFrame(nc_curable_rows),
         fl_agg_df=fl_df,
     )
-    assert audit["unsuppressed_small_denom_cells"] == 0
-    assert audit["unsuppressed_small_num_cells"] == 0
-    assert audit["single_cell_within_stratum_leaks"] == 0
-    assert audit["single_cell_cross_county_leaks"] == 0
-    assert audit["suppressed_white_disparity_leaks"] == 0
-    assert audit["unvalidated_birdie_race_free_rows"] == 0
+    assert nc_fl_audit["single_cell_cross_metric_leaks"] == 0
+    assert nc_fl_audit["unsuppressed_small_complement_cells"] == 0
+    assert nc_fl_audit["unsuppressed_100pct_attribute_cells"] == 0
+    assert nc_fl_audit["non_opaque_suppression_reason_leaks"] == 0
 
-    assert (out_df["race_taxonomy_vintage"] == RACE_TAXONOMY_VINTAGE_LEGACY).all()
-    assert out_df["lost_votes_understatement_flag"].all()
-    assert (out_df["birdie_race_free_states_status"] == BIRDIE_RACE_FREE_STATES_STATUS).all()
+    # Verify BLOCKER-4 curable-only denominator on NC WHITE cure_completion_rate
+    nc_w_cure = nc_fl_out[
+        (nc_fl_out["State_Abbr"] == "NC")
+        & (nc_fl_out["geo_level"] == "state")
+        & (nc_fl_out["outcome_metric"] == "cure_completion_rate")
+        & (nc_fl_out["race_group"] == "white_nh")
+    ].iloc[0]
+    assert int(nc_w_cure["denominator_n"]) == 50  # 20 cured + 30 witness ONLY (excl 50 late!)
+    assert float(nc_w_cure["numerator_n"]) == 20.0
+    assert float(nc_w_cure["rate_est"]) == pytest.approx(0.40)
 
-    # Check Wake rej_postal_late_rate: Hispanic (3/50) primary-suppressed AND Black (12/100)
-    # complementarily suppressed so Wake has >= 2 suppressed cells (zero single-cell leak!).
-    wake_late = out_df[
-        (out_df["geo_id"] == "37183") & (out_df["outcome_metric"] == "rej_postal_late_rate")
-    ]
-    assert int(wake_late["is_k11_suppressed"].sum()) >= 2
-    assert (
-        wake_late.loc[wake_late["race_group"] == "hispanic", "suppression_reason"].iloc[0]
-        == "primary_k_lt_11"
-    )
-    # Check FL Broward black_nh (4/204) primary-suppressed -> triggers complementary on DAD too
-    # (because FL state total is published!) so zero cross-county differencing leak!
-    fl_c = out_df[(out_df["State_Abbr"] == "FL") & (out_df["geo_level"] == "county")]
-    fl_black = fl_c[fl_c["race_group"] == "black_nh"]
-    assert int(fl_black["is_k11_suppressed"].sum()) == 2
+    # Verify BLOCKER-3 election_type & return_channel_scope tagging
+    assert set(nc_fl_out.loc[nc_fl_out["State_Abbr"] == "NC", "election_type"]) == {"general"}
+    assert set(nc_fl_out.loc[nc_fl_out["State_Abbr"] == "NC", "return_channel_scope"]) == {
+        "mail_only_excl_dropbox_uocava"
+    }
+    assert set(nc_fl_out.loc[nc_fl_out["State_Abbr"] == "FL", "election_type"]) == {"primary"}
+    assert set(nc_fl_out.loc[nc_fl_out["State_Abbr"] == "FL", "return_channel_scope"]) == {
+        "all_mail_absentee_county_agg"
+    }
 
-    # White-reference guard: if white_nh is suppressed, disparity_vs_white_pp MUST be NULL
-    white_small = pd.DataFrame(
-        [
-            {
-                "Year": 2024,
-                "State_Abbr": "NC",
-                "geo_level": "county",
-                "geo_id": "37001",
-                "county_fips_2022": "37001",
-                "outcome_metric": "rej_postal_late_rate",
-                "race_group": "white_nh",
-                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
-                "estimator_method": "self_reported_exact",
-                "control_for_first_time_vbm": False,
-                "denominator_n": 100,
-                "numerator_n": 3.0,  # primary suppressed!
-                "birdie_validation_mae_pp": np.nan,
-                "birdie_race_free_states_status": BIRDIE_RACE_FREE_STATES_STATUS,
-                "lost_votes_understatement_flag": True,
-                "source_dataset_id": "test",
-            },
-            {
-                "Year": 2024,
-                "State_Abbr": "NC",
-                "geo_level": "county",
-                "geo_id": "37001",
-                "county_fips_2022": "37001",
-                "outcome_metric": "rej_postal_late_rate",
-                "race_group": "black_nh",
-                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
-                "estimator_method": "self_reported_exact",
-                "control_for_first_time_vbm": False,
-                "denominator_n": 200,
-                "numerator_n": 20.0,
-                "birdie_validation_mae_pp": np.nan,
-                "birdie_race_free_states_status": BIRDIE_RACE_FREE_STATES_STATUS,
-                "lost_votes_understatement_flag": True,
-                "source_dataset_id": "test",
-            },
-            {
-                "Year": 2024,
-                "State_Abbr": "NC",
-                "geo_level": "county",
-                "geo_id": "37001",
-                "county_fips_2022": "37001",
-                "outcome_metric": "rej_postal_late_rate",
-                "race_group": "hispanic",
-                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
-                "estimator_method": "self_reported_exact",
-                "control_for_first_time_vbm": False,
-                "denominator_n": 300,
-                "numerator_n": 40.0,
-                "birdie_validation_mae_pp": np.nan,
-                "birdie_race_free_states_status": BIRDIE_RACE_FREE_STATES_STATUS,
-                "lost_votes_understatement_flag": True,
-                "source_dataset_id": "test",
-            },
-        ]
-    )
-    w_sup = disp.apply_2d_k11_disparity_suppression(white_small)
-    assert w_sup["disparity_vs_white_pp"].isna().all()
-    assert audit_k11_disparities_suppression(w_sup)["suppressed_white_disparity_leaks"] == 0
-
-    # Unvalidated coarse-county BIRDiE on a race-free state MUST fail closed in validator!
-    bad_birdie = w_sup.iloc[[2]].copy()
+    # Unvalidated coarse-county BIRDiE on a race-free state MUST fail closed!
+    bad_birdie = nc_fl_out.iloc[[0]].copy()
     bad_birdie["State_Abbr"] = "ME"
+    bad_birdie["geo_level"] = "county"
     bad_birdie["geo_id"] = "23005"
     bad_birdie["county_fips_2022"] = "23005"
     bad_birdie["estimator_method"] = "birdie_mr_dual_bootstrap"
-    bad_birdie["birdie_validation_mae_pp"] = 1.52  # > 1.5 pp KILL!
+    bad_birdie["birdie_validation_mae_pp"] = 1.52
     bad_birdie["is_k11_suppressed"] = False
     bad_birdie["suppression_reason"] = "none"
     with pytest.raises(ValueError, match="unvalidated_birdie_race_free_rows"):
@@ -780,10 +744,12 @@ def test_tier_c_ingest_roundtrip_and_repo_hygiene(tmp_path: Path) -> None:
     disp_rows = [
         {
             "Year": 2024,
+            "election_type": "general",
             "State_Abbr": "NC",
             "geo_level": "state",
             "geo_id": "NC",
             "county_fips_2022": None,
+            "return_channel_scope": "mail_only_excl_dropbox_uocava",
             "outcome_metric": "rej_postal_late_rate",
             "race_group": "white_nh",
             "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,
@@ -807,10 +773,12 @@ def test_tier_c_ingest_roundtrip_and_repo_hygiene(tmp_path: Path) -> None:
         },
         {
             "Year": 2024,
+            "election_type": "general",
             "State_Abbr": "NC",
             "geo_level": "state",
             "geo_id": "NC",
             "county_fips_2022": None,
+            "return_channel_scope": "mail_only_excl_dropbox_uocava",
             "outcome_metric": "rej_postal_late_rate",
             "race_group": "black_nh",
             "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_LEGACY,

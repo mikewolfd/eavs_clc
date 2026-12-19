@@ -1,0 +1,1293 @@
+"""Zero-key Census rel2020 CD118/CD119 crosswalks, CT town bridge, and Manski bounds engine.
+
+Tier A (`voter_aggregate`) zero-key connector downloading official Census Bureau 2020
+pipe-delimited relationship files from ``https://www2.census.gov/geo/docs/maps-data/data/rel2020/``:
+- ``cd-sld/tab20_cd11920_county20_natl.txt`` (119th Congress <-> 2020 Counties)
+- ``cd-sld/tab20_cd11820_county20_natl.txt`` (118th Congress <-> 2020 Counties)
+- ``cd-sld/tab20_cd11920_aiannh20_natl.txt`` (119th Congress <-> Tribal AIANNH areas)
+- ``cd-sld/tab20_cd11920_cousub20_natl.txt`` (119th Congress <-> County Subdivisions / CT towns)
+
+Key methodological capabilities:
+1. **Connecticut Bitemporal Town Bridge:** Census ``rel2020`` county files retain CT's 8
+   legacy counties (``09001-09015``), whereas 2022+ ACS / ERS / HUD use CT's 9 Planning
+   Regions (``09110-09190``). Joining CT's 169 towns in ``tab20_cd11920_cousub20_natl.txt``
+   against ``eavs/assets/ct_town_planning_region_fips.csv`` maps every CT town and CD119
+   segment cleanly onto BOTH ``county_fips_2020`` and ``county_fips_2022`` without ever
+   asserting false ``owl:sameAs`` county identity.
+2. **Sharp Manski / Duncan-Davis Ecological Bounds Engine (:func:`aggregate_county_to_cd_manski`):**
+   Naive proportional allocation of county election statistics into split congressional
+   districts introduces severe ecological fallacy. For every CD, this engine computes
+   ``exact_share`` (fraction of district land/population/voters inside single-CD unsplit
+   counties) and exact sharp **Manski ``[cd_metric_lower, cd_metric_upper]`` bounds**
+   alongside ``cd_metric_weighted_est``, ``requires_manski_bounds`` (``exact_share < 0.50``),
+   and ``cd_metric_point_safe`` (suppressed to ``NaN`` whenever any county is split).
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+import csv
+import json
+from pathlib import Path
+from typing import Any, Literal
+
+import httpx
+from loguru import logger
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+
+from companions.common import (
+    ConnectorTier,
+    EntityGrain,
+    fetch_with_content_guard,
+    normalize_county_fips,
+    normalize_state_abbr,
+    paths_for,
+    write_parquet_with_receipt,
+)
+from companions.odcs import DatasetSpec, RelationshipSpec
+from eavs.fips import STATE_FIPS_TO_ABBR, load_ct_planning_region_map
+from eavs.io import apply_arrow_schema, clean_opt_str
+
+CONNECTOR_NAME: str = "crosswalks_cd_sld_manski"
+CONNECTOR_TIER: ConnectorTier = "A"
+ENTITY_GRAIN: EntityGrain = "voter_aggregate"
+CONNECTOR_SUBDIR: str = "crosswalks/cd_sld_manski"
+
+CENSUS_REL2020_BASE_URL: str = "https://www2.census.gov/geo/docs/maps-data/data/rel2020/cd-sld"
+CD119_COUNTY_URL: str = f"{CENSUS_REL2020_BASE_URL}/tab20_cd11920_county20_natl.txt"
+CD118_COUNTY_URL: str = f"{CENSUS_REL2020_BASE_URL}/tab20_cd11820_county20_natl.txt"
+CD119_AIANNH_URL: str = f"{CENSUS_REL2020_BASE_URL}/tab20_cd11920_aiannh20_natl.txt"
+CD119_COUSUB_URL: str = f"{CENSUS_REL2020_BASE_URL}/tab20_cd11920_cousub20_natl.txt"
+CD119_COUSUB_CT_URL: str = f"{CENSUS_REL2020_BASE_URL}/tab20_cd11920_cousub20_st09.txt"
+
+REL2020_URLS: dict[str, str] = {
+    "cd119_county": CD119_COUNTY_URL,
+    "cd118_county": CD118_COUNTY_URL,
+    "cd119_aiannh": CD119_AIANNH_URL,
+    "cd119_cousub": CD119_COUSUB_URL,
+}
+
+DEFAULT_EXACT_SHARE_THRESHOLD: float = 0.50
+
+CD_COUNTY_2020_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("congress", pa.int64()),
+        ("cd_geoid", pa.string()),
+        ("cd_name", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("county_name", pa.string()),
+        ("arealand_cd", pa.int64()),
+        ("areawater_cd", pa.int64()),
+        ("arealand_county", pa.int64()),
+        ("areawater_county", pa.int64()),
+        ("arealand_part", pa.int64()),
+        ("areawater_part", pa.int64()),
+        ("county_land_share_in_cd", pa.float64()),
+        ("cd_land_share_from_county", pa.float64()),
+        ("county_cd_count", pa.int64()),
+        ("is_split_county", pa.bool_()),
+        ("cd_exact_land_share", pa.float64()),
+        ("requires_manski_bounds", pa.bool_()),
+    ]
+)
+
+CD_COUNTY_2022_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("congress", pa.int64()),
+        ("cd_geoid_119", pa.string()),
+        ("cd_name", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county_name", pa.string()),
+        ("via_ct_town_bridge", pa.bool_()),
+        ("arealand_cd", pa.int64()),
+        ("areawater_cd", pa.int64()),
+        ("arealand_county", pa.int64()),
+        ("areawater_county", pa.int64()),
+        ("arealand_part", pa.int64()),
+        ("areawater_part", pa.int64()),
+        ("county_land_share_in_cd", pa.float64()),
+        ("cd_land_share_from_county", pa.float64()),
+        ("county_cd_count", pa.int64()),
+        ("is_split_county", pa.bool_()),
+        ("cd_exact_land_share", pa.float64()),
+        ("requires_manski_bounds", pa.bool_()),
+    ]
+)
+
+CT_CD119_TOWN_BRIDGE_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("congress", pa.int64()),
+        ("cd_geoid_119", pa.string()),
+        ("cd_name", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("ct_town_fips", pa.string()),
+        ("town_name", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("arealand_cd", pa.int64()),
+        ("arealand_cousub", pa.int64()),
+        ("arealand_part", pa.int64()),
+        ("areawater_part", pa.int64()),
+        ("town_land_share_in_cd", pa.float64()),
+        ("cd_land_share_from_town", pa.float64()),
+    ]
+)
+
+CD119_AIANNH_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("congress", pa.int64()),
+        ("cd_geoid_119", pa.string()),
+        ("cd_name", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("aiannh_geoid", pa.string()),
+        ("aiannh_name", pa.string()),
+        ("arealand_cd", pa.int64()),
+        ("arealand_aiannh", pa.int64()),
+        ("arealand_part", pa.int64()),
+        ("areawater_part", pa.int64()),
+        ("aiannh_land_share_in_cd", pa.float64()),
+        ("cd_land_share_from_aiannh", pa.float64()),
+    ]
+)
+
+MANSKI_AGG_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("cd_geoid", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("metric_name", pa.string()),
+        ("aggregation_mode", pa.string()),
+        ("n_counties_total", pa.int64()),
+        ("n_unsplit_counties", pa.int64()),
+        ("n_split_counties", pa.int64()),
+        ("exact_share", pa.float64()),
+        ("has_split_counties", pa.bool_()),
+        ("requires_manski_bounds", pa.bool_()),
+        ("cd_metric_lower", pa.float64()),
+        ("cd_metric_weighted_est", pa.float64()),
+        ("cd_metric_upper", pa.float64()),
+        ("manski_bound_width", pa.float64()),
+        ("cd_denom_weighted_est", pa.float64()),
+        ("cd_metric_point_safe", pa.float64()),
+    ]
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "cd119_county_2020": DatasetSpec(
+        dataset_id="crosswalks_rel2020_cd119_county_2020",
+        table_name="rel2020_cd119_county_2020",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("congress", "cd_geoid", "county_fips_2020"),
+        concept_tags={
+            "cd_geoid": "cd-119",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+        },
+        caveats=(
+            "Census rel2020 retains Connecticut 2020 legacy counties (09001-09015); use "
+            "rel2020_cd119_county_2022 or rel2020_cd119_ct_town_bridge for 2022+ CT Planning "
+            "Region joins.",
+            "Split counties (is_split_county=True) require Manski bounds rather than naive "
+            "proportional point estimates when aggregating county election statistics to CDs.",
+        ),
+        description="Census rel2020 119th Congressional District to 2020 County crosswalk.",
+        physical_name="rel2020_cd119_county_2020.parquet",
+        tags=("census", "rel2020", "cd119", "county", "crosswalk"),
+    ),
+    "cd118_county_2020": DatasetSpec(
+        dataset_id="crosswalks_rel2020_cd118_county_2020",
+        table_name="rel2020_cd118_county_2020",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("congress", "cd_geoid", "county_fips_2020"),
+        concept_tags={
+            "cd_geoid": "cd-118",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+        },
+        caveats=(
+            "Census rel2020 118th Congressional District crosswalk (pre-2024 court-ordered "
+            "redistricting changes in AL, GA, LA, NY, NC).",
+        ),
+        description="Census rel2020 118th Congressional District to 2020 County crosswalk.",
+        physical_name="rel2020_cd118_county_2020.parquet",
+        tags=("census", "rel2020", "cd118", "county", "crosswalk"),
+    ),
+    "cd119_county_2022": DatasetSpec(
+        dataset_id="crosswalks_rel2020_cd119_county_2022",
+        table_name="rel2020_cd119_county_2022",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("congress", "cd_geoid_119", "county_fips_2022"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="eavs_geo_bridge",
+                to_columns=("county_fips_2022",),
+                relationship_type="project_rule",
+                description=(
+                    "Replaces CT legacy 09001-09015 rows with exact town-bridged 2022+ Planning "
+                    "Regions 09110-09190 via rel2020_cd119_ct_town_bridge."
+                ),
+            ),
+        ),
+        concept_tags={
+            "cd_geoid_119": "cd-119",
+            "State_Abbr": "state-abbr",
+            "county_fips_2022": "county-fips-2022",
+        },
+        caveats=(
+            "Connecticut Planning Region rows (09110-09190) are aggregated from official Census "
+            "rel2020 cd11920_cousub20 town overlaps joined to ct_town_planning_region_fips.csv.",
+        ),
+        description=(
+            "119th Congressional District to 2022+ County / CT Planning Region crosswalk with "
+            "Manski split-county indicators."
+        ),
+        physical_name="rel2020_cd119_county_2022.parquet",
+        tags=("census", "rel2020", "cd119", "county-2022", "ct-bridge", "crosswalk"),
+    ),
+    "cd119_ct_town_bridge": DatasetSpec(
+        dataset_id="crosswalks_rel2020_cd119_ct_town_bridge",
+        table_name="rel2020_cd119_ct_town_bridge",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("congress", "cd_geoid_119", "ct_town_fips"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("ct_town_fips",),
+                to_dataset="eavs_geo_bridge",
+                to_columns=("canonical_geo_id",),
+                relationship_type="project_rule",
+                description=(
+                    "Exact bitemporal CT town bridge mapping 169 CT towns to CD119, "
+                    "county_fips_2020 (09001-09015), and county_fips_2022 (09110-09190)."
+                ),
+            ),
+        ),
+        concept_tags={
+            "cd_geoid_119": "cd-119",
+            "State_Abbr": "state-abbr",
+            "ct_town_fips": "ct-town-fips",
+            "county_fips_2020": "county-fips-2020",
+            "county_fips_2022": "county-fips-2022",
+        },
+        caveats=(
+            "Covers Connecticut's 169 towns (COUSUB FIPS); never asserts owl:sameAs between "
+            "legacy counties and 2022+ Planning Regions.",
+        ),
+        description=(
+            "Connecticut bitemporal town bridge linking 119th Congressional Districts, 2020 "
+            "legacy counties, and 2022+ Planning Regions via 10-digit COUSUB FIPS."
+        ),
+        physical_name="rel2020_cd119_ct_town_bridge.parquet",
+        tags=("census", "rel2020", "cd119", "ct-bridge", "bitemporal"),
+    ),
+    "cd119_aiannh": DatasetSpec(
+        dataset_id="crosswalks_rel2020_cd119_aiannh",
+        table_name="rel2020_cd119_aiannh",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("congress", "cd_geoid_119", "aiannh_geoid"),
+        concept_tags={
+            "cd_geoid_119": "cd-119",
+            "State_Abbr": "state-abbr",
+        },
+        caveats=("Excludes non-tribal remainder rows (blank GEOID_AIANNH_20) in Census rel2020.",),
+        description=(
+            "Census rel2020 119th Congressional District to Tribal AIANNH area crosswalk."
+        ),
+        physical_name="rel2020_cd119_aiannh.parquet",
+        tags=("census", "rel2020", "cd119", "aiannh", "tribal", "crosswalk"),
+    ),
+    "cd_manski_aggregate": DatasetSpec(
+        dataset_id="crosswalks_cd_manski_aggregate",
+        table_name="cd_manski_aggregate",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("cd_geoid", "metric_name"),
+        concept_tags={
+            "State_Abbr": "state-abbr",
+        },
+        caveats=(
+            "Sharp Duncan-Davis / Manski [cd_metric_lower, cd_metric_upper] ecological bounds "
+            "replace naive proportional point estimates whenever counties are split across CDs; "
+            "requires_manski_bounds=True whenever exact_share < 0.50.",
+        ),
+        description=(
+            "Congressional-district ecological aggregation output with sharp Manski [min, max] "
+            "bounds and unsplit-county exact_share diagnostics."
+        ),
+        physical_name="cd_manski_aggregate.parquet",
+        tags=("manski", "ecological-inference", "cd119", "bounds"),
+    ),
+}
+
+
+def _read_pipe_rel_file(path: Path) -> pd.DataFrame:
+    """Read a Census pipe-delimited rel2020 text file cleanly (stripping UTF-8 BOM)."""
+    df = pd.read_csv(
+        Path(path),
+        sep="|",
+        dtype=str,
+        keep_default_na=False,
+        encoding="utf-8-sig",
+        low_memory=False,
+    )
+    df.columns = [str(c).lstrip("\ufeff").strip() for c in df.columns]
+    return df
+
+
+def _to_int64(series: pd.Series) -> pd.Series:
+    return pd.to_numeric(series, errors="coerce").fillna(0).astype("int64")
+
+
+def _compute_split_and_exact_metrics(
+    df: pd.DataFrame,
+    *,
+    cd_col: str,
+    county_col: str,
+    exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
+) -> pd.DataFrame:
+    out = df.copy()
+    if out.empty:
+        return out
+
+    # Land-area shares (falling back to total area if a water-only county/CD has 0 land area).
+    land_part = out["arealand_part"].to_numpy(dtype="float64")
+    water_part = out["areawater_part"].to_numpy(dtype="float64")
+    land_co = out["arealand_county"].to_numpy(dtype="float64")
+    water_co = out["areawater_county"].to_numpy(dtype="float64")
+    land_cd = out["arealand_cd"].to_numpy(dtype="float64")
+    water_cd = out["areawater_cd"].to_numpy(dtype="float64")
+
+    co_share = np.zeros(len(out), dtype="float64")
+    co_land_ok = land_co > 0.0
+    co_share[co_land_ok] = land_part[co_land_ok] / land_co[co_land_ok]
+    co_tot_ok = (~co_land_ok) & ((land_co + water_co) > 0.0)
+    co_share[co_tot_ok] = (land_part[co_tot_ok] + water_part[co_tot_ok]) / (
+        land_co[co_tot_ok] + water_co[co_tot_ok]
+    )
+
+    cd_share = np.zeros(len(out), dtype="float64")
+    cd_land_ok = land_cd > 0.0
+    cd_share[cd_land_ok] = land_part[cd_land_ok] / land_cd[cd_land_ok]
+    cd_tot_ok = (~cd_land_ok) & ((land_cd + water_cd) > 0.0)
+    cd_share[cd_tot_ok] = (land_part[cd_tot_ok] + water_part[cd_tot_ok]) / (
+        land_cd[cd_tot_ok] + water_cd[cd_tot_ok]
+    )
+
+    out["county_land_share_in_cd"] = np.clip(co_share, 0.0, 1.0)
+    out["cd_land_share_from_county"] = np.clip(cd_share, 0.0, 1.0)
+
+    # Count distinct CDs overlapping each county with positive land area (or positive total area).
+    positive_area = (out["arealand_part"] > 0) | (
+        (out["arealand_county"] == 0) & (out["areawater_part"] > 0)
+    )
+    cd_counts = (
+        out.loc[positive_area].groupby(county_col)[cd_col].nunique().to_dict()
+        if positive_area.any()
+        else {}
+    )
+    out["county_cd_count"] = [int(cd_counts.get(c, 1)) for c in out[county_col].tolist()]
+    out["is_split_county"] = out["county_cd_count"] > 1
+
+    # Per-CD exact_share: fraction of CD land area coming from unsplit single-CD counties.
+    exact_land = np.where(~out["is_split_county"].to_numpy(dtype=bool), land_part, 0.0)
+    cd_tot_land = pd.Series(land_part, index=out.index).groupby(out[cd_col]).transform("sum")
+    cd_exact_land = pd.Series(exact_land, index=out.index).groupby(out[cd_col]).transform("sum")
+    exact_share = np.zeros(len(out), dtype="float64")
+    has_land = cd_tot_land.to_numpy(dtype="float64") > 0.0
+    exact_share[has_land] = (
+        cd_exact_land.to_numpy(dtype="float64")[has_land]
+        / cd_tot_land.to_numpy(dtype="float64")[has_land]
+    )
+    out["cd_exact_land_share"] = np.clip(exact_share, 0.0, 1.0)
+    out["requires_manski_bounds"] = out["cd_exact_land_share"] < float(exact_share_threshold)
+    return out
+
+
+def parse_cd_county_rel(
+    rel_path: Path,
+    *,
+    congress: int = 119,
+    exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
+) -> pd.DataFrame:
+    """Parse ``tab20_cd{118|119}20_county20_natl.txt`` into ``CD_COUNTY_2020_SCHEMA``."""
+    raw = _read_pipe_rel_file(rel_path)
+    if raw.empty:
+        return apply_arrow_schema(pd.DataFrame(), CD_COUNTY_2020_SCHEMA)
+
+    tag = f"CD{int(congress)}_20"
+    geoid_cd_col = f"GEOID_{tag}"
+    name_cd_col = f"NAMELSAD_{tag}"
+    land_cd_col = f"AREALAND_{tag}"
+    water_cd_col = f"AREAWATER_{tag}"
+
+    required = (
+        geoid_cd_col,
+        name_cd_col,
+        land_cd_col,
+        water_cd_col,
+        "GEOID_COUNTY_20",
+        "NAMELSAD_COUNTY_20",
+        "AREALAND_COUNTY_20",
+        "AREAWATER_COUNTY_20",
+        "AREALAND_PART",
+        "AREAWATER_PART",
+    )
+    missing = [c for c in required if c not in raw.columns]
+    if missing:
+        raise ValueError(f"Census rel2020 CD{congress} file missing column(s): {missing}")
+
+    cd_geoid = raw[geoid_cd_col].astype("string").str.strip()
+    co_geoid = raw["GEOID_COUNTY_20"].astype("string").str.strip()
+    valid = (cd_geoid != "") & (co_geoid != "")
+    work = raw.loc[valid].copy().reset_index(drop=True)
+    if work.empty:
+        return apply_arrow_schema(pd.DataFrame(), CD_COUNTY_2020_SCHEMA)
+
+    cd_norm = work[geoid_cd_col].astype("string").str.strip().str.zfill(4)
+    co_norm = normalize_county_fips(work["GEOID_COUNTY_20"])
+    state_abbr = normalize_state_abbr(cd_norm.str.slice(0, 2).map(STATE_FIPS_TO_ABBR))
+
+    out = pd.DataFrame(
+        {
+            "congress": np.full(len(work), int(congress), dtype="int64"),
+            "cd_geoid": cd_norm,
+            "cd_name": clean_opt_str(work[name_cd_col]),
+            "State_Abbr": state_abbr,
+            "county_fips_2020": co_norm,
+            "county_name": clean_opt_str(work["NAMELSAD_COUNTY_20"]),
+            "arealand_cd": _to_int64(work[land_cd_col]),
+            "areawater_cd": _to_int64(work[water_cd_col]),
+            "arealand_county": _to_int64(work["AREALAND_COUNTY_20"]),
+            "areawater_county": _to_int64(work["AREAWATER_COUNTY_20"]),
+            "arealand_part": _to_int64(work["AREALAND_PART"]),
+            "areawater_part": _to_int64(work["AREAWATER_PART"]),
+        }
+    )
+    out = out.loc[out["State_Abbr"].notna() & out["county_fips_2020"].notna()].copy()
+    out = _compute_split_and_exact_metrics(
+        out,
+        cd_col="cd_geoid",
+        county_col="county_fips_2020",
+        exact_share_threshold=exact_share_threshold,
+    )
+    out = (
+        out.drop_duplicates(subset=["congress", "cd_geoid", "county_fips_2020"], keep="last")
+        .sort_values(["cd_geoid", "county_fips_2020"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    return apply_arrow_schema(out, CD_COUNTY_2020_SCHEMA)
+
+
+def parse_cd119_aiannh_rel(rel_path: Path) -> pd.DataFrame:
+    """Parse ``tab20_cd11920_aiannh20_natl.txt`` into ``CD119_AIANNH_SCHEMA``."""
+    raw = _read_pipe_rel_file(rel_path)
+    if raw.empty:
+        return apply_arrow_schema(pd.DataFrame(), CD119_AIANNH_SCHEMA)
+
+    required = (
+        "GEOID_CD119_20",
+        "NAMELSAD_CD119_20",
+        "AREALAND_CD119_20",
+        "GEOID_AIANNH_20",
+        "NAMELSAD_AIANNH_20",
+        "AREALAND_AIANNH_20",
+        "AREALAND_PART",
+        "AREAWATER_PART",
+    )
+    missing = [c for c in required if c not in raw.columns]
+    if missing:
+        raise ValueError(f"Census rel2020 CD119-AIANNH file missing column(s): {missing}")
+
+    # Exclude non-tribal remainder rows where GEOID_AIANNH_20 is empty.
+    cd_s = raw["GEOID_CD119_20"].astype("string").str.strip()
+    ai_s = raw["GEOID_AIANNH_20"].astype("string").str.strip()
+    work = raw.loc[(cd_s != "") & (ai_s != "")].copy().reset_index(drop=True)
+    if work.empty:
+        return apply_arrow_schema(pd.DataFrame(), CD119_AIANNH_SCHEMA)
+
+    cd_norm = work["GEOID_CD119_20"].astype("string").str.strip().str.zfill(4)
+    ai_norm = work["GEOID_AIANNH_20"].astype("string").str.strip().str.zfill(4)
+    state_abbr = normalize_state_abbr(cd_norm.str.slice(0, 2).map(STATE_FIPS_TO_ABBR))
+
+    land_cd = _to_int64(work["AREALAND_CD119_20"])
+    land_ai = _to_int64(work["AREALAND_AIANNH_20"])
+    land_part = _to_int64(work["AREALAND_PART"])
+    water_part = _to_int64(work["AREAWATER_PART"])
+
+    ai_share = np.where(
+        land_ai.to_numpy("float64") > 0.0,
+        land_part.to_numpy("float64") / np.maximum(land_ai.to_numpy("float64"), 1.0),
+        0.0,
+    )
+    cd_share = np.where(
+        land_cd.to_numpy("float64") > 0.0,
+        land_part.to_numpy("float64") / np.maximum(land_cd.to_numpy("float64"), 1.0),
+        0.0,
+    )
+
+    out = pd.DataFrame(
+        {
+            "congress": np.full(len(work), 119, dtype="int64"),
+            "cd_geoid_119": cd_norm,
+            "cd_name": clean_opt_str(work["NAMELSAD_CD119_20"]),
+            "State_Abbr": state_abbr,
+            "aiannh_geoid": ai_norm,
+            "aiannh_name": clean_opt_str(work["NAMELSAD_AIANNH_20"]),
+            "arealand_cd": land_cd,
+            "arealand_aiannh": land_ai,
+            "arealand_part": land_part,
+            "areawater_part": water_part,
+            "aiannh_land_share_in_cd": np.clip(ai_share, 0.0, 1.0),
+            "cd_land_share_from_aiannh": np.clip(cd_share, 0.0, 1.0),
+        }
+    )
+    out = (
+        out.loc[out["State_Abbr"].notna()]
+        .drop_duplicates(subset=["congress", "cd_geoid_119", "aiannh_geoid"], keep="last")
+        .sort_values(["cd_geoid_119", "aiannh_geoid"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    return apply_arrow_schema(out, CD119_AIANNH_SCHEMA)
+
+
+def _load_ct_town_table(ct_crosswalk_path: Path | None = None) -> dict[str, tuple[str, str]]:
+    """Return ``{legacy_cousub_fips: (planning_region_fips, town_name)}`` for CT's 169 towns."""
+    if ct_crosswalk_path is None:
+        pr_map = load_ct_planning_region_map()
+        asset_path = (
+            Path(__file__).resolve().parents[2]
+            / "eavs"
+            / "assets"
+            / "ct_town_planning_region_fips.csv"
+        )
+        if asset_path.is_file():
+            with asset_path.open("r", encoding="utf-8", newline="") as fh:
+                return {
+                    row["legacy_cousub_fips"].strip(): (
+                        row["planning_region_fips"].strip(),
+                        row["town_name"].strip(),
+                    )
+                    for row in csv.DictReader(fh)
+                }
+        return {k: (v, "") for k, v in pr_map.items()}
+    with Path(ct_crosswalk_path).open("r", encoding="utf-8", newline="") as fh:
+        return {
+            row["legacy_cousub_fips"].strip(): (
+                row["planning_region_fips"].strip(),
+                row["town_name"].strip(),
+            )
+            for row in csv.DictReader(fh)
+        }
+
+
+def build_ct_cd119_town_bridge(
+    cousub_rel_path: Path,
+    *,
+    ct_crosswalk_path: Path | None = None,
+) -> pd.DataFrame:
+    """Bridge CT towns in ``tab20_cd11920_cousub20`` to BOTH ``county_fips_2020`` and ``2022``."""
+    raw = _read_pipe_rel_file(cousub_rel_path)
+    if raw.empty:
+        return apply_arrow_schema(pd.DataFrame(), CT_CD119_TOWN_BRIDGE_SCHEMA)
+
+    required = (
+        "GEOID_CD119_20",
+        "NAMELSAD_CD119_20",
+        "AREALAND_CD119_20",
+        "GEOID_COUSUB_20",
+        "NAMELSAD_COUSUB_20",
+        "AREALAND_COUSUB_20",
+        "AREALAND_PART",
+        "AREAWATER_PART",
+    )
+    missing = [c for c in required if c not in raw.columns]
+    if missing:
+        raise ValueError(f"Census rel2020 CD119-COUSUB file missing column(s): {missing}")
+
+    ct_lookup = _load_ct_town_table(ct_crosswalk_path)
+    cousub_s = raw["GEOID_COUSUB_20"].astype("string").str.strip()
+    cd_s = raw["GEOID_CD119_20"].astype("string").str.strip()
+    ct_mask = cousub_s.str.startswith("09") & (cousub_s.str.len() == 10) & (cd_s != "")
+    work = raw.loc[ct_mask].copy().reset_index(drop=True)
+    if work.empty:
+        return apply_arrow_schema(pd.DataFrame(), CT_CD119_TOWN_BRIDGE_SCHEMA)
+
+    rows: list[dict[str, Any]] = []
+    for rec in work.to_dict("records"):
+        town_fips = str(rec["GEOID_COUSUB_20"]).strip()
+        if town_fips not in ct_lookup:
+            # Skip offshore water-only unorganized subdivisions (e.g., 09...00000 with 0 land).
+            land_part_val = int(pd.to_numeric(rec["AREALAND_PART"], errors="coerce") or 0)
+            if land_part_val > 0:
+                logger.warning(
+                    f"Unmapped CT COUSUB with positive land area: {town_fips} "
+                    f"({rec.get('NAMELSAD_COUSUB_20')})"
+                )
+            continue
+        pr_fips, canonical_town = ct_lookup[town_fips]
+        cd_geoid = str(rec["GEOID_CD119_20"]).strip().zfill(4)
+        land_cd = int(pd.to_numeric(rec["AREALAND_CD119_20"], errors="coerce") or 0)
+        land_town = int(pd.to_numeric(rec["AREALAND_COUSUB_20"], errors="coerce") or 0)
+        land_part = int(pd.to_numeric(rec["AREALAND_PART"], errors="coerce") or 0)
+        water_part = int(pd.to_numeric(rec["AREAWATER_PART"], errors="coerce") or 0)
+
+        rows.append(
+            {
+                "congress": 119,
+                "cd_geoid_119": cd_geoid,
+                "cd_name": str(rec["NAMELSAD_CD119_20"]).strip() or None,
+                "State_Abbr": "CT",
+                "ct_town_fips": town_fips,
+                "town_name": canonical_town or str(rec["NAMELSAD_COUSUB_20"]).strip(),
+                "county_fips_2020": town_fips[:5],
+                "county_fips_2022": pr_fips,
+                "arealand_cd": land_cd,
+                "arealand_cousub": land_town,
+                "arealand_part": land_part,
+                "areawater_part": water_part,
+                "town_land_share_in_cd": (land_part / land_town) if land_town > 0 else 0.0,
+                "cd_land_share_from_town": (land_part / land_cd) if land_cd > 0 else 0.0,
+            }
+        )
+
+    out = pd.DataFrame(rows)
+    if not out.empty:
+        out = (
+            out.drop_duplicates(subset=["congress", "cd_geoid_119", "ct_town_fips"], keep="last")
+            .sort_values(["cd_geoid_119", "ct_town_fips"], kind="mergesort")
+            .reset_index(drop=True)
+        )
+    return apply_arrow_schema(out, CT_CD119_TOWN_BRIDGE_SCHEMA)
+
+
+CT_PLANNING_REGION_NAMES: dict[str, str] = {
+    "09110": "Capitol Planning Region",
+    "09120": "Greater Bridgeport Planning Region",
+    "09130": "Lower Connecticut River Valley Planning Region",
+    "09140": "Naugatuck Valley Planning Region",
+    "09150": "Northeastern Connecticut Planning Region",
+    "09160": "Northwest Hills Planning Region",
+    "09170": "South Central Connecticut Planning Region",
+    "09180": "Southeastern Connecticut Planning Region",
+    "09190": "Western Connecticut Planning Region",
+}
+
+
+def build_cd119_county_2022(
+    cd119_county_2020_df: pd.DataFrame,
+    ct_town_bridge_df: pd.DataFrame,
+    *,
+    exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
+) -> pd.DataFrame:
+    """Build unified CD119 <-> ``county_fips_2022`` crosswalk replacing CT via town bridge."""
+    if cd119_county_2020_df.empty:
+        return apply_arrow_schema(pd.DataFrame(), CD_COUNTY_2022_SCHEMA)
+
+    non_ct = cd119_county_2020_df.loc[cd119_county_2020_df["State_Abbr"] != "CT"].copy()
+    non_ct = non_ct.rename(
+        columns={"cd_geoid": "cd_geoid_119", "county_fips_2020": "county_fips_2022"}
+    )
+    non_ct["via_ct_town_bridge"] = False
+
+    if not ct_town_bridge_df.empty:
+        # Aggregate CT town parts up to (cd_geoid_119, county_fips_2022) Planning Regions.
+        ct_pr = (
+            ct_town_bridge_df.groupby(
+                ["congress", "cd_geoid_119", "cd_name", "State_Abbr", "county_fips_2022"],
+                as_index=False,
+                sort=True,
+            )
+            .agg(
+                arealand_cd=("arealand_cd", "first"),
+                arealand_part=("arealand_part", "sum"),
+                areawater_part=("areawater_part", "sum"),
+            )
+            .reset_index(drop=True)
+        )
+        # Reconstruct total land/water per Planning Region and per CT CD across all bridged towns.
+        pr_land_tot = ct_pr.groupby("county_fips_2022")["arealand_part"].transform("sum")
+        pr_water_tot = ct_pr.groupby("county_fips_2022")["areawater_part"].transform("sum")
+        cd_water_tot = ct_pr.groupby("cd_geoid_119")["areawater_part"].transform("sum")
+        ct_pr["county_name"] = ct_pr["county_fips_2022"].map(CT_PLANNING_REGION_NAMES)
+        ct_pr["via_ct_town_bridge"] = True
+        ct_pr["areawater_cd"] = cd_water_tot.astype("int64")
+        ct_pr["arealand_county"] = pr_land_tot.astype("int64")
+        ct_pr["areawater_county"] = pr_water_tot.astype("int64")
+
+        keep_cols = [
+            "congress",
+            "cd_geoid_119",
+            "cd_name",
+            "State_Abbr",
+            "county_fips_2022",
+            "county_name",
+            "via_ct_town_bridge",
+            "arealand_cd",
+            "areawater_cd",
+            "arealand_county",
+            "areawater_county",
+            "arealand_part",
+            "areawater_part",
+        ]
+        combined = pd.concat([non_ct.loc[:, keep_cols], ct_pr.loc[:, keep_cols]], ignore_index=True)
+    else:
+        # Preserve original CT rows if no town bridge supplied.
+        fallback = cd119_county_2020_df.copy().rename(
+            columns={"cd_geoid": "cd_geoid_119", "county_fips_2020": "county_fips_2022"}
+        )
+        fallback["via_ct_town_bridge"] = False
+        combined = fallback
+
+    combined = _compute_split_and_exact_metrics(
+        combined,
+        cd_col="cd_geoid_119",
+        county_col="county_fips_2022",
+        exact_share_threshold=exact_share_threshold,
+    )
+    combined = (
+        combined.drop_duplicates(
+            subset=["congress", "cd_geoid_119", "county_fips_2022"], keep="last"
+        )
+        .sort_values(["cd_geoid_119", "county_fips_2022"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    return apply_arrow_schema(combined, CD_COUNTY_2022_SCHEMA)
+
+
+def aggregate_county_to_cd_manski(
+    county_metrics_df: pd.DataFrame,
+    crosswalk_df: pd.DataFrame,
+    *,
+    metric_col: str,
+    denom_col: str | None = None,
+    county_col: str = "county_fips_2022",
+    cd_col: str | None = None,
+    county_share_col: str = "county_land_share_in_cd",
+    weight_col: str | None = None,
+    mode: Literal["auto", "rate", "count"] = "auto",
+    value_min: float = 0.0,
+    value_max: float = 1.0,
+    exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
+    split_tol: float = 1e-9,
+) -> pd.DataFrame:
+    """Aggregate county-level metrics to Congressional Districts with sharp Manski bounds.
+
+    Computes ``exact_share`` (fraction of district weight/population/voters inside single-CD
+    unsplit counties) and sharp no-assumption **Manski / Duncan-Davis ``[lower, upper]``
+    bounds** across all split counties:
+
+    - **Rate from counts** (``denom_col`` provided, ``0 <= Y_c <= D_c``):
+      With allocated denominator ``D_{c,d} = w_{c,d} * D_c``, sharp bounds on the count inside
+      district ``d`` are ``Y_{c,d}^min = max(0, Y_c - (D_c - D_{c,d}))`` and
+      ``Y_{c,d}^max = min(Y_c, D_{c,d})``. For unsplit counties (``w_{c,d} == 1``), both equal
+      ``Y_c`` identically.
+    - **Bounded rate** (``mode="rate"``, ``denom_col is None``, ``r_c in [value_min, value_max]``):
+      Sharp bounds inside split county ``c`` are
+      ``r_{c,d}^min = max(L, (r_c - (1 - w) * U) / w)`` and
+      ``r_{c,d}^max = min(U, (r_c - (1 - w) * L) / w)``, weighted across counties in CD ``d``.
+    - **Extensive count** (``mode="count"`` or ``mode="auto"`` with ``denom_col is None``):
+      ``cd_metric_lower = sum_{unsplit} Y_c``,
+      ``cd_metric_upper = sum_{unsplit} Y_c + sum_{split} Y_c``,
+      ``cd_metric_weighted_est = sum_c w_{c,d} * Y_c``.
+
+    Flags ``requires_manski_bounds = (exact_share < exact_share_threshold)`` (default ``0.50``)
+    and masks ``cd_metric_point_safe`` to ``NaN`` whenever ``has_split_counties`` is ``True``.
+    """
+    if county_metrics_df.empty or crosswalk_df.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+
+    resolved_cd_col = cd_col
+    if resolved_cd_col is None:
+        for cand in ("cd_geoid_119", "cd_geoid_118", "cd_geoid"):
+            if cand in crosswalk_df.columns:
+                resolved_cd_col = cand
+                break
+    if resolved_cd_col is None or resolved_cd_col not in crosswalk_df.columns:
+        raise ValueError(
+            f"crosswalk_df missing CD identifier column (tried {cd_col!r} / cd_geoid*)."
+        )
+
+    for col_name, df_label, frame in (
+        (county_col, "county_metrics_df", county_metrics_df),
+        (metric_col, "county_metrics_df", county_metrics_df),
+        (county_col, "crosswalk_df", crosswalk_df),
+        (county_share_col, "crosswalk_df", crosswalk_df),
+    ):
+        if col_name not in frame.columns:
+            raise ValueError(f"{df_label} missing required column {col_name!r}.")
+    if denom_col is not None and denom_col not in county_metrics_df.columns:
+        raise ValueError(f"county_metrics_df missing denom_col {denom_col!r}.")
+
+    cw = crosswalk_df.copy()
+    cw["_county_key"] = normalize_county_fips(cw[county_col])
+    cw["_cd_key"] = cw[resolved_cd_col].astype("string").str.strip().str.zfill(4)
+    cw["_w"] = pd.to_numeric(cw[county_share_col], errors="coerce").astype("float64")
+    cw = cw.loc[cw["_county_key"].notna() & cw["_cd_key"].notna() & (cw["_w"] > 0.0)].copy()
+    if cw.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+
+    # Determine split status per county from the crosswalk itself.
+    if "is_split_county" in cw.columns:
+        cw["_is_split"] = cw["is_split_county"].astype(bool) | (cw["_w"] < (1.0 - split_tol))
+    else:
+        cd_per_co = cw.groupby("_county_key")["_cd_key"].transform("nunique")
+        cw["_is_split"] = (cd_per_co > 1) | (cw["_w"] < (1.0 - split_tol))
+
+    metrics_cols = [county_col, metric_col]
+    if denom_col is not None:
+        metrics_cols.append(denom_col)
+    if (
+        weight_col is not None
+        and weight_col in county_metrics_df.columns
+        and weight_col not in metrics_cols
+    ):
+        metrics_cols.append(weight_col)
+
+    m = county_metrics_df.loc[:, metrics_cols].copy()
+    m["_county_key"] = normalize_county_fips(m[county_col])
+    m["_y"] = pd.to_numeric(m[metric_col], errors="coerce").astype("float64")
+    if denom_col is not None:
+        m["_d"] = pd.to_numeric(m[denom_col], errors="coerce").astype("float64")
+    if weight_col is not None and weight_col in m.columns:
+        m["_ext_w"] = pd.to_numeric(m[weight_col], errors="coerce").astype("float64")
+    m = m.dropna(subset=["_county_key", "_y"]).drop_duplicates(subset=["_county_key"], keep="last")
+
+    joined = cw.merge(
+        m.drop(columns=[county_col]),
+        on="_county_key",
+        how="inner",
+    )
+    if joined.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+
+    if denom_col is not None:
+        eff_mode = "rate_from_counts"
+    elif mode == "rate":
+        eff_mode = "bounded_rate"
+    else:
+        eff_mode = "count"
+
+    w = np.clip(joined["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
+    y = joined["_y"].to_numpy(dtype="float64")
+    is_split = joined["_is_split"].to_numpy(dtype=bool)
+
+    if eff_mode == "rate_from_counts":
+        d = joined["_d"].to_numpy(dtype="float64")
+        valid_r = np.isfinite(d) & (d > 0.0) & np.isfinite(y) & (y >= 0.0)
+        joined = joined.loc[valid_r].copy().reset_index(drop=True)
+        if joined.empty:
+            return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+        w = np.clip(joined["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
+        y = joined["_y"].to_numpy(dtype="float64")
+        d = joined["_d"].to_numpy(dtype="float64")
+        is_split = joined["_is_split"].to_numpy(dtype=bool)
+        if np.any(y > d + 1e-9):
+            raise ValueError(
+                f"aggregate_county_to_cd_manski rate_from_counts requires 0 <= {metric_col} <= "
+                f"{denom_col}; found rows with numerator > denominator."
+            )
+        y_clipped = np.minimum(y, d)
+        d_part = w * d
+        y_weighted = w * y_clipped
+        # Sharp Duncan-Davis / Manski bounds on count Y_{c,d} inside split county c:
+        y_lo = np.where(is_split, np.maximum(0.0, y_clipped - (d - d_part)), y_clipped)
+        y_hi = np.where(is_split, np.minimum(y_clipped, d_part), y_clipped)
+        part_weight = d_part
+    elif eff_mode == "bounded_rate":
+        lo_bnd = float(value_min)
+        hi_bnd = float(value_max)
+        if hi_bnd <= lo_bnd:
+            raise ValueError(f"value_max ({hi_bnd}) must exceed value_min ({lo_bnd}).")
+        if np.any((~np.isfinite(y)) | (y < lo_bnd - 1e-9) | (y > hi_bnd + 1e-9)):
+            raise ValueError(
+                f"aggregate_county_to_cd_manski bounded_rate requires {metric_col} within "
+                f"[{lo_bnd}, {hi_bnd}]; found out-of-bounds value(s)."
+            )
+        y = np.clip(y, lo_bnd, hi_bnd)
+        if "_ext_w" in joined.columns:
+            part_weight = w * joined["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
+        elif weight_col is not None and weight_col in joined.columns:
+            part_weight = (
+                pd.to_numeric(joined[weight_col], errors="coerce")
+                .fillna(0.0)
+                .to_numpy(dtype="float64")
+            )
+        elif "arealand_part" in joined.columns:
+            part_weight = (
+                pd.to_numeric(joined["arealand_part"], errors="coerce")
+                .fillna(0.0)
+                .to_numpy(dtype="float64")
+            )
+        else:
+            part_weight = w
+        r_lo = np.where(
+            is_split,
+            np.maximum(lo_bnd, (y - (1.0 - w) * hi_bnd) / np.maximum(w, 1e-12)),
+            y,
+        )
+        r_hi = np.where(
+            is_split,
+            np.minimum(hi_bnd, (y - (1.0 - w) * lo_bnd) / np.maximum(w, 1e-12)),
+            y,
+        )
+        y_lo = part_weight * r_lo
+        y_hi = part_weight * r_hi
+        y_weighted = part_weight * y
+        d_part = part_weight
+    else:
+        # Extensive count mode (Y_c >= 0)
+        if np.any(y < 0.0):
+            raise ValueError(
+                f"aggregate_county_to_cd_manski count mode requires non-negative {metric_col}."
+            )
+        y_lo = np.where(is_split, 0.0, y)
+        y_hi = y
+        y_weighted = w * y
+        if "_ext_w" in joined.columns:
+            part_weight = w * joined["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
+        elif weight_col is not None and weight_col in joined.columns:
+            part_weight = (
+                pd.to_numeric(joined[weight_col], errors="coerce")
+                .fillna(0.0)
+                .to_numpy(dtype="float64")
+            )
+        elif "arealand_part" in joined.columns:
+            part_weight = (
+                pd.to_numeric(joined["arealand_part"], errors="coerce")
+                .fillna(0.0)
+                .to_numpy(dtype="float64")
+            )
+        else:
+            part_weight = w
+        d_part = np.full(len(joined), np.nan, dtype="float64")
+
+    work = pd.DataFrame(
+        {
+            "cd_geoid": joined["_cd_key"].to_numpy(),
+            "n_counties_total": np.ones(len(joined), dtype="int64"),
+            "n_unsplit_counties": (~is_split).astype("int64"),
+            "n_split_counties": is_split.astype("int64"),
+            "exact_w": np.where(~is_split, part_weight, 0.0),
+            "total_w": part_weight,
+            "y_lo": y_lo,
+            "y_hi": y_hi,
+            "y_est": y_weighted,
+            "d_part": np.where(np.isfinite(d_part), d_part, 0.0),
+        }
+    )
+    grouped = work.groupby("cd_geoid", as_index=False, sort=True).sum(numeric_only=True)
+
+    tot_w = grouped["total_w"].to_numpy(dtype="float64")
+    ex_w = grouped["exact_w"].to_numpy(dtype="float64")
+    exact_share = np.where(tot_w > 0.0, ex_w / np.maximum(tot_w, 1e-12), 0.0)
+    exact_share = np.clip(exact_share, 0.0, 1.0)
+
+    if eff_mode in {"rate_from_counts", "bounded_rate"}:
+        denom_sum = grouped["d_part"].to_numpy(dtype="float64")
+        lo_out = np.where(
+            denom_sum > 0.0,
+            grouped["y_lo"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
+            np.nan,
+        )
+        est_out = np.where(
+            denom_sum > 0.0,
+            grouped["y_est"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
+            np.nan,
+        )
+        hi_out = np.where(
+            denom_sum > 0.0,
+            grouped["y_hi"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
+            np.nan,
+        )
+        denom_out = (
+            denom_sum
+            if eff_mode == "rate_from_counts"
+            else np.full(len(grouped), np.nan, dtype="float64")
+        )
+    else:
+        lo_out = grouped["y_lo"].to_numpy(dtype="float64")
+        est_out = grouped["y_est"].to_numpy(dtype="float64")
+        hi_out = grouped["y_hi"].to_numpy(dtype="float64")
+        denom_out = np.full(len(grouped), np.nan, dtype="float64")
+
+    has_split = grouped["n_split_counties"].to_numpy(dtype="int64") > 0
+    requires_manski = exact_share < float(exact_share_threshold)
+    point_safe = np.where(~has_split, est_out, np.nan)
+
+    out = pd.DataFrame(
+        {
+            "cd_geoid": grouped["cd_geoid"],
+            "State_Abbr": normalize_state_abbr(
+                grouped["cd_geoid"].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+            ),
+            "metric_name": np.full(len(grouped), metric_col, dtype=object),
+            "aggregation_mode": np.full(len(grouped), eff_mode, dtype=object),
+            "n_counties_total": grouped["n_counties_total"],
+            "n_unsplit_counties": grouped["n_unsplit_counties"],
+            "n_split_counties": grouped["n_split_counties"],
+            "exact_share": exact_share,
+            "has_split_counties": has_split,
+            "requires_manski_bounds": requires_manski,
+            "cd_metric_lower": lo_out,
+            "cd_metric_weighted_est": est_out,
+            "cd_metric_upper": hi_out,
+            "manski_bound_width": hi_out - lo_out,
+            "cd_denom_weighted_est": denom_out,
+            "cd_metric_point_safe": point_safe,
+        }
+    )
+    out = out.sort_values("cd_geoid", kind="mergesort").reset_index(drop=True)
+    return apply_arrow_schema(out, MANSKI_AGG_SCHEMA)
+
+
+def download_rel2020_files(
+    data_dir: Path | None = None,
+    *,
+    urls: Mapping[str, str] | None = None,
+    ct_only_cousub: bool = False,
+    offline: bool = False,
+    client: httpx.Client | None = None,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 120.0,
+) -> tuple[dict[str, Path], dict[str, str], dict[str, str]]:
+    """Download zero-key Census rel2020 relationship text files with Tier A content guard."""
+    cpaths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
+    active_urls = dict(REL2020_URLS if urls is None else urls)
+    if urls is None and ct_only_cousub:
+        active_urls["cd119_cousub"] = CD119_COUSUB_CT_URL
+
+    downloaded: dict[str, Path] = {}
+    hashes: dict[str, str] = {}
+    for key, url in sorted(active_urls.items()):
+        fname = Path(url.split("?", 1)[0]).name or f"{key}.txt"
+        dest = cpaths.raw_dir / fname
+        path, sha = fetch_with_content_guard(
+            url,
+            dest,
+            tier=CONNECTOR_TIER,
+            expected_kind="text",
+            client=client,
+            transport=transport,
+            timeout=timeout,
+            offline=offline,
+            label=f"Census rel2020 ({key})",
+        )
+        downloaded[key] = path
+        hashes[key] = sha
+    return downloaded, hashes, active_urls
+
+
+def run_cd_sld_manski(
+    data_dir: Path | None = None,
+    *,
+    urls: Mapping[str, str] | None = None,
+    ct_only_cousub: bool = False,
+    ct_crosswalk_path: Path | None = None,
+    out_dir: Path | None = None,
+    offline: bool = False,
+    client: httpx.Client | None = None,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 120.0,
+) -> dict[str, Path]:
+    """Download, parse, bridge CT towns, and write all Census rel2020 CD crosswalk Parquets."""
+    cpaths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
+    target_dir = Path(out_dir) if out_dir is not None else cpaths.external_dir
+
+    raw_files, raw_hashes, active_urls = download_rel2020_files(
+        cpaths.data_dir,
+        urls=urls,
+        ct_only_cousub=ct_only_cousub,
+        offline=offline,
+        client=client,
+        transport=transport,
+        timeout=timeout,
+    )
+
+    outputs: dict[str, Path] = {}
+    cd119_2020_df: pd.DataFrame | None = None
+    ct_bridge_df: pd.DataFrame | None = None
+
+    if "cd119_county" in raw_files:
+        cd119_2020_df = parse_cd_county_rel(raw_files["cd119_county"], congress=119)
+        pq_path, rec_path = write_parquet_with_receipt(
+            cd119_2020_df,
+            target_dir / "rel2020_cd119_county_2020.parquet",
+            source_urls=[active_urls["cd119_county"]],
+            entity_grain=ENTITY_GRAIN,
+            tier=CONNECTOR_TIER,
+            raw_sha256=raw_hashes["cd119_county"],
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "congress": 119,
+                "cd_count": int(cd119_2020_df["cd_geoid"].nunique()),
+                "split_county_count": int(
+                    cd119_2020_df.loc[
+                        cd119_2020_df["is_split_county"], "county_fips_2020"
+                    ].nunique()
+                ),
+            },
+        )
+        outputs["cd119_county_2020_parquet"] = pq_path
+        outputs["cd119_county_2020_receipt"] = rec_path
+        logger.success(f"CD119-County (2020) written: {pq_path} ({len(cd119_2020_df):,} rows)")
+
+    if "cd118_county" in raw_files:
+        cd118_2020_df = parse_cd_county_rel(raw_files["cd118_county"], congress=118)
+        pq_path, rec_path = write_parquet_with_receipt(
+            cd118_2020_df,
+            target_dir / "rel2020_cd118_county_2020.parquet",
+            source_urls=[active_urls["cd118_county"]],
+            entity_grain=ENTITY_GRAIN,
+            tier=CONNECTOR_TIER,
+            raw_sha256=raw_hashes["cd118_county"],
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "congress": 118,
+                "cd_count": int(cd118_2020_df["cd_geoid"].nunique()),
+            },
+        )
+        outputs["cd118_county_2020_parquet"] = pq_path
+        outputs["cd118_county_2020_receipt"] = rec_path
+        logger.success(f"CD118-County (2020) written: {pq_path} ({len(cd118_2020_df):,} rows)")
+
+    if "cd119_aiannh" in raw_files:
+        aiannh_df = parse_cd119_aiannh_rel(raw_files["cd119_aiannh"])
+        pq_path, rec_path = write_parquet_with_receipt(
+            aiannh_df,
+            target_dir / "rel2020_cd119_aiannh.parquet",
+            source_urls=[active_urls["cd119_aiannh"]],
+            entity_grain=ENTITY_GRAIN,
+            tier=CONNECTOR_TIER,
+            raw_sha256=raw_hashes["cd119_aiannh"],
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "congress": 119,
+                "aiannh_count": int(aiannh_df["aiannh_geoid"].nunique()),
+            },
+        )
+        outputs["cd119_aiannh_parquet"] = pq_path
+        outputs["cd119_aiannh_receipt"] = rec_path
+        logger.success(f"CD119-AIANNH written: {pq_path} ({len(aiannh_df):,} rows)")
+
+    if "cd119_cousub" in raw_files:
+        ct_bridge_df = build_ct_cd119_town_bridge(
+            raw_files["cd119_cousub"],
+            ct_crosswalk_path=ct_crosswalk_path,
+        )
+        pq_path, rec_path = write_parquet_with_receipt(
+            ct_bridge_df,
+            target_dir / "rel2020_cd119_ct_town_bridge.parquet",
+            source_urls=[active_urls["cd119_cousub"]],
+            entity_grain=ENTITY_GRAIN,
+            tier=CONNECTOR_TIER,
+            raw_sha256=raw_hashes["cd119_cousub"],
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "ct_town_count": int(ct_bridge_df["ct_town_fips"].nunique()),
+                "planning_region_count": int(ct_bridge_df["county_fips_2022"].nunique()),
+            },
+        )
+        outputs["cd119_ct_town_bridge_parquet"] = pq_path
+        outputs["cd119_ct_town_bridge_receipt"] = rec_path
+        logger.success(f"CT CD119 town bridge written: {pq_path} ({len(ct_bridge_df):,} rows)")
+
+    if cd119_2020_df is not None and ct_bridge_df is not None:
+        cd119_2022_df = build_cd119_county_2022(cd119_2020_df, ct_bridge_df)
+        pq_path, rec_path = write_parquet_with_receipt(
+            cd119_2022_df,
+            target_dir / "rel2020_cd119_county_2022.parquet",
+            source_urls=[active_urls["cd119_county"], active_urls["cd119_cousub"]],
+            entity_grain=ENTITY_GRAIN,
+            tier=CONNECTOR_TIER,
+            raw_sha256={
+                "cd119_county": raw_hashes["cd119_county"],
+                "cd119_cousub": raw_hashes["cd119_cousub"],
+            },
+            extra_meta={
+                "connector": CONNECTOR_NAME,
+                "congress": 119,
+                "ct_planning_regions_bridged": int(
+                    cd119_2022_df.loc[
+                        cd119_2022_df["via_ct_town_bridge"], "county_fips_2022"
+                    ].nunique()
+                ),
+            },
+        )
+        outputs["cd119_county_2022_parquet"] = pq_path
+        outputs["cd119_county_2022_receipt"] = rec_path
+        logger.success(f"CD119-County (2022+) written: {pq_path} ({len(cd119_2022_df):,} rows)")
+
+    return outputs
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(
+        description="Download & build Census rel2020 CD118/CD119 crosswalks + CT town bridge."
+    )
+    parser.add_argument("--data-dir", type=Path, default=None, help="Root EAVS data directory.")
+    parser.add_argument(
+        "--out-dir", type=Path, default=None, help="Optional direct output directory override."
+    )
+    parser.add_argument(
+        "--ct-only-cousub",
+        action="store_true",
+        help="Fetch CT-only tab20_cd11920_cousub20_st09.txt instead of full national cousub file.",
+    )
+    parser.add_argument("--offline", action="store_true", help="Read only cached raw files.")
+    args = parser.parse_args(argv)
+    out = run_cd_sld_manski(
+        args.data_dir,
+        ct_only_cousub=args.ct_only_cousub,
+        out_dir=args.out_dir,
+        offline=args.offline,
+    )
+    print(json.dumps({k: str(v) for k, v in out.items()}, indent=2))
+
+
+__all__ = [
+    "CD118_COUNTY_URL",
+    "CD119_AIANNH_SCHEMA",
+    "CD119_AIANNH_URL",
+    "CD119_COUNTY_URL",
+    "CD119_COUSUB_CT_URL",
+    "CD119_COUSUB_URL",
+    "CD_COUNTY_2020_SCHEMA",
+    "CD_COUNTY_2022_SCHEMA",
+    "CENSUS_REL2020_BASE_URL",
+    "CONNECTOR_NAME",
+    "CONNECTOR_SUBDIR",
+    "CONNECTOR_TIER",
+    "CT_CD119_TOWN_BRIDGE_SCHEMA",
+    "CT_PLANNING_REGION_NAMES",
+    "DATASET_SPECS",
+    "DEFAULT_EXACT_SHARE_THRESHOLD",
+    "ENTITY_GRAIN",
+    "MANSKI_AGG_SCHEMA",
+    "REL2020_URLS",
+    "aggregate_county_to_cd_manski",
+    "build_cd119_county_2022",
+    "build_ct_cd119_town_bridge",
+    "download_rel2020_files",
+    "parse_cd119_aiannh_rel",
+    "parse_cd_county_rel",
+    "run_cd_sld_manski",
+]
+
+
+if __name__ == "__main__":
+    main()

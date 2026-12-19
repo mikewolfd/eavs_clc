@@ -1301,3 +1301,81 @@ def test_stream_kuriwaki_dataverse_guards_split_ticket_shred_and_odcs(tmp_path: 
     rec_file.write_text(json.dumps(tampered), encoding="utf-8")
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         stream_kuriwaki.stream_kuriwaki_cvr(data_dir=tmp_path, offline=True)
+
+
+def test_stream_ga_b10_star_overvote_elections_day_and_bilingual_normalization(
+    tmp_path: Path,
+) -> None:
+    """B10 hardening: '*' overvote marker, Elections Day typo, whitespace, Gwinnett bilingual."""
+    assert stream_ga.normalize_ga_ballot_type("Elections Day") == "Election Day"
+    assert (
+        stream_ga.normalize_ga_contest_name(
+            "President of the US/Presidente de los Estados Unidos (Vote For=1)"
+        )
+        == "President of the US (Vote For=1)"
+    )
+    assert (
+        stream_ga.normalize_ga_contest_name(
+            "Clerk of Superior Court/ "
+            "Para\xa0Secretario\xa0del\xa0Tribunal\xa0Superior (Vote For=1)"
+        )
+        == "Clerk of Superior Court (Vote For=1)"
+    )
+    assert (
+        stream_ga.normalize_ga_contest_name("Board of Commissioners  (Vote For=1)")
+        == "Board of Commissioners (Vote For=1)"
+    )
+    # Non-bilingual English slash titles must remain intact!
+    assert (
+        stream_ga.normalize_ga_contest_name("Probate/Magistrate Judge (Vote For=1)")
+        == "Probate/Magistrate Judge (Vote For=1)"
+    )
+    # Multi-slash bilingual titles cut at the Spanish segment while preserving English slashes!
+    assert (
+        stream_ga.normalize_ga_contest_name(
+            "Probate/Magistrate Judge/ Para Juez del Tribunal (Vote For=1)"
+        )
+        == "Probate/Magistrate Judge (Vote For=1)"
+    )
+    assert (
+        stream_ga.normalize_ga_contest_name(
+            "Probate/Magistrate Judge / Para Juez/Magistrado del Tribunal (Vote For=1)"
+        )
+        == "Probate/Magistrate Judge (Vote For=1)"
+    )
+
+    csv_buf = io.StringIO()
+    w = csv.writer(csv_buf)
+    w.writerow(["Dominion Democracy Suite 5.5", "", "", ""])
+    w.writerow(
+        [
+            "",
+            "",
+            "President of the US/Presidente de los Estados Unidos  (Vote For=1)",
+            "President of the US/Presidente de los Estados Unidos  (Vote For=1)",
+        ]
+    )
+    w.writerow(["", "", "Candidate A", "Candidate B"])
+    w.writerow(["PrecinctPortion", "CountingGroup", "1", "2"])
+    # Ballot 1: valid mark
+    w.writerow(["P01", "Elections Day", "1", "0"])
+    # Ballot 2: '*' overvote marker in Dominion build
+    w.writerow(["P01", "Elections Day", "*", "0"])
+    # Ballot 3: undervote / zeroed tabulated overvote
+    w.writerow(["P01", "Elections Day", "0", "0"])
+
+    zpath = tmp_path / "Gwinnett_2024_CVR.zip"
+    zpath.write_bytes(_make_zip_bytes({"Gwinnett.csv": csv_buf.getvalue().encode("utf-8")}))
+    df, stats = stream_ga.parse_ga_cvr_zip(
+        zpath, year=2024, county_lookup={("GA", "GWINNETT"): "13135"}
+    )
+    assert stats["rows_scanned"] == 3
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert row["ballot_type"] == "Election Day"
+    assert row["contest_name"] == "President of the US (Vote For=1)"
+    assert int(row["ballots_cast"]) == 3
+    assert int(row["valid_ballots"]) == 1
+    assert int(row["overvotes"]) == 1
+    assert int(row["undervotes"]) == 1
+    assert int(row["residual_votes"]) == 2

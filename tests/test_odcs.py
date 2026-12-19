@@ -1,0 +1,353 @@
+"""Unit tests for SpicyGov DDK concept alignment, external_ddk_links.json, and Arrow parity."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from companions.benchmarks import turnout_fec
+from companions.crosswalks import cd_sld_manski
+from companions.federal import fedreg
+from companions.governance import voteview
+from companions.litigation import courtlistener
+from companions.mart import (
+    MART_1_SCHEMA,
+    MART_2_SCHEMA,
+    MART_3_SCHEMA,
+    MART_4_SCHEMA,
+    MART_5_SCHEMA,
+    MART_6_SCHEMA,
+    MART_7_SCHEMA,
+    MART_8_SCHEMA,
+)
+from companions.odcs import (
+    CONCEPT_REGISTRY,
+    DDK_ARROW_EXACT_PROFILE,
+    ODCS_API_VERSION,
+    DatasetSpec,
+    assert_catalog_odcs_parity,
+    assert_odcs_arrow_parity,
+    build_external_ddk_links,
+    build_odcs_contract,
+    build_odcs_contract_from_parquet,
+    emit_catalog_odcs_contracts,
+    emit_external_ddk_links,
+    infer_default_concept_tags,
+)
+from eavs.io import write_parquet_atomic
+
+
+def test_spicygov_ddk_concept_alignment_and_inference() -> None:
+    """Shared SpicyGov/DDK cross-catalog join columns infer exact canonical concept URNs."""
+    columns = [
+        "congress_bill_id",
+        "bioguide_id",
+        "fec_candidate_id",
+        "fec_committee_id",
+        "courtlistener_court_id",
+        "ocd_division_id",
+        "cd120_geoid",
+        "weight_basis",
+    ]
+    inferred = infer_default_concept_tags(columns)
+    assert inferred == {
+        "congress_bill_id": "bill-id",
+        "bioguide_id": "bioguide-id",
+        "fec_candidate_id": "fec-candidate-id",
+        "fec_committee_id": "fec-committee-id",
+        "courtlistener_court_id": "courtlistener-court-id",
+        "ocd_division_id": "ocd-division-id",
+        "cd120_geoid": "cd-120",
+        "weight_basis": "weight-basis",
+    }
+
+    expected_urns = {
+        "bill-id": "urn:ddk:legislative:concept:bill-id",
+        "bioguide-id": "urn:ddk:legislative:concept:bioguide-id",
+        "fec-candidate-id": "urn:ddk:fec:concept:candidate-id",
+        "fec-committee-id": "urn:ddk:fec:concept:committee-id",
+        "courtlistener-court-id": "urn:ddk:judicial:concept:courtlistener-court-id",
+        "ocd-division-id": "urn:ddk:civic:concept:ocd-division-id",
+        "cd-120": "urn:ddk:eavs:concept:cd-120",
+        "weight-basis": "urn:ddk:eavs:concept:weight-basis",
+    }
+    for key, urn in expected_urns.items():
+        assert key in CONCEPT_REGISTRY
+        assert CONCEPT_REGISTRY[key].urn == urn
+    assert CONCEPT_REGISTRY["weight-basis"].kind == "attribute"
+    assert CONCEPT_REGISTRY["fec-committee-id"].kind == "identifier"
+    assert CONCEPT_REGISTRY["cd-120"].kind == "identifier"
+    assert CONCEPT_REGISTRY["ocd-division-id"].kind == "identifier"
+
+    # BLOCKER-1: All 4 new ConceptDefs pin canonical string/Utf8 types and declarative patterns.
+    for key in ("cd-120", "ocd-division-id", "fec-committee-id", "weight-basis"):
+        cdef = CONCEPT_REGISTRY[key]
+        assert cdef.logical_type == "string"
+        assert cdef.physical_type == "Utf8"
+    assert CONCEPT_REGISTRY["cd-120"].pattern == r"^\d{2}(\d{2}|ZZ)$"
+    assert CONCEPT_REGISTRY["fec-committee-id"].pattern == r"^C[0-9]{8}$"
+    assert CONCEPT_REGISTRY["ocd-division-id"].pattern is not None
+
+
+def test_odcs_arrow_parity_with_new_cross_catalog_concepts(tmp_path: Path) -> None:
+    """ODCS contracts carrying all aligned cross-catalog columns pass exact Arrow parity."""
+    schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=False),
+            pa.field("State_Abbr", pa.string(), nullable=False),
+            pa.field("congress_bill_id", pa.string(), nullable=True),
+            pa.field("bioguide_id", pa.string(), nullable=True),
+            pa.field("fec_candidate_id", pa.string(), nullable=True),
+            pa.field("fec_committee_id", pa.string(), nullable=True),
+            pa.field("courtlistener_court_id", pa.string(), nullable=True),
+            pa.field("ocd_division_id", pa.string(), nullable=True),
+            pa.field("cd120_geoid", pa.string(), nullable=True),
+            pa.field("weight_basis", pa.string(), nullable=True),
+        ]
+    )
+    spec = DatasetSpec(
+        dataset_id="federated_civic_spine",
+        table_name="federated_civic_spine",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+    )
+    contract = build_odcs_contract(schema, spec)
+    assert_odcs_arrow_parity(schema, contract)
+
+    props = {p["name"]: p for p in contract["schema"][0]["properties"]}
+
+    def _concept_urn(col: str) -> str:
+        for cp in props[col]["customProperties"]:
+            if cp["vendor"] == "ddk" and cp["property"] == "concept":
+                return str(cp["value"])
+        raise AssertionError(f"Missing ddk concept on {col}")
+
+    assert _concept_urn("fec_committee_id") == "urn:ddk:fec:concept:committee-id"
+    assert (
+        _concept_urn("courtlistener_court_id") == "urn:ddk:judicial:concept:courtlistener-court-id"
+    )
+    assert _concept_urn("ocd_division_id") == "urn:ddk:civic:concept:ocd-division-id"
+    assert _concept_urn("cd120_geoid") == "urn:ddk:eavs:concept:cd-120"
+    assert _concept_urn("weight_basis") == "urn:ddk:eavs:concept:weight-basis"
+
+    pq_path = tmp_path / "federated_civic_spine.parquet"
+    empty_tbl = pa.Table.from_arrays([pa.array([], type=f.type) for f in schema], schema=schema)
+    pq.write_table(empty_tbl, pq_path)
+    pq_contract = build_odcs_contract_from_parquet(pq_path, spec)
+    assert_odcs_arrow_parity(pq_path, pq_contract)
+
+
+def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> None:
+    """external_ddk_links.json emits standalone and alongside manifest.json with zero host paths."""
+    direct_path = emit_external_ddk_links(tmp_path / "external_ddk_links.json")
+    assert direct_path.is_file()
+    if os.name == "posix":
+        assert (os.stat(direct_path).st_mode & 0o444) == 0o444
+
+    raw_text = direct_path.read_text(encoding="utf-8")
+    assert Path.home().as_posix() not in raw_text
+    assert "\u2014" not in raw_text
+    assert "\u2013" not in raw_text
+
+    payload = json.loads(raw_text)
+    assert payload == build_external_ddk_links()
+    assert payload["apiVersion"] == ODCS_API_VERSION
+    assert payload["mappingProfile"] == DDK_ARROW_EXACT_PROFILE
+    assert "09110-09190" in payload["bitemporal_guardrail"]
+
+    by_id = {c["catalog_id"]: c for c in payload["external_catalogs"]}
+    assert set(by_id.keys()) == {
+        "spicygov_fec",
+        "spicygov_courtlistener",
+        "spicygov_govinfo_congressional_tech",
+        "civictechdc_voter_snapshots",
+    }
+    assert by_id["spicygov_fec"]["table_count"] == 65
+    assert by_id["spicygov_courtlistener"]["table_count"] == 28
+    assert by_id["civictechdc_voter_snapshots"]["pii_boundary"] == (
+        "aggregate_only_no_individual_voter_pii"
+    )
+
+    # MAJOR-4: Every verified_anchor_join_key MUST exist in the real Arrow schema of every
+    # declared anchor table, and every companion_detail_join_key MUST exist on its companion table.
+    anchor_schemas: dict[str, set[str]] = {
+        "eavs_geo_bridge": {
+            "eavs_row_id",
+            "Year",
+            "State_Abbr",
+            "FIPSCode",
+            "county_fips_2020",
+            "county_fips_2022",
+            "canonical_geo_id",
+        },
+        "mart_1_turnout_residual_votes": set(MART_1_SCHEMA.names),
+        "mart_2_mail_rejection_lost_votes": set(MART_2_SCHEMA.names),
+        "mart_3_list_maintenance_policy": set(MART_3_SCHEMA.names),
+        "mart_4_polling_access_voter_exp": set(MART_4_SCHEMA.names),
+        "mart_5_tech_audits_certification": set(MART_5_SCHEMA.names),
+        "mart_6_governance_finance_shocks": set(MART_6_SCHEMA.names),
+        "mart_7_equity_disability_tribal_litigation": set(MART_7_SCHEMA.names),
+        "mart_8_cd_rollups_cvr_forensics": set(MART_8_SCHEMA.names),
+    }
+    companion_schemas: dict[str, set[str]] = {
+        "fec_congress_2022_candidates": set(turnout_fec.FEC_CONGRESS_2022_CANDIDATES_SCHEMA.names),
+        "courtlistener_opinions": {name for name, _ in courtlistener._OPINION_SCHEMA},
+        "courtlistener_court_state_year": {
+            name for name, _ in courtlistener._COURT_STATE_YEAR_SCHEMA
+        },
+        "voteview_members": set(voteview.MEMBERS_SCHEMA.names),
+        "fedreg_documents": {name for name, _ in fedreg._FEDREG_SCHEMA},
+        "rel2020_cd119_ct_town_bridge": set(cd_sld_manski.CT_CD119_TOWN_BRIDGE_SCHEMA.names),
+    }
+
+    for cat in payload["external_catalogs"]:
+        assert "verified_anchor_join_keys" in cat
+        assert "companion_detail_join_keys" in cat
+        assert "join_keys" not in cat
+        for jk in cat["verified_anchor_join_keys"]:
+            cdef = CONCEPT_REGISTRY[jk["concept_key"]]
+            assert jk["concept_urn"] == cdef.urn
+            assert jk["concept_kind"] == cdef.kind
+            target_tables = jk.get("anchor_tables", cat["eavs_anchor_tables"])
+            local_cols = (
+                [jk["local_column"]]
+                if isinstance(jk["local_column"], str)
+                else list(jk["local_column"])
+            )
+            assert "ocd_division_id" not in local_cols
+            assert "cd120_geoid" not in local_cols
+            for tbl in target_tables:
+                assert tbl in anchor_schemas
+                for col in local_cols:
+                    assert col in anchor_schemas[tbl], (
+                        f"Anchor join column {col!r} missing from {tbl!r}"
+                    )
+        for cjk in cat["companion_detail_join_keys"]:
+            cdef = CONCEPT_REGISTRY[cjk["concept_key"]]
+            assert cjk["concept_urn"] == cdef.urn
+            assert cjk["concept_kind"] == cdef.kind
+            ctbl = cjk["companion_table"]
+            assert ctbl in companion_schemas
+            assert cjk["local_column"] in companion_schemas[ctbl], (
+                f"Companion join column {cjk['local_column']!r} missing from {ctbl!r}"
+            )
+
+    # Verify emit_catalog_odcs_contracts emits external_ddk_links.json beside manifest.json.
+    data_dir = tmp_path / "data"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "cd120_geoid": pd.Series(["5108"], dtype="string"),
+                "weight_basis": pd.Series(["pop_2020_geocorr"], dtype="string"),
+            }
+        ),
+        data_dir / "cleaned" / "sample_cd120.parquet",
+    )
+    odcs_out = tmp_path / "odcs_out"
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out)
+    assert (odcs_out / "external_ddk_links.json").is_file()
+    assert res["external_ddk_links_path"] == (odcs_out / "external_ddk_links.json").resolve()
+    assert res["manifest"]["external_ddk_links_rel_path"] == "external_ddk_links.json"
+    assert len(res["manifest"]["external_ddk_links_sha256"]) == 64
+    assert assert_catalog_odcs_parity(data_dir, odcs_dir=odcs_out)["ok"] is True
+
+
+def test_python_m_companions_odcs_preserves_registered_dataset_specs(tmp_path: Path) -> None:
+    """BLOCKER-2: Running ``python -m companions.odcs`` matches companions.odcs.DatasetSpec."""
+    data_dir = tmp_path / "data"
+    mart8_path = (
+        data_dir
+        / "enriched"
+        / "companions_local"
+        / "marts"
+        / "mart_8_cd_rollups_cvr_forensics.parquet"
+    )
+    mart8_path.parent.mkdir(parents=True, exist_ok=True)
+    empty_tbl = pa.Table.from_arrays(
+        [pa.array([], type=f.type) for f in MART_8_SCHEMA], schema=MART_8_SCHEMA
+    )
+    pq.write_table(empty_tbl, mart8_path)
+
+    out_dir = tmp_path / "odcs_cli_out"
+    repo_root = Path(__file__).resolve().parents[1]
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.odcs",
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(out_dir),
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"python -m companions.odcs failed:\n{proc.stdout}\n{proc.stderr}"
+
+    cpath = (
+        out_dir
+        / "enriched"
+        / "companions_local"
+        / "marts"
+        / "mart_8_cd_rollups_cvr_forensics.odcs.json"
+    )
+    assert cpath.is_file()
+    contract = json.loads(cpath.read_text(encoding="utf-8"))
+    assert contract["id"] == "urn:eavs-clc:odcs:mart_8_cd_rollups_cvr_forensics"
+    assert "limitations" in contract["description"]
+    assert "Manski" in contract["description"]["limitations"]
+    cprops = {(cp["vendor"], cp["property"]): cp["value"] for cp in contract["customProperties"]}
+    assert ("eavs", "caveats") in cprops
+    assert len(cprops[("eavs", "caveats")]) >= 4
+
+    schema_obj = contract["schema"][0]
+    assert "relationships" in schema_obj and len(schema_obj["relationships"]) >= 1
+    props = {p["name"]: p for p in schema_obj["properties"]}
+    pk_cols = sorted(name for name, p in props.items() if p.get("primaryKey") is True)
+    assert pk_cols == ["Year", "cd_geoid", "congress", "metric_name"]
+
+    rv_concepts = [
+        cp["value"]
+        for cp in props["cvr_residual_vote_rate"].get("customProperties", [])
+        if cp["vendor"] == "ddk" and cp["property"] == "concept"
+    ]
+    assert rv_concepts == ["urn:ddk:eavs:concept:residual-vote-rate"]
+
+    wb_concepts = [
+        cp["value"]
+        for cp in props["weight_basis"].get("customProperties", [])
+        if cp["vendor"] == "ddk" and cp["property"] == "concept"
+    ]
+    assert wb_concepts == ["urn:ddk:eavs:concept:weight-basis"]
+
+    verify_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.odcs",
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(out_dir),
+            "--verify-only",
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert verify_proc.returncode == 0, f"--verify-only failed:\n{verify_proc.stderr}"

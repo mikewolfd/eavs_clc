@@ -81,6 +81,15 @@ CANONICAL_GA_BALLOT_TYPES: tuple[str, ...] = (
 
 _ZIP_MAGIC: bytes = b"PK\x03\x04"
 _VOTE_FOR_RE = re.compile(r"\(\s*Vote\s+For\s*=\s*(\d+)\s*\)", re.IGNORECASE)
+_VOTE_FOR_TRAILING_RE = re.compile(r"\s*\(\s*Vote\s+For\s*=\s*(\d+)\s*\)\s*$", re.IGNORECASE)
+_SPANISH_BILINGUAL_RE = re.compile(
+    r"[áéíóúñüÁÉÍÓÚÑÜ]|"
+    r"\b(?:para|presidente|gobernador|vicegobernador|fiscal|secretario|comisionado|"
+    r"condado|distrito|estado|estados|enmienda|referendo|alguacil|suelo|senador|senado|"
+    r"superintendente|representantes|tribunal|procurador|impuestos|propuestas?|escuelas|"
+    r"ee\.?\s*uu\.?)\b",
+    re.IGNORECASE,
+)
 _COUNTY_FROM_PATH_RE = re.compile(
     r"([A-Za-z][A-Za-z\s._'-]{1,40}?)(?:[\s_-]+(?:county|cvr|export|general|primary|20\d{2}))",
     re.IGNORECASE,
@@ -148,7 +157,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "bypasses WAF/CF challenges and expects browser-harvested local county ZIPs or "
             "explicitly permitted direct streams.",
             "Dominion CountingGroup labels are normalized onto Georgia's 4 canonical ballot "
-            "types (Election Day, Absentee by Mail, Advance Voting, Provisional).",
+            "types (Election Day, Absentee by Mail, Advance Voting, Provisional), including "
+            "fixing plural 'Elections Day' typos.",
+            "Dominion Democracy Suite 4-row 0/1 tabulated CSVs zero all candidate columns on "
+            "overvoted contests unless an explicit Overvote column or '*' marker is present. "
+            "Consequently residual_votes (ballots_cast - valid_ballots) is exact, while "
+            "undervotes vs. overvotes decomposition is not separable without raw CvrExport.json.",
+            "Contest names collapse repeated whitespace and strip trailing VRA Section 203 "
+            "Spanish bilingual translations (e.g. Gwinnett County) onto canonical English titles.",
         ),
         description=(
             "Georgia per-county Dominion CSV Cast Vote Record county x precinct x contest x "
@@ -175,6 +191,35 @@ def _unquote_cell(raw: str) -> str:
     return val
 
 
+def normalize_ga_contest_name(raw: str | None) -> str:
+    """Collapse repeated whitespace and canonicalize bilingual English/Spanish GA contest names."""
+    text = _unquote_cell(str(raw or "")).replace("\xa0", " ")
+    text = re.sub(r"\s+", " ", text).strip()
+    if not text:
+        return ""
+    vf_suffix = ""
+    m_vf = _VOTE_FOR_TRAILING_RE.search(text)
+    if m_vf:
+        vf_suffix = f" (Vote For={int(m_vf.group(1))})"
+        body = text[: m_vf.start()].strip()
+    else:
+        body = text
+    if "/" in body:
+        segments = body.split("/")
+        for idx in range(1, len(segments)):
+            left_part = "/".join(segments[:idx]).strip()
+            right_seg = segments[idx].strip()
+            if (
+                left_part
+                and not _SPANISH_BILINGUAL_RE.search(left_part)
+                and _SPANISH_BILINGUAL_RE.search(right_seg)
+            ):
+                body = left_part
+                break
+    body = re.sub(r"\s+", " ", body).strip()
+    return f"{body}{vf_suffix}"
+
+
 def normalize_ga_ballot_type(raw: str | None) -> str:
     """Normalize Dominion CountingGroup text to Georgia's 4 canonical ballot_type labels."""
     text = _unquote_cell(str(raw or ""))
@@ -187,7 +232,12 @@ def normalize_ga_ballot_type(raw: str | None) -> str:
         return "Absentee by Mail"
     if "advance" in low or "early" in low or low in {"aip", "ev"}:
         return "Advance Voting"
-    if "election day" in low or "eday" in low or low in {"ed", "in-person", "precinct"}:
+    if (
+        "election day" in low
+        or "elections day" in low
+        or "eday" in low
+        or low in {"ed", "in-person", "precinct"}
+    ):
         return "Election Day"
     return text
 
@@ -249,7 +299,7 @@ def _parse_dominion_4row_header(
 
     grouped: dict[str, list[tuple[int, str]]] = {}
     for col_idx in range(len(row1)):
-        contest_raw = _unquote_cell(row1[col_idx])
+        contest_raw = normalize_ga_contest_name(row1[col_idx])
         if not contest_raw:
             continue
         cand_raw = _unquote_cell(row2[col_idx]) if col_idx < len(row2) else ""
@@ -377,7 +427,7 @@ def _accumulate_dominion_csv_stream(
                     marks += 1
                     continue
                 low = _unquote_cell(cell).lower()
-                if low == "overvote":
+                if low in {"overvote", "*"}:
                     explicit_over = True
                 elif low == "undervote":
                     explicit_under = True
@@ -778,6 +828,7 @@ __all__ = [
     "GA_CVR_SCHEMA",
     "infer_ga_county_name",
     "normalize_ga_ballot_type",
+    "normalize_ga_contest_name",
     "parse_ga_cvr_zip",
     "stream_ga_cvr",
 ]

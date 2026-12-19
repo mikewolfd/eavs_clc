@@ -72,6 +72,23 @@ REL2020_URLS: dict[str, str] = {
 
 DEFAULT_EXACT_SHARE_THRESHOLD: float = 0.50
 
+WEIGHT_BASIS_BLOCK_VAP_2020: str = "block_vap_2020"
+WEIGHT_BASIS_POP_2020_GEOCORR: str = "pop_2020_geocorr"
+WEIGHT_BASIS_AREALAND_2020_FALLBACK: str = "arealand_2020_fallback"
+WEIGHT_BASIS_STATEWIDE_AT_LARGE: str = "statewide_at_large"
+
+_SHARE_COL_PRIORITY: tuple[tuple[str, str, str], ...] = (
+    ("county_vap_share_in_cd", "vap20", WEIGHT_BASIS_BLOCK_VAP_2020),
+    ("afact_county_to_cd", "pop20", WEIGHT_BASIS_POP_2020_GEOCORR),
+    ("county_land_share_in_cd", "arealand_part", WEIGHT_BASIS_AREALAND_2020_FALLBACK),
+)
+_SHARE_COL_TO_BASIS: dict[str, str] = {
+    share_col: basis for share_col, _part_col, basis in _SHARE_COL_PRIORITY
+}
+_SHARE_COL_TO_PART_WEIGHT: dict[str, str] = {
+    share_col: part_col for share_col, part_col, _basis in _SHARE_COL_PRIORITY
+}
+
 CD_COUNTY_2020_SCHEMA: pa.Schema = pa.schema(
     [
         ("congress", pa.int64()),
@@ -161,6 +178,7 @@ MANSKI_AGG_SCHEMA: pa.Schema = pa.schema(
         ("State_Abbr", pa.string()),
         ("metric_name", pa.string()),
         ("aggregation_mode", pa.string()),
+        ("weight_basis", pa.string()),
         ("n_counties_total", pa.int64()),
         ("n_unsplit_counties", pa.int64()),
         ("n_split_counties", pa.int64()),
@@ -319,6 +337,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("cd_geoid", "metric_name"),
         concept_tags={
             "State_Abbr": "state-abbr",
+            "weight_basis": "weight-basis",
         },
         caveats=(
             "Sharp Duncan-Davis / Manski [cd_metric_lower, cd_metric_upper] ecological bounds "
@@ -769,6 +788,131 @@ def build_cd119_county_2022(
     return apply_arrow_schema(combined, CD_COUNTY_2022_SCHEMA)
 
 
+def resolve_cd_crosswalk_weights(
+    crosswalk_df: pd.DataFrame,
+    *,
+    county_col: str | None = None,
+    cd_col: str | None = None,
+    county_share_col: str | None = None,
+    weight_basis: str | None = None,
+    congress: int | None = None,
+) -> tuple[pd.DataFrame, str, str, str, str]:
+    """Resolve crosswalk columns, weight basis, and exclude 0-pop water-only ZZ slivers.
+
+    Priority when ``county_share_col`` is omitted:
+    1. ``county_vap_share_in_cd`` -> ``block_vap_2020`` (exact 2020 block-tabulated VAP)
+    2. ``afact_county_to_cd`` -> ``pop_2020_geocorr`` (MCDC Geocorr 2022 population share)
+    3. ``county_land_share_in_cd`` -> ``arealand_2020_fallback`` (Census rel2020 land area)
+
+    Returns ``(filtered_df, resolved_county_col, resolved_cd_col, resolved_share_col,
+    resolved_weight_basis)``.
+    """
+    if crosswalk_df.empty:
+        r_co = county_col or "county_fips_2022"
+        r_cd = cd_col or "cd_geoid"
+        r_sh = county_share_col or "county_land_share_in_cd"
+        r_wb = weight_basis or _SHARE_COL_TO_BASIS.get(r_sh, WEIGHT_BASIS_AREALAND_2020_FALLBACK)
+        return crosswalk_df.copy(), r_co, r_cd, r_sh, r_wb
+
+    cw = crosswalk_df.copy()
+    if "congress" in cw.columns:
+        cong_num = pd.to_numeric(cw["congress"], errors="coerce")
+        if congress is not None:
+            cw = cw.loc[cong_num == int(congress)].copy()
+        else:
+            uniq_cong = sorted(int(v) for v in cong_num.dropna().unique().tolist())
+            if len(uniq_cong) > 1:
+                raise ValueError(
+                    f"crosswalk_df contains multiple congress values {uniq_cong}; "
+                    "pass an explicit congress= filter before resolving weights."
+                )
+
+    resolved_cd_col = cd_col
+    if resolved_cd_col is None:
+        for cand in ("cd_geoid_119", "cd_geoid_118", "cd_geoid_120", "cd_geoid"):
+            if cand in cw.columns:
+                resolved_cd_col = cand
+                break
+    if resolved_cd_col is None or resolved_cd_col not in cw.columns:
+        raise ValueError(
+            f"crosswalk_df missing CD identifier column (tried {cd_col!r} / cd_geoid*)."
+        )
+
+    resolved_county_col = county_col
+    if resolved_county_col is None:
+        for cand in ("county_fips_2022", "county_fips_2020"):
+            if cand in cw.columns:
+                resolved_county_col = cand
+                break
+    if resolved_county_col is None or resolved_county_col not in cw.columns:
+        raise ValueError(f"crosswalk_df missing county identifier column (tried {county_col!r}).")
+
+    resolved_share_col = county_share_col
+    if resolved_share_col is None:
+        for cand_share, _cand_part, _cand_basis in _SHARE_COL_PRIORITY:
+            if cand_share in cw.columns:
+                resolved_share_col = cand_share
+                break
+    if resolved_share_col is None or resolved_share_col not in cw.columns:
+        raise ValueError(
+            f"crosswalk_df missing required share column {county_share_col!r} "
+            "(tried county_vap_share_in_cd, afact_county_to_cd, county_land_share_in_cd)."
+        )
+
+    resolved_basis = weight_basis or _SHARE_COL_TO_BASIS.get(resolved_share_col, "custom")
+
+    # Exclude 0-pop water-only ZZ rows cleanly so they never distort denominators or CD counts.
+    cd_norm = cw[resolved_cd_col].astype("string").str.strip().str.upper()
+    not_zz = ~cd_norm.str.endswith("ZZ", na=False)
+    if "cd_code" in cw.columns:
+        not_zz = not_zz & (cw["cd_code"].astype("string").str.strip().str.upper() != "ZZ")
+    cw = cw.loc[not_zz].copy()
+
+    # For demographic (VAP / pop20) weighting, also exclude flagged zero-population slivers.
+    if (
+        resolved_basis in {WEIGHT_BASIS_BLOCK_VAP_2020, WEIGHT_BASIS_POP_2020_GEOCORR}
+        and "is_zero_pop_sliver" in cw.columns
+    ):
+        sliver_mask = cw["is_zero_pop_sliver"].astype("boolean").fillna(False).astype(bool)
+        cw = cw.loc[~sliver_mask].copy()
+
+    # Re-normalize MCDC Geocorr afact_county_to_cd rounding drift (e.g. 0.9999 / 1.0001 across
+    # ~30 counties) per county so full-county shares sum to exact 1.0 (never altering partial test
+    # slices where county share sum differs from 1.0 by more than 0.001). Never read afact2.
+    if resolved_basis == WEIGHT_BASIS_POP_2020_GEOCORR and not cw.empty:
+        co_key = normalize_county_fips(cw[resolved_county_col])
+        raw_w = pd.to_numeric(cw[resolved_share_col], errors="coerce").astype("float64")
+        valid_w = co_key.notna() & raw_w.notna() & (raw_w > 0.0)
+        if valid_w.any():
+            sub_co = co_key.loc[valid_w]
+            grp_sum = raw_w.loc[valid_w].groupby(sub_co).transform("sum")
+            needs_renorm = ((grp_sum - 1.0).abs() <= 0.001) & ((grp_sum - 1.0).abs() > 0.0)
+            if needs_renorm.any():
+                renorm_w = raw_w.copy()
+                if "pop20" in cw.columns:
+                    pop_vals = pd.to_numeric(cw.loc[valid_w, "pop20"], errors="coerce").astype(
+                        "float64"
+                    )
+                    pop_sum = pop_vals.groupby(sub_co).transform("sum")
+                    use_pop = needs_renorm & pop_vals.notna() & (pop_vals > 0.0) & (pop_sum > 0.0)
+                    use_afact = needs_renorm & (~use_pop)
+                    if use_pop.any():
+                        renorm_w.loc[use_pop.index[use_pop]] = (
+                            pop_vals.loc[use_pop] / pop_sum.loc[use_pop]
+                        )
+                    if use_afact.any():
+                        renorm_w.loc[use_afact.index[use_afact]] = (
+                            raw_w.loc[use_afact.index[use_afact]] / grp_sum.loc[use_afact]
+                        )
+                else:
+                    renorm_w.loc[needs_renorm.index[needs_renorm]] = (
+                        raw_w.loc[needs_renorm.index[needs_renorm]] / grp_sum.loc[needs_renorm]
+                    )
+                cw[resolved_share_col] = renorm_w
+
+    return cw, resolved_county_col, resolved_cd_col, resolved_share_col, resolved_basis
+
+
 def aggregate_county_to_cd_manski(
     county_metrics_df: pd.DataFrame,
     crosswalk_df: pd.DataFrame,
@@ -777,8 +921,9 @@ def aggregate_county_to_cd_manski(
     denom_col: str | None = None,
     county_col: str = "county_fips_2022",
     cd_col: str | None = None,
-    county_share_col: str = "county_land_share_in_cd",
+    county_share_col: str | None = None,
     weight_col: str | None = None,
+    weight_basis: str | None = None,
     mode: Literal["auto", "rate", "count"] = "auto",
     value_min: float = 0.0,
     value_max: float = 1.0,
@@ -805,50 +950,96 @@ def aggregate_county_to_cd_manski(
       ``cd_metric_upper = sum_{unsplit} Y_c + sum_{split} Y_c``,
       ``cd_metric_weighted_est = sum_c w_{c,d} * Y_c``.
 
+    Auto-selects exact 2020 block-VAP weights (``county_vap_share_in_cd`` -> ``block_vap_2020``)
+    when present, MCDC Geocorr 2022 population shares (``afact_county_to_cd`` ->
+    ``pop_2020_geocorr``) second, and Census rel2020 land-area shares
+    (``county_land_share_in_cd`` -> ``arealand_2020_fallback``) as offline fallback. Always
+    excludes 0-pop water-only ``ZZ`` rows from denominator distortion.
+
     Flags ``requires_manski_bounds = (exact_share < exact_share_threshold)`` (default ``0.50``)
     and masks ``cd_metric_point_safe`` to ``NaN`` whenever ``has_split_counties`` is ``True``.
     """
     if county_metrics_df.empty or crosswalk_df.empty:
         return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
 
-    resolved_cd_col = cd_col
-    if resolved_cd_col is None:
-        for cand in ("cd_geoid_119", "cd_geoid_118", "cd_geoid"):
-            if cand in crosswalk_df.columns:
-                resolved_cd_col = cand
-                break
-    if resolved_cd_col is None or resolved_cd_col not in crosswalk_df.columns:
-        raise ValueError(
-            f"crosswalk_df missing CD identifier column (tried {cd_col!r} / cd_geoid*)."
+    cw, resolved_county_col, resolved_cd_col, resolved_share_col, resolved_basis = (
+        resolve_cd_crosswalk_weights(
+            crosswalk_df,
+            county_col=county_col,
+            cd_col=cd_col,
+            county_share_col=county_share_col,
+            weight_basis=weight_basis,
         )
+    )
 
     for col_name, df_label, frame in (
-        (county_col, "county_metrics_df", county_metrics_df),
+        (resolved_county_col, "county_metrics_df", county_metrics_df),
         (metric_col, "county_metrics_df", county_metrics_df),
-        (county_col, "crosswalk_df", crosswalk_df),
-        (county_share_col, "crosswalk_df", crosswalk_df),
     ):
         if col_name not in frame.columns:
             raise ValueError(f"{df_label} missing required column {col_name!r}.")
     if denom_col is not None and denom_col not in county_metrics_df.columns:
         raise ValueError(f"county_metrics_df missing denom_col {denom_col!r}.")
 
-    cw = crosswalk_df.copy()
-    cw["_county_key"] = normalize_county_fips(cw[county_col])
+    if cw.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+
+    cw["_county_key"] = normalize_county_fips(cw[resolved_county_col])
     cw["_cd_key"] = cw[resolved_cd_col].astype("string").str.strip().str.zfill(4)
-    cw["_w"] = pd.to_numeric(cw[county_share_col], errors="coerce").astype("float64")
+    cw["_w"] = pd.to_numeric(cw[resolved_share_col], errors="coerce").astype("float64")
     cw = cw.loc[cw["_county_key"].notna() & cw["_cd_key"].notna() & (cw["_w"] > 0.0)].copy()
     if cw.empty:
         return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
 
-    # Determine split status per county from the crosswalk itself.
+    # Determine split status per county from the filtered positive-weight crosswalk.
     if "is_split_county" in cw.columns:
         cw["_is_split"] = cw["is_split_county"].astype(bool) | (cw["_w"] < (1.0 - split_tol))
     else:
         cd_per_co = cw.groupby("_county_key")["_cd_key"].transform("nunique")
         cw["_is_split"] = (cd_per_co > 1) | (cw["_w"] < (1.0 - split_tol))
 
-    metrics_cols = [county_col, metric_col]
+    # Deduplicate crosswalk to 1 row per (cd, county) and compute full-CD crosswalk coverage
+    # baselines BEFORE joining county_metrics_df so missing counties always penalize exact_share,
+    # force requires_manski_bounds=True, and suppress cd_metric_point_safe to NaN.
+    cw = cw.drop_duplicates(subset=["_cd_key", "_county_key"], keep="last").reset_index(drop=True)
+    default_part_col = _SHARE_COL_TO_PART_WEIGHT.get(resolved_share_col)
+
+    def _resolve_cw_structural_weight(frame: pd.DataFrame) -> np.ndarray:
+        share_arr = np.clip(frame["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
+        if default_part_col is not None and default_part_col in frame.columns:
+            vals = (
+                pd.to_numeric(frame[default_part_col], errors="coerce")
+                .fillna(0.0)
+                .to_numpy("float64")
+            )
+            if np.any(vals > 0.0):
+                return np.maximum(vals, 0.0)
+        if "arealand_part" in frame.columns:
+            vals = (
+                pd.to_numeric(frame["arealand_part"], errors="coerce")
+                .fillna(0.0)
+                .to_numpy("float64")
+            )
+            if np.any(vals > 0.0):
+                return np.maximum(vals, 0.0)
+        return share_arr
+
+    cw["_cw_base_w"] = _resolve_cw_structural_weight(cw)
+    cw_cd_totals = (
+        pd.DataFrame(
+            {
+                "cd_geoid": cw["_cd_key"].to_numpy(),
+                "cw_n_counties": np.ones(len(cw), dtype="int64"),
+                "cw_n_unsplit": (~cw["_is_split"].to_numpy(dtype=bool)).astype("int64"),
+                "cw_n_split": cw["_is_split"].to_numpy(dtype=bool).astype("int64"),
+                "cw_total_w": cw["_cw_base_w"].to_numpy(dtype="float64"),
+            }
+        )
+        .groupby("cd_geoid", as_index=False, sort=True)
+        .sum(numeric_only=True)
+    )
+
+    metrics_cols = [resolved_county_col, metric_col]
     if denom_col is not None:
         metrics_cols.append(denom_col)
     if (
@@ -859,7 +1050,7 @@ def aggregate_county_to_cd_manski(
         metrics_cols.append(weight_col)
 
     m = county_metrics_df.loc[:, metrics_cols].copy()
-    m["_county_key"] = normalize_county_fips(m[county_col])
+    m["_county_key"] = normalize_county_fips(m[resolved_county_col])
     m["_y"] = pd.to_numeric(m[metric_col], errors="coerce").astype("float64")
     if denom_col is not None:
         m["_d"] = pd.to_numeric(m[denom_col], errors="coerce").astype("float64")
@@ -867,35 +1058,53 @@ def aggregate_county_to_cd_manski(
         m["_ext_w"] = pd.to_numeric(m[weight_col], errors="coerce").astype("float64")
     m = m.dropna(subset=["_county_key", "_y"]).drop_duplicates(subset=["_county_key"], keep="last")
 
-    joined = cw.merge(
-        m.drop(columns=[county_col]),
+    # Left-join metrics onto the full crosswalk so unobserved counties remain visible in coverage.
+    left_joined = cw.merge(
+        m.drop(columns=[resolved_county_col]),
         on="_county_key",
-        how="inner",
+        how="left",
     )
-    if joined.empty:
-        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
-
     if denom_col is not None:
         eff_mode = "rate_from_counts"
+        y_all = left_joined["_y"].to_numpy(dtype="float64")
+        d_all = left_joined["_d"].to_numpy(dtype="float64")
+        obs_mask = np.isfinite(d_all) & (d_all > 0.0) & np.isfinite(y_all) & (y_all >= 0.0)
     elif mode == "rate":
         eff_mode = "bounded_rate"
+        obs_mask = left_joined["_y"].notna().to_numpy(dtype=bool)
     else:
         eff_mode = "count"
+        obs_mask = left_joined["_y"].notna().to_numpy(dtype=bool)
+
+    joined = left_joined.loc[obs_mask].copy().reset_index(drop=True)
+    if joined.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
 
     w = np.clip(joined["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
     y = joined["_y"].to_numpy(dtype="float64")
     is_split = joined["_is_split"].to_numpy(dtype=bool)
 
+    def _resolve_part_weight(frame: pd.DataFrame, share_arr: np.ndarray) -> np.ndarray:
+        if "_ext_w" in frame.columns:
+            return share_arr * frame["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
+        if weight_col is not None and weight_col in frame.columns:
+            return pd.to_numeric(frame[weight_col], errors="coerce").fillna(0.0).to_numpy("float64")
+        if default_part_col is not None and default_part_col in frame.columns:
+            return (
+                pd.to_numeric(frame[default_part_col], errors="coerce")
+                .fillna(0.0)
+                .to_numpy("float64")
+            )
+        if "arealand_part" in frame.columns:
+            return (
+                pd.to_numeric(frame["arealand_part"], errors="coerce")
+                .fillna(0.0)
+                .to_numpy("float64")
+            )
+        return share_arr
+
     if eff_mode == "rate_from_counts":
         d = joined["_d"].to_numpy(dtype="float64")
-        valid_r = np.isfinite(d) & (d > 0.0) & np.isfinite(y) & (y >= 0.0)
-        joined = joined.loc[valid_r].copy().reset_index(drop=True)
-        if joined.empty:
-            return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
-        w = np.clip(joined["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
-        y = joined["_y"].to_numpy(dtype="float64")
-        d = joined["_d"].to_numpy(dtype="float64")
-        is_split = joined["_is_split"].to_numpy(dtype=bool)
         if np.any(y > d + 1e-9):
             raise ValueError(
                 f"aggregate_county_to_cd_manski rate_from_counts requires 0 <= {metric_col} <= "
@@ -908,6 +1117,7 @@ def aggregate_county_to_cd_manski(
         y_lo = np.where(is_split, np.maximum(0.0, y_clipped - (d - d_part)), y_clipped)
         y_hi = np.where(is_split, np.minimum(y_clipped, d_part), y_clipped)
         part_weight = d_part
+        rate_lo_bnd, rate_hi_bnd = 0.0, 1.0
     elif eff_mode == "bounded_rate":
         lo_bnd = float(value_min)
         hi_bnd = float(value_max)
@@ -919,22 +1129,7 @@ def aggregate_county_to_cd_manski(
                 f"[{lo_bnd}, {hi_bnd}]; found out-of-bounds value(s)."
             )
         y = np.clip(y, lo_bnd, hi_bnd)
-        if "_ext_w" in joined.columns:
-            part_weight = w * joined["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
-        elif weight_col is not None and weight_col in joined.columns:
-            part_weight = (
-                pd.to_numeric(joined[weight_col], errors="coerce")
-                .fillna(0.0)
-                .to_numpy(dtype="float64")
-            )
-        elif "arealand_part" in joined.columns:
-            part_weight = (
-                pd.to_numeric(joined["arealand_part"], errors="coerce")
-                .fillna(0.0)
-                .to_numpy(dtype="float64")
-            )
-        else:
-            part_weight = w
+        part_weight = _resolve_part_weight(joined, w)
         r_lo = np.where(
             is_split,
             np.maximum(lo_bnd, (y - (1.0 - w) * hi_bnd) / np.maximum(w, 1e-12)),
@@ -949,6 +1144,7 @@ def aggregate_county_to_cd_manski(
         y_hi = part_weight * r_hi
         y_weighted = part_weight * y
         d_part = part_weight
+        rate_lo_bnd, rate_hi_bnd = lo_bnd, hi_bnd
     else:
         # Extensive count mode (Y_c >= 0)
         if np.any(y < 0.0):
@@ -958,30 +1154,17 @@ def aggregate_county_to_cd_manski(
         y_lo = np.where(is_split, 0.0, y)
         y_hi = y
         y_weighted = w * y
-        if "_ext_w" in joined.columns:
-            part_weight = w * joined["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
-        elif weight_col is not None and weight_col in joined.columns:
-            part_weight = (
-                pd.to_numeric(joined[weight_col], errors="coerce")
-                .fillna(0.0)
-                .to_numpy(dtype="float64")
-            )
-        elif "arealand_part" in joined.columns:
-            part_weight = (
-                pd.to_numeric(joined["arealand_part"], errors="coerce")
-                .fillna(0.0)
-                .to_numpy(dtype="float64")
-            )
-        else:
-            part_weight = w
+        part_weight = _resolve_part_weight(joined, w)
         d_part = np.full(len(joined), np.nan, dtype="float64")
+        rate_lo_bnd, rate_hi_bnd = 0.0, 1.0
 
     work = pd.DataFrame(
         {
             "cd_geoid": joined["_cd_key"].to_numpy(),
-            "n_counties_total": np.ones(len(joined), dtype="int64"),
-            "n_unsplit_counties": (~is_split).astype("int64"),
-            "n_split_counties": is_split.astype("int64"),
+            "obs_n_counties": np.ones(len(joined), dtype="int64"),
+            "obs_n_unsplit": (~is_split).astype("int64"),
+            "obs_n_split": is_split.astype("int64"),
+            "obs_cw_w": joined["_cw_base_w"].to_numpy(dtype="float64"),
             "exact_w": np.where(~is_split, part_weight, 0.0),
             "total_w": part_weight,
             "y_lo": y_lo,
@@ -991,15 +1174,30 @@ def aggregate_county_to_cd_manski(
         }
     )
     grouped = work.groupby("cd_geoid", as_index=False, sort=True).sum(numeric_only=True)
+    grouped = grouped.merge(cw_cd_totals, on="cd_geoid", how="left")
+
+    cw_n_co = grouped["cw_n_counties"].to_numpy(dtype="int64")
+    obs_n_co = grouped["obs_n_counties"].to_numpy(dtype="int64")
+    has_missing = obs_n_co < cw_n_co
+
+    cw_tot_w = grouped["cw_total_w"].to_numpy(dtype="float64")
+    obs_cw_w = grouped["obs_cw_w"].to_numpy(dtype="float64")
+    raw_obs_cw_share = np.where(
+        cw_tot_w > 0.0,
+        np.clip(obs_cw_w / np.maximum(cw_tot_w, 1e-12), 0.0, 1.0),
+        np.where(cw_n_co > 0, obs_n_co / np.maximum(cw_n_co, 1), 0.0),
+    )
+    obs_cw_share = np.where(has_missing, raw_obs_cw_share, 1.0)
+    missing_cw_share = np.clip(1.0 - obs_cw_share, 0.0, 1.0)
 
     tot_w = grouped["total_w"].to_numpy(dtype="float64")
     ex_w = grouped["exact_w"].to_numpy(dtype="float64")
-    exact_share = np.where(tot_w > 0.0, ex_w / np.maximum(tot_w, 1e-12), 0.0)
-    exact_share = np.clip(exact_share, 0.0, 1.0)
+    obs_exact_share = np.where(tot_w > 0.0, ex_w / np.maximum(tot_w, 1e-12), 0.0)
+    exact_share = np.clip(obs_exact_share * obs_cw_share, 0.0, 1.0)
 
     if eff_mode in {"rate_from_counts", "bounded_rate"}:
         denom_sum = grouped["d_part"].to_numpy(dtype="float64")
-        lo_out = np.where(
+        lo_obs = np.where(
             denom_sum > 0.0,
             grouped["y_lo"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
             np.nan,
@@ -1009,10 +1207,21 @@ def aggregate_county_to_cd_manski(
             grouped["y_est"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
             np.nan,
         )
-        hi_out = np.where(
+        hi_obs = np.where(
             denom_sum > 0.0,
             grouped["y_hi"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
             np.nan,
+        )
+        # Missing crosswalk counties contribute worst-case [rate_lo_bnd, rate_hi_bnd] bounds.
+        lo_out = np.where(
+            has_missing,
+            obs_cw_share * lo_obs + missing_cw_share * rate_lo_bnd,
+            lo_obs,
+        )
+        hi_out = np.where(
+            has_missing,
+            obs_cw_share * hi_obs + missing_cw_share * rate_hi_bnd,
+            hi_obs,
         )
         denom_out = (
             denom_sum
@@ -1025,9 +1234,13 @@ def aggregate_county_to_cd_manski(
         hi_out = grouped["y_hi"].to_numpy(dtype="float64")
         denom_out = np.full(len(grouped), np.nan, dtype="float64")
 
-    has_split = grouped["n_split_counties"].to_numpy(dtype="int64") > 0
-    requires_manski = exact_share < float(exact_share_threshold)
-    point_safe = np.where(~has_split, est_out, np.nan)
+    # Enforce strict floating-point ordering lower <= weighted_est <= upper (guarding 1e-16 noise).
+    lo_out = np.minimum(lo_out, est_out)
+    hi_out = np.maximum(hi_out, est_out)
+
+    has_split = grouped["cw_n_split"].to_numpy(dtype="int64") > 0
+    requires_manski = (exact_share < float(exact_share_threshold)) | has_missing
+    point_safe = np.where((~has_split) & (~has_missing), est_out, np.nan)
 
     out = pd.DataFrame(
         {
@@ -1037,16 +1250,17 @@ def aggregate_county_to_cd_manski(
             ),
             "metric_name": np.full(len(grouped), metric_col, dtype=object),
             "aggregation_mode": np.full(len(grouped), eff_mode, dtype=object),
-            "n_counties_total": grouped["n_counties_total"],
-            "n_unsplit_counties": grouped["n_unsplit_counties"],
-            "n_split_counties": grouped["n_split_counties"],
+            "weight_basis": np.full(len(grouped), resolved_basis, dtype=object),
+            "n_counties_total": grouped["cw_n_counties"],
+            "n_unsplit_counties": grouped["cw_n_unsplit"],
+            "n_split_counties": grouped["cw_n_split"],
             "exact_share": exact_share,
             "has_split_counties": has_split,
             "requires_manski_bounds": requires_manski,
             "cd_metric_lower": lo_out,
             "cd_metric_weighted_est": est_out,
             "cd_metric_upper": hi_out,
-            "manski_bound_width": hi_out - lo_out,
+            "manski_bound_width": np.maximum(0.0, hi_out - lo_out),
             "cd_denom_weighted_est": denom_out,
             "cd_metric_point_safe": point_safe,
         }
@@ -1279,12 +1493,17 @@ __all__ = [
     "ENTITY_GRAIN",
     "MANSKI_AGG_SCHEMA",
     "REL2020_URLS",
+    "WEIGHT_BASIS_AREALAND_2020_FALLBACK",
+    "WEIGHT_BASIS_BLOCK_VAP_2020",
+    "WEIGHT_BASIS_POP_2020_GEOCORR",
+    "WEIGHT_BASIS_STATEWIDE_AT_LARGE",
     "aggregate_county_to_cd_manski",
     "build_cd119_county_2022",
     "build_ct_cd119_town_bridge",
     "download_rel2020_files",
     "parse_cd119_aiannh_rel",
     "parse_cd_county_rel",
+    "resolve_cd_crosswalk_weights",
     "run_cd_sld_manski",
 ]
 

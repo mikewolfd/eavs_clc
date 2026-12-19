@@ -3083,3 +3083,1876 @@ def test_marts_all_null_int64_concept_columns_pass_odcs_parity(tmp_path: Path) -
         assert pq.read_schema(pq_path).field(col).type == pa.int64()
         contract = build_odcs_contract_from_parquet(pq_path, DATASET_SPECS[mart_key])
         assert_odcs_arrow_parity(pq_path, contract)
+
+
+def test_mart_8_block_vap_vs_geocorr_vs_arealand_fallback_and_zz_exclusion(
+    tmp_path: Path,
+) -> None:
+    """Mart 8 prefers block-VAP (CD118/119) + Geocorr (CD120), excludes ZZ, and falls back."""
+    data_dir = tmp_path / "data"
+    # Stage Sandoval NM (35043), CT Planning Region (09150), unsplit DE (10001), and IL (17031).
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024:NM:3504300000",
+                "Year": 2024,
+                "State_Abbr": "NM",
+                "FIPSCode": "3504300000",
+                "Jurisdiction_Name": "SANDOVAL COUNTY",
+                "county_fips": "35043",
+                "turnout_tot": 70_000.0,
+                "regist_tot": 100_000.0,
+                "mail_ret": 10_000.0,
+                "mail_rej_tot": 200.0,
+                "prov_tot": 100.0,
+                "prov_rej": 10.0,
+                "remov_tot": 2_000.0,
+            },
+            {
+                "eavs_row_id": "2024:CT:0915000000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0915000000",
+                "Jurisdiction_Name": "NORTHEASTERN CT",
+                "county_fips": "09150",
+                "turnout_tot": 45_000.0,
+                "regist_tot": 60_000.0,
+                "mail_ret": 5_000.0,
+                "mail_rej_tot": 50.0,
+                "prov_tot": 50.0,
+                "prov_rej": 5.0,
+                "remov_tot": 1_000.0,
+            },
+            {
+                "eavs_row_id": "2024:DE:1000100000",
+                "Year": 2024,
+                "State_Abbr": "DE",
+                "FIPSCode": "1000100000",
+                "Jurisdiction_Name": "KENT COUNTY",
+                "county_fips": "10001",
+                "turnout_tot": 80_000.0,
+                "regist_tot": 100_000.0,
+                "mail_ret": 8_000.0,
+                "mail_rej_tot": 80.0,
+                "prov_tot": 200.0,
+                "prov_rej": 20.0,
+                "remov_tot": 1_500.0,
+            },
+            {
+                "eavs_row_id": "2024:IL:1703100000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "Jurisdiction_Name": "COOK COUNTY",
+                "county_fips": "17031",
+                "turnout_tot": 2_000_000.0,
+                "regist_tot": 3_000_000.0,
+                "mail_ret": 400_000.0,
+                "mail_rej_tot": 4_000.0,
+                "prov_tot": 5_000.0,
+                "prov_rej": 500.0,
+                "remov_tot": 50_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "county_fips_2022": ts_df["county_fips"],
+                "county_fips_2020": ["35043", "09015", "10001", "17031"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # 1. Stage offline Tier A rel2020 land-area crosswalk (NM 35043 = 10% NM-01, 90% NM-03)
+    t_a = data_dir / "external" / "companions"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "3501",
+                    "State_Abbr": "NM",
+                    "county_fips_2022": "35043",
+                    "county_land_share_in_cd": 0.10,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "3503",
+                    "State_Abbr": "NM",
+                    "county_fips_2022": "35043",
+                    "county_land_share_in_cd": 0.90,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "1000",
+                    "State_Abbr": "DE",
+                    "county_fips_2022": "10001",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                # Water-only ZZ sliver must NEVER emit a 17ZZ district row!
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "17ZZ",
+                    "State_Abbr": "IL",
+                    "county_fips_2022": "17031",
+                    "county_land_share_in_cd": 0.05,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "1701",
+                    "State_Abbr": "IL",
+                    "county_fips_2022": "17031",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        t_a / "crosswalks" / "cd_sld_manski" / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/rel2020_cd119"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+
+    # Run with ONLY Tier A rel2020 fallback (no VAP or Geocorr staged yet!)
+    m8_fb = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, tier="A")["parquet_path"]
+    ).set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    assert "17ZZ" not in set(m8_fb.index.get_level_values("cd_geoid"))
+    nm01_fb = m8_fb.loc[(2024, 119, "3501", "turnout_rate_registered")]
+    assert str(nm01_fb["weight_basis"]) == "arealand_2020_fallback"
+    # At 10% share and 70% turnout, Manski bounds span [0.0, 1.0] -> width = 1.0!
+    assert float(nm01_fb["manski_bound_width"]) == pytest.approx(1.0)
+    de00_fb = m8_fb.loc[(2024, 119, "1000", "turnout_rate_registered")]
+    assert float(de00_fb["exact_share"]) == pytest.approx(1.0)
+    assert bool(de00_fb["requires_manski_bounds"]) is False
+
+    # 2. Now stage Tier C Block-VAP weights (CD118 & CD119) + MCDC Geocorr (CD118, CD119, CD120)
+    extra = tmp_path / "w5_crosswalks"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # CD119: Sandoval NM exact VAP = 87% NM-01, 13% NM-03 (vs 10%/90% land!)
+                {
+                    "congress": 119,
+                    "cd_geoid": "3501",
+                    "cd_code": "01",
+                    "State_Abbr": "NM",
+                    "county_fips_2022": "35043",
+                    "county_name": "Sandoval County",
+                    "vap20": 87_000,
+                    "county_vap_share_in_cd": 0.87,
+                    "county_land_share_in_cd": 0.10,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3503",
+                    "cd_code": "03",
+                    "State_Abbr": "NM",
+                    "county_fips_2022": "35043",
+                    "county_name": "Sandoval County",
+                    "vap20": 13_000,
+                    "county_vap_share_in_cd": 0.13,
+                    "county_land_share_in_cd": 0.90,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": True,
+                },
+                # CT Planning Region 09150 -> CT-02 unsplit
+                {
+                    "congress": 119,
+                    "cd_geoid": "0902",
+                    "cd_code": "02",
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09150",
+                    "county_name": "Northeastern Connecticut Planning Region",
+                    "vap20": 76_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "county_land_share_in_cd": 1.0,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": False,
+                },
+                # DE at-large 1000
+                {
+                    "congress": 119,
+                    "cd_geoid": "1000",
+                    "cd_code": "00",
+                    "State_Abbr": "DE",
+                    "county_fips_2022": "10001",
+                    "county_name": "Kent County",
+                    "vap20": 140_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "county_land_share_in_cd": 1.0,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": False,
+                },
+                # Water-only 17ZZ + zero-pop sliver in IL
+                {
+                    "congress": 119,
+                    "cd_geoid": "17ZZ",
+                    "cd_code": "ZZ",
+                    "State_Abbr": "IL",
+                    "county_fips_2022": "17031",
+                    "county_name": "Cook County",
+                    "vap20": 0,
+                    "county_vap_share_in_cd": 0.0,
+                    "county_land_share_in_cd": 0.0,
+                    "is_zero_pop_sliver": True,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "1701",
+                    "cd_code": "01",
+                    "State_Abbr": "IL",
+                    "county_fips_2022": "17031",
+                    "county_name": "Cook County",
+                    "vap20": 4_000_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "county_land_share_in_cd": 1.0,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": False,
+                },
+                # CD118 row
+                {
+                    "congress": 118,
+                    "cd_geoid": "0902",
+                    "cd_code": "02",
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09150",
+                    "county_name": "Northeastern Connecticut Planning Region",
+                    "vap20": 76_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "county_land_share_in_cd": 1.0,
+                    "is_zero_pop_sliver": False,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        extra / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap_weights"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 120,
+                    "county_fips_2022": "35043",
+                    "State_Abbr": "NM",
+                    "cd_code": "01",
+                    "county_name": "Sandoval NM",
+                    "pop20": 128_705,
+                    "afact_county_to_cd": 0.8648,
+                    "cd_geoid": "3501",
+                },
+                {
+                    "congress": 120,
+                    "county_fips_2022": "35043",
+                    "State_Abbr": "NM",
+                    "cd_code": "03",
+                    "county_name": "Sandoval NM",
+                    "pop20": 20_129,
+                    "afact_county_to_cd": 0.1352,
+                    "cd_geoid": "3503",
+                },
+                {
+                    "congress": 120,
+                    "county_fips_2022": "10001",
+                    "State_Abbr": "DE",
+                    "cd_code": "00",
+                    "county_name": "Kent DE",
+                    "pop20": 181_851,
+                    "afact_county_to_cd": 1.0,
+                    "cd_geoid": "1000",
+                },
+            ]
+        ),
+        extra / "mcdc_geocorr2022_county_to_cd.parquet",
+        source_urls=["https://example.test/geocorr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m8_res = build_mart_8_cd_rollups_cvr_forensics(data_dir, extra_roots=(extra,), tier="C")
+    m8_vap = pd.read_parquet(m8_res["parquet_path"]).set_index(
+        ["Year", "congress", "cd_geoid", "metric_name"]
+    )
+    assert "17ZZ" not in set(m8_vap.index.get_level_values("cd_geoid"))
+
+    # Under block_vap_2020 (87% share in NM-01), bounds sharpen from [0.0, 1.0] to [57/87, 70/87]!
+    nm01_vap = m8_vap.loc[(2024, 119, "3501", "turnout_rate_registered")]
+    assert str(nm01_vap["weight_basis"]) == "block_vap_2020"
+    assert float(nm01_vap["cd_metric_lower"]) == pytest.approx(57_000.0 / 87_000.0)
+    assert float(nm01_vap["cd_metric_weighted_est"]) == pytest.approx(0.70)
+    assert float(nm01_vap["cd_metric_upper"]) == pytest.approx(70_000.0 / 87_000.0)
+    assert float(nm01_vap["manski_bound_width"]) < 0.20
+
+    # CT Planning Region 09150 populated cleanly in both CD118 and CD119 under block_vap_2020
+    ct02_119 = m8_vap.loc[(2024, 119, "0902", "turnout_rate_registered")]
+    assert str(ct02_119["weight_basis"]) == "block_vap_2020"
+    assert float(ct02_119["cd_metric_point_safe"]) == pytest.approx(0.75)
+    assert (2024, 118, "0902", "turnout_rate_registered") in m8_vap.index
+
+    # CD120 populated cleanly via MCDC Geocorr with weight_basis == "pop_2020_geocorr"
+    nm01_120 = m8_vap.loc[(2024, 120, "3501", "turnout_rate_registered")]
+    assert str(nm01_120["weight_basis"]) == "pop_2020_geocorr"
+    assert float(nm01_120["cd_metric_lower"]) <= float(nm01_120["cd_metric_weighted_est"])
+    assert float(nm01_120["cd_metric_weighted_est"]) <= float(nm01_120["cd_metric_upper"])
+    de00_120 = m8_vap.loc[(2024, 120, "1000", "turnout_rate_registered")]
+    assert float(de00_120["exact_share"]) == pytest.approx(1.0)
+    assert bool(de00_120["requires_manski_bounds"]) is False
+
+    # Strict Manski ordering invariants across every row
+    df_all = m8_vap.reset_index()
+    assert (df_all["cd_metric_lower"] <= df_all["cd_metric_weighted_est"] + 1e-12).all()
+    assert (df_all["cd_metric_weighted_est"] <= df_all["cd_metric_upper"] + 1e-12).all()
+    assert ((df_all["exact_share"] >= 0.0) & (df_all["exact_share"] <= 1.0)).all()
+
+
+def test_mart_8_wave5_cvrs_and_clark_nv_deduplication(tmp_path: Path) -> None:
+    """Mart 8 deduplicates Clark NV vs NV statewide 2026G and wires Dane WI, Mpls RCV, Kuriwaki."""
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "w5_cvrs"
+
+    # Stage 2020 + 2024 EAVS rows for NV Clark/Washoe, WI Dane, MN Hennepin
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2020:MN:2705300000",
+                "Year": 2020,
+                "State_Abbr": "MN",
+                "FIPSCode": "2705300000",
+                "Jurisdiction_Name": "HENNEPIN",
+                "county_fips": "27053",
+                "turnout_tot": 700_000.0,
+                "regist_tot": 850_000.0,
+                "mail_ret": 300_000.0,
+                "mail_rej_tot": 3_000.0,
+                "prov_tot": 100.0,
+                "prov_rej": 10.0,
+                "remov_tot": 10_000.0,
+            },
+            {
+                "eavs_row_id": "2020:AZ:0401300000",
+                "Year": 2020,
+                "State_Abbr": "AZ",
+                "FIPSCode": "0401300000",
+                "Jurisdiction_Name": "MARICOPA",
+                "county_fips": "04013",
+                "turnout_tot": 2_000_000.0,
+                "regist_tot": 2_500_000.0,
+                "mail_ret": 1_800_000.0,
+                "mail_rej_tot": 18_000.0,
+                "prov_tot": 10_000.0,
+                "prov_rej": 2_000.0,
+                "remov_tot": 40_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "county_fips_2022": ts_df["county_fips"],
+                "county_fips_2020": ts_df["county_fips"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # NV Clark 32003 split 60% NV-01, 40% NV-04; NV Washoe 32031 100% NV-02;
+                # NV Nye 32023 100% NV-04 (shares NV-04 with Clark!)
+                {
+                    "congress": 119,
+                    "cd_geoid": "3201",
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "county_name": "Clark County",
+                    "county_vap_share_in_cd": 0.60,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3204",
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "county_name": "Clark County",
+                    "county_vap_share_in_cd": 0.40,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3202",
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32031",
+                    "county_name": "Washoe County",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3204",
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32023",
+                    "county_name": "Nye County",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                # WI Dane 55025 -> WI-02
+                {
+                    "congress": 119,
+                    "cd_geoid": "5502",
+                    "State_Abbr": "WI",
+                    "county_fips_2022": "55025",
+                    "county_name": "Dane County",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                # MN Hennepin 27053 -> MN-05
+                {
+                    "congress": 119,
+                    "cd_geoid": "2705",
+                    "State_Abbr": "MN",
+                    "county_fips_2022": "27053",
+                    "county_name": "Hennepin County",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                # AZ Maricopa 04013 -> AZ-03 (for Kuriwaki null-FIPS county_name resolution)
+                {
+                    "congress": 119,
+                    "cd_geoid": "0403",
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04013",
+                    "county_name": "Maricopa County",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        extra / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap_cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Clark NV 2026G (100,000 ballots) vs NV statewide 2026G (Clark 99,999 MUST be deduped out!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "ballots_cast": 100_000,
+                    "undervotes": 1_500,
+                    "overvotes": 500,
+                    "residual_votes": 2_000,
+                }
+            ]
+        ),
+        extra / "clark_nv_cvr_forensics.parquet",
+        source_urls=["https://example.test/clark_2026"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Overlapping Clark 32003 row: MUST be excluded to prevent double-counting!
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "ballots_cast": 99_999,
+                    "undervotes": 999,
+                    "overvotes": 1,
+                    "residual_votes": 1_000,
+                },
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32031",
+                    "ballots_cast": 50_000,
+                    "undervotes": 500,
+                    "overvotes": 0,
+                    "residual_votes": 500,
+                },
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32023",
+                    "ballots_cast": 10_000,
+                    "undervotes": 200,
+                    "overvotes": 0,
+                    "residual_votes": 200,
+                },
+            ]
+        ),
+        extra / "nv_2026g_cvr_statewide.parquet",
+        source_urls=["https://example.test/nv_sw_2026"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Dane WI 2026G
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "WI",
+                    "county_fips_2022": "55025",
+                    "ballots_cast": 200_000,
+                    "undervotes": 2_000,
+                    "overvotes": 100,
+                    "residual_votes": 2_100,
+                }
+            ]
+        ),
+        extra / "wi_dane_2026g_cvr_forensics.parquet",
+        source_urls=["https://example.test/dane_wi"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Minneapolis RCV unified (2020 EAVS year + 2025 odd year, no State_Abbr column)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2020,
+                    "county_fips_2022": "27053",
+                    "ballots": 8_000,
+                    "undervote_ballots": 240,
+                    "overvote_ballots": 80,
+                    "bullet_vote_ballots": 3_000,
+                },
+                {
+                    "election_year": 2025,
+                    "county_fips_2022": "27053",
+                    "ballots": 100_000,
+                    "undervote_ballots": 4_000,
+                    "overvote_ballots": 1_000,
+                    "bullet_vote_ballots": 30_000,
+                },
+            ]
+        ),
+        extra / "minneapolis_rcv_cvrs_2009_2025_unified.parquet",
+        source_urls=["https://example.test/mpls_rcv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Kuriwaki 2020 with null county_fips_2020 (must resolve via State_Abbr + county_name!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "AZ",
+                    "county_fips_2020": None,
+                    "county_name": "MARICOPA",
+                    "ballots_cast": 500_000,
+                    "undervotes": 3_000,
+                    "overvotes": 1_000,
+                    "residual_votes": 4_000,
+                }
+            ]
+        ),
+        extra / "kuriwaki_2020_cvr_county.parquet",
+        source_urls=["https://example.test/kuriwaki"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    ).set_index(["Year", "congress", "cd_geoid", "metric_name"])
+
+    # NV 2026G: total ballots across NV-01 (60k) + NV-02 (50k) + NV-04 (40k + 10k) = 160,000 exact!
+    nv01 = m8.loc[(2026, 119, "3201", "cvr_forensics_only")]
+    nv02 = m8.loc[(2026, 119, "3202", "cvr_forensics_only")]
+    nv04 = m8.loc[(2026, 119, "3204", "cvr_forensics_only")]
+    assert float(nv01["cvr_ballots_cast"]) == pytest.approx(60_000.0)
+    assert str(nv01["cvr_sources"]) == "clark_nv_cvr"
+    assert float(nv02["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    assert str(nv02["cvr_sources"]) == "nv_2026g_cvr"
+    assert float(nv04["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    assert str(nv04["cvr_sources"]) == "clark_nv_cvr;nv_2026g_cvr"
+
+    # Dane WI 2026G
+    wi02 = m8.loc[(2026, 119, "5502", "cvr_forensics_only")]
+    assert float(wi02["cvr_residual_vote_rate"]) == pytest.approx(2_100.0 / 200_000.0)
+    assert str(wi02["cvr_sources"]) == "wi_dane_2026g_cvr"
+
+    # Minneapolis RCV: 2020 attaches on EAVS row + 2025 on cvr_forensics_only; exhaustion stays NA!
+    mn05_20 = m8.loc[(2020, 119, "2705", "turnout_rate_registered")]
+    assert float(mn05_20["cvr_ballots_cast"]) == pytest.approx(8_000.0)
+    assert float(mn05_20["cvr_residual_vote_rate"]) == pytest.approx(320.0 / 8_000.0)
+    assert pd.isna(mn05_20["cvr_rcv_exhausted_ballots"])
+    mn05_25 = m8.loc[(2025, 119, "2705", "cvr_forensics_only")]
+    assert float(mn05_25["cvr_residual_vote_rate"]) == pytest.approx(5_000.0 / 100_000.0)
+    assert str(mn05_25["cvr_sources"]) == "minneapolis_rcv_cvr"
+
+    # Kuriwaki 2020 resolved cleanly via (AZ, MARICOPA) -> 04013 -> AZ-03
+    az03_20 = m8.loc[(2020, 119, "0403", "turnout_rate_registered")]
+    assert float(az03_20["cvr_ballots_cast"]) == pytest.approx(500_000.0)
+    assert str(az03_20["cvr_sources"]) == "kuriwaki_2020"
+
+
+def test_wave5_marts_1_4_6_7_attachments_and_zero_fanout(tmp_path: Path) -> None:
+    """Wave 5 sources attach 1:1 into Marts 1, 4, 6, and 7 with zero fan-out and ODCS parity."""
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "w5_sources"
+
+    # Stage 2016 + 2024 rows across AL (01001), CO (08031), NY (36061)
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2016:AL:0100100000",
+                "Year": 2016,
+                "State_Abbr": "AL",
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "county_fips": "01001",
+                "turnout_tot": 25_000.0,
+                "regist_tot": 20_000.0,  # 5k_25k EVIC tier!
+                "regist_actv": 19_000.0,
+                "mail_ret": 1_000.0,
+                "mail_rej_tot": 20.0,
+                "prov_rej": 5.0,
+                "remov_tot": 500.0,
+            },
+            {
+                "eavs_row_id": "2024:AL:0100100000",
+                "Year": 2024,
+                "State_Abbr": "AL",
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "county_fips": "01001",
+                "turnout_tot": 28_000.0,
+                "regist_tot": 20_000.0,  # 5k_25k EVIC tier!
+                "regist_actv": 19_000.0,
+                "mail_ret": 2_000.0,
+                "mail_rej_tot": 40.0,
+                "prov_rej": 10.0,
+                "remov_tot": 800.0,
+            },
+            {
+                "eavs_row_id": "2024:CO:0803100000",
+                "Year": 2024,
+                "State_Abbr": "CO",
+                "FIPSCode": "0803100000",
+                "Jurisdiction_Name": "DENVER",
+                "county_fips": "08031",
+                "turnout_tot": 350_000.0,
+                "regist_tot": 450_000.0,  # over_100k EVIC tier!
+                "regist_actv": 420_000.0,
+                "mail_ret": 320_000.0,
+                "mail_rej_tot": 2_000.0,
+                "prov_rej": 40.0,
+                "remov_tot": 8_000.0,
+            },
+            {
+                "eavs_row_id": "2024:NY:3606100000",
+                "Year": 2024,
+                "State_Abbr": "NY",
+                "FIPSCode": "3606100000",
+                "Jurisdiction_Name": "NEW YORK",
+                "county_fips": "36061",
+                "turnout_tot": 600_000.0,
+                "regist_tot": 1_000_000.0,
+                "regist_actv": 900_000.0,
+                "mail_ret": 100_000.0,
+                "mail_rej_tot": 1_500.0,
+                "prov_rej": 500.0,
+                "remov_tot": 20_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "county_fips_2022": ts_df["county_fips"],
+                "county_fips_2020": ts_df["county_fips"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # Mart 1 & 7: Sentencing Project (total + black + latino + US aggregate row)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "year": 2024,
+                    "demographic_group": "total",
+                    "State_Abbr": "AL",
+                    "disenfranchisement_category": "Prison, parole, probation & post-sentence",
+                    "total_disenfranchised": 227_437.0,
+                    "pct_disenfranchised": 5.95,
+                },
+                {
+                    "year": 2024,
+                    "demographic_group": "black_african_american",
+                    "State_Abbr": "AL",
+                    "disenfranchisement_category": "Prison, parole, probation & post-sentence",
+                    "total_disenfranchised": 82_684.0,
+                    "pct_disenfranchised": 8.28,
+                },
+                {
+                    "year": 2024,
+                    "demographic_group": "latino_latinx",
+                    "State_Abbr": "AL",
+                    "disenfranchisement_category": "Prison, parole, probation & post-sentence",
+                    "total_disenfranchised": 2_462.0,
+                    "pct_disenfranchised": 2.81,
+                },
+                {
+                    "year": 2024,
+                    "demographic_group": "total",
+                    "State_Abbr": "US",
+                    "disenfranchisement_category": "National",
+                    "total_disenfranchised": 4_000_000.0,
+                    "pct_disenfranchised": 1.70,
+                },
+            ]
+        ),
+        extra / "sentencing_project_locked_out.parquet",
+        source_urls=["https://example.test/sp"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mart 1: FVAP PEVS UOCAVA (national 2016/2024 + 2016 state LEO + Not Imputed duplicate!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "adm",
+                    "fvap_source_table": "2024_adm.xls",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 5_564,
+                },
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "ocps",
+                    "fvap_source_table": "2024_ocps.xlsx",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 5_526,
+                },
+                {
+                    "fvap_cycle_year": 2016,
+                    "fvap_survey_series": "leo_state_jurisdiction",
+                    "fvap_source_table": "PEV8.xlsx::PEV8_Jurisdictions",
+                    "state_raw": "AL",
+                    "record_count": 67,
+                },
+                # Must be ignored so AL 2016 is 67, NOT 134!
+                {
+                    "fvap_cycle_year": 2016,
+                    "fvap_survey_series": "leo_state_jurisdiction",
+                    "fvap_source_table": "PEV8.xlsx::PEV8_Jurisdictions Not Imputed",
+                    "state_raw": "AL",
+                    "record_count": 67,
+                },
+            ]
+        ),
+        extra / "fvap_pevs_uocava.parquet",
+        source_urls=["https://example.test/fvap"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mart 4: NOAA GHCN (with missing precip station on CO -> must stay <NA>, not False!) + LODES8
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "ed_station_count": 3,
+                    "ed_prcp_mean_mm": 12.5,
+                    "ed_rain_any_flag": True,
+                    "ed_heavy_rain_flag": True,
+                    "ed_snow_mean_mm": 0.0,
+                    "ed_tmax_mean_c": 22.0,
+                    "ed_tmin_mean_c": 11.0,
+                    "ed_freeze_flag": False,
+                    "ev_prcp_mean_daily_mm": 3.2,
+                    "ev_rainy_day_share": 0.25,
+                    "ev_snow_day_share": 0.0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CO",
+                    "county_fips_2022": "08031",
+                    "ed_station_count": 1,
+                    "ed_prcp_mean_mm": float("nan"),
+                    "ed_rain_any_flag": pd.NA,
+                    "ed_heavy_rain_flag": pd.NA,
+                    "ed_snow_mean_mm": float("nan"),
+                    "ed_tmax_mean_c": 8.0,
+                    "ed_tmin_mean_c": -2.0,
+                    "ed_freeze_flag": True,
+                    "ev_prcp_mean_daily_mm": 1.1,
+                    "ev_rainy_day_share": 0.10,
+                    "ev_snow_day_share": 0.05,
+                },
+            ]
+        ),
+        extra / "noaa_ghcn_election_day_county_2004_2026.parquet",
+        source_urls=["https://example.test/ghcn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "rac_total_jobs": 24_720,
+                    "wac_total_jobs": 13_504,
+                    "jobs_to_resident_workers_ratio": 0.546,
+                    "od_res_cross_county_commute_share": 0.798,
+                    "od_res_out_of_state_commute_share": 0.012,
+                    "od_work_cross_county_inflow_share": 0.510,
+                    "od_year": 2024,
+                }
+            ]
+        ),
+        extra / "census_lodes8_county_commuting.parquet",
+        source_urls=["https://example.test/lodes"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mart 6: EVIC (with raw_row_json bypassing shifted size_5k_25k_pct=None), ALARM, CO/NY CF
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "survey_year": 2024,
+                    "variable_code": "RETIREMENTELIG",
+                    "response_option": "Yes",
+                    "overall_pct": 37.7,
+                    "size_0_5k_pct": 34.1,  # Deliberately shifted like upstream Parquet!
+                    "size_5k_25k_pct": None,
+                    "size_25k_100k_pct": 43.1,
+                    "size_over_100k_pct": 41.0,
+                    "raw_row_json": json.dumps(
+                        {
+                            "RETIREMENTELIG": "Yes",
+                            "Overall": "37.7%",
+                            "0 to 5,000": "38.1%",
+                            "5,001 to 25,000": "34.1%",
+                            "25,001 to 100,000": "43.1%",
+                            "> 100,000": "41.0%",
+                        }
+                    ),
+                },
+                {
+                    "survey_year": 2024,
+                    "variable_code": "HARASS_MYSELF",
+                    "response_option": "Yes",
+                    "overall_pct": 13.7,
+                    "size_0_5k_pct": 15.0,
+                    "size_5k_25k_pct": None,
+                    "size_25k_100k_pct": 19.3,
+                    "size_over_100k_pct": 27.3,
+                    "raw_row_json": json.dumps(
+                        {
+                            "HARASS_MYSELF": "Yes",
+                            "Overall": "13.7%",
+                            "0 to 5,000": "10.6%",
+                            "5,001 to 25,000": "15.0%",
+                            "25,001 to 100,000": "19.3%",
+                            "> 100,000": "27.3%",
+                        }
+                    ),
+                },
+            ]
+        ),
+        extra / "evic_leo_survey.parquet",
+        source_urls=["https://example.test/evic"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "CO",
+                    "n_districts": 8,
+                    "enacted_e_dem": 4.714,
+                    "sim_e_dem_mean": 4.317,
+                    "enacted_egap": -0.013,
+                    "sim_egap_mean": 0.043,
+                    "enacted_pbias": 0.054,
+                    "sim_pbias_mean": 0.033,
+                    "enacted_county_splits": 9.0,
+                    "sim_county_splits_mean": 6.819,
+                }
+            ]
+        ),
+        extra / "alarm_50states_cd2020_sim_benchmarks.parquet",
+        source_urls=["https://example.test/alarm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CO",
+                    "contrib_count": 100,
+                    "contrib_net_dollars": 50_000.0,
+                    "contrib_gross_positive_dollars": 55_000.0,
+                    "small_donor_count_le200": 80,
+                    "small_donor_dollars_le200": 4_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CO",
+                    "contrib_count": 200,
+                    "contrib_net_dollars": 75_000.0,
+                    "contrib_gross_positive_dollars": 80_000.0,
+                    "small_donor_count_le200": 150,
+                    "small_donor_dollars_le200": 7_500.0,
+                },
+            ]
+        ),
+        extra / "co_tracer_contributions_agg_2023_2026.parquet",
+        source_urls=["https://example.test/co_tracer"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Schedule A contribution (included)
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NY",
+                    "filing_sched_abbrev": "A",
+                    "txn_count": 500,
+                    "total_org_amt": 250_000.0,
+                    "small_txn_count_le200": 400,
+                    "small_txn_dollars_le200": 20_000.0,
+                },
+                # Schedule F expenditure (excluded from contribution summary!)
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NY",
+                    "filing_sched_abbrev": "F",
+                    "txn_count": 9_999,
+                    "total_org_amt": 9_999_999.0,
+                    "small_txn_count_le200": 0,
+                    "small_txn_dollars_le200": 0.0,
+                },
+            ]
+        ),
+        extra / "ny_socrata_disclosures_agg_2020_2026.parquet",
+        source_urls=["https://example.test/ny_socrata"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mart 7: Urban Education county summary
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "year": 2023,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "n_leas": 1,
+                    "number_of_schools": 15.0,
+                    "ccd_total_enrollment": 8_977.0,
+                    "saipe_child_poverty_rate": 0.164,
+                    "enr_locale_rural_share": 0.42,
+                    "enr_locale_city_share": 0.0,
+                }
+            ]
+        ),
+        extra / "urban_education_county_summary.parquet",
+        source_urls=["https://example.test/urban_ed"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Build Marts 1, 4, 6, 7 and verify zero fan-out + exact values + ODCS parity
+    m1_res = build_mart_1_turnout_residual_votes(data_dir, extra_roots=(extra,), tier="C")
+    m1 = pd.read_parquet(m1_res["parquet_path"]).set_index(["Year", "State_Abbr"])
+    assert len(m1) == 4  # Exact state-year count (zero fan-out!)
+    assert float(m1.loc[(2024, "AL"), "felony_disenfranchised_total"]) == pytest.approx(227_437.0)
+    assert float(m1.loc[(2024, "AL"), "felony_disenfranchised_pct_vep"]) == pytest.approx(5.95)
+    assert float(m1.loc[(2024, "AL"), "felony_disenfranchised_black"]) == pytest.approx(82_684.0)
+    assert int(m1.loc[(2024, "AL"), "fvap_pevs_national_uocava_records"]) == 11_090
+    assert int(m1.loc[(2024, "AL"), "fvap_pevs_series_count"]) == 2
+    assert int(m1.loc[(2016, "AL"), "fvap_pevs_state_leo_jurisdictions"]) == 67
+
+    m4_res = build_mart_4_polling_access_voter_exp(data_dir, extra_roots=(extra,), tier="C")
+    m4 = pd.read_parquet(m4_res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert len(m4) == 4
+    assert bool(m4.loc[(2024, "01001"), "ghcn_ed_rain_any_flag"]) is True
+    assert float(m4.loc[(2024, "01001"), "ghcn_ed_prcp_mean_mm"]) == pytest.approx(12.5)
+    assert pd.isna(m4.loc[(2024, "08031"), "ghcn_ed_rain_any_flag"])  # Missingness preserved!
+    assert bool(m4.loc[(2024, "08031"), "ghcn_ed_freeze_flag"]) is True
+    assert float(m4.loc[(2024, "01001"), "lodes_rac_total_jobs"]) == pytest.approx(24_720.0)
+    assert float(m4.loc[(2024, "01001"), "lodes_res_cross_county_commute_share"]) == pytest.approx(
+        0.798
+    )
+    assert int(m4.loc[(2024, "01001"), "lodes_od_year"]) == 2024
+
+    m6_res = build_mart_6_governance_finance_shocks(data_dir, extra_roots=(extra,), tier="C")
+    m6 = pd.read_parquet(m6_res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert len(m6) == 4
+    assert str(m6.loc[(2024, "01001"), "evic_jurisdiction_size_tier"]) == "5k_25k"
+    assert float(m6.loc[(2024, "01001"), "evic_natl_tier_retire_elig_pct"]) == pytest.approx(34.1)
+    assert float(m6.loc[(2024, "08031"), "evic_natl_tier_harass_myself_pct"]) == pytest.approx(27.3)
+    assert float(m6.loc[(2024, "08031"), "alarm_cd2020_enacted_e_dem"]) == pytest.approx(4.714)
+    assert float(m6.loc[(2024, "08031"), "alarm_cd2020_enacted_county_splits"]) == pytest.approx(
+        9.0
+    )
+    assert int(m6.loc[(2024, "08031"), "state_cf_txn_count"]) == 300
+    assert float(m6.loc[(2024, "08031"), "state_cf_total_dollars"]) == pytest.approx(125_000.0)
+    assert int(m6.loc[(2024, "08031"), "state_cf_small_txn_count_le200"]) == 230
+    assert float(m6.loc[(2024, "08031"), "state_cf_small_txn_dollars_le200"]) == pytest.approx(
+        11_500.0
+    )
+    assert str(m6.loc[(2024, "08031"), "state_cf_source"]) == "co_tracer"
+    assert int(m6.loc[(2024, "36061"), "state_cf_txn_count"]) == 500
+    assert float(m6.loc[(2024, "36061"), "state_cf_total_dollars"]) == pytest.approx(250_000.0)
+    assert int(m6.loc[(2024, "36061"), "state_cf_small_txn_count_le200"]) == 400
+    assert str(m6.loc[(2024, "36061"), "state_cf_source"]) == "ny_socrata"
+
+    m7_res = build_mart_7_equity_disability_tribal_litigation(
+        data_dir, extra_roots=(extra,), tier="C"
+    )
+    m7 = pd.read_parquet(m7_res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert len(m7) == 4
+    assert int(m7.loc[(2024, "01001"), "urban_ed_n_leas"]) == 1
+    assert float(m7.loc[(2024, "01001"), "urban_ed_ccd_total_enrollment"]) == pytest.approx(8_977.0)
+    assert float(m7.loc[(2024, "01001"), "urban_ed_saipe_child_poverty_rate"]) == pytest.approx(
+        0.164
+    )
+    assert float(m7.loc[(2024, "01001"), "state_felony_disenfranchised_black"]) == pytest.approx(
+        82_684.0
+    )
+    assert float(m7.loc[(2024, "01001"), "state_felony_disenfranchised_latino"]) == pytest.approx(
+        2_462.0
+    )
+
+    for res in (m1_res, m4_res, m6_res, m7_res):
+        pq_path = res["parquet_path"]
+        spec = DATASET_SPECS[res["mart_key"]]
+        assert_odcs_arrow_parity(pq_path, build_odcs_contract_from_parquet(pq_path, spec))
+
+
+def test_reviewer_a_defensive_guards_geocorr_lodes_fvap_and_partial_clark(tmp_path: Path) -> None:
+    """Defensive guards: Geocorr afact renorm, LODES year mismatch, FVAP sentinel, partial Clark."""
+    from companions.crosswalks.cd_sld_manski import resolve_cd_crosswalk_weights
+
+    # 1. Geocorr 0.0001 rounding drift re-normalizes per county to exact 1.0
+    geo_drift = pd.DataFrame(
+        [
+            {
+                "congress": 120,
+                "county_fips_2022": "35043",
+                "State_Abbr": "NM",
+                "cd_geoid": "3501",
+                "pop20": 128_705,
+                "afact_county_to_cd": 0.8649,
+            },
+            {
+                "congress": 120,
+                "county_fips_2022": "35043",
+                "State_Abbr": "NM",
+                "cd_geoid": "3503",
+                "pop20": 20_129,
+                "afact_county_to_cd": 0.1352,  # sums to 1.0001!
+            },
+        ]
+    )
+    cw_renorm, _, _, sh_col, basis = resolve_cd_crosswalk_weights(geo_drift, congress=120)
+    assert basis == "pop_2020_geocorr"
+    assert float(cw_renorm[sh_col].sum()) == pytest.approx(1.0, abs=1e-12)
+
+    # 2. Mart 4 LODES rac_year != wac_year guard + Mart 1 FVAP negative sentinel/Data Dictionary
+    #    + Mart 8 partial Mail-only Clark exclusion even when clark_nv_cvr is absent!
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "guards_extra"
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024:MI:2616300000",
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300000",
+                "Jurisdiction_Name": "WAYNE",
+                "county_fips": "26163",
+                "turnout_tot": 800_000.0,
+                "regist_tot": 1_200_000.0,
+                "mail_ret": 300_000.0,
+                "mail_rej_tot": 3_000.0,
+                "prov_tot": 1_000.0,
+                "prov_rej": 100.0,
+                "remov_tot": 10_000.0,
+            },
+            {
+                "eavs_row_id": "2024:NV:3200300000",
+                "Year": 2024,
+                "State_Abbr": "NV",
+                "FIPSCode": "3200300000",
+                "Jurisdiction_Name": "CLARK",
+                "county_fips": "32003",
+                "turnout_tot": 900_000.0,
+                "regist_tot": 1_300_000.0,
+                "mail_ret": 400_000.0,
+                "mail_rej_tot": 8_000.0,
+                "prov_tot": 5_000.0,
+                "prov_rej": 500.0,
+                "remov_tot": 25_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "county_fips_2022": ts_df["county_fips"],
+                "county_fips_2020": ts_df["county_fips"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # LODES with mismatched MI rac_year=2024 vs wac_year=2021 -> RAC & ratio MUST be masked to NA!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "rac_total_jobs": 100,
+                    "wac_total_jobs": 600_000,
+                    "rac_year": 2024,
+                    "wac_year": 2021,
+                    "od_year": 2021,
+                    "jobs_to_resident_workers_ratio": 6000.0,
+                    "od_res_cross_county_commute_share": 0.35,
+                    "od_res_out_of_state_commute_share": 0.02,
+                    "od_work_cross_county_inflow_share": 0.40,
+                },
+                {
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "rac_total_jobs": 900_000,
+                    "wac_total_jobs": 950_000,
+                    "rac_year": 2024,
+                    "wac_year": 2024,
+                    "od_year": 2024,
+                    "jobs_to_resident_workers_ratio": 1.055,
+                    "od_res_cross_county_commute_share": 0.05,
+                    "od_res_out_of_state_commute_share": 0.01,
+                    "od_work_cross_county_inflow_share": 0.08,
+                },
+            ]
+        ),
+        extra / "census_lodes8_county_commuting.parquet",
+        source_urls=["https://example.test/lodes_guard"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # FVAP with Data Dictionary row and negative DoD sentinel -99
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "adm",
+                    "fvap_source_table": "2024_adm.xls",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 5_000,
+                },
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "meta",
+                    "fvap_source_table": "PEV8.xlsx::Data Dictionary",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 999,
+                },
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "vao",
+                    "fvap_source_table": "2024_vao.xls",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": -99,
+                },
+            ]
+        ),
+        extra / "fvap_pevs_uocava.parquet",
+        source_urls=["https://example.test/fvap_guard"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # NV statewide 2026G with ONLY Mail-only partial Clark (NO clark_nv_cvr staged!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid": "3201",
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                }
+            ]
+        ),
+        extra / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap_guard"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "ballot_type": "Mail",
+                    "ballots_cast": 90_884,
+                    "undervotes": 1_000,
+                    "overvotes": 0,
+                    "residual_votes": 1_000,
+                }
+            ]
+        ),
+        extra / "nv_2026g_cvr_statewide.parquet",
+        source_urls=["https://example.test/nv_partial_clark"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    ).set_index(["Year", "county_fips_2022"])
+    # MI (2024 RAC vs 2021 WAC) masked to NA; NV (matched 2024/2024) preserved!
+    assert pd.isna(m4.loc[(2024, "26163"), "lodes_rac_total_jobs"])
+    assert pd.isna(m4.loc[(2024, "26163"), "lodes_jobs_to_resident_workers_ratio"])
+    assert float(m4.loc[(2024, "32003"), "lodes_rac_total_jobs"]) == pytest.approx(900_000.0)
+    assert float(m4.loc[(2024, "32003"), "lodes_jobs_to_resident_workers_ratio"]) == pytest.approx(
+        1.055
+    )
+
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    ).set_index(["Year", "State_Abbr"])
+    # Data Dictionary excluded and negative -99 sentinel masked -> exact 5,000!
+    assert int(m1.loc[(2024, "MI"), "fvap_pevs_national_uocava_records"]) == 5_000
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    )
+    # Truncated Mail-only Clark row excluded from 2026 Mart 8 even without clark_nv_cvr!
+    assert len(m8[m8["Year"] == 2026]) == 0
+
+
+def test_reviewer_b_missing_county_manski_and_multi_congress_guard() -> None:
+    """MAJOR-1 + MINOR-2: missing counties suppress point_safe; multi-congress requires filter."""
+    from companions.crosswalks.cd_sld_manski import (
+        aggregate_county_to_cd_manski,
+        resolve_cd_crosswalk_weights,
+    )
+
+    # 1. Partial-coverage CD (UT-01 with 4 unsplit counties, only 1 observed = 10% VAP share)
+    cw = pd.DataFrame(
+        [
+            {
+                "congress": 119,
+                "cd_geoid": "4901",
+                "State_Abbr": "UT",
+                "county_fips_2022": "49003",
+                "vap20": 40_000,
+                "county_vap_share_in_cd": 1.0,
+                "is_split_county": False,
+            },
+            {
+                "congress": 119,
+                "cd_geoid": "4901",
+                "State_Abbr": "UT",
+                "county_fips_2022": "49005",
+                "vap20": 100_000,
+                "county_vap_share_in_cd": 1.0,
+                "is_split_county": False,
+            },
+            {
+                "congress": 119,
+                "cd_geoid": "4901",
+                "State_Abbr": "UT",
+                "county_fips_2022": "49011",
+                "vap20": 160_000,
+                "county_vap_share_in_cd": 1.0,
+                "is_split_county": False,
+            },
+            {
+                "congress": 119,
+                "cd_geoid": "4901",
+                "State_Abbr": "UT",
+                "county_fips_2022": "49057",
+                "vap20": 100_000,
+                "county_vap_share_in_cd": 1.0,
+                "is_split_county": False,
+            },
+        ]
+    )
+    only_one = pd.DataFrame([{"county_fips_2022": "49003", "rej": 50.0, "ret": 1_000.0}])
+    res = aggregate_county_to_cd_manski(
+        only_one,
+        cw,
+        metric_col="rej",
+        denom_col="ret",
+        county_col="county_fips_2022",
+    ).set_index("cd_geoid")
+    ut01 = res.loc["4901"]
+    assert int(ut01["n_counties_total"]) == 4
+    assert float(ut01["exact_share"]) == pytest.approx(0.10)
+    assert bool(ut01["requires_manski_bounds"]) is True
+    assert pd.isna(ut01["cd_metric_point_safe"])
+    assert float(ut01["cd_metric_lower"]) == pytest.approx(0.005)
+    assert float(ut01["cd_metric_weighted_est"]) == pytest.approx(0.05)
+    assert float(ut01["cd_metric_upper"]) == pytest.approx(0.905)
+    assert float(ut01["cd_metric_lower"]) <= float(ut01["cd_metric_weighted_est"])
+    assert float(ut01["cd_metric_weighted_est"]) <= float(ut01["cd_metric_upper"])
+
+    # 2. Multi-congress DataFrame without explicit congress= must raise ValueError!
+    multi_cong = pd.DataFrame(
+        [
+            {
+                "congress": 118,
+                "cd_geoid": "4901",
+                "county_fips_2022": "49003",
+                "county_vap_share_in_cd": 1.0,
+            },
+            {
+                "congress": 119,
+                "cd_geoid": "4901",
+                "county_fips_2022": "49003",
+                "county_vap_share_in_cd": 1.0,
+            },
+        ]
+    )
+    with pytest.raises(ValueError, match="multiple congress values"):
+        resolve_cd_crosswalk_weights(multi_cong)
+
+    # 3. Geocorr drift > 0.001 (partial slice) is NOT silently re-normalized!
+    partial_geo = pd.DataFrame(
+        [
+            {
+                "congress": 120,
+                "cd_geoid": "3501",
+                "county_fips_2022": "35043",
+                "pop20": 128_705,
+                "afact_county_to_cd": 0.995,  # drift = 0.005 > 0.001 -> untouched
+            }
+        ]
+    )
+    cw_partial, _, _, sh_col, _ = resolve_cd_crosswalk_weights(partial_geo, congress=120)
+    assert float(cw_partial[sh_col].iloc[0]) == pytest.approx(0.995)
+
+
+def test_reviewer_b_nyc_overlap_ak_rcv_denom_noaa_mask_fvap_de_and_mpls(tmp_path: Path) -> None:
+    """BLOCKER-3 + MAJOR-2/3 + MINOR-3/4/6 end-to-end regression suite."""
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "rev_b_extra"
+
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2014:DE:1000100000",
+                "Year": 2014,
+                "State_Abbr": "DE",
+                "FIPSCode": "1000100000",
+                "Jurisdiction_Name": "KENT",
+                "county_fips": "10001",
+                "turnout_tot": 50_000.0,
+                "regist_tot": 100_000.0,
+                "mail_ret": 5_000.0,
+                "mail_rej_tot": 50.0,
+                "prov_tot": 200.0,
+                "prov_rej": 20.0,
+                "remov_tot": 1_000.0,
+            },
+            {
+                "eavs_row_id": "2020:DE:1000100000",
+                "Year": 2020,
+                "State_Abbr": "DE",
+                "FIPSCode": "1000100000",
+                "Jurisdiction_Name": "KENT",
+                "county_fips": "10001",
+                "turnout_tot": 80_000.0,
+                "regist_tot": 120_000.0,
+                "mail_ret": 20_000.0,
+                "mail_rej_tot": 200.0,
+                "prov_tot": 300.0,
+                "prov_rej": 30.0,
+                "remov_tot": 1_500.0,
+            },
+            {
+                "eavs_row_id": "2024:NY:3606100000",
+                "Year": 2024,
+                "State_Abbr": "NY",
+                "FIPSCode": "3606100000",
+                "Jurisdiction_Name": "NEW YORK",
+                "county_fips": "36061",
+                "turnout_tot": 600_000.0,
+                "regist_tot": 1_000_000.0,
+                "mail_ret": 100_000.0,
+                "mail_rej_tot": 1_000.0,
+                "prov_tot": 5_000.0,
+                "prov_rej": 500.0,
+                "remov_tot": 10_000.0,
+            },
+            {
+                "eavs_row_id": "2024:AK:0200000000",
+                "Year": 2024,
+                "State_Abbr": "AK",
+                "FIPSCode": "0200000000",
+                "Jurisdiction_Name": "STATEWIDE",
+                "county_fips": None,
+                "turnout_tot": 300_000.0,
+                "regist_tot": 500_000.0,
+                "mail_ret": 80_000.0,
+                "mail_rej_tot": 800.0,
+                "prov_tot": 2_000.0,
+                "prov_rej": 200.0,
+                "remov_tot": 5_000.0,
+            },
+            {
+                "eavs_row_id": "2024:MN:2705300000",
+                "Year": 2024,
+                "State_Abbr": "MN",
+                "FIPSCode": "2705300000",
+                "Jurisdiction_Name": "HENNEPIN",
+                "county_fips": "27053",
+                "turnout_tot": 650_000.0,
+                "regist_tot": 800_000.0,
+                "mail_ret": 200_000.0,
+                "mail_rej_tot": 1_000.0,
+                "prov_tot": 100.0,
+                "prov_rej": 10.0,
+                "remov_tot": 8_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "county_fips_2022": ts_df["county_fips"],
+                "county_fips_2020": ts_df["county_fips"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # Crosswalk: AK at-large 0200, DE at-large 1000, RI multi-CD 4401/4402, NY Manhattan 3612,
+    # and MN Hennepin split 52% MN-05 (2705) / 48% MN-03 (2703).
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid": "0200",
+                    "State_Abbr": "AK",
+                    "county_fips_2022": "02020",
+                    "vap20": 550_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "1000",
+                    "State_Abbr": "DE",
+                    "county_fips_2022": "10001",
+                    "vap20": 780_000,
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "4401",
+                    "State_Abbr": "RI",
+                    "county_fips_2022": "44007",
+                    "vap20": 430_000,
+                    "county_vap_share_in_cd": 0.50,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "4402",
+                    "State_Abbr": "RI",
+                    "county_fips_2022": "44007",
+                    "vap20": 430_000,
+                    "county_vap_share_in_cd": 0.50,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3612",
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "vap20": 600_000,
+                    "county_vap_share_in_cd": 0.50,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "3610",
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "vap20": 600_000,
+                    "county_vap_share_in_cd": 0.50,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "2705",
+                    "State_Abbr": "MN",
+                    "county_fips_2022": "27053",
+                    "vap20": 520_000,
+                    "county_vap_share_in_cd": 0.52,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "2703",
+                    "State_Abbr": "MN",
+                    "county_fips_2022": "27053",
+                    "vap20": 480_000,
+                    "county_vap_share_in_cd": 0.48,
+                    "is_split_county": True,
+                },
+            ]
+        ),
+        extra / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap_revb"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # BLOCKER-3: NYC 2026 Manhattan (36061) has BOTH 4.2M nyc_ed general AND 20k nyc_rcv primary!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "ballots_cast": 4_200_000,
+                    "explicit_undervotes": 380_000,
+                    "explicit_overvotes": 20_000,
+                    "residual_votes": 400_000,
+                }
+            ]
+        ),
+        extra / "nyc_edlevel_residual_votes.parquet",
+        source_urls=["https://example.test/nyc_ed_2026"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "rcv_rounds": 4,
+                    "ballots_cast": 20_000,
+                    "undervotes": 1_000,
+                    "overvotes": 200,
+                    "residual_votes": 1_200,
+                    "rcv_exhausted_ballots": 1_000,
+                }
+            ]
+        ),
+        extra / "nyc_rcv_cvr_exhaustion.parquet",
+        source_urls=["https://example.test/nyc_rcv_2026"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # MAJOR-2: AK 2024 mixed non-RCV (is_rcv=False), 1-round RCV (rcv_rounds=1), and multi-round
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "is_rcv": False,
+                    "rcv_rounds": 0,
+                    "ballots_cast": 4_000_000,
+                    "undervotes": 400_000,
+                    "overvotes": 0,
+                    "residual_votes": 400_000,
+                    "rcv_exhausted_ballots": 0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "is_rcv": True,
+                    "rcv_rounds": 1,
+                    "ballots_cast": 600_000,
+                    "undervotes": 30_000,
+                    "overvotes": 0,
+                    "residual_votes": 30_000,
+                    "rcv_exhausted_ballots": 0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "is_rcv": True,
+                    "rcv_rounds": 4,
+                    "ballots_cast": 400_000,
+                    "undervotes": 10_000,
+                    "overvotes": 0,
+                    "residual_votes": 10_000,
+                    "rcv_exhausted_ballots": 20_000,
+                },
+            ]
+        ),
+        extra / "ak_cvr_rcv_summary.parquet",
+        source_urls=["https://example.test/ak_mixed_rcv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # MINOR-3: Kuriwaki 2020 STATEWIDE DE (at-large, keep!) vs RI (multi-CD, exclude!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "DE",
+                    "county_fips_2020": None,
+                    "county_name": "STATEWIDE",
+                    "ballots_cast": 1_500_000,
+                    "undervotes": 40_000,
+                    "overvotes": 500,
+                    "residual_votes": 40_500,
+                },
+                {
+                    "Year": 2020,
+                    "State_Abbr": "RI",
+                    "county_fips_2020": None,
+                    "county_name": "STATEWIDE",
+                    "ballots_cast": 1_500_000,
+                    "undervotes": 45_000,
+                    "overvotes": 500,
+                    "residual_votes": 45_500,
+                },
+            ]
+        ),
+        extra / "kuriwaki_2020_cvr_county.parquet",
+        source_urls=["https://example.test/kur_sw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # MINOR-6: Minneapolis 2025 RCV must route strictly to MN-05 (2705), NOT suburban MN-03 (2703)!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2025,
+                    "county_fips_2022": "27053",
+                    "ballots": 700_000,
+                    "undervote_ballots": 100_000,
+                    "overvote_ballots": 700,
+                }
+            ]
+        ),
+        extra / "minneapolis_rcv_cvrs_2009_2025_unified.parquet",
+        source_urls=["https://example.test/mpls_direct"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # MAJOR-3: NOAA GHCN row with NaN precip & NaN tmin but upstream False booleans -> MUST be NA!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "36061",
+                    "ed_station_count": 2,
+                    "ed_prcp_mean_mm": None,
+                    "ed_rain_any_flag": False,
+                    "ed_heavy_rain_flag": False,
+                    "ed_snow_mean_mm": None,
+                    "ed_tmax_mean_c": None,
+                    "ed_tmin_mean_c": None,
+                    "ed_freeze_flag": False,
+                    "ev_prcp_mean_daily_mm": 1.0,
+                    "ev_rainy_day_share": 0.2,
+                    "ev_snow_day_share": 0.0,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "27053",
+                    "ed_station_count": 3,
+                    "ed_prcp_mean_mm": 0.0,
+                    "ed_rain_any_flag": False,
+                    "ed_heavy_rain_flag": False,
+                    "ed_snow_mean_mm": 0.0,
+                    "ed_tmax_mean_c": 8.0,
+                    "ed_tmin_mean_c": -2.0,
+                    "ed_freeze_flag": True,
+                    "ev_prcp_mean_daily_mm": 0.5,
+                    "ev_rainy_day_share": 0.1,
+                    "ev_snow_day_share": 0.0,
+                },
+            ]
+        ),
+        extra / "noaa_ghcn_election_day_county_2004_2026.parquet",
+        source_urls=["https://example.test/noaa_mask"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # MINOR-4: FVAP 2014 administrative leo_* rows MUST NOT mix into national voter survey records!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "fvap_cycle_year": 2014,
+                    "fvap_survey_series": "leo_jurisdiction",
+                    "table_scope": "jurisdiction_imputed",
+                    "fvap_source_table": "2014_leo.xlsx",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 7_702,
+                },
+                {
+                    "fvap_cycle_year": 2024,
+                    "fvap_survey_series": "adm",
+                    "table_scope": "survey_adm",
+                    "fvap_source_table": "2024_adm.xlsx",
+                    "state_raw": "NATIONAL_OR_UNSPECIFIED",
+                    "record_count": 5_564,
+                },
+            ]
+        ),
+        extra / "fvap_pevs_uocava.parquet",
+        source_urls=["https://example.test/fvap_scope"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Check Mart 1 (MINOR-4)
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    ).set_index(["Year", "State_Abbr"])
+    assert pd.isna(m1.loc[(2014, "DE"), "fvap_pevs_national_uocava_records"])
+    assert int(m1.loc[(2024, "NY"), "fvap_pevs_national_uocava_records"]) == 5_564
+
+    # Check Mart 4 (MAJOR-3)
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, extra_roots=(extra,), tier="C")[
+            "parquet_path"
+        ]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2024, "36061"), "ghcn_ed_rain_any_flag"])
+    assert pd.isna(m4.loc[(2024, "36061"), "ghcn_ed_heavy_rain_flag"])
+    assert pd.isna(m4.loc[(2024, "36061"), "ghcn_ed_freeze_flag"])
+    assert bool(m4.loc[(2024, "27053"), "ghcn_ed_rain_any_flag"]) is False
+    assert bool(m4.loc[(2024, "27053"), "ghcn_ed_freeze_flag"]) is True
+
+    # Check Mart 8 (BLOCKER-3, MAJOR-2, MINOR-3, MINOR-6)
+    m8_res = build_mart_8_cd_rollups_cvr_forensics(data_dir, extra_roots=(extra,), tier="C")
+    m8 = pd.read_parquet(m8_res["parquet_path"]).set_index(
+        ["Year", "congress", "cd_geoid", "metric_name"]
+    )
+    # BLOCKER-3: NY-12 (50% of Manhattan) keeps 2.1M general ballots & 10k RCV ballots separately!
+    ny12_26 = m8.loc[(2026, 119, "3612", "cvr_forensics_only")]
+    assert float(ny12_26["cvr_ballots_cast"]) == pytest.approx(2_100_000.0)
+    assert float(ny12_26["cvr_residual_votes"]) == pytest.approx(200_000.0)
+    assert float(ny12_26["cvr_residual_vote_rate"]) == pytest.approx(400_000.0 / 4_200_000.0)
+    assert float(ny12_26["cvr_rcv_ballots_cast"]) == pytest.approx(10_000.0)
+    assert float(ny12_26["cvr_rcv_exhausted_ballots"]) == pytest.approx(500.0)
+    assert float(ny12_26["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.05)
+    assert str(ny12_26["cvr_sources"]) == "nyc_ed_cvr;nyc_rcv_cvr"
+
+    # MAJOR-2: AK 2024 exhaustion rate = 20k / 400k = 5.0% (NOT diluted by 4.6M non-RCV/1-round!)
+    ak24 = m8.loc[(2024, 119, "0200", "turnout_rate_registered")]
+    assert float(ak24["cvr_ballots_cast"]) == pytest.approx(5_000_000.0)
+    assert float(ak24["cvr_rcv_ballots_cast"]) == pytest.approx(400_000.0)
+    assert float(ak24["cvr_rcv_exhausted_ballots"]) == pytest.approx(20_000.0)
+    assert float(ak24["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.05)
+
+    # MINOR-3: Kuriwaki 2020 DE STATEWIDE retained on 1000; RI multi-CD NOT attached!
+    de20 = m8.loc[(2020, 119, "1000", "turnout_rate_registered")]
+    assert float(de20["cvr_ballots_cast"]) == pytest.approx(1_500_000.0)
+    assert str(de20["cvr_sources"]) == "kuriwaki_2020"
+    assert (2020, 119, "4401", "cvr_forensics_only") not in m8.index
+    assert (2020, 119, "4402", "cvr_forensics_only") not in m8.index
+
+    # MINOR-6: Minneapolis 2025 routed strictly to MN-05 (2705) with ZERO smear into MN-03 (2703)!
+    mn05_25 = m8.loc[(2025, 119, "2705", "cvr_forensics_only")]
+    assert float(mn05_25["cvr_ballots_cast"]) == pytest.approx(700_000.0)
+    assert str(mn05_25["weight_basis"]) == "direct_cd_city_scoped"
+    assert float(mn05_25["exact_share"]) == pytest.approx(1.0)
+    assert bool(mn05_25["requires_manski_bounds"]) is False
+    assert (2025, 119, "2703", "cvr_forensics_only") not in m8.index
+
+    # Verify ODCS Arrow parity on updated Mart 8 schema (with cvr_rcv_ballots_cast)
+    assert_odcs_arrow_parity(
+        m8_res["parquet_path"],
+        build_odcs_contract_from_parquet(
+            m8_res["parquet_path"], DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"]
+        ),
+    )

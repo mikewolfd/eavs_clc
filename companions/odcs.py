@@ -31,6 +31,7 @@ import importlib
 import json
 from pathlib import Path
 import re
+import sys
 from typing import Any, Literal
 
 from loguru import logger
@@ -157,6 +158,24 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         physical_type="Utf8",
         pattern=r"^\d{2}(\d{2}|ZZ)$",
     ),
+    "cd-120": ConceptDef(
+        key="cd-120",
+        urn="urn:ddk:eavs:concept:cd-120",
+        kind="identifier",
+        description="4-digit 120th U.S. Congressional District GEOID (state FIPS + district).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{2}(\d{2}|ZZ)$",
+    ),
+    "ocd-division-id": ConceptDef(
+        key="ocd-division-id",
+        urn="urn:ddk:civic:concept:ocd-division-id",
+        kind="identifier",
+        description="Open Civic Data (OCD) Division Identifier (ocd-division/country:us/...).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^ocd-division/country:us(?:/[a-z0-9_]+:[a-z0-9_.-]+)*$",
+    ),
     "zcta3": ConceptDef(
         key="zcta3",
         urn="urn:ddk:eavs:concept:zcta3",
@@ -230,6 +249,15 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^[HSP][0-9][A-Z0-9]{2}[0-9]{5}$",
+    ),
+    "fec-committee-id": ConceptDef(
+        key="fec-committee-id",
+        urn="urn:ddk:fec:concept:committee-id",
+        kind="identifier",
+        description="Federal Election Commission (FEC) committee identifier.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^C[0-9]{8}$",
     ),
     "federal-register-document-number": ConceptDef(
         key="federal-register-document-number",
@@ -347,6 +375,18 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         logical_type="string",
         physical_type="Utf8",
     ),
+    "weight-basis": ConceptDef(
+        key="weight-basis",
+        urn="urn:ddk:eavs:concept:weight-basis",
+        kind="attribute",
+        description=(
+            "Geographic allocation weight basis for county-to-district rollups "
+            "(block_vap_2020, pop_2020_geocorr, arealand_2020_fallback, statewide_at_large, "
+            "direct_cd_city_scoped)."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+    ),
 }
 
 # Column-name heuristics for automatic identifier/attribute concept tagging (never creates
@@ -365,8 +405,13 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "ct_town_fips": "ct-town-fips",
     "cd118": "cd-118",
     "cd119": "cd-119",
+    "cd120": "cd-120",
     "cd_geoid_118": "cd-118",
     "cd_geoid_119": "cd-119",
+    "cd_geoid_120": "cd-120",
+    "cd120_geoid": "cd-120",
+    "ocd_division_id": "ocd-division-id",
+    "ocd_id": "ocd-division-id",
     "zcta3": "zcta3",
     "zip3": "zcta3",
     "bioguide_id": "bioguide-id",
@@ -376,8 +421,10 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "congress_roll_call_id": "roll-call-id",
     "fec_id": "fec-candidate-id",
     "fec_candidate_id": "fec-candidate-id",
+    "fec_committee_id": "fec-committee-id",
     "document_number": "federal-register-document-number",
     "court_id": "courtlistener-court-id",
+    "courtlistener_court_id": "courtlistener-court-id",
     "cluster_id": "courtlistener-cluster-id",
     "opensecrets_id": "opensecrets-id",
     "votesmart_id": "votesmart-id",
@@ -389,6 +436,7 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cvap_5yr_est": "cvap-adult-citizen",
     "cvap_total": "cvap-adult-citizen",
     "verifier_has_paperless_dre": "paperless-dre-flag",
+    "weight_basis": "weight-basis",
 }
 
 _DECIMAL128_RE = re.compile(r"^decimal128\(([1-9]\d*),(\d+)\)$")
@@ -900,6 +948,14 @@ def build_odcs_contract(
         }
     )
 
+    description_obj: dict[str, str] = {
+        "purpose": spec.description
+        or f"Deterministic ODCS {ODCS_API_VERSION} DataContract for {spec.dataset_id}.",
+        "usage": "Verify Parquet Arrow schema parity under urn:ddk:odcs:arrow-declaration:3.",
+    }
+    if spec.caveats:
+        description_obj["limitations"] = " ".join(spec.caveats)
+
     return {
         "apiVersion": ODCS_API_VERSION,
         "kind": "DataContract",
@@ -909,11 +965,7 @@ def build_odcs_contract(
         "status": "active",
         "domain": spec.domain,
         "dataProduct": spec.domain,
-        "description": {
-            "purpose": spec.description
-            or f"Deterministic ODCS {ODCS_API_VERSION} DataContract for {spec.dataset_id}.",
-            "usage": "Verify Parquet Arrow schema parity under urn:ddk:odcs:arrow-declaration:3.",
-        },
+        "description": description_obj,
         "tags": tags,
         "customProperties": contract_custom_props,
         "schema": [schema_obj],
@@ -1156,6 +1208,22 @@ def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
     """Collect declared :class:`DatasetSpec` entries from core and registered companion modules."""
     from companions import COMPANION_REGISTRY
 
+    # Match both local DatasetSpec and canonical companions.odcs.DatasetSpec so invoking
+    # ``python -m companions.odcs`` (where __name__ == "__main__") never misses registered specs.
+    spec_classes: list[type[Any]] = [DatasetSpec]
+    canonical_mod = sys.modules.get("companions.odcs")
+    if canonical_mod is None:
+        try:
+            canonical_mod = importlib.import_module("companions.odcs")
+        except Exception:  # pragma: no cover - defensive fallback
+            canonical_mod = None
+    canonical_cls = (
+        getattr(canonical_mod, "DatasetSpec", None) if canonical_mod is not None else None
+    )
+    if isinstance(canonical_cls, type) and canonical_cls is not DatasetSpec:
+        spec_classes.append(canonical_cls)
+    spec_types = tuple(spec_classes)
+
     by_key: dict[str, DatasetSpec] = {}
 
     def _register(spec: DatasetSpec) -> None:
@@ -1175,14 +1243,14 @@ def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
         specs_map = getattr(mod, "DATASET_SPECS", None)
         if isinstance(specs_map, Mapping):
             for spec in specs_map.values():
-                if isinstance(spec, DatasetSpec):
+                if isinstance(spec, spec_types):
                     _register(spec)
         elif isinstance(specs_map, Sequence):
             for spec in specs_map:
-                if isinstance(spec, DatasetSpec):
+                if isinstance(spec, spec_types):
                     _register(spec)
         single = getattr(mod, "DATASET_SPEC", None)
-        if isinstance(single, DatasetSpec):
+        if isinstance(single, spec_types):
             _register(single)
 
     return by_key
@@ -1279,6 +1347,298 @@ def _resolve_spec_for_parquet(
     )
 
 
+def build_external_ddk_links() -> dict[str, Any]:
+    """Build deterministic zero-copy cross-catalog federation links (pure stdlib, no ddk import).
+
+    Documents canonical ``ddk.concept`` join keys linking ``eavs_clc`` tables and analytical
+    marts to external DDK/civic catalogs without duplicating upstream bulk holdings. Separates
+    ``verified_anchor_join_keys`` (materialized on every listed anchor table) from
+    ``companion_detail_join_keys`` (materialized on named companion Parquet tables).
+    """
+
+    def _anchor_key(
+        local_col: str | Sequence[str],
+        external_col: str | Sequence[str],
+        concept_key: str,
+        *,
+        anchor_tables: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        cdef = _resolve_concept(concept_key)
+        entry: dict[str, Any] = {
+            "local_column": list(local_col) if not isinstance(local_col, str) else local_col,
+            "external_column": (
+                list(external_col) if not isinstance(external_col, str) else external_col
+            ),
+            "concept_key": cdef.key,
+            "concept_urn": cdef.urn,
+            "concept_kind": cdef.kind,
+        }
+        if anchor_tables is not None:
+            entry["anchor_tables"] = list(anchor_tables)
+        return entry
+
+    def _companion_key(
+        companion_table: str,
+        local_col: str,
+        external_col: str,
+        concept_key: str,
+    ) -> dict[str, str]:
+        cdef = _resolve_concept(concept_key)
+        return {
+            "companion_table": companion_table,
+            "local_column": local_col,
+            "external_column": external_col,
+            "concept_key": cdef.key,
+            "concept_urn": cdef.urn,
+            "concept_kind": cdef.kind,
+        }
+
+    catalogs: list[dict[str, Any]] = [
+        {
+            "catalog_id": "spicygov_fec",
+            "owner": "SpicyGov (spicy-regs DDK)",
+            "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json",
+            "publication_url": "https://data.spicygov.ai/publication.v2.json",
+            "federation_mode": "zero_copy_external_reference",
+            "table_count": 65,
+            "families": [
+                "fec-candidate-history",
+                "fec-committee-history",
+                "fec-committees",
+                "fec-election-results",
+                "fec-financial-profiles",
+                "fec-observations",
+                "fec-query",
+                "fec-research-profiles",
+                "fec-source-catalog",
+            ],
+            "related_families": {
+                "irs-527": {"table_count": 8},
+            },
+            "eavs_anchor_tables": [
+                "mart_1_turnout_residual_votes",
+                "mart_6_governance_finance_shocks",
+            ],
+            "verified_anchor_join_keys": [
+                _anchor_key("State_Abbr", "state", "state-abbr"),
+                _anchor_key("Year", "cycle", "election-year"),
+            ],
+            "companion_detail_join_keys": [
+                _companion_key(
+                    "fec_congress_2022_candidates",
+                    "fec_id",
+                    "candidate_id",
+                    "fec-candidate-id",
+                ),
+            ],
+            "notes": (
+                "OpenFEC bulk campaign finance tables (9 families, 65 Parquet tables) are owned "
+                "and published by SpicyGov via DDK; join externally via State_Abbr/Year on Marts "
+                "1 & 6 or fec_id on fec_congress_2022_candidates rather than duplicating bulk FEC "
+                "downloads in eavs_clc."
+            ),
+        },
+        {
+            "catalog_id": "spicygov_courtlistener",
+            "owner": "SpicyGov (spicy-regs DDK)",
+            "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json",
+            "publication_url": "https://data.spicygov.ai/publication.v2.json",
+            "federation_mode": "zero_copy_external_reference",
+            "table_count": 28,
+            "families": [
+                "courtlistener",
+                "courtlistener-reference",
+                "courtlistener-bankruptcy-dockets",
+                "court-opinions",
+                "court-opinion-clusters",
+                "court-opinion-texts",
+                "court-citations",
+                "court-docket-groups",
+            ],
+            "eavs_anchor_tables": [
+                "mart_7_equity_disability_tribal_litigation",
+            ],
+            "verified_anchor_join_keys": [
+                _anchor_key("State_Abbr", "state", "state-abbr"),
+                _anchor_key("Year", "year", "election-year"),
+            ],
+            "companion_detail_join_keys": [
+                _companion_key(
+                    "courtlistener_opinions",
+                    "court_id",
+                    "court_id",
+                    "courtlistener-court-id",
+                ),
+                _companion_key(
+                    "courtlistener_opinions",
+                    "cluster_id",
+                    "cluster_id",
+                    "courtlistener-cluster-id",
+                ),
+                _companion_key(
+                    "courtlistener_court_state_year",
+                    "court_id",
+                    "court_id",
+                    "courtlistener-court-id",
+                ),
+            ],
+            "notes": (
+                "Full CourtListener judicial corpus (28 Parquet tables) is owned by SpicyGov DDK; "
+                "federate state-year counts on Mart 7 or individual opinions via court_id and "
+                "cluster_id on courtlistener_opinions / courtlistener_court_state_year."
+            ),
+        },
+        {
+            "catalog_id": "spicygov_govinfo_congressional_tech",
+            "owner": "SpicyGov / Congressional-Tech DDK",
+            "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicy-regs/current.json",
+            "publication_url": "https://data.spicygov.ai/publication.v2.json",
+            "federation_mode": "zero_copy_external_reference",
+            "families": [
+                "bill-family",
+                "bill-subjects",
+                "congress-sessions",
+                "members",
+                "member-vote-terms",
+                "roll-call-votes",
+                "documents",
+                "cfr-sections",
+            ],
+            "eavs_anchor_tables": [
+                "mart_3_list_maintenance_policy",
+                "mart_5_tech_audits_certification",
+                "mart_6_governance_finance_shocks",
+                "mart_8_cd_rollups_cvr_forensics",
+            ],
+            "verified_anchor_join_keys": [
+                _anchor_key("State_Abbr", "state_abbr", "state-abbr"),
+                _anchor_key("Year", "election_year", "election-year"),
+                _anchor_key(
+                    ("congress", "cd_geoid"),
+                    ("congress", "cd_geoid"),
+                    "cd-119",
+                    anchor_tables=("mart_8_cd_rollups_cvr_forensics",),
+                ),
+            ],
+            "companion_detail_join_keys": [
+                _companion_key(
+                    "voteview_members",
+                    "bioguide_id",
+                    "bioguide_id",
+                    "bioguide-id",
+                ),
+                _companion_key(
+                    "voteview_members",
+                    "icpsr",
+                    "icpsr_id",
+                    "icpsr-id",
+                ),
+                _companion_key(
+                    "fedreg_documents",
+                    "document_number",
+                    "document_number",
+                    "federal-register-document-number",
+                ),
+                _companion_key(
+                    "fedreg_documents",
+                    "cfr_references",
+                    "cfr_ref",
+                    "cfr-reference",
+                ),
+            ],
+            "notes": (
+                "Federal legislative bills, member biographies, roll calls, Federal Register "
+                "notices, and CFR text are served by SpicyGov / GovInfo DDK catalogs. Mart 8 "
+                "joins by composite (congress, cd_geoid) across CD118/CD119/CD120; member and "
+                "regulatory document identifiers live on voteview_members and fedreg_documents."
+            ),
+        },
+        {
+            "catalog_id": "civictechdc_voter_snapshots",
+            "owner": "Civic Tech DC",
+            "catalog_url": "https://github.com/civictechdc/voter-snapshots",
+            "federation_mode": "zero_copy_aggregate_reference",
+            "pii_boundary": "aggregate_only_no_individual_voter_pii",
+            "eavs_anchor_tables": [
+                "eavs_geo_bridge",
+                "mart_2_mail_rejection_lost_votes",
+                "mart_3_list_maintenance_policy",
+                "mart_7_equity_disability_tribal_litigation",
+            ],
+            "verified_anchor_join_keys": [
+                _anchor_key("State_Abbr", "state_abbr", "state-abbr"),
+                _anchor_key("county_fips_2022", "county_fips_2022", "county-fips-2022"),
+                _anchor_key("county_fips_2020", "county_fips_2020", "county-fips-2020"),
+                _anchor_key("Year", "election_year", "election-year"),
+            ],
+            "companion_detail_join_keys": [
+                _companion_key(
+                    "rel2020_cd119_ct_town_bridge",
+                    "ct_town_fips",
+                    "ct_town_fips",
+                    "ct-town-fips",
+                ),
+            ],
+            "notes": (
+                "Joins aggregate registration and history rollups from Civic Tech DC "
+                "voter-snapshots on bitemporal county FIPS (and ct_town_fips via "
+                "rel2020_cd119_ct_town_bridge); individual voter-file PII never enters eavs_clc."
+            ),
+        },
+    ]
+
+    shared_concepts = {
+        key: {
+            "urn": CONCEPT_REGISTRY[key].urn,
+            "kind": CONCEPT_REGISTRY[key].kind,
+            "logical_type": CONCEPT_REGISTRY[key].logical_type,
+            "physical_type": CONCEPT_REGISTRY[key].physical_type,
+            "description": CONCEPT_REGISTRY[key].description,
+        }
+        for key in (
+            "bill-id",
+            "bioguide-id",
+            "fec-candidate-id",
+            "fec-committee-id",
+            "courtlistener-court-id",
+            "courtlistener-cluster-id",
+            "ocd-division-id",
+            "cd-118",
+            "cd-119",
+            "cd-120",
+            "county-fips-2020",
+            "county-fips-2022",
+            "ct-town-fips",
+            "weight-basis",
+        )
+    }
+
+    return {
+        "schema_version": "1.0.0",
+        "apiVersion": ODCS_API_VERSION,
+        "mappingProfile": DDK_ARROW_EXACT_PROFILE,
+        "source_domain": "eavs_clc",
+        "bitemporal_guardrail": (
+            "Never assert owl:sameAs across CT legacy counties (09001-09015) and 2022+ Planning "
+            "Regions (09110-09190) or VA Bedford City (51515 vs 51019); join via "
+            "eavs_geo_bridge.parquet."
+        ),
+        "shared_concepts": shared_concepts,
+        "external_catalogs": catalogs,
+    }
+
+
+def emit_external_ddk_links(out_path: Path) -> Path:
+    """Atomically write ``external_ddk_links.json`` documenting cross-catalog DDK join keys."""
+    payload = build_external_ddk_links()
+    target = Path(out_path)
+    return write_text_atomic(
+        json.dumps(payload, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        target,
+        encoding="utf-8",
+    )
+
+
 def emit_catalog_odcs_contracts(
     data_dir: Path,
     *,
@@ -1289,6 +1649,7 @@ def emit_catalog_odcs_contracts(
 
     Strictly skips ``data/raw/**`` and ``external/**/raw/**`` (Bucket 1). Calls
     :func:`assert_odcs_arrow_parity` on every emitted contract before finalizing ``manifest.json``.
+    Also emits ``external_ddk_links.json`` alongside ``manifest.json``.
     """
     base = Path(data_dir).resolve()
     target_out = default_odcs_dir(base) if out_dir is None else Path(out_dir).resolve()
@@ -1347,11 +1708,14 @@ def emit_catalog_odcs_contracts(
         )
 
     entries.sort(key=lambda e: str(e["parquet_rel_path"]))
+    external_links_path = emit_external_ddk_links(target_out / "external_ddk_links.json")
     manifest: dict[str, Any] = {
         "apiVersion": ODCS_API_VERSION,
         "concept_type_consistency_ok": True,
         "contract_count": len(entries),
         "contracts": entries,
+        "external_ddk_links_rel_path": "external_ddk_links.json",
+        "external_ddk_links_sha256": file_sha256(external_links_path),
         "include_tiers": sorted(active_tiers),
         "mappingProfile": DDK_ARROW_EXACT_PROFILE,
         "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
@@ -1369,6 +1733,7 @@ def emit_catalog_odcs_contracts(
     return {
         "manifest": manifest,
         "manifest_path": manifest_path,
+        "external_ddk_links_path": external_links_path,
         "out_dir": target_out,
         "contract_count": len(entries),
     }

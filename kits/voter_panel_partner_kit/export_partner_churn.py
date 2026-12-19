@@ -530,14 +530,27 @@ def build_partner_odcs_contract(
                 "physicalType": "parquet",
                 "description": description,
                 "properties": properties,
+                "customProperties": [
+                    {"vendor": "ddk", "property": "rowIdentity", "value": list(primary_key)}
+                ],
                 "relationships": [
                     {
-                        "type": "project_rule",
-                        "from": "county_fips_2022",
-                        "to": "eavs_geo_bridge.county_fips_2022",
-                        "description": (
-                            "County join via eavs_geo_bridge (5-digit Census 2022 FIPS)."
-                        ),
+                        "id": f"{table_name}_to_dim_county_2022_county_fips_2022",
+                        "type": "foreignKey",
+                        "from": f"{table_name}.county_fips_2022",
+                        "to": "dim_county_2022.county_fips_2022",
+                        "customProperties": [
+                            {"vendor": "ddk", "property": "match", "value": "equal"},
+                            {"vendor": "ddk", "property": "cardinality", "value": "many_to_one"},
+                            {
+                                "vendor": "eavs",
+                                "property": "description",
+                                "value": (
+                                    "County foreign key to single-PK dim_county_2022 "
+                                    "(5-digit Census 2022 FIPS)."
+                                ),
+                            },
+                        ],
                     }
                 ],
             }
@@ -739,6 +752,11 @@ def compute_leak_proof_suppression(
        suppresses the smallest unsuppressed ``t0_panel`` transition with ``count(tk) - LB(tk) > 0``
        (or suppresses ``county_t0_total`` if none exists), closing both single-dimension and
        multi-dimension cross-table lower-bound differencing attacks.
+    6. For every county with ``1 <= n_prot < min_k`` excluded protected voters (Utah MN2),
+       suppresses ``county_t0_total`` AND enforces ``|H| >= 1`` and
+       ``R_H - sum_{tk in H} LB(tk) >= min_k`` (or blacks out all ``t0_panel`` transitions in that
+       county so ``pub_sum == 0``), propagating via Step 3 to all 2D tables so an adversary knowing
+       external public county total ``T_public`` cannot recover or tightly upper-bound ``n_prot``.
     """
     if min_k < 2:
         raise ValueError(f"min_k must be >= 2, got {min_k}")
@@ -885,6 +903,48 @@ def compute_leak_proof_suppression(
                     changed = True
                 else:
                     break
+
+        # Step 4b: Utah MN2 external-total differencing shield.
+        # When 1 <= n_prot < min_k, an adversary with external public county total T_public
+        # observes R_ext = T_public - pub_sum = r_h + n_prot, yielding upper bound
+        # n_prot <= n_prot + (r_h - sum_lb). Require len(hidden) >= 1 AND (r_h - sum_lb) >= min_k
+        # (or suppress ALL t0_panel transitions in the county so pub_sum == 0).
+        if protected_t0_counts:
+            for county in sorted(protected_t0_counts.keys()):
+                n_prot = int(protected_t0_counts.get(county, 0))
+                if not (1 <= n_prot < min_k):
+                    continue
+                grp_keys = t1_by_county_cohort.get((county, "t0_panel"), ())
+                if not grp_keys:
+                    continue
+                hidden = [tk for tk in grp_keys if tk in t1_roles]
+                if len(hidden) == len(grp_keys):
+                    continue
+                r_h = sum(t1_counts[tk] for tk in hidden)
+                sum_lb = sum(_transition_lb(tk) for tk in hidden)
+                while len(hidden) == 0 or (r_h - sum_lb) < min_k:
+                    cands = sorted(
+                        (
+                            tk
+                            for tk in grp_keys
+                            if tk not in t1_roles and (t1_counts[tk] - _transition_lb(tk)) > 0
+                        ),
+                        key=lambda tk: (t1_counts[tk], tk),
+                    )
+                    if not cands:
+                        # Cannot guarantee slack >= min_k: black out all remaining t0_panel cells.
+                        for tk in grp_keys:
+                            if _mark_t1(tk, "secondary_protected_margin"):
+                                changed = True
+                        break
+                    pick = cands[0]
+                    if _mark_t1(pick, "secondary_protected_margin"):
+                        hidden.append(pick)
+                        r_h += t1_counts[pick]
+                        sum_lb += _transition_lb(pick)
+                        changed = True
+                    else:
+                        break
 
     return SuppressionPlan(
         t1_roles=t1_roles,
@@ -1477,6 +1537,7 @@ def export_partner_churn(
     for (county, cohort, trans), exact_cnt in sorted(t1_counts.items()):
         role = plan.t1_roles.get((county, cohort, trans), "none")
         is_supp = role != "none"
+        pub_role = "suppressed" if is_supp else "none"
         pub_cnt = None if is_supp else exact_cnt
         pub_tot = _safe_total(county)
         t1_cols["State_Abbr"].append(st)
@@ -1487,7 +1548,7 @@ def export_partner_churn(
         t1_cols["status_transition"].append(trans)
         t1_cols["voter_count"].append(pub_cnt)
         t1_cols["is_suppressed"].append(is_supp)
-        t1_cols["suppression_role"].append(role)
+        t1_cols["suppression_role"].append(pub_role)
         t1_cols["county_t0_total"].append(pub_tot)
         t1_cols["voter_churn_rate"].append(_safe_rate(cohort, pub_cnt, pub_tot))
         t1_cols["data_license"].append(data_license)
@@ -1596,6 +1657,7 @@ def export_partner_churn(
         for (county, cohort, dim_val, trans), exact_cnt in sorted(counts_d.items()):
             role = roles_d.get((county, cohort, dim_val, trans), "none")
             is_supp = role != "none"
+            pub_role = "suppressed" if is_supp else "none"
             pub_cnt = None if is_supp else exact_cnt
             pub_tot = _safe_total(county)
             cols_d["State_Abbr"].append(st)
@@ -1609,7 +1671,7 @@ def export_partner_churn(
             cols_d["status_transition"].append(trans)
             cols_d["voter_count"].append(pub_cnt)
             cols_d["is_suppressed"].append(is_supp)
-            cols_d["suppression_role"].append(role)
+            cols_d["suppression_role"].append(pub_role)
             cols_d["county_t0_total"].append(pub_tot)
             cols_d["voter_churn_rate"].append(_safe_rate(cohort, pub_cnt, pub_tot))
             cols_d["data_license"].append(data_license)

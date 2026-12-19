@@ -75,7 +75,7 @@ export interface ArcGisFeature {
 }
 
 const FORBIDDEN_OUT_FIELD_RE =
-  /(^|_)(editor\d*|creator\d*|last_?edited?_?user\d*|last_?editor\d*|created_?user\d*|poc\d*[_a-z]*|contact\d*[_a-z]*|email|e_?mail|phone|telephone|mobile|cell|ssn|dob|voter_?id|staff_?name|clerk_?name)($|_)/i;
+  /(^|_)(editor\d*|creator\d*|last_?edited?_?user\d*|last_?editor\d*|edit_?user\d*|created_?user\d*|create_?user\d*|modified_?by\d*|updated_?by\d*|last_?edited?_?by\d*|edited_?by\d*|created_?by\d*|poc\d*[_a-z]*|contact\d*[_a-z]*|email|e_?mail|personal_?email|phone|telephone|mobile|cell|fax|ssn|social_?sec(?:urity)?|dob|date_?of_?birth|birth_?date|birth_?year|voter_?id|sos_?voter|ncid|county_?voter_?id|drivers?_?lic(?:ense)?|ip_?addr|user_?ip|remote_?addr|first_?name|last_?name|middle_?name|full_?name|voter_?name|staff_?name\d*|clerk_?name\d*|(?:home|street|res|mail(?:ing)?)_?addr(?:ess)?\d*)($|_)/i;
 
 const SINGLE_MINUTES_RE = /^(\d+(?:\.\d+)?)\s*(?:min|mins|minute|minutes)?$/i;
 const NO_WAIT_RE = /^(?:no\s*wait(?:\s*time)?|none)$/i;
@@ -89,6 +89,8 @@ function normalizeIdentifier(raw: string): string {
     .replace(/([A-Z]+)([A-Z][a-z])/g, "$1_$2")
     .replace(/([a-z0-9])([A-Z])/g, "$1_$2")
     .replace(/[\s\-./]+/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_+|_+$/g, "")
     .toLowerCase();
 }
 
@@ -365,7 +367,8 @@ export function normalizeFeature(
 }
 
 export function buildTickR2Key(electionId: string, polledAt: Date): string {
-  const safeElection = electionId.trim().replace(SAFE_SEGMENT_RE, "_") || "staging_canary";
+  const safeElection =
+    electionId.trim().replace(SAFE_SEGMENT_RE, "_").replace(/^_+|_+$/g, "") || "staging_canary";
   const yyyy = String(polledAt.getUTCFullYear()).padStart(4, "0");
   const mm = String(polledAt.getUTCMonth() + 1).padStart(2, "0");
   const dd = String(polledAt.getUTCDate()).padStart(2, "0");

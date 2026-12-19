@@ -857,7 +857,9 @@ class DatasetSpec:
 
 def _is_sentinel_matrix_spec(spec: DatasetSpec) -> bool:
     """Return True when `spec` represents an internal EAC sentinel-code matrix."""
-    return "sentinel" in spec.table_name.lower() or "sentinels" in {t.lower() for t in spec.tags}
+    return spec.table_name.lower().endswith("_sentinels") or "sentinels" in {
+        t.lower() for t in spec.tags
+    }
 
 
 def infer_default_concept_tags(

@@ -244,15 +244,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "County-equivalent fiscal context join via eavs_geo_bridge "
+                    "County-equivalent fiscal context foreign key to single-PK dim_county_2022 "
                     "(2022+ vintage including CT Planning Regions 09110-09190)."
                 ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Census Government Finance pools election administration inside Code 89 "
             "(General Government NEC / Other and Unallocable: E89, F89, G89); every row is "

@@ -130,6 +130,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("Year", "geo_id", "govtype_code", "agg_desc_code"),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Census API timeseries/govslocalfin exposes ONLY national (sumlevel 010) and "
             "state-level (sumlevel 040) aggregates; county-level local units are published "

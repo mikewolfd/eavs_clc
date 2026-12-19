@@ -244,16 +244,18 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "County-level join via eavs_geo_bridge for single-county checkbooks "
-                    "(null for multi-county New York City 3651000)."
+                    "County-level foreign key to single-PK dim_county_2022 for single-county "
+                    "checkbooks (null for multi-county New York City 3651000)."
                 ),
             ),
         ),
         concept_tags={
+            "Year": "calendar-year",
             "award_or_paid_usd": "vendor-contract-usd",
         },
         caveats=(

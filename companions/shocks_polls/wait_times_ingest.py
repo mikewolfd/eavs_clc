@@ -173,12 +173,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "Bridges facility county_fips_2022 to bitemporal EAVS jurisdictions "
-                    "without asserting owl:sameAs across historical county splits."
+                    "Facility county_fips_2022 foreign key to single-PK dim_county_2022 "
+                    "(2022+ vintage including CT Planning Regions 09110-09190)."
                 ),
             ),
         ),
@@ -214,12 +215,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "County 2022-vintage FIPS key bridged across CT Planning Regions "
-                    "(09110-09190) and historical county boundaries via eavs_geo_bridge."
+                    "County 2022-vintage FIPS foreign key to single-PK dim_county_2022 "
+                    "(including CT Planning Regions 09110-09190)."
                 ),
             ),
         ),

@@ -150,6 +150,22 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Mohr / MIT local election finance operating & capital expenditure panels.",
     ),
     CompanionModuleEntry(
+        module="companions.finance.state_comptrollers",
+        pillar="finance",
+        tier="A",
+        subdir="finance/state_comptrollers",
+        description="State Comptroller uniform-COA election finance (NY OSC ST-3, WI DOR, CT OPM).",
+    ),
+    CompanionModuleEntry(
+        module="companions.finance.vendor_checkbooks",
+        pillar="finance",
+        tier="A",
+        subdir="finance/vendor_checkbooks",
+        description=(
+            "Socrata open checkbooks & contract awards for voting-system and e-pollbook vendors."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.governance.bpc",
         pillar="governance",
         tier="A",
@@ -603,6 +619,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         env_vars=("RDH_USERNAME", "RDH_PASSWORD"),
         description="Redistricting Data Hub (RDH) catalog, precinct returns, & county summaries.",
     ),
+    CompanionModuleEntry(
+        module="companions.finance.alfin_state_api",
+        pillar="finance",
+        tier="B",
+        subdir="finance/alfin_state",
+        env_vars=("CENSUS_API_KEY",),
+        description=(
+            "Census Bureau State & Local Government Finance (govslocalfin) national/state API."
+        ),
+    ),
     # --- Tier C: Local / Streaming / Manual / PDF-Extraction & Multi-Tier Mart Companions ---
     CompanionModuleEntry(
         module="companions.benchmarks.survey_ces_stream",
@@ -726,6 +752,34 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description=(
             "North Carolina streaming absentee/provisional race aggregates & sample audits."
         ),
+    ),
+    CompanionModuleEntry(
+        module="companions.finance.alfin_units",
+        pillar="finance",
+        tier="C",
+        subdir="finance/alfin",
+        description="Census Bureau Individual Unit Government Finance (ALFIN/COG) county panel.",
+    ),
+    CompanionModuleEntry(
+        module="companions.shocks_polls.wait_times_ingest",
+        pillar="shocks_polls",
+        tier="C",
+        subdir="shocks_polls/wait_times",
+        description="Live polling-place wait-time telemetry & county shock feature Tier C reader.",
+    ),
+    CompanionModuleEntry(
+        module="companions.state_admin.mail_lifecycle_funnel",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/mail_lifecycle_funnel",
+        description="Unified 7-state 8-stage mail-ballot lifecycle funnel & arrival curves.",
+    ),
+    CompanionModuleEntry(
+        module="companions.state_admin.voter_panel_agg_ingest",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/voter_panel_agg",
+        description="Standalone Partner Kit k>=11 county voter-churn aggregate Tier C reader.",
     ),
     CompanionModuleEntry(
         module="companions.mart",

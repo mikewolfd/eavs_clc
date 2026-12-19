@@ -261,15 +261,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "County-level join via eavs_geo_bridge (including CT 2022+ Planning Regions "
-                    "09110-09190 alongside ct_town_fips and legacy county_fips_2020)."
+                    "County-level foreign key to single-PK dim_county_2022 (including CT 2022+ "
+                    "Planning Regions 09110-09190 alongside ct_town_fips and county_fips_2020)."
                 ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "NY OSC ST-3 county rows (A14501/A14504/A14508 operating, A14502 capital) are "
             "graded coa_scope_grade='election_only' across 57 upstate NY counties; the 5 NYC "

@@ -94,10 +94,11 @@ OPTIONAL_TABLES: tuple[str, ...] = ("county_race_transitions",)
 
 _COUNTY_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="County join via eavs_geo_bridge (5-digit Census 2022 FIPS).",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="County foreign key to single-PK dim_county_2022 (5-digit Census 2022 FIPS).",
 )
 
 COUNTY_STATUS_TRANSITIONS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (

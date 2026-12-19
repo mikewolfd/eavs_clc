@@ -70,6 +70,8 @@ ALLOWED_COHORT_GROUPS: frozenset[str] = frozenset({"t0_panel", "t1_entrants"})
 # Utah MN2 protected privacy-tier substrings that MUST NEVER appear in public churn tables.
 FORBIDDEN_PROTECTED_TOKENS: tuple[str, ...] = (
     "voters_removed_at_risk",
+    "voters_removed_private",
+    "voters_removed_withheld",
     "at_risk",
     "at-risk",
     "safe_at_home",
@@ -191,6 +193,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county_fips_2022",
             "snapshot_t0_date",
             "snapshot_t1_date",
+            "cohort_group",
             "status_transition",
         ),
         relationships=(_COUNTY_BRIDGE_REL,),
@@ -212,6 +215,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county_fips_2022",
             "snapshot_t0_date",
             "snapshot_t1_date",
+            "cohort_group",
             "age_band_5yr",
             "status_transition",
         ),
@@ -234,6 +238,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county_fips_2022",
             "snapshot_t0_date",
             "snapshot_t1_date",
+            "cohort_group",
             "party_bucket",
             "status_transition",
         ),
@@ -256,6 +261,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county_fips_2022",
             "snapshot_t0_date",
             "snapshot_t1_date",
+            "cohort_group",
             "self_reported_race",
             "status_transition",
         ),
@@ -354,6 +360,13 @@ def assert_k11_suppression_clean(
         raise ValueError(
             f"{table_name}: suppressed row(s) leaked non-null voter_churn_rate values."
         )
+    if df.loc[df["county_t0_total"].isna(), "voter_churn_rate"].notna().any():
+        raise ValueError(
+            f"{table_name}: row(s) with NULL county_t0_total leaked non-null voter_churn_rate "
+            "(enables voter_count / voter_churn_rate total recovery)."
+        )
+    if df.loc[df["cohort_group"] == "t1_entrants", "voter_churn_rate"].notna().any():
+        raise ValueError(f"{table_name}: t1_entrants row(s) must have NULL voter_churn_rate.")
 
     unsupp_counts = df.loc[unsuppressed_mask, "voter_count"]
     if unsupp_counts.isna().any():
@@ -370,7 +383,7 @@ def assert_k11_suppression_clean(
             f"found {len(leaked_small)} unsuppressed small cell(s) (min={min(leaked_small)})."
         )
 
-    # Published county_t0_total must also satisfy >= min_cell_k.
+    # Published county_t0_total must also satisfy >= min_cell_k and be uniform per county-snapshot.
     non_null_totals = [int(v) for v in df["county_t0_total"].dropna().tolist()]
     small_totals = [v for v in non_null_totals if v < min_cell_k]
     if small_totals:
@@ -379,22 +392,34 @@ def assert_k11_suppression_clean(
             f"(min={min(small_totals)})."
         )
 
-    # 4. Complementary suppression check: reject any single isolated suppressed cell in a
-    # stratum whose marginal total is published!
+    county_total_map: dict[tuple[str, str, str, str], int | None] = {}
+    for group_key, grp in df.groupby(
+        ["State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"],
+        sort=False,
+    ):
+        has_null = bool(grp["county_t0_total"].isna().any())
+        non_null_vals = {int(v) for v in grp["county_t0_total"].dropna().tolist()}
+        if (has_null and non_null_vals) or len(non_null_vals) > 1:
+            raise ValueError(
+                f"{table_name}: non-uniform county_t0_total within county-snapshot {group_key}."
+            )
+        county_total_map[group_key] = next(iter(non_null_vals)) if non_null_vals else None
+
+    # 4. Complementary suppression check: reject any single isolated suppressed cell or tight
+    # bound in a stratum whose marginal total is published.
     t0_rows = df.loc[df["cohort_group"] == "t0_panel"]
     for group_key, grp in t0_rows.groupby(
         ["State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"],
         sort=False,
     ):
-        has_pub_total = grp["county_t0_total"].notna().any()
+        pub_tot = county_total_map.get(group_key)
         n_supp = int(grp["is_suppressed"].astype(bool).sum())
-        if has_pub_total and n_supp == 1:
+        if pub_tot is not None and n_supp == 1:
             raise ValueError(
                 f"{table_name}: single-cell marginal subtraction leak detected for "
                 f"{group_key} (1 suppressed cell with published county_t0_total)."
             )
-        if has_pub_total and n_supp >= 2:
-            pub_tot = int(grp["county_t0_total"].dropna().iloc[0])
+        if pub_tot is not None and n_supp >= 2:
             pub_sum = int(grp.loc[~grp["is_suppressed"].astype(bool), "voter_count"].sum())
             residual = pub_tot - pub_sum
             if (residual - (n_supp - 1)) < min_cell_k:
@@ -404,27 +429,47 @@ def assert_k11_suppression_clean(
                     f"{residual - (n_supp - 1)} < {min_cell_k}."
                 )
 
-    # 5. Cross-table slice check against Table 1 when provided for 2D tables.
+    # 5. Cross-table slice & county_t0_total consistency check against Table 1 for 2D tables.
     if status_transitions_df is not None and table_name != "county_status_transitions":
-        t1_lookup: dict[tuple[str, str, str, str, str], tuple[bool, int | None]] = {}
+        t1_lookup: dict[tuple[str, str, str, str, str, str], tuple[bool, int | None]] = {}
+        t1_county_totals: dict[tuple[str, str, str, str], int | None] = {}
         for row in status_transitions_df.itertuples(index=False):
-            key = (
+            ckey = (
                 str(row.State_Abbr),
                 str(row.county_fips_2022),
                 str(row.snapshot_t0_date),
                 str(row.snapshot_t1_date),
+            )
+            t1_county_totals[ckey] = (
+                None if pd.isna(row.county_t0_total) else int(row.county_t0_total)
+            )
+            key = (
+                ckey[0],
+                ckey[1],
+                ckey[2],
+                ckey[3],
+                str(row.cohort_group),
                 str(row.status_transition),
             )
             t1_lookup[key] = (
                 bool(row.is_suppressed),
                 None if pd.isna(row.voter_count) else int(row.voter_count),
             )
+
+        for ckey, ctot in county_total_map.items():
+            if ckey in t1_county_totals and ctot != t1_county_totals[ckey]:
+                raise ValueError(
+                    f"{table_name}: county_t0_total mismatch vs Table 1 for {ckey}: "
+                    f"{ctot!r} != {t1_county_totals[ckey]!r}."
+                )
+
         for slice_key, grp in df.groupby(
             [
                 "State_Abbr",
                 "county_fips_2022",
                 "snapshot_t0_date",
                 "snapshot_t1_date",
+                "cohort_group",
                 "status_transition",
             ],
             sort=False,
@@ -433,13 +478,22 @@ def assert_k11_suppression_clean(
             if t1_info is None:
                 continue
             t1_supp, t1_cnt = t1_info
-            n_supp = int(grp["is_suppressed"].astype(bool).sum())
-            if not t1_supp and t1_cnt is not None and n_supp > 0:
+            supp_bool = grp["is_suppressed"].astype(bool)
+            n_supp = int(supp_bool.sum())
+            if t1_supp:
+                # Fail closed if ANY non-zero 2D row is unsuppressed under a hidden Table 1 cell.
+                unsupp_nonzero = grp.loc[~supp_bool & (grp["voter_count"] > 0)]
+                if not unsupp_nonzero.empty:
+                    raise ValueError(
+                        f"{table_name}: cross-table leak under hidden Table 1 cell {slice_key}: "
+                        f"{len(unsupp_nonzero)} unsuppressed non-zero 2D row(s)."
+                    )
+            elif t1_cnt is not None and n_supp > 0:
                 if n_supp == 1:
                     raise ValueError(
                         f"{table_name}: single-cell 2D slice subtraction leak on {slice_key}."
                     )
-                pub_sum = int(grp.loc[~grp["is_suppressed"].astype(bool), "voter_count"].sum())
+                pub_sum = int(grp.loc[~supp_bool, "voter_count"].sum())
                 residual = t1_cnt - pub_sum
                 if (residual - (n_supp - 1)) < min_cell_k:
                     raise ValueError(
@@ -449,6 +503,72 @@ def assert_k11_suppression_clean(
 
     positives = [v for v in unsupp_ints if v > 0]
     return min(positives) if positives else None
+
+
+def assert_joint_multitable_k11_clean(
+    status_transitions_df: pd.DataFrame,
+    dim_dfs: Mapping[str, pd.DataFrame],
+    *,
+    min_cell_k: int = MIN_UNSUPPRESSED_CELL_K,
+) -> None:
+    """Enforce exact hidden-transition joint slack invariant across Table 1 and all 2D tables.
+
+    For every county-snapshot with a published ``county_t0_total`` and non-empty hidden
+    ``t0_panel`` Table 1 transition set ``H``, computes:
+    - ``R_H = county_t0_total - sum(published t0_panel voter_count in Table 1)``
+    - ``LB(tk) = max(1, max_{dim} count_of_suppressed_rows(dim, tk))`` for each ``tk in H``
+    and fails closed unless ``|H| >= 2`` AND ``R_H - sum(LB(tk) for tk in H) >= min_cell_k - 1``.
+    """
+    if min_cell_k < MIN_UNSUPPRESSED_CELL_K:
+        raise ValueError(f"min_cell_k cannot be < {MIN_UNSUPPRESSED_CELL_K} (got {min_cell_k}).")
+
+    # Compute max suppressed row count LB(tk) across all loaded 2D tables per hidden transition.
+    max_lb_by_slice: dict[tuple[str, str, str, str, str, str], int] = {}
+    for _dim_name, df_d in dim_dfs.items():
+        supp_d = df_d.loc[df_d["is_suppressed"].astype(bool)]
+        if supp_d.empty:
+            continue
+        for slice_key, grp in supp_d.groupby(
+            [
+                "State_Abbr",
+                "county_fips_2022",
+                "snapshot_t0_date",
+                "snapshot_t1_date",
+                "cohort_group",
+                "status_transition",
+            ],
+            sort=False,
+        ):
+            cnt = int(len(grp))
+            if cnt > max_lb_by_slice.get(slice_key, 1):
+                max_lb_by_slice[slice_key] = cnt
+
+    t0_t1 = status_transitions_df.loc[status_transitions_df["cohort_group"] == "t0_panel"]
+    for ckey, grp in t0_t1.groupby(
+        ["State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"],
+        sort=False,
+    ):
+        non_null_tots = grp["county_t0_total"].dropna()
+        if non_null_tots.empty:
+            continue
+        pub_tot = int(non_null_tots.iloc[0])
+        supp_bool = grp["is_suppressed"].astype(bool)
+        hidden_rows = grp.loc[supp_bool]
+        if hidden_rows.empty:
+            continue
+        pub_sum = int(grp.loc[~supp_bool, "voter_count"].sum())
+        r_h = pub_tot - pub_sum
+        hidden_keys = [
+            (ckey[0], ckey[1], ckey[2], ckey[3], "t0_panel", str(tr))
+            for tr in hidden_rows["status_transition"].tolist()
+        ]
+        sum_lb = sum(max(1, max_lb_by_slice.get(hk, 1)) for hk in hidden_keys)
+        if len(hidden_keys) < 2 or (r_h - sum_lb) < (min_cell_k - 1):
+            raise ValueError(
+                f"Joint cross-table k >= {min_cell_k} slack violation for {ckey}: "
+                f"|H|={len(hidden_keys)}, R_H={r_h}, sum_LB={sum_lb}, "
+                f"slack={r_h - sum_lb} < {min_cell_k - 1}."
+            )
 
 
 def read_voter_panel_agg_table(
@@ -544,8 +664,10 @@ def ingest_voter_panel_aggregates(
     min_cells: dict[str, int | None] = {}
 
     loaded_t1: pd.DataFrame | None = None
+    loaded_all: dict[str, tuple[pd.DataFrame, dict[str, Any] | None, int | None, Path]] = {}
     in_place = source_dir == paths.external_dir.resolve()
 
+    # Phase 1: Read and validate every table before staging any output file.
     for tbl_name in tables_to_read:
         src_pq = source_dir / TABLE_FILENAMES[tbl_name]
         df, src_receipt, min_cell = read_voter_panel_agg_table(
@@ -558,7 +680,17 @@ def ingest_voter_panel_aggregates(
         )
         if tbl_name == "county_status_transitions":
             loaded_t1 = df
+        loaded_all[tbl_name] = (df, src_receipt, min_cell, src_pq)
 
+    assert loaded_t1 is not None
+    dim_dfs = {
+        name: item[0] for name, item in loaded_all.items() if name != "county_status_transitions"
+    }
+    assert_joint_multitable_k11_clean(loaded_t1, dim_dfs, min_cell_k=min_cell_k)
+
+    # Phase 2: All cross-table checks passed; stage verified Parquets and ODCS contracts.
+    for tbl_name in tables_to_read:
+        df, src_receipt, min_cell, src_pq = loaded_all[tbl_name]
         if offline and in_place:
             out_pq = src_pq
             out_rec = src_pq.with_name(f"{src_pq.name}.sha256.json")

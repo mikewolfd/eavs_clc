@@ -35,6 +35,7 @@ Offline governance, validation, and linkage tooling for Dream #6 (strictly outsi
 ```bash
 cd scripts/dreams
 PYTHONPATH=../.. uv run python voter_panel/nc_two_snapshot_oracle.py \
+  --county-vap-parquet /path/to/alarm_census2020_county_election_vap.parquet \
   --output /path/to/w1_d6_nc_linkage_oracle.json
 ```
 

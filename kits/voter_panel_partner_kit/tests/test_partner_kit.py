@@ -113,6 +113,8 @@ def _audit_no_marginal_recovery(
                 assert r["voter_count"] is not None
                 assert r["voter_count"] == 0 or r["voter_count"] >= min_k
             assert r["county_t0_total"] == t1_t0_total_pub.get(r["county_fips_2022"])
+            if r["county_t0_total"] is None:
+                assert r["voter_churn_rate"] is None
             t1_key = (r["county_fips_2022"], r["cohort_group"], r["status_transition"])
             by_slice.setdefault(t1_key, []).append(r)
             if r["cohort_group"] == "t0_panel":
@@ -168,6 +170,44 @@ def _audit_no_marginal_recovery(
                     f"R={residual}, |S|={len(supp_rows)}, U={max_possible}"
                 )
 
+    # Check Attack B (joint multi-dimension hidden-transition slack invariant):
+    # Combining the tightest dimension's suppressed row count LB(tk) per hidden t0_panel
+    # transition tk in H MUST satisfy |H| >= 2 AND R_H - sum(LB(tk)) >= min_k - 1!
+    dim_supp_counts: dict[tuple[str, str, str], int] = {}
+    for _dim_key, fname, _dim_col in dim_files:
+        fpath = out_dir / fname
+        if not fpath.is_file():
+            continue
+        per_slice: dict[tuple[str, str, str], int] = {}
+        for r in pq.read_table(fpath).to_pylist():
+            if r["is_suppressed"]:
+                tk = (r["county_fips_2022"], r["cohort_group"], r["status_transition"])
+                per_slice[tk] = per_slice.get(tk, 0) + 1
+        for tk, cnt in per_slice.items():
+            dim_supp_counts[tk] = max(dim_supp_counts.get(tk, 1), cnt)
+
+    for (county, cohort), grp_rows in t1_by_county_cohort.items():
+        if cohort != "t0_panel":
+            continue
+        pub_tot = t1_t0_total_pub.get(county)
+        if pub_tot is None:
+            continue
+        hidden_keys = [
+            (r["county_fips_2022"], r["cohort_group"], r["status_transition"])
+            for r in grp_rows
+            if r["is_suppressed"]
+        ]
+        if not hidden_keys:
+            continue
+        pub_sum = sum(r["voter_count"] for r in grp_rows if not r["is_suppressed"])
+        r_h = pub_tot - pub_sum
+        sum_lb = sum(max(1, dim_supp_counts.get(tk, 1)) for tk in hidden_keys)
+        assert len(hidden_keys) >= 2, f"Joint audit: |H| < 2 in {county}"
+        assert (r_h - sum_lb) >= (min_k - 1), (
+            f"Joint cross-table bound leak in county {county}: "
+            f"R_H={r_h}, sum_LB={sum_lb}, slack={r_h - sum_lb} < {min_k - 1}"
+        )
+
 
 def test_standalone_ast_imports_and_zero_network() -> None:
     """export_partner_churn.py imports ONLY stdlib + duckdb + pyarrow, ZERO eavs or network libs."""
@@ -222,6 +262,11 @@ def test_remote_uris_blocked_offline(tmp_path: Path) -> None:
         "LALVOTERID",
         "DWID",
         "voterbase_id",
+        "voterBaseId",
+        "tSmartExactTrack",
+        "voterRegistrationNumber",
+        "socialSecurityNumber",
+        "mailingAddress1",
         "ncid",
         "voter_hmac",
         "firstName",
@@ -360,10 +405,18 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
         t1_rows.append({**row, "Voters_Active": "A"})
         vid += 1
 
-    # 3 Utah MN2 protected `voters_removed_at_risk` + 2 confidential_ind=Y voters MUST be excluded!
-    for i in range(5):
-        reason = "voters_removed_at_risk" if i < 3 else "NORMAL"
-        pflag = "N" if i < 3 else "Y"
+    # 5 protected voters in 40109 (1 <= 5 < 11) testing:
+    # - voters_removed_at_risk, voters_removed_private, voters_removed_withheld,
+    # - confidential_ind=Y, AND duplicate voter_key where one copy is protected (BOOL_OR)!
+    # Because 1 <= 5 < 11, county_t0_total for 40109 MUST be suppressed (NULL)!
+    prot_specs = [
+        ("voters_removed_at_risk", "N", False),
+        ("voters_removed_private", "N", False),
+        ("voters_removed_withheld", "N", False),
+        ("NORMAL", "Y", False),
+        ("voters_removed_at_risk", "N", True),  # duplicate voter_key with non-protected twin!
+    ]
+    for reason, pflag, add_unprotected_dup in prot_specs:
         row = {
             "LALVOTERID": f"OK{vid:06d}",
             "County_FIPS": "40109",
@@ -381,6 +434,87 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
         }
         t0_rows.append(row)
         t1_rows.append({**row, "Voters_Active": "R", "RemovalReason": reason})
+        if add_unprotected_dup:
+            # Earlier-sorting ACTIVE unprotected duplicate row must NOT override BOOL_OR!
+            t1_rows.append({**row, "Voters_Active": "A", "RemovalReason": "", "ProtectedFlag": "N"})
+        vid += 1
+
+    # Second county 40143 (Tulsa County) with ZERO protected voters: county_t0_total=79 published!
+    for i in range(40):
+        row = {
+            "LALVOTERID": f"OK{vid:06d}",
+            "County_FIPS": "40143",
+            "Voters_Active": "A",
+            "RemovalReason": "",
+            "Voters_Age": 25 if i < 20 else 52,
+            "Parties_Description": "DEM" if i < 20 else "REP",
+            "FirstName": f"Tulsa{vid}",
+            "LastName": "Voter",
+            "ResStreetAddress": "1 River Rd",
+            "Email": "t@example.com",
+            "Phone": "918-555-0100",
+            "SSN": "1111",
+            "ProtectedFlag": "N",
+        }
+        t0_rows.append(row)
+        t1_rows.append(dict(row))
+        vid += 1
+    for i in range(15):
+        row = {
+            "LALVOTERID": f"OK{vid:06d}",
+            "County_FIPS": "40143",
+            "Voters_Active": "A",
+            "RemovalReason": "",
+            "Voters_Age": 35,
+            "Parties_Description": "DEM" if i < 12 else "REP",
+            "FirstName": "TulsaInact",
+            "LastName": "Voter",
+            "ResStreetAddress": "2 River Rd",
+            "Email": "t2@example.com",
+            "Phone": "918-555-0101",
+            "SSN": "2222",
+            "ProtectedFlag": "N",
+        }
+        t0_rows.append(row)
+        t1_rows.append({**row, "Voters_Active": "I"})
+        vid += 1
+    for _ in range(4):
+        row = {
+            "LALVOTERID": f"OK{vid:06d}",
+            "County_FIPS": "40143",
+            "Voters_Active": "A",
+            "RemovalReason": "MOVED",
+            "Voters_Age": 42,
+            "Parties_Description": "UNA",
+            "FirstName": "TulsaRem",
+            "LastName": "Voter",
+            "ResStreetAddress": "3 River Rd",
+            "Email": "t3@example.com",
+            "Phone": "918-555-0102",
+            "SSN": "3333",
+            "ProtectedFlag": "N",
+        }
+        t0_rows.append(row)
+        t1_rows.append({**row, "Voters_Active": "R"})
+        vid += 1
+    for _ in range(20):
+        row = {
+            "LALVOTERID": f"OK{vid:06d}",
+            "County_FIPS": "40143",
+            "Voters_Active": "I",
+            "RemovalReason": "",
+            "Voters_Age": 61,
+            "Parties_Description": "REP",
+            "FirstName": "TulsaRet",
+            "LastName": "Voter",
+            "ResStreetAddress": "4 River Rd",
+            "Email": "t4@example.com",
+            "Phone": "918-555-0103",
+            "SSN": "4444",
+            "ProtectedFlag": "N",
+        }
+        t0_rows.append(row)
+        t1_rows.append({**row, "Voters_Active": "A"})
         vid += 1
 
     # 15 new_active entrants
@@ -448,23 +582,30 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
     }
     assert not (out_dir / "county_race_transitions.parquet").exists()
 
-    # Verify MN2 protected voters excluded: t0 total MUST be 40+15+4+20 = 79 (NOT 84!).
+    # Verify MN2 protected voters excluded AND county_t0_total suppressed when 1 <= n_prot < 11:
     t1_tbl = pq.read_table(res.parquets["county_status_transitions"])
     t1_list = t1_tbl.to_pylist()
-    t1_map = {r["status_transition"]: r for r in t1_list}
-    assert t1_map["active_to_active"]["county_t0_total"] == 79
-    assert t1_map["active_to_active"]["voter_count"] == 40
-    assert t1_map["inactive_to_active"]["voter_count"] == 20
+    t1_map = {(r["county_fips_2022"], r["status_transition"]): r for r in t1_list}
+
+    # County 40109 had 5 protected voters (1 <= 5 < 11) -> county_t0_total & churn_rate are NULL.
+    assert t1_map[("40109", "active_to_active")]["county_t0_total"] is None
+    assert t1_map[("40109", "active_to_active")]["voter_churn_rate"] is None
+    assert t1_map[("40109", "active_to_active")]["voter_count"] == 40
+
+    # County 40143 had 0 protected voters -> t0 total = 79 published cleanly!
+    assert t1_map[("40143", "active_to_active")]["county_t0_total"] == 79
+    assert t1_map[("40143", "active_to_active")]["voter_count"] == 40
+    assert t1_map[("40143", "inactive_to_active")]["voter_count"] == 20
     # 0 is cleanly distinct from suppressed NULL!
-    assert t1_map["inactive_to_removed"]["voter_count"] == 0
-    assert t1_map["inactive_to_removed"]["is_suppressed"] is False
+    assert t1_map[("40143", "inactive_to_removed")]["voter_count"] == 0
+    assert t1_map[("40143", "inactive_to_removed")]["is_suppressed"] is False
     # active_to_removed (4) -> primary suppressed; active_to_inactive (15) -> secondary suppressed!
-    assert t1_map["active_to_removed"]["is_suppressed"] is True
-    assert t1_map["active_to_removed"]["voter_count"] is None
-    assert t1_map["active_to_removed"]["voter_churn_rate"] is None
-    assert t1_map["active_to_inactive"]["is_suppressed"] is True
-    assert t1_map["active_to_inactive"]["voter_count"] is None
-    assert t1_map["active_to_inactive"]["suppression_role"] == "secondary_county"
+    assert t1_map[("40143", "active_to_removed")]["is_suppressed"] is True
+    assert t1_map[("40143", "active_to_removed")]["voter_count"] is None
+    assert t1_map[("40143", "active_to_removed")]["voter_churn_rate"] is None
+    assert t1_map[("40143", "active_to_inactive")]["is_suppressed"] is True
+    assert t1_map[("40143", "active_to_inactive")]["voter_count"] is None
+    assert t1_map[("40143", "active_to_inactive")]["suppression_role"] == "secondary_county"
 
     # Verify zero PII strings or protected-voter counts appear in output files or receipts!
     for name, pq_path in res.parquets.items():
@@ -478,9 +619,11 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
         footer_contract = json.loads(meta[b"odcs:contract"].decode("utf-8"))
         file_contract = json.loads(res.odcs_contracts[name].read_text(encoding="utf-8"))
         assert footer_contract == file_contract
-        # Verify Arrow schema matches ODCS contract properties exactly.
+        # Verify Arrow schema matches ODCS contract properties and includes cohort_group in PK.
         props = file_contract["schema"][0]["properties"]
         assert [p["name"] for p in props] == tbl.schema.names
+        pk_names = [p["name"] for p in props if p.get("primaryKey") is True]
+        assert "cohort_group" in pk_names
         for fld, prop in zip(tbl.schema, props, strict=True):
             assert (not fld.nullable) == bool(prop["required"])
             assert prop["physicalType"] == kit.arrow_type_to_odcs_minimal(fld.type)["physicalType"]
@@ -688,3 +831,123 @@ def test_adversarial_differencing_attack_suite_and_fuzz(tmp_path: Path) -> None:
             allow_self_reported_race=True,
         )
         _audit_no_marginal_recovery(fout, exact_t1=exact_t1, exact_2d=exact_2d, min_k=11)
+
+
+def test_constructive_attacks_a_and_b_blocked(tmp_path: Path) -> None:
+    """Mandatory regression for BLOCKER-1 constructive cross-table attacks A and B."""
+    t0_rows: list[dict[str, object]] = []
+    t1_rows: list[dict[str, object]] = []
+    exact_t1: dict[tuple[str, str, str], int] = {}
+    exact_2d: dict[str, dict[tuple[str, str, str, str], int]] = {
+        "age": {},
+        "party": {},
+        "race": {},
+    }
+    for county in ("37001", "37002"):
+        for coh, tr in kit.CANONICAL_CORE_TRANSITIONS:
+            exact_t1[(county, coh, tr)] = 0
+
+    vid = 1
+
+    def _age_band(age_v: int) -> str:
+        if age_v < 20:
+            return "18-19"
+        if age_v >= 85:
+            return "85+"
+        lo = (age_v // 5) * 5
+        return f"{lo}-{lo + 4}"
+
+    def _add(
+        county: str,
+        st0: str,
+        st1: str,
+        tr_name: str,
+        age_v: int,
+        party: str,
+        race_code: str,
+        race_norm: str,
+        n: int,
+    ) -> None:
+        nonlocal vid
+        band = _age_band(age_v)
+        eth = "HL" if race_norm == "HISPANIC" else "NL"
+        for _ in range(n):
+            rec = {
+                "ncid": f"ATK{vid:06d}",
+                "county_fips_2022": county,
+                "age_at_year_end": age_v,
+                "party_cd": party,
+                "race_code": race_code,
+                "ethnic_code": eth,
+                "confidential_ind": "N",
+            }
+            t0_rows.append({**rec, "status_cd": st0})
+            t1_rows.append({**rec, "status_cd": st1})
+            vid += 1
+        exact_t1[(county, "t0_panel", tr_name)] += n
+        exact_2d["age"][(county, "t0_panel", band, tr_name)] = (
+            exact_2d["age"].get((county, "t0_panel", band, tr_name), 0) + n
+        )
+        exact_2d["party"][(county, "t0_panel", party, tr_name)] = (
+            exact_2d["party"].get((county, "t0_panel", party, tr_name), 0) + n
+        )
+        exact_2d["race"][(county, "t0_panel", race_norm, tr_name)] = (
+            exact_2d["race"].get((county, "t0_panel", race_norm, tr_name), 0) + n
+        )
+
+    # Attack A (County 37001, tot = 86):
+    # active_to_active = 70 (single age/party/race bucket),
+    # active_to_inactive = 15 spread 1 voter across each of 15 distinct 5-year age bands,
+    # active_to_removed = 1 (single voter).
+    # Without joint slack check, R_H = 16 with 15 + 1 = 16 suppressed age rows -> exact 1s!
+    _add("37001", "A", "A", "active_to_active", 32, "DEM", "W", "WHITE", 70)
+    fifteen_ages = [19, 22, 27, 32, 37, 42, 47, 52, 57, 62, 67, 72, 77, 82, 86]
+    for age_v in fifteen_ages:
+        _add("37001", "A", "I", "active_to_inactive", age_v, "DEM", "W", "WHITE", 1)
+    _add("37001", "A", "R", "active_to_removed", 32, "DEM", "W", "WHITE", 1)
+
+    # Attack B (County 37002, tot = 122):
+    # active_to_active = 100,
+    # hidden transitions:
+    #   active_to_inactive = 11 across 5 party buckets (DEM, REP, UNA, OTH, UNK) -> LB=5,
+    #   active_to_removed  =  7 across 7 distinct age bands -> LB=7,
+    #   inactive_to_active =  4 across 4 distinct race buckets -> LB=4.
+    # Joint lower bound sum(LB) = 5 + 7 + 4 = 16 vs R_H = 22 -> slack = 6 < 10!
+    _add("37002", "A", "A", "active_to_active", 32, "DEM", "W", "WHITE", 100)
+    party_5 = [("DEM", 3), ("REP", 2), ("UNA", 2), ("OTH", 2), ("UNK", 2)]
+    for pty, cnt in party_5:
+        _add("37002", "A", "I", "active_to_inactive", 32, pty, "W", "WHITE", cnt)
+    for age_v in (19, 22, 27, 32, 37, 42, 47):
+        _add("37002", "A", "R", "active_to_removed", age_v, "DEM", "W", "WHITE", 1)
+    for rcode, rnorm in (("W", "WHITE"), ("B", "BLACK"), ("W", "HISPANIC"), ("A", "ASIAN_PI")):
+        _add("37002", "I", "A", "inactive_to_active", 32, "DEM", rcode, rnorm, 1)
+
+    p0 = tmp_path / "atk_t0.parquet"
+    p1 = tmp_path / "atk_t1.parquet"
+    pq.write_table(pa.Table.from_pylist(t0_rows), p0)
+    pq.write_table(pa.Table.from_pylist(t1_rows), p1)
+
+    out_dir = tmp_path / "atk_out"
+    kit.export_partner_churn(
+        p0,
+        p1,
+        out_dir,
+        state_abbr="NC",
+        t0_date="2024-11-05",
+        t1_date="2026-11-03",
+        preset="nc_sbe",
+        allow_self_reported_race=True,
+    )
+
+    # Independent adversarial auditor MUST pass both single-dim and joint multi-dim slack checks!
+    _audit_no_marginal_recovery(out_dir, exact_t1=exact_t1, exact_2d=exact_2d, min_k=11)
+
+    # Confirm the fix actually engaged (either active_to_active suppressed or county_t0_total NULL).
+    t1_rows_out = pq.read_table(out_dir / "county_status_transitions.parquet").to_pylist()
+    for county in ("37001", "37002"):
+        aa = next(
+            r
+            for r in t1_rows_out
+            if r["county_fips_2022"] == county and r["status_transition"] == "active_to_active"
+        )
+        assert aa["is_suppressed"] or aa["county_t0_total"] is None

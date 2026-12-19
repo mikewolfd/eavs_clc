@@ -554,13 +554,14 @@ def test_reader_rejects_suppressed_rate_leak_and_utah_mn2_and_bad_license(tmp_pa
         "data_license": "CC-BY-NC-4.0",
     }
 
-    # Case A: Utah MN2 forbidden token.
-    mn2_df = apply_arrow_schema(
-        pd.DataFrame([{**base_row, "status_transition": "voters_removed_at_risk"}]),
-        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
-    )
-    with pytest.raises(ValueError, match="Utah MN2"):
-        vpa.assert_k11_suppression_clean(mn2_df, table_name="county_status_transitions")
+    # Case A: Utah MN2 forbidden tokens (at_risk, private, withheld).
+    for tok in ("voters_removed_at_risk", "voters_removed_private", "voters_removed_withheld"):
+        mn2_df = apply_arrow_schema(
+            pd.DataFrame([{**base_row, "status_transition": tok}]),
+            vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+        )
+        with pytest.raises(ValueError, match="Utah MN2"):
+            vpa.assert_k11_suppression_clean(mn2_df, table_name="county_status_transitions")
 
     # Case B: Suppressed row with non-null voter_churn_rate.
     rate_leak_df = apply_arrow_schema(
@@ -579,6 +580,39 @@ def test_reader_rejects_suppressed_rate_leak_and_utah_mn2_and_bad_license(tmp_pa
     )
     with pytest.raises(ValueError, match="leaked non-null voter_churn_rate"):
         vpa.assert_k11_suppression_clean(rate_leak_df, table_name="county_status_transitions")
+
+    # Case B2: NULL county_t0_total with non-null voter_churn_rate (total-recovery exploit!).
+    tot_rate_leak_df = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    **base_row,
+                    "county_t0_total": None,
+                    "voter_churn_rate": 0.5,
+                }
+            ]
+        ),
+        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="NULL county_t0_total leaked non-null voter_churn_rate"):
+        vpa.assert_k11_suppression_clean(tot_rate_leak_df, table_name="county_status_transitions")
+
+    # Case B3: Non-uniform county_t0_total within the same county-snapshot.
+    non_unif_df = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                base_row,
+                {
+                    **base_row,
+                    "status_transition": "inactive_to_active",
+                    "county_t0_total": 60,
+                },
+            ]
+        ),
+        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="non-uniform county_t0_total"):
+        vpa.assert_k11_suppression_clean(non_unif_df, table_name="county_status_transitions")
 
     # Case C: Disallowed data_license (e.g., MIT applied directly to restricted derived data).
     lic_df = apply_arrow_schema(
@@ -618,3 +652,268 @@ def test_reader_rejects_tampered_receipt_and_pii_column(tmp_path: Path) -> None:
             verify_receipt=False,
             verify_odcs=False,
         )
+
+
+def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) -> None:
+    """Reject unsuppressed 2D under hidden T1, Attack A/B joint slack leaks, and verify PK."""
+    # Verify cohort_group is present in primary_key on all 4 DATASET_SPECS.
+    for name, spec in vpa.DATASET_SPECS.items():
+        assert "cohort_group" in spec.primary_key, f"{name} missing cohort_group in primary_key"
+
+    # 1. Cross-table t1_supp leak: Table 1 suppresses active_to_inactive, but party publishes 18!
+    t1_df = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "status_transition": "active_to_active",
+                    "voter_count": 100,
+                    "is_suppressed": False,
+                    "suppression_role": "none",
+                    "county_t0_total": 122,
+                    "voter_churn_rate": 100.0 / 122.0,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "status_transition": "active_to_inactive",
+                    "voter_count": None,
+                    "is_suppressed": True,
+                    "suppression_role": "secondary_county",
+                    "county_t0_total": 122,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "status_transition": "active_to_removed",
+                    "voter_count": None,
+                    "is_suppressed": True,
+                    "suppression_role": "primary",
+                    "county_t0_total": 122,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "status_transition": "inactive_to_active",
+                    "voter_count": None,
+                    "is_suppressed": True,
+                    "suppression_role": "primary",
+                    "county_t0_total": 122,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+            ]
+        ),
+        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+    )
+
+    t1_null_tot = t1_df.copy()
+    t1_null_tot["county_t0_total"] = pd.Series(
+        [None] * len(t1_null_tot), dtype=pd.ArrowDtype(pa.int64())
+    )
+    t1_null_tot["voter_churn_rate"] = pd.Series(
+        [None] * len(t1_null_tot), dtype=pd.ArrowDtype(pa.float64())
+    )
+    leaking_party = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "party_bucket": "DEM",
+                    "status_transition": "active_to_active",
+                    "voter_count": 100,
+                    "is_suppressed": False,
+                    "suppression_role": "none",
+                    "county_t0_total": None,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "party_bucket": "DEM",
+                    "status_transition": "active_to_inactive",
+                    "voter_count": 11,
+                    "is_suppressed": False,
+                    "suppression_role": "none",
+                    "county_t0_total": None,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "party_bucket": "DEM",
+                    "status_transition": "active_to_removed",
+                    "voter_count": None,
+                    "is_suppressed": True,
+                    "suppression_role": "primary",
+                    "county_t0_total": None,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+                {
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37002",
+                    "snapshot_t0_date": "2024-11-05",
+                    "snapshot_t1_date": "2026-11-03",
+                    "cohort_group": "t0_panel",
+                    "party_bucket": "DEM",
+                    "status_transition": "inactive_to_active",
+                    "voter_count": None,
+                    "is_suppressed": True,
+                    "suppression_role": "primary",
+                    "county_t0_total": None,
+                    "voter_churn_rate": None,
+                    "data_license": "CC0-1.0",
+                },
+            ]
+        ),
+        vpa.COUNTY_PARTY_TRANSITIONS_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="cross-table leak under hidden Table 1 cell"):
+        vpa.assert_k11_suppression_clean(
+            leaking_party,
+            table_name="county_party_transitions",
+            status_transitions_df=t1_null_tot,
+        )
+
+    # 2. Constructive Attack B (tot=122, pub=100 -> R_H=22; party=5 on inactive,
+    # age=7 on removed, race=4 on inactive_to_active -> sum_LB=16, slack=6 < 10!).
+    # Each table individually looks safe (R=22 with <=9 suppressed rows), yet jointly leaks!
+    def _mk_2d(
+        dim_col: str, schema: tuple[tuple[str, pa.DataType], ...], extras: list[dict[str, object]]
+    ) -> pd.DataFrame:
+        rows = [
+            {
+                "State_Abbr": "NC",
+                "county_fips_2022": "37002",
+                "snapshot_t0_date": "2024-11-05",
+                "snapshot_t1_date": "2026-11-03",
+                "cohort_group": "t0_panel",
+                dim_col: "BASE",
+                "status_transition": "active_to_active",
+                "voter_count": 100,
+                "is_suppressed": False,
+                "suppression_role": "none",
+                "county_t0_total": 122,
+                "voter_churn_rate": 100.0 / 122.0,
+                "data_license": "CC0-1.0",
+                **(
+                    {"race_taxonomy_vintage": "state_voter_file_legacy"}
+                    if dim_col == "self_reported_race"
+                    else {}
+                ),
+            },
+            *extras,
+        ]
+        return apply_arrow_schema(pd.DataFrame(rows), schema)
+
+    def _supp_row(dim_col: str, dim_val: str, trans: str) -> dict[str, object]:
+        return {
+            "State_Abbr": "NC",
+            "county_fips_2022": "37002",
+            "snapshot_t0_date": "2024-11-05",
+            "snapshot_t1_date": "2026-11-03",
+            "cohort_group": "t0_panel",
+            dim_col: dim_val,
+            "status_transition": trans,
+            "voter_count": None,
+            "is_suppressed": True,
+            "suppression_role": "secondary_cross_table",
+            "county_t0_total": 122,
+            "voter_churn_rate": None,
+            "data_license": "CC0-1.0",
+            **(
+                {"race_taxonomy_vintage": "state_voter_file_legacy"}
+                if dim_col == "self_reported_race"
+                else {}
+            ),
+        }
+
+    atk_b_party = _mk_2d(
+        "party_bucket",
+        vpa.COUNTY_PARTY_TRANSITIONS_SCHEMA,
+        [
+            *[
+                _supp_row("party_bucket", p, "active_to_inactive")
+                for p in ("DEM", "REP", "UNA", "OTH", "UNK")
+            ],
+            _supp_row("party_bucket", "DEM", "active_to_removed"),
+            _supp_row("party_bucket", "DEM", "inactive_to_active"),
+        ],
+    )
+    atk_b_age = _mk_2d(
+        "age_band_5yr",
+        vpa.COUNTY_AGE_TRANSITIONS_SCHEMA,
+        [
+            _supp_row("age_band_5yr", "30-34", "active_to_inactive"),
+            *[
+                _supp_row("age_band_5yr", b, "active_to_removed")
+                for b in ("18-19", "20-24", "25-29", "30-34", "35-39", "40-44", "45-49")
+            ],
+            _supp_row("age_band_5yr", "30-34", "inactive_to_active"),
+        ],
+    )
+    atk_b_race = _mk_2d(
+        "self_reported_race",
+        vpa.COUNTY_RACE_TRANSITIONS_SCHEMA,
+        [
+            _supp_row("self_reported_race", "WHITE", "active_to_inactive"),
+            _supp_row("self_reported_race", "WHITE", "active_to_removed"),
+            *[
+                _supp_row("self_reported_race", r, "inactive_to_active")
+                for r in ("WHITE", "BLACK", "HISPANIC", "ASIAN_PI")
+            ],
+        ],
+    )
+
+    # Write all 4 tables to a temp input dir and verify ingest_voter_panel_aggregates rejects
+    # Attack B BEFORE staging ANY Parquet under data_dir!
+    atk_dir = tmp_path / "atk_b_in"
+    for name, frame in (
+        ("county_status_transitions", t1_df),
+        ("county_age_transitions", atk_b_age),
+        ("county_party_transitions", atk_b_party),
+        ("county_race_transitions", atk_b_race),
+    ):
+        write_parquet_with_receipt(
+            frame,
+            atk_dir / f"{name}.parquet",
+            source_urls=["partner://attack-b"],
+            entity_grain="voter_aggregate",
+            tier="C",
+        )
+    out_data_dir = tmp_path / "atk_b_staged"
+    with pytest.raises(ValueError, match="Joint cross-table k >= 11 slack violation"):
+        vpa.ingest_voter_panel_aggregates(input_dir=atk_dir, data_dir=out_data_dir)
+    # Fail-closed atomic check: zero Parquets were staged before joint check failed!
+    assert not list(out_data_dir.rglob("*.parquet"))

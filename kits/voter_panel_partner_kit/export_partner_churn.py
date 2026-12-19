@@ -64,6 +64,8 @@ CANONICAL_CORE_TRANSITIONS: tuple[tuple[str, str], ...] = (
 # Utah MN2 and general confidential/protected voter reason tokens that MUST be excluded.
 PROTECTED_REASON_TOKENS: tuple[str, ...] = (
     "voters_removed_at_risk",
+    "voters_removed_private",
+    "voters_removed_withheld",
     "at_risk",
     "at-risk",
     "safe_at_home",
@@ -81,10 +83,11 @@ PROTECTED_REASON_TOKENS: tuple[str, ...] = (
 
 _GLOBAL_PII_BLOCK_RE = re.compile(
     r"^contact\d*$|"
-    r"(^|_)(ssn|social_sec|dob|date_?of_?birth|birth_?date|birth_?year|voter_?id|"
+    r"(^|_)(ssn|social_?sec(?:urity)?|dob|date_?of_?birth|birth_?date|birth_?year|voter_?id|"
     r"sos_?voter|ncid|county_?voter_?id|drivers?_?lic(?:ense)?(?:_?num(?:ber)?)?\d*|"
     r"ip_?addr|user_?ip|remote_?addr|"
-    r"lalvoterid|dwid|dw_?id|voterbase_?id|tsmart_?exacttrack|voter_?hmac|voter_?reg_?num|"
+    r"lalvoterid|dwid|dw_?id|voter_?base_?id|t_?smart_?exact_?track|voter_?hmac|"
+    r"voter_?reg(?:istration)?_?num(?:ber)?|"
     r"contact\d*_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|person|user|"
     r"addr(?:ess)?|info|num(?:ber)?)|"
     r"poc\d*_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|contact|person|user|"
@@ -98,8 +101,8 @@ _GLOBAL_PII_BLOCK_RE = re.compile(
 
 _VOTER_AGG_PII_BLOCK_RE = re.compile(
     r"(^|_)(first_?name|last_?name|middle_?name|midl_?name|full_?name|voter_?name|"
-    r"(?:street|res|mail|home)_?addr(?:ess)?\d*|"
-    r"(?:res|mail|home)_?street(?:_?addr(?:ess)?)?\d*|"
+    r"(?:street|res|mail(?:ing)?|home)_?addr(?:ess)?\d*|"
+    r"(?:res|mail(?:ing)?|home)_?street(?:_?addr(?:ess)?)?\d*|"
     r"email|e_?mail|phone|telephone|mobile|cell)($|_)",
     re.IGNORECASE,
 )
@@ -708,6 +711,7 @@ def compute_leak_proof_suppression(
     county_t0_totals: Mapping[str, int],
     *,
     min_k: int = DEFAULT_MIN_CELL_K,
+    protected_t0_counts: Mapping[str, int] | None = None,
 ) -> SuppressionPlan:
     """Compute fixed-point primary + complementary k >= 11 suppression across all tables.
 
@@ -715,19 +719,26 @@ def compute_leak_proof_suppression(
     - ``t1_counts``: ``(county_fips, cohort_group, status_transition) -> exact_int_count``
     - ``td_counts[dim_name]``: ``(county_fips, cohort_group, dim_val, status_transition) -> count``
     - ``county_t0_totals``: ``county_fips -> total_t0_voters``
+    - ``protected_t0_counts``: optional ``county_fips -> excluded_protected_t0_voters`` (strictly
+      in-memory; when ``1 <= count < min_k``, ``county_t0_total`` is suppressed so subtraction from
+      external public county totals cannot reveal small protected/DV voter counts).
 
     Guarantees at convergence:
     1. Every cell with ``1 <= count < min_k`` is suppressed (``role="primary"``).
     2. Zero cells (``count == 0``) are NEVER suppressed (cleanly distinct from ``< min_k``).
-    3. For every published Table 1 ``(county, transition)`` total, every 2D table slice has
-       either 0 suppressed cells or ``>= 2`` suppressed cells with ``R - (|S| - 1) >= min_k``.
-    4. For every suppressed Table 1 ``(county, transition)``, ALL non-zero cells in that
-       ``(county, transition)`` slice across every 2D table are also suppressed so no 2D table
-       can leak the hidden Table 1 total.
-    5. For every published ``county_t0_total``, Table 1 AND every 2D table satisfy
-       ``|S| == 0`` or (``|S| >= 2`` and ``R - (|S| - 1) >= min_k``) over ``t0_panel`` rows.
-       If any county cannot satisfy that (e.g., tiny county total < min_k), its
-       ``county_t0_total`` is suppressed (NULL across all tables).
+    3. For every published Table 1 ``(county, cohort_group, transition)`` total, every 2D table
+       slice has either 0 suppressed cells or ``>= 2`` suppressed cells with
+       ``R - (|S| - 1) >= min_k``.
+    4. For every suppressed Table 1 ``(county, cohort_group, transition)``, ALL non-zero cells in
+       that slice across every 2D table are also suppressed so no 2D table can leak the hidden
+       Table 1 total.
+    5. For every county with published ``county_t0_total`` and non-empty hidden ``t0_panel``
+       Table 1 transition set ``H``, letting
+       ``LB(tk) = max(1, max_{dim} |S_dim(tk)|)`` and ``R_H = sum_{tk in H} count(tk)``,
+       enforces ``|H| >= 2`` AND ``R_H - sum_{tk in H} LB(tk) >= min_k - 1``. If unsatisfied,
+       suppresses the smallest unsuppressed ``t0_panel`` transition with ``count(tk) - LB(tk) > 0``
+       (or suppresses ``county_t0_total`` if none exists), closing both single-dimension and
+       multi-dimension cross-table lower-bound differencing attacks.
     """
     if min_k < 2:
         raise ValueError(f"min_k must be >= 2, got {min_k}")
@@ -737,6 +748,10 @@ def compute_leak_proof_suppression(
     suppressed_t0_totals: set[str] = {
         county for county, total in county_t0_totals.items() if total < min_k
     }
+    if protected_t0_counts:
+        for county, n_prot in protected_t0_counts.items():
+            if 1 <= int(n_prot) < min_k:
+                suppressed_t0_totals.add(county)
 
     # Index non-zero keys for fast deterministic traversal.
     t1_by_county_cohort: dict[tuple[str, str], list[tuple[str, str, str]]] = defaultdict(list)
@@ -751,9 +766,6 @@ def compute_leak_proof_suppression(
     td_by_slice: dict[str, dict[tuple[str, str, str], list[tuple[str, str, str, str]]]] = {
         name: defaultdict(list) for name in td_counts
     }
-    td_by_county_cohort: dict[str, dict[tuple[str, str], list[tuple[str, str, str, str]]]] = {
-        name: defaultdict(list) for name in td_counts
-    }
 
     for dim_name, counts in td_counts.items():
         for key, cnt in sorted(counts.items()):
@@ -762,7 +774,6 @@ def compute_leak_proof_suppression(
             if cnt > 0:
                 county, cohort, _dim_val, trans = key
                 td_by_slice[dim_name][(county, cohort, trans)].append(key)
-                td_by_county_cohort[dim_name][(county, cohort)].append(key)
                 if cnt < min_k:
                     td_roles[dim_name][key] = "primary"
 
@@ -777,6 +788,9 @@ def compute_leak_proof_suppression(
             td_roles[dim_name][key] = role
             return True
         return False
+
+    def _transition_lb(tk: tuple[str, str, str]) -> int:
+        return max([1] + [len(td_by_slice[dim_name].get(tk, ())) for dim_name in td_by_slice])
 
     # Monotone fixed-point iteration.
     changed = True
@@ -837,38 +851,40 @@ def compute_leak_proof_suppression(
                     if _mark_td(dim_name, sk, "secondary_cross_table"):
                         changed = True
 
-        # Step 4: Protect county_t0_total against 2D-table-wide t0_panel differencing.
-        for dim_name, grp_map in td_by_county_cohort.items():
-            counts = td_counts[dim_name]
-            roles = td_roles[dim_name]
-            for (county, cohort), grp_keys in grp_map.items():
-                if cohort != "t0_panel" or county in suppressed_t0_totals:
-                    continue
-                supp_vals = [counts[k] for k in grp_keys if k in roles]
-                if not _stratum_needs_secondary(supp_vals, min_k=min_k):
-                    continue
-                # Try suppressing an unsuppressed Table 1 transition in this county's t0_panel
-                # that increases slack (sum(slice) - len(slice) > 0), smallest first.
-                t1_candidates = sorted(
+        # Step 4: Exact hidden-transition joint slack invariant across ALL 2D dimensions.
+        # For every county with published county_t0_total and hidden t0_panel transitions H,
+        # enforce |H| >= 2 AND R_H - sum(LB(tk) for tk in H) >= min_k - 1, where
+        # LB(tk) = max(1, max_{dim} len(td_by_slice[dim].get(tk, []))).
+        for county in sorted(county_t0_totals.keys()):
+            if county in suppressed_t0_totals:
+                continue
+            grp_keys = t1_by_county_cohort.get((county, "t0_panel"), ())
+            hidden = [tk for tk in grp_keys if tk in t1_roles]
+            if not hidden:
+                continue
+            r_h = sum(t1_counts[tk] for tk in hidden)
+            sum_lb = sum(_transition_lb(tk) for tk in hidden)
+            while len(hidden) < 2 or (r_h - sum_lb) < (min_k - 1):
+                cands = sorted(
                     (
                         tk
-                        for tk in t1_by_county_cohort.get((county, "t0_panel"), ())
-                        if tk not in t1_roles
+                        for tk in grp_keys
+                        if tk not in t1_roles and (t1_counts[tk] - _transition_lb(tk)) > 0
                     ),
                     key=lambda tk: (t1_counts[tk], tk),
                 )
-                picked = False
-                for tk in t1_candidates:
-                    slice_keys = td_by_slice[dim_name].get(tk, ())
-                    unsupp_slice = [counts[sk] for sk in slice_keys if sk not in roles]
-                    if sum(unsupp_slice) - len(unsupp_slice) > 0:
-                        if _mark_t1(tk, "secondary_county"):
-                            changed = True
-                            picked = True
-                            break
-                if not picked:
+                if not cands:
                     suppressed_t0_totals.add(county)
                     changed = True
+                    break
+                pick = cands[0]
+                if _mark_t1(pick, "secondary_county"):
+                    hidden.append(pick)
+                    r_h += t1_counts[pick]
+                    sum_lb += _transition_lb(pick)
+                    changed = True
+                else:
+                    break
 
     return SuppressionPlan(
         t1_roles=t1_roles,
@@ -1066,15 +1082,20 @@ def _normalize_county_fips_sql(col_expr: str, prefix: str | None) -> str:
     )
 
 
-def _protected_filter_sql(conf_expr: str | None, reason_expr: str | None) -> str:
+def _protected_filter_sql(
+    conf_expr: str | None,
+    reason_expr: str | None,
+    status_expr: str | None = None,
+) -> str:
     checks: list[str] = []
     if conf_expr is not None:
         c_norm = f"UPPER(TRIM(COALESCE(CAST({conf_expr} AS VARCHAR), '')))"
         checks.append(f"{c_norm} IN ('Y', 'YES', '1', 'TRUE', 'T', 'CONFIDENTIAL')")
-    if reason_expr is not None:
-        r_norm = f"LOWER(TRIM(COALESCE(CAST({reason_expr} AS VARCHAR), '')))"
-        for tok in PROTECTED_REASON_TOKENS:
-            checks.append(f"CONTAINS({r_norm}, {_sql_literal(tok)})")
+    for txt_expr in (reason_expr, status_expr):
+        if txt_expr is not None:
+            r_norm = f"LOWER(TRIM(COALESCE(CAST({txt_expr} AS VARCHAR), '')))"
+            for tok in PROTECTED_REASON_TOKENS:
+                checks.append(f"CONTAINS({r_norm}, {_sql_literal(tok)})")
     if not checks:
         return "FALSE"
     return "(" + " OR ".join(checks) + ")"
@@ -1189,7 +1210,7 @@ def export_partner_churn(
             )
             party_sql = _normalize_party_sql(party_c, col_map.party_map)
             race_sql = _normalize_race_sql(race_c, eth_c, col_map.race_map)
-            prot_sql = _protected_filter_sql(conf_c, reason)
+            prot_sql = _protected_filter_sql(conf_c, reason, status)
 
             return f"""
                 SELECT
@@ -1199,7 +1220,7 @@ def export_partner_churn(
                     {age_sql} AS age_band_5yr,
                     {party_sql} AS party_bucket,
                     {race_sql} AS self_reported_race,
-                    {prot_sql} AS is_protected
+                    BOOL_OR({prot_sql}) OVER (PARTITION BY {vid_norm}) AS is_protected
                 FROM {view}
                 WHERE {vid_norm} <> ''
                 QUALIFY ROW_NUMBER() OVER (PARTITION BY {vid_norm} ORDER BY {stat_sql}) = 1
@@ -1226,6 +1247,22 @@ def export_partner_churn(
             raise ValueError(
                 f"Detected {bad_fips} row(s) with malformed or missing 5-digit county_fips_2022."
             )
+
+        # Track in-memory protected t0 voter counts per county (NEVER emitted to disk/receipts)
+        # so county_t0_total is suppressed whenever 1 <= n_protected_t0 < min_cell_k.
+        prot_t0_rows = con.execute(
+            """
+            SELECT
+                t0.county_fips_2022,
+                COUNT(*)::BIGINT
+            FROM norm_t0 t0
+            LEFT JOIN norm_t1 t1 ON t0.voter_key = t1.voter_key
+            WHERE (COALESCE(t0.is_protected, FALSE) OR COALESCE(t1.is_protected, FALSE))
+              AND t0.county_fips_2022 IS NOT NULL
+            GROUP BY 1
+            """
+        ).fetchall()
+        protected_t0_counts: dict[str, int] = {str(c): int(n) for c, n in prot_t0_rows}
 
         # Drop any voter flagged protected/at-risk/confidential in EITHER snapshot (MN2 guardrail).
         con.execute(
@@ -1269,6 +1306,8 @@ def export_partner_churn(
                             THEN 'new_inactive'
                         WHEN t0.voter_key IS NULL AND t1.norm_status = 'REMOVED'
                             THEN 'new_removed'
+                        WHEN t0.voter_key IS NULL
+                            THEN 'new_other'
                         ELSE 'other_transition'
                     END AS status_transition,
                     COALESCE(t0.age_band_5yr, t1.age_band_5yr, 'UNKNOWN') AS age_band_5yr,
@@ -1389,7 +1428,13 @@ def export_partner_churn(
     if emit_race:
         td_counts["race"] = race_counts
 
-    plan = compute_leak_proof_suppression(t1_counts, td_counts, county_t0_totals, min_k=min_cell_k)
+    plan = compute_leak_proof_suppression(
+        t1_counts,
+        td_counts,
+        county_t0_totals,
+        min_k=min_cell_k,
+        protected_t0_counts=protected_t0_counts,
+    )
 
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
@@ -1466,6 +1511,7 @@ def export_partner_churn(
             "county_fips_2022",
             "snapshot_t0_date",
             "snapshot_t1_date",
+            "cohort_group",
             "status_transition",
         ),
         description=(
@@ -1587,6 +1633,7 @@ def export_partner_churn(
                 "county_fips_2022",
                 "snapshot_t0_date",
                 "snapshot_t1_date",
+                "cohort_group",
                 dim_col,
                 "status_transition",
             ),

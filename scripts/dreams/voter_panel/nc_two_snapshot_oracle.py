@@ -44,6 +44,7 @@ import zipfile
 
 import httpx
 import numpy as np
+import pyarrow.parquet as pq
 
 USER_AGENT: str = "eavs-clc-research/0.3 (+https://github.com/civictechdc/eavs_clc)"
 NC_S3_BASE: str = "https://s3.amazonaws.com/dl.ncsbe.gov"
@@ -547,6 +548,25 @@ def stream_nc_t0_snapshot(
 
             target_strs = {str(c) for c in target_county_ids}
             max_cid_split = idx_cid + 2
+            max_needed_idx = max(
+                i
+                for i in (
+                    idx_cid,
+                    idx_ncid,
+                    idx_stat,
+                    idx_last,
+                    idx_first,
+                    idx_mid,
+                    idx_age,
+                    idx_byr,
+                    idx_sex,
+                    idx_zip,
+                    idx_race,
+                    idx_eth,
+                    idx_conf,
+                )
+                if i >= 0
+            )
             for line in text_fh:
                 stats["total_rows_scanned"] += 1
                 prefix_parts = line.split("\t", max_cid_split)
@@ -556,7 +576,7 @@ def stream_nc_t0_snapshot(
                 if cid_raw not in target_strs:
                     continue
                 parts = line.rstrip("\r\n").split("\t")
-                if len(parts) <= idx_eth:
+                if len(parts) <= max_needed_idx:
                     continue
                 stats["target_county_rows_all_status"] += 1
                 stat = parts[idx_stat].strip().strip('"').upper()
@@ -640,9 +660,27 @@ def stream_nc_t1_county_zip(
             idx_eth = col_idx["ethnic_code"]
             idx_conf = col_idx.get("confidential_ind", -1)
 
+            max_needed_idx = max(
+                i
+                for i in (
+                    idx_ncid,
+                    idx_stat,
+                    idx_last,
+                    idx_first,
+                    idx_mid,
+                    idx_byr,
+                    idx_age,
+                    idx_sex,
+                    idx_zip,
+                    idx_race,
+                    idx_eth,
+                    idx_conf,
+                )
+                if i >= 0
+            )
             for row in reader:
                 stats["rows_scanned"] += 1
-                if len(row) <= idx_eth:
+                if len(row) <= max_needed_idx:
                     continue
                 conf = row[idx_conf].strip().upper() if idx_conf >= 0 else ""
                 last_r = row[idx_last].strip()
@@ -771,6 +809,7 @@ def evaluate_linkage_matches(
     return {
         "overall": ov_sum,
         "by_race": race_sum,
+        "subgroup_fmr_pct": {cat: float(race_sum[cat]["fmr_pct"]) for cat in RACE_CATS},
         "disparity_pp": {
             "hispanic_minus_white_missed_match_pp": h_gap,
             "black_minus_white_missed_match_pp": b_gap,
@@ -821,26 +860,31 @@ def run_naive_jw_linkage(
                 (r1.county_id, r1.approx_birth_year, r1.last_raw[0], r1.first_raw[0])
             ].append(j1)
 
-    matched_t0: dict[int, int] = {}
-    used_t1: set[int] = set()
-
-    # Fast exact-raw pass (score == 1.0 when unique within +/- 1 birth year).
-    unmatched_t0: list[int] = []
+    # Symmetric 1-to-1 Pass 1: accept (i0, j1) ONLY when i0 has 1 compatible j1 AND
+    # j1 has 1 compatible i0 (eliminating row-order dependence on collisions).
+    pass1_edges: list[tuple[int, int]] = []
+    deg_t0: Counter[int] = Counter()
+    deg_t1: Counter[int] = Counter()
     for i0, r0 in enumerate(t0):
         cands = t1_exact_idx.get((r0.county_id, r0.last_raw, r0.first_raw))
-        if cands:
-            valid = [
-                j1
-                for j1 in cands
-                if j1 not in used_t1
-                and abs(r0.approx_birth_year - t1[j1].approx_birth_year) <= 1
-                and (r0.sex == "U" or t1[j1].sex == "U" or r0.sex == t1[j1].sex)
-            ]
-            if len(valid) == 1:
-                matched_t0[i0] = valid[0]
-                used_t1.add(valid[0])
-                continue
-        unmatched_t0.append(i0)
+        if not cands:
+            continue
+        for j1 in cands:
+            r1 = t1[j1]
+            if abs(r0.approx_birth_year - r1.approx_birth_year) <= 1 and (
+                r0.sex == "U" or r1.sex == "U" or r0.sex == r1.sex
+            ):
+                pass1_edges.append((i0, j1))
+                deg_t0[i0] += 1
+                deg_t1[j1] += 1
+
+    matched_t0: dict[int, int] = {}
+    used_t1: set[int] = set()
+    for i0, j1 in pass1_edges:
+        if deg_t0[i0] == 1 and deg_t1[j1] == 1:
+            matched_t0[i0] = j1
+            used_t1.add(j1)
+    unmatched_t0 = [i0 for i0 in range(len(t0)) if i0 not in matched_t0]
 
     # Naive unadjusted Jaro-Winkler pass on remaining records.
     scored_edges: list[tuple[float, int, int]] = []
@@ -913,27 +957,32 @@ def run_tf_adjusted_cluster_linkage(
     for j1, r1 in enumerate(t1):
         t1_exact_norm[(r1.county_id, r1.last_norm, r1.first_norm)].append(j1)
 
-    matched_t0: dict[int, int] = {}
-    used_t1: set[int] = set()
-    unmatched_t0: list[int] = []
-
-    # Pass 1: Fast unambiguous normalized exact match within +/- 1 birth year.
+    # Symmetric 1-to-1 Pass 1: accept (i0, j1) ONLY when mutually unique within +/- 1 birth year.
+    pass1_edges: list[tuple[int, int]] = []
+    deg_t0: Counter[int] = Counter()
+    deg_t1: Counter[int] = Counter()
     for i0, r0 in enumerate(t0):
         cands = t1_exact_norm.get((r0.county_id, r0.last_norm, r0.first_norm))
-        if cands:
-            valid = [
-                j1
-                for j1 in cands
-                if j1 not in used_t1
-                and abs(r0.approx_birth_year - t1[j1].approx_birth_year) <= 1
-                and (r0.sex == "U" or t1[j1].sex == "U" or r0.sex == t1[j1].sex)
-                and (not r0.mid_init or not t1[j1].mid_init or r0.mid_init == t1[j1].mid_init)
-            ]
-            if len(valid) == 1:
-                matched_t0[i0] = valid[0]
-                used_t1.add(valid[0])
-                continue
-        unmatched_t0.append(i0)
+        if not cands:
+            continue
+        for j1 in cands:
+            r1 = t1[j1]
+            if (
+                abs(r0.approx_birth_year - r1.approx_birth_year) <= 1
+                and (r0.sex == "U" or r1.sex == "U" or r0.sex == r1.sex)
+                and (not r0.mid_init or not r1.mid_init or r0.mid_init == r1.mid_init)
+            ):
+                pass1_edges.append((i0, j1))
+                deg_t0[i0] += 1
+                deg_t1[j1] += 1
+
+    matched_t0: dict[int, int] = {}
+    used_t1: set[int] = set()
+    for i0, j1 in pass1_edges:
+        if deg_t0[i0] == 1 and deg_t1[j1] == 1:
+            matched_t0[i0] = j1
+            used_t1.add(j1)
+    unmatched_t0 = [i0 for i0 in range(len(t0)) if i0 not in matched_t0]
 
     # Index ONLY remaining unused t1 records for Pass 2 multi-blocking (keeps candidate sets tiny!).
     for j1, r1 in enumerate(t1):
@@ -1034,42 +1083,161 @@ def run_tf_adjusted_cluster_linkage(
 
     scored_edges.sort(key=lambda x: x[0], reverse=True)
 
-    # Calibrate Pass-2 threshold strictly to enforce overall FMR <= fmr_cap_pct!
-    thresholds = [1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8, 4.2]
-    best_matches: dict[int, int] = dict(matched_t0)
-    chosen_thresh = thresholds[-1]
-    sweep_log: list[dict[str, float]] = []
+    # Partition Pass-1 matches and Pass-2 edges by county_id for strict 5-fold
+    # Leave-One-County-Out (LOCO) out-of-sample threshold calibration!
+    county_ids = sorted({r.county_id for r in t0})
+    pass1_by_county: dict[int, dict[int, int]] = defaultdict(dict)
+    used1_by_county: dict[int, set[int]] = defaultdict(set)
+    for i0, j1 in matched_t0.items():
+        cid = t0[i0].county_id
+        pass1_by_county[cid][i0] = j1
+        used1_by_county[cid].add(j1)
 
-    for thr in thresholds:
-        trial_matches = dict(matched_t0)
-        trial_used = set(used_t1)
-        for sc, i0, j1 in scored_edges:
+    edges_by_county: dict[int, list[tuple[float, int, int]]] = defaultdict(list)
+    for sc, i0, j1 in scored_edges:
+        edges_by_county[t0[i0].county_id].append((sc, i0, j1))
+
+    thresholds = [1.4, 1.8, 2.2, 2.6, 3.0, 3.4, 3.8, 4.2]
+
+    def _county_matches_at_thr(cid: int, thr: float) -> dict[int, int]:
+        m = dict(pass1_by_county[cid])
+        u = set(used1_by_county[cid])
+        for sc, i0, j1 in edges_by_county.get(cid, ()):
             if sc < thr:
                 break
-            if i0 not in trial_matches and j1 not in trial_used:
-                trial_matches[i0] = j1
-                trial_used.add(j1)
-        ev = evaluate_linkage_matches(t0, t1, trial_matches)
-        ov = ev["overall"]
+            if i0 not in m and j1 not in u:
+                m[i0] = j1
+                u.add(j1)
+        return m
+
+    # Precompute (tp, fp, true_matches) per (county_id, thr) for exact fast LOCO CV.
+    t1_ncid_by_county: dict[int, set[str]] = defaultdict(set)
+    for r1 in t1:
+        t1_ncid_by_county[r1.county_id].add(r1.ncid)
+    t0_indices_by_county: dict[int, list[int]] = defaultdict(list)
+    for i0, r0 in enumerate(t0):
+        t0_indices_by_county[r0.county_id].append(i0)
+
+    county_thr_matches: dict[tuple[int, float], dict[int, int]] = {}
+    county_thr_counts: dict[tuple[int, float], tuple[int, int, int]] = {}
+    for cid in county_ids:
+        t1_set = t1_ncid_by_county[cid]
+        c_t0 = t0_indices_by_county[cid]
+        tm_c = sum(1 for i0 in c_t0 if t0[i0].ncid in t1_set)
+        for thr in thresholds:
+            m_c = _county_matches_at_thr(cid, thr)
+            tp_c = sum(1 for i0, j1 in m_c.items() if t1[j1].ncid == t0[i0].ncid)
+            fp_c = len(m_c) - tp_c
+            county_thr_matches[(cid, thr)] = m_c
+            county_thr_counts[(cid, thr)] = (tm_c, tp_c, fp_c)
+
+    # 5-fold Leave-One-County-Out CV: pick threshold strictly on the other 4 counties.
+    oos_matches: dict[int, int] = {}
+    loco_folds: list[dict[str, Any]] = []
+    for held_cid in county_ids:
+        train_cids = [c for c in county_ids if c != held_cid]
+        chosen_thr = thresholds[-1]
+        train_fmr_at_chosen = 0.0
+        for thr in thresholds:
+            tr_tp = sum(county_thr_counts[(c, thr)][1] for c in train_cids)
+            tr_fp = sum(county_thr_counts[(c, thr)][2] for c in train_cids)
+            tr_fmr = (100.0 * tr_fp / (tr_tp + tr_fp)) if (tr_tp + tr_fp) else 0.0
+            if tr_fmr <= fmr_cap_pct:
+                chosen_thr = thr
+                train_fmr_at_chosen = tr_fmr
+                break
+        else:
+            tr_tp = sum(county_thr_counts[(c, chosen_thr)][1] for c in train_cids)
+            tr_fp = sum(county_thr_counts[(c, chosen_thr)][2] for c in train_cids)
+            train_fmr_at_chosen = (100.0 * tr_fp / (tr_tp + tr_fp)) if (tr_tp + tr_fp) else 0.0
+
+        held_m = county_thr_matches[(held_cid, chosen_thr)]
+        oos_matches.update(held_m)
+        h_tm, h_tp, h_fp = county_thr_counts[(held_cid, chosen_thr)]
+        h_recall = (100.0 * h_tp / h_tm) if h_tm else 0.0
+        h_fmr = (100.0 * h_fp / (h_tp + h_fp)) if (h_tp + h_fp) else 0.0
+        loco_folds.append(
+            {
+                "held_out_county_id": held_cid,
+                "train_calibrated_threshold": chosen_thr,
+                "train_fmr_pct": round(train_fmr_at_chosen, 4),
+                "held_out_recall_pct": round(h_recall, 4),
+                "held_out_fmr_pct": round(h_fmr, 4),
+            }
+        )
+
+    # Also log full-grid diagnostic curve for transparency (distinct from OOS LOCO eval).
+    sweep_log: list[dict[str, float]] = []
+    for thr in thresholds:
+        all_tm = sum(county_thr_counts[(c, thr)][0] for c in county_ids)
+        all_tp = sum(county_thr_counts[(c, thr)][1] for c in county_ids)
+        all_fp = sum(county_thr_counts[(c, thr)][2] for c in county_ids)
         sweep_log.append(
             {
                 "threshold": thr,
-                "recall_pct": float(ov["recall_pct"]),
-                "fmr_pct": float(ov["fmr_pct"]),
-                "max_race_gap_pp": float(ev["disparity_pp"]["max_hispanic_or_black_gap_pp"]),
+                "recall_pct": round((100.0 * all_tp / all_tm) if all_tm else 0.0, 4),
+                "fmr_pct": round(
+                    (100.0 * all_fp / (all_tp + all_fp)) if (all_tp + all_fp) else 0.0, 4
+                ),
             }
         )
-        if float(ov["fmr_pct"]) <= fmr_cap_pct:
-            best_matches = trial_matches
-            chosen_thresh = thr
-            break
 
-    return best_matches, {
-        "calibrated_threshold": chosen_thresh,
-        "pass1_exact_matches": len(matched_t0),
+    return oos_matches, {
+        "calibration_method": "5_fold_leave_one_county_out_cv",
+        "pass1_symmetric_exact_matches": len(matched_t0),
         "pass2_candidate_edges": len(scored_edges),
-        "threshold_sweep": sweep_log,
+        "loco_folds": loco_folds,
+        "diagnostic_full_grid_sweep": sweep_log,
     }
+
+
+def load_external_census_county_vap_priors(
+    parquet_path: Path,
+    counties: Mapping[int, tuple[str, str]],
+) -> dict[int, np.ndarray]:
+    """Load strictly external Census 2020 P.L. 94-171 county VAP race priors (ZERO true_r)."""
+    target = Path(parquet_path).resolve()
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing external Census 2020 county VAP parquet: {target}")
+    fips_to_cid = {fips: cid for cid, (fips, _name) in counties.items()}
+    cols = [
+        "county_fips_2020",
+        "vap",
+        "vap_white",
+        "vap_black",
+        "vap_hisp",
+        "vap_asian",
+        "vap_nhpi",
+        "vap_aian",
+        "vap_other",
+        "vap_two",
+    ]
+    tbl = pq.read_table(target, columns=cols)
+    priors: dict[int, np.ndarray] = {}
+    for row in tbl.to_pylist():
+        fips = str(row["county_fips_2020"] or "").strip().zfill(5)
+        cid = fips_to_cid.get(fips)
+        if cid is None:
+            continue
+        vap_w = max(float(row["vap_white"] or 0.0), 0.0)
+        vap_b = max(float(row["vap_black"] or 0.0), 0.0)
+        vap_h = max(float(row["vap_hisp"] or 0.0), 0.0)
+        vap_a = max(float(row["vap_asian"] or 0.0), 0.0) + max(float(row["vap_nhpi"] or 0.0), 0.0)
+        vap_o = (
+            max(float(row["vap_aian"] or 0.0), 0.0)
+            + max(float(row["vap_other"] or 0.0), 0.0)
+            + max(float(row["vap_two"] or 0.0), 0.0)
+        )
+        vec = np.array([vap_w, vap_b, vap_h, vap_a, vap_o], dtype=np.float64)
+        tot = float(vec.sum())
+        if tot <= 0.0:
+            raise ValueError(f"Zero total Census 2020 VAP for county FIPS {fips}")
+        priors[cid] = vec / tot
+
+    missing = sorted(set(counties.keys()) - set(priors.keys()))
+    if missing:
+        raise ValueError(f"External Census 2020 VAP parquet missing county IDs: {missing}")
+    return priors
 
 
 def load_census_2010_surnames(zip_path: Path) -> dict[str, np.ndarray]:
@@ -1116,26 +1284,23 @@ def load_census_2010_surnames(zip_path: Path) -> dict[str, np.ndarray]:
     return out
 
 
-def run_blind_bisg_and_birdie_validation(
-    t0: Sequence[VoterRec],
-    t1: Sequence[VoterRec],
+def _evaluate_bisg_and_birdie_on_cohort(
+    cohort_recs: Sequence[VoterRec],
+    outcomes: Sequence[int],
     surname_probs: Mapping[str, np.ndarray],
+    external_county_priors: Mapping[int, np.ndarray],
+    *,
+    cohort_label: str,
+    max_em_iter: int = 500,
+    em_tol: float = 1e-7,
 ) -> dict[str, Any]:
-    """Blind BISG vs. BIRDiE-style hierarchical EM validation on true NC race removals."""
-    t1_status_by_ncid = {r.ncid: r.status_cd for r in t1}
+    """Run strictly blind BISG + BIRDiE-style hierarchical EM on one labeled cohort.
+
+    Uses true Imai & Khanna (2016) Bayes rule ``(s_vec / us_prior) * p_r_given_county`` with
+    100% external Census 2020 county VAP priors (ZERO use of ``true_r`` in prior construction).
+    """
     cat_to_idx = {c: i for i, c in enumerate(RACE_CATS)}
     us_prior = np.array([US_2010_RACE_PRIORS[c] for c in RACE_CATS], dtype=np.float64)
-
-    # Cohort: t0 active/inactive voters with self-reported race (WHITE/BLACK/HISPANIC/ASIAN/OTHER).
-    # Outcome Y=1 if transitioned to REMOVED ('R') in t1; Y=0 if still Active/Inactive in t1.
-    cohort_recs: list[VoterRec] = []
-    outcomes: list[int] = []
-    for r0 in t0:
-        s1 = t1_status_by_ncid.get(r0.ncid)
-        if s1 is None:
-            continue
-        cohort_recs.append(r0)
-        outcomes.append(1 if s1 == "R" else 0)
 
     n = len(cohort_recs)
     y = np.array(outcomes, dtype=np.float64)
@@ -1145,29 +1310,11 @@ def run_blind_bisg_and_birdie_validation(
     county_to_g = {c: g for g, c in enumerate(uniq_counties)}
     g_idx = np.array([county_to_g[c] for c in counties], dtype=np.int64)
 
-    # Aggregate geographic P(zip5 | R) priors (non-individual aggregate geo marginals).
-    zip_counts: dict[str, np.ndarray] = defaultdict(lambda: np.ones(5, dtype=np.float64))
-    tot_by_r = np.ones(5, dtype=np.float64) * 5.0
-    for idx_i, rec in enumerate(cohort_recs):
-        zkey = rec.zip5 if rec.zip5 else f"C{rec.county_id}"
-        ri = true_r[idx_i]
-        zip_counts[zkey][ri] += 1.0
-        tot_by_r[ri] += 1.0
-
-    # Compute blind per-voter BISG posteriors P(R | surname, zip5) with leave-one-out geo prior.
+    # Strictly blind BISG posteriors using Census 2010 surnames + external Census 2020 county VAP.
     p_bisg = np.zeros((n, 5), dtype=np.float64)
     surname_hits = 0
     for idx_i, rec in enumerate(cohort_recs):
-        zkey = rec.zip5 if rec.zip5 else f"C{rec.county_id}"
-        ri = true_r[idx_i]
-        # Exact leave-one-voter-out P(G=zip | R)
-        z_loo = zip_counts[zkey].copy()
-        t_loo = tot_by_r.copy()
-        z_loo[ri] = max(z_loo[ri] - 1.0, 0.5)
-        t_loo[ri] = max(t_loo[ri] - 1.0, 1.0)
-        p_g_given_r = z_loo / t_loo
-
-        # Lookup Census 2010 surname probability (handling compound Hispanic surnames!).
+        p_r_given_g = external_county_priors[rec.county_id]
         s_vec = surname_probs.get(rec.last_norm)
         if s_vec is None and rec.last_tokens:
             tok_vecs = [surname_probs[t] for t in rec.last_tokens if t in surname_probs]
@@ -1175,16 +1322,15 @@ def run_blind_bisg_and_birdie_validation(
                 s_vec = np.mean(tok_vecs, axis=0)
         if s_vec is not None:
             surname_hits += 1
-            # Standard Imai & Khanna (2016) BISG Bayes rule:
-            # P(R | S, G) \propto P(R | S) * P(G | R) / P_us(R)
-            unnorm = s_vec * (p_g_given_r / us_prior)
+            # True Imai & Khanna (2016) Bayes rule:
+            # P(R | S, G) \propto P(S | R) * P(R | G) \propto (P_census(R | S) / P_us(R)) * P(R | G)
+            unnorm = (s_vec / us_prior) * p_r_given_g
         else:
-            # Unmatched surname falls back purely to LOO ZIP marginal P(R | G).
-            unnorm = z_loo / z_loo.sum()
+            unnorm = p_r_given_g
         denom = float(unnorm.sum())
-        p_bisg[idx_i] = (unnorm / denom) if denom > 0.0 else us_prior
+        p_bisg[idx_i] = (unnorm / denom) if denom > 0.0 else p_r_given_g
 
-    # 1. Ground-truth self-reported removal rates.
+    # 1. Ground-truth self-reported outcome rates.
     true_rates: dict[str, float] = {}
     true_counts: dict[str, int] = {}
     for c in RACE_CATS:
@@ -1192,36 +1338,35 @@ def run_blind_bisg_and_birdie_validation(
         mask = true_r == ci
         true_counts[c] = int(mask.sum())
         true_rates[c] = float(y[mask].mean()) if mask.any() else 0.0
+    grand_mean_pct = 100.0 * float(y.mean())
 
     # 2. Naive weighted BISG estimator: sum(p_ir * y_i) / sum(p_ir).
     bisg_mass = p_bisg.sum(axis=0)
     bisg_rates_arr = (p_bisg * y[:, None]).sum(axis=0) / np.maximum(bisg_mass, 1e-9)
 
-    # 3. BIRDiE-style hierarchical outcome-conditioned EM (McCartan et al. 2024):
-    # Fits county-varying theta_{g, r} = P(Y=1 | R=r, county=g) with empirical-Bayes shrinkage
-    # toward statewide theta_r, iterating E-step P(R | S, G, Y) and M-step until convergence.
+    # 3. BIRDiE-style hierarchical outcome-conditioned EM (McCartan et al. 2024).
     n_g = len(uniq_counties)
     theta_global = np.clip(bisg_rates_arr.copy(), 1e-4, 1.0 - 1e-4)
     theta_gr = np.tile(theta_global, (n_g, 1))
-    shrinkage_strength = 50.0  # Empirical-Bayes prior pseudo-count toward statewide theta_r.
+    shrinkage_strength = 50.0
     em_iters = 0
+    em_converged = False
+    final_max_delta = float("inf")
     q_post = p_bisg.copy()
 
-    for it in range(1, 81):
+    for it in range(1, max_em_iter + 1):
         em_iters = it
-        th = theta_gr[g_idx]  # shape (n, 5)
+        th = theta_gr[g_idx]
         like = np.where(y[:, None] > 0.5, th, 1.0 - th)
         unnorm_q = p_bisg * like
         q_post = unnorm_q / np.maximum(unnorm_q.sum(axis=1, keepdims=True), 1e-12)
 
-        # Global M-step
         q_sum_global = q_post.sum(axis=0)
         new_global = np.clip(
             (q_post * y[:, None]).sum(axis=0) / np.maximum(q_sum_global, 1e-9),
             1e-4,
             1.0 - 1e-4,
         )
-        # County-stratified Empirical-Bayes M-step
         new_gr = np.zeros_like(theta_gr)
         for g in range(n_g):
             mask_g = g_idx == g
@@ -1231,79 +1376,214 @@ def run_blind_bisg_and_birdie_validation(
             den_g = qg.sum(axis=0) + shrinkage_strength
             new_gr[g] = np.clip(num_g / np.maximum(den_g, 1e-9), 1e-4, 1.0 - 1e-4)
 
-        max_delta = float(np.max(np.abs(new_gr - theta_gr)))
+        final_max_delta = float(np.max(np.abs(new_gr - theta_gr)))
         theta_global = new_global
         theta_gr = new_gr
-        if max_delta < 1e-6:
+        if final_max_delta < em_tol:
+            em_converged = True
             break
 
     birdie_mass = q_post.sum(axis=0)
     birdie_rates_arr = (q_post * y[:, None]).sum(axis=0) / np.maximum(birdie_mass, 1e-9)
 
     per_race: dict[str, dict[str, float | int]] = {}
+    const_errs_4: list[float] = []
     bisg_errs_4: list[float] = []
     birdie_errs_4: list[float] = []
+    const_errs_5: list[float] = []
+    bisg_errs_5: list[float] = []
+    birdie_errs_5: list[float] = []
+
     for c in RACE_CATS:
         ci = cat_to_idx[c]
         tr_pct = 100.0 * true_rates[c]
         bi_pct = 100.0 * float(bisg_rates_arr[ci])
         br_pct = 100.0 * float(birdie_rates_arr[ci])
+        co_err = abs(grand_mean_pct - tr_pct)
         bi_err = abs(bi_pct - tr_pct)
         br_err = abs(br_pct - tr_pct)
+        const_errs_5.append(co_err)
+        bisg_errs_5.append(bi_err)
+        birdie_errs_5.append(br_err)
         if c in EVAL_RACE_CATS:
+            const_errs_4.append(co_err)
             bisg_errs_4.append(bi_err)
             birdie_errs_4.append(br_err)
         per_race[c] = {
             "n_voters": true_counts[c],
-            "true_removal_rate_pct": round(tr_pct, 4),
+            "true_rate_pct": round(tr_pct, 4),
+            "constant_baseline_rate_pct": round(grand_mean_pct, 4),
             "raw_bisg_rate_pct": round(bi_pct, 4),
             "raw_bisg_abs_err_pp": round(bi_err, 4),
             "birdie_em_rate_pct": round(br_pct, 4),
             "birdie_em_abs_err_pp": round(br_err, 4),
         }
 
-    raw_bisg_mae_pp = round(float(np.mean(bisg_errs_4)), 4)
-    birdie_mae_pp = round(float(np.mean(birdie_errs_4)), 4)
-    true_bw_gap = round(100.0 * (true_rates["BLACK"] - true_rates["WHITE"]), 4)
-    bisg_bw_gap = round(
-        100.0 * float(bisg_rates_arr[cat_to_idx["BLACK"]] - bisg_rates_arr[cat_to_idx["WHITE"]]),
-        4,
+    const_mae_4 = round(float(np.mean(const_errs_4)), 4)
+    bisg_mae_4 = round(float(np.mean(bisg_errs_4)), 4)
+    birdie_mae_4 = round(float(np.mean(birdie_errs_4)), 4)
+    const_mae_5 = round(float(np.mean(const_errs_5)), 4)
+    bisg_mae_5 = round(float(np.mean(bisg_errs_5)), 4)
+    birdie_mae_5 = round(float(np.mean(birdie_errs_5)), 4)
+
+    def _disparity_block(group_a: str, group_b: str) -> dict[str, float | None]:
+        ia, ib = cat_to_idx[group_a], cat_to_idx[group_b]
+        tr_g = 100.0 * (true_rates[group_a] - true_rates[group_b])
+        bi_g = 100.0 * float(bisg_rates_arr[ia] - bisg_rates_arr[ib])
+        br_g = 100.0 * float(birdie_rates_arr[ia] - birdie_rates_arr[ib])
+        bi_att = round(100.0 * (1.0 - (bi_g / tr_g)), 2) if abs(tr_g) >= 0.05 else None
+        br_att = round(100.0 * (1.0 - (br_g / tr_g)), 2) if abs(tr_g) >= 0.05 else None
+        return {
+            "true_pp": round(tr_g, 4),
+            "raw_bisg_pp": round(bi_g, 4),
+            "birdie_em_pp": round(br_g, 4),
+            "raw_bisg_bias_pp": round(bi_g - tr_g, 4),
+            "birdie_em_bias_pp": round(br_g - tr_g, 4),
+            "raw_bisg_attenuation_pct": bi_att,
+            "birdie_em_attenuation_pct": br_att,
+        }
+
+    bw_disp = _disparity_block("BLACK", "WHITE")
+    hw_disp = _disparity_block("HISPANIC", "WHITE")
+
+    # Honest gate: requires EM convergence, MAE <= 1.5 pp, beating the constant grand-mean
+    # baseline on 4-cat MAE, and both B-W and H-W disparity errors <= 1.5 pp + no severe (>50%)
+    # attenuation on large (>= 0.5 pp) true disparities.
+    def _disp_recovery_ok(disp: Mapping[str, float | None], key_prefix: str) -> bool:
+        tr = float(disp["true_pp"] or 0.0)
+        bias = abs(float(disp[f"{key_prefix}_bias_pp"] or 0.0))
+        att = disp[f"{key_prefix}_attenuation_pct"]
+        if bias > KILL_MAX_BIRDIE_MAE_PP:
+            return False
+        if abs(tr) >= 0.5 and att is not None and float(att) > 50.0:
+            return False
+        return True
+
+    raw_bisg_pass = (
+        bisg_mae_4 <= KILL_MAX_BIRDIE_MAE_PP
+        and bisg_mae_4 < const_mae_4
+        and _disp_recovery_ok(bw_disp, "raw_bisg")
+        and _disp_recovery_ok(hw_disp, "raw_bisg")
     )
-    birdie_bw_gap = round(
-        100.0
-        * float(birdie_rates_arr[cat_to_idx["BLACK"]] - birdie_rates_arr[cat_to_idx["WHITE"]]),
-        4,
+    birdie_em_pass = (
+        em_converged
+        and birdie_mae_4 <= KILL_MAX_BIRDIE_MAE_PP
+        and birdie_mae_4 < const_mae_4
+        and _disp_recovery_ok(bw_disp, "birdie_em")
+        and _disp_recovery_ok(hw_disp, "birdie_em")
     )
 
     return {
+        "cohort_label": cohort_label,
         "cohort_voters_evaluated": n,
-        "overall_true_removal_rate_pct": round(100.0 * float(y.mean()), 4),
+        "overall_true_rate_pct": round(grand_mean_pct, 4),
         "census_surname_match_rate_pct": round(100.0 * surname_hits / max(n, 1), 3),
         "birdie_em_iterations": em_iters,
-        "per_race_removal_rates": per_race,
-        "black_minus_white_disparity_pp": {
-            "true": true_bw_gap,
-            "raw_bisg": bisg_bw_gap,
-            "birdie_em": birdie_bw_gap,
+        "birdie_em_max_iter": max_em_iter,
+        "birdie_em_converged": em_converged,
+        "birdie_em_final_max_delta": float(f"{final_max_delta:.3e}"),
+        "per_race_rates": per_race,
+        "disparities_pp": {
+            "black_minus_white": bw_disp,
+            "hispanic_minus_white": hw_disp,
         },
         "mae_4cat_pp": {
-            "raw_bisg_mae_pp": raw_bisg_mae_pp,
-            "birdie_em_mae_pp": birdie_mae_pp,
-            "error_reduction_pct": round(
-                100.0 * (raw_bisg_mae_pp - birdie_mae_pp) / max(raw_bisg_mae_pp, 1e-6), 2
+            "constant_baseline_mae_pp": const_mae_4,
+            "raw_bisg_mae_pp": bisg_mae_4,
+            "birdie_em_mae_pp": birdie_mae_4,
+            "birdie_vs_constant_delta_pp": round(birdie_mae_4 - const_mae_4, 4),
+            "birdie_vs_bisg_error_reduction_pct": round(
+                100.0 * (bisg_mae_4 - birdie_mae_4) / max(bisg_mae_4, 1e-6), 2
             ),
+        },
+        "mae_5cat_pp": {
+            "constant_baseline_mae_pp": const_mae_5,
+            "raw_bisg_mae_pp": bisg_mae_5,
+            "birdie_em_mae_pp": birdie_mae_5,
         },
         "kill_gate": {
             "threshold_mae_pp": KILL_MAX_BIRDIE_MAE_PP,
-            "raw_bisg_pass": raw_bisg_mae_pp <= KILL_MAX_BIRDIE_MAE_PP,
-            "birdie_em_pass": birdie_mae_pp <= KILL_MAX_BIRDIE_MAE_PP,
+            "em_converged": em_converged,
+            "birdie_beats_constant_baseline_4cat": birdie_mae_4 < const_mae_4,
+            "birdie_bw_disparity_ok": _disp_recovery_ok(bw_disp, "birdie_em"),
+            "birdie_hw_disparity_ok": _disp_recovery_ok(hw_disp, "birdie_em"),
+            "raw_bisg_pass": raw_bisg_pass,
+            "birdie_em_pass": birdie_em_pass,
         },
     }
+
+
+def run_blind_bisg_and_birdie_validation(
+    t0: Sequence[VoterRec],
+    t1: Sequence[VoterRec],
+    surname_probs: Mapping[str, np.ndarray],
+    external_county_priors: Mapping[int, np.ndarray],
+) -> dict[str, Any]:
+    """Run strictly blind BISG vs BIRDiE validation on BOTH matched R and full t0 attrition."""
+    t1_status_by_ncid = {r.ncid: r.status_cd for r in t1}
+
+    matched_recs: list[VoterRec] = []
+    matched_y: list[int] = []
+    full_y: list[int] = []
+    for r0 in t0:
+        s1 = t1_status_by_ncid.get(r0.ncid)
+        if s1 is not None:
+            matched_recs.append(r0)
+            matched_y.append(1 if s1 == "R" else 0)
+            full_y.append(1 if s1 == "R" else 0)
+        else:
+            # Dropped from file (moved out of county, purged >10 yrs, or cancelled off roll).
+            full_y.append(1)
+
+    explicit_removed = _evaluate_bisg_and_birdie_on_cohort(
+        matched_recs,
+        matched_y,
+        surname_probs,
+        external_county_priors,
+        cohort_label="matched_t0_explicit_removed_status_R",
+    )
+    full_attrition = _evaluate_bisg_and_birdie_on_cohort(
+        t0,
+        full_y,
+        surname_probs,
+        external_county_priors,
+        cohort_label="full_t0_cohort_attrition_R_or_dropped_from_file",
+    )
+    return {
+        "geographic_prior_source": "external_census_2020_pl94171_county_vap",
+        "bayes_formula": (
+            "P(R | S, G) proportional to (P_census2010(R | S) / P_us2010(R)) "
+            "* P_census2020_vap(R | county)"
+        ),
+        "zero_true_race_prior_leakage": True,
+        "explicit_removed_matched_cohort": explicit_removed,
+        "full_t0_cohort_attrition": full_attrition,
+        "kill_gate": {
+            "explicit_removed_birdie_pass": bool(explicit_removed["kill_gate"]["birdie_em_pass"]),
+            "full_attrition_birdie_pass": bool(full_attrition["kill_gate"]["birdie_em_pass"]),
+            "raw_bisg_pass": bool(
+                explicit_removed["kill_gate"]["raw_bisg_pass"]
+                and full_attrition["kill_gate"]["raw_bisg_pass"]
+            ),
+            "birdie_em_pass": bool(
+                explicit_removed["kill_gate"]["birdie_em_pass"]
+                and full_attrition["kill_gate"]["birdie_em_pass"]
+            ),
+        },
+    }
+
+
+def _redact_small_count(val: int, *, min_k: int = 11) -> int | str:
+    """Never emit exact positive confidential/masked voter counts below k=11."""
+    if 1 <= val < min_k:
+        return f"<{min_k}"
+    return val
 
 
 def run_oracle(
     output_json: Path,
     *,
+    county_vap_parquet: Path,
     counties: Mapping[int, tuple[str, str]] = DEFAULT_SAMPLE_COUNTIES,
     t0_key: str = NC_T0_SNAPSHOT_KEY,
     t0_date: str = NC_T0_DATE,
@@ -1311,6 +1591,8 @@ def run_oracle(
     """Execute full ephemeral 2-snapshot NC oracle with guaranteed raw-file shredding."""
     started = time.monotonic()
     free_before_gib = assert_disk_headroom(Path("/private/tmp"), min_free_gib=MIN_FREE_DISK_GIB)
+    external_county_priors = load_external_census_county_vap_priors(county_vap_parquet, counties)
+    vap_parquet_sha = hashlib.sha256(Path(county_vap_parquet).read_bytes()).hexdigest()
 
     stage_root = Path(tempfile.mkdtemp(prefix="w1_d6_nc_oracle_", dir="/private/tmp"))
     os.chmod(stage_root, 0o700)
@@ -1387,10 +1669,28 @@ def run_oracle(
         eval_tf["runtime_sec"] = round(time.monotonic() - t_c0, 3)
         eval_tf["calibration"] = tf_meta
 
-        # Run blind BISG vs BIRDiE removal-rate disparity validation.
+        # Run strictly blind BISG vs BIRDiE validation using external Census 2020 county VAP.
         t_d0 = time.monotonic()
-        bisg_birdie = run_blind_bisg_and_birdie_validation(t0, t1, surname_probs)
+        bisg_birdie = run_blind_bisg_and_birdie_validation(
+            t0, t1, surname_probs, external_county_priors
+        )
         bisg_birdie["runtime_sec"] = round(time.monotonic() - t_d0, 3)
+
+        # Redact small (<11) confidential/masked row counts before writing JSON receipt (MAJOR-3).
+        t0_stats_safe = {
+            **t0_stats,
+            "confidential_filter_applied": True,
+            "excluded_confidential_or_masked": _redact_small_count(
+                int(t0_stats["excluded_confidential_or_masked"])
+            ),
+        }
+        t1_stats_safe = {
+            **t1_stats_agg,
+            "confidential_filter_applied": True,
+            "excluded_confidential_or_masked": _redact_small_count(
+                int(t1_stats_agg["excluded_confidential_or_masked"])
+            ),
+        }
 
         # County composition summary (aggregate only, zero PII).
         county_summary: dict[str, dict[str, int]] = {}
@@ -1430,13 +1730,15 @@ def run_oracle(
             "census_2010_surnames_url": CENSUS_2010_SURNAMES_URL,
             "census_2010_surnames_sha256": census_sha,
             "census_surnames_loaded": len(surname_probs),
+            "external_census_2020_county_vap_artifact": Path(county_vap_parquet).name,
+            "external_census_2020_county_vap_sha256": vap_parquet_sha,
         },
         "sample_design": {
             "state_abbr": "NC",
             "county_count": len(counties),
             "counties": county_summary,
-            "t0_stream_stats": t0_stats,
-            "t1_stream_stats": t1_stats_agg,
+            "t0_stream_stats": t0_stats_safe,
+            "t1_stream_stats": t1_stats_safe,
             "t0_dedup_active_inactive_voters": len(t0),
             "t1_dedup_all_status_voters": len(t1),
         },
@@ -1498,12 +1800,18 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         required=True,
         help="Output path for aggregate zero-PII JSON oracle report.",
     )
+    p.add_argument(
+        "--county-vap-parquet",
+        type=Path,
+        required=True,
+        help="External Census 2020 P.L. 94-171 county VAP Parquet for blind BISG priors.",
+    )
     return p
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_arg_parser().parse_args(argv)
-    res = run_oracle(args.output)
+    res = run_oracle(args.output, county_vap_parquet=args.county_vap_parquet)
     print(json.dumps(res["kill_gate_summary"], indent=2))
     print(json.dumps(res["pii_and_disk_safety"], indent=2))
     return 0

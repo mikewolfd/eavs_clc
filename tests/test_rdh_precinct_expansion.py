@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from loguru import logger
 import pandas as pd
 import pytest
 
@@ -11,18 +12,26 @@ from companions.crosswalks.das_bluedown_crosswalk import (
     BLUEDOWN_DATAVERSE_DOI,
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     build_das_bluedown_odcs_contracts,
+    load_bluedown_blocks,
     load_bluedown_diagnostics,
     load_census_rdo_2027_bef,
     load_das_ppmf_replicate_canary,
     run_das_bluedown_crosswalk,
+    write_bluedown_blocks,
     write_bluedown_diagnostics,
     write_census_rdo_2027_bef,
     write_das_ppmf_replicate_canary,
+)
+from companions.crosswalks.das_bluedown_crosswalk import (
+    DATASET_SPECS as DAS_DATASET_SPECS,
 )
 from companions.crosswalks.precinct_block_spine import (
     WEIGHT_BASIS_BLOCK_VAP_EXACT,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
     write_precinct_block_weights_2020,
+)
+from companions.crosswalks.rdh_precinct_expansion import (
+    DATASET_SPECS as RDH_DATASET_SPECS,
 )
 from companions.crosswalks.rdh_precinct_expansion import (
     STRICT_BLOCK_WEIGHT_TOL,
@@ -31,6 +40,7 @@ from companions.crosswalks.rdh_precinct_expansion import (
     load_precinct_2024_expansion_qa,
     load_precinct_2026_rdh,
     load_precinct_2026_rdh_qa,
+    parse_g26_contest_column,
     run_rdh_precinct_expansion,
     validate_strict_block_weights,
     write_precinct_2024_expansion,
@@ -279,7 +289,7 @@ def _sample_block_weights_df(*, split_w1: float = 0.6, split_w2: float = 0.4) ->
     )
 
 
-def test_odcs_contracts_parity_all_seven_tables() -> None:
+def test_odcs_contracts_parity_all_eight_tables() -> None:
     c_rdh = build_rdh_expansion_odcs_contracts()
     c_das = build_das_bluedown_odcs_contracts()
     assert set(c_rdh) == {
@@ -291,10 +301,20 @@ def test_odcs_contracts_parity_all_seven_tables() -> None:
     assert set(c_das) == {
         "census_rdo_2027_bef_cd120_sld26",
         "bluedown_2020_county_tract_diagnostics",
+        "bluedown_2020_blocks",
         "das_ppmf_replicate_canary",
     }
     for contract in (*c_rdh.values(), *c_das.values()):
         assert contract["apiVersion"] == "v3.2.0"
+
+    # Explicit caveats for AK cross-borough GATED, IN State=118 19-person AIAN leaf,
+    # and partial coverage of bluedown_2020_blocks
+    ak_cav = " ".join(RDH_DATASET_SPECS["precinct_2024_expansion"].caveats)
+    assert "AK" in ak_cav and "precinct_2024_block_weights/state=AK.parquet" in ak_cav
+    bd_cav = " ".join(DAS_DATASET_SPECS["bluedown_2020_county_tract_diagnostics"].caveats)
+    assert "State=118" in bd_cav and "18141" in bd_cav and "19" in bd_cav
+    blk_cav = " ".join(DAS_DATASET_SPECS["bluedown_2020_blocks"].caveats)
+    assert "5,830,413" in blk_cav and "96.39%" in blk_cav
 
 
 def test_precinct_2024_expansion_roundtrip_and_tamper_detection(tmp_path: Path) -> None:
@@ -346,6 +366,28 @@ def test_strict_block_weight_tolerance_and_drift_gate_fail_closed(tmp_path: Path
         _sample_block_weights_df(split_w1=0.6, split_w2=0.400001)
     )
     assert bad_res["ok"] is False
+
+    # Out-of-bounds [+1.5, -0.5] summing to 1.0 MUST be rejected fail-closed
+    signed_res = validate_strict_block_weights(
+        _sample_block_weights_df(split_w1=1.5, split_w2=-0.5)
+    )
+    assert signed_res["ok"] is False
+    assert signed_res["bounds_ok"] is False
+
+    # NaN weight MUST be rejected fail-closed
+    nan_df = _sample_block_weights_df(split_w1=1.0, split_w2=0.0)
+    nan_df.loc[1, "block_to_precinct_weight"] = float("nan")
+    nan_res = validate_strict_block_weights(nan_df)
+    assert nan_res["ok"] is False
+    assert nan_res["bounds_ok"] is False
+
+    # Negative precinct_to_block_vap_weight MUST be rejected fail-closed
+    neg_prec_df = _sample_block_weights_df(split_w1=0.6, split_w2=0.4)
+    neg_prec_df.loc[0, "precinct_to_block_vap_weight"] = 1.5
+    neg_prec_df.loc[1, "precinct_to_block_vap_weight"] = -0.5
+    neg_prec_res = validate_strict_block_weights(neg_prec_df)
+    assert neg_prec_res["ok"] is False
+    assert neg_prec_res["bounds_ok"] is False
 
     # QA PASS row with drift > 0.50% must fail closed
     with pytest.raises(ValueError, match="0.50%"):
@@ -561,6 +603,306 @@ def test_bef_bluedown_and_ppmf_roundtrip_and_guards(tmp_path: Path) -> None:
         write_das_ppmf_replicate_canary(
             bad_ppmf, tmp_path / "bad_ppmf.parquet", source_urls=["https://example.org"]
         )
+
+
+def test_bluedown_blocks_hierarchy_and_zero_vap_null_guards(tmp_path: Path) -> None:
+    blk_df = pd.DataFrame(
+        [
+            {
+                "block_geoid_2020": "100010401001000",
+                "state_fips": "10",
+                "bluedown_pop_total": 120,
+                "bluedown_vap_total": 90,
+                "bluedown_hvap": 10,
+                "bluedown_wvap_nh": 60,
+                "bluedown_bvap_nh": 15,
+                "bluedown_avap_nh": 5,
+            }
+        ]
+    )
+    blk_p = tmp_path / "bluedown_2020_blocks.parquet"
+    write_bluedown_blocks(blk_df, blk_p, source_urls=["https://dataverse.harvard.edu/14430795"])
+    loaded_blk = load_bluedown_blocks(blk_p)
+    assert len(loaded_blk) == 1
+
+    # Duplicate block_geoid_2020 rejected
+    with pytest.raises(ValueError, match="duplicate"):
+        write_bluedown_blocks(
+            pd.concat([blk_df, blk_df], ignore_index=True),
+            tmp_path / "dup_blk.parquet",
+            source_urls=["https://example.org"],
+        )
+
+    # Zero-VAP BlueDown row must emit NULL shares (not 0.0)
+    zero_vap_ok = pd.DataFrame(
+        [
+            {
+                "geo_level": "tract",
+                "geo_id_2020": "04019980002",
+                "state_fips": "04",
+                "State_Abbr": "AZ",
+                "county_fips_2020": "04019",
+                "has_aian_subtree": False,
+                "bluedown_pop_total": 0,
+                "bluedown_vap_total": 0,
+                "bluedown_hvap": 0,
+                "bluedown_wvap_nh": 0,
+                "bluedown_bvap_nh": 0,
+                "bluedown_aianvap_nh": 0,
+                "bluedown_avap_nh": 0,
+                "bluedown_nhpivap_nh": 0,
+                "bluedown_oth_multi_vap_nh": 0,
+                "bluedown_hvap_share": None,
+                "bluedown_bvap_share": None,
+                "bluedown_wvap_share": None,
+                "bluedown_avap_share": None,
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "source_doi": BLUEDOWN_DATAVERSE_DOI,
+                "source_license": "CC0-1.0",
+            }
+        ]
+    )
+    write_bluedown_diagnostics(
+        zero_vap_ok, tmp_path / "zv_ok.parquet", source_urls=["https://example.org"]
+    )
+
+    zero_vap_bad = zero_vap_ok.copy()
+    zero_vap_bad["bluedown_hvap_share"] = 0.0
+    with pytest.raises(ValueError, match="NULL"):
+        write_bluedown_diagnostics(
+            zero_vap_bad, tmp_path / "zv_bad.parquet", source_urls=["https://example.org"]
+        )
+
+    # County vs tract hierarchy mismatch fails closed
+    cnty_rec = zero_vap_ok.iloc[0].to_dict()
+    cnty_rec.update(
+        {
+            "geo_level": "county",
+            "geo_id_2020": "04019",
+            "bluedown_pop_total": 500,
+            "bluedown_vap_total": 400,
+            "bluedown_hvap_share": 0.25,
+            "bluedown_bvap_share": 0.05,
+            "bluedown_wvap_share": 0.65,
+            "bluedown_avap_share": 0.05,
+        }
+    )
+    mismatch_df = pd.DataFrame([cnty_rec, zero_vap_ok.iloc[0].to_dict()])
+    with pytest.raises(ValueError, match="hierarchy mismatch"):
+        write_bluedown_diagnostics(
+            mismatch_df, tmp_path / "hier_bad.parquet", source_urls=["https://example.org"]
+        )
+
+
+def test_primary_key_uniqueness_and_2026_invariants_fail_closed(tmp_path: Path) -> None:
+    # 1. precinct_2024_expansion duplicate PK & null PK
+    df24 = _sample_2024_expansion_df()
+    with pytest.raises(ValueError, match="duplicate"):
+        write_precinct_2024_expansion(
+            pd.concat([df24, df24.iloc[[0]]], ignore_index=True),
+            tmp_path / "dup24.parquet",
+            source_urls=["https://example.org"],
+        )
+    null24 = df24.copy()
+    null24.loc[0, "precinct_raw"] = None
+    with pytest.raises(ValueError, match="null values"):
+        write_precinct_2024_expansion(
+            null24, tmp_path / "null24.parquet", source_urls=["https://example.org"]
+        )
+
+    # 2. precinct_2024_expansion_qa duplicate PK
+    qa24 = _sample_2024_qa_df()
+    with pytest.raises(ValueError, match="duplicate"):
+        write_precinct_2024_expansion_qa(
+            pd.concat([qa24, qa24], ignore_index=True),
+            tmp_path / "dup24qa.parquet",
+            source_urls=["https://example.org"],
+        )
+
+    # 3. precinct_2026_rdh duplicate PK, invalid vintage, invalid race, small-area VAP flag
+    df26 = _sample_2026_df()
+    with pytest.raises(ValueError, match="duplicate"):
+        write_precinct_2026_rdh(
+            pd.concat([df26, df26], ignore_index=True),
+            tmp_path / "dup26.parquet",
+            source_urls=["https://example.org"],
+        )
+    bad_vint26 = df26.copy()
+    bad_vint26["geometry_vintage"] = "bogus_2026"
+    with pytest.raises(ValueError, match="invalid geometry_vintage"):
+        write_precinct_2026_rdh(
+            bad_vint26, tmp_path / "bad_vint26.parquet", source_urls=["https://example.org"]
+        )
+    bad_race26 = df26.copy()
+    bad_race26["race_taxonomy_vintage"] = "bogus_race"
+    with pytest.raises(ValueError, match="invalid race_taxonomy_vintage"):
+        write_precinct_2026_rdh(
+            bad_race26, tmp_path / "bad_race26.parquet", source_urls=["https://example.org"]
+        )
+    bad_vap26 = df26.copy()
+    bad_vap26["vap_2020_est"] = 100.0
+    bad_vap26["das_small_area_risk_flag"] = False
+    with pytest.raises(ValueError, match="das_small_area_risk_flag"):
+        write_precinct_2026_rdh(
+            bad_vap26, tmp_path / "bad_vap26.parquet", source_urls=["https://example.org"]
+        )
+
+    # 4. precinct_2026_rdh_qa duplicate PK & null required columns
+    qa26 = _sample_2026_qa_df()
+    with pytest.raises(ValueError, match="duplicate"):
+        write_precinct_2026_rdh_qa(
+            pd.concat([qa26, qa26], ignore_index=True),
+            tmp_path / "dup26qa.parquet",
+            source_urls=["https://example.org"],
+        )
+    for null_col in ("State_Abbr", "state_fips", "qa_status"):
+        bad_q26 = qa26.copy()
+        bad_q26[null_col] = None
+        with pytest.raises(ValueError, match="null values"):
+            write_precinct_2026_rdh_qa(
+                bad_q26,
+                tmp_path / f"null26qa_{null_col}.parquet",
+                source_urls=["https://example.org"],
+            )
+
+    # 5. BEF, BlueDown diagnostics, PPMF duplicate PKs
+    bef_row = pd.DataFrame(
+        [
+            {
+                "block_geoid_2020": "100010401001000",
+                "state_fips": "10",
+                "State_Abbr": "DE",
+                "county_fips_2020": "10001",
+                "cd120_geoid": "1000",
+                "sldl26_geoid": "10028",
+                "sldu26_geoid": "10014",
+                "bef_release_year": 2027,
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        write_census_rdo_2027_bef(
+            pd.concat([bef_row, bef_row], ignore_index=True),
+            tmp_path / "dup_bef.parquet",
+            source_urls=["https://example.org"],
+        )
+
+    bd_row = pd.DataFrame(
+        [
+            {
+                "geo_level": "county",
+                "geo_id_2020": "10001",
+                "state_fips": "10",
+                "State_Abbr": "DE",
+                "county_fips_2020": "10001",
+                "has_aian_subtree": False,
+                "bluedown_pop_total": 1000,
+                "bluedown_vap_total": 800,
+                "bluedown_hvap": 100,
+                "bluedown_wvap_nh": 500,
+                "bluedown_bvap_nh": 150,
+                "bluedown_aianvap_nh": 10,
+                "bluedown_avap_nh": 20,
+                "bluedown_nhpivap_nh": 5,
+                "bluedown_oth_multi_vap_nh": 15,
+                "bluedown_hvap_share": 0.125,
+                "bluedown_bvap_share": 0.1875,
+                "bluedown_wvap_share": 0.625,
+                "bluedown_avap_share": 0.025,
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "source_doi": BLUEDOWN_DATAVERSE_DOI,
+                "source_license": "CC0-1.0",
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        write_bluedown_diagnostics(
+            pd.concat([bd_row, bd_row], ignore_index=True),
+            tmp_path / "dup_bd.parquet",
+            source_urls=["https://example.org"],
+        )
+
+    ppmf_row = pd.DataFrame(
+        [
+            {
+                "State_Abbr": "DE",
+                "state_fips": "10",
+                "geo_level": "county",
+                "geo_id": "10001",
+                "county_fips_2022": "10001",
+                "n_replicates": 10,
+                "pl94_vap_official": 141200.0,
+                "ppmf_vap_mean": 141204.2,
+                "ppmf_vap_bias": 4.2,
+                "ppmf_vap_se": 14.8,
+                "ppmf_vap_rmse": 15.3,
+                "ppmf_vap_ci90_low": 141174.8,
+                "ppmf_vap_ci90_high": 141225.2,
+                "ppmf_vap_ci90_width": 50.4,
+                "ppmf_vap_ci90_rel_width_pct": 0.0357,
+                "ppmf_hvap_share_mean": 0.0666,
+                "ppmf_hvap_share_se": 0.0002,
+                "ppmf_hvap_share_ci90_width_pp": 0.065,
+                "ppmf_bvap_share_mean": 0.2422,
+                "ppmf_bvap_share_se": 0.0003,
+                "ppmf_bvap_share_ci90_width_pp": 0.098,
+                "ppmf_wvap_share_mean": 0.6268,
+                "ppmf_wvap_share_se": 0.0003,
+                "ppmf_wvap_share_ci90_width_pp": 0.099,
+                "ppmf_avap_share_mean": 0.0255,
+                "ppmf_avap_share_se": 0.0001,
+                "ppmf_avap_share_ci90_width_pp": 0.033,
+                "parametric_das_vap_se": 21.0,
+                "das_small_area_risk_flag": False,
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="duplicate"):
+        write_das_ppmf_replicate_canary(
+            pd.concat([ppmf_row, ppmf_row], ignore_index=True),
+            tmp_path / "dup_ppmf.parquet",
+            source_urls=["https://example.org"],
+        )
+
+
+def test_alaska_gated_cross_borough_guard_and_warning(tmp_path: Path) -> None:
+    ak_path = tmp_path / "precinct_2024_expansion" / "state=AK.parquet"
+    write_precinct_2024_expansion(
+        _sample_2024_expansion_df(
+            state_abbr="AK", county_fips_2020="02020", county_fips_2022="02020"
+        ),
+        ak_path,
+        source_urls=["https://redistrictingdatahub.org/wp-json/download/file/ak_2024_gen_prec.zip"],
+    )
+    # allow_gated=False fails closed naming AK & block weights table
+    with pytest.raises(ValueError, match="precinct_2024_block_weights/state=AK.parquet"):
+        load_precinct_2024_expansion(ak_path, allow_gated=False)
+
+    # allow_gated=True loads with an explicit warning
+    warnings_seen: list[str] = []
+    sink_id = logger.add(lambda msg: warnings_seen.append(str(msg)), level="WARNING")
+    try:
+        loaded = load_precinct_2024_expansion(ak_path, allow_gated=True)
+    finally:
+        logger.remove(sink_id)
+    assert len(loaded) == 2
+    assert any("AK" in w and "40 House Districts" in w for w in warnings_seen)
+
+
+def test_g26_column_regex_no_lazy_party_swap() -> None:
+    # Regression tests for MAJOR-5 lazy-quantifier party-swap bug
+    assert parse_g26_contest_column("G26AUDRSMIT") == ("AUD", "R", "SMIT")
+    assert parse_g26_contest_column("G26ATGRJONE") == ("ATG", "R", "JONE")
+    assert parse_g26_contest_column("G26LTGDDOE") == ("LTG", "D", "DOE")
+    assert parse_g26_contest_column("G26SUPRLEE") == ("SUP", "R", "LEE")
+    assert parse_g26_contest_column("G26AGRRBOB") == ("AGR", "R", "BOB")
+    assert parse_g26_contest_column("G26GOVDJANE") == ("GOV", "D", "JANE")
+    assert parse_g26_contest_column("G26USSRMILL") == ("USS", "R", "MILL")
+    assert parse_g26_contest_column("G26CON01RDOE") == ("CON01", "R", "DOE")
+    assert parse_g26_contest_column("G26CONRDOE") == ("CON", "R", "DOE")
+    assert parse_g26_contest_column("G26SLDL012DABC") == ("SLDL012", "D", "ABC")
+    assert parse_g26_contest_column("GEOID20") is None
 
 
 def test_w7b_owned_files_hygiene_no_dashes_or_host_paths() -> None:

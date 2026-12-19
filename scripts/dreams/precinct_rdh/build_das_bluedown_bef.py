@@ -39,19 +39,25 @@ import pyarrow.parquet as pq
 from companions.common import assert_disk_headroom
 from companions.crosswalks.das_bluedown_crosswalk import (
     BLUEDOWN_ARCHIVE_URL,
+    BLUEDOWN_BLOCKS_SCHEMA,
     BLUEDOWN_DATAVERSE_DOI,
     CENSUS_AWS_PPMF_BASE_URL,
     CENSUS_RDO_2027_CD120_URL,
     CENSUS_RDO_2027_SLDL26_URL,
     CENSUS_RDO_2027_SLDU26_URL,
     RACE_TAXONOMY_VINTAGE_OMB_1997,
+    build_das_bluedown_odcs_contracts,
     write_bluedown_diagnostics,
     write_census_rdo_2027_bef,
     write_das_ppmf_replicate_canary,
 )
+from companions.crosswalks.precinct_block_spine import odcs_path_for
+from companions.odcs import assert_odcs_arrow_parity, write_odcs_contract
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.fips import STATE_ABBR_TO_FIPS
 from eavs.io import file_sha256
+from scripts.dreams.precinct_spine.blocks import CENSUS_PL_BASE_URL
+from scripts.dreams.precinct_spine.build_state_spine import STATE_META_51
 from scripts.dreams.precinct_spine.das_uncertainty import (
     DAS_HIGH_ENTROPY_THRESHOLD,
     DAS_MIXED_SMALL_AREA_VAP_THRESHOLD,
@@ -384,18 +390,201 @@ def _add_agg_vals(
         agg_aian[key] = is_aian
 
 
+# Exact 5-block Census 2020 water-block patch documented in Census DHC NMF README para 27
+# and google-research/census-bluedown ground_truth.py::handle_water_block_patch.
+_PL94_WATER_BLOCK_PATCH: dict[str, str] = {
+    "450299708003004": "450299901000001",
+    "450539503024009": "450539901000002",
+    "530610401004007": "530619900020017",
+    "481677239003135": "481679901000039",
+    "060750179031031": "060759902000001",
+}
+
+
+def _is_das_aian_code(aiannhce: str) -> bool:
+    """Match Census Bureau DAS 2020 define_spines.py AIANNHCE ranges exactly."""
+    code_s = aiannhce.strip()
+    if not code_s or not code_s.isdigit():
+        return False
+    code = int(code_s)
+    return (1 <= code <= 4989) or (5000 <= code <= 7999) or (9000 <= code <= 9499)
+
+
+def _fetch_pl94_nonempty_tracts_by_aian(
+    state_abbr: str,
+    *,
+    disk_check_dir: Path,
+    min_free_gib: float = MIN_FREE_DISK_GIB_W7B,
+) -> tuple[
+    str,
+    dict[str, list[str]],
+    dict[str, list[str]],
+    dict[str, list[str]],
+    dict[str, list[str]],
+    dict[str, int],
+    dict[str, int],
+]:
+    """Stream-and-shred official Census 2020 P.L. 94-171 GeoHeader for exact spine13 bijection.
+
+    Returns ``(state_fips, nonaian_ne, aian_ne, nonaian_all, aian_all, nonaian_pop, aian_pop)``
+    matching ``uscensusbureau/DAS_2020_Redistricting_Production_Code``.
+    """
+    st = state_abbr.strip().upper()
+    st_fips, st_slug, _ = STATE_META_51[st]
+    url = f"{CENSUS_PL_BASE_URL}/{st_slug}/{st.lower()}2020.pl.zip"
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"w7b_plgeo_{st.lower()}_", dir="/private/tmp"))
+    nonaian_ne: dict[str, set[str]] = defaultdict(set)
+    aian_ne: dict[str, set[str]] = defaultdict(set)
+    nonaian_all: dict[str, set[str]] = defaultdict(set)
+    aian_all: dict[str, set[str]] = defaultdict(set)
+    nonaian_pop: dict[str, int] = defaultdict(int)
+    aian_pop: dict[str, int] = defaultdict(int)
+    try:
+        zpath, _ = _stream_download(
+            url,
+            tmp_dir / f"{st.lower()}2020.pl.zip",
+            disk_check_dir=disk_check_dir,
+            min_free_gib=min_free_gib,
+            timeout=180.0,
+        )
+        with zipfile.ZipFile(zpath) as pl_zf:
+            geo_name = f"{st.lower()}geo2020.pl"
+            with pl_zf.open(geo_name) as fh:
+                for raw_line in io.TextIOWrapper(fh, encoding="latin1"):
+                    parts = raw_line.rstrip("\r\n").split("|")
+                    if len(parts) < 92 or parts[2] != "750":
+                        continue
+                    pop = int(parts[90] or 0)
+                    hu = int(parts[91] or 0)
+                    blk15 = _PL94_WATER_BLOCK_PATCH.get(parts[9], parts[9])
+                    c5 = blk15[:5]
+                    t11 = blk15[:11]
+                    if _is_das_aian_code(parts[35]):
+                        aian_all[c5].add(t11)
+                        aian_pop[t11] += pop
+                        if pop > 0 or hu > 0:
+                            aian_ne[c5].add(t11)
+                    else:
+                        nonaian_all[c5].add(t11)
+                        nonaian_pop[t11] += pop
+                        if pop > 0 or hu > 0:
+                            nonaian_ne[c5].add(t11)
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return (
+        st_fips,
+        {k: sorted(v) for k, v in nonaian_ne.items()},
+        {k: sorted(v) for k, v in aian_ne.items()},
+        {k: sorted(v) for k, v in nonaian_all.items()},
+        {k: sorted(v) for k, v in aian_all.items()},
+        dict(nonaian_pop),
+        dict(aian_pop),
+    )
+
+
+def _resolve_spine13_to_tract11_exact(
+    folder_id: str,
+    st_fips: str,
+    tr_geos: list[str],
+    tr_bd_pop: dict[str, int],
+    known_s13: dict[str, str],
+    pl_ne_by_c5: dict[str, list[str]],
+    pl_all_by_c5: dict[str, list[str]],
+    pl_branch_pop: dict[str, int],
+    tier_counts: dict[str, int],
+) -> dict[str, str]:
+    """Map every 13-char DAS spine tract geocode in ``folder_id`` to canonical 11-digit FIPS."""
+    resolved = dict(known_s13)
+    by_s9: dict[str, list[str]] = defaultdict(list)
+    for g13 in sorted(set(tr_geos)):
+        by_s9[g13[:9]].append(g13)
+
+    for s9, g13s in by_s9.items():
+        if all(g in resolved for g in g13s):
+            continue
+        c5 = f"{st_fips}{s9[5:8]}"
+        ne_list = pl_ne_by_c5.get(c5, [])
+        all_list = pl_all_by_c5.get(c5, [])
+
+        # Tier 1: exact 1:1 bijection against non-empty (POP>0 | HU>0) PL94 tracts in branch
+        if len(g13s) == len(ne_list) and all(
+            resolved[g] == ne_list[i] for i, g in enumerate(g13s) if g in resolved
+        ):
+            for i, g in enumerate(g13s):
+                if g not in resolved:
+                    resolved[g] = ne_list[i]
+                    tier_counts["tier1_pl94_nonempty_bijection"] += 1
+            continue
+
+        # Tier 2: exact 1:1 bijection against ALL PL94 tracts in branch (maritime GQ water tracts)
+        if len(g13s) == len(all_list) and all(
+            resolved[g] == all_list[i] for i, g in enumerate(g13s) if g in resolved
+        ):
+            for i, g in enumerate(g13s):
+                if g not in resolved:
+                    resolved[g] = all_list[i]
+                    tier_counts["tier2_pl94_all_bijection"] += 1
+            continue
+
+        # Tier 3: strict monotonic bracketing in ne_list then all_list, breaking ties via
+        # exact same-branch PL94 POP100 when a zero-pop water/GQ tract enters the bracket.
+        used = {resolved[g] for g in g13s if g in resolved}
+        unused_ne = [t for t in ne_list if t not in used]
+        unused_all = [t for t in all_list if t not in used]
+        for idx, g in enumerate(g13s):
+            if g in resolved:
+                continue
+            prev_t = next(
+                (resolved[g13s[j]] for j in range(idx - 1, -1, -1) if g13s[j] in resolved), None
+            )
+            next_t = next(
+                (resolved[g13s[j]] for j in range(idx + 1, len(g13s)) if g13s[j] in resolved), None
+            )
+            cands_ne = [
+                t
+                for t in unused_ne
+                if (prev_t is None or t > prev_t) and (next_t is None or t < next_t)
+            ]
+            cands_all = [
+                t
+                for t in unused_all
+                if (prev_t is None or t > prev_t) and (next_t is None or t < next_t)
+            ]
+            cands = cands_ne if cands_ne else cands_all
+            if len(cands) == 1:
+                chosen = cands[0]
+                tier_counts["tier3_monotonic_unique"] += 1
+            elif len(cands) > 1:
+                bd_p = tr_bd_pop.get(g, 0)
+                chosen = min(cands, key=lambda t: abs(bd_p - pl_branch_pop.get(t, 0)))
+                tier_counts["tier3_monotonic_pl94_pop_match"] += 1
+            else:
+                raise ValueError(
+                    f"Unresolvable BlueDown tract spine13={g} (folder={folder_id}, c5={c5}): "
+                    f"n_g13={len(g13s)}, n_ne={len(ne_list)}, n_all={len(all_list)}"
+                )
+            resolved[g] = chosen
+            if chosen in unused_ne:
+                unused_ne.remove(chosen)
+            if chosen in unused_all:
+                unused_all.remove(chosen)
+    return resolved
+
+
 def build_bluedown_2020(
     output_dir: Path,
     *,
     min_free_gib: float = MIN_FREE_DISK_GIB_W7B,
     write_blocks_if_under_mb: float = 150.0,
+    local_bluedown_zip: Path | None = None,
 ) -> dict[str, Any]:
     """Stream-and-shred Google Research BlueDown (DVN/JCZBBV, CC0-1.0) into compact Parquets.
 
-    Reconstructs exact sparse-tree leaf totals across all 51 jurisdictions (handling single-child
-    Block_Group/Tract/County omissions documented in Google's ``compute_errors.py``) and sums
-    AIAN (``1XX``) + non-AIAN (``0XX``) subtrees onto standard 2020 Census State (2-digit),
-    County (5-digit), and Tract (11-digit) FIPS codes.
+    Reconstructs exact sparse-tree leaf totals across all 51 jurisdictions (folding single-child
+    Block_Group, Tract, and County leaves into BOTH county and tract levels using the verified
+    Census 2020 P.L. 94-171 non-empty AIAN/non-AIAN tract bijection) and sums AIAN (``1XX``) +
+    non-AIAN (``0XX``) subtrees onto standard 2020 Census State (2-digit), County (5-digit),
+    and Tract (11-digit) FIPS codes.
     """
     out_dir = Path(output_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -408,16 +597,23 @@ def build_bluedown_2020(
     block_vap_total = 0
     block_pop_total = 0
     singleton_leaf_pop_total = 0
+    state_only_aian_leaf_pop = 0
+    state_only_aian_leaf_folders: list[str] = []
     block_pq_path: Path | None = None
     block_size_mb: float | None = None
 
     try:
-        zip_path, raw_sha = _stream_download(
-            BLUEDOWN_ARCHIVE_URL,
-            tmp_dir / "bluedown-on-2020-census.zip",
-            disk_check_dir=out_dir,
-            min_free_gib=min_free_gib,
-        )
+        if local_bluedown_zip is not None and Path(local_bluedown_zip).is_file():
+            zip_path = Path(local_bluedown_zip)
+            raw_sha = file_sha256(zip_path)
+            logger.info(f"Reusing local BlueDown archive {zip_path.name} (sha={raw_sha[:12]})")
+        else:
+            zip_path, raw_sha = _stream_download(
+                BLUEDOWN_ARCHIVE_URL,
+                tmp_dir / "bluedown-on-2020-census.zip",
+                disk_check_dir=out_dir,
+                min_free_gib=min_free_gib,
+            )
         with zipfile.ZipFile(zip_path) as zf:
             us_df = pd.read_parquet(
                 io.BytesIO(zf.read("bluedown-on-2020-census/US/bluedown_estimate.parquet"))
@@ -433,19 +629,90 @@ def build_bluedown_2020(
             }
             folder_ids = sorted({m.split("/")[1].split("=", 1)[1] for m in members_set})
 
+            # Pre-scan which states have any sparse-tree Tract/Block_Group/County leaves lacking
+            # a Block/ child so we fetch official Census 2020 P.L. 94-171 GeoHeaders only for them.
+            states_needing_pl94: set[str] = set()
+            for fid in folder_ids:
+                st_f = fid[1:3]
+                if st_f not in FIPS_TO_STATE_ABBR:
+                    continue
+                bm = f"bluedown-on-2020-census/State={fid}/Block/bluedown_estimate.parquet"
+                bgm = f"bluedown-on-2020-census/State={fid}/Block_Group/bluedown_estimate.parquet"
+                tm = f"bluedown-on-2020-census/State={fid}/Tract/bluedown_estimate.parquet"
+                cm = f"bluedown-on-2020-census/State={fid}/County/bluedown_estimate.parquet"
+                b_tr = (
+                    set(
+                        pd.read_parquet(io.BytesIO(zf.read(bm)), columns=["geocode"])["geocode"]
+                        .astype(str)
+                        .str[:13]
+                    )
+                    if bm in members_set
+                    else set()
+                )
+                bg_tr = (
+                    set(
+                        pd.read_parquet(io.BytesIO(zf.read(bgm)), columns=["geocode"])["geocode"]
+                        .astype(str)
+                        .str[:13]
+                    )
+                    if bgm in members_set
+                    else set()
+                )
+                t_tr = (
+                    set(
+                        pd.read_parquet(io.BytesIO(zf.read(tm)), columns=["geocode"])[
+                            "geocode"
+                        ].astype(str)
+                    )
+                    if tm in members_set
+                    else set()
+                )
+                c_c = (
+                    set(
+                        pd.read_parquet(io.BytesIO(zf.read(cm)), columns=["geocode"])[
+                            "geocode"
+                        ].astype(str)
+                    )
+                    if cm in members_set
+                    else set()
+                )
+                cov_c = {g[:9] for g in (b_tr | bg_tr | t_tr)}
+                if (bg_tr - b_tr) or (t_tr - b_tr) or (c_c - cov_c):
+                    states_needing_pl94.add(FIPS_TO_STATE_ABBR[st_f])
+
+            pl94_nonaian_ne: dict[str, dict[str, list[str]]] = {}
+            pl94_aian_ne: dict[str, dict[str, list[str]]] = {}
+            pl94_nonaian_all: dict[str, dict[str, list[str]]] = {}
+            pl94_aian_all: dict[str, dict[str, list[str]]] = {}
+            pl94_nonaian_pop: dict[str, dict[str, int]] = {}
+            pl94_aian_pop: dict[str, dict[str, int]] = {}
+            tier_counts: dict[str, int] = defaultdict(int)
+            if states_needing_pl94:
+                logger.info(
+                    f"Streaming official 2020 P.L. 94-171 GeoHeaders for "
+                    f"{len(states_needing_pl94)} states to resolve sparse-tree tract leaves exactly"
+                )
+                with ThreadPoolExecutor(max_workers=6) as pool:
+                    futs = {
+                        pool.submit(
+                            _fetch_pl94_nonempty_tracts_by_aian,
+                            st_ab,
+                            disk_check_dir=out_dir,
+                            min_free_gib=min_free_gib,
+                        ): st_ab
+                        for st_ab in sorted(states_needing_pl94)
+                    }
+                    for fut in as_completed(futs):
+                        sf, na_ne, ai_ne, na_all, ai_all, na_pop, ai_pop = fut.result()
+                        pl94_nonaian_ne[sf] = na_ne
+                        pl94_aian_ne[sf] = ai_ne
+                        pl94_nonaian_all[sf] = na_all
+                        pl94_aian_all[sf] = ai_all
+                        pl94_nonaian_pop[sf] = na_pop
+                        pl94_aian_pop[sf] = ai_pop
+
             blk_tmp = tmp_dir / "bluedown_2020_blocks.parquet"
-            blk_schema = pa.schema(
-                [
-                    ("block_geoid_2020", pa.string()),
-                    ("state_fips", pa.string()),
-                    ("bluedown_pop_total", pa.int32()),
-                    ("bluedown_vap_total", pa.int32()),
-                    ("bluedown_hvap", pa.int32()),
-                    ("bluedown_wvap_nh", pa.int32()),
-                    ("bluedown_bvap_nh", pa.int32()),
-                    ("bluedown_avap_nh", pa.int32()),
-                ]
-            )
+            blk_schema = BLUEDOWN_BLOCKS_SCHEMA
             writer = pq.ParquetWriter(blk_tmp, blk_schema, compression="zstd", compression_level=6)
             try:
                 for folder_id in folder_ids:
@@ -466,6 +733,7 @@ def build_bluedown_2020(
 
                     # 1. Exact State totals from State/ directory (guarantees US root parity)
                     st_df = _read_lvl("State")
+                    st_folder_pop = 0
                     if st_df is not None:
                         dec_st = _decode_bluedown_vectors(
                             st_df["value"], vap_axis_idx=vap_idx, hisp_axis_idx=hisp_idx
@@ -482,10 +750,21 @@ def build_bluedown_2020(
                                 int(dec_st["nhpivap_nh"][idx]),
                                 int(dec_st["oth_multi_vap_nh"][idx]),
                             ]
+                            st_folder_pop += vals[0]
                             _add_agg_vals(agg_rows, agg_aian, ("state", st_fips), vals, is_aian)
 
                     # 2. Read Block/ rows -> write compact ZSTD block parquet & collect spine maps
                     blk_df = _read_lvl("Block")
+                    bg_df = _read_lvl("Block_Group")
+                    tr_df = _read_lvl("Tract")
+                    cty_df = _read_lvl("County")
+
+                    if blk_df is None and bg_df is None and tr_df is None and cty_df is None:
+                        # Single-child State-only AIAN spine leaf (e.g. State=118 Indiana, pop=19)
+                        state_only_aian_leaf_pop += st_folder_pop
+                        state_only_aian_leaf_folders.append(folder_id)
+                        continue
+
                     bg_covered: set[str] = set()
                     tr_covered: set[str] = set()
                     cty_covered: set[str] = set()
@@ -560,8 +839,40 @@ def build_bluedown_2020(
                         )
                         writer.write_table(batch_tbl)
 
-                    # 3. Fold childless sparse-tree leaves from Block_Group, Tract, County
-                    bg_df = _read_lvl("Block_Group")
+                    # Resolve ALL spine13 tract geocodes in this folder via exact PL94 bijection
+                    all_tr_geos: list[str] = []
+                    tr_bd_pop: dict[str, int] = {}
+                    if tr_df is not None:
+                        t_gs = tr_df["geocode"].astype(str).tolist()
+                        all_tr_geos.extend(t_gs)
+                        if any(g not in spine13_to_tract11 for g in t_gs):
+                            for g, val in zip(t_gs, tr_df["value"].tolist(), strict=True):
+                                if g not in spine13_to_tract11:
+                                    tr_bd_pop[g] = int(np.asarray(val).sum())
+                    if bg_df is not None:
+                        all_tr_geos.extend(bg_df["geocode"].astype(str).str[:13].tolist())
+                    pl_ne_branch = (pl94_aian_ne if is_aian else pl94_nonaian_ne).get(st_fips, {})
+                    pl_all_branch = (pl94_aian_all if is_aian else pl94_nonaian_all).get(
+                        st_fips, {}
+                    )
+                    pl_pop_branch = (pl94_aian_pop if is_aian else pl94_nonaian_pop).get(
+                        st_fips, {}
+                    )
+                    if all_tr_geos and any(g not in spine13_to_tract11 for g in all_tr_geos):
+                        spine13_to_tract11 = _resolve_spine13_to_tract11_exact(
+                            folder_id,
+                            st_fips,
+                            all_tr_geos,
+                            tr_bd_pop,
+                            spine13_to_tract11,
+                            pl_ne_branch,
+                            pl_all_branch,
+                            pl_pop_branch,
+                            tier_counts,
+                        )
+
+                    # 3. Fold childless sparse-tree leaves from Block_Group, Tract, County into
+                    # BOTH ("county", cty5) AND ("tract", tr11) cleanly!
                     if bg_df is not None:
                         bg_geos = bg_df["geocode"].astype(str).tolist()
                         missing_bg = [i for i, g in enumerate(bg_geos) if g not in bg_covered]
@@ -588,14 +899,10 @@ def build_bluedown_2020(
                                 ]
                                 singleton_leaf_pop_total += vals[0]
                                 cty5 = spine9_to_cnty5.get(g[:9], f"{st_fips}{g[5:8]}")
+                                tr11 = spine13_to_tract11[g[:13]]
                                 _add_agg_vals(agg_rows, agg_aian, ("county", cty5), vals, is_aian)
-                                tr11 = spine13_to_tract11.get(g[:13])
-                                if tr11 is not None:
-                                    _add_agg_vals(
-                                        agg_rows, agg_aian, ("tract", tr11), vals, is_aian
-                                    )
+                                _add_agg_vals(agg_rows, agg_aian, ("tract", tr11), vals, is_aian)
 
-                    tr_df = _read_lvl("Tract")
                     if tr_df is not None:
                         tr_geos = tr_df["geocode"].astype(str).tolist()
                         missing_tr = [i for i, g in enumerate(tr_geos) if g not in tr_covered]
@@ -621,9 +928,10 @@ def build_bluedown_2020(
                                 ]
                                 singleton_leaf_pop_total += vals[0]
                                 cty5 = spine9_to_cnty5.get(g[:9], f"{st_fips}{g[5:8]}")
+                                tr11 = spine13_to_tract11[g]
                                 _add_agg_vals(agg_rows, agg_aian, ("county", cty5), vals, is_aian)
+                                _add_agg_vals(agg_rows, agg_aian, ("tract", tr11), vals, is_aian)
 
-                    cty_df = _read_lvl("County")
                     if cty_df is not None:
                         cty_geos = cty_df["geocode"].astype(str).tolist()
                         missing_cty = [i for i, g in enumerate(cty_geos) if g not in cty_covered]
@@ -648,20 +956,43 @@ def build_bluedown_2020(
                                 singleton_leaf_pop_total += vals[0]
                                 cty5 = spine9_to_cnty5.get(g[:9], f"{st_fips}{g[5:8]}")
                                 _add_agg_vals(agg_rows, agg_aian, ("county", cty5), vals, is_aian)
+                                cty_tracts = pl_ne_branch.get(cty5) or pl_all_branch.get(cty5, [])
+                                if len(cty_tracts) == 1:
+                                    chosen_cty_tr = cty_tracts[0]
+                                    tier_counts["county_leaf_single_tract_exact"] += 1
+                                elif len(cty_tracts) > 1:
+                                    chosen_cty_tr = min(
+                                        cty_tracts,
+                                        key=lambda t: abs(vals[0] - pl_pop_branch.get(t, 0)),
+                                    )
+                                    tier_counts["county_leaf_pl94_pop_match"] += 1
+                                else:
+                                    raise ValueError(
+                                        f"No PL94 tracts found for county leaf folder={folder_id}"
+                                        f" cty5={cty5}"
+                                    )
+                                _add_agg_vals(
+                                    agg_rows, agg_aian, ("tract", chosen_cty_tr), vals, is_aian
+                                )
             finally:
                 writer.close()
 
             cand_mb = blk_tmp.stat().st_size / (1024.0**2)
             logger.info(
                 f"BlueDown blocks encoded: {block_count_total:,} multi-child blocks "
-                f"(pop={block_pop_total:,} + singleton_leaves={singleton_leaf_pop_total:,} = "
-                f"{block_pop_total + singleton_leaf_pop_total:,}), size={cand_mb:.2f} MB"
+                f"(pop={block_pop_total:,} + singleton_leaves={singleton_leaf_pop_total:,} + "
+                f"state_only_aian={state_only_aian_leaf_pop:,} = "
+                f"{block_pop_total + singleton_leaf_pop_total + state_only_aian_leaf_pop:,}), "
+                f"size={cand_mb:.2f} MB"
             )
             if cand_mb <= write_blocks_if_under_mb:
                 assert_disk_headroom(out_dir, min_free_gib=min_free_gib)
                 dst_blk = out_dir / "bluedown_2020_blocks.parquet"
                 shutil.move(str(blk_tmp), str(dst_blk))
                 meta = pq.read_metadata(dst_blk)
+                blk_contract = build_das_bluedown_odcs_contracts()["bluedown_2020_blocks"]
+                assert_odcs_arrow_parity(dst_blk, blk_contract)
+                write_odcs_contract(blk_contract, odcs_path_for(dst_blk))
                 rec = {
                     "artifact": dst_blk.name,
                     "col_count": int(meta.num_columns),
@@ -678,6 +1009,7 @@ def build_bluedown_2020(
                         "source_license": "CC0-1.0",
                         "block_pop_total": block_pop_total,
                         "singleton_leaf_pop_total": singleton_leaf_pop_total,
+                        "state_only_aian_leaf_pop": state_only_aian_leaf_pop,
                         "block_vap_total": block_vap_total,
                     },
                 }
@@ -689,7 +1021,7 @@ def build_bluedown_2020(
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    # Assemble county/tract/state diagnostic DataFrame
+    # Assemble county/tract/state diagnostic DataFrame (NULL shares when vap_total == 0!)
     records: list[dict[str, Any]] = []
     for (lvl, gid), vals in sorted(agg_rows.items()):
         st_fips = gid[:2]
@@ -714,10 +1046,10 @@ def build_bluedown_2020(
                 "bluedown_avap_nh": av,
                 "bluedown_nhpivap_nh": nhpiv,
                 "bluedown_oth_multi_vap_nh": omv,
-                "bluedown_hvap_share": float(hv / denom) if vap_t > 0 else 0.0,
-                "bluedown_bvap_share": float(bv / denom) if vap_t > 0 else 0.0,
-                "bluedown_wvap_share": float(wv / denom) if vap_t > 0 else 0.0,
-                "bluedown_avap_share": float(av / denom) if vap_t > 0 else 0.0,
+                "bluedown_hvap_share": float(hv / denom) if vap_t > 0 else np.nan,
+                "bluedown_bvap_share": float(bv / denom) if vap_t > 0 else np.nan,
+                "bluedown_wvap_share": float(wv / denom) if vap_t > 0 else np.nan,
+                "bluedown_avap_share": float(av / denom) if vap_t > 0 else np.nan,
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
                 "source_doi": BLUEDOWN_DATAVERSE_DOI,
                 "source_license": "CC0-1.0",
@@ -732,6 +1064,17 @@ def build_bluedown_2020(
     n_counties = int((diag_df["geo_level"] == "county").sum())
     n_tracts = int((diag_df["geo_level"] == "tract").sum())
 
+    if cnty_pop_sum != tract_pop_sum:
+        raise ValueError(
+            f"BlueDown tract/county hierarchy mismatch: county_pop_sum={cnty_pop_sum:,} != "
+            f"tract_pop_sum={tract_pop_sum:,}"
+        )
+    if st_pop_sum - cnty_pop_sum != state_only_aian_leaf_pop:
+        raise ValueError(
+            f"BlueDown state/county gap {st_pop_sum - cnty_pop_sum} != accounted "
+            f"state_only_aian_leaf_pop={state_only_aian_leaf_pop}"
+        )
+
     out_path = out_dir / "bluedown_2020_county_tract_diagnostics.parquet"
     extra_meta = {
         "builder": "w7b_build_das_bluedown_bef",
@@ -741,6 +1084,9 @@ def build_bluedown_2020(
         "state_pop_sum": st_pop_sum,
         "county_pop_sum": cnty_pop_sum,
         "tract_pop_sum": tract_pop_sum,
+        "state_only_aian_leaf_pop": state_only_aian_leaf_pop,
+        "state_only_aian_leaf_folders": state_only_aian_leaf_folders,
+        "sparse_leaf_tract_resolution_tiers": dict(tier_counts),
         "block_pop_sum": block_pop_total,
         "block_count_total": block_count_total,
         "state_count": n_states,
@@ -760,7 +1106,8 @@ def build_bluedown_2020(
     size_mb = round(pq_path.stat().st_size / (1024.0**2), 2)
     logger.info(
         f"Wrote {pq_path.name}: {len(diag_df):,} rows (states={n_states}, counties={n_counties}, "
-        f"tracts={n_tracts}, pop_parity={st_pop_sum == cnty_pop_sum}) in {elapsed}s"
+        f"tracts={n_tracts}, county==tract={cnty_pop_sum == tract_pop_sum}, "
+        f"state_only_aian={state_only_aian_leaf_pop}) in {elapsed}s"
     )
     return {
         "artifact": pq_path.name,
@@ -774,10 +1121,19 @@ def build_bluedown_2020(
         "state_pop_sum": st_pop_sum,
         "county_pop_sum": cnty_pop_sum,
         "tract_pop_sum": tract_pop_sum,
+        "state_only_aian_leaf_pop": state_only_aian_leaf_pop,
+        "state_only_aian_leaf_folders": state_only_aian_leaf_folders,
+        "sparse_leaf_tract_resolution_tiers": dict(tier_counts),
         "block_pop_sum": block_pop_total,
-        "sparse_tree_leaf_pop_sum": block_pop_total + singleton_leaf_pop_total,
+        "sparse_tree_leaf_pop_sum": (
+            block_pop_total + singleton_leaf_pop_total + state_only_aian_leaf_pop
+        ),
         "hierarchy_exact_parity": bool(
-            us_pop == st_pop_sum == cnty_pop_sum == (block_pop_total + singleton_leaf_pop_total)
+            us_pop
+            == st_pop_sum
+            == (cnty_pop_sum + state_only_aian_leaf_pop)
+            == (tract_pop_sum + state_only_aian_leaf_pop)
+            == (block_pop_total + singleton_leaf_pop_total + state_only_aian_leaf_pop)
         ),
         "block_parquet": block_pq_path.name if block_pq_path else None,
         "block_parquet_size_mb": block_size_mb,
@@ -944,6 +1300,7 @@ def build_ppmf_das_replicate_canary(
 
     # Pre-index block -> (county_fips_2022, list of (precinct_id, weight))
     blk_to_prec: dict[str, list[tuple[str, float]]] = defaultdict(list)
+    blk_to_cnty22: dict[str, str] = {}
     prec_to_cnty: dict[str, str] = {}
     prec_n_blocks: dict[str, int] = defaultdict(int)
     pl94_prec: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(5, dtype=np.float64))
@@ -957,6 +1314,7 @@ def build_ppmf_das_replicate_canary(
         c = str(row.county_fips_2022).zfill(5)
         w = float(row.block_to_precinct_weight)
         blk_to_prec[b].append((p, w))
+        blk_to_cnty22.setdefault(b, c)
         prec_to_cnty[p] = c
         prec_n_blocks[p] += 1
         vec = np.array(
@@ -978,7 +1336,7 @@ def build_ppmf_das_replicate_canary(
     all_counties = sorted(pl94_cnty)
     all_precincts = sorted(pl94_prec)
 
-    # Accumulate (n_rep, 5) arrays per geography
+    # Accumulate (n_rep, 5) arrays per geography (using county_fips_2022 for CT safety)
     rep_state = np.zeros((n_rep, 5), dtype=np.float64)
     rep_cnty = {c: np.zeros((n_rep, 5), dtype=np.float64) for c in all_counties}
     rep_prec = {p: np.zeros((n_rep, 5), dtype=np.float64) for p in all_precincts}
@@ -988,7 +1346,7 @@ def build_ppmf_das_replicate_canary(
         for b, vals in bmap.items():
             arr_v = np.array(vals, dtype=np.float64)
             rep_state[ri] += arr_v
-            cf = b[:5]
+            cf = blk_to_cnty22.get(b, b[:5])
             if cf in rep_cnty:
                 rep_cnty[cf][ri] += arr_v
             for p, w in blk_to_prec.get(b, ()):
@@ -1157,13 +1515,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ppmf-state", default="DE")
     parser.add_argument("--ppmf-replicates", type=int, default=10)
     parser.add_argument("--ppmf-workers", type=int, default=8)
+    parser.add_argument("--local-bluedown-zip", type=Path, default=None)
     args = parser.parse_args(argv)
 
     summary: dict[str, Any] = {}
     if args.only in ("all", "bef"):
         summary["bef_2027"] = build_census_rdo_2027_bef(args.output_dir)
     if args.only in ("all", "bluedown"):
-        summary["bluedown_2020"] = build_bluedown_2020(args.output_dir)
+        summary["bluedown_2020"] = build_bluedown_2020(
+            args.output_dir, local_bluedown_zip=args.local_bluedown_zip
+        )
     if args.only in ("all", "ppmf"):
         summary["ppmf_canary"] = build_ppmf_das_replicate_canary(
             args.output_dir,

@@ -7,8 +7,10 @@ Tables covered by :data:`DATASET_SPECS`:
   2026 State Legislative Upper Districts (``sldu26_geoid``) from Census RDO 2027 mapping files.
 - ``bluedown_2020_county_tract_diagnostics``: Google Research BlueDown denoised 2020 Census
   P.L. 94-171 demographics (doi:10.7910/DVN/JCZBBV, Science Nov 2026, CC0-1.0) aggregated to
-  standard Census county (5-digit) and tract (11-digit) geographies by summing AIAN (1XX) and
-  non-AIAN (0XX) subtrees cleanly.
+  standard Census state, county (5-digit), and tract (11-digit) geographies by summing AIAN
+  (1XX) and non-AIAN (0XX) subtrees cleanly (including sparse-tree singleton leaves).
+- ``bluedown_2020_blocks``: multi-child 2020 Census block-level BlueDown estimates (5,830,413
+  blocks, 96.39% of US population; omits single-child sparse-tree leaves stored at coarser levels).
 - ``das_ppmf_replicate_canary``: single-state live Approximate Monte Carlo (Ashmead et al. 2025)
   DAS replicate uncertainty canary streamed from Census AWS Open Data ``PPMF20_k_PER.csv.gz``
   with zero bulk local archive retention, reporting exact replicate standard errors and 90%
@@ -123,6 +125,19 @@ BLUEDOWN_COUNTY_TRACT_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
+BLUEDOWN_BLOCKS_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("block_geoid_2020", pa.string()),
+        ("state_fips", pa.string()),
+        ("bluedown_pop_total", pa.int32()),
+        ("bluedown_vap_total", pa.int32()),
+        ("bluedown_hvap", pa.int32()),
+        ("bluedown_wvap_nh", pa.int32()),
+        ("bluedown_bvap_nh", pa.int32()),
+        ("bluedown_avap_nh", pa.int32()),
+    ]
+)
+
 DAS_PPMF_REPLICATE_CANARY_SCHEMA: pa.Schema = pa.schema(
     [
         ("State_Abbr", pa.string()),
@@ -162,6 +177,7 @@ CENSUS_RDO_2027_BEF_COLUMNS: tuple[str, ...] = tuple(CENSUS_RDO_2027_BEF_SCHEMA.
 BLUEDOWN_COUNTY_TRACT_COLUMNS: tuple[str, ...] = tuple(
     BLUEDOWN_COUNTY_TRACT_DIAGNOSTICS_SCHEMA.names
 )
+BLUEDOWN_BLOCKS_COLUMNS: tuple[str, ...] = tuple(BLUEDOWN_BLOCKS_SCHEMA.names)
 DAS_PPMF_REPLICATE_CANARY_COLUMNS: tuple[str, ...] = tuple(DAS_PPMF_REPLICATE_CANARY_SCHEMA.names)
 
 DATASET_SPECS: dict[str, DatasetSpec] = {
@@ -208,8 +224,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Derived from Google Research BlueDown (doi:10.7910/DVN/JCZBBV, Science Nov 2026, "
             "CC0-1.0) post-processing of the 2020 Census P.L. 94-171 Noisy Measurement File.",
-            "AIAN (1XX) and non-AIAN (0XX) spine subtrees are summed cleanly onto standard "
-            "2020 Census state, county, and tract FIPS codes with has_aian_subtree flagged.",
+            "AIAN (1XX) and non-AIAN (0XX) spine subtrees and all sparse-tree singleton leaves "
+            "(Block_Group, Tract, and County) are folded onto standard 2020 Census state, county, "
+            "and tract FIPS codes with has_aian_subtree flagged, yielding exact "
+            "county_pop_sum == tract_pop_sum == 331,449,262.",
+            "Indiana AIAN subtree State=118 (Pokagon Band trust land in St. Joseph County 18141, "
+            "pop=19) is a single-child State-only spine leaf with no County/Tract subdirectory, "
+            "accounting for the exact 19-person gap state_pop_sum (331,449,281) - county_pop_sum "
+            "(331,449,262) == 19.",
+            "Zero-VAP geographies carry NULL (not 0.0) for bluedown_*vap_share columns.",
             "county_fips_2020 uses Census 2020 vintage county codes (including CT 09001-09015) "
             "matching the NMF input hierarchy; join to 2022+ counties via eavs_geo_bridge.",
         ),
@@ -219,6 +242,32 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="bluedown_2020_county_tract_diagnostics.parquet",
         tags=("crosswalk", "bluedown", "das-denoising", "census-2020", "cc0"),
+    ),
+    "bluedown_2020_blocks": DatasetSpec(
+        dataset_id="crosswalks_bluedown_2020_blocks",
+        table_name="bluedown_2020_blocks",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("block_geoid_2020",),
+        concept_tags={
+            "state_fips": "state-fips",
+        },
+        caveats=(
+            "Holds 5,830,413 multi-child 2020 Census blocks (319,491,365 residents = 96.39% of US "
+            "population) published directly in Google Research BlueDown Block/ tables "
+            "(doi:10.7910/DVN/JCZBBV, CC0-1.0).",
+            "Omits 2,344,386 sparse-tree singleton leaf blocks (11,957,916 residents) whose "
+            "histograms are stored at coarser Block_Group, Tract, County, or State levels in the "
+            "2020 TopDown spine optimization; consumers MUST use "
+            "bluedown_2020_county_tract_diagnostics for full-population rollups.",
+        ),
+        description=(
+            "Multi-child 2020 Census block-level Google Research BlueDown denoised population "
+            "and OMB 1997 VAP estimates (partial block coverage; see caveats)."
+        ),
+        physical_name="bluedown_2020_blocks.parquet",
+        tags=("crosswalk", "bluedown", "blocks", "census-2020", "cc0"),
     ),
     "das_ppmf_replicate_canary": DatasetSpec(
         dataset_id="crosswalks_das_ppmf_replicate_canary",
@@ -263,6 +312,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 _SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
     "census_rdo_2027_bef_cd120_sld26": CENSUS_RDO_2027_BEF_SCHEMA,
     "bluedown_2020_county_tract_diagnostics": BLUEDOWN_COUNTY_TRACT_DIAGNOSTICS_SCHEMA,
+    "bluedown_2020_blocks": BLUEDOWN_BLOCKS_SCHEMA,
     "das_ppmf_replicate_canary": DAS_PPMF_REPLICATE_CANARY_SCHEMA,
 }
 
@@ -278,6 +328,28 @@ def build_das_bluedown_odcs_contracts() -> dict[str, dict[str, Any]]:
     return contracts
 
 
+def _assert_primary_key_unique(
+    df: pd.DataFrame,
+    pk_cols: Sequence[str],
+    *,
+    context: str,
+) -> None:
+    """Fail closed on any null or duplicate primary-key values."""
+    cols = list(pk_cols)
+    for col in cols:
+        if col not in df.columns:
+            raise ValueError(f"{context}: missing primary-key column {col!r}.")
+        if df[col].isna().any():
+            raise ValueError(f"{context}: null values in primary-key column {col!r}.")
+    dup_mask = df.duplicated(subset=cols, keep=False)
+    if dup_mask.any():
+        n_dup = int(dup_mask.sum())
+        sample = df.loc[dup_mask, cols].head(3).to_dict(orient="records")
+        raise ValueError(
+            f"{context}: {n_dup} duplicate row(s) on primary key {tuple(cols)}; sample={sample}."
+        )
+
+
 def _validate_bef_invariants(df: pd.DataFrame, *, context: str) -> None:
     if df.empty:
         return
@@ -289,6 +361,9 @@ def _validate_bef_invariants(df: pd.DataFrame, *, context: str) -> None:
         raise ValueError(
             f"{context}: {int(bad_len.sum())} block_geoid_2020 row(s) do not have length 15."
         )
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["census_rdo_2027_bef_cd120_sld26"].primary_key, context=context
+    )
 
 
 def _validate_bluedown_invariants(df: pd.DataFrame, *, context: str) -> None:
@@ -321,6 +396,61 @@ def _validate_bluedown_invariants(df: pd.DataFrame, *, context: str) -> None:
         raise ValueError(f"{context}: negative population or VAP detected in BlueDown output.")
     if (df["bluedown_vap_total"].astype(int) > df["bluedown_pop_total"].astype(int)).any():
         raise ValueError(f"{context}: bluedown_vap_total exceeds bluedown_pop_total.")
+    zero_vap = df["bluedown_vap_total"].astype(int) == 0
+    if zero_vap.any():
+        for sh_col in (
+            "bluedown_hvap_share",
+            "bluedown_bvap_share",
+            "bluedown_wvap_share",
+            "bluedown_avap_share",
+        ):
+            if df.loc[zero_vap, sh_col].notna().any():
+                raise ValueError(
+                    f"{context}: zero-VAP row(s) must emit NULL (not 0.0) for {sh_col!r}."
+                )
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["bluedown_2020_county_tract_diagnostics"].primary_key, context=context
+    )
+    lvls = set(df["geo_level"].astype(str).unique())
+    if "county" in lvls and "tract" in lvls:
+        cnty_pop = int(df.loc[df["geo_level"] == "county", "bluedown_pop_total"].sum())
+        tract_pop = int(df.loc[df["geo_level"] == "tract", "bluedown_pop_total"].sum())
+        if cnty_pop != tract_pop:
+            raise ValueError(
+                f"{context}: hierarchy mismatch county_pop_sum={cnty_pop:,} != "
+                f"tract_pop_sum={tract_pop:,} (diff={cnty_pop - tract_pop:+,})."
+            )
+
+
+def _validate_bluedown_blocks_invariants(df: pd.DataFrame, *, context: str) -> None:
+    if df.empty:
+        return
+    for req_col in (
+        "block_geoid_2020",
+        "state_fips",
+        "bluedown_pop_total",
+        "bluedown_vap_total",
+        "bluedown_hvap",
+        "bluedown_wvap_nh",
+        "bluedown_bvap_nh",
+        "bluedown_avap_nh",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+    bad_len = df["block_geoid_2020"].astype(str).str.len() != 15
+    if bad_len.any():
+        raise ValueError(
+            f"{context}: {int(bad_len.sum())} block_geoid_2020 row(s) do not have length 15."
+        )
+    if (df["bluedown_vap_total"].astype(int) < 0).any() or (
+        df["bluedown_pop_total"].astype(int) < 0
+    ).any():
+        raise ValueError(f"{context}: negative population or VAP detected in BlueDown blocks.")
+    if (df["bluedown_vap_total"].astype(int) > df["bluedown_pop_total"].astype(int)).any():
+        raise ValueError(f"{context}: bluedown_vap_total exceeds bluedown_pop_total.")
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["bluedown_2020_blocks"].primary_key, context=context
+    )
 
 
 def _validate_ppmf_canary_invariants(df: pd.DataFrame, *, context: str) -> None:
@@ -354,6 +484,9 @@ def _validate_ppmf_canary_invariants(df: pd.DataFrame, *, context: str) -> None:
         raise ValueError(f"{context}: ppmf_vap_ci90_low exceeds ppmf_vap_ci90_high.")
     if (df["ppmf_vap_se"].astype(float) < -1e-9).any():
         raise ValueError(f"{context}: negative ppmf_vap_se detected.")
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["das_ppmf_replicate_canary"].primary_key, context=context
+    )
     # Enforce CT Planning Region rule if CT ever appears
     ct_mask = df["State_Abbr"].astype(str).str.upper() == "CT"
     if ct_mask.any():
@@ -399,6 +532,16 @@ def _normalize_bluedown(df: pd.DataFrame) -> pd.DataFrame:
             out[col] = clean_opt_str(out[col])
     typed = apply_arrow_schema(out, BLUEDOWN_COUNTY_TRACT_DIAGNOSTICS_SCHEMA)
     _validate_bluedown_invariants(typed, context="bluedown_2020_county_tract_diagnostics")
+    return typed
+
+
+def _normalize_bluedown_blocks(df: pd.DataFrame) -> pd.DataFrame:
+    out = project_allowlist_columns(df, BLUEDOWN_BLOCKS_COLUMNS, strict=True).copy()
+    if not out.empty:
+        for col in ("block_geoid_2020", "state_fips"):
+            out[col] = clean_opt_str(out[col])
+    typed = apply_arrow_schema(out, BLUEDOWN_BLOCKS_SCHEMA)
+    _validate_bluedown_blocks_invariants(typed, context="bluedown_2020_blocks")
     return typed
 
 
@@ -489,6 +632,28 @@ def write_bluedown_diagnostics(
     )
 
 
+def write_bluedown_blocks(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, validate, and write `bluedown_2020_blocks` Parquet + receipt + ODCS."""
+    return _write_table_with_odcs(
+        _normalize_bluedown_blocks(df),
+        "bluedown_2020_blocks",
+        out_path,
+        source_urls=source_urls,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+        write_odcs=write_odcs,
+        single_row_group=False,
+    )
+
+
 def write_das_ppmf_replicate_canary(
     df: pd.DataFrame,
     out_path: Path,
@@ -536,6 +701,8 @@ def _load_table(
         _validate_bef_invariants(typed, context=str(target))
     elif spec_key == "bluedown_2020_county_tract_diagnostics":
         _validate_bluedown_invariants(typed, context=str(target))
+    elif spec_key == "bluedown_2020_blocks":
+        _validate_bluedown_blocks_invariants(typed, context=str(target))
     else:
         _validate_ppmf_canary_invariants(typed, context=str(target))
     return typed
@@ -560,6 +727,18 @@ def load_bluedown_diagnostics(
     return _load_table(
         path,
         spec_key="bluedown_2020_county_tract_diagnostics",
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+
+
+def load_bluedown_blocks(
+    path: Path, *, verify_receipt: bool = True, verify_odcs: bool = True
+) -> pd.DataFrame:
+    """Load and verify `bluedown_2020_blocks` Parquet fail-closed."""
+    return _load_table(
+        path,
+        spec_key="bluedown_2020_blocks",
         verify_receipt=verify_receipt,
         verify_odcs=verify_odcs,
     )
@@ -603,6 +782,7 @@ def run_das_bluedown_crosswalk(
     for fname, loader in (
         ("census_rdo_2027_bef_cd120_sld26.parquet", load_census_rdo_2027_bef),
         ("bluedown_2020_county_tract_diagnostics.parquet", load_bluedown_diagnostics),
+        ("bluedown_2020_blocks.parquet", load_bluedown_blocks),
         ("das_ppmf_replicate_canary.parquet", load_das_ppmf_replicate_canary),
     ):
         src_file = in_root / fname
@@ -614,9 +794,10 @@ def run_das_bluedown_crosswalk(
             for sib in (receipt_path_for(src_file), odcs_path_for(src_file)):
                 if sib.is_file():
                     shutil.copy2(sib, cpaths.external_dir / sib.name)
+        st_col = "State_Abbr" if "State_Abbr" in df.columns else "state_fips"
         summary["tables"][src_file.stem] = {
             "rows": int(len(df)),
-            "states": sorted(df["State_Abbr"].dropna().astype(str).unique().tolist()),
+            "states": sorted(df[st_col].dropna().astype(str).unique().tolist()),
         }
         logger.info(f"Verified Tier C {src_file.stem}: {len(df):,} rows")
 
@@ -642,6 +823,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 __all__ = [
     "BLUEDOWN_ARCHIVE_URL",
+    "BLUEDOWN_BLOCKS_COLUMNS",
+    "BLUEDOWN_BLOCKS_SCHEMA",
     "BLUEDOWN_COUNTY_TRACT_COLUMNS",
     "BLUEDOWN_COUNTY_TRACT_DIAGNOSTICS_SCHEMA",
     "BLUEDOWN_DATAVERSE_DOI",
@@ -662,10 +845,12 @@ __all__ = [
     "VALID_BLUEDOWN_GEO_LEVELS",
     "VALID_PPMF_GEO_LEVELS",
     "build_das_bluedown_odcs_contracts",
+    "load_bluedown_blocks",
     "load_bluedown_diagnostics",
     "load_census_rdo_2027_bef",
     "load_das_ppmf_replicate_canary",
     "run_das_bluedown_crosswalk",
+    "write_bluedown_blocks",
     "write_bluedown_diagnostics",
     "write_census_rdo_2027_bef",
     "write_das_ppmf_replicate_canary",

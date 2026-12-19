@@ -46,16 +46,19 @@ from companions.crosswalks.precinct_block_spine import (
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
     WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
+    odcs_path_for,
     write_precinct_block_weights_2020,
 )
 from companions.crosswalks.rdh_precinct_expansion import (
     CERTIFIED_COUNTY_DRIFT_GATE_PCT,
     STRICT_BLOCK_WEIGHT_TOL,
     W7B_2024_EXPANSION_STATES,
+    build_rdh_expansion_odcs_contracts,
     validate_strict_block_weights,
     write_precinct_2024_expansion,
     write_precinct_2024_expansion_qa,
 )
+from companions.odcs import write_odcs_contract
 from companions.protocols.rdh_api import (
     download_rdh_dataset,
     fetch_rdh_catalog,
@@ -591,7 +594,8 @@ def _load_certified_2024_county_references(
             FROM read_parquet('{msum_pq.as_posix()}')
             WHERE state_po = '{st}' AND office = 'US PRESIDENT'
               AND UPPER(TRIM(COALESCE(candidate, ''))) NOT IN (
-                  'UNDERVOTES', 'OVERVOTES', 'UNDERVOTE', 'OVERVOTE', 'INVALID', 'BLANK', 'TOTAL'
+                  'UNDERVOTES', 'OVERVOTES', 'UNDERVOTE', 'OVERVOTE',
+                  'INVALID', 'BLANK', 'TOTAL', 'SPOILED'
               )
             """
         ).fetchone()
@@ -802,6 +806,90 @@ def _compute_county_drift_stats(
     return float(max(drifts)), float(np.median(drifts))
 
 
+def _overlay_with_sliver_fallback(
+    gis_unique: gpd.GeoDataFrame,
+    blk_gdf: gpd.GeoDataFrame,
+    pl_df: pd.DataFrame,
+    *,
+    election_year: int,
+    state_abbr: str,
+    use_nlcd_wcs: bool,
+    max_nlcd_tiles: int,
+) -> tuple[pd.DataFrame, Any]:
+    """Run county-scoped block overlay with statewide fallback for cross-county slivers."""
+    wt_df, overlay_diag = overlay_precincts_to_blocks_2020(
+        gis_unique,
+        blk_gdf,
+        pl_df,
+        election_year=election_year,
+        state_abbr=state_abbr,
+        use_nlcd_wcs=use_nlcd_wcs,
+        max_nlcd_tiles=max_nlcd_tiles,
+    )
+    if gis_unique.empty or blk_gdf.empty:
+        return wt_df, overlay_diag
+
+    matched_ids = (
+        set(wt_df["precinct_id_canonical"].astype(str).unique()) if not wt_df.empty else set()
+    )
+    missing_mask = ~gis_unique["precinct_id_canonical"].astype(str).isin(matched_ids)
+    if not missing_mask.any():
+        return wt_df, overlay_diag
+
+    missing_gis = gis_unique.loc[missing_mask].copy()
+    valid_missing = missing_gis[
+        missing_gis.geometry.notna() & (~missing_gis.geometry.is_empty)
+    ].copy()
+    if valid_missing.empty:
+        return wt_df, overlay_diag
+
+    st_fips = STATE_META_51[state_abbr.upper()][0]
+    sentinel = f"{st_fips}000"
+    orig_cnty_map = dict(
+        zip(
+            valid_missing["precinct_id_canonical"].astype(str),
+            valid_missing["county_fips_2022"].astype(str),
+            strict=True,
+        )
+    )
+    gis_fb = valid_missing.copy()
+    gis_fb["county_fips_2022"] = sentinel
+    blk_fb = blk_gdf.copy()
+    blk_fb["county_fips_2020"] = sentinel
+
+    # Exclude blocks already completely assigned inside county-scoped overlay so block
+    # weight conservation sum_b w_{p,b} == 1.0 stays strictly exact (<= 1e-12).
+    already_used_blocks = (
+        set(wt_df["block_geoid_2020"].astype(str).unique()) if not wt_df.empty else set()
+    )
+    avail_blk = blk_fb[~blk_fb["block_geoid_2020"].astype(str).isin(already_used_blocks)].copy()
+    if avail_blk.empty:
+        return wt_df, overlay_diag
+
+    fb_wt, _ = overlay_precincts_to_blocks_2020(
+        gis_fb,
+        avail_blk,
+        pl_df,
+        election_year=election_year,
+        state_abbr=state_abbr,
+        use_nlcd_wcs=False,
+        max_nlcd_tiles=0,
+    )
+    if fb_wt.empty:
+        return wt_df, overlay_diag
+
+    fb_wt["county_fips_2022"] = fb_wt["precinct_id_canonical"].astype(str).map(orig_cnty_map)
+    fb_wt["county_fips_2020"] = (
+        None if state_abbr.upper() == "CT" else fb_wt["block_geoid_2020"].astype(str).str[:5]
+    )
+    logger.info(
+        f"{state_abbr}: cross-county sliver fallback rescued "
+        f"{fb_wt['precinct_id_canonical'].nunique()} polygon(s) across {len(fb_wt):,} block link(s)"
+    )
+    combined = pd.concat([wt_df, fb_wt], ignore_index=True) if not wt_df.empty else fb_wt
+    return combined, overlay_diag
+
+
 def build_single_state_rdh_2024(
     state_abbr: str,
     target_info: dict[str, Any],
@@ -986,7 +1074,7 @@ def build_single_state_rdh_2024(
             wt_df["county_fips_2022"] = wt_df["block_geoid_2020"].astype(str).str[:5]
         else:
             run_nlcd = bool(use_nlcd_wcs) and (st not in _NON_CONUS_NLCD_STATES)
-            wt_df, overlay_diag = overlay_precincts_to_blocks_2020(
+            wt_df, overlay_diag = _overlay_with_sliver_fallback(
                 gis_unique,
                 blk_gdf,
                 pl_df,
@@ -1008,12 +1096,14 @@ def build_single_state_rdh_2024(
 
         prec_demo = aggregate_precinct_demographics_from_weights(wt_df)
 
-        # Build expansion table
+        # Build expansion table (guard CT Planning Region rule: county_fips_2020=NULL)
         xw = pd.DataFrame(
             {
                 "election_year": 2024,
                 "State_Abbr": st,
-                "county_fips_2020": rdh_gdf["county_fips_2022"].astype(str),
+                "county_fips_2020": (
+                    None if st == "CT" else rdh_gdf["county_fips_2022"].astype(str)
+                ),
                 "county_fips_2022": rdh_gdf["county_fips_2022"].astype(str),
                 "precinct_raw": rdh_gdf["precinct_raw"].astype(str),
                 "precinct_id_canonical": rdh_gdf["precinct_id_canonical"].astype(str),
@@ -1114,6 +1204,8 @@ def build_single_state_rdh_2024(
         if use_nlcd_wcs and st not in _NON_CONUS_NLCD_STATES:
             src_urls.append(MRLC_WCS_NLCD_2021_URL)
 
+        # Immutable per-state Parquet receipts store provenance & weight-conservation metrics only;
+        # mutable QA status/drift lives solely in precinct_2024_expansion_qa.parquet.
         extra_meta = {
             "builder": "w7b_build_rdh_2024_expansion",
             "election_year": 2024,
@@ -1123,11 +1215,7 @@ def build_single_state_rdh_2024(
             "source_dataset_id": target_info["dataset_id"],
             "source_license": target_info["source_license"],
             "pres_vote_columns": pres_cols,
-            "benchmark_source": bench_src,
-            "qa_status": qa_status,
-            "state_vote_drift_pct": round(state_drift_pct, 4),
-            "max_county_drift_pct": round(max_drift, 4),
-            "median_county_drift_pct": round(med_drift, 4),
+            "qa_scorecard_owner": "precinct_2024_expansion_qa.parquet",
             "max_block_weight_sum_err": max_blk_err,
             "max_precinct_weight_sum_err": max_prec_err,
             "overlay_diagnostics": asdict(overlay_diag),
@@ -1321,15 +1409,51 @@ def build_2024_expansion_batch(
     return pd.read_parquet(qa_path)
 
 
+_MUTABLE_QA_RECEIPT_KEYS: tuple[str, ...] = (
+    "benchmark_source",
+    "qa_status",
+    "state_vote_drift_pct",
+    "max_county_drift_pct",
+    "median_county_drift_pct",
+)
+
+
+def _strip_mutable_qa_from_receipt(rec_file: Path) -> bool:
+    """Remove mutable QA scorecard keys from an immutable Parquet SHA-256 sidecar receipt."""
+    if not rec_file.is_file():
+        return False
+    doc = json.loads(rec_file.read_text(encoding="utf-8"))
+    meta = doc.get("extra_meta")
+    if not isinstance(meta, dict):
+        return False
+    changed = False
+    for k in _MUTABLE_QA_RECEIPT_KEYS:
+        if k in meta:
+            del meta[k]
+            changed = True
+    if meta.get("qa_scorecard_owner") != "precinct_2024_expansion_qa.parquet":
+        meta["qa_scorecard_owner"] = "precinct_2024_expansion_qa.parquet"
+        changed = True
+    if changed:
+        rec_file.write_text(json.dumps(doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return changed
+
+
 def recompute_2024_expansion_qa(
     output_dir: Path,
     *,
     corpora_root: Path,
 ) -> pd.DataFrame:
-    """Recompute certified 2024 QA scorecard from existing state Parquets (zero downloads)."""
+    """Recompute certified 2024 QA scorecard from existing state Parquets (zero downloads).
+
+    Also strips any legacy mutable QA fields from per-state immutable ``.sha256.json`` sidecars
+    (establishing ``precinct_2024_expansion_qa.parquet`` as sole QA owner) and syncs sibling
+    ``.odcs.json`` contracts without modifying any Parquet file bytes.
+    """
     out_dir = Path(output_dir)
     exp_dir = out_dir / "precinct_2024_expansion"
     wt_dir = out_dir / "precinct_2024_block_weights"
+    exp_contract = build_rdh_expansion_odcs_contracts()["precinct_2024_expansion"]
     qa_rows: list[dict[str, Any]] = []
     source_urls: list[str] = []
 
@@ -1337,6 +1461,8 @@ def recompute_2024_expansion_qa(
         st = pq_file.stem.split("=", 1)[1].upper()
         xw = pd.read_parquet(pq_file)
         rec_file = pq_file.with_name(f"{pq_file.name}.sha256.json")
+        _strip_mutable_qa_from_receipt(rec_file)
+        write_odcs_contract(exp_contract, odcs_path_for(pq_file))
         rec_doc = json.loads(rec_file.read_text(encoding="utf-8")) if rec_file.is_file() else {}
         meta = rec_doc.get("extra_meta") or {}
         for u in rec_doc.get("source_urls") or []:
@@ -1344,6 +1470,8 @@ def recompute_2024_expansion_qa(
                 source_urls.append(str(u))
 
         wt_file = wt_dir / f"state={st}.parquet"
+        if wt_file.is_file():
+            _strip_mutable_qa_from_receipt(wt_file.with_name(f"{wt_file.name}.sha256.json"))
         wt_rows = 0
         max_blk_err = float(meta.get("max_block_weight_sum_err", 0.0))
         max_prec_err = float(meta.get("max_precinct_weight_sum_err", 0.0))

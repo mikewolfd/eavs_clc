@@ -30,9 +30,11 @@ from companions.crosswalks.precinct_block_spine import (
     WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
 )
 from companions.crosswalks.rdh_precinct_expansion import (
+    G26_CONTEST_COL_RE,
     STRICT_BLOCK_WEIGHT_TOL,
     W7B_2026_MEDSL_STATES,
     W7B_2026_RDH_STATES,
+    parse_g26_contest_column,
     validate_strict_block_weights,
     write_precinct_2026_rdh,
     write_precinct_2026_rdh_qa,
@@ -46,6 +48,7 @@ from scripts.dreams.precinct_rdh.build_rdh_2024_expansion import (
     MIN_FREE_DISK_GIB_W7B,
     _extract_precinct_raw_labels,
     _free_disk_gib,
+    _overlay_with_sliver_fallback,
     _resolve_county_fips_series,
     _select_rdh_shapefile_member,
     fetch_tiger2020_blocks_vsizip,
@@ -56,7 +59,6 @@ from scripts.dreams.precinct_spine.blocks import (
     TIGER2020_STATE_BLOCK_URL,
     WGS84_CRS,
     aggregate_precinct_demographics_from_weights,
-    overlay_precincts_to_blocks_2020,
 )
 from scripts.dreams.precinct_spine.build_state_spine import (
     STATE_META_51,
@@ -69,8 +71,21 @@ RDH_2026_LICENSE: str = "RDH Non-Commercial / VEST CC BY 4.0"
 MEDSL_2026_DOI: str = "doi:10.7910/DVN/MZDYO0"
 MEDSL_2026_LICENSE: str = "CC0-1.0 (MIT Election Data and Science Lab)"
 
-_G26_COL_RE = re.compile(r"^G26([A-Z0-9]{2,5}?)([DRLGIUOWFJP])([A-Z0-9_]*)$", re.IGNORECASE)
-_G26_OFFICE_PRIORITY: tuple[str, ...] = ("GOV", "USS", "ATG", "SOS", "TRE", "AUD", "CON", "SEN")
+_G26_COL_RE = G26_CONTEST_COL_RE
+_G26_OFFICE_PRIORITY: tuple[str, ...] = (
+    "GOV",
+    "USS",
+    "ATG",
+    "SOS",
+    "TRE",
+    "AUD",
+    "LTG",
+    "AGR",
+    "INS",
+    "SUP",
+    "CON",
+    "SEN",
+)
 _SUMMARY_SKIP_RE = re.compile(r"^(?:TOT|TOTAL|UND|OV|OVR|BLK|BLANK|INV)", re.I)
 _NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 
@@ -92,12 +107,10 @@ def _select_top_2026_contest(
         c = str(raw_c)
         if c == "geometry":
             continue
-        m = _G26_COL_RE.match(c)
-        if not m:
+        parsed = parse_g26_contest_column(c)
+        if parsed is None:
             continue
-        office = m.group(1).upper()
-        party = m.group(2).upper()
-        cand = m.group(3).upper()
+        office, party, cand = parsed
         if _SUMMARY_SKIP_RE.match(cand):
             continue
         # Collapse districted US House columns (CON1, CON2, ...) into CON
@@ -279,9 +292,32 @@ def build_single_state_rdh_2026(
         gdf["votes_top_rep"] = v_rep
         gdf["votes_top_other"] = v_oth
         gdf["votes_top_total"] = v_dem + v_rep + v_oth
-        gdf = gdf[gdf["county_fips_2022"].notna()].copy().reset_index(drop=True)
-
         gdf["precinct_raw"] = _extract_precinct_raw_labels(gdf)
+
+        # Quarantine positive-vote rows lacking county_fips_2022 instead of silently dropping them
+        null_cnty = gdf["county_fips_2022"].isna()
+        if null_cnty.any():
+            pos_null = null_cnty & (gdf["votes_top_total"].astype(float) > 0.0)
+            if pos_null.any():
+                if st == "CT":
+                    raise ValueError(
+                        f"2026 CT has {int(pos_null.sum())} positive-vote row(s) with null "
+                        "county_fips_2022; CT requires Planning Regions 09110-09190."
+                    )
+                q_votes = float(gdf.loc[pos_null, "votes_top_total"].sum())
+                logger.warning(
+                    f"2026 {st}: quarantining {int(pos_null.sum())} positive-vote row(s) "
+                    f"({q_votes:,.0f} votes) with null county_fips_2022 into {st_fips}000"
+                )
+                gdf.loc[pos_null, "county_fips_2022"] = f"{st_fips}000"
+                gdf.loc[pos_null, "geometry"] = None
+                gdf.loc[pos_null, "precinct_raw"] = "UNASSIGNED_COUNTY__" + gdf.loc[
+                    pos_null, "precinct_raw"
+                ].astype(str)
+            zero_null = gdf["county_fips_2022"].isna()
+            if zero_null.any():
+                gdf = gdf.loc[~zero_null].copy().reset_index(drop=True)
+
         seen: dict[tuple[str, str], int] = {}
         uniq_raw: list[str] = []
         for cf, pr in zip(
@@ -307,6 +343,16 @@ def build_single_state_rdh_2026(
             cids.append(f"2026:{st}:{cf}:{slug}")
             is_geos.append(bool(has_poly))
 
+        # Guarantee distinct precinct_id_canonical for distinct rows
+        if len(set(cids)) < len(cids):
+            c_seen: dict[str, int] = {}
+            uniq_cids: list[str] = []
+            for cid in cids:
+                cnt = c_seen.get(cid, 0) + 1
+                c_seen[cid] = cnt
+                uniq_cids.append(cid if cnt == 1 else f"{cid}_{cnt}")
+            cids = uniq_cids
+
         gdf["precinct_id_canonical"] = cids
         gdf["is_geographic_precinct"] = is_geos
 
@@ -322,7 +368,7 @@ def build_single_state_rdh_2026(
         blk_gdf = fetch_tiger2020_blocks_vsizip(
             st, stage_dir, disk_check_dir=out_dir, min_free_gib=min_free_gib
         )
-        wt_df, _ = overlay_precincts_to_blocks_2020(
+        wt_df, _ = _overlay_with_sliver_fallback(
             gis_unique,
             blk_gdf,
             pl_df,
@@ -342,7 +388,7 @@ def build_single_state_rdh_2026(
                 "cycle": 2026,
                 "election_year": 2026,
                 "State_Abbr": st,
-                "county_fips_2020": gdf["county_fips_2022"].astype(str),
+                "county_fips_2020": None if st == "CT" else gdf["county_fips_2022"].astype(str),
                 "county_fips_2022": gdf["county_fips_2022"].astype(str),
                 "precinct_raw": gdf["precinct_raw"].astype(str),
                 "precinct_id_canonical": gdf["precinct_id_canonical"].astype(str),
@@ -527,12 +573,20 @@ def build_medsl_2026_tabular_state(
         f"2026:{st}:{cf}:{_NON_ALNUM_RE.sub('_', pr.upper()).strip('_') or 'EMPTY'}"
         for cf, pr in zip(df["county_fips_2022"].tolist(), df["precinct_raw"].tolist(), strict=True)
     ]
+    if len(set(cids)) < len(cids):
+        c_seen: dict[str, int] = {}
+        uniq_cids: list[str] = []
+        for cid in cids:
+            cnt = c_seen.get(cid, 0) + 1
+            c_seen[cid] = cnt
+            uniq_cids.append(cid if cnt == 1 else f"{cid}_{cnt}")
+        cids = uniq_cids
     out_df = pd.DataFrame(
         {
             "cycle": 2026,
             "election_year": 2026,
             "State_Abbr": st,
-            "county_fips_2020": df["county_fips_2022"],
+            "county_fips_2020": None if st == "CT" else df["county_fips_2022"],
             "county_fips_2022": df["county_fips_2022"],
             "precinct_raw": df["precinct_raw"].astype(str),
             "precinct_id_canonical": cids,

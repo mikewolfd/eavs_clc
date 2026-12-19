@@ -25,6 +25,7 @@ import argparse
 from collections.abc import Mapping, Sequence
 import json
 from pathlib import Path
+import re
 import shutil
 from typing import Any
 
@@ -314,6 +315,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Block allocation weights satisfy sum_b w_{p,b} = 1.0 with max error <= 1e-12.",
             "For Connecticut (CT), rows use 2022 Planning Regions 09110-09190 with "
             "county_fips_2020 strictly NULL.",
+            "Alaska (AK, qa_status=GATED) reports election returns by 40 House Districts that "
+            "span multiple Census boroughs (29 precincts / 10,259 votes cross 2 boroughs); "
+            "county_fips_2022 on AK precinct rows is a single point_on_surface label only, so "
+            "borough rollups MUST disaggregate via precinct_2024_block_weights/state=AK.parquet.",
         ),
         description=(
             "Wave 7-B 50-state 2024 General Election precinct-to-2020-block expansion from "
@@ -417,6 +422,28 @@ def build_rdh_expansion_odcs_contracts() -> dict[str, dict[str, Any]]:
     return contracts
 
 
+def _assert_primary_key_unique(
+    df: pd.DataFrame,
+    pk_cols: Sequence[str],
+    *,
+    context: str,
+) -> None:
+    """Fail closed on any null or duplicate primary-key values."""
+    cols = list(pk_cols)
+    for col in cols:
+        if col not in df.columns:
+            raise ValueError(f"{context}: missing primary-key column {col!r}.")
+        if df[col].isna().any():
+            raise ValueError(f"{context}: null values in primary-key column {col!r}.")
+    dup_mask = df.duplicated(subset=cols, keep=False)
+    if dup_mask.any():
+        n_dup = int(dup_mask.sum())
+        sample = df.loc[dup_mask, cols].head(3).to_dict(orient="records")
+        raise ValueError(
+            f"{context}: {n_dup} duplicate row(s) on primary key {tuple(cols)}; sample={sample}."
+        )
+
+
 def _validate_ct_rule(df: pd.DataFrame, *, context: str) -> None:
     if df.empty or "State_Abbr" not in df.columns:
         return
@@ -493,6 +520,9 @@ def _validate_2024_expansion_invariants(df: pd.DataFrame, *, context: str) -> No
             f"{context}: block_weight_sum_max_err exceeds {STRICT_BLOCK_WEIGHT_TOL:.1e}."
         )
 
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["precinct_2024_expansion"].primary_key, context=context
+    )
     _validate_ct_rule(df, context=context)
 
 
@@ -510,6 +540,9 @@ def _validate_2024_qa_invariants(df: pd.DataFrame, *, context: str) -> None:
     ):
         if df[req_col].isna().any():
             raise ValueError(f"{context}: null values in required column {req_col!r}.")
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["precinct_2024_expansion_qa"].primary_key, context=context
+    )
 
     bad_status = sorted(set(df["qa_status"].astype(str).unique()) - VALID_QA_STATUSES)
     if bad_status:
@@ -553,17 +586,49 @@ def _validate_2026_invariants(df: pd.DataFrame, *, context: str) -> None:
             raise ValueError(f"{context}: null values in required column {req_col!r}.")
     if (df["cycle"].astype(int) != 2026).any() or (df["election_year"].astype(int) != 2026).any():
         raise ValueError(f"{context}: cycle and election_year must both equal 2026.")
+    bad_vint = sorted(set(df["geometry_vintage"].astype(str).unique()) - VALID_GEOMETRY_VINTAGES)
+    if bad_vint:
+        raise ValueError(f"{context}: invalid geometry_vintage {bad_vint}.")
+    bad_race = sorted(
+        set(df["race_taxonomy_vintage"].astype(str).unique()) - VALID_RACE_TAXONOMY_VINTAGES
+    )
+    if bad_race:
+        raise ValueError(f"{context}: invalid race_taxonomy_vintage {bad_race}.")
+    vap = pd.to_numeric(df["vap_2020_est"], errors="coerce")
+    small = vap.notna() & (vap < DAS_SMALL_AREA_VAP_THRESHOLD)
+    if small.any():
+        unflagged = small & (~df["das_small_area_risk_flag"].astype(bool))
+        if unflagged.any():
+            raise ValueError(
+                f"{context}: {int(unflagged.sum())} precinct(s) with VAP < "
+                f"{DAS_SMALL_AREA_VAP_THRESHOLD} missing das_small_area_risk_flag=True."
+            )
+    _assert_primary_key_unique(df, DATASET_SPECS["precinct_2026_rdh"].primary_key, context=context)
     _validate_ct_rule(df, context=context)
 
 
 def _validate_2026_qa_invariants(df: pd.DataFrame, *, context: str) -> None:
     if df.empty:
         return
+    for req_col in (
+        "cycle",
+        "State_Abbr",
+        "state_fips",
+        "geometry_vintage",
+        "source_name",
+        "source_license",
+        "qa_status",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
     if (df["cycle"].astype(int) != 2026).any():
         raise ValueError(f"{context}: cycle must equal 2026.")
     bad_status = sorted(set(df["qa_status"].astype(str).unique()) - VALID_QA_STATUSES)
     if bad_status:
         raise ValueError(f"{context}: invalid qa_status value(s) {bad_status}.")
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["precinct_2026_rdh_qa"].primary_key, context=context
+    )
 
 
 def _normalize_2024_expansion(df: pd.DataFrame) -> pd.DataFrame:
@@ -832,21 +897,60 @@ def _load_table(
     return combined
 
 
+GATED_CROSS_BOROUGH_STATES: frozenset[str] = frozenset({"AK"})
+
+G26_CONTEST_COL_RE: re.Pattern[str] = re.compile(
+    r"^G26(PRES|GOV|USS|ATG|SOS|TRE|AUD|LTG|AGR|INS|SUP|CON\d{0,2}|SLD[LU]\d{0,3}|[A-Z]{3})"
+    r"([DRLGIUOWFJP])([A-Z0-9_]*)$",
+    re.IGNORECASE,
+)
+
+
+def parse_g26_contest_column(column_name: str) -> tuple[str, str, str] | None:
+    """Parse an RDH/VEST 2026 General Election column name into ``(office, party, candidate)``."""
+    m = G26_CONTEST_COL_RE.match(str(column_name))
+    if not m:
+        return None
+    return (m.group(1).upper(), m.group(2).upper(), m.group(3).upper())
+
+
 def load_precinct_2024_expansion(
     path_or_dir: Path,
     *,
     state_abbr: str | None = None,
     verify_receipt: bool = True,
     verify_odcs: bool = True,
+    allow_gated: bool = True,
 ) -> pd.DataFrame:
-    """Load and verify `precinct_2024_expansion` Parquet(s) fail-closed."""
-    return _load_table(
+    """Load and verify `precinct_2024_expansion` Parquet(s) fail-closed.
+
+    When Alaska (``AK``, ``qa_status='GATED'``) is loaded, emits an explicit warning because
+    29 House-District precincts (10,259 votes) span multiple Census boroughs; pass
+    ``allow_gated=False`` to reject gated jurisdictions fail-closed.
+    """
+    df = _load_table(
         path_or_dir,
         spec_key="precinct_2024_expansion",
         state_abbr=state_abbr,
         verify_receipt=verify_receipt,
         verify_odcs=verify_odcs,
     )
+    if not df.empty:
+        present_gated = sorted(
+            set(df["State_Abbr"].astype(str).str.upper().unique()) & GATED_CROSS_BOROUGH_STATES
+        )
+        if present_gated:
+            msg = (
+                f"Loaded GATED jurisdiction(s) {present_gated} from {path_or_dir}: "
+                "AK reports returns by 40 House Districts spanning multiple Census boroughs "
+                "(29 precincts / 10,259 votes cross 2 boroughs; county_fips_2022 is a single "
+                "point_on_surface label). Disaggregate borough rollups through "
+                "precinct_2024_block_weights/state=AK.parquet."
+            )
+            if not allow_gated:
+                raise ValueError(msg)
+            logger.warning(msg)
+    return df
 
 
 def load_precinct_2024_expansion_qa(
@@ -901,13 +1005,26 @@ def validate_strict_block_weights(
     *,
     tol: float = STRICT_BLOCK_WEIGHT_TOL,
 ) -> dict[str, float | bool]:
-    """Verify exact sum_b w_{p,b} == 1.0 conservation within ``tol`` (default 1e-12)."""
+    """Verify finite ``0.0 <= w <= 1.0`` bounds and exact ``sum w == 1.0`` within ``tol``."""
     if weights_df.empty:
         return {
             "ok": True,
+            "bounds_ok": True,
             "max_block_weight_sum_err": 0.0,
             "max_precinct_weight_sum_err": 0.0,
         }
+    blk_w = pd.to_numeric(weights_df["block_to_precinct_weight"], errors="coerce")
+    prec_w = pd.to_numeric(weights_df["precinct_to_block_vap_weight"], errors="coerce")
+    blk_finite = blk_w.notna() & (~blk_w.isin([float("inf"), float("-inf")]))
+    prec_finite = prec_w.notna() & (~prec_w.isin([float("inf"), float("-inf")]))
+    bounds_ok = bool(
+        blk_finite.all()
+        and prec_finite.all()
+        and (blk_w >= -tol).all()
+        and (blk_w <= 1.0 + tol).all()
+        and (prec_w >= -tol).all()
+        and (prec_w <= 1.0 + tol).all()
+    )
     blk_sums = weights_df.groupby("block_geoid_2020")["block_to_precinct_weight"].sum()
     max_blk_err = float((blk_sums.astype(float) - 1.0).abs().max()) if len(blk_sums) else 0.0
     pos = weights_df[weights_df["precinct_vap_2020_total"].astype(float) > 0.0]
@@ -916,9 +1033,10 @@ def validate_strict_block_weights(
     else:
         prec_sums = pos.groupby("precinct_id_canonical")["precinct_to_block_vap_weight"].sum()
         max_prec_err = float((prec_sums.astype(float) - 1.0).abs().max()) if len(prec_sums) else 0.0
-    ok = (max_blk_err <= tol) and (max_prec_err <= tol)
+    ok = bounds_ok and (max_blk_err <= tol) and (max_prec_err <= tol)
     return {
         "ok": ok,
+        "bounds_ok": bounds_ok,
         "max_block_weight_sum_err": max_blk_err,
         "max_precinct_weight_sum_err": max_prec_err,
     }
@@ -1015,6 +1133,8 @@ __all__ = [
     "CONNECTOR_TIER",
     "DATASET_SPECS",
     "ENTITY_GRAIN",
+    "G26_CONTEST_COL_RE",
+    "GATED_CROSS_BOROUGH_STATES",
     "PRECINCT_2024_EXPANSION_COLUMNS",
     "PRECINCT_2024_EXPANSION_QA_COLUMNS",
     "PRECINCT_2024_EXPANSION_QA_SCHEMA",
@@ -1038,6 +1158,7 @@ __all__ = [
     "load_precinct_2026_rdh",
     "load_precinct_2026_rdh_qa",
     "load_precinct_block_weights_2020",
+    "parse_g26_contest_column",
     "run_rdh_precinct_expansion",
     "validate_strict_block_weights",
     "write_precinct_2024_expansion",

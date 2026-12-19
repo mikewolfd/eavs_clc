@@ -12,6 +12,7 @@ from typing import Any
 import pandas as pd
 
 from companions.crosswalks.das_bluedown_crosswalk import (
+    load_bluedown_blocks,
     load_bluedown_diagnostics,
     load_census_rdo_2027_bef,
     load_das_ppmf_replicate_canary,
@@ -52,11 +53,17 @@ def compile_w7b_receipt(output_dir: Path) -> Path:
     fl_counties = int(fl_row["county_count_observed"].iloc[0]) if not fl_row.empty else 0
     fl_status = str(fl_row["qa_status"].iloc[0]) if not fl_row.empty else "MISSING"
 
-    # BlueDown hierarchy parity
+    # BlueDown hierarchy parity & explicit State=118 (IN AIAN, pop=19) accounting
     st_pop = int(bd_df.loc[bd_df["geo_level"] == "state", "bluedown_pop_total"].sum())
     cnty_pop = int(bd_df.loc[bd_df["geo_level"] == "county", "bluedown_pop_total"].sum())
     tract_pop = int(bd_df.loc[bd_df["geo_level"] == "tract", "bluedown_pop_total"].sum())
     bd_blk_pq = out_dir / "bluedown_2020_blocks.parquet"
+    bd_blk_rows: int | None = None
+    bd_blk_pop: int | None = None
+    if bd_blk_pq.is_file():
+        bd_blk_df = load_bluedown_blocks(bd_blk_pq)
+        bd_blk_rows = int(len(bd_blk_df))
+        bd_blk_pop = int(bd_blk_df["bluedown_pop_total"].sum())
 
     # PPMF canary summary
     ppmf_prec = ppmf_df[ppmf_df["geo_level"] == "precinct"]
@@ -157,14 +164,28 @@ def compile_w7b_receipt(output_dir: Path) -> Path:
                 "state_pop_sum": st_pop,
                 "county_pop_sum": cnty_pop,
                 "tract_pop_sum": tract_pop,
+                "county_tract_exact_parity": bool(cnty_pop == tract_pop),
+                "state_only_aian_leaf_pop": int(st_pop - cnty_pop),
+                "state_only_aian_leaf_note": (
+                    "Indiana AIAN subtree State=118 (Pokagon Band trust land in St. Joseph County "
+                    "18141, pop=19) is a single-child State-only spine leaf in BlueDown with no "
+                    "County/Tract subdirectory; state_pop_sum - county_pop_sum == 19."
+                ),
                 "county_vs_state_parity_pct": (
                     round(cnty_pop / st_pop * 100.0, 6) if st_pop > 0 else 0.0
                 ),
                 "tract_vs_state_parity_pct": (
                     round(tract_pop / st_pop * 100.0, 6) if st_pop > 0 else 0.0
                 ),
-                "hierarchy_exact_parity": bool(st_pop == cnty_pop == tract_pop),
+                "hierarchy_exact_parity": bool(cnty_pop == tract_pop and (st_pop - cnty_pop) == 19),
                 "block_parquet_emitted": bd_blk_pq.name if bd_blk_pq.is_file() else None,
+                "block_parquet_row_count": bd_blk_rows,
+                "block_parquet_pop_sum": bd_blk_pop,
+                "block_parquet_coverage_pct": (
+                    round(bd_blk_pop / st_pop * 100.0, 2)
+                    if (bd_blk_pop is not None and st_pop > 0)
+                    else None
+                ),
                 "block_parquet_size_mb": (
                     round(bd_blk_pq.stat().st_size / (1024.0**2), 2)
                     if bd_blk_pq.is_file()

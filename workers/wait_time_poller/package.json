@@ -1,0 +1,20 @@
+{
+  "name": "eavs-wait-time-poller",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone Cloudflare Worker polling live county ArcGIS polling-place wait-time feeds with strict edge PII allowlist projection and immutable per-tick R2 storage.",
+  "scripts": {
+    "types": "wrangler types --include-runtime=false",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.13.0",
+    "@cloudflare/workers-types": "^5.20261217.1",
+    "typescript": "^5.9.3",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.176.0"
+  }
+}

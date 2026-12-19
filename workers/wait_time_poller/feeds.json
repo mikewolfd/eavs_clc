@@ -1,0 +1,300 @@
+{
+  "schema_version": "1.0.0",
+  "tier_mode_default": "free_staging_canary",
+  "max_free_tier_feeds": 10,
+  "feeds": [
+    {
+      "feed_id": "la_county_ca",
+      "jurisdiction_name": "Los Angeles County",
+      "county_fips_2022": "06037",
+      "state_abbr": "CA",
+      "layer_url": "https://services.arcgis.com/RmCCgQtiZLDCtblq/arcgis/rest/services/Join_Features_to_Election_Vote_Centers_(Current)_with_wait_time_view/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "VCID",
+        "PC_BuildingName",
+        "Name",
+        "WaitTime",
+        "People",
+        "GIS_Publication_Status",
+        "EditDate"
+      ],
+      "field_map": {
+        "site_id": ["VCID", "ObjectId"],
+        "facility_name": ["PC_BuildingName", "Name"],
+        "wait_minutes": ["WaitTime"],
+        "wait_category": ["WaitTime"],
+        "people_in_line": ["People"],
+        "site_status": ["GIS_Publication_Status"],
+        "source_edit_utc": ["EditDate"]
+      },
+      "wait_code_labels": {
+        "0": "No wait time",
+        "8": "15 minutes or less",
+        "23": "16 - 30 minutes",
+        "38": "31 - 45 minutes",
+        "53": "46 - 60 minutes",
+        "61": "More than 1 hour"
+      },
+      "status_code_labels": {
+        "1": "Active",
+        "2": "Attribute Change",
+        "3": "Removed",
+        "4": "Added"
+      },
+      "notes": "Minimal outFields projection avoids 5s outFields=* timeout across 646 Vote Centers and excludes Editor/Creator."
+    },
+    {
+      "feed_id": "broward_fl",
+      "jurisdiction_name": "Broward County",
+      "county_fips_2022": "12011",
+      "state_abbr": "FL",
+      "layer_url": "https://services.arcgis.com/JMAJrTsHNLrSsWf5/arcgis/rest/services/VotingLocations_currentwait_25135677cecf426483e4c6d93e58db0a/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "publicview",
+        "waittime",
+        "last_edited_date_1648763036697",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["publicview", "type"],
+        "source_edit_utc": ["last_edited_date_1648763036697", "last_edited_date"]
+      },
+      "notes": "Excludes pocname/pocphone/pocemail and last_edited_user* via positive allowlist."
+    },
+    {
+      "feed_id": "miami_dade_fl",
+      "jurisdiction_name": "Miami-Dade County",
+      "county_fips_2022": "12086",
+      "state_abbr": "FL",
+      "layer_url": "https://services.arcgis.com/8Pc9XBTAsYuxx9Ny/arcgis/rest/services/VotingLocations_currentwait/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "earlyvoting",
+        "waittime",
+        "EditDate_1549159435959",
+        "EditDate"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["earlyvoting", "type"],
+        "source_edit_utc": ["EditDate_1549159435959", "EditDate"]
+      },
+      "notes": "Excludes pocname/pocphone/pocemail and Editor*/Creator* via positive allowlist."
+    },
+    {
+      "feed_id": "durham_nc",
+      "jurisdiction_name": "Durham County",
+      "county_fips_2022": "37063",
+      "state_abbr": "NC",
+      "layer_url": "https://services2.arcgis.com/G5vR3cOjh6g2Ed8E/arcgis/rest/services/VotingLocations_currentwait1/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "earlyvoting",
+        "waittime",
+        "EditDate_1582734843112",
+        "EditDate"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["earlyvoting"],
+        "source_edit_utc": ["EditDate_1582734843112", "EditDate"]
+      },
+      "notes": "Esri VotingLocations_currentwait template; excludes poc* and Editor*/Creator*."
+    },
+    {
+      "feed_id": "adams_co",
+      "jurisdiction_name": "Adams County",
+      "county_fips_2022": "08001",
+      "state_abbr": "CO",
+      "layer_url": "https://services3.arcgis.com/4PNQOtAivErR7nbT/arcgis/rest/services/Voting_Locations_with_Wait_Times/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "publicview",
+        "waittime",
+        "people_in_line",
+        "last_voter",
+        "EditDate",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": ["people_in_line"],
+        "site_status": ["publicview", "last_voter", "type"],
+        "source_edit_utc": ["EditDate", "last_edited_date"]
+      },
+      "notes": "Includes people_in_line queue counts and waittime; excludes poc* and Editor/last_edited_user."
+    },
+    {
+      "feed_id": "st_charles_mo",
+      "jurisdiction_name": "St. Charles County",
+      "county_fips_2022": "29183",
+      "state_abbr": "MO",
+      "layer_url": "https://services1.arcgis.com/YuFpgTDhSxjvnQtm/arcgis/rest/services/ElectionGeography_LocationWaitTimes_892c9ac2e9d74748b3dd7b83efb79489/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "publicview",
+        "waittime",
+        "editdate_1760640285667",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["publicview", "type"],
+        "source_edit_utc": ["editdate_1760640285667", "last_edited_date"]
+      },
+      "notes": "Esri ElectionGeography_LocationWaitTimes template; excludes poc* and editor*/last_edited_user."
+    },
+    {
+      "feed_id": "charleston_sc",
+      "jurisdiction_name": "Charleston County",
+      "county_fips_2022": "45019",
+      "state_abbr": "SC",
+      "layer_url": "https://services.arcgis.com/jR9eNCjAkxwH2nLe/arcgis/rest/services/ElectionGeography_LocationWaitTimes_12cfa70889b74d6899add3972336f9c2/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "publicview",
+        "waittime",
+        "editdate_1760640285667",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["publicview", "type"],
+        "source_edit_utc": ["editdate_1760640285667", "last_edited_date"]
+      },
+      "notes": "Esri ElectionGeography_LocationWaitTimes template; excludes poc* and editor*/last_edited_user."
+    },
+    {
+      "feed_id": "spotsylvania_va",
+      "jurisdiction_name": "Spotsylvania County",
+      "county_fips_2022": "51177",
+      "state_abbr": "VA",
+      "layer_url": "https://services1.arcgis.com/Fs0uoy8dWAYsVfXh/arcgis/rest/services/Polling_Wait_Times_3_VL/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectID",
+        "POLLINGID",
+        "NAME",
+        "WaitTime",
+        "EditDate",
+        "LASTUPDATE"
+      ],
+      "field_map": {
+        "site_id": ["POLLINGID", "ObjectID"],
+        "facility_name": ["NAME"],
+        "wait_minutes": ["WaitTime"],
+        "wait_category": ["WaitTime"],
+        "people_in_line": [],
+        "site_status": [],
+        "source_edit_utc": ["EditDate", "LASTUPDATE"]
+      },
+      "notes": "Excludes CONTACT, PHONE, EMAIL, LASTEDITOR, Creator, Editor via positive allowlist."
+    },
+    {
+      "feed_id": "franklin_ia",
+      "jurisdiction_name": "Franklin County",
+      "county_fips_2022": "19069",
+      "state_abbr": "IA",
+      "layer_url": "https://services7.arcgis.com/vkK9gWXr5NOvX1LA/arcgis/rest/services/ElectionGeography_LocationWaitTimes_beeb51f3b8bf456ead6bfbcfe68da3ca/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "facilityid",
+        "name",
+        "type",
+        "publicview",
+        "waittime",
+        "editdate_1760640285667",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["facilityid", "ObjectId"],
+        "facility_name": ["name"],
+        "wait_minutes": ["waittime"],
+        "wait_category": ["waittime"],
+        "people_in_line": [],
+        "site_status": ["publicview", "type"],
+        "source_edit_utc": ["editdate_1760640285667", "last_edited_date"]
+      },
+      "notes": "Esri ElectionGeography_LocationWaitTimes template; excludes poc* and editor*/last_edited_user."
+    },
+    {
+      "feed_id": "burlington_nj_vms",
+      "jurisdiction_name": "Burlington County (VMS WaitStatus)",
+      "county_fips_2022": "34005",
+      "state_abbr": "NJ",
+      "layer_url": "https://services1.arcgis.com/X3dmaNvzWUnemDAc/arcgis/rest/services/VMS_pollingPlaces_waitStatus_vw/FeatureServer/0",
+      "where": "1=1",
+      "out_fields": [
+        "ObjectId",
+        "FacilityID",
+        "NAME_",
+        "Type_VF",
+        "GEN_ELECT",
+        "wait_staus",
+        "wait_watch",
+        "last_edited_date"
+      ],
+      "field_map": {
+        "site_id": ["FacilityID", "ObjectId"],
+        "facility_name": ["NAME_"],
+        "wait_minutes": ["wait_staus"],
+        "wait_category": ["wait_staus"],
+        "people_in_line": [],
+        "site_status": ["wait_watch", "GEN_ELECT", "Type_VF"],
+        "source_edit_utc": ["last_edited_date"]
+      },
+      "notes": "Maps literal upstream field typo wait_staus and excludes POCname/POCphone/POCEmail/last_edited_user."
+    }
+  ]
+}

@@ -3121,6 +3121,14 @@ def _collect_svra_race_anchors(tracker: _SourceTracker) -> pd.DataFrame:
     """Aggregate self-reported race anchors (AL/FL/LA/NC/SC/WA) to ``(Year, county_fips_2022)``."""
     frames: list[pd.DataFrame] = []
 
+    def _norm_snap_token(val: object) -> str:
+        if val is None or pd.isna(val):
+            return ""
+        text = str(val).strip()
+        if text.endswith(".0") and text[:-2].isdigit():
+            text = text[:-2]
+        return re.sub(r"\d+", lambda m: m.group(0).zfill(10), text)
+
     def _keep_latest_snapshot(
         df: pd.DataFrame,
         snapshot_cols: Sequence[str],
@@ -3131,9 +3139,18 @@ def _collect_svra_race_anchors(tracker: _SourceTracker) -> pd.DataFrame:
         work = df.copy()
         work["_yr"] = _safe_year_col(work)
         work["_co"] = _safe_county_col(work)
-        snap = work[present[0]].astype("string").fillna("")
+        snap = pd.Series(
+            [_norm_snap_token(v) for v in work[present[0]].tolist()],
+            index=work.index,
+            dtype="string",
+        )
         for c in present[1:]:
-            snap = snap + "|" + work[c].astype("string").fillna("")
+            part = pd.Series(
+                [_norm_snap_token(v) for v in work[c].tolist()],
+                index=work.index,
+                dtype="string",
+            )
+            snap = snap + "|" + part
         work["_snap"] = snap
         max_snap = work.groupby(["_yr", "_co"])["_snap"].transform("max")
         return work.loc[work["_snap"] == max_snap].drop(

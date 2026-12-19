@@ -2941,3 +2941,64 @@ def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: 
     assert str(ak00["aggregation_mode"]) == "statewide_at_large"
     assert float(ak00["cd_metric_point_safe"]) == pytest.approx(1_000.0 / 50_000.0)
     assert float(ak00["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.03)
+
+
+def test_mart_7_latest_snapshot_prefers_month_12_over_month_9(tmp_path: Path) -> None:
+    """Numeric snapshot tokens (e.g. report_month=12 vs 9) sort chronologically, not lexically."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    al_dir = data_dir / "external" / "companions" / "state_admin" / "race_al"
+    al_dir.mkdir(parents=True, exist_ok=True)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Month 9 (September) - would falsely beat "12" under plain lexical string sort!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "report_month": 9,
+                    "registration_status": "total",
+                    "race_group": "white",
+                    "voter_count": 100,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "report_month": 9,
+                    "registration_status": "total",
+                    "race_group": "black",
+                    "voter_count": 100,
+                },
+                # Month 12 (December) - true latest snapshot: 80% white / 20% black
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "report_month": 12,
+                    "registration_status": "total",
+                    "race_group": "white",
+                    "voter_count": 800,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "report_month": 12,
+                    "registration_status": "total",
+                    "race_group": "black",
+                    "voter_count": 200,
+                },
+            ]
+        ),
+        al_dir / "al_vr_race_monthly.parquet",
+        source_urls=["https://example.test/al_vr"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m7.loc[(2024, "01001"), "svra_white_share"]) == pytest.approx(0.8)
+    assert float(m7.loc[(2024, "01001"), "svra_black_share"]) == pytest.approx(0.2)

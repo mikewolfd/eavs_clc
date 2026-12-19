@@ -283,6 +283,11 @@ def _stream_dataverse_file(
         with client.stream("GET", url, timeout=timeout) as resp:
             _assert_not_xhtml_or_html_response(resp, context=url)
             resp.raise_for_status()
+            if resp.status_code != 200:
+                raise ValueError(
+                    f"Expected HTTP 200 for full Dataverse {expected} download from {url}, "
+                    f"got HTTP {resp.status_code}."
+                )
             with tempfile.NamedTemporaryFile(
                 dir=target.parent,
                 prefix=f".{target.name}.",

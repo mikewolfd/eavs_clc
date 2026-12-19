@@ -856,6 +856,11 @@ def parse_lde_constituency_csv(csv_path: Path) -> pd.DataFrame:
     return out.loc[:, lead + rest].reset_index(drop=True)
 
 
+def _is_nonempty_cached(path: Path) -> bool:
+    """Return True when `path` is an existing non-empty cached file (no HTTP fetch needed)."""
+    return path.is_file() and path.stat().st_size > 0
+
+
 def build_lde(
     data_dir: Path | None = None,
     *,
@@ -874,20 +879,24 @@ def build_lde(
     paths = paths_for(data_dir, tier=TIER, subdir=SUBDIR)
     eff_transport = blocked_network_transport() if offline else transport
 
+    cand_dest = paths.raw_dir / "ledb_candidatelevel.csv"
+    cand_cached = _is_nonempty_cached(cand_dest)
     cand_raw, cand_sha = fetch_with_content_guard(
         candidate_url,
-        paths.raw_dir / "ledb_candidatelevel.csv",
+        cand_dest,
         tier=TIER,
         expected_kind="csv",
         transport=eff_transport,
         offline=offline,
         label="LDE ledb_candidatelevel.csv",
     )
-    if not offline and pace_seconds > 0:
+    places_dest = paths.raw_dir / "places_geocoded.csv"
+    places_cached = _is_nonempty_cached(places_dest)
+    if not offline and pace_seconds > 0 and not cand_cached and not places_cached:
         sleep_fn(pace_seconds)
     places_raw, places_sha = fetch_with_content_guard(
         places_url,
-        paths.raw_dir / "places_geocoded.csv",
+        places_dest,
         tier=TIER,
         expected_kind="csv",
         transport=eff_transport,
@@ -974,12 +983,13 @@ def build_lde(
                 sleep_fn=sleep_fn,
                 transport=eff_transport,
             )
-            for idx, entry in enumerate(entries):
-                if (idx > 0 or pace_seconds > 0) and pace_seconds > 0:
+            for entry in entries:
+                c_dest = const_raw_dir / entry.name
+                if pace_seconds > 0 and not _is_nonempty_cached(c_dest):
                     sleep_fn(pace_seconds)
                 c_path, c_sha = fetch_with_content_guard(
                     entry.download_url,
-                    const_raw_dir / entry.name,
+                    c_dest,
                     tier=TIER,
                     expected_kind="csv",
                     transport=eff_transport,

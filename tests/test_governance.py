@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 
@@ -48,10 +49,16 @@ from companions.governance.lde import (
 )
 from companions.governance.voteview import VOTEVIEW_MEMBERS_URL, build_voteview
 
-REAL_BPC_HARVEST_DIR = Path(
-    "/Users/mikewolfd/.gemini/antigravity/brain/37ea9f70-3944-42c3-b6a6-3feefdd6c252"
-    "/scratch/browser_harvest/bpc"
-)
+
+def _resolve_bpc_harvest_dir() -> Path | None:
+    """Resolve optional local BPC harvest directory exclusively from `EAVS_HARVEST_DIR`."""
+    raw = os.environ.get("EAVS_HARVEST_DIR", "").strip()
+    if not raw:
+        return None
+    base = Path(raw)
+    bpc_dir = base / "bpc" if (base / "bpc").is_dir() else base
+    return bpc_dir if bpc_dir.is_dir() else None
+
 
 _VERIFY_EMAIL_RE = re.compile(r"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b")
 _VERIFY_PHONE_RE = re.compile(
@@ -256,7 +263,25 @@ def test_ferrer_rejects_xhtml_throttle_pages(tmp_path: Path) -> None:
             transport=httpx.MockTransport(_sneaky_xhtml),
         )
 
-    # Case 4: Offline mode with missing cache fails closed
+    # Case 4: Partial HTTP 206 response on full Dataverse download is rejected fail-closed
+    def _partial_206(request: httpx.Request) -> httpx.Response:
+        if "datasets/:persistentId" in str(request.url):
+            return httpx.Response(200, json=meta, headers={"content-type": "application/json"})
+        return httpx.Response(
+            206,
+            text="policy_year\tstate\n2008.0\tAL\n",
+            headers={"content-type": "text/tab-separated-values"},
+        )
+
+    with pytest.raises(ValueError, match="Expected HTTP 200"):
+        download_ferrer_tabs(
+            tmp_path / "case4",
+            pace_seconds=0.0,
+            transport=httpx.MockTransport(_partial_206),
+        )
+    assert not (tmp_path / "case4" / "county_demographics.tab").exists()
+
+    # Case 5: Offline mode with missing cache fails closed
     with pytest.raises(FileNotFoundError, match="Offline mode"):
         build_ferrer(tmp_path / "empty_offline", offline=True)
 
@@ -480,6 +505,17 @@ def test_lde_build_fips_candidate_names_rollup_and_osf_pagination(tmp_path: Path
     assert city_const["place_or_district_fips"].tolist() == ["0103076"]
     assert pd.isna(city_const["county_fips_2022"].iloc[0])
 
+    # Cached re-run skips pacing sleeps when no HTTP fetch occurs for cached core files
+    cached_sleeps: list[float] = []
+    build_lde(
+        tmp_path,
+        include_constituency=False,
+        pace_seconds=LDE_DEFAULT_PACE,
+        sleep_fn=cached_sleeps.append,
+        transport=httpx.MockTransport(_handler),
+    )
+    assert cached_sleeps == []
+
     # Offline rebuild from cache succeeds without network
     off_res = build_lde(tmp_path, include_constituency=True, offline=True)
     assert off_res.row_counts == res.row_counts
@@ -608,12 +644,15 @@ def test_bpc_pii_scrubbing_and_blocked_file_filter(tmp_path: Path) -> None:
         verify_parquet_receipt(pq_path)
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not REAL_BPC_HARVEST_DIR.is_dir(),
-    reason="Real BPC browser_harvest directory not present on host.",
+    _resolve_bpc_harvest_dir() is None,
+    reason="EAVS_HARVEST_DIR not set or BPC harvest directory unavailable.",
 )
 def test_bpc_real_harvest_drops_stale_files_and_scrubs_all_pii(tmp_path: Path) -> None:
-    res = build_bpc(tmp_path, local_harvest_dir=REAL_BPC_HARVEST_DIR)
+    harvest_dir = _resolve_bpc_harvest_dir()
+    assert harvest_dir is not None
+    res = build_bpc(tmp_path, local_harvest_dir=harvest_dir)
 
     # Stale V1 EAVS and unjoinable equipment_ages MUST be dropped!
     assert (

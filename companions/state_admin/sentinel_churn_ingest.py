@@ -8,19 +8,22 @@ Consumes zero-PII, receipt-backed Tier C sentinel voter-churn Parquets produced 
 Datasets governed by this module:
 1. ``sentinel_voter_churn_k11`` (``sentinel_voter_churn_k11.parquet``):
    - County-level longitudinal voter-roll transition aggregates across legal-cleared Tier 1
-     ``$0`` sentinel jurisdictions (e.g., NC 100/100 counties 2024->2026; Washoe NV 32031
+     ``$0`` sentinel jurisdictions (NC 100/100 counties 2024->2026; Washoe NV 32031
      2026 Primary->General mail panel).
    - Enforces exact ``k >= 11`` primary + complementary + cross-table + joint hidden-transition
-     slack suppression (blocking Attack A & Attack B cross-table differencing), Utah ``MN2``
-     protected-voter exclusion, ``KILL_birdie_race_disparity_publishing_self_reported_only``
-     (self-reported race only), and explicit per-row ``data_license`` separation.
+     slack suppression (blocking Attack A & Attack B cross-table differencing), Step 4b
+     external-total sum-reconstruction protection when ``county_t0_total`` is ``NULL``,
+     Utah ``MN2`` protected-voter exclusion,
+     ``KILL_birdie_race_disparity_publishing_self_reported_only`` (self-reported race only),
+     and explicit per-row ``data_license`` separation.
 2. ``sentinel_churn_anomaly_scores`` (``sentinel_churn_anomaly_scores.parquet``):
    - County x cycle empirical-Bayes hierarchical partial-pooling churn estimates
      (Cao, Kim & Alvarez 2022) and NMF / sparse-additive edit-spike residuals
      (Royston et al. 2021) across sentinel roll panels and all 3,144 U.S. counties
      (EAVS multi-cycle ``A12a-A12h`` joined to IRS SOI migration + CDC mortality
-     ``expected_natural_churn_rate``), explicitly separating NVRA Section 8(d) inactive
-     purge cliffs from routine inter-county moves and flagging Utah ``MN2`` caveats.
+     ``expected_natural_churn_rate`` compounded consistently over ``window_days``),
+     explicitly separating NVRA Section 8(d) inactive purge cliffs from routine inter-county
+     moves, enforcing Mart 3 ``> 1.0`` data-quality masks, and flagging Utah ``MN2`` caveats.
 """
 
 from __future__ import annotations
@@ -58,7 +61,6 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
-from companions.state_admin._helpers import build_state_admin_spec
 from eavs.io import apply_arrow_schema
 
 CONNECTOR_NAME: str = "state_admin_sentinel_churn"
@@ -147,6 +149,7 @@ SENTINEL_CHURN_ANOMALY_SCORES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("Year", pa.int64()),
     ("data_source_tier", pa.string()),
     ("eric_status", pa.string()),
+    ("window_days", pa.float64()),
     ("observed_removal_rate", pa.float64()),
     ("expected_demographic_churn_rate", pa.float64()),
     ("excess_churn_zscore", pa.float64()),
@@ -165,7 +168,14 @@ TABLE_SCHEMAS: dict[str, tuple[tuple[str, pa.DataType], ...]] = {
 _SENTINEL_CHURN_CAVEATS: tuple[str, ...] = (
     "Tier C zero-PII county sentinel churn aggregates enforcing min_unsuppressed_cell >= 11 with "
     "exact primary, complementary, cross-table, and joint hidden-transition slack suppression "
-    "(Attack A and Attack B proof; zero kept distinct from suppressed NULL + is_suppressed=True).",
+    "(Attack A and Attack B proof; zero kept distinct from suppressed NULL + is_suppressed=True; "
+    "no primary-vs-complementary suppression_role metadata leaked).",
+    "Step 4b external-total protection: public NC S3 t0 records already flagged "
+    "confidential_ind='Y' or '#'-masked are excluded before defining the public t0_panel cohort; "
+    "for any county with a non-public or newly-flagged protected cohort in 1 <= n_prot < 11 (or "
+    "any county where county_t0_total is NULL), >= 2 overall t0_panel transitions with joint "
+    "slack >= 11 are suppressed and propagated to all 2D dimensions so county_t0_total cannot "
+    "be reconstructed by summing transitions.",
     "Utah MN2 privacy-tier guardrail excludes voters_removed_at_risk, voters_removed_private, "
     "voters_removed_withheld, and all address-confidentiality/protected voter records; never map "
     "Utah privacy tiers onto NVRA Section 8 removal causes.",
@@ -178,30 +188,42 @@ _SENTINEL_CHURN_CAVEATS: tuple[str, ...] = (
 
 _ANOMALY_SCORES_CAVEATS: tuple[str, ...] = (
     "Combines Cao, Kim & Alvarez (2022) empirical-Bayes Beta-Binomial hierarchical partial pooling "
-    "with Royston et al. (2021) NMF / sparse-additive edit-spike residuals across Tier 1 sentinel "
-    "roll panels (2026) and all 3,144 U.S. counties (EAVS A12a-A12h 2018-2024 joined to IRS SOI "
-    "migration + CDC mortality expected_natural_churn_rate).",
+    "with Royston et al. (2021) IRLS-Huber NMF / sparse-additive edit-spike residuals across Tier "
+    "1 sentinel roll panels (2026) and all 3,144 U.S. counties (EAVS A12a-A12h 2018-2024).",
+    "Annual IRS SOI out-migration + CDC 18+ mortality expected_natural_churn_rate is compounded "
+    "consistently to each observation's exact window_days via 1 - (1 - r_ann)^(window_days/365.25) "
+    "(730.5 days for 2-year EAVS cycles, 769.0 days for NC 2024-11-05 to 2026-12-14, 148.0 days "
+    "for Washoe NV 2026 Primary to General). Because NVRA Section 8(d) imposes a 2-federal-cycle "
+    "waiting period before inactive non-movers are removed, routine 2-year observed removals "
+    "typically sit below gross 2-year demographic churn.",
     "Explicitly separates NVRA Section 8(d) post-federal-general inactive purge cliffs (EAVS A12e "
-    "and sentinel inactive-cohort removals) from routine inter-county moves (A12b) and mortality "
-    "(A12c); Alaska reports EAVS statewide (0200000000) so borough observed_removal_rate is NULL, "
-    "and North Dakota has no voter registration (EAVS -88).",
+    "via continuous smooth state adjustment; NC inactive-cohort removals) from routine moves "
+    "(A12b) and mortality (A12c). Respects Mart 3 > 1.0 quality masks (corrupt remov_tot > "
+    "regist_tot rows emit NULL rates/scores and is_churn_anomaly_flag=False). Uses "
+    "exit_operational_date (falling back to exit_effective_date) for time-accurate ERIC status "
+    "(e.g., LA 2022 ex_eric). Emits NULL nmf_reconstruction_residual whenever n_counties < 3 "
+    "(e.g., Washoe NV) and excludes Washoe ballot reissues/cancellations from roll attrition.",
+    "Alaska reports EAVS statewide (0200000000) so all 30 AK boroughs retain NULL "
+    "observed_removal_rate with AK statewide-anchored EB prior; North Dakota (53 counties, EAVS "
+    "-88) has no voter registration so rates remain NULL.",
     "Utah MN2 privacy-tier caveat: Utah monthly NVRA removal categories (voters_removed_at_risk, "
     "voters_removed_private, voters_removed_withheld) encode voter privacy tiers rather than NVRA "
     "Section 8 causes and are strictly excluded from EAVS A12 and sentinel removal rates.",
 )
 
-# Note: intentionally leave `concept_tags={}` on `sentinel_voter_churn_k11` so ODCS contract
-# generation verifies our Wave 1 `odcs.py` `.endswith("_sentinels")` fix automatically tags
+# Intentionally leave `concept_tags={}` on `sentinel_voter_churn_k11` so ODCS contract generation
+# verifies our Wave 1 `odcs.py` `.endswith("_sentinels")` fix automatically tags
 # `voter_churn_rate` -> `voter-churn-rate` and `race_taxonomy_vintage` -> `race-taxonomy-vintage`
 # (alongside `county_fips_2022` and `State_Abbr`) without misclassifying the table as an internal
-# EAC sentinel-code matrix!
+# EAC sentinel-code matrix. Both specs explicitly declare `visibility="public"`.
 DATASET_SPECS: dict[str, DatasetSpec] = {
-    "sentinel_voter_churn_k11": build_state_admin_spec(
+    "sentinel_voter_churn_k11": DatasetSpec(
         dataset_id="sentinel_voter_churn_k11",
         table_name="sentinel_voter_churn_k11",
         tier=CONNECTOR_TIER,
         origin="third_party",
         entity_grain=ENTITY_GRAIN,
+        visibility="public",
         primary_key=(
             "State_Abbr",
             "county_fips_2022",
@@ -213,20 +235,23 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "status_transition",
         ),
         relationships=(_COUNTY_DIM_REL,),
+        concept_tags={},
         caveats=_SENTINEL_CHURN_CAVEATS,
         description=(
             "Legal-cleared Tier 1 ($0) county longitudinal voter-roll transition aggregates "
-            "with exact joint k >= 11 disclosure control (zero PII)."
+            "with exact joint k >= 11 disclosure control and Step 4b protection (zero PII)."
         ),
     ),
-    "sentinel_churn_anomaly_scores": build_state_admin_spec(
+    "sentinel_churn_anomaly_scores": DatasetSpec(
         dataset_id="sentinel_churn_anomaly_scores",
         table_name="sentinel_churn_anomaly_scores",
         tier=CONNECTOR_TIER,
         origin="rule",
         entity_grain=ENTITY_GRAIN,
+        visibility="public",
         primary_key=("county_fips_2022", "Year", "data_source_tier"),
         relationships=(_COUNTY_DIM_REL,),
+        concept_tags={},
         caveats=_ANOMALY_SCORES_CAVEATS,
         description=(
             "Empirical-Bayes hierarchical partial-pooling churn rates and NMF edit-spike anomaly "
@@ -281,10 +306,10 @@ def assert_sentinel_k11_clean(
     min_cell_k: int = MIN_UNSUPPRESSED_CELL_K,
     table_name: str = "sentinel_voter_churn_k11",
 ) -> int | None:
-    """Fail closed if `sentinel_voter_churn_k11` violates k >= 11, Attack A/B, MN2, or BIRDiE kill.
+    """Fail closed on k >= 11, Attack A/B, Step 4b masked-total, MN2, or BIRDiE violations.
 
-    Returns the minimum unsuppressed positive `voter_count` observed (or `None` if all
-    unsuppressed cells are `0`).
+    Returns the minimum unsuppressed positive ``voter_count`` observed (or ``None`` if all
+    unsuppressed cells are ``0``).
     """
     if min_cell_k < MIN_UNSUPPRESSED_CELL_K:
         raise ValueError(
@@ -409,7 +434,7 @@ def assert_sentinel_k11_clean(
             )
         county_total_map[ckey] = next(iter(vals)) if vals else None
 
-    # 5. Partition overall (Table 1) vs. 2D stratification dims for Attack A & B checks.
+    # 5. Partition overall (Table 1) vs. 2D stratification dims for Attack A, B & Step 4b checks.
     overall_df = df.loc[df["stratification_dim"] == "overall"]
     if overall_df.empty:
         raise ValueError(f"{table_name}: missing stratification_dim == 'overall' marginal rows.")
@@ -429,25 +454,37 @@ def assert_sentinel_k11_clean(
             None if pd.isna(row.voter_count) else int(row.voter_count),
         )
 
-    # 5a. Overall complementary suppression check within (county-snapshot, t0_panel).
+    # 5a. Overall complementary suppression AND Step 4b masked-total protection check.
     overall_t0 = overall_df.loc[overall_df["cohort_group"] == "t0_panel"]
     for ckey, grp in overall_t0.groupby(county_key_cols, sort=False):
         pub_tot = county_total_map.get(ckey)
         supp_b = grp["is_suppressed"].astype(bool)
         n_supp = int(supp_b.sum())
-        if pub_tot is not None and n_supp == 1:
-            raise ValueError(
-                f"{table_name}: single-cell marginal subtraction leak on overall {ckey}."
-            )
-        if pub_tot is not None and n_supp >= 2:
-            pub_sum = int(grp.loc[~supp_b, "voter_count"].sum())
-            residual = pub_tot - pub_sum
-            if (residual - (n_supp - 1)) < min_cell_k:
+        if pub_tot is None:
+            # Step 4b invariant: when county_t0_total is masked (NULL), prevent exact sum
+            # reconstruction by requiring EITHER 0 unsuppressed positive transitions (tiny county
+            # where every positive cell is suppressed) OR >= 2 suppressed overall t0_panel rows.
+            unsupp_pos = int(((~supp_b) & (grp["voter_count"] > 0)).sum())
+            if unsupp_pos > 0 and n_supp < 2:
                 raise ValueError(
-                    f"{table_name}: tight overall marginal bound leak on {ckey}: "
-                    f"residual={residual}, suppressed={n_supp}, upper_bound="
-                    f"{residual - (n_supp - 1)} < {min_cell_k}."
+                    f"{table_name}: Step 4b masked-total sum-reconstruction leak on {ckey}: "
+                    f"county_t0_total is NULL with {unsupp_pos} unsuppressed positive row(s) "
+                    f"and only {n_supp} suppressed transition(s) (expected >= 2)."
                 )
+        else:
+            if n_supp == 1:
+                raise ValueError(
+                    f"{table_name}: single-cell marginal subtraction leak on overall {ckey}."
+                )
+            if n_supp >= 2:
+                pub_sum = int(grp.loc[~supp_b, "voter_count"].sum())
+                residual = pub_tot - pub_sum
+                if (residual - (n_supp - 1)) < min_cell_k:
+                    raise ValueError(
+                        f"{table_name}: tight overall marginal bound leak on {ckey}: "
+                        f"residual={residual}, suppressed={n_supp}, upper_bound="
+                        f"{residual - (n_supp - 1)} < {min_cell_k}."
+                    )
 
     # 5b. Cross-table 2D slice checks & max suppressed row lower-bound LB(tk) across all 2D dims.
     dim_df = df.loc[df["stratification_dim"] != "overall"]
@@ -519,7 +556,7 @@ def assert_anomaly_scores_clean(
     *,
     table_name: str = "sentinel_churn_anomaly_scores",
 ) -> None:
-    """Fail closed if `sentinel_churn_anomaly_scores` violates schema, MN2, or EB CI invariants."""
+    """Fail closed if `sentinel_churn_anomaly_scores` violates schema, MN2, rate, or EB bounds."""
     if df.empty:
         raise ValueError(f"Empty anomaly scores table is invalid: {table_name}")
 
@@ -547,6 +584,12 @@ def assert_anomaly_scores_clean(
     if bad_eric or df["eric_status"].isna().any():
         raise ValueError(f"{table_name}: invalid eric_status values {bad_eric!r}.")
 
+    if df["window_days"].isna().any():
+        raise ValueError(f"{table_name}: window_days must not contain nulls.")
+    win_vals = df["window_days"].astype(float)
+    if (~np.isfinite(win_vals)).any() or (win_vals <= 0.0).any():
+        raise ValueError(f"{table_name}: window_days must be strictly positive and finite.")
+
     if df["is_churn_anomaly_flag"].isna().any():
         raise ValueError(f"{table_name}: is_churn_anomaly_flag must not contain nulls.")
 
@@ -556,16 +599,23 @@ def assert_anomaly_scores_clean(
         skip_cols=frozenset({"State_Abbr", "county_fips_2022"}),
     )
 
-    for col in (
-        "observed_removal_rate",
-        "expected_demographic_churn_rate",
-        "nmf_reconstruction_residual",
-    ):
+    # Rate columns must lie in [0.0, 1.0] (respects Mart 3 > 1.0 quality mask!).
+    for col in ("observed_removal_rate", "expected_demographic_churn_rate"):
         vals = df[col].dropna().astype(float)
-        if not vals.empty and (vals < 0.0).any():
-            raise ValueError(f"{table_name}.{col}: negative rate/residual detected.")
         if not vals.empty and (~np.isfinite(vals)).any():
             raise ValueError(f"{table_name}.{col}: non-finite float detected.")
+        if not vals.empty and (vals < 0.0).any():
+            raise ValueError(f"{table_name}.{col}: negative rate/residual detected.")
+        if not vals.empty and (vals > 1.0).any():
+            raise ValueError(
+                f"{table_name}.{col}: rate > 1.0 detected (violates Mart 3 quality mask)."
+            )
+
+    nmf_vals = df["nmf_reconstruction_residual"].dropna().astype(float)
+    if not nmf_vals.empty and (~np.isfinite(nmf_vals)).any():
+        raise ValueError(f"{table_name}.nmf_reconstruction_residual: non-finite float detected.")
+    if not nmf_vals.empty and (nmf_vals < 0.0).any():
+        raise ValueError(f"{table_name}.nmf_reconstruction_residual: negative rate/residual.")
 
     eb_valid = (
         df["eb_posterior_churn_rate"].notna()
@@ -599,6 +649,14 @@ def _verify_optional_odcs(parquet_path: Path, *, table_name: str) -> None:
             assert_odcs_arrow_parity(parquet_path, footer_contract, table_name=table_name)
 
 
+def _assert_no_extra_voter_keys(df: pd.DataFrame, *, context: str) -> None:
+    extra_pii = [c for c in df.columns if str(c).strip().lower() in _EXTRA_VOTER_KEY_COLS]
+    if extra_pii:
+        raise ValueError(
+            f"Entity-grain PII guard blocked {context}: forbidden voter-key column(s) {extra_pii}."
+        )
+
+
 def read_sentinel_voter_churn_k11(
     parquet_path: Path,
     *,
@@ -614,11 +672,7 @@ def read_sentinel_voter_churn_k11(
 
     raw_df = pd.read_parquet(target, engine="pyarrow")
     assert_entity_grain_pii_clean(raw_df, entity_grain=ENTITY_GRAIN, context=str(target))
-    extra_pii = [c for c in raw_df.columns if str(c).strip().lower() in _EXTRA_VOTER_KEY_COLS]
-    if extra_pii:
-        raise ValueError(
-            f"Entity-grain PII guard blocked {target}: forbidden voter-key column(s) {extra_pii}."
-        )
+    _assert_no_extra_voter_keys(raw_df, context=str(target))
 
     allowed_cols = [name for name, _ in SENTINEL_VOTER_CHURN_K11_SCHEMA]
     projected = project_allowlist_columns(raw_df, allowed_cols, strict=True)
@@ -646,11 +700,7 @@ def read_sentinel_churn_anomaly_scores(
 
     raw_df = pd.read_parquet(target, engine="pyarrow")
     assert_entity_grain_pii_clean(raw_df, entity_grain=ENTITY_GRAIN, context=str(target))
-    extra_pii = [c for c in raw_df.columns if str(c).strip().lower() in _EXTRA_VOTER_KEY_COLS]
-    if extra_pii:
-        raise ValueError(
-            f"Entity-grain PII guard blocked {target}: forbidden voter-key column(s) {extra_pii}."
-        )
+    _assert_no_extra_voter_keys(raw_df, context=str(target))
 
     allowed_cols = [name for name, _ in SENTINEL_CHURN_ANOMALY_SCORES_SCHEMA]
     projected = project_allowlist_columns(raw_df, allowed_cols, strict=True)
@@ -718,6 +768,7 @@ def ingest_sentinel_churn(
                 "k_anonymity_threshold": int(min_cell_k),
                 "min_unsuppressed_nonzero_cell": min_cell,
                 "protected_voter_filter_verified": True,
+                "step4b_external_total_protection_verified": True,
                 "self_reported_race_only": True,
             },
         ),
@@ -732,6 +783,8 @@ def ingest_sentinel_churn(
                 ),
                 "utah_mn2_caveat_enforced": True,
                 "nvra_8d_separated": True,
+                "compound_window_scaling_verified": True,
+                "mart3_gt1_quality_mask_verified": True,
             },
         ),
     ]

@@ -3,7 +3,8 @@
 
 Enforces ``state_voter_file_legal_matrix.yaml`` strictly ($0 spend only, zero WAF bypasses,
 zero raw PII retention, Utah MN2 protected-voter exclusion, W1-D6 BIRDiE self-reported-race
-only kill gate, and exact Attack A/B-proof joint hidden-transition k >= 11 suppression):
+only kill gate, exact Attack A/B-proof joint hidden-transition k >= 11 suppression, and Step 4b
+external-total sum-reconstruction protection):
 
 1. **North Carolina (100/100 counties, $0 direct S3, self-reported race, never-ERIC):**
    - Stream-downloads official ``VR_Snapshot_20241105.zip`` (t0 = 2024-11-05) into an ephemeral
@@ -18,7 +19,7 @@ only kill gate, and exact Attack A/B-proof joint hidden-transition k >= 11 suppr
    - Computes 2026 Primary (2026-06-18) -> 2026 General (2026-11-13) longitudinal mail-voter
      retention/attrition transitions from ``private_voter_panel/nv_washoe_mail_panel.parquet``
      (345,995 unique voters) with ``overall`` and ``party_bucket`` breakdowns (strictly NO
-     modeled/BIRDiE race).
+     modeled/BIRDiE race; ballot-level reissues separated from pure cancellations and roll drops).
 3. **Ohio (upstream CivicTechDC/voter-snapshots opt-in HF_TOKEN) + FL / DC / AR probes:**
    - Checks cleanly whether opt-in ``HF_TOKEN`` is set in environment or
      ``scratch/browser_harvest/.env`` (logging ``SKIP_OPT_IN_HF_TOKEN_UNSET`` honestly if absent;
@@ -28,8 +29,11 @@ only kill gate, and exact Attack A/B-proof joint hidden-transition k >= 11 suppr
    - Explicitly records ``CO`` ($50 fee-gated), ``OK`` / ``DE`` (``DROP_LEGAL_RESTRICTED``), and
      ``UT`` (MN2 privacy-tier guardrail) compliance in the manifest.
 
-Emits receipt-backed, ODCS v3.2.0-verified ``sentinel_voter_churn_k11.parquet`` and
-``w2_d6_sentinel_manifest.json`` under the output directory.
+Zero-differencing manifest guarantee:
+``w2_d6_sentinel_manifest.json`` NEVER emits pre-suppression statewide transition totals, exact
+pre-suppression voter counts, or exact excluded-protected counts that could be subtracted against
+published counties to recover suppressed cells; it emits strictly ``published_unsuppressed_sums``
+derived from the already-suppressed Parquet.
 """
 
 from __future__ import annotations
@@ -94,10 +98,6 @@ WASHOE_T1_DATE: str = "2026-11-13"
 DEFAULT_LEGAL_MATRIX_PATH: Path = Path(__file__).resolve().parent / (
     "state_voter_file_legal_matrix.yaml"
 )
-DEFAULT_PRIVATE_PANEL_DIR: Path = Path("/Users/mikewolfd/Work/corpora/private_voter_panel")
-DEFAULT_OUTPUT_DIR: Path = Path(
-    "/Users/mikewolfd/Work/corpora/eavs_big_harvests/w6_dreams/d6_voter_panel"
-)
 MIN_FREE_DISK_GIB: float = 22.0
 
 NC_CANONICAL_TRANSITIONS: tuple[tuple[str, str], ...] = (
@@ -115,13 +115,31 @@ NC_CANONICAL_TRANSITIONS: tuple[tuple[str, str], ...] = (
 WASHOE_CANONICAL_TRANSITIONS: tuple[tuple[str, str], ...] = (
     ("t0_panel", "primary_active_to_general_retained"),
     ("t0_panel", "primary_active_to_general_undeliverable"),
-    ("t0_panel", "primary_active_to_general_canceled"),
+    ("t0_panel", "primary_active_to_general_ballot_canceled"),
     ("t0_panel", "primary_active_to_dropped_from_file"),
     ("t0_panel", "primary_undeliverable_to_general_retained"),
     ("t0_panel", "primary_undeliverable_to_general_undeliverable"),
     ("t0_panel", "primary_undeliverable_to_dropped_from_file"),
     ("t1_entrants", "new_registrant"),
 )
+
+
+def resolve_default_private_panel_dir() -> Path:
+    """Resolve private voter-panel directory from ``EAVS_PRIVATE_PANEL_DIR`` or repo-relative."""
+    env_val = os.environ.get("EAVS_PRIVATE_PANEL_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return (REPO_ROOT.parent / "corpora" / "private_voter_panel").resolve()
+
+
+def resolve_default_output_dir() -> Path:
+    """Resolve Wave 2 D6 output directory from ``EAVS_W2_D6_DIR`` or repo-relative."""
+    env_val = os.environ.get("EAVS_W2_D6_DIR", "").strip()
+    if env_val:
+        return Path(env_val).expanduser().resolve()
+    return (
+        REPO_ROOT.parent / "corpora" / "eavs_big_harvests" / "w6_dreams" / "d6_voter_panel"
+    ).resolve()
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +229,6 @@ def load_legal_matrix(matrix_path: Path = DEFAULT_LEGAL_MATRIX_PATH) -> dict[str
     except ImportError:
         pass
 
-    # Pure-stdlib subset parser tailored to `jurisdictions:` 2-space / 4-space YAML blocks.
     jurisdictions: dict[str, dict[str, Any]] = {}
     in_juris = False
     cur_state: str | None = None
@@ -280,10 +297,10 @@ def _check_opt_in_hf_token() -> tuple[str | None, str]:
     if env_val:
         return env_val, "env:HF_TOKEN"
 
-    candidates = [
-        REPO_ROOT / "scratch" / "browser_harvest" / ".env",
-        Path("/Users/mikewolfd/Work/eavs_clc/scratch/browser_harvest/.env"),
-    ]
+    candidates: list[Path] = [REPO_ROOT / "scratch" / "browser_harvest" / ".env"]
+    custom_env = os.environ.get("EAVS_HARVEST_ENV_FILE", "").strip()
+    if custom_env:
+        candidates.append(Path(custom_env).expanduser().resolve())
     for env_path in candidates:
         if not env_path.is_file():
             continue
@@ -304,7 +321,6 @@ def _probe_oh_and_tier1_endpoints(
     """Audit OH opt-in HF_TOKEN + FL/DC/AR zero-WAF public endpoints + CO/OK/DE/UT gates."""
     records: dict[str, dict[str, Any]] = {}
 
-    # 1. Explicit non-acquisition legal/fee compliance records.
     for dropped in ("OK", "DE"):
         info = legal_matrix[dropped]
         records[dropped] = {
@@ -344,7 +360,6 @@ def _probe_oh_and_tier1_endpoints(
         ),
     }
 
-    # 2. Ohio: upstream CivicTechDC/voter-snapshots opt-in HF_TOKEN only (NEVER touch VOTERFTP WAF).
     oh_info = legal_matrix["OH"]
     hf_token, hf_src = _check_opt_in_hf_token()
     if hf_token is None:
@@ -403,7 +418,6 @@ def _probe_oh_and_tier1_endpoints(
             oh_probe["error"] = f"{type(exc).__name__}: {exc}"
         records["OH"] = oh_probe
 
-    # 3. FL / DC / AR: zero-WAF public endpoint checks (never submit forms, never bypass 403).
     for st in ("FL", "DC", "AR"):
         info = legal_matrix[st]
         if info["status"] != "TIER_1_CLEARED" or int(info.get("fee_usd_min", 0)) > 0:
@@ -534,6 +548,82 @@ def _download_to_file_checked(
 
 
 # ---------------------------------------------------------------------------
+# Step 4b External-Total Differencing Protection (No Masked-Total Sum Oracle)
+# ---------------------------------------------------------------------------
+
+
+def apply_step4b_external_total_protection(
+    plan: Any,
+    t1_counts: Mapping[tuple[str, str, str], int],
+    td_counts: Mapping[str, Mapping[tuple[str, str, str, str], int]],
+    *,
+    min_k: int = MIN_UNSUPPRESSED_CELL_K,
+) -> Any:
+    """Enforce Step 4b protection on every county where ``county_t0_total`` is masked (NULL).
+
+    Whenever ``county in plan.suppressed_county_t0_totals`` (e.g., because a non-public protected
+    cohort satisfies ``1 <= n_prot_nonpublic < min_k``, ``county_t0_total < min_k``, or Step 4
+    joint slack could not keep ``county_t0_total`` published), guarantees that summing the
+    remaining unsuppressed ``overall`` or 2D ``t0_panel`` transitions CANNOT reconstruct
+    ``county_t0_total`` or tightly bound any hidden transition below ``min_k``:
+    - Suppresses ``overall`` ``t0_panel`` transitions until EITHER every positive ``t0_panel``
+      transition is suppressed OR ``|H| >= 2`` AND ``R_H - sum(LB(tk)) >= min_k``.
+    - Propagates every hidden ``overall`` transition to ALL positive cells in every 2D table.
+    - Normalizes every suppressed role label strictly to ``"suppressed"`` (zero primary vs.
+      complementary distinction).
+    """
+    td_by_slice: dict[str, dict[tuple[str, str, str], list[tuple[str, str, str, str]]]] = {
+        dim_name: defaultdict(list) for dim_name in td_counts
+    }
+    for dim_name, counts in td_counts.items():
+        for key, cnt in counts.items():
+            if cnt > 0:
+                county, cohort, _dim_val, trans = key
+                td_by_slice[dim_name][(county, cohort, trans)].append(key)
+
+    def _transition_lb(tk: tuple[str, str, str]) -> int:
+        return max([1] + [len(td_by_slice[d].get(tk, ())) for d in td_by_slice])
+
+    for county in sorted(plan.suppressed_county_t0_totals):
+        pos_keys = sorted(
+            (
+                k
+                for k, cnt in t1_counts.items()
+                if k[0] == county and k[1] == "t0_panel" and cnt > 0
+            ),
+            key=lambda k: (t1_counts[k], k),
+        )
+        if not pos_keys:
+            continue
+
+        while True:
+            hidden = [k for k in pos_keys if k in plan.t1_roles]
+            if len(hidden) >= len(pos_keys):
+                break
+            r_h = sum(t1_counts[k] for k in hidden)
+            sum_lb = sum(_transition_lb(k) for k in hidden)
+            if len(hidden) >= 2 and (r_h - sum_lb) >= min_k:
+                break
+
+            unsupp = [k for k in pos_keys if k not in plan.t1_roles]
+            slack_gain = [k for k in unsupp if (t1_counts[k] - _transition_lb(k)) > 0]
+            pick = slack_gain[0] if slack_gain else unsupp[0]
+            plan.t1_roles[pick] = "suppressed"
+            for dim_name, slice_map in td_by_slice.items():
+                for sk in slice_map.get(pick, ()):
+                    plan.td_roles[dim_name][sk] = "suppressed"
+
+    # Normalize every suppression role to opaque "suppressed" (never leak primary vs secondary).
+    for k in list(plan.t1_roles.keys()):
+        plan.t1_roles[k] = "suppressed"
+    for dim_name in plan.td_roles:
+        for sk in list(plan.td_roles[dim_name].keys()):
+            plan.td_roles[dim_name][sk] = "suppressed"
+
+    return plan
+
+
+# ---------------------------------------------------------------------------
 # NC 100-County Longitudinal Churn (VR_Snapshot_20241105.zip vs nc_voter_roll_panel)
 # ---------------------------------------------------------------------------
 
@@ -553,7 +643,11 @@ def build_nc_100county_counts(
 ]:
     """Stream NC t0 snapshot in ephemeral chmod 700 staging, HMAC-join to t1, and shred raw files.
 
-    Returns ``(t1_counts, td_counts, county_t0_totals, protected_t0_counts, nc_manifest_meta)``.
+    Separates public t0 exclusions (records already flagged ``confidential_ind='Y'`` or
+    ``'#'``-masked in the public NC S3 ``VR_Snapshot_20241105.zip``) from non-public/newly-flagged
+    protected voters (``nonpublic_protected_t0_counts``). Public t0 masked rows are excluded before
+    defining the public ``t0_panel`` cohort; non-public protected counts trigger Step 4b
+    external-total protection whenever ``1 <= n_prot_nonpublic < 11``.
     """
     t_start = time.monotonic()
     t1_parquet = Path(private_panel_dir) / "nc_voter_roll_panel.parquet"
@@ -577,7 +671,6 @@ def build_nc_100county_counts(
     shred_zip = local_t0_zip is None
 
     try:
-        # Step 1: Acquire NC t0 ZIP inside chmod 700 ephemeral staging (never retained!).
         if local_t0_zip is not None:
             zip_to_read = Path(local_t0_zip).resolve()
             h = hashlib.sha256()
@@ -594,9 +687,6 @@ def build_nc_100county_counts(
 
         disk_min = min(disk_min, assert_disk_headroom(stage_dir, min_free_gib=min_free_gib))
 
-        # Step 2: Stream UTF-16/UTF-8 VR_Snapshot ZIP directly from ZipFile (NEVER unpack .txt!),
-        # hashing ncid -> voter_hmac in memory and writing zero-PII HMAC batches to ephemeral
-        # chmod 600 staging Parquet.
         t0_schema = pa.schema(
             [
                 ("voter_hmac", pa.string()),
@@ -605,20 +695,12 @@ def build_nc_100county_counts(
                 ("age_band_5yr", pa.string()),
                 ("party_bucket", pa.string()),
                 ("self_reported_race", pa.string()),
-                ("is_protected", pa.bool_()),
+                ("is_public_t0_masked", pa.bool_()),
+                ("is_reason_protected", pa.bool_()),
             ]
         )
 
-        stream_stats = {
-            "total_rows_scanned": 0,
-            "active_inactive_rows_kept": 0,
-            "skipped_historical_non_ai": 0,
-            "malformed_rows_skipped": 0,
-            "confidential_or_masked_flag_applied": True,
-        }
-        # Track confidential count privately in memory; NEVER publish exact < 11 counts in JSON.
-        raw_protected_rows_seen = 0
-
+        total_rows_scanned = 0
         batch_size = 250_000
         buf: dict[str, list[Any]] = {f.name: [] for f in t0_schema}
 
@@ -688,25 +770,21 @@ def build_nc_100county_counts(
 
                     t0_ref_year = int(NC_T0_DATE[:4])
                     for line in text_fh:
-                        stream_stats["total_rows_scanned"] += 1
+                        total_rows_scanned += 1
                         parts = line.rstrip("\r\n").split("\t")
                         if len(parts) <= max_needed:
-                            stream_stats["malformed_rows_skipped"] += 1
                             continue
                         stat = parts[idx_stat].strip().strip('"').upper()
                         if stat not in {"A", "I"}:
-                            stream_stats["skipped_historical_non_ai"] += 1
                             continue
 
                         cid_int = _parse_int_or_none(parts[idx_cid].strip().strip('"'))
                         if cid_int is None or not (1 <= cid_int <= 100):
-                            stream_stats["malformed_rows_skipped"] += 1
                             continue
                         fips = f"37{2 * cid_int - 1:03d}"
 
                         ncid = parts[idx_ncid].strip().strip('"').upper()
                         if not ncid:
-                            stream_stats["malformed_rows_skipped"] += 1
                             continue
                         vhmac = hmac_fn("NC", ncid, pepper=pepper)
                         if not vhmac:
@@ -716,14 +794,12 @@ def build_nc_100county_counts(
                         last_r = parts[idx_last].strip().strip('"') if idx_last >= 0 else ""
                         first_r = parts[idx_first].strip().strip('"') if idx_first >= 0 else ""
                         reason_r = parts[idx_reason].strip().strip('"') if idx_reason >= 0 else ""
-                        is_prot = (
+                        is_pub_masked = (
                             conf in {"Y", "YES", "1", "TRUE", "T"}
                             or "#" in last_r
                             or "#" in first_r
-                            or _contains_protected_token(reason_r)
                         )
-                        if is_prot:
-                            raw_protected_rows_seen += 1
+                        is_reason_prot = _contains_protected_token(reason_r)
 
                         age_v = (
                             _parse_int_or_none(parts[idx_age].strip().strip('"'))
@@ -752,8 +828,8 @@ def build_nc_100county_counts(
                         buf["age_band_5yr"].append(age_band)
                         buf["party_bucket"].append(pty)
                         buf["self_reported_race"].append(rc)
-                        buf["is_protected"].append(bool(is_prot))
-                        stream_stats["active_inactive_rows_kept"] += 1
+                        buf["is_public_t0_masked"].append(bool(is_pub_masked))
+                        buf["is_reason_protected"].append(bool(is_reason_prot))
 
                         if len(buf["voter_hmac"]) >= batch_size:
                             _flush(writer)
@@ -764,18 +840,18 @@ def build_nc_100county_counts(
         os.chmod(t0_parquet_tmp, 0o600)
         disk_min = min(disk_min, assert_disk_headroom(stage_dir, min_free_gib=min_free_gib))
 
-        # Immediately shred the 1.5 GiB raw ZIP before running the DuckDB join!
+        # Immediately shred the raw ZIP before running the DuckDB join!
         if shred_zip and t0_zip_tmp.exists():
             secure_shred_file(t0_zip_tmp)
             shredded_files.append(t0_zip_tmp.name)
 
-        # Step 3: Join t0_hmac_ephemeral against private nc_voter_roll_panel.parquet in DuckDB.
         con = duckdb.connect(":memory:")
         try:
             t0_lit = str(t0_parquet_tmp).replace("'", "''")
             t1_lit = str(t1_parquet).replace("'", "''")
 
-            # Deduplicate t0 by voter_hmac preferring A > I while propagating BOOL_OR(is_protected).
+            # Deduplicate t0 by voter_hmac preferring A > I while propagating public-masked
+            # and protected flags across duplicate rows of the same voter_hmac.
             con.execute(
                 f"""
                 CREATE TEMP TABLE norm_t0 AS
@@ -786,7 +862,10 @@ def build_nc_100county_counts(
                     age_band_5yr,
                     party_bucket,
                     self_reported_race,
-                    BOOL_OR(is_protected) OVER (PARTITION BY voter_hmac) AS is_protected
+                    BOOL_OR(is_public_t0_masked) OVER (PARTITION BY voter_hmac)
+                        AS is_public_t0_masked,
+                    BOOL_OR(is_reason_protected) OVER (PARTITION BY voter_hmac)
+                        AS is_reason_protected
                 FROM read_parquet('{t0_lit}')
                 QUALIFY ROW_NUMBER() OVER (
                     PARTITION BY voter_hmac
@@ -826,23 +905,29 @@ def build_nc_100county_counts(
                             THEN 'UNKNOWN'
                         ELSE 'OTHER'
                     END AS self_reported_race,
-                    ({prot_conds}) AS is_protected
+                    ({prot_conds}) AS is_t1_protected
                 FROM read_parquet('{t1_lit}')
                 WHERE voter_hmac IS NOT NULL AND voter_hmac <> ''
                 """
             )
 
-            # Track protected t0 counts strictly in memory (NEVER emitted to manifest/receipts!).
-            prot_rows = con.execute(
+            # Track non-public protected t0 voters strictly in memory (voters NOT already publicly
+            # masked in public NC S3 t0, who became protected via non-public/t1/MN2 flags).
+            # NEVER emit exact counts to manifest/receipts!
+            nonpub_prot_rows = con.execute(
                 """
                 SELECT t0.county_fips_2022, COUNT(*)::BIGINT
                 FROM norm_t0 t0
                 LEFT JOIN norm_t1 t1 ON t0.voter_hmac = t1.voter_hmac
-                WHERE COALESCE(t0.is_protected, FALSE) OR COALESCE(t1.is_protected, FALSE)
+                WHERE NOT COALESCE(t0.is_public_t0_masked, FALSE)
+                  AND (COALESCE(t0.is_reason_protected, FALSE)
+                       OR COALESCE(t1.is_t1_protected, FALSE))
                 GROUP BY 1
                 """
             ).fetchall()
-            protected_t0_counts: dict[str, int] = {str(c): int(n) for c, n in prot_rows}
+            nonpublic_protected_t0_counts: dict[str, int] = {
+                str(c): int(n) for c, n in nonpub_prot_rows
+            }
 
             con.execute(
                 """
@@ -879,8 +964,11 @@ def build_nc_100county_counts(
                         COALESCE(t0.party_bucket, t1.party_bucket, 'UNK') AS party_bucket,
                         COALESCE(t0.self_reported_race, t1.self_reported_race, 'UNKNOWN')
                             AS self_reported_race,
-                        COALESCE(t0.is_protected, FALSE)
-                            OR COALESCE(t1.is_protected, FALSE) AS is_protected
+                        (
+                            COALESCE(t0.is_public_t0_masked, FALSE)
+                            OR COALESCE(t0.is_reason_protected, FALSE)
+                            OR COALESCE(t1.is_t1_protected, FALSE)
+                        ) AS is_excluded_protected
                     FROM norm_t0 t0
                     FULL OUTER JOIN norm_t1 t1 ON t0.voter_hmac = t1.voter_hmac
                 )
@@ -892,13 +980,11 @@ def build_nc_100county_counts(
                     party_bucket,
                     self_reported_race
                 FROM joined
-                WHERE NOT is_protected AND status_transition IS NOT NULL
+                WHERE NOT is_excluded_protected AND status_transition IS NOT NULL
                 """
             )
 
-            # Immediately drop voter-level tables before fetching aggregate tables.
-            t0_dedup_n = int(con.execute("SELECT COUNT(*) FROM norm_t0").fetchone()[0])
-            t1_dedup_n = int(con.execute("SELECT COUNT(*) FROM norm_t1").fetchone()[0])
+            # Immediately drop voter-level tables before fetching aggregates.
             con.execute("DROP TABLE norm_t0")
             con.execute("DROP TABLE norm_t1")
 
@@ -947,16 +1033,11 @@ def build_nc_100county_counts(
                 td_counts[dim_col] = {
                     (str(c), str(coh), str(dv), str(tr)): int(cnt) for c, coh, dv, tr, cnt in rows
                 }
-
-            statewide_trans = {
-                f"{coh}:{tr}": sum(
-                    cnt for (_c, cc, tt), cnt in t1_counts.items() if cc == coh and tt == tr
-                )
-                for coh, tr in NC_CANONICAL_TRANSITIONS
-            }
         finally:
             con.close()
 
+        # Zero-differencing metadata: NEVER emit pre-suppression statewide transition totals,
+        # exact t0/t1 voter totals, or exact excluded-protected counts!
         nc_meta: dict[str, Any] = {
             "state_abbr": "NC",
             "legal_matrix_status": "TIER_1_CLEARED",
@@ -970,22 +1051,27 @@ def build_nc_100county_counts(
             "t0_snapshot_date": NC_T0_DATE,
             "t0_zip_sha256": t0_zip_sha256,
             "t0_zip_bytes": int(t0_zip_bytes),
+            "t0_raw_lines_scanned": int(total_rows_scanned),
             "t1_source_panel": "private_voter_panel/nc_voter_roll_panel.parquet",
             "t1_snapshot_date": NC_T1_DATE,
-            "t0_dedup_active_inactive_voters": t0_dedup_n,
-            "t1_dedup_total_voters": t1_dedup_n,
             "county_count": len(counties),
-            "stream_stats": stream_stats,
-            "protected_rows_excluded_k11_censored": (
-                "<11"
-                if 0 < raw_protected_rows_seen < MIN_UNSUPPRESSED_CELL_K
-                else raw_protected_rows_seen
+            "confidential_or_masked_filter_applied": True,
+            "step4b_nonpublic_protected_trigger_counties": len(
+                [
+                    c
+                    for c, n in nonpublic_protected_t0_counts.items()
+                    if 1 <= n < MIN_UNSUPPRESSED_CELL_K
+                ]
             ),
-            "statewide_transition_totals": statewide_trans,
+            "step4b_policy": (
+                "Public NC S3 t0 records already marked confidential_ind='Y' or '#'-masked are "
+                "excluded prior to defining the public t0_panel cohort; Step 4b masks "
+                "county_t0_total plus >= 2 overall t0_panel transitions (slack >= 11, propagated "
+                "to all 2D dims) for any county with 1 <= nonpublic_protected_t0 < 11."
+            ),
             "runtime_sec": round(time.monotonic() - t_start, 2),
         }
     finally:
-        # ALWAYS zero-overwrite & shred EVERY temporary file inside chmod 700 stage_dir!
         if t0_parquet_tmp.exists():
             shredded_files.append(t0_parquet_tmp.name)
         if shred_zip and t0_zip_tmp.exists() and t0_zip_tmp.name not in shredded_files:
@@ -1001,7 +1087,7 @@ def build_nc_100county_counts(
         "disk_free_min_observed_gib": round(disk_min, 2),
         "disk_free_after_gib": round(disk_after, 2),
     }
-    return t1_counts, td_counts, county_t0_totals, protected_t0_counts, nc_meta
+    return t1_counts, td_counts, county_t0_totals, nonpublic_protected_t0_counts, nc_meta
 
 
 # ---------------------------------------------------------------------------
@@ -1019,7 +1105,12 @@ def build_washoe_nv_counts(
     dict[str, int],
     dict[str, Any],
 ]:
-    """Compute Washoe NV (32031) 2026_primary -> 2026_general mail-voter retention/attrition."""
+    """Compute Washoe NV (32031) 2026_primary -> 2026_general mail-voter retention/attrition.
+
+    Separates ballot-level reissues (voters who have both a ``Canceled`` ballot row and a reissued
+    ``Mailed`` / ``Accepted`` / ``Voted`` ballot row -> retained!) from pure unreplaced ballot
+    cancellations (``primary_active_to_general_ballot_canceled``, kept distinct from roll drops).
+    """
     t_start = time.monotonic()
     nv_parquet = Path(private_panel_dir) / "nv_washoe_mail_panel.parquet"
     if not nv_parquet.is_file():
@@ -1063,6 +1154,7 @@ def build_washoe_nv_counts(
                 voter_hmac,
                 '32031' AS county_fips_2022,
                 MAX(CASE WHEN ballot_status ILIKE '%undeliverable%' THEN 1 ELSE 0 END) AS undeliv,
+                MAX(CASE WHEN ballot_status ILIKE '%mailed%' THEN 1 ELSE 0 END) AS mailed,
                 MAX(CASE
                     WHEN ballot_status ILIKE '%accepted%'
                       OR ballot_status ILIKE '%voted%'
@@ -1119,8 +1211,8 @@ def build_washoe_nv_counts(
                              AND g.undeliv = 1
                             THEN 'primary_active_to_general_undeliverable'
                         WHEN p.voter_hmac IS NOT NULL AND g.voter_hmac IS NOT NULL
-                             AND g.canceled = 1 AND g.voted = 0
-                            THEN 'primary_active_to_general_canceled'
+                             AND g.canceled = 1 AND g.mailed = 0 AND g.voted = 0
+                            THEN 'primary_active_to_general_ballot_canceled'
                         WHEN p.voter_hmac IS NOT NULL AND g.voter_hmac IS NOT NULL
                             THEN 'primary_active_to_general_retained'
                         ELSE 'new_registrant'
@@ -1137,9 +1229,6 @@ def build_washoe_nv_counts(
             """
         )
 
-        p_cnt = int(con.execute("SELECT COUNT(*) FROM washoe_primary").fetchone()[0])
-        g_cnt = int(con.execute("SELECT COUNT(*) FROM washoe_general").fetchone()[0])
-        uniq_cnt = int(con.execute("SELECT COUNT(*) FROM washoe_transitions").fetchone()[0])
         con.execute("DROP TABLE washoe_primary")
         con.execute("DROP TABLE washoe_general")
 
@@ -1189,19 +1278,14 @@ def build_washoe_nv_counts(
         "source_panel": "private_voter_panel/nv_washoe_mail_panel.parquet",
         "t0_snapshot_date": WASHOE_T0_DATE,
         "t1_snapshot_date": WASHOE_T1_DATE,
-        "primary_voters_t0": p_cnt,
-        "general_voters_t1": g_cnt,
-        "total_unique_voters_evaluated": uniq_cnt,
-        "transition_totals": {
-            f"{coh}:{tr}": t1_counts[("32031", coh, tr)] for coh, tr in WASHOE_CANONICAL_TRANSITIONS
-        },
+        "ballot_reissue_separated_from_attrition": True,
         "runtime_sec": round(time.monotonic() - t_start, 2),
     }
     return t1_counts, td_counts, county_t0_totals, protected_t0_counts, nv_meta
 
 
 # ---------------------------------------------------------------------------
-# Unified k >= 11 Suppression Emission
+# Unified k >= 11 + Step 4b Suppression Emission
 # ---------------------------------------------------------------------------
 
 
@@ -1219,7 +1303,7 @@ def emit_suppressed_rows_for_state(
     self_reported_race_allowed: bool,
     min_cell_k: int = MIN_UNSUPPRESSED_CELL_K,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Run exact audited Attack A/B-proof joint k >= 11 suppression and format unified rows."""
+    """Run Attack A/B + Step 4b joint k >= 11 suppression and format unified zero-PII rows."""
     if not self_reported_race_allowed and "self_reported_race" in td_counts:
         raise ValueError(
             f"BIRDiE KILL gate violation: attempted to emit self_reported_race for {state_abbr}."
@@ -1233,6 +1317,7 @@ def emit_suppressed_rows_for_state(
         min_k=min_cell_k,
         protected_t0_counts=protected_t0_counts,
     )
+    plan = apply_step4b_external_total_protection(plan, t1_counts, td_counts, min_k=min_cell_k)
 
     def _safe_total(county: str) -> int | None:
         if county in plan.suppressed_county_t0_totals:
@@ -1309,10 +1394,18 @@ def emit_suppressed_rows_for_state(
             if is_supp:
                 supp_by_dim[dim_name] += 1
 
+    # Strictly post-suppression published sums (zero differencing leak against Parquet!).
+    published_unsuppressed_sums: dict[str, int] = defaultdict(int)
+    for r in rows:
+        if r["stratification_dim"] == "overall" and not r["is_suppressed"]:
+            key = f"{r['cohort_group']}:{r['status_transition']}"
+            published_unsuppressed_sums[key] += int(r["voter_count"] or 0)
+
     stats = {
         "rows_by_dim": dict(rows_by_dim),
         "suppressed_rows_by_dim": dict(supp_by_dim),
         "suppressed_county_t0_totals_count": len(plan.suppressed_county_t0_totals),
+        "published_unsuppressed_transition_sums": dict(sorted(published_unsuppressed_sums.items())),
     }
     return rows, stats
 
@@ -1335,19 +1428,29 @@ def audit_private_panel_permissions(private_panel_dir: Path) -> dict[str, Any]:
 
 def run_tier1_sentinel_collection(
     *,
-    private_panel_dir: Path = DEFAULT_PRIVATE_PANEL_DIR,
-    output_dir: Path = DEFAULT_OUTPUT_DIR,
+    private_panel_dir: Path | None = None,
+    output_dir: Path | None = None,
     legal_matrix_path: Path = DEFAULT_LEGAL_MATRIX_PATH,
     nc_t0_url: str = NC_T0_SNAPSHOT_URL,
     local_nc_t0_zip: Path | None = None,
     min_cell_k: int = MIN_UNSUPPRESSED_CELL_K,
     skip_network_probes: bool = False,
 ) -> dict[str, Any]:
-    """Execute full Tier 1 $0 sentinel collection, k >= 11 suppression, and ODCS verification."""
+    """Execute full Tier 1 $0 sentinel collection, k >= 11 + Step 4b suppression, and ODCS audit."""
     t_all = time.monotonic()
+    resolved_panel_dir = (
+        Path(private_panel_dir).expanduser().resolve()
+        if private_panel_dir is not None
+        else resolve_default_private_panel_dir()
+    )
+    resolved_output_dir = (
+        Path(output_dir).expanduser().resolve()
+        if output_dir is not None
+        else resolve_default_output_dir()
+    )
+
     legal_matrix = load_legal_matrix(legal_matrix_path)
 
-    # Assert strict legal gate for NC and NV before touching anything.
     for st in ("NC", "NV"):
         entry = legal_matrix[st]
         if entry["status"] != "TIER_1_CLEARED" or int(entry["fee_usd_min"]) != 0:
@@ -1359,7 +1462,7 @@ def run_tier1_sentinel_collection(
 
     # 1. NC 100/100 counties longitudinal churn.
     nc_t1, nc_td, nc_tots, nc_prot, nc_meta = build_nc_100county_counts(
-        private_panel_dir=private_panel_dir,
+        private_panel_dir=resolved_panel_dir,
         nc_t0_url=nc_t0_url,
         local_t0_zip=local_nc_t0_zip,
         min_free_gib=MIN_FREE_DISK_GIB,
@@ -1381,7 +1484,7 @@ def run_tier1_sentinel_collection(
 
     # 2. Washoe County, NV (32031) longitudinal mail-panel churn.
     nv_t1, nv_td, nv_tots, nv_prot, nv_meta = build_washoe_nv_counts(
-        private_panel_dir=private_panel_dir,
+        private_panel_dir=resolved_panel_dir,
     )
     nv_rows, nv_supp_stats = emit_suppressed_rows_for_state(
         state_abbr="NV",
@@ -1398,7 +1501,7 @@ def run_tier1_sentinel_collection(
     )
     nv_meta["suppression_stats"] = nv_supp_stats
 
-    # 3. Combine, enforce Arrow schema, fail-closed verify k >= 11 + Attack A/B + MN2 + PII clean.
+    # 3. Combine, enforce Arrow schema, fail-closed verify k >= 11 + Attack A/B + Step 4b + MN2.
     all_rows = nc_rows + nv_rows
     df = apply_arrow_schema(pd.DataFrame(all_rows), SENTINEL_VOTER_CHURN_K11_SCHEMA)
     assert_entity_grain_pii_clean(
@@ -1406,9 +1509,8 @@ def run_tier1_sentinel_collection(
     )
     min_pos_cell = assert_sentinel_k11_clean(df, min_cell_k=min_cell_k)
 
-    out_dir = Path(output_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    pq_path = out_dir / "sentinel_voter_churn_k11.parquet"
+    resolved_output_dir.mkdir(parents=True, exist_ok=True)
+    pq_path = resolved_output_dir / "sentinel_voter_churn_k11.parquet"
 
     out_pq, out_rec = write_parquet_with_receipt(
         df,
@@ -1427,6 +1529,7 @@ def run_tier1_sentinel_collection(
             "data_licenses": sorted({str(v) for v in df["data_license"].unique().tolist()}),
             "self_reported_race_only": True,
             "birdie_kill_honored": "KILL_birdie_race_disparity_publishing_self_reported_only",
+            "step4b_external_total_protection_applied": True,
             "utah_mn2_protected_filter_verified": True,
             "raw_files_retained": 0,
             "fee_usd_spent": 0,
@@ -1439,7 +1542,6 @@ def run_tier1_sentinel_collection(
     assert_odcs_arrow_parity(out_pq, contract, table_name="sentinel_voter_churn_k11")
     odcs_path = write_odcs_contract(contract, out_pq.with_suffix(".odcs.json"))
 
-    # Re-read through pure 8-dep Tier C reader to guarantee round-trip verification.
     _verified_df, _verified_rec, verified_min = read_sentinel_voter_churn_k11(
         out_pq, min_cell_k=min_cell_k, verify_receipt=True, verify_odcs=True
     )
@@ -1456,12 +1558,14 @@ def run_tier1_sentinel_collection(
             "birdie_kill_gate": "KILL_birdie_race_disparity_publishing_self_reported_only",
             "k_anonymity_threshold": int(min_cell_k),
             "min_unsuppressed_nonzero_cell": verified_min,
+            "step4b_external_total_protection_applied": True,
+            "manifest_zero_differencing_sums_only": True,
             "utah_mn2_protected_voter_exclusion": True,
         },
         "artifacts": {
-            "sentinel_voter_churn_k11_parquet": str(out_pq),
-            "sentinel_voter_churn_k11_receipt": str(out_rec),
-            "sentinel_voter_churn_k11_odcs": str(odcs_path),
+            "sentinel_voter_churn_k11_parquet": out_pq.name,
+            "sentinel_voter_churn_k11_receipt": out_rec.name,
+            "sentinel_voter_churn_k11_odcs": odcs_path.name,
             "total_rows": int(len(df)),
             "suppressed_rows": int(df["is_suppressed"].astype(bool).sum()),
             "states_ingested": sorted(df["State_Abbr"].unique().tolist()),
@@ -1472,10 +1576,10 @@ def run_tier1_sentinel_collection(
             "NV": nv_meta,
             **probe_records,
         },
-        "private_voter_panel_permissions": audit_private_panel_permissions(private_panel_dir),
+        "private_voter_panel_permissions": audit_private_panel_permissions(resolved_panel_dir),
     }
 
-    manifest_path = out_dir / "w2_d6_sentinel_manifest.json"
+    manifest_path = resolved_output_dir / "w2_d6_sentinel_manifest.json"
     write_text_atomic(json.dumps(manifest, indent=2, sort_keys=True) + "\n", manifest_path)
     return manifest
 
@@ -1484,8 +1588,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="Fetch & aggregate Wave 2 Tier 1 ($0) legal-cleared sentinel voter churn."
     )
-    p.add_argument("--private-panel-dir", type=Path, default=DEFAULT_PRIVATE_PANEL_DIR)
-    p.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR)
+    p.add_argument("--private-panel-dir", type=Path, default=None)
+    p.add_argument("--output-dir", type=Path, default=None)
     p.add_argument("--legal-matrix", type=Path, default=DEFAULT_LEGAL_MATRIX_PATH)
     p.add_argument("--nc-t0-url", type=str, default=NC_T0_SNAPSHOT_URL)
     p.add_argument("--local-nc-t0-zip", type=Path, default=None)

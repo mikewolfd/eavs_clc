@@ -18,7 +18,7 @@ reproducibility against a specific prior capture may optionally supply
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import csv
 from datetime import UTC, datetime
 from hashlib import sha256
@@ -26,6 +26,7 @@ import io
 import json
 from pathlib import Path
 import re
+import time
 from typing import Any
 from urllib import parse
 import zipfile
@@ -36,10 +37,14 @@ from loguru import logger
 
 from eavs.download import build_http_client, stream_to_file_atomic
 from eavs.io import clean_opt_str_scalar, file_sha256, write_text_atomic
-from verified_voting.config import VV_RAW_DIR
+from verified_voting.config import ALL_VERIFIER_YEARS, DEFAULT_VERIFIER_YEARS, VV_RAW_DIR
 
 MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "manifest.json"
 DEFAULT_YEAR: int = 2024
+MIN_VERIFIER_TIMEOUT_SECONDS: float = 120.0
+VERIFIER_TIMEOUT_SECONDS: float = 150.0
+MIN_VERIFIER_PACING_SECONDS: float = 1.0
+VERIFIER_PACING_SECONDS: float = 1.0
 VERIFIER_MACHINES_MEMBER: str = "verifier-machines.csv"
 VERIFIER_JURISDICTIONS_MEMBER: str = "verifier-jurisdictions.csv"
 REQUIRED_ZIP_MEMBERS: frozenset[str] = frozenset(
@@ -406,6 +411,23 @@ def _write_capture_receipt(
     )
 
 
+def _build_verifier_http_client(
+    transport: httpx.BaseTransport | None = None,
+    *,
+    timeout: float = VERIFIER_TIMEOUT_SECONDS,
+) -> httpx.Client:
+    """Build an HTTP client enforcing >=120s timeout for dynamic Verifier ZIP generation."""
+    timeout_val = float(timeout)
+    if timeout_val < MIN_VERIFIER_TIMEOUT_SECONDS:
+        raise ValueError(
+            f"Verifier download timeout must be >= {MIN_VERIFIER_TIMEOUT_SECONDS:.0f}s "
+            f"(live server ZIP generation takes ~31-41s), got {timeout_val}s."
+        )
+    client = build_http_client(transport=transport)
+    client.timeout = httpx.Timeout(timeout_val)
+    return client
+
+
 def download_verifier_snapshot(
     year: int = DEFAULT_YEAR,
     *,
@@ -415,6 +437,7 @@ def download_verifier_snapshot(
     refresh: bool = False,
     offline: bool = False,
     expected_member_body_sha256: Mapping[str, str] | None = None,
+    timeout: float = VERIFIER_TIMEOUT_SECONDS,
 ) -> Path:
     """Download, structurally verify, and receipt-stamp a live-curated Verifier ZIP snapshot.
 
@@ -517,7 +540,7 @@ def download_verifier_snapshot(
             )
         )
 
-    with build_http_client(transport=transport) as client:
+    with _build_verifier_http_client(transport=transport, timeout=timeout) as client:
         _, outer_sha = stream_to_file_atomic(
             url,
             dest,
@@ -543,15 +566,82 @@ def download_verifier_snapshot(
     return dest
 
 
+def download_verifier_snapshots(
+    years: Sequence[int] = DEFAULT_VERIFIER_YEARS,
+    *,
+    raw_dir: Path | None = None,
+    manifest_path: Path = MANIFEST_PATH,
+    transport: httpx.BaseTransport | None = None,
+    refresh: bool = False,
+    offline: bool = False,
+    timeout: float = VERIFIER_TIMEOUT_SECONDS,
+    pacing_seconds: float = VERIFIER_PACING_SECONDS,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> dict[int, Path]:
+    """Download/verify multiple Verifier even-year ZIPs (2006-2026) with >=1.0s live pacing."""
+    if offline and refresh:
+        raise ValueError(
+            "Cannot combine offline=True (--skip-downloads) with refresh=True (--refresh)."
+        )
+    pacing_val = float(pacing_seconds)
+    if pacing_val < MIN_VERIFIER_PACING_SECONDS:
+        raise ValueError(
+            f"Verifier live request pacing must be >= {MIN_VERIFIER_PACING_SECONDS:.1f}s, "
+            f"got {pacing_val}s."
+        )
+    if float(timeout) < MIN_VERIFIER_TIMEOUT_SECONDS:
+        raise ValueError(
+            f"Verifier download timeout must be >= {MIN_VERIFIER_TIMEOUT_SECONDS:.0f}s, "
+            f"got {timeout}s."
+        )
+
+    unique_years = list(dict.fromkeys(int(y) for y in years))
+    if not unique_years:
+        raise ValueError("years must contain at least one Verifier election year.")
+
+    target_root = Path(raw_dir) if raw_dir is not None else VV_RAW_DIR
+    results: dict[int, Path] = {}
+    prior_live_fetch = False
+    for year_int in unique_years:
+        dest = target_root / str(year_int) / f"verifier_{year_int}.zip"
+        needs_live_fetch = (not offline) and (refresh or not dest.exists())
+        if prior_live_fetch and needs_live_fetch:
+            sleep_fn(pacing_val)
+        results[year_int] = download_verifier_snapshot(
+            year=year_int,
+            raw_dir=raw_dir,
+            manifest_path=manifest_path,
+            transport=transport,
+            refresh=refresh,
+            offline=offline,
+            timeout=timeout,
+        )
+        if needs_live_fetch:
+            prior_live_fetch = True
+    return results
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Download and structurally verify a live-curated Verifier CSV ZIP snapshot."
+        description="Download and structurally verify live-curated Verifier CSV ZIP snapshot(s)."
     )
     parser.add_argument(
         "--year",
         type=int,
         default=DEFAULT_YEAR,
-        help="Election year snapshot to download (default: 2024).",
+        help="Single election year snapshot to download (default: 2024).",
+    )
+    parser.add_argument(
+        "--years",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Explicit list of Verifier even years (e.g. 2006 2008 ... 2026) to download.",
+    )
+    parser.add_argument(
+        "--all-years",
+        action="store_true",
+        help="Download all Verifier snapshots across 2006-2026 with >=1.0s pacing.",
     )
     parser.add_argument(
         "--raw-dir",
@@ -569,13 +659,51 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Verify cached Verifier ZIP structure and receipt offline with zero HTTP requests.",
     )
-    args = parser.parse_args(argv)
-    download_verifier_snapshot(
-        year=args.year,
-        raw_dir=args.raw_dir,
-        refresh=args.refresh,
-        offline=args.skip_downloads,
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=VERIFIER_TIMEOUT_SECONDS,
+        help=f"HTTP timeout in seconds (>=120, default: {VERIFIER_TIMEOUT_SECONDS:.0f}).",
     )
+    parser.add_argument(
+        "--pacing-seconds",
+        type=float,
+        default=VERIFIER_PACING_SECONDS,
+        help=(
+            "Delay between consecutive live requests in seconds "
+            f"(>=1.0, default: {VERIFIER_PACING_SECONDS:.1f})."
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.all_years and args.years is not None:
+        parser.error("Cannot combine --all-years with --years.")
+    if args.all_years or args.years is not None:
+        selected = ALL_VERIFIER_YEARS if args.all_years else tuple(args.years)
+        download_verifier_snapshots(
+            years=selected,
+            raw_dir=args.raw_dir,
+            refresh=args.refresh,
+            offline=args.skip_downloads,
+            timeout=args.timeout,
+            pacing_seconds=args.pacing_seconds,
+        )
+        return
+
+    if args.timeout != VERIFIER_TIMEOUT_SECONDS:
+        download_verifier_snapshot(
+            year=args.year,
+            raw_dir=args.raw_dir,
+            refresh=args.refresh,
+            offline=args.skip_downloads,
+            timeout=args.timeout,
+        )
+    else:
+        download_verifier_snapshot(
+            year=args.year,
+            raw_dir=args.raw_dir,
+            refresh=args.refresh,
+            offline=args.skip_downloads,
+        )
 
 
 if __name__ == "__main__":

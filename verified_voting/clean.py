@@ -36,7 +36,13 @@ from eavs.fips import (
     parse_wi_county_fips,
 )
 from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar, write_parquet_atomic
-from verified_voting.config import VV_RAW_DIR, verifier_parquet_path
+from verified_voting.config import (
+    ALL_VERIFIER_YEARS,
+    DEFAULT_VERIFIER_YEARS,
+    VV_CLEANED_DIR,
+    VV_RAW_DIR,
+    verifier_parquet_path,
+)
 from verified_voting.download import (
     DEFAULT_YEAR,
     REQUIRED_JURISDICTION_COLS,
@@ -96,6 +102,7 @@ _CLEAN_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 __all__ = [
     "VERIFIER_JURISDICTIONS_MEMBER",
     "VERIFIER_MACHINES_MEMBER",
+    "clean_verifier_panel",
     "clean_verifier_zip",
     "join_verifier_to_eavs",
     "main",
@@ -139,6 +146,13 @@ def _read_verifier_csv_member(
 
     df = pd.read_csv(io.StringIO(raw_text), skiprows=1, index_col=False, dtype=str)
     df.columns = [str(c).strip() for c in df.columns]
+    # Drop blank/Unnamed trailing column when upstream headers also carry a trailing comma.
+    while (
+        len(df.columns) > 0
+        and (df.columns[-1] == "" or df.columns[-1].startswith("Unnamed:"))
+        and df.iloc[:, -1].isna().all()
+    ):
+        df = df.iloc[:, :-1]
     if len(df.columns) == 0 or df.columns[0] != "FIPS code":
         raise ValueError(
             f"Column-shift guard failed in {member_name!r}: "
@@ -348,6 +362,42 @@ def clean_verifier_zip(
     return cleaned
 
 
+def clean_verifier_panel(
+    years: Sequence[int] = DEFAULT_VERIFIER_YEARS,
+    *,
+    raw_dir: Path | None = None,
+    out_dir: Path | None = None,
+    panel_out_path: Path | None = None,
+) -> pd.DataFrame:
+    """Clean multiple Verifier ZIPs (e.g. 2006-2026) into per-year and/or stacked panel Parquet."""
+    unique_years = list(dict.fromkeys(int(y) for y in years))
+    if not unique_years:
+        raise ValueError("years must contain at least one Verifier election year.")
+    raw_root = Path(raw_dir) if raw_dir is not None else VV_RAW_DIR
+    frames: list[pd.DataFrame] = []
+    for year_int in unique_years:
+        zip_path = raw_root / str(year_int) / f"verifier_{year_int}.zip"
+        year_out = (
+            Path(out_dir) / f"verified_voting_{year_int}.parquet" if out_dir is not None else None
+        )
+        frames.append(clean_verifier_zip(zip_path, year=year_int, out_path=year_out))
+
+    panel = (
+        apply_arrow_schema(pd.concat(frames, ignore_index=True), _CLEAN_SCHEMA)
+        .sort_values(["Year", "State_Abbr", "fips_10_digit"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    if panel.duplicated(subset=["Year", "fips_10_digit"]).any():
+        raise RuntimeError("Cleaned Verifier panel has duplicate (Year, fips_10_digit) rows.")
+    if panel_out_path is not None:
+        target = write_parquet_atomic(panel, Path(panel_out_path), single_row_group=True)
+        logger.info(
+            f"Saved cleaned Verified Voting multi-year panel ({len(panel):,} rows across "
+            f"{len(unique_years)} year(s)): {target}"
+        )
+    return panel
+
+
 def _normalize_wi_muni_stem(name: object, *, is_verifier: bool) -> str:
     """Normalize a Wisconsin municipality name to its county-scoped stem.
 
@@ -554,10 +604,40 @@ def join_verifier_to_eavs(
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Clean a Verified Voting Verifier CSV ZIP into Parquet."
+        description="Clean Verified Voting Verifier CSV ZIP(s) into Parquet."
     )
     parser.add_argument("--year", type=int, default=DEFAULT_YEAR, help="Election year snapshot.")
+    parser.add_argument(
+        "--years",
+        type=int,
+        nargs="+",
+        default=None,
+        help="Explicit list of Verifier even years to clean into a panel.",
+    )
+    parser.add_argument(
+        "--all-years",
+        action="store_true",
+        help="Clean all Verifier years across 2006-2026.",
+    )
     parser.add_argument("--zip-path", type=Path, default=None, help="Override verifier_{year}.zip.")
+    parser.add_argument(
+        "--raw-dir",
+        type=Path,
+        default=None,
+        help="Override raw Verifier directory for multi-year panel cleaning.",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Override per-year cleaned Parquet directory for multi-year cleaning.",
+    )
+    parser.add_argument(
+        "--panel-out-path",
+        type=Path,
+        default=None,
+        help="Optional stacked panel Parquet output path for multi-year cleaning.",
+    )
     parser.add_argument(
         "--out-path",
         type=Path,
@@ -568,6 +648,18 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     args = parser.parse_args(argv)
+    if args.all_years and args.years is not None:
+        parser.error("Cannot combine --all-years with --years.")
+    if args.all_years or args.years is not None:
+        selected = ALL_VERIFIER_YEARS if args.all_years else tuple(args.years)
+        clean_verifier_panel(
+            years=selected,
+            raw_dir=args.raw_dir,
+            out_dir=args.out_dir or VV_CLEANED_DIR,
+            panel_out_path=args.panel_out_path,
+        )
+        return
+
     zip_path = args.zip_path or (VV_RAW_DIR / str(args.year) / f"verifier_{args.year}.zip")
     out_path = args.out_path or verifier_parquet_path(args.year)
     clean_verifier_zip(zip_path, year=args.year, out_path=out_path)

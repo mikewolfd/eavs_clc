@@ -6,19 +6,20 @@ strictly to ``spae_wait_bin_valid == True`` = 6,416 unique respondents / 9,260 H
 county links) paired with verified county operational shock features
 (``county_polling_shock_features.parquet``, 3,144 counties including 9/9 CT Planning Regions).
 
-Model specification (R1-D5 MN2):
+Model specification (R1-D5 MN2 & R2-D5 audit fixes):
 - Separate county covariates (zero raw ``registered_voters / polling_places`` wait proxies):
-  ``log1p(inperson_ed_voters_per_site)``, ``log1p(pop_density_sqmi)``,
-  ``lodes_commute_inflow_share``, ``log1p(lodes_jobs_to_res_ratio)``,
-  ``consolidation_load_spike_gt100pct``, ``distance_jump_gt025mi``, ``vote_center_indicator``,
-  ``eavs_early_ev_share_2024``, ``eavs_mail_share_2024``, ``log1p(noaa_ed_prcp_mean_mm)``,
-  ``noaa_ed_freeze_flag``, ``has_paperless_dre_2024``, BPC equipment vintage, Census PDB rural
-  share, CDC SVI overall percentile, and CT-bridged CES turnout.
+  ``log1p(inperson_ed_voters_per_site)``, ``log1p(inperson_voters_per_pollworker)`` (requiring
+  both ED and EV turnout finite), ``log1p(pop_density_sqmi)``, ``lodes_commute_inflow_share``,
+  ``log1p(lodes_jobs_to_res_ratio)``, ``consolidation_load_spike_gt100pct``,
+  ``distance_jump_gt025mi``, ``vote_center_indicator``, ``eavs_early_ev_share_2024``,
+  ``eavs_mail_share_2024``, ``log1p(noaa_ed_prcp_mean_mm)``, ``noaa_ed_freeze_flag``,
+  ``has_paperless_dre_2024``, BPC equipment vintage, Census PDB rural share, CDC SVI overall
+  percentile, and CT-bridged CES turnout.
 - Individual demographic and voting-mode factors: ``age_band``, ``gender_label``,
   ``race_eth_omb1997``, ``educ_band``, ``income_band``, and ``is_early_in_person``.
 - Nested hierarchical random effects: state random intercepts (51 states+DC) and county random
-  intercepts estimated via Schur-complement Laplace-EM Empirical Bayes strictly inside each
-  training fold.
+  intercepts estimated via Schur-complement Laplace-EM (MacKay fixed-point) Empirical Bayes
+  strictly inside each training fold, with verified expected Fisher information cross-blocks.
 - Three coherent heads on the SPAE 5-bin ordinal/probability scale (strictly separated from
   continuous live wait telemetry):
   (a) Hierarchical ordered cumulative logit over ``q12 in {1..5}`` -> 5-bin ordinal midpoint
@@ -29,15 +30,16 @@ Model specification (R1-D5 MN2):
 Honest blind holdout oracle and hard KILL gate:
 1. 5-fold county-grouped CV across all N=213 counties (``wait_valid_n >= 10``) with ZERO
    cross-ZIP respondent leakage across folds, evaluating ``effective_n``-weighted Spearman rank
-   correlation and empirical 90% posterior predictive interval coverage (incorporating parameter
-   Laplace covariance, unobserved county RE variance, finite-sample SPAE survey variance, and
-   HUD ZIP-to-county bridging variance).
-2. 51-state Leave-One-State-Out (LOSO) CV evaluating state-level Spearman and 90% PPI coverage.
+   correlation and empirical 90% posterior predictive interval coverage.
+2. 51-state Leave-One-State-Out (LOSO) CV drawing ONE shared ``u_state ~ N(0, tau_state^2)``
+   across all counties in the held-out state PLUS independent per-county
+   ``u_county ~ N(0, tau_county^2)`` aggregated via county in-person turnout weights plus
+   state-level finite-sample SPAE survey noise.
 3. Hard KILL gate: if ``effective_n``-weighted county Spearman < 0.60 OR empirical 90% PPI
    coverage < 85%, sets ``mrp_point_estimates_killed = True`` in ``w2_d5_mrp_oracle.json`` and
    strictly NULLs synthetic county MRP point estimates in ``polling_wait_times_mrp_county.parquet``
    while preserving verified descriptive shock flags, state-level MRP benchmarks, direct SPAE
-   audit columns, and continuous live telemetry hooks.
+   audit columns, and strictly cycle-scoped live telemetry hooks.
 """
 
 from __future__ import annotations
@@ -46,13 +48,13 @@ import argparse
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 import json
+import math
 from pathlib import Path
 from typing import Any
 
 from loguru import logger
 import numpy as np
 import pandas as pd
-from scipy import optimize, special, stats
 
 from companions.benchmarks.survey_spae_hud import SPAE_2024_URL
 from companions.common import (
@@ -63,11 +65,12 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
-from companions.shocks_polls.wait_times_ingest import (
-    load_wait_times_telemetry,
-    summarize_telemetry_by_county,
-)
+from companions.odcs import build_odcs_contract_from_parquet, write_odcs_contract
+from companions.shocks_polls.wait_times_ingest import load_wait_times_telemetry
 from companions.shocks_polls.wait_times_mrp_ingest import (
+    DATASET_SPECS,
+    MIN_TELEMETRY_REPORTING_SHARE,
+    MIN_TELEMETRY_REPORTING_SITES,
     MRP_SYNTHETIC_COUNTY_COLUMNS,
     WAIT_TIMES_MRP_COUNTY_PARQUET_NAME,
     normalize_polling_wait_times_mrp_county,
@@ -119,6 +122,61 @@ _COUNTY_BIN_SPECS: tuple[str, ...] = (
     "has_paperless_dre_2024",
 )
 
+_ONE_TO_ONE_BRIDGE_RELATIONS: frozenset[str] = frozenset({"unchanged", "renamed_1to1"})
+
+
+def _expit(x: np.ndarray | float) -> np.ndarray:
+    arr = np.asarray(x, dtype=np.float64)
+    clipped = np.clip(arr, -500.0, 500.0)
+    return 1.0 / (1.0 + np.exp(-clipped))
+
+
+def _logit(p: np.ndarray | float) -> np.ndarray:
+    arr = np.clip(np.asarray(p, dtype=np.float64), 1e-12, 1.0 - 1e-12)
+    return np.log(arr / (1.0 - arr))
+
+
+def _norm_cdf(z: np.ndarray) -> np.ndarray:
+    arr = np.asarray(z, dtype=np.float64)
+    flat = np.array([0.5 * (1.0 + math.erf(float(v) / math.sqrt(2.0))) for v in arr.ravel()])
+    return flat.reshape(arr.shape)
+
+
+def _rankdata(vals: np.ndarray) -> np.ndarray:
+    """Compute average mid-ranks in pure NumPy (matching scipy.stats.rankdata)."""
+    arr = np.asarray(vals, dtype=np.float64)
+    n = arr.size
+    if n == 0:
+        return np.array([], dtype=np.float64)
+    order = np.argsort(arr, kind="mergesort")
+    sorted_arr = arr[order]
+    ranks = np.empty(n, dtype=np.float64)
+    i = 0
+    while i < n:
+        j = i + 1
+        while j < n and sorted_arr[j] == sorted_arr[i]:
+            j += 1
+        avg_rank = 0.5 * (i + 1 + j)
+        ranks[order[i:j]] = avg_rank
+        i = j
+    return ranks
+
+
+def _spearman_unweighted(x: np.ndarray, y: np.ndarray) -> float:
+    xv = np.asarray(x, dtype=np.float64)
+    yv = np.asarray(y, dtype=np.float64)
+    valid = np.isfinite(xv) & np.isfinite(yv)
+    if int(valid.sum()) < 3:
+        return float("nan")
+    rx = _rankdata(xv[valid])
+    ry = _rankdata(yv[valid])
+    rx_c = rx - np.mean(rx)
+    ry_c = ry - np.mean(ry)
+    denom = float(np.sqrt(np.sum(rx_c**2) * np.sum(ry_c**2)))
+    if denom <= 1e-15:
+        return 0.0
+    return float(np.clip(np.sum(rx_c * ry_c) / denom, -1.0, 1.0))
+
 
 @dataclass(frozen=True)
 class WaitMrpKillGateResult:
@@ -155,8 +213,8 @@ def weighted_spearman(x: np.ndarray, y: np.ndarray, weights: np.ndarray) -> floa
     valid = np.isfinite(xv) & np.isfinite(yv) & np.isfinite(wv) & (wv > 0.0)
     if int(valid.sum()) < 3:
         return float("nan")
-    rx = stats.rankdata(xv[valid])
-    ry = stats.rankdata(yv[valid])
+    rx = _rankdata(xv[valid])
+    ry = _rankdata(yv[valid])
     w = wv[valid]
     w = w / np.sum(w)
     mx = float(np.sum(w * rx))
@@ -169,6 +227,54 @@ def weighted_spearman(x: np.ndarray, y: np.ndarray, weights: np.ndarray) -> floa
     return float(np.clip(cov / np.sqrt(vx * vy), -1.0, 1.0))
 
 
+def resolve_county_fips_2020_map(bridge_df: pd.DataFrame) -> dict[str, str]:
+    """Return strict 1:1 county_fips_2022 -> county_fips_2020 map (excluding CT splits)."""
+    br = bridge_df.copy()
+    br["county_fips_2022"] = normalize_county_fips(br["county_fips_2022"])
+    br["county_fips_2020"] = normalize_county_fips(br["county_fips_2020"])
+    one_to_one = br.loc[
+        br["bitemporal_relation_type"].isin(_ONE_TO_ONE_BRIDGE_RELATIONS)
+        & br["county_fips_2022"].notna()
+        & br["county_fips_2020"].notna()
+    ]
+    return (
+        one_to_one.drop_duplicates(subset=["county_fips_2022"], keep="first")
+        .set_index("county_fips_2022")["county_fips_2020"]
+        .to_dict()
+    )
+
+
+def classify_voting_model(
+    *,
+    mail_share: float | None,
+    early_share: float | None,
+    ed_share: float | None,
+    vote_center_indicator: bool | None,
+) -> str:
+    """Deterministically classify county voting model, separating all_mail_vote_center."""
+    has_mail = mail_share is not None and pd.notna(mail_share)
+    has_vc = vote_center_indicator is not None and pd.notna(vote_center_indicator)
+    is_mail_primary = has_mail and float(mail_share) >= 0.70
+    if is_mail_primary and has_vc and bool(vote_center_indicator):
+        return "all_mail_vote_center"
+    if is_mail_primary:
+        return "all_mail_primary"
+    if has_vc and bool(vote_center_indicator):
+        return "vote_center"
+    if (
+        early_share is not None
+        and pd.notna(early_share)
+        and ed_share is not None
+        and pd.notna(ed_share)
+        and float(early_share) >= 0.30
+        and float(ed_share) >= 0.20
+    ):
+        return "hybrid"
+    if has_vc and not bool(vote_center_indicator):
+        return "precinct_traditional"
+    return "unknown"
+
+
 def _standardize_county_covariates(
     df: pd.DataFrame,
     ref_stats: dict[str, tuple[float, float, float]] | None = None,
@@ -177,9 +283,9 @@ def _standardize_county_covariates(
     ed_t = pd.to_numeric(df["eavs_turnout_ed_2024"], errors="coerce").to_numpy(dtype=np.float64)
     ev_t = pd.to_numeric(df["eavs_turnout_ev_2024"], errors="coerce").to_numpy(dtype=np.float64)
     pw_t = pd.to_numeric(df["eavs_pworker_tot_2024"], errors="coerce").to_numpy(dtype=np.float64)
-    inperson_t = np.where(
-        np.isfinite(ed_t) | np.isfinite(ev_t), np.nan_to_num(ed_t) + np.nan_to_num(ev_t), np.nan
-    )
+    # MINOR-1: Require BOTH ED and EV turnout finite before summing in-person voters/pollworker.
+    both_inperson = np.isfinite(ed_t) & np.isfinite(ev_t)
+    inperson_t = np.where(both_inperson, ed_t + ev_t, np.nan)
     v_per_pw = np.where(
         np.isfinite(inperson_t) & np.isfinite(pw_t) & (pw_t > 0.0),
         inperson_t / np.maximum(pw_t, 1.0),
@@ -340,7 +446,6 @@ def _rake_4d_marginals(
     tol: float = 1e-6,
 ) -> np.ndarray:
     """Iterative Proportional Fitting (IPF) raking of 4D demographic table per county."""
-    # seed_4d: (4, 2, 5, 4); marginals: (N, 4), (N, 2), (N, 5), (N, 4)
     n_counties = m_age.shape[0]
     table = np.broadcast_to(seed_4d[None, :, :, :, :], (n_counties, 4, 2, 5, 4)).copy()
     eps = 1e-12
@@ -363,7 +468,6 @@ def _rake_4d_marginals(
             table *= ratio.reshape(bshape)
         if max_err < tol:
             break
-    # Final normalization to sum strictly to 1.0 per county
     totals = np.sum(table, axis=(1, 2, 3, 4), keepdims=True)
     table = np.where(totals > eps, table / np.maximum(totals, eps), 1.0 / 160.0)
     return table.reshape(n_counties, 160)
@@ -374,14 +478,13 @@ def _compute_county_income_marginals(
     pns_share: float,
 ) -> np.ndarray:
     """Compute smooth 5-bin county income shares anchored to county ACS median household income."""
-    # Log-normal income distribution with median = med_hhd_inc, sigma = 0.78 (US household income).
     sigma = 0.78
     med_fallback = float(np.nanmedian(med_hhd_inc)) if np.isfinite(med_hhd_inc).any() else 65_000.0
     med = np.where(np.isfinite(med_hhd_inc) & (med_hhd_inc > 5_000.0), med_hhd_inc, med_fallback)
     mu = np.log(med)
-    c40 = stats.norm.cdf((np.log(40_000.0) - mu) / sigma)
-    c80 = stats.norm.cdf((np.log(80_000.0) - mu) / sigma)
-    c150 = stats.norm.cdf((np.log(150_000.0) - mu) / sigma)
+    c40 = _norm_cdf((np.log(40_000.0) - mu) / sigma)
+    c80 = _norm_cdf((np.log(80_000.0) - mu) / sigma)
+    c150 = _norm_cdf((np.log(150_000.0) - mu) / sigma)
     scale = max(1.0 - float(np.clip(pns_share, 0.0, 0.25)), 0.75)
     p_u40 = np.clip(c40, 0.01, 0.97) * scale
     p_40_80 = np.clip(c80 - c40, 0.01, 0.97) * scale
@@ -409,16 +512,11 @@ def build_county_enriched_features_and_marginals(
     cf["State_Abbr"] = normalize_state_abbr(cf["State_Abbr"])
     cf = cf.sort_values("county_fips_2022", kind="mergesort").reset_index(drop=True)
 
-    # 1. County 2020->2022 bridge (for county_fips_2020 & CT ACS marginal bridging).
+    # 1. BLOCKER-1: Strict 1:1 county_fips_2020 map (CT Planning Regions stay NULL).
     bridge = pd.read_parquet(county_bridge_path)
     bridge["county_fips_2022"] = normalize_county_fips(bridge["county_fips_2022"])
     bridge["county_fips_2020"] = normalize_county_fips(bridge["county_fips_2020"])
-    one_to_one = bridge.loc[bridge["bitemporal_relation_type"] != "ct_town_realignment"]
-    f20_map = (
-        one_to_one.drop_duplicates(subset=["county_fips_2022"], keep="first")
-        .set_index("county_fips_2022")["county_fips_2020"]
-        .to_dict()
-    )
+    f20_map = resolve_county_fips_2020_map(bridge)
     cf["county_fips_2020"] = cf["county_fips_2022"].map(f20_map)
 
     # 2. PDB 2026 county rural share and median household income.
@@ -441,24 +539,19 @@ def build_county_enriched_features_and_marginals(
     bpc = bpc.rename(columns={"weighted_years_in_use": "bpc_equipment_age_years"})
     cf = cf.merge(bpc.drop_duplicates("State_Abbr"), on="State_Abbr", how="left")
 
-    # 5. Deterministic voting_model label.
-    vmodel: list[str] = []
-    for _, row in cf.iterrows():
-        mail_s = row["eavs_mail_share_2024"]
-        ev_s = row["eavs_early_ev_share_2024"]
-        ed_s = row["eavs_inperson_ed_share_2024"]
-        vc = row["vote_center_indicator"]
-        if pd.notna(mail_s) and float(mail_s) >= 0.70:
-            vmodel.append("all_mail_primary")
-        elif pd.notna(vc) and bool(vc):
-            vmodel.append("vote_center")
-        elif pd.notna(ev_s) and pd.notna(ed_s) and float(ev_s) >= 0.30 and float(ed_s) >= 0.20:
-            vmodel.append("hybrid")
-        elif pd.notna(vc) and not bool(vc):
-            vmodel.append("precinct_traditional")
-        else:
-            vmodel.append("unknown")
-    cf["voting_model"] = pd.Series(vmodel, dtype="string")
+    # 5. Deterministic voting_model label (distinguishing all_mail_vote_center).
+    cf["voting_model"] = pd.Series(
+        [
+            classify_voting_model(
+                mail_share=row["eavs_mail_share_2024"],
+                early_share=row["eavs_early_ev_share_2024"],
+                ed_share=row["eavs_inperson_ed_share_2024"],
+                vote_center_indicator=row["vote_center_indicator"],
+            )
+            for _, row in cf.iterrows()
+        ],
+        dtype="string",
+    )
 
     # 6. CVAP 2020-2024 5-cat OMB 1997 race/ethnicity marginals (3,144/3,144 counties).
     cvap = pd.read_parquet(
@@ -488,7 +581,6 @@ def build_county_enriched_features_and_marginals(
     he["fips20"] = normalize_county_fips(he["Geo_FIPS"])
     he = he.loc[he["fips20"].notna()].drop_duplicates("fips20").copy()
 
-    # Compute 18+ counts per county in Healthy Elections table for exact aggregation/bridging.
     def _num(frame: pd.DataFrame, col: str) -> np.ndarray:
         return pd.to_numeric(frame[col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
 
@@ -545,10 +637,8 @@ def build_county_enriched_features_and_marginals(
     )
 
     count_cols = [c for c in he_counts.columns if c != "fips20"]
-    # Direct 2022 match
     he_22 = he_counts.rename(columns={"fips20": "county_fips_2022"}).set_index("county_fips_2022")
 
-    # Bridge CT 09001-09015 -> 09110-09190 using voter_share_of_2020_county
     ct_br = bridge.loc[bridge["State_Abbr"] == "CT"].merge(
         he_counts, left_on="county_fips_2020", right_on="fips20", how="inner"
     )
@@ -556,7 +646,6 @@ def build_county_enriched_features_and_marginals(
         ct_br[col] = ct_br[col] * ct_br["voter_share_of_2020_county"].astype(float)
     ct_agg = ct_br.groupby("county_fips_2022")[count_cols].sum()
 
-    # Bridge AK 02261 -> {02063, 02066}
     ak_extra_rows: dict[str, pd.Series] = {}
     if "02261" in he_22.index:
         for child_fips in ("02063", "02066"):
@@ -568,7 +657,6 @@ def build_county_enriched_features_and_marginals(
     he_full = pd.concat([he_22, *extra_frames], axis=0)
     he_full = he_full[~he_full.index.duplicated(keep="last")].reindex(cf["county_fips_2022"])
 
-    # Fill any remaining edge-case county with national mean share
     for col in count_cols:
         if he_full[col].isna().any():
             he_full[col] = he_full[col].fillna(float(he_full[col].median()))
@@ -587,7 +675,6 @@ def build_county_enriched_features_and_marginals(
     m_educ = np.maximum(m_educ, 1e-4)
     m_educ = m_educ / np.sum(m_educ, axis=1, keepdims=True)
 
-    # County in-person early voting share (conditional on voting in person).
     ed_s = pd.to_numeric(cf["eavs_inperson_ed_share_2024"], errors="coerce").to_numpy(
         dtype=np.float64
     )
@@ -598,7 +685,6 @@ def build_county_enriched_features_and_marginals(
         ev_s / np.maximum(inperson_tot, 1e-6),
         np.nan,
     )
-    # State fallback from county EAVS ratios
     cf["_raw_early_cond"] = raw_early_cond
     st_early_med = cf.groupby("State_Abbr")["_raw_early_cond"].transform("median")
     early_cond = (
@@ -610,7 +696,6 @@ def build_county_enriched_features_and_marginals(
     )
     cf = cf.drop(columns=["_raw_early_cond"])
 
-    # In-person turnout weight for state rollups
     inperson_votes = pd.to_numeric(cf["eavs_turnout_ed_2024"], errors="coerce").fillna(
         0.0
     ).to_numpy(float) + pd.to_numeric(cf["eavs_turnout_ev_2024"], errors="coerce").fillna(
@@ -662,7 +747,6 @@ def _estimate_4d_seed_and_pns(train_df: pd.DataFrame) -> tuple[np.ndarray, float
 def _kish_scaled_weights(raw_weights: np.ndarray, obs_ids: np.ndarray) -> np.ndarray:
     """Scale fractional survey weights to match the Kish effective sample size."""
     w = np.asarray(raw_weights, dtype=np.float64)
-    # Sum weights per unique respondent to compute exact respondent-level Kish effective N.
     df_w = pd.DataFrame({"obs": obs_ids, "w": w}).groupby("obs", sort=False)["w"].sum()
     w_resp = df_w.to_numpy(dtype=np.float64)
     w_sum = float(np.sum(w_resp))
@@ -693,11 +777,11 @@ class HierarchicalBinaryFit:
 class HierarchicalOrderedFit:
     """Fitted hierarchical 5-bin ordered cumulative logit with Schur-complement Laplace cov."""
 
-    thresholds: np.ndarray  # shape (4,), strictly increasing alpha_1 < alpha_2 < alpha_3 < alpha_4
+    thresholds: np.ndarray
     beta: np.ndarray
     u_state: np.ndarray
     u_county: np.ndarray
-    cov_p: np.ndarray  # covariance over [alpha_1, log_d2, log_d3, log_d4, beta, u_state]
+    cov_p: np.ndarray
     var_county: np.ndarray
     tau_state: float
     tau_county: float
@@ -720,24 +804,24 @@ def _fit_hierarchical_binary_logit(
     n_em_iters: int = 5,
 ) -> HierarchicalBinaryFit:
     """Fit nested state+county hierarchical logistic model via Schur-complement Laplace-EM."""
+    from scipy import optimize
+
     n_obs, p_beta = X_fixed.shape
     p_main = 1 + p_beta + n_states
     n_total = p_main + n_counties
 
-    # Fixed + state design matrix A_p (n_obs, p_main)
     A_p = np.zeros((n_obs, p_main), dtype=np.float64)
     A_p[:, 0] = 1.0
     A_p[:, 1 : 1 + p_beta] = X_fixed
     A_p[np.arange(n_obs), 1 + p_beta + state_idx] = 1.0
 
-    # Initialize empirical Bayes variance components
     tau_state_sq = 0.25
     tau_county_sq = 0.16
     beta_prec = 1.0 / (beta_prior_sd**2)
 
     p_bar = float(np.clip(np.average(y, weights=weights), 0.005, 0.995))
     params = np.zeros(n_total, dtype=np.float64)
-    params[0] = float(special.logit(p_bar))
+    params[0] = float(_logit(p_bar))
 
     cov_p = np.eye(p_main, dtype=np.float64) * 0.01
     var_c = np.full(n_counties, tau_county_sq, dtype=np.float64)
@@ -752,10 +836,9 @@ def _fit_hierarchical_binary_logit(
             th_p = theta[:p_main]
             u_c = theta[p_main:]
             eta = A_p @ th_p + u_c[county_idx]
-            # Numerically stable log(1 + exp(eta))
             nll = float(np.sum(weights * (np.logaddexp(0.0, eta) - y * eta)))
             pen = 0.5 * float(np.sum(prec * (theta**2)))
-            prob = special.expit(eta)
+            prob = _expit(eta)
             diff = weights * (prob - y)
             grad = np.empty_like(theta)
             grad[:p_main] = A_p.T @ diff + prec[:p_main] * th_p
@@ -772,31 +855,25 @@ def _fit_hierarchical_binary_logit(
         )
         params = res.x
 
-        # Exact Schur-complement Laplace covariance using diagonal county Hessian D_CC.
         eta = A_p @ params[:p_main] + params[p_main:][county_idx]
-        prob = special.expit(eta)
+        prob = _expit(eta)
         w_h = weights * prob * (1.0 - prob)
 
         H_pp = (A_p.T * w_h) @ A_p + np.diag(prec[:p_main])
         d_cc = np.bincount(county_idx, weights=w_h, minlength=n_counties) + prec[p_main:]
         inv_d_cc = 1.0 / np.maximum(d_cc, 1e-8)
 
-        # H_cp: (n_counties, p_main) where row c is sum_{i in c} w_h[i] * A_p[i]
         H_cp = np.zeros((n_counties, p_main), dtype=np.float64)
         np.add.at(H_cp, county_idx, A_p * w_h[:, None])
 
         schur = H_pp - (H_cp.T * inv_d_cc) @ H_cp
-        # Symmetrize & invert with tiny ridge jitter for numerical safety
         schur = 0.5 * (schur + schur.T) + np.eye(p_main) * 1e-8
         cov_p = np.linalg.inv(schur)
         cov_p = 0.5 * (cov_p + cov_p.T)
 
-        # Exact county marginal posterior variances:
-        # inv_d_cc + inv_d_cc^2 * diag(H_cp @ cov_p @ H_cp.T)
         h_cov_h = np.sum((H_cp @ cov_p) * H_cp, axis=1)
         var_c = np.maximum(inv_d_cc + (inv_d_cc**2) * h_cov_h, 1e-8)
 
-        # Empirical Bayes MacKay fixed-point Laplace updates (accelerates slow-EM shrinkage)
         u_st = params[1 + p_beta : p_main]
         var_st = np.maximum(np.diag(cov_p)[1 + p_beta : p_main], 0.0)
         gamma_st = float(np.sum(np.clip(1.0 - var_st / max(tau_state_sq, 1e-6), 0.0, 1.0)))
@@ -845,14 +922,11 @@ def _unpack_ordered_thresholds(t_raw: np.ndarray) -> np.ndarray:
 
 
 def _ordered_probs_from_eta(thresholds: np.ndarray, eta: np.ndarray) -> np.ndarray:
-    """Compute 5-bin ordered cumulative logit probabilities P(Y = k | eta), shape (..., 5).
-
-    Model: P(Y <= k | eta) = expit(alpha_k - eta) for k = 1..4, so higher eta = longer wait!
-    """
-    c1 = special.expit(thresholds[0] - eta)
-    c2 = special.expit(thresholds[1] - eta)
-    c3 = special.expit(thresholds[2] - eta)
-    c4 = special.expit(thresholds[3] - eta)
+    """Compute 5-bin ordered cumulative logit probabilities P(Y = k | eta), shape (..., 5)."""
+    c1 = _expit(thresholds[0] - eta)
+    c2 = _expit(thresholds[1] - eta)
+    c3 = _expit(thresholds[2] - eta)
+    c4 = _expit(thresholds[3] - eta)
     p1 = c1
     p2 = np.maximum(c2 - c1, 1e-12)
     p3 = np.maximum(c3 - c2, 1e-12)
@@ -863,9 +937,87 @@ def _ordered_probs_from_eta(thresholds: np.ndarray, eta: np.ndarray) -> np.ndarr
     return probs
 
 
+def compute_ordered_logit_expected_fisher_blocks(
+    params: np.ndarray,
+    A_lin: np.ndarray,
+    county_idx: np.ndarray,
+    weights: np.ndarray,
+    prec: np.ndarray,
+    n_counties: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute exact expected Fisher information blocks (H_pp, H_cp, d_cc) for ordered logit.
+
+    Matches the exact second derivative of expected penalized NLL
+    ``E_{Y ~ P(params)}[-log P(Y | theta)] + 0.5 * sum(prec * theta^2)`` at ``theta = params``.
+    """
+    n_obs, p_lin = A_lin.shape
+    p_thresh = 4
+    p_main = p_thresh + p_lin
+
+    t_raw = params[:p_thresh]
+    alpha = _unpack_ordered_thresholds(t_raw)
+    eta = A_lin @ params[p_thresh:p_main] + params[p_main:][county_idx]
+    F_inner = _expit(alpha[None, :] - eta[:, None])
+    f_inner = F_inner * (1.0 - F_inner)
+
+    F_pad = np.column_stack([np.zeros(n_obs), F_inner, np.ones(n_obs)])
+    f_pad = np.column_stack([np.zeros(n_obs), f_inner, np.zeros(n_obs)])
+    P_bins = np.maximum(F_pad[:, 1:] - F_pad[:, :-1], 1e-12)
+
+    d2 = np.exp(np.clip(t_raw[1], -8.0, 4.0))
+    d3 = np.exp(np.clip(t_raw[2], -8.0, 4.0))
+    d4 = np.exp(np.clip(t_raw[3], -8.0, 4.0))
+    J_at = np.array(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [1.0, d2, 0.0, 0.0],
+            [1.0, d2, d3, 0.0],
+            [1.0, d2, d3, d4],
+        ],
+        dtype=np.float64,
+    )
+
+    # MAJOR-1 FIX: s_eta = -d log P_k / d eta = (f_{k+1} - f_k) / P_k has opposite sign to
+    # s_a = +d log P_k / d alpha = (1[j==k]*f_{k+1} - 1[j==k-1]*f_k) / P_k, so the cross-block
+    # E[(d log P / d alpha)(d log P / d eta)] subtracts (wk_pk * s_eta) * s_a!
+    I_eta = np.zeros(n_obs, dtype=np.float64)
+    I_a_eta = np.zeros((n_obs, 4), dtype=np.float64)
+    I_aa = np.zeros((4, 4), dtype=np.float64)
+    for k in range(5):
+        pk = P_bins[:, k]
+        fk_hi = f_pad[:, k + 1]
+        fk_lo = f_pad[:, k]
+        s_eta = (fk_hi - fk_lo) / pk
+        wk_pk = weights * pk
+        I_eta += wk_pk * (s_eta**2)
+        s_a = np.zeros((n_obs, 4), dtype=np.float64)
+        if k < 4:
+            s_a[:, k] += fk_hi / pk
+        if k > 0:
+            s_a[:, k - 1] -= fk_lo / pk
+        I_a_eta -= (wk_pk * s_eta)[:, None] * s_a
+        I_aa += (s_a.T * wk_pk) @ s_a
+
+    I_tt = J_at.T @ I_aa @ J_at
+    I_t_eta = I_a_eta @ J_at
+
+    H_pp = np.zeros((p_main, p_main), dtype=np.float64)
+    H_pp[:p_thresh, :p_thresh] = I_tt
+    H_pp[:p_thresh, p_thresh:] = I_t_eta.T @ A_lin
+    H_pp[p_thresh:, :p_thresh] = H_pp[:p_thresh, p_thresh:].T
+    H_pp[p_thresh:, p_thresh:] = (A_lin.T * I_eta) @ A_lin
+    H_pp += np.diag(prec[:p_main])
+
+    d_cc = np.bincount(county_idx, weights=I_eta, minlength=n_counties) + prec[p_main:]
+
+    H_cp = np.zeros((n_counties, p_main), dtype=np.float64)
+    np.add.at(H_cp, county_idx, np.column_stack([I_t_eta, A_lin * I_eta[:, None]]))
+    return H_pp, H_cp, d_cc
+
+
 def _fit_hierarchical_ordered_logit(
     X_fixed: np.ndarray,
-    y_code: np.ndarray,  # int values in {1, 2, 3, 4, 5}
+    y_code: np.ndarray,
     weights: np.ndarray,
     state_idx: np.ndarray,
     county_idx: np.ndarray,
@@ -878,24 +1030,24 @@ def _fit_hierarchical_ordered_logit(
     n_em_iters: int = 5,
 ) -> HierarchicalOrderedFit:
     """Fit nested state+county hierarchical 5-bin cumulative logit via Laplace-EM."""
+    from scipy import optimize
+
     n_obs, p_beta = X_fixed.shape
     p_thresh = 4
     p_lin = p_beta + n_states
     p_main = p_thresh + p_lin
     n_total = p_main + n_counties
 
-    # Linear predictor matrix A_lin (n_obs, p_lin) for [beta, u_state]
     A_lin = np.zeros((n_obs, p_lin), dtype=np.float64)
     A_lin[:, :p_beta] = X_fixed
     A_lin[np.arange(n_obs), p_beta + state_idx] = 1.0
 
-    y0 = (np.asarray(y_code, dtype=np.int64) - 1).clip(0, 4)  # 0..4
-    # Empirical cumulative logits for clean threshold initialization
+    y0 = (np.asarray(y_code, dtype=np.int64) - 1).clip(0, 4)
     cum_shares = np.array(
         [float(np.clip(np.average(y0 <= k, weights=weights), 0.01, 0.99)) for k in range(4)],
         dtype=np.float64,
     )
-    a_init = special.logit(cum_shares)
+    a_init = _logit(cum_shares)
     params = np.zeros(n_total, dtype=np.float64)
     params[0] = a_init[0]
     params[1] = np.log(max(a_init[1] - a_init[0], 0.1))
@@ -908,7 +1060,6 @@ def _fit_hierarchical_ordered_logit(
 
     cov_p = np.eye(p_main, dtype=np.float64) * 0.01
     var_c = np.full(n_counties, tau_county_sq, dtype=np.float64)
-
     idx_obs = np.arange(n_obs)
 
     for _em in range(n_em_iters):
@@ -924,9 +1075,7 @@ def _fit_hierarchical_ordered_logit(
             alpha = _unpack_ordered_thresholds(t_raw)
             eta = A_lin @ th_lin + u_c[county_idx]
 
-            # Cumulative probabilities F_k = expit(alpha_k - eta) for k=0..3
-            # Pad with F_{-1} = 0, F_4 = 1
-            F_inner = special.expit(alpha[None, :] - eta[:, None])  # (n_obs, 4)
+            F_inner = _expit(alpha[None, :] - eta[:, None])
             F_hi = np.where(y0 < 4, F_inner[idx_obs, np.minimum(y0, 3)], 1.0)
             F_lo = np.where(y0 > 0, F_inner[idx_obs, np.maximum(y0 - 1, 0)], 0.0)
             p_y = np.maximum(F_hi - F_lo, 1e-12)
@@ -934,14 +1083,10 @@ def _fit_hierarchical_ordered_logit(
             nll = -float(np.sum(weights * np.log(p_y)))
             pen = 0.5 * float(np.sum(prec * (theta**2)))
 
-            # Derivatives of F_k w.r.t. (alpha_k - eta) are f_k = F_k * (1 - F_k)
             f_hi = np.where(y0 < 4, F_hi * (1.0 - F_hi), 0.0)
             f_lo = np.where(y0 > 0, F_lo * (1.0 - F_lo), 0.0)
-
-            # d(-log p_y)/d(eta) = (f_hi - f_lo) / p_y
             d_nll_d_eta = weights * (f_hi - f_lo) / p_y
 
-            # d(-log p_y)/d(alpha_k): -f_hi/p_y if y0 == k, +f_lo/p_y if y0 == k+1
             grad_alpha = np.zeros(4, dtype=np.float64)
             for k in range(4):
                 m_hi = y0 == k
@@ -953,7 +1098,6 @@ def _fit_hierarchical_ordered_logit(
                     g_k += float(np.sum(weights[m_lo] * f_lo[m_lo] / p_y[m_lo]))
                 grad_alpha[k] = g_k
 
-            # Chain rule to t_raw = [a1, log_d2, log_d3, log_d4]
             d2 = np.exp(np.clip(t_raw[1], -8.0, 4.0))
             d3 = np.exp(np.clip(t_raw[2], -8.0, 4.0))
             d4 = np.exp(np.clip(t_raw[3], -8.0, 4.0))
@@ -983,71 +1127,10 @@ def _fit_hierarchical_ordered_logit(
         )
         params = res.x
 
-        # Compute exact expected Fisher Information matrix for ordered cumulative logit!
-        # For each obs i, E[(d log p / d theta)(d log p / d theta)^T] over k=0..4 gives PSD Hessian!
-        t_raw = params[:p_thresh]
-        alpha = _unpack_ordered_thresholds(t_raw)
-        eta = A_lin @ params[p_thresh:p_main] + params[p_main:][county_idx]
-        F_inner = special.expit(alpha[None, :] - eta[:, None])  # (n_obs, 4)
-        f_inner = F_inner * (1.0 - F_inner)  # (n_obs, 4)
-
-        # Pad F and f to columns k=0..4 (F_hi_k, F_lo_k)
-        F_pad = np.column_stack([np.zeros(n_obs), F_inner, np.ones(n_obs)])  # (n_obs, 6)
-        f_pad = np.column_stack([np.zeros(n_obs), f_inner, np.zeros(n_obs)])  # (n_obs, 6)
-        P_bins = np.maximum(F_pad[:, 1:] - F_pad[:, :-1], 1e-12)  # (n_obs, 5)
-
-        # Jacobian of alpha w.r.t. t_raw: J_at (4, 4)
-        d2 = np.exp(np.clip(t_raw[1], -8.0, 4.0))
-        d3 = np.exp(np.clip(t_raw[2], -8.0, 4.0))
-        d4 = np.exp(np.clip(t_raw[3], -8.0, 4.0))
-        J_at = np.array(
-            [
-                [1.0, 0.0, 0.0, 0.0],
-                [1.0, d2, 0.0, 0.0],
-                [1.0, d2, d3, 0.0],
-                [1.0, d2, d3, d4],
-            ],
-            dtype=np.float64,
+        H_pp, H_cp, d_cc = compute_ordered_logit_expected_fisher_blocks(
+            params, A_lin, county_idx, weights, prec, n_counties
         )
-
-        # Per-observation Fisher info on [alpha_0..3, eta]:
-        # score_eta(k) = (f_{k+1} - f_k) / P_k
-        # score_alpha_j(k) = (1[j==k]*f_{k+1} - 1[j==k-1]*f_k) / P_k
-        I_eta = np.zeros(n_obs, dtype=np.float64)
-        I_a_eta = np.zeros((n_obs, 4), dtype=np.float64)
-        I_aa = np.zeros((4, 4), dtype=np.float64)
-        for k in range(5):
-            pk = P_bins[:, k]
-            fk_hi = f_pad[:, k + 1]
-            fk_lo = f_pad[:, k]
-            s_eta = (fk_hi - fk_lo) / pk
-            wk_pk = weights * pk
-            I_eta += wk_pk * (s_eta**2)
-            # Alpha scores for bin k
-            s_a = np.zeros((n_obs, 4), dtype=np.float64)
-            if k < 4:
-                s_a[:, k] += fk_hi / pk
-            if k > 0:
-                s_a[:, k - 1] -= fk_lo / pk
-            I_a_eta += (wk_pk * s_eta)[:, None] * s_a
-            I_aa += (s_a.T * wk_pk) @ s_a
-
-        # Transform alpha blocks to t_raw blocks via J_at
-        I_tt = J_at.T @ I_aa @ J_at
-        I_t_eta = I_a_eta @ J_at  # (n_obs, 4)
-
-        H_pp = np.zeros((p_main, p_main), dtype=np.float64)
-        H_pp[:p_thresh, :p_thresh] = I_tt
-        H_pp[:p_thresh, p_thresh:] = I_t_eta.T @ A_lin
-        H_pp[p_thresh:, :p_thresh] = H_pp[:p_thresh, p_thresh:].T
-        H_pp[p_thresh:, p_thresh:] = (A_lin.T * I_eta) @ A_lin
-        H_pp += np.diag(prec[:p_main])
-
-        d_cc = np.bincount(county_idx, weights=I_eta, minlength=n_counties) + prec[p_main:]
         inv_d_cc = 1.0 / np.maximum(d_cc, 1e-8)
-
-        H_cp = np.zeros((n_counties, p_main), dtype=np.float64)
-        np.add.at(H_cp, county_idx, np.column_stack([I_t_eta, A_lin * I_eta[:, None]]))
 
         schur = H_pp - (H_cp.T * inv_d_cc) @ H_cp
         schur = 0.5 * (schur + schur.T) + np.eye(p_main) * 1e-8
@@ -1099,11 +1182,11 @@ def _poststratify_county_binary_point(
     fit: HierarchicalBinaryFit,
     X_county: np.ndarray,
     demo_cell_X: np.ndarray,
-    cell_weights_4d: np.ndarray,  # (N_c, 160)
-    income_weights: np.ndarray,  # (N_c, 5)
-    early_share: np.ndarray,  # (N_c,)
-    state_indices: np.ndarray,  # (N_c,), -1 if unseen state
-    county_indices: np.ndarray,  # (N_c,), -1 if unseen/held-out county
+    cell_weights_4d: np.ndarray,
+    income_weights: np.ndarray,
+    early_share: np.ndarray,
+    state_indices: np.ndarray,
+    county_indices: np.ndarray,
     *,
     p_indiv_demo: int,
     p_income: int,
@@ -1116,20 +1199,17 @@ def _poststratify_county_binary_point(
 
     u_st = np.where(state_indices >= 0, fit.u_state[np.maximum(state_indices, 0)], 0.0)
     u_ct = np.where(county_indices >= 0, fit.u_county[np.maximum(county_indices, 0)], 0.0)
-    eta_county = fit.intercept + X_county @ beta_cty + u_st + u_ct  # (N_c,)
+    eta_county = fit.intercept + X_county @ beta_cty + u_st + u_ct
 
-    # Precompute 160 demographic cell offsets
-    eta_demo = demo_cell_X @ beta_demo  # (160,)
-    # 5 income shifts: [under_40k, 40k_to_80k (ref=0), 80k_to_150k, 150k_plus, prefer_not_to_say]
+    eta_demo = demo_cell_X @ beta_demo
     inc_shifts = np.array([beta_inc[0], 0.0, beta_inc[1], beta_inc[2], beta_inc[3]], dtype=float)
 
     out = np.zeros(len(eta_county), dtype=np.float64)
-    # Integrate exactly over 2 modes x 5 income bands x 160 4D cells
     for mode_val, mode_w in ((0.0, 1.0 - early_share), (beta_early, early_share)):
         for k_inc in range(5):
-            w_mk = mode_w * income_weights[:, k_inc]  # (N_c,)
+            w_mk = mode_w * income_weights[:, k_inc]
             eta_mat = (eta_county + mode_val + inc_shifts[k_inc])[:, None] + eta_demo[None, :]
-            p_mat = special.expit(eta_mat)
+            p_mat = _expit(eta_mat)
             out += w_mk * np.sum(cell_weights_4d * p_mat, axis=1)
     return np.clip(out, 0.0, 1.0)
 
@@ -1155,7 +1235,7 @@ def _poststratify_county_ordered_point(
 
     u_st = np.where(state_indices >= 0, fit.u_state[np.maximum(state_indices, 0)], 0.0)
     u_ct = np.where(county_indices >= 0, fit.u_county[np.maximum(county_indices, 0)], 0.0)
-    eta_county = X_county @ beta_cty + u_st + u_ct  # (N_c,)
+    eta_county = X_county @ beta_cty + u_st + u_ct
     eta_demo = demo_cell_X @ beta_demo
     inc_shifts = np.array([beta_inc[0], 0.0, beta_inc[1], beta_inc[2], beta_inc[3]], dtype=float)
 
@@ -1167,7 +1247,7 @@ def _poststratify_county_ordered_point(
         for k_inc in range(5):
             w_mk = mode_w * income_weights[:, k_inc]
             eta_mat = (eta_county + mode_val + inc_shifts[k_inc])[:, None] + eta_demo[None, :]
-            probs = _ordered_probs_from_eta(fit.thresholds, eta_mat)  # (N_c, 160, 5)
+            probs = _ordered_probs_from_eta(fit.thresholds, eta_mat)
             cell_mean = probs @ SPAE_WAIT_MIDPOINTS
             cell_sq = probs @ m_sq_vals
             mean_mid += w_mk * np.sum(cell_weights_4d * cell_mean, axis=1)
@@ -1175,6 +1255,48 @@ def _poststratify_county_ordered_point(
 
     within_var = np.maximum(mean_sq - mean_mid**2, 1.0)
     return mean_mid, within_var
+
+
+def _county_demo_moment_design(
+    beta: np.ndarray,
+    X_county: np.ndarray,
+    demo_cell_X: np.ndarray,
+    cell_weights_4d: np.ndarray,
+    income_weights: np.ndarray,
+    early_share: np.ndarray,
+    *,
+    p_indiv_demo: int,
+    p_income: int,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute county expected feature vector X_bar and within-county demographic eta SD."""
+    beta_demo_map = beta[1 : 1 + p_indiv_demo]
+    beta_inc_map = beta[1 + p_indiv_demo : 1 + p_indiv_demo + p_income]
+    inc_shifts_map = np.array(
+        [beta_inc_map[0], 0.0, beta_inc_map[1], beta_inc_map[2], beta_inc_map[3]], dtype=float
+    )
+    eta_demo_map = demo_cell_X @ beta_demo_map
+    var_demo_4d = np.sum(
+        cell_weights_4d * (eta_demo_map[None, :] - (cell_weights_4d @ eta_demo_map)[:, None]) ** 2,
+        axis=1,
+    )
+    mean_inc_map = income_weights @ inc_shifts_map
+    var_inc = np.sum(
+        income_weights * (inc_shifts_map[None, :] - mean_inc_map[:, None]) ** 2, axis=1
+    )
+    var_mode = early_share * (1.0 - early_share) * (beta[0] ** 2)
+    sd_within_eta = np.sqrt(np.maximum(var_demo_4d + var_inc + var_mode, 1e-8))
+
+    mean_demo_x = cell_weights_4d @ demo_cell_X
+    mean_inc_x = np.column_stack(
+        [
+            income_weights[:, 0],
+            income_weights[:, 2],
+            income_weights[:, 3],
+            income_weights[:, 4],
+        ]
+    )
+    X_bar = np.column_stack([early_share, mean_demo_x, mean_inc_x, X_county])
+    return X_bar, sd_within_eta
 
 
 def _draw_posterior_predictive_binary(
@@ -1194,22 +1316,16 @@ def _draw_posterior_predictive_binary(
     wait_eff_n: np.ndarray | None = None,
     hud_split_var_factor: np.ndarray | None = None,
     between_county_prob_var: float = 0.004,
-    unseen_state_mask: np.ndarray | None = None,
+    shared_unseen_state_draw: bool = False,
 ) -> np.ndarray:
     """Draw M posterior predictive county probabilities (shape M x N_c)."""
     n_c = len(X_county)
     p_beta = len(fit.beta)
     n_st = len(fit.u_state)
     mean_p = np.concatenate([[fit.intercept], fit.beta, fit.u_state])
-    # Draw Laplace parameter samples
     L = np.linalg.cholesky(fit.cov_p + np.eye(len(mean_p)) * 1e-9)
     draws_p = mean_p[None, :] + (rng.standard_normal((n_draws, len(mean_p))) @ L.T)
 
-    # Precompute county-averaged demographic linear predictor per draw using exact cell integration
-    # on a 5-point Gauss-Hermite-like exact pass (vectorized across N_c per draw).
-    # For fast exactness, collapse (income x mode) shift distribution per county cleanly.
-    out_draws = np.empty((n_draws, n_c), dtype=np.float64)
-    # County RE draws: posterior for observed counties, prior N(0, tau_county^2) for held-out/unseen
     obs_c_mask = county_indices >= 0
     u_c_mean = np.where(obs_c_mask, fit.u_county[np.maximum(county_indices, 0)], 0.0)
     u_c_sd = np.where(
@@ -1219,60 +1335,43 @@ def _draw_posterior_predictive_binary(
     )
     u_c_draws = u_c_mean[None, :] + rng.standard_normal((n_draws, n_c)) * u_c_sd[None, :]
 
-    # If a state is held out (LOSO), draw its state RE from prior N(0, tau_state^2)
-    unseen_st = unseen_state_mask if unseen_state_mask is not None else (state_indices < 0)
-    prior_st_draws = rng.standard_normal((n_draws, n_c)) * fit.tau_state
+    unseen_st = state_indices < 0
+    if shared_unseen_state_draw:
+        # MAJOR-3: ONE shared u_state ~ N(0, tau_state^2) broadcast across all counties in state!
+        prior_st_draws = np.broadcast_to(
+            rng.standard_normal((n_draws, 1)) * fit.tau_state, (n_draws, n_c)
+        )
+    else:
+        prior_st_draws = rng.standard_normal((n_draws, n_c)) * fit.tau_state
 
-    # Compute demographic-averaged mean shift & variance per county at MAP to accelerate 1000 draws
-    # while keeping exact nonlinear cell integration via 3-point Gauss-Hermite quadrature on
-    # within-county demographic eta dispersion!
-    beta_demo_map = fit.beta[1 : 1 + p_indiv_demo]
-    beta_inc_map = fit.beta[1 + p_indiv_demo : 1 + p_indiv_demo + p_income]
-    inc_shifts_map = np.array(
-        [beta_inc_map[0], 0.0, beta_inc_map[1], beta_inc_map[2], beta_inc_map[3]], dtype=float
+    X_bar, sd_within_eta = _county_demo_moment_design(
+        fit.beta,
+        X_county,
+        demo_cell_X,
+        cell_weights_4d,
+        income_weights,
+        early_share,
+        p_indiv_demo=p_indiv_demo,
+        p_income=p_income,
     )
-    eta_demo_map = demo_cell_X @ beta_demo_map
-    var_demo_4d = np.sum(
-        cell_weights_4d * (eta_demo_map[None, :] - (cell_weights_4d @ eta_demo_map)[:, None]) ** 2,
-        axis=1,
-    )
-    mean_inc_map = income_weights @ inc_shifts_map
-    var_inc = np.sum(
-        income_weights * (inc_shifts_map[None, :] - mean_inc_map[:, None]) ** 2, axis=1
-    )
-    var_mode = early_share * (1.0 - early_share) * (fit.beta[0] ** 2)
-    sd_within_eta = np.sqrt(np.maximum(var_demo_4d + var_inc + var_mode, 1e-8))
 
-    # County expected demographic feature vector E_c[x_demo] (exact linear expectation!)
-    mean_demo_x = cell_weights_4d @ demo_cell_X  # (N_c, p_indiv_demo)
-    mean_inc_x = np.column_stack(
-        [
-            income_weights[:, 0],
-            income_weights[:, 2],
-            income_weights[:, 3],
-            income_weights[:, 4],
-        ]
-    )  # (N_c, 4)
-    X_bar = np.column_stack([early_share, mean_demo_x, mean_inc_x, X_county])  # (N_c, p_beta)
-
-    # 3-point Gauss-Hermite nodes/weights for E_z[expit(mu + sd * z)], z ~ N(0, 1)
     gh_nodes = np.array([-np.sqrt(3.0), 0.0, np.sqrt(3.0)], dtype=np.float64)
     gh_weights = np.array([1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0], dtype=np.float64)
 
-    a_draws = draws_p[:, 0:1]  # (M, 1)
-    b_draws = draws_p[:, 1 : 1 + p_beta]  # (M, p_beta)
-    st_draws = draws_p[:, 1 + p_beta : 1 + p_beta + n_st]  # (M, n_st)
+    a_draws = draws_p[:, 0:1]
+    b_draws = draws_p[:, 1 : 1 + p_beta]
+    st_draws = draws_p[:, 1 + p_beta : 1 + p_beta + n_st]
 
     st_term = np.where(
         unseen_st[None, :],
         prior_st_draws,
         st_draws[:, np.maximum(state_indices, 0)],
     )
-    eta_bar = a_draws + (b_draws @ X_bar.T) + st_term + u_c_draws  # (M, N_c)
+    eta_bar = a_draws + (b_draws @ X_bar.T) + st_term + u_c_draws
 
     p_latent = np.zeros((n_draws, n_c), dtype=np.float64)
     for node, gw in zip(gh_nodes, gh_weights, strict=True):
-        p_latent += gw * special.expit(eta_bar + node * sd_within_eta[None, :])
+        p_latent += gw * _expit(eta_bar + node * sd_within_eta[None, :])
 
     out_draws = np.clip(p_latent, 0.0, 1.0)
     if wait_eff_n is not None:
@@ -1282,7 +1381,6 @@ def _draw_posterior_predictive_binary(
             if hud_split_var_factor is not None
             else 0.0
         )
-        # Exact finite-sample survey variance + HUD ZIP-bridging variance
         surv_sd = np.sqrt(np.maximum(out_draws * (1.0 - out_draws) / neff + hud_var, 1e-10))
         out_draws = np.clip(out_draws + rng.standard_normal((n_draws, n_c)) * surv_sd, 0.0, 1.0)
     return out_draws
@@ -1305,8 +1403,9 @@ def _draw_posterior_predictive_ordered(
     wait_eff_n: np.ndarray | None = None,
     hud_split_var_factor: np.ndarray | None = None,
     between_county_mid_var: float = 20.0,
-    unseen_state_mask: np.ndarray | None = None,
-) -> np.ndarray:
+    shared_unseen_state_draw: bool = False,
+    return_within_var: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Draw M posterior predictive county SPAE 5-bin ordinal midpoint means (shape M x N_c)."""
     n_c = len(X_county)
     p_beta = len(fit.beta)
@@ -1333,36 +1432,25 @@ def _draw_posterior_predictive_ordered(
     )
     u_c_draws = u_c_mean[None, :] + rng.standard_normal((n_draws, n_c)) * u_c_sd[None, :]
 
-    unseen_st = unseen_state_mask if unseen_state_mask is not None else (state_indices < 0)
-    prior_st_draws = rng.standard_normal((n_draws, n_c)) * fit.tau_state
+    unseen_st = state_indices < 0
+    if shared_unseen_state_draw:
+        # MAJOR-3: ONE shared u_state ~ N(0, tau_state^2) broadcast across all counties in state!
+        prior_st_draws = np.broadcast_to(
+            rng.standard_normal((n_draws, 1)) * fit.tau_state, (n_draws, n_c)
+        )
+    else:
+        prior_st_draws = rng.standard_normal((n_draws, n_c)) * fit.tau_state
 
-    beta_demo_map = fit.beta[1 : 1 + p_indiv_demo]
-    beta_inc_map = fit.beta[1 + p_indiv_demo : 1 + p_indiv_demo + p_income]
-    inc_shifts_map = np.array(
-        [beta_inc_map[0], 0.0, beta_inc_map[1], beta_inc_map[2], beta_inc_map[3]], dtype=float
+    X_bar, sd_within_eta = _county_demo_moment_design(
+        fit.beta,
+        X_county,
+        demo_cell_X,
+        cell_weights_4d,
+        income_weights,
+        early_share,
+        p_indiv_demo=p_indiv_demo,
+        p_income=p_income,
     )
-    eta_demo_map = demo_cell_X @ beta_demo_map
-    var_demo_4d = np.sum(
-        cell_weights_4d * (eta_demo_map[None, :] - (cell_weights_4d @ eta_demo_map)[:, None]) ** 2,
-        axis=1,
-    )
-    mean_inc_map = income_weights @ inc_shifts_map
-    var_inc = np.sum(
-        income_weights * (inc_shifts_map[None, :] - mean_inc_map[:, None]) ** 2, axis=1
-    )
-    var_mode = early_share * (1.0 - early_share) * (fit.beta[0] ** 2)
-    sd_within_eta = np.sqrt(np.maximum(var_demo_4d + var_inc + var_mode, 1e-8))
-
-    mean_demo_x = cell_weights_4d @ demo_cell_X
-    mean_inc_x = np.column_stack(
-        [
-            income_weights[:, 0],
-            income_weights[:, 2],
-            income_weights[:, 3],
-            income_weights[:, 4],
-        ]
-    )
-    X_bar = np.column_stack([early_share, mean_demo_x, mean_inc_x, X_county])
 
     b_draws = draws_p[:, 4 : 4 + p_beta]
     st_draws = draws_p[:, 4 + p_beta : 4 + p_beta + n_st]
@@ -1371,14 +1459,13 @@ def _draw_posterior_predictive_ordered(
         prior_st_draws,
         st_draws[:, np.maximum(state_indices, 0)],
     )
-    eta_bar = (b_draws @ X_bar.T) + st_term + u_c_draws  # (M, N_c)
+    eta_bar = (b_draws @ X_bar.T) + st_term + u_c_draws
 
-    # Unpack thresholds per draw: (M, 4)
     a1 = draws_p[:, 0]
     d2 = np.exp(np.clip(draws_p[:, 1], -8.0, 4.0))
     d3 = np.exp(np.clip(draws_p[:, 2], -8.0, 4.0))
     d4 = np.exp(np.clip(draws_p[:, 3], -8.0, 4.0))
-    alpha_draws = np.column_stack([a1, a1 + d2, a1 + d2 + d3, a1 + d2 + d3 + d4])  # (M, 4)
+    alpha_draws = np.column_stack([a1, a1 + d2, a1 + d2 + d3, a1 + d2 + d3 + d4])
 
     gh_nodes = np.array([-np.sqrt(3.0), 0.0, np.sqrt(3.0)], dtype=np.float64)
     gh_weights = np.array([1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0], dtype=np.float64)
@@ -1387,11 +1474,11 @@ def _draw_posterior_predictive_ordered(
     mid_latent = np.zeros((n_draws, n_c), dtype=np.float64)
     sq_latent = np.zeros((n_draws, n_c), dtype=np.float64)
     for node, gw in zip(gh_nodes, gh_weights, strict=True):
-        eta_n = eta_bar + node * sd_within_eta[None, :]  # (M, N_c)
-        c1 = special.expit(alpha_draws[:, 0:1] - eta_n)
-        c2 = special.expit(alpha_draws[:, 1:2] - eta_n)
-        c3 = special.expit(alpha_draws[:, 2:3] - eta_n)
-        c4 = special.expit(alpha_draws[:, 3:4] - eta_n)
+        eta_n = eta_bar + node * sd_within_eta[None, :]
+        c1 = _expit(alpha_draws[:, 0:1] - eta_n)
+        c2 = _expit(alpha_draws[:, 1:2] - eta_n)
+        c3 = _expit(alpha_draws[:, 2:3] - eta_n)
+        c4 = _expit(alpha_draws[:, 3:4] - eta_n)
         p1 = c1
         p2 = np.maximum(c2 - c1, 1e-12)
         p3 = np.maximum(c3 - c2, 1e-12)
@@ -1416,9 +1503,9 @@ def _draw_posterior_predictive_ordered(
         mid_latent += gw * mid_n
         sq_latent += gw * sq_n
 
+    within_var = np.maximum(sq_latent - mid_latent**2, 1.0)
     out_draws = np.clip(mid_latent, 0.0, 75.0)
     if wait_eff_n is not None:
-        within_var = np.maximum(sq_latent - mid_latent**2, 1.0)
         neff = np.maximum(wait_eff_n, 1.0)[None, :]
         hud_var = (
             np.maximum(hud_split_var_factor, 0.0)[None, :] * between_county_mid_var
@@ -1427,13 +1514,280 @@ def _draw_posterior_predictive_ordered(
         )
         surv_sd = np.sqrt(np.maximum(within_var / neff + hud_var, 1e-6))
         out_draws = np.clip(out_draws + rng.standard_normal((n_draws, n_c)) * surv_sd, 0.0, 75.0)
+    if return_within_var:
+        return out_draws, within_var
     return out_draws
+
+
+def draw_loso_state_posterior_predictive_ordered(
+    fit: HierarchicalOrderedFit,
+    X_county: np.ndarray,
+    demo_cell_X: np.ndarray,
+    cell_weights_4d: np.ndarray,
+    income_weights: np.ndarray,
+    early_share: np.ndarray,
+    w_cty_rollup: np.ndarray,
+    state_wait_eff_n: float,
+    *,
+    p_indiv_demo: int,
+    p_income: int,
+    n_draws: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw exact LOSO state-level PPI using ONE shared u_state + independent county u_c.
+
+    Aggregating independent per-county u_c via ``w_cty_rollup`` naturally yields true
+    ``sum(w_c^2) * tau_county^2`` heterogeneity pooling rather than inflating to a full
+    single-county ``tau_county^2``, then adds exact state-level finite-sample SPAE survey noise.
+    """
+    n_c = len(X_county)
+    st_te = np.full(n_c, -1, dtype=np.int64)
+    ct_te = np.full(n_c, -1, dtype=np.int64)
+    w = np.asarray(w_cty_rollup, dtype=np.float64)
+    w = w / max(float(np.sum(w)), 1e-12)
+
+    c_draws, c_within_var = _draw_posterior_predictive_ordered(
+        fit,
+        X_county,
+        demo_cell_X,
+        cell_weights_4d,
+        income_weights,
+        early_share,
+        st_te,
+        ct_te,
+        p_indiv_demo=p_indiv_demo,
+        p_income=p_income,
+        n_draws=n_draws,
+        rng=rng,
+        wait_eff_n=None,
+        shared_unseen_state_draw=True,
+        return_within_var=True,
+    )
+    # State latent expectation per draw: sum_c w_c * mu_{m,c}
+    st_latent = c_draws @ w
+    # Law of total variance for individual respondent wait variance within the state:
+    # Var(Y | state, m) = E_c[Var(Y | c, m)] + Var_c(E[Y | c, m])
+    st_indiv_var = (c_within_var @ w) + np.sum(w[None, :] * (c_draws - st_latent[:, None]) ** 2, 1)
+    surv_sd = np.sqrt(np.maximum(st_indiv_var / max(float(state_wait_eff_n), 1.0), 1e-6))
+    return np.clip(st_latent + rng.standard_normal(n_draws) * surv_sd, 0.0, 75.0)
+
+
+def draw_loso_state_posterior_predictive_binary(
+    fit: HierarchicalBinaryFit,
+    X_county: np.ndarray,
+    demo_cell_X: np.ndarray,
+    cell_weights_4d: np.ndarray,
+    income_weights: np.ndarray,
+    early_share: np.ndarray,
+    w_cty_rollup: np.ndarray,
+    state_wait_eff_n: float,
+    *,
+    p_indiv_demo: int,
+    p_income: int,
+    n_draws: int,
+    rng: np.random.Generator,
+) -> np.ndarray:
+    """Draw exact LOSO state-level binary probability PPI with shared u_state + independent u_c."""
+    n_c = len(X_county)
+    st_te = np.full(n_c, -1, dtype=np.int64)
+    ct_te = np.full(n_c, -1, dtype=np.int64)
+    w = np.asarray(w_cty_rollup, dtype=np.float64)
+    w = w / max(float(np.sum(w)), 1e-12)
+
+    c_draws = _draw_posterior_predictive_binary(
+        fit,
+        X_county,
+        demo_cell_X,
+        cell_weights_4d,
+        income_weights,
+        early_share,
+        st_te,
+        ct_te,
+        p_indiv_demo=p_indiv_demo,
+        p_income=p_income,
+        n_draws=n_draws,
+        rng=rng,
+        wait_eff_n=None,
+        shared_unseen_state_draw=True,
+    )
+    st_p = np.clip(c_draws @ w, 0.0, 1.0)
+    surv_sd = np.sqrt(np.maximum(st_p * (1.0 - st_p) / max(float(state_wait_eff_n), 1.0), 1e-10))
+    return np.clip(st_p + rng.standard_normal(n_draws) * surv_sd, 0.0, 1.0)
+
+
+def summarize_cycle_scoped_telemetry(
+    telemetry_df: pd.DataFrame | None,
+    *,
+    target_year: int,
+) -> tuple[pd.DataFrame, dict[str, Any]]:
+    """Summarize live telemetry strictly scoped to ``target_year`` with reporting counts.
+
+    - Corrects Burlington NJ VMS (``34005`` / ``burlington_nj_vms:*``) ``wait_staus`` rows to
+      ``categorical_text`` so they match the AGOL discovery catalog.
+    - Separates ``telemetry_sites_reporting`` (non-null wait observations) from
+      ``telemetry_sites_observed`` (total sites returned).
+    - Excludes off-cycle telemetry years (``polled_year != target_year``) from the target-year
+      county join table and reports them cleanly in the audit dict instead.
+    """
+    empty = pd.DataFrame(
+        columns=[
+            "county_fips_2022",
+            "telemetry_election_year",
+            "telemetry_sites_observed",
+            "telemetry_sites_reporting",
+            "telemetry_wait_measurement_type",
+            "telemetry_wait_median_minutes",
+            "telemetry_wait_p90_minutes",
+        ]
+    )
+    audit: dict[str, Any] = {
+        "target_year": int(target_year),
+        "raw_telemetry_rows": 0,
+        "in_cycle_rows": 0,
+        "off_cycle_rows_excluded": 0,
+        "off_cycle_years_seen": [],
+        "in_cycle_counties_matched": 0,
+    }
+    if telemetry_df is None or telemetry_df.empty:
+        return empty, audit
+
+    work = telemetry_df.copy()
+    audit["raw_telemetry_rows"] = int(len(work))
+    work["county_fips_2022"] = normalize_county_fips(work["county_fips_2022"])
+    # Reclassify Burlington NJ VMS literal `wait_staus` feed to categorical_text for catalog parity.
+    vms_mask = (work["county_fips_2022"] == "34005") & (
+        work["site_id"].astype(str).str.startswith("burlington_nj_vms:")
+    )
+    if vms_mask.any():
+        work.loc[vms_mask, "wait_measurement_type"] = "categorical_text"
+
+    polled_dt = pd.to_datetime(work["polled_utc"], utc=True, errors="coerce")
+    work["_polled_year"] = polled_dt.dt.year.astype("Int64")
+
+    in_cycle = work.loc[work["_polled_year"] == int(target_year)].copy()
+    off_cycle = work.loc[work["_polled_year"] != int(target_year)]
+    audit["in_cycle_rows"] = int(len(in_cycle))
+    audit["off_cycle_rows_excluded"] = int(len(off_cycle))
+    audit["off_cycle_years_seen"] = sorted(
+        int(y) for y in off_cycle["_polled_year"].dropna().unique().tolist()
+    )
+
+    if in_cycle.empty:
+        return empty, audit
+
+    rows: list[dict[str, Any]] = []
+    for (fips, mtype), grp in in_cycle.groupby(
+        ["county_fips_2022", "wait_measurement_type"], sort=True
+    ):
+        mtype_s = str(mtype)
+        is_cont = mtype_s == "continuous"
+        obs_sites = int(grp["site_id"].nunique())
+        has_wait = grp["wait_minutes"].notna() | grp["wait_category"].notna()
+        rep_sites = int(grp.loc[has_wait, "site_id"].nunique())
+        waits = (
+            pd.to_numeric(grp["wait_minutes"], errors="coerce").dropna().to_numpy(dtype=float)
+            if is_cont
+            else np.array([], dtype=float)
+        )
+        rows.append(
+            {
+                "county_fips_2022": str(fips),
+                "telemetry_election_year": int(target_year),
+                "telemetry_sites_observed": obs_sites,
+                "telemetry_sites_reporting": rep_sites,
+                "telemetry_wait_measurement_type": mtype_s,
+                "telemetry_wait_median_minutes": float(np.median(waits)) if waits.size else np.nan,
+                "telemetry_wait_p90_minutes": (
+                    float(np.percentile(waits, 90)) if waits.size else np.nan
+                ),
+                "_prio": 0 if is_cont else (1 if mtype_s == "coded_interval_right_censored" else 2),
+            }
+        )
+    out = (
+        pd.DataFrame(rows)
+        .sort_values(["county_fips_2022", "_prio"], kind="mergesort")
+        .drop_duplicates("county_fips_2022", keep="first")
+        .drop(columns=["_prio"])
+        .reset_index(drop=True)
+    )
+    audit["in_cycle_counties_matched"] = int(len(out))
+    return out, audit
+
+
+def apply_telemetry_and_kill_gate_sources(
+    out: pd.DataFrame,
+    *,
+    target_year: int,
+    kill_gate_passed: bool,
+) -> pd.DataFrame:
+    """Apply BLOCKER-3 cycle-scoped active-coverage telemetry rules and KILL-gate masking."""
+    frame = out.copy()
+    rep = pd.to_numeric(frame["telemetry_sites_reporting"], errors="coerce")
+    obs = pd.to_numeric(frame["telemetry_sites_observed"], errors="coerce")
+    tel_yr = pd.to_numeric(frame["telemetry_election_year"], errors="coerce")
+    mtype = frame["telemetry_wait_measurement_type"]
+
+    in_cycle_active = (
+        (tel_yr == float(target_year))
+        & rep.notna()
+        & obs.notna()
+        & (rep >= float(MIN_TELEMETRY_REPORTING_SITES))
+        & (obs > 0.0)
+        & ((rep / obs.clip(lower=1.0)) >= float(MIN_TELEMETRY_REPORTING_SHARE))
+    )
+    has_cont_live = (
+        in_cycle_active & (mtype == "continuous") & frame["telemetry_wait_median_minutes"].notna()
+    )
+    has_coded_live = in_cycle_active & (mtype == "coded_interval_right_censored")
+
+    if kill_gate_passed:
+        frame["polling_wait_minutes"] = np.where(
+            has_cont_live,
+            frame["telemetry_wait_median_minutes"],
+            np.where(has_coded_live, np.nan, frame["mrp_wait_mean_minutes"]),
+        )
+        frame["polling_wait_source"] = np.where(
+            has_cont_live,
+            "live_telemetry_observed",
+            np.where(has_coded_live, "live_telemetry_coded_interval", "mrp_spae_2024_calibrated"),
+        )
+        frame["mrp_scale_basis"] = np.where(
+            has_cont_live,
+            "live_telemetry_continuous",
+            np.where(
+                has_coded_live,
+                "live_telemetry_coded_right_censored",
+                "spae_5bin_ordinal_probability",
+            ),
+        )
+    else:
+        for col in MRP_SYNTHETIC_COUNTY_COLUMNS:
+            frame[col] = np.nan
+        frame["polling_wait_minutes"] = np.where(
+            has_cont_live, frame["telemetry_wait_median_minutes"], np.nan
+        )
+        frame["polling_wait_source"] = np.where(
+            has_cont_live,
+            "live_telemetry_observed",
+            np.where(has_coded_live, "live_telemetry_coded_interval", "suppressed_kill_gate"),
+        )
+        frame["mrp_scale_basis"] = np.where(
+            has_cont_live,
+            "live_telemetry_continuous",
+            np.where(
+                has_coded_live,
+                "live_telemetry_coded_right_censored",
+                "suppressed_kill_gate",
+            ),
+        )
+    return frame
 
 
 def _prepare_training_matrices(
     train_df: pd.DataFrame,
     county_df: pd.DataFrame,
 ) -> tuple[
+    np.ndarray,
     np.ndarray,
     np.ndarray,
     np.ndarray,
@@ -1447,7 +1801,6 @@ def _prepare_training_matrices(
     int,
 ]:
     """Assemble training matrices and mappings strictly inside a training split."""
-    # Join county features onto training respondents
     cov_cols = [
         "county_fips_2022",
         "eavs_turnout_ed_2024",
@@ -1526,13 +1879,11 @@ def fit_and_evaluate_wait_mrp(
     """Run honest blind holdout CV (5-fold county + 51-state LOSO), KILL gate, and final MRP."""
     rng = np.random.default_rng(random_seed)
 
-    # Filter strictly to valid in-person wait-time respondents (6,416 respondents / 9,260 rows).
     wv = spae_design_df.loc[spae_design_df["spae_wait_bin_valid"] == True].copy()  # noqa: E712
     wv["county_fips_2022"] = normalize_county_fips(wv["county_fips_2022"])
     wv["State_Abbr"] = normalize_state_abbr(wv["State_Abbr"])
     wv = wv.loc[wv["county_fips_2022"].notna() & wv["State_Abbr"].notna()].reset_index(drop=True)
 
-    # Compute county wait-valid Kish effective N and HUD ZIP-split variance factor.
     def _county_wait_stats(grp: pd.DataFrame) -> pd.Series:
         w = grp["mrp_weight_stacked"].to_numpy(dtype=np.float64)
         r = grp["hud_res_ratio"].to_numpy(dtype=np.float64)
@@ -1562,9 +1913,7 @@ def fit_and_evaluate_wait_mrp(
     )
     eval_counties_df["hud_split_var_factor"] = eval_counties_df["hud_split_var_factor"].fillna(0.0)
 
-    # State-level wait-valid Kish effective N for LOSO PPI coverage.
     def _state_wait_stats(grp: pd.DataFrame) -> pd.Series:
-        # Aggregate per respondent within state first
         resp_w = grp.groupby("survey_obs_idx", sort=False)["mrp_weight_stacked"].sum().to_numpy()
         w_sum = float(np.sum(resp_w))
         w_sq = float(np.sum(resp_w**2))
@@ -1606,7 +1955,6 @@ def fit_and_evaluate_wait_mrp(
     )
     for fold in range(n_county_folds):
         test_all_counties = {c for c, f in fold_of_county.items() if f == fold}
-        # ZERO cross-ZIP respondent leakage: exclude any respondent touching a held-out county!
         leak_obs = set(
             wv.loc[wv["county_fips_2022"].isin(test_all_counties), "survey_obs_idx"].unique()
         )
@@ -1650,7 +1998,6 @@ def fit_and_evaluate_wait_mrp(
             ct_map_tr,
         )
 
-        # Build IPF demographic cell weights strictly from training-fold seed
         seed_4d_tr, pns_tr = _estimate_4d_seed_and_pns(train_fold)
 
         fold_eval = eval_counties_df.loc[
@@ -1672,7 +2019,6 @@ def fit_and_evaluate_wait_mrp(
         st_te = np.array(
             [st_map_tr.get(s, -1) for s in sub_cf["State_Abbr"].tolist()], dtype=np.int64
         )
-        # Held-out counties MUST have county_indices = -1 (zero county RE leakage!)
         ct_te = np.full(len(sub_cf), -1, dtype=np.int64)
 
         pred_mid, _ = _poststratify_county_ordered_point(
@@ -1700,8 +2046,6 @@ def fit_and_evaluate_wait_mrp(
             p_income=p_income,
         )
 
-        # Posterior predictive intervals incorporating parameter + unobserved county RE +
-        # finite-sample SPAE survey variance + HUD ZIP-bridging variance.
         weff_te = fold_eval["wait_eff_n"].to_numpy(dtype=np.float64)
         hud_split_te = fold_eval["hud_split_var_factor"].to_numpy(dtype=np.float64)
 
@@ -1811,8 +2155,8 @@ def fit_and_evaluate_wait_mrp(
         oof_df["obs_mid"].to_numpy(),
         oof_df["wait_eff_n"].to_numpy(),
     )
-    county_cv_unw_spearman = float(
-        stats.spearmanr(oof_df["pred_mid"].to_numpy(), oof_df["obs_mid"].to_numpy()).statistic
+    county_cv_unw_spearman = _spearman_unweighted(
+        oof_df["pred_mid"].to_numpy(), oof_df["obs_mid"].to_numpy()
     )
     county_cv_ppi90_cov = float(oof_df["mid_covered"].mean())
     county_cv_p30_w_spearman = weighted_spearman(
@@ -1831,14 +2175,13 @@ def fit_and_evaluate_wait_mrp(
     )
 
     # =========================================================================
-    # 2. 51-STATE LEAVE-ONE-STATE-OUT (LOSO) CV
+    # 2. 51-STATE LEAVE-ONE-STATE-OUT (LOSO) CV (EXACT SHARED u_state + sum w_c^2 tau_c^2)
     # =========================================================================
     logger.info("Running 51-state Leave-One-State-Out (LOSO) CV...")
     loso_records: list[dict[str, Any]] = []
     all_states_eval = state_eval["State_Abbr"].tolist()
 
     for held_state in all_states_eval:
-        # Exclude ALL respondents with any row in held_state
         leak_st_obs = set(wv.loc[wv["State_Abbr"] == held_state, "survey_obs_idx"].unique())
         train_st = wv.loc[~wv["survey_obs_idx"].isin(leak_st_obs)].reset_index(drop=True)
 
@@ -1901,7 +2244,7 @@ def fit_and_evaluate_wait_mrp(
         w_cty_rollup = sub_cf["inperson_rollup_weight"].to_numpy(dtype=np.float64)
         w_cty_rollup = w_cty_rollup / max(float(np.sum(w_cty_rollup)), 1.0)
 
-        c_mid_pt, c_within_var = _poststratify_county_ordered_point(
+        c_mid_pt, _ = _poststratify_county_ordered_point(
             ord_fit,
             X_te_cty,
             demo_cell_X,
@@ -1928,75 +2271,39 @@ def fit_and_evaluate_wait_mrp(
         st_pred_mid = float(np.sum(w_cty_rollup * c_mid_pt))
         st_pred_p30 = float(np.sum(w_cty_rollup * c_p30_pt))
 
-        # State-level LOSO posterior predictive draws: SHARED state RE draw across counties in
-        # held_state + independent county RE draws + state-level finite-sample SPAE survey noise!
-        unseen_mask = np.ones(len(sub_cf), dtype=bool)
-        # Draw county-level latent values first (no per-county survey noise yet), with shared
-        # state RE effect properly correlated across all counties inside the held-out state!
-        c_mid_draws = _draw_posterior_predictive_ordered(
+        st_row_eval = state_eval.loc[state_eval["State_Abbr"] == held_state].iloc[0]
+        st_weff = float(max(st_row_eval["state_wait_eff_n"], 1.0))
+
+        # MAJOR-3 FIX: Exact shared u_state + independent county u_c aggregated via w_cty_rollup!
+        st_mid_draws = draw_loso_state_posterior_predictive_ordered(
             ord_fit,
             X_te_cty,
             demo_cell_X,
             cell_w_te,
             inc_w_te,
             early_te,
-            st_te,
-            ct_te,
+            w_cty_rollup,
+            st_weff,
             p_indiv_demo=p_indiv_demo,
             p_income=p_income,
             n_draws=n_posterior_draws,
             rng=rng,
-            wait_eff_n=None,
-            unseen_state_mask=unseen_mask,
         )
-        # Replace independent state draws with shared state-level RE uncertainty on state mean
-        # by drawing on the aggregated state-level latent scale directly (exact shared u_state!).
-        st_row_eval = state_eval.loc[state_eval["State_Abbr"] == held_state].iloc[0]
-        st_weff = float(max(st_row_eval["state_wait_eff_n"], 1.0))
-
-        # Shared-state-RE draws via state-weighted average covariate +
-        # shared u_state ~ N(0, tau_st^2)
-        st_X_bar = (w_cty_rollup @ X_te_cty)[None, :]
-        st_cell_w = (w_cty_rollup @ cell_w_te)[None, :]
-        st_inc_w = (w_cty_rollup @ inc_w_te)[None, :]
-        st_early = np.array([float(np.sum(w_cty_rollup * early_te))], dtype=np.float64)
-
-        st_mid_draws = _draw_posterior_predictive_ordered(
-            ord_fit,
-            st_X_bar,
-            demo_cell_X,
-            st_cell_w,
-            st_inc_w,
-            st_early,
-            np.array([-1], dtype=np.int64),
-            np.array([-1], dtype=np.int64),
-            p_indiv_demo=p_indiv_demo,
-            p_income=p_income,
-            n_draws=n_posterior_draws,
-            rng=rng,
-            wait_eff_n=np.array([st_weff], dtype=np.float64),
-            unseen_state_mask=np.array([True]),
-        )[:, 0]
-        st_p30_draws = _draw_posterior_predictive_binary(
+        st_p30_draws = draw_loso_state_posterior_predictive_binary(
             bin30_fit,
-            st_X_bar,
+            X_te_cty,
             demo_cell_X,
-            st_cell_w,
-            st_inc_w,
-            st_early,
-            np.array([-1], dtype=np.int64),
-            np.array([-1], dtype=np.int64),
+            cell_w_te,
+            inc_w_te,
+            early_te,
+            w_cty_rollup,
+            st_weff,
             p_indiv_demo=p_indiv_demo,
             p_income=p_income,
             n_draws=n_posterior_draws,
             rng=rng,
-            wait_eff_n=np.array([st_weff], dtype=np.float64),
-            unseen_state_mask=np.array([True]),
-        )[:, 0]
-        # Recenter draws cleanly on exact county-rollup point estimate (eliminates Jensen shift)
-        st_mid_draws = np.clip(
-            st_mid_draws + (st_pred_mid - float(np.mean(c_mid_draws @ w_cty_rollup))), 0.0, 75.0
         )
+
         st_mid_lo, st_mid_hi = (
             float(np.quantile(st_mid_draws, 0.05)),
             float(np.quantile(st_mid_draws, 0.95)),
@@ -2025,12 +2332,12 @@ def fit_and_evaluate_wait_mrp(
         )
 
     loso_df = pd.DataFrame(loso_records)
-    loso_state_spearman = float(
-        stats.spearmanr(loso_df["pred_mid"].to_numpy(), loso_df["obs_mid"].to_numpy()).statistic
+    loso_state_spearman = _spearman_unweighted(
+        loso_df["pred_mid"].to_numpy(), loso_df["obs_mid"].to_numpy()
     )
     loso_state_ppi90_cov = float(loso_df["mid_covered"].mean())
-    loso_state_p30_spearman = float(
-        stats.spearmanr(loso_df["pred_p30"].to_numpy(), loso_df["obs_p30"].to_numpy()).statistic
+    loso_state_p30_spearman = _spearman_unweighted(
+        loso_df["pred_p30"].to_numpy(), loso_df["obs_p30"].to_numpy()
     )
     loso_state_p30_ppi90_cov = float(loso_df["p30_covered"].mean())
 
@@ -2187,7 +2494,6 @@ def fit_and_evaluate_wait_mrp(
         p_income=p_income,
     )
 
-    # State-level MRP benchmarks (ALWAYS preserved even when county point estimates are killed!)
     st_bench_df = pd.DataFrame(
         {
             "State_Abbr": county_df["State_Abbr"],
@@ -2212,7 +2518,6 @@ def fit_and_evaluate_wait_mrp(
         .reset_index()
     )
 
-    # Direct SPAE county HUD audit join
     hud_audit = spae_county_hud_df[
         [
             "county_fips_2022",
@@ -2232,41 +2537,9 @@ def fit_and_evaluate_wait_mrp(
         }
     )
 
-    # Optional live telemetry hook (strictly separating continuous vs coded right-censored!)
-    tel_county = pd.DataFrame(
-        columns=[
-            "county_fips_2022",
-            "telemetry_sites_observed",
-            "telemetry_wait_measurement_type",
-            "telemetry_wait_median_minutes",
-            "telemetry_wait_p90_minutes",
-        ]
-    )
-    if telemetry_df is not None and not telemetry_df.empty:
-        tel_sum = summarize_telemetry_by_county(telemetry_df)
-        # Prefer continuous rows if a county ever has both; otherwise keep single row per county
-        tel_sum["_prio"] = np.where(tel_sum["wait_measurement_type"] == "continuous", 0, 1)
-        tel_sum = (
-            tel_sum.sort_values(["county_fips_2022", "_prio"], kind="mergesort")
-            .drop_duplicates("county_fips_2022", keep="first")
-            .rename(
-                columns={
-                    "observed_site_count": "telemetry_sites_observed",
-                    "wait_measurement_type": "telemetry_wait_measurement_type",
-                }
-            )
-        )
-        tel_county = tel_sum[
-            [
-                "county_fips_2022",
-                "telemetry_sites_observed",
-                "telemetry_wait_measurement_type",
-                "telemetry_wait_median_minutes",
-                "telemetry_wait_p90_minutes",
-            ]
-        ].copy()
+    # BLOCKER-3: Cycle-scoped telemetry (excludes off-cycle 2026 canary from Year=2024!).
+    tel_county, tel_audit = summarize_cycle_scoped_telemetry(telemetry_df, target_year=TARGET_YEAR)
 
-    # Assemble 3,144-county output frame
     out = pd.DataFrame(
         {
             "Year": TARGET_YEAR,
@@ -2280,7 +2553,6 @@ def fit_and_evaluate_wait_mrp(
     out = out.merge(hud_audit, on="county_fips_2022", how="left")
     out = out.merge(tel_county, on="county_fips_2022", how="left")
 
-    # Verified descriptive shock features (ALWAYS preserved!)
     out["density_calibrated_site_load"] = county_df["density_calibrated_site_load"]
     out["prior_cycle_site_count"] = (
         pd.to_numeric(county_df["eavs_pollplace_ed_2020"], errors="coerce").round().astype("Int64")
@@ -2294,22 +2566,17 @@ def fit_and_evaluate_wait_mrp(
     out["median_site_shift_miles"] = county_df["catchment_radius_jump_miles"]
     out["distance_jump_gt025mi_flag"] = county_df["distance_jump_gt025mi"]
 
-    # Attach oracle CV summary columns
     out["mrp_point_estimates_killed"] = bool(mrp_killed)
     out["mrp_kill_gate_passed"] = bool(kill_gate_passed)
     out["mrp_cv_spearman_weighted"] = float(result.county_cv_weighted_spearman)
     out["mrp_cv_ppi90_coverage"] = float(result.county_cv_ppi90_coverage)
 
     if kill_gate_passed:
-        # Compute 90% PPIs across all 3,144 counties (only populated when KILL gate passes!)
         c_meta_all = county_df[["county_fips_2022"]].merge(
             c_wait_meta, on="county_fips_2022", how="left"
         )
-        # For unobserved counties, use latent parameter + county RE uncertainty; for observed,
-        # include survey + HUD bridging variance.
         hud_sp_all = c_meta_all["hud_split_var_factor"].fillna(0.0).to_numpy(dtype=np.float64)
         weff_all = c_meta_all["wait_eff_n"].to_numpy(dtype=np.float64)
-        # Use finite-sample survey variance only where observed; latent intervals where unobserved
         has_spae = np.isfinite(weff_all) & (weff_all > 0.0)
         eff_for_ppi = np.where(has_spae, weff_all, 1e9)
 
@@ -2379,39 +2646,11 @@ def fit_and_evaluate_wait_mrp(
             np.quantile(p60_draws_all, 0.95, axis=0), c_p60_full
         )
 
-        has_cont_tel = (out["telemetry_wait_measurement_type"] == "continuous") & out[
-            "telemetry_wait_median_minutes"
-        ].notna()
-        out["polling_wait_minutes"] = np.where(
-            has_cont_tel, out["telemetry_wait_median_minutes"], out["mrp_wait_mean_minutes"]
-        )
-        out["polling_wait_source"] = np.where(
-            has_cont_tel, "live_telemetry_observed", "mrp_spae_2024_calibrated"
-        )
-        out["mrp_scale_basis"] = np.where(
-            has_cont_tel, "live_telemetry_continuous", "spae_5bin_ordinal_probability"
-        )
-    else:
-        # HARD KILL GATE ENFORCEMENT: Strictly NULL all synthetic county MRP estimates!
-        for col in MRP_SYNTHETIC_COUNTY_COLUMNS:
-            out[col] = np.nan
-
-        has_cont_tel = (out["telemetry_wait_measurement_type"] == "continuous") & out[
-            "telemetry_wait_median_minutes"
-        ].notna()
-        out["polling_wait_minutes"] = np.where(
-            has_cont_tel, out["telemetry_wait_median_minutes"], np.nan
-        )
-        out["polling_wait_source"] = np.where(
-            has_cont_tel, "live_telemetry_observed", "suppressed_kill_gate"
-        )
-        out["mrp_scale_basis"] = np.where(
-            has_cont_tel, "live_telemetry_continuous", "suppressed_kill_gate"
-        )
-
+    out = apply_telemetry_and_kill_gate_sources(
+        out, target_year=TARGET_YEAR, kill_gate_passed=kill_gate_passed
+    )
     normalized_out = normalize_polling_wait_times_mrp_county(out)
 
-    # State-level fit audit (full-sample MRP state benchmarks vs direct SPAE state benchmarks)
     st_audit = st_bench.merge(
         state_eval[
             ["State_Abbr", "wait_mean_minutes", "wait_over_30m_share", "wait_over_60m_share"]
@@ -2419,19 +2658,17 @@ def fit_and_evaluate_wait_mrp(
         on="State_Abbr",
         how="inner",
     )
-    state_in_sample_spearman_mid = float(
-        stats.spearmanr(
-            st_audit["state_mrp_wait_mean_minutes"], st_audit["wait_mean_minutes"]
-        ).statistic
+    state_in_sample_spearman_mid = _spearman_unweighted(
+        st_audit["state_mrp_wait_mean_minutes"].to_numpy(),
+        st_audit["wait_mean_minutes"].to_numpy(),
     )
-    state_in_sample_spearman_p30 = float(
-        stats.spearmanr(
-            st_audit["state_mrp_wait_over_30m_prob"], st_audit["wait_over_30m_share"]
-        ).statistic
+    state_in_sample_spearman_p30 = _spearman_unweighted(
+        st_audit["state_mrp_wait_over_30m_prob"].to_numpy(),
+        st_audit["wait_over_30m_share"].to_numpy(),
     )
 
     oracle_payload: dict[str, Any] = {
-        "oracle_version": "w2_d5_spae_mrp_oracle_v1",
+        "oracle_version": "w2_d5_spae_mrp_oracle_v2",
         "target_year": TARGET_YEAR,
         "random_seed": random_seed,
         "n_posterior_draws": n_posterior_draws,
@@ -2447,6 +2684,12 @@ def fit_and_evaluate_wait_mrp(
             "spae_wait_valid_states": int(wv["State_Abbr"].nunique()),
             "poststratified_counties_total": int(len(normalized_out)),
             "ct_planning_regions_present": int((normalized_out["State_Abbr"] == "CT").sum()),
+            "ct_planning_regions_county_fips_2020_null": int(
+                (
+                    (normalized_out["State_Abbr"] == "CT")
+                    & normalized_out["county_fips_2020"].isna()
+                ).sum()
+            ),
             "consolidation_shock_counties_preserved": int(
                 normalized_out["consolidation_load_spike_gt100pct"].fillna(False).sum()
             ),
@@ -2456,7 +2699,11 @@ def fit_and_evaluate_wait_mrp(
             "live_telemetry_continuous_counties": int(
                 (normalized_out["polling_wait_source"] == "live_telemetry_observed").sum()
             ),
+            "live_telemetry_coded_interval_counties": int(
+                (normalized_out["polling_wait_source"] == "live_telemetry_coded_interval").sum()
+            ),
         },
+        "telemetry_cycle_scope_audit": tel_audit,
         "kill_gate_verdict": asdict(result),
         "full_sample_variance_components": {
             "ordered_logit_tau_state": round(float(ord_full.tau_state), 4),
@@ -2501,12 +2748,11 @@ def run_mrp_pipeline(
     n_posterior_draws: int = 1000,
     random_seed: int = 20260401,
 ) -> dict[str, Any]:
-    """Execute Dream #5 MRP calibration, blind holdout oracle, and receipt-backed write."""
+    """Execute Dream #5 MRP calibration, blind holdout oracle, and receipt/ODCS write."""
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     assert_disk_headroom(out_dir, min_free_gib=MIN_FREE_DISK_GIB)
 
-    # Verify input receipts on W1-D5 artifacts
     verify_parquet_receipt(spae_design_matrix_path)
     verify_parquet_receipt(county_shock_features_path)
     verify_parquet_receipt(spae_county_hud_path)
@@ -2577,9 +2823,19 @@ def run_mrp_pipeline(
     )
     verified = verify_parquet_receipt(written_pq)
 
+    # MAJOR-2: Emit ODCS v3.2.0 contract sidecar alongside Parquet.
+    odcs_path = written_pq.with_suffix(".odcs.json")
+    write_odcs_contract(
+        build_odcs_contract_from_parquet(
+            written_pq, DATASET_SPECS["polling_wait_times_mrp_county"]
+        ),
+        odcs_path,
+    )
+
     oracle_payload["output_artifacts"] = {
         "parquet_name": written_pq.name,
         "receipt_name": written_rec.name,
+        "odcs_name": odcs_path.name,
         "parquet_sha256": verified["parquet_sha256"],
         "row_count": int(verified["row_count"]),
         "col_count": int(verified["col_count"]),
@@ -2588,7 +2844,7 @@ def run_mrp_pipeline(
     oracle_path = out_dir / ORACLE_JSON_NAME
     write_text_atomic(json.dumps(oracle_payload, indent=2, sort_keys=True) + "\n", oracle_path)
     logger.info(
-        f"Wrote {written_pq.name} ({len(mrp_df)} rows) and {oracle_path.name}; "
+        f"Wrote {written_pq.name} ({len(mrp_df)} rows), {odcs_path.name}, and {oracle_path.name}; "
         f"mrp_point_estimates_killed={result.mrp_point_estimates_killed}"
     )
     return oracle_payload

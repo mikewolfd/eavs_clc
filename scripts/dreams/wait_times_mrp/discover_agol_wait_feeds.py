@@ -14,15 +14,21 @@ Operational, legal, and privacy guardrails:
   (``orgId`` extracted from item metadata or service URL host/org segment) in ``owner_org``;
   never reads or emits personal AGOL ``owner`` usernames.
 - Detects and records all PII/audit columns in layer schemas (``Editor``, ``Creator``,
-  ``last_edited_user``, ``pocname``, ``pocemail``, ``pocphone``, ``CONTACT``, ``PHONE``,
-  ``EMAIL``) inside ``pii_columns_detected_and_to_strip`` and builds a minimal positive
-  ``projected_out_fields`` allowlist (NEVER ``*``).
+  ``last_edited_user``, ``LASTEDITOR``, ``pocname``, ``pocemail``, ``pocphone``, ``CONTACT``,
+  ``PHONE``, ``EMAIL``) inside ``pii_columns_detected_and_to_strip`` and builds a minimal
+  positive ``projected_out_fields`` allowlist (NEVER ``*``).
 - Resolves ``State_Abbr`` and ``county_fips_2022`` deterministically via ``feeds.json`` exact
-  URL match or county-scale WGS84 extent intersection against TIGER 2022 county boundaries
-  validated against ``dim_county_2022.parquet``.
-- Emits receipt-backed ``agol_wait_time_discovery_catalog.parquet``
-  (``entity_grain="public_facility"``) passing ``normalize_agol_wait_time_discovery_catalog``
-  and ``assert_entity_grain_pii_clean``.
+  URL match, county-scale WGS84 extent intersection against TIGER 2022 county boundaries
+  validated against ``dim_county_2022.parquet``, and unambiguous single-county ``owner_org``
+  propagation inside the catalog.
+- Applies strict ``ready_for_worker_registry`` gating (HTTP 200, latency <=5000ms, active valid
+  wait field rejecting checklist fields like ``field_10_review_the_wait_time_t``,
+  ``1 <= site_record_count <= 2500``, resolved US ``State_Abbr`` + ``county_fips_2022``,
+  ``last_modified_utc >= 2024-01-01`` or verified baseline canary, and exclusion of mock/DEV/
+  UAT/training/Survey123/satisfaction/checklist/address-master/district/2016/2018 layers) while
+  retaining filtered rows with explicit ``readiness_exclusion_reason`` for full auditability.
+- Emits receipt-backed ``agol_wait_time_discovery_catalog.parquet`` plus sibling
+  ``agol_wait_time_discovery_catalog.odcs.json`` (``entity_grain="public_facility"``).
 """
 
 from __future__ import annotations
@@ -41,9 +47,6 @@ from urllib.parse import urlparse
 import httpx
 from loguru import logger
 import pandas as pd
-from shapely import wkt as shapely_wkt
-from shapely.geometry import Point, box
-from shapely.strtree import STRtree
 
 from companions.common import (
     MIN_FREE_DISK_GIB,
@@ -53,8 +56,12 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import build_odcs_contract_from_parquet, write_odcs_contract
 from companions.shocks_polls.wait_times_mrp_ingest import (
+    _DISCOVERY_BAD_WAIT_FIELD_RE,
     AGOL_WAIT_DISCOVERY_PARQUET_NAME,
+    DATASET_SPECS,
+    evaluate_agol_feed_readiness,
     is_forbidden_discovery_out_field,
     normalize_agol_wait_time_discovery_catalog,
 )
@@ -218,11 +225,14 @@ def inspect_layer_fields(
         else:
             safe_fields.append(fld)
 
-    # Detect primary wait field using ordered specificity patterns
+    # Detect primary wait field while rejecting poll-worker inspection checklist fields
+    # (such as Survey123 `field_10_review_the_wait_time_t`).
     wait_fld: Mapping[str, Any] | None = None
     for pat in _WAIT_FIELD_PRIORITY_PATTERNS:
         for fld in safe_fields:
             fname = str(fld.get("name") or "")
+            if _DISCOVERY_BAD_WAIT_FIELD_RE.search(fname):
+                continue
             if pat.search(fname):
                 wait_fld = fld
                 break
@@ -255,15 +265,17 @@ def inspect_layer_fields(
                 wait_measurement_type = "categorical_text"
                 wait_cat_field = wait_field_name
             else:
-                # String wait field without coded domain (may hold numeric text or labels)
                 wait_measurement_type = "categorical_text"
                 wait_cat_field = wait_field_name
 
-    # Check if there is a secondary explicit wait category/status field
     if wait_cat_field is None:
         for fld in safe_fields:
             fname = str(fld.get("name") or "")
-            if fname != wait_field_name and _WAIT_CAT_RE.search(fname):
+            if (
+                fname != wait_field_name
+                and not _DISCOVERY_BAD_WAIT_FIELD_RE.search(fname)
+                and _WAIT_CAT_RE.search(fname)
+            ):
                 wait_cat_field = fname
                 break
 
@@ -286,7 +298,6 @@ def inspect_layer_fields(
         if facility_name_field is None and _FACILITY_NAME_FIELD_RE.match(fname):
             facility_name_field = fname
 
-    # Build strict minimal positive outFields allowlist (NEVER '*', NEVER PII!)
     oid = (
         object_id_field.strip()
         if isinstance(object_id_field, str)
@@ -327,10 +338,106 @@ def inspect_layer_fields(
     }
 
 
+def propagate_unambiguous_owner_org_geography(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: set[str] | None = None,
+) -> pd.DataFrame:
+    """Propagate `(State_Abbr, county_fips_2022)` ONLY for single-county `owner_org`s."""
+    if df.empty or "owner_org" not in df.columns:
+        return df.copy()
+    out = df.copy()
+    resolved = out.dropna(subset=["owner_org", "State_Abbr", "county_fips_2022"]).copy()
+    if resolved.empty:
+        return out
+
+    org_stats = resolved.groupby("owner_org", sort=False).agg(
+        n_fips=("county_fips_2022", "nunique"),
+        n_states=("State_Abbr", "nunique"),
+        fips=("county_fips_2022", "first"),
+        st=("State_Abbr", "first"),
+    )
+    unambig = org_stats.loc[(org_stats["n_fips"] == 1) & (org_stats["n_states"] == 1)]
+    org_map: dict[str, tuple[str, str]] = {}
+    for org_id, row in unambig.iterrows():
+        fips = str(row["fips"])
+        st = str(row["st"])
+        if valid_county_fips is not None and fips not in valid_county_fips:
+            continue
+        org_map[str(org_id)] = (st, fips)
+
+    for idx, row in out.iterrows():
+        if pd.notna(row["county_fips_2022"]) or pd.isna(row["owner_org"]):
+            continue
+        org_id = str(row["owner_org"])
+        if org_id not in org_map:
+            continue
+        st_prop, fips_prop = org_map[org_id]
+        existing_st = row["State_Abbr"]
+        if pd.notna(existing_st) and str(existing_st).upper() != st_prop:
+            continue
+        out.at[idx, "State_Abbr"] = st_prop
+        out.at[idx, "county_fips_2022"] = fips_prop
+    return out
+
+
+def apply_strict_worker_readiness_gating(
+    df: pd.DataFrame,
+    *,
+    baseline_urls: set[str] | None = None,
+) -> pd.DataFrame:
+    """Compute strict `ready_for_worker_registry` and `readiness_exclusion_reason`."""
+    out = df.copy()
+    base_set = {u.lower() for u in (baseline_urls or set())}
+    ready_flags: list[bool] = []
+    reasons: list[str | None] = []
+
+    for _, row in out.iterrows():
+        surl = None if pd.isna(row["service_url"]) else str(row["service_url"])
+        is_base = bool(surl and surl.lower() in base_set)
+        ok, reason = evaluate_agol_feed_readiness(
+            http_status=None if pd.isna(row["http_status"]) else int(row["http_status"]),
+            probe_latency_ms=(
+                None if pd.isna(row["probe_latency_ms"]) else float(row["probe_latency_ms"])
+            ),
+            is_active_wait_schema=bool(row["is_active_wait_schema"]),
+            projected_out_fields=(
+                None if pd.isna(row["projected_out_fields"]) else str(row["projected_out_fields"])
+            ),
+            site_record_count=(
+                None if pd.isna(row["site_record_count"]) else int(row["site_record_count"])
+            ),
+            state_abbr=None if pd.isna(row["State_Abbr"]) else str(row["State_Abbr"]),
+            county_fips_2022=(
+                None if pd.isna(row["county_fips_2022"]) else str(row["county_fips_2022"])
+            ),
+            wait_field_detected=(
+                None if pd.isna(row["wait_field_detected"]) else str(row["wait_field_detected"])
+            ),
+            jurisdiction_name=(
+                None if pd.isna(row["jurisdiction_name"]) else str(row["jurisdiction_name"])
+            ),
+            service_url=surl,
+            last_modified_utc=(
+                None if pd.isna(row["last_modified_utc"]) else str(row["last_modified_utc"])
+            ),
+            is_baseline_canary=is_base,
+        )
+        ready_flags.append(ok)
+        reasons.append(reason)
+
+    out["ready_for_worker_registry"] = ready_flags
+    out["readiness_exclusion_reason"] = reasons
+    return out
+
+
 class CountyExtentResolver:
     """Deterministic WGS84 bounding-box resolver against TIGER 2022 county polygons."""
 
     def __init__(self, tiger_counties_path: Path, dim_county_2022_path: Path) -> None:
+        from shapely import wkt as shapely_wkt
+        from shapely.strtree import STRtree
+
         dim = pd.read_parquet(dim_county_2022_path)
         dim["county_fips_2022"] = normalize_county_fips(dim["county_fips_2022"])
         dim["State_Abbr"] = normalize_state_abbr(dim["State_Abbr"])
@@ -357,11 +464,17 @@ class CountyExtentResolver:
         self._names: list[str] = [self._dim_map[f][1] for f in self._fips]
         self._tree = STRtree(self._geoms)
 
+    @property
+    def valid_county_fips(self) -> set[str]:
+        return set(self._dim_map.keys())
+
     def resolve_extent(
         self,
         extent: Any,
     ) -> tuple[str | None, str | None, str | None]:
         """Resolve `(State_Abbr, county_fips_2022, county_name)` deterministically from extent."""
+        from shapely.geometry import Point, box
+
         if not isinstance(extent, list) or len(extent) != 2:
             return None, None, None
         try:
@@ -372,7 +485,6 @@ class CountyExtentResolver:
 
         if not all(pd.notna([xmin, ymin, xmax, ymax])):
             return None, None, None
-        # Reject non-US or invalid/continental default extents
         if xmin < -180.0 or xmax > -64.0 or ymin < 17.0 or ymax > 72.0:
             return None, None, None
         dx, dy = abs(xmax - xmin), abs(ymax - ymin)
@@ -383,7 +495,6 @@ class CountyExtentResolver:
         pt = Point(cx, cy)
         bbox_geom = box(min(xmin, xmax), min(ymin, ymax), max(xmin, xmax), max(ymin, ymax))
 
-        # First locate the polygon strictly containing the extent centroid
         cand_idxs = list(self._tree.query(pt))
         centroid_idx: int | None = None
         for idx in cand_idxs:
@@ -391,15 +502,13 @@ class CountyExtentResolver:
                 centroid_idx = int(idx)
                 break
 
-        # Check intersecting counties to distinguish single-county vs statewide/multi-county feeds
         hit_idxs = [
             int(i) for i in self._tree.query(bbox_geom) if self._geoms[int(i)].intersects(bbox_geom)
         ]
         hit_states = sorted({self._states[i] for i in hit_idxs})
 
         if centroid_idx is not None and dx <= 3.5 and dy <= 3.0:
-            c_bounds = self._geoms[centroid_idx].bounds  # (minx, miny, maxx, maxy)
-            # Confirm extent stays tightly around this single county (padding 0.25 deg)
+            c_bounds = self._geoms[centroid_idx].bounds
             if (
                 min(xmin, xmax) >= c_bounds[0] - 0.25
                 and max(xmin, xmax) <= c_bounds[2] + 0.25
@@ -412,7 +521,6 @@ class CountyExtentResolver:
                     self._names[centroid_idx],
                 )
 
-        # Multi-county / statewide feed inside a single unambiguous state
         if len(hit_states) == 1:
             return hit_states[0], None, None
         return None, None, None
@@ -478,7 +586,6 @@ def _search_agol_items(
                 if not item_id or not url or not url.lower().startswith("https://"):
                     continue
                 if item_id not in items_by_id:
-                    # Strictly project non-PII AGOL search metadata (drop personal `owner`!)
                     items_by_id[item_id] = {
                         "agol_item_id": item_id,
                         "title": str(raw_item.get("title") or "").strip(),
@@ -548,7 +655,6 @@ def _probe_layer_metadata(
             "site_record_count": None,
         }
 
-    # ArcGIS returns HTTP 200 with JSON {"error": {"code": 499 / 403 / 400}} for auth walls!
     if isinstance(meta, Mapping) and isinstance(meta.get("error"), Mapping):
         err_code = meta["error"].get("code")
         return {
@@ -592,24 +698,110 @@ def _probe_layer_metadata(
     }
 
 
+def _write_catalog_outputs(
+    catalog_df: pd.DataFrame,
+    *,
+    out_dir: Path,
+    run_date: str,
+    discovered_iso: str,
+) -> dict[str, Any]:
+    """Write receipt-backed Parquet, ODCS v3.2.0 contract sidecar, and summary JSON."""
+    out_pq = out_dir / AGOL_WAIT_DISCOVERY_PARQUET_NAME
+    written_pq, written_rec = write_parquet_with_receipt(
+        catalog_df,
+        out_pq,
+        source_urls=[AGOL_SEARCH_URL],
+        entity_grain="public_facility",
+        tier="C",
+        extra_meta={
+            "discovery_run_date": run_date,
+            "total_services_probed": int(len(catalog_df)),
+            "http_200_count": int((catalog_df["http_status"] == 200).sum()),
+            "active_wait_schema_count": int(catalog_df["is_active_wait_schema"].sum()),
+            "ready_for_worker_registry_count": int(catalog_df["ready_for_worker_registry"].sum()),
+            "county_fips_resolved_count": int(catalog_df["county_fips_2022"].notna().sum()),
+            "distinct_states_resolved": int(catalog_df["State_Abbr"].dropna().nunique()),
+        },
+    )
+    verified = verify_parquet_receipt(written_pq)
+
+    # MAJOR-2: Emit ODCS v3.2.0 contract sidecar alongside Parquet.
+    odcs_path = written_pq.with_suffix(".odcs.json")
+    write_odcs_contract(
+        build_odcs_contract_from_parquet(
+            written_pq, DATASET_SPECS["agol_wait_time_discovery_catalog"]
+        ),
+        odcs_path,
+    )
+
+    excl_counts = (
+        catalog_df["readiness_exclusion_reason"].dropna().value_counts().sort_index().to_dict()
+    )
+    ready_df = catalog_df.loc[catalog_df["ready_for_worker_registry"]]
+    summary = {
+        "discovery_run_date": run_date,
+        "discovered_at_utc": discovered_iso,
+        "parquet_name": written_pq.name,
+        "receipt_name": written_rec.name,
+        "odcs_name": odcs_path.name,
+        "parquet_sha256": verified["parquet_sha256"],
+        "total_services_probed": int(len(catalog_df)),
+        "http_200_count": int((catalog_df["http_status"] == 200).sum()),
+        "http_non200_or_auth_walled_count": int((catalog_df["http_status"] != 200).sum()),
+        "active_wait_schema_count": int(catalog_df["is_active_wait_schema"].sum()),
+        "ready_for_worker_registry_count": int(len(ready_df)),
+        "ready_distinct_counties": int(ready_df["county_fips_2022"].dropna().nunique()),
+        "ready_distinct_states": int(ready_df["State_Abbr"].dropna().nunique()),
+        "readiness_exclusion_reason_counts": excl_counts,
+        "county_fips_resolved_count": int(catalog_df["county_fips_2022"].notna().sum()),
+        "state_resolved_count": int(catalog_df["State_Abbr"].notna().sum()),
+        "distinct_states_resolved": int(catalog_df["State_Abbr"].dropna().nunique()),
+        "wait_measurement_type_counts": (
+            catalog_df["wait_measurement_type"].value_counts(dropna=False).to_dict()
+        ),
+        "ready_wait_measurement_type_counts": (
+            ready_df["wait_measurement_type"].value_counts(dropna=False).to_dict()
+        ),
+        "schema_template_counts": (
+            catalog_df["schema_template"].value_counts(dropna=False).to_dict()
+        ),
+        "feeds_with_pii_columns_detected": int(
+            (catalog_df["pii_columns_detected_and_to_strip"] != "[]").sum()
+        ),
+    }
+    write_text_atomic(
+        json.dumps(summary, indent=2, sort_keys=True) + "\n",
+        out_dir / DISCOVERY_SUMMARY_NAME,
+    )
+    logger.info(
+        f"AGOL discovery complete: probed={summary['total_services_probed']}, "
+        f"active_wait={summary['active_wait_schema_count']}, "
+        f"ready_for_worker={summary['ready_for_worker_registry_count']} "
+        f"({summary['ready_distinct_counties']} counties / {summary['ready_distinct_states']} "
+        f"states), odcs={odcs_path.name}."
+    )
+    return summary
+
+
 def run_agol_discovery(
     *,
     output_dir: Path,
     tiger_counties_path: Path,
     dim_county_2022_path: Path,
     feeds_json_path: Path = DEFAULT_FEEDS_JSON,
+    from_existing_catalog: Path | None = None,
     max_items_per_query: int = 160,
-    pace_seconds: float = 0.12,
+    pace_seconds: float = 0.10,
     timeout_seconds: float = 8.0,
 ) -> dict[str, Any]:
-    """Run polite AGOL metadata sweep, classify feeds, and write receipt-backed Parquet."""
+    """Run polite AGOL metadata sweep (or re-gate existing catalog) and write ODCS outputs."""
     out_dir = Path(output_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
     assert_disk_headroom(out_dir, min_free_gib=MIN_FREE_DISK_GIB)
 
-    resolver = CountyExtentResolver(tiger_counties_path, dim_county_2022_path)
+    dim = pd.read_parquet(dim_county_2022_path)
+    valid_county_fips = set(normalize_county_fips(dim["county_fips_2022"]).dropna().tolist())
 
-    # Load baseline verified 10 feeds for exact URL reconciliation
     known_by_url: dict[str, dict[str, Any]] = {}
     if feeds_json_path.is_file():
         feeds_payload = json.loads(feeds_json_path.read_text(encoding="utf-8"))
@@ -617,6 +809,32 @@ def run_agol_discovery(
             lurl = _normalize_layer_url(str(feed.get("layer_url") or ""), 0)
             known_by_url[lurl.lower()] = dict(feed)
 
+    if from_existing_catalog is not None:
+        raw_df = pd.read_parquet(from_existing_catalog)
+        run_date = str(raw_df["discovery_run_date"].iloc[0])
+        discovered_iso = str(raw_df["discovered_at_utc"].iloc[0])
+        # Null forbidden checklist wait fields on existing catalog rows cleanly.
+        bad_wf = (
+            raw_df["wait_field_detected"]
+            .fillna("")
+            .map(lambda s: bool(_DISCOVERY_BAD_WAIT_FIELD_RE.search(str(s))))
+        )
+        if bad_wf.any():
+            raw_df.loc[bad_wf, "is_active_wait_schema"] = False
+            raw_df.loc[bad_wf, "wait_field_detected"] = None
+            raw_df.loc[bad_wf, "wait_measurement_type"] = "unknown"
+        raw_df = propagate_unambiguous_owner_org_geography(
+            raw_df, valid_county_fips=valid_county_fips
+        )
+        raw_df = apply_strict_worker_readiness_gating(
+            raw_df, baseline_urls=set(known_by_url.keys())
+        )
+        catalog_df = normalize_agol_wait_time_discovery_catalog(raw_df)
+        return _write_catalog_outputs(
+            catalog_df, out_dir=out_dir, run_date=run_date, discovered_iso=discovered_iso
+        )
+
+    resolver = CountyExtentResolver(tiger_counties_path, dim_county_2022_path)
     now_utc = datetime.now(UTC)
     run_date = now_utc.strftime("%Y-%m-%d")
     discovered_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -629,8 +847,6 @@ def run_agol_discovery(
             pace_seconds=pace_seconds,
         )
 
-        # Ensure every baseline feed in feeds.json is represented even if AGOL search ranking
-        # pushed it past pagination limits.
         seen_layer_urls = {
             _normalize_layer_url(it["url"], 0).lower() for it in items_by_id.values()
         }
@@ -660,8 +876,6 @@ def run_agol_discovery(
             probe = _probe_layer_metadata(client, layer_url, fetch_count=True)
             schema_info = inspect_layer_fields(probe["fields"], probe["object_id_field"])
 
-            # For known right-censored baseline feed (e.g., LA County) or explicit baseline feed,
-            # respect known verified geography while keeping live-probed schema/latency/status!
             if known is not None:
                 st_abbr = str(known["state_abbr"])
                 fips_22 = str(known["county_fips_2022"])
@@ -680,14 +894,6 @@ def run_agol_discovery(
             last_mod_utc = _epoch_ms_to_iso_utc(probe["last_edit_ms"]) or _epoch_ms_to_iso_utc(
                 item.get("modified")
             )
-            http_status = int(probe["http_status"])
-            latency_ms = float(probe["probe_latency_ms"])
-            is_active = bool(schema_info["is_active_wait_schema"])
-            out_fields = schema_info["projected_out_fields"]
-            ready = bool(
-                http_status == 200 and latency_ms <= 5000.0 and is_active and bool(out_fields)
-            )
-
             rows.append(
                 {
                     "discovery_run_date": run_date,
@@ -702,8 +908,8 @@ def run_agol_discovery(
                         item["title"], layer_url, item["query_template"]
                     ),
                     "service_url": layer_url,
-                    "http_status": http_status,
-                    "probe_latency_ms": latency_ms,
+                    "http_status": int(probe["http_status"]),
+                    "probe_latency_ms": float(probe["probe_latency_ms"]),
                     "site_record_count": probe["site_record_count"],
                     "wait_field_detected": schema_info["wait_field_detected"],
                     "wait_measurement_type": schema_info["wait_measurement_type"],
@@ -711,14 +917,15 @@ def run_agol_discovery(
                     "people_in_line_field": schema_info["people_in_line_field"],
                     "site_status_field": schema_info["site_status_field"],
                     "source_edit_field": schema_info["source_edit_field"],
-                    "projected_out_fields": out_fields,
+                    "projected_out_fields": schema_info["projected_out_fields"],
                     "pii_columns_detected_and_to_strip": schema_info[
                         "pii_columns_detected_and_to_strip"
                     ],
                     "max_record_count": probe["max_record_count"],
                     "last_modified_utc": last_mod_utc,
-                    "is_active_wait_schema": is_active,
-                    "ready_for_worker_registry": ready,
+                    "is_active_wait_schema": bool(schema_info["is_active_wait_schema"]),
+                    "ready_for_worker_registry": False,
+                    "readiness_exclusion_reason": None,
                     "discovered_at_utc": discovered_iso,
                 }
             )
@@ -727,63 +934,12 @@ def run_agol_discovery(
             time.sleep(pace_seconds)
 
     raw_df = pd.DataFrame(rows)
+    raw_df = propagate_unambiguous_owner_org_geography(raw_df, valid_county_fips=valid_county_fips)
+    raw_df = apply_strict_worker_readiness_gating(raw_df, baseline_urls=set(known_by_url.keys()))
     catalog_df = normalize_agol_wait_time_discovery_catalog(raw_df)
-
-    out_pq = out_dir / AGOL_WAIT_DISCOVERY_PARQUET_NAME
-    written_pq, written_rec = write_parquet_with_receipt(
-        catalog_df,
-        out_pq,
-        source_urls=[AGOL_SEARCH_URL],
-        entity_grain="public_facility",
-        tier="C",
-        extra_meta={
-            "discovery_run_date": run_date,
-            "total_services_probed": int(len(catalog_df)),
-            "http_200_count": int((catalog_df["http_status"] == 200).sum()),
-            "active_wait_schema_count": int(catalog_df["is_active_wait_schema"].sum()),
-            "ready_for_worker_registry_count": int(catalog_df["ready_for_worker_registry"].sum()),
-            "county_fips_resolved_count": int(catalog_df["county_fips_2022"].notna().sum()),
-            "distinct_states_resolved": int(catalog_df["State_Abbr"].dropna().nunique()),
-        },
+    return _write_catalog_outputs(
+        catalog_df, out_dir=out_dir, run_date=run_date, discovered_iso=discovered_iso
     )
-    verified = verify_parquet_receipt(written_pq)
-
-    summary = {
-        "discovery_run_date": run_date,
-        "discovered_at_utc": discovered_iso,
-        "parquet_name": written_pq.name,
-        "receipt_name": written_rec.name,
-        "parquet_sha256": verified["parquet_sha256"],
-        "total_services_probed": int(len(catalog_df)),
-        "http_200_count": int((catalog_df["http_status"] == 200).sum()),
-        "http_non200_or_auth_walled_count": int((catalog_df["http_status"] != 200).sum()),
-        "active_wait_schema_count": int(catalog_df["is_active_wait_schema"].sum()),
-        "ready_for_worker_registry_count": int(catalog_df["ready_for_worker_registry"].sum()),
-        "county_fips_resolved_count": int(catalog_df["county_fips_2022"].notna().sum()),
-        "state_resolved_count": int(catalog_df["State_Abbr"].notna().sum()),
-        "distinct_states_resolved": int(catalog_df["State_Abbr"].dropna().nunique()),
-        "wait_measurement_type_counts": (
-            catalog_df["wait_measurement_type"].value_counts(dropna=False).to_dict()
-        ),
-        "schema_template_counts": (
-            catalog_df["schema_template"].value_counts(dropna=False).to_dict()
-        ),
-        "feeds_with_pii_columns_detected": int(
-            (catalog_df["pii_columns_detected_and_to_strip"] != "[]").sum()
-        ),
-    }
-    write_text_atomic(
-        json.dumps(summary, indent=2, sort_keys=True) + "\n",
-        out_dir / DISCOVERY_SUMMARY_NAME,
-    )
-    logger.info(
-        f"AGOL discovery complete: probed={summary['total_services_probed']}, "
-        f"active_wait={summary['active_wait_schema_count']}, "
-        f"ready_for_worker={summary['ready_for_worker_registry_count']}, "
-        f"counties_resolved={summary['county_fips_resolved_count']} across "
-        f"{summary['distinct_states_resolved']} states."
-    )
-    return summary
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -794,8 +950,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--tiger-counties", type=Path, required=True)
     parser.add_argument("--dim-county-2022", type=Path, required=True)
     parser.add_argument("--feeds-json", type=Path, default=DEFAULT_FEEDS_JSON)
+    parser.add_argument("--from-existing-catalog", type=Path, default=None)
     parser.add_argument("--max-items-per-query", type=int, default=160)
-    parser.add_argument("--pace-seconds", type=float, default=0.12)
+    parser.add_argument("--pace-seconds", type=float, default=0.10)
     parser.add_argument("--timeout-seconds", type=float, default=8.0)
     args = parser.parse_args(argv)
 
@@ -804,6 +961,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         tiger_counties_path=args.tiger_counties,
         dim_county_2022_path=args.dim_county_2022,
         feeds_json_path=args.feeds_json,
+        from_existing_catalog=args.from_existing_catalog,
         max_items_per_query=args.max_items_per_query,
         pace_seconds=args.pace_seconds,
         timeout_seconds=args.timeout_seconds,

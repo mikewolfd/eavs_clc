@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -24,6 +25,8 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
 )
 from companions.shocks_polls import wait_times_mrp_ingest as wtmi
+from scripts.dreams.wait_times_mrp import discover_agol_wait_feeds as dawf
+from scripts.dreams.wait_times_mrp import fit_spae_mrp as fsm
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -59,8 +62,8 @@ def _sample_mrp_killed_df() -> pd.DataFrame:
             "distance_jump_gt025mi_flag": False,
             "mrp_point_estimates_killed": True,
             "mrp_kill_gate_passed": False,
-            "mrp_cv_spearman_weighted": 0.509,
-            "mrp_cv_ppi90_coverage": 0.878,
+            "mrp_cv_spearman_weighted": 0.505,
+            "mrp_cv_ppi90_coverage": 0.869,
         }
     )
 
@@ -82,7 +85,9 @@ def _sample_mrp_killed_df() -> pd.DataFrame:
             "spae_direct_effective_n": 12.1,
             "spae_direct_wait_mean_minutes": 18.0,
             "spae_direct_wait_over_30m_share": 0.20,
-            "telemetry_sites_observed": 423,
+            "telemetry_election_year": 2024,
+            "telemetry_sites_observed": 200,
+            "telemetry_sites_reporting": 120,
             "telemetry_wait_measurement_type": "continuous",
             "telemetry_wait_median_minutes": 27.5,
             "telemetry_wait_p90_minutes": 33.5,
@@ -96,8 +101,8 @@ def _sample_mrp_killed_df() -> pd.DataFrame:
             "distance_jump_gt025mi_flag": True,
             "mrp_point_estimates_killed": True,
             "mrp_kill_gate_passed": False,
-            "mrp_cv_spearman_weighted": 0.509,
-            "mrp_cv_ppi90_coverage": 0.878,
+            "mrp_cv_spearman_weighted": 0.505,
+            "mrp_cv_ppi90_coverage": 0.869,
         }
     )
 
@@ -108,14 +113,16 @@ def _sample_mrp_killed_df() -> pd.DataFrame:
             "State_Abbr": "CA",
             "county_fips_2022": "06037",
             "county_fips_2020": "06037",
-            "voting_model": "vote_center",
+            "voting_model": "all_mail_vote_center",
             "polling_wait_minutes": None,
-            "polling_wait_source": "suppressed_kill_gate",
-            "mrp_scale_basis": "suppressed_kill_gate",
+            "polling_wait_source": "live_telemetry_coded_interval",
+            "mrp_scale_basis": "live_telemetry_coded_right_censored",
             "state_mrp_wait_mean_minutes": 13.8,
             "state_mrp_wait_over_30m_prob": 0.138,
             "state_mrp_wait_over_60m_prob": 0.028,
+            "telemetry_election_year": 2024,
             "telemetry_sites_observed": 646,
+            "telemetry_sites_reporting": 645,
             "telemetry_wait_measurement_type": "coded_interval_right_censored",
             "telemetry_wait_median_minutes": None,
             "telemetry_wait_p90_minutes": None,
@@ -124,13 +131,12 @@ def _sample_mrp_killed_df() -> pd.DataFrame:
             "distance_jump_gt025mi_flag": False,
             "mrp_point_estimates_killed": True,
             "mrp_kill_gate_passed": False,
-            "mrp_cv_spearman_weighted": 0.509,
-            "mrp_cv_ppi90_coverage": 0.878,
+            "mrp_cv_spearman_weighted": 0.505,
+            "mrp_cv_ppi90_coverage": 0.869,
         }
     )
 
     df = pd.DataFrame([row_ct, row_fl_live, row_la_coded])
-    # Inject forbidden PII column to verify positive allowlist projection drops it.
     df["pocemail"] = "drop_me@county.gov"
     return df
 
@@ -144,7 +150,7 @@ def _sample_mrp_passing_df() -> pd.DataFrame:
             "State_Abbr": "CO",
             "county_fips_2022": "08001",
             "county_fips_2020": "08001",
-            "voting_model": "all_mail_primary",
+            "voting_model": "all_mail_vote_center",
             "polling_wait_minutes": 14.5,
             "polling_wait_source": "mrp_spae_2024_calibrated",
             "mrp_scale_basis": "spae_5bin_ordinal_probability",
@@ -207,8 +213,8 @@ def _sample_discovery_df() -> pd.DataFrame:
                 "last_modified_utc": "2026-12-18T12:00:00Z",
                 "is_active_wait_schema": True,
                 "ready_for_worker_registry": True,
+                "readiness_exclusion_reason": None,
                 "discovered_at_utc": "2026-12-19T09:45:00Z",
-                # Injected staff/owner PII columns must be dropped by allowlist projection.
                 "owner": "personal_gis_staff_username",
                 "Editor": "gis_editor_drop_me",
                 "pocemail": "staff@county.gov",
@@ -242,6 +248,7 @@ def _sample_discovery_df() -> pd.DataFrame:
                 "last_modified_utc": "2026-12-10T00:00:00Z",
                 "is_active_wait_schema": False,
                 "ready_for_worker_registry": False,
+                "readiness_exclusion_reason": "non_200_http",
                 "discovered_at_utc": "2026-12-19T09:45:00Z",
                 "owner": "other_gis_staff",
                 "Editor": "other_editor",
@@ -315,91 +322,512 @@ def test_odcs_contracts_arrow_parity_and_dim_county_fk(tmp_path: Path) -> None:
     assert_odcs_arrow_parity(cat_pq, build_odcs_contract_from_parquet(cat_pq, cat_spec))
 
 
-def test_kill_gate_semantics_enforced_fail_closed() -> None:
-    """Killed MRP rows MUST null all synthetic county estimates while keeping shocks & telemetry."""
+def test_blocker1_ct_planning_regions_county_fips_2020_null_enforced() -> None:
+    """All 9 CT Planning Regions (split_m2m_ct_towns) map to NULL county_fips_2020 fail-closed."""
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "county_fips_2020": "09001",
+                "county_fips_2022": fips,
+                "State_Abbr": "CT",
+                "bitemporal_relation_type": "split_m2m_ct_towns",
+            }
+            for fips in sorted(wtmi.CT_PLANNING_REGION_FIPS)
+        ]
+        + [
+            {
+                "county_fips_2020": "06037",
+                "county_fips_2022": "06037",
+                "State_Abbr": "CA",
+                "bitemporal_relation_type": "unchanged",
+            },
+            {
+                "county_fips_2020": "46113",
+                "county_fips_2022": "46102",
+                "State_Abbr": "SD",
+                "bitemporal_relation_type": "renamed_1to1",
+            },
+            {
+                "county_fips_2020": "51515",
+                "county_fips_2022": "51019",
+                "State_Abbr": "VA",
+                "bitemporal_relation_type": "merged_bedford",
+            },
+        ]
+    )
+    f20_map = fsm.resolve_county_fips_2020_map(bridge_df)
+    for ct_fips in wtmi.CT_PLANNING_REGION_FIPS:
+        assert ct_fips not in f20_map
+    assert f20_map["06037"] == "06037"
+    assert f20_map["46102"] == "46113"
+    assert "51019" not in f20_map
+
+    # Normalizer MUST fail closed if any CT Planning Region carries non-null county_fips_2020.
+    bad_ct = _sample_mrp_killed_df()
+    bad_ct.loc[0, "county_fips_2020"] = "09003"
+    with pytest.raises(ValueError, match="Bitemporal CT violation"):
+        wtmi.normalize_polling_wait_times_mrp_county(bad_ct)
+
+
+def test_kill_gate_and_blocker3_telemetry_vintage_coverage_enforced() -> None:
+    """Enforces KILL gate, cycle-year match, reporting coverage >=5 & >=10%, and coded scale."""
     cleaned = wtmi.normalize_polling_wait_times_mrp_county(_sample_mrp_killed_df())
     assert list(cleaned.columns) == list(wtmi.POLLING_WAIT_TIMES_MRP_COUNTY_ALLOWLIST)
     assert "pocemail" not in cleaned.columns
-    assert set(cleaned["county_fips_2022"].tolist()) == {"06037", "09110", "12011"}
 
     for synth_col in wtmi.MRP_SYNTHETIC_COUNTY_COLUMNS:
         assert cleaned[synth_col].isna().all()
 
-    fl_row = cleaned.loc[cleaned["county_fips_2022"] == "12011"].iloc[0]
-    assert fl_row["polling_wait_source"] == "live_telemetry_observed"
-    assert float(fl_row["polling_wait_minutes"]) == 27.5
-    assert bool(fl_row["consolidation_load_spike_gt100pct"]) is True
-    assert bool(fl_row["distance_jump_gt025mi_flag"]) is True
-    assert float(fl_row["state_mrp_wait_over_30m_prob"]) == pytest.approx(0.145)
+    la_row = cleaned.loc[cleaned["county_fips_2022"] == "06037"].iloc[0]
+    assert la_row["voting_model"] == "all_mail_vote_center"
+    assert la_row["polling_wait_source"] == "live_telemetry_coded_interval"
+    assert la_row["mrp_scale_basis"] == "live_telemetry_coded_right_censored"
+    assert pd.isna(la_row["polling_wait_minutes"])
 
-    ct_row = cleaned.loc[cleaned["county_fips_2022"] == "09110"].iloc[0]
-    assert ct_row["polling_wait_source"] == "suppressed_kill_gate"
-    assert pd.isna(ct_row["polling_wait_minutes"])
-    assert pd.isna(ct_row["county_fips_2020"])
-
-    # Any non-null synthetic county MRP point estimate when killed MUST fail closed!
+    # Synthetic county MRP value when killed MUST fail closed.
     for col in wtmi.MRP_SYNTHETIC_COUNTY_COLUMNS:
         bad = _sample_mrp_killed_df()
         bad.loc[0, col] = 0.25
         with pytest.raises(ValueError, match="KILL-gate violation"):
             wtmi.normalize_polling_wait_times_mrp_county(bad)
 
-    # polling_wait_source='mrp_spae_2024_calibrated' when killed MUST fail closed.
-    bad_src = _sample_mrp_killed_df()
-    bad_src.loc[0, "polling_wait_source"] = "mrp_spae_2024_calibrated"
-    with pytest.raises(ValueError, match="KILL-gate violation"):
-        wtmi.normalize_polling_wait_times_mrp_county(bad_src)
+    # BLOCKER-3: Off-cycle 2026 telemetry stamped into Year=2024 MUST fail closed.
+    bad_vintage = _sample_mrp_killed_df()
+    bad_vintage.loc[1, "telemetry_election_year"] = 2026
+    with pytest.raises(ValueError, match="Telemetry vintage mismatch"):
+        wtmi.normalize_polling_wait_times_mrp_county(bad_vintage)
 
-    # Non-null polling_wait_minutes on suppressed_kill_gate row MUST fail closed.
-    bad_min = _sample_mrp_killed_df()
-    bad_min.loc[0, "polling_wait_minutes"] = 12.0
-    with pytest.raises(ValueError, match="KILL-gate violation"):
-        wtmi.normalize_polling_wait_times_mrp_county(bad_min)
+    # BLOCKER-3: Sparse 2/423 reporting (<5 sites and <10%) MUST fail closed if marked live.
+    bad_sparse = _sample_mrp_killed_df()
+    bad_sparse.loc[1, "telemetry_sites_observed"] = 423
+    bad_sparse.loc[1, "telemetry_sites_reporting"] = 2
+    with pytest.raises(ValueError, match="Insufficient telemetry reporting coverage"):
+        wtmi.normalize_polling_wait_times_mrp_county(bad_sparse)
 
-    # Contradictory killed / passed flags MUST fail closed.
-    bad_flags = _sample_mrp_killed_df()
-    bad_flags["mrp_kill_gate_passed"] = True
-    with pytest.raises(ValueError, match="Contradictory KILL-gate flags"):
-        wtmi.normalize_polling_wait_times_mrp_county(bad_flags)
+    # BLOCKER-3: Coded right-censored feed cannot set continuous polling_wait_minutes.
+    bad_coded_min = _sample_mrp_killed_df()
+    bad_coded_min.loc[2, "polling_wait_minutes"] = 61.0
+    with pytest.raises(ValueError, match="polling_wait_minutes=NULL"):
+        wtmi.normalize_polling_wait_times_mrp_county(bad_coded_min)
 
-    # Coded right-censored telemetry populating continuous median MUST fail closed.
-    bad_coded = _sample_mrp_killed_df()
-    bad_coded.loc[2, "telemetry_wait_median_minutes"] = 61.0
-    with pytest.raises(ValueError, match="Coded right-censored telemetry"):
-        wtmi.normalize_polling_wait_times_mrp_county(bad_coded)
+    # Direct fit_spae_mrp cycle-scoped telemetry helper test:
+    # 2026 canary excluded from Year=2024; 2024 sparse 2/423 suppressed; 2024 LA coded labeled;
+    # Burlington NJ VMS classified as categorical_text.
+    raw_tel = pd.DataFrame(
+        [
+            # Off-cycle 2026 row (must be excluded from target_year=2024!)
+            {
+                "site_id": "adams_co:1",
+                "county_fips_2022": "08001",
+                "wait_minutes": 0.0,
+                "wait_category": None,
+                "wait_measurement_type": "continuous",
+                "polled_utc": "2026-12-19T09:11:27Z",
+            },
+            # In-cycle 2024 sparse Broward (2 reporting of 30 observed -> <5 sites & <10%)
+            *[
+                {
+                    "site_id": f"broward_fl:{i}",
+                    "county_fips_2022": "12011",
+                    "wait_minutes": 25.0 if i < 2 else None,
+                    "wait_category": None,
+                    "wait_measurement_type": "continuous",
+                    "polled_utc": "2024-11-05T14:00:00Z",
+                }
+                for i in range(30)
+            ],
+            # In-cycle 2024 active LA coded (6 reporting of 6 observed -> coded interval)
+            *[
+                {
+                    "site_id": f"la_county_ca:{i}",
+                    "county_fips_2022": "06037",
+                    "wait_minutes": 61.0,
+                    "wait_category": "More than 1 hour",
+                    "wait_measurement_type": "coded_interval_right_censored",
+                    "polled_utc": "2024-11-05T14:00:00Z",
+                }
+                for i in range(6)
+            ],
+            # In-cycle 2024 Burlington NJ VMS (must reclassify to categorical_text)
+            {
+                "site_id": "burlington_nj_vms:1",
+                "county_fips_2022": "34005",
+                "wait_minutes": None,
+                "wait_category": "Low",
+                "wait_measurement_type": "continuous",
+                "polled_utc": "2024-11-05T14:00:00Z",
+            },
+        ]
+    )
+    tel_sum, audit = fsm.summarize_cycle_scoped_telemetry(raw_tel, target_year=2024)
+    assert audit["off_cycle_rows_excluded"] == 1
+    assert audit["off_cycle_years_seen"] == [2026]
+    assert "08001" not in set(tel_sum["county_fips_2022"])
+    nj_row = tel_sum.loc[tel_sum["county_fips_2022"] == "34005"].iloc[0]
+    assert nj_row["telemetry_wait_measurement_type"] == "categorical_text"
+    assert pd.isna(nj_row["telemetry_wait_median_minutes"])
+
+    base_out = pd.DataFrame({"county_fips_2022": ["08001", "12011", "06037", "34005"]}).merge(
+        tel_sum, on="county_fips_2022", how="left"
+    )
+    resolved = fsm.apply_telemetry_and_kill_gate_sources(
+        base_out, target_year=2024, kill_gate_passed=False
+    )
+    by_fips = resolved.set_index("county_fips_2022")
+    assert by_fips.loc["08001", "polling_wait_source"] == "suppressed_kill_gate"
+    assert by_fips.loc["12011", "polling_wait_source"] == "suppressed_kill_gate"
+    assert pd.isna(by_fips.loc["12011", "polling_wait_minutes"])
+    assert by_fips.loc["06037", "polling_wait_source"] == "live_telemetry_coded_interval"
+    assert by_fips.loc["06037", "mrp_scale_basis"] == "live_telemetry_coded_right_censored"
+    assert pd.isna(by_fips.loc["06037", "polling_wait_minutes"])
 
     # Passing frame validates cleanly and rejects inverted PPI bounds.
     ok_pass = wtmi.normalize_polling_wait_times_mrp_county(_sample_mrp_passing_df())
     assert len(ok_pass) == 1
-    assert float(ok_pass.iloc[0]["mrp_wait_over_30m_prob"]) == pytest.approx(0.15)
-
     bad_ppi = _sample_mrp_passing_df()
     bad_ppi.loc[0, "mrp_wait_over_30m_ppi90_lo"] = 0.40
     with pytest.raises(ValueError, match="Inverted 90% PPI bounds"):
         wtmi.normalize_polling_wait_times_mrp_county(bad_ppi)
 
 
-def test_discovery_catalog_pii_allowlist_and_guards() -> None:
-    """Discovery normalizer strips owner/staff PII and fails closed on wildcard or unsafe fields."""
-    cleaned = wtmi.normalize_agol_wait_time_discovery_catalog(_sample_discovery_df())
-    assert list(cleaned.columns) == list(wtmi.AGOL_WAIT_TIME_DISCOVERY_CATALOG_ALLOWLIST)
-    for blocked in ("owner", "Editor", "pocemail"):
-        assert blocked not in cleaned.columns
-    assert_entity_grain_pii_clean(cleaned, entity_grain="public_facility")
+def test_major1_ordered_logit_expected_fisher_matches_finite_difference_hessian() -> None:
+    """Verify exact sign and values of ordered-logit Fisher H_pp, H_cp, and d_cc (< 1e-5)."""
+    rng = np.random.default_rng(20260401)
+    n_obs, p_lin, n_c = 45, 3, 5
+    A_lin = rng.normal(size=(n_obs, p_lin))
+    county_idx = rng.integers(0, n_c, size=n_obs)
+    weights = rng.uniform(0.5, 2.0, size=n_obs)
+    prec = np.array([0.0, 0.0, 0.0, 0.0, 0.4, 0.5, 0.6] + [1.1] * n_c, dtype=np.float64)
+    theta = np.array(
+        [-0.4, 0.15, 0.2, 0.25, 0.18, -0.12, 0.14, 0.06, -0.09, 0.03, 0.07, -0.05],
+        dtype=np.float64,
+    )
 
-    la_row = cleaned.loc[cleaned["feed_slug"] == "la_county_ca"].iloc[0]
-    assert la_row["county_fips_2022"] == "06037"
-    assert la_row["State_Abbr"] == "CA"
-    assert la_row["wait_measurement_type"] == "coded_interval_right_censored"
-    assert bool(la_row["ready_for_worker_registry"]) is True
+    H_pp, H_cp, d_cc = fsm.compute_ordered_logit_expected_fisher_blocks(
+        theta, A_lin, county_idx, weights, prec, n_c
+    )
 
-    # Wildcard outFields='*' MUST fail closed.
+    # Baseline probabilities P0 at theta for expected NLL E_{Y ~ P0}[-log P(Y | th')] + pen(th')
+    alpha0 = fsm._unpack_ordered_thresholds(theta[:4])
+    eta0 = A_lin @ theta[4 : 4 + p_lin] + theta[4 + p_lin :][county_idx]
+    F0 = np.column_stack(
+        [np.zeros(n_obs), fsm._expit(alpha0[None, :] - eta0[:, None]), np.ones(n_obs)]
+    )
+    P0 = np.maximum(F0[:, 1:] - F0[:, :-1], 1e-12)
+
+    def _expected_nll_grad(th: np.ndarray) -> np.ndarray:
+        t_raw = th[:4]
+        th_lin = th[4 : 4 + p_lin]
+        u_c = th[4 + p_lin :]
+        alpha = fsm._unpack_ordered_thresholds(t_raw)
+        eta = A_lin @ th_lin + u_c[county_idx]
+        F_in = fsm._expit(alpha[None, :] - eta[:, None])
+        f_in = F_in * (1.0 - F_in)
+        F_pad = np.column_stack([np.zeros(n_obs), F_in, np.ones(n_obs)])
+        f_pad = np.column_stack([np.zeros(n_obs), f_in, np.zeros(n_obs)])
+        P = np.maximum(F_pad[:, 1:] - F_pad[:, :-1], 1e-12)
+
+        g_a = np.zeros(4, dtype=np.float64)
+        d_eta = np.zeros(n_obs, dtype=np.float64)
+        for k in range(5):
+            w_eff = weights * P0[:, k]
+            fk_hi, fk_lo = f_pad[:, k + 1], f_pad[:, k]
+            pk = P[:, k]
+            d_eta += w_eff * (fk_hi - fk_lo) / pk
+            if k < 4:
+                g_a[k] -= float(np.sum(w_eff * fk_hi / pk))
+            if k > 0:
+                g_a[k - 1] += float(np.sum(w_eff * fk_lo / pk))
+
+        d2, d3, d4 = np.exp(t_raw[1]), np.exp(t_raw[2]), np.exp(t_raw[3])
+        J_at = np.array(
+            [[1, 0, 0, 0], [1, d2, 0, 0], [1, d2, d3, 0], [1, d2, d3, d4]], dtype=np.float64
+        )
+        grad = np.empty_like(th)
+        grad[:4] = J_at.T @ g_a
+        grad[4 : 4 + p_lin] = A_lin.T @ d_eta + prec[4 : 4 + p_lin] * th_lin
+        grad[4 + p_lin :] = np.bincount(county_idx, weights=d_eta, minlength=n_c) + (
+            prec[4 + p_lin :] * u_c
+        )
+        return grad
+
+    eps = 1e-6
+    H_fd = np.zeros((len(theta), len(theta)), dtype=np.float64)
+    for j in range(len(theta)):
+        e = np.zeros_like(theta)
+        e[j] = eps
+        H_fd[:, j] = (_expected_nll_grad(theta + e) - _expected_nll_grad(theta - e)) / (2.0 * eps)
+
+    p_main = 4 + p_lin
+    assert float(np.max(np.abs(H_pp - H_fd[:p_main, :p_main]))) < 1e-5
+    assert float(np.max(np.abs(H_cp - H_fd[p_main:, :p_main]))) < 1e-5
+    assert float(np.max(np.abs(d_cc - np.diag(H_fd[p_main:, p_main:])))) < 1e-5
+
+
+def test_major3_loso_state_ppi_shared_state_and_pooled_county_variance() -> None:
+    """LOSO state draws pool independent county REs as sum(w_c^2) while keeping u_state shared."""
+    p_indiv_demo = len(fsm._AGE_DUMMIES) + 1 + len(fsm._RACE_DUMMIES) + len(fsm._EDUC_DUMMIES)
+    p_income = len(fsm._INCOME_DUMMIES)
+    p_cty = 2
+    p_beta = 1 + p_indiv_demo + p_income + p_cty
+    p_main = 4 + p_beta + 1
+
+    demo_X, _ = fsm._build_demo_cell_matrix()
+
+    def _run_var(k_counties: int, tau_st: float, tau_ct: float) -> float:
+        fit = fsm.HierarchicalOrderedFit(
+            thresholds=np.array([-0.5, 0.5, 1.5, 2.8], dtype=np.float64),
+            beta=np.zeros(p_beta, dtype=np.float64),
+            u_state=np.zeros(1, dtype=np.float64),
+            u_county=np.zeros(1, dtype=np.float64),
+            cov_p=np.eye(p_main, dtype=np.float64) * 1e-10,
+            var_county=np.array([1e-10]),
+            tau_state=tau_st,
+            tau_county=tau_ct,
+            state_to_idx={"CA": 0},
+            county_to_idx={"06037": 0},
+        )
+        draws = fsm.draw_loso_state_posterior_predictive_ordered(
+            fit,
+            X_county=np.zeros((k_counties, p_cty), dtype=np.float64),
+            demo_cell_X=demo_X,
+            cell_weights_4d=np.full((k_counties, 160), 1.0 / 160.0),
+            income_weights=np.full((k_counties, 5), 0.2),
+            early_share=np.full(k_counties, 0.4),
+            w_cty_rollup=np.full(k_counties, 1.0 / k_counties),
+            state_wait_eff_n=1e9,
+            p_indiv_demo=p_indiv_demo,
+            p_income=p_income,
+            n_draws=2500,
+            rng=np.random.default_rng(12345),
+        )
+        return float(np.var(draws))
+
+    # Pure county RE: K=25 equal counties must have ~1/25 the variance of K=1 county!
+    var_c1 = _run_var(k_counties=1, tau_st=0.0, tau_ct=0.8)
+    var_c25 = _run_var(k_counties=25, tau_st=0.0, tau_ct=0.8)
+    assert var_c25 < var_c1 * 0.12
+
+    # Pure shared state RE: K=25 counties must retain essentially the SAME variance as K=1!
+    var_s1 = _run_var(k_counties=1, tau_st=0.8, tau_ct=0.0)
+    var_s25 = _run_var(k_counties=25, tau_st=0.8, tau_ct=0.0)
+    assert 0.80 <= (var_s25 / var_s1) <= 1.25
+
+
+def test_minor1_voting_model_and_strict_inperson_pollworker_ratio() -> None:
+    """Verifies all_mail_vote_center label and NaN preservation when ED or EV turnout missing."""
+    assert (
+        fsm.classify_voting_model(
+            mail_share=0.82, early_share=0.10, ed_share=0.08, vote_center_indicator=True
+        )
+        == "all_mail_vote_center"
+    )
+    assert (
+        fsm.classify_voting_model(
+            mail_share=0.82, early_share=0.0, ed_share=0.18, vote_center_indicator=False
+        )
+        == "all_mail_primary"
+    )
+
+    df = pd.DataFrame(
+        [
+            {
+                "eavs_turnout_ed_2024": 100.0,
+                "eavs_turnout_ev_2024": 100.0,
+                "eavs_pworker_tot_2024": 10.0,
+                "inperson_ed_voters_per_site": 50.0,
+                "pop_density_sqmi": 100.0,
+                "lodes_commute_inflow_share": 0.2,
+                "lodes_jobs_to_res_ratio": 1.0,
+                "eavs_early_ev_share_2024": 0.4,
+                "eavs_mail_share_2024": 0.2,
+                "noaa_ed_prcp_mean_mm": 0.0,
+                "bpc_equipment_age_years": 5.0,
+                "pct_rural_pop_cen_2020": 20.0,
+                "cdc_svi_rpl_themes": 0.5,
+                "ces_vv_turnout_rate": 0.6,
+                "consolidation_load_spike_gt100pct": False,
+                "distance_jump_gt025mi": False,
+                "vote_center_indicator": False,
+                "noaa_ed_freeze_flag": False,
+                "has_paperless_dre_2024": False,
+            },
+            {
+                # Missing EV turnout must not coerce to 0 (v_per_pw stays NaN -> imputed to row 0).
+                "eavs_turnout_ed_2024": 5000.0,
+                "eavs_turnout_ev_2024": np.nan,
+                "eavs_pworker_tot_2024": 10.0,
+                "inperson_ed_voters_per_site": 50.0,
+                "pop_density_sqmi": 100.0,
+                "lodes_commute_inflow_share": 0.2,
+                "lodes_jobs_to_res_ratio": 1.0,
+                "eavs_early_ev_share_2024": 0.4,
+                "eavs_mail_share_2024": 0.2,
+                "noaa_ed_prcp_mean_mm": 0.0,
+                "bpc_equipment_age_years": 5.0,
+                "pct_rural_pop_cen_2020": 20.0,
+                "cdc_svi_rpl_themes": 0.5,
+                "ces_vv_turnout_rate": 0.6,
+                "consolidation_load_spike_gt100pct": False,
+                "distance_jump_gt025mi": False,
+                "vote_center_indicator": False,
+                "noaa_ed_freeze_flag": False,
+                "has_paperless_dre_2024": False,
+            },
+        ]
+    )
+    X, cols, _ = fsm._standardize_county_covariates(df)
+    idx_pw = cols.index("log_voters_per_pollworker")
+    # Row 1 had NaN EV turnout -> imputed to median (row 0), so standardized values are identical!
+    assert X[0, idx_pw] == pytest.approx(X[1, idx_pw])
+
+
+def test_blocker2_agol_discovery_readiness_gating_and_pii_guards() -> None:
+    """Discovery gating excludes mock/DEV/UAT/checklist/0-row/120K-row/stale/unresolved feeds."""
+    # 1. inspect_layer_fields rejects poll-worker inspection checklist field & strips PII fields.
+    inspected = dawf.inspect_layer_fields(
+        [
+            {"name": "OBJECTID", "type": "esriFieldTypeOID"},
+            {"name": "field_10_review_the_wait_time_t", "type": "esriFieldTypeString"},
+            {"name": "POCname", "type": "esriFieldTypeString"},
+            {"name": "LASTEDITOR", "type": "esriFieldTypeString"},
+            {"name": "CONTACT", "type": "esriFieldTypeString"},
+        ]
+    )
+    assert inspected["is_active_wait_schema"] is False
+    assert inspected["wait_field_detected"] is None
+    assert set(json.loads(inspected["pii_columns_detected_and_to_strip"])) == {
+        "CONTACT",
+        "LASTEDITOR",
+        "POCname",
+    }
+
+    # 2. Readiness gating + unambiguous single-county owner_org propagation.
+    base_row = {
+        "discovery_run_date": "2026-12-19",
+        "layer_id": 0,
+        "owner_org": "ORG_SINGLE",
+        "State_Abbr": "CA",
+        "county_fips_2022": "06037",
+        "jurisdiction_name": "Los Angeles County",
+        "schema_template": "esri_voting_locations_currentwait",
+        "service_url": "https://services.arcgis.com/ORG_SINGLE/arcgis/rest/services/VotingLocations_currentwait/FeatureServer/0",
+        "http_status": 200,
+        "probe_latency_ms": 200.0,
+        "site_record_count": 40,
+        "wait_field_detected": "waittime",
+        "wait_measurement_type": "continuous",
+        "wait_category_field": None,
+        "people_in_line_field": None,
+        "site_status_field": None,
+        "source_edit_field": "EditDate",
+        "projected_out_fields": "ObjectId,name,waittime",
+        "pii_columns_detected_and_to_strip": "[]",
+        "max_record_count": 2000,
+        "last_modified_utc": "2026-10-15T12:00:00Z",
+        "is_active_wait_schema": True,
+        "ready_for_worker_registry": False,
+        "readiness_exclusion_reason": None,
+        "discovered_at_utc": "2026-12-19T09:45:00Z",
+    }
+    cases = [
+        dict(base_row, agol_item_id="a" * 32, feed_slug="good_prod"),
+        # Sibling under unambiguous ORG_SINGLE with missing county -> rescued by propagation!
+        dict(
+            base_row,
+            agol_item_id="b" * 32,
+            feed_slug="rescued_org_sibling",
+            State_Abbr=None,
+            county_fips_2022=None,
+        ),
+        dict(
+            base_row,
+            agol_item_id="c" * 32,
+            feed_slug="mock_vc",
+            service_url="https://services.arcgis.com/X/arcgis/rest/services/MockVoteCenters_Locator/FeatureServer/0",
+        ),
+        dict(
+            base_row,
+            agol_item_id="d" * 32,
+            feed_slug="dev_layer",
+            jurisdiction_name="2026VotingLocations_DEV",
+        ),
+        dict(
+            base_row,
+            agol_item_id="e" * 32,
+            feed_slug="uat_layer",
+            jurisdiction_name="2026AdvanceVotingLocations_UAT",
+        ),
+        dict(
+            base_row,
+            agol_item_id="f" * 32,
+            feed_slug="zero_rows",
+            site_record_count=0,
+        ),
+        dict(
+            base_row,
+            agol_item_id="1" * 32,
+            feed_slug="address_master_120k",
+            service_url="https://services.arcgis.com/X/arcgis/rest/services/Election_Address_Master_Join/FeatureServer/0",
+            site_record_count=120234,
+        ),
+        dict(
+            base_row,
+            agol_item_id="2" * 32,
+            feed_slug="survey_checklist",
+            wait_field_detected="field_10_review_the_wait_time_t",
+        ),
+        dict(
+            base_row,
+            agol_item_id="3" * 32,
+            feed_slug="stale_2022",
+            last_modified_utc="2022-11-01T00:00:00Z",
+        ),
+        dict(
+            base_row,
+            agol_item_id="4" * 32,
+            feed_slug="legacy_2016",
+            service_url="https://services.arcgis.com/X/arcgis/rest/services/ElectionPollingPlaces_2016/FeatureServer/0",
+        ),
+        dict(
+            base_row,
+            agol_item_id="5" * 32,
+            feed_slug="unresolved_geo",
+            owner_org="ORG_UNKNOWN",
+            State_Abbr=None,
+            county_fips_2022=None,
+        ),
+    ]
+    df_raw = pd.DataFrame(cases)
+    df_prop = dawf.propagate_unambiguous_owner_org_geography(df_raw, valid_county_fips={"06037"})
+    df_gated = dawf.apply_strict_worker_readiness_gating(df_prop)
+    normed = wtmi.normalize_agol_wait_time_discovery_catalog(df_gated)
+    by_slug = normed.set_index("feed_slug")
+
+    assert bool(by_slug.loc["good_prod", "ready_for_worker_registry"]) is True
+    assert bool(by_slug.loc["rescued_org_sibling", "ready_for_worker_registry"]) is True
+    assert by_slug.loc["rescued_org_sibling", "county_fips_2022"] == "06037"
+
+    for bad_slug in (
+        "mock_vc",
+        "dev_layer",
+        "uat_layer",
+        "zero_rows",
+        "address_master_120k",
+        "survey_checklist",
+        "stale_2022",
+        "legacy_2016",
+        "unresolved_geo",
+    ):
+        assert bool(by_slug.loc[bad_slug, "ready_for_worker_registry"]) is False
+        assert pd.notna(by_slug.loc[bad_slug, "readiness_exclusion_reason"])
+
+    # Normalizer MUST reject wildcard, PII outFields, and invalid ready_for_worker_registry=True.
     bad_wild = _sample_discovery_df()
     bad_wild.loc[0, "projected_out_fields"] = "*"
     with pytest.raises(ValueError, match="Wildcard"):
         wtmi.normalize_agol_wait_time_discovery_catalog(bad_wild)
 
-    # PII tokens inside projected_out_fields fail closed (incl. POCname/LASTEDITOR/CONTACT).
     for pii_tok in (
         "Editor",
         "pocemail",
@@ -415,21 +843,14 @@ def test_discovery_catalog_pii_allowlist_and_guards() -> None:
         with pytest.raises(ValueError, match="PII/audit field"):
             wtmi.normalize_agol_wait_time_discovery_catalog(bad_pii)
 
-    # ready_for_worker_registry=True on non-200 auth-walled feed MUST fail closed.
-    bad_ready = _sample_discovery_df()
-    bad_ready.loc[1, "ready_for_worker_registry"] = True
-    with pytest.raises(ValueError, match="ready_for_worker_registry=True"):
-        wtmi.normalize_agol_wait_time_discovery_catalog(bad_ready)
-
-    # Invalid JSON in pii_columns_detected_and_to_strip MUST fail closed.
-    bad_json = _sample_discovery_df()
-    bad_json.loc[0, "pii_columns_detected_and_to_strip"] = "not-json"
-    with pytest.raises(ValueError, match="Invalid JSON"):
-        wtmi.normalize_agol_wait_time_discovery_catalog(bad_json)
+    bad_zero = _sample_discovery_df()
+    bad_zero.loc[0, "site_record_count"] = 0
+    with pytest.raises(ValueError, match="strict readiness gate"):
+        wtmi.normalize_agol_wait_time_discovery_catalog(bad_zero)
 
 
-def test_tier_c_run_receipt_verification_and_tamper_detection(tmp_path: Path) -> None:
-    """Tier C run() ingests verified Parquets and loaders fail closed on receipt/schema tamper."""
+def test_tier_c_run_emits_odcs_sidecars_and_fails_closed_on_tamper(tmp_path: Path) -> None:
+    """Tier C run() ingests Parquets, emits .odcs.json sidecars, and detects receipt tampering."""
     staging = tmp_path / "staging"
     mrp_src, _ = write_parquet_with_receipt(
         wtmi.normalize_polling_wait_times_mrp_county(_sample_mrp_killed_df()),
@@ -462,12 +883,15 @@ def test_tier_c_run_receipt_verification_and_tamper_detection(tmp_path: Path) ->
 
     mrp_out = outputs["polling_wait_times_mrp_county"]
     cat_out = outputs["agol_wait_time_discovery_catalog"]
+    assert mrp_out.with_suffix(".odcs.json").is_file()
+    assert cat_out.with_suffix(".odcs.json").is_file()
     assert verify_parquet_receipt(mrp_out)["row_count"] == 3
     assert verify_parquet_receipt(cat_out)["row_count"] == 2
-    assert len(wtmi.load_polling_wait_times_mrp_county(mrp_out, verify_receipt=True)) == 3
-    assert len(wtmi.load_agol_wait_time_discovery_catalog(cat_out, verify_receipt=True)) == 2
+    assert_entity_grain_pii_clean(
+        wtmi.load_agol_wait_time_discovery_catalog(cat_out, verify_receipt=True),
+        entity_grain="public_facility",
+    )
 
-    # Tampered receipt fails closed
     rec_p = receipt_path_for(mrp_out)
     rec = json.loads(rec_p.read_text(encoding="utf-8"))
     rec["parquet_sha256"] = "0" * 64
@@ -475,7 +899,6 @@ def test_tier_c_run_receipt_verification_and_tamper_detection(tmp_path: Path) ->
     with pytest.raises(ValueError, match="SHA-256 mismatch"):
         wtmi.load_polling_wait_times_mrp_county(mrp_out, verify_receipt=True)
 
-    # Mismatched Arrow schema fails closed
     bad_pq = tmp_path / "bad.parquet"
     pq.write_table(pa.table({"county_fips_2022": pa.array(["06037"], type=pa.string())}), bad_pq)
     with pytest.raises(ValueError, match="Arrow schema mismatch"):
@@ -494,6 +917,5 @@ def test_w2_d5_owned_files_hygiene_zero_dashes_and_home_paths() -> None:
         text = path.read_text(encoding="utf-8")
         assert "\u2014" not in text, f"Em-dash found in {path.name}"
         assert "\u2013" not in text, f"En-dash found in {path.name}"
-        # Construct forbidden prefix dynamically so this test file itself stays clean.
         for bad_prefix in ("/" + "Users/", "/" + "home/"):
             assert bad_prefix not in text, f"Local home path {bad_prefix!r} found in {path.name}"

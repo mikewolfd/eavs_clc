@@ -32,6 +32,7 @@ from companions.common import (
     assert_tier_a_url_safe,
     fetch_arcgis_paginated,
     paths_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -521,17 +522,39 @@ def build_nh_granit(
 
 
 def build_nh_sos_local(
-    harvest_dir: Path,
+    harvest_dir: Path | None = None,
     data_dir: Path | None = None,
     *,
     year: int = 2026,
+    offline: bool = False,
 ) -> NhSosLocalBuildResult:
     """Tier C builder for locally harvested NH SOS party-registration & 2026G results XLSXs."""
-    src_dir = Path(harvest_dir)
-    if not src_dir.is_dir():
-        raise FileNotFoundError(f"Missing NH SOS harvest directory: {src_dir}")
     paths = paths_for(data_dir, tier="C", subdir=SUBDIR_TIER_C)
     assert_disk_headroom(paths.external_dir)
+
+    reg_target = paths.external_dir / "nh_sos_party_registration.parquet"
+    bc_target = paths.external_dir / "nh_sos_ballots_and_checklist.parquet"
+    con_target = paths.external_dir / "nh_sos_contest_summaries.parquet"
+    src_dir = Path(harvest_dir) if harvest_dir is not None else None
+    has_inputs = src_dir is not None and src_dir.is_dir() and bool(list(src_dir.glob("*.xlsx")))
+
+    if offline and not has_inputs:
+        reg_rec = verify_parquet_receipt(reg_target)
+        bc_rec = verify_parquet_receipt(bc_target)
+        con_rec = verify_parquet_receipt(con_target)
+        return NhSosLocalBuildResult(
+            paths=paths,
+            party_reg_parquet=reg_target,
+            ballots_checklist_parquet=bc_target,
+            contests_parquet=con_target,
+            row_counts={
+                "nh_sos_party_registration": int(reg_rec["row_count"]),
+                "nh_sos_ballots_and_checklist": int(bc_rec["row_count"]),
+                "nh_sos_contest_summaries": int(con_rec["row_count"]),
+            },
+        )
+    if src_dir is None or not src_dir.is_dir():
+        raise FileNotFoundError(f"Missing NH SOS harvest directory: {src_dir}")
 
     reg_frames: list[pd.DataFrame] = []
     contest_frames: list[pd.DataFrame] = []
@@ -633,7 +656,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--skip-downloads", action="store_true")
     args = parser.parse_args(argv)
     if args.harvest_dir is not None:
-        build_nh_sos_local(args.harvest_dir, args.data_dir)
+        build_nh_sos_local(args.harvest_dir, args.data_dir, offline=args.skip_downloads)
     else:
         build_nh_granit(args.data_dir, offline=args.skip_downloads)
 

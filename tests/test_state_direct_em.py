@@ -151,9 +151,12 @@ def test_ct_ems_dynamic_version_filters_170_and_strips_ad(tmp_path: Path) -> Non
         == "09190"
     )
 
-    # Candidate AD residential address MUST be stripped.
+    # Candidate AD residential address MUST be stripped in Parquet AND cached raw JSON on disk.
     assert "AD" not in cands_df.columns
     assert "114 Secret Home Street" not in cands_df.to_json()
+    raw_lookup_text = (res.paths.raw_dir / "ct_lookupdata_108.json").read_text(encoding="utf-8")
+    assert "114 Secret Home Street" not in raw_lookup_text
+    assert '"AD"' not in raw_lookup_text
     assert len(xwalk_df) == 1
 
     # Offline rebuild from cache must make ZERO HTTP requests.
@@ -472,6 +475,10 @@ def test_ma_pd43_strips_address1_address2_and_sec_tier_c_isolation(tmp_path: Pat
     assert "address1" not in elec_df.columns and "address2" not in elec_df.columns
     assert "7 Townsend St" not in elec_df.to_json()
     assert "1946-07-11" not in elec_df.to_json()
+    raw_pd43_text = (res_a.paths.raw_dir / "ma_pd43_search.json").read_text(encoding="utf-8")
+    assert "7 Townsend St" not in raw_pd43_text
+    assert "1946-07-11" not in raw_pd43_text
+    assert '"address1"' not in raw_pd43_text and '"address2"' not in raw_pd43_text
     assert len(prec_df) == 2
     assert "TOTALS" not in prec_df["town_name"].tolist()
     assert (
@@ -548,6 +555,17 @@ def test_ma_pd43_strips_address1_address2_and_sec_tier_c_isolation(tmp_path: Pat
     to_df = _assert_parquet_odcs_and_receipt(res_c.turnout_mail_parquet, "companions_local")
     assert reg_df.loc[reg_df["geo_level"] == "county", "county_fips_2022"].iloc[0] == "25025"
     assert len(to_df) == 1 and int(to_df.iloc[0]["mail_ballots_rejected"]) == 10
+
+    # Offline receipt reuse when harvest dir is absent/empty + fail-closed on missing/tampered.
+    res_c_off = direct_em_ma.build_ma_sec_local(
+        tmp_path / "missing_dir", tmp_path / "data", offline=True
+    )
+    assert res_c_off.row_counts == res_c.row_counts
+    with pytest.raises(FileNotFoundError):
+        direct_em_ma.build_ma_sec_local(None, tmp_path / "empty_data", offline=True)
+    res_c.registration_parquet.write_bytes(b"TAMPERED")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_em_ma.build_ma_sec_local(None, tmp_path / "data", offline=True)
 
 
 def test_md_pg24_vr_spacers_baltimore_city_24510_and_relocated_imap(tmp_path: Path) -> None:
@@ -1227,7 +1245,7 @@ def test_vt_word_html_strip_and_va_133_localities_uocava_csv(tmp_path: Path) -> 
     )
     va_index_html = (
         '<a href="/media/registration-statistics/2026/11/csv/'
-        'Daily_Registrant_Count_By_Locality_2026_12_01_054510.csv">Locality CSV</a>'
+        'Daily_Registrant_Count_By_Locality_2026_12_01_054510.csv?v=20261201">Locality CSV</a>'
     )
     va_csv = (
         "\ufeffLocality,PrecinctCode,PrecinctName,ActiveVoters,InactiveVoters,AllVoters,"
@@ -1265,6 +1283,115 @@ def test_vt_word_html_strip_and_va_133_localities_uocava_csv(tmp_path: Path) -> 
     assert set(va_prec_df["county_fips_2022"].tolist()) == {"51001", "51510"}
     assert int(va_loc_df["military_voters"].sum()) == 178
     assert int(va_loc_df["overseas_voters"].sum()) == 57
+    # Query string stripped from cached VA CSV filename
+    assert (
+        res.paths.raw_dir / "va_vr" / "Daily_Registrant_Count_By_Locality_2026_12_01_054510.csv"
+    ).is_file()
+
+
+def test_r3_security_waf_dtd_and_tier_c_offline_receipt_guards(tmp_path: Path) -> None:
+    """Verify R3 hardening: NH/NY-OH offline receipt reuse & tamper, ME/IL HTML WAF, DC DTD."""
+    # 1. DC XML rejects <!DOCTYPE / <!ENTITY before ElementTree parse
+    bad_xml = tmp_path / "xxe.xml"
+    bad_xml.write_text(
+        '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "bad">]><XmlExportViewModel/>',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="DOCTYPE"):
+        direct_em_dc.parse_dc_certified_xml(bad_xml)
+
+    # 2. ME absentee stream rejects soft-200 HTML/WAF challenge and shreds temp file
+    def html_handler(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            text="<!doctype html><html><title>Just a moment...</title></html>",
+            headers={"content-type": "text/html"},
+        )
+
+    with pytest.raises(ValueError, match="Rejected"):
+        direct_em_me.build_me_absentee_stream(
+            tmp_path / "me_waf", transport=httpx.MockTransport(html_handler)
+        )
+    assert list((tmp_path / "me_waf").rglob("*.txt")) == []
+
+    # 3. IL archive CSV rejects soft-200 HTML/WAF challenge before caching
+    def il_waf_handler(req: httpx.Request) -> httpx.Response:
+        u = str(req.url)
+        if "i8fv-xe4b" in u or "k7sw-w3b8" in u:
+            return httpx.Response(200, json=[])
+        if u.endswith("/download/"):
+            return httpx.Response(
+                200,
+                text='<script>{"elections":{"0":{"year":2022,"races":{"0":"Turnout"}}}}</script>',
+            )
+        return httpx.Response(200, text="<html><body>Access Denied</body></html>")
+
+    with pytest.raises(ValueError, match="HTML/WAF"):
+        direct_em_il.build_il_chicago_cook(
+            tmp_path / "il_waf",
+            archive_targets=[("0", "0")],
+            transport=httpx.MockTransport(il_waf_handler),
+        )
+    assert list((tmp_path / "il_waf").rglob("e0_r0.csv")) == []
+
+    # 4. NH SOS Tier C offline receipt reuse + tamper rejection
+    nh_hdir = tmp_path / "nh_h"
+    nh_hdir.mkdir()
+    _write_xlsx_bytes(
+        {
+            "Table 1": [
+                ["2026-11-02 00:00:00", None, None, None, None, None],
+                ["Ward/District", "County", "DEM", "REP", "UND", "Total"],
+                ["ACWORTH", None, None, None, None, None],
+                ["0", "SULLIVAN", 10, 20, 30, 60],
+            ]
+        },
+        nh_hdir,
+        "2026-party-registration.xlsx",
+    )
+    nh_data = tmp_path / "nh_data"
+    res_nh = direct_em_nh.build_nh_sos_local(nh_hdir, nh_data)
+    res_nh_off = direct_em_nh.build_nh_sos_local(tmp_path / "missing_nh", nh_data, offline=True)
+    assert res_nh_off.row_counts == res_nh.row_counts
+    with pytest.raises(FileNotFoundError):
+        direct_em_nh.build_nh_sos_local(None, tmp_path / "nh_empty", offline=True)
+    res_nh.party_reg_parquet.write_bytes(b"TAMPERED")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_em_nh.build_nh_sos_local(None, nh_data, offline=True)
+
+    # 5. NY/OH Tier C offline receipt reuse + tamper rejection
+    ny_hdir = tmp_path / "ny_h"
+    oh_hdir = tmp_path / "oh_h"
+    ny_hdir.mkdir()
+    oh_hdir.mkdir()
+    _write_xlsx_bytes(
+        {
+            "Enrollment": [
+                ["REGION", "COUNTY", "STATUS", "DEM", "REP", "CON", "WOR", "OTH", "BLANK", "TOTAL"],
+                ["Outside NYC", "Albany", "Active", 10, 20, 1, 1, 1, 5, 38],
+            ]
+        },
+        ny_hdir,
+        "voters-registered-county-11012026.xlsx",
+    )
+    (oh_hdir / "oh_absentee_2026g.csv").write_text(
+        "ELECTION_DATE,COUNTY,CONGRESSIONAL_DISTRICT,VOTER_PARTY,BALLOT_PARTY,"
+        "ballot_sent,ballot_returned,record_count\n"
+        '"""2026-11-03""","""ADAMS""","""02""","""D""",,1,1,10\n',
+        encoding="utf-8",
+    )
+    nyoh_data = tmp_path / "nyoh_data"
+    res_nyoh = direct_em_ny_oh.build_ny_oh_local(
+        nyoh_data, ny_nysboe_dir=ny_hdir, oh_absentee_dir=oh_hdir
+    )
+    res_nyoh_off = direct_em_ny_oh.build_ny_oh_local(nyoh_data, offline=True)
+    assert res_nyoh_off.row_counts == res_nyoh.row_counts
+    with pytest.raises(FileNotFoundError):
+        direct_em_ny_oh.build_ny_oh_local(tmp_path / "nyoh_empty", offline=True)
+    assert res_nyoh.oh_absentee_parquet is not None
+    res_nyoh.oh_absentee_parquet.write_bytes(b"TAMPERED")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_em_ny_oh.build_ny_oh_local(nyoh_data, offline=True)
 
 
 @pytest.mark.real_data

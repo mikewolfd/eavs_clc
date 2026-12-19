@@ -24,7 +24,7 @@ import html as html_lib
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlparse
 
 import httpx
 from loguru import logger
@@ -233,7 +233,7 @@ VA_VALID_LOCALITY_FIPS: frozenset[str] = frozenset(
 
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _VA_LOCALITY_CSV_RE = re.compile(
-    r"href=['\"]([^'\"]*Daily_Registrant_Count_By_Locality[^'\"]*\.csv)['\"]",
+    r"href=['\"]([^'\"]*Daily_Registrant_Count_By_Locality[^'\"]*\.csv(?:\?[^'\"]*)?)['\"]",
     re.IGNORECASE,
 )
 _VA_LOC_CODE_RE = re.compile(r"Locality:\s*(\d{3})\s+(.+)", re.IGNORECASE)
@@ -638,7 +638,9 @@ def build_vt_va_admin(
         va_urls: list[str] = [va_index_url]
         for csv_url in selected_va:
             assert_tier_a_url_safe(csv_url)
-            fname = csv_url.rsplit("/", 1)[-1]
+            fname = urlparse(csv_url).path.rsplit("/", 1)[-1]
+            if not fname or fname in {".", ".."} or "\\" in fname:
+                raise ValueError(f"Unable to derive safe CSV filename from {csv_url!r}.")
             dest = paths.raw_dir / "va_vr" / fname
             _, csha = fetch_with_content_guard(
                 csv_url,

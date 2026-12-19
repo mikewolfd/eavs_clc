@@ -16,8 +16,10 @@ from dataclasses import dataclass
 import gzip
 import io
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 from typing import Any
 
 import httpx
@@ -42,7 +44,13 @@ from companions.odcs import (
 )
 from companions.state_admin._helpers import build_state_admin_spec
 from eavs.download import blocked_network_transport, build_http_client
-from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
+from eavs.io import (
+    apply_arrow_schema,
+    apply_default_file_mode,
+    clean_opt_str_scalar,
+    file_sha256,
+    write_text_atomic,
+)
 
 CONNECTOR_NAME: str = "state_admin_il_chicago_cook"
 CONNECTOR_TIER: ConnectorTier = "A"
@@ -60,6 +68,15 @@ CHICAGO_ARCHIVE_LINODE_BASE: str = (
 
 _GZIP_MAGIC: bytes = b"\x1f\x8b"
 _ARCHIVE_SCRIPT_RE = re.compile(r"<script[^>]*>(.*?)</script>", re.DOTALL | re.IGNORECASE)
+_SOFT_HTML_WAF_MARKERS: tuple[bytes, ...] = (
+    b"<html",
+    b"<!doctype html",
+    b"cf-mitigated",
+    b"incapsula",
+    b"radware captcha",
+    b"access denied",
+    b"just a moment...",
+)
 
 IL_PRECINCTS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("State_Abbr", pa.string()),
@@ -328,6 +345,37 @@ def parse_chicago_archive_csv(
     return apply_arrow_schema(pd.DataFrame(records), IL_CHICAGO_ARCHIVE_SCHEMA)
 
 
+def _validate_and_write_archive_bytes(raw_bytes: bytes, dest: Path) -> None:
+    """Validate non-empty non-HTML archive CSV/gzip bytes and write atomically (`0o644`)."""
+    if not raw_bytes:
+        raise ValueError(f"Downloaded empty 0-byte Chicago Archive payload for {dest}.")
+    sample = (
+        gzip.decompress(raw_bytes)[:512] if raw_bytes.startswith(_GZIP_MAGIC) else raw_bytes[:512]
+    )
+    head_nobom = sample[3:] if sample.startswith(b"\xef\xbb\xbf") else sample
+    head_low = head_nobom.lstrip().lower()
+    if any(marker in head_low for marker in _SOFT_HTML_WAF_MARKERS):
+        raise ValueError(f"Rejected soft-200 HTML/WAF challenge for Chicago Archive CSV {dest}.")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=dest.parent,
+            prefix=f".{dest.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as tf:
+            tmp_path = Path(tf.name)
+            tf.write(raw_bytes)
+        apply_default_file_mode(tmp_path)
+        os.replace(tmp_path, dest)
+        tmp_path = None
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
 def build_il_chicago_cook(
     data_dir: Path | None = None,
     *,
@@ -405,8 +453,7 @@ def build_il_chicago_cook(
                 resp = client.get(csv_url)
                 resp.raise_for_status()
                 raw_bytes = resp.content
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                dest.write_bytes(raw_bytes)
+                _validate_and_write_archive_bytes(raw_bytes, dest)
             arch_shas[dest.name] = file_sha256(dest)
             arch_urls.append(csv_url)
             arch_frames.append(

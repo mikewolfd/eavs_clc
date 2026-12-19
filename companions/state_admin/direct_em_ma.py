@@ -31,6 +31,7 @@ from companions.common import (
     assert_tier_a_url_safe,
     fetch_with_content_guard,
     paths_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -47,7 +48,7 @@ from companions.state_admin._helpers import (
     read_excel_calamine,
 )
 from eavs.download import blocked_network_transport, build_http_client
-from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256
+from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
 
 CONNECTOR_NAME: str = "state_admin_ma"
 SUBDIR_TIER_A: str = "state_admin/ma_pd43"
@@ -234,6 +235,37 @@ def _parse_int(val: object) -> int | None:
 
 def _strip_pd43_pii(obj: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in obj.items() if str(k).strip().lower() not in _PD43_STRIP_KEYS}
+
+
+def _scrub_pd43_search_pii(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip candidate residential addresses and DOBs in memory before caching raw JSON."""
+    cleaned: dict[str, Any] = dict(payload)
+    raw_items = payload.get("output")
+    if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)):
+        return cleaned
+    safe_items: list[Any] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            safe_items.append(item)
+            continue
+        item_copy = dict(item)
+        for key in ("CandidateToElection", "Candidates"):
+            c_list = item_copy.get(key)
+            if isinstance(c_list, Sequence) and not isinstance(c_list, (str, bytes)):
+                safe_list: list[Any] = []
+                for entry in c_list:
+                    if not isinstance(entry, Mapping):
+                        safe_list.append(entry)
+                        continue
+                    safe_entry = _strip_pd43_pii(entry)
+                    raw_cand = safe_entry.get("Candidate")
+                    if isinstance(raw_cand, Mapping):
+                        safe_entry["Candidate"] = _strip_pd43_pii(raw_cand)
+                    safe_list.append(safe_entry)
+                item_copy[key] = safe_list
+        safe_items.append(item_copy)
+    cleaned["output"] = safe_items
+    return cleaned
 
 
 def parse_ma_pd43_search_json(payload: Mapping[str, Any]) -> pd.DataFrame:
@@ -577,16 +609,28 @@ def build_ma_pd43(
     eff_transport = blocked_network_transport() if offline else transport
 
     with build_http_client(transport=eff_transport) as client:
-        _, search_sha = fetch_with_content_guard(
-            search_url,
-            search_json,
-            tier="A",
-            expected_kind="json",
-            client=client,
-            offline=offline,
-            label="MA PD43+ search JSON",
-        )
-        payload = json.loads(search_json.read_text(encoding="utf-8"))
+        if offline:
+            if not search_json.is_file() or search_json.stat().st_size == 0:
+                raise FileNotFoundError(
+                    f"Offline mode (--skip-downloads): missing cached {search_json}."
+                )
+            payload = _scrub_pd43_search_pii(json.loads(search_json.read_text(encoding="utf-8")))
+            search_sha = file_sha256(search_json)
+        else:
+            resp = client.get(search_url)
+            resp.raise_for_status()
+            head_low = resp.content[:512].lstrip().lower()
+            if not head_low.startswith((b"{", b"[")):
+                raise ValueError(
+                    f"Expected JSON payload from MA PD43+ search {search_url}, "
+                    f"got {head_low[:32]!r}."
+                )
+            raw_payload = resp.json()
+            if not isinstance(raw_payload, Mapping):
+                raise ValueError(f"Expected JSON object from MA PD43+ search {search_url}.")
+            payload = _scrub_pd43_search_pii(raw_payload)
+            write_text_atomic(json.dumps(payload, indent=2) + "\n", search_json)
+            search_sha = file_sha256(search_json)
         elec_df = parse_ma_pd43_search_json(payload)
 
         if election_ids is None:
@@ -670,15 +714,34 @@ def build_ma_pd43(
 
 
 def build_ma_sec_local(
-    harvest_dir: Path,
+    harvest_dir: Path | None = None,
     data_dir: Path | None = None,
+    *,
+    offline: bool = False,
 ) -> MaSecLocalBuildResult:
     """Tier C builder for locally harvested 2020-2026 MA SEC VR and Early/VBM XLSXs."""
-    src_dir = Path(harvest_dir)
-    if not src_dir.is_dir():
-        raise FileNotFoundError(f"Missing MA SEC harvest directory: {src_dir}")
     paths = paths_for(data_dir, tier="C", subdir=SUBDIR_TIER_C)
     assert_disk_headroom(paths.external_dir)
+
+    reg_target = paths.external_dir / "ma_sec_registration.parquet"
+    to_target = paths.external_dir / "ma_sec_turnout_mail.parquet"
+    src_dir = Path(harvest_dir) if harvest_dir is not None else None
+    has_inputs = src_dir is not None and src_dir.is_dir() and bool(list(src_dir.glob("*.xlsx")))
+
+    if offline and not has_inputs:
+        reg_rec = verify_parquet_receipt(reg_target)
+        to_rec = verify_parquet_receipt(to_target)
+        return MaSecLocalBuildResult(
+            paths=paths,
+            registration_parquet=reg_target,
+            turnout_mail_parquet=to_target,
+            row_counts={
+                "ma_sec_registration": int(reg_rec["row_count"]),
+                "ma_sec_turnout_mail": int(to_rec["row_count"]),
+            },
+        )
+    if src_dir is None or not src_dir.is_dir():
+        raise FileNotFoundError(f"Missing MA SEC harvest directory: {src_dir}")
 
     reg_frames: list[pd.DataFrame] = []
     to_frames: list[pd.DataFrame] = []
@@ -754,7 +817,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--skip-downloads", action="store_true")
     args = parser.parse_args(argv)
     if args.harvest_dir is not None:
-        build_ma_sec_local(args.harvest_dir, args.data_dir)
+        build_ma_sec_local(args.harvest_dir, args.data_dir, offline=args.skip_downloads)
     else:
         build_ma_pd43(args.data_dir, offline=args.skip_downloads)
 

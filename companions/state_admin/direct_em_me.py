@@ -572,6 +572,38 @@ def build_me_results(
     return MeResultsBuildResult(paths=paths, results_parquet=pq_path, row_counts=counts)
 
 
+_ME_HTML_WAF_MARKERS: tuple[bytes, ...] = (
+    b"<html",
+    b"<!doctype html",
+    b"cf-mitigated",
+    b"incapsula",
+    b"radware captcha",
+    b"access denied",
+    b"just a moment...",
+)
+
+
+def _validate_me_ab_bytes(path: Path, *, content_type: str = "") -> None:
+    """Fail closed on empty or soft-200 HTML/WAF payloads before streaming Maine AB text."""
+    if "html" in content_type.lower():
+        raise ValueError(
+            f"Rejected HTML response (Content-Type={content_type!r}) for Maine AB voter file."
+        )
+    if path.stat().st_size == 0:
+        raise ValueError(f"Downloaded empty 0-byte Maine AB voter file at {path}.")
+    with path.open("rb") as fh:
+        head = fh.read(512)
+    head_nobom = head[3:] if head.startswith(b"\xef\xbb\xbf") else head
+    head_low = head_nobom.lstrip().lower()
+    if any(marker in head_low for marker in _ME_HTML_WAF_MARKERS):
+        raise ValueError(f"Rejected soft-200 HTML/WAF challenge in Maine AB voter file ({path}).")
+    first_line = head_nobom.splitlines()[0] if head_nobom.splitlines() else b""
+    if b"|" not in first_line:
+        raise ValueError(
+            f"Expected pipe-delimited Maine AB voter file header, got {first_line[:64]!r}."
+        )
+
+
 def build_me_absentee_stream(
     data_dir: Path | None = None,
     *,
@@ -607,6 +639,7 @@ def build_me_absentee_stream(
             src_path = Path(local_raw_path)
             if not src_path.is_file():
                 raise FileNotFoundError(f"Missing local Maine AB voter file: {src_path}")
+            _validate_me_ab_bytes(src_path)
             raw_sha = file_sha256(src_path)
             src_urls = [ab_url]
         else:
@@ -621,6 +654,11 @@ def build_me_absentee_stream(
             ) as client:
                 with client.stream("GET", ab_url) as resp:
                     resp.raise_for_status()
+                    resp_ctype = str(resp.headers.get("content-type", ""))
+                    if "html" in resp_ctype.lower():
+                        raise ValueError(
+                            f"Rejected HTML response (Content-Type={resp_ctype!r}) from {ab_url}."
+                        )
                     with tempfile.NamedTemporaryFile(
                         dir=paths.raw_dir,
                         prefix=".me_ab_pii_transient_",
@@ -634,6 +672,7 @@ def build_me_absentee_stream(
                             tf.write(chunk)
                             hasher.update(chunk)
             assert tmp_path is not None
+            _validate_me_ab_bytes(tmp_path, content_type=resp_ctype)
             src_path = tmp_path
             raw_sha = hasher.hexdigest()
             src_urls = [ab_url]

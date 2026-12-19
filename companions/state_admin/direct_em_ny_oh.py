@@ -31,6 +31,7 @@ from companions.common import (
     assert_tier_a_url_safe,
     fetch_with_content_guard,
     paths_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -759,12 +760,29 @@ def build_ny_oh_local(
     *,
     ny_nysboe_dir: Path | None = None,
     oh_absentee_dir: Path | None = None,
+    offline: bool = False,
 ) -> NyOhLocalBuildResult:
     """Tier C builder for locally harvested `ny_nysboe` XLSXs & `oh_absentee` summaries."""
-    if ny_nysboe_dir is None and oh_absentee_dir is None:
-        raise ValueError("Provide at least one of ny_nysboe_dir or oh_absentee_dir.")
     paths = paths_for(data_dir, tier="C", subdir=SUBDIR_TIER_C)
     assert_disk_headroom(paths.external_dir)
+
+    ny_target = paths.external_dir / "ny_nysboe_enrollment.parquet"
+    oh_target = paths.external_dir / "oh_absentee_summary.parquet"
+
+    if ny_nysboe_dir is None and oh_absentee_dir is None:
+        if not offline:
+            raise ValueError("Provide at least one of ny_nysboe_dir or oh_absentee_dir.")
+        ny_rec = verify_parquet_receipt(ny_target)
+        oh_rec = verify_parquet_receipt(oh_target)
+        return NyOhLocalBuildResult(
+            paths=paths,
+            ny_enrollment_parquet=ny_target,
+            oh_absentee_parquet=oh_target,
+            row_counts={
+                "ny_nysboe_enrollment": int(ny_rec["row_count"]),
+                "oh_absentee_summary": int(oh_rec["row_count"]),
+            },
+        )
 
     ny_pq: Path | None = None
     oh_pq: Path | None = None
@@ -772,63 +790,75 @@ def build_ny_oh_local(
 
     if ny_nysboe_dir is not None:
         src_ny = Path(ny_nysboe_dir)
-        if not src_ny.is_dir():
-            raise FileNotFoundError(f"Missing ny_nysboe directory: {src_ny}")
-        ny_frames: list[pd.DataFrame] = []
-        ny_shas: dict[str, str] = {}
-        for p in sorted(src_ny.glob("*.xlsx")):
-            ny_frames.append(parse_ny_nysboe_enrollment_xlsx(p))
-            ny_shas[p.name] = file_sha256(p)
-        ny_df = (
-            pd.concat(ny_frames, ignore_index=True)
-            if ny_frames
-            else apply_arrow_schema(pd.DataFrame(), NY_NYSBOE_ENROLLMENT_SCHEMA)
-        )
-        ny_df = apply_arrow_schema(ny_df, NY_NYSBOE_ENROLLMENT_SCHEMA)
-        ny_pq, _ = write_parquet_with_receipt(
-            ny_df,
-            paths.external_dir / "ny_nysboe_enrollment.parquet",
-            source_urls=["https://elections.ny.gov/enrollment-county"],
-            entity_grain="voter_aggregate",
-            tier="C",
-            raw_sha256=ny_shas,
-            extra_meta={"connector": CONNECTOR_NAME},
-        )
-        write_odcs_contract(
-            build_odcs_contract_from_parquet(ny_pq, DATASET_SPECS["ny_nysboe_enrollment"]),
-            ny_pq.with_suffix(".odcs.json"),
-        )
-        counts["ny_nysboe_enrollment"] = len(ny_df)
+        has_ny = src_ny.is_dir() and bool(list(src_ny.glob("*.xlsx")))
+        if offline and not has_ny:
+            ny_rec = verify_parquet_receipt(ny_target)
+            ny_pq = ny_target
+            counts["ny_nysboe_enrollment"] = int(ny_rec["row_count"])
+        else:
+            if not src_ny.is_dir():
+                raise FileNotFoundError(f"Missing ny_nysboe directory: {src_ny}")
+            ny_frames: list[pd.DataFrame] = []
+            ny_shas: dict[str, str] = {}
+            for p in sorted(src_ny.glob("*.xlsx")):
+                ny_frames.append(parse_ny_nysboe_enrollment_xlsx(p))
+                ny_shas[p.name] = file_sha256(p)
+            ny_df = (
+                pd.concat(ny_frames, ignore_index=True)
+                if ny_frames
+                else apply_arrow_schema(pd.DataFrame(), NY_NYSBOE_ENROLLMENT_SCHEMA)
+            )
+            ny_df = apply_arrow_schema(ny_df, NY_NYSBOE_ENROLLMENT_SCHEMA)
+            ny_pq, _ = write_parquet_with_receipt(
+                ny_df,
+                ny_target,
+                source_urls=["https://elections.ny.gov/enrollment-county"],
+                entity_grain="voter_aggregate",
+                tier="C",
+                raw_sha256=ny_shas,
+                extra_meta={"connector": CONNECTOR_NAME},
+            )
+            write_odcs_contract(
+                build_odcs_contract_from_parquet(ny_pq, DATASET_SPECS["ny_nysboe_enrollment"]),
+                ny_pq.with_suffix(".odcs.json"),
+            )
+            counts["ny_nysboe_enrollment"] = len(ny_df)
 
     if oh_absentee_dir is not None:
         src_oh = Path(oh_absentee_dir)
-        if not src_oh.is_dir():
-            raise FileNotFoundError(f"Missing oh_absentee directory: {src_oh}")
-        oh_frames: list[pd.DataFrame] = []
-        oh_shas: dict[str, str] = {}
-        for p in sorted(src_oh.glob("*.csv")):
-            oh_frames.append(parse_oh_absentee_summary_csv(p))
-            oh_shas[p.name] = file_sha256(p)
-        oh_df = (
-            pd.concat(oh_frames, ignore_index=True)
-            if oh_frames
-            else apply_arrow_schema(pd.DataFrame(), OH_ABSENTEE_SUMMARY_SCHEMA)
-        )
-        oh_df = apply_arrow_schema(oh_df, OH_ABSENTEE_SUMMARY_SCHEMA)
-        oh_pq, _ = write_parquet_with_receipt(
-            oh_df,
-            paths.external_dir / "oh_absentee_summary.parquet",
-            source_urls=["https://www.ohiosos.gov/data"],
-            entity_grain="voter_aggregate",
-            tier="C",
-            raw_sha256=oh_shas,
-            extra_meta={"connector": CONNECTOR_NAME, "pii_shredded_upstream": True},
-        )
-        write_odcs_contract(
-            build_odcs_contract_from_parquet(oh_pq, DATASET_SPECS["oh_absentee_summary"]),
-            oh_pq.with_suffix(".odcs.json"),
-        )
-        counts["oh_absentee_summary"] = len(oh_df)
+        has_oh = src_oh.is_dir() and bool(list(src_oh.glob("*.csv")))
+        if offline and not has_oh:
+            oh_rec = verify_parquet_receipt(oh_target)
+            oh_pq = oh_target
+            counts["oh_absentee_summary"] = int(oh_rec["row_count"])
+        else:
+            if not src_oh.is_dir():
+                raise FileNotFoundError(f"Missing oh_absentee directory: {src_oh}")
+            oh_frames: list[pd.DataFrame] = []
+            oh_shas: dict[str, str] = {}
+            for p in sorted(src_oh.glob("*.csv")):
+                oh_frames.append(parse_oh_absentee_summary_csv(p))
+                oh_shas[p.name] = file_sha256(p)
+            oh_df = (
+                pd.concat(oh_frames, ignore_index=True)
+                if oh_frames
+                else apply_arrow_schema(pd.DataFrame(), OH_ABSENTEE_SUMMARY_SCHEMA)
+            )
+            oh_df = apply_arrow_schema(oh_df, OH_ABSENTEE_SUMMARY_SCHEMA)
+            oh_pq, _ = write_parquet_with_receipt(
+                oh_df,
+                oh_target,
+                source_urls=["https://www.ohiosos.gov/data"],
+                entity_grain="voter_aggregate",
+                tier="C",
+                raw_sha256=oh_shas,
+                extra_meta={"connector": CONNECTOR_NAME, "pii_shredded_upstream": True},
+            )
+            write_odcs_contract(
+                build_odcs_contract_from_parquet(oh_pq, DATASET_SPECS["oh_absentee_summary"]),
+                oh_pq.with_suffix(".odcs.json"),
+            )
+            counts["oh_absentee_summary"] = len(oh_df)
 
     logger.success(f"Built NY/OH Tier C local artifacts: {counts}")
     return NyOhLocalBuildResult(
@@ -851,6 +881,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             args.data_dir,
             ny_nysboe_dir=args.ny_nysboe_dir,
             oh_absentee_dir=args.oh_absentee_dir,
+            offline=args.skip_downloads,
         )
     else:
         build_ny_flateau(args.data_dir, offline=args.skip_downloads)

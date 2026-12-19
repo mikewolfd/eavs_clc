@@ -312,6 +312,22 @@ def parse_ct_ems_turnout(
     return apply_arrow_schema(df, CT_TURNOUT_SCHEMA)
 
 
+def _scrub_ct_lookup_pii(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Strip candidate residential addresses (`AD`) in memory before caching raw JSON."""
+    cleaned: dict[str, Any] = dict(payload)
+    raw_cands = payload.get("candidateIds")
+    if isinstance(raw_cands, Mapping):
+        cleaned["candidateIds"] = {
+            cid: (
+                {k: v for k, v in entry.items() if str(k).upper() not in _CANDIDATE_PII_KEYS}
+                if isinstance(entry, Mapping)
+                else entry
+            )
+            for cid, entry in raw_cands.items()
+        }
+    return cleaned
+
+
 def parse_ct_ems_candidates(
     lookup_data: Mapping[str, Any],
     *,
@@ -438,9 +454,19 @@ def build_ct_ems(
             fetch_with_content_guard(
                 ed_url, ed_path, tier=CONNECTOR_TIER, expected_kind="json", client=client
             )
-            fetch_with_content_guard(
-                ld_url, ld_path, tier=CONNECTOR_TIER, expected_kind="json", client=client
-            )
+            assert_tier_a_url_safe(ld_url)
+            r_ld = client.get(ld_url)
+            r_ld.raise_for_status()
+            ld_head = r_ld.content[:512].lstrip().lower()
+            if not ld_head.startswith((b"{", b"[")):
+                raise ValueError(
+                    f"Expected JSON payload from CT Lookupdata {ld_url}, got {ld_head[:32]!r}."
+                )
+            raw_ld = r_ld.json()
+            if not isinstance(raw_ld, Mapping):
+                raise ValueError(f"Expected JSON object from CT Lookupdata {ld_url}.")
+            ld_payload = _scrub_ct_lookup_pii(raw_ld)
+            write_text_atomic(json.dumps(ld_payload, indent=2) + "\n", ld_path)
             fetch_with_content_guard(
                 crosswalk_url,
                 crosswalk_csv_path,
@@ -449,7 +475,6 @@ def build_ct_ems(
                 client=client,
             )
             ed_payload = json.loads(ed_path.read_text(encoding="utf-8"))
-            ld_payload = json.loads(ld_path.read_text(encoding="utf-8"))
             source_urls = [elections_url, ver_url, ed_url, ld_url, crosswalk_url]
 
     crosswalk_df = parse_ctdata_block_crosswalk(crosswalk_csv_path)

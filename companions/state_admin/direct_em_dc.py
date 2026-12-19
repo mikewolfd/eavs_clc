@@ -182,9 +182,15 @@ def _xml_child_text(elem: ET.Element, *names: str) -> str | None:
     return None
 
 
+_XML_DTD_ENTITY_RE = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
+
+
 def parse_dc_certified_xml(xml_path: Path, *, year: int | None = None) -> pd.DataFrame:
-    """Parse DCBOE `XmlExportViewModel` XML via stdlib ElementTree."""
-    root = ET.parse(Path(xml_path)).getroot()
+    """Parse DCBOE `XmlExportViewModel` XML via stdlib ElementTree (rejects DTD/ENTITY)."""
+    raw_bytes = Path(xml_path).read_bytes()
+    if _XML_DTD_ENTITY_RE.search(raw_bytes):
+        raise ValueError(f"Rejected XML containing unsafe <!DOCTYPE/<!ENTITY in {xml_path}.")
+    root = ET.fromstring(raw_bytes)
     ename = _xml_child_text(root, "ElectionName")
     edate = _xml_child_text(root, "ElectionDate")
     eff_year = _extract_year(edate, year)

@@ -27,6 +27,7 @@ from eavs.io import apply_arrow_schema, write_parquet_atomic
 from verified_voting.clean import join_verifier_to_eavs
 from verified_voting.config import (
     CLEANED_DATA_DIR,
+    EAVS_DRE_AUDIT_SKIP_YEARS,
     ENRICHED_DATA_DIR,
     dre_audit_paths,
     verifier_parquet_path,
@@ -41,6 +42,11 @@ DRE_AGREEMENT_STATUSES: tuple[str, ...] = (
     "eavs_missing",
     "verifier_unmatched",
 )
+
+
+def is_dre_audit_supported_year(year: int) -> bool:
+    """Return False for cycles without an EAVS paperless DRE denominator (2006 and 2026)."""
+    return int(year) not in EAVS_DRE_AUDIT_SKIP_YEARS
 
 
 def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -73,6 +79,17 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
         )
 
     working = joined_df.copy()
+    if "Year" in working.columns and not working.empty:
+        year_num = pd.to_numeric(working["Year"], errors="coerce")
+        skip_mask = year_num.isin(EAVS_DRE_AUDIT_SKIP_YEARS)
+        if skip_mask.any():
+            skipped_years = sorted(int(y) for y in year_num[skip_mask].dropna().unique().tolist())
+            logger.warning(
+                f"Skipping EAVS paperless DRE cross-audit for {int(skip_mask.sum()):,} row(s) "
+                f"in unsupported year(s) {skipped_years} (no EAVS DRE denominator)."
+            )
+            working = working.loc[~skip_mask].copy()
+
     if "drenovvpat_use" in working.columns:
         eavs_raw = pd.to_numeric(working["drenovvpat_use"], errors="coerce")
         eavs_clean = eavs_raw.where(eavs_raw.isin([0, 1]))
@@ -203,9 +220,20 @@ def run_dre_audit(
     verifier_parquet: Path | None = None,
     timeseries_parquet: Path | None = None,
     out_dir: Path = ENRICHED_DATA_DIR,
-) -> tuple[Path, Path]:
-    """Join cleaned Verifier Parquet onto EAVS timeseries and write year-scoped DRE audits."""
+) -> tuple[Path, Path] | None:
+    """Join cleaned Verifier Parquet onto EAVS timeseries and write year-scoped DRE audits.
+
+    Skips cycles with no EAVS paperless DRE denominator (``2006`` and ``2026``), logging a
+    warning and returning ``None`` without writing audit Parquets.
+    """
     year_int = int(year)
+    if not is_dre_audit_supported_year(year_int):
+        logger.warning(
+            f"Skipping EAVS paperless DRE cross-audit for year={year_int}: "
+            f"no EAVS DRE denominator for years {sorted(EAVS_DRE_AUDIT_SKIP_YEARS)}."
+        )
+        return None
+
     v_path = (
         Path(verifier_parquet) if verifier_parquet is not None else verifier_parquet_path(year_int)
     )

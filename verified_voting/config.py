@@ -16,6 +16,26 @@ from eavs.config import (
     DATA_DIR as _DATA_DIR,
 )
 
+ALL_VERIFIER_YEARS: tuple[int, ...] = (
+    2006,
+    2008,
+    2010,
+    2012,
+    2014,
+    2016,
+    2018,
+    2020,
+    2022,
+    2024,
+    2026,
+)
+DEFAULT_VERIFIER_YEARS: tuple[int, ...] = (2016, 2018, 2020, 2022, 2024)
+EAVS_DRE_AUDIT_SKIP_YEARS: frozenset[int] = frozenset({2006, 2026})
+EAVS_DRE_AUDIT_YEARS: tuple[int, ...] = tuple(
+    y for y in ALL_VERIFIER_YEARS if y not in EAVS_DRE_AUDIT_SKIP_YEARS
+)
+AUDIT_LAW_YEARS: tuple[int, ...] = (2022, 2024, 2026)
+
 
 @dataclass(frozen=True)
 class VerifiedVotingPaths:
@@ -33,6 +53,10 @@ class VerifiedVotingPaths:
     def verifier_parquet(self, year: int) -> Path:
         """Return canonical cleaned Verifier Parquet path for ``year``."""
         return self.cleaned_dir / f"verified_voting_{int(year)}.parquet"
+
+    def verifier_panel_parquet(self) -> Path:
+        """Return canonical multi-year Verifier panel Parquet path."""
+        return self.cleaned_dir / "verified_voting_panel.parquet"
 
     def dre_audit_paths(self, year: int) -> tuple[Path, Path]:
         """Return year-scoped ``(jurisdiction_path, state_path)`` under ``enriched_dir``."""
@@ -70,7 +94,12 @@ def dre_audit_paths(year: int, *, out_dir: Path = ENRICHED_DATA_DIR) -> tuple[Pa
 
 
 __all__ = [
+    "ALL_VERIFIER_YEARS",
+    "AUDIT_LAW_YEARS",
     "CLEANED_DATA_DIR",
+    "DEFAULT_VERIFIER_YEARS",
+    "EAVS_DRE_AUDIT_SKIP_YEARS",
+    "EAVS_DRE_AUDIT_YEARS",
     "ENRICHED_DATA_DIR",
     "EXTERNAL_DATA_DIR",
     "RAW_DATA_DIR",

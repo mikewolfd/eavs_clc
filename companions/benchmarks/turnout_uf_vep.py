@@ -165,18 +165,18 @@ def _clean_single_uf_csv(
     if raw.empty:
         return apply_arrow_schema(pd.DataFrame(), UF_VEP_SCHEMA)
 
-    # Normalize column headers, preserving unnamed/blank 4th column as SOURCE when present.
+    # Normalize column headers, mapping only the blank 4th column to SOURCE.
     col_map: dict[str, str] = {}
     source_col: str | None = None
     for idx, col in enumerate(raw.columns):
         text = str(col).strip()
         upper = text.upper()
         if not text or upper.startswith("UNNAMED:"):
-            if idx == 3 or source_col is None:
+            if idx == 3:
                 source_col = "__UF_BLANK_SOURCE__"
                 col_map[col] = source_col
             else:
-                col_map[col] = f"__UF_EXTRA_{idx}__"
+                col_map[col] = f"__UF_BLANK_{idx}__"
         else:
             col_map[col] = upper
             if upper == "SOURCE":

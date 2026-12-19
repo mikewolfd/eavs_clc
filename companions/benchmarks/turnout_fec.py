@@ -498,12 +498,12 @@ def _parse_congress_2022_sheet(
 def clean_fec_2022_congress(xlsx_path: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Parse ``federalelections2022.xlsx`` via calamine into ``(state_summary, candidate_long)``."""
     path = Path(xlsx_path)
-    xf = pd.ExcelFile(path, engine="calamine")
-    senate_sheet = _find_sheet_by_office(xf.sheet_names, "senate")
-    house_sheet = _find_sheet_by_office(xf.sheet_names, "house")
+    with pd.ExcelFile(path, engine="calamine") as xf:
+        senate_sheet = _find_sheet_by_office(xf.sheet_names, "senate")
+        house_sheet = _find_sheet_by_office(xf.sheet_names, "house")
 
-    senate_df = _parse_congress_2022_sheet(xf, senate_sheet, office_label="US SENATE")
-    house_df = _parse_congress_2022_sheet(xf, house_sheet, office_label="US HOUSE")
+        senate_df = _parse_congress_2022_sheet(xf, senate_sheet, office_label="US SENATE")
+        house_df = _parse_congress_2022_sheet(xf, house_sheet, office_label="US HOUSE")
 
     cand_df = pd.concat([senate_df, house_df], ignore_index=True)
     if cand_df.empty:

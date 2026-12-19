@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import csv
 import io
+import os
 from pathlib import Path
 from typing import Any
 
@@ -34,13 +35,26 @@ from eavs.fips import EAVS_STATE_ABBRS, TERRITORY_ABBRS
 
 US_51_STATES: list[str] = sorted(EAVS_STATE_ABBRS - TERRITORY_ABBRS)
 
-HARVEST_ROOT = Path(
-    "/Users/mikewolfd/.gemini/antigravity/brain/"
-    "37ea9f70-3944-42c3-b6a6-3feefdd6c252/scratch/browser_harvest"
+
+def _resolve_harvest_dir() -> Path | None:
+    raw = os.environ.get("EAVS_HARVEST_DIR", "").strip()
+    return Path(raw).expanduser() if raw else None
+
+
+HARVEST_ROOT: Path | None = _resolve_harvest_dir()
+UF_HARVEST_HIST: Path | None = (
+    HARVEST_ROOT / "uf_election_lab" / "Turnout_1980_2022_v1.2.csv"
+    if HARVEST_ROOT is not None
+    else None
 )
-UF_HARVEST_HIST = HARVEST_ROOT / "uf_election_lab" / "Turnout_1980_2022_v1.2.csv"
-UF_HARVEST_2024 = HARVEST_ROOT / "uf_election_lab" / "Turnout_2024G_v0.4.csv"
-MIT_EPI_HARVEST_CSV = HARVEST_ROOT / "mit_epi" / "epi_indicators-all_years.csv"
+UF_HARVEST_2024: Path | None = (
+    HARVEST_ROOT / "uf_election_lab" / "Turnout_2024G_v0.4.csv"
+    if HARVEST_ROOT is not None
+    else None
+)
+MIT_EPI_HARVEST_CSV: Path | None = (
+    HARVEST_ROOT / "mit_epi" / "epi_indicators-all_years.csv" if HARVEST_ROOT is not None else None
+)
 
 XHTML_THROTTLE_BODY = (
     '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -301,11 +315,15 @@ def test_uf_vep_fails_closed_on_incomplete_cycle_or_waf_html(tmp_path: Path) -> 
         turnout_uf_vep.download_uf_vep(tmp_path / "waf", transport=waf_transport)
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not (UF_HARVEST_HIST.is_file() and UF_HARVEST_2024.is_file()),
-    reason="Local UF Election Lab browser_harvest sample CSVs not present",
+    UF_HARVEST_HIST is None
+    or UF_HARVEST_2024 is None
+    or not (UF_HARVEST_HIST.is_file() and UF_HARVEST_2024.is_file()),
+    reason="Set EAVS_HARVEST_DIR with UF Election Lab sample CSVs to run",
 )
 def test_uf_vep_parses_real_harvested_files() -> None:
+    assert UF_HARVEST_HIST is not None and UF_HARVEST_2024 is not None
     df = turnout_uf_vep.clean_uf_vep(
         historical_path=UF_HARVEST_HIST,
         general_2024_path=UF_HARVEST_2024,
@@ -525,11 +543,13 @@ def test_mit_epi_rejects_dataverse_throttle_and_paces_requests(
     assert sleeps[0] > 1.0
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not MIT_EPI_HARVEST_CSV.is_file(),
-    reason="Local MIT EPI browser_harvest CSV not present",
+    MIT_EPI_HARVEST_CSV is None or not MIT_EPI_HARVEST_CSV.is_file(),
+    reason="Set EAVS_HARVEST_DIR with MIT EPI sample CSV to run",
 )
 def test_mit_epi_parses_real_harvested_historical_csv() -> None:
+    assert MIT_EPI_HARVEST_CSV is not None
     df = turnout_mit_epi.clean_mit_epi({2018: MIT_EPI_HARVEST_CSV})
     assert len(df) == 6 * 51  # 2008, 2010, 2012, 2014, 2016, 2018 x 51
     assert sorted(df["Year"].unique().tolist()) == [2008, 2010, 2012, 2014, 2016, 2018]

@@ -9,6 +9,7 @@ import {
   gzipUtf8,
   isEmptyShellRecord,
   normalizeFeature,
+  parseTenexDashboardHtml,
   serializeAllowlistedNdjson,
 } from "./normalize";
 
@@ -84,6 +85,11 @@ interface BoundedJsonResult<T> {
   bytesRead: number;
 }
 
+interface BoundedTextResult {
+  text: string;
+  bytesRead: number;
+}
+
 function parsePositiveInt(
   raw: string | undefined,
   fallback: number,
@@ -109,11 +115,11 @@ export async function timingSafeEqualStrings(provided: string, expected: string)
   return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
 }
 
-export async function readJsonBounded<T>(
+export async function readTextBounded(
   response: Response,
   maxRemainingBytes: number,
   deadlineMs?: number,
-): Promise<BoundedJsonResult<T>> {
+): Promise<BoundedTextResult> {
   if (!response.body) {
     throw new Error("Upstream response had an empty body stream.");
   }
@@ -192,8 +198,20 @@ export async function readJsonBounded<T>(
   }
   const text = new TextDecoder("utf-8").decode(combined);
   return {
-    data: JSON.parse(text) as T,
+    text,
     bytesRead: totalBytes,
+  };
+}
+
+export async function readJsonBounded<T>(
+  response: Response,
+  maxRemainingBytes: number,
+  deadlineMs?: number,
+): Promise<BoundedJsonResult<T>> {
+  const { text, bytesRead } = await readTextBounded(response, maxRemainingBytes, deadlineMs);
+  return {
+    data: JSON.parse(text) as T,
+    bytesRead,
   };
 }
 
@@ -239,6 +257,49 @@ export async function pollSingleFeed(
 
   try {
     assertSafeOutFields(feed.feed_id, feed.out_fields);
+    if (feed.adapter === "tenex_mapbox_html") {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new DOMException("Feed-level timeout deadline exceeded", "TimeoutError");
+      }
+      const response = await fetchFn(feed.layer_url, {
+        method: "GET",
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        },
+        signal: AbortSignal.timeout(remainingMs),
+      });
+      lastStatus = response.status;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${response.status} from ${feed.feed_id}`);
+      }
+      const { text: htmlText } = await readTextBounded(response, maxResponseBytes, deadlineMs);
+      const parsed = parseTenexDashboardHtml(htmlText, feed, polledUtc);
+      const records: WaitTimeRecord[] = [];
+      let emptyShellDropped = 0;
+      for (const rec of parsed) {
+        if (isEmptyShellRecord(rec)) {
+          emptyShellDropped += 1;
+          continue;
+        }
+        records.push(rec);
+      }
+      return {
+        feed_id: feed.feed_id,
+        county_fips_2022: feed.county_fips_2022,
+        state_abbr: feed.state_abbr,
+        ok: true,
+        http_status: lastStatus,
+        row_count: records.length,
+        empty_shell_dropped: emptyShellDropped,
+        latency_ms: Date.now() - startedAt,
+        error: null,
+        records,
+      };
+    }
+
     const baseQueryUrl = feed.layer_url.replace(/\/+$/, "").endsWith("/query")
       ? feed.layer_url.replace(/\/+$/, "")
       : `${feed.layer_url.replace(/\/+$/, "")}/query`;
@@ -654,10 +715,15 @@ export async function handleFetchRequest(
     if (request.method === "GET" && url.pathname === "/health") {
       const nowIso = (options?.now ?? new Date()).toISOString();
       const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, nowIso);
+      const tenexFeedCount = FEED_REGISTRY.feeds.filter(
+        (f) => f.adapter === "tenex_mapbox_html",
+      ).length;
       return Response.json({
         status: "ok",
         tier_mode: env.POLL_TIER_MODE,
         feed_count: FEED_REGISTRY.feeds.length,
+        arcgis_feed_count: FEED_REGISTRY.feeds.length - tenexFeedCount,
+        tenex_feed_count: tenexFeedCount,
         active_election_id: activeWindow?.election_id ?? null,
         checked_utc: nowIso,
       });

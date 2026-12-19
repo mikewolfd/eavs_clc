@@ -16,6 +16,8 @@ export const ALLOWED_TELEMETRY_KEYS = [
 
 export type AllowedTelemetryKey = (typeof ALLOWED_TELEMETRY_KEYS)[number];
 export type WaitMeasurementType = "continuous" | "coded_interval_right_censored";
+export type FeedAdapter = "arcgis_feature_layer" | "tenex_mapbox_html";
+export type PollScheduleMode = "active_window" | "disabled_off_cycle";
 
 export interface WaitTimeRecord {
   site_id: string;
@@ -46,6 +48,8 @@ export interface FeedFieldMap {
 
 export interface FeedConfig {
   feed_id: string;
+  adapter?: FeedAdapter;
+  poll_schedule?: PollScheduleMode;
   jurisdiction_name: string;
   county_fips_2022: string;
   state_abbr: string;
@@ -415,4 +419,302 @@ export async function gzipUtf8(text: string): Promise<Uint8Array> {
   const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream("gzip"));
   const compressedBuffer = await new Response(stream).arrayBuffer();
   return new Uint8Array(compressedBuffer);
+}
+
+const TENEX_EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const TENEX_PHONE_RE = /(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/g;
+const TENEX_NO_DATA_RE = /^(?:na|n\/a|none|no\s*data(?:\s*available(?:\s*today)?)?|-+)$/i;
+
+function unescapeJsString(raw: string): string {
+  return raw
+    .replace(/\\'/g, "'")
+    .replace(/\\"/g, '"')
+    .replace(/\\n/g, " ")
+    .replace(/\\r/g, " ")
+    .replace(/\\t/g, " ")
+    .replace(/\\\//g, "/")
+    .replace(/\\\\/g, "\\");
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    });
+}
+
+function sanitizeTenexText(raw: string, maxLen: number): string | null {
+  const withoutScripts = raw
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ");
+  const stripped = decodeHtmlEntities(withoutScripts.replace(/<[^>]+>/g, " "));
+  const scrubbed = stripped
+    .replace(TENEX_EMAIL_RE, " ")
+    .replace(TENEX_PHONE_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!scrubbed) {
+    return null;
+  }
+  return scrubbed.slice(0, maxLen);
+}
+
+function slugifySiteName(name: string | null, fallbackIndex: number): string {
+  if (!name) {
+    return `m${fallbackIndex}`;
+  }
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  return slug || `m${fallbackIndex}`;
+}
+
+export function parseTenexLegend(
+  html: string,
+  fallbackLabels?: Record<string, string>,
+): Record<string, string> {
+  const legend: Record<string, string> = {};
+  if (fallbackLabels) {
+    for (const [k, v] of Object.entries(fallbackLabels)) {
+      if (v && v.trim()) {
+        legend[k.toLowerCase()] = v.trim();
+      }
+    }
+  }
+  const legendRe =
+    /Marker(Green|Yellow|Red|Blue)\.png['"][^>]*>\s*(?:<\/td>\s*)?<td[^>]*>([^<]+)</gi;
+  let match: RegExpExecArray | null;
+  while ((match = legendRe.exec(html)) !== null) {
+    const color = match[1]!.toLowerCase();
+    const label = sanitizeTenexText(match[2] ?? "", 80);
+    if (label) {
+      legend[color] = label;
+    }
+  }
+  return legend;
+}
+
+function extractTenexPopupParts(popupHtml: string): {
+  facilityName: string | null;
+  rawWaitText: string | null;
+} {
+  const tdRe = /<td\b([^>]*)>([\s\S]*?)<\/td>/gi;
+  let firstCell: string | null = null;
+  let waitCell: string | null = null;
+  let secondCell: string | null = null;
+  let idx = 0;
+  let m: RegExpExecArray | null;
+
+  while ((m = tdRe.exec(popupHtml)) !== null) {
+    const attrs = m[1] ?? "";
+    const inner = m[2] ?? "";
+    if (idx === 0) {
+      firstCell = inner;
+    } else if (idx === 1) {
+      secondCell = inner;
+    }
+    if (/font-size\s*:\s*24px/i.test(attrs)) {
+      waitCell = inner;
+    }
+    idx += 1;
+  }
+
+  let facilityName: string | null = null;
+  if (firstCell !== null) {
+    const beforeBr = firstCell.split(/<br\s*\/?>/i)[0] ?? firstCell;
+    facilityName = sanitizeTenexText(beforeBr, 200);
+  }
+  const rawWaitSource = waitCell ?? secondCell;
+  const rawWaitText = rawWaitSource !== null ? sanitizeTenexText(rawWaitSource, 80) : null;
+  return { facilityName, rawWaitText };
+}
+
+function buildTenexWaitFields(
+  color: string,
+  rawWaitText: string | null,
+  legend: Readonly<Record<string, string>>,
+  measurementType: WaitMeasurementType,
+): { wait_minutes: number | null; wait_category: string | null; site_status: string } {
+  const normColor = color.toLowerCase();
+  const isBlueOrNoData =
+    normColor === "blue" || (rawWaitText !== null && TENEX_NO_DATA_RE.test(rawWaitText));
+
+  if (isBlueOrNoData) {
+    return {
+      wait_minutes: null,
+      wait_category: null,
+      site_status: "No data available",
+    };
+  }
+
+  const legendLabel = legend[normColor] ?? null;
+  let waitCategory: string | null = legendLabel;
+  if (!waitCategory && rawWaitText) {
+    waitCategory = /min/i.test(rawWaitText) ? rawWaitText : `${rawWaitText} minutes`;
+  }
+
+  // Right-censored coded interval feeds (e.g. 0-20, 21-50, >51) never fabricate numeric minutes.
+  const waitMinutes =
+    measurementType === "continuous" && rawWaitText !== null ? parseWaitMinutes(rawWaitText) : null;
+
+  return {
+    wait_minutes: waitMinutes,
+    wait_category: waitCategory ? waitCategory.slice(0, 120) : null,
+    site_status: "Active",
+  };
+}
+
+/**
+ * Parse a Tenex ElectionLink Election Day / Early Voting Dashboard HTML payload
+ * (modern Mapbox GL v2 markers or legacy Google Maps markers) into strictly
+ * allowlisted 13-key WaitTimeRecord objects. Blanked post-election HTML shells
+ * with 0 markers cleanly yield an empty array.
+ */
+export function parseTenexDashboardHtml(
+  html: string,
+  feed: FeedConfig,
+  polledUtc: string,
+): WaitTimeRecord[] {
+  if (!html || !html.trim()) {
+    return [];
+  }
+
+  const legend = parseTenexLegend(html, feed.wait_code_labels);
+  const records: WaitTimeRecord[] = [];
+  const slugCounts = new Map<string, number>();
+
+  const nextSiteId = (facilityName: string | null, fallbackIndex: number): string => {
+    const base = slugifySiteName(facilityName, fallbackIndex);
+    const seen = slugCounts.get(base) ?? 0;
+    slugCounts.set(base, seen + 1);
+    const token = seen === 0 ? base : `${base}_${seen + 1}`;
+    return `${feed.feed_id}:${token}`;
+  };
+
+  // 1. Modern Tenex Mapbox GL markers: popupN + elN.classList.add('<color>-marker') + Marker(elN).setLngLat([lng, lat])
+  const popupByIdx = new Map<string, string>();
+  const popupRe =
+    /var\s+popup(\d+)\s*=\s*new\s+mapboxgl\.Popup\([\s\S]*?\)\.setHTML\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")\s*\)/gi;
+  let pm: RegExpExecArray | null;
+  while ((pm = popupRe.exec(html)) !== null) {
+    const idx = pm[1]!;
+    const rawHtml = unescapeJsString(pm[2] ?? pm[3] ?? "");
+    popupByIdx.set(idx, rawHtml);
+  }
+
+  const colorByIdx = new Map<string, string>();
+  const classRe =
+    /el(\d+)\.(?:classList\.add\(\s*|className\s*=\s*)['"](green|yellow|red|blue)-marker['"]/gi;
+  let cm: RegExpExecArray | null;
+  while ((cm = classRe.exec(html)) !== null) {
+    colorByIdx.set(cm[1]!, cm[2]!.toLowerCase());
+  }
+
+  const mapboxMarkerRe =
+    /new\s+mapboxgl\.Marker\(\s*el(\d+)\s*\)[\s\S]{0,240}?\.setLngLat\(\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*\)/gi;
+  let mm: RegExpExecArray | null;
+  let fallbackIdx = 0;
+  while ((mm = mapboxMarkerRe.exec(html)) !== null) {
+    const idx = mm[1]!;
+    const lng = Number.parseFloat(mm[2]!);
+    const lat = Number.parseFloat(mm[3]!);
+    const coords = parseCoordinates({ x: lng, y: lat });
+    const popupHtml = popupByIdx.get(idx) ?? "";
+    const { facilityName, rawWaitText } = extractTenexPopupParts(popupHtml);
+    const color = colorByIdx.get(idx) ?? "unknown";
+    const { wait_minutes, wait_category, site_status } = buildTenexWaitFields(
+      color,
+      rawWaitText,
+      legend,
+      feed.wait_measurement_type,
+    );
+
+    records.push({
+      site_id: nextSiteId(facilityName, fallbackIdx),
+      facility_name: facilityName,
+      county_fips_2022: feed.county_fips_2022,
+      state_abbr: feed.state_abbr,
+      lat: coords.lat,
+      lon: coords.lon,
+      wait_minutes,
+      wait_category,
+      wait_measurement_type: feed.wait_measurement_type,
+      people_in_line: null,
+      site_status,
+      source_edit_utc: null,
+      polled_utc: polledUtc,
+    });
+    fallbackIdx += 1;
+  }
+
+  if (records.length > 0) {
+    return records;
+  }
+
+  // 2. Legacy Tenex Google Maps markers (2022-era dashboards): new google.maps.Marker({...}) + infowindow.setContent(...)
+  const gmapsMarkerRe =
+    /var\s+marker(\d+)\s*=\s*new\s+google\.maps\.Marker\(\s*\{([\s\S]*?)\}\s*\)\s*;([\s\S]{0,1600}?)(?=var\s+marker\d+\s*=|address\s*=|$)/gi;
+  let gm: RegExpExecArray | null;
+  while ((gm = gmapsMarkerRe.exec(html)) !== null) {
+    const body = gm[2] ?? "";
+    const tail = gm[3] ?? "";
+    const latLngMatch = /LatLng\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/i.exec(body);
+    const iconMatch = /Marker(Green|Yellow|Red|Blue)\.png/i.exec(body);
+    const titleMatch = /Title\s*:\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")/i.exec(body);
+    const infoMatch =
+      /infowindow\.setContent\(\s*(?:'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)")\s*\)/i.exec(tail);
+
+    const lat = latLngMatch ? Number.parseFloat(latLngMatch[1]!) : Number.NaN;
+    const lng = latLngMatch ? Number.parseFloat(latLngMatch[2]!) : Number.NaN;
+    const coords = parseCoordinates({ x: lng, y: lat });
+    const popupHtml = infoMatch ? unescapeJsString(infoMatch[1] ?? infoMatch[2] ?? "") : "";
+    const { facilityName: popupFacility, rawWaitText } = extractTenexPopupParts(popupHtml);
+    const titleText = titleMatch
+      ? sanitizeTenexText(unescapeJsString(titleMatch[1] ?? titleMatch[2] ?? ""), 200)
+      : null;
+    const facilityName = titleText ?? popupFacility;
+    const color = iconMatch ? iconMatch[1]!.toLowerCase() : "unknown";
+    const { wait_minutes, wait_category, site_status } = buildTenexWaitFields(
+      color,
+      rawWaitText,
+      legend,
+      feed.wait_measurement_type,
+    );
+
+    records.push({
+      site_id: nextSiteId(facilityName, fallbackIdx),
+      facility_name: facilityName,
+      county_fips_2022: feed.county_fips_2022,
+      state_abbr: feed.state_abbr,
+      lat: coords.lat,
+      lon: coords.lon,
+      wait_minutes,
+      wait_category,
+      wait_measurement_type: feed.wait_measurement_type,
+      people_in_line: null,
+      site_status,
+      source_edit_utc: null,
+      polled_utc: polledUtc,
+    });
+    fallbackIdx += 1;
+  }
+
+  return records;
 }

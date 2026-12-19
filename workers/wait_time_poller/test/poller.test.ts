@@ -19,6 +19,7 @@ import {
   isEmptyShellRecord,
   isForbiddenPiiField,
   normalizeFeature,
+  parseTenexDashboardHtml,
 } from "../src/normalize";
 
 const REGISTRY: FeedRegistry = rawRegistry as FeedRegistry;
@@ -39,13 +40,17 @@ async function gunzipToString(body: ReadableStream<Uint8Array>): Promise<string>
   return await new Response(decompressed).text();
 }
 
-describe("feeds.json declarative 10-feed registry", () => {
-  it("contains all 10 live-verified feeds with safe allowlisted out_fields and measurement types", () => {
-    expect(REGISTRY.feeds).toHaveLength(10);
+describe("feeds.json declarative 34-feed registry (10 ArcGIS + 24 Tenex ElectionLink)", () => {
+  it("contains all 10 original ArcGIS feeds + 24 Tenex feeds with safe allowlisted out_fields and measurement types", () => {
+    expect(REGISTRY.feeds).toHaveLength(34);
     expect(REGISTRY.max_free_tier_feeds).toBe(10);
 
     const ids = new Set(REGISTRY.feeds.map((f) => f.feed_id));
-    expect(ids.size).toBe(10);
+    expect(ids.size).toBe(34);
+    const arcgisFeeds = REGISTRY.feeds.filter((f) => f.adapter !== "tenex_mapbox_html");
+    const tenexFeeds = REGISTRY.feeds.filter((f) => f.adapter === "tenex_mapbox_html");
+    expect(arcgisFeeds).toHaveLength(10);
+    expect(tenexFeeds).toHaveLength(24);
     for (const requiredId of [
       "la_county_ca",
       "broward_fl",
@@ -57,6 +62,30 @@ describe("feeds.json declarative 10-feed registry", () => {
       "spotsylvania_va",
       "franklin_ia",
       "burlington_nj_vms",
+      "tenex_travistx",
+      "tenex_williamsontx",
+      "tenex_haystx",
+      "tenex_belltx",
+      "tenex_montgomerytx",
+      "tenex_ellistx",
+      "tenex_mclennantx",
+      "tenex_hockleytx",
+      "tenex_madisontx",
+      "tenex_orangeca",
+      "tenex_santaclaraca",
+      "tenex_sanmateoca",
+      "tenex_santabarbaraca",
+      "tenex_kernca",
+      "tenex_sanluisobispoca",
+      "tenex_yoloca",
+      "tenex_imperialca",
+      "tenex_sanbenitoca",
+      "tenex_manatee",
+      "tenex_yavapai",
+      "tenex_franklinoh",
+      "tenex_burlingtonnj",
+      "tenex_lakeil",
+      "tenex_alleganyny",
     ]) {
       expect(ids.has(requiredId)).toBe(true);
     }
@@ -70,6 +99,11 @@ describe("feeds.json declarative 10-feed registry", () => {
       for (const field of feed.out_fields) {
         expect(isForbiddenPiiField(field)).toBe(false);
       }
+    }
+    for (const tf of tenexFeeds) {
+      expect(tf.wait_measurement_type).toBe("coded_interval_right_censored");
+      expect(tf.poll_schedule).toBe("disabled_off_cycle");
+      expect(tf.layer_url).toContain("updates.electionlink.net/widgets/");
     }
 
     const laFeed = REGISTRY.feeds.find((f) => f.feed_id === "la_county_ca")!;
@@ -594,11 +628,15 @@ describe("Workers runtime D1 gate, fail-closed auth, timeout isolation, and immu
     const body = (await healthResp.json()) as {
       status: string;
       feed_count: number;
+      arcgis_feed_count: number;
+      tenex_feed_count: number;
       tier_mode: string;
       active_election_id: string | null;
     };
     expect(body.status).toBe("ok");
-    expect(body.feed_count).toBe(10);
+    expect(body.feed_count).toBe(34);
+    expect(body.arcgis_feed_count).toBe(10);
+    expect(body.tenex_feed_count).toBe(24);
     expect(body.tier_mode).toBe("free_staging_canary");
     expect(body.active_election_id).toBeNull();
 
@@ -606,5 +644,144 @@ describe("Workers runtime D1 gate, fail-closed auth, timeout isolation, and immu
     const notFoundResp = await worker.fetch(new Request("https://poller.local/unknown"), env, ctx2);
     await waitOnExecutionContext(ctx2);
     expect(notFoundResp.status).toBe(404);
+  });
+});
+
+describe("Tenex ElectionLink Mapbox HTML adapter", () => {
+  it("parses green/yellow/red/blue Mapbox markers, custom county legends, and legacy Google Maps markers", () => {
+    const travisFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
+    const polledUtc = "2026-11-03T18:15:00.000Z";
+    const mockMapboxHtml = `
+      <!DOCTYPE html><html><body>
+      <table><tr>
+        <td><img src="../../../images/MarkerGreen.png"></td><td>0-20 minutes</td>
+        <td><img src="../../../images/MarkerYellow.png"></td><td>21-50 minutes</td>
+        <td><img src="../../../images/MarkerRed.png"></td><td> &gt;51 minutes</td>
+        <td><img src="../../../images/MarkerBlue.png"></td><td> No data available today</td>
+      </tr></table>
+      <script>
+        var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table style="font-size: 14px"><tr><td>Affinity at Wells Branch<br>14508 Owen Tech Blvd<br>AUSTIN, 78728</td><td style="font-size: 24px; text-align: center;">0-20</td></tr></table>'
+        );
+        var el0 = document.createElement('div');
+        el0.classList.add('green-marker');
+        new mapboxgl.Marker(el0).setLngLat([-97.671612, 30.436092]).setPopup(popup0).addTo(map);
+
+        var popup1 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table style="font-size: 14px"><tr><td>St. John\\'s Community Center<br>7500 Blessing Ave</td><td style="font-size: 24px; text-align: center;">21-50</td></tr></table>'
+        );
+        var el1 = document.createElement('div');
+        el1.classList.add('yellow-marker');
+        new mapboxgl.Marker(el1).setLngLat([-97.7011, 30.3322]).setPopup(popup1).addTo(map);
+
+        var popup2 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table style="font-size: 14px"><tr><td>UT Flawn Academic Center<br>2304 Whitis Ave</td><td style="font-size: 24px; text-align: center;">&gt;51</td></tr></table>'
+        );
+        var el2 = document.createElement('div');
+        el2.classList.add('red-marker');
+        new mapboxgl.Marker(el2).setLngLat([-97.7405, 30.2862]).setPopup(popup2).addTo(map);
+
+        var popup3 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table style="font-size: 14px"><tr><td>Manor ISD Admin Building<br>10335 US-290</td><td style="font-size: 24px; text-align: center;">NA</td></tr></table>'
+        );
+        var el3 = document.createElement('div');
+        el3.classList.add('blue-marker');
+        new mapboxgl.Marker(el3).setLngLat([-97.5567, 30.3408]).setPopup(popup3).addTo(map);
+      </script></body></html>
+    `;
+
+    const recs = parseTenexDashboardHtml(mockMapboxHtml, travisFeed, polledUtc);
+    expect(recs).toHaveLength(4);
+    for (const r of recs) {
+      expect(Object.keys(r).sort()).toEqual([...ALLOWED_TELEMETRY_KEYS].sort());
+      expect(r.county_fips_2022).toBe("48453");
+      expect(r.state_abbr).toBe("TX");
+      expect(r.wait_measurement_type).toBe("coded_interval_right_censored");
+      expect(r.wait_minutes).toBeNull();
+      expect(r.polled_utc).toBe(polledUtc);
+    }
+
+    expect(recs[0]!.facility_name).toBe("Affinity at Wells Branch");
+    expect(recs[0]!.wait_category).toBe("0-20 minutes");
+    expect(recs[0]!.site_status).toBe("Active");
+    expect(recs[0]!.lon).toBeCloseTo(-97.671612, 5);
+    expect(recs[0]!.lat).toBeCloseTo(30.436092, 5);
+
+    expect(recs[1]!.facility_name).toBe("St. John's Community Center");
+    expect(recs[1]!.wait_category).toBe("21-50 minutes");
+    expect(recs[1]!.site_status).toBe("Active");
+
+    expect(recs[2]!.facility_name).toBe("UT Flawn Academic Center");
+    expect(recs[2]!.wait_category).toBe(">51 minutes");
+    expect(recs[2]!.site_status).toBe("Active");
+
+    expect(recs[3]!.facility_name).toBe("Manor ISD Admin Building");
+    expect(recs[3]!.wait_category).toBeNull();
+    expect(recs[3]!.site_status).toBe("No data available");
+
+    // Verify county-specific custom legend (Orange County CA 0-10 / 10-20 / >20) is respected.
+    const ocFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_orangeca")!;
+    const ocHtml = `
+      <table><tr>
+        <td><img src="../../../images/MarkerGreen.png"></td><td>0-10 minutes</td>
+        <td><img src="../../../images/MarkerRed.png"></td><td> &gt;20 minutes</td>
+      </tr></table>
+      <script>
+        var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML('<table><tr><td>Irvine Civic Center<br>1 Civic Center Plaza</td><td style="font-size: 24px">0-10</td></tr></table>');
+        var el0 = document.createElement('div'); el0.classList.add('green-marker');
+        new mapboxgl.Marker(el0).setLngLat([-117.8259, 33.6846]).setPopup(popup0).addTo(map);
+      </script>
+    `;
+    const ocRecs = parseTenexDashboardHtml(ocHtml, ocFeed, polledUtc);
+    expect(ocRecs).toHaveLength(1);
+    expect(ocRecs[0]!.county_fips_2022).toBe("06059");
+    expect(ocRecs[0]!.wait_category).toBe("0-10 minutes");
+
+    // Verify legacy Google Maps Tenex marker fallback.
+    const gmapsHtml = `
+      <table><tr><td><img src="../../../images/MarkerRed.png"></td><td> &gt;45 minutes</td></tr></table>
+      <script>
+        var marker0 = new google.maps.Marker({
+          position: new google.maps.LatLng(32.707467, -97.252728),
+          map: map,
+          icon: '../../../images/MarkerRed.png',
+          Title: 'A. M. Pate Elementary School'
+        });
+        infowindow.setContent('<table><tr><td>A. M. Pate Elementary School<br>3800 Anglin Dr</td><td style="font-size: 24px">&gt;45</td></tr></table>');
+      </script>
+    `;
+    const gRecs = parseTenexDashboardHtml(gmapsHtml, travisFeed, polledUtc);
+    expect(gRecs).toHaveLength(1);
+    expect(gRecs[0]!.facility_name).toBe("A. M. Pate Elementary School");
+    expect(gRecs[0]!.wait_category).toBe(">45 minutes");
+    expect(gRecs[0]!.lat).toBeCloseTo(32.707467, 5);
+    expect(gRecs[0]!.lon).toBeCloseTo(-97.252728, 5);
+  });
+
+  it("handles blanked post-election Tenex HTML shell cleanly with ok=true and 0 rows in workerd", async () => {
+    await applySchema(env.WAIT_TIMES_DB);
+    const travisFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
+    const blankShellHtml = `
+      <!DOCTYPE html><html><head><title>Election Day Voting Dashboard.html</title></head>
+      <body><table><tr>
+        <td><img src="../../../images/MarkerGreen.png"></td><td>0-20 minutes</td>
+        <td><img src="../../../images/MarkerBlue.png"></td><td>No data available today</td>
+      </tr></table><div id="map"></div></body></html>
+    `;
+    const result = await runPollTick(env, {
+      triggerMode: "manual_canary",
+      electionIdOverride: "tenex_blank_shell",
+      now: new Date("2026-11-10T12:00:00.000Z"),
+      feedsOverride: [travisFeed],
+      fetchFn: async () =>
+        new Response(blankShellHtml, { status: 200, headers: { "Content-Type": "text/html" } }),
+    });
+    expect(result.status).toBe("completed");
+    expect(result.feeds_attempted).toBe(1);
+    expect(result.feeds_succeeded).toBe(1);
+    expect(result.feeds_failed).toBe(0);
+    expect(result.total_records).toBe(0);
+    expect(result.outcomes[0]!.ok).toBe(true);
+    expect(result.outcomes[0]!.row_count).toBe(0);
   });
 });

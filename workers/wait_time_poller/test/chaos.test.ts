@@ -85,7 +85,7 @@ function makeSyntheticFeeds(count: number): FeedConfig[] {
   return feeds;
 }
 
-describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
+describe("Cloudflare Worker chaos hardening suite (C1-C11)", () => {
   beforeEach(async () => {
     await applySchema(env.WAIT_TIMES_DB);
     await env.WAIT_TIMES_DB.prepare("DELETE FROM election_calendar").run();
@@ -1137,5 +1137,193 @@ describe("Cloudflare Worker chaos hardening suite (C1-C9)", () => {
     expect(paidRes.feeds_succeeded).toBe(15);
     expect(maxInFlight).toBeLessThanOrEqual(10);
     expect(maxInFlight).toBeGreaterThanOrEqual(5);
+  });
+
+  it("C10: enforces 4 MiB OOM cap and slow-loris deadlineMs on Tenex HTML streams without harming healthy siblings", async () => {
+    const now = new Date("2026-11-03T21:00:00.000Z");
+    const bigTenex = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
+    const trickleTenex = REGISTRY.feeds.find((f) => f.feed_id === "tenex_haystx")!;
+    const healthyTenex = REGISTRY.feeds.find((f) => f.feed_id === "tenex_orangeca")!;
+
+    let bigStreamCancelled = false;
+    let trickleCancelled = false;
+    let bigBytesEnqueued = 0;
+    const chunkBytes = new TextEncoder().encode("<!--" + "X".repeat(65_528) + "-->");
+    expect(chunkBytes.byteLength).toBeGreaterThan(65_000);
+
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/travistx/")) {
+        // Stream > 5 MiB of HTML in 64 KiB chunks; must abort mid-stream at 4 MiB cap!
+        let chunksLeft = 80;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (chunksLeft <= 0) {
+              controller.close();
+              return;
+            }
+            chunksLeft -= 1;
+            bigBytesEnqueued += chunkBytes.byteLength;
+            controller.enqueue(chunkBytes);
+          },
+          cancel() {
+            bigStreamCancelled = true;
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      if (url.includes("/haystx/")) {
+        // Slow-loris trickle HTML stream; must abort at deadlineMs!
+        let pulled = 0;
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            pulled += 1;
+            if (pulled === 1) {
+              controller.enqueue(new TextEncoder().encode("<!DOCTYPE html><html><body>"));
+              return;
+            }
+            return new Promise<void>((resolve) => {
+              timerId = setTimeout(resolve, 2500);
+            });
+          },
+          cancel() {
+            trickleCancelled = true;
+            if (timerId !== undefined) {
+              clearTimeout(timerId);
+            }
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "Content-Type": "text/html" } });
+      }
+      return new Response(
+        `<!DOCTYPE html><html><body>
+          <table><tr><td><img src="../../../images/MarkerYellow.png"></td><td>21-40 minutes</td></tr></table>
+          <script>
+            var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+              '<table><tr><td>Santa Ana Vote Center<br>1300 S Grand Ave</td><td style="font-size: 24px">21-40</td></tr></table>'
+            );
+            var el0 = document.createElement('div');
+            el0.classList.add('yellow-marker');
+            new mapboxgl.Marker(el0).setLngLat([-117.8501, 33.7299]).setPopup(popup0).addTo(map);
+          </script>
+        </body></html>`,
+        { status: 200, headers: { "Content-Type": "text/html" } },
+      );
+    };
+
+    const started = Date.now();
+    const res = await runPollTick(env, {
+      triggerMode: "manual_canary",
+      electionIdOverride: "chaos_c10_tenex_oom",
+      now,
+      feedsOverride: [bigTenex, trickleTenex, healthyTenex],
+      fetchFn: mockFetch,
+      timeoutMsOverride: 300,
+    });
+    const elapsedMs = Date.now() - started;
+
+    expect(elapsedMs).toBeLessThan(1500);
+    expect(res.status).toBe("completed");
+    expect(res.feeds_attempted).toBe(3);
+    expect(res.feeds_succeeded).toBe(1);
+    expect(res.feeds_failed).toBe(2);
+    expect(res.total_records).toBe(1);
+    expect(bigStreamCancelled).toBe(true);
+    expect(trickleCancelled).toBe(true);
+    expect(bigBytesEnqueued).toBeLessThan(4_194_304 + chunkBytes.byteLength * 3);
+
+    const bigOut = res.outcomes.find((o) => o.feed_id === "tenex_travistx")!;
+    const trickleOut = res.outcomes.find((o) => o.feed_id === "tenex_haystx")!;
+    const okOut = res.outcomes.find((o) => o.feed_id === "tenex_orangeca")!;
+    expect(bigOut.ok).toBe(false);
+    expect(bigOut.error).toContain("maxResponseBytes");
+    expect(trickleOut.ok).toBe(false);
+    expect(trickleOut.error?.toLowerCase()).toMatch(/deadline|timeout/);
+    expect(okOut.ok).toBe(true);
+    expect(okOut.row_count).toBe(1);
+
+    const r2Obj = await env.WAIT_TIMES_BUCKET.get(res.r2_key!);
+    expect(r2Obj).not.toBeNull();
+    const ndjson = await gunzipToString(r2Obj!.body);
+    expect(ndjson).toContain("Santa Ana Vote Center");
+    expect(ndjson).toContain("21-40 minutes");
+  });
+
+  it("C11: blocks PII in Tenex out_fields and strips hostile PII injected into Tenex popup HTML", async () => {
+    const now = new Date("2026-11-03T21:15:00.000Z");
+    const baseTenex = REGISTRY.feeds.find((f) => f.feed_id === "tenex_belltx")!;
+
+    // 1. Config-time PII field rejection before fetch.
+    let badCalls = 0;
+    const rejected = await pollSingleFeed(
+      { ...baseTenex, out_fields: ["site_name", "pocemail"] },
+      now.toISOString(),
+      2000,
+      1024 * 1024,
+      async () => {
+        badCalls += 1;
+        return new Response("<html></html>", { status: 200 });
+      },
+    );
+    expect(rejected.ok).toBe(false);
+    expect(badCalls).toBe(0);
+
+    // 2. Hostile runtime HTML embedding emails, phones, staff audit metadata, and script tags.
+    const hostileHtml = `
+      <!DOCTYPE html><html><body>
+      <!-- Editor: admin_gis_staff; Creator: clerk_ops; last_edited_user: jdoe_clerk -->
+      <table><tr><td><img src="../../../images/MarkerRed.png"></td><td>&gt;46 minutes</td></tr></table>
+      <script>
+        var pocemail = "secret.poc@bellcounty.gov";
+        var pocphone = "254-555-0199";
+        var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table data-pocemail="leak@bellcounty.gov"><tr><td>Killeen Community Center <script>alert("254-555-0177")</script> clerk@bellcounty.gov 254-555-0188<br>2201 E Veterans Memorial Blvd<br>POC: Jane Clerk 254-555-0144</td><td style="font-size: 24px">&gt;46</td></tr><tr><td>pocname=Secret Coordinator</td></tr></table>'
+        );
+        var el0 = document.createElement('div');
+        el0.classList.add('red-marker');
+        new mapboxgl.Marker(el0).setLngLat([-97.7077, 31.1171]).setPopup(popup0).addTo(map);
+      </script></body></html>
+    `;
+
+    const res = await runPollTick(env, {
+      triggerMode: "manual_canary",
+      electionIdOverride: "chaos_c11_tenex_pii",
+      now,
+      feedsOverride: [baseTenex],
+      fetchFn: async () =>
+        new Response(hostileHtml, { status: 200, headers: { "Content-Type": "text/html" } }),
+    });
+
+    expect(res.status).toBe("completed");
+    expect(res.total_records).toBe(1);
+
+    const r2Obj = await env.WAIT_TIMES_BUCKET.get(res.r2_key!);
+    const ndjson = await gunzipToString(r2Obj!.body);
+    const parsed = JSON.parse(ndjson.trim()) as Record<string, unknown>;
+    expect(Object.keys(parsed).sort()).toEqual([...ALLOWED_TELEMETRY_KEYS].sort());
+    expect(parsed["facility_name"]).toBe("Killeen Community Center");
+    expect(parsed["wait_category"]).toBe(">46 minutes");
+    expect(parsed["wait_minutes"]).toBeNull();
+    expect(parsed["wait_measurement_type"]).toBe("coded_interval_right_censored");
+
+    for (const secret of [
+      "secret.poc@bellcounty.gov",
+      "leak@bellcounty.gov",
+      "clerk@bellcounty.gov",
+      "254-555-0199",
+      "254-555-0188",
+      "254-555-0177",
+      "254-555-0144",
+      "Jane Clerk",
+      "Secret Coordinator",
+      "admin_gis_staff",
+      "jdoe_clerk",
+      "pocemail",
+      "pocphone",
+      "<script>",
+    ]) {
+      expect(ndjson).not.toContain(secret);
+    }
   });
 });

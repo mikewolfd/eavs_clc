@@ -458,6 +458,9 @@ def build_mail_reasons_table(
     mail_ret, mail_rej_tot = col_nonneg(sub, "mail_ret"), col_nonneg(sub, "mail_rej_tot")
     mail_ret_f = mail_ret.astype("float64")
     turnout_mail_f = col_nonneg(sub, "turnout_mail").astype("float64")
+    mail_rej_tot_sent = sentinel_series_for_column(
+        sub, "mail_rej_tot", sub.get("mail_rej_tot"), sent_sub
+    )
     vbm_dict = {c: vbm_sub[c] for c in _VBM_COLS}
 
     frames: list[pd.DataFrame] = []
@@ -500,7 +503,7 @@ def build_mail_reasons_table(
             rs_num,
             rs_den,
             verified_zero_denom=vzd_share,
-            numer_sentinel=reason_sent.mask(nc, np.nan),
+            numer_sentinel=combine_rate_sentinels(reason_sent, mail_rej_tot_sent).mask(nc, np.nan),
             min_coverage_share=min_coverage_share,
             exclude_numer_gt_denom=True,
         )

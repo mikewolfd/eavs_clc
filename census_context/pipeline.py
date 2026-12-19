@@ -38,7 +38,7 @@ from census_context.sec203 import (
 from eavs.download import blocked_network_transport
 from eavs.geo_bridge import load_or_build_geo_bridge
 from eavs.io import write_parquet_atomic
-from eavs.sentinels import resolve_sentinel_ledger
+from eavs.sentinels import filter_sentinel_ledger_by_years, resolve_sentinel_ledger
 
 DEFAULT_YEAR: int = 2024
 DEFAULT_CENSUS_CONTEXT_OUT_DIR: Path = ENRICHED_DATA_DIR / "census_context"
@@ -142,11 +142,7 @@ def run_census_context_pipeline(
         geo_bridge_path=geo_bridge_parquet,
     )
     sentinels_df = resolve_sentinel_ledger(ts_path, sentinels_path)
-    sentinels_year = (
-        sentinels_df[pd.to_numeric(sentinels_df["Year"], errors="coerce") == year_int].copy()
-        if not sentinels_df.empty and "Year" in sentinels_df.columns
-        else sentinels_df
-    )
+    sentinels_year = filter_sentinel_ledger_by_years(sentinels_df, [year_int])
 
     ts_year = ts_df[pd.to_numeric(ts_df["Year"], errors="coerce") == year_int].copy()
     bridge_year = (

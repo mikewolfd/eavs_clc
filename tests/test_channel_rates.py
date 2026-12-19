@@ -1083,3 +1083,53 @@ def test_r6_mail_reasons_strict_binomial_and_sentinel_vzd_exclusion() -> None:
     other = mr[mr["Reason"] == "Other"]
     assert other["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(46_000 / 66_000)
     assert bool(other["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False
+
+
+def test_r8_mail_reasons_zero_mail_ok_excludes_minus99_mail_rej_tot_from_vzd() -> None:
+    """R8 Finding 2: mail_ret=0, turnout_mail=0, mail_rej_tot=-99 & blank Other must not be VZD."""
+    raw = pd.DataFrame(
+        [
+            _base_row(
+                FIPSCode="0500100000",
+                county_fips="05001",
+                Jurisdiction_Name="REPORTED COUNTY",
+                State_Full="ARKANSAS",
+                State_Abbr="AR",
+                Year=2024,
+                regist_tot=75_000,
+                turnout_tot=40_000,
+                turnout_mail=500,
+                mail_ret=500,
+                mail_rej_tot=50,
+                mail_rej_oth1=5,
+                mail_rej_oth2=0,
+                mail_rej_oth3=0,
+                mail_rej_oth4=-66,
+            ),
+            # Woodruff AR pattern: mail_ret=0, turnout_mail=0, mail_rej_tot=-99, blank oth1..3
+            _base_row(
+                FIPSCode="0514700000",
+                county_fips="05147",
+                Jurisdiction_Name="WOODRUFF COUNTY",
+                State_Full="ARKANSAS",
+                State_Abbr="AR",
+                Year=2024,
+                regist_tot=25_000,
+                turnout_tot=10_000,
+                turnout_mail=0,
+                mail_ret=0,
+                mail_rej_tot=-99,
+                mail_rej_oth1=None,
+                mail_rej_oth2=None,
+                mail_rej_oth3=None,
+                mail_rej_oth4=-66,
+            ),
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+    cleaned, _, _, sent = clean_sentinels_and_summarize(raw)
+    mr = build_mail_reasons_table(cleaned, sentinels=sent, years=(2024,))
+    other = mr[mr["Reason"] == "Other"]
+    # Woodruff (25% regist, 20% turnout) has mail_rej_tot=-99 -> excluded from VZD -> cov = 0.75.
+    assert other["Reason_Share_Coverage_Share"].iloc[0] == pytest.approx(0.75)
+    assert bool(other["Meets_Reason_Share_Coverage_Threshold"].iloc[0]) is False

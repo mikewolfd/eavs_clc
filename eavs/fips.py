@@ -236,6 +236,13 @@ def _override_code_compatible(override: GeoOverride, code: str | None) -> bool:
         and code_str == f"{override.canonical_geo_id}00000"
     ):
         return True
+    county_codes = {
+        v
+        for v in (override.canonical_geo_id, override.county_fips_2020, override.county_fips_2022)
+        if v is not None and len(v) == 5
+    }
+    if override.geo_resolution == "county" and code_str in {f"{v}00000" for v in county_codes}:
+        return True
     return code_str in {
         v for v in (override.county_fips_2020, override.county_fips_2022) if v is not None
     }

@@ -1061,3 +1061,40 @@ def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
     out_lock = tmp_path / "lock_test.parquet"
     cleaned_lock = clean_timeseries(raw_dir=raw_dir, out_path=out_lock)
     assert len(cleaned_lock) == 1 and int(cleaned_lock.loc[0, "reg_rej"]) == 5
+
+
+def test_r8_unified_text_sentinel_numeric_coercion_and_extract_ledger_delegation() -> None:
+    """R8 Finding 4: raw fallback & numeric coercion share string sentinel parsing; mixed floats."""
+    raw_df = pd.DataFrame(
+        {
+            "eavs_row_id": [
+                "2024|AL|0100100000|A|1",
+                "2024|AL|0100300000|B|1",
+                "2024|AL|0100500000|C|1",
+                "2024|AL|0100700000|D|1",
+            ],
+            "Year": [2024, 2024, 2024, 2024],
+            "State_Abbr": ["AL", "AL", "AL", "AL"],
+            "FIPSCode": ["0100100000", "0100300000", "0100500000", "0100700000"],
+            "Jurisdiction_Name": ["A", "B", "C", "D"],
+            "mixed_col": pd.Series([10.0, -99.0, "Does not apply.", "-999999"], dtype=object),
+            "na_col": pd.Series(["NA", "N/A.", "-88, -88", "5"], dtype=object),
+        }
+    )
+    # 1. sentinel_series_for_column raw fallback (sentinels=None) parses extended text variants.
+    fb_mixed = sentinel_series_for_column(raw_df, "mixed_col", raw_df["mixed_col"], sentinels=None)
+    assert np.isnan(fb_mixed.iloc[0])
+    assert fb_mixed.iloc[1] == -99.0
+    assert fb_mixed.iloc[2] == -88.0
+    assert fb_mixed.iloc[3] == -99.0
+
+    fb_na = sentinel_series_for_column(raw_df, "na_col", raw_df["na_col"], sentinels=None)
+    assert fb_na.iloc[:3].tolist() == [-88.0, -88.0, -88.0]
+    assert np.isnan(fb_na.iloc[3])
+
+    # 2. extract_sentinel_ledger delegates to clean_sentinels_and_summarize (keeps float -99.0).
+    extracted = extract_sentinel_ledger(raw_df)
+    _, _, _, cleaned_wide = clean_sentinels_and_summarize(raw_df, summary_cols=())
+    assert extracted["mixed_col"].tolist() == [pd.NA, -99, -88, -99]
+    assert extracted["na_col"].tolist() == [-88, -88, -88, pd.NA]
+    assert extracted.equals(cleaned_wide)

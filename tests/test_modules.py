@@ -3879,3 +3879,112 @@ def test_r7_equipment_denom_sent_uocava_default_fb_and_active_sibling_88() -> No
     nh_sdr = compute_sdr_metrics(cln_nh, sentinels=sent_nh, years=(2024,)).iloc[0]
     assert nh_sdr["sdr_election_day_share"] == pytest.approx(1.0)
     assert pd.isna(nh_sdr["sdr_non_election_day_share"])
+
+
+def test_r8_mail_curing_active_sibling_strict_binomial_parity_and_ghost_suppression() -> None:
+    """R8 Finding 1: strict-binomial sibling intersection excludes asymmetric N>D rows & ghosts."""
+    # 1. Asymmetric N>D row (10% weight: cure_count=15 > cure_tot=10, cure_rej=10 <= 10) must be
+    #    excluded from BOTH siblings so reporting_jurisdictions match and sum <= 1.0.
+    raw_asym = pd.DataFrame(
+        [
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TS",
+                "FIPSCode": "9900100000",
+                "Jurisdiction_Name": "BAD COUNTY",
+                "Year": 2024,
+                "regist_tot": 10_000.0,
+                "turnout_tot": 5_000.0,
+                "mail_ret": 500.0,
+                "mail_cure_tot": 10.0,
+                "mail_cure_count": 15.0,
+                "mail_cure_rej": 10.0,
+            },
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TS",
+                "FIPSCode": "9900300000",
+                "Jurisdiction_Name": "GOOD A",
+                "Year": 2024,
+                "regist_tot": 45_000.0,
+                "turnout_tot": 22_500.0,
+                "mail_ret": 4_500.0,
+                "mail_cure_tot": 100.0,
+                "mail_cure_count": 80.0,
+                "mail_cure_rej": 20.0,
+            },
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TS",
+                "FIPSCode": "9900500000",
+                "Jurisdiction_Name": "GOOD B",
+                "Year": 2024,
+                "regist_tot": 45_000.0,
+                "turnout_tot": 22_500.0,
+                "mail_ret": 4_500.0,
+                "mail_cure_tot": 100.0,
+                "mail_cure_count": 80.0,
+                "mail_cure_rej": 20.0,
+            },
+        ]
+    )
+    raw_asym["eavs_row_id"] = assign_eavs_row_id(raw_asym)
+    cln_a, _, _, sent_a = clean_sentinels_and_summarize(raw_asym)
+    res_a = compute_mail_curing_metrics(cln_a, sentinels=sent_a, years=(2024,)).iloc[0]
+    assert int(res_a["mail_cure_success_rate_reporting_jurisdictions"]) == 2
+    assert int(res_a["mail_cure_rejection_rate_reporting_jurisdictions"]) == 2
+    assert res_a["mail_cure_success_rate"] == pytest.approx(0.80)
+    assert res_a["mail_cure_rejection_rate"] == pytest.approx(0.20)
+    assert bool(res_a["mail_cure_share_sum_exceeds_one_flag"]) is False
+
+    # 2. Ghost-publishable sibling: cure_count has 85% naive cov but 60% strict cov (25% N>D),
+    #    while cure_rej has 90% strict cov -> cure_count must NOT intersect and suppress cure_rej.
+    raw_ghost = pd.DataFrame(
+        [
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TG",
+                "FIPSCode": "9800100000",
+                "Jurisdiction_Name": "CORE",
+                "Year": 2024,
+                "regist_tot": 60_000.0,
+                "turnout_tot": 30_000.0,
+                "mail_ret": 6_000.0,
+                "mail_cure_tot": 60.0,
+                "mail_cure_count": 48.0,
+                "mail_cure_rej": 12.0,
+            },
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TG",
+                "FIPSCode": "9800300000",
+                "Jurisdiction_Name": "ND VIOLATOR",
+                "Year": 2024,
+                "regist_tot": 25_000.0,
+                "turnout_tot": 12_500.0,
+                "mail_ret": 2_500.0,
+                "mail_cure_tot": 25.0,
+                "mail_cure_count": 40.0,
+                "mail_cure_rej": 5.0,
+            },
+            {
+                "State_Full": "TEST",
+                "State_Abbr": "TG",
+                "FIPSCode": "9800500000",
+                "Jurisdiction_Name": "REJ ONLY",
+                "Year": 2024,
+                "regist_tot": 15_000.0,
+                "turnout_tot": 7_500.0,
+                "mail_ret": 1_500.0,
+                "mail_cure_tot": 15.0,
+                "mail_cure_count": -99.0,
+                "mail_cure_rej": 3.0,
+            },
+        ]
+    )
+    raw_ghost["eavs_row_id"] = assign_eavs_row_id(raw_ghost)
+    cln_g, _, _, sent_g = clean_sentinels_and_summarize(raw_ghost)
+    res_g = compute_mail_curing_metrics(cln_g, sentinels=sent_g, years=(2024,)).iloc[0]
+    assert pd.isna(res_g["mail_cure_success_rate"])
+    assert res_g["mail_cure_rejection_rate"] == pytest.approx(20.0 / 100.0)
+    assert int(res_g["mail_cure_rejection_rate_reporting_jurisdictions"]) == 3

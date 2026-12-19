@@ -294,6 +294,7 @@ def _apply_active_sibling_joint_subset(
     exempt_rows: pd.Series | None = None,
     min_coverage_share: float = MIN_COVERAGE_SHARE,
     active_year_masks: Mapping[str, pd.Series] | None = None,
+    exclude_numer_gt_denom: bool = False,
 ) -> dict[str, tuple[pd.Series, pd.Series, pd.Series | None]]:
     """Intersect mutually exclusive partition siblings ONLY across independently publishable items.
 
@@ -349,13 +350,14 @@ def _apply_active_sibling_joint_subset(
             exempt_rows=ex_eff,
             numer_sentinel=s_eff,
             min_coverage_share=min_coverage_share,
-            exclude_numer_gt_denom=False,
+            exclude_numer_gt_denom=exclude_numer_gt_denom,
         )
         active_masks.append(am)
         numers.append(n_eff)
         sents.append(s_eff)
         row_pubs.append((mc.row_meets_coverage_threshold & am).astype("bool"))
-        sats.append(n_eff.notna().astype("bool"))
+        sat_i = n_eff.notna() & ~(exclude_numer_gt_denom & mc.numer_gt_denom_anomaly)
+        sats.append(sat_i.astype("bool"))
 
     n_pub = pd.Series(0, index=sub.index, dtype="int64")
     for pub in row_pubs:
@@ -409,7 +411,7 @@ def _merge_rate_specs(
     """Compute and merge dual-coverage-gated matched state-year rates via shared builder."""
     out = state_df
     for sp in specs:
-        vzd = (sp.vzd & ~(sp.numer > 0)) if sp.vzd is not None else None
+        vzd = (sp.vzd & ~(sp.numer > 0).fillna(False)) if sp.vzd is not None else None
         part = build_matched_state_rate(
             sub,
             group_cols,
@@ -817,6 +819,7 @@ def compute_mail_curing_metrics(
         base_vzd=(cure_tot == 0),
         min_coverage_share=min_coverage_share,
         active_year_masks={"cure_cnt": is_2024_plus, "cure_rej": is_2024_plus},
+        exclude_numer_gt_denom=True,
     )
     cure_cnt_joint, eff_cnt_joint, cure_cnt_vzd = cure_joint["cure_cnt"]
     cure_rej_joint, eff_rej_joint, cure_rej_vzd = cure_joint["cure_rej"]

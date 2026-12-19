@@ -734,3 +734,25 @@ def test_r7_override_year_validation_and_geo_bridge_code_compatibility(tmp_path:
     assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "canonical_geo_id"] == "33015"
     assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "county_fips_2022"] == "33015"
     assert bridge.loc["2022|NH|3301500000|CUSTOM GRANT|1", "geo_resolution"] == "county"
+
+
+def test_r8_pre_recoded_10digit_county_overrides_remain_compatible() -> None:
+    """R8 Finding 3: 10-digit SSCCC00000 pre-recoded county FIPS match county overrides."""
+    ts = pd.DataFrame(
+        {
+            "Year": [2012, 2012, 2006],
+            "State_Abbr": ["SD", "VA", "CT"],
+            "FIPSCode": ["4611300000", "5151500000", "0900100000"],
+            "Jurisdiction_Name": ["SHANNON COUNTY", "BEDFORD CITY", "FAIRFIELD COUNTY"],
+            "regist_tot": [8_000, 4_000, 500_000],
+        }
+    )
+    bridge = build_geo_bridge(ts, out_path=None).set_index("eavs_row_id")
+    assert bridge.loc["2012|SD|4611300000|SHANNON COUNTY|1", "canonical_geo_id"] == "46102"
+    assert bridge.loc["2012|SD|4611300000|SHANNON COUNTY|1", "county_fips_2020"] == "46113"
+    assert bridge.loc["2012|SD|4611300000|SHANNON COUNTY|1", "county_fips_2022"] == "46102"
+    assert bridge.loc["2012|VA|5151500000|BEDFORD CITY|1", "canonical_geo_id"] == "51515"
+    assert bridge.loc["2012|VA|5151500000|BEDFORD CITY|1", "county_fips_2020"] == "51515"
+    assert bridge.loc["2012|VA|5151500000|BEDFORD CITY|1", "county_fips_2022"] == "51019"
+    assert bridge.loc["2006|CT|0900100000|FAIRFIELD COUNTY|1", "county_fips_2020"] == "09001"
+    assert pd.isna(bridge.loc["2006|CT|0900100000|FAIRFIELD COUNTY|1", "county_fips_2022"])

@@ -138,9 +138,6 @@ _SENTINEL_KEY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("FIPSCode", pa.string()),
     ("Jurisdiction_Name", pa.string()),
 )
-_TEXT_TO_SENTINEL_UPPER: dict[str, int] = {
-    k.strip().upper(): v for k, v in TEXT_TO_SENTINEL_CODE.items()
-}
 _KNOWN_SENTINEL_FLOATS: tuple[float, ...] = tuple(float(v) for v in KNOWN_NEGATIVE_SENTINELS)
 _MISS_SCHEMA: pa.Schema = pa.schema(
     [
@@ -174,8 +171,16 @@ def _coerce_numeric_with_text_sentinels(series: pd.Series) -> pd.Series:
     """Convert numeric or mixed numeric/text-sentinel series to float64 with EAC codes intact."""
     if pd.api.types.is_numeric_dtype(series.dtype):
         return pd.to_numeric(series, errors="coerce")
-    upper = series.astype("string").str.strip().str.upper()
-    mapped = upper.replace({k: str(v) for k, v in _TEXT_TO_SENTINEL_UPPER.items()})
+    s = to_arrow_string(series)
+    non_null = s.dropna()
+    if non_null.empty:
+        return pd.to_numeric(series, errors="coerce")
+    replacements: dict[str, str] = {}
+    for val in non_null.unique().tolist():
+        parsed_code = _parse_string_sentinel_code(str(val))
+        if parsed_code is not None:
+            replacements[val] = str(parsed_code)
+    mapped = s.replace(replacements) if replacements else s
     return pd.to_numeric(mapped, errors="coerce")
 
 
@@ -192,15 +197,35 @@ def _sentinel_token_to_code(token: str) -> int:
     raise ValueError(f"Unrecognized EAC sentinel token: {token!r}")
 
 
+_FLOAT_SENTINEL_CODES: dict[float, int] = {
+    -999999.0: -99,
+    -99999.0: -99,
+    -99.0: -99,
+    -888888.0: -88,
+    -88888.0: -88,
+    -88.0: -88,
+    -777777.0: -77,
+    -77.0: -77,
+    -66.0: -66,
+}
+
+
 def _parse_string_sentinel_code(text: str) -> int | None:
     """Map a pure EAC string-sentinel cell (single or compound) to `-66/-77/-88/-99` or None.
 
     Uses deterministic token precedence `-99 > -88 > -77 > -66` across all tokens matched inside
-    any string satisfying `PURE_STRING_SENTINEL_RE`.
+    any string satisfying `PURE_STRING_SENTINEL_RE`, and handles float-formatted sentinel strings
+    (e.g., `"-99.0"`) arising from mixed `object` columns.
     """
     stripped = text.strip()
-    if not stripped or not PURE_STRING_SENTINEL_RE.match(stripped):
+    if not stripped:
         return None
+    if not PURE_STRING_SENTINEL_RE.match(stripped):
+        try:
+            fval = float(stripped)
+        except ValueError:
+            return None
+        return _FLOAT_SENTINEL_CODES.get(fval)
     codes = [_sentinel_token_to_code(tok) for tok in _SENTINEL_TOKEN_RE.findall(stripped)]
     if not codes:
         return None
@@ -286,53 +311,26 @@ def filter_sentinel_ledger_by_years(
 def extract_sentinel_ledger(
     df: pd.DataFrame,
     columns: Sequence[str] | None = None,
+    *,
+    numeric_hint_cols: Sequence[str] | None = None,
 ) -> pd.DataFrame:
     """Extract lossless wide `int8[pyarrow]` sentinel matrix aligned 1:1 with `df`.
 
-    When `columns` is None (default), scans EVERY non-ID non-boolean column in `df` and emits
-    an `int8[pyarrow]` column for every column carrying at least one EAC sentinel code
-    (`-66/-77/-88/-99`, normalizing `-99999 -> -99`, `<NA>` for non-sentinel values).
+    Delegates directly to `clean_sentinels_and_summarize` so standalone callers and tests share
+    the exact same numeric and string sentinel-extraction rules as production `clean_timeseries`.
     """
-    target_cols = (
-        [
-            c
-            for c in df.columns
-            if c not in ID_COLUMNS and not pd.api.types.is_bool_dtype(df[c].dtype)
-        ]
-        if columns is None
-        else [c for c in columns if c in df.columns and c not in ID_COLUMNS]
+    if columns is not None:
+        keep = [c for c in df.columns if c in ID_COLUMNS]
+        for c in columns:
+            if c in df.columns and c not in ID_COLUMNS and c not in keep:
+                keep.append(c)
+        work_df = df.loc[:, keep]
+    else:
+        work_df = df
+    _, _, _, wide = clean_sentinels_and_summarize(
+        work_df, summary_cols=(), numeric_hint_cols=numeric_hint_cols
     )
-    sentinel_cols: dict[str, pa.Array] = {}
-    for col in target_cols:
-        if pd.api.types.is_numeric_dtype(df[col].dtype):
-            arr = pd.to_numeric(df[col], errors="coerce").to_numpy(
-                dtype=np.float64, na_value=np.nan
-            )
-            is_na = np.isnan(arr)
-            is_neg = (~is_na) & (arr < 0)
-            if not is_neg.any():
-                continue
-            is_66 = is_neg & (arr == -66)
-            is_77 = is_neg & (arr == -77)
-            is_88 = is_neg & (arr == -88)
-            is_99 = is_neg & ((arr == -99) | (arr == -99999))
-            is_sent = is_66 | is_77 | is_88 | is_99
-            if not is_sent.any():
-                continue
-            codes = np.zeros(len(arr), dtype=np.int8)
-            codes[is_66] = -66
-            codes[is_77] = -77
-            codes[is_88] = -88
-            codes[is_99] = -99
-            sentinel_cols[col] = pa.array(codes, mask=~is_sent, type=pa.int8())
-        else:
-            s, code_map = _extract_string_sentinel_codes(df[col])
-            if code_map:
-                sentinel_cols[col] = pa.array(
-                    [code_map.get(v) for v in s.tolist()],
-                    type=pa.int8(),
-                )
-    return _build_wide_sentinel_frame(df, sentinel_cols)
+    return wide
 
 
 def load_sentinel_ledger(

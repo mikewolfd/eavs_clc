@@ -54,7 +54,7 @@ from companions.common import (
 )
 from companions.odcs import DatasetSpec, RelationshipSpec
 from companions.state_admin._helpers import build_state_admin_spec
-from eavs.download import DEFAULT_USER_AGENT, build_http_client
+from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport, build_http_client
 from eavs.io import apply_arrow_schema, apply_default_file_mode, file_sha256
 
 CONNECTOR_NAME: str = "cvr_stream_nyc"
@@ -877,30 +877,20 @@ def stream_nyc_cvr(
 ) -> dict[str, Any]:
     """Stream NYC headerless 22-col EDLevel CSVs and/or 5-`.xlsx` RCV CVR ZIP into Tier C Parquet.
 
-    In ``offline=True`` mode (without local input paths), verifies and reuses existing
-    receipt-backed Parquet artifacts via :func:`companions.common.verify_parquet_receipt` with
-    zero HTTP requests.
+    In ``offline=True`` mode, each sub-stream (``edlevel`` and ``rcv``) is guarded independently:
+    any sub-stream supplied via local files is parsed locally, while any sub-stream without local
+    inputs verifies and reuses its existing receipt-backed Parquet via
+    :func:`companions.common.verify_parquet_receipt` (failing closed with ``FileNotFoundError`` if
+    missing) with zero HTTP requests.
     """
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
     edlevel_pq = paths.external_dir / NYC_EDLEVEL_PARQUET_NAME
     rcv_pq = paths.external_dir / NYC_RCV_PARQUET_NAME
+    eff_transport = blocked_network_transport() if offline else transport
 
     has_local = bool(local_edlevel_csvs or local_rcv_zip)
-    if offline and not has_local:
-        out: dict[str, Any] = {}
-        if edlevel_years or edlevel_urls:
-            verify_parquet_receipt(edlevel_pq)
-            out["edlevel_df"] = pd.read_parquet(edlevel_pq)
-            out["edlevel_path"] = edlevel_pq
-            out["edlevel_receipt"] = receipt_path_for(edlevel_pq)
-        if include_rcv_cvr:
-            verify_parquet_receipt(rcv_pq)
-            out["rcv_df"] = pd.read_parquet(rcv_pq)
-            out["rcv_path"] = rcv_pq
-            out["rcv_receipt"] = receipt_path_for(rcv_pq)
-        return out
-
-    assert_disk_headroom(paths.raw_dir, min_free_gib=min_free_gib)
+    if not offline or has_local:
+        assert_disk_headroom(paths.raw_dir, min_free_gib=min_free_gib)
 
     result: dict[str, Any] = {}
     ad_ed_borough_map: dict[tuple[str, str], tuple[str, str]] = {}
@@ -929,58 +919,73 @@ def stream_nyc_cvr(
             ed_rows_scanned += n_rows
             ed_files_read += 1
     elif edlevel_urls or edlevel_years:
-        with build_http_client(transport=transport) as client:
-            client.headers["User-Agent"] = DEFAULT_USER_AGENT
-            target_urls: list[str] = list(edlevel_urls or [])
-            if not target_urls:
-                for yr in sorted({int(y) for y in edlevel_years}):
-                    if yr not in NYC_SUMMARY_URLS:
-                        raise ValueError(
-                            f"No NYC summary URL configured for year {yr}; "
-                            f"supported={sorted(NYC_SUMMARY_URLS)}."
-                        )
-                    idx_url = NYC_SUMMARY_URLS[yr]
-                    resp = client.get(idx_url, timeout=min(timeout, 60.0))
-                    resp.raise_for_status()
-                    discovered = discover_nyc_edlevel_urls(
-                        resp.text,
-                        base_url=NYC_BASE_URL,
-                        election_filter="General",
-                        citywide_only=citywide_only,
+        if offline:
+            verify_parquet_receipt(edlevel_pq)
+            cached_ed_df = pd.read_parquet(edlevel_pq)
+            if {"ad", "ed", "borough", "county_fips_2022"}.issubset(cached_ed_df.columns):
+                for row in cached_ed_df.loc[
+                    :, ["ad", "ed", "borough", "county_fips_2022"]
+                ].itertuples(index=False):
+                    ad_ed_borough_map[(str(row.ad), str(row.ed))] = (
+                        str(row.borough),
+                        str(row.county_fips_2022),
                     )
-                    if not discovered:
-                        raise ValueError(
-                            f"Discovered zero NYC General EDLevel CSV links at {idx_url}."
+            result["edlevel_df"] = cached_ed_df
+            result["edlevel_path"] = edlevel_pq
+            result["edlevel_receipt"] = receipt_path_for(edlevel_pq)
+        else:
+            with build_http_client(transport=eff_transport) as client:
+                client.headers["User-Agent"] = DEFAULT_USER_AGENT
+                target_urls: list[str] = list(edlevel_urls or [])
+                if not target_urls:
+                    for yr in sorted({int(y) for y in edlevel_years}):
+                        if yr not in NYC_SUMMARY_URLS:
+                            raise ValueError(
+                                f"No NYC summary URL configured for year {yr}; "
+                                f"supported={sorted(NYC_SUMMARY_URLS)}."
+                            )
+                        idx_url = NYC_SUMMARY_URLS[yr]
+                        resp = client.get(idx_url, timeout=min(timeout, 60.0))
+                        resp.raise_for_status()
+                        discovered = discover_nyc_edlevel_urls(
+                            resp.text,
+                            base_url=NYC_BASE_URL,
+                            election_filter="General",
+                            citywide_only=citywide_only,
                         )
-                    target_urls.extend(discovered)
+                        if not discovered:
+                            raise ValueError(
+                                f"Discovered zero NYC General EDLevel CSV links at {idx_url}."
+                            )
+                        target_urls.extend(discovered)
 
-            for idx, url in enumerate(target_urls):
-                ed_sources.append(url)
-                dest = paths.raw_dir / f"nyc_edlevel_{idx:04d}.csv"
-                try:
-                    downloaded, raw_sha = _stream_download_file(
-                        url, dest, expected_kind="csv", client=client, timeout=timeout
-                    )
-                    ed_raw_sha[Path(parse.unquote(parse.urlsplit(url).path)).name] = raw_sha
-                    with downloaded.open(
-                        "r", encoding="utf-8-sig", errors="replace", newline=""
-                    ) as fh:
-                        _, n_rows = parse_nyc_edlevel_csv_stream(
-                            fh,
-                            accumulators=ed_acc,
-                            completed_keys=ed_completed_keys,
-                            ad_ed_borough_map=ad_ed_borough_map,
+                for idx, url in enumerate(target_urls):
+                    ed_sources.append(url)
+                    dest = paths.raw_dir / f"nyc_edlevel_{idx:04d}.csv"
+                    try:
+                        downloaded, raw_sha = _stream_download_file(
+                            url, dest, expected_kind="csv", client=client, timeout=timeout
                         )
-                    ed_rows_scanned += n_rows
-                    ed_files_read += 1
-                    if shred_raw and len(target_urls) > 1:
-                        downloaded.unlink(missing_ok=True)
-                    elif shred_raw:
-                        managed_to_shred.append(downloaded)
-                except BaseException:
-                    if shred_raw:
-                        dest.unlink(missing_ok=True)
-                    raise
+                        ed_raw_sha[Path(parse.unquote(parse.urlsplit(url).path)).name] = raw_sha
+                        with downloaded.open(
+                            "r", encoding="utf-8-sig", errors="replace", newline=""
+                        ) as fh:
+                            _, n_rows = parse_nyc_edlevel_csv_stream(
+                                fh,
+                                accumulators=ed_acc,
+                                completed_keys=ed_completed_keys,
+                                ad_ed_borough_map=ad_ed_borough_map,
+                            )
+                        ed_rows_scanned += n_rows
+                        ed_files_read += 1
+                        if shred_raw and len(target_urls) > 1:
+                            downloaded.unlink(missing_ok=True)
+                        elif shred_raw:
+                            managed_to_shred.append(downloaded)
+                    except BaseException:
+                        if shred_raw:
+                            dest.unlink(missing_ok=True)
+                        raise
 
     if ed_files_read > 0:
         ed_df = edlevel_accumulators_to_df(ed_acc)
@@ -1009,55 +1014,65 @@ def stream_nyc_cvr(
 
     # --- 2. Primary 5-.xlsx RCV CVR ZIP stream (calamine) ---
     if include_rcv_cvr:
-        rcv_raw_sha: dict[str, str] = {}
-        rcv_sources: list[str] = []
-        rcv_zip_to_shred: Path | None = None
-
-        if local_rcv_zip is not None:
-            zp = Path(local_rcv_zip)
-            rcv_raw_sha[zp.name] = file_sha256(zp)
-            rcv_sources.append(f"local://{zp.name}")
-            rcv_df, rcv_stats = parse_nyc_rcv_cvr_zip(
-                zp, year=rcv_year, ad_ed_borough_map=ad_ed_borough_map
-            )
+        if local_rcv_zip is None and offline:
+            verify_parquet_receipt(rcv_pq)
+            result["rcv_df"] = pd.read_parquet(rcv_pq)
+            result["rcv_path"] = rcv_pq
+            result["rcv_receipt"] = receipt_path_for(rcv_pq)
         else:
-            if not rcv_cvr_url:
-                raise ValueError("rcv_cvr_url is required when include_rcv_cvr=True.")
-            rcv_sources.append(rcv_cvr_url)
-            zip_dest = paths.raw_dir / f"nyc_{rcv_year}_rcv_cvr.zip"
-            with build_http_client(transport=transport) as client:
-                client.headers["User-Agent"] = DEFAULT_USER_AGENT
-                try:
-                    downloaded, raw_sha = _stream_download_file(
-                        rcv_cvr_url, zip_dest, expected_kind="zip", client=client, timeout=timeout
-                    )
-                    rcv_raw_sha[zip_dest.name] = raw_sha
-                    rcv_df, rcv_stats = parse_nyc_rcv_cvr_zip(
-                        downloaded, year=rcv_year, ad_ed_borough_map=ad_ed_borough_map
-                    )
-                    if shred_raw:
-                        rcv_zip_to_shred = downloaded
-                except BaseException:
-                    if shred_raw:
-                        zip_dest.unlink(missing_ok=True)
-                    raise
+            rcv_raw_sha: dict[str, str] = {}
+            rcv_sources: list[str] = []
+            rcv_zip_to_shred: Path | None = None
 
-        r_target, r_rec = write_parquet_with_receipt(
-            rcv_df,
-            rcv_pq,
-            source_urls=rcv_sources,
-            entity_grain=ENTITY_GRAIN,
-            tier=CONNECTOR_TIER,
-            raw_sha256=rcv_raw_sha,
-            extra_meta={"rcv_year": int(rcv_year), "shred_raw": bool(shred_raw), **rcv_stats},
-        )
-        verify_parquet_receipt(r_target)
-        if rcv_zip_to_shred is not None:
-            rcv_zip_to_shred.unlink(missing_ok=True)
-        logger.success(f"Saved {len(rcv_df):,} NYC RCV CVR exhaustion rows to {r_target}.")
-        result["rcv_df"] = rcv_df
-        result["rcv_path"] = r_target
-        result["rcv_receipt"] = r_rec
+            if local_rcv_zip is not None:
+                zp = Path(local_rcv_zip)
+                rcv_raw_sha[zp.name] = file_sha256(zp)
+                rcv_sources.append(f"local://{zp.name}")
+                rcv_df, rcv_stats = parse_nyc_rcv_cvr_zip(
+                    zp, year=rcv_year, ad_ed_borough_map=ad_ed_borough_map
+                )
+            else:
+                if not rcv_cvr_url:
+                    raise ValueError("rcv_cvr_url is required when include_rcv_cvr=True.")
+                rcv_sources.append(rcv_cvr_url)
+                zip_dest = paths.raw_dir / f"nyc_{rcv_year}_rcv_cvr.zip"
+                with build_http_client(transport=eff_transport) as client:
+                    client.headers["User-Agent"] = DEFAULT_USER_AGENT
+                    try:
+                        downloaded, raw_sha = _stream_download_file(
+                            rcv_cvr_url,
+                            zip_dest,
+                            expected_kind="zip",
+                            client=client,
+                            timeout=timeout,
+                        )
+                        rcv_raw_sha[zip_dest.name] = raw_sha
+                        rcv_df, rcv_stats = parse_nyc_rcv_cvr_zip(
+                            downloaded, year=rcv_year, ad_ed_borough_map=ad_ed_borough_map
+                        )
+                        if shred_raw:
+                            rcv_zip_to_shred = downloaded
+                    except BaseException:
+                        if shred_raw:
+                            zip_dest.unlink(missing_ok=True)
+                        raise
+
+            r_target, r_rec = write_parquet_with_receipt(
+                rcv_df,
+                rcv_pq,
+                source_urls=rcv_sources,
+                entity_grain=ENTITY_GRAIN,
+                tier=CONNECTOR_TIER,
+                raw_sha256=rcv_raw_sha,
+                extra_meta={"rcv_year": int(rcv_year), "shred_raw": bool(shred_raw), **rcv_stats},
+            )
+            verify_parquet_receipt(r_target)
+            if rcv_zip_to_shred is not None:
+                rcv_zip_to_shred.unlink(missing_ok=True)
+            logger.success(f"Saved {len(rcv_df):,} NYC RCV CVR exhaustion rows to {r_target}.")
+            result["rcv_df"] = rcv_df
+            result["rcv_path"] = r_target
+            result["rcv_receipt"] = r_rec
 
     return result
 

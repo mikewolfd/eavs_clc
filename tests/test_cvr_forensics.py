@@ -954,6 +954,89 @@ def test_stream_nyc_edlevel_5boroughs_and_calamine_rcv_zip(tmp_path: Path) -> No
     assert len(off["rcv_df"]) == 4
 
 
+def test_stream_nyc_partial_local_offline_never_leaks_http(tmp_path: Path) -> None:
+    """Partial-local offline=True must guard EDLevel and RCV sub-streams independently."""
+    local_ed = tmp_path / "staged" / "edlevel.csv"
+    local_rcv = tmp_path / "staged" / "rcv.zip"
+    local_ed.parent.mkdir(parents=True, exist_ok=True)
+    local_ed.write_bytes(_build_synthetic_nyc_edlevel_csv())
+    local_rcv.write_bytes(_build_synthetic_nyc_rcv_zip())
+
+    def _no_http(req: httpx.Request) -> httpx.Response:
+        raise AssertionError(f"Offline mode must never issue HTTP request: {req.url}")
+
+    boom_transport = httpx.MockTransport(_no_http)
+
+    # 1. Missing sibling receipt fails closed with FileNotFoundError (zero HTTP!)
+    fresh_ed_only = tmp_path / "fresh_ed_only"
+    with pytest.raises(FileNotFoundError, match="Missing receipt-backed Parquet"):
+        stream_nyc.stream_nyc_cvr(
+            edlevel_years=(2026,),
+            local_edlevel_csvs=[local_ed],
+            include_rcv_cvr=True,
+            local_rcv_zip=None,
+            data_dir=fresh_ed_only,
+            offline=True,
+            min_free_gib=0.01,
+            transport=boom_transport,
+        )
+
+    fresh_rcv_only = tmp_path / "fresh_rcv_only"
+    with pytest.raises(FileNotFoundError, match="Missing receipt-backed Parquet"):
+        stream_nyc.stream_nyc_cvr(
+            edlevel_years=(2026,),
+            local_edlevel_csvs=None,
+            include_rcv_cvr=True,
+            local_rcv_zip=local_rcv,
+            data_dir=fresh_rcv_only,
+            offline=True,
+            min_free_gib=0.01,
+            transport=boom_transport,
+        )
+
+    # 2. Seed both Parquets locally (zero HTTP), then test BOTH partial-local offline reuses
+    seeded = tmp_path / "seeded"
+    stream_nyc.stream_nyc_cvr(
+        edlevel_years=(2026,),
+        local_edlevel_csvs=[local_ed],
+        include_rcv_cvr=True,
+        local_rcv_zip=local_rcv,
+        data_dir=seeded,
+        offline=True,
+        min_free_gib=0.01,
+        transport=boom_transport,
+    )
+
+    # Case A: local_edlevel_csvs only + offline=True -> reuses cached rcv_pq, zero HTTP!
+    res_a = stream_nyc.stream_nyc_cvr(
+        edlevel_years=(2026,),
+        local_edlevel_csvs=[local_ed],
+        include_rcv_cvr=True,
+        local_rcv_zip=None,
+        data_dir=seeded,
+        offline=True,
+        min_free_gib=0.01,
+        transport=boom_transport,
+    )
+    assert len(res_a["edlevel_df"]) == 5
+    assert len(res_a["rcv_df"]) == 4
+
+    # Case B: local_rcv_zip only + offline=True -> reuses cached edlevel_pq, zero HTTP!
+    res_b = stream_nyc.stream_nyc_cvr(
+        edlevel_years=(2026,),
+        local_edlevel_csvs=None,
+        include_rcv_cvr=True,
+        local_rcv_zip=local_rcv,
+        data_dir=seeded,
+        offline=True,
+        min_free_gib=0.01,
+        transport=boom_transport,
+    )
+    assert len(res_b["edlevel_df"]) == 5
+    assert len(res_b["rcv_df"]) == 4
+    assert (res_b["rcv_df"]["county_fips_2022"] == "36061").all()
+
+
 # ---------------------------------------------------------------------------
 # 5. Kuriwaki 2020 Standardized CVRs (Dataverse guards + streaming + shred)
 # ---------------------------------------------------------------------------

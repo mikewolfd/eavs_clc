@@ -427,20 +427,7 @@ def parse_clark_nv_cvr_zip(
 
                                 # Count marks fast (99.99% of cells are literal '0' or '1')
                                 marks = vals.count("1")
-                                if marks == 0 and any(v not in {"", "0", "1"} for v in vals):
-                                    for v in vals:
-                                        if v in {"", "0", "1"}:
-                                            continue
-                                        uv = unquote_excel_formula(v)
-                                        if uv == "1":
-                                            marks += 1
-                                        elif uv and uv != "0":
-                                            try:
-                                                if int(uv) > 0:
-                                                    marks += 1
-                                            except ValueError:
-                                                pass
-                                elif any(v not in {"", "0", "1"} for v in vals):
+                                if any(v not in {"", "0", "1"} for v in vals):
                                     for v in vals:
                                         if v in {"", "0", "1"}:
                                             continue

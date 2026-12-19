@@ -237,35 +237,17 @@ def _strip_pd43_pii(obj: Mapping[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in obj.items() if str(k).strip().lower() not in _PD43_STRIP_KEYS}
 
 
-def _scrub_pd43_search_pii(payload: Mapping[str, Any]) -> dict[str, Any]:
-    """Strip candidate residential addresses and DOBs in memory before caching raw JSON."""
-    cleaned: dict[str, Any] = dict(payload)
-    raw_items = payload.get("output")
-    if not isinstance(raw_items, Sequence) or isinstance(raw_items, (str, bytes)):
-        return cleaned
-    safe_items: list[Any] = []
-    for item in raw_items:
-        if not isinstance(item, Mapping):
-            safe_items.append(item)
-            continue
-        item_copy = dict(item)
-        for key in ("CandidateToElection", "Candidates"):
-            c_list = item_copy.get(key)
-            if isinstance(c_list, Sequence) and not isinstance(c_list, (str, bytes)):
-                safe_list: list[Any] = []
-                for entry in c_list:
-                    if not isinstance(entry, Mapping):
-                        safe_list.append(entry)
-                        continue
-                    safe_entry = _strip_pd43_pii(entry)
-                    raw_cand = safe_entry.get("Candidate")
-                    if isinstance(raw_cand, Mapping):
-                        safe_entry["Candidate"] = _strip_pd43_pii(raw_cand)
-                    safe_list.append(safe_entry)
-                item_copy[key] = safe_list
-        safe_items.append(item_copy)
-    cleaned["output"] = safe_items
-    return cleaned
+def _scrub_pd43_search_pii(obj: Any) -> Any:
+    """Recursively strip candidate addresses/DOBs in memory before caching raw JSON."""
+    if isinstance(obj, Mapping):
+        return {
+            k: _scrub_pd43_search_pii(v)
+            for k, v in obj.items()
+            if str(k).strip().lower() not in _PD43_STRIP_KEYS
+        }
+    if isinstance(obj, list):
+        return [_scrub_pd43_search_pii(item) for item in obj]
+    return obj
 
 
 def parse_ma_pd43_search_json(payload: Mapping[str, Any]) -> pd.DataFrame:
@@ -288,7 +270,9 @@ def parse_ma_pd43_search_json(payload: Mapping[str, Any]) -> pd.DataFrame:
         total_v = _parse_int(elec.get("n_total_votes"))
         blank_v = _parse_int(elec.get("n_blank_votes"))
 
-        c_links = item.get("CandidateToElection") or item.get("Candidates") or []
+        c_links = (
+            item.get("CandidateToElection") or item.get("Candidates") or item.get("Candidate") or []
+        )
         if not c_links:
             records.append(
                 {

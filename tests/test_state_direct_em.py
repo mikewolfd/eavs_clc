@@ -432,6 +432,15 @@ def test_ma_pd43_strips_address1_address2_and_sec_tier_c_isolation(tmp_path: Pat
                 },
                 "Office": {"name": "U.S. Senate"},
                 "District": {"display_name": "Statewide"},
+                "Candidate": [
+                    {
+                        "id": "501",
+                        "display_name": "Edward J. Markey",
+                        "address1": "7 Townsend St",
+                        "address2": "Apt 2",
+                        "date_of_birth": "1946-07-11",
+                    }
+                ],
                 "CandidateToElection": [
                     {
                         "id": "10",

@@ -314,13 +314,17 @@ def parse_or_socrata_vr(
         return apply_arrow_schema(pd.DataFrame(), OR_SOCRATA_VR_COUNTY_SCHEMA)
 
     grouped: dict[tuple[int, str, str, str, str], list[int]] = {}
+    skipped_null_dates = 0
     for row in raw_rows:
         raw_county = clean_opt_str_scalar(row.get("county"))
         if raw_county is None:
             continue
+        raw_dt = row.get("date") if row.get("date") is not None else row.get("sysdate")
+        if raw_dt is None or pd.isna(raw_dt) or not str(raw_dt).strip():
+            skipped_null_dates += 1
+            continue
         fips = map_or_county_to_fips(raw_county)
         cname = normalize_county_name(raw_county, state_abbr="OR")
-        raw_dt = row.get("date") if row.get("date") is not None else row.get("sysdate")
         yr, snap_date = _parse_iso_date(raw_dt)
         party = clean_opt_str_scalar(row.get("party")) or "UNKNOWN"
         raw_cnt = (
@@ -337,6 +341,12 @@ def parse_or_socrata_vr(
         else:
             acc[0] += cnt
             acc[1] += 1
+
+    if skipped_null_dates:
+        logger.warning(
+            f"OR Socrata {source_dataset}: skipped {skipped_null_dates} upstream row(s) with "
+            f"null date/sysdate."
+        )
 
     records = [
         {

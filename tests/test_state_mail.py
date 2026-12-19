@@ -189,7 +189,7 @@ def test_ca_build_mock_transport_votecal_nvra_ror_sov_enr_ceda_and_offline(tmp_p
                     "Totals",
                 ],
                 ["Alameda", 5, 1, 0, 2, 0, 8],
-                ["Alpine", "no report", 0, 0, 0, 0, 0],
+                ["Alpine", "no report", "inc. report", 0, 0, 0, 0],
                 ["Totals", 5, 1, 0, 2, 0, 8],
                 ["*Footnote after totals should be dropped"],
             ],
@@ -657,6 +657,12 @@ def test_or_36_counties_2004_typo_date_fix_socrata_pagination_and_multnomah(tmp_
                 "sum_partycount": "5000",
                 "date": "2026-11-01T00:00:00.000",
             },
+            {
+                "county": "BAKER",
+                "party": "Constitution",
+                "sum_partycount": "26",
+                "date": None,
+            },
         ],
     ]
     # CRITICAL P1 YEAR TYPO FIXTURE: "May 21, 2004 Primary Election" on 2024-05 dates!
@@ -1047,6 +1053,7 @@ def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path
         "Public,DOE,JANE,A,,123 MAIN ST,Salt Lake\r\n"
         "Public,SMITH,JOHN,,,456 OAK AVE,Salt Lake\r\n"
         "Withheld,REDACTED,REDACTED,,,REDACTED,Beaver\r\n"
+        "Public,STATE,OFFICE,,,CAPITOL,State Elections\r\n"
     )
     nvra_sent_csv = (
         "lastname,firstname,middlename,suffix,county,address,city,state,zip,sent_date\r\n"
@@ -1080,7 +1087,7 @@ def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path
         transport=httpx.MockTransport(handler),
     )
 
-    assert len(hook_calls) == 4
+    assert len(hook_calls) == 5
     assert len(res.shredded_raw_files) == 2
 
     # CRITICAL PII SHREDDING CHECK: ZERO transient PII CSVs remain on disk!

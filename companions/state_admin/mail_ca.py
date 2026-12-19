@@ -525,6 +525,8 @@ def _parse_int_cell(val: object) -> tuple[int | None, bool]:
         tok in low
         for tok in (
             "no report",
+            "inc. report",
+            "incomplete",
             "unavailable",
             "not available",
             "not provided",

@@ -571,8 +571,13 @@ def stream_aggregate_ut_nvra_csv(
                     continue
                 if raw_co.lower().startswith(("total", "statewide")):
                     continue
-                fips = map_ut_county_to_fips(raw_co)
-                cname = normalize_county_name(raw_co, state_abbr="UT")
+                norm_co = normalize_county_name(raw_co, state_abbr="UT")
+                if norm_co in {"STATE ELECTIONS", "STATE", "STATE OF UTAH", "LT GOVERNOR"}:
+                    fips = "49000"
+                    cname = "STATE ELECTIONS"
+                else:
+                    fips = map_ut_county_to_fips(raw_co)
+                    cname = norm_co
 
                 yr, mon = file_yr, file_mon
                 if date_col is not None:

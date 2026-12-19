@@ -12,9 +12,10 @@ Methodological and privacy guardrails:
 - Strict positive column allowlist projection (`project_allowlist_columns`) before every write so
   upstream staff/GIS audit fields (`Editor`, `Creator`, `last_edited_user`, `pocname`, `pocphone`,
   `pocemail`) can never enter normalized Parquet tables.
-- Preserves continuous live wait-time telemetry (`polling_wait_times_telemetry`) strictly separate
-  from SPAE 5-bin ordinal survey responses (never conflating survey midpoints with continuous
-  minutes).
+- Explicitly tags `wait_measurement_type` (`continuous` vs `coded_interval_right_censored`) so
+  right-censored coded interval feeds (such as LA County's 6-bin domain censored at `61 = >1 hour`)
+  are never blindly pooled with exact continuous minutes, and keeps live telemetry strictly
+  separate from SPAE 5-bin ordinal survey responses.
 - Zero network calls and zero non-allowlisted runtime imports (pure stdlib + 8 pinned deps).
 """
 
@@ -54,6 +55,13 @@ CONNECTOR_SUBDIR: str = "shocks_polls/wait_times"
 WAIT_TIMES_TELEMETRY_PARQUET_NAME: str = "polling_wait_times_telemetry.parquet"
 COUNTY_POLLING_SHOCK_FEATURES_PARQUET_NAME: str = "county_polling_shock_features.parquet"
 
+VALID_WAIT_MEASUREMENT_TYPES: frozenset[str] = frozenset(
+    {"continuous", "coded_interval_right_censored"}
+)
+VALID_CONSOLIDATION_SHOCK_SOURCES: frozenset[str] = frozenset(
+    {"eavs_2020_2024", "publici_2012_2020", "both", "no_spike"}
+)
+
 WAIT_TIMES_TELEMETRY_ALLOWLIST: tuple[str, ...] = (
     "site_id",
     "facility_name",
@@ -63,6 +71,7 @@ WAIT_TIMES_TELEMETRY_ALLOWLIST: tuple[str, ...] = (
     "lon",
     "wait_minutes",
     "wait_category",
+    "wait_measurement_type",
     "people_in_line",
     "site_status",
     "source_edit_utc",
@@ -79,6 +88,7 @@ POLLING_WAIT_TIMES_TELEMETRY_SCHEMA: pa.Schema = pa.schema(
         ("lon", pa.float64()),
         ("wait_minutes", pa.float64()),
         ("wait_category", pa.string()),
+        ("wait_measurement_type", pa.string()),
         ("people_in_line", pa.int64()),
         ("site_status", pa.string()),
         ("source_edit_utc", pa.string()),
@@ -136,9 +146,6 @@ COUNTY_POLLING_SHOCK_FEATURES_SCHEMA: pa.Schema = pa.schema(
         ("noaa_ed_freeze_flag", pa.bool_()),
         ("noaa_ev_rainy_day_share", pa.float64()),
         ("ces_vv_turnout_rate", pa.float64()),
-        ("ces_mode_ed_share", pa.float64()),
-        ("ces_mode_early_share", pa.float64()),
-        ("ces_mode_mail_share", pa.float64()),
         ("ces_educ_ba_plus_share", pa.float64()),
         ("ces_effective_n", pa.float64()),
         ("ces_geo_bridged_ct_flag", pa.bool_()),
@@ -181,13 +188,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         },
         caveats=(
             "Contains observed live polling-place wait telemetry projected through a strict "
-            "12-column edge allowlist that drops Editor, Creator, last_edited_user, pocname, "
+            "13-column edge allowlist that drops Editor, Creator, last_edited_user, pocname, "
             "pocphone, and pocemail.",
-            "Off-cycle snapshots may carry null wait_minutes on counties that clear wait values "
-            "between elections; active Early Voting and Election Day polling uses immutable "
-            "5-minute R2 ticks.",
-            "Keep continuous telemetry wait_minutes strictly separate from SPAE 5-bin ordinal "
-            "wait categories.",
+            "wait_measurement_type distinguishes exact continuous minutes ('continuous') from "
+            "right-censored coded interval feeds ('coded_interval_right_censored', e.g., LA "
+            "County 6-bin coded domain censored at 61 = '>1 hour'); never pool coded intervals "
+            "into continuous-minute summary statistics.",
+            "Keep live telemetry strictly separate from SPAE 5-bin ordinal wait categories.",
         ),
         description=(
             "Observed county polling-place wait-time and line-length telemetry captured from "
@@ -217,9 +224,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         caveats=(
-            "consolidation_load_spike_gt100pct encodes >100% assigned-voter or precincts-per-site "
-            "load jumps across EAVS 2020-2024 and PublicI 2012-2020 cycles (Abramson & Thrower "
-            "2025).",
+            "consolidation_load_spike_gt100pct encodes >100% assigned-voter or site-consolidation "
+            "load jumps across EAVS 2020-2024 (after entry-error plausibility filtering) and "
+            "PublicI 2012-2020 cycles (requiring >=80% non-empty precinct_id coverage for "
+            "precincts-per-site ratios; Abramson & Thrower 2025). consolidation_shock_source "
+            "records 'no_spike' for observed non-shock counties and <NA> when unobserved.",
             "distance_jump_gt025mi uses county geometric catchment-radius expansion (from CDC SVI "
             "area_sqmi) combined with PublicI cross-ZIP precinct relocations (Cantoni 2020); "
             "street-network voter distance requires geocoded voter/precinct assignments.",
@@ -252,13 +261,23 @@ def normalize_wait_times_telemetry(df: pd.DataFrame) -> pd.DataFrame:
     out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
     out["state_abbr"] = normalize_state_abbr(out["state_abbr"])
     out["wait_category"] = clean_opt_str(out["wait_category"])
+    out["wait_measurement_type"] = clean_opt_str(out["wait_measurement_type"])
     out["site_status"] = clean_opt_str(out["site_status"])
     out["source_edit_utc"] = clean_opt_str(out["source_edit_utc"])
     out["polled_utc"] = clean_opt_str(out["polled_utc"])
 
-    for col in ("site_id", "county_fips_2022", "state_abbr", "polled_utc"):
+    for col in ("site_id", "county_fips_2022", "state_abbr", "wait_measurement_type", "polled_utc"):
         if out[col].isna().any():
             raise ValueError(f"Wait-time telemetry contains null required key values in {col!r}.")
+
+    bad_mtypes = sorted(
+        set(out["wait_measurement_type"].dropna().tolist()) - VALID_WAIT_MEASUREMENT_TYPES
+    )
+    if bad_mtypes:
+        raise ValueError(
+            f"Unsupported wait_measurement_type value(s): {bad_mtypes!r}; "
+            f"expected subset of {sorted(VALID_WAIT_MEASUREMENT_TYPES)!r}."
+        )
 
     for coord_col, lo, hi in (("lat", -90.0, 90.0), ("lon", -180.0, 180.0)):
         vals = pd.to_numeric(out[coord_col], errors="coerce").astype("float64")
@@ -299,6 +318,15 @@ def normalize_county_polling_shock_features(df: pd.DataFrame) -> pd.DataFrame:
     for col in ("Year", "State_Abbr", "county_fips_2022"):
         if out[col].isna().any():
             raise ValueError(f"County shock features contain null required key values in {col!r}.")
+
+    bad_sources = sorted(
+        set(out["consolidation_shock_source"].dropna().tolist()) - VALID_CONSOLIDATION_SHOCK_SOURCES
+    )
+    if bad_sources:
+        raise ValueError(
+            f"Unsupported consolidation_shock_source value(s): {bad_sources!r}; "
+            f"expected subset of {sorted(VALID_CONSOLIDATION_SHOCK_SOURCES)!r} or <NA>."
+        )
 
     dup_mask = out.duplicated(subset=["Year", "county_fips_2022"], keep=False)
     if dup_mask.any():
@@ -414,10 +442,17 @@ def load_county_polling_shock_features(
 
 
 def summarize_telemetry_by_county(telemetry_df: pd.DataFrame) -> pd.DataFrame:
-    """Aggregate observed live telemetry to county-level operational summary metrics."""
+    """Aggregate live telemetry by `(county_fips_2022, state_abbr, wait_measurement_type)`.
+
+    Continuous minute quantiles (`telemetry_wait_median_minutes`, `p90`, `max`) are computed
+    strictly for ``wait_measurement_type == "continuous"`` rows so right-censored coded interval
+    feeds (such as LA County's 6-bin coded domain censored at ``61 = >1 hour``) are never blindly
+    pooled with continuous minute observations.
+    """
     cols = [
         "county_fips_2022",
         "state_abbr",
+        "wait_measurement_type",
         "observed_site_count",
         "wait_reporting_site_count",
         "people_reporting_site_count",
@@ -432,13 +467,22 @@ def summarize_telemetry_by_county(telemetry_df: pd.DataFrame) -> pd.DataFrame:
 
     df = normalize_wait_times_telemetry(telemetry_df)
     rows: list[dict[str, Any]] = []
-    for (fips, st), grp in df.groupby(["county_fips_2022", "state_abbr"], sort=True):
-        waits = pd.to_numeric(grp["wait_minutes"], errors="coerce").dropna().to_numpy(dtype=float)
+    for (fips, st, mtype), grp in df.groupby(
+        ["county_fips_2022", "state_abbr", "wait_measurement_type"],
+        sort=True,
+    ):
+        is_continuous = str(mtype) == "continuous"
+        waits = (
+            pd.to_numeric(grp["wait_minutes"], errors="coerce").dropna().to_numpy(dtype=float)
+            if is_continuous
+            else np.array([], dtype=float)
+        )
         ppl = pd.to_numeric(grp["people_in_line"], errors="coerce").dropna().to_numpy(dtype=float)
         rows.append(
             {
                 "county_fips_2022": str(fips),
                 "state_abbr": str(st),
+                "wait_measurement_type": str(mtype),
                 "observed_site_count": int(grp["site_id"].nunique()),
                 "wait_reporting_site_count": int(
                     grp.loc[grp["wait_minutes"].notna(), "site_id"].nunique()

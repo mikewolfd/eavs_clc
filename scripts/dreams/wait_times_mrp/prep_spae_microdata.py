@@ -4,12 +4,15 @@ Produces two immutable, receipt-backed Parquet outputs for Dream #5 Wave 2 MRP c
 1. ``county_polling_shock_features.parquet`` (``entity_grain="voter_aggregate"``):
    County-level (2022-vintage ``county_fips_2022``) polling-place operational shocks and covariates:
    - ``consolidation_load_spike_gt100pct`` (Abramson & Thrower 2025: >100% load spike across
-     EAVS 2020-2024 or PublicI 2012-2020 cycles)
+     EAVS 2020-2024 after entry-error plausibility filtering, or PublicI 2012-2020 site-count
+     consolidation and >=80%-coverage precincts-per-site ratios).
    - ``distance_jump_gt025mi`` (Cantoni 2020: >0.25 mi implied catchment-radius expansion from
-     CDC SVI ``area_sqmi`` or PublicI cross-ZIP precinct consolidation moves)
-   - ``density_calibrated_site_load`` (Abbasi et al. 2022: in-person Election Day voter load
-     calibrated by population density and LODES8 commuter inflow)
-   - NOAA 2024 Election Day and Early Voting weather, Verified Voting paperless DRE flags,
+     CDC SVI ``area_sqmi`` or PublicI cross-ZIP precinct consolidation moves).
+   - ``density_calibrated_site_load`` (Abbasi et al. 2022: pairwise-complete in-person Election
+     Day voter load calibrated by population density and LODES8 commuter inflow, propagating NaN
+     when density or commuting inflow is unobserved).
+   - NOAA 2024 Election Day and Early Voting weather (rain flags masked to <NA> when precipitation
+     is missing), Verified Voting paperless DRE flags (preserving all-NA counties as <NA>),
      polling registry counts, and 2024 CES county benchmarks with Connecticut legacy counties
      (09001-09015) bridged cleanly to 2022 Planning Regions (09110-09190) via ``eavs_geo_bridge``.
 2. ``spae_2024_mrp_design_matrix.parquet`` (``entity_grain="voter_aggregate"``):
@@ -67,6 +70,11 @@ SPAE_MRP_PARQUET_NAME: str = "spae_2024_mrp_design_matrix.parquet"
 PREP_SUMMARY_NAME: str = "wait_times_mrp_prep_summary.json"
 TARGET_YEAR: int = 2024
 
+_PUBLICI_MIN_PRECINCT_COVERAGE: float = 0.80
+_EAVS_MIN_ACTIVE_VOTERS_PER_SITE: float = 20.0
+_EAVS_MAX_SITES_PER_PRECINCT: float = 5.0
+_EAVS_MODE_SUM_TOLERANCE: float = 1.05
+
 _SPAE_MRP_RAW_COLS: frozenset[str] = frozenset(
     {
         "weight_stacked",
@@ -77,7 +85,6 @@ _SPAE_MRP_RAW_COLS: frozenset[str] = frozenset(
         "q4",
         "q5",
         "q12",
-        "q13",
         "q16",
         "q17",
         "birthyr",
@@ -131,6 +138,7 @@ SPAE_MRP_DESIGN_SCHEMA: pa.Schema = pa.schema(
         ("mrp_weight_stacked", pa.float64()),
         ("mrp_weight_final", pa.float64()),
         ("state_unmatched_zip_share", pa.float64()),
+        ("q1_voted_flag", pa.bool_()),
         ("voting_mode_label", pa.string()),
         ("is_in_person_voter", pa.bool_()),
         ("spae_wait_bin_valid", pa.bool_()),
@@ -210,11 +218,39 @@ def read_spae_mrp_microdata_from_zip(
     return df
 
 
+def _apply_eavs_pollplace_plausibility_guard(frame: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """Null implausible `pollplace_ed_tot` entry errors (M3) before county rollups or ratios."""
+    out = frame.copy()
+    sites = out["pollplace_ed_tot"].to_numpy(dtype=float)
+    actv = out["regist_actv"].to_numpy(dtype=float)
+    prec = out["precinct_tot"].to_numpy(dtype=float)
+
+    too_few_voters = (
+        np.isfinite(sites)
+        & (sites > 0.0)
+        & np.isfinite(actv)
+        & (actv > 0.0)
+        & ((actv / np.where(sites > 0.0, sites, 1.0)) < _EAVS_MIN_ACTIVE_VOTERS_PER_SITE)
+    )
+    too_many_vs_precinct = (
+        np.isfinite(sites)
+        & (sites > 0.0)
+        & np.isfinite(prec)
+        & (prec > 0.0)
+        & (sites > (_EAVS_MAX_SITES_PER_PRECINCT * prec))
+    )
+    bad = too_few_voters | too_many_vs_precinct
+    masked_count = int(bad.sum())
+    if masked_count > 0:
+        out.loc[bad, "pollplace_ed_tot"] = np.nan
+    return out, masked_count
+
+
 def _build_eavs_county_ops(
     eavs_bridge_path: Path,
     eavs_timeseries_path: Path,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Aggregate EAVS 2020 and 2024 operations to `county_fips_2022` and build 2024 bridge table."""
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
+    """Aggregate EAVS 2020 and 2024 operations to `county_fips_2022` with M3 & m3 guards."""
     bridge = pd.read_parquet(
         eavs_bridge_path,
         columns=[
@@ -269,68 +305,148 @@ def _build_eavs_county_ops(
         s = pd.to_numeric(valid_2022[col], errors="coerce").astype("float64")
         valid_2022[col] = s.mask(s < 0.0, np.nan)
 
+    # M3: Mask implausible EAVS pollplace_ed_tot entry errors at jurisdiction level first.
+    valid_2022, juris_pollplace_masked = _apply_eavs_pollplace_plausibility_guard(valid_2022)
+
+    # M3: Combine F1d (turnout_mail) and F1g (turnout_allmail) without double counting.
+    # Where both are positive, use max() if summing would push modes > 1.05 * turnout_tot;
+    # otherwise sum disjoint F1d + F1g partitions (e.g. MN/ID/NE/NM/OH mail-only precincts).
+    t_ed = valid_2022["turnout_ed"].fillna(0.0)
+    t_ev = valid_2022["turnout_ev"].fillna(0.0)
+    t_m = valid_2022["turnout_mail"]
+    t_am = valid_2022["turnout_allmail"]
+    t_tot = valid_2022["turnout_tot"]
+    both_mail_na = t_m.isna() & t_am.isna()
+    both_mail_pos = (t_m.fillna(0.0) > 0.0) & (t_am.fillna(0.0) > 0.0)
+    mail_sum = t_m.fillna(0.0) + t_am.fillna(0.0)
+    mail_max = np.fmax(t_m.fillna(0.0), t_am.fillna(0.0))
+    sum_exceeds = (
+        t_tot.notna()
+        & (t_tot > 0.0)
+        & ((t_ed + t_ev + mail_sum) > (_EAVS_MODE_SUM_TOLERANCE * t_tot))
+    )
+    valid_2022["turnout_mail_combined"] = np.where(
+        both_mail_na,
+        np.nan,
+        np.where(both_mail_pos & sum_exceeds, mail_max, mail_sum),
+    )
+
     def _agg_year(year: int) -> pd.DataFrame:
-        sub = valid_2022.loc[valid_2022["Year"] == year]
+        sub = valid_2022.loc[valid_2022["Year"] == year].copy()
         if sub.empty:
             return pd.DataFrame(columns=["county_fips_2022"])
-        grouped = sub.groupby("county_fips_2022", as_index=False)[num_cols].sum(min_count=1)
+        agg_cols = [
+            "regist_tot",
+            "regist_actv",
+            "turnout_tot",
+            "turnout_ed",
+            "turnout_ev",
+            "turnout_mail_combined",
+            "precinct_tot",
+            "pollplace_ed_tot",
+            "pollplace_ev_tot",
+            "pworker_tot",
+        ]
+        grouped = sub.groupby("county_fips_2022", as_index=False)[agg_cols].sum(min_count=1)
+
+        # m3: Pairwise-complete town-level masking before summing for per-site load ratios
+        # (prevents partial-county denominator mismatch in ME and other town-reporting states).
+        pair_ed = (
+            sub["turnout_ed"].notna()
+            & sub["pollplace_ed_tot"].notna()
+            & (sub["pollplace_ed_tot"] > 0.0)
+        )
+        sub["_pair_ed_num"] = np.where(pair_ed, sub["turnout_ed"], np.nan)
+        sub["_pair_ed_den"] = np.where(pair_ed, sub["pollplace_ed_tot"], np.nan)
+
+        pair_actv = (
+            sub["regist_actv"].notna()
+            & sub["pollplace_ed_tot"].notna()
+            & (sub["pollplace_ed_tot"] > 0.0)
+        )
+        sub["_pair_actv_num"] = np.where(pair_actv, sub["regist_actv"], np.nan)
+        sub["_pair_actv_den"] = np.where(pair_actv, sub["pollplace_ed_tot"], np.nan)
+
+        pair_grp = sub.groupby("county_fips_2022", as_index=False)[
+            ["_pair_ed_num", "_pair_ed_den", "_pair_actv_num", "_pair_actv_den"]
+        ].sum(min_count=1)
+        grouped = grouped.merge(pair_grp, on="county_fips_2022", how="left")
         return grouped
 
-    y24 = _agg_year(2024).rename(
+    y24 = _agg_year(2024)
+    # Re-apply M3 plausibility check at county level as well.
+    y24, county_pollplace_masked_24 = _apply_eavs_pollplace_plausibility_guard(y24)
+    y24.loc[y24["pollplace_ed_tot"].isna(), ["_pair_ed_den", "_pair_actv_den"]] = np.nan
+
+    y24 = y24.rename(
         columns={
             "regist_actv": "eavs_active_voters_2024",
             "turnout_tot": "eavs_turnout_tot_2024",
             "turnout_ed": "eavs_turnout_ed_2024",
             "turnout_ev": "eavs_turnout_ev_2024",
-            "turnout_mail": "eavs_turnout_mail_raw_2024",
-            "turnout_allmail": "eavs_turnout_allmail_2024",
+            "turnout_mail_combined": "eavs_turnout_mail_2024",
             "pollplace_ed_tot": "eavs_pollplace_ed_2024",
             "pollplace_ev_tot": "eavs_pollplace_ev_2024",
             "precinct_tot": "eavs_precinct_tot_2024",
             "pworker_tot": "eavs_pworker_tot_2024",
+            "_pair_ed_num": "_pair_ed_num_24",
+            "_pair_ed_den": "_pair_ed_den_24",
+            "_pair_actv_num": "_pair_actv_num_24",
+            "_pair_actv_den": "_pair_actv_den_24",
         }
-    )
-    y24["eavs_turnout_mail_2024"] = y24["eavs_turnout_mail_raw_2024"].fillna(0.0) + y24[
-        "eavs_turnout_allmail_2024"
-    ].fillna(0.0)
-    both_mail_na = (
-        y24["eavs_turnout_mail_raw_2024"].isna() & y24["eavs_turnout_allmail_2024"].isna()
-    )
-    y24.loc[both_mail_na, "eavs_turnout_mail_2024"] = np.nan
-    y24 = y24.drop(
-        columns=["regist_tot", "eavs_turnout_mail_raw_2024", "eavs_turnout_allmail_2024"]
-    )
+    ).drop(columns=["regist_tot"])
 
-    y20 = _agg_year(2020)[["county_fips_2022", "regist_actv", "pollplace_ed_tot"]].rename(
+    y20 = _agg_year(2020)
+    y20, county_pollplace_masked_20 = _apply_eavs_pollplace_plausibility_guard(y20)
+    y20.loc[y20["pollplace_ed_tot"].isna(), ["_pair_actv_den"]] = np.nan
+    y20 = y20[
+        [
+            "county_fips_2022",
+            "regist_actv",
+            "pollplace_ed_tot",
+            "_pair_actv_num",
+            "_pair_actv_den",
+        ]
+    ].rename(
         columns={
             "regist_actv": "eavs_active_voters_2020",
             "pollplace_ed_tot": "eavs_pollplace_ed_2020",
+            "_pair_actv_num": "_pair_actv_num_20",
+            "_pair_actv_den": "_pair_actv_den_20",
         }
     )
 
     ops = y24.merge(y20, on="county_fips_2022", how="outer")
 
-    # Derived EAVS rates & consolidation metrics
+    # M3: Compute voting-mode shares and mask ALL three shares to NaN whenever
+    # inperson_ed + early_ev + mail > 1.05 * turnout_tot (fixes 95+ IN/AR/IL/CT rows).
     tot = ops["eavs_turnout_tot_2024"]
     pos_tot = tot.notna() & (tot > 0.0)
+    mode_sum = (
+        ops["eavs_turnout_ed_2024"].fillna(0.0)
+        + ops["eavs_turnout_ev_2024"].fillna(0.0)
+        + ops["eavs_turnout_mail_2024"].fillna(0.0)
+    )
+    mode_implausible = pos_tot & (mode_sum > (_EAVS_MODE_SUM_TOLERANCE * tot))
+    mode_shares_masked = int(mode_implausible.sum())
+
     ops["eavs_inperson_ed_share_2024"] = np.where(
-        pos_tot & ops["eavs_turnout_ed_2024"].notna(),
+        pos_tot & (~mode_implausible) & ops["eavs_turnout_ed_2024"].notna(),
         np.clip(ops["eavs_turnout_ed_2024"] / tot, 0.0, 1.0),
         np.nan,
     )
     ops["eavs_early_ev_share_2024"] = np.where(
-        pos_tot & ops["eavs_turnout_ev_2024"].notna(),
+        pos_tot & (~mode_implausible) & ops["eavs_turnout_ev_2024"].notna(),
         np.clip(ops["eavs_turnout_ev_2024"] / tot, 0.0, 1.0),
         np.nan,
     )
     ops["eavs_mail_share_2024"] = np.where(
-        pos_tot & ops["eavs_turnout_mail_2024"].notna(),
+        pos_tot & (~mode_implausible) & ops["eavs_turnout_mail_2024"].notna(),
         np.clip(ops["eavs_turnout_mail_2024"] / tot, 0.0, 1.0),
         np.nan,
     )
 
     ed_sites_24 = ops["eavs_pollplace_ed_2024"]
-    ed_sites_20 = ops["eavs_pollplace_ed_2020"]
     prec_24 = ops["eavs_precinct_tot_2024"]
     ops["precincts_per_ed_site_2024"] = np.where(
         ed_sites_24.notna() & (ed_sites_24 > 0.0) & prec_24.notna(),
@@ -346,38 +462,57 @@ def _build_eavs_county_ops(
         dtype="boolean",
     ).where(valid_vc)
 
-    # Effective in-person ED voters per site (fallback to active_voters * ed_share if turnout_ed NA)
-    inperson_num = ops["eavs_turnout_ed_2024"].copy()
-    fallback_num = ops["eavs_active_voters_2024"] * ops["eavs_inperson_ed_share_2024"]
-    inperson_num = inperson_num.fillna(fallback_num)
+    # m3: Pairwise-complete inperson_ed_voters_per_site (no dead fallback_num).
+    ed_den_24 = ops["_pair_ed_den_24"].to_numpy(dtype=float)
+    ed_num_24 = ops["_pair_ed_num_24"].to_numpy(dtype=float)
     ops["inperson_ed_voters_per_site"] = np.where(
-        ed_sites_24.notna() & (ed_sites_24 > 0.0) & inperson_num.notna(),
-        inperson_num / ed_sites_24,
+        np.isfinite(ed_den_24) & (ed_den_24 > 0.0) & np.isfinite(ed_num_24),
+        ed_num_24 / np.where(ed_den_24 > 0.0, ed_den_24, 1.0),
         np.nan,
     )
 
+    actv_num_24 = ops["_pair_actv_num_24"].to_numpy(dtype=float)
+    actv_den_24 = ops["_pair_actv_den_24"].to_numpy(dtype=float)
+    actv_num_20 = ops["_pair_actv_num_20"].to_numpy(dtype=float)
+    actv_den_20 = ops["_pair_actv_den_20"].to_numpy(dtype=float)
     load_24 = np.where(
-        ed_sites_24.notna() & (ed_sites_24 > 0.0) & ops["eavs_active_voters_2024"].notna(),
-        ops["eavs_active_voters_2024"] / ed_sites_24,
+        np.isfinite(actv_den_24) & (actv_den_24 > 0.0) & np.isfinite(actv_num_24),
+        actv_num_24 / np.where(actv_den_24 > 0.0, actv_den_24, 1.0),
         np.nan,
     )
     load_20 = np.where(
-        ed_sites_20.notna() & (ed_sites_20 > 0.0) & ops["eavs_active_voters_2020"].notna(),
-        ops["eavs_active_voters_2020"] / ed_sites_20,
+        np.isfinite(actv_den_20) & (actv_den_20 > 0.0) & np.isfinite(actv_num_20),
+        actv_num_20 / np.where(actv_den_20 > 0.0, actv_den_20, 1.0),
         np.nan,
     )
     ops["eavs_site_load_pct_change_2020_2024"] = np.where(
         np.isfinite(load_24) & np.isfinite(load_20) & (load_20 > 0.0),
-        100.0 * (load_24 - load_20) / load_20,
+        100.0 * (load_24 - load_20) / np.where(load_20 > 0.0, load_20, 1.0),
         np.nan,
     )
 
-    # Build 2024 bitemporal bridge weights (county_fips_2020 -> county_fips_2022) using regist_tot
+    ops = ops.drop(
+        columns=[
+            "_pair_ed_num_24",
+            "_pair_ed_den_24",
+            "_pair_actv_num_24",
+            "_pair_actv_den_24",
+            "_pair_actv_num_20",
+            "_pair_actv_den_20",
+        ]
+    )
+
     bridge_2024 = valid_2022.loc[
         (valid_2022["Year"] == 2024) & valid_2022["county_fips_2020"].notna(),
         ["State_Abbr", "Jurisdiction_Name", "county_fips_2020", "county_fips_2022", "regist_tot"],
     ].copy()
-    return ops, bridge_2024
+    eavs_guard_stats = {
+        "eavs_juris_pollplace_masked": juris_pollplace_masked,
+        "eavs_county_pollplace_masked_2024": county_pollplace_masked_24,
+        "eavs_county_pollplace_masked_2020": county_pollplace_masked_20,
+        "eavs_mode_shares_masked_gt105pct": mode_shares_masked,
+    }
+    return ops, bridge_2024, eavs_guard_stats
 
 
 def _build_publici_county_shocks(
@@ -385,8 +520,16 @@ def _build_publici_county_shocks(
     hud_xwalk: pd.DataFrame,
     bridge_2024: pd.DataFrame,
     area_by_fips: Mapping[str, float],
-) -> pd.DataFrame:
-    """Compute PublicI 2012-2020 site consolidation, precinct relocation, and catchment jumps."""
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """Compute PublicI 2012-2020 site consolidation, precinct relocation, and catchment jumps.
+
+    Applies M6 (unambiguous `(State_Abbr, county_name)` bridge match FIRST, falling back to
+    `facility_zip -> HUD primary county` ONLY when county_name is missing or ambiguous) and B1
+    (excluding blank `precinct_id` from `distinct_precincts`, requiring >=80% non-empty
+    `precinct_id` coverage in BOTH consecutive cycles before computing `precincts_per_site`
+    spikes, and computing clean site-count load spikes `100 * (prev_s / curr_s - 1)` when
+    `prev_s >= 2` and `curr_s >= 1`).
+    """
     pub = pd.read_parquet(
         publici_sites_path,
         columns=[
@@ -401,13 +544,42 @@ def _build_publici_county_shocks(
         ],
     )
     if pub.empty:
-        return pd.DataFrame(columns=["county_fips_2022"])
+        return pd.DataFrame(columns=["county_fips_2022"]), {}
 
     pub = pub.copy()
     pub["State_Abbr"] = normalize_state_abbr(pub["State_Abbr"])
     pub["_zip5"] = _normalize_zip5_series(pub["facility_zip"])
 
-    # Primary county per ZIP (highest HUD residential ratio) with state verification
+    # M6: Priority 1 -- match unambiguous (State_Abbr, county_name) via eavs_geo_bridge FIRST.
+    pub["county_fips_2022"] = pd.Series(None, index=pub.index, dtype="object")
+    matched_by_name_count = 0
+    if not bridge_2024.empty:
+        b_names = (
+            bridge_2024[["State_Abbr", "Jurisdiction_Name", "county_fips_2022"]].dropna().copy()
+        )
+        b_names["_norm"] = b_names["Jurisdiction_Name"].map(_norm_county_name)
+        b_names = b_names.dropna(subset=["_norm"])
+        counts = b_names.groupby(["State_Abbr", "_norm"])["county_fips_2022"].nunique()
+        unambig = counts[counts == 1].index
+        name_lookup = (
+            b_names.drop_duplicates(["State_Abbr", "_norm"])
+            .set_index(["State_Abbr", "_norm"])["county_fips_2022"]
+            .reindex(unambig)
+            .to_dict()
+        )
+        # Prefer explicit county_name; only fall back to jurisdiction_name if county_name is NA.
+        candidate_names = pub["county_name"].fillna(pub["jurisdiction_name"])
+        name_keys = list(
+            zip(
+                pub["State_Abbr"].tolist(),
+                candidate_names.map(_norm_county_name).tolist(),
+                strict=False,
+            )
+        )
+        pub["county_fips_2022"] = [name_lookup.get(k) for k in name_keys]
+        matched_by_name_count = int(pub["county_fips_2022"].notna().sum())
+
+    # M6: Priority 2 -- fall back to facility_zip -> HUD primary county ONLY when name unmatched.
     hud_primary = (
         hud_xwalk.sort_values(
             ["zip", "res_ratio", "county_fips_2022"], ascending=[True, False, True]
@@ -421,74 +593,58 @@ def _build_publici_county_shocks(
     zip_to_fips = dict(zip(hud_primary["zip"], hud_primary["county_fips_2022"], strict=False))
     zip_to_state = dict(zip(hud_primary["zip"], hud_primary["_hud_state"], strict=False))
 
-    mapped_fips = pub["_zip5"].map(zip_to_fips)
-    mapped_st = pub["_zip5"].map(zip_to_state)
-    state_match = (mapped_st == pub["State_Abbr"].astype("object")).fillna(False)
-    pub["county_fips_2022"] = mapped_fips.where(state_match, other=None)
-
-    # Secondary fallback via normalized (State_Abbr, county_name) -> eavs_geo_bridge
-    if not bridge_2024.empty:
-        b_names = (
-            bridge_2024[["State_Abbr", "Jurisdiction_Name", "county_fips_2022"]].dropna().copy()
+    missing_mask = pub["county_fips_2022"].isna()
+    matched_by_zip_fallback_count = 0
+    if missing_mask.any():
+        mapped_fips = pub.loc[missing_mask, "_zip5"].map(zip_to_fips)
+        mapped_st = pub.loc[missing_mask, "_zip5"].map(zip_to_state)
+        state_match = (mapped_st == pub.loc[missing_mask, "State_Abbr"].astype("object")).fillna(
+            False
         )
-        b_names["_norm"] = b_names["Jurisdiction_Name"].map(_norm_county_name)
-        b_names = b_names.dropna(subset=["_norm"])
-        # Keep unambiguous (State_Abbr, norm_name) -> single county_fips_2022 mappings
-        counts = b_names.groupby(["State_Abbr", "_norm"])["county_fips_2022"].nunique()
-        unambig = counts[counts == 1].index
-        name_lookup = (
-            b_names.drop_duplicates(["State_Abbr", "_norm"])
-            .set_index(["State_Abbr", "_norm"])["county_fips_2022"]
-            .reindex(unambig)
-            .to_dict()
-        )
-        missing_mask = pub["county_fips_2022"].isna()
-        if missing_mask.any():
-            fallback_names = pub.loc[missing_mask, "county_name"].fillna(
-                pub.loc[missing_mask, "jurisdiction_name"]
-            )
-            keys = list(
-                zip(
-                    pub.loc[missing_mask, "State_Abbr"].tolist(),
-                    fallback_names.map(_norm_county_name).tolist(),
-                    strict=False,
-                )
-            )
-            pub.loc[missing_mask, "county_fips_2022"] = [name_lookup.get(k) for k in keys]
+        fallback_vals = mapped_fips.where(state_match, other=None)
+        pub.loc[missing_mask, "county_fips_2022"] = fallback_vals
+        matched_by_zip_fallback_count = int(fallback_vals.notna().sum())
 
     pub = pub.loc[pub["county_fips_2022"].notna() & pub["Year"].notna()].copy()
     if pub.empty:
-        return pd.DataFrame(columns=["county_fips_2022"])
+        return pd.DataFrame(columns=["county_fips_2022"]), {
+            "publici_rows_matched_by_county_name": matched_by_name_count,
+            "publici_rows_matched_by_zip_fallback": matched_by_zip_fallback_count,
+        }
     pub["county_fips_2022"] = normalize_county_fips(pub["county_fips_2022"])
     pub["Year"] = pd.to_numeric(pub["Year"], errors="coerce").astype("int64")
 
-    # Canonical physical facility signature & precinct key
+    # Canonical physical facility signature & strictly non-blank precinct key (B1).
     fn = pub["facility_name"].fillna("").astype(str).str.strip().str.lower()
     fa = pub["facility_street_address"].fillna("").astype(str).str.strip().str.lower()
     fz = pub["_zip5"].fillna("").astype(str)
     pub["_site_key"] = fn + "|" + fa + "|" + fz
     pub["_addr_key"] = np.where(fa != "", fa + "|" + fz, fn + "|" + fz)
     pub["_prec_key"] = pub["precinct_id"].fillna("").astype(str).str.strip().str.lower()
+    pub["_has_prec"] = pub["_prec_key"] != ""
+    pub["_prec_nonblank"] = pub["_prec_key"].where(pub["_has_prec"], other=None)
 
-    # Cycle-level counts per county
     cy = (
         pub.groupby(["county_fips_2022", "Year"], as_index=False)
         .agg(
             distinct_sites=("_site_key", "nunique"),
-            distinct_precincts=("_prec_key", "nunique"),
+            distinct_precincts=("_prec_nonblank", "nunique"),
+            precinct_id_coverage=("_has_prec", "mean"),
             rows=("_site_key", "size"),
         )
         .sort_values(["county_fips_2022", "Year"])
     )
     cy["precincts_per_site"] = np.where(
-        cy["distinct_sites"] > 0,
-        np.maximum(cy["distinct_precincts"], 1) / cy["distinct_sites"],
+        (cy["distinct_sites"] > 0)
+        & (cy["distinct_precincts"] > 0)
+        & (cy["precinct_id_coverage"] >= _PUBLICI_MIN_PRECINCT_COVERAGE),
+        cy["distinct_precincts"] / cy["distinct_sites"],
         np.nan,
     )
 
-    # Precinct-level primary site per (county, Year, precinct) for relocation tracking
     prec_valid = pub.loc[
-        pub["_prec_key"] != "", ["county_fips_2022", "Year", "_prec_key", "_addr_key", "_zip5"]
+        pub["_has_prec"],
+        ["county_fips_2022", "Year", "_prec_key", "_addr_key", "_zip5"],
     ]
     prec_dedup = prec_valid.drop_duplicates(["county_fips_2022", "Year", "_prec_key"])
 
@@ -500,36 +656,50 @@ def _build_publici_county_shocks(
         years = grp["Year"].tolist()
         sites = grp["distinct_sites"].to_numpy(dtype=float)
         pps = grp["precincts_per_site"].to_numpy(dtype=float)
+        cov = grp["precinct_id_coverage"].to_numpy(dtype=float)
         area = area_by_fips.get(str(fips), np.nan)
 
         max_drop_pct = np.nan
         max_pps_spike_pct = np.nan
+        max_site_load_spike_pct = np.nan
         max_radius_jump = np.nan
 
         if len(years) >= 2:
             drops: list[float] = []
-            spikes: list[float] = []
+            pps_spikes: list[float] = []
+            site_load_spikes: list[float] = []
             jumps: list[float] = []
             for i in range(1, len(years)):
                 prev_s, curr_s = sites[i - 1], sites[i]
                 prev_p, curr_p = pps[i - 1], pps[i]
+                prev_c, curr_c = cov[i - 1], cov[i]
                 if prev_s >= 2.0 and curr_s >= 1.0:
                     drop_pct = max(0.0, 100.0 * (prev_s - curr_s) / prev_s)
                     drops.append(drop_pct)
+                    # B1: Clean PublicI site-count consolidation load spike 100*(prev_s/curr_s - 1).
+                    site_load_spikes.append(100.0 * (prev_s / curr_s - 1.0))
                     if np.isfinite(area) and area > 0.0 and curr_s < prev_s:
                         r_prev = float(np.sqrt(area / (np.pi * prev_s)))
                         r_curr = float(np.sqrt(area / (np.pi * curr_s)))
                         jumps.append(max(0.0, r_curr - r_prev))
-                if np.isfinite(prev_p) and np.isfinite(curr_p) and prev_p > 0.0:
-                    spikes.append(100.0 * (curr_p - prev_p) / prev_p)
+                # B1: Only compute precincts_per_site spikes when BOTH cycles have >=80% coverage.
+                if (
+                    prev_c >= _PUBLICI_MIN_PRECINCT_COVERAGE
+                    and curr_c >= _PUBLICI_MIN_PRECINCT_COVERAGE
+                    and np.isfinite(prev_p)
+                    and np.isfinite(curr_p)
+                    and prev_p > 0.0
+                ):
+                    pps_spikes.append(100.0 * (curr_p - prev_p) / prev_p)
             if drops:
                 max_drop_pct = float(np.max(drops))
-            if spikes:
-                max_pps_spike_pct = float(np.max(spikes))
+            if pps_spikes:
+                max_pps_spike_pct = float(np.max(pps_spikes))
+            if site_load_spikes:
+                max_site_load_spike_pct = float(np.max(site_load_spikes))
             if jumps:
                 max_radius_jump = float(np.max(jumps))
 
-        # Precinct relocation & cross-ZIP change across latest two overlapping cycles
         reloc_share = np.nan
         zip_change_share = np.nan
         pgrp = prec_by_county.get(fips)
@@ -568,10 +738,14 @@ def _build_publici_county_shocks(
                 "publici_max_precincts_per_site_spike_pct": max_pps_spike_pct,
                 "publici_precinct_relocation_share": reloc_share,
                 "publici_precinct_zip_change_share": zip_change_share,
+                "_publici_site_load_spike_pct": max_site_load_spike_pct,
                 "_publici_catchment_radius_jump_miles": max_radius_jump,
             }
         )
-    return pd.DataFrame(out_rows)
+    return pd.DataFrame(out_rows), {
+        "publici_rows_matched_by_county_name": matched_by_name_count,
+        "publici_rows_matched_by_zip_fallback": matched_by_zip_fallback_count,
+    }
 
 
 def _bridge_ces_county_2024(
@@ -579,7 +753,7 @@ def _bridge_ces_county_2024(
     bridge_2024: pd.DataFrame,
     valid_2022_spine: set[str],
 ) -> pd.DataFrame:
-    """Load CES 2024 county benchmarks and bridge CT legacy counties (09001-09015) cleanly."""
+    """Load CES 2024 county benchmarks (M5: excluding 100%-NA mode cols) and bridge CT legacy."""
     ces = pd.read_parquet(ces_path)
     ces24 = ces.loc[ces["Year"] == TARGET_YEAR].copy()
     if ces24.empty:
@@ -588,9 +762,6 @@ def _bridge_ces_county_2024(
     ces24["county_fips_raw"] = normalize_county_fips(ces24["county_fips_2022"])
     rate_cols = [
         ("vv_turnout_rate", "ces_vv_turnout_rate"),
-        ("mode_in_person_ed_share", "ces_mode_ed_share"),
-        ("mode_early_in_person_share", "ces_mode_early_share"),
-        ("mode_mail_absentee_share", "ces_mode_mail_share"),
         ("educ_ba_plus_share", "ces_educ_ba_plus_share"),
     ]
 
@@ -621,7 +792,6 @@ def _bridge_ces_county_2024(
             bweights["reg_weight"].astype("float64"),
             bweights["town_count"].astype("float64"),
         )
-        # Share of legacy county allocated to each target 2022 region (for extensive effective_n)
         src_totals = bweights.groupby("county_fips_2020")["alloc_w"].transform("sum")
         bweights["from_legacy_share"] = bweights["alloc_w"] / src_totals
 
@@ -632,7 +802,6 @@ def _bridge_ces_county_2024(
             how="inner",
         )
         for target_fips, grp in joined.groupby("county_fips_2022_y", sort=True):
-            # Target-region voter weights across contributing legacy counties
             w_arr = grp["alloc_w"].to_numpy(dtype=float)
             eff_n_apportioned = float(
                 (
@@ -677,7 +846,9 @@ def build_county_polling_shock_features(
 ) -> tuple[pd.DataFrame, dict[str, Any]]:
     """Build 2024 county-level polling shock and MRP covariate table at `county_fips_2022` grain."""
     hud_xwalk = normalize_hud_zip_county_crosswalk(pd.read_parquet(hud_crosswalk_path))
-    eavs_ops, bridge_2024 = _build_eavs_county_ops(eavs_bridge_path, eavs_timeseries_path)
+    eavs_ops, bridge_2024, eavs_guard_stats = _build_eavs_county_ops(
+        eavs_bridge_path, eavs_timeseries_path
+    )
 
     svi = pd.read_parquet(
         cdc_svi_path,
@@ -716,7 +887,6 @@ def build_county_polling_shock_features(
         }
     ).drop_duplicates("county_fips_2022")
 
-    # Canonical county_fips_2022 spine (union of EAVS 2024 + CDC SVI + LODES8)
     spine_fips = sorted(
         set(eavs_ops["county_fips_2022"].dropna().tolist())
         | set(svi["county_fips_2022"].dropna().tolist())
@@ -728,7 +898,7 @@ def build_county_polling_shock_features(
     base["State_Abbr"] = base["county_fips_2022"].str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
     base = base.loc[base["State_Abbr"].notna()].copy()
 
-    publici_shocks = _build_publici_county_shocks(
+    publici_shocks, publici_match_stats = _build_publici_county_shocks(
         publici_sites_path,
         hud_xwalk,
         bridge_2024,
@@ -760,10 +930,18 @@ def build_county_polling_shock_features(
             "ev_rainy_day_share": "noaa_ev_rainy_day_share",
         }
     ).drop_duplicates("county_fips_2022")
+    # m3: Mask NOAA rain flags to <NA> whenever precipitation measurement is missing.
+    prcp_present = noaa24["noaa_ed_prcp_mean_mm"].notna()
+    noaa24["noaa_ed_rain_any_flag"] = (
+        noaa24["noaa_ed_rain_any_flag"].astype("boolean").where(prcp_present)
+    )
+    noaa24["noaa_ed_heavy_rain_flag"] = (
+        noaa24["noaa_ed_heavy_rain_flag"].astype("boolean").where(prcp_present)
+    )
 
     ces24 = _bridge_ces_county_2024(ces_county_path, bridge_2024, spine_set)
 
-    # Verified Voting 2024 paperless DRE aggregated to county_fips_2022 via eavs_geo_bridge
+    # m3: Verified Voting 2024 paperless DRE aggregated preserving all-NA counties as <NA>.
     vv = pd.read_parquet(
         verified_voting_path,
         columns=["eavs_row_id", "verifier_has_paperless_dre"],
@@ -773,16 +951,17 @@ def build_county_polling_shock_features(
         columns=["eavs_row_id", "Year", "county_fips_2022"],
     )
     b24_map = b24_map.loc[b24_map["Year"] == TARGET_YEAR, ["eavs_row_id", "county_fips_2022"]]
-    vv_county = (
-        vv.merge(b24_map, on="eavs_row_id", how="inner")
-        .dropna(subset=["county_fips_2022"])
-        .groupby("county_fips_2022", as_index=False)["verifier_has_paperless_dre"]
-        .any()
-        .rename(columns={"verifier_has_paperless_dre": "has_paperless_dre_2024"})
-    )
-    vv_county["county_fips_2022"] = normalize_county_fips(vv_county["county_fips_2022"])
+    vv_joined = vv.merge(b24_map, on="eavs_row_id", how="inner").dropna(subset=["county_fips_2022"])
+    vv_joined["county_fips_2022"] = normalize_county_fips(vv_joined["county_fips_2022"])
+    vv_rows: list[dict[str, Any]] = []
+    for fips, grp in vv_joined.groupby("county_fips_2022", sort=True):
+        non_null = grp["verifier_has_paperless_dre"].dropna()
+        val: Any = bool(non_null.astype(bool).any()) if not non_null.empty else pd.NA
+        vv_rows.append({"county_fips_2022": str(fips), "has_paperless_dre_2024": val})
+    vv_county = pd.DataFrame(vv_rows)
+    if not vv_county.empty:
+        vv_county["has_paperless_dre_2024"] = vv_county["has_paperless_dre_2024"].astype("boolean")
 
-    # Live polling places national registry counts
     reg = pd.read_parquet(polling_registry_path, columns=["county_fips_2022"])
     reg["county_fips_2022"] = normalize_county_fips(reg["county_fips_2022"])
     reg_cnt = (
@@ -851,24 +1030,32 @@ def build_county_polling_shock_features(
     with np.errstate(all="ignore"):
         df["catchment_radius_jump_miles"] = np.fmax(eavs_radius_jump, pub_radius_jump)
 
-    # Consolidation >100% load spike flag (Abramson & Thrower 2025)
+    # B1 + M1: Consolidation >100% load spike flag (Abramson & Thrower 2025)
     eavs_spike = df["eavs_site_load_pct_change_2020_2024"].to_numpy(dtype=float)
-    pub_spike = df["publici_max_precincts_per_site_spike_pct"].to_numpy(dtype=float)
+    pub_pps_spike = df["publici_max_precincts_per_site_spike_pct"].to_numpy(dtype=float)
+    pub_site_spike = (
+        df["_publici_site_load_spike_pct"].to_numpy(dtype=float)
+        if "_publici_site_load_spike_pct" in df.columns
+        else np.full(len(df), np.nan)
+    )
     with np.errstate(all="ignore"):
-        df["site_load_spike_pct"] = np.fmax(eavs_spike, pub_spike)
+        pub_combined_spike = np.fmax(pub_pps_spike, pub_site_spike)
+        df["site_load_spike_pct"] = np.fmax(eavs_spike, pub_combined_spike)
 
     eavs_gt100 = np.isfinite(eavs_spike) & (eavs_spike > 100.0)
-    pub_gt100 = np.isfinite(pub_spike) & (pub_spike > 100.0)
-    any_spike_obs = np.isfinite(eavs_spike) | np.isfinite(pub_spike)
+    pub_gt100 = np.isfinite(pub_combined_spike) & (pub_combined_spike > 100.0)
+    any_spike_obs = np.isfinite(eavs_spike) | np.isfinite(pub_combined_spike)
     df["consolidation_load_spike_gt100pct"] = pd.Series(
         eavs_gt100 | pub_gt100,
         index=df.index,
         dtype="boolean",
     ).where(any_spike_obs)
-    shock_sources: list[str] = []
+
+    # M1: Emit 'no_spike' for observed non-shock counties and None (<NA>) for unobserved counties.
+    shock_sources: list[str | None] = []
     for e_flag, p_flag, obs in zip(eavs_gt100, pub_gt100, any_spike_obs, strict=False):
         if not obs:
-            shock_sources.append("missing")
+            shock_sources.append(None)
         elif e_flag and p_flag:
             shock_sources.append("both")
         elif e_flag:
@@ -876,7 +1063,7 @@ def build_county_polling_shock_features(
         elif p_flag:
             shock_sources.append("publici_2012_2020")
         else:
-            shock_sources.append("none")
+            shock_sources.append("no_spike")
     df["consolidation_shock_source"] = pd.Series(shock_sources, index=df.index, dtype="string")
 
     # Distance jump >0.25 mi flag (Cantoni 2020)
@@ -894,30 +1081,44 @@ def build_county_polling_shock_features(
         dtype="boolean",
     ).where(any_dist_obs)
 
-    # Density-calibrated site load (Abbasi et al. 2022)
+    # m3: Density-calibrated site load propagates NaN when density or commuting inflow is missing.
     base_load = df["inperson_ed_voters_per_site"].to_numpy(dtype=float)
     dens = df["pop_density_sqmi"].to_numpy(dtype=float)
     inflow = df["lodes_commute_inflow_share"].to_numpy(dtype=float)
-    dens_factor = np.where(
-        np.isfinite(dens) & (dens >= 0.0), 1.0 + 0.25 * np.log1p(dens / 100.0), 1.0
+    all_load_inputs_ok = (
+        np.isfinite(base_load)
+        & (base_load >= 0.0)
+        & np.isfinite(dens)
+        & (dens >= 0.0)
+        & np.isfinite(inflow)
+        & (inflow >= 0.0)
     )
-    inflow_factor = np.where(np.isfinite(inflow) & (inflow >= 0.0), 1.0 + inflow, 1.0)
+    safe_dens = np.where(all_load_inputs_ok, dens, 0.0)
+    safe_inflow = np.where(all_load_inputs_ok, inflow, 0.0)
     df["density_calibrated_site_load"] = np.where(
-        np.isfinite(base_load) & (base_load >= 0.0),
-        base_load * dens_factor * inflow_factor,
+        all_load_inputs_ok,
+        base_load * (1.0 + 0.25 * np.log1p(safe_dens / 100.0)) * (1.0 + safe_inflow),
         np.nan,
     )
 
-    df = df.drop(columns=["_publici_catchment_radius_jump_miles"], errors="ignore")
+    df = df.drop(
+        columns=["_publici_catchment_radius_jump_miles", "_publici_site_load_spike_pct"],
+        errors="ignore",
+    )
     normalized = normalize_county_polling_shock_features(df)
 
     ct_bridged_count = int(normalized["ces_geo_bridged_ct_flag"].fillna(False).sum())
+    shock_source_counts = {
+        str(k): int(v)
+        for k, v in normalized["consolidation_shock_source"].value_counts(dropna=False).items()
+    }
     diagnostics = {
         "county_rows": int(len(normalized)),
         "distinct_states": int(normalized["State_Abbr"].nunique()),
         "consolidation_spike_gt100pct_counties": int(
             normalized["consolidation_load_spike_gt100pct"].fillna(False).sum()
         ),
+        "consolidation_shock_source_counts": shock_source_counts,
         "distance_jump_gt025mi_counties": int(
             normalized["distance_jump_gt025mi"].fillna(False).sum()
         ),
@@ -928,6 +1129,8 @@ def build_county_polling_shock_features(
         "ces_matched_counties": int(normalized["ces_vv_turnout_rate"].notna().sum()),
         "ces_ct_planning_regions_bridged": ct_bridged_count,
         "noaa_2024_matched_counties": int(normalized["noaa_ed_prcp_mean_mm"].notna().sum()),
+        **eavs_guard_stats,
+        **publici_match_stats,
     }
     return normalized, diagnostics
 
@@ -988,19 +1191,24 @@ def _encode_educ_band(educ_series: pd.Series) -> pd.Series:
 
 
 def _encode_income_band(inc_series: pd.Series) -> pd.Series:
+    """Encode SPAE `faminc_new` cleanly: 97 -> 'prefer_not_to_say', missing/NaN -> None (m3)."""
     inc = _to_numeric_clean(inc_series)
     out: list[str | None] = []
     for v in inc.tolist():
-        if v is None or np.isnan(v) or v >= 90.0:
+        if v is None or np.isnan(v):
+            out.append(None)
+        elif v == 97.0:
             out.append("prefer_not_to_say")
-        elif v <= 4.0:
+        elif 1.0 <= v <= 4.0:
             out.append("under_40k")
-        elif v <= 8.0:
+        elif 5.0 <= v <= 8.0:
             out.append("40k_to_80k")
-        elif v <= 11.0:
+        elif 9.0 <= v <= 11.0:
             out.append("80k_to_150k")
-        else:
+        elif 12.0 <= v <= 16.0:
             out.append("150k_plus")
+        else:
+            out.append(None)
     return pd.Series(out, index=inc_series.index, dtype="string")
 
 
@@ -1043,6 +1251,7 @@ def build_spae_mrp_design_matrix(
     st_unm_map = (st_unm.reindex(st_tot.index, fill_value=0.0) / st_tot).to_dict()
 
     # Encode individual survey responses (MN1: strictly 5-bin ordinal wait categories!)
+    q1 = _to_numeric_clean(work["q1"])
     q4 = _to_numeric_clean(work["q4"])
     q5 = _to_numeric_clean(work["q5"])
     q12 = _to_numeric_clean(work["q12"])
@@ -1059,10 +1268,17 @@ def build_spae_mrp_design_matrix(
     )
     wait_label = wait_code.map(lambda v: SPAE_WAIT_BIN_LABELS.get(int(v)) if pd.notna(v) else None)
 
+    work["q1_voted_flag"] = pd.Series(
+        q1 == 6.0,
+        index=work.index,
+        dtype="boolean",
+    ).where(q1.isin([1.0, 2.0, 3.0, 4.0, 5.0, 6.0]))
     work["voting_mode_label"] = q4.map(
-        lambda v: _VOTING_MODE_LABELS.get(int(v))
-        if pd.notna(v) and int(v) in _VOTING_MODE_LABELS
-        else None
+        lambda v: (
+            _VOTING_MODE_LABELS.get(int(v))
+            if pd.notna(v) and int(v) in _VOTING_MODE_LABELS
+            else None
+        )
     )
     work["is_in_person_voter"] = q4.isin([1.0, 2.0]).astype("boolean")
     work["spae_wait_bin_valid"] = wait_valid_mask.astype("boolean")
@@ -1106,13 +1322,13 @@ def build_spae_mrp_design_matrix(
     )
     work["state_unmatched_zip_share"] = work["_resp_state"].map(st_unm_map).astype("float64")
 
-    # Immediately drop birthyr and raw survey columns before HUD join
     keep_pre_join = [
         "survey_obs_idx",
         "_zip5",
         "weight_stacked",
         "weight_final",
         "state_unmatched_zip_share",
+        "q1_voted_flag",
         "voting_mode_label",
         "is_in_person_voter",
         "spae_wait_bin_valid",
@@ -1152,7 +1368,6 @@ def build_spae_mrp_design_matrix(
         "hud_res_ratio"
     ].astype("float64")
 
-    # Mark primary HUD county (highest res_ratio per survey_obs_idx)
     bridged = bridged.sort_values(
         ["survey_obs_idx", "hud_res_ratio", "county_fips_2022"],
         ascending=[True, False, True],
@@ -1160,7 +1375,6 @@ def build_spae_mrp_design_matrix(
     )
     bridged["is_primary_hud_county"] = ~bridged.duplicated(subset=["survey_obs_idx"], keep="first")
 
-    # Join county-level MRP shock covariates
     county_covars = county_features_df[
         [
             "county_fips_2022",
@@ -1225,7 +1439,8 @@ def build_spae_mrp_design_matrix(
         "counties_wait_valid_n_ge_30": int((county_wait_counts >= 30).sum()),
         "spae_wait_bin_counts_primary": (
             typed.loc[
-                typed["is_primary_hud_county"] & typed["spae_wait_bin_valid"], "spae_wait_bin_label"
+                typed["is_primary_hud_county"] & typed["spae_wait_bin_valid"],
+                "spae_wait_bin_label",
             ]
             .value_counts()
             .to_dict()

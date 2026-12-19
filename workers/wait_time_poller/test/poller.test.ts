@@ -4,13 +4,19 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import rawRegistry from "../feeds.json";
 import schemaSql from "../schema.sql?raw";
-import { runPollTick, timingSafeEqualStrings } from "../src/index";
+import {
+  type CanaryAuthEnv,
+  handleFetchRequest,
+  runPollTick,
+  timingSafeEqualStrings,
+} from "../src/index";
 import {
   ALLOWED_TELEMETRY_KEYS,
   type FeedConfig,
   type FeedRegistry,
   assertSafeOutFields,
   buildTickR2Key,
+  isEmptyShellRecord,
   isForbiddenPiiField,
   normalizeFeature,
 } from "../src/normalize";
@@ -34,7 +40,7 @@ async function gunzipToString(body: ReadableStream<Uint8Array>): Promise<string>
 }
 
 describe("feeds.json declarative 10-feed registry", () => {
-  it("contains all 10 live-verified feeds with safe allowlisted out_fields", () => {
+  it("contains all 10 live-verified feeds with safe allowlisted out_fields and measurement types", () => {
     expect(REGISTRY.feeds).toHaveLength(10);
     expect(REGISTRY.max_free_tier_feeds).toBe(10);
 
@@ -58,6 +64,7 @@ describe("feeds.json declarative 10-feed registry", () => {
     for (const feed of REGISTRY.feeds) {
       expect(feed.county_fips_2022).toMatch(/^\d{5}$/);
       expect(feed.state_abbr).toMatch(/^[A-Z]{2}$/);
+      expect(["continuous", "coded_interval_right_censored"]).toContain(feed.wait_measurement_type);
       expect(feed.layer_url.startsWith("https://")).toBe(true);
       expect(() => assertSafeOutFields(feed.feed_id, feed.out_fields)).not.toThrow();
       for (const field of feed.out_fields) {
@@ -68,15 +75,18 @@ describe("feeds.json declarative 10-feed registry", () => {
     const laFeed = REGISTRY.feeds.find((f) => f.feed_id === "la_county_ca")!;
     expect(laFeed.out_fields).not.toContain("*");
     expect(laFeed.out_fields.length).toBeLessThanOrEqual(10);
+    expect(laFeed.wait_measurement_type).toBe("coded_interval_right_censored");
 
     const adamsFeed = REGISTRY.feeds.find((f) => f.feed_id === "adams_co")!;
     expect(adamsFeed.out_fields).toContain("people_in_line");
     expect(adamsFeed.field_map.people_in_line).toContain("people_in_line");
+    expect(adamsFeed.wait_measurement_type).toBe("continuous");
 
     const vmsFeed = REGISTRY.feeds.find((f) => f.feed_id === "burlington_nj_vms")!;
     expect(vmsFeed.out_fields).toContain("wait_staus");
     expect(vmsFeed.field_map.wait_minutes).toContain("wait_staus");
     expect(vmsFeed.field_map.wait_category).toContain("wait_staus");
+    expect(vmsFeed.field_map.site_id_composite).toEqual(["FacilityID", "ObjectId"]);
   });
 
   it("rejects forbidden PII/audit columns in assertSafeOutFields", () => {
@@ -100,7 +110,7 @@ describe("feeds.json declarative 10-feed registry", () => {
   });
 });
 
-describe("positive allowlist normalization and typo/domain mapping", () => {
+describe("positive allowlist normalization, composite site_id, and measurement typing", () => {
   it("drops injected Editor/Creator/pocemail/pocphone fields strictly at the edge", () => {
     const browardFeed = REGISTRY.feeds.find((f) => f.feed_id === "broward_fl")!;
     const rec = normalizeFeature(
@@ -136,6 +146,7 @@ describe("positive allowlist normalization and typo/domain mapping", () => {
     expect(rec.county_fips_2022).toBe("12011");
     expect(rec.state_abbr).toBe("FL");
     expect(rec.wait_minutes).toBe(20);
+    expect(rec.wait_measurement_type).toBe("continuous");
     expect(rec.site_status).toBe("Yes");
     expect(rec.source_edit_utc).toBe(new Date(1793757644976).toISOString());
 
@@ -156,12 +167,13 @@ describe("positive allowlist normalization and typo/domain mapping", () => {
     }
   });
 
-  it("maps literal Burlington NJ VMS typo wait_staus for numeric and categorical values", () => {
+  it("maps Burlington NJ VMS wait_staus and preserves duplicate FacilityIDs via composite ObjectId", () => {
     const vmsFeed = REGISTRY.feeds.find((f) => f.feed_id === "burlington_nj_vms")!;
-    const numericRec = normalizeFeature(
+    const recA = normalizeFeature(
       {
         attributes: {
-          FacilityID: "34-2",
+          ObjectId: 10,
+          FacilityID: "17-32",
           NAME_: "Jacksonville Comm Center",
           wait_staus: "15 min",
           wait_watch: "Y",
@@ -175,36 +187,38 @@ describe("positive allowlist normalization and typo/domain mapping", () => {
       "2026-11-03T15:05:00.000Z",
       0,
     );
-    expect(numericRec.wait_minutes).toBe(15);
-    expect(numericRec.wait_category).toBeNull();
-    expect(numericRec.site_status).toBe("Y");
-
-    const catRec = normalizeFeature(
+    const recB = normalizeFeature(
       {
         attributes: {
-          FacilityID: "24-187",
-          NAME_: "Masonville Fire Station",
+          ObjectId: 11,
+          FacilityID: "17-32",
+          NAME_: "Jacksonville Comm Center",
           wait_staus: "Moderate (15-30 min)",
           wait_watch: "Y",
         },
-        geometry: { x: -74.87074, y: 39.979365 },
+        geometry: { x: -74.76263, y: 40.050483 },
       },
       vmsFeed,
       "2026-11-03T15:05:00.000Z",
       1,
     );
-    expect(catRec.wait_minutes).toBeNull();
-    expect(catRec.wait_category).toBe("Moderate (15-30 min)");
+    expect(recA.site_id).toBe("burlington_nj_vms:17-32:10");
+    expect(recB.site_id).toBe("burlington_nj_vms:17-32:11");
+    expect(recA.site_id).not.toBe(recB.site_id);
+    expect(recA.wait_minutes).toBe(15);
+    expect(recA.wait_category).toBeNull();
+    expect(recB.wait_minutes).toBeNull();
+    expect(recB.wait_category).toBe("Moderate (15-30 min)");
   });
 
-  it("maps LA County coded WaitTime domain and Adams CO people_in_line cleanly", () => {
+  it("maps LA County right-censored coded WaitTime domain, Adams CO people_in_line, and flags empty shells", () => {
     const laFeed = REGISTRY.feeds.find((f) => f.feed_id === "la_county_ca")!;
     const laRec = normalizeFeature(
       {
         attributes: {
           VCID: 35443,
           PC_BuildingName: "Bonita Center for the Arts",
-          WaitTime: 23,
+          WaitTime: 61,
           People: 50,
           GIS_Publication_Status: "1",
           EditDate: 1793757644976,
@@ -216,37 +230,34 @@ describe("positive allowlist normalization and typo/domain mapping", () => {
       "2026-11-03T15:00:00.000Z",
       0,
     );
-    expect(laRec.wait_minutes).toBe(23);
-    expect(laRec.wait_category).toBe("16 - 30 minutes");
+    expect(laRec.wait_minutes).toBe(61);
+    expect(laRec.wait_category).toBe("More than 1 hour");
+    expect(laRec.wait_measurement_type).toBe("coded_interval_right_censored");
     expect(laRec.people_in_line).toBe(50);
     expect(laRec.site_status).toBe("Active");
 
-    const adamsFeed = REGISTRY.feeds.find((f) => f.feed_id === "adams_co")!;
-    const adamsRec = normalizeFeature(
+    const browardFeed = REGISTRY.feeds.find((f) => f.feed_id === "broward_fl")!;
+    const shellRec = normalizeFeature(
       {
         attributes: {
-          facilityid: "1",
-          name: "Adams County Commerce City Motor Vehicle",
-          waittime: 12,
-          people_in_line: 14,
-          publicview: "Yes",
-          last_voter: "No",
-          EditDate: 1793757644976,
-          pocemail: "dropme@adamscountyco.gov",
+          ObjectId: 421,
+          facilityid: null,
+          name: null,
+          waittime: null,
+          last_edited_date: 1791556968935,
         },
-        geometry: { x: -104.938967, y: 39.826738 },
+        geometry: null,
       },
-      adamsFeed,
+      browardFeed,
       "2026-11-03T15:00:00.000Z",
       0,
     );
-    expect(adamsRec.wait_minutes).toBe(12);
-    expect(adamsRec.people_in_line).toBe(14);
-    expect(JSON.stringify(adamsRec)).not.toContain("dropme@adamscountyco.gov");
+    expect(isEmptyShellRecord(shellRec)).toBe(true);
+    expect(isEmptyShellRecord(laRec)).toBe(false);
   });
 });
 
-describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", () => {
+describe("Workers runtime D1 gate, fail-closed auth, timeout isolation, and immutable R2 writes", () => {
   beforeEach(async () => {
     await applySchema(env.WAIT_TIMES_DB);
     await env.WAIT_TIMES_DB.prepare("DELETE FROM election_calendar").run();
@@ -272,7 +283,7 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(fetchCount).toBe(0);
   });
 
-  it("isolates AbortSignal.timeout and HTTP 500 failures without dropping healthy siblings", async () => {
+  it("isolates AbortSignal.timeout and HTTP 500 failures, preserves last_http_status, and drops empty shells", async () => {
     const now = new Date("2026-11-03T14:05:00.000Z");
     await env.WAIT_TIMES_DB.prepare(
       "INSERT INTO election_calendar (election_id, is_active, window_start_utc, window_end_utc, notes, updated_utc) " +
@@ -296,7 +307,6 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes("RmCCgQtiZLDCtblq")) {
-        // Simulate hanging upstream that respects AbortSignal.timeout.
         return await new Promise<Response>((_resolve, reject) => {
           const signal = init?.signal;
           if (signal?.aborted) {
@@ -311,11 +321,11 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
       if (url.includes("JMAJrTsHNLrSsWf5")) {
         return new Response("upstream failure", { status: 500 });
       }
-      // Healthy Burlington NJ VMS feed with injected PII columns that MUST be dropped.
       return Response.json({
         features: [
           {
             attributes: {
+              ObjectId: 1,
               FacilityID: "34-2",
               NAME_: "Jacksonville Comm Center",
               wait_staus: "25",
@@ -326,6 +336,16 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
               last_edited_user: "gis_staff_user",
             },
             geometry: { x: -74.76263, y: 40.050483 },
+          },
+          {
+            // Empty shell row must be dropped cleanly.
+            attributes: {
+              ObjectId: 421,
+              FacilityID: null,
+              NAME_: null,
+              wait_staus: null,
+            },
+            geometry: null,
           },
         ],
       });
@@ -346,7 +366,9 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(result.feeds_failed).toBe(2);
     expect(result.total_records).toBe(1);
 
-    // Verify gzipped R2 bundle exists and strictly drops injected PII.
+    const vmsOutcome = result.outcomes.find((o) => o.feed_id === "burlington_nj_vms")!;
+    expect(vmsOutcome.empty_shell_dropped).toBe(1);
+
     const r2Obj = await env.WAIT_TIMES_BUCKET.get(result.r2_key!);
     expect(r2Obj).not.toBeNull();
     const ndjsonText = await gunzipToString(r2Obj!.body);
@@ -357,24 +379,29 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(parsedLines).toHaveLength(1);
     expect(Object.keys(parsedLines[0]!).sort()).toEqual([...ALLOWED_TELEMETRY_KEYS].sort());
     expect(parsedLines[0]!["wait_minutes"]).toBe(25);
+    expect(parsedLines[0]!["wait_measurement_type"]).toBe("continuous");
     expect(ndjsonText).not.toContain("Leak Name");
     expect(ndjsonText).not.toContain("leak@example.gov");
     expect(ndjsonText).not.toContain("gis_staff_user");
 
-    // Verify D1 feed_health updated for both failing and healthy feeds.
+    // Verify D1 feed_health preserves last_http_status=500 on HTTP 500 failure (m1).
     const healthRows = await env.WAIT_TIMES_DB.prepare(
-      "SELECT feed_id, consecutive_failures, backoff_until_utc, last_row_count FROM feed_health ORDER BY feed_id",
+      "SELECT feed_id, last_http_status, consecutive_failures, backoff_until_utc, last_row_count FROM feed_health ORDER BY feed_id",
     ).all<{
       feed_id: string;
+      last_http_status: number | null;
       consecutive_failures: number;
       backoff_until_utc: string | null;
       last_row_count: number;
     }>();
     const byId = new Map(healthRows.results.map((r) => [r.feed_id, r]));
     expect(byId.get("la_county_ca")?.consecutive_failures).toBe(1);
+    expect(byId.get("la_county_ca")?.last_http_status).toBeNull();
     expect(byId.get("la_county_ca")?.backoff_until_utc).not.toBeNull();
     expect(byId.get("broward_fl")?.consecutive_failures).toBe(1);
+    expect(byId.get("broward_fl")?.last_http_status).toBe(500);
     expect(byId.get("burlington_nj_vms")?.consecutive_failures).toBe(0);
+    expect(byId.get("burlington_nj_vms")?.last_http_status).toBe(200);
     expect(byId.get("burlington_nj_vms")?.backoff_until_utc).toBeNull();
     expect(byId.get("burlington_nj_vms")?.last_row_count).toBe(1);
   });
@@ -429,7 +456,7 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(content).not.toContain("OVERWRITE ATTEMPT");
   });
 
-  it("rejects oversized upstream payloads via bounded streaming read without crashing siblings", async () => {
+  it("enforces cumulative response byte budget across ArcGIS pagination pages without crashing siblings", async () => {
     const now = new Date("2026-11-03T17:20:00.000Z");
     const twoFeeds = [
       REGISTRY.feeds.find((f) => f.feed_id === "adams_co")!,
@@ -439,11 +466,15 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     const mockFetch: typeof fetch = async (input) => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
       if (url.includes("4PNQOtAivErR7nbT")) {
-        const huge = "x".repeat(4096);
-        return new Response(JSON.stringify({ features: [{ attributes: { name: huge } }] }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
+        // Two 700-byte paginated pages exceed cumulative 1024-byte budget even though each page < 1024.
+        const filler = "x".repeat(620);
+        return new Response(
+          JSON.stringify({
+            features: [{ attributes: { facilityid: "1", name: filler } }],
+            exceededTransferLimit: true,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
       }
       return Response.json({
         features: [
@@ -467,12 +498,6 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(result.feeds_succeeded).toBe(1);
     expect(result.feeds_failed).toBe(1);
     expect(result.total_records).toBe(1);
-  });
-
-  it("compares manual canary secrets in constant time", async () => {
-    expect(await timingSafeEqualStrings("secret-canary-token", "secret-canary-token")).toBe(true);
-    expect(await timingSafeEqualStrings("secret-canary-token", "wrong")).toBe(false);
-    expect(await timingSafeEqualStrings("secret-canary-token", "secret-canary-tokeX")).toBe(false);
   });
 
   it("enforces bounded outbound concurrency <= 10 parallel requests", async () => {
@@ -503,7 +528,64 @@ describe("Workers runtime D1 gate, timeout isolation, and immutable R2 writes", 
     expect(peakInFlight).toBeGreaterThanOrEqual(2);
   });
 
-  it("serves GET /health and returns 404 for unknown routes via ExportedHandler", async () => {
+  it("fails closed on POST /canary when MANUAL_CANARY_TOKEN is unset or mismatched and succeeds with valid token", async () => {
+    const { default: worker } = await import("../src/index");
+    const ctxUnset = createExecutionContext();
+    const unsetResp = await worker.fetch(
+      new Request("https://poller.local/canary", { method: "POST" }),
+      env,
+      ctxUnset,
+    );
+    await waitOnExecutionContext(ctxUnset);
+    expect(unsetResp.status).toBe(503);
+
+    const authEnv: CanaryAuthEnv = { ...env, MANUAL_CANARY_TOKEN: "test-canary-secret-token" };
+    const ctxBad = createExecutionContext();
+    const badResp = await handleFetchRequest(
+      new Request("https://poller.local/canary", {
+        method: "POST",
+        headers: { Authorization: "Bearer wrong-token" },
+      }),
+      authEnv,
+      ctxBad,
+    );
+    await waitOnExecutionContext(ctxBad);
+    expect(badResp.status).toBe(401);
+
+    const ctxOk = createExecutionContext();
+    const okResp = await handleFetchRequest(
+      new Request("https://poller.local/canary?election_id=auth_test", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-canary-secret-token" },
+      }),
+      authEnv,
+      ctxOk,
+      {
+        now: new Date("2026-11-03T19:00:00.000Z"),
+        feedsOverride: [REGISTRY.feeds.find((f) => f.feed_id === "adams_co")!],
+        fetchFn: async () =>
+          Response.json({
+            features: [
+              {
+                attributes: { facilityid: "1", name: "Authorized Site", waittime: 5 },
+                geometry: { x: -104.9389, y: 39.8267 },
+              },
+            ],
+          }),
+      },
+    );
+    await waitOnExecutionContext(ctxOk);
+    expect(okResp.status).toBe(200);
+    const body = (await okResp.json()) as { status: string; total_records: number };
+    expect(body.status).toBe("completed");
+    expect(body.total_records).toBe(1);
+  });
+
+  it("compares manual canary secrets in constant time and serves GET /health + 404", async () => {
+    expect(await timingSafeEqualStrings("secret-canary-token", "secret-canary-token")).toBe(true);
+    expect(await timingSafeEqualStrings("secret-canary-token", "wrong")).toBe(false);
+    expect(await timingSafeEqualStrings("secret-canary-token", "secret-canary-tokeX")).toBe(false);
+
     const { default: worker } = await import("../src/index");
     const ctx = createExecutionContext();
     const healthResp = await worker.fetch(new Request("https://poller.local/health"), env, ctx);

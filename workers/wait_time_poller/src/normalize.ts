@@ -7,6 +7,7 @@ export const ALLOWED_TELEMETRY_KEYS = [
   "lon",
   "wait_minutes",
   "wait_category",
+  "wait_measurement_type",
   "people_in_line",
   "site_status",
   "source_edit_utc",
@@ -14,6 +15,7 @@ export const ALLOWED_TELEMETRY_KEYS = [
 ] as const;
 
 export type AllowedTelemetryKey = (typeof ALLOWED_TELEMETRY_KEYS)[number];
+export type WaitMeasurementType = "continuous" | "coded_interval_right_censored";
 
 export interface WaitTimeRecord {
   site_id: string;
@@ -24,6 +26,7 @@ export interface WaitTimeRecord {
   lon: number | null;
   wait_minutes: number | null;
   wait_category: string | null;
+  wait_measurement_type: WaitMeasurementType;
   people_in_line: number | null;
   site_status: string | null;
   source_edit_utc: string | null;
@@ -32,6 +35,7 @@ export interface WaitTimeRecord {
 
 export interface FeedFieldMap {
   site_id: string[];
+  site_id_composite?: string[];
   facility_name: string[];
   wait_minutes: string[];
   wait_category: string[];
@@ -45,6 +49,7 @@ export interface FeedConfig {
   jurisdiction_name: string;
   county_fips_2022: string;
   state_abbr: string;
+  wait_measurement_type: WaitMeasurementType;
   layer_url: string;
   where: string;
   out_fields: string[];
@@ -132,6 +137,30 @@ function pickFirstNonEmpty(attrs: Record<string, unknown>, candidates: readonly 
     return val;
   }
   return null;
+}
+
+function buildSiteToken(
+  attrs: Record<string, unknown>,
+  fieldMap: FeedFieldMap,
+  fallbackIndex: number,
+): string {
+  if (fieldMap.site_id_composite && fieldMap.site_id_composite.length > 0) {
+    const parts: string[] = [];
+    for (const key of fieldMap.site_id_composite) {
+      const val = getAttrValue(attrs, key);
+      if (val !== undefined && val !== null) {
+        const trimmed = String(val).trim();
+        if (trimmed !== "") {
+          parts.push(trimmed);
+        }
+      }
+    }
+    if (parts.length > 0) {
+      return parts.join(":");
+    }
+  }
+  const rawSiteId = pickFirstNonEmpty(attrs, fieldMap.site_id);
+  return rawSiteId !== null ? String(rawSiteId).trim() : `row_${fallbackIndex}`;
 }
 
 export function parseWaitMinutes(raw: unknown): number | null {
@@ -280,8 +309,23 @@ export function parseCoordinates(
 }
 
 /**
+ * Return true when an upstream feature is an empty placeholder shell row
+ * (no facility name, no valid coordinates, and no wait or queue telemetry).
+ */
+export function isEmptyShellRecord(rec: WaitTimeRecord): boolean {
+  return (
+    rec.facility_name === null &&
+    rec.lat === null &&
+    rec.lon === null &&
+    rec.wait_minutes === null &&
+    rec.wait_category === null &&
+    rec.people_in_line === null
+  );
+}
+
+/**
  * Normalize one upstream ArcGIS feature using strict positive allowlist projection.
- * Constructs a fresh 12-field WaitTimeRecord so unlisted upstream fields (Editor,
+ * Constructs a fresh 13-field WaitTimeRecord so unlisted upstream fields (Editor,
  * Creator, last_edited_user, pocname, pocphone, pocemail, CONTACT, EMAIL, PHONE)
  * can never leak into R2 or D1.
  */
@@ -294,8 +338,7 @@ export function normalizeFeature(
   const attrs: Record<string, unknown> =
     feature.attributes && typeof feature.attributes === "object" ? feature.attributes : {};
 
-  const rawSiteId = pickFirstNonEmpty(attrs, feed.field_map.site_id);
-  const siteToken = rawSiteId !== null ? String(rawSiteId).trim() : `row_${fallbackIndex}`;
+  const siteToken = buildSiteToken(attrs, feed.field_map, fallbackIndex);
   const rawName = pickFirstNonEmpty(attrs, feed.field_map.facility_name);
   const rawWaitMin = pickFirstNonEmpty(attrs, feed.field_map.wait_minutes);
   const rawWaitCat = pickFirstNonEmpty(attrs, feed.field_map.wait_category);
@@ -313,6 +356,7 @@ export function normalizeFeature(
     lon,
     wait_minutes: parseWaitMinutes(rawWaitMin),
     wait_category: parseWaitCategory(rawWaitCat, feed.wait_code_labels),
+    wait_measurement_type: feed.wait_measurement_type,
     people_in_line: parsePeopleInLine(rawPeople),
     site_status: parseSiteStatus(rawStatus, feed.status_code_labels),
     source_edit_utc: parseSourceEditUtc(rawEdit),
@@ -346,6 +390,7 @@ export function serializeAllowlistedNdjson(records: readonly WaitTimeRecord[]): 
       lon: rec.lon,
       wait_minutes: rec.wait_minutes,
       wait_category: rec.wait_category,
+      wait_measurement_type: rec.wait_measurement_type,
       people_in_line: rec.people_in_line,
       site_status: rec.site_status,
       source_edit_utc: rec.source_edit_utc,

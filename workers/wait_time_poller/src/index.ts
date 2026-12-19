@@ -7,6 +7,7 @@ import {
   assertSafeOutFields,
   buildTickR2Key,
   gzipUtf8,
+  isEmptyShellRecord,
   normalizeFeature,
   serializeAllowlistedNdjson,
 } from "./normalize";
@@ -28,6 +29,7 @@ export interface FeedPollOutcome {
   ok: boolean;
   http_status: number | null;
   row_count: number;
+  empty_shell_dropped: number;
   latency_ms: number;
   error: string | null;
   records: WaitTimeRecord[];
@@ -77,7 +79,17 @@ interface ArcGisQueryResponse {
   error?: { code?: number; message?: string };
 }
 
-function parsePositiveInt(raw: string | undefined, fallback: number, minVal: number, maxVal: number): number {
+interface BoundedJsonResult<T> {
+  data: T;
+  bytesRead: number;
+}
+
+function parsePositiveInt(
+  raw: string | undefined,
+  fallback: number,
+  minVal: number,
+  maxVal: number,
+): number {
   if (!raw) {
     return fallback;
   }
@@ -97,7 +109,10 @@ export async function timingSafeEqualStrings(provided: string, expected: string)
   return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
 }
 
-export async function readJsonBounded<T>(response: Response, maxBytes: number): Promise<T> {
+export async function readJsonBounded<T>(
+  response: Response,
+  maxRemainingBytes: number,
+): Promise<BoundedJsonResult<T>> {
   if (!response.body) {
     throw new Error("Upstream response had an empty body stream.");
   }
@@ -115,9 +130,9 @@ export async function readJsonBounded<T>(response: Response, maxBytes: number): 
         continue;
       }
       totalBytes += value.byteLength;
-      if (totalBytes > maxBytes) {
+      if (totalBytes > maxRemainingBytes) {
         await reader.cancel("Response exceeded bounded byte limit");
-        throw new Error(`Upstream payload exceeded maxResponseBytes (${maxBytes} bytes).`);
+        throw new Error(`Upstream payload exceeded maxResponseBytes (${maxRemainingBytes} bytes remaining).`);
       }
       chunks.push(value);
     }
@@ -132,7 +147,10 @@ export async function readJsonBounded<T>(response: Response, maxBytes: number): 
     offset += chunk.byteLength;
   }
   const text = new TextDecoder("utf-8").decode(combined);
-  return JSON.parse(text) as T;
+  return {
+    data: JSON.parse(text) as T,
+    bytesRead: totalBytes,
+  };
 }
 
 export async function runWithConcurrencyLimit<TItem, TResult>(
@@ -171,6 +189,10 @@ export async function pollSingleFeed(
   fetchFn: typeof fetch,
 ): Promise<FeedPollOutcome> {
   const startedAt = Date.now();
+  const deadlineMs = startedAt + timeoutMs;
+  let lastStatus: number | null = null;
+  let cumulativeBytes = 0;
+
   try {
     assertSafeOutFields(feed.feed_id, feed.out_fields);
     const baseQueryUrl = feed.layer_url.replace(/\/+$/, "").endsWith("/query")
@@ -178,10 +200,18 @@ export async function pollSingleFeed(
       : `${feed.layer_url.replace(/\/+$/, "")}/query`;
 
     const allFeatures: ArcGisFeature[] = [];
-    let lastStatus: number | null = null;
     let resultOffset = 0;
 
     for (let page = 0; page < MAX_ARCGIS_PAGES; page++) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new DOMException("Feed-level timeout deadline exceeded across pages", "TimeoutError");
+      }
+      const remainingBytes = maxResponseBytes - cumulativeBytes;
+      if (remainingBytes <= 0) {
+        throw new Error(`Cumulative feed payload exceeded maxResponseBytes (${maxResponseBytes} bytes).`);
+      }
+
       const url = new URL(baseQueryUrl);
       url.searchParams.set("where", feed.where || "1=1");
       url.searchParams.set("outFields", feed.out_fields.join(","));
@@ -196,7 +226,7 @@ export async function pollSingleFeed(
           "User-Agent": USER_AGENT,
           Accept: "application/json",
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(remainingMs),
       });
       lastStatus = response.status;
 
@@ -205,7 +235,12 @@ export async function pollSingleFeed(
         throw new Error(`HTTP ${response.status} from ${feed.feed_id}`);
       }
 
-      const payload = await readJsonBounded<ArcGisQueryResponse>(response, maxResponseBytes);
+      const { data: payload, bytesRead } = await readJsonBounded<ArcGisQueryResponse>(
+        response,
+        remainingBytes,
+      );
+      cumulativeBytes += bytesRead;
+
       if (payload.error) {
         throw new Error(
           `ArcGIS error (${payload.error.code ?? "unknown"}): ${payload.error.message ?? "unknown"}`,
@@ -220,7 +255,17 @@ export async function pollSingleFeed(
       resultOffset += batch.length;
     }
 
-    const records = allFeatures.map((feat, idx) => normalizeFeature(feat, feed, polledUtc, idx));
+    const normalized = allFeatures.map((feat, idx) => normalizeFeature(feat, feed, polledUtc, idx));
+    const records: WaitTimeRecord[] = [];
+    let emptyShellDropped = 0;
+    for (const rec of normalized) {
+      if (isEmptyShellRecord(rec)) {
+        emptyShellDropped += 1;
+        continue;
+      }
+      records.push(rec);
+    }
+
     return {
       feed_id: feed.feed_id,
       county_fips_2022: feed.county_fips_2022,
@@ -228,6 +273,7 @@ export async function pollSingleFeed(
       ok: true,
       http_status: lastStatus,
       row_count: records.length,
+      empty_shell_dropped: emptyShellDropped,
       latency_ms: Date.now() - startedAt,
       error: null,
       records,
@@ -239,6 +285,7 @@ export async function pollSingleFeed(
         event: "feed_poll_error",
         feed_id: feed.feed_id,
         county_fips_2022: feed.county_fips_2022,
+        http_status: lastStatus,
         error: message,
       }),
     );
@@ -247,8 +294,9 @@ export async function pollSingleFeed(
       county_fips_2022: feed.county_fips_2022,
       state_abbr: feed.state_abbr,
       ok: false,
-      http_status: null,
+      http_status: lastStatus,
       row_count: 0,
+      empty_shell_dropped: 0,
       latency_ms: Date.now() - startedAt,
       error: message.slice(0, 300),
       records: [],
@@ -421,7 +469,12 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
     parsePositiveInt(env.FEED_TIMEOUT_MS, DEFAULT_TIMEOUT_MS, 50, 30000);
   const maxResponseBytes =
     options.maxResponseBytesOverride ??
-    parsePositiveInt(env.MAX_FEED_RESPONSE_BYTES, DEFAULT_MAX_RESPONSE_BYTES, 1024, 16 * 1024 * 1024);
+    parsePositiveInt(
+      env.MAX_FEED_RESPONSE_BYTES,
+      DEFAULT_MAX_RESPONSE_BYTES,
+      1024,
+      16 * 1024 * 1024,
+    );
 
   const outcomes = await runWithConcurrencyLimit(
     activeFeeds,
@@ -459,7 +512,7 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
       feeds_succeeded: String(feedsSucceeded),
       feeds_failed: String(feedsFailed),
       trigger_mode: options.triggerMode,
-      pii_allowlist_version: "1",
+      pii_allowlist_version: "2",
     },
   });
 
@@ -536,62 +589,79 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   };
 }
 
-interface OptionalCanaryEnv extends Env {
+export interface CanaryAuthEnv extends Env {
   readonly MANUAL_CANARY_TOKEN?: string;
 }
 
-function getOptionalCanarySecret(env: OptionalCanaryEnv): string | null {
+function getConfiguredCanarySecret(env: CanaryAuthEnv): string | null {
   const secret = env.MANUAL_CANARY_TOKEN;
-  return typeof secret === "string" && secret.length > 0 ? secret : null;
+  return typeof secret === "string" && secret.trim().length > 0 ? secret.trim() : null;
+}
+
+export async function handleFetchRequest(
+  request: Request,
+  env: CanaryAuthEnv,
+  _ctx: ExecutionContext,
+  options?: Pick<PollTickOptions, "fetchFn" | "feedsOverride" | "now">,
+): Promise<Response> {
+  try {
+    const url = new URL(request.url);
+    if (request.method === "GET" && url.pathname === "/health") {
+      const nowIso = (options?.now ?? new Date()).toISOString();
+      const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, nowIso);
+      return Response.json({
+        status: "ok",
+        tier_mode: env.POLL_TIER_MODE,
+        feed_count: FEED_REGISTRY.feeds.length,
+        active_election_id: activeWindow?.election_id ?? null,
+        checked_utc: nowIso,
+      });
+    }
+
+    if (request.method === "POST" && url.pathname === "/canary") {
+      // Fail closed whenever MANUAL_CANARY_TOKEN secret is not provisioned.
+      const configuredSecret = getConfiguredCanarySecret(env);
+      if (configuredSecret === null) {
+        return Response.json(
+          { error: "Manual canary endpoint disabled: MANUAL_CANARY_TOKEN secret not configured" },
+          { status: 503 },
+        );
+      }
+      const authHeader = request.headers.get("Authorization") ?? "";
+      const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const authorized = token.length > 0 && (await timingSafeEqualStrings(token, configuredSecret));
+      if (!authorized) {
+        return Response.json({ error: "Unauthorized" }, { status: 401 });
+      }
+      const electionIdParam = url.searchParams.get("election_id") ?? undefined;
+      const result = await runPollTick(env, {
+        triggerMode: "manual_canary",
+        electionIdOverride: electionIdParam,
+        ignoreBackoff: true,
+        now: options?.now,
+        fetchFn: options?.fetchFn,
+        feedsOverride: options?.feedsOverride,
+      });
+      return Response.json(result, { status: result.status === "skipped_existing" ? 409 : 200 });
+    }
+
+    return Response.json({ error: "Not found" }, { status: 404 });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(
+      JSON.stringify({
+        event: "http_handler_error",
+        path: new URL(request.url).pathname,
+        error: message,
+      }),
+    );
+    return Response.json({ error: "Internal server error" }, { status: 500 });
+  }
 }
 
 export default {
-  async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
-    try {
-      const url = new URL(request.url);
-      if (request.method === "GET" && url.pathname === "/health") {
-        const nowIso = new Date().toISOString();
-        const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, nowIso);
-        return Response.json({
-          status: "ok",
-          tier_mode: env.POLL_TIER_MODE,
-          feed_count: FEED_REGISTRY.feeds.length,
-          active_election_id: activeWindow?.election_id ?? null,
-          checked_utc: nowIso,
-        });
-      }
-
-      if (request.method === "POST" && url.pathname === "/canary") {
-        const configuredSecret = getOptionalCanarySecret(env);
-        if (configuredSecret !== null) {
-          const authHeader = request.headers.get("Authorization") ?? "";
-          const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-          const authorized = token.length > 0 && (await timingSafeEqualStrings(token, configuredSecret));
-          if (!authorized) {
-            return Response.json({ error: "Unauthorized" }, { status: 401 });
-          }
-        }
-        const electionIdParam = url.searchParams.get("election_id") ?? undefined;
-        const result = await runPollTick(env, {
-          triggerMode: "manual_canary",
-          electionIdOverride: electionIdParam,
-          ignoreBackoff: true,
-        });
-        return Response.json(result, { status: result.status === "skipped_existing" ? 409 : 200 });
-      }
-
-      return Response.json({ error: "Not found" }, { status: 404 });
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      console.error(
-        JSON.stringify({
-          event: "http_handler_error",
-          path: new URL(request.url).pathname,
-          error: message,
-        }),
-      );
-      return Response.json({ error: "Internal server error" }, { status: 500 });
-    }
+  async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    return handleFetchRequest(request, env, ctx);
   },
 
   async scheduled(controller: ScheduledController, env: Env, _ctx: ExecutionContext): Promise<void> {

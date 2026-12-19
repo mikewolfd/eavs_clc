@@ -16,9 +16,11 @@ Election Night.
   backoff.
 - Enforces strict edge-side positive column allowlist projection (`site_id`, `facility_name`,
   `county_fips_2022`, `state_abbr`, `lat`, `lon`, `wait_minutes`, `wait_category`,
-  `people_in_line`, `site_status`, `source_edit_utc`, `polled_utc`), dropping staff/editor/POC
-  fields (`Editor`, `Creator`, `last_edited_user`, `pocname`, `pocemail`, `pocphone`, `CONTACT`,
-  `EMAIL`, `PHONE`, `LASTEDITOR`) before storage.
+  `wait_measurement_type`, `people_in_line`, `site_status`, `source_edit_utc`, `polled_utc`),
+  dropping staff/editor/POC fields (`Editor`, `Creator`, `last_edited_user`, `pocname`, `pocemail`,
+  `pocphone`, `CONTACT`, `EMAIL`, `PHONE`, `LASTEDITOR`) before storage.
+- Manual `POST /canary` fails closed (`503`) whenever the Wrangler secret `MANUAL_CANARY_TOKEN` is
+  unset, and requires a constant-time verified Bearer token (`401` on mismatch) when provisioned.
 - Uses Cloudflare Workers Free tier strictly for the `<= 10`-feed staging canary (`feeds.json`)
   and Workers Paid (`$5/mo`) only during active 2027/2028 Early Voting and Election Day windows
   scaling to 116+ feeds.

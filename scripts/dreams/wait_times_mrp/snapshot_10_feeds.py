@@ -3,7 +3,8 @@
 Reads the declarative feed registry from ``workers/wait_time_poller/feeds.json``,
 queries all 10 live-verified Esri FeatureServer endpoints with minimal allowlisted
 ``outFields`` projections, applies strict edge-matching positive allowlist projection
-(`project_allowlist_columns` + `assert_entity_grain_pii_clean`), writes
+(`project_allowlist_columns` + `assert_entity_grain_pii_clean`), filters empty null-name
+null-geometry placeholder shell rows (logging counts explicitly), writes
 ``live_10_feeds_canary_snapshot.parquet`` + sibling ``.sha256.json`` receipt, and
 verifies the written Parquet via `verify_parquet_receipt`.
 """
@@ -72,6 +73,26 @@ def _pick_first(attrs: Mapping[str, Any], candidates: Sequence[str]) -> Any:
             continue
         return val
     return None
+
+
+def _build_site_token(
+    attrs: Mapping[str, Any],
+    fmap: Mapping[str, Sequence[str]],
+    fallback_idx: int,
+) -> str:
+    composite = fmap.get("site_id_composite")
+    if composite:
+        parts: list[str] = []
+        for key in composite:
+            val = _get_attr(attrs, key)
+            if val is not None:
+                text = str(val).strip()
+                if text:
+                    parts.append(text)
+        if parts:
+            return ":".join(parts)
+    raw_site_id = _pick_first(attrs, fmap.get("site_id", ()))
+    return str(raw_site_id).strip() if raw_site_id is not None else f"row_{fallback_idx}"
 
 
 def _parse_wait_minutes(raw: Any) -> float | None:
@@ -187,19 +208,30 @@ def _extract_lat_lon(geom: Mapping[str, Any] | None) -> tuple[float | None, floa
     return (round(lat, 6), round(lon, 6))
 
 
+def is_empty_shell_record(rec: Mapping[str, Any]) -> bool:
+    """Return True for empty upstream shell rows lacking name, coordinates, and telemetry."""
+    return (
+        rec.get("facility_name") is None
+        and rec.get("lat") is None
+        and rec.get("lon") is None
+        and rec.get("wait_minutes") is None
+        and rec.get("wait_category") is None
+        and rec.get("people_in_line") is None
+    )
+
+
 def normalize_arcgis_feature(
     feature: Mapping[str, Any],
     feed: Mapping[str, Any],
     polled_utc: str,
     fallback_idx: int,
 ) -> dict[str, Any]:
-    """Normalize one ArcGIS feature into the strict 12-field allowlisted telemetry record."""
+    """Normalize one ArcGIS feature into the strict 13-field allowlisted telemetry record."""
     attrs = feature.get("attributes")
     attr_map: Mapping[str, Any] = attrs if isinstance(attrs, Mapping) else {}
     fmap: Mapping[str, Sequence[str]] = feed["field_map"]
 
-    raw_site_id = _pick_first(attr_map, fmap.get("site_id", ()))
-    site_token = str(raw_site_id).strip() if raw_site_id is not None else f"row_{fallback_idx}"
+    site_token = _build_site_token(attr_map, fmap, fallback_idx)
     raw_name = _pick_first(attr_map, fmap.get("facility_name", ()))
     raw_wait_min = _pick_first(attr_map, fmap.get("wait_minutes", ()))
     raw_wait_cat = _pick_first(attr_map, fmap.get("wait_category", ()))
@@ -217,6 +249,7 @@ def normalize_arcgis_feature(
         "lon": lon,
         "wait_minutes": _parse_wait_minutes(raw_wait_min),
         "wait_category": _parse_wait_category(raw_wait_cat, feed.get("wait_code_labels")),
+        "wait_measurement_type": str(feed["wait_measurement_type"]),
         "people_in_line": _parse_people(raw_people),
         "site_status": _parse_status(raw_status, feed.get("status_code_labels")),
         "source_edit_utc": _parse_edit_utc(raw_edit),
@@ -243,6 +276,8 @@ def run_snapshot(
     rows: list[dict[str, Any]] = []
     feed_reports: list[dict[str, Any]] = []
     source_urls: list[str] = []
+    total_raw_features = 0
+    total_empty_shells_dropped = 0
 
     with httpx.Client(
         headers={"User-Agent": SNAPSHOT_USER_AGENT, "Accept": "application/json"},
@@ -268,10 +303,16 @@ def run_snapshot(
                     timeout=timeout_s,
                 )
                 latency_ms = int((time.monotonic() - t0) * 1000)
-                feed_rows = [
-                    normalize_arcgis_feature(feat, feed, polled_utc, idx)
-                    for idx, feat in enumerate(features)
-                ]
+                total_raw_features += len(features)
+                feed_rows: list[dict[str, Any]] = []
+                empty_shell_ids: list[str] = []
+                for idx, feat in enumerate(features):
+                    rec = normalize_arcgis_feature(feat, feed, polled_utc, idx)
+                    if is_empty_shell_record(rec):
+                        empty_shell_ids.append(rec["site_id"])
+                        continue
+                    feed_rows.append(rec)
+                total_empty_shells_dropped += len(empty_shell_ids)
                 rows.extend(feed_rows)
                 wait_nn = sum(1 for r in feed_rows if r["wait_minutes"] is not None)
                 ppl_nn = sum(1 for r in feed_rows if r["people_in_line"] is not None)
@@ -280,8 +321,12 @@ def run_snapshot(
                         "feed_id": fid,
                         "county_fips_2022": feed["county_fips_2022"],
                         "state_abbr": feed["state_abbr"],
+                        "wait_measurement_type": feed["wait_measurement_type"],
                         "ok": True,
                         "latency_ms": latency_ms,
+                        "raw_feature_count": len(features),
+                        "empty_shell_rows_dropped": len(empty_shell_ids),
+                        "empty_shell_site_ids": empty_shell_ids,
                         "row_count": len(feed_rows),
                         "wait_minutes_non_null": wait_nn,
                         "people_in_line_non_null": ppl_nn,
@@ -289,7 +334,8 @@ def run_snapshot(
                     }
                 )
                 logger.info(
-                    f"Canary feed {fid}: {len(feed_rows)} sites ({wait_nn} wait_minutes, "
+                    f"Canary feed {fid}: {len(feed_rows)}/{len(features)} sites "
+                    f"(dropped {len(empty_shell_ids)} empty shells, {wait_nn} wait_minutes, "
                     f"{ppl_nn} people_in_line) in {latency_ms}ms"
                 )
             except Exception as exc:
@@ -300,8 +346,12 @@ def run_snapshot(
                         "feed_id": fid,
                         "county_fips_2022": feed["county_fips_2022"],
                         "state_abbr": feed["state_abbr"],
+                        "wait_measurement_type": feed["wait_measurement_type"],
                         "ok": False,
                         "latency_ms": latency_ms,
+                        "raw_feature_count": 0,
+                        "empty_shell_rows_dropped": 0,
+                        "empty_shell_site_ids": [],
                         "row_count": 0,
                         "wait_minutes_non_null": 0,
                         "people_in_line_non_null": 0,
@@ -330,6 +380,8 @@ def run_snapshot(
             "feeds_attempted": len(feeds),
             "feeds_succeeded": sum(1 for r in feed_reports if r["ok"]),
             "feeds_failed": sum(1 for r in feed_reports if not r["ok"]),
+            "raw_feature_count": total_raw_features,
+            "empty_shell_rows_dropped": total_empty_shells_dropped,
             "wait_minutes_non_null": int(normalized["wait_minutes"].notna().sum()),
             "people_in_line_non_null": int(normalized["people_in_line"].notna().sum()),
         },
@@ -341,6 +393,8 @@ def run_snapshot(
         "parquet_name": pq_path.name,
         "receipt_name": rec_path.name,
         "parquet_sha256": verified_receipt["parquet_sha256"],
+        "raw_feature_count": total_raw_features,
+        "empty_shell_rows_dropped": total_empty_shells_dropped,
         "row_count": int(len(normalized)),
         "feeds_attempted": len(feeds),
         "feeds_succeeded": sum(1 for r in feed_reports if r["ok"]),
@@ -384,7 +438,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     logger.info(
         f"Wrote {summary['row_count']} rows from {summary['feeds_succeeded']}/"
-        f"{summary['feeds_attempted']} feeds (sha256={summary['parquet_sha256'][:12]}...)"
+        f"{summary['feeds_attempted']} feeds (dropped {summary['empty_shell_rows_dropped']} "
+        f"empty shell row(s), sha256={summary['parquet_sha256'][:12]}...)"
     )
     return 0
 

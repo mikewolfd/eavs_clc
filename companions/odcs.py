@@ -58,17 +58,27 @@ ConceptKind = Literal["identifier", "attribute"]
 
 @dataclass(frozen=True)
 class ConceptDef:
-    """Shared DDK/RefSpec semantic concept definition."""
+    """Shared DDK/RefSpec semantic concept definition with canonical Arrow/ODCS physical type."""
 
     key: str
     urn: str
     kind: ConceptKind
     description: str
+    logical_type: str
+    physical_type: str
+    logical_format: str | None = None
+    pattern: str | None = None
     exact_match: tuple[str, ...] = ()
+
+    @property
+    def type_signature(self) -> tuple[str, str | None, str]:
+        """Canonical `(logicalType, logicalTypeOptions.format, physicalType)` signature."""
+        return (self.logical_type, self.logical_format, self.physical_type)
 
 
 # Canonical RefSpec URNs (reused verbatim where columns match cross-catalog spines) plus
-# civic-election concepts for EAVS & companion tables.
+# civic-election concepts for EAVS & companion tables. Every concept pins one canonical
+# physical Arrow type so joins on identically tagged fields are seamless across catalogs.
 CONCEPT_REGISTRY: dict[str, ConceptDef] = {
     # --- Core EAVS / Civic Geography Identifiers ---
     "eavs-row-id": ConceptDef(
@@ -76,12 +86,25 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:eavs:concept:eavs-row-id",
         kind="identifier",
         description="Deterministic row key (Year, State_Abbr, FIPSCode) in EAVS timeseries.",
+        logical_type="string",
+        physical_type="Utf8",
+    ),
+    "canonical-geo-id": ConceptDef(
+        key="canonical-geo-id",
+        urn="urn:ddk:eavs:concept:canonical-geo-id",
+        kind="identifier",
+        description="Bitemporal EAVS jurisdiction key bridged across historical splits/renames.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "eavs-fips-10": ConceptDef(
         key="eavs-fips-10",
         urn="urn:ddk:eavs:concept:eavs-fips-10",
         kind="identifier",
         description="10-digit zero-padded EAC EAVS reporting jurisdiction FIPSCode.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^(\d{2}|\d{5}|\d{10})$",
     ),
     "county-fips-2020": ConceptDef(
         key="county-fips-2020",
@@ -90,6 +113,9 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "5-digit Census 2020 vintage county FIPS (retains CT legacy counties 09001-09015)."
         ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{5}$",
     ),
     "county-fips-2022": ConceptDef(
         key="county-fips-2022",
@@ -98,6 +124,9 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "5-digit Census 2022+ county/equivalent FIPS (uses CT Planning Regions 09110-09190)."
         ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{5}$",
     ),
     "ct-town-fips": ConceptDef(
         key="ct-town-fips",
@@ -106,30 +135,45 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "10-digit Connecticut town/MCD FIPS bridging legacy counties and Planning Regions."
         ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{10}$",
     ),
     "cd-118": ConceptDef(
         key="cd-118",
         urn="urn:ddk:eavs:concept:cd-118",
         kind="identifier",
         description="4-digit 118th U.S. Congressional District GEOID (state FIPS + district).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{2}(\d{2}|ZZ)$",
     ),
     "cd-119": ConceptDef(
         key="cd-119",
         urn="urn:ddk:eavs:concept:cd-119",
         kind="identifier",
         description="4-digit 119th U.S. Congressional District GEOID (state FIPS + district).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{2}(\d{2}|ZZ)$",
     ),
     "zcta3": ConceptDef(
         key="zcta3",
         urn="urn:ddk:eavs:concept:zcta3",
         kind="identifier",
         description="3-digit USPS ZIP prefix / ZCTA3 geographic unit.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{3}$",
     ),
     "election-year": ConceptDef(
         key="election-year",
         urn="urn:ddk:eavs:concept:election-year",
         kind="identifier",
         description="Four-digit federal or state election cycle year.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "state-abbr": ConceptDef(
         key="state-abbr",
@@ -138,6 +182,9 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "Two-letter uppercase USPS state, DC, or territory abbreviation (56 EAVS units)."
         ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[A-Z]{2}$",
     ),
     # --- Shared RefSpec Cross-Catalog Spine Identifiers ---
     "bioguide-id": ConceptDef(
@@ -145,6 +192,9 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:legislative:concept:bioguide-id",
         kind="identifier",
         description="Biographical Directory of the United States Congress member identifier.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[A-Z]\d{6}$",
         exact_match=("https://www.wikidata.org/entity/P1157",),
     ),
     "bill-id": ConceptDef(
@@ -152,54 +202,75 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:legislative:concept:bill-id",
         kind="identifier",
         description="Canonical federal bill identifier ({congress}-{bill_type}-{bill_number}).",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "icpsr-id": ConceptDef(
         key="icpsr-id",
         urn="urn:ddk:legislative:concept:icpsr-id",
         kind="identifier",
         description="ICPSR legislator identifier (Voteview / DW-NOMINATE).",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "roll-call-id": ConceptDef(
         key="roll-call-id",
         urn="urn:ddk:legislative:concept:roll-call-id",
         kind="identifier",
         description="Legislative roll-call vote identifier.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "fec-candidate-id": ConceptDef(
         key="fec-candidate-id",
         urn="urn:ddk:fec:concept:candidate-id",
         kind="identifier",
         description="Federal Election Commission (FEC) candidate identifier.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[HSP][0-9][A-Z0-9]{2}[0-9]{5}$",
     ),
     "federal-register-document-number": ConceptDef(
         key="federal-register-document-number",
         urn="urn:ddk:regulatory:concept:federal-register-document-number",
         kind="identifier",
         description="Federal Register published document number.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "cfr-reference": ConceptDef(
         key="cfr-reference",
         urn="urn:ddk:regulatory:concept:cfr-reference",
         kind="identifier",
         description="Code of Federal Regulations title/part reference.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "courtlistener-court-id": ConceptDef(
         key="courtlistener-court-id",
         urn="urn:ddk:judicial:concept:courtlistener-court-id",
         kind="identifier",
         description="CourtListener canonical court slug identifier.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "courtlistener-cluster-id": ConceptDef(
         key="courtlistener-cluster-id",
         urn="urn:ddk:judicial:concept:courtlistener-cluster-id",
         kind="identifier",
         description="CourtListener opinion cluster identifier.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "opensecrets-id": ConceptDef(
         key="opensecrets-id",
         urn="urn:ddk:campaign-finance:concept:opensecrets-id",
         kind="identifier",
         description="OpenSecrets CRP candidate/politician identifier.",
+        logical_type="string",
+        physical_type="Utf8",
         exact_match=("https://www.wikidata.org/entity/P2686",),
     ),
     "votesmart-id": ConceptDef(
@@ -207,12 +278,16 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:campaign-finance:concept:votesmart-id",
         kind="identifier",
         description="Vote Smart candidate/official identifier.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
     "ballotpedia-title": ConceptDef(
         key="ballotpedia-title",
         urn="urn:ddk:campaign-finance:concept:ballotpedia-title",
         kind="identifier",
         description="Ballotpedia page title/slug identifier.",
+        logical_type="string",
+        physical_type="Utf8",
         exact_match=("https://www.wikidata.org/entity/P2390",),
     ),
     # --- Core Harmonized Civic-Election Attributes ---
@@ -223,18 +298,27 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "NVRA Section 8(d) removals for failure to vote + non-response (EAVS A12e, NOT A12d)."
         ),
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "mail-rejection-count": ConceptDef(
         key="mail-rejection-count",
         urn="urn:ddk:eavs:concept:mail-rejection-count",
         kind="attribute",
         description="Count of rejected mail/absentee ballots.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "cvap-adult-citizen": ConceptDef(
         key="cvap-adult-citizen",
         urn="urn:ddk:eavs:concept:cvap-adult-citizen",
         kind="attribute",
         description="Citizen Voting Age Population (adult U.S. citizens age 18+).",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
     ),
     "paperless-dre-flag": ConceptDef(
         key="paperless-dre-flag",
@@ -243,28 +327,39 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "Indicator for jurisdictions deploying paperless DRE voting equipment without VVPAT."
         ),
+        logical_type="boolean",
+        physical_type="Boolean",
     ),
     "residual-vote-rate": ConceptDef(
         key="residual-vote-rate",
         urn="urn:ddk:eavs:concept:residual-vote-rate",
         kind="attribute",
         description="Share of ballots cast with undervotes or overvotes in the benchmark contest.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
     ),
     "polling-place-site": ConceptDef(
         key="polling-place-site",
         urn="urn:ddk:eavs:concept:polling-place-site",
         kind="attribute",
         description="Public in-person voting, early voting, vote center, or ballot drop-box site.",
+        logical_type="string",
+        physical_type="Utf8",
     ),
 }
 
 # Column-name heuristics for automatic identifier/attribute concept tagging (never creates
 # unverified relationships; only tags shared DDK concepts for candidate discovery).
 _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
+    "eavs_row_id": "eavs-row-id",
+    "canonical_geo_id": "canonical-geo-id",
     "state_abbr": "state-abbr",
+    "state_po": "state-abbr",
     "year": "election-year",
     "election_year": "election-year",
     "fipscode": "eavs-fips-10",
+    "fips_10_digit": "eavs-fips-10",
     "county_fips_2020": "county-fips-2020",
     "county_fips_2022": "county-fips-2022",
     "ct_town_fips": "ct-town-fips",
@@ -278,7 +373,7 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "congress_bill_id": "bill-id",
     "icpsr": "icpsr-id",
     "icpsr_id": "icpsr-id",
-    "roll_call_id": "roll-call-id",
+    "congress_roll_call_id": "roll-call-id",
     "fec_id": "fec-candidate-id",
     "fec_candidate_id": "fec-candidate-id",
     "document_number": "federal-register-document-number",
@@ -288,9 +383,12 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "votesmart_id": "votesmart-id",
     "ballotpedia": "ballotpedia-title",
     "remov_novote": "nvra-removal-nonvoting-a12e",
+    "mail_rej_tot": "mail-rejection-count",
     "residual_vote_rate": "residual-vote-rate",
     "cvap_est": "cvap-adult-citizen",
+    "cvap_5yr_est": "cvap-adult-citizen",
     "cvap_total": "cvap-adult-citizen",
+    "verifier_has_paperless_dre": "paperless-dre-flag",
 }
 
 _DECIMAL128_RE = re.compile(r"^decimal128\(([1-9]\d*),(\d+)\)$")
@@ -374,13 +472,30 @@ class DatasetSpec:
     tags: tuple[str, ...] = ()
 
 
-def infer_default_concept_tags(column_names: Sequence[str]) -> dict[str, str]:
-    """Infer canonical concept registry keys for recognized shared join/measure columns."""
+def _is_sentinel_matrix_spec(spec: DatasetSpec) -> bool:
+    """Return True when `spec` represents an internal EAC sentinel-code matrix."""
+    return "sentinel" in spec.table_name.lower() or "sentinels" in {t.lower() for t in spec.tags}
+
+
+def infer_default_concept_tags(
+    column_names: Sequence[str],
+    *,
+    identifiers_only: bool = False,
+) -> dict[str, str]:
+    """Infer canonical concept registry keys for recognized shared join/measure columns.
+
+    When `identifiers_only=True` (used for internal `*_sentinels` matrices whose measure-named
+    columns store `Int8` EAC sentinel codes rather than counts), only `kind == "identifier"`
+    columns are auto-tagged.
+    """
     out: dict[str, str] = {}
     for col in column_names:
         low = str(col).strip().lower()
         if low in _DEFAULT_COLUMN_CONCEPTS:
-            out[str(col)] = _DEFAULT_COLUMN_CONCEPTS[low]
+            key = _DEFAULT_COLUMN_CONCEPTS[low]
+            if identifiers_only and CONCEPT_REGISTRY[key].kind != "identifier":
+                continue
+            out[str(col)] = key
     return out
 
 
@@ -595,16 +710,121 @@ def _resolve_concept(concept_ref: str) -> ConceptDef:
     )
 
 
-def build_odcs_contract(schema: pa.Schema, spec: DatasetSpec) -> dict[str, Any]:
-    """Mechanically build a deterministic ODCS v3.2.0 DataContract from a PyArrow Schema."""
+def _property_type_signature(prop: Mapping[str, Any]) -> tuple[str, str | None, str]:
+    """Extract canonical `(logicalType, format, physicalType)` tuple from an ODCS property."""
+    opts = prop.get("logicalTypeOptions")
+    fmt = opts.get("format") if isinstance(opts, Mapping) else None
+    return (
+        str(prop.get("logicalType") or ""),
+        str(fmt) if fmt is not None else None,
+        str(prop.get("physicalType") or ""),
+    )
+
+
+def _property_concept_urn(prop: Mapping[str, Any]) -> str | None:
+    """Return the `ddk.concept` URN attached to `prop`, or None if untagged."""
+    for cp in prop.get("customProperties") or ():
+        if (
+            isinstance(cp, Mapping)
+            and cp.get("vendor") == "ddk"
+            and cp.get("property") == "concept"
+            and cp.get("value")
+        ):
+            return str(cp["value"])
+    return None
+
+
+def verify_concept_type_consistency(
+    contracts: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]],
+) -> list[str]:
+    """Verify every tagged `ddk.concept` matches its canonical type and is uniform across tables.
+
+    Checks two invariants across all supplied ODCS v3.2.0 contracts:
+    1. Every tagged column's `(logicalType, format, physicalType)` equals its registered
+       :class:`ConceptDef.type_signature` in :data:`CONCEPT_REGISTRY`.
+    2. Across all contracts, each `ddk.concept` URN maps to strictly one physical Arrow type
+       (nullability `required` may legitimately differ between primary-key and outer-joined tables).
+    """
+    items: list[tuple[str, Mapping[str, Any]]] = (
+        list(contracts.items())
+        if isinstance(contracts, Mapping)
+        else [(str(c.get("id") or f"contract_{i}"), c) for i, c in enumerate(contracts)]
+    )
+    by_urn: dict[str, dict[tuple[str, str | None, str], list[str]]] = {}
+    errors: list[str] = []
+
+    for label, contract in items:
+        for tbl in contract.get("schema") or ():
+            if not isinstance(tbl, Mapping):
+                continue
+            tname = str(tbl.get("name") or label)
+            for prop in tbl.get("properties") or ():
+                if not isinstance(prop, Mapping):
+                    continue
+                urn = _property_concept_urn(prop)
+                if urn is None:
+                    continue
+                cname = str(prop.get("name") or "")
+                sig = _property_type_signature(prop)
+                try:
+                    cdef = _resolve_concept(urn)
+                except ValueError as exc:
+                    errors.append(f"{tname}.{cname}: {exc}")
+                    by_urn.setdefault(urn, {}).setdefault(sig, []).append(f"{tname}.{cname}")
+                    continue
+                by_urn.setdefault(cdef.urn, {}).setdefault(sig, []).append(f"{tname}.{cname}")
+                if sig != cdef.type_signature:
+                    errors.append(
+                        f"{tname}.{cname} ({cdef.urn}): physical type {sig!r} diverges from "
+                        f"canonical concept type {cdef.type_signature!r}."
+                    )
+
+    for urn, sig_map in sorted(by_urn.items()):
+        if len(sig_map) > 1:
+            detail = ", ".join(
+                f"{sig!r} in {cols[:3]}" + (f" (+{len(cols) - 3})" if len(cols) > 3 else "")
+                for sig, cols in sorted(sig_map.items(), key=lambda kv: -len(kv[1]))
+            )
+            errors.append(f"Cross-table concept type conflict for {urn}: {detail}.")
+    return errors
+
+
+def assert_concept_type_consistency(
+    contracts: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]],
+) -> None:
+    """Fail closed if any tagged concept violates canonical or cross-table Arrow type parity."""
+    errors = verify_concept_type_consistency(contracts)
+    if errors:
+        raise ValueError("ODCS concept type consistency failure:\n- " + "\n- ".join(errors))
+
+
+def build_odcs_contract(
+    schema: pa.Schema,
+    spec: DatasetSpec,
+    *,
+    enforce_concept_types: bool = True,
+) -> dict[str, Any]:
+    """Mechanically build a deterministic ODCS v3.2.0 DataContract from a PyArrow Schema.
+
+    When `enforce_concept_types=True` (default), fails closed if any concept-tagged column's
+    physical Arrow type diverges from its canonical type in :data:`CONCEPT_REGISTRY`.
+    """
     col_names = [f.name for f in schema]
     if not col_names:
         raise ValueError(f"Cannot build ODCS contract for zero-column schema ({spec.dataset_id}).")
     missing_pk = [k for k in spec.primary_key if k not in col_names]
     if missing_pk:
         raise ValueError(f"DatasetSpec {spec.dataset_id} primary_key missing columns: {missing_pk}")
+    missing_concepts = [c for c in spec.concept_tags if c not in col_names]
+    if missing_concepts:
+        raise ValueError(
+            f"DatasetSpec {spec.dataset_id} concept_tags missing columns: {missing_concepts}"
+        )
 
-    merged_concepts = infer_default_concept_tags(col_names)
+    merged_concepts = infer_default_concept_tags(
+        col_names,
+        identifiers_only=_is_sentinel_matrix_spec(spec),
+    )
     merged_concepts.update(spec.concept_tags)
 
     pk_pos = {k: i + 1 for i, k in enumerate(spec.primary_key)}
@@ -618,6 +838,16 @@ def build_odcs_contract(schema: pa.Schema, spec: DatasetSpec) -> dict[str, Any]:
             prop["primaryKeyPosition"] = pk_pos[fld.name]
         if fld.name in merged_concepts:
             cdef = _resolve_concept(merged_concepts[fld.name])
+            actual_sig = _property_type_signature(prop)
+            if enforce_concept_types and actual_sig != cdef.type_signature:
+                raise ValueError(
+                    f"Concept type mismatch in {spec.dataset_id}.{fld.name} ({cdef.urn}): "
+                    f"actual={actual_sig!r} != canonical={cdef.type_signature!r}."
+                )
+            if cdef.pattern and prop.get("physicalType") in {"Utf8", "LargeUtf8"}:
+                opts = dict(prop.get("logicalTypeOptions") or {})
+                opts["pattern"] = cdef.pattern
+                prop["logicalTypeOptions"] = opts
             cprops: list[dict[str, Any]] = [
                 {"vendor": "ddk", "property": "concept", "value": cdef.urn},
                 {"vendor": "ddk", "property": "conceptKind", "value": cdef.kind},
@@ -690,10 +920,15 @@ def build_odcs_contract(schema: pa.Schema, spec: DatasetSpec) -> dict[str, Any]:
     }
 
 
-def build_odcs_contract_from_parquet(parquet_path: Path, spec: DatasetSpec) -> dict[str, Any]:
+def build_odcs_contract_from_parquet(
+    parquet_path: Path,
+    spec: DatasetSpec,
+    *,
+    enforce_concept_types: bool = True,
+) -> dict[str, Any]:
     """Read Parquet Arrow footer metadata (zero row reads) and emit an ODCS v3.2.0 contract."""
     schema = pq.read_schema(Path(parquet_path))
-    return build_odcs_contract(schema, spec)
+    return build_odcs_contract(schema, spec, enforce_concept_types=enforce_concept_types)
 
 
 def verify_odcs_arrow_parity(
@@ -1068,14 +1303,26 @@ def emit_catalog_odcs_contracts(
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
 
     seen_ids: set[str] = set()
-    entries: list[dict[str, Any]] = []
+    staged: list[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]] = []
+    emitted_contracts: dict[str, Mapping[str, Any]] = {}
+    tagged_concepts: set[str] = set()
     for pq_path, rel, rel_tier in discovered:
         schema = pq.read_schema(pq_path)
         meta = pq.read_metadata(pq_path)
         spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
         contract = build_odcs_contract(schema, spec)
         assert_odcs_arrow_parity(pq_path, contract)
+        emitted_contracts[rel.as_posix()] = contract
+        for tbl in contract.get("schema") or ():
+            for prop in tbl.get("properties") or ():
+                if (urn := _property_concept_urn(prop)) is not None:
+                    tagged_concepts.add(urn)
+        staged.append((pq_path, rel, rel_tier, spec, meta, contract))
 
+    assert_concept_type_consistency(emitted_contracts)
+
+    entries: list[dict[str, Any]] = []
+    for pq_path, rel, rel_tier, spec, meta, contract in staged:
         contract_rel = rel.with_suffix(".odcs.json")
         contract_path = target_out / contract_rel
         write_odcs_contract(contract, contract_path)
@@ -1102,11 +1349,13 @@ def emit_catalog_odcs_contracts(
     entries.sort(key=lambda e: str(e["parquet_rel_path"]))
     manifest: dict[str, Any] = {
         "apiVersion": ODCS_API_VERSION,
+        "concept_type_consistency_ok": True,
         "contract_count": len(entries),
         "contracts": entries,
         "include_tiers": sorted(active_tiers),
         "mappingProfile": DDK_ARROW_EXACT_PROFILE,
         "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
+        "tagged_concept_count": len(tagged_concepts),
     }
     manifest_path = target_out / "manifest.json"
     write_text_atomic(
@@ -1144,6 +1393,7 @@ def verify_catalog_odcs_parity(
             "stale_contracts": [],
             "raw_violations": [],
             "parity_errors": {"manifest.json": [f"Missing ODCS catalog manifest: {manifest_path}"]},
+            "concept_type_errors": [],
         }
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1170,6 +1420,7 @@ def verify_catalog_odcs_parity(
     missing_contracts = sorted(set(expected_parquets) - set(by_rel))
     stale_contracts = sorted(set(by_rel) - set(expected_parquets))
     parity_errors: dict[str, list[str]] = {}
+    loaded_contracts: dict[str, Mapping[str, Any]] = {}
     verified_count = 0
 
     for rel_str in sorted(set(expected_parquets) & set(by_rel)):
@@ -1185,17 +1436,25 @@ def verify_catalog_odcs_parity(
         except ValueError as exc:
             parity_errors[rel_str] = [f"Malformed ODCS JSON ({exc})"]
             continue
+        if not isinstance(contract, Mapping):
+            parity_errors[rel_str] = [
+                f"Malformed ODCS JSON: expected object, got {type(contract).__name__}"
+            ]
+            continue
+        loaded_contracts[rel_str] = contract
         errs = verify_odcs_arrow_parity(pq_path, contract)
         if errs:
             parity_errors[rel_str] = errs
         else:
             verified_count += 1
 
+    concept_type_errors = verify_concept_type_consistency(loaded_contracts)
     ok = (
         not missing_contracts
         and not stale_contracts
         and not raw_violations
         and not parity_errors
+        and not concept_type_errors
         and verified_count == len(expected_parquets)
     )
     return {
@@ -1206,6 +1465,7 @@ def verify_catalog_odcs_parity(
         "stale_contracts": stale_contracts,
         "raw_violations": raw_violations,
         "parity_errors": parity_errors,
+        "concept_type_errors": concept_type_errors,
     }
 
 
@@ -1215,7 +1475,7 @@ def assert_catalog_odcs_parity(
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Fail closed if catalog ODCS contracts drift from on-disk Parquet schemas."""
+    """Fail closed if catalog ODCS contracts drift from Parquet schemas or concept types."""
     report = verify_catalog_odcs_parity(
         data_dir,
         odcs_dir=odcs_dir,
@@ -1232,6 +1492,8 @@ def assert_catalog_odcs_parity(
         if report["parity_errors"]:
             sample = list(report["parity_errors"].items())[:5]
             details.append(f"parity_errors={sample}")
+        if report["concept_type_errors"]:
+            details.append(f"concept_type_errors={report['concept_type_errors'][:5]}")
         raise ValueError("Catalog ODCS Arrow parity failure: " + "; ".join(details))
     return report
 

@@ -101,7 +101,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 2_500.0,
             "mail_ret": 2_000.0,
             "mail_count": 1_960.0,
-            "mail_rej_tot": 40.0,
+            "mail_rej_tot": 40,
             "mail_rej_late": 20.0,
             "mail_rej_novotersign": 10.0,
             "mail_rej_nomatchsign": 10.0,
@@ -114,7 +114,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 1_000.0,
             "remov_death": 400.0,
             "remov_convic": 150.0,  # A12d (felony/criminal conviction)
-            "remov_novote": 600.0,  # A12e (NVRA Sec 8(d) failure to vote)
+            "remov_novote": 600,  # A12e (NVRA Sec 8(d) failure to vote)
             "confnotc_tot": 2_000.0,
             "dropbox_tot": 4.0,
             "mail_ret_dropbox_tot": 500.0,
@@ -141,7 +141,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 120_000.0,
             "mail_ret": 100_000.0,
             "mail_count": 99_000.0,
-            "mail_rej_tot": 1_000.0,
+            "mail_rej_tot": 1_000,
             "mail_rej_late": 400.0,
             "mail_rej_novotersign": 300.0,
             "mail_rej_nomatchsign": 300.0,
@@ -154,7 +154,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 5_000.0,
             "remov_death": 2_000.0,
             "remov_convic": 300.0,
-            "remov_novote": 1_200.0,
+            "remov_novote": 1_200,
             "confnotc_tot": 15_000.0,
             "dropbox_tot": 20.0,
             "mail_ret_dropbox_tot": 30_000.0,
@@ -181,7 +181,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 1_000_000.0,
             "mail_ret": 400_000.0,
             "mail_count": 392_000.0,
-            "mail_rej_tot": 8_000.0,
+            "mail_rej_tot": 8_000,
             "mail_rej_late": 2_000.0,
             "mail_rej_novotersign": 2_000.0,
             "mail_rej_nomatchsign": 4_000.0,
@@ -194,7 +194,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 12_000.0,
             "remov_death": 5_000.0,
             "remov_convic": 200.0,
-            "remov_novote": 4_000.0,
+            "remov_novote": 4_000,
             "confnotc_tot": 30_000.0,
             "dropbox_tot": 40.0,
             "mail_ret_dropbox_tot": 120_000.0,
@@ -221,7 +221,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 420_000.0,
             "mail_ret": 320_000.0,
             "mail_count": 318_000.0,
-            "mail_rej_tot": 2_000.0,
+            "mail_rej_tot": 2_000,
             "mail_rej_late": 500.0,
             "mail_rej_novotersign": 500.0,
             "mail_rej_nomatchsign": 1_000.0,
@@ -234,7 +234,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 4_000.0,
             "remov_death": 1_500.0,
             "remov_convic": 100.0,
-            "remov_novote": 900.0,
+            "remov_novote": 900,
             "confnotc_tot": 10_000.0,
             "dropbox_tot": 45.0,
             "mail_ret_dropbox_tot": 200_000.0,
@@ -261,7 +261,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 35_000.0,
             "mail_ret": 30_000.0,
             "mail_count": 29_700.0,
-            "mail_rej_tot": 300.0,
+            "mail_rej_tot": 300,
             "mail_rej_late": 100.0,
             "mail_rej_novotersign": 100.0,
             "mail_rej_nomatchsign": 100.0,
@@ -274,7 +274,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 2_000.0,
             "remov_death": 800.0,
             "remov_convic": 50.0,
-            "remov_novote": 500.0,
+            "remov_novote": 500,
             "confnotc_tot": 5_000.0,
             "dropbox_tot": 10.0,
             "mail_ret_dropbox_tot": 5_000.0,
@@ -301,7 +301,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "mail_trans_tot": 35_000.0,
             "mail_ret": 100.0,
             "mail_count": 90.0,
-            "mail_rej_tot": 150.0,  # Intentional upstream anomaly N > D to test Manski guard!
+            "mail_rej_tot": 150,  # Intentional upstream anomaly N > D to test Manski guard!
             "mail_rej_late": 50.0,
             "mail_rej_novotersign": 50.0,
             "mail_rej_nomatchsign": 50.0,
@@ -314,7 +314,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             "remov_moved": 7_000.0,
             "remov_death": 3_000.0,
             "remov_convic": 400.0,
-            "remov_novote": 2_000.0,
+            "remov_novote": 2_000,
             "confnotc_tot": 20_000.0,
             "dropbox_tot": 1.0,
             "mail_ret_dropbox_tot": 50.0,
@@ -345,7 +345,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "AL",
-                "cvap_est": 50_000.0,
+                "cvap_est": 50_000,
                 "turnout_rate": 0.70,
                 "turnout_rate_cvap": 0.56,
                 "active_registration_rate": 0.76,
@@ -353,7 +353,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "VA",
-                "cvap_est": 750_000.0,
+                "cvap_est": 750_000,
                 "turnout_rate": 500_000.0 / 700_000.0,
                 "turnout_rate_cvap": 500_000.0 / 750_000.0,
                 "active_registration_rate": 650_000.0 / 750_000.0,
@@ -361,7 +361,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "NV",
-                "cvap_est": 1_400_000.0,
+                "cvap_est": 1_400_000,
                 "turnout_rate": 900_000.0 / 1_300_000.0,
                 "turnout_rate_cvap": 900_000.0 / 1_400_000.0,
                 "active_registration_rate": 1_150_000.0 / 1_400_000.0,
@@ -369,7 +369,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "CO",
-                "cvap_est": 480_000.0,
+                "cvap_est": 480_000,
                 "turnout_rate": 350_000.0 / 450_000.0,
                 "turnout_rate_cvap": 350_000.0 / 480_000.0,
                 "active_registration_rate": 420_000.0 / 480_000.0,
@@ -377,7 +377,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "AK",
-                "cvap_est": 220_000.0,
+                "cvap_est": 220_000,
                 "turnout_rate": 120_000.0 / 200_000.0,
                 "turnout_rate_cvap": 120_000.0 / 220_000.0,
                 "active_registration_rate": 180_000.0 / 220_000.0,
@@ -385,7 +385,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "TX",
-                "cvap_est": 950_000.0,
+                "cvap_est": 950_000,
                 "turnout_rate": 600_000.0 / 900_000.0,
                 "turnout_rate_cvap": 600_000.0 / 950_000.0,
                 "active_registration_rate": 820_000.0 / 950_000.0,
@@ -549,6 +549,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "quarter": 3,
                     "zcta3": "220",
                     "county_fips_2022": "51059",
+                    "State_Abbr": "VA",
                     "res_ratio": 0.75,
                     "tot_ratio": 0.75,
                 },
@@ -557,6 +558,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "quarter": 3,
                     "zcta3": "221",
                     "county_fips_2022": "51059",
+                    "State_Abbr": "VA",
                     "res_ratio": 0.25,
                     "tot_ratio": 0.25,
                 },
@@ -658,6 +660,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "county_fips_2022": "01001",
+                    "cvap_denominator": 40_000,
                     "migration_outflow_count": 700.0,
                     "adult_deaths_count": 300.0,
                     "expected_natural_churn_count": 1_000.0,
@@ -668,6 +671,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "county_fips_2022": "51059",
+                    "cvap_denominator": 750_000,
                     "migration_outflow_count": 6_000.0,
                     "adult_deaths_count": 2_000.0,
                     "expected_natural_churn_count": 8_000.0,
@@ -678,6 +682,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "county_fips_2022": "32003",
+                    "cvap_denominator": 1_400_000,
                     "migration_outflow_count": 15_000.0,
                     "adult_deaths_count": float("nan"),
                     "expected_natural_churn_count": float("nan"),
@@ -712,9 +717,24 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
     write_parquet_with_receipt(
         pd.DataFrame(
             [
-                {"county_fips_2022": "51059", "site_type": "polling_place", "ada_accessible": True},
-                {"county_fips_2022": "51059", "site_type": "drop_box", "ada_accessible": True},
-                {"county_fips_2022": "51059", "site_type": "early_voting", "ada_accessible": False},
+                {
+                    "county_fips_2022": "51059",
+                    "facility_name": "Fairfax High School",
+                    "site_type": "polling_place",
+                    "ada_accessible": True,
+                },
+                {
+                    "county_fips_2022": "51059",
+                    "facility_name": "Fairfax Government Center",
+                    "site_type": "drop_box",
+                    "ada_accessible": True,
+                },
+                {
+                    "county_fips_2022": "51059",
+                    "facility_name": "Reston Regional Library",
+                    "site_type": "early_voting",
+                    "ada_accessible": False,
+                },
             ]
         ),
         t_a / "shocks_polls" / "polling_registry" / "polling_places_national_registry.parquet",
@@ -1027,7 +1047,9 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "aiannh_land_area_share": 0.18,
                     "aian_cvap_share": 0.09,
                     "aiannh_tract_cvap_share": 0.15,
-                    "total_cvap_est": 210_000.0,
+                    "total_cvap_est": 210_000,
+                    "aian_cvap_est": 18_900,
+                    "aian_alone_or_combo_cvap_est": 24_000,
                 }
             ]
         ),
@@ -1166,6 +1188,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "undervotes": 12_000,
                     "overvotes": 4_000,
                     "residual_votes": 16_000,
+                    "residual_vote_rate": 0.02,
                 }
             ]
         ),
@@ -1684,7 +1707,7 @@ def _stage_minimal_counties(
                 "mail_trans_tot": float(r.get("mail_trans_tot", 2_000.0)),
                 "mail_ret": float(r.get("mail_ret", 1_000.0)),
                 "mail_count": float(r.get("mail_count", 980.0)),
-                "mail_rej_tot": float(r.get("mail_rej_tot", 20.0)),
+                "mail_rej_tot": int(r.get("mail_rej_tot", 20)),
                 "mail_cure_tot": float(r.get("mail_cure_tot", 10.0)),
                 "mail_cure_count": float(r.get("mail_cure_count", 6.0)),
                 "mail_cure_rej": float(r.get("mail_cure_rej", 4.0)),
@@ -1694,7 +1717,7 @@ def _stage_minimal_counties(
                 "remov_moved": float(r.get("remov_moved", 200.0)),
                 "remov_death": float(r.get("remov_death", 100.0)),
                 "remov_convic": float(r.get("remov_convic", 20.0)),
-                "remov_novote": float(r.get("remov_novote", 80.0)),
+                "remov_novote": int(r.get("remov_novote", 80)),
                 "confnotc_tot": float(r.get("confnotc_tot", 400.0)),
                 "dropbox_tot": float(r.get("dropbox_tot", 2.0)),
                 "mail_ret_dropbox_tot": float(r.get("mail_ret_dropbox_tot", 300.0)),
@@ -1721,7 +1744,7 @@ def _stage_minimal_counties(
                 {
                     "Year": yr,
                     "State_Abbr": st,
-                    "cvap_est": 20_000.0,
+                    "cvap_est": 20_000,
                     "turnout_rate": 0.65,
                     "turnout_rate_cvap": 0.50,
                     "active_registration_rate": 0.70,
@@ -2251,7 +2274,7 @@ def test_r4_p1_1_ct_bitemporal_2020_to_2022_mart6_and_mart8(tmp_path: Path) -> N
                 "county_fips_2020": "09003",
                 "FIPSCode": "0900337000",
                 "mail_ret": 1_000.0,
-                "mail_rej_tot": 10.0,
+                "mail_rej_tot": 10,
             },
             {
                 "State_Abbr": "CT",
@@ -2259,7 +2282,7 @@ def test_r4_p1_1_ct_bitemporal_2020_to_2022_mart6_and_mart8(tmp_path: Path) -> N
                 "county_fips_2020": "09013",
                 "FIPSCode": "0901376500",
                 "mail_ret": 500.0,
-                "mail_rej_tot": 25.0,
+                "mail_rej_tot": 25,
             },
         ],
     )
@@ -2733,7 +2756,7 @@ def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: 
                 "regist_tot": 300_000.0,
                 "regist_actv": 280_000.0,
                 "mail_ret": 40_000.0,
-                "mail_rej_tot": 400.0,
+                "mail_rej_tot": 400,
                 "prov_tot": 2_000.0,
                 "prov_rej": 200.0,
                 "remov_tot": 5_000.0,
@@ -2751,7 +2774,7 @@ def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: 
                 "regist_tot": 500_000.0,
                 "regist_actv": 460_000.0,
                 "mail_ret": 50_000.0,
-                "mail_rej_tot": 1_000.0,
+                "mail_rej_tot": 1_000,
                 "prov_tot": 3_000.0,
                 "prov_rej": 300.0,
                 "remov_tot": 10_000.0,
@@ -3002,3 +3025,61 @@ def test_mart_7_latest_snapshot_prefers_month_12_over_month_9(tmp_path: Path) ->
     ).set_index(["Year", "county_fips_2022"])
     assert float(m7.loc[(2024, "01001"), "svra_white_share"]) == pytest.approx(0.8)
     assert float(m7.loc[(2024, "01001"), "svra_black_share"]) == pytest.approx(0.2)
+
+
+def test_marts_all_null_int64_concept_columns_pass_odcs_parity(tmp_path: Path) -> None:
+    """Mart 1/2/3/6/7 emit nullable pa.int64() when state_rates or EAVS counts are missing/null."""
+    import pyarrow.parquet as pq
+
+    data_dir = tmp_path / "data"
+    ts_null = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024:VA:5101300000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5101300000",
+                "Jurisdiction_Name": "ARLINGTON",
+                "county_fips": "51013",
+                "turnout_tot": 100_000,
+                "regist_tot": 140_000,
+                "regist_actv": 130_000,
+                "mail_ret": 20_000,
+                "mail_rej_tot": pd.NA,
+                "remov_novote": pd.NA,
+            }
+        ]
+    )
+    ts_null["mail_rej_tot"] = ts_null["mail_rej_tot"].astype(pd.ArrowDtype(pa.int64()))
+    ts_null["remov_novote"] = ts_null["remov_novote"].astype(pd.ArrowDtype(pa.int64()))
+    write_parquet_atomic(ts_null, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024:VA:5101300000",
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "FIPSCode": "5101300000",
+                    "county_fips_2022": "51013",
+                    "county_fips_2020": "51013",
+                    "canonical_geo_id": "51013",
+                }
+            ]
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    # Deliberately omit state_rates.parquet so Mart 1 eavs_cvap_est is all-null.
+    res = build_all_marts(data_dir, tier="auto", allowed_tiers=("A",))
+    for mart_key, col in (
+        ("mart_1_turnout_residual_votes", "eavs_cvap_est"),
+        ("mart_2_mail_rejection_lost_votes", "eavs_mail_rej_tot"),
+        ("mart_3_list_maintenance_policy", "eavs_remov_novote_a12e"),
+        ("mart_6_governance_finance_shocks", "eavs_mail_rej_tot"),
+        ("mart_7_equity_disability_tribal_litigation", "eavs_mail_rej_tot"),
+        ("mart_7_equity_disability_tribal_litigation", "tribal_total_cvap_est"),
+    ):
+        pq_path = res[mart_key]["parquet_path"]
+        assert pq.read_schema(pq_path).field(col).type == pa.int64()
+        contract = build_odcs_contract_from_parquet(pq_path, DATASET_SPECS[mart_key])
+        assert_odcs_arrow_parity(pq_path, contract)

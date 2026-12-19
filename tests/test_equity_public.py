@@ -640,6 +640,34 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     churn_df = _assert_parquet_odcs_and_pii(
         res.expected_churn_parquet, expected_churn.DATASET_SPECS["expected_churn_county_year"]
     )
+    assert pd.api.types.is_integer_dtype(churn_df["cvap_denominator"].dtype)
+    # Fail closed on fractional float, boolean, or float >= 2**53; skip invalid FIPS rows cleanly.
+    for bad_val in (140.5, True, float(1 << 53)):
+        with pytest.raises(ValueError, match="Non-integer|exact integer"):
+            expected_churn.build_expected_churn_ceilings(
+                irs_df,
+                cdc_df,
+                cvap_denominator=pd.DataFrame(
+                    {"county_fips_2022": ["35013"], "total_cvap_est": [bad_val]}
+                ),
+            )
+    skipped_bad_fips = expected_churn.build_expected_churn_ceilings(
+        irs_df,
+        cdc_df,
+        cvap_denominator=pd.DataFrame(
+            {"county_fips_2022": ["BADFIPS", "35013"], "total_cvap_est": [140.5, 140_000]}
+        ),
+    )
+    assert (
+        int(
+            skipped_bad_fips.loc[
+                (skipped_bad_fips["county_fips_2022"] == "35013")
+                & (skipped_bad_fips["Year"] == 2023),
+                "cvap_denominator",
+            ].iloc[0]
+        )
+        == 140_000
+    )
 
     # IRS checks: statewide 35000 skipped; -1 foreign masked to NA; rates exact
     assert "35000" not in irs_df["county_fips_2022"].tolist()

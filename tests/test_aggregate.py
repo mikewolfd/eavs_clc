@@ -2240,3 +2240,61 @@ def test_r7_provisional_denom_sentinel_folds_incomplete_parts_with_precedence() 
     # TS 2022: ALPHA gets -99 (-99 > -88 precedence), BETA gets -88 -> 50% / 50%!
     assert sr.loc["TS", "provisional_rejection_rate_not_available_share"] == pytest.approx(0.50)
     assert sr.loc["TS", "provisional_rejection_rate_not_applicable_share"] == pytest.approx(0.50)
+
+
+def test_state_rates_emits_canonical_int64_counts_and_odcs_parity_with_sentinels_and_nulls(
+    tmp_path: Path,
+) -> None:
+    """state_rates emits pa.int64() for SUM_COLS and CVAP even on sentinel/null/no-cvap inputs."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    from companions.odcs import (
+        CORE_DATASET_SPECS,
+        assert_odcs_arrow_parity,
+        build_odcs_contract_from_parquet,
+    )
+    from eavs.io import write_parquet_atomic
+
+    ts = pd.DataFrame(
+        [
+            _row(
+                "VIRGINIA",
+                "VA",
+                2024,
+                FIPSCode="5101300000",
+                Jurisdiction_Name="ARLINGTON",
+                regist_tot=150_000,
+                turnout_tot=120_000,
+                mail_ret=20_000,
+                mail_rej_tot=-99,  # negative sentinel forces float upcast before coercion
+                remov_novote=np.nan,  # all-null group sum on numpy float64
+            ),
+            _row(
+                "COLORADO",
+                "CO",
+                2024,
+                FIPSCode="0803100000",
+                Jurisdiction_Name="DENVER",
+                regist_tot=450_000,
+                turnout_tot=350_000,
+                mail_ret=320_000,
+                mail_rej_tot=1_250,
+                remov_novote=900,
+            ),
+        ]
+    )
+    cvap = pd.DataFrame(
+        [{"Year": 2024, "State_Abbr": "CO", "cvap_est": 480_000.0, "cvap_moe": 500.0}]
+    )
+    for label, cvap_in in (("with_cvap", cvap), ("no_cvap", None)):
+        sr = aggregate_state_rates(ts, cvap=cvap_in, years=[2024])
+        pq_path = write_parquet_atomic(sr, tmp_path / f"state_rates_{label}.parquet")
+        schema = pq.read_schema(pq_path)
+        for col in ("cvap_est", "cvap_moe", "mail_rej_tot", "remov_novote", "turnout_tot"):
+            assert schema.field(col).type == pa.int64(), (
+                f"{label}.{col} was {schema.field(col).type}"
+            )
+        assert schema.field("State_Abbr").type == pa.string()
+        contract = build_odcs_contract_from_parquet(pq_path, CORE_DATASET_SPECS["state_rates"])
+        assert_odcs_arrow_parity(pq_path, contract)

@@ -7,10 +7,17 @@ import re
 from loguru import logger
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 
 from eavs.config import CLEANED_DATA_DIR, PROCESSED_DATA_DIR
 from eavs.cvap import STATE_CVAP_PARQUET_PATH, load_state_cvap
-from eavs.io import col_nonneg, nonneg_float, safe_rate, write_parquet_atomic
+from eavs.io import (
+    coerce_arrow_int,
+    col_nonneg,
+    nonneg_float,
+    safe_rate,
+    write_parquet_atomic,
+)
 from eavs.sentinels import (
     combine_multi_slot_sentinels,
     filter_sentinel_ledger_by_years,
@@ -851,14 +858,12 @@ def _cvap_coverage_shares(ts: pd.DataFrame) -> pd.DataFrame:
 
 
 def _backfill_cvap_columns(df: pd.DataFrame) -> pd.DataFrame:
-    if "cvap_est" in df.columns:
-        df["cvap_est"] = pd.to_numeric(df["cvap_est"], errors="coerce").astype("float64")
-    else:
-        df["cvap_est"] = np.nan
-    if "cvap_moe" in df.columns:
-        df["cvap_moe"] = pd.to_numeric(df["cvap_moe"], errors="coerce").astype("float64")
-    else:
-        df["cvap_moe"] = np.nan
+    int64_arrow = pd.ArrowDtype(pa.int64())
+    for col in ("cvap_est", "cvap_moe"):
+        if col in df.columns:
+            df[col] = coerce_arrow_int(df[col], int64_arrow)
+        else:
+            df[col] = pd.Series(pd.NA, index=df.index, dtype=int64_arrow)
     if "cvap_vintage" in df.columns:
         df["cvap_vintage"] = pd.to_numeric(df["cvap_vintage"], errors="coerce").astype("Int64")
     else:
@@ -996,6 +1001,9 @@ def aggregate_state_rates(
         ts[col] = ts[col].where(ts[col] >= 0)
 
     state_df = ts.groupby(_GROUP_COLS)[present].sum(min_count=1).reset_index()
+    int64_arrow = pd.ArrowDtype(pa.int64())
+    for col in present:
+        state_df[col] = coerce_arrow_int(state_df[col], int64_arrow)
 
     merged = _merge_cvap(state_df, cvap_df)
 

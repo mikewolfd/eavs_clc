@@ -35,18 +35,40 @@ def apply_default_file_mode(path: Path) -> None:
         os.chmod(path, DEFAULT_FILE_MODE)
 
 
+def _normalize_large_strings_for_parquet(df: pd.DataFrame) -> pd.DataFrame:
+    """Cast `StringDtype` / Arrow `large_string` columns to canonical Arrow `string` (`Utf8`)."""
+    to_cast = [
+        col
+        for col, dtype in df.dtypes.items()
+        if isinstance(dtype, pd.StringDtype)
+        or (isinstance(dtype, pd.ArrowDtype) and pa.types.is_large_string(dtype.pyarrow_dtype))
+    ]
+    if not to_cast:
+        return df
+    out = df.copy(deep=False)
+    target = pd.ArrowDtype(pa.string())
+    for col in to_cast:
+        out[col] = out[col].astype(target)
+    return out
+
+
 def write_parquet_atomic(
     df: pd.DataFrame,
     path: Path,
     *,
     single_row_group: bool = True,
 ) -> Path:
-    """Write a ZSTD-3 Parquet file atomically via a sibling temporary file."""
+    """Write a ZSTD-3 Parquet file atomically via a sibling temporary file.
+
+    Normalizes pandas `StringDtype` and Arrow `large_string` columns to canonical Arrow `string`
+    (`Utf8`) so join keys share one exact physical type across all emitted Parquets.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
+    out_df = _normalize_large_strings_for_parquet(df)
     kwargs: dict[str, Any] = dict(PARQUET_KWARGS)
     if single_row_group:
-        kwargs["row_group_size"] = max(len(df), 1)
+        kwargs["row_group_size"] = max(len(out_df), 1)
 
     with tempfile.NamedTemporaryFile(
         dir=target.parent,
@@ -57,7 +79,7 @@ def write_parquet_atomic(
         tmp_path = Path(tmp_file.name)
 
     try:
-        df.to_parquet(tmp_path, **kwargs)
+        out_df.to_parquet(tmp_path, **kwargs)
         apply_default_file_mode(tmp_path)
         os.replace(tmp_path, target)
     except BaseException:
@@ -148,7 +170,7 @@ def find_zip_member(
     return matches[0]
 
 
-def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
+def coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
     """Coerce `series` to nullable Arrow integer without float64 precision loss on int strings."""
     if pd.api.types.is_integer_dtype(series.dtype):
         return series.astype(dtype)
@@ -210,6 +232,9 @@ def _coerce_arrow_int(series: pd.Series, dtype: pd.ArrowDtype) -> pd.Series:
             raise TypeError(f"cannot safely cast non-equivalent float {text!r} to integer")
         parsed.append(int(fval))
     return pd.Series(parsed, index=series.index, dtype=dtype)
+
+
+_coerce_arrow_int = coerce_arrow_int
 
 
 def to_arrow_string(series: pd.Series) -> pd.Series:

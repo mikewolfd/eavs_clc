@@ -1141,6 +1141,36 @@ def test_turnout_completeness_gate_and_residual_vote_outlier_flag(tmp_path: Path
     assert by_fips.loc["51003", "residual_vote_rate"] == pytest.approx(0.05)
     assert bool(by_fips.loc["51003", "residual_vote_outlier_flag"]) is False
 
+    # Canonical Int64 enforcement on all _EAVS_SUM_COLS + ODCS contract parity + fractional guard.
+    import pyarrow.parquet as pq
+
+    from companions.odcs import (
+        DatasetSpec,
+        assert_odcs_arrow_parity,
+        build_odcs_contract_from_parquet,
+    )
+    from eavs.io import write_parquet_atomic
+
+    medsl_out = write_parquet_atomic(joined, tmp_path / "eavs_medsl_presidential.parquet")
+    schema = pq.read_schema(medsl_out)
+    for col in ("turnout_tot", "regist_tot", "mail_ret", "mail_rej_tot", "prov_rej", "prov_tot"):
+        assert schema.field(col).type == pa.int64()
+    spec = DatasetSpec(
+        dataset_id="eavs_medsl_presidential",
+        table_name="eavs_medsl_presidential",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+    )
+    contract = build_odcs_contract_from_parquet(medsl_out, spec)
+    assert_odcs_arrow_parity(medsl_out, contract)
+
+    ts_frac = ts.copy()
+    ts_frac["mail_rej_tot"] = ts_frac["mail_rej_tot"].astype("float64")
+    ts_frac.loc[0, "mail_rej_tot"] = 50.5
+    with pytest.raises(TypeError, match="non-equivalent float"):
+        join_medsl_to_eavs(medsl, ts_frac, years=(2024,))
+
 
 def test_legacy_5digit_mo_kc_auto_bridge_empty_and_zero_match_coverage(tmp_path: Path) -> None:
     """Covers legacy 5-digit MO KC, auto geo bridge, empty frames, and P1-6 pd.NA coverage."""

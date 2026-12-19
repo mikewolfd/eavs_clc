@@ -52,7 +52,7 @@ from companions.common import (
 )
 from companions.odcs import DatasetSpec
 from eavs.fips import STATE_FIPS_TO_ABBR
-from eavs.io import apply_arrow_schema, file_sha256
+from eavs.io import apply_arrow_schema, file_sha256, parse_nonneg_int
 
 CONNECTOR_NAME: str = "equity_public_expected_churn"
 CONNECTOR_TIER: ConnectorTier = "A"
@@ -148,7 +148,7 @@ EXPECTED_CHURN_COUNTY_YEAR_SCHEMA: pa.Schema = pa.schema(
         ("irs_nonmigrant_returns", pa.int64()),
         ("irs_base_exemptions", pa.int64()),
         ("implied_out_migration_rate", pa.float64()),
-        ("cvap_denominator", pa.float64()),
+        ("cvap_denominator", pa.int64()),
         ("denominator_population", pa.float64()),
         ("denominator_source", pa.string()),
         ("migration_outflow_count", pa.float64()),
@@ -638,7 +638,7 @@ def parse_cdc_wonder_tsv(tsv_path: Path) -> pd.DataFrame:
 
 def _load_cvap_denominator_map(
     cvap_df_or_path: pd.DataFrame | Path | None,
-) -> dict[str, float]:
+) -> dict[str, int]:
     """Extract ``county_fips_2022 -> adult citizen population`` map from DataFrame or Parquet."""
     if cvap_df_or_path is None:
         return {}
@@ -671,14 +671,35 @@ def _load_cvap_denominator_map(
             f"cols={list(work.columns)}."
         )
 
-    out: dict[str, float] = {}
+    out: dict[str, int] = {}
+    int64_max = (1 << 63) - 1
     for fips_raw, est_raw in zip(work[fips_col].tolist(), work[val_col].tolist(), strict=True):
-        if fips_raw is None or pd.isna(fips_raw) or est_raw is None or pd.isna(est_raw):
+        if fips_raw is None or pd.isna(fips_raw):
             continue
         fips5 = _norm_fips_part(str(fips_raw), 5)
-        val = float(est_raw)
-        if fips5 and np.isfinite(val) and val > 0:
-            out[fips5] = val
+        if not fips5 or est_raw is None or pd.isna(est_raw):
+            continue
+        if isinstance(est_raw, (bool, np.bool_)):
+            raise ValueError(
+                f"CVAP denominator for {fips5!r} must be an exact integer count, got {est_raw!r}."
+            )
+        if isinstance(est_raw, (int, np.integer)):
+            ival = int(est_raw)
+            if ival <= 0:
+                continue
+            if ival > int64_max:
+                raise ValueError(f"CVAP denominator for {fips5!r} exceeds int64 range: {ival!r}.")
+            out[fips5] = ival
+            continue
+        if isinstance(est_raw, (float, np.floating)):
+            if not np.isfinite(est_raw) or est_raw <= 0:
+                continue
+        ival = parse_nonneg_int(est_raw, field_name="cvap_denominator", context=f"county {fips5}")
+        if ival is None or ival <= 0:
+            continue
+        if ival > int64_max:
+            raise ValueError(f"CVAP denominator for {fips5!r} exceeds int64 range: {ival!r}.")
+        out[fips5] = ival
     return out
 
 
@@ -775,11 +796,11 @@ def build_expected_churn_ceilings(
             else np.nan
         )
 
-        cvap_pop = cvap_map.get(fips5, np.nan)
-        if np.isfinite(cvap_pop) and cvap_pop > 0:
-            denom_pop = cvap_pop
+        cvap_pop_int = cvap_map.get(fips5)
+        if cvap_pop_int is not None and cvap_pop_int > 0:
+            denom_pop = float(cvap_pop_int)
             denom_src = "cvap_scaled"
-            mig_out_cnt = out_rate * cvap_pop if np.isfinite(out_rate) else np.nan
+            mig_out_cnt = out_rate * denom_pop if np.isfinite(out_rate) else np.nan
         elif np.isfinite(irs_base_ex) and irs_base_ex > 0:
             denom_pop = irs_base_ex
             denom_src = "irs_exemptions_base"
@@ -832,7 +853,7 @@ def build_expected_churn_ceilings(
                     else int(rec["irs_base_exemptions"])
                 ),
                 "implied_out_migration_rate": out_rate,
-                "cvap_denominator": cvap_pop,
+                "cvap_denominator": cvap_pop_int,
                 "denominator_population": denom_pop,
                 "denominator_source": denom_src,
                 "migration_outflow_count": mig_out_cnt,

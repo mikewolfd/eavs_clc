@@ -30,7 +30,6 @@ from companions.common import (
     ConnectorTier,
     assert_disk_headroom,
     assert_tier_a_url_safe,
-    fetch_arcgis_paginated,
     fetch_socrata_paginated,
     fetch_with_content_guard,
     paths_for,
@@ -320,6 +319,49 @@ def parse_md_precinct_records(
     return apply_arrow_schema(df, MD_PRECINCTS_SCHEMA)
 
 
+def _fetch_md_imap_attributes(
+    layer_url: str,
+    *,
+    client: httpx.Client,
+    page_size: int = 1_000,
+    max_pages: int = 50,
+) -> list[dict[str, Any]]:
+    """Paginate MD iMAP FeatureServer attributes with `returnGeometry=false` (avoids 500 OOM)."""
+    query_url = layer_url.rstrip("/")
+    if not query_url.endswith("/query"):
+        query_url = f"{query_url}/query"
+    features: list[dict[str, Any]] = []
+    offset = 0
+    for _ in range(max_pages):
+        resp = client.get(
+            query_url,
+            params={
+                "where": "1=1",
+                "outFields": "*",
+                "returnGeometry": "false",
+                "f": "json",
+                "resultOffset": str(offset),
+                "resultRecordCount": str(page_size),
+            },
+            timeout=60.0,
+        )
+        resp.raise_for_status()
+        payload = resp.json()
+        if isinstance(payload, dict) and "error" in payload:
+            raise RuntimeError(f"ArcGIS error from {query_url}: {payload['error']}")
+        batch = payload.get("features", []) if isinstance(payload, dict) else []
+        features.extend(batch)
+        exceeded = (
+            bool(payload.get("exceededTransferLimit", False))
+            if isinstance(payload, dict)
+            else False
+        )
+        if not batch or (not exceeded and len(batch) < page_size):
+            break
+        offset += len(batch)
+    return features
+
+
 def build_md_admin(
     data_dir: Path | None = None,
     *,
@@ -390,7 +432,7 @@ def build_md_admin(
                 )
             imap_feats = json.loads(imap_json.read_text(encoding="utf-8"))
         else:
-            imap_feats = fetch_arcgis_paginated(
+            imap_feats = _fetch_md_imap_attributes(
                 imap_url, client=client, page_size=1_000, max_pages=50
             )
             write_text_atomic(json.dumps(imap_feats) + "\n", imap_json)

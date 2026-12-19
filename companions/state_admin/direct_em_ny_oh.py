@@ -647,31 +647,51 @@ def build_ny_flateau(
     data_dir: Path | None = None,
     *,
     base_url: str = NY_FLATEAU_BASE_URL,
+    local_harvest_dir: Path | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
 ) -> NyFlateauBuildResult:
-    """Tier A builder for NY Flateau VEDA zero-WAF CSV endpoints."""
+    """Tier A builder for NY Flateau VEDA CSV endpoints (or locally harvested CSV directory)."""
     assert_tier_a_url_safe(base_url)
     paths = paths_for(data_dir, tier="A", subdir=SUBDIR_TIER_A)
     assert_disk_headroom(paths.external_dir)
 
-    eff_transport = blocked_network_transport() if offline else transport
+    local_candidates: dict[str, tuple[str, ...]] = {
+        "poll-sites": ("flateau_poll-sites.csv", "poll-site-data-en.csv"),
+        "invalid-affidavits": ("flateau_invalid-affidavits.csv",),
+        "results": ("flateau_results.csv",),
+    }
     fetched: dict[str, tuple[Path, str, str]] = {}
-    with build_http_client(transport=eff_transport) as client:
+    if local_harvest_dir is not None:
+        hdir = Path(local_harvest_dir)
         for cat in NY_FLATEAU_CATEGORIES:
             url = f"{base_url}?category={cat}&format=csv&locale=en"
-            assert_tier_a_url_safe(url)
-            dest = paths.raw_dir / f"flateau_{cat}.csv"
-            _, sha = fetch_with_content_guard(
-                url,
-                dest,
-                tier="A",
-                expected_kind="csv",
-                client=client,
-                offline=offline,
-                label=f"NY Flateau {cat}",
+            found = next(
+                (hdir / name for name in local_candidates[cat] if (hdir / name).is_file()), None
             )
-            fetched[cat] = (dest, sha, url)
+            if found is None:
+                raise FileNotFoundError(
+                    f"Missing NY Flateau CSV for {cat!r} in {hdir} "
+                    f"(expected {local_candidates[cat]})."
+                )
+            fetched[cat] = (found, file_sha256(found), url)
+    else:
+        eff_transport = blocked_network_transport() if offline else transport
+        with build_http_client(transport=eff_transport) as client:
+            for cat in NY_FLATEAU_CATEGORIES:
+                url = f"{base_url}?category={cat}&format=csv&locale=en"
+                assert_tier_a_url_safe(url)
+                dest = paths.raw_dir / f"flateau_{cat}.csv"
+                _, sha = fetch_with_content_guard(
+                    url,
+                    dest,
+                    tier="A",
+                    expected_kind="csv",
+                    client=client,
+                    offline=offline,
+                    label=f"NY Flateau {cat}",
+                )
+                fetched[cat] = (dest, sha, url)
 
     ps_df = parse_ny_flateau_poll_sites(fetched["poll-sites"][0])
     ia_df = parse_ny_flateau_invalid_affidavits(fetched["invalid-affidavits"][0])

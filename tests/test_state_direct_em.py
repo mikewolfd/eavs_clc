@@ -645,6 +645,7 @@ def test_md_pg24_vr_spacers_baltimore_city_24510_and_relocated_imap(tmp_path: Pa
         if ".xlsx" in u:
             return httpx.Response(200, content=vr_xlsx)
         if "mdgeodata.md.gov" in u:
+            assert req.url.params.get("returnGeometry") == "false"
             return httpx.Response(200, json=imap_json)
         if "mcyz-p6xd" in u:
             return httpx.Response(200, json=soda_json)
@@ -711,6 +712,34 @@ def test_me_results_tier_a_and_pii_stream_shred_tier_c(tmp_path: Path) -> None:
     res_df = _assert_parquet_odcs_and_receipt(res_a.results_parquet, "companions")
     assert set(res_df["county_fips_2022"].tolist()) == {"23001", "23005"}
     assert len(res_df) == 4
+
+    # Multi-district repeating header block (State Senate layout)
+    multi_path = tmp_path / "State_Senate_-_FINAL.xlsx"
+    multi_path.write_bytes(
+        _write_xlsx_bytes(
+            {
+                "State Senate": [
+                    ["DIST", "CTY", "MUNICIPALITY", "Cand A", "Cand B", "BLANK", "TBC"],
+                    [None, None, None, "TownA", "TownB", None, None],
+                    [None, None, None, "Republican", "Democratic", None, None],
+                    ["1", "ARO", "Allagash", 92, 40, 4, 136],
+                    ["DIST", "CTY", "MUNICIPALITY", "Cand C", "Cand D", "BLANK", "TBC"],
+                    [None, None, None, "TownC", "TownD", None, None],
+                    [None, None, None, "Republican", "Democratic", None, None],
+                    ["2", "PEN", "Bangor", 500, 600, 10, 1110],
+                ]
+            },
+            tmp_path,
+            "me_multi_tmp.xlsx",
+        )
+    )
+    multi_df = direct_em_me.parse_me_final_xlsx(multi_path, contest_name="State Senate")
+    assert len(multi_df) == 4
+    assert set(multi_df["contest_name"].tolist()) == {
+        "State Senate - District 1",
+        "State Senate - District 2",
+    }
+    assert set(multi_df["county_fips_2022"].tolist()) == {"23003", "23019"}
 
     seen_ids: list[str] = []
     res_c = direct_em_me.build_me_absentee_stream(
@@ -959,6 +988,17 @@ def test_ny_flateau_zero_waf_and_ny_oh_local_tier_c(tmp_path: Path) -> None:
         and int(ia_df.iloc[0]["total_invalid"]) == 7
         and int(rs_df.iloc[0]["vote_total"]) == 4907
     )
+
+    # Local harvested directory fallback for NY Flateau VEDA (zero HTTP)
+    flateau_local = tmp_path / "flateau_local"
+    flateau_local.mkdir()
+    (flateau_local / "poll-site-data-en.csv").write_text(poll_csv, encoding="utf-8")
+    (flateau_local / "flateau_invalid-affidavits.csv").write_text(aff_csv, encoding="utf-8")
+    (flateau_local / "flateau_results.csv").write_text(res_csv, encoding="utf-8")
+    res_fl_local = direct_em_ny_oh.build_ny_flateau(
+        tmp_path / "data_fl_local", local_harvest_dir=flateau_local
+    )
+    assert res_fl_local.row_counts == res_a.row_counts
 
     # Tier C: ny_nysboe + oh_absentee (nested literal quotes)
     ny_dir = tmp_path / "ny_nysboe"

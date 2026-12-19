@@ -265,7 +265,11 @@ def _parse_int(val: object) -> int | None:
     s = clean_opt_str_scalar(val)
     if s is None or s in {"-", "--", "N/A"}:
         return None
-    return int(float(s.replace(",", "")))
+    cleaned = s.replace(",", "").strip()
+    try:
+        return int(float(cleaned))
+    except ValueError:
+        return None
 
 
 def parse_me_final_xlsx(
@@ -274,55 +278,113 @@ def parse_me_final_xlsx(
     contest_name: str | None = None,
     year: int = 2026,
 ) -> pd.DataFrame:
-    """Parse one Maine SOS `FINAL.xlsx` workbook via `calamine` into tidy town results."""
+    """Parse single- or multi-district Maine SOS `FINAL.xlsx` workbooks via `calamine`."""
     raw = read_excel_calamine(xlsx_path, sheet_name=0, header=None)
     if raw.empty:
         return apply_arrow_schema(pd.DataFrame(), ME_RESULTS_SCHEMA)
 
-    hdr_idx: int | None = None
-    for idx, vals in enumerate(raw.itertuples(index=False, name=None)):
-        c0 = (clean_opt_str_scalar(vals[0] if len(vals) > 0 else None) or "").upper()
-        c1 = (clean_opt_str_scalar(vals[1] if len(vals) > 1 else None) or "").upper()
-        if c0 in {"COUNTY", "CTY"} and "MUNICIP" in c1:
-            hdr_idx = idx
-            break
-    if hdr_idx is None:
-        return apply_arrow_schema(pd.DataFrame(), ME_RESULTS_SCHEMA)
-
-    # Candidate names sit in row 0 (above hometown/party rows), parties in row hdr_idx - 1
-    name_row = [clean_opt_str_scalar(v) for v in raw.iloc[0].tolist()]
-    party_row = (
-        [clean_opt_str_scalar(v) for v in raw.iloc[hdr_idx - 1].tolist()]
-        if hdr_idx >= 2
-        else [None] * len(name_row)
-    )
-    blank_col = next((i for i, n in enumerate(name_row) if (n or "").upper() == "BLANK"), None)
-    tbc_col = next(
-        (i for i, n in enumerate(name_row) if (n or "").upper() in {"TBC", "TOTAL BALLOTS CAST"}),
-        None,
-    )
-    skip_cols = {0, 1}
-    if blank_col is not None:
-        skip_cols.add(blank_col)
-    if tbc_col is not None:
-        skip_cols.add(tbc_col)
-    cand_cols = [i for i, n in enumerate(name_row) if i not in skip_cols and n]
-
+    rows = [
+        tuple(clean_opt_str_scalar(v) for v in vals)
+        for vals in raw.itertuples(index=False, name=None)
+    ]
     eff_contest = contest_name or unquote(xlsx_path.stem).replace(" - FINAL", "").strip()
     records: list[dict[str, Any]] = []
-    for vals in raw.iloc[hdr_idx + 1 :].itertuples(index=False, name=None):
-        ccode = clean_opt_str_scalar(vals[0] if len(vals) > 0 else None) or ""
-        muni = clean_opt_str_scalar(vals[1] if len(vals) > 1 else None) or ""
+
+    dist_col: int | None = None
+    cty_col: int = 0
+    muni_col: int = 1
+    name_row: list[str | None] = []
+    party_row: list[str | None] = []
+    blank_col: int | None = None
+    tbc_col: int | None = None
+    cand_cols: list[int] = []
+
+    def _configure_block(
+        header_names: Sequence[str | None],
+        parties: Sequence[str | None],
+        *,
+        d_col: int | None,
+        c_col: int,
+        m_col: int,
+    ) -> None:
+        nonlocal dist_col, cty_col, muni_col, name_row, party_row, blank_col, tbc_col, cand_cols
+        dist_col, cty_col, muni_col = d_col, c_col, m_col
+        name_row = list(header_names)
+        party_row = list(parties)
+        blank_col = next((i for i, n in enumerate(name_row) if (n or "").upper() == "BLANK"), None)
+        tbc_col = next(
+            (
+                i
+                for i, n in enumerate(name_row)
+                if (n or "").upper() in {"TBC", "TOTAL BALLOTS CAST"}
+            ),
+            None,
+        )
+        skip = {c_col, m_col}
+        if d_col is not None:
+            skip.add(d_col)
+        if blank_col is not None:
+            skip.add(blank_col)
+        if tbc_col is not None:
+            skip.add(tbc_col)
+        cand_cols = [i for i, n in enumerate(name_row) if i not in skip and n]
+
+    idx = 0
+    n_rows = len(rows)
+    while idx < n_rows:
+        vals = rows[idx]
+        c0 = (vals[0] if len(vals) > 0 else None) or ""
+        c1 = (vals[1] if len(vals) > 1 else None) or ""
+        c2 = (vals[2] if len(vals) > 2 else None) or ""
+        u0, u1, u2 = c0.upper(), c1.upper(), c2.upper()
+
+        # Pattern B1: repeating multi-district header ['DIST', 'CTY', 'MUNICIPALITY', Cand1, ...]
+        if u0 == "DIST" and u1 in {"CTY", "COUNTY"} and "MUNICIP" in u2:
+            parties = rows[idx + 2] if idx + 2 < n_rows else [None] * len(vals)
+            _configure_block(vals, parties, d_col=0, c_col=1, m_col=2)
+            idx += 3
+            continue
+
+        # Pattern B2: repeating multi-county header ['CTY', 'MUNICIPALITY', Cand1, ...]
+        if u0 in {"CTY", "COUNTY"} and "MUNICIP" in u1 and any(vals[2:]):
+            parties = rows[idx + 2] if idx + 2 < n_rows else [None] * len(vals)
+            _configure_block(vals, parties, d_col=None, c_col=0, m_col=1)
+            idx += 3
+            continue
+
+        # Pattern A: statewide header where candidates are in row idx-3, parties in idx-1,
+        # and ['COUNTY', 'Municipality'] sits on row idx.
+        if u0 in {"CTY", "COUNTY"} and "MUNICIP" in u1:
+            names = rows[max(0, idx - 3)] if idx >= 3 else rows[0]
+            parties = rows[idx - 1] if idx >= 1 else [None] * len(names)
+            _configure_block(names, parties, d_col=None, c_col=0, m_col=1)
+            idx += 1
+            continue
+
+        if not cand_cols:
+            idx += 1
+            continue
+
+        ccode = vals[cty_col] if cty_col < len(vals) else None
+        muni = vals[muni_col] if muni_col < len(vals) else None
+        dist_val = vals[dist_col] if dist_col is not None and dist_col < len(vals) else None
         if not muni and not ccode:
+            idx += 1
             continue
-        up_combined = f"{ccode} {muni}".upper()
-        if "STATE TOTAL" in up_combined or up_combined.strip() in {"TOTAL", "TOTALS"}:
+        up_combined = f"{ccode or ''} {muni or ''}".upper()
+        if "TOTAL" in up_combined or up_combined.strip() in {
+            "COUNTY MUNICIPALITY",
+            "CTY MUNICIPALITY",
+        }:
+            idx += 1
             continue
+
         fips = map_me_county_fips(ccode)
         blanks = (
             _parse_int(vals[blank_col]) if blank_col is not None and blank_col < len(vals) else None
         )
         tbc = _parse_int(vals[tbc_col]) if tbc_col is not None and tbc_col < len(vals) else None
+        row_contest = f"{eff_contest} - District {dist_val}" if dist_val else eff_contest
         for ci in cand_cols:
             if ci >= len(vals):
                 continue
@@ -333,10 +395,10 @@ def parse_me_final_xlsx(
                 {
                     "Year": int(year),
                     "State_Abbr": "ME",
-                    "contest_name": eff_contest,
-                    "county_code": ccode.upper(),
+                    "contest_name": row_contest,
+                    "county_code": (ccode or "").upper(),
                     "county_fips_2022": fips,
-                    "municipality": muni,
+                    "municipality": muni or "",
                     "candidate_name": str(name_row[ci]),
                     "party": party_row[ci] if ci < len(party_row) else None,
                     "votes": votes,
@@ -344,6 +406,8 @@ def parse_me_final_xlsx(
                     "total_ballots_cast": tbc,
                 }
             )
+        idx += 1
+
     return apply_arrow_schema(pd.DataFrame(records), ME_RESULTS_SCHEMA)
 
 

@@ -1330,25 +1330,32 @@ describe("Cloudflare Worker chaos hardening suite (C1-C12)", () => {
     }
   });
 
-  it("C12: parses 500 KB adversarial unclosed Popup/Marker/script ReDoS payloads in linear < 20ms", () => {
+  it("C12: parses 500 KB isolated adversarial unclosed Marker/no-brace/Popup/script payloads in linear < 20ms", () => {
     const travisFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
     const polledUtc = "2028-11-07T18:00:00.000Z";
 
-    // Build >500 KB of repeated unclosed Mapbox Popup, Google Maps Marker, and <script> payloads
-    // that trigger catastrophic O(N^2) backtracking under unbounded [\s\S]*? regexes.
-    const unit =
-      "var popup1 = new mapboxgl.Popup({offset:25}); " +
-      "var marker1 = new google.maps.Marker({position: 1; " +
-      "<script>alert(1); <td>unclosed cell ";
-    const repeats = Math.ceil(520_000 / unit.length);
-    const hostilePayload = unit.repeat(repeats);
-    expect(hostilePayload.length).toBeGreaterThan(500_000);
+    // Test each adversarial class SEPARATELY (no interleaved braces!) at >500 KB so every
+    // scanner branch is proven O(N) under worst-case missing-delimiter input:
+    // (a) 500 KB repeated Marker(x); with ZERO '{'
+    // (b) 500 KB repeated Marker({position: 1; with ZERO '}'
+    // (c) 500 KB repeated unclosed Popup + <script> + <td>
+    const cases: Array<{ label: string; unit: string }> = [
+      { label: "gmaps_no_open_brace", unit: "var marker1 = new google.maps.Marker(x);\n" },
+      { label: "gmaps_unclosed_brace", unit: "var marker1 = new google.maps.Marker({position: 1;\n" },
+      {
+        label: "mapbox_popup_script_td",
+        unit: "var popup1 = new mapboxgl.Popup({offset:25}); <script>alert(1); <td>unclosed\n",
+      },
+    ];
 
-    const t0 = performance.now();
-    const recs = parseTenexDashboardHtml(hostilePayload, travisFeed, polledUtc);
-    const elapsedMs = performance.now() - t0;
-
-    expect(recs).toEqual([]);
-    expect(elapsedMs).toBeLessThan(20);
+    for (const c of cases) {
+      const payload = c.unit.repeat(Math.ceil(520_000 / c.unit.length));
+      expect(payload.length).toBeGreaterThan(500_000);
+      const t0 = performance.now();
+      const recs = parseTenexDashboardHtml(payload, travisFeed, polledUtc);
+      const elapsedMs = performance.now() - t0;
+      expect(recs, c.label).toEqual([]);
+      expect(elapsedMs, `${c.label} took ${elapsedMs.toFixed(2)}ms`).toBeLessThan(20);
+    }
   });
 });

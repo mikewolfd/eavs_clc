@@ -903,12 +903,20 @@ function extractGmapsMarkersLinear(
       break;
     }
     cursor = pos + needle.length;
-    const braceOpen = html.indexOf("{", cursor);
-    if (braceOpen === -1 || braceOpen - cursor > 64) {
+    const nextMarkerPos = lower.indexOf(needle, cursor);
+    const markerBound = nextMarkerPos === -1 ? html.length : nextMarkerPos;
+    const headEnd = Math.min(markerBound, cursor + 64);
+    const braceRel = html.slice(cursor, headEnd).indexOf("{");
+    if (braceRel === -1) {
+      if (nextMarkerPos === -1) {
+        break;
+      }
+      cursor = nextMarkerPos;
       continue;
     }
-    // Bounded brace scan (max 1600 chars) prevents quadratic scans on malformed unclosed braces.
-    const braceLimit = Math.min(html.length, braceOpen + 1600);
+    const braceOpen = cursor + braceRel;
+    // Bounded brace scan capped at both 1600 chars and nextMarkerPos prevents O(N^2) scans.
+    const braceLimit = Math.min(markerBound, braceOpen + 1600);
     let depth = 0;
     let braceClose = -1;
     for (let i = braceOpen; i < braceLimit; i++) {
@@ -924,6 +932,10 @@ function extractGmapsMarkersLinear(
       }
     }
     if (braceClose === -1) {
+      if (nextMarkerPos === -1) {
+        break;
+      }
+      cursor = nextMarkerPos;
       continue;
     }
     const body = html.slice(braceOpen + 1, braceClose);
@@ -939,12 +951,7 @@ function extractGmapsMarkersLinear(
     }
 
     // Search bounded tail up to next marker declaration (max 1600 chars) for infowindow.setContent(...)
-    const nextMarkerPos = lower.indexOf(needle, braceClose + 1);
-    const tailEnd = Math.min(
-      html.length,
-      braceClose + 1 + 1600,
-      nextMarkerPos === -1 ? html.length : nextMarkerPos,
-    );
+    const tailEnd = Math.min(markerBound, braceClose + 1 + 1600);
     const tailLower = lower.slice(braceClose + 1, tailEnd);
     const infoRel = tailLower.indexOf("infowindow.setcontent(");
     let popupHtml = "";

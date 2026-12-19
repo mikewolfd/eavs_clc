@@ -236,6 +236,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 
 _DATE_MDY_RE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
 _HOUR_START_RE = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b", re.IGNORECASE)
+_GRAPH_ROWS_RESET_RE = re.compile(r"rows\s*=\s*\[\]", re.IGNORECASE)
 _GRAPH_DATE_RE = re.compile(r"date\s*:\s*['\"](\d{1,2}/\d{1,2}/\d{4})['\"]", re.IGNORECASE)
 _GRAPH_ROW_RE = re.compile(r"rows\.push\(\s*\[\s*['\"]([^'\"]+)['\"]\s*,\s*(\d+)\s*\]\s*\)")
 
@@ -469,22 +470,26 @@ def parse_tenex_hourly_graph_html(
     """Parse Tenex ``CheckinsPerHourGraph.html`` Google Charts JS blocks in linear O(N) time."""
     rows: list[dict[str, Any]] = []
     low = html_text.lower()
-    cursor = 0
     n = len(html_text)
-    while cursor < n:
-        start = low.find("rows = []", cursor)
-        if start == -1:
-            start = low.find("rows=[]", cursor)
-        if start == -1:
-            break
-        push_pos = low.find("data.push(", start + 7, min(n, start + 40_000))
-        if push_pos == -1:
-            cursor = start + 7
+    min_next_start = 0
+    next_push = low.find("data.push(")
+    if next_push == -1:
+        return rows
+    for reset_match in _GRAPH_ROWS_RESET_RE.finditer(low):
+        start = reset_match.start()
+        if start < min_next_start:
             continue
+        while next_push != -1 and next_push < reset_match.end():
+            next_push = low.find("data.push(", next_push + 10)
+        if next_push == -1:
+            break
+        if next_push > start + 40_000:
+            continue
+        push_pos = next_push
         body = html_text[start:push_pos]
         date_window = html_text[push_pos : min(n, push_pos + 240)]
+        min_next_start = push_pos + 10
         dm = _GRAPH_DATE_RE.search(date_window)
-        cursor = push_pos + 10
         if not dm:
             continue
         date_iso = _parse_mdy_iso(dm.group(1))
@@ -686,12 +691,19 @@ def _extract_gmaps_markers_linear(
             break
         cursor = pos + len(needle)
         next_pos = low.find(needle, cursor)
-        brace_open = html_text.find("{", cursor, min(n, cursor + 64))
+        marker_bound = next_pos if next_pos != -1 else n
+        brace_open = html_text.find("{", cursor, min(marker_bound, cursor + 64))
         if brace_open == -1:
+            if next_pos == -1:
+                break
+            cursor = next_pos
             continue
-        limit = min(n, brace_open + 1600, next_pos if next_pos != -1 else n)
+        limit = min(marker_bound, brace_open + 1600)
         brace_close = _find_matching_brace_fast(html_text, brace_open, limit)
         if brace_close == -1:
+            if next_pos == -1:
+                break
+            cursor = next_pos
             continue
         body = html_text[brace_open + 1 : brace_close]
         latlng = _GMAPS_LATLNG_RE.search(body)

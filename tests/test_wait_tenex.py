@@ -764,30 +764,49 @@ def test_ri_district_to_county_map_and_validation() -> None:
 
 
 def test_python_tenex_parser_linear_redos_500kb_and_unknown_color() -> None:
-    """500 KB of unclosed Popup/Marker/script payloads parses in linear < 20ms without ReDoS."""
-    unit = (
-        "var popup1 = new mapboxgl.Popup({offset:25}); "
-        "var marker1 = new google.maps.Marker({position: 1; "
-        "<script>alert(1); <td>unclosed cell "
-    )
-    hostile = unit * (520_000 // len(unit) + 1)
-    assert len(hostile) > 500_000
+    """500 KB isolated adversarial unclosed Marker/Popup/Graph payloads parse in linear < 20ms."""
+    cases = [
+        ("gmaps_no_open_brace", "var marker1 = new google.maps.Marker(x);\n"),
+        ("gmaps_unclosed_brace", "var marker1 = new google.maps.Marker({position: 1;\n"),
+        (
+            "mapbox_popup_script_td",
+            "var popup1 = new mapboxgl.Popup({offset:25}); <script>alert(1); <td>unclosed\n",
+        ),
+    ]
+    for label, unit in cases:
+        hostile = unit * (520_000 // len(unit) + 1)
+        assert len(hostile) > 500_000
+        t0 = time.perf_counter()
+        rows = tx.parse_tenex_dashboard_html(
+            hostile,
+            tenex_slug="travistx",
+            jurisdiction_name="Travis County",
+            county_fips_2022="48453",
+            state_abbr="TX",
+            election_date="2028-11-07",
+            dashboard_kind="election_day",
+            snapshot_utc="2028-11-07T18:00:00Z",
+            wayback_timestamp="20281107180000",
+        )
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert rows == [], label
+        assert elapsed_ms < 20.0, f"{label} took {elapsed_ms:.2f}ms"
 
+    # Compact "rows=[]" graph HTML (no spaces) must also parse linearly without rescanning to EOF
+    compact_unit = "rows=[];rows.push(['7:00 AM - 8:00 AM',10]);"
+    compact_hostile = compact_unit * (520_000 // len(compact_unit) + 1)
     t0 = time.perf_counter()
-    rows = tx.parse_tenex_dashboard_html(
-        hostile,
+    graph_rows = tx.parse_tenex_hourly_graph_html(
+        compact_hostile,
         tenex_slug="travistx",
         jurisdiction_name="Travis County",
         county_fips_2022="48453",
         state_abbr="TX",
         election_date="2028-11-07",
-        dashboard_kind="election_day",
-        snapshot_utc="2028-11-07T18:00:00Z",
-        wayback_timestamp="20281107180000",
     )
-    elapsed_ms = (time.perf_counter() - t0) * 1000.0
-    assert rows == []
-    assert elapsed_ms < 20.0
+    graph_ms = (time.perf_counter() - t0) * 1000.0
+    assert graph_rows == []
+    assert graph_ms < 20.0, f"compact graph HTML took {graph_ms:.2f}ms"
 
     # Unknown marker color with unvalidated popup text defaults cleanly to ("unknown", None)
     unknown_html = (

@@ -85,15 +85,25 @@ MN_GIS_LAYER_URLS: dict[int, str] = {
     2026: MN_GIS_2026_URL,
 }
 
-MN_GIS_2224_OUT_FIELDS: str = (
+MN_GIS_2022_OUT_FIELDS: str = (
     "vtdid,pctname,pctcode,mcdname,mcdfips,countyname,countycode,countyfips,"
     "congdist,mnsendist,mnlegdist,tabmodel,mailballot,reg7am,edr,signatures,"
-    "ab_mb,fedonlyab,presonlyab,totvoting,usprstotal,mngovtotal,ussentotal"
+    "ab_mb,fedonlyab,totvoting,mngovtotal,usreptotal"
+)
+MN_GIS_2024_OUT_FIELDS: str = (
+    "vtdid,pctname,pctcode,mcdname,mcdfips,countyname,countycode,countyfips,"
+    "congdist,mnsendist,mnlegdist,tabmodel,mailballot,reg7am,edr,signatures,"
+    "ab_mb,fedonlyab,presonlyab,totvoting,usprstotal,ussentotal"
 )
 MN_GIS_2026_OUT_FIELDS: str = (
     "vtdid,pctname,pctcode,mcdname,mcdfips,countyname,countycode,countyfips,"
     "congdist,mnsendist,mnlegdist,MNGOVTOT,USSENTOT,USREPTOT,MNSENTOT,MNLEGTOT"
 )
+MN_GIS_YEAR_OUT_FIELDS: dict[int, str] = {
+    2022: MN_GIS_2022_OUT_FIELDS,
+    2024: MN_GIS_2024_OUT_FIELDS,
+    2026: MN_GIS_2026_OUT_FIELDS,
+}
 
 # Official 87 Minnesota counties in exact Census alphabetical order (27001, 27003, ..., 27173).
 MN_COUNTIES_ORDERED: tuple[str, ...] = (
@@ -769,7 +779,9 @@ def run_admin_mn_gis(
         if raw_json.is_file() and raw_json.stat().st_size > 0:
             features = json.loads(raw_json.read_text(encoding="utf-8"))
         else:
-            out_fields = MN_GIS_2026_OUT_FIELDS if yr >= 2026 else MN_GIS_2224_OUT_FIELDS
+            out_fields = MN_GIS_YEAR_OUT_FIELDS.get(
+                yr, MN_GIS_2026_OUT_FIELDS if yr >= 2026 else MN_GIS_2024_OUT_FIELDS
+            )
             features = fetch_arcgis_paginated(
                 url,
                 transport=eff_transport,
@@ -942,11 +954,15 @@ __all__ = [
     "MN_COUNTIES_ORDERED",
     "MN_COUNTY_CODE_TO_FIPS",
     "MN_COUNTY_NAME_TO_FIPS",
+    "MN_GIS_2022_OUT_FIELDS",
     "MN_GIS_2022_URL",
+    "MN_GIS_2024_OUT_FIELDS",
     "MN_GIS_2024_URL",
+    "MN_GIS_2026_OUT_FIELDS",
     "MN_GIS_2026_URL",
     "MN_GIS_LAYER_URLS",
     "MN_GIS_PRECINCT_SCHEMA",
+    "MN_GIS_YEAR_OUT_FIELDS",
     "MN_SOS_ABSENTEE_SCHEMA",
     "MN_SOS_COUNTY_VR_SCHEMA",
     "MN_SOS_EQUIPMENT_SCHEMA",

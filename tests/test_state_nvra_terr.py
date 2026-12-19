@@ -493,9 +493,13 @@ def test_admin_mn_strict_tier_a_gis_and_tier_c_local_sos(tmp_path: Path) -> None
     assert admin_mn.resolve_mn_county_fips("St. Louis") == "27137"
     assert admin_mn.resolve_mn_county_fips("Yellow Medicine") == "27173"
 
+    seen_out_fields: dict[int, str] = {}
+
     def _gis_handler(request: httpx.Request) -> httpx.Response:
         u = str(request.url)
+        of = request.url.params.get("outFields", "")
         if "FeatureServer/0" in u and "election2026_results" in u:
+            seen_out_fields[2026] = of
             return httpx.Response(
                 200,
                 json={
@@ -521,6 +525,8 @@ def test_admin_mn_strict_tier_a_gis_and_tier_c_local_sos(tmp_path: Path) -> None
                     "exceededTransferLimit": False,
                 },
             )
+        yr_key = 2022 if "FeatureServer/1" in u else 2024
+        seen_out_fields[yr_key] = of
         return httpx.Response(
             200,
             json={
@@ -567,6 +573,9 @@ def test_admin_mn_strict_tier_a_gis_and_tier_c_local_sos(tmp_path: Path) -> None
     )
 
     gis_df = pd.read_parquet(gis_res.parquet_path)
+    assert "mngovtotal" not in seen_out_fields[2024]
+    assert "usprstotal" not in seen_out_fields[2022] and "presonlyab" not in seen_out_fields[2022]
+    assert "MNGOVTOT" in seen_out_fields[2026]
     assert gis_df[gis_df["election_year"] == 2024]["has_admin_fields"].tolist() == [True]
     assert gis_df[gis_df["election_year"] == 2026]["has_admin_fields"].tolist() == [False]
     assert gis_df[gis_df["election_year"] == 2026]["top_contest_total"].tolist() == [920]

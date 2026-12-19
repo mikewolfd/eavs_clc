@@ -788,6 +788,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Live polling-place wait-time telemetry & county shock feature Tier C reader.",
     ),
     CompanionModuleEntry(
+        module="companions.shocks_polls.wait_times_mrp_ingest",
+        pillar="shocks_polls",
+        tier="C",
+        subdir="shocks_polls/wait_times_mrp",
+        description=(
+            "Individual-level SPAE 2024 MRP county wait-time oracle output & T-14 AGOL "
+            "wait-time feed discovery catalog Tier C reader."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.state_admin.mail_late_risk_ingest",
         pillar="state_admin",
         tier="C",

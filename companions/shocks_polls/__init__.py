@@ -7,6 +7,7 @@ PILLAR_MODULES: tuple[str, ...] = (
     "companions.shocks_polls.polling_registry_30",
     "companions.shocks_polls.publici_polling",
     "companions.shocks_polls.wait_times_ingest",
+    "companions.shocks_polls.wait_times_mrp_ingest",
 )
 
 __all__ = ["PILLAR_MODULES"]

@@ -666,31 +666,78 @@ def parse_fl_over_undervote_xlsx(
                 continue
             low_cells = [c.lower() for c in cells]
 
-            # Detect block header row containing County + Overvote/Undervote columns
-            if any("county" in c for c in low_cells) and any(
-                "over" in c or "under" in c for c in low_cells
-            ):
-                col_map = {}
-                for i, lc in enumerate(low_cells):
-                    if "county" in lc and "county" not in col_map:
-                        col_map["county"] = i
-                    elif "contest" in lc or "race" in lc or "office" in lc:
-                        col_map["contest"] = i
-                    elif "over" in lc and "pct" not in lc and "%" not in lc:
-                        col_map["over"] = i
-                    elif "under" in lc and "pct" not in lc and "%" not in lc:
-                        col_map["under"] = i
-                    elif (
-                        any(k in lc for k in ("total ballot", "ballots cast", "total"))
-                        and "pct" not in lc
-                        and "%" not in lc
+            # Detect block header row containing County (either single-row or multi-row R6..R9)
+            if any(c == "county" or c.startswith("county ") for c in low_cells):
+                stacked: list[str] = []
+                # Combine up to 3 rows above the County row for FL multi-row Summary blocks
+                start_h = max(0, r_idx - 3)
+                block_rows = [
+                    [_cell_text(v) for v in grid.iloc[hr].tolist()]
+                    for hr in range(start_h, r_idx + 1)
+                ]
+                # Check contest title in County col above header (e.g. R6='President')
+                county_pos = next(
+                    i for i, c in enumerate(low_cells) if c == "county" or c.startswith("county ")
+                )
+                for hr_vals in block_rows[:-1]:
+                    cand_title = hr_vals[county_pos] if county_pos < len(hr_vals) else ""
+                    if (
+                        cand_title
+                        and cand_title.upper() not in _FL_SUMMARY_TOKENS
+                        and not cand_title.upper().startswith(("20", "GENERAL ELECTION", "COUNTY"))
                     ):
-                        col_map.setdefault("total", i)
-                    elif (
-                        "vote" in lc and "over" not in lc and "under" not in lc and "pct" not in lc
-                    ):
-                        col_map.setdefault("votes", i)
-                continue
+                        current_contest = cand_title
+                for c_i in range(len(cells)):
+                    parts = [row[c_i] for row in block_rows if c_i < len(row) and row[c_i]]
+                    stacked.append(" ".join(parts).strip().lower())
+
+                has_ou_signal = any(
+                    "over" in s or "under" in s or "ov" in s.split() or "uv" in s.split()
+                    for s in stacked
+                )
+                if has_ou_signal:
+                    col_map = {"county": county_pos}
+                    for i, sc in enumerate(stacked):
+                        if i == county_pos or not sc:
+                            continue
+                        is_pct = "%" in sc or "pct" in sc
+                        if ("contest" in sc or "office" in sc) and "contest" not in col_map:
+                            col_map["contest"] = i
+                        elif not is_pct and (
+                            ("ov" in sc.split() and "total" in sc and "uv" not in sc.split())
+                            or ("overvote" in sc and "under" not in sc)
+                        ):
+                            col_map["over"] = i
+                        elif not is_pct and (
+                            ("uv" in sc.split() and "total" in sc and "ov" not in sc.split())
+                            or ("undervote" in sc and "over" not in sc)
+                        ):
+                            col_map["under"] = i
+                        elif (
+                            not is_pct
+                            and ("total ballots cast" in sc or ("total" in sc and "ballot" in sc))
+                            and "total" not in col_map
+                        ):
+                            col_map["total"] = i
+                        elif not is_pct and "votes cast" in sc and "votes" not in col_map:
+                            col_map["votes"] = i
+                    # Fallback for simple single-row headers ('Overvotes', 'Undervotes', 'Total')
+                    if "over" not in col_map:
+                        for i, lc in enumerate(low_cells):
+                            if "over" in lc and "%" not in lc and "pct" not in lc:
+                                col_map["over"] = i
+                                break
+                    if "under" not in col_map:
+                        for i, lc in enumerate(low_cells):
+                            if "under" in lc and "%" not in lc and "pct" not in lc:
+                                col_map["under"] = i
+                                break
+                    if "total" not in col_map:
+                        for i, lc in enumerate(low_cells):
+                            if "total" in lc and "%" not in lc and "pct" not in lc:
+                                col_map["total"] = i
+                                break
+                    continue
 
             # Detect multi-block contest title banner (1-2 non-empty cells before a table block)
             if len(non_empty) == 1 and non_empty[0].upper() not in _FL_SUMMARY_TOKENS:

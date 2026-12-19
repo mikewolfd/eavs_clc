@@ -661,8 +661,10 @@ def stream_aggregate_nc_absentee(
                 actual = field_map.get(k)
                 if actual is not None:
                     v = row.get(actual)
-                    if v is not None and v.strip():
-                        return v.strip()
+                    if v is not None:
+                        cleaned = v.replace("\x00", "").strip()
+                        if cleaned:
+                            return cleaned
             return ""
 
         for raw_row in reader:
@@ -790,8 +792,10 @@ def stream_aggregate_nc_provisional(
                     actual = field_map.get(k)
                     if actual is not None:
                         v = row.get(actual)
-                        if v is not None and v.strip():
-                            return v.strip()
+                        if v is not None:
+                            cleaned = v.replace("\x00", "").strip()
+                            if cleaned:
+                                return cleaned
                 return ""
 
             for raw_row in reader:

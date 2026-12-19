@@ -422,9 +422,16 @@ def resolve_wa_county_fips(
     return None, norm, ""
 
 
+_WA_MISSING_INT_TOKENS: frozenset[str] = frozenset(
+    {"?", "NA", "N/A", "-", "--", "NONE", "UNKNOWN", "NOT REPORTED", "NR", "NULL"}
+)
+
+
 def _parse_int_opt(val: object) -> int | None:
     txt = _cell_text(val)
-    if not txt:
+    if not txt or txt.upper() in _WA_MISSING_INT_TOKENS:
+        return None
+    if txt.endswith("%"):
         return None
     vals, _ = parse_int_or_redacted(pd.Series([txt]))
     return None if pd.isna(vals.iloc[0]) else int(vals.iloc[0])
@@ -563,33 +570,66 @@ def parse_wa_sos_reconciliation(
 
     low_cols = {c.lower(): c for c in raw.columns}
 
-    def _find(*patterns: str) -> str | None:
+    def _find(*patterns: str, exact_first: bool = False) -> str | None:
+        if exact_first:
+            for pat in patterns:
+                if pat in low_cols:
+                    return low_cols[pat]
         for pat in patterns:
             for k, orig in low_cols.items():
                 if pat in k:
                     return orig
         return None
 
-    county_col = _find("county")
+    county_col = _find("county", exact_first=True)
     if county_col is None:
         raise ValueError(f"WA Reconciliation file {src} missing county column.")
-    year_col = _find("year")
-    elec_date_col = _find("election date", "election_date", "date")
-    elec_type_col = _find("election type", "election_type", "election")
-    reg_col = _find("registered", "active registered", "reg voters")
-    rec_tot_col = _find("total ballots received", "ballots received", "received total")
-    rec_mail_col = _find("received by mail", "mail received", "by mail")
-    rec_drop_col = _find("received by dropbox", "received by drop box", "dropbox", "drop box")
-    rec_efax_col = _find("received by email or fax", "email or fax", "email/fax")
-    cnt_tot_col = _find("ballots counted", "total ballots counted", "total counted")
-    rej_tot_col = _find("ballots rejected", "total ballots rejected", "total rejected")
-    rej_late_col = _find("too late", "postmark", "late")
-    rej_nosig_col = _find("no signature", "missing signature", "unsigned")
-    rej_mismatch_col = _find(
-        "signature mismatch", "signature did not match", "sig mismatch", "not match"
+    year_col = _find("year", exact_first=True)
+    elec_date_col = _find("election date", "election_date", "date", exact_first=True)
+    elec_type_col = _find("election type", "election_type", "election", exact_first=True)
+    reg_col = _find(
+        "registered", "active registered", "reg voters", "active voters", exact_first=True
     )
-    prov_rec_col = _find("provisional received", "provisional ballots received")
-    prov_cnt_col = _find("provisional counted", "provisional ballots counted")
+    rec_tot_col = _find(
+        "total ballots received",
+        "ballots returned",
+        "ballots received",
+        "received total",
+        exact_first=True,
+    )
+    rec_mail_col = _find(
+        "received by mail", "regular mail ballots received", "mail received", exact_first=True
+    )
+    rec_drop_col = _find(
+        "received by dropbox", "received by drop box", "dropbox", "drop box", exact_first=True
+    )
+    rec_efax_col = _find("received by email or fax", "email or fax", "email/fax", exact_first=True)
+    cnt_tot_col = _find(
+        "ballots counted", "total ballots counted", "total counted", exact_first=True
+    )
+    rej_tot_col = _find(
+        "ballots rejected", "total ballots rejected", "total rejected", exact_first=True
+    )
+    rej_late_col = _find(
+        "ballots rejected - late postmark", "too late", "postmark", "late", exact_first=True
+    )
+    rej_nosig_col = _find(
+        "ballots rejected - missing signature",
+        "no signature",
+        "missing signature",
+        "unsigned",
+        exact_first=True,
+    )
+    rej_mismatch_col = _find(
+        "ballots rejected - mismatched signature",
+        "signature mismatch",
+        "signature did not match",
+        "sig mismatch",
+        "not match",
+        exact_first=True,
+    )
+    prov_rec_col = _find("provisional ballots received", "provisional received", exact_first=True)
+    prov_cnt_col = _find("provisional ballots counted", "provisional counted", exact_first=True)
 
     records: list[dict[str, Any]] = []
     for row in raw.to_dict(orient="records"):
@@ -700,6 +740,15 @@ def parse_wa_sos_voter_participation(
     ballot_col = _find("ballots", "voted", "cast", "turnout count", "participated")
     rate_col = _find("turnout %", "turnout_pct", "turnout rate", "percent", "%")
 
+    # Detect WA SOS wide gender layout ('Female Voters'/'Female Ballots', 'Male ...', 'Unknown ...')
+    is_wide_gender = (
+        gender_col is None
+        and "female voters" in low
+        and "male voters" in low
+        and "female ballots" in low
+        and "male ballots" in low
+    )
+
     records: list[dict[str, Any]] = []
     for row in raw.to_dict(orient="records"):
         fips, cname, _ = resolve_wa_county_fips(row.get(county_col), extra_lookup=extra_lookup)
@@ -709,9 +758,6 @@ def parse_wa_sos_voter_participation(
         # CRITICAL: filter '0TOTAL' / 'TOTAL' embedded in Age to prevent 2x double-counting
         if age_raw.upper() in {"0TOTAL", "TOTAL", "ALL AGES", "GRAND TOTAL"}:
             continue
-        gender_raw = (_cell_text(row.get(gender_col)) if gender_col else "ALL").upper() or "ALL"
-        if gender_raw in {"0TOTAL", "TOTAL", "GRAND TOTAL"} and gender_col is not None:
-            continue
 
         elec_date = _cell_text(row.get(elec_date_col)) if elec_date_col else ""
         elec_type = _cell_text(row.get(elec_type_col)) if elec_type_col else "General"
@@ -720,6 +766,52 @@ def parse_wa_sos_voter_participation(
             m_yr = re.search(r"(20\d{2})", elec_date) or re.search(r"(20\d{2})", elec_type)
             yr = int(m_yr.group(1)) if m_yr else None
         if yr is None:
+            continue
+
+        if is_wide_gender:
+            gender_triplets = [
+                (
+                    "F",
+                    low.get("female voters"),
+                    low.get("female ballots"),
+                    low.get("female voter turnout"),
+                ),
+                (
+                    "M",
+                    low.get("male voters"),
+                    low.get("male ballots"),
+                    low.get("male voter turnout"),
+                ),
+                ("U", low.get("unknown voters"), low.get("unknown ballots"), None),
+            ]
+            for g_code, v_col, b_col, t_col in gender_triplets:
+                reg_v = _parse_int_opt(row.get(v_col)) if v_col else None
+                bal_v = _parse_int_opt(row.get(b_col)) if b_col else None
+                rt_v = _parse_float_opt(row.get(t_col)) if t_col else None
+                if rt_v is not None and rt_v > 1.0 and "%" not in _cell_text(row.get(t_col)):
+                    rt_v = rt_v / 100.0
+                if reg_v is None and bal_v is None:
+                    continue
+                records.append(
+                    {
+                        "Year": yr,
+                        "election_date": elec_date or f"{yr}-11-01",
+                        "election_type": elec_type or "General",
+                        "State_Abbr": "WA",
+                        "county_fips_2022": fips,
+                        "county_name": cname,
+                        "age_group": age_raw or "UNKNOWN",
+                        "gender": g_code,
+                        "registered_voters": reg_v,
+                        "ballots_cast": bal_v,
+                        "turnout_rate": rt_v,
+                        "source_file": src.name,
+                    }
+                )
+            continue
+
+        gender_raw = (_cell_text(row.get(gender_col)) if gender_col else "ALL").upper() or "ALL"
+        if gender_raw in {"0TOTAL", "TOTAL", "GRAND TOTAL"} and gender_col is not None:
             continue
 
         reg_val = _parse_int_opt(row.get(reg_col)) if reg_col else None
@@ -793,21 +885,32 @@ def parse_wa_soda_crosswalk_rows(
         pcode = _cell_text(
             low.get("precinctcode") or low.get("precinct_code") or low.get("precinct_id")
         )
-        pname = _cell_text(low.get("precinctname") or low.get("precinct_name") or pcode)
+        pname = _cell_text(
+            low.get("precinctname") or low.get("precinct_name") or low.get("levycode") or pcode
+        )
         dtype = (
             _cell_text(
-                low.get("districttype") or low.get("district_type") or low.get("jurisdiction_type")
+                low.get("districttype")
+                or low.get("district_type")
+                or low.get("jurisdiction_type")
+                or low.get("jurisdiction_county")
             )
             or "UNKNOWN"
         )
         dcode = (
             _cell_text(
-                low.get("districtcode") or low.get("district_code") or low.get("district_id")
+                low.get("districtcode")
+                or low.get("district_code")
+                or low.get("district_id")
+                or low.get("jurisdiction_code")
             )
             or "UNKNOWN"
         )
         dname = _cell_text(
-            low.get("districtname") or low.get("district_name") or low.get("jurisdiction_name")
+            low.get("districtname")
+            or low.get("district_name")
+            or low.get("jurisdiction_name")
+            or low.get("levycode")
         )
         if not pcode:
             continue

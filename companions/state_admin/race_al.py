@@ -401,7 +401,10 @@ def resolve_al_county_fips(
     extra_lookup: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[str | None, str]:
     """Resolve an Alabama county name to its 5-digit FIPS ``01001..01133``."""
-    norm = normalize_county_name(raw_name, state_abbr="AL")
+    cleaned = (
+        str(raw_name).replace("_", " ") if raw_name is not None and not pd.isna(raw_name) else ""
+    )
+    norm = normalize_county_name(cleaned, state_abbr="AL")
     if not norm or norm in _SUMMARY_ROW_TOKENS:
         return None, norm
     if norm in AL_COUNTY_NAME_TO_FIPS:
@@ -424,6 +427,10 @@ def normalize_al_race(label: str | None) -> str:
     text = re.sub(r"[^A-Z0-9]+", " ", str(label).upper()).strip()
     if not text:
         return "unknown"
+    if "FEDERAL" in text or text == "F":
+        return "federal_only"
+    if "KOREAN" in text or text == "K":
+        return "korean"
     if "WHITE" in text or text == "W":
         return "white"
     if "BLACK" in text or "AFRICAN" in text or text == "B":
@@ -432,11 +439,17 @@ def normalize_al_race(label: str | None) -> str:
         return "hispanic"
     if "ASIAN" in text or "PACIFIC" in text or text in {"A", "API"}:
         return "asian"
-    if "INDIAN" in text or "NATIVE" in text or "AIAN" in text or text == "I":
+    if "INDIAN" in text or "NATIVE" in text or "AIAN" in text or text in {"I", "AI"}:
         return "aian"
     if "OTHER" in text or text == "O":
         return "other"
-    if "UNKNOWN" in text or "UNDESIG" in text or "UNSPEC" in text or text == "U":
+    if (
+        "NOT IDENTIFIED" in text
+        or "UNKNOWN" in text
+        or "UNDESIG" in text
+        or "UNSPEC" in text
+        or text == "U"
+    ):
         return "unknown"
     if "TOTAL" in text or "ALL" in text:
         return "all"
@@ -719,10 +732,16 @@ def parse_al_2018_race_turnout(
         parts = [row[c_idx] for row in raw_headers if c_idx < len(row) and row[c_idx]]
         col_labels.append(" ".join(parts).strip())
 
-    # Detect tall format (County, Race, Registered, Voted) vs wide format (County, White, Black...)
+    # Detect tall format (County, Race, Registered, Voted) vs wide format (County, Total White, ...)
     low_headers = [lbl.lower() for lbl in col_labels]
     race_col_idx = next(
-        (i for i, h in enumerate(low_headers) if i != county_col_idx and "race" in h), None
+        (
+            i
+            for i, h in enumerate(low_headers)
+            if i != county_col_idx
+            and h in {"race", "race group", "race_group", "race/ethnicity", "voter race"}
+        ),
+        None,
     )
 
     records: list[dict[str, Any]] = []
@@ -777,7 +796,7 @@ def parse_al_2018_race_turnout(
             if any(tok in up for tok in ("PCT", "PERCENT", "%", "SHARE", "RATE")):
                 continue
             race = normalize_al_race(lbl)
-            metric = "registered_voters" if "REG" in up else "ballots_cast"
+            metric = "registered_voters" if "REG" in up and "FEDERAL" not in up else "ballots_cast"
             race_cols.setdefault(race, {})[metric] = c_idx
 
         for r_idx in range(data_start_row, len(grid)):

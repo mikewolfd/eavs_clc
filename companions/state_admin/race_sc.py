@@ -313,8 +313,10 @@ def resolve_sc_county_fips(
     *,
     extra_lookup: Mapping[tuple[str, str], str] | None = None,
 ) -> tuple[str | None, str]:
-    """Resolve an SC county name to 5-digit FIPS ``45001..45091``."""
-    norm = normalize_county_name(raw_name, state_abbr="SC")
+    """Resolve an SC county name (including ``'01-ABBEVILLE'``) to FIPS ``45001..45091``."""
+    cleaned = _cell_text(raw_name)
+    cleaned = re.sub(r"^\d{1,2}\s*[-–]\s*", "", cleaned)
+    norm = normalize_county_name(cleaned, state_abbr="SC")
     if not norm or norm in _SC_SUMMARY_TOKENS or norm.startswith("TOTAL"):
         return None, norm
     if norm in SC_COUNTY_NAME_TO_FIPS:
@@ -401,17 +403,96 @@ def parse_sc_absentee_race_xlsx(
         if grid.empty:
             continue
 
+        # Detect sheet-level Race banner in SC's 9-sheet SSRS workbooks (e.g. 'Race Black/AA')
+        sheet_race: str | None = None
+        for r_idx in range(min(len(grid), 12)):
+            for val in grid.iloc[r_idx].tolist():
+                txt = _cell_text(val)
+                m_race = re.match(r"^Race\s*:?\s*(.+)$", txt, flags=re.I)
+                if m_race:
+                    sheet_race = normalize_sc_race(m_race.group(1))
+                    break
+            if sheet_race is not None:
+                break
+
         # Find header row containing 'County'
         header_idx: int | None = None
         for r_idx in range(min(len(grid), 20)):
             cells_low = [_cell_text(v).lower() for v in grid.iloc[r_idx].tolist()]
-            if any("county" in c for c in cells_low):
+            if any(
+                c == "county" or c == "county name" or c.startswith("county") for c in cells_low
+            ):
                 header_idx = r_idx
                 break
         if header_idx is None:
             continue
 
         headers = [_cell_text(v) for v in grid.iloc[header_idx].tolist()]
+        # Detect SC's multi-row SSRS Total/Non-UOCAVA/UOCAVA x Applications/Ballots header
+        super_rows = [
+            [_cell_text(v) for v in grid.iloc[r].tolist()]
+            for r in range(max(0, header_idx - 2), header_idx)
+        ]
+        if (
+            sheet_race is not None
+            and len(super_rows) >= 2
+            and any("ballots" in " ".join(sr).lower() for sr in super_rows)
+        ):
+            ff_super: list[list[str]] = []
+            for sr in super_rows:
+                carried: list[str] = []
+                last = ""
+                for txt in sr:
+                    if txt:
+                        last = txt
+                    carried.append(last)
+                ff_super.append(carried)
+            county_idx = next(i for i, h in enumerate(headers) if "county" in h.lower())
+            issued_idx = returned_idx = counted_idx = rejected_idx = None
+            for c_i, sub_h in enumerate(headers):
+                g0 = ff_super[0][c_i].lower() if c_i < len(ff_super[0]) else ""
+                g1 = ff_super[1][c_i].lower() if c_i < len(ff_super[1]) else ""
+                sub_l = sub_h.lower()
+                if g0 == "total" and "ballot" in g1:
+                    if "issued" in sub_l and issued_idx is None:
+                        issued_idx = c_i
+                    elif "before" in sub_l and counted_idx is None:
+                        counted_idx = c_i
+                    elif "after" in sub_l and rejected_idx is None:
+                        rejected_idx = c_i
+                    elif "total" in sub_l and "return" in sub_l and returned_idx is None:
+                        returned_idx = c_i
+            for r_idx in range(header_idx + 1, len(grid)):
+                rvals = grid.iloc[r_idx].tolist()
+                fips, cname = resolve_sc_county_fips(
+                    rvals[county_idx] if county_idx < len(rvals) else None,
+                    extra_lookup=extra_lookup,
+                )
+                if fips is None:
+                    continue
+                issued = _parse_int_opt(rvals[issued_idx]) if issued_idx is not None else None
+                returned = _parse_int_opt(rvals[returned_idx]) if returned_idx is not None else None
+                counted = _parse_int_opt(rvals[counted_idx]) if counted_idx is not None else None
+                rejected = _parse_int_opt(rvals[rejected_idx]) if rejected_idx is not None else None
+                if all(v is None for v in (issued, returned, counted, rejected)):
+                    continue
+                records.append(
+                    {
+                        "Year": eff_year,
+                        "election_label": election_label,
+                        "sheet_name": sheet.strip(),
+                        "State_Abbr": "SC",
+                        "county_fips_2022": fips,
+                        "county_name": cname,
+                        "race_group": sheet_race,
+                        "ballots_issued": issued,
+                        "ballots_returned": returned,
+                        "ballots_counted": counted,
+                        "ballots_rejected": rejected,
+                        "source_file": src.name,
+                    }
+                )
+            continue
         # Deduplicate blank/duplicate header names
         clean_cols: list[str] = []
         seen_c: dict[str, int] = {}
@@ -560,6 +641,7 @@ def parse_sc_vr_race_demographics(
     src = Path(path)
     year, snap_date = _infer_year_and_date(src.name)
 
+    records: list[dict[str, Any]] = []
     if src.suffix.lower() == ".csv":
         enc = detect_text_encoding(src)
         raw = pd.read_csv(
@@ -583,20 +665,87 @@ def parse_sc_vr_race_demographics(
             grid = read_excel_calamine(src, sheet_name=sheet, header=None, dtype=object)
             if grid.empty:
                 continue
+            sheet_race: str | None = None
+            for r_idx in range(min(len(grid), 12)):
+                for val in grid.iloc[r_idx].tolist():
+                    m_race = re.match(r"^Race\s*:?\s*(.+)$", _cell_text(val), flags=re.I)
+                    if m_race:
+                        sheet_race = normalize_sc_race(m_race.group(1))
+                        break
+                if sheet_race is not None:
+                    break
+
             header_idx = None
             for r_idx in range(min(len(grid), 20)):
                 cells_low = [_cell_text(v).lower() for v in grid.iloc[r_idx].tolist()]
-                if any("county" in c for c in cells_low):
+                if any(c == "county name" for c in cells_low):
                     header_idx = r_idx
                     break
             if header_idx is None:
+                for r_idx in range(min(len(grid), 20)):
+                    cells_low = [_cell_text(v).lower() for v in grid.iloc[r_idx].tolist()]
+                    if any(c == "county" for c in cells_low):
+                        header_idx = r_idx
+                        break
+            if header_idx is None:
                 continue
             hdrs = [_cell_text(v) for v in grid.iloc[header_idx].tolist()]
+            prev_row = (
+                [_cell_text(v) for v in grid.iloc[header_idx - 1].tolist()]
+                if header_idx > 0
+                else []
+            )
+            if sheet_race is not None and any(
+                g in {"female", "male"} for g in (p.lower() for p in prev_row)
+            ):
+                carried_g: list[str] = []
+                last_g = ""
+                for cell_g in prev_row:
+                    if cell_g.lower() in {"female", "male", "unknown"}:
+                        last_g = cell_g.upper()
+                    carried_g.append(last_g)
+                c_name_idx = next(i for i, h in enumerate(hdrs) if "county" in h.lower())
+                age_cols: list[tuple[int, str, str]] = []
+                for c_i, h in enumerate(hdrs):
+                    if c_i <= c_name_idx or not h:
+                        continue
+                    hl = h.lower()
+                    if "total" in hl or "code" in hl:
+                        continue
+                    g_val = carried_g[c_i] if c_i < len(carried_g) and carried_g[c_i] else "ALL"
+                    age_cols.append((c_i, g_val, h))
+                for r_idx in range(header_idx + 1, len(grid)):
+                    rvals = grid.iloc[r_idx].tolist()
+                    fips, cname = resolve_sc_county_fips(
+                        rvals[c_name_idx] if c_name_idx < len(rvals) else None,
+                        extra_lookup=extra_lookup,
+                    )
+                    if fips is None:
+                        continue
+                    for c_i, g_val, age_lbl in age_cols:
+                        cnt = _parse_int_opt(rvals[c_i] if c_i < len(rvals) else None)
+                        if cnt is None:
+                            continue
+                        records.append(
+                            {
+                                "Year": year,
+                                "snapshot_date": snap_date,
+                                "State_Abbr": "SC",
+                                "county_fips_2022": fips,
+                                "county_name": cname,
+                                "race_group": sheet_race,
+                                "gender": g_val,
+                                "age_group": age_lbl,
+                                "registered_voters": cnt,
+                                "source_file": src.name,
+                            }
+                        )
+                continue
+
             sub = grid.iloc[header_idx + 1 :].copy()
             sub.columns = [h if h else f"_col_{i}" for i, h in enumerate(hdrs)]
             tables.append(sub)
 
-    records: list[dict[str, Any]] = []
     for tbl in tables:
         if tbl.empty:
             continue
@@ -725,12 +874,24 @@ def parse_sc_early_voting_csv(
     *,
     extra_lookup: Mapping[tuple[str, str], str] | None = None,
 ) -> pd.DataFrame:
-    """Parse SC Early Voting CSV dropping trailing empty comma columns and stripping headers."""
+    """Parse SC Early Voting CSV handling banner lines, trailing empty commas, and site subrows."""
     src = Path(path)
     year, rep_date = _infer_year_and_date(src.name)
     enc = detect_text_encoding(src)
+    lines = src.read_text(encoding=enc, errors="replace").splitlines()
+    if not lines:
+        return apply_arrow_schema(pd.DataFrame(), SC_EARLY_VOTING_SCHEMA)
+
+    skip_rows = 0
+    for idx, line in enumerate(lines[:15]):
+        low = line.lower()
+        if ("jurisdiction" in low or "county" in low) and "," in low:
+            skip_rows = idx
+            break
+
     raw = pd.read_csv(
         src,
+        skiprows=skip_rows,
         dtype=str,
         encoding=enc,
         keep_default_na=False,
@@ -738,18 +899,23 @@ def parse_sc_early_voting_csv(
         index_col=False,
     )
     raw.columns = [_cell_text(c) for c in raw.columns]
-    # Drop trailing empty / Unnamed comma columns
     keep_cols = [c for c in raw.columns if c and not c.lower().startswith("unnamed")]
     raw = raw.loc[:, keep_cols]
     if raw.empty:
         return apply_arrow_schema(pd.DataFrame(), SC_EARLY_VOTING_SCHEMA)
 
-    county_col = next((c for c in raw.columns if "county" in c.lower()), raw.columns[0])
+    county_col = next(
+        (c for c in raw.columns if any(k in c.lower() for k in ("jurisdiction", "county"))),
+        raw.columns[0],
+    )
+    poll_place_col = next((c for c in raw.columns if "poll" in c.lower()), None)
     total_col = next(
         (
             c
             for c in reversed(raw.columns)
-            if c != county_col and any(k in c.lower() for k in ("total", "early", "vote", "count"))
+            if c != county_col
+            and "election" not in c.lower()
+            and any(k in c.lower() for k in ("total", "early", "vote", "count"))
         ),
         raw.columns[-1] if len(raw.columns) > 1 else None,
     )
@@ -758,6 +924,8 @@ def parse_sc_early_voting_csv(
 
     records: list[dict[str, Any]] = []
     for row in raw.to_dict(orient="records"):
+        if poll_place_col is not None and _cell_text(row.get(poll_place_col)):
+            continue
         fips, cname = resolve_sc_county_fips(row.get(county_col), extra_lookup=extra_lookup)
         if fips is None:
             continue

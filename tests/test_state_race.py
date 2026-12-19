@@ -121,7 +121,7 @@ def test_race_al_mock_end_to_end_and_offline_fail_closed(tmp_path: Path) -> None
             ["TOTAL", None, 25000, 10000, 1500, 800],
             ["Autauga", None, 20000, 6000, 1000, 500],
             ["De Kalb", None, 3000, 1000, 300, 100],
-            ["St. Clair", None, 2000, 3000, 200, 200],
+            ["ST_CLAIR", None, 2000, 3000, 200, 200],
         ]
     )
     nov_grid = pd.DataFrame(
@@ -504,7 +504,7 @@ def test_race_nc_pii_stream_shred_tier_isolation_and_fail_closed_offline(tmp_pat
         "county_name\tvoted_dt  \tvoter_reg_num\tfull_name\tres_addr_line1\tphone_num\t"
         "race\tethnicity\tgender\tparty\tage\tvoting_method\tpv_status\tpv_reason\n"
         "WAKE\t11/05/2024\t009988\tJane Doe\t123 Main\t919-555-1234\t"
-        "BLACK\tNL\tF\tDEM\t29\tPROVISIONAL\tCOUNTED\tNO RECORD OF REGISTRATION\n"
+        "BLACK\tNL\tF\tDEM\t29\tPROVISIONAL\tAPPROVED\t\x00\n"
         "MCDOWELL\t11/05/2024\t009989\tJohn Roe\t55 Hill\t828-555-9999\t"
         "WHITE\tNL\tM\tREP\t19\tPROVISIONAL\tNOT COUNTED\tNOT REGISTERED\n"
     ).encode("utf-16")
@@ -603,6 +603,8 @@ def test_race_nc_pii_stream_shred_tier_isolation_and_fail_closed_offline(tmp_pat
     )
     assert set(df_prov["county_fips_2022"].tolist()) == {"37111", "37183"}
     assert set(df_prov["age_band_5yr"].tolist()) == {"18-19", "25-29"}
+    assert "\x00" not in set(df_prov["reason"].tolist())
+    assert "NONE" in set(df_prov["reason"].tolist())
 
     assert res.repair_parquet is not None
     df_rep = _assert_parquet_odcs_and_pii(
@@ -769,10 +771,26 @@ def test_race_sc_mock_end_to_end_ssrs_ffill_and_ev_csv(tmp_path: Path) -> None:
     ssrs_csv = tmp_path / "VR-Totals-Race-County-Gender-Age-2026-08-01.csv"
     ssrs_csv.write_bytes(
         "\ufeffTextbox9,County,Race,Gender,Age,Total\n"
-        "Header,Charleston,White,F,45-54,12000\n".encode("utf-8")
+        "Header,01-ABBEVILLE,White,F,45-54,12000\n".encode("utf-8")
     )
     df_ssrs = race_sc.parse_sc_vr_race_demographics(ssrs_csv)
     assert len(df_ssrs) == 1 and int(df_ssrs["registered_voters"].iloc[0]) == 12000
+    assert df_ssrs["county_fips_2022"].iloc[0] == "45001"
+
+    # Bannered SC EV CSV with per-polling-site detail subrows (must not double-count!)
+    banner_ev = tmp_path / "EV-Totals-10-31-26-banner.csv"
+    banner_ev.write_text(
+        "Election Date,Report Date,,,,\n"
+        "11/03/2026,11/2/2026,,,,\n"
+        ",,,,,\n"
+        "Jurisdiction,Election Name,Poll Place,10/19/2026,Total,,\n"
+        'South Carolina,,,1000,"3,801",,\n'
+        'Abbeville,Statewide General Election,,460,"3,801",,\n'
+        ',,Abbeville Poll Site 1,460,"3,801",,\n',
+        encoding="utf-8",
+    )
+    df_bev = race_sc.parse_sc_early_voting_csv(banner_ev)
+    assert len(df_bev) == 1 and int(df_bev["early_votes_total"].iloc[0]) == 3801
 
     with pytest.raises(FileNotFoundError):
         race_sc.run_race_sc(data_dir=tmp_path / "empty_sc", offline=True)
@@ -802,7 +820,7 @@ def test_race_wa_mock_end_to_end_quarantine_and_soda_pagination(tmp_path: Path) 
             "County": ["King", "King", "Statewide"],
             "": [None, None, None],
             "Registered Voters": [1400000, 1450000, 5000000],
-            "Total Ballots Received": [1120000, 950000, 3200000],
+            "Total Ballots Received": [1120000, "?", 3200000],
             "Received by Mail": [500000, 420000, 1500000],
             " Received by dropbox": [610000, 520000, 1680000],
             " Received by Email or Fax": [10000, 10000, 20000],

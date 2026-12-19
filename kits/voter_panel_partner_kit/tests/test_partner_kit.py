@@ -599,13 +599,15 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
     # 0 is cleanly distinct from suppressed NULL!
     assert t1_map[("40143", "inactive_to_removed")]["voter_count"] == 0
     assert t1_map[("40143", "inactive_to_removed")]["is_suppressed"] is False
-    # active_to_removed (4) -> primary suppressed; active_to_inactive (15) -> secondary suppressed!
+    # active_to_removed (4) and active_to_inactive (15) are both suppressed on disk with
+    # coarsened role "suppressed" (never exposing primary vs secondary lower-bound oracle).
     assert t1_map[("40143", "active_to_removed")]["is_suppressed"] is True
     assert t1_map[("40143", "active_to_removed")]["voter_count"] is None
     assert t1_map[("40143", "active_to_removed")]["voter_churn_rate"] is None
+    assert t1_map[("40143", "active_to_removed")]["suppression_role"] == "suppressed"
     assert t1_map[("40143", "active_to_inactive")]["is_suppressed"] is True
     assert t1_map[("40143", "active_to_inactive")]["voter_count"] is None
-    assert t1_map[("40143", "active_to_inactive")]["suppression_role"] == "secondary_county"
+    assert t1_map[("40143", "active_to_inactive")]["suppression_role"] == "suppressed"
 
     # Verify zero PII strings or protected-voter counts appear in output files or receipts!
     for name, pq_path in res.parquets.items():
@@ -619,11 +621,23 @@ def test_end_to_end_partner_export_csv_yaml_mn2_and_odcs(tmp_path: Path) -> None
         footer_contract = json.loads(meta[b"odcs:contract"].decode("utf-8"))
         file_contract = json.loads(res.odcs_contracts[name].read_text(encoding="utf-8"))
         assert footer_contract == file_contract
-        # Verify Arrow schema matches ODCS contract properties and includes cohort_group in PK.
+        # Verify Arrow schema matches ODCS contract properties, PK, and dim_county_2022 FK.
         props = file_contract["schema"][0]["properties"]
         assert [p["name"] for p in props] == tbl.schema.names
         pk_names = [p["name"] for p in props if p.get("primaryKey") is True]
         assert "cohort_group" in pk_names
+        rels = file_contract["schema"][0]["relationships"]
+        assert len(rels) == 1
+        assert rels[0]["type"] == "foreignKey"
+        assert rels[0]["from"] == f"{name}.county_fips_2022"
+        assert rels[0]["to"] == "dim_county_2022.county_fips_2022"
+        assert "description" not in rels[0]
+        rel_cprops = {
+            (cp["vendor"], cp["property"]): cp["value"] for cp in rels[0]["customProperties"]
+        }
+        assert rel_cprops[("ddk", "match")] == "equal"
+        assert rel_cprops[("ddk", "cardinality")] == "many_to_one"
+        assert set(tbl.column("suppression_role").to_pylist()).issubset({"none", "suppressed"})
         for fld, prop in zip(tbl.schema, props, strict=True):
             assert (not fld.nullable) == bool(prop["required"])
             assert prop["physicalType"] == kit.arrow_type_to_odcs_minimal(fld.type)["physicalType"]

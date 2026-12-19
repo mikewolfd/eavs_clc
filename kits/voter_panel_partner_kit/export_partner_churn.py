@@ -530,14 +530,27 @@ def build_partner_odcs_contract(
                 "physicalType": "parquet",
                 "description": description,
                 "properties": properties,
+                "customProperties": [
+                    {"vendor": "ddk", "property": "rowIdentity", "value": list(primary_key)}
+                ],
                 "relationships": [
                     {
-                        "type": "project_rule",
-                        "from": "county_fips_2022",
-                        "to": "eavs_geo_bridge.county_fips_2022",
-                        "description": (
-                            "County join via eavs_geo_bridge (5-digit Census 2022 FIPS)."
-                        ),
+                        "id": f"{table_name}_to_dim_county_2022_county_fips_2022",
+                        "type": "foreignKey",
+                        "from": f"{table_name}.county_fips_2022",
+                        "to": "dim_county_2022.county_fips_2022",
+                        "customProperties": [
+                            {"vendor": "ddk", "property": "match", "value": "equal"},
+                            {"vendor": "ddk", "property": "cardinality", "value": "many_to_one"},
+                            {
+                                "vendor": "eavs",
+                                "property": "description",
+                                "value": (
+                                    "County foreign key to single-PK dim_county_2022 "
+                                    "(5-digit Census 2022 FIPS)."
+                                ),
+                            },
+                        ],
                     }
                 ],
             }
@@ -703,6 +716,7 @@ class SuppressionPlan:
     t1_roles: dict[tuple[str, str, str], str]
     td_roles: dict[str, dict[tuple[str, str, str, str], str]]
     suppressed_county_t0_totals: set[str]
+    blackout_t0_counties: set[str] = field(default_factory=set)
 
 
 def compute_leak_proof_suppression(
@@ -739,6 +753,14 @@ def compute_leak_proof_suppression(
        suppresses the smallest unsuppressed ``t0_panel`` transition with ``count(tk) - LB(tk) > 0``
        (or suppresses ``county_t0_total`` if none exists), closing both single-dimension and
        multi-dimension cross-table lower-bound differencing attacks.
+    6. For every county with ``1 <= n_prot < min_k`` excluded protected voters (Utah MN2),
+       suppresses ``county_t0_total`` AND enforces ``|H_reg| >= 1`` and
+       ``R_H_reg - sum_{tk in H_reg} LB(tk) >= min_k`` over the registered ``t0_panel``
+       sub-cohort (``active_to_*`` + ``inactive_to_*``, excluding ``removed_to_*`` decoys so
+       EAVS ``A1a`` external-total differencing is blocked alongside full ``T_public``). When
+       no registered ``t0_panel`` transitions exist or full suppression still has slack < ``min_k``,
+       adds the county to ``blackout_t0_counties`` so all ``t0_panel`` rows (1D, 2D, and
+       pre-seeded zeros) are omitted on disk, preventing row-existence lower-bound leaks.
     """
     if min_k < 2:
         raise ValueError(f"min_k must be >= 2, got {min_k}")
@@ -748,6 +770,7 @@ def compute_leak_proof_suppression(
     suppressed_t0_totals: set[str] = {
         county for county, total in county_t0_totals.items() if total < min_k
     }
+    blackout_t0_counties: set[str] = set()
     if protected_t0_counts:
         for county, n_prot in protected_t0_counts.items():
             if 1 <= int(n_prot) < min_k:
@@ -886,10 +909,66 @@ def compute_leak_proof_suppression(
                 else:
                     break
 
+        # Step 4b: Utah MN2 external-total & EAVS A1a registered sub-cohort differencing shield.
+        # When 1 <= n_prot < min_k, an adversary with external public total T_public OR EAVS A1a
+        # registered total T_reg (active + inactive, excluding historical REMOVED rows) observes
+        # R_reg_ext = T_reg - pub_sum_reg = r_h_reg + n_prot_reg, yielding upper bound
+        # n_prot_reg <= n_prot_reg + (r_h_reg - sum_lb_reg). Enforce len(hidden_reg) >= 1 AND
+        # (r_h_reg - sum_lb_reg) >= min_k over registered transitions (active_to_* + inactive_to_*).
+        # If no registered transitions exist or full suppression still has slack < min_k, add the
+        # county to blackout_t0_counties so all t0_panel rows (1D + 2D + pre-seeded zeros) are
+        # omitted on disk, preventing row-existence lower-bound leaks.
+        if protected_t0_counts:
+            for county in sorted(protected_t0_counts.keys()):
+                n_prot = int(protected_t0_counts.get(county, 0))
+                if not (1 <= n_prot < min_k):
+                    continue
+                if county in blackout_t0_counties:
+                    continue
+                grp_keys = t1_by_county_cohort.get((county, "t0_panel"), ())
+                reg_keys = [
+                    tk for tk in grp_keys if tk[2].startswith(("active_to_", "inactive_to_"))
+                ]
+                if not reg_keys:
+                    blackout_t0_counties.add(county)
+                    for tk in grp_keys:
+                        if _mark_t1(tk, "secondary_protected_margin"):
+                            changed = True
+                    continue
+                hidden_reg = [tk for tk in reg_keys if tk in t1_roles]
+                r_h_reg = sum(t1_counts[tk] for tk in hidden_reg)
+                sum_lb_reg = sum(_transition_lb(tk) for tk in hidden_reg)
+                while len(hidden_reg) == 0 or (r_h_reg - sum_lb_reg) < min_k:
+                    cands = sorted(
+                        (
+                            tk
+                            for tk in reg_keys
+                            if tk not in t1_roles and (t1_counts[tk] - _transition_lb(tk)) > 0
+                        ),
+                        key=lambda tk: (t1_counts[tk], tk),
+                    )
+                    if not cands:
+                        # Cannot guarantee registered slack >= min_k: omit all t0_panel rows
+                        # (1D + 2D + zeros) so sum_lb == 0 and no existence-oracle leak occurs.
+                        blackout_t0_counties.add(county)
+                        for tk in grp_keys:
+                            if _mark_t1(tk, "secondary_protected_margin"):
+                                changed = True
+                        break
+                    pick = cands[0]
+                    if _mark_t1(pick, "secondary_protected_margin"):
+                        hidden_reg.append(pick)
+                        r_h_reg += t1_counts[pick]
+                        sum_lb_reg += _transition_lb(pick)
+                        changed = True
+                    else:
+                        break
+
     return SuppressionPlan(
         t1_roles=t1_roles,
         td_roles=td_roles,
         suppressed_county_t0_totals=suppressed_t0_totals,
+        blackout_t0_counties=blackout_t0_counties,
     )
 
 
@@ -1475,8 +1554,11 @@ def export_partner_churn(
     )
     t1_cols: dict[str, list[Any]] = {f.name: [] for f in t1_schema}
     for (county, cohort, trans), exact_cnt in sorted(t1_counts.items()):
+        if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+            continue
         role = plan.t1_roles.get((county, cohort, trans), "none")
         is_supp = role != "none"
+        pub_role = "suppressed" if is_supp else "none"
         pub_cnt = None if is_supp else exact_cnt
         pub_tot = _safe_total(county)
         t1_cols["State_Abbr"].append(st)
@@ -1487,7 +1569,7 @@ def export_partner_churn(
         t1_cols["status_transition"].append(trans)
         t1_cols["voter_count"].append(pub_cnt)
         t1_cols["is_suppressed"].append(is_supp)
-        t1_cols["suppression_role"].append(role)
+        t1_cols["suppression_role"].append(pub_role)
         t1_cols["county_t0_total"].append(pub_tot)
         t1_cols["voter_churn_rate"].append(_safe_rate(cohort, pub_cnt, pub_tot))
         t1_cols["data_license"].append(data_license)
@@ -1594,8 +1676,11 @@ def export_partner_churn(
         counts_d = td_counts[dim_key]
         roles_d = plan.td_roles[dim_key]
         for (county, cohort, dim_val, trans), exact_cnt in sorted(counts_d.items()):
+            if cohort == "t0_panel" and county in plan.blackout_t0_counties:
+                continue
             role = roles_d.get((county, cohort, dim_val, trans), "none")
             is_supp = role != "none"
+            pub_role = "suppressed" if is_supp else "none"
             pub_cnt = None if is_supp else exact_cnt
             pub_tot = _safe_total(county)
             cols_d["State_Abbr"].append(st)
@@ -1609,7 +1694,7 @@ def export_partner_churn(
             cols_d["status_transition"].append(trans)
             cols_d["voter_count"].append(pub_cnt)
             cols_d["is_suppressed"].append(is_supp)
-            cols_d["suppression_role"].append(role)
+            cols_d["suppression_role"].append(pub_role)
             cols_d["county_t0_total"].append(pub_tot)
             cols_d["voter_churn_rate"].append(_safe_rate(cohort, pub_cnt, pub_tot))
             cols_d["data_license"].append(data_license)

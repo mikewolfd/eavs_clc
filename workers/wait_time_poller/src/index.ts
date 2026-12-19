@@ -112,6 +112,7 @@ export async function timingSafeEqualStrings(provided: string, expected: string)
 export async function readJsonBounded<T>(
   response: Response,
   maxRemainingBytes: number,
+  deadlineMs?: number,
 ): Promise<BoundedJsonResult<T>> {
   if (!response.body) {
     throw new Error("Upstream response had an empty body stream.");
@@ -122,7 +123,48 @@ export async function readJsonBounded<T>(
 
   try {
     while (true) {
-      const { done, value } = await reader.read();
+      let readResult: ReadableStreamReadResult<Uint8Array>;
+      if (deadlineMs !== undefined) {
+        const remainingMs = deadlineMs - Date.now();
+        if (remainingMs <= 0) {
+          await reader.cancel("Feed deadline exceeded").catch(() => {});
+          throw new DOMException(
+            "Feed-level timeout deadline exceeded during body read",
+            "TimeoutError",
+          );
+        }
+        let timerId: ReturnType<typeof setTimeout> | undefined;
+        let timedOut = false;
+        const readPromise = reader.read();
+        const timeoutPromise = new Promise<never>((_resolve, reject) => {
+          timerId = setTimeout(() => {
+            timedOut = true;
+            reject(
+              new DOMException(
+                "Feed-level timeout deadline exceeded during body read",
+                "TimeoutError",
+              ),
+            );
+          }, remainingMs);
+        });
+        try {
+          readResult = await Promise.race([readPromise, timeoutPromise]);
+        } catch (err) {
+          if (timedOut) {
+            readPromise.catch(() => {});
+            await reader.cancel("Feed deadline exceeded").catch(() => {});
+          }
+          throw err;
+        } finally {
+          if (timerId !== undefined) {
+            clearTimeout(timerId);
+          }
+        }
+      } else {
+        readResult = await reader.read();
+      }
+
+      const { done, value } = readResult;
       if (done) {
         break;
       }
@@ -131,8 +173,10 @@ export async function readJsonBounded<T>(
       }
       totalBytes += value.byteLength;
       if (totalBytes > maxRemainingBytes) {
-        await reader.cancel("Response exceeded bounded byte limit");
-        throw new Error(`Upstream payload exceeded maxResponseBytes (${maxRemainingBytes} bytes remaining).`);
+        await reader.cancel("Response exceeded bounded byte limit").catch(() => {});
+        throw new Error(
+          `Upstream payload exceeded maxResponseBytes (${maxRemainingBytes} bytes remaining).`,
+        );
       }
       chunks.push(value);
     }
@@ -231,13 +275,14 @@ export async function pollSingleFeed(
       lastStatus = response.status;
 
       if (!response.ok) {
-        await response.body?.cancel();
+        await response.body?.cancel().catch(() => {});
         throw new Error(`HTTP ${response.status} from ${feed.feed_id}`);
       }
 
       const { data: payload, bytesRead } = await readJsonBounded<ArcGisQueryResponse>(
         response,
         remainingBytes,
+        deadlineMs,
       );
       cumulativeBytes += bytesRead;
 

@@ -147,6 +147,7 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
         real_data_dir,
         exclude_paths=(manifest_path,),
         include_connectors=bool(manifest.get("with_connectors", True)),
+        manifest_tiers=manifest.get("manifest_tiers"),
     )
     manifest_input_names = {str(entry["name"]) for entry in inputs}
     manifest_output_names = {str(entry["name"]) for entry in outputs}

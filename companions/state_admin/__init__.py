@@ -1,1 +1,50 @@
-"""Companion connectors for state_admin."""
+"""Companion connectors for direct state election administration & SVRA datasets."""
+
+from __future__ import annotations
+
+PILLAR_MODULES: tuple[str, ...] = (
+    "companions.state_admin.admin_co",
+    "companions.state_admin.admin_gu",
+    "companions.state_admin.admin_ky",
+    "companions.state_admin.admin_mn",
+    "companions.state_admin.admin_pr",
+    "companions.state_admin.admin_ri",
+    "companions.state_admin.admin_wi",
+    "companions.state_admin.direct_em_ct",
+    "companions.state_admin.direct_em_dc",
+    "companions.state_admin.direct_em_de",
+    "companions.state_admin.direct_em_il",
+    "companions.state_admin.direct_em_in",
+    "companions.state_admin.direct_em_ma",
+    "companions.state_admin.direct_em_md",
+    "companions.state_admin.direct_em_me",
+    "companions.state_admin.direct_em_mi",
+    "companions.state_admin.direct_em_nh",
+    "companions.state_admin.direct_em_ny_oh",
+    "companions.state_admin.direct_em_tn",
+    "companions.state_admin.direct_em_vt_va",
+    "companions.state_admin.direct_sw_ak",
+    "companions.state_admin.direct_sw_ar",
+    "companions.state_admin.direct_sw_az",
+    "companions.state_admin.direct_sw_ga_local",
+    "companions.state_admin.direct_sw_hi",
+    "companions.state_admin.direct_sw_ia",
+    "companions.state_admin.direct_sw_id",
+    "companions.state_admin.direct_sw_ks",
+    "companions.state_admin.direct_sw_ms",
+    "companions.state_admin.direct_sw_mt_nm",
+    "companions.state_admin.direct_sw_ne_wy",
+    "companions.state_admin.mail_ca",
+    "companions.state_admin.mail_nv",
+    "companions.state_admin.mail_or",
+    "companions.state_admin.mail_pa",
+    "companions.state_admin.mail_ut",
+    "companions.state_admin.race_al",
+    "companions.state_admin.race_fl",
+    "companions.state_admin.race_la",
+    "companions.state_admin.race_nc",
+    "companions.state_admin.race_sc",
+    "companions.state_admin.race_wa",
+)
+
+__all__ = ["PILLAR_MODULES"]

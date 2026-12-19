@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+from typing import Literal, cast
 
 from loguru import logger
 import pandas as pd
@@ -33,6 +34,46 @@ LIST_MAINTENANCE_METHODOLOGY_NOTE: str = (
     "standalone 'list cleanliness' score without confnotc_nochange, confnotc_update, "
     "regist_actv / regist_tot, and Policy Survey / ERIC context."
 )
+A12E_NONVOTING_REMOVALS_NOTE: str = (
+    "EAVS A12e (remov_novote) records NVRA Section 8(d) failure-to-vote removals following "
+    "confirmation-notice non-response, NOT A12d (remov_convic, felony/criminal conviction). "
+    "Never conflate A12e and A12d in list-maintenance or purge analyses."
+)
+CPS_HUR_ACHEN_RAKING_NOTE: str = (
+    "CPS Voting and Registration Supplement turnout estimates require Hur & Achen (2013) VEP "
+    "post-stratification raking to correct survey non-response and over-reporting bias; raw "
+    "un-raked CPS turnout rates overstate participation."
+)
+ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE: str = (
+    "County-level racial and demographic correlations cannot substitute for individual-level "
+    "racial disparities (Kuriwaki & McCartan 2026); ecological patterns must be anchored "
+    "against self-reported race states (AL, FL, LA, NC, SC, WA)."
+)
+MAIL_REJECTION_LOST_VOTES_MEREDITH_NOTE: str = (
+    "EAVS mail ballot rejection totals (mail_rej_tot) strictly understate total lost votes "
+    "because they exclude unreturned, undelivered, and uncured ballots (Meredith et al. 2024)."
+)
+CONGRESSIONAL_MANSKI_BOUNDS_NOTE: str = (
+    "County-to-Congressional-District rollups with exact_share < 0.50 report sharp "
+    "no-assumption Manski [lower, upper] bounds instead of naive proportional point estimates."
+)
+
+ManifestTier = Literal["core", "tier_a", "tier_b", "tier_c"]
+VALID_MANIFEST_TIERS: frozenset[str] = frozenset({"core", "tier_a", "tier_b", "tier_c"})
+
+DEFAULT_METHODOLOGY_NOTES: dict[str, str] = {
+    "list_maintenance": LIST_MAINTENANCE_METHODOLOGY_NOTE,
+    "uocava_structural_quarantine": (
+        f"State-years where >= {UOCAVA_QUARANTINE_THRESHOLD:.0%} of trans_tot > 0 "
+        f"jurisdictions satisfy {UOCAVA_QUARANTINE_REASON} are quarantined "
+        "(rates and *_clean totals nulled; *_raw totals retained)."
+    ),
+    "a12e_nonvoting_removals": A12E_NONVOTING_REMOVALS_NOTE,
+    "cps_hur_achen_raking": CPS_HUR_ACHEN_RAKING_NOTE,
+    "ecological_fallacy_kuriwaki_mccartan": ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE,
+    "mail_rejection_lost_votes_meredith": MAIL_REJECTION_LOST_VOTES_MEREDITH_NOTE,
+    "congressional_manski_bounds": CONGRESSIONAL_MANSKI_BOUNDS_NOTE,
+}
 
 _EAVS_PKG_DIR: Path = Path(__file__).parent
 UPSTREAM_ERRATA_PATH: Path = _EAVS_PKG_DIR / "assets" / "upstream_errata.csv"
@@ -274,6 +315,50 @@ def _is_core_rel_path(rel: Path) -> bool:
     return False
 
 
+def _classify_rel_tier(rel: Path) -> ManifestTier:
+    """Classify a `data_dir`-relative path into `core`, `tier_a`, `tier_b`, or `tier_c`.
+
+    - ``core``: fail-closed allowlist in :func:`_is_core_rel_path`.
+    - ``tier_b``: authenticated API companion trees containing ``companions_api`` in ``parts[:3]``.
+    - ``tier_c``: local/manual/streaming companion trees containing ``companions_local`` in
+      ``parts[:3]``.
+    - ``tier_a``: all remaining zero-key connectors (existing ``usda_ers``, ``medsl``,
+      ``verified_voting``, ``census_context``, ``enr_eavs``, ``companions/**``, etc.).
+    """
+    if _is_core_rel_path(rel):
+        return "core"
+    head = rel.parts[:3]
+    if "companions_api" in head:
+        return "tier_b"
+    if "companions_local" in head:
+        return "tier_c"
+    return "tier_a"
+
+
+def _normalize_manifest_tiers(
+    manifest_tiers: Collection[str] | None,
+    *,
+    include_connectors: bool = True,
+) -> frozenset[ManifestTier]:
+    """Resolve and validate active manifest tier set with full legacy backward-compatibility."""
+    if manifest_tiers is None:
+        return frozenset({"core", "tier_a"}) if include_connectors else frozenset({"core"})
+    if isinstance(manifest_tiers, (str, bytes)):
+        raise ValueError(
+            "manifest_tiers must be a collection of tier names, not a bare string: "
+            f"{manifest_tiers!r}"
+        )
+    normalized = {str(t).strip().lower() for t in manifest_tiers}
+    if not normalized:
+        raise ValueError("manifest_tiers must not be empty.")
+    invalid = sorted(normalized - VALID_MANIFEST_TIERS)
+    if invalid:
+        raise ValueError(
+            f"Unsupported manifest tier(s): {invalid}. Allowed: {sorted(VALID_MANIFEST_TIERS)}."
+        )
+    return frozenset(cast(ManifestTier, t) for t in normalized)
+
+
 def _default_fallback_root(out_path: Path, data_dir: Path | None) -> Path:
     """Choose a portable non-root fallback base directory for wheel / external data installs."""
     if data_dir is not None:
@@ -309,17 +394,25 @@ def collect_manifest_files(
     *,
     exclude_paths: Sequence[Path] = (),
     include_connectors: bool = True,
+    manifest_tiers: Collection[str] | None = None,
 ) -> tuple[dict[str, Path], dict[str, Path]]:
     """Discover existing raw inputs and built data outputs under `data_dir`.
 
     Inputs include files under ``raw/`` and ``external/**/raw/``. Outputs include built files
     under ``cleaned/``, ``external/`` (excluding ``raw/`` subtrees), ``processed/`` (excluding
     ``build_manifest.json``), and ``enriched/``. Hidden files and ``*.tmp`` files are skipped.
-    When ``include_connectors=False``, opt-in connector inputs and outputs are excluded so a
-    core-only build never stamps its git SHA onto stale connector artifacts.
+
+    Tier scoping:
+    - When ``manifest_tiers`` is ``None``, ``include_connectors=False`` selects ``{"core"}`` and
+      ``include_connectors=True`` selects ``{"core", "tier_a"}`` (preserving exact parity with
+      existing zero-key connectors while isolating ``companions_api/`` as ``tier_b`` and
+      ``companions_local/`` as ``tier_c``).
+    - When ``manifest_tiers`` is provided, only files whose :func:`_classify_rel_tier` belongs
+      to ``manifest_tiers`` are included.
     """
     base = Path(data_dir).resolve()
     excluded = {Path(p).resolve() for p in exclude_paths}
+    active_tiers = _normalize_manifest_tiers(manifest_tiers, include_connectors=include_connectors)
     inputs: dict[str, Path] = {}
     outputs: dict[str, Path] = {}
 
@@ -333,7 +426,7 @@ def collect_manifest_files(
             rel = p.relative_to(base)
             if any(part.startswith(".") for part in rel.parts) or p.name.endswith(".tmp"):
                 continue
-            if not include_connectors and not _is_core_rel_path(rel):
+            if _classify_rel_tier(rel) not in active_tiers:
                 continue
             if p.resolve() in excluded:
                 continue
@@ -368,6 +461,7 @@ def write_build_manifest(
     methodology_notes: Mapping[str, str] | None = None,
     executed_steps: Sequence[str] | None = None,
     with_connectors: bool | None = None,
+    manifest_tiers: Collection[str] | None = None,
 ) -> dict[str, object]:
     """Write deterministic atomic build_manifest.json with SHA-256, git status, and Parquet meta."""
     root = Path(repo_root).resolve() if repo_root is not None else PROJ_ROOT.resolve()
@@ -407,14 +501,7 @@ def write_build_manifest(
     notes = (
         dict(methodology_notes)
         if methodology_notes is not None
-        else {
-            "list_maintenance": LIST_MAINTENANCE_METHODOLOGY_NOTE,
-            "uocava_structural_quarantine": (
-                f"State-years where >= {UOCAVA_QUARANTINE_THRESHOLD:.0%} of trans_tot > 0 "
-                f"jurisdictions satisfy {UOCAVA_QUARANTINE_REASON} are quarantined "
-                "(rates and *_clean totals nulled; *_raw totals retained)."
-            ),
-        }
+        else dict(DEFAULT_METHODOLOGY_NOTES)
     )
 
     manifest: dict[str, object] = {
@@ -436,6 +523,12 @@ def write_build_manifest(
         manifest["executed_steps"] = [str(step) for step in executed_steps]
     if with_connectors is not None:
         manifest["with_connectors"] = bool(with_connectors)
+    if manifest_tiers is not None:
+        manifest["manifest_tiers"] = sorted(_normalize_manifest_tiers(manifest_tiers))
+    elif with_connectors is not None:
+        manifest["manifest_tiers"] = sorted(
+            _normalize_manifest_tiers(None, include_connectors=bool(with_connectors))
+        )
 
     write_text_atomic(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",
@@ -468,25 +561,55 @@ def main(argv: Sequence[str] | None = None) -> None:
         action="store_true",
         help="Exclude opt-in connector inputs and outputs from the manifest.",
     )
+    parser.add_argument(
+        "--tiers",
+        nargs="+",
+        choices=sorted(VALID_MANIFEST_TIERS),
+        default=None,
+        help=(
+            "Explicit manifest tiers to include (subset of core, tier_a, tier_b, tier_c). "
+            "Cannot be combined with --core-only."
+        ),
+    )
     args = parser.parse_args(argv)
+    if args.core_only and args.tiers is not None:
+        parser.error("--core-only cannot be combined with --tiers.")
     out_path = (
         args.out_path
         if args.out_path is not None
         else Path(args.data_dir) / "processed" / "build_manifest.json"
     )
-    include_connectors = not args.core_only
-    inputs, outputs = collect_manifest_files(
-        args.data_dir,
-        exclude_paths=(out_path,),
-        include_connectors=include_connectors,
-    )
-    write_build_manifest(
-        inputs=inputs,
-        outputs=outputs,
-        out_path=out_path,
-        data_dir=args.data_dir,
-        with_connectors=include_connectors,
-    )
+    if args.tiers is not None:
+        active_tiers = _normalize_manifest_tiers(args.tiers)
+        include_connectors = any(t != "core" for t in active_tiers)
+        inputs, outputs = collect_manifest_files(
+            args.data_dir,
+            exclude_paths=(out_path,),
+            include_connectors=include_connectors,
+            manifest_tiers=active_tiers,
+        )
+        write_build_manifest(
+            inputs=inputs,
+            outputs=outputs,
+            out_path=out_path,
+            data_dir=args.data_dir,
+            with_connectors=include_connectors,
+            manifest_tiers=active_tiers,
+        )
+    else:
+        include_connectors = not args.core_only
+        inputs, outputs = collect_manifest_files(
+            args.data_dir,
+            exclude_paths=(out_path,),
+            include_connectors=include_connectors,
+        )
+        write_build_manifest(
+            inputs=inputs,
+            outputs=outputs,
+            out_path=out_path,
+            data_dir=args.data_dir,
+            with_connectors=include_connectors,
+        )
     logger.success(
         f"Wrote build manifest: {out_path} ({len(inputs)} inputs, {len(outputs)} outputs)"
     )

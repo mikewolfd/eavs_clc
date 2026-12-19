@@ -920,6 +920,8 @@ RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
     "census_context.cvap_county",
     "census_context.sec203",
     "census_context.openfema",
+    "companions.mart",
+    "companions.odcs",
     "run_pipeline.py",
 )
 

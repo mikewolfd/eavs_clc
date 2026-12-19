@@ -83,3 +83,33 @@ pipeline *args:
 # Run one-command EAVS v2.0 core pipeline + all opt-in connectors + build_manifest.json
 pipeline-all *args:
     uv run eavs-pipeline --with-connectors {{ args }}
+
+# Run linting across core, connectors, companions, and offline PDF scripts
+lint-all:
+    uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+    uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+
+# Run formatting across core, connectors, companions, and offline PDF scripts
+format-all:
+    uv run ruff format eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+    uv run ruff check --fix eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+
+# Build all 8 cross-pillar EAVS + companion analytical marts with receipts and ODCS parity
+marts *args:
+    uv run -m companions.mart {{ args }}
+
+# Emit full-catalog ODCS v3.2.0 contracts + Arrow parity manifest (skips data/raw/)
+odcs *args:
+    uv run -m companions.odcs {{ args }}
+
+# Verify existing catalog ODCS v3.2.0 contracts against on-disk Parquets
+odcs-verify *args:
+    uv run -m companions.odcs --verify-only {{ args }}
+
+# Run EAVS pipeline with opt-in connectors, all 8 analytical marts, and catalog ODCS emission
+pipeline-marts *args:
+    uv run eavs-pipeline --with-connectors --build-marts --emit-odcs {{ args }}
+
+# Run full tiered EAVS pipeline (core + Tier A/B/C verification + 8 marts + catalog ODCS)
+pipeline-full *args:
+    uv run eavs-pipeline --with-connectors --with-api-connectors --with-local-connectors --build-marts --emit-odcs {{ args }}

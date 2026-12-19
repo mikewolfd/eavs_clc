@@ -24,18 +24,27 @@ bridge-table relationships referencing ``eavs_geo_bridge.parquet`` (``match="pro
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+import argparse
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+import importlib
 import json
 from pathlib import Path
 import re
 from typing import Any, Literal
 
+from loguru import logger
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from companions.common import ConnectorTier, EntityGrain
-from eavs.io import write_text_atomic
+from companions.common import ConnectorTier, EntityGrain, receipt_path_for
+from eavs.config import resolve_data_dir
+from eavs.io import file_sha256, write_text_atomic
+from eavs.provenance import (
+    VALID_MANIFEST_TIERS,
+    _classify_rel_tier,
+    _normalize_manifest_tiers,
+)
 
 ODCS_API_VERSION: str = "v3.2.0"
 ODCS_CONTRACT_VERSION: str = "1.0.0"
@@ -428,7 +437,8 @@ def arrow_type_to_odcs(pa_type: pa.DataType, *, field_name: str = "") -> dict[st
             "physicalType": f"fixed[{pa_type.byte_width}]",
         }
     if pa.types.is_timestamp(pa_type):
-        frac = ".SSSSSSSSS" if pa_type.unit == "ns" else ".SSSSSS"
+        frac_map = {"s": "", "ms": ".SSS", "us": ".SSSSSS", "ns": ".SSSSSSSSS"}
+        frac = frac_map.get(pa_type.unit, ".SSSSSS")
         if pa_type.tz is not None:
             if pa_type.tz not in {"UTC", "Etc/UTC", "+00:00"}:
                 raise ValueError(
@@ -535,7 +545,16 @@ def odcs_property_to_arrow(prop: Mapping[str, Any]) -> pa.DataType:
     if ltype == "date":
         return pa.date32()
     if ltype == "timestamp":
-        unit = "ns" if isinstance(fmt, str) and ".SSSSSSSSS" in fmt else "us"
+        if isinstance(fmt, str) and ".SSSSSSSSS" in fmt:
+            unit = "ns"
+        elif isinstance(fmt, str) and ".SSSSSS" in fmt:
+            unit = "us"
+        elif isinstance(fmt, str) and ".SSS" in fmt:
+            unit = "ms"
+        elif phys.startswith("Timestamp(s"):
+            unit = "s"
+        else:
+            unit = "us"
         tz_flag = bool(opts.get("timezone")) if isinstance(opts, Mapping) else False
         return pa.timestamp(unit, tz="UTC" if tz_flag else None)
     if ltype == "time":
@@ -766,3 +785,511 @@ def write_odcs_contract(contract: Mapping[str, Any], out_path: Path) -> Path:
     """Atomically write an ODCS v3.2.0 DataContract JSON file with `0o644` permissions."""
     payload = json.dumps(contract, indent=2, ensure_ascii=False) + "\n"
     return write_text_atomic(payload, Path(out_path), encoding="utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Full-Catalog ODCS v3.2.0 Emitter & Parity Verifier (3-Bucket Model)
+# ---------------------------------------------------------------------------
+
+_CATALOG_PARQUET_BUCKETS: tuple[str, ...] = ("cleaned", "external", "enriched", "processed")
+_INTERNAL_VISIBILITY_TOKENS: tuple[str, ...] = (
+    "sentinel",
+    "anomal",
+    "missingness",
+    "diagnostic",
+    "raw_check",
+)
+_VALID_ENTITY_GRAINS: frozenset[str] = frozenset(
+    {"voter_aggregate", "public_facility", "election_office", "public_official"}
+)
+
+CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
+    "timeseries": DatasetSpec(
+        dataset_id="eavs_cleaned_timeseries",
+        table_name="timeseries",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        description="Cleaned Core EAVS v2.0 jurisdiction-by-cycle timeseries Parquet.",
+        physical_name="timeseries.parquet",
+        tags=("core", "eavs", "timeseries"),
+    ),
+    "eavs_geo_bridge": DatasetSpec(
+        dataset_id="eavs_cleaned_geo_bridge",
+        table_name="eavs_geo_bridge",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        description=(
+            "Bitemporal EAVS 2004-2024 geographic bridge mapping reporting units to both "
+            "county_fips_2020 and county_fips_2022 without false owl:sameAs assertions."
+        ),
+        physical_name="eavs_geo_bridge.parquet",
+        tags=("core", "eavs", "geo-bridge", "bitemporal"),
+    ),
+    "policy_survey": DatasetSpec(
+        dataset_id="eavs_cleaned_policy_survey",
+        table_name="policy_survey",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        description="Cleaned EAC Election Administration Policy Survey with ERIC membership.",
+        physical_name="policy_survey.parquet",
+        tags=("core", "eavs", "policy-survey", "eric"),
+    ),
+    "state_rates": DatasetSpec(
+        dataset_id="eavs_processed_state_rates",
+        table_name="state_rates",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
+        physical_name="state_rates.parquet",
+        tags=("core", "eavs", "state-rates"),
+    ),
+    "state_cvap_1yr": DatasetSpec(
+        dataset_id="eavs_external_state_cvap_1yr",
+        table_name="state_cvap_1yr",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        description="Census ACS 1-year state Citizen Voting Age Population (B29001).",
+        physical_name="state_cvap_1yr.parquet",
+        tags=("core", "census", "cvap"),
+    ),
+    "timeseries_sentinels": DatasetSpec(
+        dataset_id="eavs_cleaned_timeseries_sentinels",
+        table_name="timeseries_sentinels",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        visibility="internal",
+        description="Internal lossless int8 sentinel matrix (-99/-88/-77/-66) for EAVS timeseries.",
+        physical_name="timeseries_sentinels.parquet",
+        tags=("core", "eavs", "sentinels", "internal"),
+    ),
+    "timeseries_missingness": DatasetSpec(
+        dataset_id="eavs_cleaned_timeseries_missingness",
+        table_name="timeseries_missingness",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        visibility="internal",
+        description="Internal per-variable missingness & sentinel tally ledger.",
+        physical_name="timeseries_missingness.parquet",
+        tags=("core", "eavs", "missingness", "internal"),
+    ),
+    "timeseries_negative_anomalies": DatasetSpec(
+        dataset_id="eavs_cleaned_timeseries_negative_anomalies",
+        table_name="timeseries_negative_anomalies",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        visibility="internal",
+        description=(
+            "Internal log of non-sentinel negative numeric anomalies stripped from raw EAVS."
+        ),
+        physical_name="timeseries_negative_anomalies.parquet",
+        tags=("core", "eavs", "anomalies", "internal"),
+    ),
+    "policy_survey_sentinels": DatasetSpec(
+        dataset_id="eavs_cleaned_policy_survey_sentinels",
+        table_name="policy_survey_sentinels",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        visibility="internal",
+        description="Internal int8 sentinel ledger for EAC Policy Survey.",
+        physical_name="policy_survey_sentinels.parquet",
+        tags=("core", "eavs", "policy-survey", "sentinels", "internal"),
+    ),
+}
+
+
+def default_odcs_dir(data_dir: Path) -> Path:
+    """Return canonical catalog ODCS output directory (outside ``data/processed/``)."""
+    return Path(data_dir).resolve() / "enriched" / "companions" / "odcs"
+
+
+def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
+    """Collect declared :class:`DatasetSpec` entries from core and registered companion modules."""
+    from companions import COMPANION_REGISTRY
+
+    by_key: dict[str, DatasetSpec] = {}
+
+    def _register(spec: DatasetSpec) -> None:
+        if spec.physical_name:
+            by_key.setdefault(spec.physical_name.lower(), spec)
+        by_key.setdefault(spec.table_name.lower(), spec)
+
+    for spec in CORE_DATASET_SPECS.values():
+        _register(spec)
+
+    for entry in COMPANION_REGISTRY:
+        try:
+            mod = importlib.import_module(entry.module)
+        except Exception as exc:  # pragma: no cover - defensive against optional import errors
+            logger.debug(f"Skipping DatasetSpec scan for {entry.module}: {exc}")
+            continue
+        specs_map = getattr(mod, "DATASET_SPECS", None)
+        if isinstance(specs_map, Mapping):
+            for spec in specs_map.values():
+                if isinstance(spec, DatasetSpec):
+                    _register(spec)
+        elif isinstance(specs_map, Sequence):
+            for spec in specs_map:
+                if isinstance(spec, DatasetSpec):
+                    _register(spec)
+        single = getattr(mod, "DATASET_SPEC", None)
+        if isinstance(single, DatasetSpec):
+            _register(single)
+
+    return by_key
+
+
+def _discover_catalog_parquets(
+    data_dir: Path,
+    *,
+    active_tiers: frozenset[str],
+) -> list[tuple[Path, Path, str]]:
+    """Return sorted ``(abs_path, rel_path, manifest_tier)`` for all contract-eligible Parquets.
+
+    Strictly skips ``data/raw/**``, ``external/**/raw/**``, hidden paths, and ``*.tmp`` files.
+    """
+    base = Path(data_dir).resolve()
+    found: list[tuple[Path, Path, str]] = []
+    for bucket in _CATALOG_PARQUET_BUCKETS:
+        bdir = base / bucket
+        if not bdir.is_dir():
+            continue
+        for pq_path in sorted(bdir.rglob("*.parquet")):
+            if not pq_path.is_file():
+                continue
+            rel = pq_path.relative_to(base)
+            if any(part.startswith(".") for part in rel.parts) or pq_path.name.endswith(".tmp"):
+                continue
+            # Bucket 1 hard exclusion: raw upstream files NEVER receive ODCS contracts.
+            if rel.parts[0] == "raw" or (bucket == "external" and "raw" in rel.parts[1:-1]):
+                continue
+            rel_tier = _classify_rel_tier(rel)
+            if rel_tier not in active_tiers:
+                continue
+            found.append((pq_path, rel, rel_tier))
+    return found
+
+
+def _infer_entity_grain_from_receipt(pq_path: Path) -> EntityGrain:
+    rec_path = receipt_path_for(pq_path)
+    if rec_path.is_file():
+        try:
+            payload = json.loads(rec_path.read_text(encoding="utf-8"))
+            grain = str(payload.get("entity_grain") or "")
+            if grain in _VALID_ENTITY_GRAINS:
+                return grain  # type: ignore[return-value]
+        except (OSError, ValueError, TypeError):
+            pass
+    return "voter_aggregate"
+
+
+def _resolve_spec_for_parquet(
+    pq_path: Path,
+    rel: Path,
+    rel_tier: str,
+    schema: pa.Schema,
+    registered: Mapping[str, DatasetSpec],
+    seen_dataset_ids: set[str],
+) -> DatasetSpec:
+    connector_tier: ConnectorTier = (
+        "B" if rel_tier == "tier_b" else ("C" if rel_tier == "tier_c" else "A")
+    )
+    fallback_id = rel.as_posix().removesuffix(".parquet").replace("/", "__")
+    schema_cols = set(schema.names)
+
+    reg = registered.get(pq_path.name.lower()) or registered.get(pq_path.stem.lower())
+    if reg is not None:
+        pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
+        ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
+        seen_dataset_ids.add(ds_id)
+        return replace(
+            reg,
+            dataset_id=ds_id,
+            tier=connector_tier,
+            primary_key=pk,
+            physical_name=pq_path.name,
+        )
+
+    origin: ContractOrigin = "publisher" if rel.parts[0] == "external" else "rule"
+    stem_low = pq_path.stem.lower()
+    visibility: ContractVisibility = (
+        "internal" if any(tok in stem_low for tok in _INTERNAL_VISIBILITY_TOKENS) else "public"
+    )
+    grain = _infer_entity_grain_from_receipt(pq_path)
+    ds_id = fallback_id
+    seen_dataset_ids.add(ds_id)
+    return DatasetSpec(
+        dataset_id=ds_id,
+        table_name=pq_path.stem,
+        tier=connector_tier,
+        origin=origin,
+        entity_grain=grain,
+        visibility=visibility,
+        physical_name=pq_path.name,
+        tags=(rel.parts[0], rel_tier),
+    )
+
+
+def emit_catalog_odcs_contracts(
+    data_dir: Path,
+    *,
+    out_dir: Path | None = None,
+    include_tiers: Collection[str] = ("core", "tier_a", "tier_b", "tier_c"),
+) -> dict[str, Any]:
+    """Emit deterministic ODCS v3.2.0 contracts + ``manifest.json`` for all catalog Parquets.
+
+    Strictly skips ``data/raw/**`` and ``external/**/raw/**`` (Bucket 1). Calls
+    :func:`assert_odcs_arrow_parity` on every emitted contract before finalizing ``manifest.json``.
+    """
+    base = Path(data_dir).resolve()
+    target_out = default_odcs_dir(base) if out_dir is None else Path(out_dir).resolve()
+    proc_dir = (base / "processed").resolve()
+    if target_out == proc_dir or proc_dir in target_out.parents:
+        raise ValueError(
+            f"Catalog ODCS contracts must NOT write into data/processed/: {target_out}"
+        )
+
+    active_tiers = _normalize_manifest_tiers(include_tiers)
+    registered = discover_registered_dataset_specs()
+    discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
+
+    seen_ids: set[str] = set()
+    entries: list[dict[str, Any]] = []
+    for pq_path, rel, rel_tier in discovered:
+        schema = pq.read_schema(pq_path)
+        meta = pq.read_metadata(pq_path)
+        spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
+        contract = build_odcs_contract(schema, spec)
+        assert_odcs_arrow_parity(pq_path, contract)
+
+        contract_rel = rel.with_suffix(".odcs.json")
+        contract_path = target_out / contract_rel
+        write_odcs_contract(contract, contract_path)
+
+        entries.append(
+            {
+                "arrow_parity_ok": True,
+                "column_count": int(meta.num_columns),
+                "contract_rel_path": contract_rel.as_posix(),
+                "contract_sha256": file_sha256(contract_path),
+                "dataset_id": spec.dataset_id,
+                "entity_grain": spec.entity_grain,
+                "manifest_tier": rel_tier,
+                "origin": spec.origin,
+                "parquet_rel_path": rel.as_posix(),
+                "parquet_sha256": file_sha256(pq_path),
+                "row_count": int(meta.num_rows),
+                "table_name": spec.table_name,
+                "tier": spec.tier,
+                "visibility": spec.visibility,
+            }
+        )
+
+    entries.sort(key=lambda e: str(e["parquet_rel_path"]))
+    manifest: dict[str, Any] = {
+        "apiVersion": ODCS_API_VERSION,
+        "contract_count": len(entries),
+        "contracts": entries,
+        "include_tiers": sorted(active_tiers),
+        "mappingProfile": DDK_ARROW_EXACT_PROFILE,
+        "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
+    }
+    manifest_path = target_out / "manifest.json"
+    write_text_atomic(
+        json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+        manifest_path,
+        encoding="utf-8",
+    )
+    logger.success(
+        f"Emitted {len(entries)} ODCS {ODCS_API_VERSION} contract(s) + manifest -> {manifest_path}"
+    )
+    return {
+        "manifest": manifest,
+        "manifest_path": manifest_path,
+        "out_dir": target_out,
+        "contract_count": len(entries),
+    }
+
+
+def verify_catalog_odcs_parity(
+    data_dir: Path,
+    *,
+    odcs_dir: Path | None = None,
+    include_tiers: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Verify every catalog Parquet matches its emitted ODCS v3.2.0 contract with 100% parity."""
+    base = Path(data_dir).resolve()
+    target_odcs = default_odcs_dir(base) if odcs_dir is None else Path(odcs_dir).resolve()
+    manifest_path = target_odcs / "manifest.json"
+    if not manifest_path.is_file():
+        return {
+            "ok": False,
+            "verified_count": 0,
+            "expected_parquet_count": 0,
+            "missing_contracts": ["manifest.json"],
+            "stale_contracts": [],
+            "raw_violations": [],
+            "parity_errors": {"manifest.json": [f"Missing ODCS catalog manifest: {manifest_path}"]},
+        }
+
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tiers_to_check = (
+        _normalize_manifest_tiers(include_tiers)
+        if include_tiers is not None
+        else _normalize_manifest_tiers(manifest.get("include_tiers") or VALID_MANIFEST_TIERS)
+    )
+    expected_parquets = {
+        rel.as_posix(): pq_path
+        for pq_path, rel, _rel_tier in _discover_catalog_parquets(base, active_tiers=tiers_to_check)
+    }
+
+    manifest_entries = manifest.get("contracts", [])
+    by_rel: dict[str, Mapping[str, Any]] = {}
+    raw_violations: list[str] = []
+    for entry in manifest_entries:
+        rel_str = str(entry.get("parquet_rel_path") or "")
+        parts = Path(rel_str).parts
+        if (parts and parts[0] == "raw") or (len(parts) >= 3 and "raw" in parts[1:-1]):
+            raw_violations.append(rel_str)
+        by_rel[rel_str] = entry
+
+    missing_contracts = sorted(set(expected_parquets) - set(by_rel))
+    stale_contracts = sorted(set(by_rel) - set(expected_parquets))
+    parity_errors: dict[str, list[str]] = {}
+    verified_count = 0
+
+    for rel_str in sorted(set(expected_parquets) & set(by_rel)):
+        pq_path = expected_parquets[rel_str]
+        entry = by_rel[rel_str]
+        c_rel = str(entry.get("contract_rel_path") or "")
+        c_path = target_odcs / c_rel
+        if not c_path.is_file():
+            parity_errors[rel_str] = [f"Missing ODCS contract JSON file: {c_rel}"]
+            continue
+        try:
+            contract = json.loads(c_path.read_text(encoding="utf-8"))
+        except ValueError as exc:
+            parity_errors[rel_str] = [f"Malformed ODCS JSON ({exc})"]
+            continue
+        errs = verify_odcs_arrow_parity(pq_path, contract)
+        if errs:
+            parity_errors[rel_str] = errs
+        else:
+            verified_count += 1
+
+    ok = (
+        not missing_contracts
+        and not stale_contracts
+        and not raw_violations
+        and not parity_errors
+        and verified_count == len(expected_parquets)
+    )
+    return {
+        "ok": ok,
+        "verified_count": verified_count,
+        "expected_parquet_count": len(expected_parquets),
+        "missing_contracts": missing_contracts,
+        "stale_contracts": stale_contracts,
+        "raw_violations": raw_violations,
+        "parity_errors": parity_errors,
+    }
+
+
+def assert_catalog_odcs_parity(
+    data_dir: Path,
+    *,
+    odcs_dir: Path | None = None,
+    include_tiers: Collection[str] | None = None,
+) -> dict[str, Any]:
+    """Fail closed if catalog ODCS contracts drift from on-disk Parquet schemas."""
+    report = verify_catalog_odcs_parity(
+        data_dir,
+        odcs_dir=odcs_dir,
+        include_tiers=include_tiers,
+    )
+    if not report["ok"]:
+        details: list[str] = []
+        if report["raw_violations"]:
+            details.append(f"raw_violations={report['raw_violations'][:5]}")
+        if report["missing_contracts"]:
+            details.append(f"missing_contracts={report['missing_contracts'][:5]}")
+        if report["stale_contracts"]:
+            details.append(f"stale_contracts={report['stale_contracts'][:5]}")
+        if report["parity_errors"]:
+            sample = list(report["parity_errors"].items())[:5]
+            details.append(f"parity_errors={sample}")
+        raise ValueError("Catalog ODCS Arrow parity failure: " + "; ".join(details))
+    return report
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            f"Emit or verify full-catalog ODCS {ODCS_API_VERSION} DataContracts with exact "
+            "Arrow schema parity (skipping data/raw/**)."
+        )
+    )
+    parser.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Root EAVS data directory (default: resolve_data_dir()).",
+    )
+    parser.add_argument(
+        "--out-dir",
+        type=Path,
+        default=None,
+        help="Output directory for *.odcs.json contracts and manifest.json.",
+    )
+    parser.add_argument(
+        "--tiers",
+        nargs="+",
+        choices=sorted(VALID_MANIFEST_TIERS),
+        default=sorted(VALID_MANIFEST_TIERS),
+        help="Manifest tiers to include (default: core tier_a tier_b tier_c).",
+    )
+    parser.add_argument(
+        "--verify-only",
+        action="store_true",
+        help="Verify existing emitted contracts against on-disk Parquets without rewriting.",
+    )
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = build_parser().parse_args(argv)
+    base = (resolve_data_dir() if args.data_dir is None else Path(args.data_dir)).resolve()
+    if args.verify_only:
+        report = assert_catalog_odcs_parity(
+            base,
+            odcs_dir=args.out_dir,
+            include_tiers=args.tiers,
+        )
+        logger.success(
+            f"Verified {report['verified_count']} ODCS {ODCS_API_VERSION} contract(s) with 100% "
+            "Arrow parity."
+        )
+        return
+    emit_catalog_odcs_contracts(
+        base,
+        out_dir=args.out_dir,
+        include_tiers=args.tiers,
+    )
+
+
+if __name__ == "__main__":
+    main()

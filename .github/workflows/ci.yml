@@ -30,8 +30,8 @@ jobs:
 
       - name: Lint and check formatting
         run: |
-          uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
-          uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ tests/ run_pipeline.py
+          uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+          uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
 
       - name: Build wheel and run non-editable import smoke test
         run: |
@@ -52,6 +52,10 @@ jobs:
           import os
           from pathlib import Path
           import census_context
+          import companions
+          import companions.common
+          import companions.mart
+          import companions.odcs
           import eavs
           import eavs.config
           import eavs.pipeline
@@ -79,6 +83,10 @@ jobs:
               medsl,
               verified_voting,
               census_context,
+              companions,
+              companions.common,
+              companions.odcs,
+              companions.mart,
           ):
               pkg_path = Path(pkg.__file__).resolve()
               assert "site-packages" in pkg_path.parts, f"{pkg.__name__} not loaded from wheel: {pkg_path}"
@@ -95,6 +103,9 @@ jobs:
 
           assert importlib.util.find_spec("dotenv") is None, "python-dotenv must not be a runtime dep"
           assert importlib.util.find_spec("openpyxl") is None, "openpyxl must not be a runtime dep"
+          assert importlib.util.find_spec("ddk") is None, "ddk must not be a runtime dep"
+          assert len(companions.COMPANION_REGISTRY) >= 90
+          assert len(companions.mart.DATASET_SPECS) == 8
 
           assert len(load_eavs_manifest()) > 0
           assert len(load_column_mapping("timeseries", "2.0")) > 0
@@ -138,6 +149,8 @@ jobs:
               [str(wheel_bin / "eavs-pipeline"), "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "eavs", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "eavs.provenance", "--help"],
+              [sys.executable, "-W", "error", "-P", "-m", "companions.mart", "--help"],
+              [sys.executable, "-W", "error", "-P", "-m", "companions.odcs", "--help"],
           )
           env = {**os.environ, "PYTHONWARNINGS": "error"}
           for cmd in cli_checks:

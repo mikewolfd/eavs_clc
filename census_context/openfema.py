@@ -921,6 +921,10 @@ def join_openfema_to_eavs(
 
     fema = fema_df.copy()
     if not fema.empty:
+        if "Year" in fema.columns:
+            fema_yr = pd.to_numeric(fema["Year"], errors="coerce")
+            fema = fema[fema_yr == int(year)].copy()
+
         if declaration_types is not None and "declaration_type" in fema.columns:
             allowed = {str(t).strip().upper() for t in declaration_types}
             fema = fema[

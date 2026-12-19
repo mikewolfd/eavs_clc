@@ -65,7 +65,7 @@ from companions.common import (
 )
 from companions.odcs import DatasetSpec, RelationshipSpec
 from companions.shocks_polls.publici_polling import parse_us_address_parts
-from eavs.download import build_http_client
+from eavs.download import blocked_network_transport, build_http_client
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar
 
 CONNECTOR_NAME: str = "polling_registry_30"
@@ -192,8 +192,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         concept_tags={"facility_name": "polling-place-site"},
         caveats=(
-            "Live operational registry combining 48 zero-WAF public GIS/SODA/Carto/KML/CSV/Excel "
-            "feeds; coverage reflects participating states and major metros.",
+            "Live operational registry combining zero-WAF public GIS/SODA/Carto/KML/CSV/Excel "
+            "feeds (see POLLING_FEED_REGISTRY); coverage reflects participating states and major "
+            "metros.",
             "Staff creator/editor/email/contact fields are stripped strictly before output.",
         ),
         description=(
@@ -1513,8 +1514,14 @@ def fetch_single_polling_feed(
 ) -> tuple[pd.DataFrame, str | None]:
     """Fetch and normalize one polling-place/drop-box feed via its declarative protocol driver."""
     assert_tier_a_url_safe(spec.url)
+    if offline and spec.driver in {"arcgis", "socrata", "carto_csv", "kml_xml"}:
+        raise FileNotFoundError(
+            f"Offline mode (--skip-downloads): live {spec.driver} polling feed "
+            f"{spec.feed_id!r} cannot perform HTTP requests without a cached Parquet artifact."
+        )
     own_client = client is None
-    active_client = build_http_client(transport=transport) if own_client else client
+    eff_transport = blocked_network_transport() if offline else transport
+    active_client = build_http_client(transport=eff_transport) if own_client else client
     assert active_client is not None
 
     raw_sha: str | None = None
@@ -1646,13 +1653,18 @@ def fetch_polling_registry(
     transport: httpx.BaseTransport | None = None,
     timeout: float = 60.0,
 ) -> tuple[pd.DataFrame, Path, Path]:
-    """Fetch selected (or all 48) polling/drop-box feeds into one canonical Parquet + receipt."""
+    """Fetch selected (or all POLLING_FEED_REGISTRY) feeds into canonical Parquet + receipt."""
     paths = paths_for(data_dir, tier="A", subdir=CONNECTOR_SUBDIR)
     out_pq = paths.external_dir / POLLING_REGISTRY_PARQUET_NAME
 
-    if offline and out_pq.is_file() and receipt_path_for(out_pq).is_file():
-        verify_parquet_receipt(out_pq)
-        return pd.read_parquet(out_pq), out_pq, receipt_path_for(out_pq)
+    if offline:
+        if out_pq.is_file() and receipt_path_for(out_pq).is_file():
+            verify_parquet_receipt(out_pq)
+            return pd.read_parquet(out_pq), out_pq, receipt_path_for(out_pq)
+        raise FileNotFoundError(
+            f"Offline mode (--skip-downloads): missing cached receipt-backed polling registry "
+            f"Parquet {out_pq}."
+        )
 
     if feeds is not None:
         selected = list(feeds)
@@ -1773,16 +1785,29 @@ def _format_usps_period_label(start_iso: str, time_period: UspsTimePeriod) -> tu
     return (dt.year, f"{dt.year}-Q{qtr}")
 
 
-def _to_pct_100(raw_score: object) -> float | None:
-    if raw_score is None or isinstance(raw_score, bool):
+def _parse_opt_float(raw: object) -> float | None:
+    if raw is None or isinstance(raw, bool):
         return None
     try:
-        val = float(str(raw_score).strip())
+        val = float(str(raw).strip())
     except ValueError:
         return None
-    if pd.isna(val):
+    return None if pd.isna(val) else val
+
+
+def _detect_usps_pct_multiplier(score: object, score_plus1: object) -> float:
+    """Detect whether USPS SPM payload uses [0, 1] fractions (x100) or [0, 100] percentages (x1)."""
+    parsed = [v for v in (_parse_opt_float(score), _parse_opt_float(score_plus1)) if v is not None]
+    if any(v > 1.0 for v in parsed):
+        return 1.0
+    return 100.0
+
+
+def _scale_usps_pct(raw: object, *, multiplier: float) -> float | None:
+    val = _parse_opt_float(raw)
+    if val is None:
         return None
-    return round(val * 100.0, 6) if 0.0 <= val <= 1.0 else round(val, 6)
+    return round(val * multiplier, 6)
 
 
 def _extract_usps_geo_identity(
@@ -1947,6 +1972,10 @@ def fetch_usps_spm_election_mail(
                     if dist_name == "-1":
                         dist_name = None
 
+                    pct_mult = _detect_usps_pct_multiplier(
+                        chosen.get("score"), chosen.get("scorePlus1")
+                    )
+
                     raw_rows.append(
                         {
                             "Year": yr_val,
@@ -1961,12 +1990,18 @@ def fetch_usps_spm_election_mail(
                             "district_name": dist_name,
                             "mail_class": mail_class,
                             "prodt": prodt,
-                            "on_time_pct": _to_pct_100(chosen.get("score")),
-                            "on_time_plus1_pct": _to_pct_100(chosen.get("scorePlus1")),
+                            "on_time_pct": _scale_usps_pct(
+                                chosen.get("score"), multiplier=pct_mult
+                            ),
+                            "on_time_plus1_pct": _scale_usps_pct(
+                                chosen.get("scorePlus1"), multiplier=pct_mult
+                            ),
                             "avg_days_to_deliver": _clean_nonneg_float(
                                 chosen.get("avgDaysToDelr"), max_val=365.0
                             ),
-                            "overall_moe_pct": _to_pct_100(chosen.get("overallMoe")),
+                            "overall_moe_pct": _scale_usps_pct(
+                                chosen.get("overallMoe"), multiplier=pct_mult
+                            ),
                             "low_volume_ind": (
                                 bool(chosen["lowVolInd"])
                                 if chosen.get("lowVolInd") is not None
@@ -2017,7 +2052,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--feeds",
         nargs="+",
         default=None,
-        help="Optional subset of polling feed_ids to fetch (default: all 48).",
+        help=(
+            f"Optional subset of polling feed_ids to fetch "
+            f"(default: all {len(POLLING_FEED_REGISTRY)})."
+        ),
     )
     parser.add_argument(
         "--continue-on-error",

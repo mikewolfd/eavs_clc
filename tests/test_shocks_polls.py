@@ -50,6 +50,7 @@ from companions.shocks_polls.polling_registry_30 import (
     PollingFeedSpec,
     UspsSpmGeoTarget,
     fetch_polling_registry,
+    fetch_single_polling_feed,
     fetch_usps_spm_election_mail,
     lookup_usps_area_district_by_zip5,
     pre_election_usps_weeks,
@@ -130,12 +131,10 @@ def test_r1_no_hardcoded_home_paths_in_owned_files() -> None:
         REPO_ROOT / "companions" / "shocks_polls" / "polling_registry_30.py",
         REPO_ROOT / "tests" / "test_shocks_polls.py",
     )
-    bad_tokens = ("/Users/", "/home/", ".gemini/")
+    bad_tokens = ("/" + "Users/", "/" + "home/", ".gem" + "ini/")
     for path in owned:
         text = path.read_text(encoding="utf-8")
         for line_no, line in enumerate(text.splitlines(), start=1):
-            if "bad_tokens" in line:
-                continue
             for tok in bad_tokens:
                 assert tok not in line, (
                     f"Hardcoded local path token {tok!r} at {path.name}:{line_no}"
@@ -357,6 +356,13 @@ def test_openfema_bulk_parquet_2004_2026_ct_statewide_tribal_and_offline(tmp_pat
             },
             {
                 "Year": 2024,
+                "State_Abbr": "FL",
+                "Jurisdiction_Name": "MIAMI-DADE",
+                "county_fips_2020": "12086",
+                "geo_resolution": "county",
+            },
+            {
+                "Year": 2024,
                 "State_Abbr": "MT",
                 "Jurisdiction_Name": "BIG HORN",
                 "county_fips_2020": "30003",
@@ -372,6 +378,15 @@ def test_openfema_bulk_parquet_2004_2026_ct_statewide_tribal_and_offline(tmp_pat
     assert bool(joined.loc["LEON", "has_pre_election_dr"]) is True
     assert bool(joined.loc["BIG HORN", "has_pre_election_dr"]) is False
     assert bool(joined.loc["BIG HORN", "state_has_tribal_noncounty_declaration"]) is True
+
+    # Regression (R2 P2): with days_before=None on multi-cycle bulk df, 2004 FL Miami-Dade
+    # DR-1539-FL must NOT leak into 2024 Miami-Dade (only 2024 FL Statewide DR-4830-FL applies).
+    joined_no_win = join_openfema_to_eavs(df, bridge, year=2024, days_before=None).set_index(
+        "Jurisdiction_Name"
+    )
+    assert int(joined_no_win.loc["MIAMI-DADE", "dr_count"]) == 1
+    assert joined_no_win.loc["MIAMI-DADE", "disaster_numbers"] == "DR-4830-FL"
+    assert "DR-1539-FL" not in str(joined_no_win.loc["MIAMI-DADE", "disaster_numbers"])
 
     # Offline reuse makes zero HTTP requests
     def fail_handler(request: httpx.Request) -> httpx.Response:
@@ -1150,3 +1165,103 @@ def test_usps_spm_election_mail_post_api_offline_and_odcs(tmp_path: Path) -> Non
         transport=httpx.MockTransport(lambda req: (_ for _ in ()).throw(AssertionError("no net"))),
     )
     assert len(df_off) == 4
+
+
+def test_polling_registry_offline_fail_closed_across_all_api_drivers(tmp_path: Path) -> None:
+    """R2 P1 regression: offline=True fails closed with zero HTTP calls on missing cache & APIs."""
+    called = {"count": 0}
+
+    def fail_transport_handler(request: httpx.Request) -> httpx.Response:
+        called["count"] += 1
+        raise AssertionError(f"Offline mode leaked HTTP call to {request.url}")
+
+    fail_transport = httpx.MockTransport(fail_transport_handler)
+
+    # 1. fetch_polling_registry(..., offline=True) fails closed when cached Parquet is absent
+    with pytest.raises(FileNotFoundError, match="Offline mode"):
+        fetch_polling_registry(
+            feed_ids=("ca_la_db",),
+            data_dir=tmp_path,
+            offline=True,
+            transport=fail_transport,
+        )
+
+    # 2. fetch_single_polling_feed(..., offline=True) fails closed across ALL 4 API drivers
+    api_driver_feeds = (
+        "ca_la_db",  # arcgis
+        "la_ebr_ed",  # socrata
+        "pa_philly_ed",  # carto_csv
+        "ut_saltlake_vc",  # kml_xml
+    )
+    for fid in api_driver_feeds:
+        spec = POLLING_FEED_BY_ID[fid]
+        with pytest.raises(FileNotFoundError, match="Offline mode"):
+            fetch_single_polling_feed(
+                spec,
+                raw_dir=tmp_path / "raw",
+                offline=True,
+                transport=fail_transport,
+            )
+
+    assert called["count"] == 0
+
+
+def test_usps_spm_consistent_percentage_scale_for_overall_moe(tmp_path: Path) -> None:
+    """R2 P2 regression: overallMoe uses same [0, 1] vs [0, 100] scale as score/scorePlus1."""
+
+    def pct100_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "officialScoresToDateKey": body,
+                    "destnDistName": "-1",
+                    "score": 97.5,
+                    "scorePlus1": 99.1,
+                    "avgDaysToDelr": 1.1,
+                    "overallMoe": 0.8,  # Already in [0, 100] percentage points, NOT 80.0%!
+                    "lowVolInd": False,
+                    "forceMajeure": False,
+                }
+            ],
+        )
+
+    df_100, _, _ = fetch_usps_spm_election_mail(
+        windows=[("2026-10-24", "2026-10-30")],
+        mail_classes=("election_mail",),
+        data_dir=tmp_path / "pct100",
+        transport=httpx.MockTransport(pct100_handler),
+    )
+    row = df_100.iloc[0]
+    assert float(row["on_time_pct"]) == pytest.approx(97.5)
+    assert float(row["on_time_plus1_pct"]) == pytest.approx(99.1)
+    assert float(row["overall_moe_pct"]) == pytest.approx(0.8)
+
+    def frac_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode("utf-8"))
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "officialScoresToDateKey": body,
+                    "destnDistName": "-1",
+                    "score": 0.975,
+                    "scorePlus1": 0.991,
+                    "avgDaysToDelr": 1.1,
+                    "overallMoe": 0.008,  # Fractional [0, 1] -> scales x100 to 0.8%
+                    "lowVolInd": False,
+                    "forceMajeure": False,
+                }
+            ],
+        )
+
+    df_frac, _, _ = fetch_usps_spm_election_mail(
+        windows=[("2026-10-24", "2026-10-30")],
+        mail_classes=("election_mail",),
+        data_dir=tmp_path / "frac",
+        transport=httpx.MockTransport(frac_handler),
+    )
+    row_f = df_frac.iloc[0]
+    assert float(row_f["on_time_pct"]) == pytest.approx(97.5)
+    assert float(row_f["overall_moe_pct"]) == pytest.approx(0.8)

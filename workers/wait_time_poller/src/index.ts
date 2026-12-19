@@ -3,12 +3,18 @@ import {
   type ArcGisFeature,
   type FeedConfig,
   type FeedRegistry,
+  type TenexDashboardKind,
+  type TenexUrlContext,
   type WaitTimeRecord,
   assertSafeOutFields,
   buildTickR2Key,
   gzipUtf8,
+  inferTenexDashboardKind,
   isEmptyShellRecord,
   normalizeFeature,
+  parseTenexDashboardHtml,
+  resolveElectionDateFromWindow,
+  resolveFeedUrl,
   serializeAllowlistedNdjson,
 } from "./normalize";
 
@@ -59,6 +65,9 @@ export interface PollTickOptions {
   concurrencyOverride?: number;
   maxResponseBytesOverride?: number;
   ignoreBackoff?: boolean;
+  includeDisabledOffCycle?: boolean;
+  tenexElectionDateOverride?: string;
+  tenexDashboardKindOverride?: TenexDashboardKind;
 }
 
 interface ActiveWindowRow {
@@ -81,6 +90,11 @@ interface ArcGisQueryResponse {
 
 interface BoundedJsonResult<T> {
   data: T;
+  bytesRead: number;
+}
+
+interface BoundedTextResult {
+  text: string;
   bytesRead: number;
 }
 
@@ -109,11 +123,11 @@ export async function timingSafeEqualStrings(provided: string, expected: string)
   return crypto.subtle.timingSafeEqual(providedHash, expectedHash);
 }
 
-export async function readJsonBounded<T>(
+export async function readTextBounded(
   response: Response,
   maxRemainingBytes: number,
   deadlineMs?: number,
-): Promise<BoundedJsonResult<T>> {
+): Promise<BoundedTextResult> {
   if (!response.body) {
     throw new Error("Upstream response had an empty body stream.");
   }
@@ -192,8 +206,20 @@ export async function readJsonBounded<T>(
   }
   const text = new TextDecoder("utf-8").decode(combined);
   return {
-    data: JSON.parse(text) as T,
+    text,
     bytesRead: totalBytes,
+  };
+}
+
+export async function readJsonBounded<T>(
+  response: Response,
+  maxRemainingBytes: number,
+  deadlineMs?: number,
+): Promise<BoundedJsonResult<T>> {
+  const { text, bytesRead } = await readTextBounded(response, maxRemainingBytes, deadlineMs);
+  return {
+    data: JSON.parse(text) as T,
+    bytesRead,
   };
 }
 
@@ -231,6 +257,7 @@ export async function pollSingleFeed(
   timeoutMs: number,
   maxResponseBytes: number,
   fetchFn: typeof fetch,
+  tenexUrlContext?: TenexUrlContext,
 ): Promise<FeedPollOutcome> {
   const startedAt = Date.now();
   const deadlineMs = startedAt + timeoutMs;
@@ -239,6 +266,50 @@ export async function pollSingleFeed(
 
   try {
     assertSafeOutFields(feed.feed_id, feed.out_fields);
+    if (feed.adapter === "tenex_mapbox_html") {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        throw new DOMException("Feed-level timeout deadline exceeded", "TimeoutError");
+      }
+      const targetUrl = resolveFeedUrl(feed, tenexUrlContext);
+      const response = await fetchFn(targetUrl, {
+        method: "GET",
+        headers: {
+          "User-Agent": USER_AGENT,
+          Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+        },
+        signal: AbortSignal.timeout(remainingMs),
+      });
+      lastStatus = response.status;
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        throw new Error(`HTTP ${response.status} from ${feed.feed_id}`);
+      }
+      const { text: htmlText } = await readTextBounded(response, maxResponseBytes, deadlineMs);
+      const parsed = parseTenexDashboardHtml(htmlText, feed, polledUtc);
+      const records: WaitTimeRecord[] = [];
+      let emptyShellDropped = 0;
+      for (const rec of parsed) {
+        if (isEmptyShellRecord(rec)) {
+          emptyShellDropped += 1;
+          continue;
+        }
+        records.push(rec);
+      }
+      return {
+        feed_id: feed.feed_id,
+        county_fips_2022: feed.county_fips_2022,
+        state_abbr: feed.state_abbr,
+        ok: true,
+        http_status: lastStatus,
+        row_count: records.length,
+        empty_shell_dropped: emptyShellDropped,
+        latency_ms: Date.now() - startedAt,
+        error: null,
+        records,
+      };
+    }
+
     const baseQueryUrl = feed.layer_url.replace(/\/+$/, "").endsWith("/query")
       ? feed.layer_url.replace(/\/+$/, "")
       : `${feed.layer_url.replace(/\/+$/, "")}/query`;
@@ -432,9 +503,9 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   const polledUtc = now.toISOString();
   const fetchFn = options.fetchFn ?? fetch;
 
+  const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, polledUtc);
   let electionId: string | null = options.electionIdOverride ?? null;
   if (options.triggerMode === "cron") {
-    const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, polledUtc);
     if (!activeWindow) {
       console.log(
         JSON.stringify({
@@ -459,8 +530,18 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
     }
     electionId = activeWindow.election_id;
   } else {
-    electionId = electionId || env.DEFAULT_ELECTION_ID || "staging_canary";
+    electionId = electionId || activeWindow?.election_id || env.DEFAULT_ELECTION_ID || "staging_canary";
   }
+
+  const resolvedElectionDate =
+    options.tenexElectionDateOverride ??
+    resolveElectionDateFromWindow(activeWindow?.election_id ?? electionId, activeWindow?.window_end_utc ?? null);
+  const resolvedDashboardKind: TenexDashboardKind =
+    options.tenexDashboardKindOverride ?? inferTenexDashboardKind(polledUtc, resolvedElectionDate);
+  const tenexUrlContext: TenexUrlContext = {
+    electionDate: resolvedElectionDate,
+    dashboardKind: resolvedDashboardKind,
+  };
 
   const r2Key = buildTickR2Key(electionId, now);
   const existingObj = await env.WAIT_TIMES_BUCKET.head(r2Key);
@@ -495,10 +576,18 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
       ? candidateFeeds.slice(0, FEED_REGISTRY.max_free_tier_feeds)
       : candidateFeeds;
 
+  // Enforce poll_schedule === "disabled_off_cycle": skip off-cycle feeds unless an active D1
+  // election_calendar window is open or an explicit manual override is requested.
+  const isActiveElectionWindow = activeWindow !== null;
+  const scheduleEligibleFeeds =
+    isActiveElectionWindow || options.includeDisabledOffCycle === true
+      ? scopedFeeds
+      : scopedFeeds.filter((feed) => feed.poll_schedule !== "disabled_off_cycle");
+
   const priorHealth = await loadFeedHealthMap(env.WAIT_TIMES_DB);
   const activeFeeds = options.ignoreBackoff
-    ? scopedFeeds
-    : scopedFeeds.filter((feed) => {
+    ? scheduleEligibleFeeds
+    : scheduleEligibleFeeds.filter((feed) => {
         const health = priorHealth.get(feed.feed_id);
         if (!health?.backoff_until_utc) {
           return true;
@@ -524,7 +613,7 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   const outcomes = await runWithConcurrencyLimit(
     activeFeeds,
     Math.min(concurrency, MAX_CONCURRENCY_CAP),
-    (feed) => pollSingleFeed(feed, polledUtc, timeoutMs, maxResponseBytes, fetchFn),
+    (feed) => pollSingleFeed(feed, polledUtc, timeoutMs, maxResponseBytes, fetchFn, tenexUrlContext),
   );
 
   const allRecords: WaitTimeRecord[] = [];
@@ -654,10 +743,15 @@ export async function handleFetchRequest(
     if (request.method === "GET" && url.pathname === "/health") {
       const nowIso = (options?.now ?? new Date()).toISOString();
       const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, nowIso);
+      const tenexFeedCount = FEED_REGISTRY.feeds.filter(
+        (f) => f.adapter === "tenex_mapbox_html",
+      ).length;
       return Response.json({
         status: "ok",
         tier_mode: env.POLL_TIER_MODE,
         feed_count: FEED_REGISTRY.feeds.length,
+        arcgis_feed_count: FEED_REGISTRY.feeds.length - tenexFeedCount,
+        tenex_feed_count: tenexFeedCount,
         active_election_id: activeWindow?.election_id ?? null,
         checked_utc: nowIso,
       });

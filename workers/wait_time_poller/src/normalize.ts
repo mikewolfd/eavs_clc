@@ -16,6 +16,9 @@ export const ALLOWED_TELEMETRY_KEYS = [
 
 export type AllowedTelemetryKey = (typeof ALLOWED_TELEMETRY_KEYS)[number];
 export type WaitMeasurementType = "continuous" | "coded_interval_right_censored";
+export type FeedAdapter = "arcgis_feature_layer" | "tenex_mapbox_html";
+export type PollScheduleMode = "active_window" | "disabled_off_cycle";
+export type TenexDashboardKind = "election_day" | "early_voting";
 
 export interface WaitTimeRecord {
   site_id: string;
@@ -46,6 +49,10 @@ export interface FeedFieldMap {
 
 export interface FeedConfig {
   feed_id: string;
+  adapter?: FeedAdapter;
+  poll_schedule?: PollScheduleMode;
+  default_election_date?: string;
+  default_dashboard_kind?: TenexDashboardKind;
   jurisdiction_name: string;
   county_fips_2022: string;
   state_abbr: string;
@@ -415,4 +422,661 @@ export async function gzipUtf8(text: string): Promise<Uint8Array> {
   const stream = new Blob([rawBytes]).stream().pipeThrough(new CompressionStream("gzip"));
   const compressedBuffer = await new Response(stream).arrayBuffer();
   return new Uint8Array(compressedBuffer);
+}
+
+const TENEX_EMAIL_RE = /[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi;
+const TENEX_PHONE_RE = /(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b/g;
+const TENEX_NO_DATA_RE = /^(?:na|n\/a|none|no\s*data(?:\s*available(?:\s*today)?)?|-+)$/i;
+const TENEX_VALID_WAIT_TEXT_RE =
+  /^(?:[<>]=?\s*\d{1,3}|\d{1,3}\s*(?:-|to)\s*\d{1,3}|\d{1,3}\+?)(?:\s*(?:min|mins|minute|minutes))?$/i;
+const ISO_DATE_RE = /\b(20\d{2}-\d{2}-\d{2})\b/;
+const MAX_JS_LITERAL_SCAN = 8192;
+
+export interface TenexUrlContext {
+  electionDate?: string | null;
+  dashboardKind?: TenexDashboardKind | null;
+}
+
+/**
+ * Derive an ISO YYYY-MM-DD election date from an active D1 election_calendar row
+ * (preferring an explicit date in election_id, else deriving Election Day from window_end_utc).
+ */
+export function resolveElectionDateFromWindow(
+  electionId: string | null,
+  windowEndUtc: string | null,
+): string | null {
+  if (electionId) {
+    const m = ISO_DATE_RE.exec(electionId);
+    if (m && m[1]) {
+      return m[1];
+    }
+  }
+  if (windowEndUtc) {
+    const parsedMs = Date.parse(windowEndUtc);
+    if (Number.isFinite(parsedMs)) {
+      const endDate = new Date(parsedMs);
+      // US Election Night windows frequently close early morning UTC the next calendar day
+      // (e.g., 2028-11-08T06:00:00Z for Election Day 2028-11-07).
+      const adjustedMs = endDate.getUTCHours() < 12 ? parsedMs - 12 * 3600 * 1000 : parsedMs;
+      return new Date(adjustedMs).toISOString().slice(0, 10);
+    }
+  }
+  return null;
+}
+
+/**
+ * Infer Early Voting vs Election Day dashboard kind from current UTC date vs election date.
+ */
+export function inferTenexDashboardKind(
+  nowIso: string,
+  electionDate: string | null,
+): TenexDashboardKind {
+  if (!electionDate) {
+    return "election_day";
+  }
+  const nowDay = nowIso.slice(0, 10);
+  return nowDay < electionDate ? "early_voting" : "election_day";
+}
+
+/**
+ * Resolve concrete HTTPS URL for any feed, expanding Tenex URL templates
+ * (`{election_date}` and `{dashboard_file}`) from the active election window or defaults.
+ */
+export function resolveFeedUrl(feed: FeedConfig, context?: TenexUrlContext): string {
+  if (feed.adapter !== "tenex_mapbox_html") {
+    return feed.layer_url;
+  }
+  let url = feed.layer_url;
+  const electionDate =
+    (context?.electionDate && ISO_DATE_RE.test(context.electionDate)
+      ? context.electionDate
+      : null) ??
+    feed.default_election_date ??
+    "2026-11-03";
+  const dashboardKind: TenexDashboardKind =
+    context?.dashboardKind ?? feed.default_dashboard_kind ?? "election_day";
+  const dashboardFile =
+    dashboardKind === "early_voting"
+      ? "Early%20Voting%20Dashboard.html"
+      : "Election%20Day%20Voting%20Dashboard.html";
+  url = url.replace("{election_date}", electionDate);
+  url = url.replace("{dashboard_file}", dashboardFile);
+  return url;
+}
+
+function unescapeJsString(raw: string): string {
+  return raw
+    .replace(/\\'/g, "'")
+    .replace(/\\"/g, '"')
+    .replace(/\\n/g, " ")
+    .replace(/\\r/g, " ")
+    .replace(/\\t/g, " ")
+    .replace(/\\\//g, "/")
+    .replace(/\\\\/g, "\\");
+}
+
+function decodeHtmlEntities(raw: string): string {
+  return raw
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_m, dec: string) => {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    })
+    .replace(/&#x([0-9a-f]+);/gi, (_m, hex: string) => {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code >= 32 && code <= 0x10ffff
+        ? String.fromCodePoint(code)
+        : " ";
+    });
+}
+
+/**
+ * Linear O(N) removal of `<tag ...>...</tag>` blocks (drops unclosed trailing blocks too).
+ */
+function stripHtmlBlockLinear(input: string, tagName: string): string {
+  const lower = input.toLowerCase();
+  const openNeedle = `<${tagName}`;
+  const closeNeedle = `</${tagName}`;
+  let cursor = 0;
+  const parts: string[] = [];
+
+  while (cursor < input.length) {
+    const start = lower.indexOf(openNeedle, cursor);
+    if (start === -1) {
+      parts.push(input.slice(cursor));
+      break;
+    }
+    const nextChar = lower[start + openNeedle.length];
+    if (nextChar !== undefined && /[a-z0-9_-]/.test(nextChar)) {
+      parts.push(input.slice(cursor, start + openNeedle.length));
+      cursor = start + openNeedle.length;
+      continue;
+    }
+    parts.push(input.slice(cursor, start));
+    const closeStart = lower.indexOf(closeNeedle, start + openNeedle.length);
+    if (closeStart === -1) {
+      // Unclosed script/style tag: drop remainder cleanly in O(1).
+      break;
+    }
+    const closeEnd = lower.indexOf(">", closeStart + closeNeedle.length);
+    if (closeEnd === -1) {
+      break;
+    }
+    parts.push(" ");
+    cursor = closeEnd + 1;
+  }
+  return parts.join("");
+}
+
+/**
+ * Linear O(N) HTML tag stripper without backtracking.
+ */
+function stripHtmlTagsLinear(input: string): string {
+  let cursor = 0;
+  const parts: string[] = [];
+  while (cursor < input.length) {
+    const lt = input.indexOf("<", cursor);
+    if (lt === -1) {
+      parts.push(input.slice(cursor));
+      break;
+    }
+    parts.push(input.slice(cursor, lt));
+    const gt = input.indexOf(">", lt + 1);
+    if (gt === -1) {
+      break;
+    }
+    parts.push(" ");
+    cursor = gt + 1;
+  }
+  return parts.join("");
+}
+
+function sanitizeTenexText(raw: string, maxLen: number): string | null {
+  const noScript = stripHtmlBlockLinear(raw, "script");
+  const noStyle = stripHtmlBlockLinear(noScript, "style");
+  const stripped = decodeHtmlEntities(stripHtmlTagsLinear(noStyle));
+  const scrubbed = stripped
+    .replace(TENEX_EMAIL_RE, " ")
+    .replace(TENEX_PHONE_RE, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!scrubbed) {
+    return null;
+  }
+  return scrubbed.slice(0, maxLen);
+}
+
+/**
+ * Linear O(L) reader for a single- or double-quoted JS string literal starting at `startIdx`,
+ * bounded strictly to `maxLen` characters.
+ */
+function readJsStringLiteral(
+  source: string,
+  startIdx: number,
+  maxLen: number = MAX_JS_LITERAL_SCAN,
+): { value: string; endIdx: number } | null {
+  let pos = startIdx;
+  while (pos < source.length && /\s/.test(source[pos]!)) {
+    pos += 1;
+  }
+  const quote = source[pos];
+  if (quote !== "'" && quote !== '"') {
+    return null;
+  }
+  pos += 1;
+  const contentStart = pos;
+  const limit = Math.min(source.length, contentStart + maxLen);
+  while (pos < limit) {
+    const ch = source[pos]!;
+    if (ch === "\\") {
+      pos += 2;
+      continue;
+    }
+    if (ch === quote) {
+      return { value: unescapeJsString(source.slice(contentStart, pos)), endIdx: pos + 1 };
+    }
+    pos += 1;
+  }
+  return null;
+}
+
+function slugifySiteName(name: string | null, fallbackIndex: number): string {
+  if (!name) {
+    return `m${fallbackIndex}`;
+  }
+  const slug = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 64);
+  return slug || `m${fallbackIndex}`;
+}
+
+export function parseTenexLegend(
+  html: string,
+  fallbackLabels?: Record<string, string>,
+): Record<string, string> {
+  const legend: Record<string, string> = {};
+  if (fallbackLabels) {
+    for (const [k, v] of Object.entries(fallbackLabels)) {
+      if (v && v.trim()) {
+        legend[k.toLowerCase()] = v.trim();
+      }
+    }
+  }
+  const legendRe =
+    /Marker(Green|Yellow|Red|Blue)\.png['"][^>]{0,200}>\s*(?:<\/td>\s*)?<td[^>]{0,200}>([^<]{1,120})</gi;
+  let match: RegExpExecArray | null;
+  while ((match = legendRe.exec(html)) !== null) {
+    const color = match[1]!.toLowerCase();
+    const label = sanitizeTenexText(match[2] ?? "", 80);
+    if (label) {
+      legend[color] = label;
+    }
+  }
+  return legend;
+}
+
+/**
+ * Linear O(N) extractor for popup table cells without any unbounded `[\s\S]*?` regex.
+ */
+function extractTenexPopupParts(popupHtml: string): {
+  facilityName: string | null;
+  rawWaitText: string | null;
+} {
+  const lower = popupHtml.toLowerCase();
+  let cursor = 0;
+  let idx = 0;
+  let firstCell: string | null = null;
+  let secondCell: string | null = null;
+  let waitCell: string | null = null;
+
+  while (cursor < popupHtml.length && idx < 16) {
+    const tdOpen = lower.indexOf("<td", cursor);
+    if (tdOpen === -1) {
+      break;
+    }
+    const afterTag = lower[tdOpen + 3];
+    if (afterTag !== undefined && afterTag !== ">" && !/\s/.test(afterTag)) {
+      cursor = tdOpen + 3;
+      continue;
+    }
+    const openEnd = lower.indexOf(">", tdOpen + 3);
+    if (openEnd === -1) {
+      break;
+    }
+    const tdClose = lower.indexOf("</td>", openEnd + 1);
+    const nextTd = lower.indexOf("<td", openEnd + 1);
+    let cellEnd: number;
+    if (tdClose !== -1 && (nextTd === -1 || tdClose < nextTd)) {
+      cellEnd = tdClose;
+      cursor = tdClose + 5;
+    } else if (nextTd !== -1) {
+      cellEnd = nextTd;
+      cursor = nextTd;
+    } else {
+      cellEnd = popupHtml.length;
+      cursor = popupHtml.length;
+    }
+    const attrs = lower.slice(tdOpen + 3, openEnd);
+    const inner = popupHtml.slice(openEnd + 1, cellEnd);
+    if (idx === 0) {
+      firstCell = inner;
+    } else if (idx === 1) {
+      secondCell = inner;
+    }
+    if (/font-size\s*:\s*24px/i.test(attrs)) {
+      waitCell = inner;
+    }
+    idx += 1;
+  }
+
+  let facilityName: string | null = null;
+  if (firstCell !== null) {
+    const brMatch = /<br\s*\/?>/i.exec(firstCell);
+    const beforeBr = brMatch ? firstCell.slice(0, brMatch.index) : firstCell;
+    facilityName = sanitizeTenexText(beforeBr, 200);
+  }
+  const rawWaitSource = waitCell ?? secondCell;
+  const rawWaitText = rawWaitSource !== null ? sanitizeTenexText(rawWaitSource, 80) : null;
+  return { facilityName, rawWaitText };
+}
+
+function buildTenexWaitFields(
+  color: string,
+  rawWaitText: string | null,
+  legend: Readonly<Record<string, string>>,
+  measurementType: WaitMeasurementType,
+): { wait_minutes: number | null; wait_category: string | null; site_status: string } {
+  const normColor = color.toLowerCase();
+  const isKnownWaitColor = normColor === "green" || normColor === "yellow" || normColor === "red";
+  const isBlueOrNoData =
+    normColor === "blue" || (rawWaitText !== null && TENEX_NO_DATA_RE.test(rawWaitText));
+
+  if (isBlueOrNoData) {
+    return {
+      wait_minutes: null,
+      wait_category: null,
+      site_status: "No data available",
+    };
+  }
+
+  const validRawWait =
+    rawWaitText !== null && TENEX_VALID_WAIT_TEXT_RE.test(rawWaitText) ? rawWaitText : null;
+
+  if (!isKnownWaitColor) {
+    // Unknown marker color: only accept validated numeric/interval wait syntax; else fail soft.
+    if (!validRawWait) {
+      return {
+        wait_minutes: null,
+        wait_category: null,
+        site_status: "unknown",
+      };
+    }
+    const waitCategory = /min/i.test(validRawWait) ? validRawWait : `${validRawWait} minutes`;
+    const waitMinutes =
+      measurementType === "continuous" ? parseWaitMinutes(validRawWait) : null;
+    return {
+      wait_minutes: waitMinutes,
+      wait_category: waitCategory.slice(0, 120),
+      site_status: "Active",
+    };
+  }
+
+  const legendLabel = legend[normColor] ?? null;
+  let waitCategory: string | null = legendLabel;
+  if (!waitCategory && validRawWait) {
+    waitCategory = /min/i.test(validRawWait) ? validRawWait : `${validRawWait} minutes`;
+  }
+
+  // Right-censored coded interval feeds (e.g. 0-20, 21-50, >51) never fabricate numeric minutes.
+  const waitMinutes =
+    measurementType === "continuous" && validRawWait !== null
+      ? parseWaitMinutes(validRawWait)
+      : null;
+
+  return {
+    wait_minutes: waitMinutes,
+    wait_category: waitCategory ? waitCategory.slice(0, 120) : null,
+    site_status: "Active",
+  };
+}
+
+/**
+ * Linear O(N) extractor for `var popupN = new mapboxgl.Popup(...).setHTML('...')`.
+ */
+function extractMapboxPopupsLinear(html: string): Map<string, string> {
+  const popups = new Map<string, string>();
+  const lower = html.toLowerCase();
+  const needle = "new mapboxgl.popup(";
+  let cursor = 0;
+
+  while (cursor < html.length) {
+    const pos = lower.indexOf(needle, cursor);
+    if (pos === -1) {
+      break;
+    }
+    cursor = pos + needle.length;
+    const prefix = html.slice(Math.max(0, pos - 64), pos);
+    const varMatch = /\bvar\s+popup(\d+)\s*=\s*$/i.exec(prefix);
+    if (!varMatch) {
+      continue;
+    }
+    const windowEnd = Math.min(html.length, cursor + 240);
+    const setHtmlRel = lower.slice(cursor, windowEnd).indexOf(".sethtml(");
+    if (setHtmlRel === -1) {
+      continue;
+    }
+    const litStart = cursor + setHtmlRel + ".sethtml(".length;
+    const lit = readJsStringLiteral(html, litStart, MAX_JS_LITERAL_SCAN);
+    if (lit !== null) {
+      popups.set(varMatch[1]!, lit.value);
+      cursor = lit.endIdx;
+    }
+  }
+  return popups;
+}
+
+/**
+ * Linear O(N) extractor for `new mapboxgl.Marker(elN) ... .setLngLat([lng, lat])`.
+ */
+function extractMapboxMarkersLinear(
+  html: string,
+): Array<{ idx: string; lng: number; lat: number }> {
+  const markers: Array<{ idx: string; lng: number; lat: number }> = [];
+  const lower = html.toLowerCase();
+  const needle = "new mapboxgl.marker(";
+  let cursor = 0;
+
+  while (cursor < html.length) {
+    const pos = lower.indexOf(needle, cursor);
+    if (pos === -1) {
+      break;
+    }
+    cursor = pos + needle.length;
+    const slice = html.slice(cursor, Math.min(html.length, cursor + 260));
+    const elMatch = /^\s*el(\d+)\s*\)/i.exec(slice);
+    if (!elMatch) {
+      continue;
+    }
+    const lngLatMatch =
+      /\.setLngLat\(\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*\)/i.exec(slice);
+    if (!lngLatMatch) {
+      continue;
+    }
+    markers.push({
+      idx: elMatch[1]!,
+      lng: Number.parseFloat(lngLatMatch[1]!),
+      lat: Number.parseFloat(lngLatMatch[2]!),
+    });
+  }
+  return markers;
+}
+
+/**
+ * Linear O(N) extractor for legacy 2022 `new google.maps.Marker({...})` + `infowindow.setContent(...)`.
+ */
+function extractGmapsMarkersLinear(
+  html: string,
+): Array<{ lat: number; lng: number; color: string; title: string | null; popupHtml: string }> {
+  const markers: Array<{
+    lat: number;
+    lng: number;
+    color: string;
+    title: string | null;
+    popupHtml: string;
+  }> = [];
+  const lower = html.toLowerCase();
+  const needle = "new google.maps.marker(";
+  let cursor = 0;
+
+  while (cursor < html.length) {
+    const pos = lower.indexOf(needle, cursor);
+    if (pos === -1) {
+      break;
+    }
+    cursor = pos + needle.length;
+    const nextMarkerPos = lower.indexOf(needle, cursor);
+    const markerBound = nextMarkerPos === -1 ? html.length : nextMarkerPos;
+    const headEnd = Math.min(markerBound, cursor + 64);
+    const braceRel = html.slice(cursor, headEnd).indexOf("{");
+    if (braceRel === -1) {
+      if (nextMarkerPos === -1) {
+        break;
+      }
+      cursor = nextMarkerPos;
+      continue;
+    }
+    const braceOpen = cursor + braceRel;
+    // Bounded brace scan capped at both 1600 chars and nextMarkerPos prevents O(N^2) scans.
+    const braceLimit = Math.min(markerBound, braceOpen + 1600);
+    let depth = 0;
+    let braceClose = -1;
+    for (let i = braceOpen; i < braceLimit; i++) {
+      const ch = html[i]!;
+      if (ch === "{") {
+        depth += 1;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          braceClose = i;
+          break;
+        }
+      }
+    }
+    if (braceClose === -1) {
+      if (nextMarkerPos === -1) {
+        break;
+      }
+      cursor = nextMarkerPos;
+      continue;
+    }
+    const body = html.slice(braceOpen + 1, braceClose);
+    const latLngMatch = /LatLng\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)/i.exec(body);
+    const iconMatch = /Marker(Green|Yellow|Red|Blue)\.png/i.exec(body);
+    let title: string | null = null;
+    const titleKeyMatch = /Title\s*:\s*/i.exec(body);
+    if (titleKeyMatch) {
+      const lit = readJsStringLiteral(body, titleKeyMatch.index + titleKeyMatch[0].length, 512);
+      if (lit) {
+        title = sanitizeTenexText(lit.value, 200);
+      }
+    }
+
+    // Search bounded tail up to next marker declaration (max 1600 chars) for infowindow.setContent(...)
+    const tailEnd = Math.min(markerBound, braceClose + 1 + 1600);
+    const tailLower = lower.slice(braceClose + 1, tailEnd);
+    const infoRel = tailLower.indexOf("infowindow.setcontent(");
+    let popupHtml = "";
+    if (infoRel !== -1) {
+      const litStart = braceClose + 1 + infoRel + "infowindow.setcontent(".length;
+      const lit = readJsStringLiteral(html, litStart, MAX_JS_LITERAL_SCAN);
+      if (lit) {
+        popupHtml = lit.value;
+      }
+    }
+
+    markers.push({
+      lat: latLngMatch ? Number.parseFloat(latLngMatch[1]!) : Number.NaN,
+      lng: latLngMatch ? Number.parseFloat(latLngMatch[2]!) : Number.NaN,
+      color: iconMatch ? iconMatch[1]!.toLowerCase() : "unknown",
+      title,
+      popupHtml,
+    });
+    cursor = braceClose + 1;
+  }
+  return markers;
+}
+
+/**
+ * Parse a Tenex ElectionLink Election Day / Early Voting Dashboard HTML payload
+ * (modern Mapbox GL v2 markers or legacy Google Maps markers) in guaranteed linear O(N) time
+ * into strictly allowlisted 13-key WaitTimeRecord objects. Blanked post-election HTML shells
+ * with 0 markers cleanly yield an empty array.
+ */
+export function parseTenexDashboardHtml(
+  html: string,
+  feed: FeedConfig,
+  polledUtc: string,
+): WaitTimeRecord[] {
+  if (!html || !html.trim()) {
+    return [];
+  }
+
+  const legend = parseTenexLegend(html, feed.wait_code_labels);
+  const records: WaitTimeRecord[] = [];
+  const slugCounts = new Map<string, number>();
+
+  const nextSiteId = (facilityName: string | null, fallbackIndex: number): string => {
+    const base = slugifySiteName(facilityName, fallbackIndex);
+    const seen = slugCounts.get(base) ?? 0;
+    slugCounts.set(base, seen + 1);
+    const token = seen === 0 ? base : `${base}_${seen + 1}`;
+    return `${feed.feed_id}:${token}`;
+  };
+
+  // 1. Modern Tenex Mapbox GL markers (linear scan)
+  const popupByIdx = extractMapboxPopupsLinear(html);
+  const colorByIdx = new Map<string, string>();
+  const classRe =
+    /el(\d+)\.(?:classList\.add\(\s*|className\s*=\s*)['"](green|yellow|red|blue)-marker['"]/gi;
+  let cm: RegExpExecArray | null;
+  while ((cm = classRe.exec(html)) !== null) {
+    colorByIdx.set(cm[1]!, cm[2]!.toLowerCase());
+  }
+
+  const mapboxMarkers = extractMapboxMarkersLinear(html);
+  for (let i = 0; i < mapboxMarkers.length; i++) {
+    const m = mapboxMarkers[i]!;
+    const coords = parseCoordinates({ x: m.lng, y: m.lat });
+    const popupHtml = popupByIdx.get(m.idx) ?? "";
+    const { facilityName, rawWaitText } = extractTenexPopupParts(popupHtml);
+    const color = colorByIdx.get(m.idx) ?? "unknown";
+    const { wait_minutes, wait_category, site_status } = buildTenexWaitFields(
+      color,
+      rawWaitText,
+      legend,
+      feed.wait_measurement_type,
+    );
+
+    records.push({
+      site_id: nextSiteId(facilityName, i),
+      facility_name: facilityName,
+      county_fips_2022: feed.county_fips_2022,
+      state_abbr: feed.state_abbr,
+      lat: coords.lat,
+      lon: coords.lon,
+      wait_minutes,
+      wait_category,
+      wait_measurement_type: feed.wait_measurement_type,
+      people_in_line: null,
+      site_status,
+      source_edit_utc: null,
+      polled_utc: polledUtc,
+    });
+  }
+
+  if (records.length > 0) {
+    return records;
+  }
+
+  // 2. Legacy Tenex Google Maps markers (2022-era dashboards, linear scan)
+  const gmapsMarkers = extractGmapsMarkersLinear(html);
+  for (let i = 0; i < gmapsMarkers.length; i++) {
+    const gm = gmapsMarkers[i]!;
+    const coords = parseCoordinates({ x: gm.lng, y: gm.lat });
+    const { facilityName: popupFacility, rawWaitText } = extractTenexPopupParts(gm.popupHtml);
+    const facilityName = gm.title ?? popupFacility;
+    const { wait_minutes, wait_category, site_status } = buildTenexWaitFields(
+      gm.color,
+      rawWaitText,
+      legend,
+      feed.wait_measurement_type,
+    );
+
+    records.push({
+      site_id: nextSiteId(facilityName, i),
+      facility_name: facilityName,
+      county_fips_2022: feed.county_fips_2022,
+      state_abbr: feed.state_abbr,
+      lat: coords.lat,
+      lon: coords.lon,
+      wait_minutes,
+      wait_category,
+      wait_measurement_type: feed.wait_measurement_type,
+      people_in_line: null,
+      site_status,
+      source_edit_utc: null,
+      polled_utc: polledUtc,
+    });
+  }
+
+  return records;
 }

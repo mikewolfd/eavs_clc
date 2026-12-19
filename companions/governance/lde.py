@@ -443,6 +443,19 @@ def _coerce_nullable_int(series: pd.Series) -> pd.Series:
     return num.astype("Int64").astype(pd.ArrowDtype(pa.int64()))
 
 
+def _normalize_lde_state_series(series: pd.Series) -> pd.Series:
+    """Normalize 2-letter codes and full state names ('Utah', 'Maryland') to `State_Abbr`."""
+    mapped: list[str | None] = []
+    for raw in series.tolist():
+        cleaned = clean_opt_str_scalar(raw)
+        if cleaned is None:
+            mapped.append(None)
+            continue
+        upper = cleaned.upper()
+        mapped.append(_STATE_NAME_TO_ABBR.get(upper, upper))
+    return normalize_state_abbr(pd.Series(mapped, index=series.index))
+
+
 def parse_lde_candidates(csv_path: Path) -> pd.DataFrame:
     """Parse `ledb_candidatelevel.csv` into a `public_official` Arrow DataFrame."""
     raw = pd.read_csv(
@@ -473,7 +486,7 @@ def parse_lde_candidates(csv_path: Path) -> pd.DataFrame:
     out = out.rename(columns={k: v for k, v in rename_map.items() if k in out.columns})
 
     # Normalize join keys
-    out["State_Abbr"] = normalize_state_abbr(out["state_abb"])
+    out["State_Abbr"] = _normalize_lde_state_series(out["state_abb"])
     out["Year"] = _coerce_nullable_int(out["year"])
     county_fips, place_fips, raw_fips = split_lde_fips_columns(out["fips"])
     out["county_fips_2022"] = county_fips
@@ -593,7 +606,7 @@ def parse_lde_places_geocoded(csv_path: Path) -> pd.DataFrame:
     raw_fips = pd.Series(raw_vals, index=raw.index, dtype=str_dtype)
     df = pd.DataFrame(
         {
-            "State_Abbr": normalize_state_abbr(raw["state_abb"]),
+            "State_Abbr": _normalize_lde_state_series(raw["state_abb"]),
             "county_fips_2022": county_fips,
             "place_or_district_fips": place_fips,
             "raw_geo_fips": raw_fips,
@@ -680,11 +693,12 @@ def build_lde_competitiveness_rollup(candidates_df: pd.DataFrame) -> pd.DataFram
             winners = grp[grp["is_winner"].fillna(False).astype(bool)]
         else:
             winners = grp.iloc[0:0]
-        winner_vs = (
-            float(pd.to_numeric(winners["vote_share"], errors="coerce").dropna().mean())
+        winner_vs_valid = (
+            pd.to_numeric(winners["vote_share"], errors="coerce").dropna()
             if ("vote_share" in winners.columns and not winners.empty)
-            else np.nan
+            else pd.Series(dtype="float64")
         )
+        winner_vs = float(winner_vs_valid.mean()) if not winner_vs_valid.empty else np.nan
 
         inc_ran = False
         inc_lost = False
@@ -808,15 +822,7 @@ def parse_lde_constituency_csv(csv_path: Path) -> pd.DataFrame:
         out = out.drop(columns=["fips"])
 
     if "state" in out.columns:
-        mapped = [
-            _STATE_NAME_TO_ABBR.get(
-                str(v).strip().upper(), str(v).strip().upper() if len(str(v).strip()) == 2 else None
-            )
-            if clean_opt_str_scalar(v) is not None
-            else None
-            for v in out["state"].tolist()
-        ]
-        out["State_Abbr"] = normalize_state_abbr(pd.Series(mapped, index=out.index))
+        out["State_Abbr"] = _normalize_lde_state_series(out["state"])
         out["state_name"] = clean_opt_str(out["state"])
         out = out.drop(columns=["state"])
 

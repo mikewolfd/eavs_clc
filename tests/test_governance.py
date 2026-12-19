@@ -521,6 +521,42 @@ def test_lde_build_fips_candidate_names_rollup_and_osf_pagination(tmp_path: Path
     assert off_res.row_counts == res.row_counts
 
 
+def test_lde_full_state_names_and_null_winner_vote_share(tmp_path: Path) -> None:
+    """Upstream LDE CSVs contain 'Utah'/'Maryland' in state_abb and winners with null vote_share."""
+    cand_csv = (
+        "ledb_candid,full_name,firstname,lastname,fips,geo_name,state_abb,office_consolidated,"
+        "year,month,contest,votes,vote_share,n_winners,winner,incumbent,pid_est\n"
+        "u1,Jordan Lee,Jordan,Lee,49035,Salt Lake,Utah,Mayor,2021,11,c_ut,,NA,1,win,0,D\n"
+        "m1,Casey Kim,Casey,Kim,24031,Montgomery,Maryland,Council,2022,11,c_md,500,0.62,1,win,1,D\n"
+    )
+    places_csv = (
+        "fips,geo_name,state_abb,type,population_2020,n,lng,lat\n"
+        "49035,Salt Lake,Utah,County,1185238,5,-111.89,40.76\n"
+        "24031,Montgomery,Maryland,County,1062061,4,-77.20,39.15\n"
+    )
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == LEDB_CANDIDATE_URL:
+            return httpx.Response(200, text=cand_csv)
+        if str(request.url) == PLACES_GEOCODED_URL:
+            return httpx.Response(200, text=places_csv)
+        return httpx.Response(404)
+
+    res = build_lde(
+        tmp_path,
+        include_constituency=False,
+        pace_seconds=0.0,
+        transport=httpx.MockTransport(_handler),
+    )
+    cand_df = pd.read_parquet(res.candidates_parquet)
+    assert sorted(cand_df["State_Abbr"].tolist()) == ["MD", "UT"]
+    places_df = pd.read_parquet(res.places_parquet)
+    assert sorted(places_df["State_Abbr"].tolist()) == ["MD", "UT"]
+    comp_df = pd.read_parquet(res.competitiveness_parquet).set_index("county_fips_2022")
+    assert pd.isna(comp_df.loc["49035", "mean_winner_vote_share"])
+    assert float(comp_df.loc["24031", "mean_winner_vote_share"]) == pytest.approx(0.62)
+
+
 # ---------------------------------------------------------------------------
 # 3. Bipartisan Policy Center (BPC)
 # ---------------------------------------------------------------------------

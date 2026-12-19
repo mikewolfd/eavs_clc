@@ -46,7 +46,7 @@ from companions.common import (
 from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.fips import STATE_FIPS_TO_ABBR
-from eavs.io import apply_arrow_schema
+from eavs.io import apply_arrow_schema, file_sha256
 
 CONNECTOR_NAME: str = "equity_api_ipums_crosscheck"
 CONNECTOR_TIER: ConnectorTier = "C"
@@ -651,9 +651,15 @@ def summarize_ipums_cps_microdata(
             raise ValueError("IPUMS CPS microdata requires 'VOSUPPWT' or 'WTFINL' weight column.")
 
         w = pd.to_numeric(df[weight_col], errors="coerce").to_numpy(dtype="float64")
-        age = pd.to_numeric(df.get("AGE", 18), errors="coerce").fillna(-1).to_numpy(dtype="int64")
+        age = (
+            pd.to_numeric(df["AGE"], errors="coerce").fillna(-1).to_numpy(dtype="int64")
+            if "AGE" in df.columns
+            else np.full(len(df), 18, dtype="int64")
+        )
         cit = (
-            pd.to_numeric(df.get("CITIZEN", 1), errors="coerce").fillna(-1).to_numpy(dtype="int64")
+            pd.to_numeric(df["CITIZEN"], errors="coerce").fillna(-1).to_numpy(dtype="int64")
+            if "CITIZEN" in df.columns
+            else np.ones(len(df), dtype="int64")
         )
         year_arr = pd.to_numeric(df["YEAR"], errors="coerce").fillna(-1).to_numpy(dtype="int64")
 
@@ -899,7 +905,7 @@ def run_ipums_crosscheck(
         ipums_agg = summarize_ipums_cps_microdata(ipums_microdata)
         xcheck_df = crosscheck_ipums_vs_census_cps(ipums_agg, census_df, tolerance=tolerance)
         raw_sha = (
-            sha256(Path(ipums_microdata).read_bytes()).hexdigest()
+            file_sha256(Path(ipums_microdata))
             if isinstance(ipums_microdata, Path) and ipums_microdata.is_file()
             else None
         )

@@ -1122,6 +1122,7 @@ def test_cd_sld_rel2020_ct_town_bridge_and_odcs(tmp_path: Path) -> None:
 
     ct_bridge = pd.read_parquet(res["cd119_ct_town_bridge_parquet"])
     assert list(ct_bridge["ct_town_fips"]) == ["0900304300", "0900308490"]
+    assert list(ct_bridge["town_name"]) == ["BERLIN TOWN", "BRISTOL TOWN"]
     assert list(ct_bridge["county_fips_2020"]) == ["09003", "09003"]
     assert list(ct_bridge["county_fips_2022"]) == ["09110", "09140"]
 
@@ -1284,3 +1285,91 @@ def test_manski_bounds_engine_exact_math_and_odcs(tmp_path: Path) -> None:
         "cd_manski_aggregate",
         cd_sld_manski,
     )
+
+
+def test_ipums_summarize_handles_missing_age_and_citizen_columns() -> None:
+    """Regression: omitting optional AGE/CITIZEN columns must not crash with AttributeError."""
+    minimal_df = pd.DataFrame(
+        [
+            {"YEAR": 2024, "STATEFIP": 11, "VOTED": 2, "DIFFANY": 2, "VOSUPPWT": 60.0},
+            {"YEAR": 2024, "STATEFIP": 11, "VOTED": 1, "DIFFANY": 2, "VOSUPPWT": 40.0},
+            {"YEAR": 2024, "STATEFIP": 11, "VOTED": 2, "DIFFANY": 1, "VOSUPPWT": 160.0},
+            {"YEAR": 2024, "STATEFIP": 11, "VOTED": 1, "DIFFANY": 1, "VOSUPPWT": 40.0},
+        ]
+    )
+    agg = ipums_crosscheck.summarize_ipums_cps_microdata(minimal_df)
+    assert len(agg) == 1
+    row = agg.iloc[0]
+    assert row["State_Abbr"] == "DC"
+    assert row["ipums_unweighted_cvap_n"] == 4
+    assert row["ipums_turnout_valid_resp"] == pytest.approx(220.0 / 300.0)
+    assert row["ipums_disability_turnout_rate"] == pytest.approx(0.60)
+    assert row["ipums_nondisability_turnout_rate"] == pytest.approx(0.80)
+
+
+def test_ct_town_table_loads_canonical_town_names() -> None:
+    """Regression: _load_ct_town_table resolves eavs/assets/ct_town_planning_region_fips.csv."""
+    tbl = cd_sld_manski._load_ct_town_table()
+    assert len(tbl) == 169
+    assert all(bool(town_name) for _, town_name in tbl.values())
+    assert tbl["0900304300"] == ("09110", "BERLIN TOWN")
+    assert tbl["0900308490"] == ("09140", "BRISTOL TOWN")
+
+
+def test_manski_bounded_rate_validation_and_partial_weight_split_guard() -> None:
+    """Regression: bounded_rate rejects out-of-bounds values; w < 1 always treated as split."""
+    cw = pd.DataFrame(
+        [
+            {
+                "cd_geoid_119": "0102",
+                "county_fips_2022": "01005",
+                "county_land_share_in_cd": 0.4,
+                "arealand_part": 400,
+                # Deliberately stale/incorrect False flag on a partial-share row!
+                "is_split_county": False,
+            }
+        ]
+    )
+    # 1. Partial-share row with stale is_split_county=False must STILL compute split bounds
+    metrics_counts = pd.DataFrame(
+        [{"county_fips_2022": "01005", "rejected": 100.0, "cast": 1000.0}]
+    )
+    res_counts = cd_sld_manski.aggregate_county_to_cd_manski(
+        metrics_counts,
+        cw,
+        metric_col="rejected",
+        denom_col="cast",
+    )
+    row = res_counts.iloc[0]
+    assert bool(row["has_split_counties"]) is True
+    assert bool(row["requires_manski_bounds"]) is True
+    assert row["exact_share"] == pytest.approx(0.0)
+    assert pd.isna(row["cd_metric_point_safe"])
+    assert row["cd_metric_lower"] == pytest.approx(0.0)
+    assert row["cd_metric_weighted_est"] == pytest.approx(0.10)
+    assert row["cd_metric_upper"] == pytest.approx(100.0 / 400.0)
+
+    # 2. Out-of-bounds rate (> value_max or < value_min) must fail closed in bounded_rate mode
+    bad_hi = pd.DataFrame([{"county_fips_2022": "01005", "rate": 1.25, "cast": 1000.0}])
+    with pytest.raises(ValueError, match="out-of-bounds"):
+        cd_sld_manski.aggregate_county_to_cd_manski(
+            bad_hi,
+            cw,
+            metric_col="rate",
+            weight_col="cast",
+            mode="rate",
+            value_min=0.0,
+            value_max=1.0,
+        )
+
+    bad_lo = pd.DataFrame([{"county_fips_2022": "01005", "rate": -0.05, "cast": 1000.0}])
+    with pytest.raises(ValueError, match="out-of-bounds"):
+        cd_sld_manski.aggregate_county_to_cd_manski(
+            bad_lo,
+            cw,
+            metric_col="rate",
+            weight_col="cast",
+            mode="rate",
+            value_min=0.0,
+            value_max=1.0,
+        )

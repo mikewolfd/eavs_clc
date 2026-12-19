@@ -570,7 +570,7 @@ def _load_ct_town_table(ct_crosswalk_path: Path | None = None) -> dict[str, tupl
     if ct_crosswalk_path is None:
         pr_map = load_ct_planning_region_map()
         asset_path = (
-            Path(__file__).resolve().parents[1]
+            Path(__file__).resolve().parents[2]
             / "eavs"
             / "assets"
             / "ct_town_planning_region_fips.csv"
@@ -843,7 +843,7 @@ def aggregate_county_to_cd_manski(
 
     # Determine split status per county from the crosswalk itself.
     if "is_split_county" in cw.columns:
-        cw["_is_split"] = cw["is_split_county"].astype(bool)
+        cw["_is_split"] = cw["is_split_county"].astype(bool) | (cw["_w"] < (1.0 - split_tol))
     else:
         cd_per_co = cw.groupby("_county_key")["_cd_key"].transform("nunique")
         cw["_is_split"] = (cd_per_co > 1) | (cw["_w"] < (1.0 - split_tol))
@@ -913,6 +913,12 @@ def aggregate_county_to_cd_manski(
         hi_bnd = float(value_max)
         if hi_bnd <= lo_bnd:
             raise ValueError(f"value_max ({hi_bnd}) must exceed value_min ({lo_bnd}).")
+        if np.any((~np.isfinite(y)) | (y < lo_bnd - 1e-9) | (y > hi_bnd + 1e-9)):
+            raise ValueError(
+                f"aggregate_county_to_cd_manski bounded_rate requires {metric_col} within "
+                f"[{lo_bnd}, {hi_bnd}]; found out-of-bounds value(s)."
+            )
+        y = np.clip(y, lo_bnd, hi_bnd)
         if "_ext_w" in joined.columns:
             part_weight = w * joined["_ext_w"].fillna(0.0).to_numpy(dtype="float64")
         elif weight_col is not None and weight_col in joined.columns:

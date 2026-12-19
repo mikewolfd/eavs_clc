@@ -44,7 +44,12 @@ MIN_FREE_DISK_GIB: float = 20.0
 
 _GLOBAL_PII_BLOCK_RE = re.compile(
     r"(^|_)(ssn|social_sec|dob|date_?of_?birth|birth_?date|birth_?year|voter_?id|"
-    r"sos_?voter|ncid|county_?voter_?id|driver_?lic|ip_?addr|user_?ip|remote_?addr)($|_)",
+    r"sos_?voter|ncid|county_?voter_?id|driver_?lic|ip_?addr|user_?ip|remote_?addr|"
+    r"contact_?(?:name|phone|email|e_?mail|person)|"
+    r"poc_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|contact|person|user|"
+    r"addr(?:ess)?)|"
+    r"editor\d*|creator\d*|last_?edited_?user\d*|created_?user\d*|"
+    r"modified_?by\d*|last_?edited_?by\d*|edited_?by\d*|created_?by\d*)($|_)",
     re.IGNORECASE,
 )
 
@@ -53,6 +58,8 @@ _VOTER_AGG_PII_BLOCK_RE = re.compile(
     r"res_?addr|mail_?addr|home_?addr|email|e_?mail|phone|telephone|mobile|cell)($|_)",
     re.IGNORECASE,
 )
+
+_COL_SEP_NORM_RE = re.compile(r"[\s\-]+")
 
 _GRAIN_ALLOWED_PREF_COLS: dict[EntityGrain, frozenset[str]] = {
     "voter_aggregate": frozenset(),
@@ -74,8 +81,6 @@ _GRAIN_ALLOWED_PREF_COLS: dict[EntityGrain, frozenset[str]] = {
             "city",
             "zip",
             "zip_code",
-            "phone",
-            "telephone",
         }
     ),
     "election_office": frozenset(
@@ -89,8 +94,6 @@ _GRAIN_ALLOWED_PREF_COLS: dict[EntityGrain, frozenset[str]] = {
             "office_website",
             "official_title",
             "address",
-            "phone",
-            "email",
         }
     ),
     "public_official": frozenset(
@@ -210,20 +213,55 @@ def assert_entity_grain_pii_clean(
     violations: list[str] = []
     for raw_col in df.columns:
         col = str(raw_col).strip()
-        col_low = col.lower()
-        if _GLOBAL_PII_BLOCK_RE.search(col_low):
+        col_norm = _COL_SEP_NORM_RE.sub("_", col.lower())
+        if _GLOBAL_PII_BLOCK_RE.search(col_norm):
             violations.append(f"{col} (global PII block)")
             continue
         if entity_grain == "voter_aggregate":
-            if _VOTER_AGG_PII_BLOCK_RE.search(col_low):
+            if _VOTER_AGG_PII_BLOCK_RE.search(col_norm):
                 violations.append(f"{col} (voter_aggregate PII block)")
         else:
-            if _VOTER_AGG_PII_BLOCK_RE.search(col_low) and col_low not in allowed:
+            if _VOTER_AGG_PII_BLOCK_RE.search(col_norm) and col_norm not in allowed:
                 violations.append(f"{col} (unprefixed PII column for {entity_grain})")
     if violations:
         raise ValueError(
             f"Entity-grain PII guard blocked {context} ({entity_grain}): {', '.join(violations)}"
         )
+
+
+def project_allowlist_columns(
+    df: pd.DataFrame,
+    allowed_columns: Sequence[str],
+    *,
+    strict: bool = False,
+) -> pd.DataFrame:
+    """Project `df` to explicitly allowlisted columns in declared order without mutating input.
+
+    Drops any unlisted column (including upstream staff/contact/GIS audit fields) before Parquet
+    writes. When `strict=True`, raises ``ValueError`` if any allowlisted column is absent from
+    `df`. Raises ``ValueError`` if `allowed_columns` is empty or if an allowlisted column appears
+    multiple times in `df.columns`.
+    """
+    ordered_allowed = list(dict.fromkeys(str(col) for col in allowed_columns))
+    if not ordered_allowed:
+        raise ValueError("allowed_columns must be non-empty.")
+
+    df_cols = [str(c) for c in df.columns]
+    col_set = set(df_cols)
+    if strict:
+        missing = [col for col in ordered_allowed if col not in col_set]
+        if missing:
+            raise ValueError(f"Missing required allowlisted column(s): {', '.join(missing)}")
+
+    present = [col for col in ordered_allowed if col in col_set]
+    if df.columns.has_duplicates:
+        dup_present = [col for col in present if df_cols.count(col) > 1]
+        if dup_present:
+            raise ValueError(
+                f"Duplicate allowlisted column(s) in DataFrame: {', '.join(dup_present)}"
+            )
+
+    return df.loc[:, present].copy()
 
 
 def receipt_path_for(parquet_path: Path) -> Path:

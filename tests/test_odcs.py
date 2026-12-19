@@ -11,6 +11,7 @@ import sys
 import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 
 from companions.benchmarks import turnout_fec
 from companions.crosswalks import cd_sld_manski
@@ -40,6 +41,7 @@ from companions.odcs import (
     emit_catalog_odcs_contracts,
     emit_external_ddk_links,
     infer_default_concept_tags,
+    verify_concept_type_consistency,
 )
 from eavs.io import write_parquet_atomic
 
@@ -351,3 +353,120 @@ def test_python_m_companions_odcs_preserves_registered_dataset_specs(tmp_path: P
         check=False,
     )
     assert verify_proc.returncode == 0, f"--verify-only failed:\n{verify_proc.stderr}"
+
+
+def test_dreams_2_to_6_canonical_concepts_and_type_consistency() -> None:
+    """All 7 Dreams #2-#6 concepts resolve cleanly and enforce canonical Arrow physical types."""
+    expected_specs: dict[str, tuple[str, str, str, str | None, str]] = {
+        "election_spend_operating_usd": (
+            "election-spend-operating-usd",
+            "attribute",
+            "number",
+            "f64",
+            "Float64",
+        ),
+        "election_spend_capital_usd": (
+            "election-spend-capital-usd",
+            "attribute",
+            "number",
+            "f64",
+            "Float64",
+        ),
+        "vendor_contract_usd": (
+            "vendor-contract-usd",
+            "attribute",
+            "number",
+            "f64",
+            "Float64",
+        ),
+        "precinct_id_canonical": (
+            "precinct-id-canonical",
+            "identifier",
+            "string",
+            None,
+            "Utf8",
+        ),
+        "polling_wait_minutes": (
+            "polling-wait-minutes",
+            "attribute",
+            "number",
+            "f64",
+            "Float64",
+        ),
+        "voter_churn_rate": (
+            "voter-churn-rate",
+            "attribute",
+            "number",
+            "f64",
+            "Float64",
+        ),
+        "race_taxonomy_vintage": (
+            "race-taxonomy-vintage",
+            "attribute",
+            "string",
+            None,
+            "Utf8",
+        ),
+    }
+
+    inferred = infer_default_concept_tags(list(expected_specs.keys()))
+    assert inferred == {col: spec[0] for col, spec in expected_specs.items()}
+
+    # Only precinct_id_canonical is an identifier; sentinel-matrix mode excludes attributes.
+    assert infer_default_concept_tags(list(expected_specs.keys()), identifiers_only=True) == {
+        "precinct_id_canonical": "precinct-id-canonical"
+    }
+
+    for col, (key, kind, ltype, lfmt, ptype) in expected_specs.items():
+        assert key in CONCEPT_REGISTRY, f"Missing concept key {key!r} for {col!r}"
+        cdef = CONCEPT_REGISTRY[key]
+        assert cdef.urn == f"urn:ddk:eavs:concept:{key}"
+        assert cdef.kind == kind
+        assert cdef.logical_type == ltype
+        assert cdef.logical_format == lfmt
+        assert cdef.physical_type == ptype
+        assert cdef.type_signature == (ltype, lfmt, ptype)
+
+    schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=False),
+            pa.field("State_Abbr", pa.string(), nullable=False),
+            pa.field("precinct_id_canonical", pa.string(), nullable=False),
+            pa.field("election_spend_operating_usd", pa.float64(), nullable=True),
+            pa.field("election_spend_capital_usd", pa.float64(), nullable=True),
+            pa.field("vendor_contract_usd", pa.float64(), nullable=True),
+            pa.field("polling_wait_minutes", pa.float64(), nullable=True),
+            pa.field("voter_churn_rate", pa.float64(), nullable=True),
+            pa.field("race_taxonomy_vintage", pa.string(), nullable=True),
+        ]
+    )
+    spec = DatasetSpec(
+        dataset_id="dreams_w0_concept_smoke",
+        table_name="dreams_w0_concept_smoke",
+        tier="C",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr", "precinct_id_canonical"),
+    )
+    contract = build_odcs_contract(schema, spec)
+    assert_odcs_arrow_parity(schema, contract)
+    assert verify_concept_type_consistency([contract]) == []
+
+    # Type drift on any of the 7 concepts fails closed under canonical type enforcement.
+    for bad_field in (
+        pa.field("election_spend_operating_usd", pa.int64(), nullable=True),
+        pa.field("polling_wait_minutes", pa.float32(), nullable=True),
+        pa.field("precinct_id_canonical", pa.large_string(), nullable=True),
+        pa.field("race_taxonomy_vintage", pa.int64(), nullable=True),
+    ):
+        with pytest.raises(ValueError, match="Concept type mismatch"):
+            build_odcs_contract(
+                pa.schema([bad_field]),
+                DatasetSpec(
+                    dataset_id="bad_dream_concept",
+                    table_name="bad_dream_concept",
+                    tier="C",
+                    origin="rule",
+                    entity_grain="voter_aggregate",
+                ),
+            )

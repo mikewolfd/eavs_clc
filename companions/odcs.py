@@ -387,6 +387,72 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         logical_type="string",
         physical_type="Utf8",
     ),
+    # --- Civic Election Expansion Concepts (Dreams #2-#6) ---
+    "election-spend-operating-usd": ConceptDef(
+        key="election-spend-operating-usd",
+        urn="urn:ddk:eavs:concept:election-spend-operating-usd",
+        kind="attribute",
+        description="Jurisdiction election administration operating expenditure in USD.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "election-spend-capital-usd": ConceptDef(
+        key="election-spend-capital-usd",
+        urn="urn:ddk:eavs:concept:election-spend-capital-usd",
+        kind="attribute",
+        description="Jurisdiction election administration capital expenditure in USD.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "vendor-contract-usd": ConceptDef(
+        key="vendor-contract-usd",
+        urn="urn:ddk:eavs:concept:vendor-contract-usd",
+        kind="attribute",
+        description="Election vendor contract award or disbursement amount in USD.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "precinct-id-canonical": ConceptDef(
+        key="precinct-id-canonical",
+        urn="urn:ddk:eavs:concept:precinct-id-canonical",
+        kind="identifier",
+        description=(
+            "Canonical normalized state-county-precinct identifier across return and GIS spines."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+    ),
+    "polling-wait-minutes": ConceptDef(
+        key="polling-wait-minutes",
+        urn="urn:ddk:eavs:concept:polling-wait-minutes",
+        kind="attribute",
+        description="Observed or calibrated in-person polling-place wait duration in minutes.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "voter-churn-rate": ConceptDef(
+        key="voter-churn-rate",
+        urn="urn:ddk:eavs:concept:voter-churn-rate",
+        kind="attribute",
+        description="Longitudinal voter-roll transition or removal churn rate share.",
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "race-taxonomy-vintage": ConceptDef(
+        key="race-taxonomy-vintage",
+        urn="urn:ddk:eavs:concept:race-taxonomy-vintage",
+        kind="attribute",
+        description=(
+            "Race and ethnicity statistical taxonomy vintage (e.g., omb_1997 vs. omb_2024_spd15)."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+    ),
 }
 
 # Column-name heuristics for automatic identifier/attribute concept tagging (never creates
@@ -437,6 +503,13 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cvap_total": "cvap-adult-citizen",
     "verifier_has_paperless_dre": "paperless-dre-flag",
     "weight_basis": "weight-basis",
+    "election_spend_operating_usd": "election-spend-operating-usd",
+    "election_spend_capital_usd": "election-spend-capital-usd",
+    "vendor_contract_usd": "vendor-contract-usd",
+    "precinct_id_canonical": "precinct-id-canonical",
+    "polling_wait_minutes": "polling-wait-minutes",
+    "voter_churn_rate": "voter-churn-rate",
+    "race_taxonomy_vintage": "race-taxonomy-vintage",
 }
 
 _DECIMAL128_RE = re.compile(r"^decimal128\(([1-9]\d*),(\d+)\)$")

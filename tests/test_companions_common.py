@@ -22,6 +22,7 @@ from companions.common import (
     normalize_county_fips,
     normalize_state_abbr,
     paths_for,
+    project_allowlist_columns,
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
@@ -77,6 +78,135 @@ def test_entity_grain_pii_guard_enforces_global_and_grain_rules() -> None:
     # public_official permits legislator_first_name
     off_ok = pd.DataFrame({"State_Abbr": ["VA"], "legislator_first_name": ["Alex"]})
     assert_entity_grain_pii_clean(off_ok, entity_grain="public_official")
+
+
+def test_entity_grain_pii_guard_blocks_staff_poc_gis_and_bare_contact_columns() -> None:
+    """Hardened PII guard blocks staff/POC/GIS audit fields on every grain and bare contact cols."""
+    always_blocked = (
+        "contact_name",
+        "contact_phone",
+        "contact_email",
+        "Contact Name",
+        "pocname",
+        "pocemail",
+        "pocphone",
+        "poc_name",
+        "poc_email",
+        "poc_phone",
+        "Editor",
+        "Creator",
+        "last_edited_user",
+        "last_edited_user_1",
+        "created_user",
+        "modified_by",
+        "Last Edited By",
+    )
+    for grain in ("voter_aggregate", "public_facility", "election_office", "public_official"):
+        for col in always_blocked:
+            bad_df = pd.DataFrame({"county_fips_2022": ["06075"], col: ["staff_val"]})
+            with pytest.raises(ValueError, match="global PII block"):
+                assert_entity_grain_pii_clean(bad_df, entity_grain=grain)
+
+        # Bare email/phone/telephone are blocked across all grains (require prefixed names)
+        for bare_col in ("email", "phone", "telephone"):
+            bad_bare = pd.DataFrame({"county_fips_2022": ["06075"], bare_col: ["a@example.gov"]})
+            with pytest.raises(ValueError, match="PII"):
+                assert_entity_grain_pii_clean(bad_bare, entity_grain=grain)
+
+    # Prefixed legitimate columns still pass their designated grains
+    assert_entity_grain_pii_clean(
+        pd.DataFrame({"county_fips_2022": ["06037"], "facility_phone": ["(213) 555-0100"]}),
+        entity_grain="public_facility",
+    )
+    assert_entity_grain_pii_clean(
+        pd.DataFrame(
+            {
+                "State_Abbr": ["VA"],
+                "office_email": ["registrar@example.gov"],
+                "office_phone": ["(757) 555-0100"],
+            }
+        ),
+        entity_grain="election_office",
+    )
+    assert_entity_grain_pii_clean(
+        pd.DataFrame(
+            {
+                "State_Abbr": ["VA"],
+                "office_email": ["senator@example.gov"],
+                "office_phone": ["(202) 555-0100"],
+            }
+        ),
+        entity_grain="public_official",
+    )
+
+    # Non-PII lookalikes (edit timestamps, CA contact-county reject bucket, POC VAP share) pass
+    benign_df = pd.DataFrame(
+        {
+            "county_fips_2022": ["06037"],
+            "EditDate": [1762128000000],
+            "last_edited_date": ["2026-11-03T12:00:00Z"],
+            "rej_contact_county_other": [4],
+            "poc_vap_share": [0.42],
+        }
+    )
+    for grain in ("voter_aggregate", "public_facility", "election_office", "public_official"):
+        assert_entity_grain_pii_clean(benign_df, entity_grain=grain)
+
+
+def test_project_allowlist_columns_drops_pii_preserves_order_and_enforces_strict() -> None:
+    """project_allowlist_columns keeps only explicit columns in declared order without mutating."""
+    raw = pd.DataFrame(
+        {
+            "vendor_canonical": ["DOMINION"],
+            "contact_name": ["Jane Staff"],
+            "pocemail": ["jane@county.gov"],
+            "Editor": ["gis_admin"],
+            "email": ["purchasing@county.gov"],
+            "award_or_paid_usd": [175000.0],
+            "jurisdiction_fips": ["06075"],
+        }
+    )
+    orig_cols = list(raw.columns)
+
+    projected = project_allowlist_columns(
+        raw,
+        ["jurisdiction_fips", "vendor_canonical", "award_or_paid_usd", "optional_missing"],
+    )
+    assert list(projected.columns) == [
+        "jurisdiction_fips",
+        "vendor_canonical",
+        "award_or_paid_usd",
+    ]
+    assert list(raw.columns) == orig_cols
+    assert_entity_grain_pii_clean(projected, entity_grain="voter_aggregate")
+
+    # Mutating projected output never mutates caller DataFrame
+    projected["award_or_paid_usd"] = 0.0
+    assert raw["award_or_paid_usd"].iloc[0] == 175000.0
+
+    # Duplicate names in allowed_columns are deduplicated while preserving order
+    deduped = project_allowlist_columns(
+        raw,
+        ["jurisdiction_fips", "vendor_canonical", "jurisdiction_fips"],
+    )
+    assert list(deduped.columns) == ["jurisdiction_fips", "vendor_canonical"]
+
+    # strict=True fails closed on missing required allowlisted columns
+    with pytest.raises(ValueError, match="Missing required allowlisted column"):
+        project_allowlist_columns(
+            raw,
+            ["jurisdiction_fips", "required_but_absent"],
+            strict=True,
+        )
+
+    # Empty allowlist fails closed
+    with pytest.raises(ValueError, match="allowed_columns must be non-empty"):
+        project_allowlist_columns(raw, [])
+
+    # Duplicate allowlisted columns in input DataFrame fail closed
+    dup_df = pd.DataFrame([[1, 2, 3]], columns=["jurisdiction_fips", "jurisdiction_fips", "Editor"])
+    with pytest.raises(ValueError, match="Duplicate allowlisted column"):
+        project_allowlist_columns(dup_df, ["jurisdiction_fips"])
 
 
 def test_parquet_receipt_roundtrip_and_tamper_detection(tmp_path: Path) -> None:

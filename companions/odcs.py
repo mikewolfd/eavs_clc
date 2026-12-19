@@ -568,8 +568,8 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         kind="attribute",
         description=(
             "Geographic allocation weight basis for county-to-district rollups "
-            "(block_vap_2020, pop_2020_geocorr, arealand_2020_fallback, statewide_at_large, "
-            "direct_cd_city_scoped)."
+            "(precinct_block_vap_nlcd_2020, block_vap_2020, pop_2020_geocorr, "
+            "arealand_2020_fallback, statewide_at_large, direct_cd_city_scoped)."
         ),
         logical_type="string",
         physical_type="Utf8",
@@ -2239,6 +2239,7 @@ def _is_dataset_spec(obj: object) -> bool:
 
 
 _VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
+_HIVE_PARTITION_STEM_RE = re.compile(r"^[a-z0-9_]+=[a-z0-9_-]+$")
 
 
 def discover_registered_dataset_specs_with_diagnostics() -> tuple[
@@ -2363,6 +2364,7 @@ def _resolve_spec_for_parquet(
         if rel_low.endswith(suffix):
             reg = CORE_DATASET_SPECS.get(spec_key)
             break
+    partition_token: str | None = None
     if reg is None:
         stem_low = pq_path.stem.lower()
         reg = registered.get(pq_path.name.lower()) or registered.get(stem_low)
@@ -2372,17 +2374,31 @@ def _resolve_spec_for_parquet(
                 reg = registered.get(stripped_stem) or registered.get(
                     f"__vintage__:{stripped_stem}"
                 )
+        if reg is None and _HIVE_PARTITION_STEM_RE.fullmatch(stem_low):
+            parent_low = pq_path.parent.name.lower()
+            reg = registered.get(parent_low) or registered.get(f"{parent_low}.parquet")
+            if reg is not None:
+                partition_token = re.sub(r"[^a-z0-9]+", "_", stem_low).strip("_")
     if reg is not None:
         pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
         rels = tuple(
             r for r in reg.relationships if all(col in schema_cols for col in r.from_columns)
         )
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
-        ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
+        if partition_token:
+            base_ds_id = f"{reg.dataset_id}__{partition_token}"
+            ds_id = base_ds_id if base_ds_id not in seen_dataset_ids else fallback_id
+            out_table_name = _sanitize_odcs_table_name(
+                f"{reg.table_name}__{partition_token}", rel=rel
+            )
+        else:
+            ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
+            out_table_name = reg.table_name
         seen_dataset_ids.add(ds_id)
         return replace(
             reg,
             dataset_id=ds_id,
+            table_name=out_table_name,
             tier=connector_tier,
             primary_key=pk,
             relationships=rels,
@@ -2642,11 +2658,49 @@ def build_external_ddk_links() -> dict[str, Any]:
                     "ct_town_fips",
                     "ct-town-fips",
                 ),
+                _companion_key(
+                    "county_status_transitions",
+                    "county_fips_2022",
+                    "county_fips_2022",
+                    "county-fips-2022",
+                ),
+                _companion_key(
+                    "county_status_transitions",
+                    "voter_churn_rate",
+                    "voter_churn_rate",
+                    "voter-churn-rate",
+                ),
+                _companion_key(
+                    "sentinel_voter_churn_k11",
+                    "county_fips_2022",
+                    "county_fips_2022",
+                    "county-fips-2022",
+                ),
+                _companion_key(
+                    "sentinel_voter_churn_k11",
+                    "voter_churn_rate",
+                    "voter_churn_rate",
+                    "voter-churn-rate",
+                ),
+                _companion_key(
+                    "sentinel_churn_anomaly_scores",
+                    "county_fips_2022",
+                    "county_fips_2022",
+                    "county-fips-2022",
+                ),
+                _companion_key(
+                    "sentinel_churn_anomaly_scores",
+                    "State_Abbr",
+                    "state_abbr",
+                    "state-abbr",
+                ),
             ],
             "notes": (
                 "Joins aggregate registration and history rollups from Civic Tech DC "
-                "voter-snapshots on bitemporal county FIPS (and ct_town_fips via "
-                "rel2020_cd119_ct_town_bridge); individual voter-file PII never enters eavs_clc."
+                "voter-snapshots on bitemporal county FIPS (plus ct_town_fips via "
+                "rel2020_cd119_ct_town_bridge and k >= 11 sentinel churn aggregates in "
+                "county_status_transitions, sentinel_voter_churn_k11, and "
+                "sentinel_churn_anomaly_scores); individual voter-file PII never enters eavs_clc."
             ),
         },
     ]
@@ -2677,6 +2731,13 @@ def build_external_ddk_links() -> dict[str, Any]:
             "county-fips-2022",
             "ct-town-fips",
             "weight-basis",
+            "election-spend-operating-usd",
+            "election-spend-capital-usd",
+            "vendor-contract-usd",
+            "precinct-id-canonical",
+            "polling-wait-minutes",
+            "voter-churn-rate",
+            "race-taxonomy-vintage",
         )
     }
 

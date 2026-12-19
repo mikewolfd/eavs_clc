@@ -54,8 +54,21 @@ jobs:
           import census_context
           import companions
           import companions.common
+          import companions.crosswalks.cd_sld_manski
+          import companions.crosswalks.precinct_block_spine
+          import companions.finance.alfin_state_api
+          import companions.finance.alfin_units
+          import companions.finance.budget_harmonizer
+          import companions.finance.state_comptrollers
+          import companions.finance.vendor_checkbooks
           import companions.mart
           import companions.odcs
+          import companions.shocks_polls.wait_times_ingest
+          import companions.shocks_polls.wait_times_mrp_ingest
+          import companions.state_admin.mail_late_risk_ingest
+          import companions.state_admin.mail_lifecycle_funnel
+          import companions.state_admin.sentinel_churn_ingest
+          import companions.state_admin.voter_panel_agg_ingest
           import eavs
           import eavs.config
           import eavs.pipeline
@@ -87,6 +100,19 @@ jobs:
               companions.common,
               companions.odcs,
               companions.mart,
+              companions.crosswalks.cd_sld_manski,
+              companions.crosswalks.precinct_block_spine,
+              companions.finance.alfin_state_api,
+              companions.finance.alfin_units,
+              companions.finance.state_comptrollers,
+              companions.finance.vendor_checkbooks,
+              companions.finance.budget_harmonizer,
+              companions.shocks_polls.wait_times_ingest,
+              companions.shocks_polls.wait_times_mrp_ingest,
+              companions.state_admin.mail_lifecycle_funnel,
+              companions.state_admin.mail_late_risk_ingest,
+              companions.state_admin.voter_panel_agg_ingest,
+              companions.state_admin.sentinel_churn_ingest,
           ):
               pkg_path = Path(pkg.__file__).resolve()
               assert "site-packages" in pkg_path.parts, f"{pkg.__name__} not loaded from wheel: {pkg_path}"
@@ -101,10 +127,23 @@ jobs:
           os.environ["EAVS_DATA_DIR"] = str(custom_dir)
           assert eavs.config.resolve_data_dir() == custom_dir
 
-          assert importlib.util.find_spec("dotenv") is None, "python-dotenv must not be a runtime dep"
-          assert importlib.util.find_spec("openpyxl") is None, "openpyxl must not be a runtime dep"
-          assert importlib.util.find_spec("ddk") is None, "ddk must not be a runtime dep"
-          assert len(companions.COMPANION_REGISTRY) >= 90
+          for forbidden_dep in (
+              "dotenv",
+              "openpyxl",
+              "ddk",
+              "duckdb",
+              "geopandas",
+              "scipy",
+              "pyogrio",
+              "shapely",
+              "birdie",
+              "pymc",
+              "statsmodels",
+          ):
+              assert importlib.util.find_spec(forbidden_dep) is None, (
+                  f"{forbidden_dep} must not be a runtime wheel dep"
+              )
+          assert len(companions.COMPANION_REGISTRY) >= 107
           assert len(companions.mart.DATASET_SPECS) == 8
 
           assert len(load_eavs_manifest()) > 0

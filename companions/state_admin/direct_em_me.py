@@ -1,0 +1,661 @@
+"""Tier A (Results) + Tier C (PII-streamed Absentee) connector for Maine.
+
+1. **Tier A (``companions/``):** Relocated ``maine.gov/sos/elections-voting/election-results-data``
+   ``FINAL.xlsx`` town-level election results parsed via ``calamine`` across all 16 Maine counties
+   (``23001``-``23031``) plus UOCAVA/statewide entries.
+2. **Tier C (``companions_local/``):** Zero-WAF direct stream of ``11-3-26 AB Voter File
+   (FINAL).txt`` (pipe-delimited) that drops voter names/IDs/addresses on the fly, aggregates to
+   town/county x party x ballot/request/issued/received/status/rejection counts, writes PII-free
+   Parquet + ``.sha256.json`` + ODCS contract, and **shreds the raw PII file immediately** in a
+   ``finally`` block.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from collections.abc import Callable, Sequence
+import csv
+from dataclasses import dataclass
+from hashlib import sha256
+import os
+from pathlib import Path
+import re
+import tempfile
+from typing import Any
+from urllib.parse import unquote, urljoin
+
+import httpx
+from loguru import logger
+import pandas as pd
+import pyarrow as pa
+
+from companions.common import (
+    CompanionPaths,
+    assert_disk_headroom,
+    assert_tier_a_url_safe,
+    fetch_with_content_guard,
+    paths_for,
+    verify_parquet_receipt,
+    write_parquet_with_receipt,
+)
+from companions.odcs import (
+    DatasetSpec,
+    RelationshipSpec,
+    build_odcs_contract_from_parquet,
+    write_odcs_contract,
+)
+from companions.state_admin._helpers import (
+    build_state_admin_spec,
+    detect_text_encoding,
+    read_excel_calamine,
+)
+from eavs.download import blocked_network_transport
+from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
+
+CONNECTOR_NAME: str = "state_admin_me"
+SUBDIR_TIER_A: str = "state_admin/me_results"
+SUBDIR_TIER_C: str = "state_admin/me_absentee"
+
+# Maine CDN returns empty/blocked responses to custom script UAs; send explicit browser UA.
+ME_BROWSER_USER_AGENT: str = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+ME_RESULTS_INDEX_URL: str = "https://www.maine.gov/sos/elections-voting/election-results-data"
+ME_VOTER_DATA_URL: str = "https://www.maine.gov/sos/elections-voting/voter-data"
+ME_AB_DEFAULT_URL: str = (
+    "https://www.maine.gov/sos/sites/maine.gov.sos/files/inline-files/"
+    "11-3-26%20AB%20Voter%20File%20%28FINAL%29.txt"
+)
+
+# Official 16 Maine counties (23001..23031) keyed by 3-letter SOS abbreviation and full name.
+ME_COUNTY_CODE_TO_FIPS: dict[str, str] = {
+    "AND": "23001",
+    "ARO": "23003",
+    "CUM": "23005",
+    "FRA": "23007",
+    "HAN": "23009",
+    "KEN": "23011",
+    "KNO": "23013",
+    "LIN": "23015",
+    "OXF": "23017",
+    "PEN": "23019",
+    "PIS": "23021",
+    "SAG": "23023",
+    "SOM": "23025",
+    "WAL": "23027",
+    "WAS": "23029",
+    "YOR": "23031",
+}
+ME_COUNTY_NAME_TO_FIPS: dict[str, str] = {
+    "ANDROSCOGGIN": "23001",
+    "AROOSTOOK": "23003",
+    "CUMBERLAND": "23005",
+    "FRANKLIN": "23007",
+    "HANCOCK": "23009",
+    "KENNEBEC": "23011",
+    "KNOX": "23013",
+    "LINCOLN": "23015",
+    "OXFORD": "23017",
+    "PENOBSCOT": "23019",
+    "PISCATAQUIS": "23021",
+    "SAGADAHOC": "23023",
+    "SOMERSET": "23025",
+    "WALDO": "23027",
+    "WASHINGTON": "23029",
+    "YORK": "23031",
+}
+
+_FINAL_XLSX_RE = re.compile(r"href=['\"]([^'\"]*FINAL\.xlsx?)['\"]", re.IGNORECASE)
+_AB_LINK_RE = re.compile(r"href=['\"]([^'\"]*AB[^'\"]*\.txt)['\"]", re.IGNORECASE)
+_ME_PII_COLS: frozenset[str] = frozenset(
+    {
+        "voter record #",
+        "voter_id",
+        "voter id",
+        "last name",
+        "first name",
+        "middle name",
+        "voter name",
+        "res address",
+        "street address",
+        "mail address",
+        "dob",
+    }
+)
+
+ME_RESULTS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("contest_name", pa.string()),
+    ("county_code", pa.string()),
+    ("county_fips_2022", pa.string()),
+    ("municipality", pa.string()),
+    ("candidate_name", pa.string()),
+    ("party", pa.string()),
+    ("votes", pa.int64()),
+    ("blanks", pa.int64()),
+    ("total_ballots_cast", pa.int64()),
+)
+
+ME_ABSENTEE_SUMMARY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("municipality", pa.string()),
+    ("county_code", pa.string()),
+    ("county_fips_2022", pa.string()),
+    ("party", pa.string()),
+    ("ballot_type", pa.string()),
+    ("req_type", pa.string()),
+    ("issued_type", pa.string()),
+    ("rec_type", pa.string()),
+    ("ballot_status", pa.string()),
+    ("challenge_flag", pa.string()),
+    ("rejection_reason", pa.string()),
+    ("ballot_count", pa.int64()),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "me_election_results": build_state_admin_spec(
+        dataset_id="st_me_election_results",
+        table_name="me_election_results",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "contest_name", "county_code", "municipality", "candidate_name"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="eavs_geo_bridge",
+                to_columns=("county_fips_2022",),
+                relationship_type="project_rule",
+                description="Maine 16 counties (23001-23031); UOCAVA/statewide rows nullable.",
+            ),
+        ),
+        description="Maine SOS graduated zero-WAF FINAL.xlsx town-level election results.",
+    ),
+    "me_absentee_summary": build_state_admin_spec(
+        dataset_id="st_me_absentee_summary",
+        table_name="me_absentee_summary",
+        tier="C",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=(
+            "Year",
+            "municipality",
+            "county_code",
+            "party",
+            "ballot_type",
+            "req_type",
+            "issued_type",
+            "rec_type",
+            "ballot_status",
+            "challenge_flag",
+            "rejection_reason",
+        ),
+        caveats=(
+            "Stream-aggregated from Maine AB Voter File (pipe-delimited) dropping Voter Record # "
+            "and any voter names/addresses; temporary raw PII file shredded immediately.",
+        ),
+        description="Maine town x ballot_status x rejection_reason absentee ballot summary.",
+    ),
+}
+
+
+@dataclass(frozen=True)
+class MeResultsBuildResult:
+    """Tier A artifacts produced by `build_me_results`."""
+
+    paths: CompanionPaths
+    results_parquet: Path
+    row_counts: dict[str, int]
+
+
+@dataclass(frozen=True)
+class MeAbsenteeBuildResult:
+    """Tier C artifacts produced by `build_me_absentee_stream`."""
+
+    paths: CompanionPaths
+    absentee_parquet: Path
+    absentee_receipt: Path
+    absentee_odcs: Path
+    raw_row_count: int
+    raw_shredded: bool
+    row_counts: dict[str, int]
+
+
+def map_me_county_fips(code_or_name: object) -> str | None:
+    """Map 3-letter Maine county code (`AND`..`YOR`) or full name to 5-digit FIPS."""
+    cleaned = clean_opt_str_scalar(code_or_name)
+    if not cleaned:
+        return None
+    up = cleaned.upper().strip()
+    if up in ME_COUNTY_CODE_TO_FIPS:
+        return ME_COUNTY_CODE_TO_FIPS[up]
+    if up in ME_COUNTY_NAME_TO_FIPS:
+        return ME_COUNTY_NAME_TO_FIPS[up]
+    if len(up) >= 3 and up[:3] in ME_COUNTY_CODE_TO_FIPS:
+        return ME_COUNTY_CODE_TO_FIPS[up[:3]]
+    return None
+
+
+def discover_me_final_xlsx_links(html: str, *, base_url: str = ME_RESULTS_INDEX_URL) -> list[str]:
+    """Discover graduated zero-WAF `FINAL.xlsx` links on Maine SOS election results page."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for rel in _FINAL_XLSX_RE.findall(html):
+        full = urljoin(base_url, rel)
+        if full not in seen:
+            seen.add(full)
+            out.append(full)
+    return out
+
+
+def discover_me_ab_voter_file_url(html: str, *, base_url: str = ME_VOTER_DATA_URL) -> str:
+    """Find the pipe-delimited Maine AB Voter File `.txt` URL from `/voter-data`."""
+    matches = _AB_LINK_RE.findall(html)
+    if not matches:
+        return ME_AB_DEFAULT_URL
+    return urljoin(base_url, matches[0])
+
+
+def _parse_int(val: object) -> int | None:
+    s = clean_opt_str_scalar(val)
+    if s is None or s in {"-", "--", "N/A"}:
+        return None
+    return int(float(s.replace(",", "")))
+
+
+def parse_me_final_xlsx(
+    xlsx_path: Path,
+    *,
+    contest_name: str | None = None,
+    year: int = 2026,
+) -> pd.DataFrame:
+    """Parse one Maine SOS `FINAL.xlsx` workbook via `calamine` into tidy town results."""
+    raw = read_excel_calamine(xlsx_path, sheet_name=0, header=None)
+    if raw.empty:
+        return apply_arrow_schema(pd.DataFrame(), ME_RESULTS_SCHEMA)
+
+    hdr_idx: int | None = None
+    for idx, vals in enumerate(raw.itertuples(index=False, name=None)):
+        c0 = (clean_opt_str_scalar(vals[0] if len(vals) > 0 else None) or "").upper()
+        c1 = (clean_opt_str_scalar(vals[1] if len(vals) > 1 else None) or "").upper()
+        if c0 in {"COUNTY", "CTY"} and "MUNICIP" in c1:
+            hdr_idx = idx
+            break
+    if hdr_idx is None:
+        return apply_arrow_schema(pd.DataFrame(), ME_RESULTS_SCHEMA)
+
+    # Candidate names sit in row 0 (above hometown/party rows), parties in row hdr_idx - 1
+    name_row = [clean_opt_str_scalar(v) for v in raw.iloc[0].tolist()]
+    party_row = (
+        [clean_opt_str_scalar(v) for v in raw.iloc[hdr_idx - 1].tolist()]
+        if hdr_idx >= 2
+        else [None] * len(name_row)
+    )
+    blank_col = next((i for i, n in enumerate(name_row) if (n or "").upper() == "BLANK"), None)
+    tbc_col = next(
+        (i for i, n in enumerate(name_row) if (n or "").upper() in {"TBC", "TOTAL BALLOTS CAST"}),
+        None,
+    )
+    skip_cols = {0, 1}
+    if blank_col is not None:
+        skip_cols.add(blank_col)
+    if tbc_col is not None:
+        skip_cols.add(tbc_col)
+    cand_cols = [i for i, n in enumerate(name_row) if i not in skip_cols and n]
+
+    eff_contest = contest_name or unquote(xlsx_path.stem).replace(" - FINAL", "").strip()
+    records: list[dict[str, Any]] = []
+    for vals in raw.iloc[hdr_idx + 1 :].itertuples(index=False, name=None):
+        ccode = clean_opt_str_scalar(vals[0] if len(vals) > 0 else None) or ""
+        muni = clean_opt_str_scalar(vals[1] if len(vals) > 1 else None) or ""
+        if not muni and not ccode:
+            continue
+        up_combined = f"{ccode} {muni}".upper()
+        if "STATE TOTAL" in up_combined or up_combined.strip() in {"TOTAL", "TOTALS"}:
+            continue
+        fips = map_me_county_fips(ccode)
+        blanks = (
+            _parse_int(vals[blank_col]) if blank_col is not None and blank_col < len(vals) else None
+        )
+        tbc = _parse_int(vals[tbc_col]) if tbc_col is not None and tbc_col < len(vals) else None
+        for ci in cand_cols:
+            if ci >= len(vals):
+                continue
+            votes = _parse_int(vals[ci])
+            if votes is None:
+                continue
+            records.append(
+                {
+                    "Year": int(year),
+                    "State_Abbr": "ME",
+                    "contest_name": eff_contest,
+                    "county_code": ccode.upper(),
+                    "county_fips_2022": fips,
+                    "municipality": muni,
+                    "candidate_name": str(name_row[ci]),
+                    "party": party_row[ci] if ci < len(party_row) else None,
+                    "votes": votes,
+                    "blanks": blanks,
+                    "total_ballots_cast": tbc,
+                }
+            )
+    return apply_arrow_schema(pd.DataFrame(records), ME_RESULTS_SCHEMA)
+
+
+def stream_aggregate_me_absentee_file(
+    raw_txt_path: Path,
+    *,
+    year: int = 2026,
+    voter_record_callback: Callable[[dict[str, str]], None] | None = None,
+) -> tuple[pd.DataFrame, int]:
+    """Stream pipe-delimited ME AB Voter File, dropping all PII columns on the fly."""
+    enc = detect_text_encoding(raw_txt_path)
+    counts: Counter[tuple[str, ...]] = Counter()
+    raw_rows = 0
+
+    with Path(raw_txt_path).open("r", encoding=enc, errors="replace", newline="") as fh:
+        reader = csv.reader(fh, delimiter="|")
+        header = next(reader, None)
+        if not header:
+            return apply_arrow_schema(pd.DataFrame(), ME_ABSENTEE_SUMMARY_SCHEMA), 0
+        h_idx = {col.strip().lower(): i for i, col in enumerate(header)}
+
+        def _col(row: Sequence[str], *names: str) -> str:
+            for nm in names:
+                idx = h_idx.get(nm)
+                if idx is not None and idx < len(row):
+                    return row[idx].strip()
+            return ""
+
+        for row in reader:
+            if not row:
+                continue
+            raw_rows += 1
+            muni = _col(row, "res municipality", "municipality")
+            ccode = _col(row, "cc", "county")
+            party = _col(row, "p", "party")
+            btype = _col(row, "ballot type")
+            req_t = _col(row, "req type")
+            iss_t = _col(row, "issued type")
+            rec_t = _col(row, "rec type")
+            status = _col(row, "status")
+            ch = _col(row, "ch")
+            rej = _col(row, "rej")
+
+            if voter_record_callback is not None:
+                # Pass ONLY strictly minimal fields needed by optional private HMAC panel writer.
+                voter_record_callback(
+                    {
+                        "voter_id": _col(row, "voter record #", "voter_id"),
+                        "municipality": muni,
+                        "county_code": ccode,
+                        "party": party,
+                        "ballot_type": btype,
+                        "ballot_status": status,
+                        "rejection_reason": rej,
+                    }
+                )
+
+            key = (muni, ccode.upper(), party, btype, req_t, iss_t, rec_t, status, ch, rej)
+            counts[key] += 1
+
+    records = [
+        {
+            "Year": int(year),
+            "State_Abbr": "ME",
+            "municipality": k[0],
+            "county_code": k[1],
+            "county_fips_2022": map_me_county_fips(k[1]),
+            "party": k[2],
+            "ballot_type": k[3],
+            "req_type": k[4],
+            "issued_type": k[5],
+            "rec_type": k[6],
+            "ballot_status": k[7],
+            "challenge_flag": k[8],
+            "rejection_reason": k[9],
+            "ballot_count": cnt,
+        }
+        for k, cnt in sorted(counts.items())
+    ]
+    return apply_arrow_schema(pd.DataFrame(records), ME_ABSENTEE_SUMMARY_SCHEMA), raw_rows
+
+
+def build_me_results(
+    data_dir: Path | None = None,
+    *,
+    results_index_url: str = ME_RESULTS_INDEX_URL,
+    max_files: int = 5,
+    year: int = 2026,
+    transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
+) -> MeResultsBuildResult:
+    """Tier A builder for Maine SOS graduated zero-WAF `FINAL.xlsx` election results."""
+    assert_tier_a_url_safe(results_index_url)
+    paths = paths_for(data_dir, tier="A", subdir=SUBDIR_TIER_A)
+    assert_disk_headroom(paths.external_dir)
+
+    idx_html = paths.raw_dir / "me_election_results_data.html"
+    eff_transport = blocked_network_transport() if offline else transport
+    headers = {"User-Agent": ME_BROWSER_USER_AGENT}
+
+    with httpx.Client(
+        headers=headers, follow_redirects=True, timeout=60.0, transport=eff_transport
+    ) as client:
+        if offline:
+            if not idx_html.is_file():
+                raise FileNotFoundError(
+                    f"Offline mode (--skip-downloads): missing cached {idx_html}."
+                )
+            html = idx_html.read_text(encoding="utf-8")
+        else:
+            r = client.get(results_index_url)
+            r.raise_for_status()
+            html = r.text
+            write_text_atomic(html, idx_html)
+
+        links = discover_me_final_xlsx_links(html, base_url=results_index_url)[:max_files]
+        frames: list[pd.DataFrame] = []
+        shas: dict[str, str] = {}
+        used_urls: list[str] = [results_index_url]
+        for xurl in links:
+            assert_tier_a_url_safe(xurl)
+            safe_name = re.sub(r"[^A-Za-z0-9._-]+", "_", unquote(xurl.rsplit("/", 1)[-1]))
+            dest = paths.raw_dir / safe_name
+            _, xsha = fetch_with_content_guard(
+                xurl,
+                dest,
+                tier="A",
+                expected_kind="xlsx",
+                client=client,
+                offline=offline,
+                label=f"ME Results {safe_name}",
+            )
+            shas[safe_name] = xsha
+            used_urls.append(xurl)
+            contest_label = (
+                unquote(xurl.rsplit("/", 1)[-1]).removesuffix(".xlsx").replace(" - FINAL", "")
+            )
+            frames.append(parse_me_final_xlsx(dest, contest_name=contest_label, year=year))
+
+    combined = (
+        pd.concat(frames, ignore_index=True)
+        if frames
+        else apply_arrow_schema(pd.DataFrame(), ME_RESULTS_SCHEMA)
+    )
+    combined = apply_arrow_schema(combined, ME_RESULTS_SCHEMA)
+
+    pq_path, _ = write_parquet_with_receipt(
+        combined,
+        paths.external_dir / "me_election_results.parquet",
+        source_urls=used_urls,
+        entity_grain="voter_aggregate",
+        tier="A",
+        raw_sha256=shas,
+        extra_meta={"connector": CONNECTOR_NAME, "file_count": len(links)},
+    )
+    write_odcs_contract(
+        build_odcs_contract_from_parquet(pq_path, DATASET_SPECS["me_election_results"]),
+        pq_path.with_suffix(".odcs.json"),
+    )
+    counts = {"me_election_results": len(combined)}
+    logger.success(f"Built Maine Tier A election results: {counts}")
+    return MeResultsBuildResult(paths=paths, results_parquet=pq_path, row_counts=counts)
+
+
+def build_me_absentee_stream(
+    data_dir: Path | None = None,
+    *,
+    ab_url: str = ME_AB_DEFAULT_URL,
+    local_raw_path: Path | None = None,
+    shred_local_raw: bool = True,
+    year: int = 2026,
+    voter_record_callback: Callable[[dict[str, str]], None] | None = None,
+    transport: httpx.BaseTransport | None = None,
+    offline: bool = False,
+) -> MeAbsenteeBuildResult:
+    """Tier C PII-streaming aggregator for Maine AB Voter File; shreds raw PII immediately."""
+    paths = paths_for(data_dir, tier="C", subdir=SUBDIR_TIER_C)
+    assert_disk_headroom(paths.external_dir)
+    out_pq = paths.external_dir / "me_absentee_summary.parquet"
+
+    if offline and local_raw_path is None:
+        receipt = verify_parquet_receipt(out_pq)
+        return MeAbsenteeBuildResult(
+            paths=paths,
+            absentee_parquet=out_pq,
+            absentee_receipt=out_pq.with_name(f"{out_pq.name}.sha256.json"),
+            absentee_odcs=out_pq.with_suffix(".odcs.json"),
+            raw_row_count=int((receipt.get("extra_meta") or {}).get("raw_row_count", 0)),
+            raw_shredded=True,
+            row_counts={"me_absentee_summary": int(receipt["row_count"])},
+        )
+
+    tmp_path: Path | None = None
+    shredded = False
+    try:
+        if local_raw_path is not None:
+            src_path = Path(local_raw_path)
+            if not src_path.is_file():
+                raise FileNotFoundError(f"Missing local Maine AB voter file: {src_path}")
+            raw_sha = file_sha256(src_path)
+            src_urls = [ab_url]
+        else:
+            eff_transport = blocked_network_transport() if offline else transport
+            paths.raw_dir.mkdir(parents=True, exist_ok=True)
+            hasher = sha256()
+            with httpx.Client(
+                headers={"User-Agent": ME_BROWSER_USER_AGENT},
+                follow_redirects=True,
+                timeout=120.0,
+                transport=eff_transport,
+            ) as client:
+                with client.stream("GET", ab_url) as resp:
+                    resp.raise_for_status()
+                    with tempfile.NamedTemporaryFile(
+                        dir=paths.raw_dir,
+                        prefix=".me_ab_pii_transient_",
+                        suffix=".txt",
+                        delete=False,
+                    ) as tf:
+                        tmp_path = Path(tf.name)
+                        if os.name == "posix":
+                            os.chmod(tmp_path, 0o600)
+                        for chunk in resp.iter_bytes():
+                            tf.write(chunk)
+                            hasher.update(chunk)
+            assert tmp_path is not None
+            src_path = tmp_path
+            raw_sha = hasher.hexdigest()
+            src_urls = [ab_url]
+
+        agg_df, raw_rows = stream_aggregate_me_absentee_file(
+            src_path, year=year, voter_record_callback=voter_record_callback
+        )
+    finally:
+        # Shred transient raw PII file immediately regardless of success or exception.
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+            shredded = not tmp_path.exists()
+        elif local_raw_path is not None and shred_local_raw:
+            Path(local_raw_path).unlink(missing_ok=True)
+            shredded = not Path(local_raw_path).exists()
+
+    pq_path, rec_path = write_parquet_with_receipt(
+        agg_df,
+        out_pq,
+        source_urls=src_urls,
+        entity_grain="voter_aggregate",
+        tier="C",
+        raw_sha256={"me_ab_voter_file.txt": raw_sha},
+        extra_meta={
+            "connector": CONNECTOR_NAME,
+            "raw_row_count": raw_rows,
+            "pii_shredded": shredded,
+            "dropped_pii_columns": sorted(_ME_PII_COLS),
+        },
+    )
+    odcs_path = write_odcs_contract(
+        build_odcs_contract_from_parquet(pq_path, DATASET_SPECS["me_absentee_summary"]),
+        pq_path.with_suffix(".odcs.json"),
+    )
+    counts = {"me_absentee_summary": len(agg_df)}
+    logger.success(
+        f"Built Maine Tier C absentee summary: {counts} "
+        f"(from {raw_rows} raw rows, shredded={shredded})"
+    )
+    return MeAbsenteeBuildResult(
+        paths=paths,
+        absentee_parquet=pq_path,
+        absentee_receipt=rec_path,
+        absentee_odcs=odcs_path,
+        raw_row_count=raw_rows,
+        raw_shredded=shredded,
+        row_counts=counts,
+    )
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    parser = argparse.ArgumentParser(description="Build ME results (Tier A) & absentee (Tier C).")
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--mode", choices=("results", "absentee", "both"), default="both")
+    parser.add_argument("--skip-downloads", action="store_true")
+    args = parser.parse_args(argv)
+    if args.mode in ("results", "both"):
+        build_me_results(args.data_dir, offline=args.skip_downloads)
+    if args.mode in ("absentee", "both"):
+        build_me_absentee_stream(args.data_dir, offline=args.skip_downloads)
+
+
+if __name__ == "__main__":
+    main()
+
+__all__ = [
+    "CONNECTOR_NAME",
+    "DATASET_SPECS",
+    "ME_AB_DEFAULT_URL",
+    "ME_ABSENTEE_SUMMARY_SCHEMA",
+    "ME_BROWSER_USER_AGENT",
+    "ME_COUNTY_CODE_TO_FIPS",
+    "ME_COUNTY_NAME_TO_FIPS",
+    "ME_RESULTS_INDEX_URL",
+    "ME_RESULTS_SCHEMA",
+    "ME_VOTER_DATA_URL",
+    "SUBDIR_TIER_A",
+    "SUBDIR_TIER_C",
+    "MeAbsenteeBuildResult",
+    "MeResultsBuildResult",
+    "build_me_absentee_stream",
+    "build_me_results",
+    "discover_me_ab_voter_file_url",
+    "discover_me_final_xlsx_links",
+    "main",
+    "map_me_county_fips",
+    "parse_me_final_xlsx",
+    "stream_aggregate_me_absentee_file",
+]

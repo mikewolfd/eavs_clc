@@ -21,6 +21,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 import hashlib
+import importlib
 import json
 import os
 from pathlib import Path
@@ -163,6 +164,9 @@ class ColumnMapping:
     race: str | None = None
     ethnicity: str | None = None
     confidential_ind: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    zip5: str | None = None
     self_reported_race_certified: bool = False
     race_taxonomy_vintage: str = "state_voter_file_legacy"
     county_fips_prefix: str | None = None
@@ -319,17 +323,44 @@ def parse_simple_yaml_or_json(text: str) -> dict[str, Any]:
     return root
 
 
+def _load_reggie_presets_module() -> Any | None:
+    """Lazily load sibling pure-stdlib ``state_schema_presets`` module if present."""
+    try:
+        return importlib.import_module("state_schema_presets")
+    except ImportError:
+        return None
+
+
+def available_presets() -> list[str]:
+    """Return sorted list of built-in vendor + Voteshield/reggie state schema presets."""
+    names = set(PRESET_MAPPINGS.keys())
+    mod = _load_reggie_presets_module()
+    if mod is not None:
+        names.update(mod.list_reggie_presets())
+    return sorted(names)
+
+
 def load_column_mapping(
     *,
     preset: str = "generic",
     mapping_file: Path | None = None,
+    reggie_config_file: Path | None = None,
 ) -> ColumnMapping:
-    """Resolve column mapping from a built-in preset and optional custom YAML/JSON overlay."""
-    if preset not in PRESET_MAPPINGS:
-        raise ValueError(
-            f"Unknown preset {preset!r}; choose from {sorted(PRESET_MAPPINGS.keys())}."
-        )
-    merged: dict[str, Any] = dict(PRESET_MAPPINGS[preset])
+    """Resolve column mapping from a built-in/reggie preset and optional YAML/JSON overlay."""
+    merged: dict[str, Any]
+    if reggie_config_file is not None:
+        mod = _load_reggie_presets_module()
+        if mod is None:
+            raise RuntimeError("state_schema_presets module is required for reggie_config_file.")
+        merged = dict(mod.load_reggie_yaml_file(reggie_config_file))
+    elif preset in PRESET_MAPPINGS:
+        merged = dict(PRESET_MAPPINGS[preset])
+    else:
+        mod = _load_reggie_presets_module()
+        if mod is not None and preset in mod.REGGIE_STATE_PRESETS:
+            merged = dict(mod.resolve_state_preset(preset))
+        else:
+            raise ValueError(f"Unknown preset {preset!r}; choose from {available_presets()}.")
     if mapping_file is not None:
         raw = parse_simple_yaml_or_json(Path(mapping_file).read_text(encoding="utf-8"))
         # Support either flat keys or nested under `columns:` section.
@@ -358,6 +389,9 @@ def load_column_mapping(
         confidential_ind=(
             str(merged["confidential_ind"]) if merged.get("confidential_ind") else None
         ),
+        first_name=str(merged["first_name"]) if merged.get("first_name") else None,
+        last_name=str(merged["last_name"]) if merged.get("last_name") else None,
+        zip5=str(merged["zip5"]) if merged.get("zip5") else None,
         self_reported_race_certified=bool(merged.get("self_reported_race_certified", False)),
         race_taxonomy_vintage=str(merged.get("race_taxonomy_vintage") or "state_voter_file_legacy"),
         county_fips_prefix=(
@@ -1201,6 +1235,9 @@ def _resolve_required_col(available: set[str], name: str, *, label: str) -> str:
     return found
 
 
+ALLOWED_LINKAGE_ENGINES: frozenset[str] = frozenset({"exact", "splink", "fellegi_sunter_duckdb"})
+
+
 @dataclass(frozen=True)
 class PartnerExportResult:
     """Summary of generated zero-PII partner churn Parquets, receipts, and ODCS contracts."""
@@ -1213,6 +1250,33 @@ class PartnerExportResult:
     suppressed_counts: dict[str, int]
     race_table_emitted: bool
     data_license: str
+    linkage_engine: str = "exact"
+    effective_linkage_backend: str = "exact_voter_key"
+
+
+def _extract_birth_year_sql(
+    *,
+    birth_year_expr: str | None,
+    dob_expr: str | None,
+    age_expr: str | None,
+    ref_year: int,
+) -> str:
+    cands: list[str] = []
+    if birth_year_expr is not None:
+        cands.append(f"TRY_CAST(SUBSTR(TRIM(CAST({birth_year_expr} AS VARCHAR)), 1, 4) AS INTEGER)")
+    if dob_expr is not None:
+        cands.append(
+            "COALESCE("
+            f"EXTRACT(YEAR FROM TRY_CAST(TRIM(CAST({dob_expr} AS VARCHAR)) AS DATE))::INTEGER, "
+            "TRY_CAST(REGEXP_EXTRACT("
+            f"TRIM(CAST({dob_expr} AS VARCHAR)), '((?:19|20)\\d{{2}})', 1) AS INTEGER)"
+            ")"
+        )
+    if age_expr is not None:
+        cands.append(f"({ref_year} - TRY_CAST(TRIM(CAST({age_expr} AS VARCHAR)) AS INTEGER))")
+    if not cands:
+        return "CAST(NULL AS INTEGER)"
+    return f"COALESCE({', '.join(cands)})"
 
 
 def export_partner_churn(
@@ -1226,9 +1290,13 @@ def export_partner_churn(
     mapping: ColumnMapping | None = None,
     preset: str = "generic",
     mapping_file: Path | None = None,
+    reggie_config_file: Path | None = None,
     min_cell_k: int = DEFAULT_MIN_CELL_K,
     data_license: str = "CC-BY-NC-4.0",
     allow_self_reported_race: bool = False,
+    linkage_engine: str = "exact",
+    splink_match_threshold: float = 0.90,
+    splink_allow_duckdb_fallback: bool = False,
 ) -> PartnerExportResult:
     """Compute leak-proof k >= 11 county churn Parquets from two local voter snapshots."""
     st = str(state_abbr).strip().upper()
@@ -1247,10 +1315,19 @@ def export_partner_churn(
         raise ValueError(
             f"Partner Kit enforces minimum cell threshold k >= 11 (got min_cell_k={min_cell_k})."
         )
+    if linkage_engine not in ALLOWED_LINKAGE_ENGINES:
+        raise ValueError(
+            f"Unsupported linkage_engine {linkage_engine!r}; "
+            f"choose from {sorted(ALLOWED_LINKAGE_ENGINES)}."
+        )
 
     p_t0 = _validate_local_snapshot_path(snapshot_t0, label="snapshot_t0")
     p_t1 = _validate_local_snapshot_path(snapshot_t1, label="snapshot_t1")
-    col_map = mapping or load_column_mapping(preset=preset, mapping_file=mapping_file)
+    col_map = mapping or load_column_mapping(
+        preset=preset,
+        mapping_file=mapping_file,
+        reggie_config_file=reggie_config_file,
+    )
 
     raw_hashes = {
         f"t0_{p_t0.name}": _file_sha256(p_t0),
@@ -1259,6 +1336,8 @@ def export_partner_churn(
 
     t0_year = int(t0_date[:4])
     t1_year = int(t1_date[:4])
+    use_probabilistic = linkage_engine in {"splink", "fellegi_sunter_duckdb"}
+    effective_backend = "exact_voter_key"
 
     con = duckdb.connect(":memory:")
     try:
@@ -1291,6 +1370,47 @@ def export_partner_churn(
             race_sql = _normalize_race_sql(race_c, eth_c, col_map.race_map)
             prot_sql = _protected_filter_sql(conf_c, reason, status)
 
+            extra_prob_cols = ""
+            if use_probabilistic:
+                fn_c = _resolve_optional_col(cols, col_map.first_name) or _resolve_optional_col(
+                    cols, "first_name"
+                )
+                ln_c = _resolve_optional_col(cols, col_map.last_name) or _resolve_optional_col(
+                    cols, "last_name"
+                )
+                zp_c = _resolve_optional_col(cols, col_map.zip5) or _resolve_optional_col(
+                    cols, "zip_code"
+                )
+                fn_sql = (
+                    f"REGEXP_REPLACE(UPPER(TRIM(COALESCE(CAST({fn_c} AS VARCHAR), ''))), "
+                    "'[^A-Z0-9 ]', '', 'g')"
+                    if fn_c is not None
+                    else "''"
+                )
+                ln_sql = (
+                    f"REGEXP_REPLACE(UPPER(TRIM(COALESCE(CAST({ln_c} AS VARCHAR), ''))), "
+                    "'[^A-Z0-9 ]', '', 'g')"
+                    if ln_c is not None
+                    else "''"
+                )
+                by_sql = _extract_birth_year_sql(
+                    birth_year_expr=byr_c, dob_expr=dob_c, age_expr=age_c, ref_year=ref_yr
+                )
+                zp_sql = (
+                    f"SUBSTR(REGEXP_REPLACE(COALESCE(CAST({zp_c} AS VARCHAR), ''), "
+                    "'[^0-9]', '', 'g'), 1, 5)"
+                    if zp_c is not None
+                    else "''"
+                )
+                extra_prob_cols = (
+                    f",\n                    ROW_NUMBER() OVER (ORDER BY {vid_norm})::BIGINT"
+                    " AS row_uid"
+                    f",\n                    {fn_sql} AS first_name_norm"
+                    f",\n                    {ln_sql} AS last_name_norm"
+                    f",\n                    {by_sql} AS birth_year_int"
+                    f",\n                    {zp_sql} AS zip5_norm"
+                )
+
             return f"""
                 SELECT
                     {vid_norm} AS voter_key,
@@ -1299,7 +1419,9 @@ def export_partner_churn(
                     {age_sql} AS age_band_5yr,
                     {party_sql} AS party_bucket,
                     {race_sql} AS self_reported_race,
-                    BOOL_OR({prot_sql}) OVER (PARTITION BY {vid_norm}) AS is_protected
+                    BOOL_OR({prot_sql}) OVER (
+                        PARTITION BY {vid_norm}
+                    ) AS is_protected{extra_prob_cols}
                 FROM {view}
                 WHERE {vid_norm} <> ''
                 QUALIFY ROW_NUMBER() OVER (PARTITION BY {vid_norm} ORDER BY {stat_sql}) = 1
@@ -1327,89 +1449,191 @@ def export_partner_churn(
                 f"Detected {bad_fips} row(s) with malformed or missing 5-digit county_fips_2022."
             )
 
-        # Track in-memory protected t0 voter counts per county (NEVER emitted to disk/receipts)
-        # so county_t0_total is suppressed whenever 1 <= n_protected_t0 < min_cell_k.
-        prot_t0_rows = con.execute(
-            """
-            SELECT
-                t0.county_fips_2022,
-                COUNT(*)::BIGINT
-            FROM norm_t0 t0
-            LEFT JOIN norm_t1 t1 ON t0.voter_key = t1.voter_key
-            WHERE (COALESCE(t0.is_protected, FALSE) OR COALESCE(t1.is_protected, FALSE))
-              AND t0.county_fips_2022 IS NOT NULL
-            GROUP BY 1
-            """
-        ).fetchall()
-        protected_t0_counts: dict[str, int] = {str(c): int(n) for c, n in prot_t0_rows}
-
-        # Drop any voter flagged protected/at-risk/confidential in EITHER snapshot (MN2 guardrail).
-        con.execute(
-            """
-            CREATE TEMP TABLE panel_transitions AS
-            WITH joined AS (
-                SELECT
-                    COALESCE(t0.county_fips_2022, t1.county_fips_2022) AS county_fips_2022,
-                    CASE
-                        WHEN t0.voter_key IS NOT NULL THEN 't0_panel'
-                        ELSE 't1_entrants'
-                    END AS cohort_group,
-                    CASE
-                        WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'ACTIVE'
-                            THEN 'active_to_active'
-                        WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'INACTIVE'
-                            THEN 'active_to_inactive'
-                        WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'REMOVED'
-                            THEN 'active_to_removed'
-                        WHEN t0.norm_status = 'ACTIVE' AND t1.voter_key IS NULL
-                            THEN 'active_to_dropped_from_file'
-                        WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'ACTIVE'
-                            THEN 'inactive_to_active'
-                        WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'INACTIVE'
-                            THEN 'inactive_to_inactive'
-                        WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'REMOVED'
-                            THEN 'inactive_to_removed'
-                        WHEN t0.norm_status = 'INACTIVE' AND t1.voter_key IS NULL
-                            THEN 'inactive_to_dropped_from_file'
-                        WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'ACTIVE'
-                            THEN 'removed_to_active'
-                        WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'INACTIVE'
-                            THEN 'removed_to_inactive'
-                        WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'REMOVED'
-                            THEN 'removed_to_removed'
-                        WHEN t0.norm_status = 'REMOVED' AND t1.voter_key IS NULL
-                            THEN 'removed_to_dropped_from_file'
-                        WHEN t0.voter_key IS NULL AND t1.norm_status = 'ACTIVE'
-                            THEN 'new_active'
-                        WHEN t0.voter_key IS NULL AND t1.norm_status = 'INACTIVE'
-                            THEN 'new_inactive'
-                        WHEN t0.voter_key IS NULL AND t1.norm_status = 'REMOVED'
-                            THEN 'new_removed'
-                        WHEN t0.voter_key IS NULL
-                            THEN 'new_other'
-                        ELSE 'other_transition'
-                    END AS status_transition,
-                    COALESCE(t0.age_band_5yr, t1.age_band_5yr, 'UNKNOWN') AS age_band_5yr,
-                    COALESCE(t0.party_bucket, t1.party_bucket, 'UNK') AS party_bucket,
-                    COALESCE(t0.self_reported_race, t1.self_reported_race) AS self_reported_race,
-                    COALESCE(t0.is_protected, FALSE)
-                        OR COALESCE(t1.is_protected, FALSE) AS is_protected
-                FROM norm_t0 t0
-                FULL OUTER JOIN norm_t1 t1 ON t0.voter_key = t1.voter_key
+        if use_probabilistic:
+            splink_mod = importlib.import_module("splink_linkage")
+            link_summary = splink_mod.build_probabilistic_link_table(
+                con,
+                linkage_engine=linkage_engine,
+                match_threshold=splink_match_threshold,
+                allow_duckdb_fallback=splink_allow_duckdb_fallback,
             )
-            SELECT
-                county_fips_2022,
-                cohort_group,
-                status_transition,
-                age_band_5yr,
-                party_bucket,
-                self_reported_race
-            FROM joined
-            WHERE NOT is_protected
-            """
-        )
+            effective_backend = link_summary.effective_backend
 
-        # Immediately drop voter-level temp tables so voter_key cannot survive past aggregation.
+            prot_t0_rows = con.execute(
+                """
+                SELECT
+                    t0.county_fips_2022,
+                    COUNT(*)::BIGINT
+                FROM norm_t0 t0
+                LEFT JOIN resolved_links lk ON t0.row_uid = lk.t0_uid
+                LEFT JOIN norm_t1 t1 ON lk.t1_uid = t1.row_uid
+                WHERE (COALESCE(t0.is_protected, FALSE) OR COALESCE(t1.is_protected, FALSE))
+                  AND t0.county_fips_2022 IS NOT NULL
+                GROUP BY 1
+                """
+            ).fetchall()
+            protected_t0_counts: dict[str, int] = {str(c): int(n) for c, n in prot_t0_rows}
+
+            con.execute(
+                """
+                CREATE TEMP TABLE panel_transitions AS
+                WITH joined AS (
+                    SELECT
+                        COALESCE(t0.county_fips_2022, t1.county_fips_2022) AS county_fips_2022,
+                        't0_panel' AS cohort_group,
+                        CASE
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'ACTIVE'
+                                THEN 'active_to_active'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'INACTIVE'
+                                THEN 'active_to_inactive'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'REMOVED'
+                                THEN 'active_to_removed'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.row_uid IS NULL
+                                THEN 'active_to_dropped_from_file'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'ACTIVE'
+                                THEN 'inactive_to_active'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'INACTIVE'
+                                THEN 'inactive_to_inactive'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'REMOVED'
+                                THEN 'inactive_to_removed'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.row_uid IS NULL
+                                THEN 'inactive_to_dropped_from_file'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'ACTIVE'
+                                THEN 'removed_to_active'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'INACTIVE'
+                                THEN 'removed_to_inactive'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'REMOVED'
+                                THEN 'removed_to_removed'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.row_uid IS NULL
+                                THEN 'removed_to_dropped_from_file'
+                            ELSE 'other_transition'
+                        END AS status_transition,
+                        COALESCE(t0.age_band_5yr, t1.age_band_5yr, 'UNKNOWN') AS age_band_5yr,
+                        COALESCE(t0.party_bucket, t1.party_bucket, 'UNK') AS party_bucket,
+                        COALESCE(
+                            t0.self_reported_race, t1.self_reported_race
+                        ) AS self_reported_race,
+                        COALESCE(t0.is_protected, FALSE)
+                            OR COALESCE(t1.is_protected, FALSE) AS is_protected
+                    FROM norm_t0 t0
+                    LEFT JOIN resolved_links lk ON t0.row_uid = lk.t0_uid
+                    LEFT JOIN norm_t1 t1 ON lk.t1_uid = t1.row_uid
+                    UNION ALL
+                    SELECT
+                        t1.county_fips_2022,
+                        't1_entrants' AS cohort_group,
+                        CASE
+                            WHEN t1.norm_status = 'ACTIVE' THEN 'new_active'
+                            WHEN t1.norm_status = 'INACTIVE' THEN 'new_inactive'
+                            WHEN t1.norm_status = 'REMOVED' THEN 'new_removed'
+                            ELSE 'new_other'
+                        END AS status_transition,
+                        COALESCE(t1.age_band_5yr, 'UNKNOWN') AS age_band_5yr,
+                        COALESCE(t1.party_bucket, 'UNK') AS party_bucket,
+                        t1.self_reported_race AS self_reported_race,
+                        COALESCE(t1.is_protected, FALSE) AS is_protected
+                    FROM norm_t1 t1
+                    LEFT JOIN resolved_links lk ON t1.row_uid = lk.t1_uid
+                    WHERE lk.t1_uid IS NULL
+                )
+                SELECT
+                    county_fips_2022,
+                    cohort_group,
+                    status_transition,
+                    age_band_5yr,
+                    party_bucket,
+                    self_reported_race
+                FROM joined
+                WHERE NOT is_protected
+                """
+            )
+            con.execute("DROP TABLE IF EXISTS resolved_links")
+        else:
+            # Track in-memory protected t0 voter counts per county (NEVER emitted to disk/receipts)
+            # so county_t0_total is suppressed whenever 1 <= n_protected_t0 < min_cell_k.
+            prot_t0_rows = con.execute(
+                """
+                SELECT
+                    t0.county_fips_2022,
+                    COUNT(*)::BIGINT
+                FROM norm_t0 t0
+                LEFT JOIN norm_t1 t1 ON t0.voter_key = t1.voter_key
+                WHERE (COALESCE(t0.is_protected, FALSE) OR COALESCE(t1.is_protected, FALSE))
+                  AND t0.county_fips_2022 IS NOT NULL
+                GROUP BY 1
+                """
+            ).fetchall()
+            protected_t0_counts = {str(c): int(n) for c, n in prot_t0_rows}
+
+            # Drop any voter flagged protected/at-risk/confidential in EITHER snapshot (MN2).
+            con.execute(
+                """
+                CREATE TEMP TABLE panel_transitions AS
+                WITH joined AS (
+                    SELECT
+                        COALESCE(t0.county_fips_2022, t1.county_fips_2022) AS county_fips_2022,
+                        CASE
+                            WHEN t0.voter_key IS NOT NULL THEN 't0_panel'
+                            ELSE 't1_entrants'
+                        END AS cohort_group,
+                        CASE
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'ACTIVE'
+                                THEN 'active_to_active'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'INACTIVE'
+                                THEN 'active_to_inactive'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.norm_status = 'REMOVED'
+                                THEN 'active_to_removed'
+                            WHEN t0.norm_status = 'ACTIVE' AND t1.voter_key IS NULL
+                                THEN 'active_to_dropped_from_file'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'ACTIVE'
+                                THEN 'inactive_to_active'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'INACTIVE'
+                                THEN 'inactive_to_inactive'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.norm_status = 'REMOVED'
+                                THEN 'inactive_to_removed'
+                            WHEN t0.norm_status = 'INACTIVE' AND t1.voter_key IS NULL
+                                THEN 'inactive_to_dropped_from_file'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'ACTIVE'
+                                THEN 'removed_to_active'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'INACTIVE'
+                                THEN 'removed_to_inactive'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.norm_status = 'REMOVED'
+                                THEN 'removed_to_removed'
+                            WHEN t0.norm_status = 'REMOVED' AND t1.voter_key IS NULL
+                                THEN 'removed_to_dropped_from_file'
+                            WHEN t0.voter_key IS NULL AND t1.norm_status = 'ACTIVE'
+                                THEN 'new_active'
+                            WHEN t0.voter_key IS NULL AND t1.norm_status = 'INACTIVE'
+                                THEN 'new_inactive'
+                            WHEN t0.voter_key IS NULL AND t1.norm_status = 'REMOVED'
+                                THEN 'new_removed'
+                            WHEN t0.voter_key IS NULL
+                                THEN 'new_other'
+                            ELSE 'other_transition'
+                        END AS status_transition,
+                        COALESCE(t0.age_band_5yr, t1.age_band_5yr, 'UNKNOWN') AS age_band_5yr,
+                        COALESCE(t0.party_bucket, t1.party_bucket, 'UNK') AS party_bucket,
+                        COALESCE(
+                            t0.self_reported_race, t1.self_reported_race
+                        ) AS self_reported_race,
+                        COALESCE(t0.is_protected, FALSE)
+                            OR COALESCE(t1.is_protected, FALSE) AS is_protected
+                    FROM norm_t0 t0
+                    FULL OUTER JOIN norm_t1 t1 ON t0.voter_key = t1.voter_key
+                )
+                SELECT
+                    county_fips_2022,
+                    cohort_group,
+                    status_transition,
+                    age_band_5yr,
+                    party_bucket,
+                    self_reported_race
+                FROM joined
+                WHERE NOT is_protected
+                """
+            )
+
+        # Immediately drop voter-level temp tables so voter_key/PII cannot survive past aggregation.
         con.execute("DROP TABLE norm_t0")
         con.execute("DROP TABLE norm_t1")
 
@@ -1604,7 +1828,9 @@ def export_partner_churn(
         min_cell_k=min_cell_k,
         raw_sha256=raw_hashes,
         extra_meta={
+            "effective_linkage_backend": effective_backend,
             "grain": "county_fips_2022 x status_transition",
+            "linkage_engine": linkage_engine,
             "min_unsuppressed_nonzero_cell": t1_min_pub,
             "suppressed_cell_count": t1_supp_n,
         },
@@ -1747,6 +1973,8 @@ def export_partner_churn(
         suppressed_counts=suppressed_counts,
         race_table_emitted=emit_race,
         data_license=data_license,
+        linkage_engine=linkage_engine,
+        effective_linkage_backend=effective_backend,
     )
 
 
@@ -1765,15 +1993,41 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--t1-date", type=str, required=True, help="ISO snapshot t1 date (YYYY-MM-DD).")
     p.add_argument(
         "--preset",
-        choices=sorted(PRESET_MAPPINGS.keys()),
+        choices=available_presets(),
         default="generic",
-        help="Built-in vendor/state column mapping preset.",
+        help="Built-in vendor or Voteshield/reggie state column mapping preset.",
     )
     p.add_argument(
         "--mapping-file",
         type=Path,
         default=None,
         help="Optional YAML or JSON file overriding column mappings.",
+    )
+    p.add_argument(
+        "--reggie-config",
+        type=Path,
+        default=None,
+        help="Optional local Voteshield/reggie configs/data/<state>.yaml metadata file.",
+    )
+    p.add_argument(
+        "--linkage-engine",
+        choices=sorted(ALLOWED_LINKAGE_ENGINES),
+        default="exact",
+        help=(
+            "Record linkage mode: 'exact' (default deterministic voter_id), 'splink' (optional "
+            "Splink v4 DuckDBAPI Fellegi-Sunter), or 'fellegi_sunter_duckdb' (zero-dep SQL)."
+        ),
+    )
+    p.add_argument(
+        "--splink-match-threshold",
+        type=float,
+        default=0.90,
+        help="Minimum posterior match probability for probabilistic linkage (default 0.90).",
+    )
+    p.add_argument(
+        "--splink-allow-duckdb-fallback",
+        action="store_true",
+        help="Allow pure-DuckDB Fellegi-Sunter SQL fallback if optional splink is not installed.",
     )
     p.add_argument(
         "--min-cell-k",
@@ -1808,9 +2062,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         t1_date=args.t1_date,
         preset=args.preset,
         mapping_file=args.mapping_file,
+        reggie_config_file=args.reggie_config,
         min_cell_k=args.min_cell_k,
         data_license=args.data_license,
         allow_self_reported_race=args.allow_self_reported_race,
+        linkage_engine=args.linkage_engine,
+        splink_match_threshold=args.splink_match_threshold,
+        splink_allow_duckdb_fallback=args.splink_allow_duckdb_fallback,
     )
     summary = {
         "output_dir": str(res.output_dir),
@@ -1819,6 +2077,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "suppressed_counts": res.suppressed_counts,
         "race_table_emitted": res.race_table_emitted,
         "data_license": res.data_license,
+        "linkage_engine": res.linkage_engine,
+        "effective_linkage_backend": res.effective_linkage_backend,
     }
     print(json.dumps(summary, indent=2, sort_keys=True))
     return 0

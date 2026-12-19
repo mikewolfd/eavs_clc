@@ -67,6 +67,20 @@ status_map:
   CAN: REMOVED
 ```
 
+## Voteshield/reggie State Schema Presets & Optional Splink Probabilistic Linkage
+
+- **Built-in State Presets (`state_schema_presets.py`, pure stdlib):** Includes 16 state
+  presets aligned with `Voteshield/reggie` (`reggie_fl`, `reggie_nc`, `reggie_oh`, `reggie_pa`,
+  `reggie_mi`, `reggie_wi`, `reggie_ga`, `reggie_tx`, `reggie_co`, `reggie_nv`, `reggie_az`,
+  `reggie_wa`, `reggie_ny`, `reggie_ok`, `reggie_de`, `reggie_ca`) plus `--reggie-config` to
+  load any local `reggie/configs/data/<state>.yaml` file directly without hand-mapping headers.
+- **Optional Probabilistic Linkage (`--linkage-engine splink` / `fellegi_sunter_duckdb`):**
+  Default `--linkage-engine exact` performs deterministic voter-ID matching. When voter IDs
+  rotate across snapshots, `--linkage-engine splink` runs optional `splink>=4.0` DuckDB
+  Fellegi-Sunter linkage inside the partner VPC (or `--linkage-engine fellegi_sunter_duckdb` /
+  `--splink-allow-duckdb-fallback` for zero-dependency DuckDB SQL Fellegi-Sunter matching),
+  immediately dropping all name/DOB/ZIP staging tables before `k >= 11` aggregation.
+
 ## Isolated Test Suite
 
 Run strictly inside this kit's own `uv` environment (never from root `eavs_clc` pytest):

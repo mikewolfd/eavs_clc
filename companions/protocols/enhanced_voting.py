@@ -1340,6 +1340,30 @@ def parse_ut_public_cvr_xlsx(
     return apply_arrow_schema(df.reset_index(drop=True), UT_CVR_SUMMARY_SCHEMA)
 
 
+_ESS_META_HEADER_TOKENS: tuple[str, ...] = (
+    "county",
+    "precinct",
+    "town",
+    "city",
+    "ward",
+    "district",
+    "jurisdiction",
+    "locality",
+    "registered voters",
+    "ballots cast",
+    "voter turnout",
+    "times counted",
+    "total voters",
+)
+
+
+def _is_ess_meta_header(label: str) -> bool:
+    low = label.strip().lower()
+    if not low:
+        return False
+    return any(tok in low for tok in _ESS_META_HEADER_TOKENS)
+
+
 def parse_ess_two_row_wide_csv(
     csv_path: Path,
     *,
@@ -1348,7 +1372,14 @@ def parse_ess_two_row_wide_csv(
     election_id: str,
     county_lookup: Mapping[tuple[str, str], str] | None = None,
 ) -> pd.DataFrame:
-    """Parse ES&S Electionware 2-row wide export CSV (e.g. RI `Gen26_EXPORT.CSV`)."""
+    """Parse ES&S Electionware 2-row wide export CSV (e.g. RI `Gen26_EXPORT.CSV`, Guam).
+
+    Handles both standard ES&S Electionware layout (Row 0 has leading metadata headers
+    such as ``COUNTY NUMBER, PRECINCT CODE, PRECINCT NAME, REGISTERED VOTERS, BALLOTS CAST``
+    followed by contest titles, while Row 1 is blank under metadata columns and holds
+    choice/candidate names under contests) AND the inverted layout where Row 0 is blank
+    over leading metadata columns whose headers sit in Row 1.
+    """
     st = state_abbr.strip().upper()
     enc = detect_text_encoding(csv_path)
     with csv_path.open("r", encoding=enc, newline="") as fh:
@@ -1358,41 +1389,73 @@ def parse_ess_two_row_wide_csv(
         if not row0 or not row1:
             return apply_arrow_schema(pd.DataFrame(), ENHANCED_VOTING_RESULTS_SCHEMA)
 
-        # Forward-fill contest titles across merged row-0 columns
-        contests: list[str] = []
-        last_contest = ""
-        for cell in row0:
-            cleaned = cell.strip()
-            if cleaned:
-                last_contest = cleaned
-            contests.append(last_contest)
+        ncols = max(len(row0), len(row1))
+        r0 = [row0[i].strip() if i < len(row0) else "" for i in range(ncols)]
+        r1 = [row1[i].strip() if i < len(row1) else "" for i in range(ncols)]
+        low_r0 = [c.lower() for c in r0]
+        low_r1 = [c.lower() for c in r1]
 
-        # Locate precinct / jurisdiction leading columns in row1
-        low_r1 = [c.strip().lower() for c in row1]
-        precinct_idx = next(
-            (i for i, c in enumerate(low_r1) if "precinct" in c and "code" not in c),
-            0,
-        )
-        pcode_idx = next((i for i, c in enumerate(low_r1) if "precinct" in c and "code" in c), None)
-        jur_idx = next(
-            (i for i, c in enumerate(low_r1) if any(k in c for k in ("county", "town", "city"))),
+        # Identify where contest/choice columns begin: skip leading metadata columns in
+        # either Row 0 (standard ES&S: Row 0 meta + Row 1 blank) or Row 1 (Row 0 blank).
+        data_start = ncols
+        for i in range(ncols):
+            h0, h1 = low_r0[i], low_r1[i]
+            if not h0:
+                continue
+            if _is_ess_meta_header(h0) and not h1:
+                continue
+            if h1 or not _is_ess_meta_header(h0):
+                data_start = i
+                break
+
+        # Search BOTH Row 0 and Row 1 across the leading metadata prefix for precinct/county cols.
+        meta_headers = [(i, low_r0[i] or low_r1[i]) for i in range(data_start)]
+        pcode_idx = next(
+            (i for i, h in meta_headers if "precinct" in h and "code" in h),
             None,
         )
-        # First contest column starts where row0 has a non-empty contest header
-        data_start = next((i for i, c in enumerate(row0) if c.strip()), 0)
+        precinct_idx = next(
+            (i for i, h in meta_headers if "precinct" in h and "code" not in h),
+            None,
+        )
+        if precinct_idx is None:
+            precinct_idx = pcode_idx if pcode_idx is not None else 0
 
+        # Prefer county/town/city NAME column over COUNTY NUMBER when both exist.
+        jur_idx = next(
+            (
+                i
+                for i, h in meta_headers
+                if ("county" in h and "number" not in h and "code" not in h)
+                or any(k in h for k in ("town", "city", "jurisdiction", "locality"))
+            ),
+            None,
+        )
+        if jur_idx is None:
+            jur_idx = next((i for i, h in meta_headers if "county" in h), None)
+
+        # Forward-fill contest titles starting strictly at data_start so metadata labels
+        # (e.g. 'BALLOTS CAST - TOTAL') never bleed into contest names.
+        contests: list[str] = [""] * ncols
+        last_contest = ""
+        for i in range(data_start, ncols):
+            if r0[i]:
+                last_contest = r0[i]
+            contests[i] = last_contest
+
+        summary_tokens = {"total", "totals", "statewide total", "county total", "grand total"}
         rows: list[dict[str, Any]] = []
         for data_row in reader:
             if not data_row or not any(c.strip() for c in data_row):
                 continue
             pname = data_row[precinct_idx].strip() if precinct_idx < len(data_row) else ""
-            if pname.lower() in {"total", "totals", "statewide total"}:
-                continue
             pid = (
                 data_row[pcode_idx].strip()
                 if pcode_idx is not None and pcode_idx < len(data_row)
                 else pname
             )
+            if pname.lower() in summary_tokens or pid.lower() in summary_tokens:
+                continue
             jur = (
                 data_row[jur_idx].strip()
                 if jur_idx is not None and jur_idx < len(data_row) and data_row[jur_idx].strip()
@@ -1400,9 +1463,9 @@ def parse_ess_two_row_wide_csv(
             )
             cfips = _resolve_county_fips(st, jur, county_lookup) if jur != st else None
 
-            for col_idx in range(data_start, min(len(data_row), len(row1), len(contests))):
-                cand = row1[col_idx].strip()
-                contest_name = contests[col_idx].strip()
+            for col_idx in range(data_start, min(len(data_row), ncols)):
+                cand = r1[col_idx]
+                contest_name = contests[col_idx]
                 if not cand or not contest_name:
                     continue
                 votes = _coerce_opt_int(data_row[col_idx])

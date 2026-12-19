@@ -197,6 +197,7 @@ _BUILTIN_CLARITY_FIPS: dict[tuple[str, str], str] = {
 }
 
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_XML_DTD_FORBIDDEN_RE = re.compile(rb"<!(?:DOCTYPE|ENTITY)\b", re.IGNORECASE)
 
 CLARITY_RESULTS_SCHEMA: pa.Schema = pa.schema(
     [
@@ -482,6 +483,14 @@ def parse_clarity_detail_xml_bytes(
 ) -> pd.DataFrame:
     """Parse Clarity ``detail.xml`` bytes into mode-split ``CLARITY_RESULTS_SCHEMA``."""
     st = state_abbr.strip().upper()
+    if xml_bytes.startswith((b"\xff\xfe", b"\xfe\xff")):
+        decoded_probe = xml_bytes.decode("utf-16", errors="ignore").encode("utf-8", errors="ignore")
+    else:
+        decoded_probe = xml_bytes
+    if _XML_DTD_FORBIDDEN_RE.search(decoded_probe):
+        raise ValueError(
+            "Rejected Clarity XML payload containing forbidden <!DOCTYPE/<!ENTITY declaration."
+        )
     root = ET.fromstring(xml_bytes)
 
     election_name = ""

@@ -602,20 +602,45 @@ def test_enhanced_voting_all_five_states_wa_sentinel_filter_ut_xlsx_and_odcs(
     with pytest.raises(FileNotFoundError, match="Offline mode"):
         enhanced_voting.run_enhanced_voting(empty_dir, targets=("ri_2026",), offline=True)
 
-    # Also test ES&S 2-row wide CSV parser (RI Gen26_EXPORT.CSV format)
-    ess_csv = tmp_path / "Gen26_EXPORT.CSV"
-    ess_csv.write_text(
+    # Also test BOTH ES&S 2-row wide CSV layouts (standard Electionware + inverted header)
+    ess_std_csv = tmp_path / "Gen26_EXPORT_standard.CSV"
+    ess_std_csv.write_text(
+        "COUNTY NUMBER,PRECINCT CODE,PRECINCT NAME,REGISTERED VOTERS - TOTAL,"
+        "BALLOTS CAST - TOTAL,Governor,\n"
+        ",,,,,Cand One,Cand Two\n"
+        "01,0101,Providence 01,1000,630,410,220\n"
+        "01,0102,Providence 02,800,500,300,200\n"
+        ",Totals,Totals,1800,1130,710,420\n",
+        encoding="utf-8",
+    )
+    ess_std_df = enhanced_voting.parse_ess_two_row_wide_csv(
+        ess_std_csv, state_abbr="RI", year=2026, election_id="2026G"
+    )
+    assert len(ess_std_df) == 4
+    std_lookup = {
+        (row.precinct_id, row.precinct_name, row.contest_name, row.candidate_name): int(row.votes)
+        for row in ess_std_df.itertuples(index=False)
+    }
+    assert std_lookup == {
+        ("0101", "Providence 01", "Governor", "Cand One"): 410,
+        ("0101", "Providence 01", "Governor", "Cand Two"): 220,
+        ("0102", "Providence 02", "Governor", "Cand One"): 300,
+        ("0102", "Providence 02", "Governor", "Cand Two"): 200,
+    }
+
+    ess_inv_csv = tmp_path / "Gen26_EXPORT_inverted.CSV"
+    ess_inv_csv.write_text(
         ",,Governor,,\n"
         "Precinct Code,Precinct Name,Cand One,Cand Two\n"
         "0101,Providence 01,410,220\n"
         ",Totals,410,220\n",
         encoding="utf-8",
     )
-    ess_df = enhanced_voting.parse_ess_two_row_wide_csv(
-        ess_csv, state_abbr="RI", year=2026, election_id="2026G"
+    ess_inv_df = enhanced_voting.parse_ess_two_row_wide_csv(
+        ess_inv_csv, state_abbr="RI", year=2026, election_id="2026G"
     )
-    assert len(ess_df) == 2
-    assert int(ess_df["votes"].sum()) == 630
+    assert len(ess_inv_df) == 2
+    assert int(ess_inv_df["votes"].sum()) == 630
 
 
 # ---------------------------------------------------------------------------
@@ -963,6 +988,14 @@ def test_clarity_detailxml_zip_mode_splits_residuals_dynamic_ver_and_odcs(tmp_pa
         out["summary_parquet"], clarity.CLARITY_SUMMARY_SCHEMA, "clarity_summary", clarity
     )
 
+    # Reject XML DTD / ENTITY declarations fail-closed before ET.fromstring
+    for bad_xml in (
+        b'<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe "boom">]><ElectionResult/>',
+        b'<?xml version="1.0"?><!ENTITY xxe SYSTEM "file:///etc/passwd"><ElectionResult/>',
+    ):
+        with pytest.raises(ValueError, match=r"<!DOCTYPE/<!ENTITY"):
+            clarity.parse_clarity_detail_xml_bytes(bad_xml, state_abbr="CO", year=2026)
+
     # Offline fail-closed
     with pytest.raises(FileNotFoundError, match="Offline mode"):
         clarity.run_clarity(tmp_path / "empty_clarity", targets=("co_2026",), offline=True)
@@ -1309,6 +1342,19 @@ def test_rdh_api_tier_b_auth_secret_free_receipts_csv_dbf_shred_offline_and_odcs
         transport=httpx.MockTransport(dc_skip_handler),
     )
     assert set(multi_cat["State_Abbr"].tolist()) == {"DE"}
+
+    # Unmatched counties (county_fips_2022 is None) must NOT collapse in county summary!
+    nofips_csv = tmp_path / "de_nofips.csv"
+    nofips_csv.write_text(
+        "UNIQUE_ID,COUNTY_NAME,G26USSD\nP-1,Kent,120\nP-2,Kent,80\nP-3,Sussex,350\n",
+        encoding="utf-8",
+    )
+    _p_nf, c_nf = rdh_api.summarize_rdh_tabular_archive(nofips_csv, state_abbr="DE", year=2026)
+    assert len(c_nf) == 2
+    assert c_nf["county_fips_2022"].isna().all()
+    nf_totals = dict(zip(c_nf["county_name"], c_nf["total_votes"], strict=True))
+    assert nf_totals["Kent"] == pytest.approx(200.0)
+    assert nf_totals["Sussex"] == pytest.approx(350.0)
 
     # Fail-closed offline=True works WITHOUT credentials on cached catalog, fails on missing cache
     offline_cat = rdh_api.run_rdh_api(

@@ -334,6 +334,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "State_Abbr",
             "dataset_filename",
             "county_fips_2022",
+            "county_name",
             "contest_column",
         ),
         relationships=_GEO_REL,
@@ -1088,13 +1089,22 @@ def summarize_rdh_tabular_archive(
                     "State_Abbr",
                     "dataset_filename",
                     "county_fips_2022",
+                    "county_name",
                     "contest_column",
                 ],
                 keep="last",
             )
             .sort_values(
-                ["Year", "State_Abbr", "dataset_filename", "county_fips_2022", "contest_column"],
+                [
+                    "Year",
+                    "State_Abbr",
+                    "dataset_filename",
+                    "county_fips_2022",
+                    "county_name",
+                    "contest_column",
+                ],
                 kind="mergesort",
+                na_position="last",
             )
             .reset_index(drop=True)
         )

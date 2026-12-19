@@ -2252,11 +2252,19 @@ LITERAL_NULL_STRINGS: frozenset[str] = frozenset({"nan", "NaN", "None", "<NA>", 
 STRUCTURAL_GEO_ID_COLUMNS: tuple[str, ...] = (
     "State_Abbr",
     "state_abbr",
+    "FIPSCode",
+    "county_fips",
     "county_fips_2022",
     "county_fips_2020",
+    "jurisdiction_fips",
+    "cd_geoid",
+    "cd_geoid_118",
+    "cd_geoid_119",
+    "cd_geoid_120",
     "cd118_geoid",
     "cd119_geoid",
     "cd120_geoid",
+    "block_geoid_2020",
 )
 
 

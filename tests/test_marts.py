@@ -6954,9 +6954,28 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
             },
             {
                 "Year": 2024,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53071",
+                "county_fips_2020": "53071",
+                "regist_tot": 40_000.0,
+            },
+            {
+                "Year": 2024,
                 "State_Abbr": "IL",
                 "county_fips_2022": "17031",
                 "county_fips_2020": "17031",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36061",
+                "county_fips_2020": "36061",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "DC",
+                "county_fips_2022": "11001",
+                "county_fips_2020": "11001",
             },
             {
                 "Year": 2024,
@@ -7300,9 +7319,49 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
                     "is_headline_comparable": False,
                     "data_quality_flag": "non_filer_audit_missing",
                 },
+                # WA headline comparable (53071 Walla Walla): budget share MUST divide by
+                # alfin_total_direct_exp_usd (100M -> 0.01), NOT Code 89 (5M -> 0.20)!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WA",
+                    "county_fips_2022": "53071",
+                    "source_system": "wa_sao_fit",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_full_authority",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 1_000_000.0,
+                    "election_spend_operating_usd": 900_000.0,
+                    "election_spend_capital_usd": 100_000.0,
+                    "is_headline_comparable": True,
+                    "data_quality_flag": pd.NA,
+                },
             ]
         ),
         ext / "finance" / "mi_wa_va_coa" / "mi_wa_va_county_rollup.parquet",
+    )
+    # Stage ALFIN county denominators for MI (26163) and WA (53071) to test BLOCKER-1 fix!
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "26163",
+                    "alfin_survey_kind": "census_5yr",
+                    "has_county_gov": True,
+                    "county_gov_general_expenditure_usd": 500_000_000.0,
+                    "county_gov_code_89_total_usd": 10_000_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "53071",
+                    "alfin_survey_kind": "census_5yr",
+                    "has_county_gov": True,
+                    "county_gov_general_expenditure_usd": 100_000_000.0,
+                    "county_gov_code_89_total_usd": 5_000_000.0,
+                },
+            ]
+        ),
+        ext / "finance" / "alfin_county_units.parquet",
     )
     write_parquet_atomic(
         pd.DataFrame(
@@ -7339,7 +7398,7 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
                     "award_or_paid_usd": 400_000.0,
                     "rebrand_post_oct2025_flag": True,
                 },
-                # Normal county cash disbursement (VA 51013)
+                # Normal county cash disbursement (VA 51013 in 2024 & 2026 to test Year>=2025 gate)
                 {
                     "Year": 2024,
                     "State_Abbr": "VA",
@@ -7350,6 +7409,16 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
                     "award_or_paid_usd": 125_000.0,
                     "rebrand_post_oct2025_flag": False,
                 },
+                {
+                    "Year": 2026,
+                    "State_Abbr": "VA",
+                    "jurisdiction_fips": "51013",
+                    "county_fips_2022": "51013",
+                    "jurisdiction_scope": "county_checkbook",
+                    "award_or_paid_basis": "cash_disbursement",
+                    "award_or_paid_usd": 150_000.0,
+                    "rebrand_post_oct2025_flag": True,
+                },
             ]
         ),
         ext / "finance" / "vendor_checkbooks_v2" / "vendor_checkbooks_expanded_v2.parquet",
@@ -7357,11 +7426,66 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     write_parquet_atomic(
         pd.DataFrame(
             [
-                # 2021 + 2022 -> strictly cycle 2022; 2023 + 2024 -> strictly cycle 2024!
-                {"tax_year": 2021, "county_fips_2022": "37183", "total_grant_usd": 10_000.0},
-                {"tax_year": 2022, "county_fips_2022": "37183", "total_grant_usd": 15_000.0},
-                {"tax_year": 2023, "county_fips_2022": "37183", "total_grant_usd": 20_000.0},
-                {"tax_year": 2024, "county_fips_2022": "37183", "total_grant_usd": 30_000.0},
+                # Verified local government grantees: 2021+2022 -> cycle 2022, 2023+2024 -> 2024
+                {
+                    "tax_year": 2021,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 10_000.0,
+                },
+                {
+                    "tax_year": 2022,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 15_000.0,
+                },
+                {
+                    "tax_year": 2023,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 20_000.0,
+                },
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 30_000.0,
+                },
+                # Non-government nonprofit HQ grant -> MUST BE EXCLUDED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "11001",
+                    "recipient_name": "NATIONAL NONPROFIT HQ",
+                    "recipient_irc_section": "501(C)(3)",
+                    "is_government_grantee": False,
+                    "total_grant_usd": 41_600_000.0,
+                },
+                # POGO false-positive watchdog tagged gov=True -> MUST BE EXCLUDED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "11001",
+                    "recipient_name": "The Project on Government Oversight Inc",
+                    "recipient_irc_section": "No",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 750_000.0,
+                },
+                # 5-borough NYC BoE on Manhattan 36061 -> MUST BE QUARANTINED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "36061",
+                    "recipient_name": "THE BOARD OF ELECTIONS IN THE CITY OF NEW YORK",
+                    "recipient_irc_section": "LOCAL GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 19_294_627.0,
+                },
             ]
         ),
         ext / "finance" / "irs_990_grants" / "irs_990_election_grants_2021_2025.parquet",
@@ -7439,7 +7563,8 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     # --- Verify Mart 6 ---
     res6 = build_mart_6_governance_finance_shocks(data_dir)
     m6 = pd.read_parquet(res6["parquet_path"]).set_index(["Year", "county_fips_2022"])
-    # MI strictly county_plus_muni_twp_total (5M, NOT 6M!) & coalesced into harmonized spend
+    # MI strictly county_plus_muni_twp_total (5M, NOT 6M!) & coalesced into harmonized spend;
+    # BLOCKER-1: MI county_plus_muni_twp_total MUST leave election_share_of_county_budget NULL!
     assert float(m6.loc[(2024, "26163"), "w7c_coa_election_spend_usd"]) == pytest.approx(
         5_000_000.0
     )
@@ -7447,10 +7572,15 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     assert float(m6.loc[(2024, "26163"), "election_spend_total_usd"]) == pytest.approx(5_000_000.0)
     assert bool(m6.loc[(2024, "26163"), "is_headline_comparable"]) is True
     assert float(m6.loc[(2024, "26163"), "election_spend_per_reg_voter_usd"]) == pytest.approx(10.0)
+    assert pd.isna(m6.loc[(2024, "26163"), "election_share_of_county_budget"])
+    # BLOCKER-1: WA county-gov full authority divides by alfin_total_direct_exp_usd (1M/100M=0.01),
+    # NEVER Code 89 (1M/5M=0.20)!
+    assert float(m6.loc[(2024, "53071"), "election_share_of_county_budget"]) == pytest.approx(0.01)
     # VA boe_unreported_or_bundled & WA non_filer_audit_missing remain NULL!
     assert pd.isna(m6.loc[(2024, "51013"), "w7c_coa_election_spend_usd"])
     assert pd.isna(m6.loc[(2024, "53033"), "w7c_coa_election_spend_usd"])
-    # Vendor v2: Cook 17031 separates Suburban ceiling (2.5M) vs Chicago BoEC cash (400k) + rebrand
+    # Vendor v2: Cook 17031 separates Suburban ceiling (2.5M) vs Chicago BoEC cash (400k);
+    # MINOR-2: Year==2024 MUST NOT emit w7c_liberty_vote_rebrand_flag=True (gated to Year>=2025)!
     assert pd.isna(m6.loc[(2024, "17031"), "w7c_vendor_cash_disbursed_usd"])
     assert float(m6.loc[(2024, "17031"), "w7c_vendor_contract_ceiling_usd"]) == pytest.approx(
         2_500_000.0
@@ -7458,12 +7588,14 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     assert float(m6.loc[(2024, "17031"), "w7c_chicago_boec_cash_disbursed_usd"]) == pytest.approx(
         400_000.0
     )
-    assert bool(m6.loc[(2024, "17031"), "w7c_liberty_vote_rebrand_flag"]) is True
+    assert bool(m6.loc[(2024, "17031"), "w7c_liberty_vote_rebrand_flag"]) is False
     assert float(m6.loc[(2024, "51013"), "w7c_vendor_cash_disbursed_usd"]) == pytest.approx(
         125_000.0
     )
     assert bool(m6.loc[(2024, "51013"), "w7c_liberty_vote_rebrand_flag"]) is False
-    # IRS 990 grants mapped cleanly to (Year-1, Year]: 2021+2022=25k, 2023+2024=50k (0 double-count)
+    assert bool(m6.loc[(2026, "51013"), "w7c_liberty_vote_rebrand_flag"]) is True
+    # MAJOR-1: IRS 990 grants include verified county gov (Wake 37183) and EXCLUDE nonprofits,
+    # POGO (DC 11001), and 5-borough NYC BoE (Manhattan 36061)!
     assert float(m6.loc[(2022, "37183"), "w7c_irs990_election_grants_usd"]) == pytest.approx(
         25_000.0
     )
@@ -7472,6 +7604,8 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
         50_000.0
     )
     assert int(m6.loc[(2024, "37183"), "w7c_irs990_election_grants_count"]) == 2
+    assert pd.isna(m6.loc[(2024, "11001"), "w7c_irs990_election_grants_usd"])
+    assert pd.isna(m6.loc[(2024, "36061"), "w7c_irs990_election_grants_usd"])
 
 
 def test_w7f_mart8_qa_gate_bef_cd120_fl_upgrade_and_completeness_guard(tmp_path: Path) -> None:

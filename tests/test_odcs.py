@@ -742,6 +742,38 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
         lit_errs = verify_parquet_structural_invariants(lit_pq, pk_contract)
         assert any("Literal null string(s)" in e and "State_Abbr" in e for e in lit_errs)
 
+    # 4b. Expanded STRUCTURAL_GEO_ID_COLUMNS catches literal "nan" in FIPSCode & county_fips.
+    for extra_geo_col in ("FIPSCode", "county_fips"):
+        extra_schema = pa.schema(
+            [
+                pa.field("Year", pa.int64(), nullable=False),
+                pa.field(extra_geo_col, pa.string(), nullable=True),
+            ]
+        )
+        extra_contract = build_odcs_contract(
+            extra_schema,
+            DatasetSpec(
+                dataset_id=f"extra_geo_{extra_geo_col.lower()}",
+                table_name=f"extra_geo_{extra_geo_col.lower()}",
+                tier="A",
+                origin="rule",
+                entity_grain="voter_aggregate",
+            ),
+        )
+        extra_pq = tmp_path / f"bad_{extra_geo_col}.parquet"
+        pq.write_table(
+            pa.table(
+                {
+                    "Year": pa.array([2024], type=pa.int64()),
+                    extra_geo_col: pa.array(["nan"], type=pa.string()),
+                },
+                schema=extra_schema,
+            ),
+            extra_pq,
+        )
+        extra_errs = verify_parquet_structural_invariants(extra_pq, extra_contract)
+        assert any("Literal null string(s)" in e and extra_geo_col in e for e in extra_errs)
+
     # 5. End-to-end catalog --verify-only & verify_catalog_structural_invariants fail closed!
     data_dir = tmp_path / "catalog_data"
     out_dir = tmp_path / "catalog_odcs"

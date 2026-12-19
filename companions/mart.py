@@ -885,13 +885,22 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Wave 7-C MI/WA/VA COA spend (w7c_coa_election_spend_usd) restricts MI strictly to "
             "authority_coverage_tier=county_plus_muni_twp_total and is_headline_comparable=True "
             "(never double-counting county_gov_only) and preserves VA boe_unreported_or_bundled "
-            "and WA non_filer_audit_missing as NULL.",
+            "and WA non_filer_audit_missing as NULL. election_share_of_county_budget uses county-"
+            "government total direct expenditure (alfin_total_direct_exp_usd, NEVER Code 89) and "
+            "remains NULL for MI county_plus_muni_twp_total to avoid government-tier mismatch.",
             "Wave 7-C vendor_checkbooks_expanded_v2 separates county cash disbursements "
             "(w7c_vendor_cash_disbursed_usd), contract ceilings (w7c_vendor_contract_ceiling_usd), "
             "and Chicago BoEC 1714000000 (w7c_chicago_boec_cash_disbursed_usd) while excluding "
-            "statewide CT/NJ/DE rows with NULL county_fips_2022.",
+            "statewide CT/NJ/DE rows with NULL county_fips_2022. w7c_liberty_vote_rebrand_flag "
+            "is strictly gated to Year >= 2025 so retroactive ERP vendor-master overwrites never "
+            "flag pre-rebrand historical payments.",
             "Wave 7-C IRS 990 election grants (w7c_irs990_*) map each tax_year cleanly to one "
-            "even election cycle (Year - 1, Year] with zero double-counting across cycles.",
+            "even election cycle (Year - 1, Year] and strictly include verified local/county "
+            "government election-office grantees only (excluding nongovernmental 501(c)/watchdog "
+            "HQ grants, statewide agencies on capital counties, and 5-borough NYC BoE quarantined "
+            "from Manhattan 36061; full nonprofit HQ grants remain in "
+            "irs_990_election_grants_2021_2025.parquet). Year == 2020 IRS 990 CTCL government "
+            "grants overlap with legacy ctcl_grant_amount_usd; never sum both columns together.",
         ),
         description=(
             "Mart 6: County-year harmonized COA election finance (Mohr/State Comptrollers/CA SCO/"
@@ -5386,6 +5395,9 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                         else pd.Series("budget_harmonizer", index=h.index, dtype="string")
                     ),
                     "alfin_code89_general_gov_usd": _num_series(h, "alfin_code89_general_gov_usd"),
+                    "_alfin_total_direct_exp_usd": _num_series(
+                        h, "alfin_total_direct_exp_usd"
+                    ).where(_num_series(h, "alfin_total_direct_exp_usd") > 0.0, np.nan),
                     "alfin_survey_kind": (
                         clean_opt_str(h["alfin_survey_kind"])
                         if "alfin_survey_kind" in h.columns
@@ -5461,16 +5473,19 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                     "Year": _safe_year_col(al_clean),
                     "county_fips_2022": _safe_county_col(al_clean, ("county_fips_2022",)),
                     "_alfin_c89": _num_series(al_clean, "alfin_code89_general_gov_usd"),
+                    "_alfin_direct": _num_series(al_clean, "alfin_total_direct_exp_usd"),
                     "_alfin_kind": clean_opt_str(al_clean["alfin_survey_kind"]),
                 }
             ).dropna(subset=["Year", "county_fips_2022"])
             al["_alfin_c89"] = al["_alfin_c89"].where(al["_alfin_c89"] > 0.0, np.nan)
+            al["_alfin_direct"] = al["_alfin_direct"].where(al["_alfin_direct"] > 0.0, np.nan)
             if not al.empty:
                 al = al.drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
                 if budget_df.empty:
                     budget_df = al.rename(
                         columns={
                             "_alfin_c89": "alfin_code89_general_gov_usd",
+                            "_alfin_direct": "_alfin_total_direct_exp_usd",
                             "_alfin_kind": "alfin_survey_kind",
                         }
                     )
@@ -5484,6 +5499,14 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                         budget_df["alfin_code89_general_gov_usd"] = c89_cur.fillna(
                             budget_df["_alfin_c89"]
                         )
+                    if "_alfin_total_direct_exp_usd" not in budget_df.columns:
+                        budget_df["_alfin_total_direct_exp_usd"] = budget_df["_alfin_direct"]
+                    else:
+                        dir_cur = _num_series(budget_df, "_alfin_total_direct_exp_usd")
+                        dir_cur = dir_cur.where(dir_cur > 0.0, np.nan)
+                        budget_df["_alfin_total_direct_exp_usd"] = dir_cur.fillna(
+                            budget_df["_alfin_direct"]
+                        )
                     if "alfin_survey_kind" not in budget_df.columns:
                         budget_df["alfin_survey_kind"] = budget_df["_alfin_kind"]
                     else:
@@ -5491,7 +5514,9 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                         budget_df["alfin_survey_kind"] = kind_cur.where(
                             kind_cur.notna(), budget_df["_alfin_kind"].astype("string")
                         )
-                    budget_df = budget_df.drop(columns=["_alfin_c89", "_alfin_kind"])
+                    budget_df = budget_df.drop(
+                        columns=["_alfin_c89", "_alfin_direct", "_alfin_kind"]
+                    )
     return budget_df
 
 
@@ -5663,7 +5688,11 @@ def _collect_w7c_vendor_checkbooks_v2(tracker: _SourceTracker) -> pd.DataFrame:
     w["_cash_co"] = amt.where(is_cash & (~is_chicago), np.nan)
     w["_ceil_co"] = amt.where(is_ceil & (~is_chicago), np.nan)
     w["_cash_chi"] = amt.where(is_cash & is_chicago, np.nan)
-    w["_rebrand"] = _nullable_bool_series(w, "rebrand_post_oct2025_flag").fillna(False)
+    # Strictly gate post-Oct-2025 rebrand flag to Year >= 2025 so retroactive ERP vendor-master
+    # overwrites on historical payments (e.g. Chicago BoEC 2024) never emit True on Year <= 2024.
+    w["_rebrand"] = _nullable_bool_series(w, "rebrand_post_oct2025_flag").fillna(False) & (
+        w["Year"] >= 2025
+    ).fillna(False)
 
     return w.groupby(["Year", "county_fips_2022"], as_index=False).agg(
         w7c_vendor_cash_disbursed_usd=("_cash_co", _sum_min1),
@@ -5673,21 +5702,75 @@ def _collect_w7c_vendor_checkbooks_v2(tracker: _SourceTracker) -> pd.DataFrame:
     )
 
 
+_IRS990_NONPROFIT_IRC_RE = re.compile(r"501\s*\(\s*C\s*\)\s*\(\s*[3456]\s*\)|^PC$", re.IGNORECASE)
+_IRS990_WATCHDOG_NONPROFIT_NAME_RE = re.compile(
+    r"\b(?:PROJECT ON GOVERNMENT OVERSIGHT|POGO|GOVERNMENT ACCOUNTABILITY PROJECT|"
+    r"FUND FOR CONSTITUTIONAL GOVERNMENT|FUND FOR THE CITY OF NEW YORK|"
+    r"ASSOCIATION OF THE BAR|CLERKS ASSOCIATION|INSTITUTE FOR RESPONSIVE GOVERNMENT)\b",
+    re.IGNORECASE,
+)
+_IRS990_STATEWIDE_AGENCY_NAME_RE = re.compile(
+    r"\b(?:SECRETARY OF STATE|STATE BOARD OF ELECTIONS|MARYLAND BOARD OF ELECTIONS)\b",
+    re.IGNORECASE,
+)
+_IRS990_NYC_5BOROUGH_BOE_RE = re.compile(
+    r"\b(?:BOARD OF ELECTIONS IN THE CITY OF NEW YORK|NEW YORK CITY BOARD OF ELECTIONS)\b",
+    re.IGNORECASE,
+)
+
+
 def _collect_w7c_irs990_grants(tracker: _SourceTracker) -> pd.DataFrame:
-    """Aggregate Wave 7-C IRS 990 county election grants to even cycles ``(Year-1, Year]``."""
+    """Aggregate Wave 7-C IRS 990 verified local/county government grants to ``(Year-1, Year]``.
+
+    Strictly scopes county-level Mart 6 grant sums to verified local/county government election-
+    office grantees: requires ``is_government_grantee == True``, excludes nongovernmental 501(c)
+    and watchdog false positives (e.g. POGO, GAP, Institute for Responsive Government), excludes
+    statewide agencies mapped to state-capital counties, and quarantines 5-borough NYC BoE from
+    Manhattan ``36061``.
+    """
     irs = tracker.load_first(
         "irs_990_election_grants_2021_2025", ("irs_990_election_grants_*.parquet",)
     )
     if irs is None or irs.empty or "county_fips_2022" not in irs.columns:
         return pd.DataFrame()
-    tax_yr = _safe_year_col(irs, ("tax_year", "Year"))
+    sub = irs.copy()
+    if "is_government_grantee" in sub.columns:
+        sub = sub.loc[_nullable_bool_series(sub, "is_government_grantee").fillna(False)].copy()
+    if sub.empty:
+        return pd.DataFrame()
+
+    co = _safe_county_col(sub, ("county_fips_2022",))
+    rname = (
+        sub["recipient_name"].astype("string").str.strip().fillna("")
+        if "recipient_name" in sub.columns
+        else pd.Series("", index=sub.index, dtype="string")
+    )
+    irc = (
+        sub["recipient_irc_section"].astype("string").str.strip().fillna("")
+        if "recipient_irc_section" in sub.columns
+        else pd.Series("", index=sub.index, dtype="string")
+    )
+    is_nonprofit_irc = irc.str.contains(_IRS990_NONPROFIT_IRC_RE, na=False)
+    is_watchdog = rname.str.contains(_IRS990_WATCHDOG_NONPROFIT_NAME_RE, na=False)
+    is_state_gov = (irc.str.upper() == "STATE GOVERNMENT") | rname.str.contains(
+        _IRS990_STATEWIDE_AGENCY_NAME_RE, na=False
+    )
+    is_nyc_5boro = (co == "36061").fillna(False) & rname.str.contains(
+        _IRS990_NYC_5BOROUGH_BOE_RE, na=False
+    )
+    keep = ~(is_nonprofit_irc | is_watchdog | is_state_gov | is_nyc_5boro)
+    sub = sub.loc[keep].copy()
+    if sub.empty:
+        return pd.DataFrame()
+
+    tax_yr = _safe_year_col(sub, ("tax_year", "Year"))
     # Map every tax_year to strictly one even election cycle (Year - 1, Year]: zero double-counting.
     cycle_yr = tax_yr.where((tax_yr % 2) == 0, tax_yr + 1)
     w = pd.DataFrame(
         {
             "Year": cycle_yr,
-            "county_fips_2022": _safe_county_col(irs, ("county_fips_2022",)),
-            "_amt": _num_series(irs, "total_grant_usd"),
+            "county_fips_2022": co.loc[sub.index],
+            "_amt": _num_series(sub, "total_grant_usd"),
         }
     ).dropna(subset=["Year", "county_fips_2022"])
     if w.empty:
@@ -6142,14 +6225,23 @@ def build_mart_6_governance_finance_shocks(
                 ~fill_mask, _nullable_bool_series(df, "_w7c_is_hl")
             )
             cur_share = _num_series(df, "election_share_of_county_budget")
-            alfin_den = _num_series(df, "alfin_code89_general_gov_usd")
-            computed_share = safe_rate(
+            direct_den = _num_series(df, "_alfin_total_direct_exp_usd")
+            # Compute budget share strictly using county-gov total direct expenditure
+            # (alfin_total_direct_exp_usd, NEVER Code 89) and strictly on county-gov-grain tiers
+            # (leaving MI county_plus_muni_twp_total NULL to prevent government-tier mismatch!).
+            tier_low = (
+                clean_opt_str(df["w7c_coa_authority_tier"]).str.lower()
+                if "w7c_coa_authority_tier" in df.columns
+                else pd.Series(pd.NA, index=df.index, dtype="string")
+            )
+            county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(False)
+            raw_share = safe_rate(
                 df["election_spend_total_usd"],
-                alfin_den.where(alfin_den > 0.0, np.nan),
+                direct_den.where(direct_den > 0.0, np.nan),
             )
-            df["election_share_of_county_budget"] = cur_share.where(
-                cur_share.notna() | (~fill_mask), computed_share
-            )
+            computed_share = raw_share.where((raw_share >= 0.0) & (raw_share < 1.0), np.nan)
+            share_fill = cur_share.isna() & fill_mask & county_gov_tier_ok
+            df["election_share_of_county_budget"] = cur_share.where(~share_fill, computed_share)
         df = df.drop(
             columns=[
                 "_w7c_op_usd",
@@ -6161,6 +6253,7 @@ def build_mart_6_governance_finance_shocks(
             ],
             errors="ignore",
         )
+    df = df.drop(columns=["_alfin_total_direct_exp_usd"], errors="ignore")
 
     df["election_spend_per_reg_voter_usd"] = safe_rate(
         _num_series(df, "election_spend_total_usd"), _num_series(df, "eavs_regist_tot")

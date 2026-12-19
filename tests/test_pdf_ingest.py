@@ -904,3 +904,105 @@ def test_tn_sixmonth_95_counties_modern_and_legacy_1997() -> None:
     assert_numeric_reconciliation(checks1, context="tn_1col_unit")
     putnam = [r for r in rows1 if r["county_fips_2022"] == "47141"][0]
     assert putnam["jurisdiction_name"] == "Putnam"
+
+
+def test_live_pdf_edge_case_regressions() -> None:
+    """Regression coverage for real upstream PDF quirks observed during live extraction."""
+    # 1. FL single-site PDF without 'Location 1', 'Ocotber' typo, and tight '10:00AM' time
+    fl_bak = "\n".join(
+        [
+            "                     Early Voting Locations and Times",
+            "                           2026 General Election",
+            "                                 [BAKER]",
+            "   Location Name       Location Type         Address                 Time Zone  Box",
+            "     Main Office       Supervisor of         32 N. 5th St, Macclenny, FL 32063  "
+            "Eastern  Yes",
+            "   Days of Operation   Month/DD/YYYY         Available  Start Time  End Time",
+            "Monday (optional)      Ocotber 19, 2026        Yes       10:00AM     6:00PM",
+        ]
+    )
+    fl_rows, fl_decl = parse_fl_county_ev_text(
+        fl_bak,
+        county_code="BAK",
+        year=2026,
+        election_type="general",
+        source_pdf_member="BAK - EV.pdf",
+        source_url="https://dos.fl.gov/sample.zip",
+    )
+    assert fl_decl == 1 and len(fl_rows) == 1
+    assert fl_rows[0]["first_date"] == "2026-10-19"
+    assert fl_rows[0]["total_operating_hours"] == 8.0
+
+    # 2. MD 1-space separation for wide LEA names (Baltimore City, Prince George's, Queen Anne's)
+    md_tight = "\n".join(
+        [
+            "2026 General Election Drop Box Locations",
+            "2026 GENERAL ELECTION DROP BOXES (updated 8/26/2026)",
+            "COUNTY          DROP BOX NAME                       DROP BOX ADDRESS",
+            "Baltimore City Academy for College            1300 W 36th St, Baltimore, MD 21211",
+            "Prince George's Baden Community Center        13601 Baden Rd, Brandywine, MD 20613",
+            "Queen Anne's GO MART                          741 Main St, Grasonville, MD 21638",
+        ]
+    )
+    md_rows, md_cnt = parse_md_dropbox_text(md_tight)
+    assert md_cnt == 3 and {r["county_fips_2022"] for r in md_rows} == {"24510", "24033", "24035"}
+
+    # 3. AL page-2 narrower font with blank F cell (Randolph) + upstream 'Tucsaloosa' typo
+    al_p2 = "\n".join(
+        [
+            "2024 General Election Participation by Race",
+            "                   A          AI       B            F         H"
+            "      K      O      W     U",
+            "AUTAUGA          28,401       164      46   5,114   0        225"
+            "     0     205  22,571   76",
+            "\x0cPIKE          13,262    52    34   4,211   0     59   0    68    8,800    38",
+            "RANDOLPH      11,145    24    14   1,382         42   0    42    9,616    25",
+            "Totals        52,808   240    94  10,707   0    326   0   315   40,987   139",
+        ]
+    )
+    al_rows, _, al_checks = parse_al_participation_by_race_text(
+        al_p2,
+        year=2024,
+        source_pdf_name="al_2024_p2.pdf",
+    )
+    randolph = [r for r in al_rows if r["county_fips_2022"] == "01111"][0]
+    assert randolph["race_federal_only"] == 0
+    assert randolph["race_hispanic"] == 42
+    assert randolph["race_white"] == 9616
+    assert randolph["race_not_identified"] == 25
+    assert_numeric_reconciliation(al_checks, context="al_randolph_p2")
+    assert resolve_state_county_fips("AL", "Tucsaloosa") == ("01125", "Tuscaloosa")
+
+    # 4. NJ Union UOCAVA CD-children-sum == Congressional TOTALS + SVRS 'Grand Total'
+    nj_union = "\n".join(
+        [
+            "11/14/26 1:35 PM   Early Voting        Election Day          Vote-by-Mail"
+            "               Provisional",
+            "               Machines Machines Votes Machines Machines Votes Ballots Received"
+            " Ballots Processed Eligible Eligible",
+            "               Deployed Included Cast  Deployed Included Cast  Issued  into SVRS"
+            " Tallied Processed Received Counted",
+            " Union County                                                                   *",
+            " Congressional District 7        22734     181          44155   24689    18879"
+            "   18714            1378     1375",
+            " Congressional District 8        20264     256          59630   21163    13916"
+            "   13745            1734     1732",
+            " Congressional TOTALS            42998     437        0 103785  45852    32795"
+            "   32459        0   3112     3107 *",
+            " Municipality TOTALS  45         42998     437        0 103785  45852    32794"
+            "   32044        0   3112     3107 *",
+        ]
+    )
+    u_row, u_checks = parse_nj_periodic_report_text(
+        nj_union,
+        county_name="Union",
+        year=2026,
+        report_date="2026-11-18",
+    )
+    assert u_row["vbm_ballots_tallied"] == 32459
+    assert_numeric_reconciliation(u_checks, context="nj_union_uocava")
+
+    # 5. TN 9-char Crystal Reports truncations
+    assert resolve_state_county_fips("TN", "MONTGOMER") == ("47125", "Montgomery")
+    assert resolve_state_county_fips("TN", "CUMBERLAN") == ("47035", "Cumberland")
+    assert resolve_state_county_fips("TN", "RUTHERFOR") == ("47149", "Rutherford")

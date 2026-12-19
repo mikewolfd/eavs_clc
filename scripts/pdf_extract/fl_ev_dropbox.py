@@ -81,15 +81,35 @@ def _clean_ws(val: str) -> str:
     return _WS_RE.sub(" ", val).strip()
 
 
+def _normalize_ampm(time_str: str) -> str:
+    return re.sub(r"\s*([AP]M)$", r" \1", _clean_ws(time_str).upper())
+
+
 def _parse_time_hours(start_str: str, end_str: str) -> float:
-    t0 = datetime.strptime(_clean_ws(start_str).upper(), "%I:%M %p")
-    t1 = datetime.strptime(_clean_ws(end_str).upper(), "%I:%M %p")
+    t0 = datetime.strptime(_normalize_ampm(start_str), "%I:%M %p")
+    t1 = datetime.strptime(_normalize_ampm(end_str), "%I:%M %p")
     delta = (t1 - t0).total_seconds() / 3600.0
     return max(delta, 0.0)
 
 
+_MONTH_TYPO_FIXES: dict[str, str] = {
+    "ocotber": "October",
+    "octboer": "October",
+    "octber": "October",
+    "augsut": "August",
+    "agust": "August",
+    "novmber": "November",
+    "novemeber": "November",
+    "septmeber": "September",
+}
+
+
 def _parse_date_iso(date_str: str) -> str:
-    dt = datetime.strptime(_clean_ws(date_str), "%B %d, %Y")
+    clean = _clean_ws(date_str)
+    parts = clean.split(" ", 1)
+    if parts and parts[0].lower() in _MONTH_TYPO_FIXES:
+        clean = f"{_MONTH_TYPO_FIXES[parts[0].lower()]} {parts[1]}"
+    dt = datetime.strptime(clean, "%B %d, %Y")
     return dt.strftime("%Y-%m-%d")
 
 
@@ -230,6 +250,15 @@ def parse_fl_county_ev_text(
         if m:
             loc_starts.append((idx, int(m.group(1))))
 
+    if not loc_starts:
+        # Small 1-site counties (e.g. Baker) omit the 'Location 1' banner and start directly at
+        # the 'Location Name ... Address' header row.
+        seq = 0
+        for idx, line in enumerate(lines):
+            low = line.lower()
+            if "location name" in low and "address" in low:
+                seq += 1
+                loc_starts.append((max(0, idx - 1), seq))
     if not loc_starts:
         raise ValueError(f"Zero 'Location N' blocks found in FL PDF {source_pdf_member}.")
 

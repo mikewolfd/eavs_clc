@@ -80,12 +80,12 @@ def _clean_ws(val: str) -> str:
 
 
 def _match_md_county_prefix(line: str) -> tuple[str, str] | None:
-    """Match a leading MD LEA prefix followed by >=2 spaces (or tab), returning `(prefix, rest)`."""
+    """Match a leading MD LEA prefix followed by whitespace, returning `(prefix, rest)`."""
     stripped = line.lstrip()
     for prefix in _MD_COUNTY_PREFIXES:
         if stripped.lower().startswith(prefix.lower()):
             after = stripped[len(prefix) :]
-            if not after or after.startswith("  ") or after.startswith("\t"):
+            if not after or after.startswith((" ", "\t")):
                 return prefix, after
     return None
 

@@ -198,14 +198,17 @@ def parse_al_participation_by_race_text(
     Dynamically reads the ``A AI B F H K O (W U | U W)`` letter code header so the 2020 vs.
     2024 White/Not-Identified column swap is handled without hardcoding.
     """
-    lines = text.replace("\x0c", "\n").splitlines()
+    pages = text.split("\x0c")
+    all_lines = text.replace("\x0c", "\n").splitlines()
     code_order: list[str] | None = None
-    for line in lines[:40]:
+    header_anchors: list[float] = []
+    for line in all_lines[:40]:
         m = _RACE_CODE_HEADER_RE.match(line)
         if m:
             codes = list(m.groups())
             if len(set(codes)) == 9:
                 code_order = codes
+                header_anchors = [(m.start(i) + m.end(i)) / 2.0 for i in range(1, 10)]
                 break
     if code_order is None:
         raise ValueError(
@@ -216,51 +219,121 @@ def parse_al_participation_by_race_text(
     rows: list[dict[str, Any]] = []
     reported_totals: dict[str, int] | None = None
     checks: list[NumericReconciliationCheck] = []
+    int_tok_re = re.compile(r"\b\d{1,3}(?:,\d{3})*\b|\b\d+\b")
 
-    for raw_line in lines:
-        m = _RACE_DATA_ROW_RE.match(raw_line)
-        if not m:
-            continue
-        label = m.group(1).strip()
-        nums = [parse_int_token(m.group(i)) for i in range(2, 12)]
-        if any(v is None for v in nums):
-            continue
-        int_nums = [int(v) for v in nums if v is not None]
-        total_ballots = int_nums[0]
-        race_vals = dict(zip(race_cols, int_nums[1:], strict=True))
+    for page in pages:
+        page_lines = page.splitlines()
+        # Derive per-page column x-anchors from full 10-token rows on this page (handles
+        # font/width shifts between pages, e.g., AL 2024G page 2 Randolph blank F cell).
+        col_xs: list[list[float]] = [[] for _ in range(9)]
+        for pline in page_lines:
+            m_full = _RACE_DATA_ROW_RE.match(pline)
+            if m_full:
+                for idx_col in range(9):
+                    g = idx_col + 3  # groups 3..11 are the 9 race columns
+                    col_xs[idx_col].append((m_full.start(g) + m_full.end(g)) / 2.0)
+        page_anchors = [
+            sorted(xs)[len(xs) // 2] if xs else header_anchors[idx_col]
+            for idx_col, xs in enumerate(col_xs)
+        ]
 
-        if label.upper() in {"TOTAL", "TOTALS", "STATE TOTAL", "STATEWIDE TOTAL"}:
-            reported_totals = {"total_ballots_cast": total_ballots, **race_vals}
-            continue
+        for raw_line in page_lines:
+            m = _RACE_DATA_ROW_RE.match(raw_line)
+            if m:
+                label = m.group(1).strip()
+                nums = [parse_int_token(m.group(i)) for i in range(2, 12)]
+                if any(v is None for v in nums):
+                    continue
+                int_nums = [int(v) for v in nums if v is not None]
+                total_ballots = int_nums[0]
+                race_vals = dict(zip(race_cols, int_nums[1:], strict=True))
+            else:
+                # Handle rows where an empty 0-count race cell (e.g. Randolph 2024G F col) is blank
+                m_lbl = re.match(r"^\s*([A-Za-z][A-Za-z_ .'-]+?)\s+([\d,].*)$", raw_line)
+                if not m_lbl:
+                    continue
+                label = m_lbl.group(1).strip()
+                if (
+                    label.upper()
+                    not in {
+                        "TOTAL",
+                        "TOTALS",
+                        "STATE TOTAL",
+                        "STATEWIDE TOTAL",
+                    }
+                    and resolve_state_county_fips("AL", label) is None
+                ):
+                    continue
+                tail_start = m_lbl.start(2)
+                toks: list[tuple[float, int]] = []
+                for tm in int_tok_re.finditer(raw_line[tail_start:]):
+                    val = parse_int_token(tm.group(0))
+                    if val is not None:
+                        toks.append((tail_start + (tm.start() + tm.end()) / 2.0, val))
+                if not (2 <= len(toks) < 10):
+                    continue
+                total_ballots = toks[0][1]
+                race_toks = toks[1:]
+                # Align race_toks monotonically to page_anchors, filling omitted cells with 0
+                n_t, n_c = len(race_toks), 9
+                inf = 1e12
+                dp = [[inf] * (n_c + 1) for _ in range(n_t + 1)]
+                par = [[-1] * (n_c + 1) for _ in range(n_t + 1)]
+                for j in range(n_c + 1):
+                    dp[0][j] = 0.0
+                for i in range(1, n_t + 1):
+                    tx = race_toks[i - 1][0]
+                    for j in range(i, n_c + 1):
+                        if dp[i][j - 1] < dp[i][j]:
+                            dp[i][j] = dp[i][j - 1]
+                            par[i][j] = 0
+                        cand = dp[i - 1][j - 1] + abs(tx - page_anchors[j - 1])
+                        if cand < dp[i][j]:
+                            dp[i][j] = cand
+                            par[i][j] = 1
+                assigned = [0] * 9
+                i, j = n_t, n_c
+                while i > 0 and j > 0:
+                    if par[i][j] == 1:
+                        assigned[j - 1] = race_toks[i - 1][1]
+                        i -= 1
+                        j -= 1
+                    else:
+                        j -= 1
+                race_vals = dict(zip(race_cols, assigned, strict=True))
 
-        resolved = resolve_state_county_fips("AL", label)
-        if resolved is None:
-            raise ValueError(f"Unmapped AL county name {label!r} in {source_pdf_name}.")
-        fips, canonical = resolved
-        row = _blank_al_row(
-            year=year,
-            election_type=election_type,
-            report_type="participation_by_race",
-            election_date=election_date or f"{year}-11-01",
-            geo_level="county",
-            county_fips=fips,
-            jurisdiction_name=canonical,
-            source_pdf_name=source_pdf_name,
-            source_url=source_url,
-        )
-        row["total_ballots_cast"] = total_ballots
-        row.update(race_vals)
-        rows.append(row)
+            if label.upper() in {"TOTAL", "TOTALS", "STATE TOTAL", "STATEWIDE TOTAL"}:
+                reported_totals = {"total_ballots_cast": total_ballots, **race_vals}
+                continue
 
-        # Row-level horizontal sum check: sum of all 9 race codes == Total Ballots Cast
-        checks.append(
-            NumericReconciliationCheck(
-                name=f"al_{year}_race_row_sum_{fips}",
-                computed=sum(race_vals.values()),
-                reported=total_ballots,
-                tolerance=0,
+            resolved = resolve_state_county_fips("AL", label)
+            if resolved is None:
+                raise ValueError(f"Unmapped AL county name {label!r} in {source_pdf_name}.")
+            fips, canonical = resolved
+            row = _blank_al_row(
+                year=year,
+                election_type=election_type,
+                report_type="participation_by_race",
+                election_date=election_date or f"{year}-11-01",
+                geo_level="county",
+                county_fips=fips,
+                jurisdiction_name=canonical,
+                source_pdf_name=source_pdf_name,
+                source_url=source_url,
             )
-        )
+            row["total_ballots_cast"] = total_ballots
+            row.update(race_vals)
+            rows.append(row)
+
+            # Row-level horizontal sum check: sum of all 9 race codes == Total Ballots Cast
+            checks.append(
+                NumericReconciliationCheck(
+                    name=f"al_{year}_race_row_sum_{fips}",
+                    computed=sum(race_vals.values()),
+                    reported=total_ballots,
+                    tolerance=0,
+                )
+            )
 
     if reported_totals is None:
         raise ValueError(f"Missing statewide TOTALS row in AL race PDF {source_pdf_name}.")

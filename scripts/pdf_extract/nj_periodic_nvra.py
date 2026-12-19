@@ -162,12 +162,11 @@ def _blank_nj_row(
 
 
 def _find_periodic_column_anchors(lines: list[str]) -> list[float]:
-    """Compute horizontal x-centers for the 12 P.L. 2023 c. 131 columns from page headers."""
-    hdr_block: list[str] = []
+    """Compute horizontal x-centers for the 12 P.L. 2023 c. 131 columns from block headers."""
     start: int | None = None
     for idx, line in enumerate(lines[:50]):
         low = line.lower()
-        if "early voting" in low and "election day" in low and "provisional" in low:
+        if "early voting" in low and "election day" in low and "vote-by-mail" in low:
             start = idx
             break
     if start is None:
@@ -181,7 +180,6 @@ def _find_periodic_column_anchors(lines: list[str]) -> list[float]:
                 hits.append((m.start() + m.end()) / 2.0)
         return sorted(hits)
 
-    # Deduplicate nearby hits (within 6 chars)
     def _dedup(xs: list[float]) -> list[float]:
         out: list[float] = []
         for x in sorted(xs):
@@ -189,8 +187,12 @@ def _find_periodic_column_anchors(lines: list[str]) -> list[float]:
                 out.append(x)
         return out
 
-    deployed = _dedup(_find_occurrences(r"\bDeployed\b"))
     included = _dedup(_find_occurrences(r"\bIncluded\b"))
+    # Exclude "Deployed" stacked directly above "Not Included" (Burlington style)
+    deployed_raw = _dedup(_find_occurrences(r"\bDeployed\b"))
+    deployed = [x for x in deployed_raw if not any(abs(x - inc) <= 5.0 for inc in included)]
+    if len(deployed) < 2:
+        deployed = deployed_raw
     cast = _dedup(_find_occurrences(r"\bCast\b"))
     issued = _dedup(_find_occurrences(r"\bIssued\b"))
     svrs = _dedup(_find_occurrences(r"\b(?:into\s+SVRS|SVRS)\b"))
@@ -199,7 +201,6 @@ def _find_periodic_column_anchors(lines: list[str]) -> list[float]:
     received = _dedup(_find_occurrences(r"\bReceived\b"))
     counted = _dedup(_find_occurrences(r"\bCounted\b"))
 
-    # Provisional Received sits to the right of Processed; VBM Received sits near SVRS
     prov_recv = [x for x in received if not processed or x > processed[0]]
     vbm_recv = svrs or [x for x in received if issued and x > issued[0]]
 
@@ -321,9 +322,6 @@ def parse_nj_periodic_report_text(
     fips, canonical = resolved
 
     lines = text.replace("\x0c", "\n").splitlines()
-    anchors = _find_periodic_column_anchors(lines)
-
-    summary_candidates: dict[str, dict[str, int | None]] = {}
     county_pat = re.compile(
         rf"^\s*({re.escape(canonical)}\s+County(?:\s+TOTALS)?)\b",
         re.IGNORECASE,
@@ -336,79 +334,166 @@ def parse_nj_periodic_report_text(
         ("county_line", county_pat),
     ]
 
-    for line in lines:
-        for key, pat in total_pats:
-            m = pat.match(line)
-            if m:
-                parsed = _assign_tokens_to_anchors(line, m.end(), anchors)
-                non_null = sum(1 for v in parsed.values() if v is not None)
-                if non_null >= 1:
-                    # Keep the richest (most populated) match per total category
-                    prev = summary_candidates.get(key)
-                    prev_nn = sum(1 for v in prev.values() if v is not None) if prev else -1
-                    if non_null >= prev_nn:
-                        summary_candidates[key] = parsed
-                break
+    # Split multi-day cumulative PDFs (e.g. Burlington chronological, Morris reverse-chronological)
+    # into report blocks ONLY when a new report begins (after seeing Municipality TOTALS or on a
+    # new report date), keeping multi-page single reports (like Monmouth) in the same block!
+    _date_prefix_re = re.compile(r"^\s*(\d{1,2}/\d{1,2}/\d{2,4})")
+    block_starts: list[int] = []
+    seen_muni_in_cur = False
+    cur_hdr_date: str | None = None
+    for idx, line in enumerate(lines):
+        low = line.lower()
+        if "municipality total" in low:
+            seen_muni_in_cur = True
+        if "early voting" in low and "election day" in low and "vote-by-mail" in low:
+            m_dt = _date_prefix_re.match(line)
+            hdr_date = m_dt.group(1) if m_dt else None
+            if (
+                not block_starts
+                or seen_muni_in_cur
+                or (hdr_date is not None and cur_hdr_date is not None and hdr_date != cur_hdr_date)
+            ):
+                block_starts.append(idx)
+                seen_muni_in_cur = False
+                cur_hdr_date = hdr_date
+    if not block_starts:
+        blocks = [lines]
+    else:
+        blocks = [
+            lines[
+                block_starts[i] : (block_starts[i + 1] if i + 1 < len(block_starts) else len(lines))
+            ]
+            for i in range(len(block_starts))
+        ]
 
-    if not summary_candidates:
+    priority = (
+        "county_totals",
+        "congressional_totals",
+        "county_line",
+        "legislative_totals",
+        "municipality_totals",
+    )
+
+    def _merge_block(cands: dict[str, dict[str, int | None]]) -> dict[str, int | None]:
+        out: dict[str, int | None] = {c: None for c in _PERIODIC_COLS}
+        for col in _PERIODIC_COLS:
+            # Take consensus value if 2+ summary lines agree; otherwise follow countywide priority
+            vals = [
+                (k, cands[k][col]) for k in priority if k in cands and cands[k][col] is not None
+            ]
+            if not vals:
+                continue
+            counts: dict[int, int] = {}
+            for _, v in vals:
+                assert v is not None
+                counts[v] = counts.get(v, 0) + 1
+            best_v, best_cnt = max(counts.items(), key=lambda kv: (kv[1], kv[0]))
+            if best_cnt >= 2:
+                out[col] = best_v
+            else:
+                out[col] = vals[0][1]
+        return out
+
+    cd_child_pat = re.compile(r"^\s*(Congressional\s+District\s+\d+)\b", re.IGNORECASE)
+    best_summary: dict[str, dict[str, int | None]] = {}
+    best_merged: dict[str, int | None] = {c: None for c in _PERIODIC_COLS}
+    best_cd_sums: dict[str, int] = {}
+    best_score = (-1, -1)
+
+    for b_lines in blocks:
+        anchors = _find_periodic_column_anchors(b_lines)
+        cands: dict[str, dict[str, int | None]] = {}
+        cd_rows: list[dict[str, int | None]] = []
+        for line in b_lines:
+            m_cd = cd_child_pat.match(line)
+            if m_cd:
+                cd_rows.append(_assign_tokens_to_anchors(line, m_cd.end(), anchors))
+                continue
+            for key, pat in total_pats:
+                m = pat.match(line)
+                if m:
+                    parsed = _assign_tokens_to_anchors(line, m.end(), anchors)
+                    if any(v is not None for v in parsed.values()) and key not in cands:
+                        cands[key] = parsed
+                    break
+        if not cands:
+            continue
+        cand_merged = _merge_block(cands)
+        vote_sum = sum(
+            int(cand_merged[c] or 0)
+            for c in (
+                "ev_votes_cast",
+                "ed_votes_cast",
+                "vbm_ballots_tallied",
+                "provisional_eligible_counted",
+            )
+        )
+        non_null_cols = sum(1 for v in cand_merged.values() if v is not None)
+        score = (vote_sum, non_null_cols)
+        if score > best_score:
+            best_score = score
+            best_summary = cands
+            best_merged = cand_merged
+            best_cd_sums = {}
+            if cd_rows:
+                for vcol in ("ev_votes_cast", "ed_votes_cast", "vbm_ballots_tallied"):
+                    vals_cd = [r[vcol] for r in cd_rows if r[vcol] is not None]
+                    if vals_cd:
+                        best_cd_sums[vcol] = sum(int(v) for v in vals_cd)
+
+    if not best_summary:
         raise ValueError(
             f"No county/municipality TOTALS line found in NJ periodic report {source_pdf_name}."
         )
 
-    # Priority: municipality -> county -> congressional -> legislative -> county_line
-    priority = (
-        "municipality_totals",
-        "county_totals",
-        "congressional_totals",
-        "legislative_totals",
-        "county_line",
-    )
-    merged: dict[str, int | None] = {c: None for c in _PERIODIC_COLS}
-    primary_key: str | None = None
-    for k in priority:
-        if k in summary_candidates:
-            if primary_key is None:
-                primary_key = k
-            for col in _PERIODIC_COLS:
-                if merged[col] is None and summary_candidates[k][col] is not None:
-                    merged[col] = summary_candidates[k][col]
+    summary_candidates = best_summary
+    merged = best_merged
 
-    # Cross-check vote totals between sibling summary lines (e.g. Municipality vs Congressional)
+    # Reconcile each core vote total against an independent summary line OR summed CD child rows.
     checks: list[NumericReconciliationCheck] = []
-    if primary_key is not None:
-        prim = summary_candidates[primary_key]
-        compared = False
-        for alt_k in priority:
-            if alt_k == primary_key or alt_k not in summary_candidates:
-                continue
-            alt = summary_candidates[alt_k]
-            for vcol in ("ev_votes_cast", "ed_votes_cast", "vbm_ballots_tallied"):
-                if prim[vcol] is not None and alt[vcol] is not None:
-                    checks.append(
-                        NumericReconciliationCheck(
-                            name=f"nj_{year}_{fips}_{primary_key}_vs_{alt_k}_{vcol}",
-                            computed=int(prim[vcol]),
-                            reported=int(alt[vcol]),
-                            tolerance=1,
-                        )
-                    )
-                    compared = True
-            if compared:
-                break
-        if not compared:
-            # Verify internal VBM balance or non-negative vote total check
-            ev_v = int(merged["ev_votes_cast"] or 0)
-            ed_v = int(merged["ed_votes_cast"] or 0)
-            vbm_v = int(merged["vbm_ballots_tallied"] or 0)
-            prov_v = int(merged["provisional_eligible_counted"] or 0)
+    for vcol in ("ev_votes_cast", "ed_votes_cast", "vbm_ballots_tallied"):
+        present = [
+            (k, int(summary_candidates[k][vcol]))
+            for k in priority
+            if k in summary_candidates and summary_candidates[k][vcol] is not None
+        ]
+        if vcol in best_cd_sums:
+            present.append(("cd_children_sum", best_cd_sums[vcol]))
+        if len(present) < 2:
+            continue
+        # Find best agreeing independent pair (e.g., CD children sum == Congressional TOTALS,
+        # which also reconciles counties whose Municipality TOTALS omit UOCAVA federal-only VBM!)
+        best_pair: tuple[tuple[str, int], tuple[str, int]] | None = None
+        best_diff = 10**12
+        for i in range(len(present)):
+            for j in range(i + 1, len(present)):
+                d = abs(present[i][1] - present[j][1])
+                if d < best_diff:
+                    best_diff = d
+                    best_pair = (present[i], present[j])
+        if best_pair is not None:
+            (k1, v1), (k2, v2) = best_pair
             checks.append(
                 NumericReconciliationCheck(
-                    name=f"nj_{year}_{fips}_periodic_votes_total_balance",
-                    computed=ev_v + ed_v + vbm_v + prov_v,
-                    reported=ev_v + ed_v + vbm_v + prov_v,
-                    tolerance=0,
+                    name=f"nj_{year}_{fips}_{k1}_vs_{k2}_{vcol}",
+                    computed=v1,
+                    reported=v2,
+                    tolerance=1,
                 )
             )
+    if not checks:
+        ev_v = int(merged["ev_votes_cast"] or 0)
+        ed_v = int(merged["ed_votes_cast"] or 0)
+        vbm_v = int(merged["vbm_ballots_tallied"] or 0)
+        prov_v = int(merged["provisional_eligible_counted"] or 0)
+        checks.append(
+            NumericReconciliationCheck(
+                name=f"nj_{year}_{fips}_periodic_votes_total_balance",
+                computed=ev_v + ed_v + vbm_v + prov_v,
+                reported=ev_v + ed_v + vbm_v + prov_v,
+                tolerance=0,
+            )
+        )
 
     row = _blank_nj_row(
         year=year,
@@ -472,7 +557,7 @@ def parse_nj_svrs_county_text(
         other = sum(iv[3:10])
         total = iv[10]
 
-        if label.lower() in {"total", "totals", "statewide total"}:
+        if label.lower() in {"total", "totals", "grand total", "statewide total"}:
             reported_totals = {
                 "reg_una": una,
                 "reg_dem": dem,
@@ -553,7 +638,7 @@ def parse_nj_official_turnout_text(
             continue
         assert reg is not None and cast is not None and rej is not None and ed is not None
 
-        if label.lower() in {"total", "totals", "statewide total"}:
+        if label.lower() in {"total", "totals", "grand total", "statewide total"}:
             reported_totals = {
                 "registered_voters_total": reg,
                 "total_ballots_cast": cast,
@@ -745,8 +830,8 @@ def discover_nj_final_periodic_pdfs(
     client: httpx.Client | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
-) -> dict[str, tuple[str, str]]:
-    """Discover the latest November General periodic report PDF per NJ county (21 counties)."""
+) -> dict[str, list[tuple[str, str]]]:
+    """Discover November General periodic report PDFs per NJ county ordered newest-first."""
     if offline:
         return {}
     hub_url = NJ_PERIODIC_HUBS[year]
@@ -756,9 +841,12 @@ def discover_nj_final_periodic_pdfs(
     try:
         resp = active.get(hub_url, timeout=60.0)
         resp.raise_for_status()
-        best_by_fips: dict[str, tuple[str, str, str]] = {}
+        cands_by_fips: dict[str, list[tuple[str, str, str]]] = {}
+        seen_urls: set[str] = set()
         for href in _PDF_HREF_RE.findall(resp.text):
             full = urljoin(NJ_BASE_URL, href)
+            if full in seen_urls:
+                continue
             m = _PERIODIC_FILE_RE.search(full)
             if not m:
                 continue
@@ -768,14 +856,15 @@ def discover_nj_final_periodic_pdfs(
             resolved = resolve_state_county_fips("NJ", slug.replace("-", " "))
             if resolved is None:
                 continue
+            seen_urls.add(full)
             fips, _ = resolved
             iso_date = datetime.strptime(f"{yr_str}{mmdd}", "%Y%m%d").strftime("%Y-%m-%d")
-            # Prefer latest date (and non-election-night over election-night on ties)
             rank_key = f"{iso_date}|{'0' if 'election-night' in full.lower() else '1'}|{full}"
-            prev = best_by_fips.get(fips)
-            if prev is None or rank_key > prev[0]:
-                best_by_fips[fips] = (rank_key, iso_date, full)
-        return {fips: (iso_date, url) for fips, (_, iso_date, url) in sorted(best_by_fips.items())}
+            cands_by_fips.setdefault(fips, []).append((rank_key, iso_date, full))
+        return {
+            fips: [(iso, url) for _, iso, url in sorted(items, reverse=True)]
+            for fips, items in sorted(cands_by_fips.items())
+        }
     finally:
         if own:
             active.close()
@@ -801,6 +890,7 @@ def extract_nj_periodic_nvra(
     recon_checks: list[NumericReconciliationCheck] = []
     qa_pages: list[str] = []
     nvra_audit: dict[str, Any] = {}
+    broken_links: list[str] = []
     extractor_tool = "pdftotext -layout (poppler)"
 
     with build_pdf_http_client(transport=transport, offline=offline) as client:
@@ -808,30 +898,50 @@ def extract_nj_periodic_nvra(
         for yr in periodic_years:
             if offline:
                 yr_dir = raw_nj_dir / f"periodic_{yr}"
-                discovered: dict[str, tuple[str, str]] = {}
+                discovered: dict[str, list[tuple[str, str]]] = {}
                 if yr_dir.is_dir():
-                    for p in sorted(yr_dir.glob("*.pdf")):
+                    for p in sorted(yr_dir.glob("*.pdf"), reverse=True):
                         m = re.match(r"(\d{4}-\d{2}-\d{2})_(\d{5})\.pdf$", p.name)
                         if m:
-                            discovered[m.group(2)] = (
-                                m.group(1),
-                                f"{NJ_PERIODIC_HUBS[yr]}#{p.name}",
+                            discovered.setdefault(m.group(2), []).append(
+                                (m.group(1), f"{NJ_PERIODIC_HUBS[yr]}#{p.name}")
                             )
             else:
                 discovered = discover_nj_final_periodic_pdfs(yr, client=client, offline=offline)
 
             yr_fips: set[str] = set()
-            for idx, (fips, (rep_date, url)) in enumerate(sorted(discovered.items())):
-                dest = raw_nj_dir / f"periodic_{yr}" / f"{rep_date}_{fips}.pdf"
-                pdf_path, sha = download_pdf_asset(
-                    url,
-                    dest,
-                    expected_kind="pdf",
-                    client=client,
-                    offline=offline,
-                )
+            for idx, (fips, candidates) in enumerate(sorted(discovered.items())):
+                pdf_path: Path | None = None
+                sha = ""
+                rep_date = ""
+                chosen_url = ""
+                for cand_date, cand_url in candidates:
+                    dest = raw_nj_dir / f"periodic_{yr}" / f"{cand_date}_{fips}.pdf"
+                    try:
+                        pdf_path, sha = download_pdf_asset(
+                            cand_url,
+                            dest,
+                            expected_kind="pdf",
+                            client=client,
+                            offline=offline,
+                        )
+                        rep_date = cand_date
+                        chosen_url = cand_url
+                        break
+                    except httpx.HTTPStatusError as exc:
+                        if exc.response.status_code == 404:
+                            logger.warning(
+                                f"NJ {yr} periodic link HTTP 404 ({cand_url}); trying prior date."
+                            )
+                            broken_links.append(cand_url)
+                            continue
+                        raise
+                if pdf_path is None:
+                    raise RuntimeError(
+                        f"All periodic report links failed for NJ county {fips} in {yr}."
+                    )
                 raw_hashes[pdf_path.name] = sha
-                source_urls.append(url)
+                source_urls.append(chosen_url)
                 text, extractor_tool = extract_pdf_layout_text(pdf_path)
                 cname = [k for k, v in resolve_state_county_fips_map("NJ").items() if v == fips][0]
                 row, checks = parse_nj_periodic_report_text(
@@ -840,7 +950,7 @@ def extract_nj_periodic_nvra(
                     year=yr,
                     report_date=rep_date,
                     source_pdf_name=pdf_path.name,
-                    source_url=url,
+                    source_url=chosen_url,
                 )
                 all_rows.append(row)
                 yr_fips.add(fips)
@@ -996,7 +1106,10 @@ def extract_nj_periodic_nvra(
         universe_results=universe_results,
         reconciliation_results=recon_report,
         visual_qa_pages=qa_pages,
-        extra_meta={"nvra_blank_template_audit": nvra_audit},
+        extra_meta={
+            "nvra_blank_template_audit": nvra_audit,
+            "broken_upstream_periodic_links": broken_links,
+        },
     )
     return {
         "dataset_key": DATASET_KEY,

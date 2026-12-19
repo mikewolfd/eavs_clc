@@ -546,9 +546,17 @@ _EXTRA_ALIASES: dict[str, dict[str, str]] = {
         "ST CLAIR": "01115",
         "SAINT CLAIR": "01115",
         "DE KALB": "01049",
+        "TUCSALOOSA": "01125",  # Documented upstream typo in AL 2026G Ballots Cast PDF
     },
     "TN": {
         "PUTNUM": "47141",  # Documented upstream typo in 1997 TN PDF
+        "CUMBERLAN": "47035",  # Documented 9-char Crystal Reports truncations in TN PDFs
+        "LAUDERDAL": "47097",
+        "MONTGOMER": "47125",
+        "RUTHERFOR": "47149",
+        "SEQUATCHI": "47153",
+        "WASHINGTO": "47179",
+        "WILLIAMSO": "47187",
         "DE KALB": "47041",
         "MC MINN": "47107",
         "MC NAIRY": "47109",

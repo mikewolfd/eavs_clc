@@ -30,6 +30,7 @@ import os
 from pathlib import Path
 import re
 import tempfile
+import time
 from typing import Any
 from urllib import parse
 
@@ -501,42 +502,66 @@ def _stream_download_gzip_file(
     *,
     client: httpx.Client,
     timeout: float = 120.0,
+    max_retries: int = 3,
 ) -> tuple[Path, str]:
-    """Stream-download a NOAA `.csv.gz` file atomically, verifying GZIP magic and SHA-256."""
+    """Stream-download a NOAA `.csv.gz` file atomically with retry on transient disconnects."""
     target = Path(dest)
     target.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path: Path | None = None
-    hasher = sha256()
-    try:
-        with client.stream("GET", url, timeout=timeout) as resp:
-            resp.raise_for_status()
-            with tempfile.NamedTemporaryFile(
-                dir=target.parent,
-                prefix=f".{target.name}.",
-                suffix=".tmp",
-                delete=False,
-            ) as tmp_file:
-                tmp_path = Path(tmp_file.name)
-                first_bytes = b""
-                for chunk in resp.iter_bytes():
-                    if len(first_bytes) < 2:
-                        first_bytes += chunk[: 2 - len(first_bytes)]
-                    tmp_file.write(chunk)
-                    hasher.update(chunk)
-        assert tmp_path is not None
-        if not first_bytes.startswith(_GZIP_MAGIC):
-            raise ValueError(
-                f"Expected GZIP magic \\x1f\\x8b from {url}, got {first_bytes!r} "
-                "(possible HTML error/WAF page)."
-            )
-        apply_default_file_mode(tmp_path)
-        os.replace(tmp_path, target)
-        tmp_path = None
-        return target, hasher.hexdigest()
-    except BaseException:
-        if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-        raise
+    last_exc: Exception | None = None
+
+    for attempt in range(1, max(1, int(max_retries)) + 1):
+        tmp_path: Path | None = None
+        hasher = sha256()
+        try:
+            with client.stream(
+                "GET",
+                url,
+                headers={"Connection": "close"},
+                timeout=timeout,
+            ) as resp:
+                resp.raise_for_status()
+                with tempfile.NamedTemporaryFile(
+                    dir=target.parent,
+                    prefix=f".{target.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = Path(tmp_file.name)
+                    first_bytes = b""
+                    for chunk in resp.iter_bytes():
+                        if len(first_bytes) < 2:
+                            first_bytes += chunk[: 2 - len(first_bytes)]
+                        tmp_file.write(chunk)
+                        hasher.update(chunk)
+            assert tmp_path is not None
+            if not first_bytes.startswith(_GZIP_MAGIC):
+                raise ValueError(
+                    f"Expected GZIP magic \\x1f\\x8b from {url}, got {first_bytes!r} "
+                    "(possible HTML error/WAF page)."
+                )
+            apply_default_file_mode(tmp_path)
+            os.replace(tmp_path, target)
+            tmp_path = None
+            return target, hasher.hexdigest()
+        except httpx.TransportError as exc:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            last_exc = exc
+            if attempt < max_retries:
+                logger.warning(
+                    f"Transient transport error fetching {url} "
+                    f"(attempt {attempt}/{max_retries}): {exc}; retrying..."
+                )
+                time.sleep(0.5 * attempt)
+                continue
+            raise
+        except BaseException:
+            if tmp_path is not None:
+                tmp_path.unlink(missing_ok=True)
+            raise
+
+    assert last_exc is not None
+    raise last_exc
 
 
 def aggregate_noaa_storm_gzip_stream(

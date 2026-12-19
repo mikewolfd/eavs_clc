@@ -213,6 +213,8 @@ def parse_us_address_parts(raw_address: object) -> tuple[str | None, str | None,
         return (None, None, None)
 
     parts = [p.strip() for p in addr.split(",") if p.strip()]
+    if not parts:
+        return (None, None, None)
     if len(parts) == 1:
         zip_match = _ZIP_RE.search(parts[0])
         zip5 = zip_match.group(1) if zip_match else None
@@ -317,11 +319,11 @@ def _ingest_publici_csv_streams(
 
             county_name = _collapse_ws(raw.get("county_name"))
             juris = _collapse_ws(raw.get("jurisdiction")) or county_name
-            if not juris:
-                continue
-
             street, city, zip5 = parse_us_address_parts(raw.get("address"))
             fac_name = _collapse_ws(raw.get("name"))
+            if not fac_name and not street:
+                continue
+
             rows.append(
                 {
                     "Year": year,
@@ -375,9 +377,11 @@ def build_publici_jurisdiction_panel(sites_df: pd.DataFrame) -> pd.DataFrame:
         yr = rec.get("Year")
         st = clean_opt_str_scalar(rec.get("State_Abbr"))
         jname_raw = clean_opt_str_scalar(rec.get("jurisdiction_name"))
-        if yr is None or pd.isna(yr) or not st or not jname_raw:
+        if yr is None or pd.isna(yr) or not st:
             continue
-        jname_key = _WS_RE.sub(" ", jname_raw).upper()
+        jname_key = (
+            _WS_RE.sub(" ", jname_raw).upper() if jname_raw else "(UNSPECIFIED_JURISDICTION)"
+        )
         key = (int(yr), st.upper(), jname_key)
         bucket = grouped.get(key)
         if bucket is None:

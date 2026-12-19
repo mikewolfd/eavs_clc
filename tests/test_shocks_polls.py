@@ -472,6 +472,7 @@ def test_noaa_storm_events_zone_resolution_shredding_offline_and_odcs(tmp_path: 
     )
     gz_bytes = gzip.compress((csv_header + csv_body + "\n").encode("utf-8"))
     requested_urls: list[str] = []
+    gz_attempts = {"count": 0}
 
     def handler(request: httpx.Request) -> httpx.Response:
         url = str(request.url)
@@ -481,6 +482,9 @@ def test_noaa_storm_events_zone_resolution_shredding_offline_and_odcs(tmp_path: 
         if url.endswith("/csvfiles/"):
             return httpx.Response(200, text=index_html)
         if url.endswith("StormEvents_details-ftp_v1.0_d2024_c20261119.csv.gz"):
+            gz_attempts["count"] += 1
+            if gz_attempts["count"] == 1:
+                raise httpx.RemoteProtocolError("Simulated keep-alive disconnect")
             return httpx.Response(200, content=gz_bytes)
         raise AssertionError(f"Unexpected URL requested: {url}")
 
@@ -496,7 +500,8 @@ def test_noaa_storm_events_zone_resolution_shredding_offline_and_odcs(tmp_path: 
         transport=httpx.MockTransport(handler),
     )
 
-    # Confirm latest cYYYYMMDD selected and transient .csv.gz immediately shredded!
+    # Confirm retry succeeded after transient RemoteProtocolError, latest selected & shredded!
+    assert gz_attempts["count"] == 2
     assert any(u.endswith("c20261119.csv.gz") for u in requested_urls)
     assert not any(u.endswith("c20260110.csv.gz") for u in requested_urls)
     raw_c_dir = tmp_path / "raw" / "companions_local" / "shocks_polls" / "noaa_storms"
@@ -579,6 +584,7 @@ def test_publici_path_filter_and_address_parser() -> None:
         "07102",
     )
     assert parse_us_address_parts("500 OAK RD") == ("500 OAK RD", None, None)
+    assert parse_us_address_parts(", ,") == (None, None, None)
 
 
 def test_publici_zip_ingestion_excludes_input_and_deduplicates_panel(tmp_path: Path) -> None:
@@ -604,6 +610,11 @@ def test_publici_zip_ingestion_excludes_input_and_deduplicates_panel(tmp_path: P
         "2016-11-08,WI,DANE,MADISON,municipality,W1,Ward 1,22,election_day,"
         'PUBLIC LIBRARY,"201 W MIFFLIN ST, MADISON, WI 53703",,SOS,2016-11-01,\n'
     )
+    # Real-world MN/NJ pattern: blank jurisdiction & county_name must still be retained!
+    mn_csv = header + (
+        "2020-11-03,MN,,,precinct,P1,Minnehaha,30,election_day,"
+        'MINNEHAHA REC,"400 LAKE ST, MINNEAPOLIS, MN 55406",,SOS,2020-10-15,\n'
+    )
     # Poison files inside data/*/input/ — must NEVER be read or fail header checks!
     input_tsv = "totally\tbroken\traw\ttsv\twithout\tschema\n1\t2\t3\n"
     input_csv = "election_date,state,jurisdiction,name,address\n2020-11-03,ZZ,POISON,BAD,BAD\n"
@@ -616,6 +627,9 @@ def test_publici_zip_ingestion_excludes_input_and_deduplicates_panel(tmp_path: P
         zf.writestr(
             "us-polling-places-update-2020/data/wisconsin/output/Wisconsin_2016-11-08.csv", wi_csv
         )
+        zf.writestr(
+            "us-polling-places-update-2020/data/minnesota/output/Minnesota_2020-11-03.csv", mn_csv
+        )
         zf.writestr("us-polling-places-update-2020/data/alabama/input/raw.tsv", input_tsv)
         zf.writestr("us-polling-places-update-2020/data/alabama/input/poison.csv", input_csv)
     zip_bytes = buf.getvalue()
@@ -627,8 +641,12 @@ def test_publici_zip_ingestion_excludes_input_and_deduplicates_panel(tmp_path: P
         transport=transport,
     )
 
-    assert len(sites_df) == 4
+    assert len(sites_df) == 5
     assert "ZZ" not in set(sites_df["State_Abbr"].tolist())
+    assert "MN" in set(sites_df["State_Abbr"].tolist())
+    mn_panel = panel_df[panel_df["State_Abbr"] == "MN"].iloc[0]
+    assert mn_panel["jurisdiction_name"] == "(UNSPECIFIED_JURISDICTION)"
+    assert int(mn_panel["distinct_site_count"]) == 1
     assert paths["sites_parquet"].name == PUBLICI_SITES_PARQUET_NAME
     assert paths["panel_parquet"].name == PUBLICI_PANEL_PARQUET_NAME
 

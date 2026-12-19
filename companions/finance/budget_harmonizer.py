@@ -51,6 +51,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import date
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -103,7 +104,12 @@ VALID_SOURCE_SYSTEMS: frozenset[str] = frozenset(
     }
 )
 VALID_COA_SCOPE_GRADES: frozenset[str] = frozenset(
-    {"election_only", "clerk_elections_bundled", "general_admin_proxy"}
+    {
+        "election_only",
+        "clerk_elections_bundled",
+        "county_clerk_partial_authority",
+        "general_admin_proxy",
+    }
 )
 VALID_SPEND_BASES: frozenset[str] = frozenset({"actual_expenditure", "adopted_budget"})
 VALID_COST_CLASSES: frozenset[str] = frozenset(
@@ -151,11 +157,18 @@ _CHECKBOOK_BASIS_MAP: dict[str, str] = {
 }
 
 NYC_MULTI_COUNTY_FIPS: str = "3651000"
+NYC_CONSOLIDATED_COUNTY_FIPS: str = "36061"
 NYC_BOROUGH_COUNTY_FIPS: tuple[str, ...] = ("36005", "36047", "36061", "36081", "36085")
 NYC_MULTI_COUNTY_NOTE: str = (
     "Multi-county 5-borough city (FIPS 36005, 36047, 36061, 36081, 36085); "
     "county_fips_2022 and single-county per-registered-voter benchmark intentionally null."
 )
+PORTAL_EAVS_FIPSCODE_OVERRIDES: dict[str, str] = {
+    # Suburban Cook County Clerk administers elections outside the City of Chicago
+    # (Chicago Board of Election Commissioners reports separately as EAVS 1714000000).
+    "cook_socrata_qh8j_6k63": "1703100000",
+}
+MUNICIPAL_PARTIAL_AUTHORITY_STATES: frozenset[str] = frozenset({"MI"})
 
 CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
     {"09110", "09120", "09130", "09140", "09150", "09160", "09170", "09180", "09190"}
@@ -164,28 +177,30 @@ NEW_ENGLAND_MUNI_STATES: frozenset[str] = frozenset({"CT", "MA", "ME", "NH", "RI
 INDEPENDENT_CITY_COUNTY_EQUIV_STATES: frozenset[str] = frozenset({"VA", "MO", "MD", "NV", "DC"})
 
 _FIVE_DIGIT_FIPS_RE = re.compile(r"^\d{5}$")
-_EPB_RE = re.compile(r"\b(?:POLL\s*BOOK|POLLBOOK|POLLPAD|EPB)\b", re.IGNORECASE)
+_ISO_DATE_ONLY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
+_EPB_RE = re.compile(r"\b(?:POLL\s*BOOKS?|POLLBOOKS?|POLLPAD|EPBS?)\b", re.IGNORECASE)
 _BALLOT_TRACK_RE = re.compile(
-    r"\b(?:BALLOT\s*TRACK|BALLOTTRAX|INTELLIGENT\s*MAIL)\b", re.IGNORECASE
+    r"\b(?:BALLOT\s*TRACK\w*|BALLOTTRAX|INTELLIGENT\s*MAIL)\b", re.IGNORECASE
 )
 _VOTER_REG_RE = re.compile(
-    r"\b(?:VOTER\s*REG|VRDB|TOTALVOTE|REGISTRATION\s+SYSTEM)\b", re.IGNORECASE
+    r"\b(?:VOTER\s*REG\w*|VRDB|TOTALVOTE|REGISTRATION\s+SYSTEMS?)\b", re.IGNORECASE
 )
 _MAIL_PRINT_SORT_RE = re.compile(
-    r"\b(?:BALLOT\s*SORT|AGILIS|VOTE[\s-]+BY[\s-]+MAIL|BALLOT\s+FULFILLMENT|"
-    r"BALLOT\s+KITS|SCANNABLE\s+(?:ELECTION\s+)?BALLOTS|POLL\s+SITE\s+BALLOTS|"
-    r"PRINTING:\s*SCANNABLE|DROP\s*BOX|DROPBOX|SENTINEL\s+SECURE\s+SMART|MAILING|ENVELOPE)\b",
+    r"\b(?:BALLOT\s*SORT\w*|AGILIS|VOTE[\s-]+BY[\s-]+MAIL|BALLOT\s+FULFILLMENT|"
+    r"BALLOT\s+KITS?|SCANNABLE\s+(?:ELECTION\s+)?BALLOTS?|POLL\s+SITE\s+BALLOTS?|"
+    r"PRINT(?:ING|S)?|DROP\s*BOX(?:ES)?|DROPBOX(?:ES)?|SENTINEL\s+SECURE\s+SMART|"
+    r"MAILING\w*|ENVELOPES?)\b",
     re.IGNORECASE,
 )
 _MAINT_LIC_RE = re.compile(
-    r"\b(?:MAINT|SUPPORT|LICENS|SOFTWARE|REPAIR|RENTAL|SYSTEMS\s+CONSULTING|"
-    r"PROFESSIONAL\s+SERVICES)\b",
+    r"\b(?:MAINT(?:ENANCE|AIN)?\w*|SUPPORT\w*|SOFTWARE|LICENS\w*|REPAIRS?|RENTALS?|"
+    r"SYSTEMS?\s+CONSULTING|PROFESSIONAL\s+SERVICES|PROFESS\s*&\s*SPECIALIZED)\b",
     re.IGNORECASE,
 )
 _VOTING_SYS_RE = re.compile(
-    r"\b(?:TABULAT|VOTING\s+MACHINE|VOTING\s+SYSTEM|ELECTION\s+EQUIPMENT|"
-    r"EQUIPMENT\s+PURCHASE|SPARE\s+PARTS|SCANNER|BALLOT\s+MARKING|"
-    r"MINOR\s+DATA\s+PROCESSING\s+EQUIP|OFFICE\s+EQUIPMENT)\b",
+    r"\b(?:TABULAT\w*|VOTING\s+MACHINES?|VOTING\s+SYSTEMS?|ELECTION\s+EQUIP\w*|"
+    r"EQUIP(?:MENT|MNT)?\s+PURCHASE|SPARE\s+PARTS?|SCANNERS?|BALLOT\s+MARKING\w*|"
+    r"MINOR\s+DATA\s+PROCESSING\s+EQUIP(?:MENT|MNT)?|OFFICE\s+EQUIP(?:MENT|MNT)?)\b",
     re.IGNORECASE,
 )
 
@@ -221,6 +236,9 @@ COUNTY_ELECTION_BUDGETS_HARMONIZED_SCHEMA: tuple[tuple[str, pa.DataType], ...] =
     ("cycle4_total_spend_per_active_voter", pa.float64()),
     ("sum_check_verified", pa.bool_()),
     ("is_headline_comparable", pa.bool_()),
+    ("is_preferred_source", pa.bool_()),
+    ("eavs_denominator_anomaly_flag", pa.bool_()),
+    ("data_quality_flag", pa.string()),
 )
 
 COUNTY_ELECTION_BUDGETS_HARMONIZED_ALLOWLIST: tuple[str, ...] = tuple(
@@ -253,6 +271,8 @@ ELECTION_VENDOR_CONTRACTS_PRICING_SCHEMA: tuple[tuple[str, pa.DataType], ...] = 
     ("vendor_usd_per_registered_voter", pa.float64()),
     ("is_multi_county_jurisdiction", pa.bool_()),
     ("multi_county_note", pa.string()),
+    ("contract_term_years", pa.float64()),
+    ("annualized_vendor_usd_per_registered_voter", pa.float64()),
 )
 
 ELECTION_VENDOR_CONTRACTS_PRICING_ALLOWLIST: tuple[str, ...] = tuple(
@@ -297,20 +317,41 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "election_spend_capital_usd": "election-spend-capital-usd",
         },
         caveats=(
+            "All dollar values are nominal (unadjusted for CPI inflation) and aligned to each "
+            "state publisher's fiscal year end (e.g., June 30 in CA, Sept 30 in FL, Dec 31 in "
+            "NY and WI).",
             "Never compare single-year county spending without 4-year cycle smoothing "
             "(Mohr et al. 2019; 2024); capital equipment buys create 5x-10x single-year spikes.",
-            "Never pool clerk_elections_bundled or general_admin_proxy rows with election_only "
-            "counties in headline rankings; filter strictly on is_headline_comparable == True.",
+            "Filter strictly on is_headline_comparable == True for national rankings; "
+            "is_preferred_source selects exactly one canonical election_only source per "
+            "(county_fips_2022, Year) using priority ny_osc_st3 > ca_sco > wi_dor_cmreb > "
+            "mohr_mit_opcap[split_op_cap] > mohr_mit_opcap[unsplit] > mohr_general, guaranteeing "
+            "zero duplicate (county_fips_2022, Year) keys among headline-comparable rows.",
+            "Never pool clerk_elections_bundled (NJ unsplit county clerks, propagated across "
+            "mohr_mit_opcap and mohr_general), county_clerk_partial_authority (MI county-clerk-"
+            "only totals excluding 1,520 municipal clerks), or general_admin_proxy (WI DOR, "
+            "CT OPM) into election_only rankings.",
             "Census ALFIN pools elections inside Function Code 89 (General Government NEC) and "
-            "serves strictly as a county fiscal-capacity denominator "
-            "(alfin_code89_general_gov_usd, alfin_total_direct_exp_usd, "
-            "election_share_of_county_budget) with zero imputed national county election dollars.",
+            "serves strictly as a county fiscal-capacity denominator with zero imputed national "
+            "county election dollars. Unsampled county governments in annual_sample years, $0.00 "
+            "Code 89 non-reports, and impossible election_share_of_county_budget >= 1.0 ratios "
+            "are nulled.",
             "eavs_fed_general_ballots_4yr sums 2 biennial federal-general EAVS F1a cycles in "
-            "[Year-3, Year] and explicitly omits odd-year local and primary ballots that still "
-            "drive county outlays.",
-            "NY OSC ST-3 operating and capital rows are pivoted into one county-year row without "
+            "[Year-3, Year] and omits odd-year local and primary ballots. County-years flagged "
+            "by eavs_denominator_anomaly_flag (EAVS regist_tot_jump_flag or active voters below "
+            "turnout, e.g., Hamilton NY 2012 and McPherson NE 2012) are excluded from "
+            "is_headline_comparable.",
+            "Mohr rows coded to New York County (36061) represent 5-borough NYC Board of "
+            "Elections totals and are tagged data_quality_flag='nyc_five_borough_consolidated' "
+            "with single-county per-voter ratios nulled; cross-source >10x transcription "
+            "outliers (e.g., Somerset NJ 2012 in mohr_mit_opcap) are quarantined via "
+            "data_quality_flag='cross_source_gt10x_outlier' and excluded from 4-year cycles.",
+            "NY OSC ST-3 operating and capital rows pivot into one county-year row without "
             "double-counting total_jurisdiction_expenditure_usd or county-wide debt service; "
-            "WI DOR CMREB retains county-government rows only to avoid county+muni double-count.",
+            "WI DOR CMREB retains county-government rows only; incomplete 1-year WI 2016 "
+            "mohr_mit_opcap rows (missing 53 multi-county cities including Milwaukee) are "
+            "excluded; CT OPM UCOA covers 144-160 of 169 towns aggregated to 9 Planning Regions "
+            "with county_fips_2020 null.",
             "Upstream Mohr MIT 2017 Grant NY rows exhibit shifted operating/capital subcolumns "
             "(elections_empl_bnfts matches NY OSC A14502 capital on 156/157 rows), so "
             "mohr_mit_opcap NY rows remain cost_class='unsplit' and ny_osc_st3 supplies "
@@ -353,16 +394,25 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "vendor_contract_usd": "vendor-contract-usd",
         },
         caveats=(
-            "Never sum contract_ceiling_award rows with annual_cash_disbursement rows; filter "
-            "strictly on usd_basis before aggregating vendor_contract_usd.",
+            "All dollar values are nominal USD aligned to each portal's fiscal year. Never sum "
+            "contract_ceiling_award rows with annual_cash_disbursement rows; filter strictly on "
+            "usd_basis before aggregating vendor_contract_usd.",
+            "Multi-year contract ceilings expose contract_term_years (when contract_start_date "
+            "and contract_end_date span >= 30 days) and annualized_vendor_usd_per_registered_voter "
+            "so multi-year awards are never compared directly against single-year vouchers.",
+            "Cook County IL (cook_socrata_qh8j_6k63) benchmarks against Suburban Cook County "
+            "Clerk EAVS FIPSCode 1703100000 only, excluding the separate City of Chicago Board "
+            "of Election Commissioners (1714000000).",
             "Positive column allowlist projection strips upstream staff/contact columns prior "
-            "to Parquet write.",
+            "to Parquet write. unit_count and unit_price_usd are reserved schema placeholders "
+            "(currently null because Socrata checkbook feeds do not itemize hardware unit counts).",
             "San Francisco LIBERTY VOTE USA INC vouchers (2025 Dominion Voting Systems rebrand) "
-            "map to vendor_canonical='DOMINION' while retaining exact vendor_raw strings.",
-            "Single-county per-registered-voter benchmark rates (vendor_usd_per_registered_voter) "
-            "are computed only for single-county checkbooks; multi-county New York City "
-            "(jurisdiction_fips='3651000', spanning 5 boroughs) keeps county_fips_2022 and "
-            "single-county per-voter rate null with explicit multi_county_note documentation.",
+            "map to vendor_canonical='DOMINION' while retaining exact vendor_raw strings; "
+            "zero-dollar ($0.00) SF accounting offset vouchers are retained verbatim.",
+            "Single-county per-registered-voter benchmark rates are computed only for single-"
+            "county checkbooks; multi-county New York City (jurisdiction_fips='3651000', 5 "
+            "boroughs) keeps county_fips_2022 and per-voter rates null with explicit "
+            "multi_county_note documentation.",
             "Akamai-blocked webapi.legistar.com is excluded and never bypassed.",
         ),
         description=(
@@ -440,12 +490,17 @@ def build_eavs_county_voter_panel(
     ):
         raise ValueError("eavs_geo_bridge_df must include eavs_row_id and county_fips_2022.")
 
-    bridge_sub = eavs_geo_bridge_df[["eavs_row_id", "county_fips_2022"]].drop_duplicates(
-        subset=["eavs_row_id"]
-    )
+    bridge_cols = ["eavs_row_id", "county_fips_2022"]
+    if "regist_tot_jump_flag" in eavs_geo_bridge_df.columns:
+        bridge_cols.append("regist_tot_jump_flag")
+    bridge_sub = eavs_geo_bridge_df[bridge_cols].drop_duplicates(subset=["eavs_row_id"])
     merged = eavs_timeseries_df[ts_cols].merge(bridge_sub, on="eavs_row_id", how="inner")
     merged["county_fips_2022"] = merged["county_fips_2022"].map(_clean_fips5)
     merged = merged[merged["county_fips_2022"].notna()].copy()
+    if "regist_tot_jump_flag" in merged.columns:
+        merged["regist_tot_jump_flag"] = merged["regist_tot_jump_flag"].fillna(False).astype(bool)
+    else:
+        merged["regist_tot_jump_flag"] = False
 
     for col in (
         "regist_actv",
@@ -471,6 +526,7 @@ def build_eavs_county_voter_panel(
         eavs_active_voters=("regist_actv", _sum_min1),
         eavs_registered_voters=("regist_tot", _sum_min1),
         eavs_turnout_tot=("turnout_tot", _sum_min1),
+        _jump_flag=("regist_tot_jump_flag", "any"),
         _turnout_mail=("turnout_mail", _sum_min1),
         _turnout_allmail=("turnout_allmail", _sum_min1),
         _mail_count=("mail_count", _sum_min1),
@@ -484,6 +540,14 @@ def build_eavs_county_voter_panel(
     grouped["eavs_turnout_tot"] = grouped["eavs_turnout_tot"].where(
         grouped["eavs_turnout_tot"] > 0.0, np.nan
     )
+    actv_below_turn = (
+        grouped["eavs_active_voters"].notna()
+        & grouped["eavs_turnout_tot"].notna()
+        & (grouped["eavs_active_voters"] < grouped["eavs_turnout_tot"])
+    )
+    grouped["eavs_denominator_anomaly_flag"] = (
+        grouped["_jump_flag"].fillna(False).astype(bool) | actv_below_turn
+    )
 
     both_turnout_mail = grouped["_turnout_mail"].notna() | grouped["_turnout_allmail"].notna()
     fallback_mail = (
@@ -491,18 +555,51 @@ def build_eavs_county_voter_panel(
     ).where(both_turnout_mail, np.nan)
     mail_num = grouped["_mail_count"].where(grouped["_mail_count"].notna(), fallback_mail)
     grouped["eavs_mail_share"] = (mail_num / grouped["eavs_turnout_tot"]).clip(0.0, 1.0)
-    return grouped.drop(columns=["_turnout_mail", "_turnout_allmail", "_mail_count"])
+    return grouped.drop(columns=["_jump_flag", "_turnout_mail", "_turnout_allmail", "_mail_count"])
+
+
+def build_eavs_jurisdiction_voter_panel(
+    eavs_timeseries_df: pd.DataFrame,
+) -> pd.DataFrame:
+    """Build exact 10-digit EAVS FIPSCode voter panel (e.g., Suburban Cook 1703100000)."""
+    if eavs_timeseries_df.empty or "FIPSCode" not in eavs_timeseries_df.columns:
+        return pd.DataFrame(
+            columns=["Year", "FIPSCode", "eavs_registered_voters", "eavs_active_voters"]
+        )
+    df = eavs_timeseries_df.copy()
+    df["Year"] = _to_int64_nullable(df["Year"])
+    df["FIPSCode"] = df["FIPSCode"].map(clean_opt_str_scalar)
+    df = df[df["Year"].notna() & df["FIPSCode"].notna()].copy()
+    if df.empty:
+        return pd.DataFrame(
+            columns=["Year", "FIPSCode", "eavs_registered_voters", "eavs_active_voters"]
+        )
+    for col in ("regist_tot", "regist_actv"):
+        if col in df.columns:
+            vals = _to_float_series(df[col])
+            df[col] = vals.where(vals > 0.0, np.nan)
+        else:
+            df[col] = np.nan
+
+    def _sum_min1(series: pd.Series) -> float:
+        return float(series.sum(min_count=1)) if series.notna().any() else float("nan")
+
+    return df.groupby(["Year", "FIPSCode"], as_index=False, sort=True).agg(
+        eavs_registered_voters=("regist_tot", _sum_min1),
+        eavs_active_voters=("regist_actv", _sum_min1),
+    )
 
 
 def attach_eavs_cycle_denominators(
     df: pd.DataFrame,
     eavs_county_df: pd.DataFrame | None,
 ) -> pd.DataFrame:
-    """Attach cycle-year EAVS active voters (A1b) and 4-year federal-general ballots (F1a)."""
+    """Attach cycle-year EAVS active voters (A1b), 4-year ballots (F1a), and anomaly flag."""
     out = df.copy()
     if eavs_county_df is None or eavs_county_df.empty or out.empty:
         out["eavs_active_voters"] = np.nan
         out["eavs_fed_general_ballots_4yr"] = np.nan
+        out["eavs_denominator_anomaly_flag"] = False
         return out
 
     ev = eavs_county_df.copy()
@@ -511,6 +608,7 @@ def attach_eavs_cycle_denominators(
     if ev.empty:
         out["eavs_active_voters"] = np.nan
         out["eavs_fed_general_ballots_4yr"] = np.nan
+        out["eavs_denominator_anomaly_flag"] = False
         return out
 
     available_years = sorted(int(y) for y in ev["Year"].dropna().unique())
@@ -518,21 +616,28 @@ def attach_eavs_cycle_denominators(
 
     actv_lookup: dict[tuple[int, str], float] = {}
     turn_lookup: dict[tuple[int, str], float] = {}
+    anom_lookup: dict[tuple[int, str], bool] = {}
     for row in ev.itertuples(index=False):
         key = (int(row.Year), str(row.county_fips_2022))
         actv = getattr(row, "eavs_active_voters", np.nan)
         turn = getattr(row, "eavs_turnout_tot", np.nan)
+        anom = bool(getattr(row, "eavs_denominator_anomaly_flag", False))
         if pd.notna(actv) and float(actv) > 0.0:
             actv_lookup[key] = float(actv)
         if pd.notna(turn) and float(turn) > 0.0:
             turn_lookup[key] = float(turn)
+        if pd.notna(actv) and pd.notna(turn) and float(actv) < float(turn):
+            anom = True
+        anom_lookup[key] = anom
 
     actv_vals: list[float] = []
     ballot4_vals: list[float] = []
+    anom_vals: list[bool] = []
     for yr_raw, fips_raw in zip(out["Year"], out["county_fips_2022"], strict=True):
         if pd.isna(yr_raw) or pd.isna(fips_raw):
             actv_vals.append(float("nan"))
             ballot4_vals.append(float("nan"))
+            anom_vals.append(False)
             continue
         yr = int(yr_raw)
         fips = str(fips_raw)
@@ -543,8 +648,10 @@ def attach_eavs_cycle_denominators(
             match_yr = max_ev_yr
         if min_ev_yr <= match_yr <= max_ev_yr:
             actv_vals.append(actv_lookup.get((match_yr, fips), float("nan")))
+            anom_vals.append(anom_lookup.get((match_yr, fips), False))
         else:
             actv_vals.append(float("nan"))
+            anom_vals.append(False)
 
         # Sum the 2 biennial federal-general EAVS F1a cycles inside [yr - 3, yr].
         even_in_window = [yy for yy in range(yr - 3, yr + 1) if yy % 2 == 0]
@@ -560,6 +667,7 @@ def attach_eavs_cycle_denominators(
 
     out["eavs_active_voters"] = np.array(actv_vals, dtype="float64")
     out["eavs_fed_general_ballots_4yr"] = np.array(ballot4_vals, dtype="float64")
+    out["eavs_denominator_anomaly_flag"] = np.array(anom_vals, dtype=bool)
     return out
 
 
@@ -594,6 +702,21 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
         if "has_county_gov" in df.columns
         else pd.Series(False, index=df.index)
     )
+    survey_kind = (
+        df["alfin_survey_kind"].map(clean_opt_str_scalar)
+        if "alfin_survey_kind" in df.columns
+        else pd.Series(None, index=df.index, dtype="object")
+    )
+    is_census_5yr = survey_kind == "census_5yr"
+
+    # Identify counties that have a real county government in Census of Governments (census_5yr)
+    # years. If such a county has has_county_gov == False in an annual_sample year, its county
+    # government was unsampled (leaving only tiny sampled special districts or municipalities),
+    # so we MUST emit NaN rather than falling back to all-local-units totals.
+    c5_has_cg_fips = set(df.loc[is_census_5yr & has_cg, "county_fips_2022"].tolist())
+    unsampled_cg = (~is_census_5yr) & (~has_cg) & df["county_fips_2022"].isin(c5_has_cg_fips)
+    allow_all_units_fallback = (~has_cg) & (~unsampled_cg)
+
     cg_c89 = (
         _to_float_series(df["county_gov_code_89_total_usd"])
         if "county_gov_code_89_total_usd" in df.columns
@@ -615,12 +738,18 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
         else pd.Series(np.nan, index=df.index)
     )
 
-    # Prefer county-government-only totals where a county government exists so sampled cities
-    # never distort county budget share; fall back to all-local-units only where has_county_gov
-    # is False (e.g., CT Planning Regions, DC, independent cities, consolidated city-counties).
-    c89 = pd.Series(np.where(has_cg, cg_c89, all_c89), index=df.index, dtype="float64")
-    tot = pd.Series(np.where(has_cg, cg_tot, all_tot), index=df.index, dtype="float64")
-    c89 = c89.where(c89 >= 0.0, np.nan)
+    c89 = pd.Series(
+        np.where(has_cg, cg_c89, np.where(allow_all_units_fallback, all_c89, np.nan)),
+        index=df.index,
+        dtype="float64",
+    )
+    tot = pd.Series(
+        np.where(has_cg, cg_tot, np.where(allow_all_units_fallback, all_tot, np.nan)),
+        index=df.index,
+        dtype="float64",
+    )
+    # Strictly positive (> 0.0) so $0.00 Code 89 non-reports become NaN.
+    c89 = c89.where(c89 > 0.0, np.nan)
     tot = tot.where(tot > 0.0, np.nan)
 
     out = pd.DataFrame(
@@ -629,11 +758,7 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
             "county_fips_2022": df["county_fips_2022"].astype(str),
             "alfin_code89_general_gov_usd": c89,
             "alfin_total_direct_exp_usd": tot,
-            "alfin_survey_kind": (
-                df["alfin_survey_kind"].map(clean_opt_str_scalar)
-                if "alfin_survey_kind" in df.columns
-                else None
-            ),
+            "alfin_survey_kind": survey_kind,
         }
     )
     return out.drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
@@ -717,6 +842,12 @@ def harmonize_mohr_general(
         else None
     )
 
+    coa_grade = np.where(
+        sub["State_Abbr"].isin(MUNICIPAL_PARTIAL_AUTHORITY_STATES),
+        "county_clerk_partial_authority",
+        "election_only",
+    )
+
     return pd.DataFrame(
         {
             "Year": sub["Year"].astype("Int64"),
@@ -726,7 +857,7 @@ def harmonize_mohr_general(
             "county_fips_2020": fips20,
             "county_name": cname,
             "source_system": "mohr_general",
-            "coa_scope_grade": "election_only",
+            "coa_scope_grade": coa_grade,
             "spend_basis": "actual_expenditure",
             "cost_class": "unsplit",
             "revenue_source": "unsplit",
@@ -781,7 +912,9 @@ def harmonize_mohr_mit_opcap(
         else:
             df[col] = np.nan
 
-    # Exclude partial New England municipal rows (MA, ME) and blank rows with no spending figures.
+    # Exclude partial New England municipal rows (MA, ME), incomplete 1-year WI municipal
+    # extracts (which silently omit 53 multi-county cities including City of Milwaukee), and
+    # blank rows with no spending figures.
     has_any_spend = (
         df["elect_tot_expnd"].notna() | df["operating_total"].notna() | df["capital_total"].notna()
     )
@@ -789,58 +922,17 @@ def harmonize_mohr_mit_opcap(
         df["Year"].notna()
         & df["State_Abbr"].notna()
         & df["county_fips_2022"].notna()
-        & ~df["State_Abbr"].isin({"MA", "ME"})
+        & ~df["State_Abbr"].isin({"MA", "ME", "WI"})
         & has_any_spend
     )
     if valid_county_fips is not None:
         keep = keep & df["county_fips_2022"].isin(valid_county_fips)
 
-    sub = df.loc[keep].copy()
-    if sub.empty:
+    non_wi = df.loc[keep].copy()
+    if non_wi.empty:
         return _empty_harmonized_stage_frame()
 
-    # WI in mohr_mit_opcap stores nested municipal+county election rows; only retain years
-    # covering all 72 WI counties (2016) aggregated to county grain, dropping partial-FIPS years.
-    wi_mask = sub["State_Abbr"] == "WI"
-    wi_part = sub.loc[wi_mask].copy()
-    non_wi = sub.loc[~wi_mask].copy()
-
     rows: list[dict[str, Any]] = []
-
-    if not wi_part.empty:
-        wi_yr_counties = wi_part.groupby("Year")["county_fips_2022"].nunique()
-        full_wi_years = set(wi_yr_counties[wi_yr_counties >= 72].index.tolist())
-        wi_full = wi_part[wi_part["Year"].isin(full_wi_years)].copy()
-        if not wi_full.empty:
-            wi_agg = wi_full.groupby(
-                ["Year", "State_Abbr", "county_fips_2022"], as_index=False, sort=True
-            ).agg(
-                county_fips_2020=("county_fips_2020", "first"),
-                elect_tot_expnd=("elect_tot_expnd", lambda s: float(s.sum(min_count=1))),
-            )
-            for r in wi_agg.itertuples(index=False):
-                if pd.isna(r.elect_tot_expnd) or float(r.elect_tot_expnd) < 0.0:
-                    continue
-                rows.append(
-                    {
-                        "Year": int(r.Year),
-                        "fiscal_year": int(r.Year),
-                        "State_Abbr": "WI",
-                        "county_fips_2022": str(r.county_fips_2022),
-                        "county_fips_2020": clean_opt_str_scalar(r.county_fips_2020),
-                        "county_name": None,
-                        "source_system": "mohr_mit_opcap",
-                        "coa_scope_grade": "election_only",
-                        "spend_basis": "actual_expenditure",
-                        "cost_class": "unsplit",
-                        "revenue_source": "unsplit",
-                        "election_spend_total_usd": float(r.elect_tot_expnd),
-                        "election_spend_operating_usd": float("nan"),
-                        "election_spend_capital_usd": float("nan"),
-                        "election_spend_debt_usd": float("nan"),
-                        "sum_check_verified": False,
-                    }
-                )
 
     if not non_wi.empty:
         # Remove exact duplicates (e.g., MI Wexford) and deterministically deduplicate rare
@@ -870,7 +962,11 @@ def harmonize_mohr_mit_opcap(
             op = float("nan")
             cap = float("nan")
             debt = float("nan")
-            coa_grade = "election_only"
+            coa_grade = (
+                "county_clerk_partial_authority"
+                if st in MUNICIPAL_PARTIAL_AUTHORITY_STATES
+                else "election_only"
+            )
             cost_class = "unsplit"
             sum_ok = False
 
@@ -879,6 +975,10 @@ def harmonize_mohr_mit_opcap(
                 coa_grade = "clerk_elections_bundled"
                 if pd.isna(tot):
                     tot = float(r.county_clerk_election_no_breakdown)
+            elif st in MUNICIPAL_PARTIAL_AUTHORITY_STATES:
+                # Municipal-administered states (MI) keep county-clerk-only totals unsplit
+                # under coa_scope_grade='county_clerk_partial_authority'.
+                pass
             elif st == "CA" and pd.notna(r.operating_total):
                 op_c = float(r.operating_total)
                 cap_c = float(r.capital_total) if pd.notna(r.capital_total) else 0.0
@@ -1279,6 +1379,153 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
     return pd.concat(parts, ignore_index=True)
 
 
+def propagate_bundled_coa_grades(df: pd.DataFrame) -> pd.DataFrame:
+    """Propagate NJ clerk_elections_bundled keys from mohr_mit_opcap into mohr_general."""
+    out = df.copy()
+    if out.empty:
+        return out
+    bundled_mask = out["coa_scope_grade"] == "clerk_elections_bundled"
+    if not bundled_mask.any():
+        return out
+    bundled_keys = set(
+        zip(
+            out.loc[bundled_mask, "Year"].astype(int),
+            out.loc[bundled_mask, "county_fips_2022"].astype(str),
+            strict=True,
+        )
+    )
+    in_bundled = pd.Series(
+        [
+            (int(y), str(f)) in bundled_keys
+            for y, f in zip(out["Year"], out["county_fips_2022"], strict=True)
+        ],
+        index=out.index,
+        dtype=bool,
+    )
+    prop_mask = (out["source_system"] == "mohr_general") & in_bundled
+    if prop_mask.any():
+        out.loc[prop_mask, "coa_scope_grade"] = "clerk_elections_bundled"
+        out.loc[prop_mask, "election_spend_operating_usd"] = np.nan
+        out.loc[prop_mask, "election_spend_capital_usd"] = np.nan
+    return out
+
+
+def flag_data_quality_outliers(df: pd.DataFrame) -> pd.DataFrame:
+    """Tag NYC 5-borough consolidated rows (36061) and >10x cross-source transcription outliers."""
+    out = df.copy()
+    if out.empty:
+        out["data_quality_flag"] = pd.Series(dtype="object")
+        return out
+
+    flags = pd.Series(None, index=out.index, dtype="object")
+
+    # 1. Mohr rows coded to 36061 (New York County) consolidate all 5 NYC boroughs.
+    nyc_mohr = out["source_system"].isin({"mohr_general", "mohr_mit_opcap"}) & (
+        out["county_fips_2022"] == NYC_CONSOLIDATED_COUNTY_FIPS
+    )
+    flags.loc[nyc_mohr] = "nyc_five_borough_consolidated"
+
+    # 2. Detect >10x cross-source disagreements between mohr_mit_opcap and mohr_general.
+    mo_rows = out[
+        (out["source_system"] == "mohr_mit_opcap")
+        & (out["coa_scope_grade"] == "election_only")
+        & (out["election_spend_total_usd"] > 0.0)
+        & flags.isna()
+    ]
+    mg_rows = out[
+        (out["source_system"] == "mohr_general")
+        & (out["coa_scope_grade"] == "election_only")
+        & (out["election_spend_total_usd"] > 0.0)
+        & flags.isna()
+    ]
+    if not mo_rows.empty and not mg_rows.empty:
+        mo_map = {
+            (int(r.Year), str(r.county_fips_2022)): (idx, float(r.election_spend_total_usd))
+            for idx, r in mo_rows.iterrows()
+        }
+        mg_map = {
+            (int(r.Year), str(r.county_fips_2022)): (idx, float(r.election_spend_total_usd))
+            for idx, r in mg_rows.iterrows()
+        }
+        common_keys = sorted(set(mo_map.keys()) & set(mg_map.keys()))
+        for yr, fips in common_keys:
+            mo_idx, mo_val = mo_map[(yr, fips)]
+            mg_idx, mg_val = mg_map[(yr, fips)]
+            ratio = max(mo_val / mg_val, mg_val / mo_val)
+            if ratio <= 10.0:
+                continue
+            # Compare both candidates against the county's median positive spend in other years.
+            other_vals = out.loc[
+                (out["county_fips_2022"] == fips)
+                & (out["Year"] != yr)
+                & (out["election_spend_total_usd"] > 0.0),
+                "election_spend_total_usd",
+            ]
+            if not other_vals.empty:
+                med = float(other_vals.median())
+                mo_dist = abs(float(np.log(mo_val / med)))
+                mg_dist = abs(float(np.log(mg_val / med)))
+                bad_idx = mo_idx if mo_dist >= mg_dist else mg_idx
+            else:
+                bad_idx = mo_idx if mo_val >= mg_val else mg_idx
+            flags.loc[bad_idx] = "cross_source_gt10x_outlier"
+
+    out["data_quality_flag"] = flags
+    return out
+
+
+def assign_preferred_source(df: pd.DataFrame) -> pd.DataFrame:
+    """Select strictly ONE canonical election_only source per (county_fips_2022, Year)."""
+    out = df.copy()
+    if out.empty:
+        out["is_preferred_source"] = pd.Series(dtype=bool)
+        return out
+
+    is_pref = pd.Series(False, index=out.index, dtype=bool)
+    dq = (
+        out["data_quality_flag"]
+        if "data_quality_flag" in out.columns
+        else pd.Series(None, index=out.index, dtype="object")
+    )
+    elig_mask = (
+        (out["coa_scope_grade"] == "election_only")
+        & dq.isna()
+        & out["election_spend_total_usd"].notna()
+        & (out["election_spend_total_usd"] > 0.0)
+    )
+    elig = out.loc[elig_mask].copy()
+    if not elig.empty:
+
+        def _prio_rank(src: str, cc: str) -> int:
+            if src == "ny_osc_st3":
+                return 1
+            if src == "ca_sco":
+                return 2
+            if src == "wi_dor_cmreb":
+                return 3
+            if src == "mohr_mit_opcap":
+                return 4 if cc == "split_op_cap" else 5
+            if src == "mohr_general":
+                return 6
+            return 7
+
+        elig["_prio"] = [
+            _prio_rank(str(s), str(c))
+            for s, c in zip(elig["source_system"], elig["cost_class"], strict=True)
+        ]
+        elig["_not_actual"] = (elig["spend_basis"] != "actual_expenditure").astype(int)
+        elig_sorted = elig.sort_values(
+            ["county_fips_2022", "Year", "_prio", "_not_actual", "source_system"]
+        )
+        chosen_idx = elig_sorted.drop_duplicates(
+            subset=["county_fips_2022", "Year"], keep="first"
+        ).index
+        is_pref.loc[chosen_idx] = True
+
+    out["is_preferred_source"] = is_pref
+    return out
+
+
 def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
     """Compute rolling 4-year cycle sums and per-voter / per-ballot metrics per series."""
     out = df.copy()
@@ -1305,6 +1552,10 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
         "spend_basis",
     ]
     out = out.sort_values([*series_cols, "Year"]).reset_index(drop=True)
+    if "data_quality_flag" not in out.columns:
+        out["data_quality_flag"] = None
+    if "eavs_denominator_anomaly_flag" not in out.columns:
+        out["eavs_denominator_anomaly_flag"] = False
 
     n = len(out)
     win_start = np.empty(n, dtype="int64")
@@ -1320,6 +1571,9 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
         cap_map: dict[int, float] = {}
 
         for row in grp.itertuples(index=False):
+            # Exclude quarantined >10x cross-source transcription outliers from 4-year cycles.
+            if getattr(row, "data_quality_flag", None) == "cross_source_gt10x_outlier":
+                continue
             yr = int(row.Year)
             tot_v = row.election_spend_total_usd
             op_v = row.election_spend_operating_usd
@@ -1333,10 +1587,15 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
             if coa_grade == "election_only" and pd.notna(cap_v) and float(cap_v) >= 0.0:
                 cap_map[yr] = float(cap_v)
 
-        for idx, yr_raw in zip(grp.index, grp["Year"], strict=True):
+        for idx, yr_raw, dq_val in zip(
+            grp.index, grp["Year"], grp["data_quality_flag"], strict=True
+        ):
             yr = int(yr_raw)
             win = range(yr - 3, yr + 1)
             win_start[idx] = yr - 3
+            if dq_val == "cross_source_gt10x_outlier":
+                yrs_obs[idx] = 0
+                continue
 
             t_vals = [tot_map[yy] for yy in win if yy in tot_map]
             yrs_obs[idx] = len(t_vals)
@@ -1363,23 +1622,34 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
         lambda s: s > 0.0, np.nan
     )
     not_proxy = out["coa_scope_grade"] != "general_admin_proxy"
+    not_quarantined = out["data_quality_flag"].isna()
 
     out["cycle4_operating_spend_per_active_voter"] = (
-        out["cycle4_operating_spend_usd"] / 4.0
-    ) / actv
+        (out["cycle4_operating_spend_usd"] / 4.0) / actv
+    ).where(not_quarantined, np.nan)
     out["cycle4_operating_spend_per_fed_general_ballot"] = (
         out["cycle4_operating_spend_usd"] / ballots4
-    )
+    ).where(not_quarantined, np.nan)
     out["cycle4_total_spend_per_active_voter"] = (
         (out["cycle4_total_spend_usd"] / 4.0) / actv
-    ).where(not_proxy, np.nan)
+    ).where(not_proxy & not_quarantined, np.nan)
 
+    is_pref = (
+        out["is_preferred_source"].fillna(False).astype(bool)
+        if "is_preferred_source" in out.columns
+        else pd.Series(True, index=out.index, dtype=bool)
+    )
+    eavs_anom = out["eavs_denominator_anomaly_flag"].fillna(False).astype(bool)
     out["is_headline_comparable"] = (
-        (out["coa_scope_grade"] == "election_only")
+        is_pref
+        & (out["coa_scope_grade"] == "election_only")
         & (out["spend_basis"] == "actual_expenditure")
         & (out["cycle4_years_observed"] == 4)
         & out["cycle4_total_spend_usd"].notna()
         & (out["cycle4_total_spend_usd"] > 0.0)
+        & out["cycle4_total_spend_per_active_voter"].notna()
+        & not_quarantined
+        & (~eavs_anom)
     )
     return out
 
@@ -1435,6 +1705,12 @@ def build_county_election_budgets_harmonized(
         mapped_names = combined["county_fips_2022"].map(county_name_map)
         combined["county_name"] = mapped_names.where(mapped_names.notna(), combined["county_name"])
 
+    # Propagate NJ clerk_elections_bundled scope grades before 4-year cycle smoothing,
+    # flag NYC 36061 & >10x cross-source transcription outliers, and select canonical sources.
+    combined = propagate_bundled_coa_grades(combined)
+    combined = flag_data_quality_outliers(combined)
+    combined = assign_preferred_source(combined)
+
     # Enforce strict COA scope invariants before denominator joins.
     if not combined.empty:
         non_elec = combined["coa_scope_grade"] != "election_only"
@@ -1453,20 +1729,26 @@ def build_county_election_budgets_harmonized(
         combined["alfin_total_direct_exp_usd"] = np.nan
         combined["alfin_survey_kind"] = None
 
-    # Compute election_share_of_county_budget ONLY for election_only rows.
-    elec_only = combined["coa_scope_grade"] == "election_only"
+    # Compute election_share_of_county_budget ONLY for clean election_only rows and guard
+    # impossible shares >= 1.0 (e.g., corrupted ALFIN county totals).
+    elec_only = (combined["coa_scope_grade"] == "election_only") & (
+        combined["data_quality_flag"].isna()
+    )
     alfin_tot = _to_float_series(combined["alfin_total_direct_exp_usd"]).where(
         lambda s: s > 0.0, np.nan
     )
-    combined["election_share_of_county_budget"] = (
-        _to_float_series(combined["election_spend_total_usd"]) / alfin_tot
-    ).where(elec_only, np.nan)
+    raw_share = (_to_float_series(combined["election_spend_total_usd"]) / alfin_tot).where(
+        elec_only, np.nan
+    )
+    combined["election_share_of_county_budget"] = raw_share.where(
+        (raw_share >= 0.0) & (raw_share < 1.0), np.nan
+    )
 
-    # Attach EAVS active voters and 4-year federal general ballots, then compute 4-year metrics.
+    # Attach EAVS active voters, 4-year federal general ballots, and anomaly flag, then compute 4yr.
     combined = attach_eavs_cycle_denominators(combined, eavs_county_df)
     combined = compute_cycle4_metrics(combined)
 
-    # Validate enums and primary key uniqueness before projection.
+    # Validate enums, PK uniqueness, and strict canonical deduplication before projection.
     pk_cols = list(DATASET_SPECS["county_election_budgets_harmonized"].primary_key)
     if not combined.empty:
         for col, valid in (
@@ -1484,6 +1766,24 @@ def build_county_election_budgets_harmonized(
         dups = int(combined.duplicated(subset=pk_cols).sum())
         if dups > 0:
             raise ValueError(f"Duplicate primary keys ({dups} rows) in harmonized budgets.")
+        pref_dups = int(
+            combined.loc[combined["is_preferred_source"]]
+            .duplicated(subset=["county_fips_2022", "Year"])
+            .sum()
+        )
+        if pref_dups > 0:
+            raise ValueError(
+                f"Duplicate (county_fips_2022, Year) keys ({pref_dups}) in is_preferred_source."
+            )
+        hl_dups = int(
+            combined.loc[combined["is_headline_comparable"]]
+            .duplicated(subset=["county_fips_2022", "Year"])
+            .sum()
+        )
+        if hl_dups > 0:
+            raise ValueError(
+                f"Duplicate (county_fips_2022, Year) keys ({hl_dups}) in is_headline_comparable."
+            )
 
     projected = project_allowlist_columns(
         combined, COUNTY_ELECTION_BUDGETS_HARMONIZED_ALLOWLIST, strict=True
@@ -1524,10 +1824,30 @@ def classify_vendor_product_category(
     return "unclassified"
 
 
+def _compute_contract_term_years(start_dt: str | None, end_dt: str | None) -> float:
+    """Compute inclusive contract term duration in years when start/end span >= 30 days."""
+    if not start_dt or not end_dt:
+        return float("nan")
+    m0 = _ISO_DATE_ONLY_RE.match(start_dt.strip())
+    m1 = _ISO_DATE_ONLY_RE.match(end_dt.strip())
+    if not m0 or not m1:
+        return float("nan")
+    try:
+        d0 = date(int(m0.group(1)), int(m0.group(2)), int(m0.group(3)))
+        d1 = date(int(m1.group(1)), int(m1.group(2)), int(m1.group(3)))
+    except ValueError:
+        return float("nan")
+    days = (d1 - d0).days
+    if days < 30:
+        return float("nan")
+    return round((days + 1) / 365.25, 4)
+
+
 def build_election_vendor_contracts_pricing(
     checkbooks_df: pd.DataFrame,
     *,
     eavs_county_df: pd.DataFrame | None = None,
+    eavs_jurisdiction_df: pd.DataFrame | None = None,
     dim_county_2022_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
     """Build normalized L3 ``election_vendor_contracts_pricing`` from vendor checkbooks."""
@@ -1539,7 +1859,8 @@ def build_election_vendor_contracts_pricing(
     if dim_county_2022_df is not None and not dim_county_2022_df.empty:
         valid_fips = set(dim_county_2022_df["county_fips_2022"].map(_clean_fips5).dropna().tolist())
 
-    # Build nearest-EAVS-year registered voter lookup for single-county checkbooks.
+    # Build nearest-EAVS-year registered voter lookup for single-county checkbooks plus
+    # exact 10-digit FIPSCode overrides (e.g., Suburban Cook Clerk 1703100000 excl. Chicago).
     reg_lookup: dict[tuple[int, str], float] = {}
     ev_years: list[int] = []
     if eavs_county_df is not None and not eavs_county_df.empty:
@@ -1554,12 +1875,39 @@ def build_election_vendor_contracts_pricing(
             if pd.notna(val) and float(val) > 0.0:
                 reg_lookup[(int(row.Year), str(row.county_fips_2022))] = float(val)
 
-    def _lookup_registered_voters(yr: int | None, fips22: str | None) -> float:
-        if yr is None or fips22 is None or not ev_years:
+    jur_reg_lookup: dict[tuple[int, str], float] = {}
+    jur_years: list[int] = []
+    if eavs_jurisdiction_df is not None and not eavs_jurisdiction_df.empty:
+        jev = eavs_jurisdiction_df.copy()
+        jev["Year"] = _to_int64_nullable(jev["Year"])
+        jev = jev[jev["Year"].notna() & jev["FIPSCode"].notna()]
+        jur_years = sorted(int(y) for y in jev["Year"].dropna().unique())
+        for row in jev.itertuples(index=False):
+            reg_tot = getattr(row, "eavs_registered_voters", np.nan)
+            reg_actv = getattr(row, "eavs_active_voters", np.nan)
+            val = reg_tot if pd.notna(reg_tot) and float(reg_tot) > 0.0 else reg_actv
+            if pd.notna(val) and float(val) > 0.0:
+                jur_reg_lookup[(int(row.Year), str(row.FIPSCode))] = float(val)
+
+    def _lookup_registered_voters(
+        yr: int | None,
+        fips22: str | None,
+        portal: str,
+    ) -> float:
+        if yr is None or fips22 is None:
             return float("nan")
-        # Nearest even EAVS cycle year (preferring prior even year on odd fiscal years, clamped
-        # within 4 years so FY2025-FY2027 SF vouchers still benchmark against EAVS 2024).
         target = yr if yr % 2 == 0 else yr - 1
+        # Apply jurisdiction-level EAVS override when available (e.g., Cook Clerk 1703100000).
+        override_fips10 = PORTAL_EAVS_FIPSCODE_OVERRIDES.get(portal)
+        if override_fips10 is not None and jur_years:
+            j_candidates = sorted(jur_years, key=lambda y: (abs(y - target), -y))
+            j_best = j_candidates[0]
+            if abs(j_best - yr) <= 4:
+                j_val = jur_reg_lookup.get((j_best, override_fips10))
+                if j_val is not None:
+                    return j_val
+        if not ev_years:
+            return float("nan")
         candidates = sorted(ev_years, key=lambda y: (abs(y - target), -y))
         best = candidates[0]
         if abs(best - yr) > 4:
@@ -1647,7 +1995,7 @@ def build_election_vendor_contracts_pricing(
             vendor_canonical=vendor_canonical,
         )
 
-        reg_voters = float("nan") if is_multi else _lookup_registered_voters(yr, fips22)
+        reg_voters = float("nan") if is_multi else _lookup_registered_voters(yr, fips22, portal)
         usd_per_voter = (
             amt / reg_voters
             if (
@@ -1659,6 +2007,19 @@ def build_election_vendor_contracts_pricing(
             )
             else float("nan")
         )
+        term_yrs = (
+            _compute_contract_term_years(start_dt, end_dt)
+            if usd_basis == "contract_ceiling_award"
+            else float("nan")
+        )
+        if is_multi or pd.isna(usd_per_voter):
+            ann_usd_per_voter = float("nan")
+        elif usd_basis == "annual_cash_disbursement":
+            ann_usd_per_voter = usd_per_voter
+        elif pd.notna(term_yrs) and term_yrs > 0.0:
+            ann_usd_per_voter = usd_per_voter / term_yrs
+        else:
+            ann_usd_per_voter = float("nan")
 
         rows.append(
             {
@@ -1687,6 +2048,8 @@ def build_election_vendor_contracts_pricing(
                 "vendor_usd_per_registered_voter": usd_per_voter,
                 "is_multi_county_jurisdiction": is_multi,
                 "multi_county_note": multi_note,
+                "contract_term_years": term_yrs,
+                "annualized_vendor_usd_per_registered_voter": ann_usd_per_voter,
             }
         )
 
@@ -1756,11 +2119,13 @@ def build_budget_harmonizer_outputs(
             input_hashes[label] = file_sha256(Path(p))
 
     eavs_county_df: pd.DataFrame | None = None
+    eavs_jurisdiction_df: pd.DataFrame | None = None
     if eavs_timeseries_path is not None and eavs_geo_bridge_path is not None:
         ts_cols = [
             "eavs_row_id",
             "Year",
             "State_Abbr",
+            "FIPSCode",
             "regist_actv",
             "regist_tot",
             "turnout_tot",
@@ -1771,8 +2136,15 @@ def build_budget_harmonizer_outputs(
         ts_schema_names = set(pq.ParquetFile(eavs_timeseries_path).schema_arrow.names)
         ts_avail = [c for c in ts_cols if c in ts_schema_names]
         ts_df = pd.read_parquet(eavs_timeseries_path, columns=ts_avail)
-        gb_df = pd.read_parquet(eavs_geo_bridge_path, columns=["eavs_row_id", "county_fips_2022"])
+        gb_schema_names = set(pq.ParquetFile(eavs_geo_bridge_path).schema_arrow.names)
+        gb_cols = [
+            c
+            for c in ("eavs_row_id", "county_fips_2022", "regist_tot_jump_flag")
+            if c in gb_schema_names
+        ]
+        gb_df = pd.read_parquet(eavs_geo_bridge_path, columns=gb_cols)
         eavs_county_df = build_eavs_county_voter_panel(ts_df, gb_df)
+        eavs_jurisdiction_df = build_eavs_jurisdiction_voter_panel(ts_df)
 
     dim_df = _read_opt(dim_county_2022_path)
     budgets_df = build_county_election_budgets_harmonized(
@@ -1791,6 +2163,7 @@ def build_budget_harmonizer_outputs(
     vendors_df = build_election_vendor_contracts_pricing(
         checkbooks_df,
         eavs_county_df=eavs_county_df,
+        eavs_jurisdiction_df=eavs_jurisdiction_df,
         dim_county_2022_df=dim_df,
     )
 

@@ -926,6 +926,656 @@ def test_end_to_end_outputs_odcs_parity_concepts_and_hygiene(tmp_path: Path) -> 
         json.loads(txt)
 
 
+def test_preferred_source_dedup_gt10x_quarantine_and_eavs_anomaly_guard() -> None:
+    """Verify BLOCKER-1: 1 canonical source per county-year, >10x quarantine, EAVS anomaly guard."""
+    # Overlapping Albany NY (36001) across ny_osc_st3, mohr_mit_opcap, and mohr_general;
+    # Somerset NJ (34035) 2012 with $119.77M outlier in mohr_mit_opcap vs $1.39M in mohr_general;
+    # Hamilton NY (36041) 2012 with active < turnout; McPherson NE (31117) 2012 with jump flag.
+    dim = pd.concat(
+        [
+            _make_dim_county_2022(),
+            pd.DataFrame(
+                [
+                    {
+                        "county_fips_2022": "34035",
+                        "state_fips": "34",
+                        "State_Abbr": "NJ",
+                        "county_name": "Somerset County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "36041",
+                        "state_fips": "36",
+                        "State_Abbr": "NY",
+                        "county_name": "Hamilton County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "31117",
+                        "state_fips": "31",
+                        "State_Abbr": "NE",
+                        "county_name": "McPherson County",
+                        "is_ct_planning_region": False,
+                    },
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    mohr_gen = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36001",
+                "county_fips_2020": "36001",
+                "jurisdiction_name": "Albany",
+                "jurisdiction_type": "County",
+                "total_expenditure": 2_500_000.0,
+            }
+            for yr in (2012, 2013, 2014, 2015)
+        ]
+        + [
+            {
+                "Year": yr,
+                "State_Abbr": "NJ",
+                "county_fips_2022": "34035",
+                "county_fips_2020": "34035",
+                "jurisdiction_name": "Somerset",
+                "jurisdiction_type": "County",
+                "total_expenditure": 1_385_149.0 if yr == 2012 else 1_500_000.0,
+            }
+            for yr in (2009, 2010, 2011, 2012, 2013, 2014, 2015)
+        ]
+        + [
+            {
+                "Year": yr,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36041",
+                "county_fips_2020": "36041",
+                "jurisdiction_name": "Hamilton",
+                "jurisdiction_type": "County",
+                "total_expenditure": 230_000.0,
+            }
+            for yr in (2009, 2010, 2011, 2012)
+        ]
+        + [
+            {
+                "Year": yr,
+                "State_Abbr": "NE",
+                "county_fips_2022": "31117",
+                "county_fips_2020": "31117",
+                "jurisdiction_name": "McPherson",
+                "jurisdiction_type": "County",
+                "total_expenditure": 12_000.0,
+            }
+            for yr in (2009, 2010, 2011, 2012)
+        ]
+    )
+    mohr_op = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36001",
+                "county_fips_2020": "36001",
+                "county": "Albany",
+                "elect_tot_expnd": 2_500_000.0,
+            }
+            for yr in (2012, 2013, 2014, 2015)
+        ]
+        + [
+            {
+                "Year": yr,
+                "State_Abbr": "NJ",
+                "county_fips_2022": "34035",
+                "county_fips_2020": "34035",
+                "county": "Somerset",
+                "elect_tot_expnd": 119_769_201.47 if yr == 2012 else 1_500_000.0,
+            }
+            for yr in (2009, 2010, 2011, 2012, 2013, 2014, 2015)
+        ]
+    )
+    ny_comp = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "State_Abbr": "NY",
+                "source_portal": "ny_osc_st3",
+                "county_fips_2022": "36001",
+                "county_fips_2020": "36001",
+                "jurisdiction_id": "010100000000",
+                "jurisdiction_name": "Albany",
+                "jurisdiction_type": "county",
+                "account_code": "A1450_OPERATING",
+                "coa_scope_grade": "election_only",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "operating",
+                "revenue_source": "county_general",
+                "reported_amount_usd": 2_400_000.0,
+                "election_spend_operating_usd": 2_400_000.0,
+                "election_spend_capital_usd": np.nan,
+                "total_jurisdiction_expenditure_usd": 650_000_000.0,
+                "debt_service_usd": 45_000_000.0,
+            }
+            for yr in (2012, 2013, 2014, 2015)
+        ]
+    )
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": f"{yr}_36001",
+                "Year": yr,
+                "State_Abbr": "NY",
+                "regist_actv": 180_000,
+                "regist_tot": 200_000,
+                "turnout_tot": 120_000,
+            }
+            for yr in (2012, 2014)
+        ]
+        + [
+            {
+                "eavs_row_id": f"{yr}_34035",
+                "Year": yr,
+                "State_Abbr": "NJ",
+                "regist_actv": 195_000,
+                "regist_tot": 210_000,
+                "turnout_tot": 130_000,
+            }
+            for yr in (2012, 2014)
+        ]
+        + [
+            # Hamilton NY 2012: corrupt active voters (940) < turnout (3186).
+            {
+                "eavs_row_id": "2012_36041",
+                "Year": 2012,
+                "State_Abbr": "NY",
+                "regist_actv": 940,
+                "regist_tot": 4958,
+                "turnout_tot": 3186,
+            },
+            # McPherson NE 2012: regist_tot_jump_flag == True.
+            {
+                "eavs_row_id": "2012_31117",
+                "Year": 2012,
+                "State_Abbr": "NE",
+                "regist_actv": 19_053,
+                "regist_tot": 21_433,
+                "turnout_tot": 295,
+            },
+        ]
+    )
+    gb_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2012_36001",
+                "county_fips_2022": "36001",
+                "regist_tot_jump_flag": False,
+            },
+            {
+                "eavs_row_id": "2014_36001",
+                "county_fips_2022": "36001",
+                "regist_tot_jump_flag": False,
+            },
+            {
+                "eavs_row_id": "2012_34035",
+                "county_fips_2022": "34035",
+                "regist_tot_jump_flag": False,
+            },
+            {
+                "eavs_row_id": "2014_34035",
+                "county_fips_2022": "34035",
+                "regist_tot_jump_flag": False,
+            },
+            {
+                "eavs_row_id": "2012_36041",
+                "county_fips_2022": "36041",
+                "regist_tot_jump_flag": False,
+            },
+            {
+                "eavs_row_id": "2012_31117",
+                "county_fips_2022": "31117",
+                "regist_tot_jump_flag": True,
+            },
+        ]
+    )
+    eavs_panel = budget_harmonizer.build_eavs_county_voter_panel(ts_df, gb_df)
+
+    df = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_general_df=mohr_gen,
+        mohr_opcap_df=mohr_op,
+        state_comptrollers_df=ny_comp,
+        eavs_county_df=eavs_panel,
+        dim_county_2022_df=dim,
+    )
+
+    # Zero duplicate (county_fips_2022, Year) keys among preferred or headline-comparable rows.
+    hl = df[df["is_headline_comparable"]]
+    assert int(hl.duplicated(subset=["county_fips_2022", "Year"]).sum()) == 0
+    assert hl["cycle4_total_spend_per_active_voter"].notna().all()
+
+    # Albany 2015 picks ny_osc_st3 strictly over mohr_mit_opcap and mohr_general.
+    alb_2015 = df[(df["county_fips_2022"] == "36001") & (df["Year"] == 2015)]
+    assert alb_2015.loc[alb_2015["is_preferred_source"], "source_system"].tolist() == ["ny_osc_st3"]
+    assert alb_2015.loc[alb_2015["is_headline_comparable"], "source_system"].tolist() == [
+        "ny_osc_st3"
+    ]
+
+    # Somerset NJ 2012: $119.77M mohr_mit_opcap row quarantined; clean mohr_general preferred.
+    som_mo_2012 = df[
+        (df["county_fips_2022"] == "34035")
+        & (df["Year"] == 2012)
+        & (df["source_system"] == "mohr_mit_opcap")
+    ].iloc[0]
+    assert som_mo_2012["data_quality_flag"] == "cross_source_gt10x_outlier"
+    assert int(som_mo_2012["cycle4_years_observed"]) == 0
+    assert pd.isna(som_mo_2012["cycle4_total_spend_per_active_voter"])
+    assert bool(som_mo_2012["is_preferred_source"]) is False
+    assert bool(som_mo_2012["is_headline_comparable"]) is False
+    # 2013-2015 mohr_mit_opcap windows also exclude the corrupt 2012 row (<4 valid yrs).
+    som_mo_2015 = df[
+        (df["county_fips_2022"] == "34035")
+        & (df["Year"] == 2015)
+        & (df["source_system"] == "mohr_mit_opcap")
+    ].iloc[0]
+    assert int(som_mo_2015["cycle4_years_observed"]) == 3
+
+    som_mg_2012 = df[
+        (df["county_fips_2022"] == "34035")
+        & (df["Year"] == 2012)
+        & (df["source_system"] == "mohr_general")
+    ].iloc[0]
+    assert pd.isna(som_mg_2012["data_quality_flag"])
+    assert bool(som_mg_2012["is_preferred_source"]) is True
+    assert bool(som_mg_2012["is_headline_comparable"]) is True
+
+    # Hamilton NY & McPherson NE 2012 flagged by eavs_denominator_anomaly_flag -> non-headline.
+    ham_2012 = df[(df["county_fips_2022"] == "36041") & (df["Year"] == 2012)].iloc[0]
+    assert bool(ham_2012["eavs_denominator_anomaly_flag"]) is True
+    assert bool(ham_2012["is_headline_comparable"]) is False
+
+    mcp_2012 = df[(df["county_fips_2022"] == "31117") & (df["Year"] == 2012)].iloc[0]
+    assert bool(mcp_2012["eavs_denominator_anomaly_flag"]) is True
+    assert bool(mcp_2012["is_headline_comparable"]) is False
+
+
+def test_alfin_unsampled_annual_sample_zero_code89_and_share_lt1_guard() -> None:
+    """Verify BLOCKER-2: unsampled county-gov annual_sample -> NaN, c89==0 -> NaN, share<1.0."""
+    alfin = pd.DataFrame(
+        [
+            # 06001 Alameda has a real county gov in census_5yr 2012, unsampled in 2013.
+            {
+                "Year": 2012,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 500_000_000.0,
+                "total_general_expenditure_usd": 6_000_000_000.0,
+                "county_gov_code_89_total_usd": 120_000_000.0,
+                "county_gov_general_expenditure_usd": 2_500_000_000.0,
+            },
+            {
+                "Year": 2013,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "annual_sample",
+                "has_county_gov": False,
+                "code_89_total_usd": 20_000.0,
+                "total_general_expenditure_usd": 50_000.0,
+                "county_gov_code_89_total_usd": np.nan,
+                "county_gov_general_expenditure_usd": np.nan,
+            },
+            # 09110 CT Planning Region genuinely has has_county_gov=False in all years.
+            {
+                "Year": 2022,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": False,
+                "code_89_total_usd": 150_000_000.0,
+                "total_general_expenditure_usd": 3_500_000_000.0,
+                "county_gov_code_89_total_usd": np.nan,
+                "county_gov_general_expenditure_usd": np.nan,
+            },
+            {
+                "Year": 2023,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "annual_sample",
+                "has_county_gov": False,
+                "code_89_total_usd": 160_000_000.0,
+                "total_general_expenditure_usd": 3_600_000_000.0,
+                "county_gov_code_89_total_usd": np.nan,
+                "county_gov_general_expenditure_usd": np.nan,
+            },
+            # 12001 Alachua 2012: $0.00 Code 89 non-report and corrupt $21k county-gov total.
+            {
+                "Year": 2012,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 0.0,
+                "total_general_expenditure_usd": 21_000.0,
+                "county_gov_code_89_total_usd": 0.0,
+                "county_gov_general_expenditure_usd": 21_000.0,
+            },
+        ]
+    )
+
+    denom = budget_harmonizer.prepare_alfin_county_denominator(alfin)
+    ala_2013 = denom[(denom["county_fips_2022"] == "06001") & (denom["Year"] == 2013)].iloc[0]
+    assert pd.isna(ala_2013["alfin_code89_general_gov_usd"])
+    assert pd.isna(ala_2013["alfin_total_direct_exp_usd"])
+
+    ct_2023 = denom[(denom["county_fips_2022"] == "09110") & (denom["Year"] == 2023)].iloc[0]
+    assert ct_2023["alfin_code89_general_gov_usd"] == pytest.approx(160_000_000.0)
+    assert ct_2023["alfin_total_direct_exp_usd"] == pytest.approx(3_600_000_000.0)
+
+    fl_2012 = denom[(denom["county_fips_2022"] == "12001") & (denom["Year"] == 2012)].iloc[0]
+    assert pd.isna(fl_2012["alfin_code89_general_gov_usd"])
+
+    # Impossible election_share_of_county_budget >= 1.0 is nulled.
+    mg = pd.DataFrame(
+        [
+            {
+                "Year": 2012,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12001",
+                "county_fips_2020": "12001",
+                "jurisdiction_name": "Alachua",
+                "jurisdiction_type": "County",
+                "total_expenditure": 100_000.0,
+            }
+        ]
+    )
+    harm = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_general_df=mg,
+        alfin_units_df=alfin,
+        dim_county_2022_df=_make_dim_county_2022(),
+    )
+    assert pd.isna(harm.iloc[0]["election_share_of_county_budget"])
+    assert int((harm["election_share_of_county_budget"] >= 1.0).sum()) == 0
+
+
+def test_nyc_36061_nj_bundled_propagation_mi_partial_and_wi_exclusion() -> None:
+    """Verify BLOCKER-3 & MAJOR-3: NYC 36061 guard, NJ propagation, MI partial, WI 2016 drop."""
+    dim = pd.concat(
+        [
+            _make_dim_county_2022(),
+            pd.DataFrame(
+                [
+                    {
+                        "county_fips_2022": "36061",
+                        "state_fips": "36",
+                        "State_Abbr": "NY",
+                        "county_name": "New York County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "34031",
+                        "state_fips": "34",
+                        "State_Abbr": "NJ",
+                        "county_name": "Passaic County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "26099",
+                        "state_fips": "26",
+                        "State_Abbr": "MI",
+                        "county_name": "Macomb County",
+                        "is_ct_planning_region": False,
+                    },
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    mohr_gen = pd.DataFrame(
+        [
+            # NYC 36061 in Mohr (5-borough consolidated spend).
+            {
+                "Year": yr,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36061",
+                "county_fips_2020": "36061",
+                "jurisdiction_name": "New York",
+                "jurisdiction_type": "County",
+                "total_expenditure": 100_000_000.0,
+            }
+            for yr in (2012, 2013, 2014, 2015)
+        ]
+        + [
+            # Passaic NJ 34031 bundled clerk years also present in mohr_general.
+            {
+                "Year": yr,
+                "State_Abbr": "NJ",
+                "county_fips_2022": "34031",
+                "county_fips_2020": "34031",
+                "jurisdiction_name": "Passaic",
+                "jurisdiction_type": "County",
+                "total_expenditure": 2_500_000.0,
+            }
+            for yr in (2010, 2011, 2012, 2013)
+        ]
+    )
+    mohr_op = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "State_Abbr": "NJ",
+                "county_fips_2022": "34031",
+                "county_fips_2020": "34031",
+                "county": "Passaic",
+                "elect_tot_expnd": 2_500_000.0,
+                "county_clerk_election_no_breakdown": 150_000.0,
+            }
+            for yr in (2010, 2011, 2012, 2013)
+        ]
+        + [
+            {
+                "Year": yr,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26099",
+                "county_fips_2020": "26099",
+                "county": "Macomb",
+                "elect_tot_expnd": 25_000.0,
+                "county_clerk_election_no_breakdown": np.nan,
+            }
+            for yr in (2012, 2013, 2014, 2015)
+        ]
+        + [
+            # WI 2016 incomplete municipal rows in mohr_mit_opcap must be dropped.
+            {
+                "Year": 2016,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55025",
+                "county_fips_2020": "55025",
+                "county": "DANE COUNTY",
+                "elect_tot_expnd": 200_000.0,
+                "county_clerk_election_no_breakdown": np.nan,
+            }
+        ]
+    )
+    eavs = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "county_fips_2022": fips,
+                "eavs_active_voters": 500_000.0,
+                "eavs_registered_voters": 550_000.0,
+                "eavs_turnout_tot": 350_000.0,
+                "eavs_denominator_anomaly_flag": False,
+            }
+            for yr in (2010, 2012, 2014)
+            for fips in ("36061", "34031", "26099")
+        ]
+    )
+
+    df = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_general_df=mohr_gen,
+        mohr_opcap_df=mohr_op,
+        eavs_county_df=eavs,
+        dim_county_2022_df=dim,
+    )
+
+    # NYC 36061 Mohr rows: tagged, single-county per-voter ratios nulled, non-headline.
+    nyc_rows = df[df["county_fips_2022"] == "36061"]
+    assert (nyc_rows["data_quality_flag"] == "nyc_five_borough_consolidated").all()
+    assert nyc_rows["cycle4_total_spend_per_active_voter"].isna().all()
+    assert not nyc_rows["is_preferred_source"].any()
+    assert not nyc_rows["is_headline_comparable"].any()
+
+    # Passaic NJ 34031: propagated to clerk_elections_bundled in mohr_general too.
+    passaic_mg = df[(df["county_fips_2022"] == "34031") & (df["source_system"] == "mohr_general")]
+    assert (passaic_mg["coa_scope_grade"] == "clerk_elections_bundled").all()
+    assert not passaic_mg["is_headline_comparable"].any()
+
+    # Macomb MI 26099: downgraded to county_clerk_partial_authority and non-headline.
+    mi_rows = df[df["State_Abbr"] == "MI"]
+    assert (mi_rows["coa_scope_grade"] == "county_clerk_partial_authority").all()
+    assert not mi_rows["is_preferred_source"].any()
+    assert not mi_rows["is_headline_comparable"].any()
+
+    # Incomplete WI 2016 mohr_mit_opcap rows excluded cleanly.
+    assert len(df[(df["State_Abbr"] == "WI") & (df["source_system"] == "mohr_mit_opcap")]) == 0
+
+
+def test_vendor_cook_suburban_fipscode_contract_terms_and_regex_stems() -> None:
+    """Verify MAJOR-1 & MAJOR-2: Cook 1703100000 denominator, contract term years, regex stems."""
+    # All 6 R2-D2 vendor product category regex stem regression cases.
+    cases = [
+        (
+            "ELECTIONS TABULATION SYSTEM",
+            "DOE",
+            "Goods and/or Services",
+            "CLEAR_BALLOT",
+            "voting_system",
+        ),
+        (
+            "Award - NYS CONTR. FOR  VOTING SYSTEMS  AND  RELATED SERVICES - BOE",
+            "Board of Elections",
+            "Goods and Services",
+            "ES&S",
+            "voting_system",
+        ),
+        (
+            "Information Technology / Computer Equipment Repairs/Maintenance",
+            "Board of Elections",
+            "Operating Expenses",
+            "ES&S",
+            "maintenance_licensing",
+        ),
+        (
+            "Operating / Taxes: Licenses/Permits / Sales-Use Tax",
+            "REG Elections",
+            "Operating",
+            "RUNBECK",
+            "maintenance_licensing",
+        ),
+        (
+            "Elections / Other Current Expenses / Printing",
+            "REG Elections",
+            "Operating",
+            "DOMINION",
+            "mail_printing_sorting",
+        ),
+        (
+            "Operating / Other Materials/Supplies / Minor Data Processing Equipmnt",
+            "REG Elections",
+            "Operating",
+            "RUNBECK",
+            "voting_system",
+        ),
+    ]
+    for desc, dept, fund, vend, expected in cases:
+        actual = budget_harmonizer.classify_vendor_product_category(
+            contract_description=desc,
+            department=dept,
+            fund_category=fund,
+            vendor_canonical=vend,
+        )
+        assert actual == expected, f"Expected {expected} for {desc!r}, got {actual}"
+
+    # Cook County IL: Suburban Cook Clerk (1703100000 = 1.8M) vs Chicago BOE (1714000000 = 1.77M).
+    ts_cook = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2018_1703100000",
+                "Year": 2018,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "regist_tot": 1_800_000,
+                "regist_actv": 1_600_000,
+                "turnout_tot": 900_000,
+            },
+            {
+                "eavs_row_id": "2018_1714000000",
+                "Year": 2018,
+                "State_Abbr": "IL",
+                "FIPSCode": "1714000000",
+                "regist_tot": 1_770_000,
+                "regist_actv": 1_500_000,
+                "turnout_tot": 945_000,
+            },
+        ]
+    )
+    gb_cook = pd.DataFrame(
+        [
+            {"eavs_row_id": "2018_1703100000", "county_fips_2022": "17031"},
+            {"eavs_row_id": "2018_1714000000", "county_fips_2022": "17031"},
+        ]
+    )
+    eavs_county = budget_harmonizer.build_eavs_county_voter_panel(ts_cook, gb_cook)
+    eavs_jur = budget_harmonizer.build_eavs_jurisdiction_voter_panel(ts_cook)
+
+    checkbooks = pd.DataFrame(
+        [
+            {
+                "record_uid": "cook10yr",
+                "Year": 2018,
+                "fiscal_year": 2018,
+                "State_Abbr": "IL",
+                "jurisdiction_fips": "17031",
+                "county_fips_2022": "17031",
+                "jurisdiction_name": "Cook County",
+                "source_portal": "cook_socrata_qh8j_6k63",
+                "department": "1110.COUNTY CLERK",
+                "fund_category": "Goods",
+                "vendor_canonical": "DOMINION",
+                "vendor_raw": "DOMINION VOTING SYSTEMS INC",
+                "contract_id": "18-DOM-001",
+                "voucher_or_notice_id": None,
+                "award_or_paid_basis": "contract_ceiling_award",
+                "award_or_paid_usd": 36_000_000.0,
+                "start_date": "2018-10-01",
+                "end_date": "2028-09-30",
+                "contract_description": "ELECTION EQUIPMENT",
+                "source_url": "https://datacatalog.cookcountyil.gov/resource/qh8j-6k63.json",
+            }
+        ]
+    )
+
+    out = budget_harmonizer.build_election_vendor_contracts_pricing(
+        checkbooks,
+        eavs_county_df=eavs_county,
+        eavs_jurisdiction_df=eavs_jur,
+        dim_county_2022_df=_make_dim_county_2022(),
+    )
+    row = out.iloc[0]
+    # Must use Suburban Cook Clerk 1,800,000 (NOT combined 3,570,000!).
+    assert row["eavs_registered_voters"] == pytest.approx(1_800_000.0)
+    assert row["vendor_usd_per_registered_voter"] == pytest.approx(20.0)
+    assert row["contract_term_years"] == pytest.approx(10.0, rel=1e-3)
+    assert row["annualized_vendor_usd_per_registered_voter"] == pytest.approx(2.0, rel=1e-3)
+
+
 def test_w2_d2_repo_files_have_no_dashes_or_host_paths() -> None:
     """All W2-D2 owned files contain zero em/en dashes and zero personal host paths."""
     root = Path(__file__).resolve().parents[1]

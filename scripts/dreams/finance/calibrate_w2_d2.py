@@ -367,9 +367,15 @@ def build_cycle4_calibration_frame(
         )
         if c in ts_schema_names
     ]
+    gb_schema_names = set(pq.ParquetFile(eavs_geo_bridge_path).schema_arrow.names)
+    gb_cols = [
+        c
+        for c in ("eavs_row_id", "county_fips_2022", "regist_tot_jump_flag")
+        if c in gb_schema_names
+    ]
     eavs_county_df = budget_harmonizer.build_eavs_county_voter_panel(
         pd.read_parquet(eavs_timeseries_path, columns=ts_cols),
-        pd.read_parquet(eavs_geo_bridge_path, columns=["eavs_row_id", "county_fips_2022"]),
+        pd.read_parquet(eavs_geo_bridge_path, columns=gb_cols),
     )
 
     mg_df = pd.read_parquet(mohr_general_path)
@@ -390,14 +396,27 @@ def build_cycle4_calibration_frame(
             dim_county_2022_df=dim_df,
         )
 
-    # Filter strictly to election_only actual expenditures with complete 4-year cycles in
-    # the 2012-2023 ALFIN overlap window.
+    # Filter strictly to clean, unquarantined election_only actual expenditures with complete
+    # 4-year cycles in the 2012-2023 ALFIN overlap window (excludes NYC 36061 5-borough rows,
+    # >10x cross-source transcription outliers, and EAVS denominator jump/inversion anomalies).
+    dq_ok = (
+        harmonized_df["data_quality_flag"].isna()
+        if "data_quality_flag" in harmonized_df.columns
+        else pd.Series(True, index=harmonized_df.index)
+    )
+    eavs_ok = (
+        ~harmonized_df["eavs_denominator_anomaly_flag"].fillna(False).astype(bool)
+        if "eavs_denominator_anomaly_flag" in harmonized_df.columns
+        else pd.Series(True, index=harmonized_df.index)
+    )
     base = harmonized_df[
         (harmonized_df["coa_scope_grade"] == "election_only")
         & (harmonized_df["spend_basis"] == "actual_expenditure")
         & (harmonized_df["cycle4_years_observed"] >= min_cycle_years)
         & (harmonized_df["Year"] >= 2012)
         & (harmonized_df["Year"] <= 2023)
+        & dq_ok
+        & eavs_ok
     ].copy()
 
     if mode == "operating":
@@ -461,12 +480,14 @@ def build_cycle4_calibration_frame(
     else:
         sub["med_hhd_inc_acs_20_24"] = np.nan
 
-    # Require positive ALFIN denominator & active voters.
+    # Require valid positive ALFIN denominator (and budget share < 1.0) & positive active voters.
     sub = sub[
         sub["alfin_code89_general_gov_usd"].notna()
         & (sub["alfin_code89_general_gov_usd"] > 0.0)
         & sub["alfin_total_direct_exp_usd"].notna()
         & (sub["alfin_total_direct_exp_usd"] > 0.0)
+        & sub["election_share_of_county_budget"].notna()
+        & (sub["election_share_of_county_budget"] < 1.0)
         & sub["eavs_active_voters"].notna()
         & (sub["eavs_active_voters"] > 0.0)
     ].copy()
@@ -774,7 +795,30 @@ def run_w2_d2_pipeline(
                 "parquet_sha256": budgets_receipt["parquet_sha256"],
                 "source_system_counts": build_res.source_system_counts,
                 "coa_scope_counts": build_res.coa_scope_counts,
+                "preferred_source_rows": int(budgets_df["is_preferred_source"].sum()),
                 "headline_comparable_rows": int(budgets_df["is_headline_comparable"].sum()),
+                "headline_duplicate_county_years": int(
+                    budgets_df.loc[budgets_df["is_headline_comparable"]]
+                    .duplicated(subset=["county_fips_2022", "Year"])
+                    .sum()
+                ),
+                "data_quality_flag_counts": {
+                    str(k): int(v)
+                    for k, v in budgets_df["data_quality_flag"]
+                    .dropna()
+                    .value_counts()
+                    .sort_index()
+                    .items()
+                },
+                "eavs_denominator_anomaly_rows": int(
+                    budgets_df["eavs_denominator_anomaly_flag"].sum()
+                ),
+                "election_share_gte_1_rows": int(
+                    (budgets_df["election_share_of_county_budget"] >= 1.0).sum()
+                ),
+                "alfin_code89_zero_rows": int(
+                    (budgets_df["alfin_code89_general_gov_usd"] == 0.0).sum()
+                ),
                 "cycle4_operating_per_voter_rows": int(
                     budgets_df["cycle4_operating_spend_per_active_voter"].notna().sum()
                 ),
@@ -787,11 +831,21 @@ def run_w2_d2_pipeline(
                 "size_bytes": int(build_res.vendors_parquet_path.stat().st_size),
                 "parquet_sha256": vendors_receipt["parquet_sha256"],
                 "usd_basis_counts": build_res.vendor_basis_counts,
+                "product_category_counts": {
+                    str(k): int(v)
+                    for k, v in vendors_df["product_category"].value_counts().sort_index().items()
+                },
                 "liberty_vote_rows": int(
                     vendors_df["vendor_raw"].str.contains("LIBERTY", case=False, na=False).sum()
                 ),
                 "single_county_per_voter_rows": int(
                     vendors_df["vendor_usd_per_registered_voter"].notna().sum()
+                ),
+                "contract_term_years_populated_rows": int(
+                    vendors_df["contract_term_years"].notna().sum()
+                ),
+                "annualized_per_voter_rows": int(
+                    vendors_df["annualized_vendor_usd_per_registered_voter"].notna().sum()
                 ),
                 "nyc_multi_county_rows": int(
                     (

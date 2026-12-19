@@ -34,7 +34,7 @@ stdlib and the 8 pinned runtime dependencies:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 import csv
 from dataclasses import dataclass
 from hashlib import sha256
@@ -120,6 +120,22 @@ _HISTORICAL_RENAME_2020_TO_2022: dict[str, str] = {
     "02270": "02158",
 }
 _HISTORICAL_SPLIT_2020_ONLY: frozenset[str] = frozenset({"02261"})
+# IL/MO independent municipal Boards of Election Commissioners (non-county EAVS codes).
+_INDEPENDENT_CITY_BOEC_FIPS: frozenset[str] = frozenset(
+    {"17030", "17066", "17140", "17222", "17283", "17650", "29380"}
+)
+# Maine EAVS statewide / unorganized UOCAVA pseudo-county codes.
+_STATEWIDE_UOCAVA_FIPS: frozenset[str] = frozenset({"23000", "23099"})
+_NON_DIM_COUNTY_2022_FIPS: frozenset[str] = (
+    _CT_LEGACY_COUNTY_FIPS
+    | _HISTORICAL_SPLIT_2020_ONLY
+    | _INDEPENDENT_CITY_BOEC_FIPS
+    | _STATEWIDE_UOCAVA_FIPS
+    | frozenset(_HISTORICAL_RENAME_2020_TO_2022.keys())
+)
+_LITERAL_NULL_TOKENS: frozenset[str] = frozenset({"nan", "none", "<na>", "null", "nat"})
+_FIVE_DIGIT_FIPS_RE = re.compile(r"^\d{5}$")
+_UTF8_BOM: bytes = b"\xef\xbb\xbf"
 _GOV_GRANTEE_RE = re.compile(
     r"\b(?:COUNTY|CITY\s+OF|TOWN\s+OF|TOWNSHIP|VILLAGE\s+OF|BOROUGH|PARISH|"
     r"BOARD\s+OF\s+ELECTIONS|ELECTION\s+(?:COMMISSION|BOARD|OFFICE|DEPT|DEPARTMENT)|"
@@ -430,7 +446,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "County Election Administration (CEA) Index (2016, 2018, 2020) from Ritter and "
             "Tolbert (2024, Harvard Dataverse doi:10.7910/DVN/FLWCVT).",
             "Alaska is reported statewide (fip_code=2, county_fips_2022=None); Connecticut uses "
-            "legacy 2020 counties (09001-09015, county_fips_2022=None).",
+            "legacy 2020 counties (09001-09015, county_fips_2022=None); IL/MO independent "
+            "municipal BoECs (17030, 17066, 17140, 17222, 17283, 17650, 29380) and ME EAVS "
+            "UOCAVA pseudo-codes (23000, 23099) preserve source_fip_code with null "
+            "county_fips_2022 and county_fips_2020 to keep dim_county_2022 FKs 100% clean.",
         ),
         description=(
             "County Election Administration (CEA) Index and 19 administrative performance "
@@ -491,12 +510,127 @@ def _hash_uid(*parts: Any) -> str:
     return sha256(payload.encode("utf-8")).hexdigest()[:24]
 
 
+def _strip_utf8_bom(xml_bytes: bytes) -> bytes:
+    """Strip a leading UTF-8 BOM (0xEF 0xBB 0xBF) if present on IRS XML payloads."""
+    if xml_bytes.startswith(_UTF8_BOM):
+        return xml_bytes[len(_UTF8_BOM) :]
+    return xml_bytes
+
+
 def _safe_parse_xml(xml_bytes: bytes) -> ET.Element:
     """Parse XML bytes using pure-stdlib ElementTree while rejecting DTD/ENTITY declarations."""
-    head = xml_bytes[:4096].upper()
+    cleaned = _strip_utf8_bom(xml_bytes).lstrip()
+    head = cleaned[:4096].upper()
     if b"<!DOCTYPE" in head or b"<!ENTITY" in head:
         raise ValueError("Rejected XML containing forbidden DOCTYPE/ENTITY declaration.")
-    return ET.fromstring(xml_bytes)
+    return ET.fromstring(cleaned)
+
+
+def _validate_table_contract(
+    df: pd.DataFrame,
+    *,
+    spec_key: str,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed PK uniqueness/non-null, literal-null-string, and dim_county_2022 FK validator."""
+    spec = DATASET_SPECS[spec_key]
+    pk_cols = list(spec.primary_key)
+    missing_pk = [c for c in pk_cols if c not in df.columns]
+    if missing_pk:
+        raise ValueError(f"{spec_key}: missing primary key column(s): {missing_pk}")
+
+    for col in pk_cols:
+        if df[col].isna().any():
+            n_null = int(df[col].isna().sum())
+            raise ValueError(f"{spec_key}: primary key column {col!r} has {n_null} null value(s).")
+    if not df.empty and df.duplicated(subset=pk_cols, keep=False).any():
+        n_dup = int(df.duplicated(subset=pk_cols, keep=False).sum())
+        raise ValueError(f"{spec_key}: {n_dup} duplicate primary key row(s) on {pk_cols}.")
+
+    # Reject literal 'nan'/'None'/'<NA>'/'null' tokens in any string/object column.
+    for col in df.columns:
+        dtype = df[col].dtype
+        if pd.api.types.is_string_dtype(dtype) or pd.api.types.is_object_dtype(dtype):
+            non_null = df[col].dropna()
+            if non_null.empty:
+                continue
+            bad_toks = [
+                str(v)
+                for v in non_null.astype(str).unique().tolist()
+                if str(v).strip().lower() in _LITERAL_NULL_TOKENS
+            ]
+            if bad_toks:
+                raise ValueError(
+                    f"{spec_key}: column {col!r} contains literal null token(s): {bad_toks[:5]}"
+                )
+
+    if "county_fips_2022" in df.columns:
+        non_null_fips = df["county_fips_2022"].dropna().astype(str).unique().tolist()
+        valid_set = set(valid_county_fips) if valid_county_fips is not None else None
+        bad_fips: list[str] = []
+        for fips in non_null_fips:
+            if (
+                not _FIVE_DIGIT_FIPS_RE.match(fips)
+                or fips[:2] not in STATE_FIPS_TO_ABBR
+                or fips.endswith("000")
+                or fips in _NON_DIM_COUNTY_2022_FIPS
+                or (valid_set is not None and fips not in valid_set)
+            ):
+                bad_fips.append(fips)
+        if bad_fips:
+            raise ValueError(
+                f"{spec_key}: invalid/non-dim_county_2022 county_fips_2022 value(s): "
+                f"{sorted(bad_fips)[:10]}"
+            )
+
+
+def validate_irs_990_grants(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``irs_990_election_grants_2021_2025``."""
+    _validate_table_contract(
+        df, spec_key="irs_990_election_grants_2021_2025", valid_county_fips=valid_county_fips
+    )
+
+
+def validate_irs_990_funder_summary(df: pd.DataFrame) -> None:
+    """Fail-closed validation for ``irs_990_funder_filings_summary``."""
+    _validate_table_contract(df, spec_key="irs_990_funder_filings_summary")
+
+
+def validate_pope_mohr_nc_spending(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``dataverse_pope_mohr_nc_spending``."""
+    _validate_table_contract(
+        df, spec_key="dataverse_pope_mohr_nc_spending", valid_county_fips=valid_county_fips
+    )
+
+
+def validate_hill_ca_election_finance(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``dataverse_hill_ca_election_finance``."""
+    _validate_table_contract(
+        df, spec_key="dataverse_hill_ca_election_finance", valid_county_fips=valid_county_fips
+    )
+
+
+def validate_ritter_tolbert_cea_index(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``dataverse_ritter_tolbert_cea_index``."""
+    _validate_table_contract(
+        df, spec_key="dataverse_ritter_tolbert_cea_index", valid_county_fips=valid_county_fips
+    )
 
 
 def load_unique_zip_county_map(hud_parquet_path: Path | None) -> dict[str, str]:
@@ -825,7 +959,7 @@ def _fetch_irs_xml_with_teos_check(
     gt_url = GT990_XML_URL_TEMPLATE.format(object_id=object_id)
     assert_tier_a_url_safe(gt_url)
     resp_gt = client.get(gt_url, timeout=timeout)
-    if resp_gt.status_code == 200 and resp_gt.content.lstrip().startswith(b"<"):
+    if resp_gt.status_code == 200 and _strip_utf8_bom(resp_gt.content).lstrip().startswith(b"<"):
         return resp_gt.content, batch_status, "gt990_open_xml_mirror", gt_url
     return None, batch_status, "unavailable", gt_url
 
@@ -992,14 +1126,24 @@ def parse_ritter_tolbert_cea_xls(xls_path: Path) -> pd.DataFrame:
             fips5 = raw_fp.zfill(5)
             st_abbr = STATE_FIPS_TO_ABBR.get(fips5[:2])
             src_fp = fips5
-            fips20 = fips5
-            if fips5 in _CT_LEGACY_COUNTY_FIPS:
+            if fips5 in _INDEPENDENT_CITY_BOEC_FIPS:
+                fips20 = None
+                fips22 = None
+                geo_res = "independent_city_boec"
+            elif fips5 in _STATEWIDE_UOCAVA_FIPS:
+                fips20 = None
+                fips22 = None
+                geo_res = "statewide_uocava"
+            elif fips5 in _CT_LEGACY_COUNTY_FIPS:
+                fips20 = fips5
                 fips22 = None
                 geo_res = "legacy_county_2020"
             elif fips5 in _HISTORICAL_SPLIT_2020_ONLY:
+                fips20 = fips5
                 fips22 = None
                 geo_res = "historical_split_2020"
             else:
+                fips20 = fips5
                 fips22 = _HISTORICAL_RENAME_2020_TO_2022.get(fips5, fips5)
                 geo_res = "county"
 
@@ -1032,6 +1176,7 @@ def build_irs_990_and_dataverse(
     output_dir: Path | None = None,
     raw_dir: Path | None = None,
     hud_zip_county_parquet: Path | None = None,
+    valid_county_fips: Collection[str] | None = None,
     irs_index_years: Sequence[int] = DEFAULT_IRS_INDEX_YEARS,
     transport: httpx.BaseTransport | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
@@ -1106,7 +1251,7 @@ def build_irs_990_and_dataverse(
             batch_status_counts[batch_status] = batch_status_counts.get(batch_status, 0) + 1
 
             parsed_grants: list[dict[str, Any]] = []
-            xml_meta: dict[str, Any] = {"ein_match": False, "tax_year": _parse_opt_int(tp[:4])}
+            xml_meta: dict[str, Any] = {"ein_match": False, "tax_year": None}
             if xml_bytes is not None:
                 xml_shas[f"{oid}_public.xml"] = sha256(xml_bytes).hexdigest()
                 parsed_grants, xml_meta = parse_irs_990_xml_grants(
@@ -1124,7 +1269,12 @@ def build_irs_990_and_dataverse(
             eff_tax_yr = xml_meta.get("tax_year") or _parse_opt_int(pp_rec.get("tax_prd_yr"))
             if eff_tax_yr is None and len(tp) >= 4 and tp[:4].isdigit():
                 eff_tax_yr = int(tp[:4])
-            grants_usd = sum(float(g["total_grant_usd"]) for g in parsed_grants)
+            grants_cnt: int | None = len(parsed_grants) if xml_bytes is not None else None
+            grants_usd: float = (
+                round(float(sum(float(g["total_grant_usd"]) for g in parsed_grants)), 2)
+                if xml_bytes is not None
+                else float("nan")
+            )
 
             summary_rows.append(
                 {
@@ -1140,8 +1290,8 @@ def build_irs_990_and_dataverse(
                     "irs_teos_batch_status": batch_status,
                     "xml_fetch_source": fetch_src,
                     "xml_verified_ein_match": bool(xml_meta.get("ein_match", False)),
-                    "xml_grants_extracted_count": len(parsed_grants),
-                    "xml_grants_extracted_usd": round(float(grants_usd), 2),
+                    "xml_grants_extracted_count": grants_cnt,
+                    "xml_grants_extracted_usd": grants_usd,
                     "propublica_totrevenue_usd": _parse_float(pp_rec.get("totrevenue")),
                     "propublica_totfuncexpns_usd": _parse_float(pp_rec.get("totfuncexpns")),
                     "propublica_totassetsend_usd": _parse_float(pp_rec.get("totassetsend")),
@@ -1178,8 +1328,9 @@ def build_irs_990_and_dataverse(
         dv_shas["cea_with_components_2016_2018_2020.xls"] = sha256(r_rt.content).hexdigest()
         tmp_xls: Path | None = None
         try:
+            ext = ".xlsx" if r_rt.content[:2] == b"PK" else ".xls"
             with tempfile.NamedTemporaryFile(
-                dir=eff_raw_dir, prefix=".cea_", suffix=".xls", delete=False
+                dir=eff_raw_dir, prefix=".cea_", suffix=ext, delete=False
             ) as tf:
                 tmp_xls = Path(tf.name)
                 tf.write(r_rt.content)
@@ -1214,6 +1365,13 @@ def build_irs_990_and_dataverse(
         project_allowlist_columns(summary_df, IRS_990_FUNDER_SUMMARY_ALLOWLIST, strict=True),
         IRS_990_FUNDER_SUMMARY_SCHEMA,
     )
+
+    # Fail-closed contract validation across all 5 tables BEFORE Parquet emission.
+    validate_irs_990_grants(grants_df, valid_county_fips=valid_county_fips)
+    validate_irs_990_funder_summary(summary_df)
+    validate_pope_mohr_nc_spending(pope_mohr_df, valid_county_fips=valid_county_fips)
+    validate_hill_ca_election_finance(hill_ca_df, valid_county_fips=valid_county_fips)
+    validate_ritter_tolbert_cea_index(ritter_df, valid_county_fips=valid_county_fips)
 
     funder_usd = (
         {
@@ -1400,4 +1558,9 @@ __all__ = [
     "parse_irs_990_xml_grants",
     "parse_pope_mohr_nc_tab",
     "parse_ritter_tolbert_cea_xls",
+    "validate_hill_ca_election_finance",
+    "validate_irs_990_funder_summary",
+    "validate_irs_990_grants",
+    "validate_pope_mohr_nc_spending",
+    "validate_ritter_tolbert_cea_index",
 ]

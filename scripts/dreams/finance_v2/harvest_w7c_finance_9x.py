@@ -40,11 +40,19 @@ from eavs.io import write_text_atomic
 MIN_FREE_DISK_GIB: float = 21.5
 
 
+def _load_valid_county_fips(dim_county_parquet: Path | None) -> frozenset[str] | None:
+    if dim_county_parquet is None or not Path(dim_county_parquet).is_file():
+        return None
+    df = pd.read_parquet(dim_county_parquet, columns=["county_fips_2022"])
+    return frozenset(df["county_fips_2022"].dropna().astype(str).str.strip().unique().tolist())
+
+
 def run_w7c_harvest(
     *,
     output_dir: Path,
     raw_dir: Path,
     hud_zip_county_parquet: Path | None = None,
+    dim_county_parquet: Path | None = None,
     shred_raw: bool = True,
 ) -> dict[str, Any]:
     """Execute all Wave 7-C live harvests, verify receipts/PII/ODCS, and write build receipt."""
@@ -54,12 +62,17 @@ def run_w7c_harvest(
     raw_root.mkdir(parents=True, exist_ok=True)
 
     free_gib_start = assert_disk_headroom(out_root, min_free_gib=MIN_FREE_DISK_GIB)
-    logger.info(f"Starting Wave 7-C finance harvest (disk free: {free_gib_start:.2f} GiB)")
+    valid_county_fips = _load_valid_county_fips(dim_county_parquet)
+    logger.info(
+        f"Starting Wave 7-C finance harvest (disk free: {free_gib_start:.2f} GiB, "
+        f"dim_county_2022={len(valid_county_fips) if valid_county_fips else 'built-in'})"
+    )
 
     # 1. 3 New election_only uniform-COA states (MI, WA, VA).
     res_coa = mi_wa_va_coa.build_mi_wa_va_coa(
         output_dir=out_root,
         raw_dir=raw_root / "mi_wa_va_coa",
+        valid_county_fips=valid_county_fips,
         shred_raw=shred_raw,
         min_free_gib=MIN_FREE_DISK_GIB,
     )
@@ -68,6 +81,7 @@ def run_w7c_harvest(
     res_vend = vendor_checkbooks_v2.build_vendor_checkbooks_v2(
         output_dir=out_root,
         raw_dir=raw_root / "vendor_checkbooks_v2",
+        valid_county_fips=valid_county_fips,
         shred_raw=shred_raw,
     )
 
@@ -76,6 +90,7 @@ def run_w7c_harvest(
         output_dir=out_root,
         raw_dir=raw_root / "irs_990_grants",
         hud_zip_county_parquet=hud_zip_county_parquet,
+        valid_county_fips=valid_county_fips,
         min_free_gib=MIN_FREE_DISK_GIB,
     )
 
@@ -165,9 +180,12 @@ def run_w7c_harvest(
             },
             "wa_summary": {
                 "county_rows": int(len(wa_rollup)),
+                "unfiled_county_years": int(
+                    (wa_rollup["data_quality_flag"] == "non_filer_audit_missing").sum()
+                ),
                 "unique_counties": int(wa_rollup["county_fips_2022"].nunique()),
                 "county_election_spend_usd": round(
-                    float(wa_rollup["election_spend_total_usd"].sum()), 2
+                    float(wa_rollup["election_spend_total_usd"].fillna(0.0).sum()), 2
                 ),
                 "muni_reimbursement_excluded_usd": round(
                     float(wa_rollup["wa_muni_reimbursement_excluded_usd"].fillna(0.0).sum()), 2
@@ -188,6 +206,9 @@ def run_w7c_harvest(
                 ),
                 "non_filer_rows": int(
                     (va_rollup["data_quality_flag"] == "non_filer_audit_missing").sum()
+                ),
+                "boe_unreported_rows": int(
+                    (va_rollup["data_quality_flag"] == "boe_unreported_or_bundled").sum()
                 ),
                 "board_of_elections_spend_usd": round(
                     float(va_rollup["election_spend_total_usd"].fillna(0.0).sum()), 2
@@ -211,15 +232,6 @@ def run_w7c_harvest(
                 float(
                     vendor_only_df.loc[
                         vendor_only_df["award_or_paid_basis"] == "contract_ceiling_award",
-                        "award_or_paid_usd",
-                    ].sum()
-                ),
-                2,
-            ),
-            "riverside_rov_department_gl_usd": round(
-                float(
-                    vend_df.loc[
-                        vend_df["award_or_paid_basis"] == "department_gl_expenditure",
                         "award_or_paid_usd",
                     ].sum()
                 ),
@@ -251,6 +263,9 @@ def run_w7c_harvest(
             else 0,
             "funder_grant_totals_usd": res_irs.funder_grant_totals_usd,
             "filings_summary_rows": int(len(summary_df)),
+            "xml_verified_filings_count": int(summary_df["xml_verified_ein_match"].sum())
+            if not summary_df.empty
+            else 0,
             "irs_teos_batch_status_counts": res_irs.irs_batch_status_counts,
         },
         "dataverse_panels_summary": {
@@ -281,6 +296,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="Optional local HUD USPS ZIP-to-county Parquet for unambiguous IRS 990 county FIPS.",
     )
     parser.add_argument(
+        "--dim-county-parquet",
+        type=Path,
+        default=None,
+        help="Optional dim_county_2022 / county_cvap_5yr Parquet for strict county FK validation.",
+    )
+    parser.add_argument(
         "--keep-raw",
         action="store_true",
         help="Retain transient raw downloads instead of shredding post-parse.",
@@ -290,6 +311,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         output_dir=args.output_dir,
         raw_dir=args.raw_dir,
         hud_zip_county_parquet=args.hud_zip_county_parquet,
+        dim_county_parquet=args.dim_county_parquet,
         shred_raw=not args.keep_raw,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))

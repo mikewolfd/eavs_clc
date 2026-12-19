@@ -38,7 +38,7 @@ from three zero-key state comptroller / auditor portals:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 import json
@@ -566,15 +566,21 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "authority_coverage_tier='county_gov_only' (coa_scope_grade="
             "'county_clerk_partial_authority', is_headline_comparable=False) and "
             "authority_coverage_tier='county_plus_muni_twp_total' "
-            "(coa_scope_grade='election_only', is_headline_comparable=True). ALWAYS filter on "
-            "authority_coverage_tier before summing Michigan statewide totals.",
+            "(coa_scope_grade='election_only', is_headline_comparable=True). Consumers querying "
+            "Michigan MUST filter on authority_coverage_tier (county_plus_muni_twp_total for full "
+            "local spend vs county_gov_only for county-clerk partial spend) and NEVER sum both "
+            "tiers together.",
             "Washington county rollups include County Auditor (GovTypeCode='06') BARS 514.40 + "
             "514.90 expenditures only; municipal RCW 29A.04.410 reimbursements are excluded from "
             "election_spend_total_usd and surfaced separately in "
-            "wa_muni_reimbursement_excluded_usd.",
+            "wa_muni_reimbursement_excluded_usd (including explicit null-spend "
+            "non_filer_audit_missing rows for unfiled WA county-years so municipal memos "
+            "reconcile 100% with unit-level actuals).",
             "Virginia non-filing localities (Total == 0 and Board of Elections == 0) carry null "
             "election_spend_total_usd, is_headline_comparable=False, and "
-            "data_quality_flag='non_filer_audit_missing'.",
+            "data_quality_flag='non_filer_audit_missing'; localities reporting $0 Board of "
+            "Elections with Board of Elections Population == 0 carry null election spend and "
+            "data_quality_flag='boe_unreported_or_bundled'.",
         ),
         description=(
             "County-level harmonized election-only COA expenditure rollup for Michigan, "
@@ -606,6 +612,81 @@ class MiWaVaCoaBuildResult:
     mi_years_observed: tuple[int, ...]
     raw_sha256: dict[str, str]
     shredded_files: tuple[str, ...]
+
+
+_CANONICAL_MI_WA_VA_FIPS: frozenset[str] = frozenset(
+    set(MI_COUNTY_NAME_TO_FIPS.values())
+    | set(WA_COUNTY_NAME_TO_FIPS.values())
+    | set(VA_COUNTY_NAME_TO_FIPS.values())
+    | set(VA_INDEPENDENT_CITY_NAME_TO_FIPS.values())
+)
+_LITERAL_NULL_TOKENS: frozenset[str] = frozenset({"nan", "none", "<na>", "null", "nat"})
+_FIVE_DIGIT_FIPS_RE = re.compile(r"^\d{5}$")
+
+
+def _validate_coa_table(
+    df: pd.DataFrame,
+    *,
+    spec_key: str,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    spec = DATASET_SPECS[spec_key]
+    pk_cols = list(spec.primary_key)
+    missing_pk = [c for c in pk_cols if c not in df.columns]
+    if missing_pk:
+        raise ValueError(f"{spec_key}: missing primary key column(s): {missing_pk}")
+    for col in pk_cols:
+        if df[col].isna().any():
+            raise ValueError(f"{spec_key}: primary key column {col!r} contains null value(s).")
+    if not df.empty and df.duplicated(subset=pk_cols, keep=False).any():
+        raise ValueError(f"{spec_key}: duplicate primary key detected on {pk_cols}.")
+    for col in df.columns:
+        dtype = df[col].dtype
+        if pd.api.types.is_string_dtype(dtype) or pd.api.types.is_object_dtype(dtype):
+            non_null = df[col].dropna()
+            if non_null.empty:
+                continue
+            bad_toks = [
+                str(v)
+                for v in non_null.astype(str).unique().tolist()
+                if str(v).strip().lower() in _LITERAL_NULL_TOKENS
+            ]
+            if bad_toks:
+                raise ValueError(
+                    f"{spec_key}: column {col!r} contains literal null token(s): {bad_toks[:5]}"
+                )
+    if "county_fips_2022" in df.columns:
+        non_null_fips = df["county_fips_2022"].dropna().astype(str).unique().tolist()
+        valid_set = set(valid_county_fips) if valid_county_fips is not None else None
+        bad = [
+            f
+            for f in non_null_fips
+            if not _FIVE_DIGIT_FIPS_RE.match(f)
+            or f not in _CANONICAL_MI_WA_VA_FIPS
+            or (valid_set is not None and f not in valid_set)
+        ]
+        if bad:
+            raise ValueError(f"{spec_key}: invalid county_fips_2022 value(s): {sorted(bad)[:10]}")
+
+
+def validate_mi_wa_va_actuals(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``mi_wa_va_election_coa_actuals``."""
+    _validate_coa_table(
+        df, spec_key="mi_wa_va_election_coa_actuals", valid_county_fips=valid_county_fips
+    )
+
+
+def validate_mi_wa_va_county_rollup(
+    df: pd.DataFrame,
+    *,
+    valid_county_fips: Collection[str] | None = None,
+) -> None:
+    """Fail-closed validation for ``mi_wa_va_county_rollup``."""
+    _validate_coa_table(df, spec_key="mi_wa_va_county_rollup", valid_county_fips=valid_county_fips)
 
 
 def _parse_float(val: Any) -> float:
@@ -1163,6 +1244,7 @@ def parse_va_apa_workbook(
     idx_boe = col_map["board_of_elections"]
     idx_total = col_map.get("total")
     idx_pop = col_map.get("total_population") or col_map.get("board_of_elections_population")
+    idx_boe_pop = col_map.get("board_of_elections_population")
 
     records: list[dict[str, Any]] = []
     section: str | None = None
@@ -1207,12 +1289,32 @@ def parse_va_apa_workbook(
         pop_val = (
             _parse_opt_int(row[idx_pop]) if idx_pop is not None and len(row) > idx_pop else None
         )
+        boe_pop_val = (
+            _parse_opt_int(row[idx_boe_pop])
+            if idx_boe_pop is not None and len(row) > idx_boe_pop
+            else None
+        )
 
         # VA APA reports 0.0 across ALL expenditure columns for localities that missed the audit
-        # filing cutoff; tag them explicitly so rollups never confuse missing audits with $0 spend.
+        # filing cutoff; and zeroes Board of Elections Population when BOE spend is unreported or
+        # bundled (e.g., Orange 51137 & Richmond 51159 in FY2025). Tag both explicitly with NaN.
         is_non_filer = bool(
             (pd.isna(boe_usd) or boe_usd == 0.0) and (pd.isna(tot_gg) or tot_gg == 0.0)
         )
+        is_boe_unreported = bool(
+            (not is_non_filer)
+            and (pd.isna(boe_usd) or boe_usd == 0.0)
+            and (boe_pop_val is not None and boe_pop_val == 0)
+        )
+        if is_non_filer:
+            f_status = "non_filer_audit_missing"
+            eff_boe = float("nan")
+        elif is_boe_unreported:
+            f_status = "boe_unreported_or_bundled"
+            eff_boe = float("nan")
+        else:
+            f_status = "filed"
+            eff_boe = boe_usd
         display_name = f"{loc_cell} City" if section == "independent_city" else f"{loc_cell} County"
         role = (
             "independent_city_election_admin"
@@ -1243,12 +1345,12 @@ def parse_va_apa_workbook(
                 "coa_purity": "election_only",
                 "spend_basis": "actual_expenditure",
                 "cost_class": "unsplit",
-                "reported_amount_usd": float("nan") if is_non_filer else boe_usd,
+                "reported_amount_usd": eff_boe,
                 "election_spend_operating_usd": float("nan"),
                 "election_spend_capital_usd": float("nan"),
                 "total_gen_gov_expenditure_usd": float("nan") if is_non_filer else tot_gg,
                 "population_est": pop_val,
-                "filing_status": "non_filer_audit_missing" if is_non_filer else "filed",
+                "filing_status": f_status,
                 "is_non_filer": is_non_filer,
                 "source_url": eff_url,
             }
@@ -1354,6 +1456,36 @@ def build_mi_wa_va_county_rollup(actuals_df: pd.DataFrame) -> pd.DataFrame:
                 float(muni_rows["reported_amount_usd"].sum()) if not muni_rows.empty else 0.0
             )
             if county_rows.empty:
+                # Preserve unfiled WA county-years explicitly with null county spend and exact
+                # municipal reimbursement memo so statewide municipal memos reconcile 100%.
+                rows.append(
+                    {
+                        "Year": int(yr),
+                        "fiscal_year": int(yr),
+                        "State_Abbr": "WA",
+                        "county_fips_2022": str(fips),
+                        "county_fips_2020": str(fips),
+                        "county_name": cname,
+                        "source_system": "wa_sao_fit",
+                        "coa_scope_grade": "election_only",
+                        "coa_purity": "election_only",
+                        "authority_coverage_tier": "county_gov_full_authority",
+                        "spend_basis": "actual_expenditure",
+                        "cost_class": "unsplit",
+                        "revenue_source": "county_general",
+                        "election_spend_total_usd": float("nan"),
+                        "election_spend_operating_usd": float("nan"),
+                        "election_spend_capital_usd": float("nan"),
+                        "election_spend_debt_usd": float("nan"),
+                        "unit_count_included": 0,
+                        "muni_twp_unit_count": 0,
+                        "wa_muni_reimbursement_excluded_usd": muni_excl,
+                        "population_est": None,
+                        "sum_check_verified": False,
+                        "is_headline_comparable": False,
+                        "data_quality_flag": "non_filer_audit_missing",
+                    }
+                )
                 continue
             op_usd = float(county_rows["election_spend_operating_usd"].fillna(0.0).sum())
             cap_usd = float(county_rows["election_spend_capital_usd"].fillna(0.0).sum())
@@ -1394,7 +1526,18 @@ def build_mi_wa_va_county_rollup(actuals_df: pd.DataFrame) -> pd.DataFrame:
     if not va_df.empty:
         for row in va_df.itertuples(index=False):
             is_nf = bool(row.is_non_filer)
-            tot_val = float("nan") if is_nf else float(row.reported_amount_usd)
+            f_status = clean_opt_str_scalar(getattr(row, "filing_status", None)) or "filed"
+            is_unrep = f_status == "boe_unreported_or_bundled"
+            tot_val = (
+                float("nan")
+                if (is_nf or is_unrep or pd.isna(row.reported_amount_usd))
+                else float(row.reported_amount_usd)
+            )
+            dq_flag: str | None = None
+            if is_nf:
+                dq_flag = "non_filer_audit_missing"
+            elif is_unrep:
+                dq_flag = "boe_unreported_or_bundled"
             rows.append(
                 {
                     "Year": int(row.Year),
@@ -1420,11 +1563,11 @@ def build_mi_wa_va_county_rollup(actuals_df: pd.DataFrame) -> pd.DataFrame:
                     "population_est": (
                         int(row.population_est) if pd.notna(row.population_est) else None
                     ),
-                    "sum_check_verified": not is_nf,
+                    "sum_check_verified": bool(not is_nf and not is_unrep and pd.notna(tot_val)),
                     "is_headline_comparable": bool(
-                        not is_nf and pd.notna(tot_val) and tot_val > 0.0
+                        not is_nf and not is_unrep and pd.notna(tot_val) and tot_val > 0.0
                     ),
-                    "data_quality_flag": "non_filer_audit_missing" if is_nf else None,
+                    "data_quality_flag": dq_flag,
                 }
             )
 
@@ -1584,6 +1727,7 @@ def build_mi_wa_va_coa(
     include_mi: bool = True,
     include_wa: bool = True,
     include_va: bool = True,
+    valid_county_fips: Collection[str] | None = None,
     transport: httpx.BaseTransport | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     offline: bool = False,
@@ -1776,7 +1920,9 @@ def build_mi_wa_va_coa(
         project_allowlist_columns(actuals, MI_WA_VA_ACTUALS_ALLOWLIST, strict=True),
         MI_WA_VA_ACTUALS_SCHEMA,
     )
+    validate_mi_wa_va_actuals(actuals, valid_county_fips=valid_county_fips)
     rollup = build_mi_wa_va_county_rollup(actuals)
+    validate_mi_wa_va_county_rollup(rollup, valid_county_fips=valid_county_fips)
 
     state_actuals_counts = {
         str(k): int(v) for k, v in actuals["State_Abbr"].value_counts(dropna=True).items()
@@ -1911,4 +2057,6 @@ __all__ = [
     "parse_mi_f65_features",
     "parse_va_apa_workbook",
     "parse_wa_fit_workbook",
+    "validate_mi_wa_va_actuals",
+    "validate_mi_wa_va_county_rollup",
 ]

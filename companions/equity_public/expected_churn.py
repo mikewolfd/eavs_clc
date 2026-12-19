@@ -122,7 +122,7 @@ IRS_SOI_MIGRATION_SCHEMA: pa.Schema = pa.schema(
 
 CDC_WONDER_MORTALITY_SCHEMA: pa.Schema = pa.schema(
     [
-        ("county_fips_2022", pa.string()),
+        ("county_fips_2020", pa.string()),
         ("state_fips", pa.string()),
         ("State_Abbr", pa.string()),
         ("county_name", pa.string()),
@@ -189,16 +189,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         tier=CDC_WONDER_TIER,
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
-        primary_key=("county_fips_2022", "Year"),
+        primary_key=("county_fips_2020", "Year"),
         physical_name=CDC_MORTALITY_PARQUET_FILENAME,
         description=(
             "CDC WONDER county-by-year adult (age 18+) mortality counts parsed from local "
             "WONDER TSV export with footer stripping and Suppressed/Unreliable handling."
         ),
         caveats=(
-            "CDC WONDER Provisional Mortality reports Connecticut using legacy county FIPS "
+            "CDC WONDER Provisional Mortality reports Connecticut using legacy 2020 county FIPS "
             "(09001-09015) across 2018-2026 rather than 2022+ Planning Regions (09110-09190); "
-            "join across CT bitemporal boundaries via eavs_geo_bridge rather than owl:sameAs.",
+            "county key is named county_fips_2020 (urn:ddk:eavs:concept:county-fips-2020); "
+            "bridge across CT bitemporal boundaries via eavs_geo_bridge rather than owl:sameAs.",
             "2025 is provisional and 2026 is provisional and partial; cells with <10 deaths "
             "may be suppressed or omitted by WONDER confidentiality rules.",
         ),
@@ -207,18 +208,20 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
     "expected_churn_county_year": DatasetSpec(
         dataset_id="equity_public_expected_churn_county_year",
         table_name="expected_churn_county_year",
-        tier=CONNECTOR_TIER,
+        tier=CDC_WONDER_TIER,
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022", "Year"),
         concept_tags={"cvap_denominator": "cvap-adult-citizen"},
         physical_name=EXPECTED_CHURN_PARQUET_FILENAME,
         description=(
-            "Expected natural adult voter-roll churn ceiling combining county IRS out-migration "
-            "and CDC WONDER adult (18+) mortality scaled against CVAP/base population to support "
-            "Mart 3 residualized NVRA purge anomaly detection."
+            "Expected natural adult voter-roll churn ceiling combining Tier A county IRS "
+            "out-migration and Tier C CDC WONDER adult (18+) mortality scaled against CVAP/base "
+            "population to support Mart 3 residualized NVRA purge anomaly detection."
         ),
         caveats=(
+            "Written under Tier C (companions_local/) because it combines Tier A IRS SOI with "
+            "Tier C local CDC WONDER mortality.",
             "When cvap_denominator is supplied, migration_outflow_count scales "
             "implied_out_migration_rate * cvap_denominator; otherwise falls back to IRS "
             "outflow_exemptions (recorded in denominator_source).",
@@ -235,6 +238,7 @@ class ExpectedChurnBuildResult:
     """Outputs and diagnostics from :func:`run_expected_churn`."""
 
     paths: CompanionPaths
+    cdc_paths: CompanionPaths
     irs_parquet: Path
     irs_receipt: Path
     cdc_parquet: Path | None
@@ -586,7 +590,7 @@ def parse_cdc_wonder_tsv(tsv_path: Path) -> pd.DataFrame:
         key = (fips5, year_val)
         if key in seen_keys:
             raise ValueError(
-                f"Duplicate CDC WONDER (county_fips_2022, Year) key {key!r} in {source_path}."
+                f"Duplicate CDC WONDER (county_fips_2020, Year) key {key!r} in {source_path}."
             )
         seen_keys.add(key)
 
@@ -612,7 +616,7 @@ def parse_cdc_wonder_tsv(tsv_path: Path) -> pd.DataFrame:
         )
         rows.append(
             {
-                "county_fips_2022": fips5,
+                "county_fips_2020": fips5,
                 "state_fips": st_fips,
                 "State_Abbr": STATE_FIPS_TO_ABBR.get(st_fips),
                 "county_name": cty_name,
@@ -628,7 +632,7 @@ def parse_cdc_wonder_tsv(tsv_path: Path) -> pd.DataFrame:
 
     df = apply_arrow_schema(pd.DataFrame(rows), CDC_WONDER_MORTALITY_SCHEMA)
     if not df.empty:
-        df = df.sort_values(["county_fips_2022", "Year"], kind="mergesort").reset_index(drop=True)
+        df = df.sort_values(["county_fips_2020", "Year"], kind="mergesort").reset_index(drop=True)
     return df
 
 
@@ -707,20 +711,24 @@ def build_expected_churn_ceilings(
         }
     )
 
-    cdc_cols = [
-        "county_fips_2022",
-        "Year",
-        "deaths_18plus",
-        "is_suppressed",
-        "is_provisional",
-        "is_partial_year",
-    ]
     if cdc_df is not None and not cdc_df.empty:
+        cdc_fips_col = (
+            "county_fips_2020" if "county_fips_2020" in cdc_df.columns else "county_fips_2022"
+        )
+        cdc_cols = [
+            cdc_fips_col,
+            "Year",
+            "deaths_18plus",
+            "is_suppressed",
+            "is_provisional",
+            "is_partial_year",
+        ]
         right = (
             cdc_df[cdc_cols]
             .copy()
             .rename(
                 columns={
+                    cdc_fips_col: "county_fips_2022",
                     "deaths_18plus": "adult_deaths_count",
                     "is_suppressed": "is_mortality_suppressed",
                     "is_provisional": "is_mortality_provisional",
@@ -873,9 +881,10 @@ def run_expected_churn(
 ) -> ExpectedChurnBuildResult:
     """Download IRS SOI cycles, optionally parse CDC WONDER TSV, and emit expected churn Parquet."""
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
+    cdc_paths = paths_for(data_dir, tier=CDC_WONDER_TIER, subdir=CONNECTOR_SUBDIR)
     out_irs = paths.external_dir / IRS_MIGRATION_PARQUET_FILENAME
-    out_cdc = paths.external_dir / CDC_MORTALITY_PARQUET_FILENAME
-    out_churn = paths.external_dir / EXPECTED_CHURN_PARQUET_FILENAME
+    out_cdc = cdc_paths.external_dir / CDC_MORTALITY_PARQUET_FILENAME
+    out_churn = cdc_paths.external_dir / EXPECTED_CHURN_PARQUET_FILENAME
 
     validated_cycles = [parse_irs_cycle(c)[0] for c in cycles]
     if not validated_cycles:
@@ -883,39 +892,47 @@ def run_expected_churn(
 
     # Offline receipt shortcut when reusing existing verified outputs (or when raw CSVs are absent)
     expected_raw_outflows = [paths.raw_dir / f"countyoutflow{c}.csv" for c in validated_cycles]
+    all_raw_outflows_present = all(p.is_file() for p in expected_raw_outflows)
     reuse_existing_offline = (
         offline
         and out_churn.is_file()
         and out_irs.is_file()
-        and (
-            not all(p.is_file() for p in expected_raw_outflows)
-            or (cdc_wonder_tsv is None and cvap_denominator is None)
-        )
+        and (not all_raw_outflows_present or (cdc_wonder_tsv is None and cvap_denominator is None))
     )
     if reuse_existing_offline:
         irs_rec = verify_parquet_receipt(out_irs)
-        churn_rec = verify_parquet_receipt(out_churn)
-        cdc_pq_res: Path | None = None
-        cdc_rec_res: Path | None = None
-        cdc_cnt = 0
-        if out_cdc.is_file():
-            cdc_rec = verify_parquet_receipt(out_cdc)
-            cdc_pq_res = out_cdc
-            cdc_rec_res = out_cdc.with_name(f"{out_cdc.name}.sha256.json")
-            cdc_cnt = int(cdc_rec["row_count"])
-        logger.info(f"Offline mode reused receipt-verified expected-churn Parquets: {out_churn}")
-        return ExpectedChurnBuildResult(
-            paths=paths,
-            irs_parquet=out_irs,
-            irs_receipt=out_irs.with_name(f"{out_irs.name}.sha256.json"),
-            cdc_parquet=cdc_pq_res,
-            cdc_receipt=cdc_rec_res,
-            expected_churn_parquet=out_churn,
-            expected_churn_receipt=out_churn.with_name(f"{out_churn.name}.sha256.json"),
-            irs_rows=int(irs_rec["row_count"]),
-            cdc_rows=cdc_cnt,
-            expected_churn_rows=int(churn_rec["row_count"]),
-        )
+        cached_cycles = [str(c) for c in ((irs_rec.get("extra_meta") or {}).get("cycles") or [])]
+        if cached_cycles == validated_cycles:
+            churn_rec = verify_parquet_receipt(out_churn)
+            cdc_pq_res: Path | None = None
+            cdc_rec_res: Path | None = None
+            cdc_cnt = 0
+            if out_cdc.is_file():
+                cdc_rec = verify_parquet_receipt(out_cdc)
+                cdc_pq_res = out_cdc
+                cdc_rec_res = out_cdc.with_name(f"{out_cdc.name}.sha256.json")
+                cdc_cnt = int(cdc_rec["row_count"])
+            logger.info(
+                f"Offline mode reused receipt-verified expected-churn Parquets: {out_churn}"
+            )
+            return ExpectedChurnBuildResult(
+                paths=paths,
+                cdc_paths=cdc_paths,
+                irs_parquet=out_irs,
+                irs_receipt=out_irs.with_name(f"{out_irs.name}.sha256.json"),
+                cdc_parquet=cdc_pq_res,
+                cdc_receipt=cdc_rec_res,
+                expected_churn_parquet=out_churn,
+                expected_churn_receipt=out_churn.with_name(f"{out_churn.name}.sha256.json"),
+                irs_rows=int(irs_rec["row_count"]),
+                cdc_rows=cdc_cnt,
+                expected_churn_rows=int(churn_rec["row_count"]),
+            )
+        if not all_raw_outflows_present:
+            raise ValueError(
+                f"Offline mode cached IRS SOI cycles {cached_cycles!r} do not match requested "
+                f"cycles {validated_cycles!r}, and required raw CSV(s) are missing."
+            )
 
     irs_frames: list[pd.DataFrame] = []
     irs_urls: list[str] = []
@@ -1012,7 +1029,7 @@ def run_expected_churn(
         out_churn,
         source_urls=combined_urls,
         entity_grain=ENTITY_GRAIN,
-        tier=CONNECTOR_TIER,
+        tier=CDC_WONDER_TIER,
         raw_sha256=combined_shas,
         extra_meta={
             "connector": CONNECTOR_NAME,
@@ -1033,6 +1050,7 @@ def run_expected_churn(
     )
     return ExpectedChurnBuildResult(
         paths=paths,
+        cdc_paths=cdc_paths,
         irs_parquet=irs_pq,
         irs_receipt=irs_rec_p,
         cdc_parquet=cdc_pq,

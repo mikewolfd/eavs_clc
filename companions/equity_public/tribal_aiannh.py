@@ -75,9 +75,11 @@ CVAP_LN_AIAN_COMBO_SET: frozenset[int] = frozenset({3, 8, 11})
 TRIBAL_AIANNH_COUNTY_SCHEMA: pa.Schema = pa.schema(
     [
         ("county_fips_2022", pa.string()),
+        ("county_fips_vintage", pa.string()),
         ("state_fips", pa.string()),
         ("State_Abbr", pa.string()),
         ("geoname", pa.string()),
+        ("has_rel2020_coverage", pa.bool_()),
         ("aiannh_count", pa.int64()),
         ("aiannh_codes", pa.string()),
         ("aiannh_names", pa.string()),
@@ -137,9 +139,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         caveats=(
             "Census 2020 rel2020 AIANNH-Tract uses 2020 county tract FIPS (Connecticut legacy "
-            "counties 09001-09015), whereas 2020-2024 CVAP County/Tract uses 2022+ Connecticut "
-            "Planning Regions (09110-09190); CT county-level AIANNH land overlap does not "
-            "silently assume owl:sameAs across the bitemporal boundary.",
+            "counties 09001-09015, county_fips_vintage='2020'), whereas 2020-2024 CVAP uses "
+            "2022+ Connecticut Planning Regions (09110-09190, county_fips_vintage='2022'). "
+            "Counties absent from rel2020 (has_rel2020_coverage=False, including CT Planning "
+            "Region 09180 covering Mashantucket Pequot & Mohegan Reservations) emit null for "
+            "aiannh_count and has_aiannh_overlap instead of false-negative 0/False.",
             "aiannh_tract_cvap_est allocates tract-level Total CVAP proportionally by "
             "tract-in-AIANNH land-area share (uniform within-tract spatial density assumption).",
             "CVAP Special Tabulation rounds estimates and MOEs to nearest 5 (Gordon 2026).",
@@ -497,8 +501,10 @@ def parse_tribal_aiannh_and_cvap(
         else:
             land_share = np.nan
 
-        codes = rel["aiannh_codes"] if rel is not None else []
-        names = rel["aiannh_names"] if rel is not None else []
+        codes = rel["aiannh_codes"] if rel is not None else None
+        names = rel["aiannh_names"] if rel is not None else None
+        has_rel_cov = rel is not None
+        fips_vintage = "2022" if fips5 in county_tot_cvap else "2020"
         tot_cvap = county_tot_cvap.get(fips5)
         aian_cvap = county_aian_cvap.get(fips5)
         aian_combo = county_aian_combo_cvap[fips5] if fips5 in county_has_combo_row else None
@@ -529,10 +535,12 @@ def parse_tribal_aiannh_and_cvap(
         tribal_rows.append(
             {
                 "county_fips_2022": fips5,
+                "county_fips_vintage": fips_vintage,
                 "state_fips": st_fips,
                 "State_Abbr": STATE_FIPS_TO_ABBR.get(st_fips),
                 "geoname": county_geoname.get(fips5),
-                "aiannh_count": len(codes),
+                "has_rel2020_coverage": has_rel_cov,
+                "aiannh_count": len(codes) if codes is not None else None,
                 "aiannh_codes": "|".join(codes) if codes else None,
                 "aiannh_names": "|".join(names) if names else None,
                 "county_land_area_sqm": land_total,
@@ -548,7 +556,7 @@ def parse_tribal_aiannh_and_cvap(
                 "aian_cvap_share": aian_share,
                 "aiannh_tract_cvap_est": aiannh_tr_cvap,
                 "aiannh_tract_cvap_share": aiannh_tr_share,
-                "has_aiannh_overlap": bool(len(codes) > 0),
+                "has_aiannh_overlap": (bool(len(codes) > 0) if codes is not None else None),
             }
         )
 
@@ -650,7 +658,12 @@ def run_tribal_aiannh(
         extra_meta={
             "connector": CONNECTOR_NAME,
             "cvap_zip_size_bytes": zip_size_bytes,
-            "counties_with_aiannh_overlap": int(tribal_df["has_aiannh_overlap"].sum())
+            "counties_with_aiannh_overlap": int(tribal_df["has_aiannh_overlap"].fillna(False).sum())
+            if not tribal_df.empty
+            else 0,
+            "counties_missing_rel2020_coverage": int(
+                (~tribal_df["has_rel2020_coverage"].fillna(False)).sum()
+            )
             if not tribal_df.empty
             else 0,
         },

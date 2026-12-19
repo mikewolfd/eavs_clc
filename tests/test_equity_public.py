@@ -249,6 +249,11 @@ def _build_mock_aiannh_and_cvap_bytes() -> tuple[bytes, bytes]:
         "||||||||11|04001970100|Tract 9701|2000|0|G5020|S|1000|0\n"
         # County 35013 (Doña Ana NM): zero AIANNH overlap
         "||||||||20|35013000100|Tract 1|5000|0|G5020|S|5000|0\n"
+        # CT legacy 2020 county 09011 (New London): overlaps Mashantucket Pequot & Mohegan
+        "2|2155|Mashantucket Pequot Reservation|5000|0|G2101|D2|A|30|09011705101|"
+        "Tract 7051.01|4000|0|G5020|S|1000|0\n"
+        "3|2315|Mohegan Reservation|2000|0|G2101|D2|A|30|09011705101|"
+        "Tract 7051.01|4000|0|G5020|S|500|0\n"
     ).encode("utf-8")
 
     # Latin-1 encoded County.csv (Doña Ana!) and Tract.csv inside ZIP alongside huge BlockGr.csv
@@ -265,6 +270,9 @@ def _build_mock_aiannh_and_cvap_bytes() -> tuple[bytes, bytes]:
         "220000,0,165000,100,190000,400,140000,500\n"
         '"Doña Ana County, New Mexico",American Indian or Alaska Native Alone,0500000US35013,3,'
         "2500,100,2000,80,2400,100,1800,90\n"
+        # CT 2022+ Planning Region 09180 (Southeastern CT): absent from rel2020!
+        '"Southeastern Connecticut Planning Region, Connecticut",Total,0500000US09180,1,'
+        "280000,0,220000,50,270000,200,210000,300\n"
     ).encode("latin-1")
 
     tract_csv = (
@@ -301,8 +309,8 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
         min_free_gib=0.0,
         transport=httpx.MockTransport(_handler),
     )
-    assert res.tribal_county_rows == 2
-    assert res.cvap_county_rows == 5
+    assert res.tribal_county_rows == 4
+    assert res.cvap_county_rows == 6
     assert res.cvap_zip_shredded is True
     assert not (res.paths.raw_dir / tribal_aiannh.CVAP_ZIP_RAW_FILENAME).exists()
     # Confirm BlockGr.csv was NEVER unpacked anywhere under tmp_path
@@ -317,6 +325,8 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
 
     az = tribal_df.loc[tribal_df["county_fips_2022"] == "04001"].iloc[0]
     assert az["State_Abbr"] == "AZ"
+    assert az["county_fips_vintage"] == "2022"
+    assert bool(az["has_rel2020_coverage"]) is True
     assert az["aiannh_count"] == 1
     assert az["aiannh_codes"] == "2430"
     assert az["aiannh_land_area_share"] == pytest.approx(2000.0 / 3000.0)
@@ -329,23 +339,56 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
     assert bool(az["has_aiannh_overlap"]) is True
 
     nm = tribal_df.loc[tribal_df["county_fips_2022"] == "35013"].iloc[0]
+    assert nm["county_fips_vintage"] == "2022"
+    assert bool(nm["has_rel2020_coverage"]) is True
     assert nm["aiannh_count"] == 0
     assert nm["aiannh_land_area_share"] == pytest.approx(0.0)
     assert nm["aiannh_tract_cvap_share"] == pytest.approx(0.0)
     assert bool(nm["has_aiannh_overlap"]) is False
+
+    # CT 2022+ Planning Region 09180 (missing in rel2020) MUST NOT emit false-negative 0/False!
+    ct_pr = tribal_df.loc[tribal_df["county_fips_2022"] == "09180"].iloc[0]
+    assert ct_pr["county_fips_vintage"] == "2022"
+    assert bool(ct_pr["has_rel2020_coverage"]) is False
+    assert pd.isna(ct_pr["aiannh_count"])
+    assert pd.isna(ct_pr["has_aiannh_overlap"])
+
+    # CT legacy 2020 county 09011 retains vintage="2020" and true Mashantucket/Mohegan overlap
+    ct_leg = tribal_df.loc[tribal_df["county_fips_2022"] == "09011"].iloc[0]
+    assert ct_leg["county_fips_vintage"] == "2020"
+    assert bool(ct_leg["has_rel2020_coverage"]) is True
+    assert ct_leg["aiannh_count"] == 2
+    assert bool(ct_leg["has_aiannh_overlap"]) is True
 
     assert "Doña Ana County, New Mexico" in cvap_df["geoname"].tolist()
     assert (cvap_df["cvap_rounding_grid"] == 5).all()
 
     # Offline verification after CVAP ZIP shredding
     res_off = tribal_aiannh.run_tribal_aiannh(data_dir=tmp_path, offline=True)
-    assert res_off.tribal_county_rows == 2
-    assert res_off.cvap_county_rows == 5
+    assert res_off.tribal_county_rows == 4
+    assert res_off.cvap_county_rows == 6
 
 
 # ---------------------------------------------------------------------------
 # 4. Census PDB 2026 (Tract -> County weighted rollup, Tier C)
 # ---------------------------------------------------------------------------
+
+
+def test_pdb_detect_csv_encoding_handles_utf8_chunk_boundary(tmp_path: Path) -> None:
+    """Multi-byte UTF-8 sequences straddling the 1 MiB chunk boundary decode as utf-8-sig."""
+    utf8_boundary = tmp_path / "utf8_boundary.csv"
+    # Byte 1_048_575 = 0xc3, byte 1_048_576 = 0xb1 ('ñ' straddling exact 1 MiB chunk boundary!)
+    utf8_boundary.write_bytes(b"a" * 1_048_575 + "ñ".encode("utf-8") + b",ok\n")
+    assert pdb_county._detect_csv_encoding(utf8_boundary) == "utf-8-sig"
+
+    # Also test 4-byte UTF-8 sequence split across small chunk_size
+    utf8_small = tmp_path / "utf8_small.csv"
+    utf8_small.write_bytes(b"abc" + "🗺".encode("utf-8") + b"z\n")
+    assert pdb_county._detect_csv_encoding(utf8_small, chunk_size=4) == "utf-8-sig"
+
+    latin1_file = tmp_path / "latin1.csv"
+    latin1_file.write_bytes("Doña Ana County\n".encode("latin-1"))
+    assert pdb_county._detect_csv_encoding(latin1_file, chunk_size=4) == "latin-1"
 
 
 def test_pdb_county_chunked_weighted_rollup_shred_and_odcs(tmp_path: Path) -> None:
@@ -568,13 +611,32 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     assert res.cdc_rows == 6
     assert res.expected_churn_rows == 6
 
+    # Strict Tier isolation: IRS SOI under Tier A (companions/), CDC & combined under Tier C
+    assert "/external/companions/equity_public/expected_churn/" in res.irs_parquet.as_posix()
+    assert res.cdc_parquet is not None
+    assert "/external/companions_local/equity_public/expected_churn/" in res.cdc_parquet.as_posix()
+    assert (
+        "/external/companions_local/equity_public/expected_churn/"
+        in res.expected_churn_parquet.as_posix()
+    )
+
     irs_df = _assert_parquet_odcs_and_pii(
         res.irs_parquet, expected_churn.DATASET_SPECS["irs_soi_county_migration"]
     )
-    assert res.cdc_parquet is not None
     cdc_df = _assert_parquet_odcs_and_pii(
         res.cdc_parquet, expected_churn.DATASET_SPECS["cdc_wonder_adult_mortality"]
     )
+    # Confirm CDC WONDER ODCS contract tags county_fips_2020 with canonical county-fips-2020 URN
+    cdc_contract = build_odcs_contract_from_parquet(
+        res.cdc_parquet, expected_churn.DATASET_SPECS["cdc_wonder_adult_mortality"]
+    )
+    cdc_props = {p["name"]: p for p in cdc_contract["schema"][0]["properties"]}
+    assert "county_fips_2020" in cdc_props
+    assert any(
+        cp["property"] == "concept" and cp["value"] == "urn:ddk:eavs:concept:county-fips-2020"
+        for cp in cdc_props["county_fips_2020"]["customProperties"]
+    )
+
     churn_df = _assert_parquet_odcs_and_pii(
         res.expected_churn_parquet, expected_churn.DATASET_SPECS["expected_churn_county_year"]
     )
@@ -591,20 +653,20 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     assert irs24["implied_out_migration_rate"] == pytest.approx(5000 / 100000)
 
     # CDC WONDER checks: footer stripped, Total skipped, Suppressed/Unreliable/provisional flagged
-    tx = cdc_df.loc[cdc_df["county_fips_2022"] == "48301"].iloc[0]
+    tx = cdc_df.loc[cdc_df["county_fips_2020"] == "48301"].iloc[0]
     assert pd.isna(tx["deaths_18plus"])
     assert bool(tx["is_suppressed"]) is True
     assert bool(tx["is_unreliable"]) is False
 
-    hi = cdc_df.loc[cdc_df["county_fips_2022"] == "15005"].iloc[0]
+    hi = cdc_df.loc[cdc_df["county_fips_2020"] == "15005"].iloc[0]
     assert pd.isna(hi["deaths_18plus"])
     assert bool(hi["is_unreliable"]) is True
 
-    nm25 = cdc_df.loc[(cdc_df["county_fips_2022"] == "35013") & (cdc_df["Year"] == 2025)].iloc[0]
+    nm25 = cdc_df.loc[(cdc_df["county_fips_2020"] == "35013") & (cdc_df["Year"] == 2025)].iloc[0]
     assert bool(nm25["is_provisional"]) is True
     assert bool(nm25["is_partial_year"]) is False
 
-    nm26 = cdc_df.loc[(cdc_df["county_fips_2022"] == "35013") & (cdc_df["Year"] == 2026)].iloc[0]
+    nm26 = cdc_df.loc[(cdc_df["county_fips_2020"] == "35013") & (cdc_df["Year"] == 2026)].iloc[0]
     assert bool(nm26["is_provisional"]) is True
     assert bool(nm26["is_partial_year"]) is True
 
@@ -637,7 +699,7 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     assert nc23["expected_natural_churn_count"] == pytest.approx(9800.0)
     assert nc23["expected_natural_churn_rate"] == pytest.approx(9800.0 / 160000.0)
 
-    # Offline mode reuses receipt-verified combined expected_churn without clobbering CDC+CVAP
+    # Offline mode reuses receipt-verified combined expected_churn when cycles match
     res_off = expected_churn.run_expected_churn(
         data_dir=tmp_path,
         cycles=("2223", "2324"),
@@ -646,6 +708,14 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     assert res_off.irs_rows == 2
     assert res_off.cdc_rows == 6
     assert res_off.expected_churn_rows == 6
+
+    # Offline mode MUST fail closed if requested cycles diverge from cached receipt cycles
+    with pytest.raises(ValueError, match="do not match requested cycles"):
+        expected_churn.run_expected_churn(
+            data_dir=tmp_path,
+            cycles=("2122", "2223", "2324"),
+            offline=True,
+        )
 
 
 @pytest.mark.real_data
@@ -665,8 +735,8 @@ def test_cdc_wonder_real_harvest_if_env_provided() -> None:
     df = expected_churn.parse_cdc_wonder_tsv(candidate)
     assert len(df) > 25_000
     assert set(df["Year"].unique().tolist()) >= {2018, 2024, 2025, 2026}
-    assert df["county_fips_2022"].str.match(r"^\d{5}$").all()
+    assert df["county_fips_2020"].str.match(r"^\d{5}$").all()
     assert bool(df.loc[df["Year"] == 2025, "is_provisional"].all())
     assert bool(df.loc[df["Year"] == 2026, "is_partial_year"].all())
-    assert not df.duplicated(subset=["county_fips_2022", "Year"]).any()
+    assert not df.duplicated(subset=["county_fips_2020", "Year"]).any()
     assert_entity_grain_pii_clean(df, entity_grain="voter_aggregate", context="real_cdc_wonder")

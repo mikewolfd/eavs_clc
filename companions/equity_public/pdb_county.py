@@ -12,6 +12,7 @@ receipt, and shreds the transient ``200 MB`` raw CSV when ``shred_raw=True``.
 from __future__ import annotations
 
 import argparse
+import codecs
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -181,15 +182,17 @@ def _clean_pdb_numeric(series: pd.Series) -> pd.Series:
     return vals.mask((~np.isfinite(vals)) | (vals < 0.0), np.nan)
 
 
-def _detect_csv_encoding(path: Path) -> str:
+def _detect_csv_encoding(path: Path, *, chunk_size: int = 1_048_576) -> str:
     """Return ``utf-8-sig`` if the file is valid UTF-8, otherwise ``latin-1``."""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     try:
         with path.open("rb") as fh:
             while True:
-                buf = fh.read(1_048_576)
+                buf = fh.read(chunk_size)
                 if not buf:
                     break
-                buf.decode("utf-8")
+                decoder.decode(buf, final=False)
+            decoder.decode(b"", final=True)
         return "utf-8-sig"
     except UnicodeDecodeError:
         return "latin-1"

@@ -28,7 +28,6 @@ from eavs.sentinels import (
     combine_multi_slot_sentinels,
     extract_sentinel_ledger,
     filter_sentinel_ledger_by_years,
-    is_long_sentinel_ledger,
     load_sentinel_ledger,
     resolve_sentinel_ledger,
     sentinel_series_for_column,
@@ -866,7 +865,7 @@ def test_r6_wide_sentinel_matrix_lossless_confrsn_text_parity_and_multi_slot(
         sentinel_series_for_column(cleaned, "no_sentinels_col", sentinels=wide_matrix).isna().all()
     )
 
-    # Legacy long-format sentinel ledger still works identically as fallback.
+    # Retired legacy long-format sentinel ledgers fail closed in v0.3.0.
     legacy_long = pd.DataFrame(
         {
             "eavs_row_id": ["2024|AL|0100100000|A|1", "2024|NH|3300100000|B|1"],
@@ -878,9 +877,10 @@ def test_r6_wide_sentinel_matrix_lossless_confrsn_text_parity_and_multi_slot(
             "sentinel_code": [-99, -88],
         }
     )
-    legacy_out = sentinel_series_for_column(cleaned, "confrsn_undeliv", sentinels=legacy_long)
-    assert legacy_out.iloc[:2].tolist() == [-99.0, -88.0]
-    assert legacy_out.iloc[2:].isna().all()
+    with pytest.raises(ValueError, match="retired"):
+        sentinel_series_for_column(cleaned, "confrsn_undeliv", sentinels=legacy_long)
+    with pytest.raises(ValueError, match="retired"):
+        sentinel_series_for_column(cleaned, "confrsn_undeliv", sentinels=legacy_long.iloc[:0])
 
     # 2. combine_multi_slot_sentinels precedence: -99 > (-88 w/ -77/-66) > (-77 w/ -66) > NaN.
     vals = pd.Series([pd.NA, pd.NA, pd.NA, pd.NA, pd.NA, 5.0], dtype="Float64")
@@ -934,6 +934,7 @@ def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
         "UOCAVA_DENOM_SENTINEL_COLUMNS",
         "CONFRSN_SENTINEL_COLUMNS",
         "SENTINEL_LEDGER_COLUMNS",
+        "is_long_sentinel_ledger",
     ):
         assert not hasattr(sent_mod, retired)
 
@@ -1008,7 +1009,7 @@ def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
         resolved = sentinel_series_for_column(ts_bad, "reg_rej", sentinels=wide_rev)
         assert resolved.tolist() == [-99.0, -88.0]
 
-    # 3. is_long_sentinel_ledger & filter_sentinel_ledger_by_years handle wide and long cleanly.
+    # 3. filter_sentinel_ledger_by_years filters wide matrices and rejects retired long ledgers.
     wide_multi = pd.DataFrame(
         {
             "eavs_row_id": ["2020|AL|0100100000|A|1", "2024|AL|0100100000|A|1"],
@@ -1019,7 +1020,6 @@ def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
             "reg_rej": pd.Series([-88, -99], dtype=pd.ArrowDtype(pyarrow.int8())),
         }
     )
-    assert is_long_sentinel_ledger(wide_multi) is False
     filtered_wide = filter_sentinel_ledger_by_years(wide_multi, (2024,))
     assert filtered_wide is not None and filtered_wide["Year"].tolist() == [2024]
 
@@ -1034,11 +1034,14 @@ def test_r7_unified_string_sentinel_parsing_fast_path_guard_and_lockfile_skip(
             "sentinel_code": [-88, -99],
         }
     )
-    assert is_long_sentinel_ledger(long_multi) is True
-    filtered_long = filter_sentinel_ledger_by_years(
-        long_multi, (2020, 2024), variables=("mail_ret",)
-    )
-    assert filtered_long is not None and filtered_long["variable"].tolist() == ["mail_ret"]
+    with pytest.raises(ValueError, match="retired"):
+        filter_sentinel_ledger_by_years(long_multi, (2020, 2024))
+    with pytest.raises(ValueError, match="retired"):
+        filter_sentinel_ledger_by_years(long_multi.iloc[:0], (2020, 2024))
+    legacy_pq = tmp_path / "legacy_long_sentinels.parquet"
+    long_multi.to_parquet(legacy_pq, index=False)
+    with pytest.raises(ValueError, match="retired"):
+        load_sentinel_ledger(legacy_pq)
 
     # 4. Excel lockfile (~$*.xlsx) is skipped by clean_timeseries(raw_dir=...).
     raw_dir = tmp_path / "raw_root"

@@ -23,9 +23,15 @@ import eavs
 from eavs.config import resolve_data_dir
 from eavs.io import file_sha256
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
-from eavs.provenance import CURATED_ASSET_REL_PATHS, collect_manifest_files, load_upstream_errata
+from eavs.provenance import (
+    CONNECTOR_CURATED_ASSET_REL_PATHS,
+    CURATED_ASSET_REL_PATHS,
+    collect_manifest_files,
+    load_upstream_errata,
+)
 from eavs.sentinels import PURE_STRING_SENTINEL_RE, SENTINEL_MATRIX_KEY_COLUMNS
 from medsl.clean import summarize_eavs_medsl_coverage
+import usda_ers
 from usda_ers.clean import ERSCT_2025_TYPOLOGY_COLS
 
 pytestmark = pytest.mark.real_data
@@ -114,16 +120,31 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
     assert manifest.get("git_dirty") is False, (
         f"Expected clean git_dirty=False, got {manifest.get('git_dirty')!r}"
     )
-    assert manifest.get("package_version") == "0.2.0", (
-        f"Expected package_version=='0.2.0', got {manifest.get('package_version')!r}"
+    assert manifest.get("package_version") == "0.3.0", (
+        f"Expected package_version=='0.3.0', got {manifest.get('package_version')!r}"
     )
 
     curated_assets = manifest.get("curated_assets", {})
-    assert isinstance(curated_assets, dict) and len(curated_assets) == 6
-    assert set(curated_assets.keys()) == set(CURATED_ASSET_REL_PATHS)
-    pkg_dir = Path(eavs.__file__).resolve().parent
+    tiers = manifest.get("manifest_tiers")
+    include_connectors = (
+        "tier_a" in tiers
+        if isinstance(tiers, list)
+        else bool(manifest.get("with_connectors", False))
+    )
+    expected_curated = (
+        (*CURATED_ASSET_REL_PATHS, *CONNECTOR_CURATED_ASSET_REL_PATHS)
+        if include_connectors
+        else CURATED_ASSET_REL_PATHS
+    )
+    assert isinstance(curated_assets, dict) and len(curated_assets) == len(expected_curated)
+    assert set(curated_assets.keys()) == set(expected_curated)
+    pkg_dirs = {
+        "eavs": Path(eavs.__file__).resolve().parent,
+        "usda_ers": Path(usda_ers.__file__).resolve().parent,
+    }
     for rel_path, meta in curated_assets.items():
-        asset_path = pkg_dir / str(rel_path).removeprefix("eavs/")
+        pkg_name, inner = str(rel_path).split("/", 1)
+        asset_path = pkg_dirs[pkg_name] / inner
         assert asset_path.is_file(), f"Curated asset missing on disk: {asset_path}"
         assert asset_path.stat().st_size == int(meta["bytes"]), (
             f"Size mismatch for curated asset {rel_path}"
@@ -475,6 +496,20 @@ def test_uocava_state_active_sibling_invariants(real_data_dir: Path) -> None:
     assert float(wv22["uocava_late_rejection_share_coverage_share"]) < 0.80
     assert pd.isna(wv22["uocava_signature_rejection_share"])
     assert float(wv22["uocava_signature_rejection_share_coverage_share"]) < 0.80
+
+    # v0.3.0: FPCA and year-masked FWAB cross-item anomalies surfaced without 2024 -66 false hits.
+    anoms = pd.read_parquet(real_data_dir / "processed" / "modules" / "uocava_anomalies.parquet")
+    anom_types = set(anoms["anomaly_type"].astype(str).unique())
+    assert {
+        "fpca_rej_gt_fpca_tot",
+        "fwab_count_gt_fwab_rec",
+        "fwab_rej_gt_fwab_rec",
+        "fwab_count_plus_rej_gt_fwab_rec",
+    }.issubset(anom_types)
+    fwab_rej_anoms = anoms[
+        anoms["anomaly_type"].isin({"fwab_rej_gt_fwab_rec", "fwab_count_plus_rej_gt_fwab_rec"})
+    ]
+    assert not fwab_rej_anoms["Year"].isin([2018, 2024]).any()
 
 
 def test_mail_curing_state_active_sibling_and_cycle_guard_invariants(real_data_dir: Path) -> None:

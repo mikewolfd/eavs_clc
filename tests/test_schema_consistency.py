@@ -16,10 +16,12 @@ import pytest
 import yaml
 
 from eavs.provenance import (
+    CONNECTOR_CURATED_ASSET_REL_PATHS,
     CURATED_ASSET_REL_PATHS,
     UPSTREAM_ERRATA_COLUMNS,
     UPSTREAM_ERRATA_PATH,
     _portable_rel_path,
+    _resolve_curated_asset_path,
     _resolve_git_status,
     collect_manifest_files,
     extract_fips_shift_errata,
@@ -312,7 +314,7 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     assert clean_manifest["git_sha"] == clean_sha
     assert clean_manifest["git_dirty"] is False
     assert clean_manifest["git_has_untracked"] is False
-    assert clean_manifest["package_version"] == "0.2.0"
+    assert clean_manifest["package_version"] == "0.3.0"
     assert clean_manifest["schema_version"] == "1.0"
     curated_assets = clean_manifest["curated_assets"]
     assert set(curated_assets.keys()) == set(CURATED_ASSET_REL_PATHS)
@@ -322,6 +324,56 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
         assert disk_path.is_file()
         assert int(meta["bytes"]) == disk_path.stat().st_size
         assert meta["sha256"] == hashlib.sha256(disk_path.read_bytes()).hexdigest()
+
+    # with_connectors=True or tier_a in manifest_tiers hashes the 3 usda_ers YAML rules;
+    # core-only and non-tier_a manifests stay at the 6 core assets.
+    conn_manifest = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=tmp_path / "conn_manifest.json",
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+        with_connectors=True,
+    )
+    conn_curated = conn_manifest["curated_assets"]
+    expected_conn_assets = (*CURATED_ASSET_REL_PATHS, *CONNECTOR_CURATED_ASSET_REL_PATHS)
+    assert len(conn_curated) == 9
+    assert set(conn_curated.keys()) == set(expected_conn_assets)
+    for rel_path, meta in conn_curated.items():
+        disk_path = REPO_ROOT / rel_path
+        assert disk_path.is_file()
+        assert int(meta["bytes"]) == disk_path.stat().st_size
+        assert meta["sha256"] == hashlib.sha256(disk_path.read_bytes()).hexdigest()
+
+    tier_core = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=tmp_path / "tier_core_manifest.json",
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+        manifest_tiers=("core",),
+    )
+    assert set(tier_core["curated_assets"].keys()) == set(CURATED_ASSET_REL_PATHS)
+    tier_a = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=tmp_path / "tier_a_manifest.json",
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+        manifest_tiers=("core", "tier_a"),
+    )
+    assert set(tier_a["curated_assets"].keys()) == set(expected_conn_assets)
+    tier_b = write_build_manifest(
+        inputs=inputs,
+        outputs=outputs,
+        out_path=tmp_path / "tier_b_manifest.json",
+        repo_root=git_repo,
+        generated_at=fixed_ts,
+        manifest_tiers=("core", "tier_b"),
+    )
+    assert set(tier_b["curated_assets"].keys()) == set(CURATED_ASSET_REL_PATHS)
+    with pytest.raises(ValueError, match="Unsupported curated asset package prefix"):
+        _resolve_curated_asset_path("unknown_pkg/assets/foo.yaml")
     assert clean_manifest["inputs"][0]["path"] == "data/external/usda_ers/raw/RUCC/2023.xlsx"
     assert clean_manifest["outputs"][0]["path"] == "data/cleaned/timeseries.parquet"
     assert clean_manifest["outputs"][0]["row_count"] == 2
@@ -378,7 +430,7 @@ def test_provenance_errata_collect_files_and_atomic_manifest_git_dirty(tmp_path:
     assert non_git_manifest["git_sha"] == "unknown"
     assert non_git_manifest["git_dirty"] is None
     assert non_git_manifest["git_has_untracked"] is None
-    assert non_git_manifest["package_version"] == "0.2.0"
+    assert non_git_manifest["package_version"] == "0.3.0"
     assert len(non_git_manifest["curated_assets"]) == 6
 
     # Missing manifest input fails closed.

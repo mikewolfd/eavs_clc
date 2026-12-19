@@ -329,6 +329,86 @@ def test_uocava_valid_skip_exemption_and_cross_item_anomalies() -> None:
     assert detect_uocava_cross_item_anomalies(pd.DataFrame()).empty
 
 
+def test_detect_uocava_cross_item_anomalies_fpca_fwab_and_cycle_mask() -> None:
+    ts = pd.DataFrame(
+        [
+            # 2020: FPCA rej > tot AND FWAB count + rej > rec (active fwab_rej_tot cycle).
+            {
+                "eavs_row_id": "2020|OH|3914300000|SANDUSKY COUNTY|1",
+                "Year": 2020,
+                "State_Full": "OHIO",
+                "State_Abbr": "OH",
+                "FIPSCode": "3914300000",
+                "Jurisdiction_Name": "SANDUSKY COUNTY",
+                "fpca_tot": 2.0,
+                "fpca_rej_tot": 4.0,
+                "fwab_rec_tot": 5.0,
+                "fwab_count_tot": 3.0,
+                "fwab_rej_tot": 4.0,
+            },
+            # 2022: FWAB count > rec and FWAB rej > rec (active fwab_rej_tot cycle).
+            {
+                "eavs_row_id": "2022|NY|3611900000|WESTCHESTER COUNTY|1",
+                "Year": 2022,
+                "State_Full": "NEW YORK",
+                "State_Abbr": "NY",
+                "FIPSCode": "3611900000",
+                "Jurisdiction_Name": "WESTCHESTER COUNTY",
+                "fpca_tot": 10.0,
+                "fpca_rej_tot": 1.0,
+                "fwab_rec_tot": 2.0,
+                "fwab_count_tot": 7.0,
+                "fwab_rej_tot": 7.0,
+            },
+            # 2018 & 2024: fwab_rej_tot is -66 (not asked) -> stray raw value must NOT fire!
+            {
+                "eavs_row_id": "2018|ME|2300100000|TEST TOWN|1",
+                "Year": 2018,
+                "State_Full": "MAINE",
+                "State_Abbr": "ME",
+                "FIPSCode": "2300100000",
+                "Jurisdiction_Name": "TEST TOWN",
+                "fpca_tot": 5.0,
+                "fpca_rej_tot": 0.0,
+                "fwab_rec_tot": 1.0,
+                "fwab_count_tot": 1.0,
+                "fwab_rej_tot": 9.0,
+            },
+            {
+                "eavs_row_id": "2024|IN|1806300000|HENDRICKS COUNTY|1",
+                "Year": 2024,
+                "State_Full": "INDIANA",
+                "State_Abbr": "IN",
+                "FIPSCode": "1806300000",
+                "Jurisdiction_Name": "HENDRICKS COUNTY",
+                "fpca_tot": 5.0,
+                "fpca_rej_tot": 0.0,
+                "fwab_rec_tot": 0.0,
+                "fwab_count_tot": 4.0,
+                "fwab_rej_tot": 9.0,
+            },
+        ]
+    )
+    anoms = detect_uocava_cross_item_anomalies(ts)
+    by_j = {
+        name: set(grp["anomaly_type"].tolist()) for name, grp in anoms.groupby("Jurisdiction_Name")
+    }
+    assert by_j["SANDUSKY COUNTY"] == {"fpca_rej_gt_fpca_tot", "fwab_count_plus_rej_gt_fwab_rec"}
+    assert by_j["WESTCHESTER COUNTY"] == {
+        "fwab_count_gt_fwab_rec",
+        "fwab_rej_gt_fwab_rec",
+        "fwab_count_plus_rej_gt_fwab_rec",
+    }
+    assert "TEST TOWN" not in by_j
+    # 2024 HENDRICKS fires fwab_count_gt_fwab_rec, NOT the -66-masked fwab_rej_* checks!
+    assert by_j["HENDRICKS COUNTY"] == {"fwab_count_gt_fwab_rec"}
+
+    # Defensive check: minimal frame without Year column still works without KeyError.
+    no_year = pd.DataFrame([{"Jurisdiction_Name": "MINIMAL", "fpca_tot": 1.0, "fpca_rej_tot": 3.0}])
+    min_anoms = detect_uocava_cross_item_anomalies(no_year)
+    assert min_anoms["anomaly_type"].tolist() == ["fpca_rej_gt_fpca_tot"]
+
+
 def test_mail_curing_cycle_guards_verified_zero_and_sentinel_distinction() -> None:
     ts = pd.DataFrame(
         [
@@ -1417,19 +1497,15 @@ def test_transparency_scorecards_closed_1_partitions_and_jurisdictions_vs_cells(
     )
     sentinels = pd.DataFrame(
         {
-            "eavs_row_id": [
-                "2024|WI|NA|DUP|1",
-                "2024|WI|NA|DUP|1",
-                "2024|WI|NA|DUP|1",
-                "2024|WI|NA|DUP|1",
-                "2024|WI|NA|DUP|2",
-            ],
-            "Year": [2024, 2024, 2024, 2024, 2024],
-            "State_Abbr": ["WI", "WI", "WI", "WI", "WI"],
-            "FIPSCode": [pd.NA, pd.NA, pd.NA, pd.NA, pd.NA],
-            "Jurisdiction_Name": ["DUP", "DUP", "DUP", "DUP", "DUP"],
-            "variable": ["sdr_tot", "mail_cure_tot", "epb_use", "dropbox_tot", "mail_cure_tot"],
-            "sentinel_code": [-99, -88, -66, -77, -77],
+            "eavs_row_id": ["2024|WI|NA|DUP|1", "2024|WI|NA|DUP|2"],
+            "Year": [2024, 2024],
+            "State_Abbr": ["WI", "WI"],
+            "FIPSCode": [pd.NA, pd.NA],
+            "Jurisdiction_Name": ["DUP", "DUP"],
+            "sdr_tot": [-99, pd.NA],
+            "mail_cure_tot": [-88, -77],
+            "epb_use": [-66, pd.NA],
+            "dropbox_tot": [-77, pd.NA],
         }
     )
     j_sc = build_jurisdiction_transparency_scorecard(

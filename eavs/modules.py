@@ -535,6 +535,16 @@ def detect_uocava_cross_item_anomalies(ts: pd.DataFrame) -> pd.DataFrame:
     count = col_nonneg(ts, "count_tot").astype("float64")
     rej = col_nonneg(ts, "rej_tot").astype("float64")
     count_plus_rej = (count + rej).where(count.notna() & rej.notna())
+    fpca_tot = col_nonneg(ts, "fpca_tot").astype("float64")
+    fpca_rej = col_nonneg(ts, "fpca_rej_tot").astype("float64")
+    fwab_rec = col_nonneg(ts, "fwab_rec_tot").astype("float64")
+    fwab_count = col_nonneg(ts, "fwab_count_tot").astype("float64")
+    fwab_rej = (
+        _col_nonneg(ts, "fwab_rej_tot", min_year=2008, max_year=2022, exclude_years=(2018,))
+        if "Year" in ts.columns
+        else col_nonneg(ts, "fwab_rej_tot").astype("float64")
+    )
+    fwab_count_plus_rej = (fwab_count + fwab_rej).where(fwab_count.notna() & fwab_rej.notna())
     sub_df = pd.DataFrame(
         {c: col_nonneg(ts, c).astype("float64") for c, _ in _UOCAVA_REJ_SUBITEMS},
         index=ts.index,
@@ -547,6 +557,10 @@ def detect_uocava_cross_item_anomalies(ts: pd.DataFrame) -> pd.DataFrame:
         ("rej_gt_retrn_tot", rej, retrn),
         ("count_plus_rej_gt_retrn_tot", count_plus_rej, retrn),
         ("retrn_gt_trans_tot", retrn, trans),
+        ("fpca_rej_gt_fpca_tot", fpca_rej, fpca_tot),
+        ("fwab_count_gt_fwab_rec", fwab_count, fwab_rec),
+        ("fwab_rej_gt_fwab_rec", fwab_rej, fwab_rec),
+        ("fwab_count_plus_rej_gt_fwab_rec", fwab_count_plus_rej, fwab_rec),
     ]
     frames: list[pd.DataFrame] = []
     for anom_name, sub_vals, tot_vals in checks:
@@ -1662,7 +1676,7 @@ def build_jurisdiction_transparency_scorecard(
     if sub.empty or not vars_present:
         return pd.DataFrame(columns=out_cols)
 
-    sent_sub = filter_sentinel_ledger_by_years(sentinels, years, variables=vars_present)
+    sent_sub = filter_sentinel_ledger_by_years(sentinels, years)
 
     n_66, n_77, n_88, n_99, n_rep, n_blk = (np.zeros(len(sub), dtype=np.int64) for _ in range(6))
     for var in vars_present:

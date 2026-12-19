@@ -268,8 +268,7 @@ def test_verified_zero_excludes_minus99_dna_raw_and_via_sentinel_ledger() -> Non
                 "State_Abbr": "IN",
                 "FIPSCode": "1800300000",
                 "Jurisdiction_Name": "ALLEN",
-                "variable": "regrej_drives",
-                "sentinel_code": -99,
+                "regrej_drives": -99,
             }
         ]
     )
@@ -281,7 +280,7 @@ def test_verified_zero_excludes_minus99_dna_raw_and_via_sentinel_ledger() -> Non
     assert not bool(dr_ledger["Meets_Coverage_Threshold"].iloc[0])
 
     # Contrast: sentinel code -77 (Valid Skip) on the same cleaned row IS credited as verified zero.
-    sentinels_77 = sentinels.assign(sentinel_code=-77)
+    sentinels_77 = sentinels.assign(regrej_drives=-77)
     ch_77 = build_tableau_tables(cleaned_ts, sentinels=sentinels_77, years=(2024,))["channel_rates"]
     dr_77 = ch_77[ch_77["Channel"] == "Registered Drives"]
     assert dr_77["State_Coverage_Share"].iloc[0] == pytest.approx(1.0)

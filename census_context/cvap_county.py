@@ -413,11 +413,7 @@ def join_county_cvap_to_eavs(
     # Identify confirmed all--88 ("Does not apply") consolidated jurisdictions (e.g., Maine
     # unorganized townships whose votes are reported in a sibling town) so they are excluded
     # from the active-jurisdiction denominator in `is_partial_county_reporting`.
-    sentinels_active = filter_sentinel_ledger_by_years(
-        sentinels_df,
-        years_filter,
-        variables=("regist_tot", "regist_actv", "turnout_tot"),
-    )
+    sentinels_active = filter_sentinel_ledger_by_years(sentinels_df, years_filter)
 
     sent_reg = sentinel_series_for_column(
         county_rows,

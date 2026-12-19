@@ -85,6 +85,11 @@ CURATED_ASSET_REL_PATHS: tuple[str, ...] = (
     "eavs/assets/timeseries_process_schema.yaml",
     "eavs/assets/upstream_errata.csv",
 )
+CONNECTOR_CURATED_ASSET_REL_PATHS: tuple[str, ...] = (
+    "usda_ers/assets/column_mappings/ERSCT/2025.yaml",
+    "usda_ers/assets/column_mappings/RUCC/2023.yaml",
+    "usda_ers/assets/column_mappings/UIC/2024.yaml",
+)
 UPSTREAM_ERRATA_COLUMNS: tuple[str, ...] = (
     "erratum_id",
     "state_abbr",
@@ -229,11 +234,31 @@ def _resolve_package_version(dist_name: str = "eavs") -> str:
         return "unknown"
 
 
-def _collect_curated_assets() -> dict[str, dict[str, object]]:
-    """Hash all 6 packaged curated rule/schema assets relative to the installed `eavs` package."""
+def _resolve_curated_asset_path(rel_path: str) -> Path:
+    """Resolve a packaged curated asset relative to its owning installed package."""
+    if rel_path.startswith("eavs/"):
+        return _EAVS_PKG_DIR / rel_path.removeprefix("eavs/")
+    if rel_path.startswith("usda_ers/"):
+        import usda_ers
+
+        return Path(usda_ers.__file__).resolve().parent / rel_path.removeprefix("usda_ers/")
+    raise ValueError(f"Unsupported curated asset package prefix: {rel_path!r}")
+
+
+def _collect_curated_assets(*, include_connectors: bool = False) -> dict[str, dict[str, object]]:
+    """Hash packaged curated rule/schema assets relative to their installed packages.
+
+    Always hashes the 6 core `eavs/assets/*` files; when `include_connectors=True`, also hashes
+    the 3 `usda_ers/assets/column_mappings/*/*.yaml` mapping files.
+    """
+    rel_paths = (
+        (*CURATED_ASSET_REL_PATHS, *CONNECTOR_CURATED_ASSET_REL_PATHS)
+        if include_connectors
+        else CURATED_ASSET_REL_PATHS
+    )
     assets: dict[str, dict[str, object]] = {}
-    for rel_path in sorted(CURATED_ASSET_REL_PATHS):
-        asset_path = _EAVS_PKG_DIR / rel_path.removeprefix("eavs/")
+    for rel_path in sorted(rel_paths):
+        asset_path = _resolve_curated_asset_path(rel_path)
         if not asset_path.is_file():
             raise FileNotFoundError(f"Packaged curated asset not found: {asset_path}")
         assets[rel_path] = {
@@ -504,8 +529,17 @@ def write_build_manifest(
         else dict(DEFAULT_METHODOLOGY_NOTES)
     )
 
+    normalized_tiers: list[str] | None = None
+    if manifest_tiers is not None:
+        normalized_tiers = sorted(_normalize_manifest_tiers(manifest_tiers))
+    elif with_connectors is not None:
+        normalized_tiers = sorted(
+            _normalize_manifest_tiers(None, include_connectors=bool(with_connectors))
+        )
+    include_connector_assets = bool(normalized_tiers and "tier_a" in normalized_tiers)
+
     manifest: dict[str, object] = {
-        "curated_assets": _collect_curated_assets(),
+        "curated_assets": _collect_curated_assets(include_connectors=include_connector_assets),
         "generated_at_utc": (
             generated_at if generated_at is not None else datetime.now(UTC).isoformat()
         ),
@@ -523,12 +557,8 @@ def write_build_manifest(
         manifest["executed_steps"] = [str(step) for step in executed_steps]
     if with_connectors is not None:
         manifest["with_connectors"] = bool(with_connectors)
-    if manifest_tiers is not None:
-        manifest["manifest_tiers"] = sorted(_normalize_manifest_tiers(manifest_tiers))
-    elif with_connectors is not None:
-        manifest["manifest_tiers"] = sorted(
-            _normalize_manifest_tiers(None, include_connectors=bool(with_connectors))
-        )
+    if normalized_tiers is not None:
+        manifest["manifest_tiers"] = normalized_tiers
 
     write_text_atomic(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",

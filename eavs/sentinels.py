@@ -270,33 +270,30 @@ def _build_wide_sentinel_frame(
     return pd.DataFrame(data, index=df.index)
 
 
-def is_long_sentinel_ledger(sentinels: pd.DataFrame | None) -> bool:
-    """Return True iff `sentinels` is a non-empty legacy long-format (`variable`, `sentinel_code`)
-    ledger.
-    """
-    return (
-        sentinels is not None
-        and not sentinels.empty
-        and {"variable", "sentinel_code"}.issubset(sentinels.columns)
-    )
+def _reject_legacy_long_sentinel_ledger(sentinels: pd.DataFrame) -> None:
+    """Fail closed if a caller passes a retired long-format (`variable`, `sentinel_code`) DF."""
+    if {"variable", "sentinel_code"}.issubset(sentinels.columns):
+        raise ValueError(
+            "Legacy long-format sentinel ledgers ('variable'/'sentinel_code') were retired in "
+            "v0.3.0; pass a wide int8 sentinel matrix."
+        )
 
 
 def filter_sentinel_ledger_by_years(
     sentinels: pd.DataFrame | None,
     years: Sequence[int] | None,
-    *,
-    variables: Sequence[str] | None = None,
 ) -> pd.DataFrame | None:
-    """Filter a wide or legacy long sentinel ledger by `years` (and optional `variables`).
+    """Filter a wide `int8` sentinel matrix by `years`.
 
     Preserves relative row order so wide `int8` sentinel matrices stay positionally aligned with
     year-filtered timeseries DataFrames for O(1) lookup in `sentinel_series_for_column`.
     """
-    if sentinels is None or sentinels.empty:
+    if sentinels is None:
+        return sentinels
+    _reject_legacy_long_sentinel_ledger(sentinels)
+    if sentinels.empty:
         return sentinels
     out = sentinels
-    if variables is not None and is_long_sentinel_ledger(out):
-        out = out[out["variable"].isin(list(variables))]
     if years is not None and "Year" in out.columns:
         year_list = list(years)
         yr_col = out["Year"]
@@ -338,11 +335,17 @@ def load_sentinel_ledger(
     *,
     columns: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Load a sentinel matrix/ledger Parquet, returning an empty DataFrame when absent."""
+    """Load a wide sentinel matrix Parquet, returning an empty DataFrame when absent.
+
+    Fails closed if the loaded Parquet uses the retired long-format (`variable`, `sentinel_code`)
+    schema.
+    """
     target = SENTINELS_PATH if path is None else Path(path)
     if not target.exists():
         return pd.DataFrame()
-    return pd.read_parquet(target, columns=list(columns) if columns is not None else None)
+    df = pd.read_parquet(target, columns=list(columns) if columns is not None else None)
+    _reject_legacy_long_sentinel_ledger(df)
+    return df
 
 
 def resolve_sentinel_ledger(
@@ -374,10 +377,12 @@ def sentinel_series_for_column(
 ) -> pd.Series:
     """Return jurisdiction-level EAC sentinel codes (-66/-77/-88/-99) aligned to `ts`.
 
-    Supports both wide `int8[pyarrow]` sentinel matrices (O(1) column lookup with exact
-    `eavs_row_id` fast path) and legacy long-format (`variable`, `sentinel_code`) fixtures,
-    plus numeric and text-sentinel raw fallbacks via `_coerce_numeric_with_text_sentinels`.
+    Reads wide `int8[pyarrow]` sentinel matrices (O(1) column lookup with exact `eavs_row_id`
+    fast path, failing closed on retired legacy long-format ledgers) plus numeric and
+    text-sentinel raw fallbacks via `_coerce_numeric_with_text_sentinels`.
     """
+    if sentinels is not None:
+        _reject_legacy_long_sentinel_ledger(sentinels)
     codes = pd.Series(np.nan, index=ts.index, dtype="float64")
     if raw_series is not None:
         raw_arr = _coerce_numeric_with_text_sentinels(raw_series).to_numpy(
@@ -387,49 +392,36 @@ def sentinel_series_for_column(
         is_sent = raw_num.isin(_KNOWN_SENTINEL_FLOATS)
         if is_sent.any():
             codes = codes.mask(is_sent, raw_num.replace(-99999.0, -99.0))
-    if sentinels is not None and not sentinels.empty and not ts.empty:
-        if is_long_sentinel_ledger(sentinels):
-            sub = sentinels[sentinels["variable"] == col]
-            if not sub.empty:
-                aligned = align_by_eavs_row_id_or_4tuple(
-                    ts, sub, value_cols=("sentinel_code",), require_unique_right=False
-                )["sentinel_code"]
-                matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
-                    dtype="float64", na_value=np.nan
-                )
-                matched = pd.Series(matched_num, index=ts.index, dtype="float64").replace(
-                    -99999.0, -99.0
-                )
-                codes = codes.fillna(matched).astype("float64")
-        elif (
-            col in sentinels.columns
-            and col not in SENTINEL_MATRIX_KEY_COLUMNS
-            and not sentinels[col].isna().all()
+    if (
+        sentinels is not None
+        and not sentinels.empty
+        and not ts.empty
+        and col in sentinels.columns
+        and col not in SENTINEL_MATRIX_KEY_COLUMNS
+        and not sentinels[col].isna().all()
+    ):
+        if (
+            len(sentinels) == len(ts)
+            and has_valid_eavs_row_id(ts, require_unique=True)
+            and "eavs_row_id" in sentinels.columns
+            and sentinels["eavs_row_id"].notna().all()
+            and (
+                ts["eavs_row_id"].to_numpy(dtype=object)
+                == sentinels["eavs_row_id"].to_numpy(dtype=object)
+            ).all()
         ):
-            if (
-                len(sentinels) == len(ts)
-                and has_valid_eavs_row_id(ts, require_unique=True)
-                and "eavs_row_id" in sentinels.columns
-                and sentinels["eavs_row_id"].notna().all()
-                and (
-                    ts["eavs_row_id"].to_numpy(dtype=object)
-                    == sentinels["eavs_row_id"].to_numpy(dtype=object)
-                ).all()
-            ):
-                aligned = sentinels[col]
-            else:
-                key_cols = [c for c in SENTINEL_MATRIX_KEY_COLUMNS if c in sentinels.columns]
-                sub = sentinels.loc[sentinels[col].notna(), [*key_cols, col]]
-                aligned = align_by_eavs_row_id_or_4tuple(
-                    ts, sub, value_cols=(col,), require_unique_right=False
-                )[col]
-            matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
-                dtype="float64", na_value=np.nan
-            )
-            matched = pd.Series(matched_num, index=ts.index, dtype="float64").replace(
-                -99999.0, -99.0
-            )
-            codes = codes.fillna(matched).astype("float64")
+            aligned = sentinels[col]
+        else:
+            key_cols = [c for c in SENTINEL_MATRIX_KEY_COLUMNS if c in sentinels.columns]
+            sub = sentinels.loc[sentinels[col].notna(), [*key_cols, col]]
+            aligned = align_by_eavs_row_id_or_4tuple(
+                ts, sub, value_cols=(col,), require_unique_right=False
+            )[col]
+        matched_num = pd.to_numeric(aligned, errors="coerce").to_numpy(
+            dtype="float64", na_value=np.nan
+        )
+        matched = pd.Series(matched_num, index=ts.index, dtype="float64").replace(-99999.0, -99.0)
+        codes = codes.fillna(matched).astype("float64")
     return codes
 
 

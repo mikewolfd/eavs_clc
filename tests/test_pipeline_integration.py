@@ -868,7 +868,7 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     # 6b. Verify complete build_manifest.json covers raw inputs, cleaned, tableau, and modules.
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema_version"] == "1.0"
-    assert manifest["package_version"] == "0.2.0"
+    assert manifest["package_version"] == "0.3.0"
     assert len(manifest["curated_assets"]) == 6
     assert manifest["git_sha"] == "unknown"
     assert manifest["git_dirty"] is None
@@ -1377,8 +1377,8 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     assert len(clean_manifest["git_sha"]) == 40
     assert clean_manifest["git_dirty"] is False
     assert clean_manifest["git_has_untracked"] is False
-    assert clean_manifest["package_version"] == "0.2.0"
-    assert len(clean_manifest["curated_assets"]) == 6
+    assert clean_manifest["package_version"] == "0.3.0"
+    assert len(clean_manifest["curated_assets"]) == 9
     assert clean_manifest["with_connectors"] is True
     assert {e["name"] for e in clean_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
     assert {e["name"] for e in clean_manifest["outputs"]} == {
@@ -1396,6 +1396,7 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     assert dirty_manifest["git_dirty"] is True
     assert dirty_manifest["git_has_untracked"] is False
     assert dirty_manifest["with_connectors"] is False
+    assert len(dirty_manifest["curated_assets"]) == 6
     assert {e["name"] for e in dirty_manifest["outputs"]} == {"cleaned/timeseries.parquet"}
 
 

@@ -397,8 +397,7 @@ def test_cleaned_timeseries_with_sentinel_ledger_and_actv_fallback_metadata() ->
                 "State_Abbr": "AR",
                 "FIPSCode": "0500300000",
                 "Jurisdiction_Name": "C2",
-                "variable": "reg_rej",
-                "sentinel_code": -88,
+                "reg_rej": -88,
             }
         ]
     )
@@ -1203,8 +1202,7 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
                 "APPLETON",
                 "THOMPSON & MESERVE'S PURCHASE 00",
             ],
-            "variable": ["reg_rej", "reg_rej", "reg_rej"],
-            "sentinel_code": [-99, -88, -77],
+            "reg_rej": [-99, -88, -77],
         }
     )
     resolved = sentinel_series_for_column(ts, "reg_rej", sentinels=sentinels)
@@ -1221,13 +1219,13 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
     assert fallback.iloc[1] == -77.0
     assert fallback.dtype == np.dtype("float64")
 
-    # P0-1: Arrow-backed sentinel_code + raw_series must still return plain numpy float64.
+    # P0-1: Arrow-backed sentinel column + raw_series must still return plain numpy float64.
     import pyarrow as pa
 
     ts_arrow = ts.iloc[[0, 2]].copy().reset_index(drop=True)
     ts_arrow["reg_rej"] = pd.Series([pd.NA, -66], dtype=pd.ArrowDtype(pa.int64()))
     sent_arrow = sentinels.iloc[[0, 2]].copy().reset_index(drop=True)
-    sent_arrow["sentinel_code"] = sent_arrow["sentinel_code"].astype(pd.ArrowDtype(pa.int64()))
+    sent_arrow["reg_rej"] = sent_arrow["reg_rej"].astype(pd.ArrowDtype(pa.int8()))
     arrow_out = sentinel_series_for_column(
         ts_arrow, "reg_rej", raw_series=ts_arrow["reg_rej"], sentinels=sent_arrow
     )
@@ -1252,8 +1250,7 @@ def test_sentinel_series_prefers_eavs_row_id_for_duplicate_rows_and_falls_back()
             "State_Abbr": ["AL", "AL"],
             "FIPSCode": ["0100100000", "0100300000"],
             "Jurisdiction_Name": ["AUTAUGA", "BALDWIN"],
-            "variable": ["reg_rej", "reg_rej"],
-            "sentinel_code": [-99, -88],
+            "reg_rej": [-99, -88],
         }
     )
     for bad_ids in (
@@ -1466,8 +1463,6 @@ def test_arrow_int64_regist_tot_na_preserves_active_turnout_and_cli_args(tmp_pat
             "State_Abbr",
             "FIPSCode",
             "Jurisdiction_Name",
-            "variable",
-            "sentinel_code",
         ]
     ).to_parquet(sent_path, index=False)
 
@@ -1500,8 +1495,7 @@ def test_resolve_sentinel_ledger_isolation_and_cli_sys_argv(
                 "State_Abbr": "OR",
                 "FIPSCode": "4105100000",
                 "Jurisdiction_Name": "MULTNOMAH",
-                "variable": "reg_rej",
-                "sentinel_code": -88,
+                "reg_rej": -88,
             }
         ]
     ).to_parquet(global_sent, index=False)

@@ -188,10 +188,25 @@ jobs:
           assert loaded == manifest
           assert loaded["git_sha"] == "unknown"
           assert loaded["git_dirty"] is None
+          assert loaded["package_version"] == "0.3.0"
           assert loaded["with_connectors"] is False
+          assert len(loaded["curated_assets"]) == 6
           assert loaded["executed_steps"] == ["eavs.download", "clean_timeseries", "build_manifest"]
           assert {e["name"] for e in loaded["inputs"]} == {"raw/timeseries/2.0/sample.xlsx"}
           assert {e["name"] for e in loaded["outputs"]} == {"cleaned/timeseries.parquet"}
+
+          # Also verify with_connectors=True resolves packaged usda_ers YAML curated assets in wheel.
+          conn_manifest = provenance.write_build_manifest(
+              inputs=inputs,
+              outputs=outputs,
+              out_path=data_dir / "processed" / "build_manifest_conn.json",
+              data_dir=data_dir,
+              with_connectors=True,
+          )
+          assert len(conn_manifest["curated_assets"]) == 9
+          assert set(conn_manifest["curated_assets"]) == set(
+              (*provenance.CURATED_ASSET_REL_PATHS, *provenance.CONNECTOR_CURATED_ASSET_REL_PATHS)
+          )
 
           bad_prefixes = ("/", "/tmp", "/private", "/home", "/var")
           for entry in (*loaded["inputs"], *loaded["outputs"]):

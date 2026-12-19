@@ -1,6 +1,6 @@
 [project]
 name = "eavs"
-version = "0.2.0"
+version = "0.3.0"
 description = "Election Administration and Voting Survey (EAVS) data cleaning"
 authors = [
     { name = "Civic Tech DC" },

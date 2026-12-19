@@ -789,8 +789,7 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
                 "State_Abbr": "WI",
                 "FIPSCode": "5502500000",
                 "Jurisdiction_Name": "DANE COUNTY",
-                "variable": "reg_rej",
-                "sentinel_code": -88,
+                "reg_rej": -88,
             }
         ]
     ).to_parquet(global_sent, index=False)
@@ -807,8 +806,6 @@ def test_export_tableau_minus66_excl_updates_purge_clc_anomaly_sentinels_and_ato
             "State_Abbr",
             "FIPSCode",
             "Jurisdiction_Name",
-            "variable",
-            "sentinel_code",
         ]
     ).to_parquet(explicit_sent, index=False)
 
@@ -948,8 +945,7 @@ def test_r5_tableau_rates_strict_binomial_exclusion_and_sentinel_verified_zero_p
                 "State_Abbr": "SD",
                 "FIPSCode": "4600500000",
                 "Jurisdiction_Name": "BEADLE COUNTY",
-                "variable": "prov_rej",
-                "sentinel_code": -99,
+                "prov_rej": -99,
             }
         ]
     )

@@ -44,13 +44,16 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
+import tempfile
 
 import httpx
 from loguru import logger
 import pandas as pd
 import pyarrow as pa
+import pyarrow.parquet as pq
 
 from census_context.config import (
     CENSUS_CONTEXT_RAW_DIR,
@@ -63,6 +66,7 @@ from eavs.fips import STATE_ABBR_TO_FIPS, TERRITORY_ABBRS
 from eavs.geo_bridge import align_eavs_geo_bridge
 from eavs.io import (
     apply_arrow_schema,
+    apply_default_file_mode,
     clean_opt_str_scalar,
     federal_general_election_day,
     file_sha256,
@@ -71,8 +75,13 @@ from eavs.io import (
 )
 
 DEFAULT_OPENFEMA_ENDPOINT: str = "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries"
+DEFAULT_OPENFEMA_BULK_PARQUET_URL: str = (
+    "https://www.fema.gov/api/open/v2/DisasterDeclarationsSummaries.parquet"
+)
+DEFAULT_OPENFEMA_BULK_YEARS: tuple[int, ...] = tuple(range(2004, 2028, 2))
 DEFAULT_PAGE_SIZE: int = 1000
 DEFAULT_PRE_ELECTION_DAYS: int = 95
+_PARQUET_MAGIC: bytes = b"PAR1"
 
 _ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _ISO_DATETIME_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]")
@@ -93,6 +102,32 @@ _OPENFEMA_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("declaration_date", pa.string()),
     ("designated_area", pa.string()),
 )
+
+_OPENFEMA_BULK_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    *_OPENFEMA_SCHEMA,
+    ("days_before_election", pa.int64()),
+)
+
+_OPENFEMA_BULK_PROJECTED_COLS: tuple[str, ...] = (
+    "id",
+    "disasterNumber",
+    "femaDeclarationString",
+    "state",
+    "fipsStateCode",
+    "fipsCountyCode",
+    "declarationType",
+    "incidentType",
+    "incidentBeginDate",
+    "incidentEndDate",
+    "declarationDate",
+    "designatedArea",
+)
+
+
+def default_openfema_bulk_raw_path(*, raw_dir: Path = CENSUS_CONTEXT_RAW_DIR) -> Path:
+    """Return canonical raw bulk Parquet path for OpenFEMA v2 DisasterDeclarationsSummaries."""
+    return Path(raw_dir) / "openfema" / "DisasterDeclarationsSummaries.parquet"
 
 
 def default_openfema_raw_path(
@@ -521,6 +556,272 @@ def fetch_pre_election_disasters(
     return df
 
 
+def _validate_parquet_magic(path: Path) -> None:
+    """Fail closed if a downloaded or cached bulk Parquet file is empty or non-Parquet."""
+    target = Path(path)
+    if not target.is_file() or target.stat().st_size < 12:
+        raise ValueError(f"OpenFEMA bulk Parquet file is empty or truncated: {target}")
+    with target.open("rb") as fh:
+        head = fh.read(4)
+        fh.seek(-4, os.SEEK_END)
+        tail = fh.read(4)
+    if head != _PARQUET_MAGIC or tail != _PARQUET_MAGIC:
+        raise ValueError(
+            f"Expected Parquet PAR1 header/footer magic at {target}, got {head!r}/{tail!r}."
+        )
+
+
+def _download_openfema_bulk_parquet(
+    url: str,
+    dest: Path,
+    *,
+    transport: httpx.BaseTransport | None = None,
+    timeout: float = 120.0,
+) -> Path:
+    """Stream-download OpenFEMA v2 bulk Parquet atomically with PAR1 magic verification."""
+    target = Path(dest)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with build_http_client(transport=transport) as client:
+            with client.stream("GET", url, timeout=timeout) as resp:
+                resp.raise_for_status()
+                with tempfile.NamedTemporaryFile(
+                    dir=target.parent,
+                    prefix=f".{target.name}.",
+                    suffix=".tmp",
+                    delete=False,
+                ) as tmp_file:
+                    tmp_path = Path(tmp_file.name)
+                    for chunk in resp.iter_bytes():
+                        tmp_file.write(chunk)
+        assert tmp_path is not None
+        _validate_parquet_magic(tmp_path)
+        apply_default_file_mode(tmp_path)
+        os.replace(tmp_path, target)
+        tmp_path = None
+        logger.info(
+            f"Downloaded OpenFEMA v2 bulk Parquet ({target.stat().st_size:,} bytes, "
+            f"sha256={file_sha256(target)[:12]}...): {target}"
+        )
+        return target
+    except BaseException:
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
+        raise
+
+
+def _normalize_bulk_record_id(raw_id: object) -> str | None:
+    if raw_id is None:
+        return None
+    if isinstance(raw_id, (bytes, bytearray, memoryview)):
+        raw_bytes = bytes(raw_id)
+        return raw_bytes.hex() if raw_bytes else None
+    return clean_opt_str_scalar(raw_id)
+
+
+def _normalize_openfema_bulk_parquet_file(
+    parquet_path: Path,
+    *,
+    windows: Mapping[int, tuple[date, date]],
+    declaration_types: Sequence[str],
+) -> pd.DataFrame:
+    """Stream row groups from OpenFEMA v2 bulk Parquet and normalize across election cycles."""
+    _validate_parquet_magic(parquet_path)
+    allowed_types = {str(t).strip().upper() for t in declaration_types if str(t).strip()}
+    if not allowed_types:
+        raise ValueError("declaration_types must contain at least one FEMA declaration type.")
+
+    ordered_windows = sorted(windows.items())
+    min_start = min(start for _, (start, _) in ordered_windows)
+    max_end = max(end for _, (_, end) in ordered_windows)
+
+    pf = pq.ParquetFile(parquet_path)
+    avail_cols = set(pf.schema_arrow.names)
+    read_cols = [c for c in _OPENFEMA_BULK_PROJECTED_COLS if c in avail_cols]
+    if "disasterNumber" not in avail_cols or "incidentBeginDate" not in avail_cols:
+        raise ValueError(
+            f"OpenFEMA bulk Parquet {parquet_path} missing required columns "
+            f"('disasterNumber', 'incidentBeginDate'); found={sorted(avail_cols)!r}."
+        )
+
+    rows: list[dict[str, object]] = []
+    seen_year_ids: set[tuple[int, str]] = set()
+
+    for rg_idx in range(pf.num_row_groups):
+        table = pf.read_row_group(rg_idx, columns=read_cols)
+        for rec in table.to_pylist():
+            decl_type = clean_opt_str_scalar(rec.get("declarationType"))
+            decl_type = decl_type.upper() if decl_type else None
+            if decl_type not in allowed_types:
+                continue
+
+            begin_iso = _opt_iso_date_str(rec.get("incidentBeginDate"))
+            if begin_iso is None:
+                continue
+            begin_dt = date.fromisoformat(begin_iso)
+            if begin_dt < min_start or begin_dt > max_end:
+                continue
+
+            matched_cycles = [
+                (yr, end_dt)
+                for yr, (start_dt, end_dt) in ordered_windows
+                if start_dt <= begin_dt <= end_dt
+            ]
+            if not matched_cycles:
+                continue
+
+            raw_dnum = rec.get("disasterNumber")
+            if raw_dnum is None or pd.isna(raw_dnum):
+                raise ValueError(f"OpenFEMA bulk record missing disasterNumber: {rec!r}")
+            disaster_num = int(raw_dnum)
+
+            rec_id = _normalize_bulk_record_id(rec.get("id"))
+            state_abbr = clean_opt_str_scalar(rec.get("state"))
+            state_abbr = state_abbr.upper() if state_abbr else None
+
+            raw_st = clean_opt_str_scalar(rec.get("fipsStateCode"))
+            fips_state = raw_st.zfill(2) if raw_st and raw_st.isdigit() else None
+            if fips_state is None and state_abbr:
+                fips_state = STATE_ABBR_TO_FIPS.get(state_abbr)
+
+            raw_cnty = clean_opt_str_scalar(rec.get("fipsCountyCode"))
+            fips_county = raw_cnty.zfill(3) if raw_cnty and raw_cnty.isdigit() else "000"
+
+            designated_area = clean_opt_str_scalar(rec.get("designatedArea"))
+            is_zero_county = fips_county == "000"
+            is_statewide = is_zero_county and (
+                designated_area is not None and designated_area.strip().lower() == "statewide"
+            )
+            is_tribal_noncounty = is_zero_county and not is_statewide
+            county_fips_2020 = (
+                None if (is_zero_county or fips_state is None) else f"{fips_state}{fips_county}"
+            )
+            decl_str = _synthesize_declaration_string(rec)
+            incident_type = clean_opt_str_scalar(rec.get("incidentType"))
+            end_iso = _opt_iso_date_str(rec.get("incidentEndDate"))
+            decl_iso = _opt_iso_date_str(rec.get("declarationDate"))
+
+            for yr, election_day in matched_cycles:
+                if rec_id is not None:
+                    dedup_key = (yr, rec_id)
+                    if dedup_key in seen_year_ids:
+                        continue
+                    seen_year_ids.add(dedup_key)
+                rows.append(
+                    {
+                        "Year": yr,
+                        "disaster_number": disaster_num,
+                        "fema_declaration_string": decl_str,
+                        "state_abbr": state_abbr,
+                        "fips_state_code": fips_state,
+                        "fips_county_code": fips_county,
+                        "county_fips_2020": county_fips_2020,
+                        "is_statewide_declaration": is_statewide,
+                        "is_tribal_noncounty_declaration": is_tribal_noncounty,
+                        "declaration_type": decl_type,
+                        "incident_type": incident_type,
+                        "incident_begin_date": begin_iso,
+                        "incident_end_date": end_iso,
+                        "declaration_date": decl_iso,
+                        "designated_area": designated_area,
+                        "days_before_election": (election_day - begin_dt).days,
+                    }
+                )
+
+    df = apply_arrow_schema(pd.DataFrame(rows), _OPENFEMA_BULK_SCHEMA)
+    if not df.empty:
+        df = df.sort_values(
+            [
+                "Year",
+                "incident_begin_date",
+                "disaster_number",
+                "fips_state_code",
+                "fips_county_code",
+            ],
+            kind="mergesort",
+            na_position="last",
+        ).reset_index(drop=True)
+    return df
+
+
+def fetch_openfema_bulk_parquet(
+    years: Sequence[int] = DEFAULT_OPENFEMA_BULK_YEARS,
+    *,
+    days_before: int = DEFAULT_PRE_ELECTION_DAYS,
+    declaration_types: Sequence[str] = ("DR",),
+    url: str = DEFAULT_OPENFEMA_BULK_PARQUET_URL,
+    raw_parquet_path: Path | None = None,
+    out_path: Path | None = None,
+    refresh: bool = False,
+    offline: bool = False,
+    timeout: float = 120.0,
+    transport: httpx.BaseTransport | None = None,
+) -> pd.DataFrame:
+    """Stream OpenFEMA v2 bulk Parquet and normalize pre-election disasters across even cycles.
+
+    Opt-in multi-cycle companion to :func:`fetch_pre_election_disasters`: downloads or reads
+    FEMA's official zero-key v2 bulk Parquet (``DisasterDeclarationsSummaries.parquet``), filters
+    row-group by row-group to each requested even election year's inclusive
+    ``[election_day - days_before, election_day]`` window, and applies identical CT legacy
+    ``county_fips_2020`` + ``"Statewide"`` vs. tribal ``000`` normalization across ``2004-2026``.
+    """
+    if offline and refresh:
+        raise ValueError(
+            "Conflicting flags: --skip-downloads (offline=True) cannot be combined with --refresh."
+        )
+    if not years:
+        raise ValueError("years must contain at least one even election year.")
+    clean_types = [str(t).strip().upper() for t in declaration_types if str(t).strip()]
+    if not clean_types:
+        raise ValueError("declaration_types must contain at least one FEMA declaration type.")
+
+    windows: dict[int, tuple[date, date]] = {}
+    for yr in years:
+        if isinstance(yr, bool):
+            raise ValueError(f"year must be an even integer, got bool {yr!r}.")
+        yr_int = int(yr)
+        windows[yr_int] = pre_election_window(yr_int, days_before=days_before)
+
+    if raw_parquet_path is not None:
+        raw_target = Path(raw_parquet_path)
+        if offline:
+            if not raw_target.is_file():
+                raise FileNotFoundError(
+                    f"Offline mode (--skip-downloads): missing cached OpenFEMA bulk Parquet "
+                    f"{raw_target}."
+                )
+        elif refresh or not raw_target.is_file():
+            _download_openfema_bulk_parquet(url, raw_target, transport=transport, timeout=timeout)
+        df = _normalize_openfema_bulk_parquet_file(
+            raw_target,
+            windows=windows,
+            declaration_types=clean_types,
+        )
+    else:
+        if offline:
+            raise FileNotFoundError(
+                "Offline mode (--skip-downloads) requires an existing raw_parquet_path."
+            )
+        with tempfile.TemporaryDirectory(prefix="openfema_bulk_") as tmpdir:
+            tmp_pq = Path(tmpdir) / "DisasterDeclarationsSummaries.parquet"
+            _download_openfema_bulk_parquet(url, tmp_pq, transport=transport, timeout=timeout)
+            df = _normalize_openfema_bulk_parquet_file(
+                tmp_pq,
+                windows=windows,
+                declaration_types=clean_types,
+            )
+
+    logger.info(
+        f"Normalized {len(df):,} OpenFEMA bulk Parquet rows across {len(windows)} election "
+        f"cycle(s) ({min(windows)}-{max(windows)}, days_before={days_before})."
+    )
+    if out_path is not None:
+        target = write_parquet_atomic(df, Path(out_path))
+        logger.success(f"Saved {len(df):,} OpenFEMA bulk rows to {target}.")
+    return df
+
+
 def _summarize_declarations(
     records: Sequence[Mapping[str, object]],
     election_day: date,
@@ -620,6 +921,10 @@ def join_openfema_to_eavs(
 
     fema = fema_df.copy()
     if not fema.empty:
+        if "Year" in fema.columns:
+            fema_yr = pd.to_numeric(fema["Year"], errors="coerce")
+            fema = fema[fema_yr == int(year)].copy()
+
         if declaration_types is not None and "declaration_type" in fema.columns:
             allowed = {str(t).strip().upper() for t in declaration_types}
             fema = fema[
@@ -875,7 +1180,34 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=OPENFEMA_PARQUET_PATH,
         help="Output OpenFEMA Parquet path.",
     )
+    parser.add_argument(
+        "--bulk-parquet",
+        action="store_true",
+        help=(
+            "Opt-in: stream OpenFEMA v2 bulk Parquet across multi-cycle even election years "
+            "(2004-2026) instead of single-year OData JSON."
+        ),
+    )
+    parser.add_argument(
+        "--bulk-years",
+        nargs="+",
+        type=int,
+        default=list(DEFAULT_OPENFEMA_BULK_YEARS),
+        help="Even election years for --bulk-parquet (default: 2004..2026).",
+    )
     args = parser.parse_args(argv)
+    if args.bulk_parquet:
+        raw_pq = args.raw_cache_path or default_openfema_bulk_raw_path()
+        fetch_openfema_bulk_parquet(
+            years=args.bulk_years,
+            days_before=args.days_before,
+            declaration_types=args.declaration_types,
+            raw_parquet_path=raw_pq,
+            out_path=args.out,
+            refresh=args.refresh,
+            offline=args.skip_downloads,
+        )
+        return
     raw_cache = args.raw_cache_path or default_openfema_raw_path(args.year, args.days_before)
     fetch_pre_election_disasters(
         year=args.year,

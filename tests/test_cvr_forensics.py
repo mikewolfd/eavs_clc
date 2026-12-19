@@ -474,6 +474,10 @@ def test_stream_ga_local_nested_zip_cf403_and_odcs(tmp_path: Path) -> None:
     off_df, _, _ = stream_ga.stream_ga_cvr(year=2024, data_dir=tmp_path, offline=True)
     assert len(off_df) == len(df)
 
+    # Compact two-word GA SoS CVR filenames (benhill.csv, jeffdavis.csv) resolve to EAVS names
+    assert stream_ga.infer_ga_county_name("2024-11-05-general/benhill.csv") == "BEN HILL"
+    assert stream_ga.infer_ga_county_name("2024-11-05-general/jeffdavis.csv") == "JEFF DAVIS"
+
 
 # ---------------------------------------------------------------------------
 # 3. Clark County, NV Dominion CSV CVR streamer (Excel formula unquoting)

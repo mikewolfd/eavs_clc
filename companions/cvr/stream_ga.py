@@ -192,10 +192,17 @@ def normalize_ga_ballot_type(raw: str | None) -> str:
     return text
 
 
+_GA_COMPACT_COUNTY_ALIASES: dict[str, str] = {
+    "BENHILL": "BEN HILL",
+    "JEFFDAVIS": "JEFF DAVIS",
+}
+
+
 def infer_ga_county_name(path_or_member: str, explicit_county: str | None = None) -> str:
     """Infer uppercase normalized Georgia county name from explicit metadata or filename."""
     if explicit_county and explicit_county.strip():
-        return normalize_county_name(explicit_county, state_abbr="GA")
+        norm = normalize_county_name(explicit_county, state_abbr="GA")
+        return _GA_COMPACT_COUNTY_ALIASES.get(norm, norm)
     stem = Path(path_or_member).stem
     parent = Path(path_or_member).parent.name
     for cand in (stem, parent):
@@ -206,10 +213,10 @@ def infer_ga_county_name(path_or_member: str, explicit_county: str | None = None
         if m:
             norm = normalize_county_name(m.group(1), state_abbr="GA")
             if norm:
-                return norm
+                return _GA_COMPACT_COUNTY_ALIASES.get(norm, norm)
         norm = normalize_county_name(cleaned, state_abbr="GA")
         if norm and not norm.isdigit():
-            return norm
+            return _GA_COMPACT_COUNTY_ALIASES.get(norm, norm)
     return "UNKNOWN"
 
 

@@ -6395,9 +6395,482 @@ def test_w3a_mart8_precinct_spine_case_a_case_b_and_manski_helper(tmp_path: Path
     res_a = build_mart_8_cd_rollups_cvr_forensics(data_b)
     m8_a = pd.read_parquet(res_a["parquet_path"])
     m8_a = m8_a[m8_a["metric_name"] == "turnout_rate_registered"].set_index("cd_geoid")
+    # Case A coalesces over Case B by cd_geoid without dropping DE's Case B diagnostics!
     assert m8_a.loc["0612", "precinct_spine_join_level"] == "block_to_cd_direct"
     assert m8_a.loc["0612", "weight_basis"] == WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
     assert m8_a.loc["0612", "precinct_spine_weight_basis"] == WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
     assert float(m8_a.loc["0612", "precinct_spine_block_vap_2020"]) == pytest.approx(3000.0)
     assert float(m8_a.loc["0612", "precinct_spine_geographic_votes"]) == pytest.approx(5400.0)
     assert float(m8_a.loc["0614", "precinct_spine_geographic_votes"]) == pytest.approx(3600.0)
+    assert m8_a.loc["1000", "precinct_spine_join_level"] == "county_exact_cd_only"
+    assert float(m8_a.loc["1000", "precinct_spine_geographic_votes"]) == pytest.approx(8000.0)
+    assert float(m8_a.loc["1000", "precinct_spine_block_vap_2020"]) == pytest.approx(5000.0)
+
+
+def test_w3a_mart2_no_2026_mod_lookahead_and_kleene_three_valued_or(tmp_path: Path) -> None:
+    """Mart 2 blocks Year<=2024 static-2026 rollup leakage and enforces strict Kleene OR."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"Year": 2024, "State_Abbr": "AZ", "county_fips_2022": "04013"},
+            {"Year": 2024, "State_Abbr": "CA", "county_fips_2022": "06037"},
+            {"Year": 2024, "State_Abbr": "NC", "county_fips_2022": "37183"},
+            {"Year": 2024, "State_Abbr": "FL", "county_fips_2022": "12086"},
+            {"Year": 2026, "State_Abbr": "AZ", "county_fips_2022": "04013"},
+        ],
+    )
+    ext = data_dir / "external" / "companions_local" / "state_admin" / "mail_lifecycle"
+    ext.mkdir(parents=True, exist_ok=True)
+
+    # Static 2026 usps_spm_county_rollup claims True on Year=2024 04013 & 06037 -> MUST NOT LEAK!
+    # Year=2026 04013 is eligible for Year >= 2026 rollup fallback.
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "week": "2024-W41",
+                    "county_fips_2022": "04013",
+                    "mail_class": "election_mail",
+                    "zcta3_count": 3,
+                    "weighted_on_time_pct": 93.0,
+                    "weighted_on_time_plus1_pct": 97.0,
+                    "weighted_avg_days_to_deliver": 2.1,
+                    "usps_mod_has_sdc_or_mpfr": True,
+                },
+                {
+                    "Year": 2024,
+                    "week": "2024-W41",
+                    "county_fips_2022": "06037",
+                    "mail_class": "election_mail",
+                    "zcta3_count": 4,
+                    "weighted_on_time_pct": 92.0,
+                    "weighted_on_time_plus1_pct": 96.0,
+                    "weighted_avg_days_to_deliver": 2.3,
+                    "usps_mod_has_sdc_or_mpfr": True,
+                },
+                {
+                    "Year": 2026,
+                    "week": "2026-W41",
+                    "county_fips_2022": "04013",
+                    "mail_class": "election_mail",
+                    "zcta3_count": 3,
+                    "weighted_on_time_pct": 91.0,
+                    "weighted_on_time_plus1_pct": 95.0,
+                    "weighted_avg_days_to_deliver": 2.4,
+                    "usps_mod_has_sdc_or_mpfr": True,
+                },
+            ]
+        ),
+        ext / "usps_spm_county_rollup.parquet",
+    )
+
+    # Time-aligned mail_lifecycle_late_risk:
+    # - 2024 04013: (sdc=NA, mpfr=False) -> Kleene NA | False == pd.NA (NOT True, NOT False!)
+    # - 2024 06037: (sdc=NA, mpfr=NA)    -> Kleene NA | NA == pd.NA
+    # - 2024 37183: (sdc=NA, mpfr=True)  -> Kleene NA | True == True
+    # - 2024 12086: (sdc=False, mpfr=False) -> Kleene False | False == False
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04013",
+                    "postal_delay_risk_tier": "elevated",
+                    "usps_sdc_active_flag": pd.NA,
+                    "usps_mpfr_lpc_affected_flag": False,
+                    "usps_suspended_po_count": 0,
+                    "noaa_ev_storm_exposure_tier": "none",
+                    "late_risk_model_kill_gate_passed": False,
+                    "national_late_imputation_killed": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06037",
+                    "postal_delay_risk_tier": "elevated",
+                    "usps_sdc_active_flag": pd.NA,
+                    "usps_mpfr_lpc_affected_flag": pd.NA,
+                    "usps_suspended_po_count": 0,
+                    "noaa_ev_storm_exposure_tier": "none",
+                    "late_risk_model_kill_gate_passed": False,
+                    "national_late_imputation_killed": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37183",
+                    "postal_delay_risk_tier": "high",
+                    "usps_sdc_active_flag": pd.NA,
+                    "usps_mpfr_lpc_affected_flag": True,
+                    "usps_suspended_po_count": 1,
+                    "noaa_ev_storm_exposure_tier": "moderate",
+                    "late_risk_model_kill_gate_passed": False,
+                    "national_late_imputation_killed": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "postal_delay_risk_tier": "low",
+                    "usps_sdc_active_flag": False,
+                    "usps_mpfr_lpc_affected_flag": False,
+                    "usps_suspended_po_count": 0,
+                    "noaa_ev_storm_exposure_tier": "none",
+                    "late_risk_model_kill_gate_passed": False,
+                    "national_late_imputation_killed": True,
+                },
+            ]
+        ),
+        ext / "mail_lifecycle_late_risk.parquet",
+    )
+
+    res = build_mart_2_mail_rejection_lost_votes(data_dir)
+    m2 = pd.read_parquet(res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+
+    assert pd.isna(m2.loc[(2024, "04013"), "usps_mod_has_sdc_or_mpfr"])
+    assert pd.isna(m2.loc[(2024, "06037"), "usps_mod_has_sdc_or_mpfr"])
+    assert bool(m2.loc[(2024, "37183"), "usps_mod_has_sdc_or_mpfr"]) is True
+    assert bool(m2.loc[(2024, "12086"), "usps_mod_has_sdc_or_mpfr"]) is False
+    # Year >= 2026 static rollup fallback remains allowed when late_risk is absent.
+    assert bool(m2.loc[(2026, "04013"), "usps_mod_has_sdc_or_mpfr"]) is True
+
+
+def test_w3a_mart6_alfin_denominator_guards_zero_and_unsampled_county_gov(tmp_path: Path) -> None:
+    """Mart 6 uses prepare_alfin_county_denominator: zero <=0, zero unsampled, county-gov grain."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"Year": 2022, "State_Abbr": "OH", "county_fips_2022": "39049"},
+            {"Year": 2024, "State_Abbr": "OH", "county_fips_2022": "39049"},
+            {"Year": 2022, "State_Abbr": "AL", "county_fips_2022": "01001"},
+            {"Year": 2022, "State_Abbr": "CT", "county_fips_2022": "09110"},
+        ],
+    )
+    ext = data_dir / "external" / "companions_local" / "finance"
+    ext.mkdir(parents=True, exist_ok=True)
+
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # 2022 OH 39049: census_5yr with has_county_gov=True -> MUST pick county_gov grain
+                # (120M), NOT all-local-units (450M)!
+                {
+                    "Year": 2022,
+                    "State_Abbr": "OH",
+                    "county_fips_2022": "39049",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "has_county_gov": True,
+                    "alfin_survey_kind": "census_5yr",
+                    "county_gov_code_89_total_usd": 120_000_000.0,
+                    "code_89_total_usd": 450_000_000.0,
+                    "county_gov_general_expenditure_usd": 900_000_000.0,
+                    "total_general_expenditure_usd": 3_000_000_000.0,
+                },
+                # 2024 OH 39049: annual_sample with has_county_gov=False (unsampled county gov!) ->
+                # MUST emit NaN rather than leaking small sampled municipalities (code_89=15M)!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "OH",
+                    "county_fips_2022": "39049",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "has_county_gov": False,
+                    "alfin_survey_kind": "annual_sample",
+                    "county_gov_code_89_total_usd": None,
+                    "code_89_total_usd": 15_000_000.0,
+                    "county_gov_general_expenditure_usd": None,
+                    "total_general_expenditure_usd": 120_000_000.0,
+                },
+                # 2022 AL 01001: $0.00 Code 89 non-report -> MUST become NaN!
+                {
+                    "Year": 2022,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "has_county_gov": True,
+                    "alfin_survey_kind": "census_5yr",
+                    "county_gov_code_89_total_usd": 0.0,
+                    "code_89_total_usd": 0.0,
+                    "county_gov_general_expenditure_usd": 50_000_000.0,
+                    "total_general_expenditure_usd": 50_000_000.0,
+                },
+                # 2022 CT 09110: no county government in census_5yr -> all-units fallback allowed!
+                {
+                    "Year": 2022,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "has_county_gov": False,
+                    "alfin_survey_kind": "census_5yr",
+                    "county_gov_code_89_total_usd": None,
+                    "code_89_total_usd": 85_000_000.0,
+                    "county_gov_general_expenditure_usd": None,
+                    "total_general_expenditure_usd": 600_000_000.0,
+                },
+            ]
+        ),
+        ext / "alfin_county_units.parquet",
+    )
+
+    res = build_mart_6_governance_finance_shocks(data_dir)
+    m6 = pd.read_parquet(res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+
+    assert float(m6.loc[(2022, "39049"), "alfin_code89_general_gov_usd"]) == pytest.approx(
+        120_000_000.0
+    )
+    assert pd.isna(m6.loc[(2024, "39049"), "alfin_code89_general_gov_usd"])
+    assert pd.isna(m6.loc[(2022, "01001"), "alfin_code89_general_gov_usd"])
+    assert float(m6.loc[(2022, "09110"), "alfin_code89_general_gov_usd"]) == pytest.approx(
+        85_000_000.0
+    )
+    # Zero <= 0.0 ALFIN values anywhere in Mart 6.
+    c89 = m6["alfin_code89_general_gov_usd"].dropna()
+    assert (c89 > 0.0).all()
+
+
+def test_w3a_mart8_case_b_unsplit_cd_not_masked_when_eavs_exact_share_below_one(
+    tmp_path: Path,
+) -> None:
+    """Unsplit CD with full spine coverage stays county_exact_cd_only even if EAVS exact_share<1."""
+    data_dir = tmp_path / "data"
+    # Unsplit 2-county CD (WV-01 = 5401): county 54001 reports provisional ballots (prov_tot=100),
+    # county 54003 reports prov_tot=0 (so provisional_rejection_rate has exact_share < 0.999!).
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"Year": 2024, "State_Abbr": "WV", "county_fips_2022": "54001"},
+            {"Year": 2024, "State_Abbr": "WV", "county_fips_2022": "54003"},
+        ],
+    )
+    # Override prov_tot/prov_rej on 54003 to 0 so provisional_rejection_rate drops 54003 from EAVS.
+    ts_path = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_path)
+    ts_df.loc[ts_df["county_fips"] == "54003", ["prov_tot", "prov_rej"]] = 0.0
+    write_parquet_atomic(ts_df, ts_path)
+
+    ext = data_dir / "external" / "companions_local"
+    cw_dir = ext / "crosswalks" / "cd_vap"
+    cw_dir.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54001",
+                    "cd_geoid": "5401",
+                    "vap20": 40_000.0,
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54003",
+                    "cd_geoid": "5401",
+                    "vap20": 60_000.0,
+                    "county_vap_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        cw_dir / "county_to_cd_vap_weights.parquet",
+    )
+
+    sp = ext / "crosswalks" / "precinct_block_spine"
+    (sp / "precinct_canonical_crosswalk").mkdir(parents=True, exist_ok=True)
+    (sp / "precinct_block_weights_2020").mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54001",
+                    "precinct_id_canonical": "2024:WV:54001:P1",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 12_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                    "weight_basis": "block_vap_2020_exact_contain",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54003",
+                    "precinct_id_canonical": "2024:WV:54003:P1",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 18_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                    "weight_basis": "block_vap_2020_exact_contain",
+                },
+            ]
+        ),
+        sp / "precinct_canonical_crosswalk" / "state=WV.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54001",
+                    "precinct_id_canonical": "2024:WV:54001:P1",
+                    "block_vap_2020": 40_000,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "WV",
+                    "county_fips_2022": "54003",
+                    "precinct_id_canonical": "2024:WV:54003:P1",
+                    "block_vap_2020": 60_000,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                },
+            ]
+        ),
+        sp / "precinct_block_weights_2020" / "state=WV.parquet",
+    )
+
+    res = build_mart_8_cd_rollups_cvr_forensics(data_dir)
+    m8 = pd.read_parquet(res["parquet_path"])
+    prov_row = m8[(m8["cd_geoid"] == "5401") & (m8["metric_name"] == "provisional_rejection_rate")]
+    assert len(prov_row) == 1
+    r = prov_row.iloc[0]
+    assert bool(r["has_split_counties"]) is False
+    assert r["precinct_spine_join_level"] == "county_exact_cd_only"
+    assert float(r["precinct_spine_geographic_votes"]) == pytest.approx(30_000.0)
+    assert float(r["precinct_spine_block_vap_2020"]) == pytest.approx(100_000.0)
+
+
+def test_w3a_mart3_k11_provenance_does_not_overwrite_eavs_tier_and_mart4_ct_sum_conservation(
+    tmp_path: Path,
+) -> None:
+    """Verify MINOR-4 (k11 scoped to sentinel_roll_panel) & MINOR-3 (CT CES sum conservation)."""
+    # 1. MINOR-4: EAVS-tier anomaly row in 2024 must NOT inherit k11 snapshot dates or CC0 license.
+    data3 = tmp_path / "m3"
+    _stage_minimal_counties(
+        data3, [{"Year": 2024, "State_Abbr": "NC", "county_fips_2022": "37001"}]
+    )
+    ext3 = data3 / "external" / "companions_local" / "state_admin" / "sentinel_churn"
+    ext3.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "37001",
+                    "State_Abbr": "NC",
+                    "Year": 2024,
+                    "data_source_tier": "eavs_a12_national",
+                    "eric_status": "never_eric",
+                    "window_days": 730.5,
+                    "observed_removal_rate": 0.05,
+                    "expected_demographic_churn_rate": 0.06,
+                    "excess_churn_zscore": -0.3,
+                    "eb_posterior_churn_rate": 0.051,
+                    "nmf_reconstruction_residual": 0.01,
+                    "is_churn_anomaly_flag": False,
+                }
+            ]
+        ),
+        ext3 / "sentinel_churn_anomaly_scores.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "37001",
+                    "State_Abbr": "NC",
+                    "snapshot_t0_date": "2022-11-08",
+                    "snapshot_t1_date": "2024-11-05",
+                    "eric_status": "never_eric",
+                    "cohort_group": "t0_panel",
+                    "status_transition": "active_to_removed",
+                    "stratification_dim": "overall",
+                    "stratum_value": "ALL",
+                    "voter_count": 50,
+                    "county_t0_total": 1000,
+                    "voter_churn_rate": 0.05,
+                    "is_suppressed": False,
+                    "race_taxonomy_vintage": "state_voter_file_legacy",
+                    "data_license": "CC0-1.0",
+                }
+            ]
+        ),
+        ext3 / "sentinel_voter_churn_k11.parquet",
+    )
+    res3 = build_mart_3_list_maintenance_policy(data3)
+    m3 = pd.read_parquet(res3["parquet_path"]).set_index("county_fips_2022")
+    r3 = m3.loc["37001"]
+    assert r3["sentinel_data_source_tier"] == "eavs_a12_national"
+    assert r3["sentinel_source_license"] == "EAVS_PUBLIC_DOMAIN"
+    assert pd.isna(r3["sentinel_snapshot_t0_date"])
+    assert pd.isna(r3["sentinel_snapshot_t1_date"])
+
+    # 2. MINOR-3: Largest-remainder CT CES bridging conserves statewide unweighted_n to exact 0.
+    from companions.mart import _bridge_ces_ct_to_planning_regions
+
+    data4 = tmp_path / "m4"
+    _stage_minimal_counties(
+        data4,
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            }
+        ],
+    )
+    # Build a synthetic 1-legacy-county -> 3-PR split (1/3, 1/3, 1/3) on N=100 where independent
+    # round() yields 33+33+33=99 (drift=-1), whereas largest-remainder yields 34+33+33=100!
+    ces_in = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "county_fips_2022": "09003",
+                "unweighted_n": 100.0,
+                "vv_turnout_rate": 0.70,
+                "self_turnout_rate": 0.80,
+                "mode_mail_absentee_share": 0.15,
+            }
+        ]
+    )
+    fake_bridge = pd.DataFrame(
+        [
+            {
+                "county_fips_2020": "09003",
+                "county_fips_2022": "09110",
+                "voter_share_of_2020_county": 1.0 / 3.0,
+            },
+            {
+                "county_fips_2020": "09003",
+                "county_fips_2022": "09120",
+                "voter_share_of_2020_county": 1.0 / 3.0,
+            },
+            {
+                "county_fips_2020": "09003",
+                "county_fips_2022": "09130",
+                "voter_share_of_2020_county": 1.0 / 3.0,
+            },
+        ]
+    )
+    from unittest.mock import patch
+
+    with patch(
+        "companions.mart.build_county_dimensions_and_bridge",
+        return_value=(pd.DataFrame(), pd.DataFrame(), fake_bridge),
+    ):
+        bridged = _bridge_ces_ct_to_planning_regions(ces_in, data_dir=data4)
+    assert int(bridged["ces_county_unweighted_n"].sum()) == 100
+    assert sorted(bridged["ces_county_unweighted_n"].astype(int).tolist()) == [33, 33, 34]

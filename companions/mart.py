@@ -37,6 +37,7 @@ from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, field, replace
 import fnmatch
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any, Literal
@@ -66,6 +67,7 @@ from companions.crosswalks.cd_sld_manski import (
     resolve_cd_crosswalk_weights,
 )
 from companions.dimensions import build_all_dimensions, build_county_dimensions_and_bridge
+from companions.finance.budget_harmonizer import prepare_alfin_county_denominator
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
@@ -2679,7 +2681,11 @@ def _bridge_usps_spm_to_county(tracker: _SourceTracker) -> pd.DataFrame:
                 _num_series(r, "avg_days_to_deliver")
             )
             r["_zcta_cnt"] = _num_series(r, "zcta3_count")
-            r["_has_mod"] = _nullable_bool_series(r, "usps_mod_has_sdc_or_mpfr")
+            # usps_spm_county_rollup carries a static 2026 facility modernization indicator;
+            # restrict it strictly to Year >= 2026 so historical cycles (Year <= 2024) never
+            # suffer 2026 look-ahead leakage.
+            raw_has_mod = _nullable_bool_series(r, "usps_mod_has_sdc_or_mpfr")
+            r["_has_mod"] = raw_has_mod.where((r["Year"] >= 2026).fillna(False), pd.NA)
             mclass = (
                 r["mail_class"].astype("string").str.strip().str.lower()
                 if "mail_class" in r.columns
@@ -2687,6 +2693,13 @@ def _bridge_usps_spm_to_county(tracker: _SourceTracker) -> pd.DataFrame:
             )
             em = r.loc[mclass == "election_mail"]
             fcm = r.loc[mclass != "election_mail"]
+
+            def _kleene_or_series(s: pd.Series) -> Any:
+                if (s == True).fillna(False).any():  # noqa: E712
+                    return True
+                if len(s) > 0 and s.notna().all():
+                    return False
+                return pd.NA
 
             base_keys = (
                 r[["Year", "county_fips_2022"]]
@@ -2696,10 +2709,7 @@ def _bridge_usps_spm_to_county(tracker: _SourceTracker) -> pd.DataFrame:
             )
             mod_agg = r.groupby(["Year", "county_fips_2022"], as_index=False).agg(
                 usps_spm_zcta3_count=("_zcta_cnt", "max"),
-                usps_mod_has_sdc_or_mpfr=(
-                    "_has_mod",
-                    lambda s: (bool(s.dropna().any()) if s.dropna().size > 0 else pd.NA),
-                ),
+                usps_mod_has_sdc_or_mpfr=("_has_mod", _kleene_or_series),
             )
             out = base_keys.merge(mod_agg, on=["Year", "county_fips_2022"], how="left")
             if not em.empty:
@@ -2885,17 +2895,24 @@ def build_mart_2_mail_rejection_lost_votes(
     late_risk_df = _collect_mail_lifecycle_late_risk(tracker)
     if not late_risk_df.empty:
         df = _left_merge_unique(df, late_risk_df, on=("Year", "county_fips_2022"))
+        # Time-aligned mail_lifecycle_late_risk governs usps_mod_has_sdc_or_mpfr using strict
+        # Kleene three-valued OR: True if either flag is True, False ONLY if both flags are
+        # explicitly False, and pd.NA whenever one flag is NA and the other is False/NA.
         sdc_b = _nullable_bool_series(df, "usps_sdc_active_flag")
         mpfr_b = _nullable_bool_series(df, "usps_mpfr_lpc_affected_flag")
-        derived_mod = (sdc_b.fillna(False) | mpfr_b.fillna(False)).where(
-            sdc_b.notna() | mpfr_b.notna(), pd.NA
+        any_true = (sdc_b == True).fillna(False) | (mpfr_b == True).fillna(False)  # noqa: E712
+        both_false = (sdc_b == False).fillna(False) & (mpfr_b == False).fillna(False)  # noqa: E712
+        derived_mod = pd.Series(pd.NA, index=df.index, dtype="boolean")
+        derived_mod = derived_mod.mask(any_true, True)
+        derived_mod = derived_mod.mask(both_false, False)
+        existing_mod = (
+            _nullable_bool_series(df, "usps_mod_has_sdc_or_mpfr")
+            if "usps_mod_has_sdc_or_mpfr" in df.columns
+            else pd.Series(pd.NA, index=df.index, dtype="boolean")
         )
-        if "usps_mod_has_sdc_or_mpfr" not in df.columns:
-            df["usps_mod_has_sdc_or_mpfr"] = derived_mod
-        else:
-            df["usps_mod_has_sdc_or_mpfr"] = _nullable_bool_series(
-                df, "usps_mod_has_sdc_or_mpfr"
-            ).combine_first(derived_mod)
+        # Restrict static usps_spm_county_rollup modernization fallback strictly to Year >= 2026.
+        rollup_fallback = existing_mod.where((df["Year"] >= 2026).fillna(False), pd.NA)
+        df["usps_mod_has_sdc_or_mpfr"] = derived_mod.where(derived_mod.notna(), rollup_fallback)
 
     df["estimated_unreturned_plus_rejected_mail"] = (unret + rej.fillna(0.0)).where(
         unret.notna(), np.nan
@@ -3523,17 +3540,25 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                     on=["Year", "county_fips_2022"],
                     how="left",
                 )
-                res["voter_churn_rate"] = res["voter_churn_rate"].fillna(
-                    res["_k11_voter_churn_rate"]
+                # Scope k11 provenance fallback strictly to sentinel_roll_panel rows so future
+                # <= 2024 k11 snapshots never overwrite eavs_a12_national dates or licenses.
+                is_panel_row = (
+                    clean_opt_str(res["sentinel_data_source_tier"]).str.lower()
+                    == "sentinel_roll_panel"
+                ).fillna(False)
+                res["voter_churn_rate"] = res["voter_churn_rate"].where(
+                    (~is_panel_row) | res["voter_churn_rate"].notna(),
+                    res["_k11_voter_churn_rate"],
                 )
-                res["sentinel_interval_days"] = res["sentinel_interval_days"].fillna(
-                    res["_k11_interval_days"].round()
+                res["sentinel_interval_days"] = res["sentinel_interval_days"].where(
+                    (~is_panel_row) | res["sentinel_interval_days"].notna(),
+                    res["_k11_interval_days"].round(),
                 )
                 res["sentinel_snapshot_t0_date"] = (
                     res["sentinel_snapshot_t0_date"]
                     .astype("string")
                     .where(
-                        res["sentinel_snapshot_t0_date"].notna(),
+                        (~is_panel_row) | res["sentinel_snapshot_t0_date"].notna(),
                         res["_k11_t0"].astype("string"),
                     )
                 )
@@ -3541,7 +3566,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                     res["sentinel_snapshot_t1_date"]
                     .astype("string")
                     .where(
-                        res["sentinel_snapshot_t1_date"].notna(),
+                        (~is_panel_row) | res["sentinel_snapshot_t1_date"].notna(),
                         res["_k11_t1"].astype("string"),
                     )
                 )
@@ -3549,7 +3574,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                     res["sentinel_source_license"]
                     .astype("string")
                     .where(
-                        res["sentinel_source_license"].notna(),
+                        (~is_panel_row) | res["sentinel_source_license"].notna(),
                         res["_k11_lic"].astype("string"),
                     )
                 )
@@ -3947,7 +3972,8 @@ def _bridge_ces_ct_to_planning_regions(
             {
                 "Year": int(yr),
                 "county_fips_2022": str(pr_fips),
-                "ces_county_unweighted_n": round(n_sum) if np.isfinite(n_sum) else float("nan"),
+                "_raw_n_sum": n_sum,
+                "ces_county_unweighted_n": float("nan"),
                 "ces_county_vv_turnout_rate": _wmean_rate("ces_county_vv_turnout_rate"),
                 "ces_county_self_turnout_rate": _wmean_rate("ces_county_self_turnout_rate"),
                 "ces_county_mode_mail_share": _wmean_rate("ces_county_mode_mail_share"),
@@ -3956,7 +3982,39 @@ def _bridge_ces_ct_to_planning_regions(
         )
     if not bridged_rows:
         return non_ct
-    return pd.concat([non_ct, pd.DataFrame(bridged_rows)], ignore_index=True)
+    # Largest-remainder (Hamilton) integer apportionment per Year conserves CT statewide
+    # unweighted CES respondent totals to exactly 0 rounding drift across Planning Regions.
+    br_df = pd.DataFrame(bridged_rows)
+    for _yr_val, idx_grp in br_df.groupby("Year", sort=True).groups.items():
+        idxs = list(idx_grp)
+        finite_items = [
+            (i, float(br_df.at[i, "_raw_n_sum"]), str(br_df.at[i, "county_fips_2022"]))
+            for i in idxs
+            if np.isfinite(br_df.at[i, "_raw_n_sum"])
+        ]
+        if not finite_items:
+            continue
+        target_total = round(sum(val for _, val, _ in finite_items))
+        floors = {i: math.floor(val) for i, val, _ in finite_items}
+        rem_slots = target_total - sum(floors.values())
+        if rem_slots > 0:
+            ranked = sorted(
+                finite_items,
+                key=lambda item: (-(item[1] - floors[item[0]]), item[2]),
+            )
+            for i, _, _ in ranked[:rem_slots]:
+                floors[i] += 1
+        elif rem_slots < 0:
+            ranked = sorted(
+                finite_items,
+                key=lambda item: ((item[1] - floors[item[0]]), item[2]),
+            )
+            for i, _, _ in ranked[:(-rem_slots)]:
+                floors[i] -= 1
+        for i, alloc_int in floors.items():
+            br_df.at[i, "ces_county_unweighted_n"] = float(alloc_int)
+    br_df = br_df.drop(columns=["_raw_n_sum"])
+    return pd.concat([non_ct, br_df], ignore_index=True)
 
 
 def _summarize_cycle_matched_wait_telemetry(tracker: _SourceTracker) -> pd.DataFrame:
@@ -4876,45 +4934,48 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                 )
                 budget_df = agg.drop(columns=["_rep_sum"])
 
-    # Enrich missing ALFIN Code 89 macro fiscal context (STRICTLY macro ceiling, NEVER imputed
-    # election spend dollars!).
+    # Enrich missing ALFIN Code 89 macro fiscal context via the canonical harmonizer helper
+    # (STRICTLY positive county-gov grain denominator, ZERO $0.00 leaks, ZERO unsampled
+    # county-gov annual_sample leaks, NEVER imputed election spend dollars!).
     if alfin is not None and not alfin.empty:
-        al = pd.DataFrame(
-            {
-                "Year": _safe_year_col(alfin),
-                "county_fips_2022": _safe_county_col(alfin, ("county_fips_2022",)),
-                "_alfin_c89": _num_series(alfin, "code_89_total_usd"),
-                "_alfin_kind": (
-                    clean_opt_str(alfin["alfin_survey_kind"])
-                    if "alfin_survey_kind" in alfin.columns
-                    else pd.Series(pd.NA, index=alfin.index, dtype="string")
-                ),
-            }
-        ).dropna(subset=["Year", "county_fips_2022"])
-        if not al.empty:
-            al = al.drop_duplicates(subset=["Year", "county_fips_2022"], keep="last")
-            if budget_df.empty:
-                budget_df = al.rename(
-                    columns={
-                        "_alfin_c89": "alfin_code89_general_gov_usd",
-                        "_alfin_kind": "alfin_survey_kind",
-                    }
-                )
-            else:
-                budget_df = budget_df.merge(al, on=["Year", "county_fips_2022"], how="outer")
-                if "alfin_code89_general_gov_usd" not in budget_df.columns:
-                    budget_df["alfin_code89_general_gov_usd"] = budget_df["_alfin_c89"]
-                else:
-                    budget_df["alfin_code89_general_gov_usd"] = budget_df[
-                        "alfin_code89_general_gov_usd"
-                    ].fillna(budget_df["_alfin_c89"])
-                if "alfin_survey_kind" not in budget_df.columns:
-                    budget_df["alfin_survey_kind"] = budget_df["_alfin_kind"]
-                else:
-                    budget_df["alfin_survey_kind"] = budget_df["alfin_survey_kind"].combine_first(
-                        budget_df["_alfin_kind"]
+        al_clean = prepare_alfin_county_denominator(alfin)
+        if not al_clean.empty:
+            al = pd.DataFrame(
+                {
+                    "Year": _safe_year_col(al_clean),
+                    "county_fips_2022": _safe_county_col(al_clean, ("county_fips_2022",)),
+                    "_alfin_c89": _num_series(al_clean, "alfin_code89_general_gov_usd"),
+                    "_alfin_kind": clean_opt_str(al_clean["alfin_survey_kind"]),
+                }
+            ).dropna(subset=["Year", "county_fips_2022"])
+            al["_alfin_c89"] = al["_alfin_c89"].where(al["_alfin_c89"] > 0.0, np.nan)
+            if not al.empty:
+                al = al.drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
+                if budget_df.empty:
+                    budget_df = al.rename(
+                        columns={
+                            "_alfin_c89": "alfin_code89_general_gov_usd",
+                            "_alfin_kind": "alfin_survey_kind",
+                        }
                     )
-                budget_df = budget_df.drop(columns=["_alfin_c89", "_alfin_kind"])
+                else:
+                    budget_df = budget_df.merge(al, on=["Year", "county_fips_2022"], how="outer")
+                    if "alfin_code89_general_gov_usd" not in budget_df.columns:
+                        budget_df["alfin_code89_general_gov_usd"] = budget_df["_alfin_c89"]
+                    else:
+                        c89_cur = _num_series(budget_df, "alfin_code89_general_gov_usd")
+                        c89_cur = c89_cur.where(c89_cur > 0.0, np.nan)
+                        budget_df["alfin_code89_general_gov_usd"] = c89_cur.fillna(
+                            budget_df["_alfin_c89"]
+                        )
+                    if "alfin_survey_kind" not in budget_df.columns:
+                        budget_df["alfin_survey_kind"] = budget_df["_alfin_kind"]
+                    else:
+                        kind_cur = budget_df["alfin_survey_kind"].astype("string")
+                        budget_df["alfin_survey_kind"] = kind_cur.where(
+                            kind_cur.notna(), budget_df["_alfin_kind"].astype("string")
+                        )
+                    budget_df = budget_df.drop(columns=["_alfin_c89", "_alfin_kind"])
     return budget_df
 
 
@@ -6708,17 +6769,29 @@ def _bridge_county_precinct_spine_to_cd_case_b(
     for cd_val, grp in joined.groupby("cd_geoid", sort=True):
         n_cov = int(grp["county_fips_2022"].nunique())
         n_tot = int(cw_tot_cnt.get(str(cd_val), 0))
-        v_geo = float(grp["_votes_geo"].sum()) if "_votes_geo" in grp.columns else float("nan")
-        v_nongeo = (
-            float(grp["_votes_nongeo"].sum()) if "_votes_nongeo" in grp.columns else float("nan")
+        v_geo = (
+            float(grp["_votes_geo"].sum(min_count=1))
+            if "_votes_geo" in grp.columns
+            else float("nan")
         )
-        n_can = float(grp["_n_canonical"].sum()) if "_n_canonical" in grp.columns else float("nan")
+        v_nongeo = (
+            float(grp["_votes_nongeo"].sum(min_count=1))
+            if "_votes_nongeo" in grp.columns
+            else float("nan")
+        )
+        n_can = (
+            float(grp["_n_canonical"].sum(min_count=1))
+            if "_n_canonical" in grp.columns
+            else float("nan")
+        )
         n_das = (
-            float(grp["_n_das_flagged"].sum()) if "_n_das_flagged" in grp.columns else float("nan")
+            float(grp["_n_das_flagged"].sum(min_count=1))
+            if "_n_das_flagged" in grp.columns
+            else float("nan")
         )
         b_vap = (
-            float(grp["_block_vap_2020"].sum())
-            if "_block_vap_2020" in grp.columns and grp["_block_vap_2020"].notna().any()
+            float(grp["_block_vap_2020"].sum(min_count=1))
+            if "_block_vap_2020" in grp.columns
             else float("nan")
         )
         rv_s = (
@@ -6904,7 +6977,6 @@ def build_mart_8_cd_rollups_cvr_forensics(
             "is_geographic_precinct",
             "votes_geographic_only",
             "votes_non_geo_quarantined",
-            "votes_mode_reallocated",
             "das_small_area_risk_flag",
             "race_taxonomy_vintage",
             "weight_basis",
@@ -7078,12 +7150,17 @@ def build_mart_8_cd_rollups_cvr_forensics(
                     direct_cd_spine = _build_direct_cd_precinct_spine_summary(
                         pbw_yr, pcw_yr, cd_col=active_pbw_cd_col
                     )
-            if direct_cd_spine.empty and not county_precinct_spine.empty:
+            if not county_precinct_spine.empty:
                 co_sp_yr = county_precinct_spine.loc[county_precinct_spine["Year"] == yr]
                 if not co_sp_yr.empty:
                     case_b_cd_spine = _bridge_county_precinct_spine_to_cd_case_b(
                         co_sp_yr, cw_clean, r_co=r_co, r_cd=r_cd, r_basis=r_basis
                     )
+                    if not direct_cd_spine.empty and not case_b_cd_spine.empty:
+                        direct_cds = set(direct_cd_spine["cd_geoid"].dropna().astype(str).tolist())
+                        case_b_cd_spine = case_b_cd_spine.loc[
+                            ~case_b_cd_spine["cd_geoid"].astype(str).isin(direct_cds)
+                        ].copy()
 
             for metric_label, num_col, den_col in metric_specs:
                 manski_parts: list[pd.DataFrame] = []
@@ -7251,40 +7328,78 @@ def build_mart_8_cd_rollups_cvr_forensics(
                         errors="ignore",
                     )
 
-                # Attach precinct-block spine diagnostics (Case A direct OR Case B masked on splits)
+                # Attach precinct-block spine diagnostics: coalesce Case A (direct block-to-CD)
+                # over Case B (county-to-CD with split-CD ecological-fallacy masking) by cd_geoid.
                 if not direct_cd_spine.empty:
                     manski = _left_merge_unique(manski, direct_cd_spine, on=("cd_geoid",))
-                elif not case_b_cd_spine.empty:
+                if not case_b_cd_spine.empty:
                     manski = _left_merge_unique(manski, case_b_cd_spine, on=("cd_geoid",))
-                    has_sp = manski["_ps_weight_basis"].notna()
+                    already_a = (
+                        manski["precinct_spine_join_level"].notna()
+                        if "precinct_spine_join_level" in manski.columns
+                        else pd.Series(False, index=manski.index)
+                    )
+                    has_sp = (~already_a) & manski["_ps_weight_basis"].notna()
+                    # Gate Case B exactness strictly on CD boundary geometry & spine coverage
+                    # (never on EAVS metric-level exact_share, which varies when an EAVS metric
+                    # like provisional_rejection_rate has zero denominator in an unsplit county).
                     ex_ok = (
                         has_sp
-                        & (_num_series(manski, "exact_share") >= 0.999).fillna(False)
                         & (~_bool_series(manski, "has_split_counties"))
                         & _bool_series(manski, "_ps_full_county_cov")
                     )
                     split_masked = has_sp & (~ex_ok)
-                    jl = pd.Series(pd.NA, index=manski.index, dtype="string")
-                    jl = jl.mask(ex_ok, "county_exact_cd_only")
-                    jl = jl.mask(split_masked, "county_split_masked")
-                    manski["precinct_spine_join_level"] = jl
-                    manski["precinct_spine_weight_basis"] = manski["_ps_weight_basis"]
-                    manski["precinct_spine_canonical_count"] = manski["_ps_canonical_count"].where(
-                        ex_ok, np.nan
-                    )
-                    manski["precinct_spine_geographic_votes"] = manski["_ps_geo_votes"].where(
-                        ex_ok, np.nan
-                    )
-                    manski["precinct_spine_nongeo_vote_share"] = manski["_ps_nongeo_share"].where(
-                        ex_ok, np.nan
-                    )
-                    manski["precinct_spine_block_vap_2020"] = manski["_ps_block_vap"].where(
-                        ex_ok, np.nan
-                    )
-                    manski["precinct_spine_das_small_area_share"] = manski["_ps_das_share"].where(
-                        ex_ok, np.nan
-                    )
-                    manski["precinct_spine_race_taxonomy_vintage"] = manski["_ps_race_vintage"]
+                    jl_b = pd.Series(pd.NA, index=manski.index, dtype="string")
+                    jl_b = jl_b.mask(ex_ok, "county_exact_cd_only")
+                    jl_b = jl_b.mask(split_masked, "county_split_masked")
+                    if "precinct_spine_join_level" not in manski.columns:
+                        manski["precinct_spine_join_level"] = jl_b
+                        manski["precinct_spine_weight_basis"] = manski["_ps_weight_basis"]
+                        manski["precinct_spine_canonical_count"] = manski[
+                            "_ps_canonical_count"
+                        ].where(ex_ok, np.nan)
+                        manski["precinct_spine_geographic_votes"] = manski["_ps_geo_votes"].where(
+                            ex_ok, np.nan
+                        )
+                        manski["precinct_spine_nongeo_vote_share"] = manski[
+                            "_ps_nongeo_share"
+                        ].where(ex_ok, np.nan)
+                        manski["precinct_spine_block_vap_2020"] = manski["_ps_block_vap"].where(
+                            ex_ok, np.nan
+                        )
+                        manski["precinct_spine_das_small_area_share"] = manski[
+                            "_ps_das_share"
+                        ].where(ex_ok, np.nan)
+                        manski["precinct_spine_race_taxonomy_vintage"] = manski["_ps_race_vintage"]
+                    else:
+                        manski["precinct_spine_join_level"] = (
+                            manski["precinct_spine_join_level"]
+                            .astype("string")
+                            .where(~has_sp, jl_b)
+                        )
+                        manski["precinct_spine_weight_basis"] = (
+                            manski["precinct_spine_weight_basis"]
+                            .astype("string")
+                            .where(~has_sp, manski["_ps_weight_basis"].astype("string"))
+                        )
+                        manski["precinct_spine_race_taxonomy_vintage"] = (
+                            manski["precinct_spine_race_taxonomy_vintage"]
+                            .astype("string")
+                            .where(~has_sp, manski["_ps_race_vintage"].astype("string"))
+                        )
+                        for dst_c, src_c in (
+                            ("precinct_spine_canonical_count", "_ps_canonical_count"),
+                            ("precinct_spine_geographic_votes", "_ps_geo_votes"),
+                            ("precinct_spine_nongeo_vote_share", "_ps_nongeo_share"),
+                            ("precinct_spine_block_vap_2020", "_ps_block_vap"),
+                            ("precinct_spine_das_small_area_share", "_ps_das_share"),
+                        ):
+                            cur_s = (
+                                manski[dst_c]
+                                if dst_c in manski.columns
+                                else pd.Series(np.nan, index=manski.index, dtype="float64")
+                            )
+                            manski[dst_c] = cur_s.where(~ex_ok, manski[src_c])
                     manski = manski.drop(
                         columns=[
                             "_ps_full_county_cov",

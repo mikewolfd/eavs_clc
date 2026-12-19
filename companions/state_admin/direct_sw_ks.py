@@ -376,6 +376,21 @@ def _split_wide_candidate_party(label: str) -> tuple[str, str | None]:
     return txt, None
 
 
+def _normalize_ks_vote_series(series: pd.Series) -> pd.Series:
+    """Normalize statutory KS redaction notes (e.g. 'redacted per KSA ...') to 'REDACTED'."""
+    out: list[Any] = []
+    for raw in series.tolist():
+        if raw is None or pd.isna(raw):
+            out.append(raw)
+            continue
+        txt = str(raw).strip()
+        if txt.lower().startswith(("redacted", "suppressed", "confidential")):
+            out.append("REDACTED")
+        else:
+            out.append(raw)
+    return pd.Series(out, index=series.index)
+
+
 def _parse_ks_sheet0_long(
     raw: pd.DataFrame,
     *,
@@ -397,7 +412,7 @@ def _parse_ks_sheet0_long(
     if work.empty:
         return apply_arrow_schema(pd.DataFrame(), KS_PRECINCT_RESULTS_SCHEMA)
 
-    votes_s, red_s = parse_int_or_redacted(work[lut["votes"]])
+    votes_s, red_s = parse_int_or_redacted(_normalize_ks_vote_series(work[lut["votes"]]))
 
     def _s(key: str) -> pd.Series:
         col = lut.get(key)
@@ -500,7 +515,7 @@ def _parse_ks_wide_county_tab(
     long_frames: list[pd.DataFrame] = []
     n_rows = len(filtered)
     for c_idx, race_name, cand_name, party in cand_cols:
-        votes_s, red_s = parse_int_or_redacted(filtered.iloc[:, c_idx])
+        votes_s, red_s = parse_int_or_redacted(_normalize_ks_vote_series(filtered.iloc[:, c_idx]))
         long_frames.append(
             pd.DataFrame(
                 {

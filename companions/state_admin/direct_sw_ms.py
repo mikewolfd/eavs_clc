@@ -101,6 +101,7 @@ MS_COUNTY_TO_FIPS: dict[str, str] = {
     "JASPER": "28061",
     "JEFFERSON": "28063",
     "JEFFERSON DAVIS": "28065",
+    "JEFF DAVIS": "28065",
     "JONES": "28067",
     "KEMPER": "28069",
     "LAFAYETTE": "28071",

@@ -86,6 +86,7 @@ HI_COUNTY_TO_FIPS: dict[str, str] = {
     "HAWAII": "15001",
     "HONOLULU": "15003",
     "CITY AND COUNTY OF HONOLULU": "15003",
+    "OAHU": "15003",
     "KALAWAO": "15005",
     "KAUAI": "15007",
     "MAUI": "15009",

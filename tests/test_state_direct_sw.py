@@ -441,6 +441,8 @@ def test_ga_discrepancy_tier_a_and_local_harvests_tier_c(tmp_path: Path) -> None
         "ballot_assisted,challenged_provisional,id_required,party,voter_count\n"
         ",A,A,APPLICATION ACCEPTED,EARLY IN-PERSON,NO,NO,NO,,1\n"
         "APPLING,A,A,APPLICATION ACCEPTED,EARLY IN-PERSON,NO,NO,NO,,3576\n"
+        "BENHILL,A,A,APPLICATION ACCEPTED,EARLY IN-PERSON,NO,NO,NO,,10\n"
+        "JEFFDAVIS,A,A,APPLICATION ACCEPTED,EARLY IN-PERSON,NO,NO,NO,,5\n"
         "DEKALB,A,R,REJECTED - LATE,ABSENTEE BY MAIL,NO,NO,NO,,42\n",
         encoding="utf-8",
     )
@@ -478,8 +480,8 @@ def test_ga_discrepancy_tier_a_and_local_harvests_tier_c(tmp_path: Path) -> None
         direct_sw_ga_local.DATASET_SPECS["ga_absentee_2026g_county_summary"],
         expected_tier="C",
     )
-    assert int(df_abs["voter_count"].sum()) == 3619
-    assert set(df_abs["county_fips_2022"].dropna().tolist()) == {"13001", "13089"}
+    assert int(df_abs["voter_count"].sum()) == 3634
+    assert set(df_abs["county_fips_2022"].dropna().tolist()) == {"13001", "13017", "13089", "13161"}
 
     assert res_c.audits_parquet and res_c.audits_odcs
     df_aud = _assert_artifact_valid(
@@ -547,7 +549,7 @@ def test_hi_2024g_utf16_comma_and_2026g_utf8_tab_multiline(tmp_path: Path) -> No
                     "dp": "01-01",
                     "dpnum": "101",
                     "dptype": "Regular",
-                    "county": "Hawaii",
+                    "county": "OAHU",
                     "us_house": "2",
                     "state_house": "1",
                     "state_senate": "1",
@@ -598,7 +600,7 @@ def test_hi_2024g_utf16_comma_and_2026g_utf8_tab_multiline(tmp_path: Path) -> No
         expected_tier="A",
     )
     assert len(df_med) == 2
-    assert set(df_med["county_fips_2022"].tolist()) == {"15001"}
+    assert set(df_med["county_fips_2022"].tolist()) == {"15003"}
 
 
 def test_ia_idh_tier_a_and_nvra_4_agencies_tier_c(tmp_path: Path) -> None:
@@ -835,6 +837,7 @@ def test_ks_direct_4_wide_county_tabs_redacted_and_inactive(tmp_path: Path) -> N
             ["PRECINCT CODE", "PRECINCT NAME", "For United States Senator"],
             [None, None, "DEM Adam Hamilton"],
             ["1", "1 East Rossville", 170],
+            ["2", "2 West Rossville", "redacted per KSA 25-2701(a)(2)"],
             [None, "COUNTY TOTALS", 40997],
         ]
     )
@@ -904,7 +907,7 @@ def test_ks_direct_4_wide_county_tabs_redacted_and_inactive(tmp_path: Path) -> N
         "20209",
     }
     assert not df_res["precinct_name"].fillna("").str.contains("COUNTY TOTALS").any()
-    assert res.redacted_cell_count == 2
+    assert res.redacted_cell_count == 3
     red_rows = df_res[df_res["votes_redacted"]]
     assert red_rows["votes"].isna().all()
     sedg_dem = df_res[(df_res["source_tab"] == "SEDGWICK") & (df_res["party"] == "Democratic")]
@@ -927,6 +930,7 @@ def test_ms_direct_recap_and_maris_objectid_batching(tmp_path: Path) -> None:
         '"County","Office","Candidate","Party","County Total","State Total"\r\n'
         '"Adams","United States-President","Harris / Walz ","Democrat","6743","465357"\r\n'
         '"DeSoto","United States-President","Trump / Vance","Republican","50000","700000"\r\n'
+        '"Jeff Davis","United States-President","Harris / Walz","Democrat","3000","465357"\r\n'
     )
     post_batches: list[int] = []
 
@@ -980,7 +984,7 @@ def test_ms_direct_recap_and_maris_objectid_batching(tmp_path: Path) -> None:
         direct_sw_ms.DATASET_SPECS["ms_2024_recap_results"],
         expected_tier="A",
     )
-    assert df_rec["county_fips_2022"].tolist() == ["28001", "28033"]
+    assert df_rec["county_fips_2022"].tolist() == ["28001", "28033", "28065"]
     assert res.maris_parquet and res.maris_odcs
     df_m = _assert_artifact_valid(
         res.maris_parquet,

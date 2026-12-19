@@ -120,6 +120,7 @@ _OVERVOTE_SENTINEL: str = "__OVERVOTE__"
 
 _YEAR_RE = re.compile(r"\b(20\d{2})\b")
 _HREF_RE = re.compile(r'href=["\']([^"\']+)["\']', re.IGNORECASE)
+_NYC_EDLEVEL_PREFIX_RE = re.compile(r"^(?P<scope>\d{3})(?P<contest_key>\d{8})(?P<label>.*)$")
 _PRECINCT_AD_ED_RE = re.compile(r"AD\s*:\s*(\d+)\s*ED\s*:\s*(\d+)", re.IGNORECASE)
 _TRAILING_PAREN_ID_RE = re.compile(r"\s*\(\d+\)\s*$")
 _CHOICE_COL_RE = re.compile(
@@ -325,8 +326,14 @@ def discover_nyc_edlevel_urls(
     election_filter: str = "General",
     citywide_only: bool = False,
 ) -> list[str]:
-    """Extract sorted, percent-encoded `EDLevel.csv` URLs from a `vote.nyc` summary HTML page."""
-    found: list[str] = []
+    """Extract sorted, deduplicated, percent-encoded `EDLevel.csv` URLs from `vote.nyc` HTML.
+
+    NYC BOE publishes BOTH combined citywide/crossover files (filename prefix ``000`` / ``010``,
+    e.g. ``00000100000Citywide President ... EDLevel.csv``) AND per-borough slices of the exact
+    same contest (prefixes ``001``..``005`` / ``011``..``015``). This helper strictly avoids
+    selecting both the combined file and its per-borough duplicates (which would 2x double-count).
+    """
+    raw_matches: list[str] = []
     seen: set[str] = set()
     ef_low = election_filter.lower().strip()
     for href in _HREF_RE.findall(html):
@@ -335,13 +342,41 @@ def discover_nyc_edlevel_urls(
             continue
         if ef_low and ef_low not in low:
             continue
-        if citywide_only and "citywide" not in low:
-            continue
         full = _safe_url_join(base_url, href)
         if full not in seen:
             seen.add(full)
-            found.append(full)
-    return sorted(found)
+            raw_matches.append(full)
+
+    # Deduplicate combined 000/010 files against per-borough 001..005 / 011..015 slices
+    combined_keys: set[tuple[str, str]] = set()
+    parsed_entries: list[tuple[str, str, str | None, str | None, str]] = []
+    for url in raw_matches:
+        path_decoded = parse.unquote(parse.urlsplit(url).path)
+        folder = str(Path(path_decoded).parent)
+        fname = Path(path_decoded).name
+        m = _NYC_EDLEVEL_PREFIX_RE.match(fname)
+        scope = m.group("scope") if m else None
+        ckey = m.group("contest_key") if m else None
+        label = m.group("label") if m else fname
+        if scope in {"000", "010"} and ckey is not None:
+            combined_keys.add((folder, ckey))
+        parsed_entries.append((url, folder, scope, ckey, label))
+
+    selected: list[str] = []
+    for url, folder, scope, ckey, label in parsed_entries:
+        if citywide_only:
+            if scope is not None:
+                if scope not in {"000", "010"} or not label.lower().startswith("citywide"):
+                    continue
+            elif "citywide" not in label.lower():
+                continue
+        else:
+            # Skip per-borough slice if the combined 000/010 file is present for the same contest
+            if scope not in {None, "000", "010"} and ckey is not None:
+                if (folder, ckey) in combined_keys:
+                    continue
+        selected.append(url)
+    return sorted(selected)
 
 
 def discover_nyc_rcv_cvr_urls(html: str, *, base_url: str = NYC_BASE_URL) -> list[str]:
@@ -370,10 +405,16 @@ def parse_nyc_edlevel_csv_stream(
     *,
     default_year: int | None = None,
     accumulators: dict[tuple[int, str, str, str, str, str, str, str], _EdLevelAcc] | None = None,
+    completed_keys: set[tuple[int, str, str, str, str, str, str, str]] | None = None,
     ad_ed_borough_map: dict[tuple[str, str], tuple[str, str]] | None = None,
 ) -> tuple[dict[tuple[int, str, str, str, str, str, str, str], _EdLevelAcc], int]:
-    """Stream-parse one headerless 22-column NYC `EDLevel.csv` into AD/ED x contest counts."""
+    """Stream-parse one headerless 22-column NYC `EDLevel.csv` into AD/ED x contest counts.
+
+    When ``completed_keys`` is supplied across multiple files, keys already completed in an earlier
+    file are skipped so combined citywide files and per-borough slices can never double-count 2x.
+    """
     acc = accumulators if accumulators is not None else {}
+    file_new_keys: set[tuple[int, str, str, str, str, str, str, str]] = set()
     reader = csv.reader(text_stream)
     rows_read = 0
     header_mode_11 = False
@@ -428,6 +469,9 @@ def parse_nyc_edlevel_csv_stream(
             year = int(m_yr.group(1))
 
         key = (int(year), fips, borough, ad, ed, event_name, contest_name, district_key)
+        if completed_keys is not None and key in completed_keys:
+            continue
+        file_new_keys.add(key)
         bucket = acc.get(key)
         if bucket is None:
             bucket = _EdLevelAcc(vote_for=vote_for)
@@ -452,6 +496,8 @@ def parse_nyc_edlevel_csv_stream(
         else:
             bucket.valid_votes += tally
 
+    if completed_keys is not None:
+        completed_keys.update(file_new_keys)
     return acc, rows_read
 
 
@@ -861,6 +907,7 @@ def stream_nyc_cvr(
 
     # --- 1. EDLevel CSV stream ---
     ed_acc: dict[tuple[int, str, str, str, str, str, str, str], _EdLevelAcc] = {}
+    ed_completed_keys: set[tuple[int, str, str, str, str, str, str, str]] = set()
     ed_raw_sha: dict[str, str] = {}
     ed_sources: list[str] = []
     ed_rows_scanned = 0
@@ -874,7 +921,10 @@ def stream_nyc_cvr(
             ed_sources.append(f"local://{p.name}")
             with p.open("r", encoding="utf-8-sig", errors="replace", newline="") as fh:
                 _, n_rows = parse_nyc_edlevel_csv_stream(
-                    fh, accumulators=ed_acc, ad_ed_borough_map=ad_ed_borough_map
+                    fh,
+                    accumulators=ed_acc,
+                    completed_keys=ed_completed_keys,
+                    ad_ed_borough_map=ad_ed_borough_map,
                 )
             ed_rows_scanned += n_rows
             ed_files_read += 1
@@ -916,7 +966,10 @@ def stream_nyc_cvr(
                         "r", encoding="utf-8-sig", errors="replace", newline=""
                     ) as fh:
                         _, n_rows = parse_nyc_edlevel_csv_stream(
-                            fh, accumulators=ed_acc, ad_ed_borough_map=ad_ed_borough_map
+                            fh,
+                            accumulators=ed_acc,
+                            completed_keys=ed_completed_keys,
+                            ad_ed_borough_map=ad_ed_borough_map,
                         )
                     ed_rows_scanned += n_rows
                     ed_files_read += 1

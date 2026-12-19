@@ -607,6 +607,24 @@ def _build_synthetic_clark_nv_zip_bytes() -> bytes:
             "",
         ]
     )
+    # Row 5: Card 2 of the same Early Voting voter (Gov/CD1 blank '', only School Board present!)
+    w.writerow(
+        [
+            '="5"',
+            '="5"',
+            '="2"',
+            '="201"',
+            '=""',
+            "Early Voting",
+            "3793.1 (03047200)",
+            "",
+            "",
+            "",
+            "",
+            "",
+            "1",
+        ]
+    )
     return _make_zip_bytes(
         {"26GE_CC_CVR_Export_NOV_Final_Confidential.csv": buf.getvalue().encode("utf-8")}
     )
@@ -663,8 +681,13 @@ def test_stream_clark_nv_excel_unquoting_turnout_shred_and_odcs(tmp_path: Path) 
     assert int(cd1["overvotes"]) == 1
     assert pytest.approx(float(cd1["overvote_rate"])) == 1.0
 
-    # Turnout table: 3 Mail ballots in 3000.1 + 1 Early Voting ballot in 3793.1
+    # Turnout table: 3 Mail ballots in 3000.1 + 1 Early Voting ballot (2 cards!) in 3793.1
     assert int(tdf["ballots_cast"].sum()) == 4
+    assert int(tdf["ballot_cards_scanned"].sum()) == 5
+    ev_t = tdf[tdf["voting_method"] == "Early Voting"].iloc[0]
+    assert int(ev_t["ballots_cast"]) == 1
+    assert int(ev_t["ballot_cards_scanned"]) == 2
+    assert pytest.approx(float(ev_t["cards_per_ballot"])) == 2.0
 
     _verify_odcs_for_module(res["forensics_path"], stream_clark_nv, "clark_nv_cvr_forensics")
     _verify_odcs_for_module(res["turnout_path"], stream_clark_nv, "clark_nv_cvr_turnout")
@@ -839,12 +862,21 @@ def test_stream_nyc_edlevel_5boroughs_and_calamine_rcv_zip(tmp_path: Path) -> No
 
     summary_html = (
         '<a href="/sites/default/files/pdf/election_results/2026/'
-        '20261103General Election/00000500000Citywide Governor EDLevel.csv">Gov</a>'
+        '20261103General Election/00000500000Citywide Governor Citywide EDLevel.csv">Gov</a>'
+        '<a href="/sites/default/files/pdf/election_results/2026/'
+        '20261103General Election/00100500000New York Governor Citywide EDLevel.csv">NY Gov</a>'
     )
     ed_encoded_url = (
         "https://www.vote.nyc/sites/default/files/pdf/election_results/2026/"
-        "20261103General%20Election/00000500000Citywide%20Governor%20EDLevel.csv"
+        "20261103General%20Election/00000500000Citywide%20Governor%20Citywide%20EDLevel.csv"
     )
+    # Verify discovery drops per-borough 001 duplicate when combined 000 file exists
+    assert stream_nyc.discover_nyc_edlevel_urls(summary_html, citywide_only=True) == [
+        ed_encoded_url
+    ]
+    assert stream_nyc.discover_nyc_edlevel_urls(summary_html, citywide_only=False) == [
+        ed_encoded_url
+    ]
     rcv_url = stream_nyc.NYC_2026P_RCV_CVR_URL
 
     def _handler(req: httpx.Request) -> httpx.Response:

@@ -156,6 +156,8 @@ CLARK_TURNOUT_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("precinct_portion", pa.string()),
     ("voting_method", pa.string()),
     ("ballots_cast", pa.int64()),
+    ("ballot_cards_scanned", pa.int64()),
+    ("cards_per_ballot", pa.float64()),
     ("contests_on_ballot_mean", pa.float64()),
     ("mean_residual_rate", pa.float64()),
 )
@@ -186,6 +188,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Nevada statewide contests include statutory 'None of these candidates' as a valid "
             "marked choice (counted separately in none_of_these_votes, not as a blank undervote).",
+            "Dominion 5.20.2.6 flat CSV exports emit only counted valid marks ('1') vs uncounted "
+            "('0'), zeroing both undervotes and overvotes on single-seat contests so "
+            "residual_votes captures combined undervotes + overvotes.",
             "Dominion Excel-formula strings (e.g. ='1', ='') are unquoted during streaming.",
             "Transient 67.8 MB ZIPs (expanding ~25x uncompressed) are streamed in memory and "
             "shredded immediately after receipt verification when shred_raw=True.",
@@ -217,8 +222,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county_fips_2022": "county-fips-2022",
         },
         caveats=(
-            "Ballot-level turnout counts each CVR row once per precinct_portion x voting_method "
-            "(avoiding contest-level double-counting).",
+            "Multi-sheet Clark County general ballots emit one CSV row per physical ballot card "
+            "(~2 cards per voter in 26GE). ballot_cards_scanned reports raw CSV card rows while "
+            "ballots_cast reports max(contest ballots_cast) per precinct_portion x voting_method "
+            "so multi-card ballots are never 2x double-counted.",
         ),
         description=(
             "Clark County, NV Dominion CVR precinct x voting_method ballot turnout summary."
@@ -502,7 +509,9 @@ def parse_clark_nv_cvr_zip(
     turnout_rows: list[dict[str, Any]] = []
     for (precinct, method), t_acc in sorted(pm_turnout.items()):
         pcode = _extract_precinct_code(precinct)
-        pm_ballots, total_present, total_res = t_acc
+        pm_cards, total_present, total_res = t_acc
+        c_map = pm_contests[(precinct, method)]
+        est_ballots = max((b[0] for b in c_map.values()), default=pm_cards)
         turnout_rows.append(
             {
                 "Year": int(year),
@@ -512,12 +521,15 @@ def parse_clark_nv_cvr_zip(
                 "precinct_code": pcode,
                 "precinct_portion": precinct,
                 "voting_method": method,
-                "ballots_cast": int(pm_ballots),
-                "contests_on_ballot_mean": (total_present / pm_ballots) if pm_ballots > 0 else None,
+                "ballots_cast": int(est_ballots),
+                "ballot_cards_scanned": int(pm_cards),
+                "cards_per_ballot": (pm_cards / est_ballots) if est_ballots > 0 else None,
+                "contests_on_ballot_mean": (
+                    (total_present / est_ballots) if est_ballots > 0 else None
+                ),
                 "mean_residual_rate": (total_res / total_present) if total_present > 0 else None,
             }
         )
-        c_map = pm_contests[(precinct, method)]
         for sl in sorted(contest_list, key=lambda s: s.name):
             bucket = c_map.get(sl.contest_idx)
             if bucket is None:
@@ -544,7 +556,7 @@ def parse_clark_nv_cvr_zip(
                     "undervote_rate": (under_b / b_cast) if b_cast > 0 else None,
                     "overvote_rate": (over_b / b_cast) if b_cast > 0 else None,
                     "residual_vote_rate": (res_b / b_cast) if b_cast > 0 else None,
-                    "precinct_method_ballots": int(pm_ballots),
+                    "precinct_method_ballots": int(est_ballots),
                 }
             )
 

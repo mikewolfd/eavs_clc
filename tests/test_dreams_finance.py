@@ -253,10 +253,12 @@ def test_alfin_units_singular_plural_and_historical_gid_parsing(tmp_path: Path) 
     assert aut_2012["county_gov_code_89_capital_usd"] == pytest.approx(150_000.0)
     assert aut_2012["total_general_expenditure_usd"] == pytest.approx(4_850_000.0)
 
-    # Verify CT Bridgeport 2012 bridged from legacy 09001 -> Planning Region 09120
+    # Verify CT Bridgeport 2012 bridged from legacy 09001 -> Planning Region 09120 with null
+    # county_fips_2020 (many-to-many with legacy counties) and canonical PR name.
     ct_2012 = df[(df["Year"] == 2012) & (df["State_Abbr"] == "CT")].iloc[0]
     assert ct_2012["county_fips_2022"] == "09120"
-    assert ct_2012["county_fips_2020"] == "09001"
+    assert pd.isna(ct_2012["county_fips_2020"])
+    assert ct_2012["county_name"] == "Greater Bridgeport"
     assert "planning_region" in str(ct_2012["ct_vintage_note"])
 
     # Verify DC 2012 resolved FIPS 11001 (not Census state code 09!)
@@ -276,6 +278,223 @@ def test_alfin_units_singular_plural_and_historical_gid_parsing(tmp_path: Path) 
         res.parquet_path, alfin_units.DATASET_SPECS["alfin_county_units"]
     )
     assert_odcs_arrow_parity(res.parquet_path, contract)
+
+
+def test_alfin_units_population_dedup_ct_boroughs_and_nonresponse_nan(tmp_path: Path) -> None:
+    """Verify M2 pop dedup, M3 CT subordinate boroughs + PR names, and M4 non-response NaN."""
+    # 2012 Fin_GID: CT subordinate boroughs (Bantam, Danielson, Groton Long Point) bridge to PRs
+    # with zero legacy CT orphan rows and subordinate boroughs excluded from CT population sums.
+    gid_2012 = "\n".join(
+        [
+            _make_gid_2012_line(
+                gid14="07200500100000",
+                unit_name="TORRINGTON CITY",
+                county_name="Litchfield",
+                fips5="09005",
+                fips_place5="76500",
+                population=35000,
+            ),
+            _make_gid_2012_line(
+                gid14="07300500200000",
+                unit_name="LITCHFIELD TOWN",
+                county_name="Litchfield",
+                fips5="09005",
+                fips_place5="43370",
+                population=8200,
+            ),
+            _make_gid_2012_line(
+                gid14="07200500300000",
+                unit_name="BANTAM BOROUGH",
+                county_name="Litchfield",
+                fips5="09005",
+                fips_place5="02690",
+                population=750,
+            ),
+            _make_gid_2012_line(
+                gid14="07200500400000",
+                unit_name="LITCHFIELD BOROUGH",
+                county_name="Litchfield",
+                fips5="09005",
+                fips_place5="43300",
+                population=1238,
+            ),
+            _make_gid_2012_line(
+                gid14="07201500100000",
+                unit_name="DANIELSON BOROUGH",
+                county_name="Windham",
+                fips5="09015",
+                fips_place5="18780",
+                population=4026,
+            ),
+            _make_gid_2012_line(
+                gid14="07201100900000",
+                unit_name="GROTON LONG POINT ASSOCIATION BOROUGH",
+                county_name="New London",
+                fips5="09011",
+                fips_place5="34460",
+                population=519,
+            ),
+        ]
+    )
+    dat_2012 = "\n".join(
+        [
+            _make_dat_line("07200500100000", "E89", 1000, 2012),
+            _make_dat_line("07200500300000", "E89", 50, 2012),
+            _make_dat_line("07201500100000", "E89", 120, 2012),
+            _make_dat_line("07201100900000", "E89", 80, 2012),
+        ]
+    )
+    z2012 = tmp_path / "2012_Individual_Unit_File.zip"
+    z2012.write_bytes(
+        _build_zip_bytes(
+            {
+                "Fin_GID_2012.txt": gid_2012,
+                "2012FinEstDAT_10162019modp_pu.txt": dat_2012,
+            }
+        )
+    )
+    df12 = alfin_units.parse_alfin_zip(z2012, year=2012)
+    # Zero legacy CT county geo_keys (09001..09015); all bridged to Planning Regions
+    assert all(k.startswith("091") for k in df12["geo_key"].tolist())
+    assert df12["county_fips_2020"].isna().all()
+    nw = df12[df12["geo_key"] == "09160"].iloc[0]
+    assert nw["county_name"] == "Northwest Hills"
+    # Bantam (750) and Litchfield Borough (1,238) excluded from pop sum: 35,000 + 8,200 = 43,200
+    assert int(nw["population_est"]) == 43200
+    # Expenditures still include Bantam Borough (1000 + 50 thousands = $1,050,000)
+    assert nw["code_89_total_usd"] == pytest.approx(1_050_000.0)
+    assert df12[df12["geo_key"] == "09150"].iloc[0]["county_name"] == "Northeastern Connecticut"
+    assert df12[df12["geo_key"] == "09180"].iloc[0]["county_name"] == "Southeastern Connecticut"
+
+    # 2022 Fin_PID: Marion IN (overlapping munis + townships), Louisville KY (consolidated metro
+    # + nested suburban cities), county gov non-response (emits NaN not 0.0), and full non-response.
+    pid_2022 = "\n".join(
+        [
+            # 18097 Marion IN: 2 cities (877,903 + 49,545) + 2 townships (500,000 + 466,183)
+            _make_pid_2022_line(
+                pid12="182097100001",
+                unit_name="INDIANAPOLIS CITY",
+                county_name="Marion",
+                fips_place5="36003",
+                population=877903,
+            ),
+            _make_pid_2022_line(
+                pid12="182097100002",
+                unit_name="LAWRENCE CITY",
+                county_name="Marion",
+                fips_place5="42426",
+                population=49545,
+            ),
+            _make_pid_2022_line(
+                pid12="183097200001",
+                unit_name="CENTER TOWNSHIP",
+                county_name="Marion",
+                fips_place5="11494",
+                population=500000,
+            ),
+            _make_pid_2022_line(
+                pid12="183097200002",
+                unit_name="WAYNE TOWNSHIP",
+                county_name="Marion",
+                fips_place5="81692",
+                population=466183,
+            ),
+            # 21111 Jefferson KY: consolidated metro (767,452) + nested cities (27,562 + 15,000)
+            _make_pid_2022_line(
+                pid12="212111100001",
+                unit_name="LOUISVILLE-JEFFERSON COUNTY METRO GOVERNMENT",
+                county_name="Jefferson",
+                fips_place5="48006",
+                population=767452,
+            ),
+            _make_pid_2022_line(
+                pid12="212111100002",
+                unit_name="JEFFERSONTOWN CITY",
+                county_name="Jefferson",
+                fips_place5="40222",
+                population=27562,
+            ),
+            _make_pid_2022_line(
+                pid12="212111100003",
+                unit_name="SHIVELY CITY",
+                county_name="Jefferson",
+                fips_place5="70284",
+                population=15000,
+            ),
+            # 01003 Baldwin AL: county gov present in Fin_PID with ZERO FinEstDAT lines,
+            # while a city inside 01003 DOES report E89=300.
+            _make_pid_2022_line(
+                pid12="011003100001",
+                unit_name="BALDWIN COUNTY",
+                county_name="Baldwin",
+                fips_place5="99003",
+                population=239294,
+            ),
+            _make_pid_2022_line(
+                pid12="012003100002",
+                unit_name="DAPHNE CITY",
+                county_name="Baldwin",
+                fips_place5="19648",
+                population=28000,
+            ),
+            # 01005 Barbour AL: county gov present in Fin_PID with ZERO FinEstDAT lines at all.
+            _make_pid_2022_line(
+                pid12="011005100001",
+                unit_name="BARBOUR COUNTY",
+                county_name="Barbour",
+                fips_place5="99005",
+                population=24589,
+            ),
+        ]
+    )
+    dat_2022 = "\n".join(
+        [
+            _make_dat_line("182097100001", "E89", 5000, 2022),
+            _make_dat_line("212111100001", "E89", 4000, 2022),
+            _make_dat_line("012003100002", "E89", 300, 2022),
+        ]
+    )
+    z2022 = tmp_path / "2022_Individual_Unit_File.zip"
+    z2022.write_bytes(
+        _build_zip_bytes(
+            {
+                "2022_Individual_Unit_files/Fin_PID_2022.txt": pid_2022,
+                "2022_Individual_Unit_files/2022FinEstDAT_07152026modp.txt": dat_2022,
+            }
+        )
+    )
+    df22 = alfin_units.parse_alfin_zip(z2022, year=2022)
+
+    marion = df22[df22["geo_key"] == "18097"].iloc[0]
+    assert int(marion["population_est"]) == 966183
+
+    louisville = df22[df22["geo_key"] == "21111"].iloc[0]
+    assert int(louisville["population_est"]) == 767452
+
+    # Baldwin 01003: city reported $300k exp, no revenue lines -> rev is NaN, county_gov_* is NaN
+    baldwin = df22[df22["geo_key"] == "01003"].iloc[0]
+    assert bool(baldwin["has_county_gov"]) is True
+    assert baldwin["code_89_total_usd"] == pytest.approx(300_000.0)
+    assert pd.isna(baldwin["total_general_revenue_usd"])
+    assert pd.isna(baldwin["county_gov_general_expenditure_usd"])
+    assert pd.isna(baldwin["county_gov_code_89_total_usd"])
+
+    # Barbour 01005: complete unit non-response -> ALL financial columns NaN (never 0.0!)
+    barbour = df22[df22["geo_key"] == "01005"].iloc[0]
+    assert bool(barbour["has_county_gov"]) is True
+    for col in (
+        "total_general_revenue_usd",
+        "total_general_expenditure_usd",
+        "general_operating_expenditure_usd",
+        "general_capital_expenditure_usd",
+        "code_89_total_usd",
+        "code_89_operating_usd",
+        "code_89_capital_usd",
+        "code_89_share_of_general_exp",
+        "county_gov_general_expenditure_usd",
+        "county_gov_code_89_total_usd",
+    ):
+        assert pd.isna(barbour[col]), f"Expected NaN for non-responding county column {col}"
 
 
 def test_alfin_state_api_handles_duplicate_headers_sentinels_and_redacts_key(
@@ -672,9 +891,15 @@ def test_vendor_checkbooks_strips_pii_blocks_legistar_and_separates_bases(tmp_pa
     """Vendor checkbooks strip NYC/King PII, separate cash vs ceiling, and block Legistar."""
     with pytest.raises(ValueError, match="Blocked Akamai WAF host"):
         vendor_checkbooks.assert_not_legistar_url("https://webapi.legistar.com/v1/nyc/bodies")
+    with pytest.raises(ValueError, match="Blocked Akamai WAF host"):
+        vendor_checkbooks.assert_not_legistar_url("https://legistar.com/v1/nyc/bodies")
 
-    # Canonical vendor matcher handles double spaces and rejects lookalikes
+    # Canonical vendor matcher handles double spaces, 2025 Liberty Vote rebrand, & lookalikes
+    assert "%LIBERTY%VOTE%" in vendor_checkbooks.build_vendor_soql_where("vendor")
     assert vendor_checkbooks.match_canonical_election_vendor("DOMINION  VOTING SYSTEMS INC.") == (
+        "DOMINION"
+    )
+    assert vendor_checkbooks.match_canonical_election_vendor("LIBERTY VOTE USA INC.") == (
         "DOMINION"
     )
     assert vendor_checkbooks.match_canonical_election_vendor("Election Systems  and  Software") == (
@@ -749,6 +974,17 @@ def test_vendor_checkbooks_strips_pii_blocks_legistar_and_separates_bases(tmp_pa
                 "vouchers_paid": "175000.00",
                 "data_as_of": "2024-06-30 00:00:00-07:00",
             },
+            {
+                "fiscal_year": "2026",
+                "department": "REG Elections",
+                "program": "Elections",
+                "fund_category": "Operating",
+                "purchase_order": "DPRG260002",
+                "voucher": "VCRG260002",
+                "vendor": "LIBERTY VOTE USA INC.",
+                "vouchers_paid": "1923563.42",
+                "data_as_of": "2026-12-14 00:00:00-08:00",
+            },
         ],
         nyc_portal.endpoint_url: [
             {
@@ -810,15 +1046,22 @@ def test_vendor_checkbooks_strips_pii_blocks_legistar_and_separates_bases(tmp_pa
         portals=(sf_portal, nyc_portal, king_portal),
         transport=httpx.MockTransport(handler),
     )
-    assert res.row_count == 3
-    assert res.basis_row_counts == {"cash_disbursement": 1, "contract_ceiling_award": 2}
-    assert res.vendor_row_counts == {"CLEAR_BALLOT": 1, "DOMINION": 2}
+    assert res.row_count == 4
+    assert res.basis_row_counts == {"cash_disbursement": 2, "contract_ceiling_award": 2}
+    assert res.vendor_row_counts == {"CLEAR_BALLOT": 1, "DOMINION": 3}
     verify_parquet_receipt(res.parquet_path)
 
     df = pd.read_parquet(res.parquet_path)
     assert_entity_grain_pii_clean(df, entity_grain="voter_aggregate")
     for pii_col in ("contact_name", "contact_phone", "email", "vendor_address", "contact"):
         assert pii_col not in df.columns
+
+    # Verify SF start_date is null (never populated from ETL data_as_of snapshot) and Liberty Vote
+    # retains vendor_raw while mapping to DOMINION.
+    sf_rows = df[df["source_portal"] == "sf_socrata_n9pm_xkyq"]
+    assert sf_rows["start_date"].isna().all()
+    assert set(sf_rows["vendor_raw"]) == {"DOMINION VOTING SYSTEMS INC", "LIBERTY VOTE USA INC."}
+    assert set(sf_rows["vendor_canonical"]) == {"DOMINION"}
 
     # Verify raw staging JSON also stripped contact/email/phone keys
     nyc_raw_text = (res.paths.raw_dir / f"{nyc_portal.portal_id}.json").read_text(encoding="utf-8")

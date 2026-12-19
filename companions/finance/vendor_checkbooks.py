@@ -79,7 +79,7 @@ AwardOrPaidBasis = Literal["cash_disbursement", "contract_ceiling_award"]
 VALID_AWARD_OR_PAID_BASES: frozenset[str] = frozenset(
     {"cash_disbursement", "contract_ceiling_award"}
 )
-BLOCKED_WAF_HOSTS: frozenset[str] = frozenset({"webapi.legistar.com"})
+BLOCKED_WAF_HOSTS: frozenset[str] = frozenset({"legistar.com", "webapi.legistar.com"})
 
 DEFAULT_PAGE_SIZE: int = 5_000
 DEFAULT_MAX_PAGES: int = 40
@@ -89,6 +89,7 @@ DEFAULT_TIMEOUT_SECONDS: float = 60.0
 # such as "DOMINION  VOTING SYSTEMS INC." and "Election Systems  and  Software").
 SOCRATA_VENDOR_LIKE_STEMS: tuple[str, ...] = (
     "%DOMINION%VOTING%",
+    "%LIBERTY%VOTE%",
     "%ELECTION%SYSTEMS%",
     "%ES&S%",
     "%HART%INTERCIVIC%",
@@ -106,8 +107,11 @@ SOCRATA_VENDOR_LIKE_STEMS: tuple[str, ...] = (
 # Anchored word-boundary canonical election vendor matchers.
 # Prevents false positives such as "Dominion Temps Inc.", "Dominion Energy",
 # "CribProcure Inc" (substring BPRO), or "EAI Security Systems".
+# Maps "LIBERTY VOTE" (2025 Dominion Voting Systems acquisition/rebrand) to canonical
+# "DOMINION" while preserving vendor_raw so multi-year SF vendor time series stay continuous.
 CANONICAL_VENDOR_RULES: tuple[tuple[str, re.Pattern[str], bool], ...] = (
     ("DOMINION", re.compile(r"\bDOMINION\s+VOTING\b", re.IGNORECASE), False),
+    ("DOMINION", re.compile(r"\bLIBERTY\s+VOTE\b", re.IGNORECASE), False),
     (
         "ES&S",
         re.compile(r"\bELECTION\s+SYSTEMS\s*(?:&|AND)\s*SOFTWARE\b|\bES\s*&\s*S\b", re.IGNORECASE),
@@ -263,6 +267,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "(contact_name, contact_phone, email, contact, vendor_address) prior to Parquet write.",
             "New York City spans 5 counties (36005, 36047, 36061, 36081, 36085); jurisdiction_fips "
             "uses Census PLACE 3651000 and county_fips_2022 is intentionally null.",
+            "Following the 2025 corporate acquisition/rebrand of Dominion Voting Systems to "
+            "Liberty Vote USA Inc. (which San Francisco applied retroactively to FY2018-FY2027 "
+            "vouchers in n9pm-xkyq), vendor_canonical maps LIBERTY VOTE to 'DOMINION' to preserve "
+            "longitudinal continuity while retaining the exact vendor_raw string.",
+            "San Francisco n9pm-xkyq publishes fiscal_year without voucher payment dates; "
+            "start_date is intentionally null for SF rows (never populated from ETL data_as_of).",
         ),
         description=(
             "Verified municipal and county open-checkbook cash disbursements and awarded "
@@ -426,9 +436,9 @@ def parse_portal_rows(
             contract_id = clean_opt_str_scalar(row.get("purchase_order"))
             voucher_id = clean_opt_str_scalar(row.get("voucher"))
             amt_usd = _parse_usd(row.get("vouchers_paid"))
-            start_dt = _parse_iso_date(row.get("data_as_of"))
+            start_dt = None
             end_dt = None
-            fy = _parse_opt_year(row.get("fiscal_year"), fallback_dates=(start_dt,))
+            fy = _parse_opt_year(row.get("fiscal_year"))
             desc_parts = [
                 clean_opt_str_scalar(row.get("program")),
                 clean_opt_str_scalar(row.get("object")),

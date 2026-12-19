@@ -279,6 +279,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "coa_scope_grade='general_admin_proxy' with election_spend_operating_usd and "
             "election_spend_capital_usd left null.",
             "Never pool general_admin_proxy rows with election_only rows in headline rankings.",
+            "BI aggregation guard (NY OSC): operating and capital rows for the same "
+            "(Year, county_fips_2022) share total_jurisdiction_expenditure_usd and "
+            "debt_service_usd; filter to a single cost_class or deduplicate by "
+            "(Year, county_fips_2022) before summing county-wide totals.",
+            "BI aggregation guard (WI DOR): WI CMREB contains both 72 county rows "
+            "(jurisdiction_type='county') and ~1,849 nested municipal rows "
+            "(jurisdiction_type in {'city','village','town'}); filter by jurisdiction_type "
+            "before summing population_est or statewide expenditures to avoid double-counting.",
         ),
         description=(
             "Uniform Chart of Accounts (COA) state comptroller local government election and "

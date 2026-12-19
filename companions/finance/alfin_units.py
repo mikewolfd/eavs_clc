@@ -143,6 +143,39 @@ CT_LEGACY_COUNTY_FIPS: frozenset[str] = frozenset(
 CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
     {"09110", "09120", "09130", "09140", "09150", "09160", "09170", "09180", "09190"}
 )
+CT_PLANNING_REGION_NAMES: dict[str, str] = {
+    "09110": "Capitol",
+    "09120": "Greater Bridgeport",
+    "09130": "Lower Connecticut River Valley",
+    "09140": "Naugatuck Valley",
+    "09150": "Northeastern Connecticut",
+    "09160": "Northwest Hills",
+    "09170": "South Central Connecticut",
+    "09180": "Southeastern Connecticut",
+    "09190": "Western Connecticut",
+}
+# CT subordinate boroughs and cities nested inside parent CT towns (excluded from population
+# sums to avoid double-counting, and explicitly bridged to 2022+ Planning Regions for 2012-2016).
+CT_SUBORDINATE_BOROUGH_TO_PR: dict[str, str] = {
+    "BANTAM BOROUGH": "09160",
+    "BANTAM": "09160",
+    "DANIELSON BOROUGH": "09150",
+    "DANIELSON": "09150",
+    "FENWICK BOROUGH": "09130",
+    "FENWICK": "09130",
+    "GROTON CITY": "09180",
+    "GROTON LONG POINT ASSOCIATION BOROUGH": "09180",
+    "GROTON LONG POINT ASSOCIATION": "09180",
+    "GROTON LONG POINT BOROUGH": "09180",
+    "JEWETT CITY BOROUGH": "09180",
+    "JEWETT CITY": "09180",
+    "LITCHFIELD BOROUGH": "09160",
+    "NEWTOWN BOROUGH": "09190",
+    "STONINGTON BOROUGH": "09180",
+    "WOODMONT BOROUGH": "09170",
+    "WOODMONT": "09170",
+}
+NEW_ENGLAND_STATES: frozenset[str] = frozenset({"CT", "MA", "ME", "NH", "RI", "VT"})
 HISTORICAL_COUNTY_RENAME_2020_TO_2022: dict[str, str] = {
     "51515": "51019",  # VA Bedford City -> Bedford County (2013)
     "46113": "46102",  # SD Shannon County -> Oglala Lakota County (2015)
@@ -228,11 +261,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Quinquennial Census of Governments years (2012, 2017, 2022) cover the full local "
             "government universe (alfin_survey_kind='census_5yr'), whereas intercensal years "
             "(2013-2016, 2018-2021, 2023) cover the ALFIN sample (alfin_survey_kind="
-            "'annual_sample').",
-            "All raw Census thousands-of-dollars values are converted to exact USD (* 1000.0).",
-            "Connecticut 2012-2016 Fin_GID units bridge town-level FIPS to 2022+ Planning "
-            "Regions (09110-09190) when matchable, retaining legacy county_fips_2020 and "
-            "ct_vintage_note; 2017+ Fin_PID files natively encode 09110-09190 Planning Regions.",
+            "'annual_sample'). In annual_sample years, population_est reflects sampled local "
+            "units only rather than full-county Census population.",
+            "All raw Census thousands-of-dollars values are converted to exact USD (* 1000.0). "
+            "Units present in Fin_GID/Fin_PID with zero matching FinEstDAT expenditure or "
+            "revenue lines emit null (NaN) rather than silent $0.00.",
+            "Connecticut Planning Regions (09110-09190) are many-to-many with CT's 8 legacy "
+            "counties (09001-09015); county_fips_2020 is intentionally null on all CT Planning "
+            "Region rows and subordinate CT boroughs are bridged to their parent Planning Region "
+            "and excluded from population sums to avoid double-counting.",
+            "Census Fin_GID/Fin_PID collapses all 5 New York City boroughs (36005, 36047, 36061, "
+            "36081, 36085) into a single municipal row under New York County (36061).",
         ),
         description=(
             "County-level U.S. Census ALFIN and Census of Governments general-purpose local "
@@ -258,6 +297,7 @@ class AlfinUnitMeta:
     county_name: str
     ct_vintage_note: str | None
     population: int | None
+    is_subordinate_ct_borough: bool = False
 
 
 @dataclass(frozen=True)
@@ -297,26 +337,33 @@ def _resolve_bitemporal_county_fips(
     is_legacy_gid: bool,
     ct_pr_map: Mapping[str, str],
     ct_town_name_map: Mapping[str, str],
-) -> tuple[str | None, str | None, str | None]:
-    """Resolve `(county_fips_2022, county_fips_2020, ct_vintage_note)` with zero silent drops."""
+) -> tuple[str | None, str | None, str | None, bool]:
+    """Resolve `(county_fips_2022, county_fips_2020, ct_vintage_note, is_subordinate_ct_borough)`.
+
+    CT Planning Regions (09110-09190) are many-to-many with CT's 8 legacy counties, so
+    `county_fips_2020` is ALWAYS set to None for Planning Region rows.
+    """
     if not _FIVE_DIGIT_RE.match(county_fips5):
-        return None, None, None
+        return None, None, None, False
 
     if state_fips == "09":
+        unit_up = " ".join(unit_name.strip().upper().split())
+        is_sub_borough = unit_up in CT_SUBORDINATE_BOROUGH_TO_PR
+
         if county_fips5 in CT_PLANNING_REGION_FIPS:
-            legacy_2020: str | None = None
-            stem = _MUNI_SUFFIX_RE.sub("", unit_name.strip()).strip().upper()
-            legacy_cousub = ct_town_name_map.get(stem)
-            if legacy_cousub and len(legacy_cousub) == 10:
-                legacy_2020 = legacy_cousub[:5]
-            return county_fips5, legacy_2020, "census_pid_native_2022_planning_region"
+            return (
+                county_fips5,
+                None,
+                "census_pid_native_2022_planning_region",
+                is_sub_borough,
+            )
 
         if county_fips5 in CT_LEGACY_COUNTY_FIPS:
-            pr_fips: str | None = None
-            if len(fips_place5) == 5 and fips_place5.isdigit():
+            pr_fips: str | None = CT_SUBORDINATE_BOROUGH_TO_PR.get(unit_up)
+            if pr_fips is None and len(fips_place5) == 5 and fips_place5.isdigit():
                 pr_fips = ct_pr_map.get(f"{county_fips5}{fips_place5}")
-            if pr_fips is None and unit_name:
-                stem = _MUNI_SUFFIX_RE.sub("", unit_name.strip()).strip().upper()
+            if pr_fips is None and unit_up:
+                stem = _MUNI_SUFFIX_RE.sub("", unit_up).strip().upper()
                 legacy_cousub = ct_town_name_map.get(stem)
                 if legacy_cousub is not None:
                     pr_fips = ct_pr_map.get(legacy_cousub)
@@ -326,8 +373,8 @@ def _resolve_bitemporal_county_fips(
                     if is_legacy_gid
                     else "bridged_ct_town_to_2022_planning_region"
                 )
-                return pr_fips, county_fips5, note
-            return None, county_fips5, "legacy_ct_county_2020_only_no_1to1_2022_pr"
+                return pr_fips, None, note, is_sub_borough
+            return None, county_fips5, "legacy_ct_county_2020_only_no_1to1_2022_pr", is_sub_borough
 
     if county_fips5 in HISTORICAL_COUNTY_RENAME_2020_TO_2022:
         return (
@@ -335,12 +382,13 @@ def _resolve_bitemporal_county_fips(
             county_fips5,
             f"historical_county_rename_{county_fips5}_to_"
             f"{HISTORICAL_COUNTY_RENAME_2020_TO_2022[county_fips5]}",
+            False,
         )
 
     if county_fips5 in HISTORICAL_COUNTY_SPLIT_2020_ONLY:
-        return None, county_fips5, "ak_valdez_cordova_2020_only_split"
+        return None, county_fips5, "ak_valdez_cordova_2020_only_split", False
 
-    return county_fips5, county_fips5, None
+    return county_fips5, county_fips5, None, False
 
 
 def _parse_opt_int_field(raw: str) -> int | None:
@@ -418,7 +466,7 @@ def parse_alfin_id_lines(
             stats["unmapped_fips_skipped"] += 1
             continue
 
-        fips_2022, fips_2020, vintage_note = _resolve_bitemporal_county_fips(
+        fips_2022, fips_2020, vintage_note, is_sub_ct_borough = _resolve_bitemporal_county_fips(
             state_fips=fips_state,
             county_fips5=fips_county5,
             fips_place5=fips_place5,
@@ -432,6 +480,12 @@ def parse_alfin_id_lines(
             stats["unmapped_fips_skipped"] += 1
             continue
 
+        resolved_county_name = (
+            CT_PLANNING_REGION_NAMES[fips_2022]
+            if fips_2022 in CT_PLANNING_REGION_NAMES
+            else (county_name or unit_name)
+        )
+
         units[unit_id] = AlfinUnitMeta(
             unit_id=unit_id,
             gov_type=gov_type,
@@ -439,9 +493,10 @@ def parse_alfin_id_lines(
             county_fips_2022=fips_2022,
             county_fips_2020=fips_2020,
             geo_key=geo_key,
-            county_name=county_name or unit_name,
+            county_name=resolved_county_name,
             ct_vintage_note=vintage_note,
             population=pop_val,
+            is_subordinate_ct_borough=is_sub_ct_borough,
         )
         stats["mapped_local_units"] += 1
 
@@ -520,8 +575,11 @@ def _new_county_bucket(meta: AlfinUnitMeta, *, year: int, source_url: str) -> di
         "unit_count_muni_town": 0,
         "unit_count_special_school": 0,
         "_county_pop": None,
-        "_muni_pop_sum": 0,
-        "_muni_pop_seen": False,
+        "_muni_pops": [],
+        "_town_pops": [],
+        "_any_rev_seen": False,
+        "_any_exp_seen": False,
+        "_county_gov_exp_seen": False,
         "total_general_revenue_usd": 0.0,
         "total_general_expenditure_usd": 0.0,
         "general_operating_expenditure_usd": 0.0,
@@ -577,18 +635,21 @@ def parse_alfin_zip(
             if meta.gov_type == "1":
                 b["has_county_gov"] = True
                 b["unit_count_county"] += 1
-                if meta.county_name:
+                if meta.county_name and meta.county_fips_2022 not in CT_PLANNING_REGION_NAMES:
                     b["county_name"] = meta.county_name
                 if meta.population is not None:
                     prev = b["_county_pop"]
                     b["_county_pop"] = (
                         meta.population if prev is None else max(prev, meta.population)
                     )
-            elif meta.gov_type in {"2", "3"}:
+            elif meta.gov_type == "2":
+                b["unit_count_muni_town"] += 1
+                if meta.population is not None and not meta.is_subordinate_ct_borough:
+                    b["_muni_pops"].append(meta.population)
+            elif meta.gov_type == "3":
                 b["unit_count_muni_town"] += 1
                 if meta.population is not None:
-                    b["_muni_pop_sum"] += meta.population
-                    b["_muni_pop_seen"] = True
+                    b["_town_pops"].append(meta.population)
             else:
                 b["unit_count_special_school"] += 1
 
@@ -622,39 +683,52 @@ def parse_alfin_zip(
                 is_county_gov = meta.gov_type == "1"
 
                 if gen_bucket == "gen_rev":
+                    b["_any_rev_seen"] = True
                     b["total_general_revenue_usd"] += amount_usd
                 elif gen_bucket == "gen_oper":
+                    b["_any_exp_seen"] = True
                     b["general_operating_expenditure_usd"] += amount_usd
                     b["total_general_expenditure_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_operating_expenditure_usd"] += amount_usd
                         b["county_gov_general_expenditure_usd"] += amount_usd
                 elif gen_bucket == "gen_cap":
+                    b["_any_exp_seen"] = True
                     b["general_capital_expenditure_usd"] += amount_usd
                     b["total_general_expenditure_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_capital_expenditure_usd"] += amount_usd
                         b["county_gov_general_expenditure_usd"] += amount_usd
                 elif gen_bucket == "gen_debt_int":
+                    b["_any_exp_seen"] = True
                     b["general_debt_interest_usd"] += amount_usd
                     b["total_general_expenditure_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_general_expenditure_usd"] += amount_usd
                 elif gen_bucket in {"gen_other_direct", "gen_intergov"}:
+                    b["_any_exp_seen"] = True
                     b["total_general_expenditure_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_general_expenditure_usd"] += amount_usd
 
                 if c89_bucket == "c89_oper":
+                    b["_any_exp_seen"] = True
                     b["code_89_operating_usd"] += amount_usd
                     b["code_89_total_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_code_89_operating_usd"] += amount_usd
                         b["county_gov_code_89_total_usd"] += amount_usd
                 elif c89_bucket == "c89_cap":
+                    b["_any_exp_seen"] = True
                     b["code_89_capital_usd"] += amount_usd
                     b["code_89_total_usd"] += amount_usd
                     if is_county_gov:
+                        b["_county_gov_exp_seen"] = True
                         b["county_gov_code_89_capital_usd"] += amount_usd
                         b["county_gov_code_89_total_usd"] += amount_usd
 
@@ -663,22 +737,49 @@ def parse_alfin_zip(
         # Retain counties that have at least one general-purpose government unit in the file.
         if b["unit_count_county"] == 0 and b["unit_count_muni_town"] == 0:
             continue
+        muni_pops: list[int] = b["_muni_pops"]
+        town_pops: list[int] = b["_town_pops"]
         if b["_county_pop"] is not None:
             pop_est: int | None = int(b["_county_pop"])
-        elif b["_muni_pop_seen"]:
-            pop_est = int(b["_muni_pop_sum"])
+        elif muni_pops or town_pops:
+            if b["State_Abbr"] in NEW_ENGLAND_STATES:
+                # In New England, cities and towns partition territory without overlap
+                # (subordinate CT boroughs are already excluded from muni_pops).
+                pop_est = int(sum(muni_pops) + sum(town_pops))
+            else:
+                # Outside New England, townships overlap municipalities and consolidated
+                # city-counties (e.g., Louisville Metro, Nashville, Indianapolis) encompass
+                # nested suburban cities. Avoid double-counting overlapping layers.
+                muni_sum = sum(muni_pops)
+                if b["State_Abbr"] != "AK" and len(muni_pops) > 1:
+                    max_muni = max(muni_pops)
+                    muni_eff = max_muni if max_muni > (muni_sum - max_muni) else muni_sum
+                else:
+                    muni_eff = muni_sum
+                town_sum = sum(town_pops)
+                pop_est = int(max(muni_eff, town_sum))
         else:
             pop_est = None
 
         rec = dict(b)
         rec["population_est"] = pop_est
-        if not rec["has_county_gov"]:
-            rec["county_gov_general_expenditure_usd"] = None
-            rec["county_gov_operating_expenditure_usd"] = None
-            rec["county_gov_capital_expenditure_usd"] = None
-            rec["county_gov_code_89_total_usd"] = None
-            rec["county_gov_code_89_operating_usd"] = None
-            rec["county_gov_code_89_capital_usd"] = None
+        if not b["_any_rev_seen"]:
+            rec["total_general_revenue_usd"] = float("nan")
+        if not b["_any_exp_seen"]:
+            rec["total_general_expenditure_usd"] = float("nan")
+            rec["general_operating_expenditure_usd"] = float("nan")
+            rec["general_capital_expenditure_usd"] = float("nan")
+            rec["general_debt_interest_usd"] = float("nan")
+            rec["code_89_total_usd"] = float("nan")
+            rec["code_89_operating_usd"] = float("nan")
+            rec["code_89_capital_usd"] = float("nan")
+        if not rec["has_county_gov"] or not b["_county_gov_exp_seen"]:
+            rec["county_gov_general_expenditure_usd"] = float("nan")
+            rec["county_gov_operating_expenditure_usd"] = float("nan")
+            rec["county_gov_capital_expenditure_usd"] = float("nan")
+            rec["county_gov_code_89_total_usd"] = float("nan")
+            rec["county_gov_code_89_operating_usd"] = float("nan")
+            rec["county_gov_code_89_capital_usd"] = float("nan")
         records.append(rec)
 
     if not records:
@@ -863,9 +964,12 @@ __all__ = [
     "ALFIN_UNIT_URLS",
     "CONNECTOR_NAME",
     "CONNECTOR_TIER",
+    "CT_PLANNING_REGION_NAMES",
+    "CT_SUBORDINATE_BOROUGH_TO_PR",
     "DATASET_SPECS",
     "DEFAULT_YEARS",
     "ENTITY_GRAIN",
+    "NEW_ENGLAND_STATES",
     "SUBDIR",
     "AlfinUnitMeta",
     "AlfinUnitsBuildResult",

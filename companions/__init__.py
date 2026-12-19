@@ -788,6 +788,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Live polling-place wait-time telemetry & county shock feature Tier C reader.",
     ),
     CompanionModuleEntry(
+        module="companions.state_admin.mail_late_risk_ingest",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/mail_late_risk",
+        description=(
+            "3,144-county USPS modernization late-arrival risk panel and k>=11 "
+            "self-reported race mail disparity tables."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.state_admin.mail_lifecycle_funnel",
         pillar="state_admin",
         tier="C",

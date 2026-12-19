@@ -35,6 +35,7 @@ PILLAR_MODULES: tuple[str, ...] = (
     "companions.state_admin.direct_sw_mt_nm",
     "companions.state_admin.direct_sw_ne_wy",
     "companions.state_admin.mail_ca",
+    "companions.state_admin.mail_late_risk_ingest",
     "companions.state_admin.mail_lifecycle_funnel",
     "companions.state_admin.mail_nv",
     "companions.state_admin.mail_or",

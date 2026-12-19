@@ -25,6 +25,14 @@ cd scripts/dreams
 uv sync
 ```
 
+When running offline builder scripts that import pure helpers from the root `eavs` or `companions`
+packages, set `PYTHONPATH=../..`:
+
+```bash
+cd scripts/dreams
+PYTHONPATH=../.. uv run python <script_path.py>
+```
+
 ## Sub-Project Handoff Contract
 
 Every offline builder writes immutable, receipt-backed ZSTD Parquet outputs (`*.parquet` plus

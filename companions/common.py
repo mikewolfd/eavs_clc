@@ -43,13 +43,17 @@ TIER_SUBDIR_NAMES: dict[ConnectorTier, str] = {
 MIN_FREE_DISK_GIB: float = 20.0
 
 _GLOBAL_PII_BLOCK_RE = re.compile(
+    r"^contact\d*$|"
     r"(^|_)(ssn|social_sec|dob|date_?of_?birth|birth_?date|birth_?year|voter_?id|"
     r"sos_?voter|ncid|county_?voter_?id|driver_?lic|ip_?addr|user_?ip|remote_?addr|"
-    r"contact_?(?:name|phone|email|e_?mail|person)|"
-    r"poc_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|contact|person|user|"
-    r"addr(?:ess)?)|"
-    r"editor\d*|creator\d*|last_?edited_?user\d*|created_?user\d*|"
-    r"modified_?by\d*|last_?edited_?by\d*|edited_?by\d*|created_?by\d*)($|_)",
+    r"contact\d*_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|person|user|"
+    r"addr(?:ess)?|info|num(?:ber)?)|"
+    r"poc\d*_?(?:name|email|e_?mail|phone|tel(?:ephone)?|mobile|cell|fax|contact|person|user|"
+    r"addr(?:ess)?|info|num(?:ber)?)|"
+    r"editor\d*|creator\d*|last_?edited_?user\d*|last_?edit_?user\d*|edit_?user\d*|"
+    r"created_?user\d*|create_?user\d*|"
+    r"modified_?by\d*|updated_?by\d*|last_?edited_?by\d*|edited_?by\d*|created_?by\d*|"
+    r"staff_?name\d*|clerk_?name\d*)($|_)",
     re.IGNORECASE,
 )
 
@@ -59,7 +63,20 @@ _VOTER_AGG_PII_BLOCK_RE = re.compile(
     re.IGNORECASE,
 )
 
-_COL_SEP_NORM_RE = re.compile(r"[\s\-]+")
+_CAMEL_ACRONYM_RE = re.compile(r"([A-Z]+)([A-Z][a-z])")
+_CAMEL_LOWER_UPPER_RE = re.compile(r"([a-z0-9])([A-Z])")
+_COL_SEP_NORM_RE = re.compile(r"[\s\-./]+")
+_MULTI_UNDERSCORE_RE = re.compile(r"_+")
+
+
+def _normalize_pii_column_name(raw_col: Any) -> str:
+    """Split camelCase/acronyms and normalize separators to lowercase snake_case."""
+    text = str(raw_col).strip()
+    text = _CAMEL_ACRONYM_RE.sub(r"\1_\2", text)
+    text = _CAMEL_LOWER_UPPER_RE.sub(r"\1_\2", text)
+    text = _COL_SEP_NORM_RE.sub("_", text).lower()
+    return _MULTI_UNDERSCORE_RE.sub("_", text).strip("_")
+
 
 _GRAIN_ALLOWED_PREF_COLS: dict[EntityGrain, frozenset[str]] = {
     "voter_aggregate": frozenset(),
@@ -213,7 +230,7 @@ def assert_entity_grain_pii_clean(
     violations: list[str] = []
     for raw_col in df.columns:
         col = str(raw_col).strip()
-        col_norm = _COL_SEP_NORM_RE.sub("_", col.lower())
+        col_norm = _normalize_pii_column_name(raw_col)
         if _GLOBAL_PII_BLOCK_RE.search(col_norm):
             violations.append(f"{col} (global PII block)")
             continue
@@ -239,27 +256,41 @@ def project_allowlist_columns(
 
     Drops any unlisted column (including upstream staff/contact/GIS audit fields) before Parquet
     writes. When `strict=True`, raises ``ValueError`` if any allowlisted column is absent from
-    `df`. Raises ``ValueError`` if `allowed_columns` is empty or if an allowlisted column appears
-    multiple times in `df.columns`.
+    `df`. Under `strict=False`, missing columns are silently omitted, so callers should pass
+    `strict=True` for required keys or assert ``len(projected.columns) > 0`` to detect upstream
+    schema renames. Raises ``TypeError`` if `allowed_columns` is a bare ``str``/``bytes`` or
+    contains non-string entries, and ``ValueError`` if `allowed_columns` is empty or if an
+    allowlisted column appears multiple times in `df.columns`.
     """
-    ordered_allowed = list(dict.fromkeys(str(col) for col in allowed_columns))
+    if isinstance(allowed_columns, (str, bytes)):
+        raise TypeError(
+            "allowed_columns must be a sequence of column names, not a bare str or bytes."
+        )
+
+    ordered_allowed: list[str] = []
+    seen_allowed: set[str] = set()
+    for col in allowed_columns:
+        if not isinstance(col, str):
+            raise TypeError(f"allowed_columns entries must be str, got {type(col).__name__!r}.")
+        if col not in seen_allowed:
+            seen_allowed.add(col)
+            ordered_allowed.append(col)
     if not ordered_allowed:
         raise ValueError("allowed_columns must be non-empty.")
 
-    df_cols = [str(c) for c in df.columns]
-    col_set = set(df_cols)
+    col_counts: dict[Any, int] = {}
+    for col_label in df.columns:
+        col_counts[col_label] = col_counts.get(col_label, 0) + 1
+
     if strict:
-        missing = [col for col in ordered_allowed if col not in col_set]
+        missing = [col for col in ordered_allowed if col not in col_counts]
         if missing:
             raise ValueError(f"Missing required allowlisted column(s): {', '.join(missing)}")
 
-    present = [col for col in ordered_allowed if col in col_set]
-    if df.columns.has_duplicates:
-        dup_present = [col for col in present if df_cols.count(col) > 1]
-        if dup_present:
-            raise ValueError(
-                f"Duplicate allowlisted column(s) in DataFrame: {', '.join(dup_present)}"
-            )
+    present = [col for col in ordered_allowed if col in col_counts]
+    dup_present = [col for col in present if col_counts[col] > 1]
+    if dup_present:
+        raise ValueError(f"Duplicate allowlisted column(s) in DataFrame: {', '.join(dup_present)}")
 
     return df.loc[:, present].copy()
 

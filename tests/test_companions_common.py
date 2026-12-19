@@ -81,11 +81,24 @@ def test_entity_grain_pii_guard_enforces_global_and_grain_rules() -> None:
 
 
 def test_entity_grain_pii_guard_blocks_staff_poc_gis_and_bare_contact_columns() -> None:
-    """Hardened PII guard blocks staff/POC/GIS audit fields on every grain and bare contact cols."""
+    """Hardened PII guard blocks staff/POC/GIS audit fields, camelCase/dotted PII, and bare cols."""
     always_blocked = (
+        "CONTACT",
+        "contact",
+        "contact1",
         "contact_name",
         "contact_phone",
         "contact_email",
+        "contact_tel",
+        "contact_mobile",
+        "contact_cell",
+        "contact_fax",
+        "contact_user",
+        "contact_address",
+        "contact_info",
+        "contact_number",
+        "contact.email",
+        "contact.name",
         "Contact Name",
         "pocname",
         "pocemail",
@@ -93,13 +106,39 @@ def test_entity_grain_pii_guard_blocks_staff_poc_gis_and_bare_contact_columns() 
         "poc_name",
         "poc_email",
         "poc_phone",
+        "poc1_name",
+        "POC1Name",
+        "POCEmail",
         "Editor",
         "Creator",
+        "EditUser",
+        "CreateUser",
+        "UpdatedBy",
+        "LastEditUser",
+        "LastEditedByUser",
         "last_edited_user",
         "last_edited_user_1",
         "created_user",
         "modified_by",
         "Last Edited By",
+        "StaffName",
+        "staff_name",
+        "ClerkName",
+        "clerk_name",
+        "StateVoterID",
+    )
+    camel_and_bare_blocked = (
+        "email",
+        "phone",
+        "telephone",
+        "EmailAddress",
+        "PhoneNumber",
+        "PhoneNum",
+        "StaffEmail",
+        "StaffPhone",
+        "ClerkEmail",
+        "ClerkPhone",
+        "VoterFirstName",
     )
     for grain in ("voter_aggregate", "public_facility", "election_office", "public_official"):
         for col in always_blocked:
@@ -107,11 +146,11 @@ def test_entity_grain_pii_guard_blocks_staff_poc_gis_and_bare_contact_columns() 
             with pytest.raises(ValueError, match="global PII block"):
                 assert_entity_grain_pii_clean(bad_df, entity_grain=grain)
 
-        # Bare email/phone/telephone are blocked across all grains (require prefixed names)
-        for bare_col in ("email", "phone", "telephone"):
-            bad_bare = pd.DataFrame({"county_fips_2022": ["06075"], bare_col: ["a@example.gov"]})
+        # Bare & non-prefixed camelCase contact/voter columns are blocked across all grains
+        for bad_col in camel_and_bare_blocked:
+            bad_contact = pd.DataFrame({"county_fips_2022": ["06075"], bad_col: ["a@example.gov"]})
             with pytest.raises(ValueError, match="PII"):
-                assert_entity_grain_pii_clean(bad_bare, entity_grain=grain)
+                assert_entity_grain_pii_clean(bad_contact, entity_grain=grain)
 
     # Prefixed legitimate columns still pass their designated grains
     assert_entity_grain_pii_clean(
@@ -139,11 +178,13 @@ def test_entity_grain_pii_guard_blocks_staff_poc_gis_and_bare_contact_columns() 
         entity_grain="public_official",
     )
 
-    # Non-PII lookalikes (edit timestamps, CA contact-county reject bucket, POC VAP share) pass
+    # Non-PII lookalikes (edit timestamps, FIPSCode, CA reject bucket, POC VAP share) pass
     benign_df = pd.DataFrame(
         {
             "county_fips_2022": ["06037"],
+            "FIPSCode": ["0603700000"],
             "EditDate": [1762128000000],
+            "CreationDate": [1762128000000],
             "last_edited_date": ["2026-11-03T12:00:00Z"],
             "rej_contact_county_other": [4],
             "poc_vap_share": [0.42],
@@ -202,6 +243,32 @@ def test_project_allowlist_columns_drops_pii_preserves_order_and_enforces_strict
     # Empty allowlist fails closed
     with pytest.raises(ValueError, match="allowed_columns must be non-empty"):
         project_allowlist_columns(raw, [])
+
+    # Bare str / bytes or non-str entries fail closed with TypeError
+    with pytest.raises(TypeError, match="not a bare str or bytes"):
+        project_allowlist_columns(raw, "jurisdiction_fips")
+    with pytest.raises(TypeError, match="not a bare str or bytes"):
+        project_allowlist_columns(raw, b"jurisdiction_fips")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="entries must be str"):
+        project_allowlist_columns(raw, [0])  # type: ignore[list-item]
+
+    # Non-string DataFrame headers never raise KeyError or collide with string labels
+    int_header_df = pd.DataFrame([[10, 20]], columns=[0, 1])
+    zero_match = project_allowlist_columns(int_header_df, ["0", "jurisdiction_fips"])
+    assert list(zero_match.columns) == []
+    assert len(zero_match) == 1
+    with pytest.raises(ValueError, match="Missing required allowlisted column"):
+        project_allowlist_columns(int_header_df, ["0"], strict=True)
+
+    mixed_header_df = pd.DataFrame([[10, "str_val", "gis_admin"]], columns=[1, "1", "Editor"])
+    mixed_proj = project_allowlist_columns(mixed_header_df, ["1"])
+    assert list(mixed_proj.columns) == ["1"]
+    assert mixed_proj["1"].iloc[0] == "str_val"
+
+    # Zero-match under strict=False preserves row index with zero columns cleanly
+    no_hit = project_allowlist_columns(raw, ["completely_renamed_col"])
+    assert list(no_hit.columns) == []
+    assert len(no_hit) == len(raw)
 
     # Duplicate allowlisted columns in input DataFrame fail closed
     dup_df = pd.DataFrame([[1, 2, 3]], columns=["jurisdiction_fips", "jurisdiction_fips", "Editor"])

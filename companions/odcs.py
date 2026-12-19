@@ -410,7 +410,11 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="vendor-contract-usd",
         urn="urn:ddk:eavs:concept:vendor-contract-usd",
         kind="attribute",
-        description="Election vendor contract award or disbursement amount in USD.",
+        description=(
+            "Election vendor contract ceiling award or annual cash disbursement in USD "
+            "(separate ceiling awards from annual cash disbursements via usd_basis and "
+            "fiscal_year)."
+        ),
         logical_type="number",
         logical_format="f64",
         physical_type="Float64",
@@ -420,7 +424,8 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:eavs:concept:precinct-id-canonical",
         kind="identifier",
         description=(
-            "Canonical normalized state-county-precinct identifier across return and GIS spines."
+            "Bitemporal canonical state-county-precinct identifier scoped per election vintage "
+            "across return and GIS spines."
         ),
         logical_type="string",
         physical_type="Utf8",
@@ -429,7 +434,10 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="polling-wait-minutes",
         urn="urn:ddk:eavs:concept:polling-wait-minutes",
         kind="attribute",
-        description="Observed or calibrated in-person polling-place wait duration in minutes.",
+        description=(
+            "Observed live telemetry or calibrated polling-place wait duration in minutes "
+            "(distinct from raw SPAE 5-bin midpoint imputation)."
+        ),
         logical_type="number",
         logical_format="f64",
         physical_type="Float64",
@@ -448,7 +456,8 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         urn="urn:ddk:eavs:concept:race-taxonomy-vintage",
         kind="attribute",
         description=(
-            "Race and ethnicity statistical taxonomy vintage (e.g., omb_1997 vs. omb_2024_spd15)."
+            "Controlled race and ethnicity taxonomy vintage "
+            "(omb_1997, omb_2024_spd15, state_voter_file_legacy, bisg_2020_5cat)."
         ),
         logical_type="string",
         physical_type="Utf8",

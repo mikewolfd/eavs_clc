@@ -1,0 +1,773 @@
+"""Pure 8-dependency Tier C reader, writer, and ODCS contract module for Dream #3 precinct spines.
+
+Consumes receipt-backed ZSTD Parquet outputs and ODCS v3.2.0 contracts produced by the isolated
+offline GIS builder (`scripts/dreams/precinct_spine/`) without importing geospatial, raster,
+DuckDB, or statistical packages into the root `eavs_clc` wheel.
+
+Tables covered by :data:`DATASET_SPECS`:
+- ``precinct_canonical_crosswalk``: bitemporal ``(election_year, State_Abbr, county_fips_2022,
+  precinct_raw)`` canonical precinct crosswalk with explicit quarantine of non-geographic
+  administrative buckets (``is_geographic_precinct = False``), separate
+  ``votes_geographic_only`` vs. ``votes_mode_reallocated`` columns, Ashmead et al. (2025)
+  TopDown DAS uncertainty curves, ``das_small_area_risk_flag`` (``VAP < 250``), and
+  OMB race taxonomy vintage tagging (``omb_1997`` plus ``omb_2024_spd15`` forward hooks).
+- ``precinct_block_weights_2020``: canonical precinct-to-2020-Census-block allocation weights
+  with explicit straddling-block dasymetric metadata and OMB 1997 P.L. 94-171 block VAP counts.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections.abc import Mapping, Sequence
+import json
+from pathlib import Path
+import shutil
+from typing import Any
+
+from loguru import logger
+import numpy as np
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from companions.common import (
+    ConnectorTier,
+    EntityGrain,
+    assert_entity_grain_pii_clean,
+    normalize_county_fips,
+    normalize_state_abbr,
+    paths_for,
+    project_allowlist_columns,
+    receipt_path_for,
+    verify_parquet_receipt,
+    write_parquet_with_receipt,
+)
+from companions.odcs import (
+    DatasetSpec,
+    RelationshipSpec,
+    assert_odcs_arrow_parity,
+    build_odcs_contract,
+    write_odcs_contract,
+)
+from eavs.io import apply_arrow_schema, clean_opt_str
+
+CONNECTOR_NAME: str = "crosswalks_precinct_block_spine"
+CONNECTOR_TIER: ConnectorTier = "C"
+ENTITY_GRAIN: EntityGrain = "voter_aggregate"
+CONNECTOR_SUBDIR: str = "crosswalks/precinct_block_spine"
+
+RACE_TAXONOMY_VINTAGE_OMB_1997: str = "omb_1997"
+RACE_TAXONOMY_VINTAGE_OMB_2024_SPD15: str = "omb_2024_spd15"
+VALID_RACE_TAXONOMY_VINTAGES: frozenset[str] = frozenset(
+    {
+        RACE_TAXONOMY_VINTAGE_OMB_1997,
+        RACE_TAXONOMY_VINTAGE_OMB_2024_SPD15,
+        "state_voter_file_legacy",
+        "bisg_2020_5cat",
+    }
+)
+
+DAS_SMALL_AREA_VAP_THRESHOLD: int = 250
+
+WEIGHT_BASIS_BLOCK_VAP_NLCD: str = "block_vap_2020_nlcd_dasymetric"
+WEIGHT_BASIS_BLOCK_VAP_EXACT: str = "block_vap_2020_exact_contain"
+WEIGHT_BASIS_BLOCK_VAP_AREAL: str = "block_vap_2020_areal_subsplit"
+WEIGHT_BASIS_SWDB_BLKREG: str = "ca_swdb_blkreg_2020"
+WEIGHT_BASIS_NON_GEO_QUARANTINED: str = "non_geographic_quarantined"
+
+VALID_ALLOCATION_METHODS: frozenset[str] = frozenset(
+    {
+        "exact_containment",
+        "nlcd_dasymetric",
+        "areal_subsplit",
+        "centroid_fallback",
+        "official_block_assignment",
+    }
+)
+
+PRECINCT_CANONICAL_CROSSWALK_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("election_year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("precinct_raw", pa.string()),
+        ("precinct_id_canonical", pa.string()),
+        ("sub_precinct_token", pa.string()),
+        ("is_geographic_precinct", pa.bool_()),
+        ("non_geo_bucket_reason", pa.string()),
+        ("canonicalizer_rule", pa.string()),
+        ("gis_match_status", pa.string()),
+        ("gis_source_vintage", pa.string()),
+        ("gis_precinct_key", pa.string()),
+        ("votes_geographic_only", pa.float64()),
+        ("votes_non_geo_quarantined", pa.float64()),
+        ("votes_mode_reallocated", pa.float64()),
+        ("vap_2020_est", pa.float64()),
+        ("hvap_share_2020", pa.float64()),
+        ("bvap_share_2020", pa.float64()),
+        ("wvap_share_2020", pa.float64()),
+        ("avap_share_2020", pa.float64()),
+        ("racial_entropy_2020", pa.float64()),
+        ("das_vap_se", pa.float64()),
+        ("das_hisp_share_se", pa.float64()),
+        ("das_black_share_se", pa.float64()),
+        ("das_white_share_se", pa.float64()),
+        ("das_small_area_risk_flag", pa.bool_()),
+        ("race_taxonomy_vintage", pa.string()),
+        ("race_alone_or_in_comb_json", pa.string()),
+        ("weight_basis", pa.string()),
+    ]
+)
+
+PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("election_year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("precinct_id_canonical", pa.string()),
+        ("block_geoid_2020", pa.string()),
+        ("block_to_precinct_weight", pa.float64()),
+        ("precinct_to_block_vap_weight", pa.float64()),
+        ("is_straddling_block", pa.bool_()),
+        ("allocation_method", pa.string()),
+        ("weight_basis", pa.string()),
+        ("block_vap_2020", pa.int64()),
+        ("block_hvap_2020", pa.int64()),
+        ("block_bvap_2020", pa.int64()),
+        ("block_wvap_2020", pa.int64()),
+        ("block_avap_2020", pa.int64()),
+        ("block_hu_2020", pa.int64()),
+        ("precinct_vap_2020_total", pa.float64()),
+        ("das_small_area_risk_flag", pa.bool_()),
+        ("race_taxonomy_vintage", pa.string()),
+        ("race_alone_or_in_comb_json", pa.string()),
+    ]
+)
+
+PRECINCT_CANONICAL_CROSSWALK_COLUMNS: tuple[str, ...] = tuple(
+    PRECINCT_CANONICAL_CROSSWALK_SCHEMA.names
+)
+PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS: tuple[str, ...] = tuple(
+    PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA.names
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "precinct_canonical_crosswalk": DatasetSpec(
+        dataset_id="crosswalks_precinct_canonical_crosswalk",
+        table_name="precinct_canonical_crosswalk",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("election_year", "State_Abbr", "county_fips_2022", "precinct_raw"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="eavs_geo_bridge",
+                to_columns=("county_fips_2022",),
+                relationship_type="project_rule",
+                description=(
+                    "Links bitemporal canonical precincts to 2022+ county/equivalent units "
+                    "without asserting cross-cycle owl:sameAs identity."
+                ),
+            ),
+        ),
+        concept_tags={
+            "election_year": "election-year",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+            "county_fips_2022": "county-fips-2022",
+            "precinct_id_canonical": "precinct-id-canonical",
+            "race_taxonomy_vintage": "race-taxonomy-vintage",
+            "weight_basis": "weight-basis",
+        },
+        caveats=(
+            "precinct_id_canonical is strictly bitemporal and must always be joined with "
+            "election_year; never assert owl:sameAs across election cycles.",
+            "Non-geographic administrative buckets (absentee, early voting, one-stop, "
+            "provisional, UOCAVA, curbside, central count, federal-only) are quarantined with "
+            "is_geographic_precinct=False and votes_geographic_only=0.0.",
+            "Countywide non-geographic reallocations appear strictly in votes_mode_reallocated, "
+            "leaving votes_geographic_only unmodified.",
+            "2020 P.L. 94-171 demographics carry race_taxonomy_vintage='omb_1997' and "
+            "das_small_area_risk_flag=True for VAP < 250 or high-entropy small precincts; "
+            "race_alone_or_in_comb_json provides the forward hook for omb_2024_spd15.",
+        ),
+        description=(
+            "Bitemporal canonical precinct resolution crosswalk with quarantined non-geographic "
+            "buckets, Census 2020 P.L. 94-171 demographic shares, and TopDown DAS uncertainty."
+        ),
+        physical_name="precinct_canonical_crosswalk.parquet",
+        tags=("crosswalk", "precinct", "bitemporal", "das-uncertainty", "omb-1997"),
+    ),
+    "precinct_block_weights_2020": DatasetSpec(
+        dataset_id="crosswalks_precinct_block_weights_2020",
+        table_name="precinct_block_weights_2020",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(
+            "election_year",
+            "State_Abbr",
+            "county_fips_2022",
+            "precinct_id_canonical",
+            "block_geoid_2020",
+        ),
+        relationships=(
+            RelationshipSpec(
+                from_columns=(
+                    "election_year",
+                    "State_Abbr",
+                    "county_fips_2022",
+                    "precinct_id_canonical",
+                ),
+                to_dataset="precinct_canonical_crosswalk",
+                to_columns=(
+                    "election_year",
+                    "State_Abbr",
+                    "county_fips_2022",
+                    "precinct_id_canonical",
+                ),
+                relationship_type="project_rule",
+                description=(
+                    "Maps 2020 Census blocks onto bitemporal canonical geographic precincts."
+                ),
+            ),
+        ),
+        concept_tags={
+            "election_year": "election-year",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+            "county_fips_2022": "county-fips-2022",
+            "precinct_id_canonical": "precinct-id-canonical",
+            "race_taxonomy_vintage": "race-taxonomy-vintage",
+            "weight_basis": "weight-basis",
+        },
+        caveats=(
+            "Straddling 2020 Census blocks use NLCD residential land-cover dasymetric weights "
+            "(Amos, McDonald & Watkins 2017) with documented AREALAND fallback when developed "
+            "pixel mass is zero.",
+            "block_to_precinct_weight sums to 1.0 per assigned 2020 Census block; "
+            "precinct_to_block_vap_weight sums to 1.0 per positive-VAP geographic precinct.",
+            "Block VAP counts follow 2020 P.L. 94-171 (race_taxonomy_vintage='omb_1997') and "
+            "inherit Census TopDown DAS small-area risk flags for precinct VAP < 250.",
+        ),
+        description=(
+            "Canonical precinct-to-2020-Census-block allocation weights with NLCD dasymetric "
+            "straddling-block splits and P.L. 94-171 block VAP denominators."
+        ),
+        physical_name="precinct_block_weights_2020.parquet",
+        tags=("crosswalk", "precinct", "census-block-2020", "nlcd-dasymetric", "omb-1997"),
+    ),
+}
+
+_SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
+    "precinct_canonical_crosswalk": PRECINCT_CANONICAL_CROSSWALK_SCHEMA,
+    "precinct_block_weights_2020": PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+}
+
+
+def odcs_path_for(parquet_path: Path) -> Path:
+    """Return canonical sibling `.odcs.json` contract path for a Parquet artifact."""
+    p = Path(parquet_path)
+    return p.with_name(f"{p.name}.odcs.json")
+
+
+def build_spine_odcs_contracts() -> dict[str, dict[str, Any]]:
+    """Build deterministic ODCS v3.2.0 DataContracts for both precinct spine tables."""
+    contracts: dict[str, dict[str, Any]] = {}
+    for key, spec in DATASET_SPECS.items():
+        schema = _SCHEMA_BY_SPEC[key]
+        contract = build_odcs_contract(schema, spec, enforce_concept_types=True)
+        assert_odcs_arrow_parity(schema, contract)
+        contracts[key] = contract
+    return contracts
+
+
+def _validate_race_taxonomy_vintage(df: pd.DataFrame, *, context: str) -> None:
+    if "race_taxonomy_vintage" not in df.columns:
+        raise ValueError(f"{context}: missing required column 'race_taxonomy_vintage'.")
+    if df.empty:
+        return
+    vals = df["race_taxonomy_vintage"].dropna().astype(str).unique().tolist()
+    if df["race_taxonomy_vintage"].isna().any():
+        raise ValueError(f"{context}: null values in 'race_taxonomy_vintage'.")
+    bad = sorted(set(vals) - VALID_RACE_TAXONOMY_VINTAGES)
+    if bad:
+        raise ValueError(
+            f"{context}: invalid race_taxonomy_vintage value(s) {bad}; "
+            f"expected subset of {sorted(VALID_RACE_TAXONOMY_VINTAGES)}."
+        )
+
+
+def _validate_crosswalk_invariants(df: pd.DataFrame, *, context: str) -> None:
+    _validate_race_taxonomy_vintage(df, context=context)
+    if df.empty:
+        return
+    for req_col in (
+        "election_year",
+        "State_Abbr",
+        "county_fips_2022",
+        "precinct_raw",
+        "precinct_id_canonical",
+        "is_geographic_precinct",
+        "das_small_area_risk_flag",
+        "weight_basis",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+
+    non_geo = ~df["is_geographic_precinct"].astype(bool)
+    if non_geo.any():
+        bad_geo_votes = pd.to_numeric(
+            df.loc[non_geo, "votes_geographic_only"], errors="coerce"
+        ).fillna(0.0)
+        if (bad_geo_votes.abs() > 1e-9).any():
+            raise ValueError(
+                f"{context}: quarantined non-geographic bucket(s) carry non-zero "
+                "votes_geographic_only; keep quarantined totals strictly in "
+                "votes_non_geo_quarantined."
+            )
+        if df.loc[non_geo, "non_geo_bucket_reason"].isna().any():
+            raise ValueError(
+                f"{context}: quarantined non-geographic row(s) missing non_geo_bucket_reason."
+            )
+
+    geo = df["is_geographic_precinct"].astype(bool)
+    if geo.any():
+        bad_q_votes = pd.to_numeric(
+            df.loc[geo, "votes_non_geo_quarantined"], errors="coerce"
+        ).fillna(0.0)
+        if (bad_q_votes.abs() > 1e-9).any():
+            raise ValueError(
+                f"{context}: geographic precinct row(s) carry non-zero votes_non_geo_quarantined."
+            )
+
+    vap = pd.to_numeric(df["vap_2020_est"], errors="coerce")
+    small_mask = vap.notna() & (vap < DAS_SMALL_AREA_VAP_THRESHOLD)
+    if small_mask.any():
+        unflagged = small_mask & (~df["das_small_area_risk_flag"].astype(bool))
+        if unflagged.any():
+            raise ValueError(
+                f"{context}: {int(unflagged.sum())} precinct(s) with VAP < "
+                f"{DAS_SMALL_AREA_VAP_THRESHOLD} missing das_small_area_risk_flag=True."
+            )
+
+
+def _validate_weights_invariants(df: pd.DataFrame, *, context: str) -> None:
+    _validate_race_taxonomy_vintage(df, context=context)
+    if df.empty:
+        return
+    for req_col in (
+        "election_year",
+        "State_Abbr",
+        "county_fips_2022",
+        "precinct_id_canonical",
+        "block_geoid_2020",
+        "block_to_precinct_weight",
+        "precinct_to_block_vap_weight",
+        "is_straddling_block",
+        "allocation_method",
+        "weight_basis",
+        "das_small_area_risk_flag",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+
+    b2p = pd.to_numeric(df["block_to_precinct_weight"], errors="coerce")
+    p2b = pd.to_numeric(df["precinct_to_block_vap_weight"], errors="coerce")
+    if ((b2p < -1e-9) | (b2p > 1.0 + 1e-6)).any():
+        raise ValueError(f"{context}: block_to_precinct_weight out of [0, 1] bounds.")
+    if ((p2b < -1e-9) | (p2b > 1.0 + 1e-6)).any():
+        raise ValueError(f"{context}: precinct_to_block_vap_weight out of [0, 1] bounds.")
+
+    bad_methods = sorted(
+        set(df["allocation_method"].astype(str).unique().tolist()) - VALID_ALLOCATION_METHODS
+    )
+    if bad_methods:
+        raise ValueError(
+            f"{context}: unsupported allocation_method value(s) {bad_methods}; "
+            f"expected subset of {sorted(VALID_ALLOCATION_METHODS)}."
+        )
+
+    pvap = pd.to_numeric(df["precinct_vap_2020_total"], errors="coerce")
+    small_mask = pvap.notna() & (pvap < DAS_SMALL_AREA_VAP_THRESHOLD)
+    if small_mask.any():
+        unflagged = small_mask & (~df["das_small_area_risk_flag"].astype(bool))
+        if unflagged.any():
+            raise ValueError(
+                f"{context}: {int(unflagged.sum())} block-weight row(s) with precinct VAP < "
+                f"{DAS_SMALL_AREA_VAP_THRESHOLD} missing das_small_area_risk_flag=True."
+            )
+
+
+def _normalize_crosswalk_frame(df: pd.DataFrame) -> pd.DataFrame:
+    projected = project_allowlist_columns(df, PRECINCT_CANONICAL_CROSSWALK_COLUMNS, strict=True)
+    out = projected.copy()
+    if not out.empty:
+        out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
+        out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
+        if out["county_fips_2020"].notna().any():
+            out["county_fips_2020"] = normalize_county_fips(out["county_fips_2020"])
+        for str_col in (
+            "precinct_raw",
+            "precinct_id_canonical",
+            "sub_precinct_token",
+            "non_geo_bucket_reason",
+            "canonicalizer_rule",
+            "gis_match_status",
+            "gis_source_vintage",
+            "gis_precinct_key",
+            "race_taxonomy_vintage",
+            "race_alone_or_in_comb_json",
+            "weight_basis",
+        ):
+            out[str_col] = clean_opt_str(out[str_col])
+    typed = apply_arrow_schema(out, PRECINCT_CANONICAL_CROSSWALK_SCHEMA)
+    _validate_crosswalk_invariants(typed, context="precinct_canonical_crosswalk")
+    return typed
+
+
+def _normalize_weights_frame(df: pd.DataFrame) -> pd.DataFrame:
+    projected = project_allowlist_columns(df, PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS, strict=True)
+    out = projected.copy()
+    if not out.empty:
+        out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
+        out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
+        if out["county_fips_2020"].notna().any():
+            out["county_fips_2020"] = normalize_county_fips(out["county_fips_2020"])
+        for str_col in (
+            "precinct_id_canonical",
+            "block_geoid_2020",
+            "allocation_method",
+            "weight_basis",
+            "race_taxonomy_vintage",
+            "race_alone_or_in_comb_json",
+        ):
+            out[str_col] = clean_opt_str(out[str_col])
+    typed = apply_arrow_schema(out, PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA)
+    _validate_weights_invariants(typed, context="precinct_block_weights_2020")
+    return typed
+
+
+def write_precinct_canonical_crosswalk(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, PII-check, and write `precinct_canonical_crosswalk` Parquet + receipt + ODCS."""
+    clean_df = _normalize_crosswalk_frame(df)
+    spec = DATASET_SPECS["precinct_canonical_crosswalk"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(PRECINCT_CANONICAL_CROSSWALK_SCHEMA, spec)
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
+def write_precinct_block_weights_2020(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, PII-check, and write `precinct_block_weights_2020` Parquet + receipt + ODCS."""
+    clean_df = _normalize_weights_frame(df)
+    spec = DATASET_SPECS["precinct_block_weights_2020"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA, spec)
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
+def _resolve_parquet_files(path_or_dir: Path, *, state_abbr: str | None = None) -> list[Path]:
+    target = Path(path_or_dir)
+    if target.is_file():
+        return [target]
+    if not target.is_dir():
+        raise FileNotFoundError(f"Precinct spine Parquet path does not exist: {target}")
+    if state_abbr is not None:
+        st = str(state_abbr).strip().upper()
+        candidates = [
+            target / f"state={st}.parquet",
+            target / f"state={st}" / "part-0.parquet",
+        ]
+        for cand in candidates:
+            if cand.is_file():
+                return [cand]
+        raise FileNotFoundError(f"No precinct spine Parquet found for state={st!r} under {target}.")
+    files = sorted(p for p in target.rglob("*.parquet") if p.is_file())
+    if not files:
+        raise FileNotFoundError(f"No Parquet files found under {target}.")
+    return files
+
+
+def _load_spine_table(
+    path_or_dir: Path,
+    *,
+    spec_key: str,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    files = _resolve_parquet_files(Path(path_or_dir), state_abbr=state_abbr)
+    spec = DATASET_SPECS[spec_key]
+    expected_schema = _SCHEMA_BY_SPEC[spec_key]
+    canonical_contract = build_odcs_contract(expected_schema, spec)
+
+    frames: list[pd.DataFrame] = []
+    for pq_file in files:
+        if verify_receipt:
+            verify_parquet_receipt(pq_file)
+        if verify_odcs:
+            assert_odcs_arrow_parity(pq_file, canonical_contract)
+            sibling_odcs = odcs_path_for(pq_file)
+            if sibling_odcs.is_file():
+                disk_contract = json.loads(sibling_odcs.read_text(encoding="utf-8"))
+                assert_odcs_arrow_parity(pq_file, disk_contract)
+        table = pq.read_table(pq_file)
+        df_part = table.to_pandas(types_mapper=pd.ArrowDtype)
+        assert_entity_grain_pii_clean(df_part, entity_grain=ENTITY_GRAIN, context=str(pq_file))
+        if state_abbr is not None and not df_part.empty:
+            st = str(state_abbr).strip().upper()
+            df_part = df_part.loc[df_part["State_Abbr"] == st].copy()
+        frames.append(df_part)
+
+    combined = (
+        apply_arrow_schema(pd.DataFrame(), expected_schema)
+        if not frames
+        else pd.concat(frames, ignore_index=True)
+    )
+    combined = apply_arrow_schema(combined, expected_schema)
+    if spec_key == "precinct_canonical_crosswalk":
+        _validate_crosswalk_invariants(combined, context=str(path_or_dir))
+    else:
+        _validate_weights_invariants(combined, context=str(path_or_dir))
+    return combined
+
+
+def load_precinct_canonical_crosswalk(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify `precinct_canonical_crosswalk` Parquet(s) fail-closed."""
+    return _load_spine_table(
+        Path(path_or_dir),
+        spec_key="precinct_canonical_crosswalk",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+
+
+def load_precinct_block_weights_2020(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify `precinct_block_weights_2020` Parquet(s) fail-closed."""
+    return _load_spine_table(
+        Path(path_or_dir),
+        spec_key="precinct_block_weights_2020",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+
+
+def load_canary_oracle_receipt(oracle_path: Path) -> dict[str, Any]:
+    """Load and structurally validate a Wave 1 Dream #3 blind holdout canary oracle receipt."""
+    target = Path(oracle_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing canary oracle receipt: {target}")
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"Expected JSON object in {target}, got {type(payload).__name__}.")
+    required_top = (
+        "schema_version",
+        "generated_at_utc",
+        "race_taxonomy_vintage",
+        "kill_gate_thresholds",
+        "overall_verdict",
+        "canary_states",
+    )
+    missing = [k for k in required_top if k not in payload]
+    if missing:
+        raise ValueError(f"Canary oracle receipt {target} missing required key(s): {missing}.")
+    if payload["overall_verdict"] not in {"PASS", "KILL"}:
+        raise ValueError(
+            f"Invalid overall_verdict in {target}: {payload['overall_verdict']!r} "
+            "(expected 'PASS' or 'KILL')."
+        )
+    if payload["race_taxonomy_vintage"] not in VALID_RACE_TAXONOMY_VINTAGES:
+        raise ValueError(
+            f"Invalid race_taxonomy_vintage in {target}: {payload['race_taxonomy_vintage']!r}."
+        )
+    states = payload["canary_states"]
+    if not isinstance(states, Mapping) or not states:
+        raise ValueError(f"Canary oracle receipt {target} has empty or invalid canary_states.")
+    for st_key, st_obj in states.items():
+        if not isinstance(st_obj, Mapping):
+            raise ValueError(f"Invalid state report for {st_key!r} in {target}.")
+        if st_obj.get("verdict") not in {"PASS", "KILL"}:
+            raise ValueError(f"Invalid verdict for {st_key!r} in {target}: {st_obj.get('verdict')}")
+    return payload
+
+
+def summarize_precinct_vote_conservation(
+    crosswalk_df: pd.DataFrame,
+    official_county_totals: Mapping[str, float],
+) -> pd.DataFrame:
+    """Compare geographic + quarantined precinct votes against official county totals."""
+    if crosswalk_df.empty:
+        return pd.DataFrame(
+            columns=[
+                "county_fips_2022",
+                "votes_geographic_only",
+                "votes_non_geo_quarantined",
+                "votes_combined",
+                "official_county_votes",
+                "conservation_drift_pct",
+                "exceeds_0_5pct_drift",
+            ]
+        )
+    grouped = (
+        crosswalk_df.groupby("county_fips_2022", dropna=False)[
+            ["votes_geographic_only", "votes_non_geo_quarantined"]
+        ]
+        .sum()
+        .reset_index()
+    )
+    grouped["votes_combined"] = grouped["votes_geographic_only"].astype(float) + grouped[
+        "votes_non_geo_quarantined"
+    ].astype(float)
+    grouped["official_county_votes"] = (
+        grouped["county_fips_2022"].map(dict(official_county_totals)).astype(float)
+    )
+    denom = grouped["official_county_votes"].replace(0.0, np.nan)
+    grouped["conservation_drift_pct"] = (
+        (grouped["votes_combined"] - grouped["official_county_votes"]).abs() / denom * 100.0
+    )
+    grouped["exceeds_0_5pct_drift"] = grouped["conservation_drift_pct"] > 0.5
+    return grouped
+
+
+def run_precinct_block_spine(
+    data_dir: Path | None = None,
+    *,
+    source_dir: Path | None = None,
+    skip_downloads: bool = True,
+) -> dict[str, Any]:
+    """Tier C local verification & staging entrypoint (pure 8-dep, zero network requests)."""
+    _ = skip_downloads
+    cpaths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
+    in_root = Path(source_dir) if source_dir is not None else cpaths.external_dir
+    if not in_root.is_dir():
+        raise FileNotFoundError(
+            f"Missing Tier C precinct spine directory {in_root}. Build offline canary or state "
+            "Parquets via scripts/dreams/precinct_spine/ first."
+        )
+
+    cpaths.external_dir.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {
+        "connector": CONNECTOR_NAME,
+        "tier": CONNECTOR_TIER,
+        "source_dir": str(in_root),
+        "external_dir": str(cpaths.external_dir),
+        "tables": {},
+    }
+
+    for table_key, loader in (
+        ("precinct_canonical_crosswalk", load_precinct_canonical_crosswalk),
+        ("precinct_block_weights_2020", load_precinct_block_weights_2020),
+    ):
+        src_table = in_root / table_key
+        if not src_table.exists():
+            src_table = in_root / f"{table_key}.parquet"
+        if not src_table.exists():
+            continue
+        df = loader(src_table, verify_receipt=True, verify_odcs=True)
+        if in_root.resolve() != cpaths.external_dir.resolve():
+            src_files = _resolve_parquet_files(src_table)
+            dst_dir = cpaths.external_dir / table_key
+            dst_dir.mkdir(parents=True, exist_ok=True)
+            for pq_file in src_files:
+                shutil.copy2(pq_file, dst_dir / pq_file.name)
+                rec = receipt_path_for(pq_file)
+                if rec.is_file():
+                    shutil.copy2(rec, dst_dir / rec.name)
+                odcs_f = odcs_path_for(pq_file)
+                if odcs_f.is_file():
+                    shutil.copy2(odcs_f, dst_dir / odcs_f.name)
+        summary["tables"][table_key] = {
+            "rows": int(len(df)),
+            "states": sorted(df["State_Abbr"].dropna().astype(str).unique().tolist()),
+        }
+        logger.info(
+            f"Verified Tier C {table_key}: {len(df):,} rows across "
+            f"{summary['tables'][table_key]['states']}"
+        )
+
+    oracle_src = in_root / "w1_d3_canary_oracle.json"
+    if oracle_src.is_file():
+        oracle = load_canary_oracle_receipt(oracle_src)
+        summary["canary_oracle_verdict"] = oracle["overall_verdict"]
+        if in_root.resolve() != cpaths.external_dir.resolve():
+            shutil.copy2(oracle_src, cpaths.external_dir / oracle_src.name)
+
+    return summary
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Verify and stage Tier C Dream #3 precinct-to-block spine Parquets."
+    )
+    parser.add_argument("--data-dir", type=Path, default=None)
+    parser.add_argument("--source-dir", type=Path, default=None)
+    parser.add_argument("--skip-downloads", action="store_true", default=True)
+    args = parser.parse_args(list(argv) if argv is not None else None)
+    result = run_precinct_block_spine(
+        data_dir=args.data_dir,
+        source_dir=args.source_dir,
+        skip_downloads=args.skip_downloads,
+    )
+    print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -795,6 +795,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Unified 7-state 8-stage mail-ballot lifecycle funnel & arrival curves.",
     ),
     CompanionModuleEntry(
+        module="companions.state_admin.sentinel_churn_ingest",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/sentinel_churn",
+        description=(
+            "Tier-1 k>=11 sentinel voter-churn aggregates and national multilevel/NMF "
+            "anomaly scores."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.state_admin.voter_panel_agg_ingest",
         pillar="state_admin",
         tier="C",

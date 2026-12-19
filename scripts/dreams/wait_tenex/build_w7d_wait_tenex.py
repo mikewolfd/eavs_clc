@@ -34,6 +34,7 @@ import sqlite3
 import tempfile
 import time
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 import zipfile
 
 import httpx
@@ -66,9 +67,12 @@ from companions.shocks_polls.wait_calibration_archives import (
     FL_EVID_PARQUET_NAME,
     NC_EV_DAILY_PARQUET_NAME,
     NC_POLLS_PARQUET_NAME,
+    RI_DISTRICT_TO_COUNTY,
     RI_DS200_PARQUET_NAME,
     SOCRATA_POLLS_PARQUET_NAME,
     apply_k11_demographic_suppression,
+    canonicalize_nc_site_key,
+    harmonize_nc_voting_mode,
     normalize_chen_county_wait_times,
     normalize_chen_polling_buildings,
     normalize_chen_site_bg_wait_summary,
@@ -207,7 +211,6 @@ _DATE_IN_URL_RE = re.compile(r"/(\d{4}-\d{2}-\d{2})/")
 _NON_WIDGET_DATE_RE = re.compile(r"/([a-z]+)-([a-z]+)-(\d{1,2})-(\d{4})/", re.I)
 _MMSS_RE = re.compile(r"^\s*(\d+):(\d{1,2})\s*$")
 _WS_RE = re.compile(r"\s+")
-_SITE_NORM_RE = re.compile(r"[^A-Z0-9]+")
 
 
 def _free_gib(path: Path) -> float:
@@ -499,7 +502,9 @@ def build_tenex_wayback(
         if parsed:
             snaps_with_markers += 1
             all_rows.extend(parsed)
-            source_urls.append(wb_url)
+            parts = urlsplit(wb_url)
+            clean_wb_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+            source_urls.append(clean_wb_url)
             logger.info(
                 f"Wayback {slug}/{ts} ({item['election_date']}): {len(parsed)} site markers"
             )
@@ -758,10 +763,6 @@ def build_socrata_layers(client: httpx.Client, out_dir: Path) -> dict[str, Any]:
     }
 
 
-def _norm_site_token(text: str) -> str:
-    return _SITE_NORM_RE.sub(" ", text.upper()).strip()
-
-
 def build_nc_polling_places(client: httpx.Client, out_dir: Path) -> dict[str, Any]:
     """Harvest NC SBE 2020-2026 UTF-16 TSV polling places and compute 4-cycle continuity."""
     assert_disk_headroom(out_dir, min_free_gib=MIN_GENERAL_FREE_GIB)
@@ -790,15 +791,27 @@ def build_nc_polling_places(client: httpx.Client, out_dir: Path) -> dict[str, An
             if "street_address" in rec and rec.get("street_address") is not None:
                 street = _WS_RE.sub(" ", str(rec.get("street_address") or "").strip())
             else:
-                hnum = str(rec.get("house_num") or "").strip()
-                sname = str(rec.get("street_name") or "").strip()
-                street = _WS_RE.sub(" ", f"{hnum} {sname}".strip())
+                addr_parts = [
+                    str(rec.get(col) or "").strip()
+                    for col in (
+                        "house_num",
+                        "half_code",
+                        "street_dir",
+                        "dir_prefix",
+                        "street_name",
+                        "street_type",
+                        "street_type_cd",
+                        "street_suffix",
+                        "dir_suffix",
+                    )
+                ]
+                street = _WS_RE.sub(" ", " ".join(p for p in addr_parts if p).strip())
             pp_name = _WS_RE.sub(" ", str(rec.get("polling_place_name") or "").strip())
             pp_id = str(rec.get("polling_place_id") or "").strip()
             prec = str(rec.get("precinct_name") or "").strip()
             city = _WS_RE.sub(" ", str(rec.get("city") or "").strip())
             zcode = str(rec.get("zip") or "").strip()[:5]
-            site_key = f"{fips}:{_norm_site_token(pp_name)}:{_norm_site_token(street)}"
+            site_key = canonicalize_nc_site_key(fips, street, zcode, city, pp_name)
             all_rows.append(
                 {
                     "election_dt": iso_dt,
@@ -841,6 +854,13 @@ def build_nc_polling_places(client: httpx.Client, out_dir: Path) -> dict[str, An
     ]
 
     norm_df = normalize_nc_polling_places(df)
+    closure_rates_pct: dict[str, float] = {}
+    for yr in (2020, 2022, 2024):
+        sub = norm_df[norm_df["election_year"] == yr]
+        if not sub.empty:
+            closure_rates_pct[f"{yr}->{yr + 2}"] = round(
+                float((~sub["site_present_next_cycle"].astype(bool)).mean() * 100.0), 2
+            )
     out_path = out_dir / NC_POLLS_PARQUET_NAME
     write_parquet_with_receipt(
         norm_df,
@@ -851,6 +871,7 @@ def build_nc_polling_places(client: httpx.Client, out_dir: Path) -> dict[str, An
         extra_meta={
             "rows_by_year": rows_by_year,
             "unique_physical_sites_4cycles": int(norm_df["site_key_norm"].nunique()),
+            "site_exit_rates_pct": closure_rates_pct,
             "cycles": cycle_order,
         },
     )
@@ -860,6 +881,7 @@ def build_nc_polling_places(client: httpx.Client, out_dir: Path) -> dict[str, An
         "rows": int(len(norm_df)),
         "rows_by_year": rows_by_year,
         "unique_physical_sites_4cycles": int(norm_df["site_key_norm"].nunique()),
+        "site_exit_rates_pct": closure_rates_pct,
     }
 
 
@@ -902,7 +924,7 @@ def build_chen_2016_archives(client: httpx.Client, out_dir: Path, tmp_dir: Path)
                 "county_republican_share_2016": pd.to_numeric(
                     raw_df["county_republican_share2016"], errors="coerce"
                 ),
-                "county_pop": pd.to_numeric(raw_df["county_pop"], errors="coerce"),
+                "county_pop_thousands": pd.to_numeric(raw_df["county_pop"], errors="coerce"),
                 "early_voting_law": pd.to_numeric(raw_df["earlyvotinglaw"], errors="coerce"),
                 "strict_id_law": pd.to_numeric(raw_df["strictidlaw"], errors="coerce"),
             }
@@ -1074,7 +1096,7 @@ def build_chen_2016_archives(client: httpx.Client, out_dir: Path, tmp_dir: Path)
             bg_race_hispanic_share=("race_hispanic", "mean"),
             bg_race_white_share=("race_white", "mean"),
             bg_poverty_share=("pov_under_poverty_line", "mean"),
-            bg_pop_sqmi=("pop_sqmi", "mean"),
+            bg_pop_per_sqmi_thousands=("pop_sqmi", "mean"),
         ).reset_index()
         agg["election_year"] = 2016
         norm_bg = normalize_chen_site_bg_wait_summary(agg)
@@ -1171,7 +1193,7 @@ def build_ri_ds200_calibration(
                     lambda s: pd.to_numeric(s, errors="coerce").median(),
                 ),
                 biling_val=("Biling", lambda s: pd.to_numeric(s, errors="coerce").max()),
-                precinct_code_2018=("2018Precinct", "first"),
+                precinct_2018_flag=("2018Precinct", "first"),
             )
             .set_index(["district", "precinct"])
             .to_dict("index")
@@ -1179,6 +1201,10 @@ def build_ri_ds200_calibration(
 
         rows: list[dict[str, Any]] = []
         for (dist, prec, mach), grp in ds.groupby(["district", "precinct", "machine"], sort=True):
+            dist_i = int(dist)
+            if dist_i not in RI_DISTRICT_TO_COUNTY:
+                raise ValueError(f"Unmapped RI municipal district code: {dist_i}")
+            muni_name, county_fips = RI_DISTRICT_TO_COUNTY[dist_i]
             total = int(len(grp))
             cast_low = grp["cast_status"].str.lower()
             st_low = grp["scan_type"].str.lower()
@@ -1192,16 +1218,20 @@ def build_ri_ds200_calibration(
             top_err = str(err_types.value_counts().index[0]) if not err_types.empty else None
             durs = grp["duration_sec"].dropna().to_numpy(dtype=float)
 
-            pm = prec_meta.get((int(dist), int(prec)), {})
+            pm = prec_meta.get((dist_i, int(prec)), {})
             biling = pm.get("biling_val")
+            p18_raw = str(pm.get("precinct_2018_flag") or "").strip().lower()
+            in_2018_ds: Any = True if p18_raw == "yes" else (False if p18_raw == "no" else pd.NA)
             rows.append(
                 {
                     "state_abbr": "RI",
+                    "county_fips_2022": county_fips,
+                    "municipality_name": muni_name,
                     "election_year": 2018,
-                    "district": int(dist),
+                    "district": dist_i,
                     "precinct": int(prec),
                     "machine": int(mach),
-                    "precinct_code_2018": pm.get("precinct_code_2018"),
+                    "in_2018_precinct_dataset": in_2018_ds,
                     "total_scans": total,
                     "successful_scans": successful,
                     "jam_scans": jam,
@@ -1285,12 +1315,14 @@ def _norm_nc_date(raw: str) -> str:
 
 
 def build_nc_absentee_daily(client: httpx.Client, out_dir: Path, tmp_dir: Path) -> dict[str, Any]:
-    """Stream-and-shred NC SBE absentee zips one cycle at a time into PII-free daily sums."""
+    """Stream-and-shred NC SBE absentee zips strictly for returned in-person early voting sites."""
     assert_disk_headroom(out_dir, min_free_gib=MIN_GENERAL_FREE_GIB)
-    agg: dict[tuple[str, str, str, str, int, str, str, str], list[int]] = {}
+    agg: dict[tuple[str, str, str, str, int, str, str, str, str], list[int]] = {}
     source_urls: list[str] = []
     raw_shas: dict[str, str] = {}
     raw_rows_by_year: dict[str, int] = {}
+    excluded_mail_rows = 0
+    excluded_unreturned_or_missing_site = 0
 
     for compact_dt, iso_dt, year in NC_CYCLES:
         assert_disk_headroom(out_dir, min_free_gib=MIN_GENERAL_FREE_GIB)
@@ -1329,18 +1361,39 @@ def build_nc_absentee_daily(client: httpx.Client, out_dir: Path, tmp_dir: Path) 
                         ):
                             continue
                         cycle_rows += 1
+                        raw_req_type = _WS_RE.sub(" ", row[idx_deliv].strip().upper())
+                        voting_mode = harmonize_nc_voting_mode(raw_req_type)
+                        if voting_mode != "in_person_early_voting":
+                            excluded_mail_rows += 1
+                            continue
                         cname = row[idx_county].strip().upper()
                         fips = NC_COUNTY_FIPS.get(cname)
                         if not fips:
                             continue
-                        site = _WS_RE.sub(" ", row[idx_site].strip()) or "MAIL_OR_UNSPECIFIED"
+                        site = _WS_RE.sub(" ", row[idx_site].strip())
                         rtn_dt = _norm_nc_date(row[idx_rtn_dt])
-                        deliv = _WS_RE.sub(" ", row[idx_deliv].strip().upper()) or "UNKNOWN"
+                        if (
+                            not site
+                            or rtn_dt == "UNKNOWN"
+                            or not re.match(r"^\d{4}-\d{2}-\d{2}$", rtn_dt)
+                        ):
+                            excluded_unreturned_or_missing_site += 1
+                            continue
                         is_sdr = (
                             1 if row[idx_sdr].strip().upper() in {"Y", "YES", "1", "TRUE"} else 0
                         )
                         is_acc = 1 if row[idx_rtn_status].strip().upper() == "ACCEPTED" else 0
-                        key = (fips, "NC", cname, iso_dt, year, site, rtn_dt, deliv)
+                        key = (
+                            fips,
+                            "NC",
+                            cname,
+                            iso_dt,
+                            year,
+                            site,
+                            rtn_dt,
+                            voting_mode,
+                            raw_req_type,
+                        )
                         bucket = agg.get(key)
                         if bucket is None:
                             agg[key] = [1, is_sdr, is_acc]
@@ -1349,7 +1402,7 @@ def build_nc_absentee_daily(client: httpx.Client, out_dir: Path, tmp_dir: Path) 
                             bucket[1] += is_sdr
                             bucket[2] += is_acc
             raw_rows_by_year[str(year)] = cycle_rows
-            logger.info(f"NC absentee {year}: aggregated {cycle_rows:,} rows -> shredding zip now.")
+            logger.info(f"NC absentee {year}: scanned {cycle_rows:,} rows -> shredding zip now.")
         finally:
             tmp_zip.unlink(missing_ok=True)
 
@@ -1362,7 +1415,8 @@ def build_nc_absentee_daily(client: httpx.Client, out_dir: Path, tmp_dir: Path) 
             "election_year": k[4],
             "site_name": k[5],
             "ballot_rtn_dt": k[6],
-            "delivery_type": k[7],
+            "voting_mode": k[7],
+            "raw_ballot_req_type": k[8],
             "total_checkins": v[0],
             "sdr_checkins": v[1],
             "accepted_checkins": v[2],
@@ -1378,13 +1432,20 @@ def build_nc_absentee_daily(client: httpx.Client, out_dir: Path, tmp_dir: Path) 
         entity_grain="voter_aggregate",
         tier="C",
         raw_sha256=raw_shas,
-        extra_meta={"raw_voter_ballot_rows_aggregated": raw_rows_by_year},
+        extra_meta={
+            "raw_voter_ballot_rows_scanned": raw_rows_by_year,
+            "excluded_non_early_voting_rows": excluded_mail_rows,
+            "excluded_unreturned_or_missing_site_rows": excluded_unreturned_or_missing_site,
+            "voting_modes_retained": ["in_person_early_voting"],
+        },
     )
     verify_parquet_receipt(out_path)
     return {
         "parquet": out_path.name,
         "rows": int(len(norm_df)),
-        "raw_rows_by_year": raw_rows_by_year,
+        "raw_rows_scanned_by_year": raw_rows_by_year,
+        "excluded_non_early_voting_rows": excluded_mail_rows,
+        "excluded_unreturned_or_missing_site_rows": excluded_unreturned_or_missing_site,
         "total_checkins_sum": int(norm_df["total_checkins"].sum()) if not norm_df.empty else 0,
         "total_sdr_sum": int(norm_df["sdr_checkins"].sum()) if not norm_df.empty else 0,
     }
@@ -1707,15 +1768,22 @@ def main() -> None:
     receipt["parquet_count"] = len(parquet_files)
     receipt["total_parquet_bytes"] = sum(p.stat().st_size for p in parquet_files)
     receipt["disk_free_gib_end"] = round(_free_gib(out_dir), 2)
-    receipt["worker_upgrade"] = {
-        "path": "workers/wait_time_poller",
-        "arcgis_feeds": 10,
-        "tenex_feeds": 24,
-        "total_feeds": 34,
-        "vitest_passed": 25,
-        "wrangler_dry_run_total_kib": 82.27,
-        "wrangler_dry_run_gzip_kib": 13.89,
-    }
+
+    feeds_json_path = (
+        Path(__file__).resolve().parents[3] / "workers" / "wait_time_poller" / "feeds.json"
+    )
+    if feeds_json_path.is_file():
+        reg = json.loads(feeds_json_path.read_text(encoding="utf-8"))
+        feeds_list = reg.get("feeds", [])
+        tenex_cnt = sum(1 for f in feeds_list if f.get("adapter") == "tenex_mapbox_html")
+        receipt["worker_registry"] = {
+            "path": "workers/wait_time_poller/feeds.json",
+            "schema_version": reg.get("schema_version"),
+            "arcgis_feeds": len(feeds_list) - tenex_cnt,
+            "tenex_feeds": tenex_cnt,
+            "total_feeds": len(feeds_list),
+            "max_free_tier_feeds": reg.get("max_free_tier_feeds"),
+        }
 
     receipt_path = out_dir / "w7d_wait_tenex_receipt.json"
     write_text_atomic(json.dumps(receipt, indent=2, sort_keys=True) + "\n", receipt_path)

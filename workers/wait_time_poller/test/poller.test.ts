@@ -20,6 +20,7 @@ import {
   isForbiddenPiiField,
   normalizeFeature,
   parseTenexDashboardHtml,
+  resolveFeedUrl,
 } from "../src/normalize";
 
 const REGISTRY: FeedRegistry = rawRegistry as FeedRegistry;
@@ -104,6 +105,18 @@ describe("feeds.json declarative 34-feed registry (10 ArcGIS + 24 Tenex Election
       expect(tf.wait_measurement_type).toBe("coded_interval_right_censored");
       expect(tf.poll_schedule).toBe("disabled_off_cycle");
       expect(tf.layer_url).toContain("updates.electionlink.net/widgets/");
+      expect(tf.layer_url).toContain("{election_date}/{dashboard_file}");
+      expect(tf.default_election_date).toMatch(/^20\d{2}-\d{2}-\d{2}$/);
+      const resolvedEd = resolveFeedUrl(tf, {
+        electionDate: "2028-11-07",
+        dashboardKind: "election_day",
+      });
+      const resolvedEv = resolveFeedUrl(tf, {
+        electionDate: "2028-11-07",
+        dashboardKind: "early_voting",
+      });
+      expect(resolvedEd).toContain("/2028-11-07/Election%20Day%20Voting%20Dashboard.html");
+      expect(resolvedEv).toContain("/2028-11-07/Early%20Voting%20Dashboard.html");
     }
 
     const laFeed = REGISTRY.feeds.find((f) => f.feed_id === "la_county_ca")!;
@@ -773,6 +786,7 @@ describe("Tenex ElectionLink Mapbox HTML adapter", () => {
       electionIdOverride: "tenex_blank_shell",
       now: new Date("2026-11-10T12:00:00.000Z"),
       feedsOverride: [travisFeed],
+      includeDisabledOffCycle: true,
       fetchFn: async () =>
         new Response(blankShellHtml, { status: 200, headers: { "Content-Type": "text/html" } }),
     });
@@ -783,5 +797,90 @@ describe("Tenex ElectionLink Mapbox HTML adapter", () => {
     expect(result.total_records).toBe(0);
     expect(result.outcomes[0]!.ok).toBe(true);
     expect(result.outcomes[0]!.row_count).toBe(0);
+  });
+
+  it("enforces poll_schedule=disabled_off_cycle off-cycle and resolves 2028 Early Voting vs Election Day URLs from D1", async () => {
+    await applySchema(env.WAIT_TIMES_DB);
+    await env.WAIT_TIMES_DB.prepare("DELETE FROM election_calendar").run();
+    await env.WAIT_TIMES_DB.prepare("DELETE FROM feed_health").run();
+    await env.WAIT_TIMES_DB.prepare("DELETE FROM poll_ticks").run();
+
+    const travisFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
+    const fetchedUrls: string[] = [];
+    const mockFetch: typeof fetch = async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      fetchedUrls.push(url);
+      return new Response("<html><body><div id='map'></div></body></html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      });
+    };
+
+    // 1. Off-cycle manual_canary WITHOUT includeDisabledOffCycle: disabled_off_cycle feed MUST be skipped!
+    const offCycleRes = await runPollTick(env, {
+      triggerMode: "manual_canary",
+      electionIdOverride: "tenex_offcycle_skip",
+      now: new Date("2027-06-15T15:00:00.000Z"),
+      feedsOverride: [travisFeed],
+      fetchFn: mockFetch,
+    });
+    expect(offCycleRes.status).toBe("completed");
+    expect(offCycleRes.feeds_attempted).toBe(0);
+    expect(fetchedUrls).toHaveLength(0);
+
+    // 2. Seed active 2028 general election window in D1 (2028-10-20 .. 2028-11-08T06:00:00Z).
+    await env.WAIT_TIMES_DB.prepare(
+      "INSERT INTO election_calendar (election_id, is_active, window_start_utc, window_end_utc, notes, updated_utc) " +
+        "VALUES (?1, 1, ?2, ?3, ?4, ?5)",
+    )
+      .bind(
+        "2028_general",
+        "2028-10-20T00:00:00.000Z",
+        "2028-11-08T06:00:00.000Z",
+        "2028 General Election window",
+        "2028-10-01T00:00:00.000Z",
+      )
+      .run();
+
+    // 2a. Early Voting date (2028-10-25 < 2028-11-07) -> polls Early Voting Dashboard for 2028-11-07!
+    const evRes = await runPollTick(env, {
+      triggerMode: "cron",
+      now: new Date("2028-10-25T16:00:00.000Z"),
+      feedsOverride: [travisFeed],
+      fetchFn: mockFetch,
+    });
+    expect(evRes.status).toBe("completed");
+    expect(evRes.feeds_attempted).toBe(1);
+    expect(fetchedUrls[0]).toBe(
+      "https://updates.electionlink.net/widgets/travistx/2028-11-07/Early%20Voting%20Dashboard.html",
+    );
+
+    // 2b. Election Day date (2028-11-07) -> polls Election Day Voting Dashboard for 2028-11-07!
+    const edRes = await runPollTick(env, {
+      triggerMode: "cron",
+      now: new Date("2028-11-07T16:00:00.000Z"),
+      feedsOverride: [travisFeed],
+      fetchFn: mockFetch,
+    });
+    expect(edRes.status).toBe("completed");
+    expect(edRes.feeds_attempted).toBe(1);
+    expect(fetchedUrls[1]).toBe(
+      "https://updates.electionlink.net/widgets/travistx/2028-11-07/Election%20Day%20Voting%20Dashboard.html",
+    );
+
+    // 3. Unknown marker color rejects arbitrary unvalidated popup strings (defaults to unknown).
+    const unknownHtml = `
+      <script>
+        var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML(
+          '<table><tr><td>City Hall Annex<br>100 Main St</td><td style="font-size: 24px">UNEXPECTED_GARBAGE_TEXT</td></tr></table>'
+        );
+        new mapboxgl.Marker(el0).setLngLat([-97.74, 30.27]).setPopup(popup0).addTo(map);
+      </script>
+    `;
+    const unkRecs = parseTenexDashboardHtml(unknownHtml, travisFeed, "2028-11-07T16:00:00.000Z");
+    expect(unkRecs).toHaveLength(1);
+    expect(unkRecs[0]!.wait_category).toBeNull();
+    expect(unkRecs[0]!.wait_minutes).toBeNull();
+    expect(unkRecs[0]!.site_status).toBe("unknown");
   });
 });

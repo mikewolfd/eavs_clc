@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import time
 
 import pandas as pd
 import pyarrow as pa
@@ -347,7 +348,7 @@ def _build_all_sample_calibration_frames() -> dict[str, pd.DataFrame]:
                         "state_waittime_sd": 10.9,
                         "state_waittime_n": 1400,
                         "county_republican_share_2016": 0.41,
-                        "county_pop": 944000.0,
+                        "county_pop_thousands": 944.0,
                         "early_voting_law": 0.0,
                         "strict_id_law": 0.0,
                         "pocemail": "drop@county.gov",
@@ -409,7 +410,7 @@ def _build_all_sample_calibration_frames() -> dict[str, pd.DataFrame]:
                         "bg_race_hispanic_share": 0.46,
                         "bg_race_white_share": 0.25,
                         "bg_poverty_share": 0.16,
-                        "bg_pop_sqmi": 203.4,
+                        "bg_pop_per_sqmi_thousands": 2.034,
                         "ID_11_16": "4453888_must_be_dropped",
                     }
                 ]
@@ -420,11 +421,13 @@ def _build_all_sample_calibration_frames() -> dict[str, pd.DataFrame]:
                 [
                     {
                         "state_abbr": "RI",
+                        "county_fips_2022": "44001",
+                        "municipality_name": "Barrington",
                         "election_year": 2018,
                         "district": 1,
                         "precinct": 1,
                         "machine": 1,
-                        "precinct_code_2018": "0101",
+                        "in_2018_precinct_dataset": True,
                         "total_scans": 842,
                         "successful_scans": 820,
                         "jam_scans": 9,
@@ -510,7 +513,8 @@ def _build_all_sample_calibration_frames() -> dict[str, pd.DataFrame]:
                         "election_year": 2024,
                         "site_name": "WAKE COUNTY BOARD OF ELECTIONS",
                         "ballot_rtn_dt": "2024-10-17",
-                        "delivery_type": "ONE-STOP",
+                        "voting_mode": "in_person_early_voting",
+                        "raw_ballot_req_type": "EARLY VOTING",
                         "total_checkins": 1420,
                         "sdr_checkins": 84,
                         "accepted_checkins": 1418,
@@ -671,5 +675,139 @@ def test_worker_feeds_json_registry_has_24_tenex_and_10_arcgis_no_pii() -> None:
         assert f["wait_measurement_type"] == "coded_interval_right_censored"
         assert f["poll_schedule"] == "disabled_off_cycle"
         assert f["layer_url"].startswith("https://updates.electionlink.net/widgets/")
+        assert "{election_date}/{dashboard_file}" in f["layer_url"]
+        assert len(f["default_election_date"]) == 10
         assert len(f["county_fips_2022"]) == 5 and f["county_fips_2022"].isdigit()
         assert len(f["state_abbr"]) == 2 and f["state_abbr"].isupper()
+
+
+def test_nc_polling_place_site_key_directional_and_truncation_continuity() -> None:
+    """NC site_key_norm stays identical across 2020/2022 directional/30-char schema shifts."""
+    # Directional prefix omitted in 2020/2022 vs present in 2024/2026
+    k22 = wca.canonicalize_nc_site_key(
+        "37001", "1714 DAVIS ST", "27215", "BURLINGTON", "HILLCREST ELEMENTARY SCHOOL"
+    )
+    k24 = wca.canonicalize_nc_site_key(
+        "37001", "1714 W DAVIS ST", "27215", "BURLINGTON", "HILLCREST ELEMENTARY SCHOOL"
+    )
+    assert k22 == k24
+
+    # 30-char name truncation + USPS suffix standardization + directional prefix
+    k22_trunc = wca.canonicalize_nc_site_key(
+        "37001", "1535 MEBANE STREET", "27215", "BURLINGTON", "KERNODLE SENIOR ACTIVITIES CEN"
+    )
+    k24_full = wca.canonicalize_nc_site_key(
+        "37001", "1535 S MEBANE ST", "27215", "BURLINGTON", "KERNODLE SENIOR ACTIVITIES CENTER"
+    )
+    assert k22_trunc == k24_full
+
+    # Blank-address fallback matches 30-char truncated name prefix
+    k22_blank = wca.canonicalize_nc_site_key(
+        "37001", "", "27217", "BURLINGTON", "R HOMER ANDREWS ELEMENTARY SCH"
+    )
+    k24_blank = wca.canonicalize_nc_site_key(
+        "37001", "", "27217", "BURLINGTON", "R HOMER ANDREWS ELEMENTARY SCHOOL"
+    )
+    assert k22_blank == k24_blank
+
+
+def test_nc_early_vote_voting_mode_harmonization_and_mail_exclusion() -> None:
+    """Harmonize ONE-STOP / EARLY VOTING and fail closed on mail or unreturned rows."""
+    assert wca.harmonize_nc_voting_mode("ONE-STOP") == "in_person_early_voting"
+    assert wca.harmonize_nc_voting_mode("EARLY VOTING") == "in_person_early_voting"
+    assert wca.harmonize_nc_voting_mode("MAIL") == "mail_absentee"
+
+    base_row = {
+        "county_fips_2022": "37183",
+        "state_abbr": "NC",
+        "county_name": "WAKE",
+        "election_dt": "2024-11-05",
+        "election_year": 2024,
+        "site_name": "WAKE COUNTY BOARD OF ELECTIONS",
+        "ballot_rtn_dt": "2024-10-17",
+        "voting_mode": "in_person_early_voting",
+        "raw_ballot_req_type": "EARLY VOTING",
+        "total_checkins": 100,
+        "sdr_checkins": 5,
+        "accepted_checkins": 100,
+    }
+    # Mail mode must fail closed
+    with pytest.raises(ValueError, match="in_person_early_voting"):
+        wca.normalize_nc_early_vote_site_daily(
+            pd.DataFrame([{**base_row, "voting_mode": "mail_absentee"}])
+        )
+    # Unreturned UNKNOWN return date must fail closed
+    with pytest.raises(ValueError, match="unreturned or non-ISO"):
+        wca.normalize_nc_early_vote_site_daily(
+            pd.DataFrame([{**base_row, "ballot_rtn_dt": "UNKNOWN"}])
+        )
+    # Placeholder mail site_name must fail closed
+    with pytest.raises(ValueError, match="MAIL_OR_UNSPECIFIED"):
+        wca.normalize_nc_early_vote_site_daily(
+            pd.DataFrame([{**base_row, "site_name": "MAIL_OR_UNSPECIFIED"}])
+        )
+
+
+def test_ri_district_to_county_map_and_validation() -> None:
+    """Verify official RI 01-39 municipality-to-county FIPS mapping and fail-closed validation."""
+    assert len(wca.RI_DISTRICT_TO_COUNTY) == 39
+    assert set(wca.RI_DISTRICT_TO_COUNTY.keys()) == set(range(1, 40))
+    assert wca.RI_DISTRICT_TO_COUNTY[1] == ("Barrington", "44001")
+    assert wca.RI_DISTRICT_TO_COUNTY[21] == ("Newport", "44005")
+    assert wca.RI_DISTRICT_TO_COUNTY[22] == ("New Shoreham", "44009")
+    assert wca.RI_DISTRICT_TO_COUNTY[28] == ("Providence", "44007")
+    assert wca.RI_DISTRICT_TO_COUNTY[36] == ("Westerly", "44009")
+    assert wca.RI_DISTRICT_TO_COUNTY[37] == ("West Greenwich", "44003")
+    assert wca.RI_DISTRICT_TO_COUNTY[38] == ("West Warwick", "44003")
+    assert wca.RI_DISTRICT_TO_COUNTY[39] == ("Woonsocket", "44007")
+    assert {fips for _, fips in wca.RI_DISTRICT_TO_COUNTY.values()} == wca.VALID_RI_COUNTY_FIPS
+
+
+def test_python_tenex_parser_linear_redos_500kb_and_unknown_color() -> None:
+    """500 KB of unclosed Popup/Marker/script payloads parses in linear < 20ms without ReDoS."""
+    unit = (
+        "var popup1 = new mapboxgl.Popup({offset:25}); "
+        "var marker1 = new google.maps.Marker({position: 1; "
+        "<script>alert(1); <td>unclosed cell "
+    )
+    hostile = unit * (520_000 // len(unit) + 1)
+    assert len(hostile) > 500_000
+
+    t0 = time.perf_counter()
+    rows = tx.parse_tenex_dashboard_html(
+        hostile,
+        tenex_slug="travistx",
+        jurisdiction_name="Travis County",
+        county_fips_2022="48453",
+        state_abbr="TX",
+        election_date="2028-11-07",
+        dashboard_kind="election_day",
+        snapshot_utc="2028-11-07T18:00:00Z",
+        wayback_timestamp="20281107180000",
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert rows == []
+    assert elapsed_ms < 20.0
+
+    # Unknown marker color with unvalidated popup text defaults cleanly to ("unknown", None)
+    unknown_html = (
+        "<script>var popup0 = new mapboxgl.Popup({ offset: 25 }).setHTML("
+        "'<table><tr><td>City Hall Annex<br>100 Main</td>"
+        '<td style="font-size: 24px">GARBAGE_STR</td></tr></table>\');'
+        "new mapboxgl.Marker(el0).setLngLat([-97.74, 30.27]).setPopup(popup0).addTo(map);"
+        "</script>"
+    )
+    unk_rows = tx.parse_tenex_dashboard_html(
+        unknown_html,
+        tenex_slug="travistx",
+        jurisdiction_name="Travis County",
+        county_fips_2022="48453",
+        state_abbr="TX",
+        election_date="2028-11-07",
+        dashboard_kind="election_day",
+        snapshot_utc="2028-11-07T18:00:00Z",
+        wayback_timestamp="20281107180000",
+    )
+    assert len(unk_rows) == 1
+    assert unk_rows[0]["wait_bucket"] == "unknown"
+    assert unk_rows[0]["wait_category"] is None

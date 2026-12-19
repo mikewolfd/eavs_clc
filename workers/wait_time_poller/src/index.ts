@@ -3,13 +3,18 @@ import {
   type ArcGisFeature,
   type FeedConfig,
   type FeedRegistry,
+  type TenexDashboardKind,
+  type TenexUrlContext,
   type WaitTimeRecord,
   assertSafeOutFields,
   buildTickR2Key,
   gzipUtf8,
+  inferTenexDashboardKind,
   isEmptyShellRecord,
   normalizeFeature,
   parseTenexDashboardHtml,
+  resolveElectionDateFromWindow,
+  resolveFeedUrl,
   serializeAllowlistedNdjson,
 } from "./normalize";
 
@@ -60,6 +65,9 @@ export interface PollTickOptions {
   concurrencyOverride?: number;
   maxResponseBytesOverride?: number;
   ignoreBackoff?: boolean;
+  includeDisabledOffCycle?: boolean;
+  tenexElectionDateOverride?: string;
+  tenexDashboardKindOverride?: TenexDashboardKind;
 }
 
 interface ActiveWindowRow {
@@ -249,6 +257,7 @@ export async function pollSingleFeed(
   timeoutMs: number,
   maxResponseBytes: number,
   fetchFn: typeof fetch,
+  tenexUrlContext?: TenexUrlContext,
 ): Promise<FeedPollOutcome> {
   const startedAt = Date.now();
   const deadlineMs = startedAt + timeoutMs;
@@ -262,7 +271,8 @@ export async function pollSingleFeed(
       if (remainingMs <= 0) {
         throw new DOMException("Feed-level timeout deadline exceeded", "TimeoutError");
       }
-      const response = await fetchFn(feed.layer_url, {
+      const targetUrl = resolveFeedUrl(feed, tenexUrlContext);
+      const response = await fetchFn(targetUrl, {
         method: "GET",
         headers: {
           "User-Agent": USER_AGENT,
@@ -493,9 +503,9 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   const polledUtc = now.toISOString();
   const fetchFn = options.fetchFn ?? fetch;
 
+  const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, polledUtc);
   let electionId: string | null = options.electionIdOverride ?? null;
   if (options.triggerMode === "cron") {
-    const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, polledUtc);
     if (!activeWindow) {
       console.log(
         JSON.stringify({
@@ -520,8 +530,18 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
     }
     electionId = activeWindow.election_id;
   } else {
-    electionId = electionId || env.DEFAULT_ELECTION_ID || "staging_canary";
+    electionId = electionId || activeWindow?.election_id || env.DEFAULT_ELECTION_ID || "staging_canary";
   }
+
+  const resolvedElectionDate =
+    options.tenexElectionDateOverride ??
+    resolveElectionDateFromWindow(activeWindow?.election_id ?? electionId, activeWindow?.window_end_utc ?? null);
+  const resolvedDashboardKind: TenexDashboardKind =
+    options.tenexDashboardKindOverride ?? inferTenexDashboardKind(polledUtc, resolvedElectionDate);
+  const tenexUrlContext: TenexUrlContext = {
+    electionDate: resolvedElectionDate,
+    dashboardKind: resolvedDashboardKind,
+  };
 
   const r2Key = buildTickR2Key(electionId, now);
   const existingObj = await env.WAIT_TIMES_BUCKET.head(r2Key);
@@ -556,10 +576,18 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
       ? candidateFeeds.slice(0, FEED_REGISTRY.max_free_tier_feeds)
       : candidateFeeds;
 
+  // Enforce poll_schedule === "disabled_off_cycle": skip off-cycle feeds unless an active D1
+  // election_calendar window is open or an explicit manual override is requested.
+  const isActiveElectionWindow = activeWindow !== null;
+  const scheduleEligibleFeeds =
+    isActiveElectionWindow || options.includeDisabledOffCycle === true
+      ? scopedFeeds
+      : scopedFeeds.filter((feed) => feed.poll_schedule !== "disabled_off_cycle");
+
   const priorHealth = await loadFeedHealthMap(env.WAIT_TIMES_DB);
   const activeFeeds = options.ignoreBackoff
-    ? scopedFeeds
-    : scopedFeeds.filter((feed) => {
+    ? scheduleEligibleFeeds
+    : scheduleEligibleFeeds.filter((feed) => {
         const health = priorHealth.get(feed.feed_id);
         if (!health?.backoff_until_utc) {
           return true;
@@ -585,7 +613,7 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   const outcomes = await runWithConcurrencyLimit(
     activeFeeds,
     Math.min(concurrency, MAX_CONCURRENCY_CAP),
-    (feed) => pollSingleFeed(feed, polledUtc, timeoutMs, maxResponseBytes, fetchFn),
+    (feed) => pollSingleFeed(feed, polledUtc, timeoutMs, maxResponseBytes, fetchFn, tenexUrlContext),
   );
 
   const allRecords: WaitTimeRecord[] = [];

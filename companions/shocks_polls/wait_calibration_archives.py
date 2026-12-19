@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from pathlib import Path
+import re
 from typing import Any
 
 from loguru import logger
@@ -71,6 +72,79 @@ NC_EV_DAILY_PARQUET_NAME: str = "nc_2020_2026_early_vote_site_daily.parquet"
 SOCRATA_POLLS_PARQUET_NAME: str = "socrata_county_polls_dropboxes_w7d.parquet"
 
 EVID_K_ANONYMITY_THRESHOLD: int = 11
+VALID_NC_VOTING_MODES: frozenset[str] = frozenset({"in_person_early_voting"})
+VALID_RI_COUNTY_FIPS: frozenset[str] = frozenset({"44001", "44003", "44005", "44007", "44009"})
+
+# Official Rhode Island Secretary of State / Board of Elections 01-39 municipality numbering
+# (alphabetical letter-by-letter ignoring spaces: 21=Newport, 22=New Shoreham, 36=Westerly,
+# 37=West Greenwich, 38=West Warwick, 39=Woonsocket).
+RI_DISTRICT_TO_COUNTY: dict[int, tuple[str, str]] = {
+    1: ("Barrington", "44001"),
+    2: ("Bristol", "44001"),
+    3: ("Burrillville", "44007"),
+    4: ("Central Falls", "44007"),
+    5: ("Charlestown", "44009"),
+    6: ("Coventry", "44003"),
+    7: ("Cranston", "44007"),
+    8: ("Cumberland", "44007"),
+    9: ("East Greenwich", "44003"),
+    10: ("East Providence", "44007"),
+    11: ("Exeter", "44009"),
+    12: ("Foster", "44007"),
+    13: ("Glocester", "44007"),
+    14: ("Hopkinton", "44009"),
+    15: ("Jamestown", "44005"),
+    16: ("Johnston", "44007"),
+    17: ("Lincoln", "44007"),
+    18: ("Little Compton", "44005"),
+    19: ("Middletown", "44005"),
+    20: ("Narragansett", "44009"),
+    21: ("Newport", "44005"),
+    22: ("New Shoreham", "44009"),
+    23: ("North Kingstown", "44009"),
+    24: ("North Providence", "44007"),
+    25: ("North Smithfield", "44007"),
+    26: ("Pawtucket", "44007"),
+    27: ("Portsmouth", "44005"),
+    28: ("Providence", "44007"),
+    29: ("Richmond", "44009"),
+    30: ("Scituate", "44007"),
+    31: ("Smithfield", "44007"),
+    32: ("South Kingstown", "44009"),
+    33: ("Tiverton", "44005"),
+    34: ("Warren", "44001"),
+    35: ("Warwick", "44003"),
+    36: ("Westerly", "44009"),
+    37: ("West Greenwich", "44003"),
+    38: ("West Warwick", "44003"),
+    39: ("Woonsocket", "44007"),
+}
+
+_DIRECTIONAL_TOKENS: frozenset[str] = frozenset(
+    {"N", "S", "E", "W", "NE", "NW", "SE", "SW", "NORTH", "SOUTH", "EAST", "WEST"}
+)
+_USPS_SUFFIX_MAP: dict[str, str] = {
+    "AVENUE": "AVE",
+    "BOULEVARD": "BLVD",
+    "BUILDING": "BLDG",
+    "CENTER": "CTR",
+    "CHURCH": "CH",
+    "CIRCLE": "CIR",
+    "COURT": "CT",
+    "DRIVE": "DR",
+    "HIGHWAY": "HWY",
+    "LANE": "LN",
+    "PARKWAY": "PKWY",
+    "PLACE": "PL",
+    "ROAD": "RD",
+    "SQUARE": "SQ",
+    "STREET": "ST",
+    "SUITE": "STE",
+    "TERRACE": "TER",
+    "TRAIL": "TRL",
+}
+_ALNUM_SEP_RE = re.compile(r"[^A-Z0-9]+")
+_ISO_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 FL_EVID_COUNTY_MAP: dict[str, tuple[str, str]] = {
     "ALA": ("Alachua County", "12001"),
@@ -106,7 +180,7 @@ CHEN_COUNTY_SCHEMA: pa.Schema = pa.schema(
         ("state_waittime_sd", pa.float64()),
         ("state_waittime_n", pa.int64()),
         ("county_republican_share_2016", pa.float64()),
-        ("county_pop", pa.float64()),
+        ("county_pop_thousands", pa.float64()),
         ("early_voting_law", pa.float64()),
         ("strict_id_law", pa.float64()),
     ]
@@ -160,18 +234,20 @@ CHEN_SITE_BG_SCHEMA: pa.Schema = pa.schema(
         ("bg_race_hispanic_share", pa.float64()),
         ("bg_race_white_share", pa.float64()),
         ("bg_poverty_share", pa.float64()),
-        ("bg_pop_sqmi", pa.float64()),
+        ("bg_pop_per_sqmi_thousands", pa.float64()),
     ]
 )
 
 RI_DS200_SCHEMA: pa.Schema = pa.schema(
     [
         ("state_abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("municipality_name", pa.string()),
         ("election_year", pa.int64()),
         ("district", pa.int64()),
         ("precinct", pa.int64()),
         ("machine", pa.int64()),
-        ("precinct_code_2018", pa.string()),
+        ("in_2018_precinct_dataset", pa.bool_()),
         ("total_scans", pa.int64()),
         ("successful_scans", pa.int64()),
         ("jam_scans", pa.int64()),
@@ -246,7 +322,8 @@ NC_EV_DAILY_SCHEMA: pa.Schema = pa.schema(
         ("election_year", pa.int64()),
         ("site_name", pa.string()),
         ("ballot_rtn_dt", pa.string()),
-        ("delivery_type", pa.string()),
+        ("voting_mode", pa.string()),
+        ("raw_ballot_req_type", pa.string()),
         ("total_checkins", pa.int64()),
         ("sdr_checkins", pa.int64()),
         ("accepted_checkins", pa.int64()),
@@ -310,6 +387,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "09001-09015); bridge to 2022 Planning Regions via eavs_geo_bridge, not owl:sameAs.",
             "Smartphone dwell times measure time inside/around polling-place buildings on 2016 "
             "Election Day and are distinct from SPAE survey wait bins.",
+            "county_pop_thousands preserves Chen et al. (2022) upstream scaling in thousands of "
+            "residents (e.g., Los Angeles County ~10,105.7 = 10.1M).",
         ),
         description=(
             "County-level 2016 Election Day smartphone polling-place wait times and EBayes "
@@ -360,6 +439,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "to PollingPlace_ID x county_fips_2020 x block_group_fips; smartphone IDs (ID_11_16) "
             "and raw ping timestamps are discarded before persistence.",
             "Uses 2016/2020 Census county FIPS (county_fips_2020) and 12-digit block-group GEOID.",
+            "bg_pop_per_sqmi_thousands preserves Chen et al. (2022) upstream density scaling in "
+            "thousands of residents per square mile.",
         ),
         description=(
             "PII-free site-by-block-group 2016 Election Day dwell-time quantiles (mean, median, "
@@ -376,9 +457,24 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="public_facility",
         pii_status="public_facility_no_voter_pii",
         primary_key=("district", "precinct", "machine"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Rhode Island county_fips_2022 mapped from official RI SoS 01-39 municipal "
+                    "district codes to single-PK dim_county_2022 (44001-44009)."
+                ),
+            ),
+        ),
         caveats=(
             "Aggregated from 416,657 real Rhode Island 2018 ES&S DS200 optical-scanner log events "
             "(Bernardo, Pearson-Merkowitz & Macht 2021, doi:10.15139/S3/SIAZLY).",
+            "in_2018_precinct_dataset mirrors PrecinctData.tab's 2018Precinct Yes/No flag "
+            "indicating whether ACS demographic and ballot-complexity records exist for the site.",
             "Ballot complexity attributes (ballot_pages, ballot_sheets, ballot_total_questions, "
             "ballot_total_words, bilingual_ballot_flag) are joined by (district, precinct) from "
             "PrecinctData.tab.",
@@ -429,6 +525,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Demographic counts enforce strict k>=11 complementary suppression: whenever "
             "total_checkins < 11 or any non-zero race/ethnicity subgroup lies in 1..10, all four "
             "demographic counts on that row are suppressed to <NA>.",
+            "Selection bias warning: ~99.88% of unsuppressed 5-minute buckets are mono-racial "
+            "(l=1 homogeneous cells) because complementary k>=11 suppression masks small minority "
+            "counts in mixed buckets; NEVER sum unsuppressed rows to estimate county shares.",
         ),
         description=(
             "PII-free 5-minute Florida EViD early-voting arrival and post-7pm queue clearance "
@@ -470,8 +569,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Harmonized from NC State Board of Elections UTF-16 TSV snapshots across four federal "
             "general elections (2020-11-03, 2022-11-08, 2024-11-05, 2026-11-03).",
-            "2020 and 2022 files split house_num and street_name; normalized into street_address "
-            "to align with 2024 and 2026 schemas for cross-cycle site continuity tracking.",
+            "2020 and 2022 files omit directional street prefixes (N/S/E/W) and truncate "
+            "polling_place_name at 30 chars, whereas 2024 and 2026 include full street_address "
+            "and 60-character names; site_key_norm standardizes USPS suffixes, strips directional "
+            "tokens, and keys on county_fips_2022 + canonical street address + ZIP (with 30-char "
+            "name fallback only when street_address is blank) to prevent synthetic closure cliffs.",
         ),
         description=(
             "North Carolina 2020-2026 longitudinal polling-place directory with cross-cycle "
@@ -492,7 +594,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "election_dt",
             "site_name",
             "ballot_rtn_dt",
-            "delivery_type",
+            "voting_mode",
         ),
         relationships=(
             RelationshipSpec(
@@ -510,12 +612,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Stream-aggregated one cycle zip at a time from NC SBE absentee_YYYYMMDD.zip files "
             "(2020-2026) and immediately shredded; zero voter names, NCIDs, registration numbers, "
             "or residential addresses are retained.",
-            "Captures daily site-level in-person early voting check-ins and mail/absentee return "
-            "volumes including Same-Day Registration (sdr_checkins) load counts.",
+            "Strictly restricted to returned physical in-person early-voting check-ins "
+            "(voting_mode='in_person_early_voting', harmonizing 2020/2022 'ONE-STOP' and "
+            "2024/2026 'EARLY VOTING' while excluding mail absentee rows and unreturned requests).",
+            "Captures daily physical early-voting site load and Same-Day Registration "
+            "(sdr_checkins) volume across 2020-2026.",
         ),
         description=(
-            "PII-free North Carolina 2020-2026 daily early-voting site load and Same-Day "
-            "Registration check-in aggregates by county, site, return date, and delivery type."
+            "PII-free North Carolina 2020-2026 daily physical early-voting site check-in load and "
+            "Same-Day Registration counts harmonized across ONE-STOP and EARLY VOTING cycles."
         ),
         physical_name=NC_EV_DAILY_PARQUET_NAME,
         tags=("polling_places", "nc_sbe", "early_voting", "site_load", "dream_5"),
@@ -560,6 +665,52 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         tags=("polling_places", "dropboxes", "socrata", "dream_5"),
     ),
 }
+
+
+def canonicalize_nc_site_key(
+    county_fips_2022: str,
+    street_address: str | None,
+    zip_code: str | None,
+    city: str | None = None,
+    polling_place_name: str | None = None,
+) -> str:
+    """Build cross-cycle NC physical polling-site key invariant to 2020-2026 schema shifts.
+
+    NC SBE 2020/2022 exports omitted street directional prefixes (N/S/E/W/NE/NW/SE/SW) and
+    truncated polling_place_name at 30 chars, whereas 2024/2026 include full street_address and
+    60-char names. Standardizes USPS street suffixes, strips directional tokens after house number,
+    and keys on ``county_fips_2022:canon_addr:zip`` (falling back to city or 30-char name prefix
+    only when street_address is blank).
+    """
+    raw_addr = _ALNUM_SEP_RE.sub(" ", str(street_address or "").upper()).split()
+    canon_tokens: list[str] = []
+    for idx, tok in enumerate(raw_addr):
+        if idx > 0 and tok in _DIRECTIONAL_TOKENS:
+            continue
+        canon_tokens.append(_USPS_SUFFIX_MAP.get(tok, tok))
+    canon_addr = " ".join(canon_tokens)
+    z5 = re.sub(r"\D", "", str(zip_code or ""))[:5]
+    city_norm = _ALNUM_SEP_RE.sub(" ", str(city or "").upper()).strip()
+    if canon_addr:
+        tail = z5 or city_norm
+        return (
+            f"{county_fips_2022}:{canon_addr}:{tail}"
+            if tail
+            else f"{county_fips_2022}:{canon_addr}"
+        )
+    name30 = re.sub(r"\s+", " ", str(polling_place_name or "").upper().strip())[:30].strip()
+    name_norm = _ALNUM_SEP_RE.sub(" ", name30).strip()
+    return f"{county_fips_2022}:NAME30:{name_norm}:{z5 or city_norm}"
+
+
+def harmonize_nc_voting_mode(raw_ballot_req_type: str | None) -> str:
+    """Map NC SBE ballot_req_type values across 2020-2026 statutory renames to canonical mode."""
+    cleaned = re.sub(r"\s+", " ", str(raw_ballot_req_type or "").upper().strip())
+    if cleaned in {"ONE-STOP", "ONESTOP", "EARLY VOTING", "IN-PERSON EARLY VOTING"}:
+        return "in_person_early_voting"
+    if cleaned in {"MAIL", "MAIL-IN", "ABSENTEE BY MAIL"}:
+        return "mail_absentee"
+    return "other"
 
 
 def apply_k11_demographic_suppression(
@@ -682,11 +833,15 @@ def normalize_ri_ds200_calibration(df: pd.DataFrame) -> pd.DataFrame:
         return apply_arrow_schema(pd.DataFrame(), RI_DS200_SCHEMA)
     out = project_allowlist_columns(df, RI_DS200_ALLOWLIST, strict=True)
     out["state_abbr"] = normalize_state_abbr(out["state_abbr"])
-    out["precinct_code_2018"] = clean_opt_str(out["precinct_code_2018"])
+    out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
+    out["municipality_name"] = clean_opt_str(out["municipality_name"])
     out["top_error_scan_type"] = clean_opt_str(out["top_error_scan_type"])
-    for col in ("district", "precinct", "machine", "total_scans"):
+    for col in ("county_fips_2022", "district", "precinct", "machine", "total_scans"):
         if out[col].isna().any():
             raise ValueError(f"ri_2018_ds200_scanner_calibration contains null required {col!r}.")
+    bad_fips = sorted(set(out["county_fips_2022"].dropna().tolist()) - VALID_RI_COUNTY_FIPS)
+    if bad_fips:
+        raise ValueError(f"Invalid Rhode Island county_fips_2022 value(s): {bad_fips!r}")
     out = out.drop_duplicates(subset=["district", "precinct", "machine"], keep="first")
     out = out.sort_values(["district", "precinct", "machine"], kind="mergesort").reset_index(
         drop=True
@@ -815,30 +970,57 @@ def normalize_nc_polling_places(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def normalize_nc_early_vote_site_daily(df: pd.DataFrame) -> pd.DataFrame:
-    """Project, validate, and type-normalize NC 2020-2026 daily early-voting site load."""
+    """Project, validate, and type-normalize NC 2020-2026 physical early-voting site load."""
     if df.empty:
         return apply_arrow_schema(pd.DataFrame(), NC_EV_DAILY_SCHEMA)
     out = project_allowlist_columns(df, NC_EV_DAILY_ALLOWLIST, strict=True)
     out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
     out["state_abbr"] = normalize_state_abbr(out["state_abbr"])
-    for col in ("county_name", "election_dt", "site_name", "ballot_rtn_dt", "delivery_type"):
+    for col in (
+        "county_name",
+        "election_dt",
+        "site_name",
+        "ballot_rtn_dt",
+        "voting_mode",
+        "raw_ballot_req_type",
+    ):
         out[col] = clean_opt_str(out[col])
     for col in (
         "county_fips_2022",
         "election_dt",
         "site_name",
         "ballot_rtn_dt",
-        "delivery_type",
+        "voting_mode",
         "total_checkins",
     ):
         if out[col].isna().any():
             raise ValueError(f"nc_2020_2026_early_vote_site_daily contains null required {col!r}.")
+    bad_modes = sorted(set(out["voting_mode"].dropna().tolist()) - VALID_NC_VOTING_MODES)
+    if bad_modes:
+        raise ValueError(
+            f"nc_2020_2026_early_vote_site_daily accepts only physical early voting "
+            f"{sorted(VALID_NC_VOTING_MODES)!r}, got {bad_modes!r}."
+        )
+    bad_dates = [
+        str(v)
+        for v in out["ballot_rtn_dt"].dropna().unique().tolist()
+        if not _ISO_DAY_RE.match(str(v))
+    ]
+    if bad_dates:
+        raise ValueError(
+            f"nc_2020_2026_early_vote_site_daily contains unreturned or non-ISO ballot_rtn_dt: "
+            f"{bad_dates[:5]!r}"
+        )
+    if (out["site_name"] == "MAIL_OR_UNSPECIFIED").any():
+        raise ValueError(
+            "nc_2020_2026_early_vote_site_daily cannot contain MAIL_OR_UNSPECIFIED rows."
+        )
     out = out.drop_duplicates(
-        subset=["county_fips_2022", "election_dt", "site_name", "ballot_rtn_dt", "delivery_type"],
+        subset=["county_fips_2022", "election_dt", "site_name", "ballot_rtn_dt", "voting_mode"],
         keep="first",
     )
     out = out.sort_values(
-        ["election_dt", "county_fips_2022", "ballot_rtn_dt", "site_name", "delivery_type"],
+        ["election_dt", "county_fips_2022", "ballot_rtn_dt", "site_name", "voting_mode"],
         kind="mergesort",
     ).reset_index(drop=True)
     typed = apply_arrow_schema(out, NC_EV_DAILY_SCHEMA)
@@ -1128,13 +1310,18 @@ __all__: Sequence[str] = (
     "NC_POLLS_ALLOWLIST",
     "NC_POLLS_PARQUET_NAME",
     "NC_POLLS_SCHEMA",
+    "RI_DISTRICT_TO_COUNTY",
     "RI_DS200_ALLOWLIST",
     "RI_DS200_PARQUET_NAME",
     "RI_DS200_SCHEMA",
     "SOCRATA_POLLS_ALLOWLIST",
     "SOCRATA_POLLS_PARQUET_NAME",
     "SOCRATA_POLLS_SCHEMA",
+    "VALID_NC_VOTING_MODES",
+    "VALID_RI_COUNTY_FIPS",
     "apply_k11_demographic_suppression",
+    "canonicalize_nc_site_key",
+    "harmonize_nc_voting_mode",
     "load_chen_county_wait_times",
     "load_chen_polling_buildings",
     "load_chen_site_bg_wait_summary",

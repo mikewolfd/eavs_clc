@@ -19,6 +19,7 @@ import {
   buildTickR2Key,
   isForbiddenPiiField,
   normalizeFeature,
+  parseTenexDashboardHtml,
 } from "../src/normalize";
 
 const REGISTRY: FeedRegistry = rawRegistry as FeedRegistry;
@@ -85,7 +86,7 @@ function makeSyntheticFeeds(count: number): FeedConfig[] {
   return feeds;
 }
 
-describe("Cloudflare Worker chaos hardening suite (C1-C11)", () => {
+describe("Cloudflare Worker chaos hardening suite (C1-C12)", () => {
   beforeEach(async () => {
     await applySchema(env.WAIT_TIMES_DB);
     await env.WAIT_TIMES_DB.prepare("DELETE FROM election_calendar").run();
@@ -1218,6 +1219,7 @@ describe("Cloudflare Worker chaos hardening suite (C1-C11)", () => {
       electionIdOverride: "chaos_c10_tenex_oom",
       now,
       feedsOverride: [bigTenex, trickleTenex, healthyTenex],
+      includeDisabledOffCycle: true,
       fetchFn: mockFetch,
       timeoutMsOverride: 300,
     });
@@ -1291,6 +1293,7 @@ describe("Cloudflare Worker chaos hardening suite (C1-C11)", () => {
       electionIdOverride: "chaos_c11_tenex_pii",
       now,
       feedsOverride: [baseTenex],
+      includeDisabledOffCycle: true,
       fetchFn: async () =>
         new Response(hostileHtml, { status: 200, headers: { "Content-Type": "text/html" } }),
     });
@@ -1325,5 +1328,27 @@ describe("Cloudflare Worker chaos hardening suite (C1-C11)", () => {
     ]) {
       expect(ndjson).not.toContain(secret);
     }
+  });
+
+  it("C12: parses 500 KB adversarial unclosed Popup/Marker/script ReDoS payloads in linear < 20ms", () => {
+    const travisFeed = REGISTRY.feeds.find((f) => f.feed_id === "tenex_travistx")!;
+    const polledUtc = "2028-11-07T18:00:00.000Z";
+
+    // Build >500 KB of repeated unclosed Mapbox Popup, Google Maps Marker, and <script> payloads
+    // that trigger catastrophic O(N^2) backtracking under unbounded [\s\S]*? regexes.
+    const unit =
+      "var popup1 = new mapboxgl.Popup({offset:25}); " +
+      "var marker1 = new google.maps.Marker({position: 1; " +
+      "<script>alert(1); <td>unclosed cell ";
+    const repeats = Math.ceil(520_000 / unit.length);
+    const hostilePayload = unit.repeat(repeats);
+    expect(hostilePayload.length).toBeGreaterThan(500_000);
+
+    const t0 = performance.now();
+    const recs = parseTenexDashboardHtml(hostilePayload, travisFeed, polledUtc);
+    const elapsedMs = performance.now() - t0;
+
+    expect(recs).toEqual([]);
+    expect(elapsedMs).toBeLessThan(20);
   });
 });

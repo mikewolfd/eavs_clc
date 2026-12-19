@@ -179,7 +179,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Parsed from public Tenex ElectionLink CheckinsPerHourTable.csv widgets with "
             "CheckinsPerHourGraph.html fallback; unofficial real-time e-pollbook check-in totals.",
             "hour_start_local uses 24-hour local jurisdiction wall-clock time (0-23); "
-            "voting_phase separates early_voting (voting_date < election_date) from election_day.",
+            "voting_phase separates early_voting (voting_date < election_date) from election_day. "
+            "Analysts computing turnout arrival curves should filter "
+            "voting_phase IN ('early_voting', 'election_day') to exclude post-election rows.",
             "County election coverage reflects published live widget folders across 2024-2026 "
             "(with 2025-11-04 fallback for Erie County NY where the 2024 CSV header held 0 rows).",
         ),
@@ -234,51 +236,38 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 
 _DATE_MDY_RE = re.compile(r"^\s*(\d{1,2})/(\d{1,2})/(\d{4})\s*$")
 _HOUR_START_RE = re.compile(r"^\s*(\d{1,2})(?::(\d{2}))?\s*(AM|PM)\b", re.IGNORECASE)
-_GRAPH_BLOCK_RE = re.compile(
-    r"rows\s*=\s*\[\]\s*;(.*?)data\.push\(\s*\{\s*date\s*:\s*['\"](\d{1,2}/\d{1,2}/\d{4})['\"]",
-    re.DOTALL | re.IGNORECASE,
-)
+_GRAPH_DATE_RE = re.compile(r"date\s*:\s*['\"](\d{1,2}/\d{1,2}/\d{4})['\"]", re.IGNORECASE)
 _GRAPH_ROW_RE = re.compile(r"rows\.push\(\s*\[\s*['\"]([^'\"]+)['\"]\s*,\s*(\d+)\s*\]\s*\)")
 
-_SCRIPT_STYLE_RE = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", re.I | re.S)
-_HTML_TAG_RE = re.compile(r"<[^>]+>")
 _EMAIL_RE = re.compile(r"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}", re.I)
 _PHONE_RE = re.compile(r"(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}\b")
 _WS_RE = re.compile(r"\s+")
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _NO_DATA_RE = re.compile(r"^(?:na|n/a|none|no\s*data(?:\s*available(?:\s*today)?)?|-+)$", re.I)
-
-_LEGEND_RE = re.compile(
-    r"Marker(Green|Yellow|Red|Blue)\.png['\"][^>]*>\s*(?:</td>\s*)?<td[^>]*>([^<]+)<",
+_VALID_WAIT_TEXT_RE = re.compile(
+    r"^(?:[<>]=?\s*\d{1,3}|\d{1,3}\s*(?:-|to)\s*\d{1,3}|\d{1,3}\+?)"
+    r"(?:\s*(?:min|mins|minute|minutes))?$",
     re.I,
 )
-_MAPBOX_POPUP_RE = re.compile(
-    r"var\s+popup(\d+)\s*=\s*new\s+mapboxgl\.Popup\([\s\S]*?\)\.setHTML\(\s*"
-    r"(?:'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\")\s*\)",
+
+_LEGEND_RE = re.compile(
+    r"Marker(Green|Yellow|Red|Blue)\.png['\"][^>]{0,200}>\s*(?:</td>\s*)?<td[^>]{0,200}>([^<]{1,120})<",
     re.I,
 )
 _MAPBOX_CLASS_RE = re.compile(
     r"el(\d+)\.(?:classList\.add\(\s*|className\s*=\s*)['\"](green|yellow|red|blue)-marker['\"]",
     re.I,
 )
-_MAPBOX_MARKER_RE = re.compile(
-    r"new\s+mapboxgl\.Marker\(\s*el(\d+)\s*\)[\s\S]{0,240}?\.setLngLat\(\s*\[\s*"
-    r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*\)",
-    re.I,
-)
-_GMAPS_MARKER_RE = re.compile(
-    r"var\s+marker(\d+)\s*=\s*new\s+google\.maps\.Marker\(\s*\{([\s\S]*?)\}\s*\)\s*;"
-    r"([\s\S]{0,1600}?)(?=var\s+marker\d+\s*=|address\s*=|$)",
+_POPUP_VAR_TAIL_RE = re.compile(r"\bvar\s+popup(\d+)\s*=\s*$", re.I)
+_MARKER_EL_HEAD_RE = re.compile(r"^\s*el(\d+)\s*\)", re.I)
+_SET_LNGLAT_RE = re.compile(
+    r"\.setLngLat\(\s*\[\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]\s*\)",
     re.I,
 )
 _GMAPS_LATLNG_RE = re.compile(r"LatLng\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)", re.I)
 _GMAPS_ICON_RE = re.compile(r"Marker(Green|Yellow|Red|Blue)\.png", re.I)
-_GMAPS_TITLE_RE = re.compile(r"Title\s*:\s*(?:'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\")", re.I)
-_GMAPS_INFO_RE = re.compile(
-    r"infowindow\.setContent\(\s*(?:'((?:\\.|[^'\\])*)'|\"((?:\\.|[^\"\\])*)\")\s*\)",
-    re.I,
-)
-_TD_RE = re.compile(r"<td\b([^>]*)>([\s\S]*?)</td>", re.I)
+_GMAPS_TITLE_KEY_RE = re.compile(r"Title\s*:\s*", re.I)
+_MAX_JS_LITERAL_SCAN = 8192
 
 
 def _unescape_js_str(raw: str) -> str:
@@ -293,15 +282,92 @@ def _unescape_js_str(raw: str) -> str:
     )
 
 
+def _strip_html_block_linear(text: str, tag_name: str) -> str:
+    """Linear O(N) removal of <tag>...</tag> blocks without backtracking."""
+    low = text.lower()
+    open_needle = f"<{tag_name}"
+    close_needle = f"</{tag_name}"
+    cursor = 0
+    parts: list[str] = []
+    n = len(text)
+    while cursor < n:
+        start = low.find(open_needle, cursor)
+        if start == -1:
+            parts.append(text[cursor:])
+            break
+        after_idx = start + len(open_needle)
+        if after_idx < n and (low[after_idx].isalnum() or low[after_idx] in "_-"):
+            parts.append(text[cursor:after_idx])
+            cursor = after_idx
+            continue
+        parts.append(text[cursor:start])
+        close_start = low.find(close_needle, after_idx)
+        if close_start == -1:
+            break
+        close_end = low.find(">", close_start + len(close_needle))
+        if close_end == -1:
+            break
+        parts.append(" ")
+        cursor = close_end + 1
+    return "".join(parts)
+
+
+def _strip_html_tags_linear(text: str) -> str:
+    """Linear O(N) HTML tag stripper without backtracking."""
+    cursor = 0
+    parts: list[str] = []
+    n = len(text)
+    while cursor < n:
+        lt = text.find("<", cursor)
+        if lt == -1:
+            parts.append(text[cursor:])
+            break
+        parts.append(text[cursor:lt])
+        gt = text.find(">", lt + 1)
+        if gt == -1:
+            break
+        parts.append(" ")
+        cursor = gt + 1
+    return "".join(parts)
+
+
 def _sanitize_html_text(raw: str, max_len: int = 200) -> str | None:
-    cleaned = _SCRIPT_STYLE_RE.sub(" ", raw)
-    cleaned = html_lib.unescape(_HTML_TAG_RE.sub(" ", cleaned))
+    cleaned = _strip_html_block_linear(raw, "script")
+    cleaned = _strip_html_block_linear(cleaned, "style")
+    cleaned = html_lib.unescape(_strip_html_tags_linear(cleaned))
     cleaned = _EMAIL_RE.sub(" ", cleaned)
     cleaned = _PHONE_RE.sub(" ", cleaned)
     cleaned = _WS_RE.sub(" ", cleaned).strip()
     if not cleaned:
         return None
     return cleaned[:max_len]
+
+
+def _read_js_string_literal(
+    source: str,
+    start_idx: int,
+    max_len: int = _MAX_JS_LITERAL_SCAN,
+) -> tuple[str, int] | None:
+    """Linear O(L) reader for a single- or double-quoted JS string literal."""
+    pos = start_idx
+    n = len(source)
+    while pos < n and source[pos].isspace():
+        pos += 1
+    if pos >= n or source[pos] not in ("'", '"'):
+        return None
+    quote = source[pos]
+    pos += 1
+    content_start = pos
+    limit = min(n, content_start + max_len)
+    while pos < limit:
+        ch = source[pos]
+        if ch == "\\":
+            pos += 2
+            continue
+        if ch == quote:
+            return _unescape_js_str(source[content_start:pos]), pos + 1
+        pos += 1
+    return None
 
 
 def _parse_hour_start_24(label: str) -> int | None:
@@ -400,11 +466,28 @@ def parse_tenex_hourly_graph_html(
     state_abbr: str,
     election_date: str,
 ) -> list[dict[str, Any]]:
-    """Parse Tenex ``CheckinsPerHourGraph.html`` Google Charts JS blocks as fallback."""
+    """Parse Tenex ``CheckinsPerHourGraph.html`` Google Charts JS blocks in linear O(N) time."""
     rows: list[dict[str, Any]] = []
-    for block_match in _GRAPH_BLOCK_RE.finditer(html_text):
-        body = block_match.group(1)
-        date_iso = _parse_mdy_iso(block_match.group(2))
+    low = html_text.lower()
+    cursor = 0
+    n = len(html_text)
+    while cursor < n:
+        start = low.find("rows = []", cursor)
+        if start == -1:
+            start = low.find("rows=[]", cursor)
+        if start == -1:
+            break
+        push_pos = low.find("data.push(", start + 7, min(n, start + 40_000))
+        if push_pos == -1:
+            cursor = start + 7
+            continue
+        body = html_text[start:push_pos]
+        date_window = html_text[push_pos : min(n, push_pos + 240)]
+        dm = _GRAPH_DATE_RE.search(date_window)
+        cursor = push_pos + 10
+        if not dm:
+            continue
+        date_iso = _parse_mdy_iso(dm.group(1))
         if date_iso is None:
             continue
         for row_match in _GRAPH_ROW_RE.finditer(body):
@@ -431,17 +514,46 @@ def parse_tenex_hourly_graph_html(
 
 
 def _extract_popup_site_and_wait(popup_html: str) -> tuple[str | None, str | None]:
+    """Linear O(N) popup table cell extractor without unbounded backtracking."""
+    low = popup_html.lower()
+    cursor = 0
+    idx = 0
+    n = len(popup_html)
     first_cell: str | None = None
     second_cell: str | None = None
     wait_cell: str | None = None
-    for idx, match in enumerate(_TD_RE.finditer(popup_html)):
-        attrs, inner = match.group(1), match.group(2)
+
+    while cursor < n and idx < 16:
+        td_open = low.find("<td", cursor)
+        if td_open == -1:
+            break
+        after = td_open + 3
+        if after < n and low[after] != ">" and not low[after].isspace():
+            cursor = after
+            continue
+        open_end = low.find(">", after)
+        if open_end == -1:
+            break
+        td_close = low.find("</td>", open_end + 1)
+        next_td = low.find("<td", open_end + 1)
+        if td_close != -1 and (next_td == -1 or td_close < next_td):
+            cell_end = td_close
+            cursor = td_close + 5
+        elif next_td != -1:
+            cell_end = next_td
+            cursor = next_td
+        else:
+            cell_end = n
+            cursor = n
+        attrs = low[after:open_end]
+        inner = popup_html[open_end + 1 : cell_end]
         if idx == 0:
             first_cell = inner
         elif idx == 1:
             second_cell = inner
         if re.search(r"font-size\s*:\s*24px", attrs, re.I):
             wait_cell = inner
+        idx += 1
 
     site_name: str | None = None
     if first_cell is not None:
@@ -463,18 +575,26 @@ def _format_wait_bucket(
     )
     if is_no_data:
         return "blue no_data", legend.get("blue", "No data available today")
+    valid_raw = (
+        popup_wait_raw
+        if popup_wait_raw is not None and _VALID_WAIT_TEXT_RE.match(popup_wait_raw)
+        else None
+    )
+    if norm_color == "unknown":
+        if not valid_raw:
+            return "unknown", None
+        compact = re.sub(r"\s*minutes?\b", "m", valid_raw, flags=re.I).strip()
+        suffix = compact if compact.endswith("m") else f"{compact}m"
+        category = valid_raw if re.search(r"min", valid_raw, re.I) else f"{valid_raw} minutes"
+        return f"unknown {suffix}", category
     legend_label = legend.get(norm_color)
     if legend_label:
         compact = re.sub(r"\s*minutes?\b", "m", legend_label, flags=re.I).strip()
         return f"{norm_color} {compact}", legend_label
-    if popup_wait_raw:
-        compact = re.sub(r"\s*minutes?\b", "m", popup_wait_raw, flags=re.I).strip()
+    if valid_raw:
+        compact = re.sub(r"\s*minutes?\b", "m", valid_raw, flags=re.I).strip()
         suffix = compact if compact.endswith("m") else f"{compact}m"
-        category = (
-            popup_wait_raw
-            if re.search(r"min", popup_wait_raw, re.I)
-            else f"{popup_wait_raw} minutes"
-        )
+        category = valid_raw if re.search(r"min", valid_raw, re.I) else f"{valid_raw} minutes"
         return f"{norm_color} {suffix}", category
     defaults = {
         "green": ("green 0-20m", "0-20 minutes"),
@@ -482,6 +602,120 @@ def _format_wait_bucket(
         "red": ("red >51m", ">51 minutes"),
     }
     return defaults.get(norm_color, ("unknown", None))
+
+
+def _extract_mapbox_popups_linear(html_text: str) -> dict[str, str]:
+    popups: dict[str, str] = {}
+    low = html_text.lower()
+    needle = "new mapboxgl.popup("
+    cursor = 0
+    n = len(html_text)
+    while cursor < n:
+        pos = low.find(needle, cursor)
+        if pos == -1:
+            break
+        cursor = pos + len(needle)
+        prefix = html_text[max(0, pos - 64) : pos]
+        vm = _POPUP_VAR_TAIL_RE.search(prefix)
+        if not vm:
+            continue
+        win_end = min(n, cursor + 240)
+        set_rel = low.find(".sethtml(", cursor, win_end)
+        if set_rel == -1:
+            continue
+        lit = _read_js_string_literal(html_text, set_rel + len(".sethtml("))
+        if lit is not None:
+            popups[vm.group(1)] = lit[0]
+            cursor = lit[1]
+    return popups
+
+
+def _extract_mapbox_markers_linear(html_text: str) -> list[tuple[str, float, float]]:
+    markers: list[tuple[str, float, float]] = []
+    low = html_text.lower()
+    needle = "new mapboxgl.marker("
+    cursor = 0
+    n = len(html_text)
+    while cursor < n:
+        pos = low.find(needle, cursor)
+        if pos == -1:
+            break
+        cursor = pos + len(needle)
+        chunk = html_text[cursor : min(n, cursor + 260)]
+        em = _MARKER_EL_HEAD_RE.match(chunk)
+        if not em:
+            continue
+        lm = _SET_LNGLAT_RE.search(chunk)
+        if not lm:
+            continue
+        markers.append((em.group(1), float(lm.group(1)), float(lm.group(2))))
+    return markers
+
+
+def _find_matching_brace_fast(text: str, open_idx: int, limit: int) -> int:
+    """Find matching '}' in C-speed jumps without per-character Python iteration."""
+    depth = 1
+    pos = open_idx + 1
+    while pos < limit:
+        next_close = text.find("}", pos, limit)
+        if next_close == -1:
+            return -1
+        next_open = text.find("{", pos, next_close)
+        if next_open != -1:
+            depth += 1
+            pos = next_open + 1
+        else:
+            depth -= 1
+            if depth == 0:
+                return next_close
+            pos = next_close + 1
+    return -1
+
+
+def _extract_gmaps_markers_linear(
+    html_text: str,
+) -> list[tuple[float, float, str, str | None, str]]:
+    markers: list[tuple[float, float, str, str | None, str]] = []
+    low = html_text.lower()
+    needle = "new google.maps.marker("
+    cursor = 0
+    n = len(html_text)
+    while cursor < n:
+        pos = low.find(needle, cursor)
+        if pos == -1:
+            break
+        cursor = pos + len(needle)
+        next_pos = low.find(needle, cursor)
+        brace_open = html_text.find("{", cursor, min(n, cursor + 64))
+        if brace_open == -1:
+            continue
+        limit = min(n, brace_open + 1600, next_pos if next_pos != -1 else n)
+        brace_close = _find_matching_brace_fast(html_text, brace_open, limit)
+        if brace_close == -1:
+            continue
+        body = html_text[brace_open + 1 : brace_close]
+        latlng = _GMAPS_LATLNG_RE.search(body)
+        icon = _GMAPS_ICON_RE.search(body)
+        title_text: str | None = None
+        tk = _GMAPS_TITLE_KEY_RE.search(body)
+        if tk:
+            lit = _read_js_string_literal(body, tk.end(), max_len=512)
+            if lit is not None:
+                title_text = _sanitize_html_text(lit[0], max_len=200)
+
+        tail_end = min(n, brace_close + 1 + 1600, next_pos if next_pos != -1 else n)
+        info_pos = low.find("infowindow.setcontent(", brace_close + 1, tail_end)
+        popup_html = ""
+        if info_pos != -1:
+            lit = _read_js_string_literal(html_text, info_pos + len("infowindow.setcontent("))
+            if lit is not None:
+                popup_html = lit[0]
+        lat = float(latlng.group(1)) if latlng else np.nan
+        lon = float(latlng.group(2)) if latlng else np.nan
+        color = icon.group(1).lower() if icon else "unknown"
+        markers.append((lat, lon, color, title_text, popup_html))
+        cursor = brace_close + 1
+    return markers
 
 
 def parse_tenex_dashboard_html(
@@ -496,7 +730,7 @@ def parse_tenex_dashboard_html(
     snapshot_utc: str,
     wayback_timestamp: str,
 ) -> list[dict[str, Any]]:
-    """Parse Tenex Mapbox GL or legacy Google Maps dashboard HTML into geocoded wait rows."""
+    """Parse Tenex Mapbox GL or legacy Google Maps HTML in guaranteed linear O(N) time."""
     if not html_text or not html_text.strip():
         return []
 
@@ -518,19 +752,13 @@ def parse_tenex_dashboard_html(
 
     rows: list[dict[str, Any]] = []
 
-    # 1. Modern Tenex Mapbox GL markers
-    popups: dict[str, str] = {}
-    for pm in _MAPBOX_POPUP_RE.finditer(html_text):
-        popups[pm.group(1)] = _unescape_js_str(pm.group(2) or pm.group(3) or "")
-
+    # 1. Modern Tenex Mapbox GL markers (linear scan)
+    popups = _extract_mapbox_popups_linear(html_text)
     colors: dict[str, str] = {}
     for cm in _MAPBOX_CLASS_RE.finditer(html_text):
         colors[cm.group(1)] = cm.group(2).lower()
 
-    for idx, mm in enumerate(_MAPBOX_MARKER_RE.finditer(html_text)):
-        marker_num = mm.group(1)
-        lon = float(mm.group(2))
-        lat = float(mm.group(3))
+    for idx, (marker_num, lon, lat) in enumerate(_extract_mapbox_markers_linear(html_text)):
         if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
             lat, lon = np.nan, np.nan
         site_name, popup_wait_raw = _extract_popup_site_and_wait(popups.get(marker_num, ""))
@@ -562,16 +790,10 @@ def parse_tenex_dashboard_html(
     if rows:
         return rows
 
-    # 2. Legacy 2022 Google Maps Tenex markers
-    for idx, gm in enumerate(_GMAPS_MARKER_RE.finditer(html_text)):
-        body, tail = gm.group(2), gm.group(3)
-        latlng = _GMAPS_LATLNG_RE.search(body)
-        icon = _GMAPS_ICON_RE.search(body)
-        title = _GMAPS_TITLE_RE.search(body)
-        info = _GMAPS_INFO_RE.search(tail)
-
-        lat = float(latlng.group(1)) if latlng else np.nan
-        lon = float(latlng.group(2)) if latlng else np.nan
+    # 2. Legacy 2022 Google Maps Tenex markers (linear scan)
+    for idx, (lat, lon, color, title_text, popup_html) in enumerate(
+        _extract_gmaps_markers_linear(html_text)
+    ):
         if not (
             np.isfinite(lat)
             and np.isfinite(lon)
@@ -579,15 +801,8 @@ def parse_tenex_dashboard_html(
             and -180.0 <= lon <= 180.0
         ):
             lat, lon = np.nan, np.nan
-        popup_html = _unescape_js_str(info.group(1) or info.group(2) or "") if info else ""
         popup_site, popup_wait_raw = _extract_popup_site_and_wait(popup_html)
-        title_text = (
-            _sanitize_html_text(_unescape_js_str(title.group(1) or title.group(2) or ""), 200)
-            if title
-            else None
-        )
         site_name = title_text or popup_site
-        color = icon.group(1).lower() if icon else "unknown"
         wait_bucket, wait_category = _format_wait_bucket(color, legend, popup_wait_raw)
         rows.append(
             {

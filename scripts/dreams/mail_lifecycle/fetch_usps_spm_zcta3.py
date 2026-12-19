@@ -138,19 +138,20 @@ USPS_SPM_ZCTA3_SPEC = DatasetSpec(
     relationships=(
         RelationshipSpec(
             from_columns=("primary_county_fips_2022",),
-            to_dataset="eavs_geo_bridge",
+            to_dataset="dim_county_2022",
             to_columns=("county_fips_2022",),
-            relationship_type="project_rule",
-            description="HUD 2026 Q3 residential-ratio primary county mapping for each ZCTA3.",
+            relationship_type="foreignKey",
+            description="Foreign key to dim_county_2022 via HUD 2026 Q3 primary county mapping.",
         ),
     ),
     caveats=(
         "USPS SPM returns native zip3 granularity for 2026 weekly windows and automatically widens "
         "2024 historical windows to USPS District granularity (returned_geo_level='district', "
         "geo_widened_flag=True).",
-        "low_volume_ind flags USPS small-volume suppression/widening; Election Mail scores reflect "
-        "tagged Official Election Mail handling and are faster than unstamped/stamped First-Class "
-        "single-piece transit.",
+        "USPS SPM returns low_volume_ind=null on 2024 district-widened records and "
+        "low_volume_ind=False on 2026 records; low-volume 2026 ZCTA3s surface via automatic "
+        "district widening (geo_widened_flag=True). Election Mail scores reflect tagged Official "
+        "Election Mail handling and are faster than stamped First-Class single-piece transit.",
     ),
     description=(
         "Checkpointed USPS Service Performance Measurement (SPM) ZCTA3 scores across 2024 and 2026 "
@@ -171,16 +172,19 @@ USPS_SPM_COUNTY_ROLLUP_SPEC = DatasetSpec(
     relationships=(
         RelationshipSpec(
             from_columns=("county_fips_2022",),
-            to_dataset="eavs_geo_bridge",
+            to_dataset="dim_county_2022",
             to_columns=("county_fips_2022",),
-            relationship_type="project_rule",
-            description="HUD 2026 Q3 residential-ratio weighted county bridge.",
+            relationship_type="foreignKey",
+            description="Foreign key to dim_county_2022 via HUD 2026 Q3 COUNTY->ZIP rollup.",
         ),
     ),
     caveats=(
-        "County scores are HUD 2026 Q3 res_ratio weighted averages across intersecting ZCTA3s; "
+        "County scores are weighted by true county residential address share P(zcta3 | county) "
+        "from HUD 2026 Q3 COUNTY->ZIP crosswalk (tot_ratio fallback when res_ratio sums to 0); "
         "check native_zcta3_weight_share to distinguish native 2026 ZCTA3 coverage from 2024 "
         "district-widened coverage.",
+        "low_volume_weight_share is null for 2024 historical rows where USPS SPM omits lowVolInd; "
+        "use 1 - native_zcta3_weight_share to identify 2026 district-widened low-volume exposure.",
     ),
     description=(
         "HUD 2026 Q3 residential-weighted county-level USPS SPM Election Mail and Single-Piece "
@@ -560,13 +564,55 @@ def _assign_modernization_risk_tier(df: pd.DataFrame) -> pd.Series:
     return pd.Series(tiers, index=df.index, dtype=pd.ArrowDtype(pa.string()))
 
 
+def build_hud_county_to_zcta3_weights(hud_county_zip_df: pd.DataFrame) -> pd.DataFrame:
+    """Aggregate HUD 2026 Q3 COUNTY->ZIP crosswalk to true P(zcta3 | county) address shares."""
+    work = hud_county_zip_df.copy()
+    fips_col = "geoid" if "geoid" in work.columns else "county_fips_2022"
+    zip_col = "zip5" if "zip5" in work.columns else "zip"
+    work["county_fips_2022"] = work[fips_col].astype(str).str.strip().str.zfill(5)
+    if "zcta3" in work.columns:
+        work["zcta3"] = work["zcta3"].astype(str).str.strip().str.zfill(3)
+    else:
+        work["zcta3"] = work[zip_col].astype(str).str.strip().str.zfill(5).str[:3]
+    work["res_ratio"] = pd.to_numeric(work["res_ratio"], errors="coerce").fillna(0.0)
+    work["tot_ratio"] = (
+        pd.to_numeric(work["tot_ratio"], errors="coerce").fillna(0.0)
+        if "tot_ratio" in work.columns
+        else work["res_ratio"]
+    )
+
+    agg = work.groupby(["county_fips_2022", "zcta3"], as_index=False).agg(
+        res_share=("res_ratio", "sum"),
+        tot_share=("tot_ratio", "sum"),
+    )
+    cty_res_sum = (
+        agg.groupby("county_fips_2022", as_index=False)["res_share"]
+        .sum()
+        .rename(columns={"res_share": "cty_res_sum"})
+    )
+    agg = agg.merge(cty_res_sum, on="county_fips_2022", how="left")
+    # Use residential address share P(zcta3 | county); fall back to tot_ratio for non-res counties
+    agg["county_zcta3_weight"] = np.where(
+        agg["cty_res_sum"] > 0, agg["res_share"], agg["tot_share"]
+    )
+    return agg[["zcta3", "county_fips_2022", "county_zcta3_weight"]]
+
+
 def enrich_spm_with_hud_and_modernization(
     spm_df: pd.DataFrame,
     hud_df: pd.DataFrame,
     mod_df: pd.DataFrame,
+    *,
+    hud_county_zip_df: pd.DataFrame | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Join raw USPS SPM ZCTA3 rows with HUD 2026 Q3 crosswalk and USPS modernization facilities."""
-    hud_primary, z3_cty_weights = build_hud_zcta3_summaries(hud_df)
+    """Join raw USPS SPM ZCTA3 rows with HUD 2026 Q3 crosswalks and USPS modernization rows."""
+    hud_primary, z3_cty_fallback = build_hud_zcta3_summaries(hud_df)
+    if hud_county_zip_df is not None and not hud_county_zip_df.empty:
+        cty_weights = build_hud_county_to_zcta3_weights(hud_county_zip_df)
+    else:
+        cty_weights = z3_cty_fallback.rename(
+            columns={"zcta3_county_weight_raw": "county_zcta3_weight"}
+        )[["zcta3", "county_fips_2022", "county_zcta3_weight"]]
     mod_z3 = summarize_usps_modernization(mod_df, group_col="zcta3")
     mod_cty = summarize_usps_modernization(mod_df, group_col="county_fips_2022")
 
@@ -604,7 +650,7 @@ def enrich_spm_with_hud_and_modernization(
     )
     enriched = apply_arrow_schema(enriched, USPS_SPM_ZCTA3_SCHEMA)
 
-    # Build HUD-weighted county rollup
+    # Build HUD P(zcta3 | county)-weighted county rollup
     joined = enriched[
         [
             "Year",
@@ -619,7 +665,7 @@ def enrich_spm_with_hud_and_modernization(
             "on_time_plus1_pct",
             "avg_days_to_deliver",
         ]
-    ].merge(z3_cty_weights, on="zcta3", how="inner")
+    ].merge(cty_weights, on="zcta3", how="inner")
 
     county_rows: list[dict[str, Any]] = []
     grp_cols = [
@@ -631,7 +677,7 @@ def enrich_spm_with_hud_and_modernization(
         "mail_class",
     ]
     for keys, g in joined.groupby(grp_cols, sort=True):
-        w = g["zcta3_county_weight_raw"].to_numpy(dtype=float)
+        w = g["county_zcta3_weight"].to_numpy(dtype=float)
         w_sum = float(w.sum())
         if w_sum <= 0:
             w = np.ones(len(g), dtype=float)
@@ -802,12 +848,14 @@ def _load_checkpoint_jsonl(path: Path) -> dict[str, dict[str, Any]]:
 def run_harvest_usps_spm_zcta3(
     *,
     hud_parquet: Path,
+    hud_county_zip_parquet: Path | None = None,
     modernization_parquet: Path,
     out_dir: Path,
     years: Sequence[int] = (2024, 2026),
     mail_classes: Sequence[str] = DEFAULT_MAIL_CLASSES,
     max_workers: int = MAX_ALLOWED_WORKERS,
     probe_only: bool = False,
+    from_checkpoints_only: bool = False,
     force_2024_zcta3: bool = False,
     endpoint: str = USPS_SPM_ENDPOINT,
     zip_lookup_url: str = USPS_SPM_ZIP_LOOKUP_URL,
@@ -823,23 +871,30 @@ def run_harvest_usps_spm_zcta3(
             f"Clamping max_workers={max_workers} to guardrail cap {MAX_ALLOWED_WORKERS}."
         )
 
-    # Step 1: 10-ZCTA3 live probe
-    logger.info("Running 10-ZCTA3 live probe against USPS SPM API...")
-    probe_report = run_ten_zcta3_probe(
-        years=years,
-        mail_classes=mail_classes,
-        endpoint=endpoint,
-        zip_lookup_url=zip_lookup_url,
-    )
     probe_path = out_root / "usps_spm_10_zcta3_probe.json"
-    probe_path.write_text(
-        json.dumps(probe_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
-    )
-    logger.info(f"10-ZCTA3 probe written to {probe_path.name}: {probe_report['summary']}")
-    if probe_only:
-        return {"probe_report": probe_report}
+    if from_checkpoints_only and probe_path.is_file():
+        probe_report = json.loads(probe_path.read_text(encoding="utf-8"))
+    else:
+        logger.info("Running 10-ZCTA3 live probe against USPS SPM API...")
+        probe_report = run_ten_zcta3_probe(
+            years=years,
+            mail_classes=mail_classes,
+            endpoint=endpoint,
+            zip_lookup_url=zip_lookup_url,
+        )
+        probe_path.write_text(
+            json.dumps(probe_report, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+        logger.info(f"10-ZCTA3 probe written to {probe_path.name}: {probe_report['summary']}")
+        if probe_only:
+            return {"probe_report": probe_report}
 
     hud_df = pd.read_parquet(hud_parquet)
+    hud_cz_df = (
+        pd.read_parquet(hud_county_zip_parquet)
+        if hud_county_zip_parquet is not None and hud_county_zip_parquet.is_file()
+        else None
+    )
     mod_df = pd.read_parquet(modernization_parquet)
     ckpt_dir = out_root / ".spm_checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
@@ -1029,7 +1084,9 @@ def run_harvest_usps_spm_zcta3(
     if raw_spm_df.empty:
         raise RuntimeError("USPS SPM harvest produced 0 rows; check connectivity and API response.")
 
-    z3_df, county_df = enrich_spm_with_hud_and_modernization(raw_spm_df, hud_df, mod_df)
+    z3_df, county_df = enrich_spm_with_hud_and_modernization(
+        raw_spm_df, hud_df, mod_df, hud_county_zip_df=hud_cz_df
+    )
     assert_entity_grain_pii_clean(z3_df, entity_grain="voter_aggregate", context="usps_spm_zcta3")
     assert_entity_grain_pii_clean(
         county_df, entity_grain="voter_aggregate", context="usps_spm_county_rollup"
@@ -1040,6 +1097,8 @@ def run_harvest_usps_spm_zcta3(
         "hud_usps_zip_county_2026q3": file_sha256(hud_parquet),
         "usps_modernization_facilities_2026": file_sha256(modernization_parquet),
     }
+    if hud_county_zip_parquet is not None and hud_county_zip_parquet.is_file():
+        raw_shas["hud_county_zip_2026q3"] = file_sha256(hud_county_zip_parquet)
 
     z3_pq, z3_rec = write_parquet_with_receipt(
         z3_df,
@@ -1054,7 +1113,14 @@ def run_harvest_usps_spm_zcta3(
             "unique_zcta3": int(z3_df["zcta3"].nunique()),
             "native_zcta3_rows": int((~z3_df["geo_widened_flag"]).sum()),
             "widened_district_rows": int(z3_df["geo_widened_flag"].sum()),
-            "low_volume_true_rows": int(z3_df["low_volume_ind"].fillna(False).sum()),
+            "low_volume_true_rows": int(
+                z3_df["low_volume_ind"].astype("boolean").fillna(False).sum()
+            ),
+            "county_weight_source": (
+                "hud_county_zip_2026q3_P_zcta3_given_county"
+                if hud_cz_df is not None
+                else "hud_zip_county_fallback"
+            ),
             "request_errors": errors,
         },
     )
@@ -1115,6 +1181,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--hud-county-zip-parquet",
+        type=Path,
+        default=(
+            default_corpora.parent / "hud-usps-crosswalks-2026q3" / "hud_county_zip_2026q3.parquet"
+        ),
+        help="HUD 2026 Q3 COUNTY->ZIP crosswalk for true P(zcta3 | county) residential weights.",
+    )
+    parser.add_argument(
         "--modernization-parquet",
         type=Path,
         default=(
@@ -1130,15 +1204,18 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--years", nargs="+", type=int, default=[2024, 2026])
     parser.add_argument("--max-workers", type=int, default=MAX_ALLOWED_WORKERS)
     parser.add_argument("--probe-only", action="store_true")
+    parser.add_argument("--from-checkpoints-only", action="store_true")
     parser.add_argument("--force-2024-zcta3", action="store_true")
     args = parser.parse_args(argv)
     run_harvest_usps_spm_zcta3(
         hud_parquet=args.hud_parquet,
+        hud_county_zip_parquet=args.hud_county_zip_parquet,
         modernization_parquet=args.modernization_parquet,
         out_dir=args.out_dir,
         years=args.years,
         max_workers=args.max_workers,
         probe_only=args.probe_only,
+        from_checkpoints_only=args.from_checkpoints_only,
         force_2024_zcta3=args.force_2024_zcta3,
     )
 

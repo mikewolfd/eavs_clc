@@ -93,6 +93,13 @@ def test_funnel_accounting_identities_and_violation_detection() -> None:
     bad_neg = dict(valid_row, rej_other_admin=-1, stage_8_rejected_total=28)
     assert _check_funnel_identity(bad_neg) is False
 
+    # Tightened m8 checks: stage_4 > stage_3, stage_3 > stage_2, stage_2 > stage_1,
+    # and stage_6a > stage_5
+    assert _check_funnel_identity(dict(valid_row, stage_4_returned=999)) is False
+    assert _check_funnel_identity(dict(valid_row, stage_3_mailed=999)) is False
+    assert _check_funnel_identity(dict(valid_row, stage_2_issued=1001)) is False
+    assert _check_funnel_identity(dict(valid_row, stage_6a_cured_accepted=51)) is False
+
 
 # ---------------------------------------------------------------------------
 # 2. Washoe NV Mail-Only vs Drop Box & UOCAVA Separation
@@ -212,7 +219,7 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
             "ballot_mail_date": "2026-10-10",
             "ballot_returned_date": None,
         },
-        # Voters 6 & 7: DROP BOX returns (MUST be excluded from domestic_mail & counted explicitly!)
+        # Voter 6: DROP BOX (non-UOCAVA) + Voter 7: DROP BOX w/ uocava_flag=True (counted ONCE!)
         {
             "voter_hmac": "v6",
             "election": "2026_general",
@@ -231,7 +238,7 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
             "election": "2026_general",
             "report_type": "mail_ballot_detail",
             "last_snapshot_date": "2026-11-04",
-            "uocava_flag": False,
+            "uocava_flag": True,
             "voting_method": "Drop Box",
             "ballot_status": "Accepted",
             "cure_status": "NONE",
@@ -239,7 +246,9 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
             "ballot_mail_date": "2026-10-10",
             "ballot_returned_date": "2026-11-03",
         },
-        # Voter 8: Mail_UOCAVA (MUST be isolated into uocava_mail, NOT domestic_mail!)
+        # Voter 8: Mail_UOCAVA returned + Voter 8b: Mail_UOCAVA unreturned (not excluded returns)
+        # + Voter 8c: EASE Overseas Citizen (uocava_flag=False still mapped to uocava_mail!)
+        # + Voter 8d: UOCAVA Surrendered_In_Person (stays in uocava_mail, NOT domestic_mail!)
         {
             "voter_hmac": "v8",
             "election": "2026_general",
@@ -253,7 +262,46 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
             "ballot_mail_date": "2026-09-20",
             "ballot_returned_date": "2026-10-20",
         },
-        # Voter 9: Surrendered_In_Person (tracked in stage_6b_substituted_in_person!)
+        {
+            "voter_hmac": "v8b",
+            "election": "2026_general",
+            "report_type": "mail_ballot_detail",
+            "last_snapshot_date": "2026-11-02",
+            "uocava_flag": True,
+            "voting_method": "Mail_UOCAVA",
+            "ballot_status": "Mailed",
+            "cure_status": "NONE",
+            "status_reason": "",
+            "ballot_mail_date": "2026-09-20",
+            "ballot_returned_date": None,
+        },
+        {
+            "voter_hmac": "v8c",
+            "election": "2026_general",
+            "report_type": "mail_ballot_detail",
+            "last_snapshot_date": "2026-11-02",
+            "uocava_flag": False,
+            "voting_method": "EASE Overseas Citizen",
+            "ballot_status": "Accepted",
+            "cure_status": "NONE",
+            "status_reason": "AUTO SIG VER",
+            "ballot_mail_date": "2026-10-15",
+            "ballot_returned_date": "2026-10-28",
+        },
+        {
+            "voter_hmac": "v8d",
+            "election": "2026_general",
+            "report_type": "mail_ballot_detail",
+            "last_snapshot_date": "2026-10-25",
+            "uocava_flag": True,
+            "voting_method": "Surrendered_In_Person",
+            "ballot_status": "Surrendered and Voted in Person",
+            "cure_status": "NONE",
+            "status_reason": "VOTED IN PERSON",
+            "ballot_mail_date": "2026-09-20",
+            "ballot_returned_date": None,
+        },
+        # Voter 9: Surrendered_In_Person + Voter 9b: Mail + Surrendered (counted ONCE in stage_6b!)
         {
             "voter_hmac": "v9",
             "election": "2026_general",
@@ -267,20 +315,48 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
             "ballot_mail_date": "2026-10-10",
             "ballot_returned_date": None,
         },
+        {
+            "voter_hmac": "v9b",
+            "election": "2026_general",
+            "report_type": "mail_ballot_detail",
+            "last_snapshot_date": "2026-10-26",
+            "uocava_flag": False,
+            "voting_method": "Mail",
+            "ballot_status": "Surrendered and Voted in Person",
+            "cure_status": "NONE",
+            "status_reason": "VOTED IN PERSON",
+            "ballot_mail_date": "2026-10-10",
+            "ballot_returned_date": None,
+        },
+        # Voter 10: Non-UOCAVA EASE ADA -> accounted cleanly in electronic_accessible_other!
+        {
+            "voter_hmac": "v10",
+            "election": "2026_general",
+            "report_type": "mail_ballot_detail",
+            "last_snapshot_date": "2026-10-29",
+            "uocava_flag": False,
+            "voting_method": "EASE ADA",
+            "ballot_status": "Accepted",
+            "cure_status": "NONE",
+            "status_reason": "MANUAL SIG VER",
+            "ballot_mail_date": "2026-10-20",
+            "ballot_returned_date": "2026-10-28",
+        },
     ]
 
     rows = build_nv_washoe_funnel_rows(pd.DataFrame(washoe_rows))
     by_chan = {r["mail_channel"]: r for r in rows}
-    assert set(by_chan.keys()) == {"domestic_mail", "uocava_mail"}
+    assert set(by_chan.keys()) == {"domestic_mail", "uocava_mail", "electronic_accessible_other"}
 
     dom = by_chan["domestic_mail"]
     assert dom["funnel_identity_ok"] is True
-    assert dom["excluded_dropbox_returns"] == 2
-    assert dom["excluded_uocava_returns"] == 1
+    assert dom["excluded_dropbox_returns"] == 2  # v6 + v7 (v7 NOT double-counted in uocava!)
+    assert dom["excluded_uocava_returns"] == 2  # v8 + v8c returned ONLY (excludes unreturned v8b!)
+    assert dom["stage_3_mailed"] == 7  # v1..v5 + v9 + v9b (v9b counted ONCE, v8d NOT added!)
     assert dom["stage_4_returned"] == 4  # v1, v2, v3, v4 ONLY (no Drop Box, no UOCAVA!)
     assert dom["stage_7_counted"] == 1  # v1 (cured!)
     assert dom["stage_6a_cured_accepted"] == 1
-    assert dom["stage_6b_substituted_in_person"] == 1  # v9
+    assert dom["stage_6b_substituted_in_person"] == 2  # v9 + v9b ONLY (v8d in uocava_mail!)
     assert dom["stage_5_flagged_defect"] == 4  # v1, v2, v3, v4
     assert dom["stage_8_rejected_total"] == 3  # v2 late, v3 sig mismatch, v4 no sig
     assert dom["rej_postal_late"] == 1
@@ -288,20 +364,26 @@ def test_washoe_nv_mail_only_excludes_dropbox_and_uocava_and_deduplicates() -> N
     assert dom["rej_signature_missing"] == 1
     assert dom["rej_envelope_objective"] == 0
     assert dom["attrition_undeliverable"] == 1  # v5
-    # Mail-only arrival curve across 4 returned mail ballots:
-    # v1=T-8 (<=T-7), v3=T-2 (<=T-3? no, T-2 is in T-3..T-2 -> share_by_t3=2/4=0.5),
-    # v4=T-0 (share_by_t0=3/4=0.75), v2=post (0.25)
+    # B1 check: v1=T-8 (<=T-7 & <=T-3), v3=T-2 (2026-11-01 excluded from T-3, included in T-1),
+    # v4=T-0 (included T-0), v2=post (+5d).
     assert dom["arrival_curve_n"] == 4
     assert dom["arrival_share_by_t7"] == pytest.approx(0.25)
-    assert dom["arrival_share_by_t3"] == pytest.approx(0.50)
+    assert dom["arrival_share_by_t3"] == pytest.approx(0.25)  # v3 at T-2 strictly excluded!
+    assert dom["arrival_share_by_t1"] == pytest.approx(0.50)  # v1 + v3 (T-2) included!
     assert dom["arrival_share_by_t0"] == pytest.approx(0.75)
     assert dom["arrival_share_post_t0"] == pytest.approx(0.25)
     assert dom["lost_votes_understatement_flag"] is True
     assert "47%" in dom["lost_votes_understatement_note"]
 
     uo = by_chan["uocava_mail"]
-    assert uo["stage_4_returned"] == 1
-    assert uo["stage_7_counted"] == 1
+    assert uo["stage_3_mailed"] == 4  # v8, v8b, v8c, v8d (excludes v7 Drop Box!)
+    assert uo["stage_4_returned"] == 2  # v8 + v8c
+    assert uo["stage_6b_substituted_in_person"] == 1  # v8d
+    assert uo["stage_7_counted"] == 2
+
+    ada = by_chan["electronic_accessible_other"]
+    assert ada["stage_4_returned"] == 1
+    assert ada["stage_7_counted"] == 1
 
 
 # ---------------------------------------------------------------------------
@@ -394,6 +476,39 @@ def test_seven_state_funnel_harmonization_and_odcs_parity(tmp_path: Path) -> Non
                 "challenge_flag": "",
                 "rejection_reason": "",
                 "ballot_count": 500,
+            },
+            # M3 check: electronic UOCAVA issued (iss_t=='EL') returned + unreturned
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Portland",
+                "county_code": "1",
+                "county_fips_2022": "23005",
+                "party": "U",
+                "ballot_type": "RB",
+                "req_type": "UR",
+                "issued_type": "EL",
+                "rec_type": "EL",
+                "ballot_status": "ACT",
+                "challenge_flag": "",
+                "rejection_reason": "",
+                "ballot_count": 90,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Portland",
+                "county_code": "1",
+                "county_fips_2022": "23005",
+                "party": "U",
+                "ballot_type": "RB",
+                "req_type": "UR",
+                "issued_type": "EL",
+                "rec_type": "",
+                "ballot_status": "REJ",
+                "challenge_flag": "",
+                "rejection_reason": "BND",
+                "ballot_count": 10,
             },
         ]
     )
@@ -529,10 +644,59 @@ def test_seven_state_funnel_harmonization_and_odcs_parity(tmp_path: Path) -> Non
     assert funnel["funnel_identity_ok"].all()
     assert funnel["lost_votes_understatement_flag"].all()
     assert (funnel["lost_votes_understatement_note"] == MEREDITH_UNDERSTATEMENT_NOTE).all()
-    # ME excluded_dropbox_returns == 500, GA excluded 99,999 Early In-Person
-    me_row = funnel[funnel["State_Abbr"] == "ME"].iloc[0]
-    assert int(me_row["excluded_dropbox_returns"]) == 500
-    assert int(me_row["stage_4_returned"]) == 200
+    # ME excluded_dropbox_returns == 500; M3 uocava_mail includes unreturned iss_t=='EL' (90/100)
+    me_dom = funnel[
+        (funnel["State_Abbr"] == "ME") & (funnel["mail_channel"] == "domestic_mail")
+    ].iloc[0]
+    assert int(me_dom["excluded_dropbox_returns"]) == 500
+    assert int(me_dom["excluded_uocava_returns"]) == 90
+    assert int(me_dom["stage_4_returned"]) == 200
+    me_uo = funnel[(funnel["State_Abbr"] == "ME") & (funnel["mail_channel"] == "uocava_mail")].iloc[
+        0
+    ]
+    assert int(me_uo["stage_3_mailed"]) == 100
+    assert int(me_uo["stage_4_returned"]) == 90
+    assert me_uo["return_rate"] == pytest.approx(0.90)
+
+    # m8 check: FL daily date normalized to ISO & Broward-like EAVS C1b discrepancy NOT mutated!
+    fl_bad_eavs = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "FL",
+                "FIPSCode": "1201100000",
+                "Jurisdiction_Name": "BROWARD COUNTY",
+                "mail_trans_tot": 320087,
+                "mail_ret": 266208,
+                "mail_count": 269777,
+                "mail_rej_tot": 3961,
+            }
+        ]
+    )
+    fl_daily_test = pd.DataFrame(
+        [
+            {
+                "Year": 2027,
+                "election_number": "50901",
+                "election_date": "01/26/2027",
+                "county_fips_2022": "12086",
+                "county_name": "MIAMI DADE",
+                "stat_type": "Vote-by-Mail Provided (Not Yet Returned)",
+                "grand_total": 4062,
+            }
+        ]
+    )
+    fl_only = build_seven_state_mail_funnel(fl_eavs_df=fl_bad_eavs, fl_daily_df=fl_daily_test)
+    fl_broward = fl_only[fl_only["county_fips_2022"] == "12011"].iloc[0]
+    assert int(fl_broward["stage_4_returned"]) == 266208  # preserved verbatim!
+    assert bool(fl_broward["funnel_identity_ok"]) is False
+    fl_daily_row = fl_only[fl_only["Year"] == 2027].iloc[0]
+    assert fl_daily_row["election_date"] == "2027-01-26"
+
+    # M6 check: RelationshipSpec targets dim_county_2022 as foreignKey
+    rel = DATASET_SPECS["mail_lifecycle_funnel_7state"].relationships[0]
+    assert rel.to_dataset == "dim_county_2022"
+    assert rel.relationship_type == "foreignKey"
     ga_row = funnel[funnel["State_Abbr"] == "GA"].iloc[0]
     assert int(ga_row["stage_4_returned"]) == 510
     assert int(ga_row["rej_postal_late"]) == 10
@@ -575,9 +739,15 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
     assert nc_mod.classify_nc_uocava("MAIL", "MAIL", ballot_mail_state="NC") is False
     assert nc_mod.classify_nc_uocava("EARLY VOTING", "IN PERSON") is False
 
+    # Verify M4 NC defect & substitution classifiers + B1 T-2 exclusion + date-typo guard + m7
+    assert nc_mod.classify_nc_ballot_outcome("SIGNATURE DIFFERENT") == "rej_signature_mismatch"
+    assert nc_mod.classify_nc_ballot_outcome("NOT PROPERLY NOTARIZED") == "rej_envelope_objective"
+    assert nc_mod.classify_nc_ballot_outcome("ID NOT PROVIDED") == "rej_envelope_objective"
+    assert nc_mod.classify_nc_ballot_outcome("AFFIDAVIT INCOMPLETE") == "rej_envelope_objective"
+    assert nc_mod.classify_nc_ballot_outcome("SPOILED-EV") == "substituted_in_person"
+
     # Build synthetic NC CSV with 15 WHITE/NL + 3 BLACK/NL (k<11 primary!) + 20 ASIAN/NL
-    # Only 1 cell is primary-suppressed -> next-smallest positive cell (WHITE, 15) MUST become
-    # complementary-suppressed so county totals cannot be differenced to recover 3!
+    # Include T-2 return dates (2024-11-03 vs 2024-11-05), SPOILED-EV, and a 2224-01-10 date typo!
     csv_path = tmp_path / "absentee_test.csv"
     header = (
         "county_desc,voter_reg_num,ncid,voter_last_name,voter_first_name,race,ethnicity,"
@@ -586,7 +756,7 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
         "ballot_send_dt,ballot_rtn_dt,ballot_rtn_status,mail_veri_status\n"
     )
     lines = [header]
-    # 15 WHITE domestic mail
+    # 15 WHITE domestic mail (all arrived T-16 <= T-7)
     for i in range(15):
         lines.append(
             f"WAKE,100{i},NC{i:06d},DOE,JANE,WHITE,NOT HISPANIC OR NOT LATINO,F,42,"
@@ -600,20 +770,44 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
             f"NOT HISPANIC OR NOT LATINO,M,35,456 OAK ST,NC,,11/05/2024,DEM,P01,MAIL,MAIL,"
             f"10/01/2024,11/07/2024,RETURNED AFTER DEADLINE,VERIFIED\n"
         )
-    # 20 ASIAN domestic mail (should remain unsuppressed after WHITE becomes complementary!)
-    for i in range(20):
+    # 20 ASIAN domestic mail: 18 ACCEPTED-CURED at T-2 (11/03/2024, excluded from T-3!)
+    # + 2 NOT PROPERLY NOTARIZED (small subcount=2 -> cell-level nulled in race_k11!)
+    for i in range(18):
         lines.append(
             f"WAKE,300{i},NCA{i:05d},LIN,MEI,ASIAN,NOT HISPANIC OR NOT LATINO,F,29,"
             f"789 PINE ST,NC,,11/05/2024,UNA,P01,MAIL,MAIL,"
-            f"10/01/2024,10/25/2024,ACCEPTED - CURED,VERIFIED\n"
+            f"10/01/2024,11/03/2024,ACCEPTED - CURED,VERIFIED\n"
         )
-    # 2 UOCAVA E-MAIL + 2 EARLY VOTING (Early Voting must stay out of mail arrival curves!)
     for i in range(2):
         lines.append(
-            f"WAKE,400{i},NCU{i:05d},MIL,PAT,WHITE,UNDESIGNATED,M,26,"
-            f"APO AE 09001,AE,,11/05/2024,UNA,P01,E-MAIL,MAIL,"
-            f"09/25/2024,10/15/2024,ACCEPTED,VERIFIED\n"
+            f"WAKE,350{i},NCN{i:05d},LIN,BO,ASIAN,NOT HISPANIC OR NOT LATINO,M,31,"
+            f"789 PINE ST,NC,,11/05/2024,UNA,P01,MAIL,MAIL,"
+            f"10/01/2024,10/25/2024,NOT PROPERLY NOTARIZED,VERIFIED\n"
         )
+    # 1 SPOILED-EV substitution + 1 raw date typo (2224-01-10)
+    lines.append(
+        "WAKE,3900,NCS00001,EV,SUB,ASIAN,NOT HISPANIC OR NOT LATINO,F,40,"
+        "789 PINE ST,NC,,11/05/2024,UNA,P01,MAIL,MAIL,"
+        "10/01/2024,,SPOILED-EV,VERIFIED\n"
+    )
+    lines.append(
+        "WAKE,3901,NCT00001,TYPO,DT,ASIAN,NOT HISPANIC OR NOT LATINO,F,40,"
+        "789 PINE ST,NC,,11/05/2024,UNA,P01,MAIL,MAIL,"
+        "10/01/2024,01/10/2224,ACCEPTED,VERIFIED\n"
+    )
+    # 2 UOCAVA E-MAIL across 2 races (total=2 < 11 -> m7 collapses into 1 ALL_SUPPRESSED row!)
+    # + 2 EARLY VOTING (Early Voting must stay out of mail arrival curves!)
+    lines.append(
+        "WAKE,4000,NCU00000,MIL,PAT,WHITE,UNDESIGNATED,M,26,"
+        "APO AE 09001,AE,,11/05/2024,UNA,P01,E-MAIL,MAIL,"
+        "09/25/2024,10/15/2024,ACCEPTED,VERIFIED\n"
+    )
+    lines.append(
+        "WAKE,4001,NCU00001,MIL,SAM,ASIAN,UNDESIGNATED,M,27,"
+        "APO AE 09001,AE,,11/05/2024,UNA,P01,E-MAIL,MAIL,"
+        "09/25/2024,10/15/2024,ACCEPTED,VERIFIED\n"
+    )
+    for i in range(2):
         lines.append(
             f"WAKE,500{i},NCE{i:05d},EV,SAM,WHITE,UNDESIGNATED,F,55,"
             f"100 ELM ST,NC,,11/05/2024,REP,P01,IN PERSON,EARLY VOTING,"
@@ -640,23 +834,29 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
     finally:
         writer.close()
 
-    assert diag["rows_written"] == 42
+    assert diag["rows_written"] == 44
     assert diag["uocava_rows"] == 2
-    assert diag["mail_rows"] == 40  # excludes 2 EARLY VOTING rows!
+    assert diag["mail_rows"] == 42  # excludes 2 EARLY VOTING rows!
 
     priv_df = pd.read_parquet(priv_pq)
     assert "voter_first_name" not in priv_df.columns
     assert "voter_street_address" not in priv_df.columns
     assert int(priv_df["uocava_flag"].sum()) == 2
     assert priv_df["ballot_send_dt"].notna().all()
-    assert priv_df["ballot_rtn_dt"].notna().all()
 
     county_df = acc.build_county_dataframe()
     assert_entity_grain_pii_clean(county_df, entity_grain="voter_aggregate")
     dom_row = county_df[county_df["mail_channel"] == "domestic_mail"].iloc[0]
-    assert int(dom_row["ballots_returned"]) == 38
+    assert int(dom_row["ballots_returned"]) == 39  # 15+3+18+2+1 typo accepted
+    assert int(dom_row["returned_with_dates"]) == 38  # 2224-01-10 date typo excluded!
+    assert int(dom_row["ballots_substituted_in_person"]) == 1  # SPOILED-EV!
     assert int(dom_row["rej_postal_late"]) == 3
-    assert int(dom_row["ballots_cured"]) == 20
+    assert int(dom_row["rej_envelope_objective"]) == 2  # NOT PROPERLY NOTARIZED!
+    assert int(dom_row["ballots_cured"]) == 18
+    # B1 check: 15 (T-16) + 2 (T-11) = 17 arrived <= T-3; 18 arrived at T-2 (EXCLUDED from T-3!)
+    assert int(dom_row["arrived_t2"]) == 18
+    assert dom_row["share_arrived_by_t3"] == pytest.approx(17 / 38, rel=1e-4)
+    assert dom_row["share_arrived_by_t1"] == pytest.approx(35 / 38, rel=1e-4)
 
     race_df = acc.build_county_race_k11_dataframe()
     assert_entity_grain_pii_clean(race_df, entity_grain="voter_aggregate")
@@ -666,9 +866,24 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
     # Next-smallest positive cell (WHITE, 15) MUST be complementary suppressed!
     assert dom_race.loc["WHITE", "suppression_kind"] == "complementary"
     assert pd.isna(dom_race.loc["WHITE", "ballots_sent"])
-    # Largest cell (ASIAN, 20) remains published
+    # Largest cell (ASIAN, 22) remains published, BUT its small subcount rej=2 (<11) MUST be nulled!
     assert dom_race.loc["ASIAN", "suppression_kind"] == "none"
-    assert int(dom_race.loc["ASIAN", "ballots_sent"]) == 20
+    assert int(dom_race.loc["ASIAN", "ballots_sent"]) == 22
+    assert pd.isna(dom_race.loc["ASIAN", "ballots_rejected_total"])
+    assert pd.isna(dom_race.loc["ASIAN", "rej_signature_witness_envelope"])
+    assert pd.isna(dom_race.loc["ASIAN", "signature_witness_defect_rate"])
+
+    # m7 check: tiny 2-row UOCAVA stratum (sum=2 < 11) collapses into 1 ALL_SUPPRESSED rollover row!
+    uo_race = race_df[race_df["mail_channel"] == "uocava_mail"]
+    assert len(uo_race) == 1
+    assert uo_race.iloc[0]["race"] == "ALL_SUPPRESSED"
+    assert uo_race.iloc[0]["suppression_kind"] == "stratum_collapsed"
+
+    # M6 check on NC specs
+    assert nc_mod.NC_MAIL_COUNTY_SPEC.relationships[0].to_dataset == "dim_county_2022"
+    assert nc_mod.NC_MAIL_COUNTY_SPEC.relationships[0].relationship_type == "foreignKey"
+    assert nc_mod.NC_MAIL_COUNTY_RACE_SPEC.relationships[0].to_dataset == "dim_county_2022"
+    assert nc_mod.NC_MAIL_COUNTY_RACE_SPEC.relationships[0].relationship_type == "foreignKey"
 
     # ODCS Arrow parity on both NC public schemas
     assert_odcs_arrow_parity(
@@ -787,15 +1002,43 @@ def test_usps_spm_zcta3_parsing_widening_and_hud_modernization_join() -> None:
             },
         ]
     )
-    z3_df, cty_df = spm_mod.enrich_spm_with_hud_and_modernization(
-        pd.DataFrame([r_nat, r_wid]), hud_df, mod_df
+    # MN10 check: HUD COUNTY->ZIP true P(zcta3 | county) weights override ZIP5-count proxy!
+    r_z2 = dict(r_nat, zcta3="275", returned_geo_id="275", on_time_pct=80.0)
+    hud_cz = pd.DataFrame(
+        [
+            {
+                "geoid": "37183",
+                "zip5": "27601",
+                "zcta3": "276",
+                "res_ratio": 0.90,
+                "tot_ratio": 0.90,
+            },
+            {
+                "geoid": "37183",
+                "zip5": "27501",
+                "zcta3": "275",
+                "res_ratio": 0.10,
+                "tot_ratio": 0.10,
+            },
+        ]
     )
-    assert len(z3_df) == 2
+    z3_df, cty_df = spm_mod.enrich_spm_with_hud_and_modernization(
+        pd.DataFrame([r_nat, r_z2, r_wid]), hud_df, mod_df, hud_county_zip_df=hud_cz
+    )
+    assert len(z3_df) == 3
     assert z3_df["primary_county_fips_2022"].iloc[0] == "37183"
     assert z3_df["usps_mod_risk_tier"].iloc[0] == "high_sdc_mpfr"
     assert int(z3_df["usps_mod_active_sdc_count"].iloc[0]) == 1
     assert int(z3_df["usps_mod_suspended_po_count"].iloc[0]) == 1
-    assert len(cty_df) == 4  # 2 counties x 2 weeks
+    wake_2026 = cty_df[(cty_df["Year"] == 2026) & (cty_df["county_fips_2022"] == "37183")].iloc[0]
+    # 0.90 * 95.06 + 0.10 * 80.0 = 93.554 (true P(zcta3 | county)!)
+    assert wake_2026["weighted_on_time_pct"] == pytest.approx(0.90 * 95.06 + 0.10 * 80.0, rel=1e-4)
+
+    # M6 check on USPS SPM specs
+    assert spm_mod.USPS_SPM_ZCTA3_SPEC.relationships[0].to_dataset == "dim_county_2022"
+    assert spm_mod.USPS_SPM_ZCTA3_SPEC.relationships[0].relationship_type == "foreignKey"
+    assert spm_mod.USPS_SPM_COUNTY_ROLLUP_SPEC.relationships[0].to_dataset == "dim_county_2022"
+    assert spm_mod.USPS_SPM_COUNTY_ROLLUP_SPEC.relationships[0].relationship_type == "foreignKey"
 
     assert_odcs_arrow_parity(
         spm_mod.USPS_SPM_ZCTA3_SCHEMA,
@@ -881,6 +1124,15 @@ def test_usps_imb_stid_and_15_digit_validation_rules() -> None:
             barcode_id="00",
             stid="310",
             mailer_id="123456",
+            serial_number="000001",
+        )
+
+    # M5 regression: 9-digit MID NOT starting with '9' MUST fail per USPS-B-3200!
+    with pytest.raises(ValueError, match="begin with '9'"):
+        imb.validate_imb_tracking_code(
+            barcode_id="00",
+            stid="310",
+            mailer_id="123456789",
             serial_number="000001",
         )
 
@@ -998,6 +1250,80 @@ def test_imb_iv_mtr_csv_json_ingest_zero_pii_k11_and_odcs_parity(tmp_path: Path)
     bad_roster["volunteer_email"] = "volunteer@example.org"
     with pytest.raises(ValueError, match="PII guard blocked"):
         imb.build_imb_seed_tables(scans_json[:2], bad_roster, pepper=pepper)
+
+    # M5 regression 1: multi-line .ndjson / .jsonl starting with '{' parses cleanly!
+    ndjson_path = tmp_path / "iv_mtr_multi.ndjson"
+    ndjson_path.write_text(
+        "\n".join(json.dumps(r) for r in scans_json[:4]) + "\n",
+        encoding="utf-8",
+    )
+    loaded_ndjson = imb.load_iv_mtr_records(ndjson_path)
+    assert len(loaded_ndjson) == 4
+
+    # M5 regression 2: 45+ day serial reuse across waves NEVER leaks wave 2 DBCS into wave 1!
+    reuse_roster = pd.DataFrame(
+        [
+            {
+                "wave_id": "2026_w1",
+                "barcode_id": "00",
+                "stid": "310",
+                "mailer_id": "901234567",
+                "serial_number": "000001",
+                "routing_code": "28201",
+                "origin_zip3": "276",
+                "dest_zip3": "282",
+                "drop_type": "blue_box",
+                "induction_ts_utc": "2026-09-01T12:00:00Z",
+            },
+            {
+                "wave_id": "2026_w2",
+                "barcode_id": "00",
+                "stid": "310",
+                "mailer_id": "901234567",
+                "serial_number": "000001",
+                "routing_code": "28201",
+                "origin_zip3": "276",
+                "dest_zip3": "282",
+                "drop_type": "blue_box",
+                "induction_ts_utc": "2026-11-01T12:00:00Z",
+            },
+        ]
+    )
+    reuse_scans = [
+        # Wave 1 gets AFCS only (no DBCS in wave 1)
+        {
+            "imb_code": "0031090123456700000128201",
+            "scan_datetime_utc": "2026-09-01T19:00:00Z",
+            "operation_code": "010",
+            "equipment_type": "AFCS",
+            "scan_facility_id": "PLANT_276",
+            "scan_facility_zip": "27601",
+        },
+        # Wave 2 (61 days later!) gets both AFCS and DBCS
+        {
+            "imb_code": "0031090123456700000128201",
+            "scan_datetime_utc": "2026-11-01T19:00:00Z",
+            "operation_code": "010",
+            "equipment_type": "AFCS",
+            "scan_facility_id": "PLANT_276",
+            "scan_facility_zip": "27601",
+        },
+        {
+            "imb_code": "0031090123456700000128201",
+            "scan_datetime_utc": "2026-11-03T19:00:00Z",
+            "operation_code": "891",
+            "equipment_type": "DBCS",
+            "scan_facility_id": "PLANT_282",
+            "scan_facility_zip": "28201",
+        },
+    ]
+    reuse_legs, _ = imb.build_imb_seed_tables(reuse_scans, reuse_roster, pepper=pepper)
+    by_wave = reuse_legs.set_index("wave_id")
+    assert bool(by_wave.loc["2026_w1", "afcs_captured_flag"]) is True
+    assert bool(by_wave.loc["2026_w1", "dbcs_captured_flag"]) is False
+    assert pd.isna(by_wave.loc["2026_w1", "elapsed_business_days"])
+    assert bool(by_wave.loc["2026_w2", "complete_leg_flag"]) is True
+    assert by_wave.loc["2026_w2", "elapsed_business_days"] == pytest.approx(2.0)
 
 
 # ---------------------------------------------------------------------------

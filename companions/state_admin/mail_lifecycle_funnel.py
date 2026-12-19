@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
-from datetime import date
+from datetime import date, datetime
 import os
 from pathlib import Path
 from typing import Any
@@ -165,12 +165,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
                 description=(
-                    "Bitemporal county bridge across NC, NV, ME, GA, PA, FL, and CA; "
-                    "statewide/unassigned buckets carry geo_scope='statewide_unassigned'."
+                    "Foreign key to dim_county_2022 across NC, NV, ME, GA, PA, FL, and CA counties."
                 ),
             ),
         ),
@@ -179,10 +178,19 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         },
         caveats=(
             MEREDITH_UNDERSTATEMENT_NOTE,
-            "Washoe NV domestic_mail rows filter strictly to voting_method=='Mail', excluding "
-            "Drop Box and UOCAVA returns; excluded counts are recorded explicitly.",
+            "Washoe NV terminal per-voter outcomes are partitioned into mutually exclusive "
+            "channels: domestic_mail (strictly voting_method=='Mail' + non-UOCAVA in-person "
+            "surrenders), uocava_mail (Mail_UOCAVA + EASE Military/Overseas + uocava_flag), and "
+            "electronic_accessible_other (non-UOCAVA EASE ADA, EASE Tribal Member, and Email); "
+            "Drop Box returns are excluded and counted explicitly in excluded_dropbox_returns, and "
+            "returned UOCAVA ballots are counted explicitly in excluded_uocava_returns.",
+            "Maine domestic_mail includes unreturned issued_type=='MV' ballots alongside "
+            "rec_type=='MA' postal returns because unreturned MV ballots cannot distinguish "
+            "intended postal vs. drop-box return; Drop Box (DB) returns are excluded explicitly.",
             "CA, PA, and FL EAVS county aggregates bundle mail and drop-box returns and are "
-            "explicitly tagged mail_channel='mail_combined_unsplit'.",
+            "explicitly tagged mail_channel='mail_combined_unsplit'; upstream FL EAVS counties "
+            "where mail_count + mail_rej_tot > mail_ret (C1b) are preserved verbatim and flagged "
+            "via funnel_identity_ok=False.",
             "Postal-lateness rejections are strictly separated from signature-mismatch and "
             "objective envelope/witness/date/secrecy defects.",
         ),
@@ -201,9 +209,29 @@ def _safe_rate(num: int | None, den: int | None) -> float | None:
     return round(float(num) / float(den), 6)
 
 
+def _normalize_iso_date_str(raw: object) -> str | None:
+    """Normalize ISO ``YYYY-MM-DD`` or US ``MM/DD/YYYY`` election dates to ISO ``YYYY-MM-DD``."""
+    if raw is None or pd.isna(raw):
+        return None
+    text = str(raw).strip().split(" ", 1)[0].strip()
+    if not text:
+        return None
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y", "%Y/%m/%d", "%m-%d-%Y"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            continue
+    return text
+
+
 def _check_funnel_identity(row: Mapping[str, Any]) -> bool:
-    """Verify core 8-stage accounting and rejection-decomposition identities."""
+    """Verify core 8-stage accounting, monotonicity, and rejection-decomposition identities."""
+    s1 = row.get("stage_1_requested")
+    s2 = row.get("stage_2_issued")
+    s3 = row.get("stage_3_mailed")
     ret = row.get("stage_4_returned")
+    s5 = row.get("stage_5_flagged_defect")
+    s6a = row.get("stage_6a_cured_accepted")
     cnt = row.get("stage_7_counted")
     rej = row.get("stage_8_rejected_total")
 
@@ -229,7 +257,12 @@ def _check_funnel_identity(row: Mapping[str, Any]) -> bool:
         if val is not None and int(val) < 0:
             return False
 
-    # Counted + rejected must not exceed returned (allow small reporting lag only when ret missing)
+    # Funnel stage monotonicity: stage_4_returned <= stage_3_mailed <= stage_2_issued <= stage_1
+    for lo_val, hi_val in ((ret, s3), (s3, s2), (s2, s1), (s6a, s5)):
+        if lo_val is not None and hi_val is not None and int(lo_val) > int(hi_val):
+            return False
+
+    # Counted + rejected must not exceed returned
     if ret is not None and cnt is not None and rej is not None:
         if int(cnt) + int(rej) > int(ret):
             return False
@@ -314,7 +347,8 @@ def build_nc_funnel_rows(nc_arrival_df: pd.DataFrame) -> list[dict[str, Any]]:
         rej = int(rec["ballots_rejected_total"])
         undel = int(rec["ballots_undeliverable"])
         spoil = int(rec["ballots_spoiled_or_cancelled"])
-        unret = max(0, sent - ret - undel - spoil)
+        subst_ev = int(rec.get("ballots_substituted_in_person", 0) or 0)
+        unret = max(0, sent - ret - undel - spoil - subst_ev)
 
         rows.append(
             _finalize_funnel_row(
@@ -336,7 +370,7 @@ def build_nc_funnel_rows(nc_arrival_df: pd.DataFrame) -> list[dict[str, Any]]:
                     "stage_4_returned": ret,
                     "stage_5_flagged_defect": flagged,
                     "stage_6a_cured_accepted": cured,
-                    "stage_6b_substituted_in_person": 0,
+                    "stage_6b_substituted_in_person": subst_ev,
                     "stage_7_counted": acc,
                     "stage_8_rejected_total": rej,
                     "attrition_undeliverable": undel,
@@ -484,6 +518,7 @@ def build_nv_washoe_funnel_rows(washoe_panel_df: pd.DataFrame) -> list[dict[str,
                         "Accepted",
                         "Returned",
                         "Received",
+                        "Under Review",
                         "Rejected",
                         "Signature Cure Needed",
                         "Contact County Clerk",
@@ -506,44 +541,92 @@ def build_nv_washoe_funnel_rows(washoe_panel_df: pd.DataFrame) -> list[dict[str,
             .reset_index(drop=True)
         )
 
-        # Explicit counts of excluded non-Mail modes (Drop Box, UOCAVA, Surrendered In Person)
-        dropbox_voters = int((term["voting_method"] == "Drop Box").sum())
-        uocava_mask = (term["voting_method"] == "Mail_UOCAVA") | (
-            term["uocava_flag"].fillna(False).astype(bool)
+        # Partition terminal voters into 100% mutually exclusive channels (zero overlap!)
+        returned_statuses = frozenset(
+            {
+                "Accepted",
+                "Rejected",
+                "Signature Cure Needed",
+                "Contact County Clerk",
+                "Returned",
+                "Received",
+                "Under Review",
+            }
         )
-        uocava_voters = int(uocava_mask.sum())
-        surrendered_voters = int(
-            (
-                (term["voting_method"] == "Surrendered_In_Person")
-                | (term["ballot_status"] == "Surrendered and Voted in Person")
-            ).sum()
+        vm = term["voting_method"].fillna("").astype(str)
+        bs = term["ballot_status"].fillna("").astype(str)
+        uo_flag = term["uocava_flag"].astype("boolean").fillna(False).astype(bool)
+
+        is_dropbox = vm == "Drop Box"
+        is_uocava = (~is_dropbox) & (
+            vm.isin(
+                [
+                    "Mail_UOCAVA",
+                    "EASE Military Domestic",
+                    "EASE Military Overseas",
+                    "EASE Overseas Citizen",
+                ]
+            )
+            | uo_flag
+        )
+        is_uocava_surr = is_uocava & (
+            (vm == "Surrendered_In_Person") | (bs == "Surrendered and Voted in Person")
+        )
+        is_uocava_core = is_uocava & (~is_uocava_surr)
+
+        is_dom_surr = (
+            (~is_dropbox)
+            & (~is_uocava)
+            & (
+                (vm == "Surrendered_In_Person")
+                | ((vm == "Mail") & (bs == "Surrendered and Voted in Person"))
+            )
+        )
+        is_dom_mail_core = (~is_dropbox) & (~is_uocava) & (~is_dom_surr) & (vm == "Mail")
+        is_other_electronic = (
+            (~is_dropbox)
+            & (~is_uocava)
+            & (~is_dom_surr)
+            & (~is_dom_mail_core)
+            & vm.isin(["EASE ADA", "EASE Tribal Member", "Email"])
         )
 
-        # Build two isolated channels: domestic_mail (strictly voting_method=='Mail') & uocava_mail
+        dropbox_returns = int(is_dropbox.sum())
+        uocava_returns = int((is_uocava_core & bs.isin(returned_statuses)).sum())
+
+        # Mutually exclusive channels: domestic_mail, uocava_mail, electronic_accessible_other
         channel_specs = [
             (
                 "domestic_mail",
-                term[(term["voting_method"] == "Mail") & (~uocava_mask)],
-                dropbox_voters,
-                uocava_voters,
-                surrendered_voters,
+                term[is_dom_mail_core],
+                term[is_dom_surr],
+                dropbox_returns,
+                uocava_returns,
             ),
             (
                 "uocava_mail",
-                term[uocava_mask],
+                term[is_uocava_core],
+                term[is_uocava_surr],
                 0,
+                0,
+            ),
+            (
+                "electronic_accessible_other",
+                term[is_other_electronic],
+                term.iloc[0:0],
                 0,
                 0,
             ),
         ]
 
-        for chan, sub, excl_db, excl_uo, subst_ip in channel_specs:
-            if sub.empty:
+        for chan, sub, surr_sub, excl_db, excl_uo in channel_specs:
+            if sub.empty and surr_sub.empty:
                 continue
 
-            n_issued = int(len(sub)) + (subst_ip if chan == "domestic_mail" else 0)
-            n_mailed = int(sub["voter_hmac"].isin(ever_mailed_voters).sum()) + (
-                subst_ip if chan == "domestic_mail" else 0
+            subst_ip = int(len(surr_sub))
+            n_issued = int(len(sub)) + subst_ip
+            n_mailed = int(sub["voter_hmac"].isin(ever_mailed_voters).sum()) + int(
+                surr_sub["voter_hmac"].isin(ever_mailed_voters).sum()
             )
             st = sub["ballot_status"].astype(str)
             cs = sub["cure_status"].astype(str)
@@ -578,7 +661,7 @@ def build_nv_washoe_funnel_rows(washoe_panel_df: pd.DataFrame) -> list[dict[str,
 
             # Mail-only T-7 / T-3 / T-1 / T-0 arrival curves (STRICTLY on sub[ret_mask]!)
             ret_sub = sub.loc[ret_mask, ["ballot_mail_date", "ballot_returned_date"]].copy()
-            rwd = t7 = t64 = t32 = t1 = t0 = post = 0
+            rwd = t7 = t64 = t3 = t2 = t1 = t0 = post = 0
             lags: list[int] = []
             for mdt_s, rdt_s in zip(
                 ret_sub["ballot_mail_date"].tolist(),
@@ -600,8 +683,10 @@ def build_nv_washoe_funnel_rows(washoe_panel_df: pd.DataFrame) -> list[dict[str,
                     t7 += 1
                 elif delta <= -4:
                     t64 += 1
-                elif delta <= -2:
-                    t32 += 1
+                elif delta == -3:
+                    t3 += 1
+                elif delta == -2:
+                    t2 += 1
                 elif delta == -1:
                     t1 += 1
                 elif delta == 0:
@@ -649,14 +734,12 @@ def build_nv_washoe_funnel_rows(washoe_panel_df: pd.DataFrame) -> list[dict[str,
                         **defect_counts,
                         "arrival_curve_n": rwd,
                         "arrival_share_by_t7": round(t7 / rwd, 6) if rwd > 0 else None,
-                        "arrival_share_by_t3": round((t7 + t64 + t32) / rwd, 6)
-                        if rwd > 0
-                        else None,
+                        "arrival_share_by_t3": round((t7 + t64 + t3) / rwd, 6) if rwd > 0 else None,
                         "arrival_share_by_t1": (
-                            round((t7 + t64 + t32 + t1) / rwd, 6) if rwd > 0 else None
+                            round((t7 + t64 + t3 + t2 + t1) / rwd, 6) if rwd > 0 else None
                         ),
                         "arrival_share_by_t0": (
-                            round((t7 + t64 + t32 + t1 + t0) / rwd, 6) if rwd > 0 else None
+                            round((t7 + t64 + t3 + t2 + t1 + t0) / rwd, 6) if rwd > 0 else None
                         ),
                         "arrival_share_post_t0": round(post / rwd, 6) if rwd > 0 else None,
                         "median_send_to_return_days": (
@@ -713,8 +796,14 @@ def build_me_funnel_rows(
 
         # Exclude in-person absentee at clerk (VP) from postal funnel; track Drop Box separately
         excl_db = int(cnts[rec_t == "DB"].sum())
-        is_uocava = (rec_t == "EL") | (req_t == "FPCA") | (btype == "FW") | (iss_t == "FWAB")
-        excl_uo = int(cnts[is_uocava].sum())
+        is_uocava = (
+            (rec_t == "EL")
+            | (iss_t == "EL")
+            | (req_t == "FPCA")
+            | (btype == "FW")
+            | (iss_t == "FWAB")
+        )
+        excl_uo = int(cnts[is_uocava & rec_t.isin(["MA", "EL", "DB", "DV", "IF", "TP"])].sum())
 
         # Domestic mail: mailed out (issued_type=='MV') or returned by mail (rec_type=='MA'),
         # excluding DB, VP, DV, IF, TP, and UOCAVA!
@@ -1083,9 +1172,9 @@ def build_fl_funnel_rows(
             # mail_combined_unsplit and do NOT claim drop boxes were excluded from stage_4_returned.
             _ = _opt_nonneg_int(rec.get("mail_ret_dropbox_tot"))
 
-            # Ensure returned >= counted + rejected if EAVS county reported small reconciliation gap
-            if ret is not None and cnt is not None and rej is not None and cnt + rej > ret:
-                ret = cnt + rej
+            # Preserve official EAVS C1b (mail_ret) verbatim without silent mutation so counties
+            # with upstream mail_count + mail_rej_tot > mail_ret (e.g., Broward/Lake/Hardee) are
+            # flagged honestly via funnel_identity_ok=False.
 
             r_late = (_opt_nonneg_int(rec.get("mail_rej_late")) or 0) + (
                 _opt_nonneg_int(rec.get("mail_rej_postmark")) or 0
@@ -1178,7 +1267,7 @@ def build_fl_funnel_rows(
                     {
                         "Year": yr,
                         "election_id": f"{yr}_fl_daily_{enum}",
-                        "election_date": str(grp["election_date"].iloc[0]),
+                        "election_date": _normalize_iso_date_str(grp["election_date"].iloc[0]),
                         "State_Abbr": "FL",
                         "county_fips_2022": str(cfips).zfill(5),
                         "county_name": str(cname),
@@ -1218,8 +1307,6 @@ def build_ca_funnel_rows(ca_votecal_df: pd.DataFrame) -> list[dict[str, Any]]:
         ret = _opt_nonneg_int(rec.get("vbm_returned"))
         acc = _opt_nonneg_int(rec.get("vbm_accepted"))
         rej = _opt_nonneg_int(rec.get("vbm_rejected"))
-        if ret is not None and acc is not None and rej is not None and acc + rej > ret:
-            ret = acc + rej
 
         r_late = _opt_nonneg_int(rec.get("rej_not_received_on_time")) or 0
         r_sig_mm = _opt_nonneg_int(rec.get("rej_non_matching_signature")) or 0

@@ -208,10 +208,12 @@ NC_MAIL_ARRIVAL_COUNTY_SCHEMA: pa.Schema = pa.schema(
         pa.field("rej_other_admin", pa.int64(), nullable=False),
         pa.field("ballots_undeliverable", pa.int64(), nullable=False),
         pa.field("ballots_spoiled_or_cancelled", pa.int64(), nullable=False),
+        pa.field("ballots_substituted_in_person", pa.int64(), nullable=False),
         pa.field("returned_with_dates", pa.int64(), nullable=False),
         pa.field("arrived_le_t7", pa.int64(), nullable=False),
         pa.field("arrived_t6_to_t4", pa.int64(), nullable=False),
-        pa.field("arrived_t3_to_t2", pa.int64(), nullable=False),
+        pa.field("arrived_t3", pa.int64(), nullable=False),
+        pa.field("arrived_t2", pa.int64(), nullable=False),
         pa.field("arrived_t1", pa.int64(), nullable=False),
         pa.field("arrived_t0", pa.int64(), nullable=False),
         pa.field("arrived_post_eday", pa.int64(), nullable=False),
@@ -268,10 +270,10 @@ NC_MAIL_COUNTY_SPEC = DatasetSpec(
     relationships=(
         RelationshipSpec(
             from_columns=("county_fips_2022",),
-            to_dataset="eavs_geo_bridge",
+            to_dataset="dim_county_2022",
             to_columns=("county_fips_2022",),
-            relationship_type="project_rule",
-            description="Bitemporal county bridge to all 100 North Carolina counties.",
+            relationship_type="foreignKey",
+            description="Foreign key to dim_county_2022 covering all 100 North Carolina counties.",
         ),
     ),
     concept_tags={
@@ -300,10 +302,10 @@ NC_MAIL_COUNTY_RACE_SPEC = DatasetSpec(
     relationships=(
         RelationshipSpec(
             from_columns=("county_fips_2022",),
-            to_dataset="eavs_geo_bridge",
+            to_dataset="dim_county_2022",
             to_columns=("county_fips_2022",),
-            relationship_type="project_rule",
-            description="Bitemporal county bridge to North Carolina counties.",
+            relationship_type="foreignKey",
+            description="Foreign key to dim_county_2022 covering North Carolina counties.",
         ),
     ),
     concept_tags={
@@ -311,8 +313,10 @@ NC_MAIL_COUNTY_RACE_SPEC = DatasetSpec(
         "race_taxonomy_vintage": "race-taxonomy-vintage",
     },
     caveats=(
-        "Cells with 1 <= count < 11 undergo primary k>=11 suppression plus within-stratum "
-        "complementary suppression of the next-smallest cell to prevent county-total differencing.",
+        "Cells with 1 <= ballots_sent < 11 or 1 <= ballots_returned < 11 undergo primary k>=11 "
+        "suppression plus within-stratum complementary suppression; tiny strata whose hidden sum "
+        "is < 11 or <= suppressed row count collapse into a single ALL_SUPPRESSED rollover row. "
+        "Individual sub-counts in [1, 10] and paired rates are also nulled on published rows.",
         MEREDITH_UNDERSTATEMENT_NOTE,
     ),
     description=(
@@ -394,9 +398,13 @@ def classify_nc_ballot_outcome(ballot_rtn_status: str) -> str:
         return "accepted_cured"
     if st.startswith("ACCEPTED"):
         return "accepted"
+    if "SPOILED-EV" in st or "SPOILED - EV" in st:
+        return "substituted_in_person"
     if "RETURNED AFTER DEADLINE" in st or "AFTER DEADLINE" in st or "LATE" in st:
         return "rej_postal_late"
-    if "SIGNATURE" in st and ("MISMATCH" in st or "NOT MATCH" in st or "INVALID" in st):
+    if "SIGNATURE" in st and (
+        "MISMATCH" in st or "NOT MATCH" in st or "INVALID" in st or "DIFFERENT" in st
+    ):
         return "rej_signature_mismatch"
     if "SIGNATURE" in st and ("MISSING" in st or "NO " in st):
         return "rej_signature_missing"
@@ -408,8 +416,14 @@ def classify_nc_ballot_outcome(ballot_rtn_status: str) -> str:
             "ENVELOPE",
             "PHOTO ID",
             "NO ID",
+            "ID NOT PROVIDED",
             "ID EXCEPTION",
+            "NOTARIZ",
             "NOTARY",
+            "AFFIDAVIT",
+            "NO TIME FOR CURE",
+            "CURABLE",
+            "NONCOMPLIANT",
             "E-TRANSMISSION",
             "CONFLICT",
             "WRONG VOTER",
@@ -515,14 +529,22 @@ def apply_k11_primary_and_complementary_suppression(
     primary_count_col: str,
     secondary_count_col: str | None = None,
     suppress_value_cols: Sequence[str],
+    subcount_rate_pairs: Sequence[tuple[str, str | None]] = (),
+    collapse_label_cols: Mapping[str, str] | None = None,
     threshold: int = K_SUPPRESSION_THRESHOLD,
 ) -> pd.DataFrame:
-    """Apply strict k>=11 primary and within-stratum complementary suppression.
+    """Apply strict k>=11 primary, complementary, rollover-collapse, and sub-count suppression.
 
-    Whenever any cell in a stratum has ``1 <= count < threshold``, it is marked ``primary`` and
-    all ``suppress_value_cols`` are nulled. If a stratum has exactly one primary-suppressed row
-    and at least one other positive row, the smallest remaining positive row is also suppressed
-    (``complementary``) so county totals cannot be differenced to recover the hidden small cell.
+    1. Primary suppression: nulls ``suppress_value_cols`` whenever ``1 <= primary_count < k`` or
+       ``1 <= secondary_count < k``.
+    2. Complementary suppression: if exactly one row in a stratum is primary-suppressed, also
+       suppresses the smallest remaining positive row in that stratum.
+    3. Rollover collapse: if a stratum's hidden sum across suppressed rows is ``< threshold`` OR
+       ``<= n_suppressed`` (which would allow row count vs. county total to reveal exact ``= 1``
+       counts), collapses all suppressed rows in that stratum into one rollover row (e.g.,
+       ``race="ALL_SUPPRESSED"``).
+    4. Cell-level sub-count suppression: on unsuppressed rows, nulls any individual sub-count in
+       ``[1, threshold - 1]`` along with its paired rate column.
     """
     if df.empty:
         out = df.copy()
@@ -544,7 +566,6 @@ def apply_k11_primary_and_complementary_suppression(
 
     kinds = ["primary" if f else "none" for f in primary_flags]
 
-    # Within each stratum, apply complementary suppression if exactly 1 row was primary-suppressed
     grouped = out.groupby(list(stratum_cols), sort=False, dropna=False).indices
     for idxs in grouped.values():
         idx_list = list(idxs)
@@ -576,14 +597,57 @@ def apply_k11_primary_and_complementary_suppression(
                 comp_idx = candidates[0][1]
                 kinds[comp_idx] = "complementary"
 
+    # Rollover-collapse tiny suppressed strata so row count vs. county total cannot reveal count=1
+    drop_indices: set[int] = set()
+    rollover_rows: list[dict[str, Any]] = []
+    if collapse_label_cols:
+        for idxs in grouped.values():
+            idx_list = list(idxs)
+            sup_idxs = [i for i in idx_list if kinds[i] != "none"]
+            if not sup_idxs:
+                continue
+            hidden_sum = sum(
+                int(out.at[i, primary_count_col])
+                for i in sup_idxs
+                if pd.notna(out.at[i, primary_count_col])
+            )
+            if hidden_sum < threshold or hidden_sum <= len(sup_idxs):
+                template = out.loc[sup_idxs[0]].to_dict()
+                for col, lbl in collapse_label_cols.items():
+                    template[col] = lbl
+                for col in suppress_value_cols:
+                    if col in template:
+                        template[col] = pd.NA
+                template["k_suppressed"] = True
+                template["suppression_kind"] = "stratum_collapsed"
+                rollover_rows.append(template)
+                drop_indices.update(sup_idxs)
+
     suppressed_mask = pd.Series([k != "none" for k in kinds], index=out.index)
     for col in suppress_value_cols:
         if col in out.columns:
             out.loc[suppressed_mask, col] = pd.NA
 
+    # Suppress individual small sub-counts (1 <= val < threshold) and paired rates on published rows
+    for sub_col, rate_col in subcount_rate_pairs:
+        if sub_col not in out.columns:
+            continue
+        vals = pd.to_numeric(out[sub_col], errors="coerce")
+        small_sub = (~suppressed_mask) & vals.notna() & (vals > 0) & (vals < threshold)
+        if small_sub.any():
+            out.loc[small_sub, sub_col] = pd.NA
+            if rate_col and rate_col in out.columns:
+                out.loc[small_sub, rate_col] = pd.NA
+
     out["k_suppressed"] = suppressed_mask.astype(pd.ArrowDtype(pa.bool_()))
     out["suppression_kind"] = pd.Series(kinds, index=out.index, dtype=pd.ArrowDtype(pa.string()))
-    return out
+
+    if drop_indices:
+        keep_mask = ~out.index.isin(drop_indices)
+        kept = out.loc[keep_mask].to_dict(orient="records")
+        combined_rows = kept + rollover_rows
+        out = pd.DataFrame(combined_rows, columns=out.columns)
+    return out.reset_index(drop=True)
 
 
 class _MailArrivalAccumulator:
@@ -658,6 +722,8 @@ class _MailArrivalAccumulator:
                 rc["rej_sig_wit_env"] += 1
         elif outcome == "undeliverable":
             cc["undeliverable"] += 1
+        elif outcome == "substituted_in_person":
+            cc["substituted_in_person"] += 1
         elif outcome == "spoiled_or_cancelled":
             cc["spoiled_or_cancelled"] += 1
 
@@ -668,6 +734,10 @@ class _MailArrivalAccumulator:
                 rtn_d = None
             if rtn_d is not None:
                 delta_days = (rtn_d - eday).days
+                # Guard against raw county date-entry typos (e.g., 2224-01-10 or 2204-11-05)
+                if abs(delta_days) > 180:
+                    cc["date_typo_excluded"] += 1
+                    return
                 cc["returned_with_dates"] += 1
                 rc["returned_with_dates"] += 1
                 if delta_days <= -7:
@@ -676,9 +746,12 @@ class _MailArrivalAccumulator:
                 elif delta_days <= -4:
                     cc["arrived_t6_to_t4"] += 1
                     rc["arrived_t6_to_t4"] += 1
-                elif delta_days <= -2:
-                    cc["arrived_t3_to_t2"] += 1
-                    rc["arrived_t3_to_t2"] += 1
+                elif delta_days == -3:
+                    cc["arrived_t3"] += 1
+                    rc["arrived_t3"] += 1
+                elif delta_days == -2:
+                    cc["arrived_t2"] += 1
+                    rc["arrived_t2"] += 1
                 elif delta_days == -1:
                     cc["arrived_t1"] += 1
                     rc["arrived_t1"] += 1
@@ -707,7 +780,8 @@ class _MailArrivalAccumulator:
             ret = int(c["returned"])
             t7 = int(c["arrived_le_t7"])
             t64 = int(c["arrived_t6_to_t4"])
-            t32 = int(c["arrived_t3_to_t2"])
+            t3 = int(c["arrived_t3"])
+            t2 = int(c["arrived_t2"])
             t1 = int(c["arrived_t1"])
             t0 = int(c["arrived_t0"])
             post = int(c["arrived_post_eday"])
@@ -743,20 +817,22 @@ class _MailArrivalAccumulator:
                     "rej_other_admin": rej_oth,
                     "ballots_undeliverable": int(c["undeliverable"]),
                     "ballots_spoiled_or_cancelled": int(c["spoiled_or_cancelled"]),
+                    "ballots_substituted_in_person": int(c["substituted_in_person"]),
                     "returned_with_dates": rwd,
                     "arrived_le_t7": t7,
                     "arrived_t6_to_t4": t64,
-                    "arrived_t3_to_t2": t32,
+                    "arrived_t3": t3,
+                    "arrived_t2": t2,
                     "arrived_t1": t1,
                     "arrived_t0": t0,
                     "arrived_post_eday": post,
                     "share_arrived_by_t7": round(t7 / rwd, 6) if rwd > 0 else None,
-                    "share_arrived_by_t3": round((t7 + t64 + t32) / rwd, 6) if rwd > 0 else None,
+                    "share_arrived_by_t3": round((t7 + t64 + t3) / rwd, 6) if rwd > 0 else None,
                     "share_arrived_by_t1": (
-                        round((t7 + t64 + t32 + t1) / rwd, 6) if rwd > 0 else None
+                        round((t7 + t64 + t3 + t2 + t1) / rwd, 6) if rwd > 0 else None
                     ),
                     "share_arrived_by_t0": (
-                        round((t7 + t64 + t32 + t1 + t0) / rwd, 6) if rwd > 0 else None
+                        round((t7 + t64 + t3 + t2 + t1 + t0) / rwd, 6) if rwd > 0 else None
                     ),
                     "share_arrived_post_eday": round(post / rwd, 6) if rwd > 0 else None,
                     "median_send_to_return_days": round(med_lag, 3)
@@ -786,7 +862,8 @@ class _MailArrivalAccumulator:
             ret = int(c["returned"])
             t7 = int(c["arrived_le_t7"])
             t64 = int(c["arrived_t6_to_t4"])
-            t32 = int(c["arrived_t3_to_t2"])
+            t3 = int(c["arrived_t3"])
+            t2 = int(c["arrived_t2"])
             t1 = int(c["arrived_t1"])
             t0 = int(c["arrived_t0"])
             rej_late = int(c["rej_postal_late"])
@@ -810,12 +887,12 @@ class _MailArrivalAccumulator:
                     "rej_postal_late": rej_late,
                     "rej_signature_witness_envelope": rej_swe,
                     "share_arrived_by_t7": round(t7 / rwd, 6) if rwd > 0 else None,
-                    "share_arrived_by_t3": round((t7 + t64 + t32) / rwd, 6) if rwd > 0 else None,
+                    "share_arrived_by_t3": round((t7 + t64 + t3) / rwd, 6) if rwd > 0 else None,
                     "share_arrived_by_t1": (
-                        round((t7 + t64 + t32 + t1) / rwd, 6) if rwd > 0 else None
+                        round((t7 + t64 + t3 + t2 + t1) / rwd, 6) if rwd > 0 else None
                     ),
                     "share_arrived_by_t0": (
-                        round((t7 + t64 + t32 + t1 + t0) / rwd, 6) if rwd > 0 else None
+                        round((t7 + t64 + t3 + t2 + t1 + t0) / rwd, 6) if rwd > 0 else None
                     ),
                     "late_rejection_rate": round(rej_late / ret, 6) if ret > 0 else None,
                     "signature_witness_defect_rate": round(rej_swe / ret, 6) if ret > 0 else None,
@@ -842,8 +919,20 @@ class _MailArrivalAccumulator:
                 "late_rejection_rate",
                 "signature_witness_defect_rate",
             ),
+            subcount_rate_pairs=(
+                ("ballots_accepted", None),
+                ("ballots_cured", None),
+                ("ballots_rejected_total", None),
+                ("rej_postal_late", "late_rejection_rate"),
+                ("rej_signature_witness_envelope", "signature_witness_defect_rate"),
+            ),
+            collapse_label_cols={"race": "ALL_SUPPRESSED", "ethnicity": "ALL_SUPPRESSED"},
             threshold=K_SUPPRESSION_THRESHOLD,
         )
+        suppressed = suppressed.sort_values(
+            ["Year", "county_fips_2022", "mail_channel", "race", "ethnicity"],
+            kind="mergesort",
+        ).reset_index(drop=True)
         suppressed = project_allowlist_columns(
             suppressed, [f.name for f in NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA], strict=True
         )
@@ -1232,6 +1321,149 @@ def run_reingest_nc_mail_dates(
     return summary
 
 
+def rebuild_nc_aggregates_from_panel(
+    *,
+    panel_dir: Path,
+    out_dir: Path,
+    sources: Sequence[tuple[int, str, str, str]] = NC_SOURCES_DEFAULT,
+) -> dict[str, Any]:
+    """Rebuild zero-PII NC county and k>=11 race Parquets from cleaned nc_absentee_panel.parquet."""
+    panel_root = Path(panel_dir).resolve()
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+    assert_disk_headroom(out_root, min_free_gib=MIN_FREE_DISK_GIB)
+
+    panel_path = panel_root / "nc_absentee_panel.parquet"
+    if not panel_path.is_file():
+        raise FileNotFoundError(f"Missing private NC absentee panel: {panel_path}")
+
+    year_to_edate = {yr: ed for yr, ed, _, _ in sources}
+    source_urls = [url for _, _, _, url in sources]
+    raw_sha_map = {"nc_absentee_panel.parquet": file_sha256(panel_path)}
+
+    cols = [
+        "election_year",
+        "county_fips_2022",
+        "county_name",
+        "race",
+        "ethnicity",
+        "ballot_style",
+        "voting_method",
+        "ballot_status",
+        "ballot_send_dt",
+        "ballot_rtn_dt",
+        "uocava_flag",
+    ]
+    df = pd.read_parquet(panel_path, columns=cols)
+    mail = df[(df["ballot_style"] != "EARLY VOTING") & (df["voting_method"] != "IN PERSON")]
+
+    accumulator = _MailArrivalAccumulator()
+    for yr, fips, cname, race, eth, bstat, sdt, rdt, uoc in zip(
+        mail["election_year"].tolist(),
+        mail["county_fips_2022"].tolist(),
+        mail["county_name"].tolist(),
+        mail["race"].tolist(),
+        mail["ethnicity"].tolist(),
+        mail["ballot_status"].tolist(),
+        mail["ballot_send_dt"].tolist(),
+        mail["ballot_rtn_dt"].tolist(),
+        mail["uocava_flag"].tolist(),
+        strict=True,
+    ):
+        yr_i = int(yr)
+        ed_iso = year_to_edate.get(yr_i, f"{yr_i}-11-03")
+        channel = "uocava_mail" if bool(uoc) else "domestic_mail"
+        outcome = classify_nc_ballot_outcome(str(bstat or ""))
+        accumulator.add_mail_record(
+            year=yr_i,
+            election_date_iso=ed_iso,
+            county_fips=str(fips).zfill(5),
+            county_name=str(cname),
+            mail_channel=channel,
+            race=str(race or "UNDESIGNATED"),
+            ethnicity=str(eth or "UNDESIGNATED"),
+            ballot_send_dt=None if pd.isna(sdt) else str(sdt),
+            ballot_rtn_dt=None if pd.isna(rdt) else str(rdt),
+            outcome=outcome,
+            eday=date.fromisoformat(ed_iso),
+        )
+
+    date_typos = sum(int(c["date_typo_excluded"]) for c in accumulator.county_counts.values())
+    county_df = accumulator.build_county_dataframe()
+    assert_entity_grain_pii_clean(
+        county_df, entity_grain="voter_aggregate", context="nc_mail_arrival_county_agg"
+    )
+    county_pq, county_rec = write_parquet_with_receipt(
+        county_df,
+        out_root / "nc_mail_arrival_county_agg.parquet",
+        source_urls=source_urls,
+        entity_grain="voter_aggregate",
+        tier="C",
+        raw_sha256=raw_sha_map,
+        extra_meta={
+            "rebuilt_from_panel": True,
+            "panel_rows": int(len(df)),
+            "mail_rows": int(len(mail)),
+            "date_typos_excluded": date_typos,
+        },
+    )
+    verify_parquet_receipt(county_pq)
+    county_odcs = build_odcs_contract_from_parquet(county_pq, NC_MAIL_COUNTY_SPEC)
+    assert_odcs_arrow_parity(county_pq, county_odcs)
+    write_odcs_contract(county_odcs, out_root / "nc_mail_arrival_county_agg.odcs.json")
+
+    race_df = accumulator.build_county_race_k11_dataframe()
+    assert_entity_grain_pii_clean(
+        race_df, entity_grain="voter_aggregate", context="nc_mail_arrival_county_race_k11"
+    )
+    race_pq, race_rec = write_parquet_with_receipt(
+        race_df,
+        out_root / "nc_mail_arrival_county_race_k11.parquet",
+        source_urls=source_urls,
+        entity_grain="voter_aggregate",
+        tier="C",
+        raw_sha256=raw_sha_map,
+        extra_meta={
+            "rebuilt_from_panel": True,
+            "k_suppression_threshold": K_SUPPRESSION_THRESHOLD,
+            "suppressed_rows": int(race_df["k_suppressed"].sum()),
+            "collapsed_strata": int((race_df["suppression_kind"] == "stratum_collapsed").sum()),
+            "total_rows": int(len(race_df)),
+            "date_typos_excluded": date_typos,
+        },
+    )
+    verify_parquet_receipt(race_pq)
+    race_odcs = build_odcs_contract_from_parquet(race_pq, NC_MAIL_COUNTY_RACE_SPEC)
+    assert_odcs_arrow_parity(race_pq, race_odcs)
+    write_odcs_contract(race_odcs, out_root / "nc_mail_arrival_county_race_k11.odcs.json")
+
+    n_collapsed = int((race_df["suppression_kind"] == "stratum_collapsed").sum())
+    n_suppressed = int(race_df["k_suppressed"].sum())
+    summary_path = out_root / "nc_reingest_summary.json"
+    summary_payload: dict[str, Any] = {}
+    if summary_path.exists():
+        summary_payload = json.loads(summary_path.read_text(encoding="utf-8"))
+    summary_payload.update(
+        {
+            "county_agg_rows": int(len(county_df)),
+            "county_race_k11_rows": int(len(race_df)),
+            "county_race_k11_suppressed": n_suppressed,
+            "county_race_k11_collapsed_strata": n_collapsed,
+            "date_typos_excluded": date_typos,
+            "artifacts": [county_pq.name, county_rec.name, race_pq.name, race_rec.name],
+        }
+    )
+    summary_path.write_text(
+        json.dumps(summary_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    logger.success(
+        f"Rebuilt NC public aggregates from panel: county_agg={len(county_df):,}, "
+        f"race_k11={len(race_df):,} (collapsed={n_collapsed}), "
+        f"date_typos_excluded={date_typos}"
+    )
+    return summary_payload
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Stream-reingest NC S3 absentee ZIPs preserving ISO mail dates & uocava_flag."
@@ -1271,12 +1503,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=MIN_LINKAGE_RATE,
         help="Minimum required voter_hmac linkage rate against nc_voter_roll_panel.parquet.",
     )
-    args = parser.parse_args(argv)
-    run_reingest_nc_mail_dates(
-        panel_dir=args.panel_dir,
-        out_dir=args.out_dir,
-        min_linkage_rate=args.min_linkage_rate,
+    parser.add_argument(
+        "--from-panel-only",
+        action="store_true",
+        help="Rebuild public NC arrival Parquets from existing cleaned nc_absentee_panel.parquet.",
     )
+    args = parser.parse_args(argv)
+    if args.from_panel_only:
+        rebuild_nc_aggregates_from_panel(panel_dir=args.panel_dir, out_dir=args.out_dir)
+    else:
+        run_reingest_nc_mail_dates(
+            panel_dir=args.panel_dir,
+            out_dir=args.out_dir,
+            min_linkage_rate=args.min_linkage_rate,
+        )
 
 
 if __name__ == "__main__":

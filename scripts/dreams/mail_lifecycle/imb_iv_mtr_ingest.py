@@ -284,6 +284,11 @@ def validate_imb_tracking_code(
             f"Civic seed mailings require a 9-digit USPS Mailer ID (got {len(mid)} digits: "
             f"{mid!r})."
         )
+    if not mid.startswith("9"):
+        raise ValueError(
+            f"Per USPS-B-3200, a 9-digit USPS Mailer ID must begin with '9' (0-8 designates a "
+            f"6-digit high-volume MID); got {mid!r}."
+        )
     if len(ser) != USPS_LOW_VOL_SERIAL_DIGITS:
         raise ValueError(
             f"A 9-digit USPS MID permits strictly a 6-digit serial number (9+6=15 digit cap); "
@@ -421,33 +426,42 @@ def classify_scan_stage(operation_code: str | None, equipment_type: str | None =
 
 
 def load_iv_mtr_records(path: Path) -> list[dict[str, Any]]:
-    """Read an offline USPS IV-MTR CSV, JSON array, or NDJSON scan export."""
+    """Read an offline USPS IV-MTR CSV, JSON array, or NDJSON/JSONL scan export."""
     src = Path(path)
     if not src.is_file():
         raise FileNotFoundError(f"Missing IV-MTR input file: {src}")
     suffix = src.suffix.lower()
-    if suffix in {".json", ".ndjson", ".jsonl"}:
-        text = src.read_text(encoding="utf-8").strip()
-        if not text:
-            return []
-        if text.startswith("[") or text.startswith("{"):
-            parsed = json.loads(text)
-            if isinstance(parsed, list):
-                return [dict(x) for x in parsed if isinstance(x, Mapping)]
-            if isinstance(parsed, Mapping):
-                for key in ("records", "scans", "data", "items"):
-                    if isinstance(parsed.get(key), list):
-                        return [dict(x) for x in parsed[key] if isinstance(x, Mapping)]
-                return [dict(parsed)]
-            return []
+
+    def _parse_ndjson(raw_text: str) -> list[dict[str, Any]]:
         rows: list[dict[str, Any]] = []
-        for line in text.splitlines():
+        for line in raw_text.splitlines():
             line = line.strip()
             if line:
                 obj = json.loads(line)
                 if isinstance(obj, Mapping):
                     rows.append(dict(obj))
         return rows
+
+    if suffix in {".ndjson", ".jsonl"}:
+        text = src.read_text(encoding="utf-8").strip()
+        return _parse_ndjson(text) if text else []
+
+    if suffix == ".json":
+        text = src.read_text(encoding="utf-8").strip()
+        if not text:
+            return []
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return _parse_ndjson(text)
+        if isinstance(parsed, list):
+            return [dict(x) for x in parsed if isinstance(x, Mapping)]
+        if isinstance(parsed, Mapping):
+            for key in ("records", "scans", "data", "items"):
+                if isinstance(parsed.get(key), list):
+                    return [dict(x) for x in parsed[key] if isinstance(x, Mapping)]
+            return [dict(parsed)]
+        return []
 
     with src.open("r", encoding="utf-8-sig", newline="") as fh:
         return [dict(r) for r in csv.DictReader(fh)]
@@ -594,7 +608,19 @@ def build_imb_seed_tables(
         drop_type = str(row.get("drop_type") or "blue_box").strip().lower()
         induct_ts = parse_utc_timestamp(row.get("induction_ts_utc"))
 
-        piece_scans = scans_by_piece.get((validated.mailer_id, validated.serial_number), [])
+        raw_piece_scans = scans_by_piece.get((validated.mailer_id, validated.serial_number), [])
+        # Scope scans to [induct_ts - 12h, induct_ts + 45d) so 45+ day serial reuse across waves
+        # never leaks later-wave scans into an earlier wave's leg calculation.
+        if induct_ts is not None:
+            win_lo = induct_ts - timedelta(hours=12)
+            win_hi = induct_ts + timedelta(days=45)
+            piece_scans = [
+                s
+                for s in raw_piece_scans
+                if s["scan_ts"] is not None and win_lo <= s["scan_ts"] < win_hi
+            ]
+        else:
+            piece_scans = raw_piece_scans
         afcs_scans = sorted(
             [s for s in piece_scans if s["scan_stage"] == "afcs" and s["scan_ts"] is not None],
             key=lambda s: s["scan_ts"],

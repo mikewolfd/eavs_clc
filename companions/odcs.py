@@ -25,8 +25,10 @@ bridge-table relationships referencing ``eavs_geo_bridge.parquet`` (``match="pro
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
+import hashlib
 import importlib
 import json
 from pathlib import Path
@@ -54,9 +56,82 @@ ODCS_CONTRACT_VERSION: str = "1.0.0"
 DDK_ARROW_EXACT_PROFILE: str = "urn:ddk:odcs:arrow-declaration:3"
 DDK_ARROW_OBSERVER_PROFILE: str = "urn:ddk:metadata:arrow-odcs:3"
 
-ContractOrigin = Literal["publisher", "third_party", "rule"]
+ContractRole = Literal["original", "source_record", "derived", "application", "evidence"]
+ContractOrigin = Literal["publisher", "third_party", "rule", "human", "model"]
+ModelReviewState = Literal["unreviewed", "spot_checked", "reviewed"]
 ContractVisibility = Literal["public", "internal"]
 ConceptKind = Literal["identifier", "attribute"]
+
+_DIGEST_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
+_VALID_CONTRACT_ROLES: frozenset[str] = frozenset(
+    {"original", "source_record", "derived", "application", "evidence"}
+)
+_VALID_CONTRACT_ORIGINS: frozenset[str] = frozenset(
+    {"publisher", "third_party", "rule", "human", "model"}
+)
+_VALID_MODEL_REVIEW_STATES: frozenset[str] = frozenset({"unreviewed", "spot_checked", "reviewed"})
+_ROLES_REQUIRING_LINEAGE: frozenset[str] = frozenset({"derived", "application", "evidence"})
+
+
+@dataclass(frozen=True)
+class ModelMethodSpec:
+    """DDK 0.1 ``common.schema.json#/$defs/modelMethod`` record for ``origin="model"`` tables."""
+
+    id: str
+    version: str
+    configuration_sha256: str
+    review: ModelReviewState
+    reviewer: str | None = None
+
+    def __post_init__(self) -> None:
+        if not self.id or not self.id.strip():
+            raise ValueError("ModelMethodSpec.id must be a non-empty string.")
+        if not self.version or not self.version.strip():
+            raise ValueError("ModelMethodSpec.version must be a non-empty string.")
+        if not _DIGEST_SHA256_RE.fullmatch(self.configuration_sha256):
+            raise ValueError(
+                "ModelMethodSpec.configuration_sha256 must be exactly 64 lowercase hex characters: "
+                f"{self.configuration_sha256!r}"
+            )
+        if self.review not in _VALID_MODEL_REVIEW_STATES:
+            raise ValueError(f"Invalid ModelMethodSpec.review: {self.review!r}")
+        if self.reviewer is not None and not self.reviewer.strip():
+            raise ValueError("ModelMethodSpec.reviewer, when provided, must be non-empty.")
+
+    def to_ddk_dict(self) -> dict[str, str]:
+        """Serialize to exact DDK ``modelMethod`` shape (no extra keys)."""
+        out: dict[str, str] = {
+            "id": self.id,
+            "version": self.version,
+            "configurationSha256": self.configuration_sha256,
+            "review": self.review,
+        }
+        if self.reviewer is not None:
+            out["reviewer"] = self.reviewer
+        return out
+
+
+def _model_config_sha256(config: Mapping[str, Any]) -> str:
+    """Return deterministic SHA-256 hex digest over canonical JSON model configuration."""
+    canonical = json.dumps(config, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def _local_ref(dataset_id: str) -> dict[str, str]:
+    """Declare a derivation dependency on a local catalog dataset by ``dataset_id``."""
+    return {"kind": "local_dataset", "dataset_id": dataset_id}
+
+
+def _ext_ref(
+    source: str,
+    upstream_origin: Literal["publisher", "third_party"],
+) -> dict[str, str]:
+    """Declare a derivation dependency on an external upstream source outside this catalog."""
+    return {
+        "kind": "external_upstream",
+        "source": source,
+        "upstream_origin": upstream_origin,
+    }
 
 
 @dataclass(frozen=True)
@@ -854,6 +929,52 @@ class DatasetSpec:
     physical_name: str | None = None
     domain: str = "eavs_clc"
     tags: tuple[str, ...] = ()
+    ddk_role: ContractRole | None = None
+    model_method: ModelMethodSpec | None = None
+    derived_from: tuple[dict[str, Any] | str, ...] = ()
+
+
+def _effective_ddk_role(spec: DatasetSpec) -> ContractRole:
+    """Return explicit ``ddk_role`` or safe backward-compatible default from ``origin``."""
+    if spec.ddk_role is not None:
+        return spec.ddk_role
+    return "source_record" if spec.origin in {"publisher", "third_party"} else "derived"
+
+
+def _validate_ddk_layer_contract(spec: DatasetSpec, *, context: str) -> ContractRole:
+    """Enforce DDK ``project.schema.json`` + ``DDK-CATALOG-003`` role/origin/model invariants."""
+    role = _effective_ddk_role(spec)
+    if role not in _VALID_CONTRACT_ROLES:
+        raise ValueError(f"{context}: invalid ddk_role {role!r}.")
+    if spec.origin not in _VALID_CONTRACT_ORIGINS:
+        raise ValueError(f"{context}: invalid origin {spec.origin!r}.")
+    if role == "original" and spec.origin not in {"publisher", "third_party"}:
+        raise ValueError(
+            f"{context}: role='original' requires origin in ('publisher', 'third_party'), "
+            f"got {spec.origin!r}."
+        )
+    if spec.origin == "model" and spec.model_method is None:
+        raise ValueError(
+            f"{context}: origin='model' requires a valid model_method (DDK-CATALOG-003)."
+        )
+    if spec.origin != "model" and spec.model_method is not None:
+        raise ValueError(
+            f"{context}: model_method must be omitted when origin={spec.origin!r} (!= 'model')."
+        )
+    return role
+
+
+def _normalize_derived_from(
+    entries: Sequence[Mapping[str, Any] | str],
+) -> list[dict[str, Any] | str]:
+    """Return JSON-safe copy of ``derived_from`` lineage references."""
+    out: list[dict[str, Any] | str] = []
+    for item in entries:
+        if isinstance(item, Mapping):
+            out.append({str(k): v for k, v in item.items()})
+        else:
+            out.append(str(item))
+    return out
 
 
 def _is_sentinel_matrix_spec(spec: DatasetSpec) -> bool:
@@ -1354,15 +1475,29 @@ def build_odcs_contract(
             rel.to_odcs_dict(from_table=table_name) for rel in spec.relationships
         ]
 
+    effective_role = _validate_ddk_layer_contract(spec, context=f"DatasetSpec {spec.dataset_id}")
     contract_custom_props: list[dict[str, Any]] = [
         {"vendor": "ddk", "property": "mappingProfile", "value": DDK_ARROW_EXACT_PROFILE},
         {"vendor": "ddk", "property": "observerProfile", "value": DDK_ARROW_OBSERVER_PROFILE},
+        {"vendor": "eavs", "property": "ddk_role", "value": effective_role},
         {"vendor": "eavs", "property": "origin", "value": spec.origin},
         {"vendor": "eavs", "property": "tier", "value": spec.tier},
         {"vendor": "eavs", "property": "entity_grain", "value": spec.entity_grain},
         {"vendor": "eavs", "property": "pii_status", "value": spec.pii_status},
         {"vendor": "eavs", "property": "visibility", "value": spec.visibility},
     ]
+    if spec.origin == "model" and spec.model_method is not None:
+        contract_custom_props.append(
+            {"vendor": "eavs", "property": "model", "value": spec.model_method.to_ddk_dict()}
+        )
+    if spec.derived_from:
+        contract_custom_props.append(
+            {
+                "vendor": "eavs",
+                "property": "derived_from",
+                "value": _normalize_derived_from(spec.derived_from),
+            }
+        )
     if spec.caveats:
         contract_custom_props.append(
             {"vendor": "eavs", "property": "caveats", "value": list(spec.caveats)}
@@ -1370,6 +1505,7 @@ def build_odcs_contract(
 
     tags = sorted(
         {
+            f"role:{effective_role}",
             f"origin:{spec.origin}",
             f"tier:{spec.tier}",
             f"grain:{spec.entity_grain}",
@@ -2370,6 +2506,1470 @@ def _infer_entity_grain_from_receipt(pq_path: Path) -> EntityGrain:
     return "voter_aggregate"
 
 
+# ---------------------------------------------------------------------------
+# Centralized DDK 0.1 Layer (`role`), `origin`, `model`, and `derived_from` Registry
+# ---------------------------------------------------------------------------
+#
+# Classification rule (consistent across all 235 catalog datasets):
+# - ``source_record``: Faithful parsed/normalized direct official government/publisher records
+#   (``origin="publisher"``).
+# - ``application``: Consumer-facing analytical outputs, marts, state-rate summaries, BI/Tableau
+#   presentation views, and non-diagnostic core summary modules (``origin="rule"``).
+# - ``evidence``: QA scorecards, reporting completeness scorecards, concordance audits,
+#   sentinel/missingness/anomaly matrices, and read-only probe/canary snapshots.
+# - ``derived``: Deterministic internal transforms/bridges/crosswalks/rollups/joins
+#   (``origin="rule"``), external third-party compiled/harmonized datasets derived from lower
+#   official sources (``origin="third_party"``), AND all statistical/ML-modeled outputs
+#   (``origin="model"`` with complete DDK ``modelMethod`` metadata). Note:
+#   ``precinct_monotone_ei_diagnostics`` is consistently classified as ``role="derived"``,
+#   ``origin="model"`` (rather than ``evidence``) so every statistical estimator carries
+#   uniform ``(derived, model)`` provenance and a ``modelMethod`` record.
+
+
+@dataclass(frozen=True)
+class DDKLayerEntry:
+    """Centralized DDK layer, origin, optional model method, and derivation lineage entry."""
+
+    role: ContractRole
+    origin: ContractOrigin
+    derived_from: tuple[dict[str, str], ...] = ()
+    model_method: ModelMethodSpec | None = None
+    is_external_source: bool = False
+    description: str | None = None
+    dataset_id_override: str | None = None
+
+
+def _is_external_model_dataset(spec: DatasetSpec) -> bool:
+    """Return True when an ``origin='model'`` dataset originates from an external producer."""
+    entry = _lookup_ddk_layer_entry(spec.table_name)
+    return entry is not None and entry.is_external_source
+
+
+_PRECINCT_2024_EXPANSION_STATES: tuple[str, ...] = (
+    "ak",
+    "al",
+    "ar",
+    "fl",
+    "ga",
+    "ia",
+    "id",
+    "il",
+    "in",
+    "ks",
+    "ky",
+    "ma",
+    "md",
+    "mi",
+    "mn",
+    "ms",
+    "nd",
+    "ne",
+    "nh",
+    "nj",
+    "ny",
+    "oh",
+    "ok",
+    "or",
+    "pa",
+    "ri",
+    "sc",
+    "sd",
+    "tx",
+    "ut",
+    "vt",
+)
+_MART_8_RDH_2024_STATES: tuple[str, ...] = (
+    "al",
+    "ar",
+    "fl",
+    "ga",
+    "ia",
+    "id",
+    "il",
+    "ks",
+    "ky",
+    "ma",
+    "md",
+    "mn",
+    "ms",
+    "nd",
+    "ne",
+    "nh",
+    "nj",
+    "oh",
+    "ok",
+    "or",
+    "pa",
+    "ri",
+    "sc",
+    "tx",
+    "vt",
+)
+_PRECINCT_SPINE_2020_STATES: tuple[str, ...] = (
+    "az",
+    "ca",
+    "co",
+    "ct",
+    "dc",
+    "de",
+    "fl",
+    "hi",
+    "la",
+    "me",
+    "mo",
+    "mt",
+    "nc",
+    "nm",
+    "nv",
+    "tn",
+    "va",
+    "wa",
+    "wi",
+    "wv",
+    "wy",
+)
+_PRECINCT_2026_RDH_STATES: tuple[str, ...] = ("fl", "id", "md", "ms", "ne", "ok", "sc", "vt")
+
+_MODEL_METHODS: dict[str, ModelMethodSpec] = {
+    "sentinel_churn_anomaly_scores": ModelMethodSpec(
+        id="eavs-clc/sentinel-churn-eb-nmf",
+        version="1.0.0",
+        configuration_sha256=_model_config_sha256(
+            {
+                "module": "companions/state_admin/sentinel_churn_ingest.py",
+                "estimator": (
+                    "hierarchical_empirical_bayes_partial_pooling_plus_rank2_irls_huber_nmf"
+                ),
+                "disclosure_control": "joint_k11_and_step4b",
+                "utah_mn2_protected_filter": True,
+                "compound_window_scaling": True,
+            }
+        ),
+        review="spot_checked",
+    ),
+    "precinct_monotone_ei_diagnostics": ModelMethodSpec(
+        id="eavs-clc/manski-pepper-monotone-ei",
+        version="1.0.0",
+        configuration_sha256=_model_config_sha256(
+            {
+                "module": "companions/crosswalks/precinct_block_spine.py",
+                "estimator": "finite_sample_manski_pepper_miv_ei_plus_das_mc",
+                "bounds": "duncan_davis_and_direction_agnostic_miv",
+                "point_est_gate_max_width_pp": 20.0,
+                "point_est_gate_max_quarantined_share": 0.20,
+                "point_est_gate_max_unmatched_share": 0.05,
+                "race_taxonomy_vintage": "omb_1997",
+            }
+        ),
+        review="spot_checked",
+    ),
+    "polling_wait_times_mrp_county": ModelMethodSpec(
+        id="eavs-clc/spae-2024-ordered-logit-mrp",
+        version="1.0.0",
+        configuration_sha256=_model_config_sha256(
+            {
+                "module": "companions/shocks_polls/wait_times_mrp_ingest.py",
+                "estimator": "spae_2024_individual_ordered_logit_mrp",
+                "cv_folds": 5,
+                "cv_group": "county",
+                "kill_gate_min_weighted_spearman": 0.60,
+                "kill_gate_min_ppi90_coverage": 0.85,
+                "mrp_point_estimates_killed": True,
+            }
+        ),
+        review="spot_checked",
+    ),
+    "mail_lifecycle_late_risk": ModelMethodSpec(
+        id="eavs-clc/mail-late-risk-loso",
+        version="1.0.0",
+        configuration_sha256=_model_config_sha256(
+            {
+                "module": "companions/state_admin/mail_late_risk_ingest.py",
+                "estimator": "structural_mail_late_arrival_risk_loso_gated",
+                "validation": "leave_one_state_out_cv",
+                "kill_gate_max_mae_pp": 1.5,
+                "kill_gate_min_r2": 0.0,
+                "temporal_lookahead_eliminated": True,
+            }
+        ),
+        review="spot_checked",
+    ),
+    "bluedown_2020_county_tract_diagnostics": ModelMethodSpec(
+        id="google-research/bluedown-das-2020",
+        version="2020-pl94-v1",
+        configuration_sha256=_model_config_sha256(
+            {
+                "producer": "Google Research BlueDown",
+                "source_doi": "10.7910/DVN/BLUEDOWN",
+                "target": "2020 Census TopDown DAS P.L. 94-171",
+                "geography": "state_county_tract",
+                "race_taxonomy_vintage": "omb_1997",
+            }
+        ),
+        review="spot_checked",
+    ),
+    "bluedown_2020_blocks": ModelMethodSpec(
+        id="google-research/bluedown-das-2020",
+        version="2020-pl94-v1",
+        configuration_sha256=_model_config_sha256(
+            {
+                "producer": "Google Research BlueDown",
+                "source_doi": "10.7910/DVN/BLUEDOWN",
+                "target": "2020 Census TopDown DAS P.L. 94-171",
+                "geography": "multi_child_2020_blocks",
+                "race_taxonomy_vintage": "omb_1997",
+            }
+        ),
+        review="unreviewed",
+    ),
+    "chen_2016_county_wait_times": ModelMethodSpec(
+        id="chen-et-al-2022/smartphone-wait-ebayes",
+        version="2016-dataverse-v1",
+        configuration_sha256=_model_config_sha256(
+            {
+                "producer": "Chen, Haggag, Pope, and Rohla (2022)",
+                "dataverse_file_id": 4161010,
+                "estimator": "empirical_bayes_shrinkage_smartphone_dwell_model",
+                "election_year": 2016,
+            }
+        ),
+        review="unreviewed",
+    ),
+    "chen_2016_site_bg_wait_summary": ModelMethodSpec(
+        id="chen-et-al-2022/smartphone-wait-dwell-summary",
+        version="2016-dataverse-v1",
+        configuration_sha256=_model_config_sha256(
+            {
+                "producer": "Chen, Haggag, Pope, and Rohla (2022)",
+                "estimator": "smartphone_dwell_time_site_bg_quantiles",
+                "election_year": 2016,
+            }
+        ),
+        review="unreviewed",
+    ),
+    "jansa_dori_2004_2024": ModelMethodSpec(
+        id="jansa-2026/bayesian-irt-dori",
+        version="2004-2024-dvn-lzntjs",
+        configuration_sha256=_model_config_sha256(
+            {
+                "producer": "Jansa (2026)",
+                "source_doi": "10.7910/DVN/LZNTJS",
+                "estimator": "bayesian_irt_difficulty_of_registration_index",
+                "years": "2004-2024",
+            }
+        ),
+        review="unreviewed",
+    ),
+}
+
+_EXT_EAC_EAVS = _ext_ref("EAC EAVS 2004-2024 jurisdiction release files", "publisher")
+_EXT_EAC_POLICY = _ext_ref("EAC Election Administration Policy Survey 2004-2024", "publisher")
+_EXT_CENSUS_PL94 = _ext_ref(
+    "U.S. Census Bureau 2020 Decennial P.L. 94-171 Redistricting Data", "publisher"
+)
+_EXT_CENSUS_TIGER_BLOCKS = _ext_ref(
+    "U.S. Census Bureau TIGER/Line 2020 Tabulation Blocks", "publisher"
+)
+_EXT_MRLC_NLCD = _ext_ref("MRLC NLCD 2021 Land Cover L48", "publisher")
+_EXT_CENSUS_GAZ = _ext_ref(
+    "U.S. Census Bureau Gazetteer & FIPS Reference Files (2020/2022+)", "publisher"
+)
+_EXT_HUD_USPS = _ext_ref("HUD USPS ZIP-to-County Crosswalk API", "publisher")
+_EXT_RDH_2024 = _ext_ref(
+    "Redistricting Data Hub (RDH) 2024 General Election Precinct Returns & Shapefiles",
+    "third_party",
+)
+_EXT_RDH_2026 = _ext_ref(
+    "Redistricting Data Hub (RDH) 2026 General Election Precinct Returns & Shapefiles",
+    "third_party",
+)
+_EXT_STATE_SOS_2024 = _ext_ref(
+    "State Secretary of State 2024 Official Election Returns & County GIS", "publisher"
+)
+_EXT_STATE_SOS_2026 = _ext_ref(
+    "State Secretary of State 2026 Official Election Returns & County GIS", "publisher"
+)
+_EXT_NOAA_GHCN = _ext_ref("NOAA NCEI GHCN-Daily Weather Station Observations", "publisher")
+_EXT_LODES8 = _ext_ref("U.S. Census Bureau LEHD LODES8 Commuting Flows", "publisher")
+_EXT_SPAE_2024 = _ext_ref("MIT SPAE 2024 Survey Microdata (doi:10.7910/DVN/GWBAP5)", "third_party")
+_EXT_NC_SBE_ABSENTEE = _ext_ref(
+    "NC State Board of Elections 2024 & 2026 Absentee Ballot Files", "publisher"
+)
+_EXT_NYT_2024_PRECINCT = _ext_ref(
+    "New York Times 2024 National Precinct Election Map Data", "third_party"
+)
+
+DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
+    # --- source_record / publisher (29 direct government & official publisher datasets) ---
+    "irs_990_election_grants_2021_2025": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "irs_990_funder_filings_summary": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "mi_wa_va_election_coa_actuals": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "macoupin_alliance_grant_items": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "vendor_checkbooks_expanded_v2": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "census_rdo_2027_bef_cd120_sld26": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "alfin_county_units": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "alfin_state_benchmarks": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "election_vendor_checkbooks": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "state_comptroller_elections": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "tenex_hourly_checkins_2024_2026": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "tenex_wayback_wait_snapshots": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "nc_2020_2026_early_vote_site_daily": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "nc_2020_2026_polling_places": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "socrata_county_polls_dropboxes_w7d": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "census_2020_first_last_name_priors": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "eric_exit_multistate_panel_2009_2026": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usps_spm_zcta3": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "wi_md_or_az_mail_returns_2024_2026": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usps_3d_base_service_standards_202611": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usps_district_tail_variance_fy21_fy26": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usps_fast_facility_routing_2026": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "county_cvap_5yr": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "openfema_disasters": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "state_cvap_1yr": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usda_ers_ersct_2025": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usda_ers_rucc_2023": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "usda_ers_uic_2024": DDKLayerEntry(
+        role="source_record", origin="publisher", is_external_source=True
+    ),
+    "vra_sec203": DDKLayerEntry(role="source_record", origin="publisher", is_external_source=True),
+    # --- evidence (14 QA scorecards, audits, sentinels, anomalies, canary/discovery ledgers) ---
+    "timeseries_sentinels": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(_local_ref("eavs_cleaned_timeseries"), _EXT_EAC_EAVS),
+    ),
+    "timeseries_missingness": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_timeseries_sentinels"),
+        ),
+    ),
+    "timeseries_negative_anomalies": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(_local_ref("eavs_cleaned_timeseries"), _EXT_EAC_EAVS),
+    ),
+    "policy_survey_sentinels": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(_local_ref("eavs_cleaned_policy_survey"), _EXT_EAC_POLICY),
+    ),
+    "uocava_anomalies": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_module_uocava_state"),
+        ),
+    ),
+    "transparency_scorecard_state": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_timeseries_sentinels"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "transparency_scorecard_jurisdiction": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_timeseries_sentinels"),
+        ),
+    ),
+    "verified_voting_dre_audit_2024_jurisdiction": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_external_verified_voting_2024"),
+        ),
+    ),
+    "verified_voting_dre_audit_2024_state": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_enriched_vv_dre_audit_2024_jurisdiction"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "das_ppmf_replicate_canary": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref("U.S. Census Bureau 2020 DHC/MDF AMC PPMF Replicates (S3)", "publisher"),
+            _EXT_CENSUS_PL94,
+        ),
+    ),
+    "precinct_2024_expansion_qa": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            *(
+                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}")
+                for st in _PRECINCT_2024_EXPANSION_STATES
+            ),
+            _EXT_RDH_2024,
+        ),
+    ),
+    "precinct_2026_rdh_qa": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            *(
+                _local_ref(f"crosswalks_precinct_2026_rdh__state_{st}")
+                for st in _PRECINCT_2026_RDH_STATES
+            ),
+            _EXT_RDH_2026,
+        ),
+    ),
+    "agol_wait_time_discovery_catalog": DDKLayerEntry(
+        role="evidence",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref(
+                "ArcGIS Online REST Sharing Search & FeatureService Metadata API", "publisher"
+            ),
+        ),
+    ),
+    "live_10_feeds_canary_snapshot": DDKLayerEntry(
+        role="evidence",
+        origin="publisher",
+        is_external_source=True,
+        dataset_id_override="shocks_polls_live_10_feeds_canary_snapshot",
+        description=(
+            "Point-in-time canary verification snapshot of 10 live county ArcGIS Online "
+            "polling-place wait-time FeatureService feeds (zero voter PII)."
+        ),
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref(
+                "County Election Office Live ArcGIS Online Wait-Time FeatureServices (10 feeds)",
+                "publisher",
+            ),
+        ),
+    ),
+    # --- derived / model (9 statistical/ML-modeled datasets, 4 internal + 5 external) ---
+    "sentinel_churn_anomaly_scores": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        model_method=_MODEL_METHODS["sentinel_churn_anomaly_scores"],
+        derived_from=(
+            _local_ref("sentinel_voter_churn_k11"),
+            _local_ref("mart_3_list_maintenance_policy"),
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_county_2022"),
+        ),
+    ),
+    "precinct_monotone_ei_diagnostics": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        model_method=_MODEL_METHODS["precinct_monotone_ei_diagnostics"],
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            *(
+                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}")
+                for st in _PRECINCT_SPINE_2020_STATES
+            ),
+            _EXT_CENSUS_PL94,
+            _EXT_NYT_2024_PRECINCT,
+        ),
+    ),
+    "polling_wait_times_mrp_county": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        model_method=_MODEL_METHODS["polling_wait_times_mrp_county"],
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("shocks_polls_spae_2024_mrp_design_matrix"),
+            _local_ref("shocks_polls_county_polling_shock_features"),
+            _EXT_SPAE_2024,
+            _EXT_HUD_USPS,
+            _EXT_LODES8,
+        ),
+    ),
+    "mail_lifecycle_late_risk": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        model_method=_MODEL_METHODS["mail_lifecycle_late_risk"],
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("state_admin_mail_lifecycle_funnel_7state"),
+            _local_ref("state_admin_usps_spm_county_rollup"),
+            _local_ref("state_admin_usps_rto_county_exposure_2026"),
+            _EXT_NOAA_GHCN,
+            _ext_ref("USPS MPFR/S&DC/PRC Facility Modernization Records", "publisher"),
+        ),
+    ),
+    "bluedown_2020_county_tract_diagnostics": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        is_external_source=True,
+        model_method=_MODEL_METHODS["bluedown_2020_county_tract_diagnostics"],
+        derived_from=(
+            _ext_ref(
+                "U.S. Census Bureau 2020 TopDown DAS P.L. 94-171 Redistricting File", "publisher"
+            ),
+            _ext_ref("Google Research BlueDown 2020 Denoising Model Release", "third_party"),
+        ),
+    ),
+    "bluedown_2020_blocks": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        is_external_source=True,
+        model_method=_MODEL_METHODS["bluedown_2020_blocks"],
+        derived_from=(
+            _ext_ref(
+                "U.S. Census Bureau 2020 TopDown DAS P.L. 94-171 Redistricting File", "publisher"
+            ),
+            _ext_ref("Google Research BlueDown 2020 Denoising Model Release", "third_party"),
+        ),
+    ),
+    "chen_2016_county_wait_times": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        is_external_source=True,
+        model_method=_MODEL_METHODS["chen_2016_county_wait_times"],
+        derived_from=(
+            _ext_ref("Chen et al. (2022) Smartphone Location Dwell Observations", "third_party"),
+            _ext_ref("2016 U.S. Polling-Place Locations & State Election Laws", "publisher"),
+        ),
+    ),
+    "chen_2016_site_bg_wait_summary": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        is_external_source=True,
+        model_method=_MODEL_METHODS["chen_2016_site_bg_wait_summary"],
+        derived_from=(
+            _ext_ref("Chen et al. (2022) Smartphone Location Dwell Observations", "third_party"),
+            _ext_ref("U.S. Census Bureau 2016 Block Groups & Building Footprints", "publisher"),
+        ),
+    ),
+    "jansa_dori_2004_2024": DDKLayerEntry(
+        role="derived",
+        origin="model",
+        is_external_source=True,
+        model_method=_MODEL_METHODS["jansa_dori_2004_2024"],
+        derived_from=(
+            _ext_ref("State Statutory Voter Registration Laws (2004-2024)", "publisher"),
+            _ext_ref("ERIC Membership History Records", "third_party"),
+        ),
+    ),
+    # --- derived / third_party (23 non-RDH external compiled/harmonized datasets) ---
+    "dataverse_hill_ca_election_finance": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref(
+                "California County Election Expenditure Reports (1992-2003, via Hill 2012)",
+                "publisher",
+            ),
+        ),
+    ),
+    "dataverse_pope_mohr_nc_spending": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref(
+                "NC County Election Spending & Governance Filings (1994-2014, via Pope/Mohr 2019)",
+                "publisher",
+            ),
+        ),
+    ),
+    "dataverse_ritter_tolbert_cea_index": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _EXT_EAC_EAVS,
+            _ext_ref(
+                "Ritter & Tolbert (2020) County Election Administration Index Compilation",
+                "third_party",
+            ),
+        ),
+    ),
+    "courtlistener_purcell_citations": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref(
+                "Federal & State Judicial Opinions (Public Domain Court Records)", "publisher"
+            ),
+            _ext_ref("Free Law Project CourtListener Citation Graph", "third_party"),
+        ),
+    ),
+    "purcell_litigation_cases": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("Democracy Docket Case Tracker", "third_party"),
+            _ext_ref("Stanford Healthy Elections Case Tracker", "third_party"),
+            _ext_ref("Supreme Court Database (SCDB 2026)", "third_party"),
+            _ext_ref("Federal Judicial Center Integrated Database (FJC IDB)", "publisher"),
+        ),
+    ),
+    "scotus_shadow_docket_elections": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("U.S. Supreme Court Emergency Applications & Orders", "publisher"),
+            _ext_ref("Harvard Dataverse Shadow Docket Archive (DVN/89VEX8)", "third_party"),
+        ),
+    ),
+    "covi_raw_statutory_1996_2024": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Election Statutes & COVID Emergency Rules (1996-2024)", "publisher"),
+            _ext_ref("Cost of Voting Index (COVI) Statutory Coding Panel", "third_party"),
+        ),
+    ),
+    "law_in_force_context": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Election Statutes, VRAs & Administrative Rules", "publisher"),
+            _ext_ref("Times, Places and Manner (TPM) CC BY 4.0 Legal Panel", "third_party"),
+        ),
+    ),
+    "law_in_force_elections": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Election Statutes & Election-Day Rules", "publisher"),
+            _ext_ref("Times, Places and Manner (TPM) CC BY 4.0 Legal Panel", "third_party"),
+        ),
+    ),
+    "law_in_force_events": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref(
+                "Statutory, Constitutional, Executive & Judicial Voting-Law Events", "publisher"
+            ),
+            _ext_ref("Times, Places and Manner (TPM) CC BY 4.0 Event Log", "third_party"),
+        ),
+    ),
+    "verified_voting_audit_recount_laws": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Post-Election Audit & Recount Statutes", "publisher"),
+            _ext_ref("Verified Voting Audit & Recount Law Database", "third_party"),
+        ),
+    ),
+    "verified_voting_2024": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State & County Voting-Equipment Deployment Records", "publisher"),
+            _ext_ref("Verified Voting Verifier 2024 Compilation", "third_party"),
+        ),
+    ),
+    "medsl_countypres_clean": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Secretary of State Official County Presidential Returns", "publisher"),
+            _ext_ref("MIT Election Data and Science Lab (MEDSL) County Returns", "third_party"),
+        ),
+    ),
+    "chen_2016_polling_buildings": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State & County 2016 Polling-Place Directories", "publisher"),
+            _ext_ref("Building Footprint Polygons (via Chen et al. 2022)", "third_party"),
+        ),
+    ),
+    "fl_2012_2016_evid_5min_checkins": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("Florida County EViD Early-Voting Check-In Logs (2012 & 2016)", "publisher"),
+            _ext_ref("Cottrell et al. EViD Queue Calibration Archive", "third_party"),
+        ),
+    ),
+    "ri_2018_ds200_scanner_calibration": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("Rhode Island Board of Elections 2018 DS200 Scanner Logs", "publisher"),
+            _ext_ref("Bernardo et al. RI DS200 Calibration Archive", "third_party"),
+        ),
+    ),
+    "mcdonald_eric_ebu_rct_summary": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("PA & NV Official Voter Registration & Turnout Records", "publisher"),
+            _ext_ref("McDonald et al. ERIC EBU Mailing RCT Summary", "third_party"),
+        ),
+    ),
+    "rosenman_2023_name_race_priors": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("State Voter-File Self-Reported Race & Name Distributions", "publisher"),
+            _ext_ref("Rosenman, Olivella & Imai (2023, DVN/SGKW0K)", "third_party"),
+        ),
+    ),
+    "street_50state_sigrej_2010_2022": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _EXT_EAC_EAVS,
+            _ext_ref("Street et al. Signature Rejection & Cure Panel (DVN/5YRY9T)", "third_party"),
+        ),
+    ),
+    "tx_sb1_mail_rejections_county": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("Texas Secretary of State SB 1 County Mail Rejection Reports", "publisher"),
+            _ext_ref("Harvard Dataverse TX SB 1 Archive (DVN/PYXNDA)", "third_party"),
+        ),
+    ),
+    "ucs_7county_precinct_rejections": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref(
+                "County Precinct Ballot Rejection & Turnout Records (7 Counties)", "publisher"
+            ),
+            _ext_ref("Union of Concerned Scientists Dataverse (DVN/DZKGSJ)", "third_party"),
+        ),
+    ),
+    "wa_signature_late_rejections": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("Washington Secretary of State Ballot Return Records", "publisher"),
+            _ext_ref("Harvard Dataverse WA Signature/Late Archive (DVN/JHRTN6)", "third_party"),
+        ),
+    ),
+    "sentinel_voter_churn_k11": DDKLayerEntry(
+        role="derived",
+        origin="third_party",
+        is_external_source=True,
+        derived_from=(
+            _ext_ref("NC SBE Historical Voter Registration Snapshots (2024-2026)", "publisher"),
+            _ext_ref("Washoe County NV Official Voter Roll Datafiles", "publisher"),
+            _ext_ref("Civic Tech DC voter-snapshots Aggregate Panel", "third_party"),
+        ),
+    ),
+    # --- derived / rule (27 non-hive deterministic internal transforms/bridges/joins) ---
+    "dim_state": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_EXT_CENSUS_GAZ, _EXT_EAC_EAVS),
+    ),
+    "dim_county_2020": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_local_ref("eavs_dim_state"), _EXT_CENSUS_GAZ),
+    ),
+    "dim_county_2022": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_local_ref("eavs_dim_state"), _EXT_CENSUS_GAZ),
+    ),
+    "dim_cd_118": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_state"),
+            _ext_ref("U.S. Census Bureau 118th Congressional District Reference", "publisher"),
+        ),
+    ),
+    "dim_cd_119": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_state"),
+            _ext_ref("U.S. Census Bureau 119th Congressional District Reference", "publisher"),
+        ),
+    ),
+    "bridge_county_2020_2022": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+        ),
+    ),
+    "timeseries": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_EXT_EAC_EAVS, _local_ref("eavs_dim_state")),
+    ),
+    "eavs_geo_bridge": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_CENSUS_GAZ,
+        ),
+    ),
+    "policy_survey": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_EXT_EAC_POLICY, _local_ref("eavs_dim_state")),
+    ),
+    "mi_wa_va_county_rollup": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("finance_mi_wa_va_election_coa_actuals"),
+            _local_ref("eavs_dim_county_2022"),
+        ),
+    ),
+    "county_election_budgets_harmonized": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("finance_alfin_county_units"),
+            _local_ref("finance_mi_wa_va_county_rollup"),
+            _local_ref("finance_state_comptroller_elections"),
+            _local_ref("finance_dataverse_pope_mohr_nc_spending"),
+            _local_ref("finance_dataverse_hill_ca_election_finance"),
+            _local_ref("eavs_dim_county_2022"),
+        ),
+    ),
+    "election_vendor_contracts_pricing": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("finance_election_vendor_checkbooks"),
+            _local_ref("finance_vendor_checkbooks_expanded_v2"),
+            _local_ref("finance_macoupin_alliance_grant_items"),
+            _local_ref("eavs_dim_county_2022"),
+        ),
+    ),
+    "scotus_shadow_docket_annual_summary": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(_local_ref("litigation_scotus_shadow_docket_elections"),),
+    ),
+    "law_in_force_master_panel": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("policy_law_in_force_events"),
+            _local_ref("policy_law_in_force_elections"),
+            _local_ref("policy_law_in_force_context"),
+            _local_ref("policy_covi_raw_statutory_1996_2024"),
+            _local_ref("policy_verified_voting_audit_recount_laws"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "spae_2024_mrp_design_matrix": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        dataset_id_override="shocks_polls_spae_2024_mrp_design_matrix",
+        description=(
+            "MIT SPAE 2024 respondent-level MRP design matrix mapped to 2022+ counties via "
+            "HUD USPS residential ZIP crosswalk weights (zero PII)."
+        ),
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_SPAE_2024,
+            _EXT_HUD_USPS,
+        ),
+    ),
+    "county_polling_shock_features": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("shocks_polls_spae_2024_mrp_design_matrix"),
+            _local_ref("shocks_polls_nc_2020_2026_polling_places"),
+            _ext_ref("Public Integrity Historical U.S. Polling Places", "third_party"),
+            _EXT_LODES8,
+            _EXT_NOAA_GHCN,
+            _EXT_HUD_USPS,
+        ),
+    ),
+    "mail_lifecycle_birdie_disparities_k11": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("state_admin_nc_mail_arrival_county_race_k11"),
+            _EXT_NC_SBE_ABSENTEE,
+            _ext_ref(
+                "SC State Election Commission & FL Division of Elections Mail Data", "publisher"
+            ),
+        ),
+    ),
+    "mail_lifecycle_funnel_7state": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("state_admin_nc_mail_arrival_county_agg"),
+            _EXT_NC_SBE_ABSENTEE,
+            _ext_ref("WA/NV/ME/GA/PA/FL/CA State & County Absentee Lifecycle Files", "publisher"),
+            _EXT_EAC_EAVS,
+        ),
+    ),
+    "nc_mail_arrival_county_agg": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_state"),
+            _EXT_NC_SBE_ABSENTEE,
+        ),
+    ),
+    "nc_mail_arrival_county_race_k11": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_state"),
+            _EXT_NC_SBE_ABSENTEE,
+        ),
+    ),
+    "usps_spm_county_rollup": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("state_admin_usps_spm_zcta3"),
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_HUD_USPS,
+        ),
+    ),
+    "usps_rto_county_exposure_2026": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("state_admin_usps_3d_base_service_standards_202611"),
+            _local_ref("state_admin_usps_fast_facility_routing_2026"),
+            _local_ref("state_admin_usps_district_tail_variance_fy21_fy26"),
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_CENSUS_GAZ,
+        ),
+    ),
+    "eavs_medsl_presidential": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_external_medsl_countypres"),
+        ),
+    ),
+    "enr_eavs": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_external_usda_ers_rucc_2023"),
+            _local_ref("eavs_external_usda_ers_uic_2024"),
+            _local_ref("eavs_external_usda_ers_ersct_2025"),
+        ),
+    ),
+    "cvap_5yr_county_2024": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_external_county_cvap_5yr"),
+        ),
+    ),
+    "openfema_pre_election_2024": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_external_openfema_disasters"),
+        ),
+    ),
+    "sec203_eavs_2024": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_external_vra_sec203"),
+        ),
+    ),
+    # --- application / rule (21: 8 Marts + state_rates + 5 Tableau + 7 core summary modules) ---
+    "mart_1_turnout_residual_votes": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_processed_state_rates"),
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("eavs_enriched_medsl_presidential"),
+            _local_ref("eavs_external_medsl_countypres"),
+            _ext_ref("UF Election Lab VEP Turnout Dataset", "third_party"),
+            _ext_ref("MIT Elections Performance Index (EPI)", "third_party"),
+            _ext_ref("FEC Federal Election Totals Summary", "publisher"),
+            _ext_ref("FVAP Post-Election Voting Survey (UOCAVA)", "publisher"),
+            _ext_ref("Sentencing Project Locked-Out Felon Estimates", "third_party"),
+        ),
+    ),
+    "mart_2_mail_rejection_lost_votes": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("policy_law_in_force_master_panel"),
+            _local_ref("state_admin_mail_lifecycle_funnel_7state"),
+            _local_ref("state_admin_mail_lifecycle_late_risk"),
+            _local_ref("state_admin_usps_rto_county_exposure_2026"),
+            _local_ref("state_admin_usps_spm_county_rollup"),
+            _ext_ref(
+                "State Admin Mail Return Details (CA/GA/ME/NC/NJ/NV/OH/OR/PA/UT/WA/WI)",
+                "publisher",
+            ),
+        ),
+    ),
+    "mart_3_list_maintenance_policy": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("policy_law_in_force_master_panel"),
+            _local_ref("policy_covi_raw_statutory_1996_2024"),
+            _local_ref("state_admin_eric_exit_multistate_panel_2009_2026"),
+            _local_ref("state_admin_jansa_dori_2004_2024"),
+            _local_ref("sentinel_churn_anomaly_scores"),
+            _local_ref("sentinel_voter_churn_k11"),
+            _ext_ref("State Monthly List Maintenance Reports (KY/TN/UT/WI)", "publisher"),
+            _ext_ref("LegiScan & OpenStates Election Legislation Feeds", "third_party"),
+            _ext_ref("MAP Scores & SDI 2.0 Policy Indicators", "third_party"),
+        ),
+    ),
+    "mart_4_polling_access_voter_exp": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("shocks_polls_chen_2016_county_wait_times"),
+            _local_ref("shocks_polls_county_polling_shock_features"),
+            _local_ref("shocks_polls_nc_2020_2026_polling_places"),
+            _local_ref("shocks_polls_polling_wait_times_mrp_county"),
+            _local_ref("shocks_polls_tenex_hourly_checkins_2024_2026"),
+            _EXT_LODES8,
+            _EXT_NOAA_GHCN,
+            _ext_ref("CES & SPAE Survey Aggregates", "third_party"),
+            _ext_ref("Public Integrity Polling Places & FL/MD Drop-Box PDFs", "third_party"),
+        ),
+    ),
+    "mart_5_tech_audits_certification": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_processed_state_rates"),
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("policy_verified_voting_audit_recount_laws"),
+            _local_ref("eavs_external_verified_voting_2024"),
+            _ext_ref("EAC VVSG Voting Systems & VSTL Testing Labs", "publisher"),
+            _ext_ref("Federal Register Voting-System Notices", "publisher"),
+            _ext_ref("State Post-Election RLA/Sample Audits (CO/GA/NC/NM/RI)", "publisher"),
+        ),
+    ),
+    "mart_6_governance_finance_shocks": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("finance_alfin_county_units"),
+            _local_ref("finance_county_election_budgets_harmonized"),
+            _local_ref("finance_election_vendor_contracts_pricing"),
+            _local_ref("finance_irs_990_election_grants_2021_2025"),
+            _local_ref("finance_mi_wa_va_county_rollup"),
+            _local_ref("finance_vendor_checkbooks_expanded_v2"),
+            _local_ref("eavs_external_openfema_disasters"),
+            _ext_ref("NOAA Storm Events & USAspending HAVA Grants", "publisher"),
+            _ext_ref("CA SCO, CO TRACER & NY Socrata Finance Disclosures", "publisher"),
+            _ext_ref("EVIC/BPC/Ferrer/Hall/ALARM/Voteview Research Panels", "third_party"),
+        ),
+    ),
+    "mart_7_equity_disability_tribal_litigation": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020"),
+            _local_ref("eavs_dim_state"),
+            _ext_ref(
+                "Census ACS B18101/S1810, CPS Disability, PDB, AIANNH, BLS LAUS & CDC SVI",
+                "publisher",
+            ),
+            _ext_ref("State Voter Race/Language Panels (AL/FL/LA/NC/SC/TX/WA)", "publisher"),
+            _ext_ref(
+                "CourtListener, Sentencing Project & UMich VRA Research Panels", "third_party"
+            ),
+        ),
+    ),
+    "mart_8_cd_rollups_cvr_forensics": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_bridge_county_2020_2022"),
+            _local_ref("eavs_dim_cd_118"),
+            _local_ref("eavs_dim_cd_119"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26"),
+            _local_ref("crosswalks_precinct_2024_expansion_qa"),
+            *(
+                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}")
+                for st in _MART_8_RDH_2024_STATES
+            ),
+            *(
+                _local_ref(
+                    f"crosswalks_precinct_block_weights_2020__precinct_2024_block_weights__state_{st}"
+                )
+                for st in _MART_8_RDH_2024_STATES
+            ),
+            *(
+                _local_ref(f"crosswalks_precinct_block_weights_2020__state_{st}")
+                for st in _PRECINCT_SPINE_2020_STATES
+            ),
+            *(
+                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}")
+                for st in _PRECINCT_SPINE_2020_STATES
+            ),
+            _ext_ref("MCDC Geocorr CD Crosswalk & Block-VAP Weights", "third_party"),
+            _ext_ref(
+                "Cast Vote Record (CVR) Archives (AK/NV/GA/MN/NYC/WI/Kuriwaki)", "third_party"
+            ),
+        ),
+    ),
+    "state_rates": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_external_state_cvap_1yr"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "tableau_rates": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "tableau_totals": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "tableau_breakdowns": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "tableau_channel_rates": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "tableau_mail_reasons": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "confirmation_notices_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_policy_survey"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "confirmation_notice_reasons_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_module_confirmation_notices_state"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "dropbox_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "equipment_pollworkers_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "mail_curing_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "sdr_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+    "uocava_state": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_dim_state"),
+        ),
+    ),
+}
+
+
+def _lookup_ddk_layer_entry(table_name: str) -> DDKLayerEntry | None:
+    """Resolve explicit DDK layer, origin, model, and lineage metadata for any table name."""
+    low = str(table_name).strip().lower()
+    if low in DDK_LAYER_REGISTRY:
+        return DDK_LAYER_REGISTRY[low]
+    if low.startswith("precinct_block_weights_2020__state_"):
+        st = low.removeprefix("precinct_block_weights_2020__state_")
+        return DDKLayerEntry(
+            role="derived",
+            origin="rule",
+            derived_from=(
+                _local_ref("eavs_dim_county_2022"),
+                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}"),
+                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+                _EXT_MRLC_NLCD,
+            ),
+        )
+    if low.startswith("precinct_canonical_crosswalk__state_"):
+        return DDKLayerEntry(
+            role="derived",
+            origin="rule",
+            derived_from=(
+                _local_ref("eavs_dim_county_2022"),
+                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+                _EXT_MRLC_NLCD,
+            ),
+        )
+    if low.startswith("precinct_2024_block_weights__state_"):
+        st = low.removeprefix("precinct_2024_block_weights__state_")
+        return DDKLayerEntry(
+            role="derived",
+            origin="third_party",
+            is_external_source=True,
+            derived_from=(
+                _local_ref("eavs_dim_county_2022"),
+                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}"),
+                _EXT_RDH_2024,
+                _EXT_STATE_SOS_2024,
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+                _EXT_MRLC_NLCD,
+            ),
+        )
+    if low.startswith("precinct_2024_expansion__state_"):
+        return DDKLayerEntry(
+            role="derived",
+            origin="third_party",
+            is_external_source=True,
+            derived_from=(
+                _local_ref("eavs_dim_county_2022"),
+                _EXT_RDH_2024,
+                _EXT_STATE_SOS_2024,
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+                _EXT_MRLC_NLCD,
+            ),
+        )
+    if low.startswith("precinct_2026_rdh__state_"):
+        return DDKLayerEntry(
+            role="derived",
+            origin="third_party",
+            is_external_source=True,
+            derived_from=(
+                _local_ref("eavs_dim_county_2022"),
+                _EXT_RDH_2026,
+                _EXT_STATE_SOS_2026,
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+            ),
+        )
+    return None
+
+
+def _apply_ddk_layer_override(
+    spec: DatasetSpec,
+    *,
+    seen_dataset_ids: set[str] | None = None,
+) -> DatasetSpec:
+    """Apply centralized DDK layer/origin/model/lineage metadata while respecting spec overrides."""
+    entry = _lookup_ddk_layer_entry(spec.table_name)
+    if entry is None:
+        return spec
+    ds_id = spec.dataset_id
+    if entry.dataset_id_override and (
+        seen_dataset_ids is None or entry.dataset_id_override not in seen_dataset_ids
+    ):
+        if seen_dataset_ids is not None:
+            seen_dataset_ids.discard(spec.dataset_id)
+            seen_dataset_ids.add(entry.dataset_id_override)
+        ds_id = entry.dataset_id_override
+    return replace(
+        spec,
+        dataset_id=ds_id,
+        ddk_role=spec.ddk_role if spec.ddk_role is not None else entry.role,
+        origin=entry.origin,
+        model_method=(spec.model_method if spec.model_method is not None else entry.model_method),
+        derived_from=spec.derived_from if spec.derived_from else entry.derived_from,
+        description=spec.description or (entry.description or ""),
+    )
+
+
 def _resolve_spec_for_parquet(
     pq_path: Path,
     rel: Path,
@@ -2430,15 +4030,17 @@ def _resolve_spec_for_parquet(
             ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
             out_table_name = reg.table_name
         seen_dataset_ids.add(ds_id)
-        return replace(
-            reg,
-            dataset_id=ds_id,
-            table_name=out_table_name,
-            tier=connector_tier,
-            primary_key=pk,
-            relationships=rels,
-            concept_tags=ctags,
-            physical_name=pq_path.name,
+        return _apply_ddk_layer_override(
+            replace(
+                reg,
+                dataset_id=ds_id,
+                table_name=out_table_name,
+                tier=connector_tier,
+                primary_key=pk,
+                relationships=rels,
+                concept_tags=ctags,
+                physical_name=pq_path.name,
+            )
         )
 
     origin: ContractOrigin = "publisher" if rel.parts[0] == "external" else "rule"
@@ -2450,15 +4052,18 @@ def _resolve_spec_for_parquet(
     ds_id = fallback_id
     seen_dataset_ids.add(ds_id)
     safe_table = _sanitize_odcs_table_name(pq_path.stem, rel=rel)
-    return DatasetSpec(
-        dataset_id=ds_id,
-        table_name=safe_table,
-        tier=connector_tier,
-        origin=origin,
-        entity_grain=grain,
-        visibility=visibility,
-        physical_name=pq_path.name,
-        tags=(rel.parts[0], rel_tier),
+    return _apply_ddk_layer_override(
+        DatasetSpec(
+            dataset_id=ds_id,
+            table_name=safe_table,
+            tier=connector_tier,
+            origin=origin,
+            entity_grain=grain,
+            visibility=visibility,
+            physical_name=pq_path.name,
+            tags=(rel.parts[0], rel_tier),
+        ),
+        seen_dataset_ids=seen_dataset_ids,
     )
 
 
@@ -2802,6 +4407,13 @@ def emit_external_ddk_links(out_path: Path) -> Path:
     )
 
 
+def _is_input_port_spec(spec: DatasetSpec) -> bool:
+    """Return True when a dataset is an external input port for ``product.odps.json``."""
+    return spec.origin in {"publisher", "third_party"} or (
+        spec.origin == "model" and _is_external_model_dataset(spec)
+    )
+
+
 def build_odps_product(
     staged: Sequence[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]],
     alias_by_rel: Mapping[str, str],
@@ -2819,7 +4431,7 @@ def build_odps_product(
             "contractId": contract_id,
             "version": ODCS_CONTRACT_VERSION,
         }
-        if spec.origin in {"publisher", "third_party"}:
+        if _is_input_port_spec(spec):
             input_ports.append(port_obj)
             direction = "input"
         else:
@@ -2902,16 +4514,17 @@ def build_ddk_project(
         pk_by_alias[alias] = tuple(spec.primary_key)
         cols_by_alias[alias] = {str(p["name"]) for p in tbl_obj.get("properties") or ()}
 
-        role = "source_record" if spec.origin in {"publisher", "third_party"} else "derived"
+        role = _validate_ddk_layer_contract(spec, context=f"DDK artifact {alias}")
         art_entry: dict[str, Any] = {
             "kind": "dataset",
             "path": rel.with_suffix(".odcs.json").as_posix(),
             "object": table_name,
             "catalogId": f"urn:eavs-clc:dataset:{alias}",
             "role": role,
+            "origin": spec.origin,
         }
-        if spec.origin in {"publisher", "third_party"}:
-            art_entry["origin"] = spec.origin
+        if spec.origin == "model" and spec.model_method is not None:
+            art_entry["model"] = spec.model_method.to_ddk_dict()
         artifacts[alias] = art_entry
 
     for ckey in sorted(used_concept_keys):
@@ -3117,6 +4730,141 @@ def verify_catalog_graph_topology(
     return errors
 
 
+def build_lineage_sidecar(
+    staged: Sequence[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]],
+    ddk_project: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Build deterministic DDK/OpenLineage-ready declared derivation lineage (``lineage.json``).
+
+    Preserves epistemic distinction per DDK-MODEL-002: entries are declared static derivation
+    edges (``evidence_level="declared_lineage"``), never fabricated executed OpenLineage runs.
+    """
+    alias_by_contract_rel: dict[str, str] = {}
+    for alias, entry in (ddk_project.get("artifacts") or {}).items():
+        if isinstance(entry, Mapping) and entry.get("kind") == "dataset":
+            alias_by_contract_rel[str(entry.get("path") or "")] = str(alias)
+
+    known_dataset_ids = {spec.dataset_id for _p, _r, _t, spec, _m, _c in staged}
+    role_counts: Counter[str] = Counter()
+    origin_counts: Counter[str] = Counter()
+    role_origin_counts: Counter[str] = Counter()
+    datasets_out: list[dict[str, Any]] = []
+    edges: list[dict[str, Any]] = []
+    openlineage_ready_jobs: list[dict[str, Any]] = []
+    dangling_local_refs: list[dict[str, str]] = []
+    requiring_lineage = 0
+    with_lineage = 0
+    model_count = 0
+
+    for _pq_path, rel, _rel_tier, spec, _meta, contract in staged:
+        role = _validate_ddk_layer_contract(spec, context=f"lineage {spec.dataset_id}")
+        c_rel = rel.with_suffix(".odcs.json").as_posix()
+        alias = alias_by_contract_rel.get(c_rel, _ddk_alias(spec.table_name))
+        role_counts[role] += 1
+        origin_counts[spec.origin] += 1
+        role_origin_counts[f"{role}:{spec.origin}"] += 1
+        if spec.origin == "model":
+            model_count += 1
+
+        norm_df = _normalize_derived_from(spec.derived_from)
+        if role in _ROLES_REQUIRING_LINEAGE:
+            requiring_lineage += 1
+            if norm_df:
+                with_lineage += 1
+
+        ds_entry: dict[str, Any] = {
+            "alias": alias,
+            "contract_rel_path": c_rel,
+            "dataset_id": spec.dataset_id,
+            "derived_from": norm_df,
+            "is_external_source": _is_input_port_spec(spec),
+            "origin": spec.origin,
+            "role": role,
+            "table_name": str(contract["schema"][0]["name"]),
+        }
+        if spec.origin == "model" and spec.model_method is not None:
+            ds_entry["model"] = spec.model_method.to_ddk_dict()
+        datasets_out.append(ds_entry)
+
+        ol_inputs: list[dict[str, str]] = []
+        for ref in norm_df:
+            if isinstance(ref, Mapping):
+                kind = str(ref.get("kind") or "")
+                if kind == "local_dataset":
+                    up_id = str(ref.get("dataset_id") or "")
+                    if up_id not in known_dataset_ids:
+                        dangling_local_refs.append(
+                            {
+                                "dataset_id": spec.dataset_id,
+                                "missing_upstream_dataset_id": up_id,
+                            }
+                        )
+                    edges.append(
+                        {
+                            "from_id": up_id,
+                            "from_kind": "local_dataset",
+                            "to_dataset_id": spec.dataset_id,
+                            "to_origin": spec.origin,
+                            "to_role": role,
+                        }
+                    )
+                    ol_inputs.append({"namespace": "eavs_clc", "name": up_id})
+                elif kind == "external_upstream":
+                    up_src = str(ref.get("source") or "")
+                    up_orig = str(ref.get("upstream_origin") or "unknown")
+                    edges.append(
+                        {
+                            "from_id": up_src,
+                            "from_kind": "external_upstream",
+                            "from_origin": up_orig,
+                            "to_dataset_id": spec.dataset_id,
+                            "to_origin": spec.origin,
+                            "to_role": role,
+                        }
+                    )
+                    ol_inputs.append({"namespace": f"external:{up_orig}", "name": up_src})
+
+        if ol_inputs:
+            openlineage_ready_jobs.append(
+                {
+                    "declaration_only": True,
+                    "inputs": ol_inputs,
+                    "job": {"name": alias, "namespace": "eavs_clc"},
+                    "outputs": [{"name": spec.dataset_id, "namespace": "eavs_clc"}],
+                }
+            )
+
+    datasets_out.sort(key=lambda d: str(d["dataset_id"]))
+    edges.sort(
+        key=lambda e: (
+            str(e["to_dataset_id"]),
+            str(e["from_kind"]),
+            str(e["from_id"]),
+        )
+    )
+    openlineage_ready_jobs.sort(key=lambda j: str(j["job"]["name"]))
+    dangling_local_refs.sort(key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"]))
+
+    return {
+        "apiVersion": ODCS_API_VERSION,
+        "catalog_id": "urn:eavs-clc:catalog",
+        "dangling_local_refs": dangling_local_refs,
+        "dataset_count": len(datasets_out),
+        "datasets": datasets_out,
+        "datasets_requiring_lineage_count": requiring_lineage,
+        "datasets_with_lineage_count": with_lineage,
+        "edges": edges,
+        "evidence_level": "declared_lineage",
+        "model_dataset_count": model_count,
+        "openlineage_ready_jobs": openlineage_ready_jobs,
+        "openlineage_spec_version": "1.55.0",
+        "origin_counts": dict(sorted(origin_counts.items())),
+        "role_counts": dict(sorted(role_counts.items())),
+        "role_origin_counts": dict(sorted(role_origin_counts.items())),
+        "schema_version": "1.0.0",
+    }
+
+
 def emit_catalog_odcs_contracts(
     data_dir: Path,
     *,
@@ -3124,7 +4872,7 @@ def emit_catalog_odcs_contracts(
     include_tiers: Collection[str] = ("core", "tier_a", "tier_b", "tier_c"),
 ) -> dict[str, Any]:
     """Emit deterministic ODCS v3.2.0 contracts, `definitions/*.json`, `project.ddk.json`,
-    `external_ddk_links.json`, and `manifest.json` for all catalog Parquets.
+    `external_ddk_links.json`, `lineage.json`, and `manifest.json` for all catalog Parquets.
 
     Strictly skips ``data/raw/**`` and ``external/**/raw/**`` (Bucket 1). Validates Arrow parity,
     cross-catalog concept type consistency, and graph topology before writing any files.
@@ -3166,12 +4914,13 @@ def emit_catalog_odcs_contracts(
 
     assert_concept_type_consistency(emitted_contracts)
     ddk_project, odps_product = build_ddk_project(staged, used_concept_keys)
+    lineage_doc = build_lineage_sidecar(staged, ddk_project)
     graph_errors = verify_catalog_graph_topology(contracts_by_contract_rel, ddk_project)
     if graph_errors:
         raise ValueError("ODCS catalog graph topology failure:\n- " + "\n- ".join(graph_errors))
 
     # Phase 2: all validations passed; write standalone definitions, ODCS contracts,
-    # product.odps.json, project.ddk.json, and manifest.json atomically.
+    # product.odps.json, project.ddk.json, lineage.json, and manifest.json atomically.
     for ckey in sorted(used_concept_keys):
         cdef = CONCEPT_REGISTRY[ckey]
         def_doc = build_concept_definition_doc(cdef)
@@ -3186,6 +4935,7 @@ def emit_catalog_odcs_contracts(
         contract_rel = rel.with_suffix(".odcs.json")
         contract_path = target_out / contract_rel
         write_odcs_contract(contract, contract_path)
+        role = _effective_ddk_role(spec)
 
         entries.append(
             {
@@ -3194,11 +4944,14 @@ def emit_catalog_odcs_contracts(
                 "contract_rel_path": contract_rel.as_posix(),
                 "contract_sha256": file_sha256(contract_path),
                 "dataset_id": spec.dataset_id,
+                "derived_from_count": len(spec.derived_from),
                 "entity_grain": spec.entity_grain,
+                "has_model": spec.origin == "model",
                 "manifest_tier": rel_tier,
                 "origin": spec.origin,
                 "parquet_rel_path": rel.as_posix(),
                 "parquet_sha256": file_sha256(pq_path),
+                "role": role,
                 "row_count": int(meta.num_rows),
                 "table_name": str(contract["schema"][0]["name"]),
                 "tier": spec.tier,
@@ -3220,6 +4973,13 @@ def emit_catalog_odcs_contracts(
         encoding="utf-8",
     )
 
+    lineage_path = target_out / "lineage.json"
+    write_text_atomic(
+        json.dumps(lineage_doc, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
+        lineage_path,
+        encoding="utf-8",
+    )
+
     rel_count = len(ddk_project["catalog"]["relationships"])
     entries.sort(key=lambda e: str(e["parquet_rel_path"]))
     external_links_path = emit_external_ddk_links(target_out / "external_ddk_links.json")
@@ -3228,16 +4988,24 @@ def emit_catalog_odcs_contracts(
         "concept_type_consistency_ok": True,
         "contract_count": len(entries),
         "contracts": entries,
+        "dangling_local_lineage_ref_count": len(lineage_doc["dangling_local_refs"]),
+        "datasets_requiring_lineage_count": lineage_doc["datasets_requiring_lineage_count"],
+        "datasets_with_lineage_count": lineage_doc["datasets_with_lineage_count"],
         "ddk_project_rel_path": "project.ddk.json",
         "definition_count": len(used_concept_keys),
         "external_ddk_links_rel_path": "external_ddk_links.json",
         "external_ddk_links_sha256": file_sha256(external_links_path),
         "graph_topology_ok": True,
         "include_tiers": sorted(active_tiers),
+        "lineage_rel_path": "lineage.json",
+        "lineage_sha256": file_sha256(lineage_path),
         "mappingProfile": DDK_ARROW_EXACT_PROFILE,
+        "model_dataset_count": lineage_doc["model_dataset_count"],
         "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
         "odps_product_rel_path": "product.odps.json",
+        "origin_counts": lineage_doc["origin_counts"],
         "relationship_count": rel_count,
+        "role_counts": lineage_doc["role_counts"],
         "skipped_modules": skipped_modules,
         "tagged_concept_count": len(tagged_concepts),
     }
@@ -3249,14 +5017,17 @@ def emit_catalog_odcs_contracts(
     )
     logger.success(
         f"Emitted {len(entries)} ODCS {ODCS_API_VERSION} contract(s), "
-        f"{len(used_concept_keys)} definition(s), {rel_count} DDK relationship(s) "
-        f"-> {manifest_path}"
+        f"{len(used_concept_keys)} definition(s), {rel_count} DDK relationship(s), "
+        f"{lineage_doc['datasets_with_lineage_count']}/"
+        f"{lineage_doc['datasets_requiring_lineage_count']} "
+        f"lineage records -> {manifest_path}"
     )
     return {
         "manifest": manifest,
         "manifest_path": manifest_path,
         "ddk_project_path": ddk_project_path,
         "external_ddk_links_path": external_links_path,
+        "lineage_path": lineage_path,
         "out_dir": target_out,
         "contract_count": len(entries),
         "definition_count": len(used_concept_keys),
@@ -3571,6 +5342,18 @@ def verify_catalog_odcs_parity(
             if expected_sha and file_sha256(ext_path) != str(expected_sha):
                 graph_topology_errors.append(
                     f"SHA-256 mismatch on {ext_links_rel}: manifest does not match file on disk."
+                )
+
+    lineage_rel = manifest.get("lineage_rel_path")
+    if lineage_rel:
+        lineage_path = target_odcs / str(lineage_rel)
+        if not lineage_path.is_file():
+            graph_topology_errors.append(f"Missing lineage sidecar file: {lineage_rel}")
+        else:
+            expected_lsha = manifest.get("lineage_sha256")
+            if expected_lsha and file_sha256(lineage_path) != str(expected_lsha):
+                graph_topology_errors.append(
+                    f"SHA-256 mismatch on {lineage_rel}: manifest does not match file on disk."
                 )
 
     structural_errors: dict[str, list[str]] = {}

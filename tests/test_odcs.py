@@ -41,7 +41,10 @@ from companions.odcs import (
     emit_catalog_odcs_contracts,
     emit_external_ddk_links,
     infer_default_concept_tags,
+    verify_catalog_odcs_parity,
+    verify_catalog_structural_invariants,
     verify_concept_type_consistency,
+    verify_parquet_structural_invariants,
 )
 from companions.state_admin import sentinel_churn_ingest, voter_panel_agg_ingest
 from eavs.io import write_parquet_atomic
@@ -631,3 +634,222 @@ def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
             if cp["vendor"] == "eavs" and cp["property"] == "visibility"
         )
         assert vis == "public", f"{sent_name} must emit visibility='public', got {vis!r}"
+
+
+def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path: Path) -> None:
+    """Single-owner structural ODCS gate rejects duplicate/null PKs and literal 'nan'/'None'."""
+    from companions.crosswalks.precinct_block_spine import PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA
+
+    # 1. Clean table with legitimate uppercase surname "NULL" passes case-sensitive check.
+    name_schema = pa.schema(
+        [
+            pa.field("name_norm", pa.string(), nullable=False),
+            pa.field("State_Abbr", pa.string(), nullable=True),
+            pa.field("p_white", pa.float64(), nullable=True),
+        ]
+    )
+    name_spec = DatasetSpec(
+        dataset_id="internal_name_prior_check",
+        table_name="internal_name_prior_check",
+        tier="C",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("name_norm",),
+        visibility="internal",
+    )
+    name_contract = build_odcs_contract(name_schema, name_spec)
+    clean_pq = tmp_path / "clean_names.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "name_norm": pa.array(["SMITH", "NULL", "NAN", "NONE"], type=pa.string()),
+                "State_Abbr": pa.array(["VA", "FL", None, "CO"], type=pa.string()),
+                "p_white": pa.array([0.7, 0.8, 0.5, 0.6], type=pa.float64()),
+            },
+            schema=name_schema,
+        ),
+        clean_pq,
+    )
+    assert verify_parquet_structural_invariants(clean_pq, name_contract) == []
+
+    # 2. Duplicate composite PK fails closed.
+    pk_schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=True),
+            pa.field("State_Abbr", pa.string(), nullable=True),
+            pa.field("county_fips_2022", pa.string(), nullable=True),
+            pa.field("val", pa.float64(), nullable=True),
+        ]
+    )
+    pk_spec = DatasetSpec(
+        dataset_id="pk_structural_check",
+        table_name="pk_structural_check",
+        tier="C",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "county_fips_2022"),
+    )
+    pk_contract = build_odcs_contract(pk_schema, pk_spec)
+
+    dup_pq = tmp_path / "dup_pk.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "Year": pa.array([2024, 2024], type=pa.int64()),
+                "State_Abbr": pa.array(["VA", "VA"], type=pa.string()),
+                "county_fips_2022": pa.array(["51013", "51013"], type=pa.string()),
+                "val": pa.array([1.0, 2.0], type=pa.float64()),
+            },
+            schema=pk_schema,
+        ),
+        dup_pq,
+    )
+    dup_errs = verify_parquet_structural_invariants(dup_pq, pk_contract)
+    assert any("Duplicate primaryKey rows" in e for e in dup_errs)
+
+    # 3. Null PK value fails closed.
+    null_pq = tmp_path / "null_pk.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "Year": pa.array([2024, 2024], type=pa.int64()),
+                "State_Abbr": pa.array(["VA", "VA"], type=pa.string()),
+                "county_fips_2022": pa.array(["51013", None], type=pa.string()),
+                "val": pa.array([1.0, 2.0], type=pa.float64()),
+            },
+            schema=pk_schema,
+        ),
+        null_pq,
+    )
+    null_errs = verify_parquet_structural_invariants(null_pq, pk_contract)
+    assert any("Null primaryKey value(s)" in e for e in null_errs)
+
+    # 4. Literal "nan", "NaN", "None", "<NA>", "null" strings in PK or geo ID columns fail closed.
+    for bad_lit in ("nan", "NaN", "None", "<NA>", "null"):
+        lit_pq = tmp_path / f"lit_{bad_lit.strip('<>')}.parquet"
+        pq.write_table(
+            pa.table(
+                {
+                    "Year": pa.array([2024], type=pa.int64()),
+                    "State_Abbr": pa.array([bad_lit], type=pa.string()),
+                    "county_fips_2022": pa.array(["51013"], type=pa.string()),
+                    "val": pa.array([1.0], type=pa.float64()),
+                },
+                schema=pk_schema,
+            ),
+            lit_pq,
+        )
+        lit_errs = verify_parquet_structural_invariants(lit_pq, pk_contract)
+        assert any("Literal null string(s)" in e and "State_Abbr" in e for e in lit_errs)
+
+    # 4b. Expanded STRUCTURAL_GEO_ID_COLUMNS catches literal "nan" in FIPSCode & county_fips.
+    for extra_geo_col in ("FIPSCode", "county_fips"):
+        extra_schema = pa.schema(
+            [
+                pa.field("Year", pa.int64(), nullable=False),
+                pa.field(extra_geo_col, pa.string(), nullable=True),
+            ]
+        )
+        extra_contract = build_odcs_contract(
+            extra_schema,
+            DatasetSpec(
+                dataset_id=f"extra_geo_{extra_geo_col.lower()}",
+                table_name=f"extra_geo_{extra_geo_col.lower()}",
+                tier="A",
+                origin="rule",
+                entity_grain="voter_aggregate",
+            ),
+        )
+        extra_pq = tmp_path / f"bad_{extra_geo_col}.parquet"
+        pq.write_table(
+            pa.table(
+                {
+                    "Year": pa.array([2024], type=pa.int64()),
+                    extra_geo_col: pa.array(["nan"], type=pa.string()),
+                },
+                schema=extra_schema,
+            ),
+            extra_pq,
+        )
+        extra_errs = verify_parquet_structural_invariants(extra_pq, extra_contract)
+        assert any("Literal null string(s)" in e and extra_geo_col in e for e in extra_errs)
+
+    # 5. End-to-end catalog --verify-only & verify_catalog_structural_invariants fail closed!
+    data_dir = tmp_path / "catalog_data"
+    out_dir = tmp_path / "catalog_odcs"
+    bad_geo_pq = data_dir / "cleaned" / "sample_bad_geo.parquet"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "county_fips_2022": pd.Series(["nan"], dtype="string"),
+            }
+        ),
+        bad_geo_pq,
+    )
+    # Also test Hive-partitioned Wave 7-B precinct_2024_block_weights alias resolution!
+    w7b_pbw = (
+        data_dir
+        / "external"
+        / "companions_local"
+        / "crosswalks"
+        / "rdh_precinct_expansion"
+        / "precinct_2024_block_weights"
+        / "state=FL.parquet"
+    )
+    w7b_pbw.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.Table.from_arrays(
+            [pa.array([], type=f.type) for f in PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA],
+            schema=PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+        ),
+        w7b_pbw,
+    )
+    emit_res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir)
+    c_ids = {e["dataset_id"] for e in emit_res["manifest"]["contracts"]}
+    assert "crosswalks_precinct_block_weights_2020__precinct_2024_block_weights__state_fl" in c_ids
+
+    rep = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep["ok"] is False
+    assert "cleaned/sample_bad_geo.parquet" in rep["structural_errors"]
+    assert "cleaned/sample_bad_geo.parquet" in verify_catalog_structural_invariants(
+        data_dir, odcs_dir=out_dir
+    )
+    with pytest.raises(ValueError, match="structural_errors"):
+        assert_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+
+    repo_root = Path(__file__).resolve().parents[1]
+    cli_fail = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.odcs",
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(out_dir),
+            "--verify-only",
+        ],
+        cwd=str(repo_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_fail.returncode != 0
+
+    # Fix the literal "nan" -> valid FIPS and confirm --verify-only passes!
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "county_fips_2022": pd.Series(["51013"], dtype="string"),
+            }
+        ),
+        bad_geo_pq,
+    )
+    rep_ok = assert_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_ok["ok"] is True
+    assert rep_ok["structural_errors"] == {}
+    assert rep_ok["structural_pk_checked_count"] >= 1

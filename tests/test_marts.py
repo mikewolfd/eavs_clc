@@ -6874,3 +6874,1052 @@ def test_w3a_mart3_k11_provenance_does_not_overwrite_eavs_tier_and_mart4_ct_sum_
         bridged = _bridge_ces_ct_to_planning_regions(ces_in, data_dir=data4)
     assert int(bridged["ces_county_unweighted_n"].sum()) == 100
     assert sorted(bridged["ces_county_unweighted_n"].astype(int).tolist()) == [33, 33, 34]
+
+
+def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_path: Path) -> None:
+    """Wave 7-F Marts 2, 3, 4, 6 integrate W7A/C/D/E cleanly with strict honesty & zero leaks."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            # 2016 rows (VA normal + CT Planning Region 09120 carrying legacy 09001 -> must mask!)
+            {
+                "Year": 2016,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+            },
+            {
+                "Year": 2016,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09120",
+                "county_fips_2020": "09001",
+            },
+            # 2022 rows (NC polling exit + IRS 990 cycle 2021+2022)
+            {
+                "Year": 2022,
+                "State_Abbr": "NC",
+                "county_fips_2022": "37183",
+                "county_fips_2020": "37183",
+            },
+            # 2024 rows across VA, FL, MD, MI, WA, IL (Cook 17031), NC, AZ (Pima 04019), IN
+            {
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+                "regist_tot": 100_000.0,
+                "mail_cure_tot": 200.0,
+                "mail_cure_count": 150.0,
+                "mail_cure_rej": 50.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12115",
+                "county_fips_2020": "12115",
+                "regist_tot": 80_000.0,
+                "mail_cure_tot": float("nan"),
+                "mail_cure_count": 80.0,
+                "mail_cure_rej": 20.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "IN",
+                "county_fips_2022": "18097",
+                "county_fips_2020": "18097",
+                "mail_cure_tot": 100.0,
+                "mail_cure_count": float("nan"),
+                "mail_cure_rej": 30.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "MD",
+                "county_fips_2022": "24031",
+                "county_fips_2020": "24031",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "regist_tot": 500_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "county_fips_2020": "53033",
+                "regist_tot": 400_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53071",
+                "county_fips_2020": "53071",
+                "regist_tot": 40_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "county_fips_2022": "17031",
+                "county_fips_2020": "17031",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36061",
+                "county_fips_2020": "36061",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "DC",
+                "county_fips_2022": "11001",
+                "county_fips_2020": "11001",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "NC",
+                "county_fips_2022": "37183",
+                "county_fips_2020": "37183",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "AZ",
+                "county_fips_2022": "04019",
+                "county_fips_2020": "04019",
+            },
+            # 2026 row for USPS RTO gating & Tenex 2026 verification
+            {
+                "Year": 2026,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+            },
+        ],
+    )
+    ext = data_dir / "external" / "companions_local"
+
+    # W7-A: law_in_force_master_panel
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "VA",
+                    "Year": 2024,
+                    "has_tpm_election_row": True,
+                    "has_covi_covid_snapshot": False,
+                    "tpm_mail_cure": "notice_and_cure",
+                    "tpm_mail_receipt_deadline": "postmark_grace",
+                    "tpm_mail_automatic": "none",
+                    "tpm_mail_eligibility": "no_excuse",
+                    "tpm_voter_identification": "non_strict_non_photo",
+                    "tpm_same_day_registration": "yes",
+                    "tpm_automatic_registration": "yes",
+                    "pre_election_judicial_events_count": 3,
+                    "pre_election_scotus_shadow_orders_count": 1,
+                    "pre_election_dd_emergency_count": 2,
+                    "post_election_90d_dd_cases_count": 99,
+                },
+                {
+                    "State_Abbr": "IN",
+                    "Year": 2024,
+                    "has_tpm_election_row": True,
+                    "has_covi_covid_snapshot": False,
+                    "tpm_mail_cure": "no_notice",
+                    "tpm_mail_receipt_deadline": "election_day",
+                    "tpm_mail_automatic": "none",
+                    "tpm_mail_eligibility": "excuse_required",
+                    "tpm_voter_identification": "strict_photo",
+                    "tpm_same_day_registration": "no",
+                    "tpm_automatic_registration": "no",
+                    "pre_election_judicial_events_count": 0,
+                    "pre_election_scotus_shadow_orders_count": 0,
+                    "pre_election_dd_emergency_count": 0,
+                    "post_election_90d_dd_cases_count": 5,
+                },
+                # Pre-TPM COVI-only row: NULL tpm_mail_cure MUST stay NULL (never masked to True!),
+                # and literal policy category "none" on voter_identification MUST be preserved!
+                {
+                    "State_Abbr": "VA",
+                    "Year": 2016,
+                    "has_tpm_election_row": False,
+                    "has_covi_covid_snapshot": False,
+                    "tpm_mail_cure": pd.NA,
+                    "tpm_mail_receipt_deadline": pd.NA,
+                    "tpm_mail_automatic": pd.NA,
+                    "tpm_mail_eligibility": pd.NA,
+                    "tpm_voter_identification": pd.NA,
+                    "covi_voter_identification_tier": "none",
+                    "covi_no_all_mail_voting": 1.0,
+                    "covi_absentee_excuse_req": 1.0,
+                    "tpm_same_day_registration": pd.NA,
+                    "tpm_automatic_registration": pd.NA,
+                    "pre_election_judicial_events_count": 0,
+                    "pre_election_scotus_shadow_orders_count": 0,
+                    "pre_election_dd_emergency_count": 0,
+                    "post_election_90d_dd_cases_count": 0,
+                },
+            ]
+        ),
+        ext / "policy" / "law_in_force" / "law_in_force_master_panel.parquet",
+    )
+
+    # W7-E: USPS RTO 2026 exposure + Jansa DORI + ERIC multistate panel
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "51013",
+                    "State_Abbr": "VA",
+                    "rto_gt50mi_res_share": 0.65,
+                    "is_rto_gt50mi_majority_county": True,
+                    "res_weighted_dist_to_hub_miles": 61.2,
+                    "imb_probe_sampling_stratum": "high_rto",
+                }
+            ]
+        ),
+        ext / "state_admin" / "usps_rto_routing" / "usps_rto_county_exposure_2026.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame([{"State_Abbr": "VA", "Year": 2024, "fdori": 0.82}]),
+        ext / "state_admin" / "eric_exit_panel" / "jansa_dori_2004_2024.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # FL county: monthly removals flow summed across months
+                {
+                    "State_Abbr": "FL",
+                    "geo_level": "county",
+                    "county_fips_2022": "12115",
+                    "Year": 2024,
+                    "Month": 10,
+                    "active_registered": float("nan"),
+                    "removed_total": 300.0,
+                    "eric_membership_status": "ex_eric",
+                },
+                {
+                    "State_Abbr": "FL",
+                    "geo_level": "county",
+                    "county_fips_2022": "12115",
+                    "Year": 2024,
+                    "Month": 11,
+                    "active_registered": float("nan"),
+                    "removed_total": 450.0,
+                    "eric_membership_status": "ex_eric",
+                },
+                # MD county: active stock prefers Nov (11) over Oct (10) - NEVER summed!
+                {
+                    "State_Abbr": "MD",
+                    "geo_level": "county",
+                    "county_fips_2022": "24031",
+                    "Year": 2024,
+                    "Month": 10,
+                    "active_registered": 600_000.0,
+                    "removed_total": float("nan"),
+                    "eric_membership_status": "active_eric",
+                },
+                {
+                    "State_Abbr": "MD",
+                    "geo_level": "county",
+                    "county_fips_2022": "24031",
+                    "Year": 2024,
+                    "Month": 11,
+                    "active_registered": 612_000.0,
+                    "removed_total": float("nan"),
+                    "eric_membership_status": "active_eric",
+                },
+                # MD state removals MUST NOT broadcast onto MD county rows!
+                {
+                    "State_Abbr": "MD",
+                    "geo_level": "state",
+                    "county_fips_2022": pd.NA,
+                    "Year": 2024,
+                    "Month": 11,
+                    "active_registered": float("nan"),
+                    "removed_total": 99_999.0,
+                    "eric_membership_status": "active_eric",
+                },
+                # VA state-only: supplies status flag ONLY, NEVER invents VA county numbers!
+                {
+                    "State_Abbr": "VA",
+                    "geo_level": "state",
+                    "county_fips_2022": pd.NA,
+                    "Year": 2024,
+                    "Month": 8,
+                    "active_registered": 5_000_000.0,
+                    "removed_total": 120_000.0,
+                    "eric_membership_status": "ex_eric",
+                },
+            ]
+        ),
+        ext / "state_admin" / "eric_exit_panel" / "eric_exit_multistate_panel_2009_2026.parquet",
+    )
+
+    # W7-D: Chen 2016 + Tenex 2024/2026 + NC 2020-2026 polling places
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2020": "51013",
+                    "election_year": 2016,
+                    "county_waittime_avg_ebayes": 14.5,
+                    "county_coef_ebayes": 2.1,
+                    "county_waittime_n": 320,
+                },
+                {
+                    "county_fips_2020": "09001",
+                    "election_year": 2016,
+                    "county_waittime_avg_ebayes": 18.0,
+                    "county_coef_ebayes": 3.5,
+                    "county_waittime_n": 200,
+                },
+            ]
+        ),
+        ext / "shocks_polls" / "wait_calibration_archives" / "chen_2016_county_wait_times.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "12115",
+                    "election_date": "2024-11-05",
+                    "voting_phase": "election_day",
+                    "checkins_count": 1000,
+                },
+                {
+                    "county_fips_2022": "12115",
+                    "election_date": "2024-11-05",
+                    "voting_phase": "election_day",
+                    "checkins_count": 500,
+                },
+                {
+                    "county_fips_2022": "12115",
+                    "election_date": "2024-11-05",
+                    "voting_phase": "early_voting",
+                    "checkins_count": 9000,
+                },
+                # Early-voting-only county (04019): flag=True, ed_checkins_total=NULL!
+                {
+                    "county_fips_2022": "04019",
+                    "election_date": "2024-11-05",
+                    "voting_phase": "early_voting",
+                    "checkins_count": 4000,
+                },
+                # 2025 off-cycle row must be ignored
+                {
+                    "county_fips_2022": "51013",
+                    "election_date": "2025-11-04",
+                    "voting_phase": "election_day",
+                    "checkins_count": 777,
+                },
+            ]
+        ),
+        ext / "shocks_polls" / "tenex_electionlink" / "tenex_hourly_checkins_2024_2026.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # Two precincts sharing one physical site S1 (exited), plus S2 (retained)
+                {
+                    "election_year": 2022,
+                    "county_fips_2022": "37183",
+                    "polling_place_id": "P1",
+                    "site_key_norm": "S1",
+                    "site_present_next_cycle": False,
+                },
+                {
+                    "election_year": 2022,
+                    "county_fips_2022": "37183",
+                    "polling_place_id": "P2",
+                    "site_key_norm": "S1",
+                    "site_present_next_cycle": False,
+                },
+                {
+                    "election_year": 2022,
+                    "county_fips_2022": "37183",
+                    "polling_place_id": "P3",
+                    "site_key_norm": "S2",
+                    "site_present_next_cycle": True,
+                },
+                # 2024 row with NULL next_cycle -> exit rate must remain NULL
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "37183",
+                    "polling_place_id": "P3",
+                    "site_key_norm": "S2",
+                    "site_present_next_cycle": pd.NA,
+                },
+            ]
+        ),
+        ext / "shocks_polls" / "wait_calibration_archives" / "nc_2020_2026_polling_places.parquet",
+    )
+
+    # W7-C: MI/WA/VA COA + vendor_checkbooks_v2 + IRS 990 grants + ALFIN denominator
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # MI county_gov_only MUST BE EXCLUDED (no double-counting with county_plus_muni!)
+                {
+                    "Year": 2024,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_only",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 1_000_000.0,
+                    "election_spend_operating_usd": 1_000_000.0,
+                    "election_spend_capital_usd": 0.0,
+                    "is_headline_comparable": False,
+                    "data_quality_flag": "mi_county_clerk_partial_authority_excludes_munis",
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_plus_muni_twp_total",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 5_000_000.0,
+                    "election_spend_operating_usd": 4_500_000.0,
+                    "election_spend_capital_usd": 500_000.0,
+                    "is_headline_comparable": True,
+                    "data_quality_flag": pd.NA,
+                },
+                # VA boe_unreported_or_bundled -> is_headline_comparable=False -> NULL spend!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "county_fips_2022": "51013",
+                    "source_system": "va_apa_comparative",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_or_independent_city_full_authority",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 0.0,
+                    "election_spend_operating_usd": 0.0,
+                    "election_spend_capital_usd": 0.0,
+                    "is_headline_comparable": False,
+                    "data_quality_flag": "boe_unreported_or_bundled",
+                },
+                # WA non_filer_audit_missing -> NULL spend!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WA",
+                    "county_fips_2022": "53033",
+                    "source_system": "wa_sao_bars",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_full_authority",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": float("nan"),
+                    "election_spend_operating_usd": float("nan"),
+                    "election_spend_capital_usd": float("nan"),
+                    "is_headline_comparable": False,
+                    "data_quality_flag": "non_filer_audit_missing",
+                },
+                # WA headline comparable (53071 Walla Walla): budget share MUST divide by
+                # alfin_total_direct_exp_usd (100M -> 0.01), NOT Code 89 (5M -> 0.20)!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WA",
+                    "county_fips_2022": "53071",
+                    "source_system": "wa_sao_fit",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_full_authority",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 1_000_000.0,
+                    "election_spend_operating_usd": 900_000.0,
+                    "election_spend_capital_usd": 100_000.0,
+                    "is_headline_comparable": True,
+                    "data_quality_flag": pd.NA,
+                },
+            ]
+        ),
+        ext / "finance" / "mi_wa_va_coa" / "mi_wa_va_county_rollup.parquet",
+    )
+    # Stage ALFIN county denominators for MI (26163) and WA (53071) to test BLOCKER-1 fix!
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "26163",
+                    "alfin_survey_kind": "census_5yr",
+                    "has_county_gov": True,
+                    "county_gov_general_expenditure_usd": 500_000_000.0,
+                    "county_gov_code_89_total_usd": 10_000_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "53071",
+                    "alfin_survey_kind": "census_5yr",
+                    "has_county_gov": True,
+                    "county_gov_general_expenditure_usd": 100_000_000.0,
+                    "county_gov_code_89_total_usd": 5_000_000.0,
+                },
+            ]
+        ),
+        ext / "finance" / "alfin_county_units.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # Statewide CT row with NULL county_fips_2022 MUST BE EXCLUDED!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "jurisdiction_fips": "09",
+                    "county_fips_2022": pd.NA,
+                    "jurisdiction_scope": "state_ct_checkbook",
+                    "award_or_paid_basis": "cash_disbursement",
+                    "award_or_paid_usd": 999_999.0,
+                    "rebrand_post_oct2025_flag": False,
+                },
+                # Cook County (1703100000) ceiling award vs Chicago BoEC (1714000000) cash!
+                {
+                    "Year": 2024,
+                    "State_Abbr": "IL",
+                    "jurisdiction_fips": "1703100000",
+                    "county_fips_2022": "17031",
+                    "jurisdiction_scope": "cook_county_awarded_contracts",
+                    "award_or_paid_basis": "contract_ceiling_award",
+                    "award_or_paid_usd": 2_500_000.0,
+                    "rebrand_post_oct2025_flag": False,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "IL",
+                    "jurisdiction_fips": "1714000000",
+                    "county_fips_2022": "17031",
+                    "jurisdiction_scope": "chicago_boec",
+                    "award_or_paid_basis": "cash_disbursement",
+                    "award_or_paid_usd": 400_000.0,
+                    "rebrand_post_oct2025_flag": True,
+                },
+                # Normal county cash disbursement (VA 51013 in 2024 & 2026 to test Year>=2025 gate)
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "jurisdiction_fips": "51013",
+                    "county_fips_2022": "51013",
+                    "jurisdiction_scope": "county_checkbook",
+                    "award_or_paid_basis": "cash_disbursement",
+                    "award_or_paid_usd": 125_000.0,
+                    "rebrand_post_oct2025_flag": False,
+                },
+                {
+                    "Year": 2026,
+                    "State_Abbr": "VA",
+                    "jurisdiction_fips": "51013",
+                    "county_fips_2022": "51013",
+                    "jurisdiction_scope": "county_checkbook",
+                    "award_or_paid_basis": "cash_disbursement",
+                    "award_or_paid_usd": 150_000.0,
+                    "rebrand_post_oct2025_flag": True,
+                },
+            ]
+        ),
+        ext / "finance" / "vendor_checkbooks_v2" / "vendor_checkbooks_expanded_v2.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                # Verified local government grantees: 2021+2022 -> cycle 2022, 2023+2024 -> 2024
+                {
+                    "tax_year": 2021,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 10_000.0,
+                },
+                {
+                    "tax_year": 2022,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 15_000.0,
+                },
+                {
+                    "tax_year": 2023,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 20_000.0,
+                },
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "37183",
+                    "recipient_name": "WAKE COUNTY BOARD OF ELECTIONS",
+                    "recipient_irc_section": "COUNTY GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 30_000.0,
+                },
+                # Non-government nonprofit HQ grant -> MUST BE EXCLUDED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "11001",
+                    "recipient_name": "NATIONAL NONPROFIT HQ",
+                    "recipient_irc_section": "501(C)(3)",
+                    "is_government_grantee": False,
+                    "total_grant_usd": 41_600_000.0,
+                },
+                # POGO false-positive watchdog tagged gov=True -> MUST BE EXCLUDED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "11001",
+                    "recipient_name": "The Project on Government Oversight Inc",
+                    "recipient_irc_section": "No",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 750_000.0,
+                },
+                # 5-borough NYC BoE on Manhattan 36061 -> MUST BE QUARANTINED!
+                {
+                    "tax_year": 2024,
+                    "county_fips_2022": "36061",
+                    "recipient_name": "THE BOARD OF ELECTIONS IN THE CITY OF NEW YORK",
+                    "recipient_irc_section": "LOCAL GOVERNMENT",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 19_294_627.0,
+                },
+            ]
+        ),
+        ext / "finance" / "irs_990_grants" / "irs_990_election_grants_2021_2025.parquet",
+    )
+
+    # --- Verify Mart 2 ---
+    res2 = build_mart_2_mail_rejection_lost_votes(data_dir)
+    m2 = pd.read_parquet(res2["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    # Pairwise mail cure rate: VA 150/200=0.75, FL fallback 80/(80+20)=0.80, IN NULL (never tot-rej)
+    assert float(m2.loc[(2024, "51013"), "eavs_mail_cure_rate"]) == pytest.approx(0.75)
+    assert float(m2.loc[(2024, "12115"), "eavs_mail_cure_rate"]) == pytest.approx(0.80)
+    assert pd.isna(m2.loc[(2024, "18097"), "eavs_mail_cure_rate"])
+    # USPS RTO 2026: ZERO look-ahead on 2024, populated on 2026!
+    assert pd.isna(m2.loc[(2024, "51013"), "usps_rto_gt50mi_share"])
+    assert pd.isna(m2.loc[(2024, "51013"), "usps_rto_majority_gt50mi_flag"])
+    assert float(m2.loc[(2026, "51013"), "usps_rto_gt50mi_share"]) == pytest.approx(0.65)
+    assert bool(m2.loc[(2026, "51013"), "usps_rto_majority_gt50mi_flag"]) is True
+    assert m2.loc[(2026, "51013"), "usps_rto_imb_probe_stratum"] == "high_rto"
+    # Law-in-Force mail rules
+    assert bool(m2.loc[(2024, "51013"), "lif_mail_cure_flag"]) is True
+    assert m2.loc[(2024, "51013"), "lif_mail_receipt_deadline_kind"] == "postmark_grace"
+    assert bool(m2.loc[(2024, "51013"), "lif_mail_excuse_required_flag"]) is False
+    assert bool(m2.loc[(2024, "18097"), "lif_mail_cure_flag"]) is False
+    assert bool(m2.loc[(2024, "18097"), "lif_mail_excuse_required_flag"]) is True
+    assert pd.isna(m2.loc[(2016, "51013"), "lif_mail_cure_flag"])
+    assert bool(m2.loc[(2016, "51013"), "lif_all_mail_voting_flag"]) is False
+    assert bool(m2.loc[(2016, "51013"), "lif_mail_excuse_required_flag"]) is True
+
+    # --- Verify Mart 3 ---
+    res3 = build_mart_3_list_maintenance_policy(data_dir)
+    m3 = pd.read_parquet(res3["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert m3.loc[(2024, "51013"), "lif_voter_identification_tier"] == "non_strict_non_photo"
+    assert m3.loc[(2016, "51013"), "lif_voter_identification_tier"] == "none"
+    assert bool(m3.loc[(2024, "51013"), "lif_same_day_registration_flag"]) is True
+    assert bool(m3.loc[(2024, "51013"), "lif_automatic_registration_flag"]) is True
+    assert int(m3.loc[(2024, "51013"), "lif_pre_election_judicial_events_count"]) == 3
+    assert int(m3.loc[(2024, "51013"), "lif_pre_election_scotus_shadow_orders_count"]) == 1
+    assert int(m3.loc[(2024, "51013"), "lif_pre_election_dd_emergency_count"]) == 2
+    assert float(m3.loc[(2024, "51013"), "jansa_dori_score"]) == pytest.approx(0.82)
+    # ERIC panel: FL county flow summed (300+450=750), MD county stock Nov (612k, NOT summed) &
+    # state removals NOT broadcast, VA state status fallback WITHOUT invented county numbers!
+    assert float(m3.loc[(2024, "12115"), "eric_panel_removed_total"]) == pytest.approx(750.0)
+    assert m3.loc[(2024, "12115"), "eric_panel_eric_membership_status"] == "ex_eric"
+    assert float(m3.loc[(2024, "24031"), "eric_panel_active_registered"]) == pytest.approx(
+        612_000.0
+    )
+    assert pd.isna(m3.loc[(2024, "24031"), "eric_panel_removed_total"])
+    assert m3.loc[(2024, "51013"), "eric_panel_eric_membership_status"] == "ex_eric"
+    assert pd.isna(m3.loc[(2024, "51013"), "eric_panel_active_registered"])
+    assert pd.isna(m3.loc[(2024, "51013"), "eric_panel_removed_total"])
+
+    # --- Verify Mart 4 ---
+    res4 = build_mart_4_polling_access_voter_exp(data_dir)
+    m4 = pd.read_parquet(res4["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    # Chen 2016: VA 2016 populated, VA 2024 NULL, CT Planning Region 09120 in 2016 MASKED NULL!
+    assert float(m4.loc[(2016, "51013"), "chen_2016_wait_min_ebayes"]) == pytest.approx(14.5)
+    assert float(m4.loc[(2016, "51013"), "chen_2016_wait_racial_gap_ebayes"]) == pytest.approx(2.1)
+    assert int(m4.loc[(2016, "51013"), "chen_2016_wait_n"]) == 320
+    assert pd.isna(m4.loc[(2024, "51013"), "chen_2016_wait_min_ebayes"])
+    assert pd.isna(m4.loc[(2016, "09120"), "chen_2016_wait_min_ebayes"])
+    # Tenex 2024: FL 12115 ED sum=1500 (excluding early_voting=9000), AZ 04019 flag=True & ED=NULL
+    assert bool(m4.loc[(2024, "12115"), "tenex_hourly_telemetry_available_flag"]) is True
+    assert int(m4.loc[(2024, "12115"), "tenex_ed_checkins_total"]) == 1500
+    assert bool(m4.loc[(2024, "04019"), "tenex_hourly_telemetry_available_flag"]) is True
+    assert pd.isna(m4.loc[(2024, "04019"), "tenex_ed_checkins_total"])
+    assert bool(m4.loc[(2024, "51013"), "tenex_hourly_telemetry_available_flag"]) is False
+    # NC polling places: 2022 has 2 distinct sites (S1 exited, S2 retained -> 0.5), 2024 exit NULL
+    assert int(m4.loc[(2022, "37183"), "nc_polling_site_count"]) == 2
+    assert float(m4.loc[(2022, "37183"), "nc_polling_site_exit_rate_next_cycle"]) == pytest.approx(
+        0.5
+    )
+    assert int(m4.loc[(2024, "37183"), "nc_polling_site_count"]) == 1
+    assert pd.isna(m4.loc[(2024, "37183"), "nc_polling_site_exit_rate_next_cycle"])
+
+    # --- Verify Mart 6 ---
+    res6 = build_mart_6_governance_finance_shocks(data_dir)
+    m6 = pd.read_parquet(res6["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    # MI strictly county_plus_muni_twp_total (5M, NOT 6M!) & coalesced into harmonized spend;
+    # BLOCKER-1: MI county_plus_muni_twp_total MUST leave election_share_of_county_budget NULL!
+    assert float(m6.loc[(2024, "26163"), "w7c_coa_election_spend_usd"]) == pytest.approx(
+        5_000_000.0
+    )
+    assert m6.loc[(2024, "26163"), "w7c_coa_authority_tier"] == "county_plus_muni_twp_total"
+    assert float(m6.loc[(2024, "26163"), "election_spend_total_usd"]) == pytest.approx(5_000_000.0)
+    assert bool(m6.loc[(2024, "26163"), "is_headline_comparable"]) is True
+    assert float(m6.loc[(2024, "26163"), "election_spend_per_reg_voter_usd"]) == pytest.approx(10.0)
+    assert pd.isna(m6.loc[(2024, "26163"), "election_share_of_county_budget"])
+    # BLOCKER-1: WA county-gov full authority divides by alfin_total_direct_exp_usd (1M/100M=0.01),
+    # NEVER Code 89 (1M/5M=0.20)!
+    assert float(m6.loc[(2024, "53071"), "election_share_of_county_budget"]) == pytest.approx(0.01)
+    # VA boe_unreported_or_bundled & WA non_filer_audit_missing remain NULL!
+    assert pd.isna(m6.loc[(2024, "51013"), "w7c_coa_election_spend_usd"])
+    assert pd.isna(m6.loc[(2024, "53033"), "w7c_coa_election_spend_usd"])
+    # Vendor v2: Cook 17031 separates Suburban ceiling (2.5M) vs Chicago BoEC cash (400k);
+    # MINOR-2: Year==2024 MUST NOT emit w7c_liberty_vote_rebrand_flag=True (gated to Year>=2025)!
+    assert pd.isna(m6.loc[(2024, "17031"), "w7c_vendor_cash_disbursed_usd"])
+    assert float(m6.loc[(2024, "17031"), "w7c_vendor_contract_ceiling_usd"]) == pytest.approx(
+        2_500_000.0
+    )
+    assert float(m6.loc[(2024, "17031"), "w7c_chicago_boec_cash_disbursed_usd"]) == pytest.approx(
+        400_000.0
+    )
+    assert bool(m6.loc[(2024, "17031"), "w7c_liberty_vote_rebrand_flag"]) is False
+    assert float(m6.loc[(2024, "51013"), "w7c_vendor_cash_disbursed_usd"]) == pytest.approx(
+        125_000.0
+    )
+    assert bool(m6.loc[(2024, "51013"), "w7c_liberty_vote_rebrand_flag"]) is False
+    assert bool(m6.loc[(2026, "51013"), "w7c_liberty_vote_rebrand_flag"]) is True
+    # MAJOR-1: IRS 990 grants include verified county gov (Wake 37183) and EXCLUDE nonprofits,
+    # POGO (DC 11001), and 5-borough NYC BoE (Manhattan 36061)!
+    assert float(m6.loc[(2022, "37183"), "w7c_irs990_election_grants_usd"]) == pytest.approx(
+        25_000.0
+    )
+    assert int(m6.loc[(2022, "37183"), "w7c_irs990_election_grants_count"]) == 2
+    assert float(m6.loc[(2024, "37183"), "w7c_irs990_election_grants_usd"]) == pytest.approx(
+        50_000.0
+    )
+    assert int(m6.loc[(2024, "37183"), "w7c_irs990_election_grants_count"]) == 2
+    assert pd.isna(m6.loc[(2024, "11001"), "w7c_irs990_election_grants_usd"])
+    assert pd.isna(m6.loc[(2024, "36061"), "w7c_irs990_election_grants_usd"])
+
+
+def test_w7f_mart8_qa_gate_bef_cd120_fl_upgrade_and_completeness_guard(tmp_path: Path) -> None:
+    """Mart 8 enforces W7-B PASS/WARN_DRIFT/GATED gates, FL override, BEF CD120, & completeness."""
+    from companions.crosswalks.cd_sld_manski import (
+        WEIGHT_BASIS_POP_2020_GEOCORR,
+        WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
+    )
+
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            # FL (W7-B PASS superseding partial Wave 6 FL)
+            {
+                "Year": 2024,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12086",
+                "county_fips_2020": "12086",
+                "regist_tot": 20_000.0,
+                "turnout_tot": 14_000.0,
+            },
+            # IN (W7-B WARN_DRIFT -> must be masked!)
+            {
+                "Year": 2024,
+                "State_Abbr": "IN",
+                "county_fips_2022": "18097",
+                "county_fips_2020": "18097",
+                "regist_tot": 10_000.0,
+                "turnout_tot": 6_000.0,
+            },
+            # AZ CD 0409 with 2 counties in Geocorr (04012 missing from pbw -> completeness guard!)
+            {
+                "Year": 2024,
+                "State_Abbr": "AZ",
+                "county_fips_2022": "04012",
+                "county_fips_2020": "04012",
+                "regist_tot": 2_000.0,
+                "turnout_tot": 1_200.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "AZ",
+                "county_fips_2022": "04015",
+                "county_fips_2020": "04015",
+                "regist_tot": 8_000.0,
+                "turnout_tot": 4_800.0,
+            },
+        ],
+    )
+    # Add AK statewide row so at-large CD 0200 tests GATED masking!
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    ts_df = pd.concat(
+        [
+            ts_df,
+            pd.DataFrame(
+                [
+                    {
+                        "eavs_row_id": "2024|AK|0200000000|ALASKA|1",
+                        "Year": 2024,
+                        "State_Abbr": "AK",
+                        "FIPSCode": "0200000000",
+                        "Jurisdiction_Name": "ALASKA",
+                        "regist_tot": 10_000.0,
+                        "turnout_tot": 6_000.0,
+                    }
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    write_parquet_atomic(ts_df, ts_p)
+
+    ext = data_dir / "external" / "companions_local"
+    # MCDC Geocorr CD120 crosswalk
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 120,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "cd_geoid": "1227",
+                    "afact_county_to_cd": 0.6,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "cd_geoid": "1228",
+                    "afact_county_to_cd": 0.4,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "IN",
+                    "county_fips_2022": "18097",
+                    "cd_geoid": "1807",
+                    "afact_county_to_cd": 1.0,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04012",
+                    "cd_geoid": "0409",
+                    "afact_county_to_cd": 1.0,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04015",
+                    "cd_geoid": "0409",
+                    "afact_county_to_cd": 1.0,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "AK",
+                    "county_fips_2022": "02020",
+                    "cd_geoid": "0200",
+                    "afact_county_to_cd": 1.0,
+                },
+            ]
+        ),
+        ext / "crosswalks" / "mcdc_geocorr2022_county_to_cd.parquet",
+    )
+
+    # Wave 6 FL partial (old votes=100) + AZ partial (04015 only, missing 04012!)
+    w6_sp = ext / "crosswalks" / "precinct_block_spine"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "precinct_id_canonical": "2024:FL:12086:OLD",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 100.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                }
+            ]
+        ),
+        w6_sp / "precinct_canonical_crosswalk" / "state=FL.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04015",
+                    "precinct_id_canonical": "2024:AZ:04015:P1",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 4000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                }
+            ]
+        ),
+        w6_sp / "precinct_canonical_crosswalk" / "state=AZ.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "AZ",
+                    "county_fips_2022": "04015",
+                    "precinct_id_canonical": "2024:AZ:04015:P1",
+                    "block_geoid_2020": "040150001001001",
+                    "block_vap_2020": 5000,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                }
+            ]
+        ),
+        w6_sp / "precinct_block_weights_2020" / "state=AZ.parquet",
+    )
+
+    # Wave 7-B: FL PASS (new votes=10000), IN WARN_DRIFT, AK GATED + Census RDO 2027 BEF CD120
+    w7_sp = ext / "crosswalks" / "rdh_precinct_expansion"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {"election_year": 2024, "State_Abbr": "FL", "qa_status": "PASS"},
+                {"election_year": 2024, "State_Abbr": "IN", "qa_status": "WARN_DRIFT"},
+                {"election_year": 2024, "State_Abbr": "AK", "qa_status": "GATED"},
+            ]
+        ),
+        w7_sp / "precinct_2024_expansion_qa.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "precinct_id_canonical": "2024:FL:12086:P1",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 10_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                }
+            ]
+        ),
+        w7_sp / "precinct_2024_expansion" / "state=FL.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "precinct_id_canonical": "2024:FL:12086:P1",
+                    "block_geoid_2020": "120860001001001",
+                    "block_vap_2020": 7000,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "precinct_id_canonical": "2024:FL:12086:P1",
+                    "block_geoid_2020": "120860001001002",
+                    "block_vap_2020": 3000,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                },
+            ]
+        ),
+        w7_sp / "precinct_2024_block_weights" / "state=FL.parquet",
+    )
+    # Uncertified WARN_DRIFT IN file on disk MUST be skipped by QA gate!
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "IN",
+                    "county_fips_2022": "18097",
+                    "precinct_id_canonical": "2024:IN:18097:BAD",
+                    "is_geographic_precinct": True,
+                    "votes_geographic_only": 9999.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997",
+                }
+            ]
+        ),
+        w7_sp / "precinct_2024_expansion" / "state=IN.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "block_geoid_2020": "120860001001001",
+                    "State_Abbr": "FL",
+                    "cd120_geoid": "1227",
+                },
+                {
+                    "block_geoid_2020": "120860001001002",
+                    "State_Abbr": "FL",
+                    "cd120_geoid": "1228",
+                },
+                {
+                    "block_geoid_2020": "040150001001001",
+                    "State_Abbr": "AZ",
+                    "cd120_geoid": "0409",
+                },
+            ]
+        ),
+        w7_sp / "census_rdo_2027_bef_cd120_sld26.parquet",
+    )
+
+    res8 = build_mart_8_cd_rollups_cvr_forensics(data_dir)
+    m8 = pd.read_parquet(res8["parquet_path"])
+    m8_t = m8.loc[m8["metric_name"] == "turnout_rate_registered"].set_index("cd_geoid")
+
+    # 1. FL PASS uses W7-B 10,000 votes (NOT Wave 6's 100!) & Case A direct BEF CD120 (70/30 split!)
+    assert m8_t.loc["1227", "precinct_spine_qa_status"] == "PASS"
+    assert m8_t.loc["1227", "precinct_spine_join_level"] == "block_to_cd_direct"
+    assert m8_t.loc["1227", "weight_basis"] == WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
+    assert float(m8_t.loc["1227", "precinct_spine_geographic_votes"]) == pytest.approx(7_000.0)
+    assert float(m8_t.loc["1228", "precinct_spine_geographic_votes"]) == pytest.approx(3_000.0)
+
+    # 2. IN WARN_DRIFT & AK GATED are masked cleanly with NULL numeric spine columns!
+    assert m8_t.loc["1807", "precinct_spine_qa_status"] == "WARN_DRIFT"
+    assert m8_t.loc["1807", "precinct_spine_join_level"] == "qa_warn_drift_masked"
+    assert pd.isna(m8_t.loc["1807", "precinct_spine_geographic_votes"])
+    assert m8_t.loc["0200", "precinct_spine_qa_status"] == "GATED"
+    assert m8_t.loc["0200", "precinct_spine_join_level"] == "qa_gated_masked"
+    assert pd.isna(m8_t.loc["0200", "precinct_spine_geographic_votes"])
+
+    # 3. AZ 0409 completeness guard: keeps BOTH counties (04012+04015) on pop_2020_geocorr!
+    assert int(m8_t.loc["0409", "n_counties_total"]) == 2
+    assert m8_t.loc["0409", "weight_basis"] == WEIGHT_BASIS_POP_2020_GEOCORR
+    assert m8_t.loc["0409", "precinct_spine_join_level"] == "county_split_masked"
+
+    # 4. Fail-closed test: remove QA ledger -> W7-B FL must NOT be loaded (falls back to Wave 6)!
+    (w7_sp / "precinct_2024_expansion_qa.parquet").unlink()
+    res8_noqa = build_mart_8_cd_rollups_cvr_forensics(data_dir)
+    m8_noqa = pd.read_parquet(res8_noqa["parquet_path"])
+    m8_noqa_t = m8_noqa.loc[m8_noqa["metric_name"] == "turnout_rate_registered"].set_index(
+        "cd_geoid"
+    )
+    assert m8_noqa_t.loc["1227", "weight_basis"] == WEIGHT_BASIS_POP_2020_GEOCORR
+    assert m8_noqa_t.loc["1227", "precinct_spine_join_level"] == "county_split_masked"

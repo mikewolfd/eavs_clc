@@ -143,6 +143,26 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="USAspending HAVA (90.401/90.404) & CARES Act federal election awards.",
     ),
     CompanionModuleEntry(
+        module="companions.finance.irs_990_grants",
+        pillar="finance",
+        tier="A",
+        subdir="finance/irs_990_grants",
+        description=(
+            "IRS 990 post-2020 private election grants (CEIR, CTCL, USACE) and Dataverse "
+            "county finance panels."
+        ),
+    ),
+    CompanionModuleEntry(
+        module="companions.finance.mi_wa_va_coa",
+        pillar="finance",
+        tier="A",
+        subdir="finance/mi_wa_va_coa",
+        description=(
+            "Uniform-COA election actuals for Michigan (F-65 county+muni/twp), Washington "
+            "(SAO BARS), and Virginia (APA)."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.finance.mohr",
         pillar="finance",
         tier="A",
@@ -163,6 +183,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         subdir="finance/vendor_checkbooks",
         description=(
             "Socrata open checkbooks & contract awards for voting-system and e-pollbook vendors."
+        ),
+    ),
+    CompanionModuleEntry(
+        module="companions.finance.vendor_checkbooks_v2",
+        pillar="finance",
+        tier="A",
+        subdir="finance/vendor_checkbooks_v2",
+        description=(
+            "Expanded 11-jurisdiction voting-vendor checkbooks & contracts separating cash "
+            "disbursements from contract ceilings."
         ),
     ),
     CompanionModuleEntry(
@@ -646,6 +676,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="MIT SPAE state & HUD-bridged county wait times, difficulty, and confidence.",
     ),
     CompanionModuleEntry(
+        module="companions.crosswalks.das_bluedown_crosswalk",
+        pillar="crosswalks",
+        tier="C",
+        subdir="crosswalks/das_bluedown",
+        description=(
+            "Census RDO 2027 CD120/SLD26 BEF, BlueDown block-to-precinct crosswalk, and "
+            "2020 DAS PPMF noisy-measurement diagnostics."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.crosswalks.precinct_block_spine",
         pillar="crosswalks",
         tier="C",
@@ -653,6 +693,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description=(
             "Canonical precinct-to-2020-block crosswalk, NLCD/areal block VAP weights, "
             "and DAS small-area risk flags."
+        ),
+    ),
+    CompanionModuleEntry(
+        module="companions.crosswalks.rdh_precinct_expansion",
+        pillar="crosswalks",
+        tier="C",
+        subdir="crosswalks/rdh_precinct_expansion",
+        description=(
+            "Wave 7-B certified 2024/2026 precinct returns, QA certification ledger, and "
+            "multi-state precinct-to-block expansion."
         ),
     ),
     CompanionModuleEntry(
@@ -727,11 +777,31 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Tribal AIANNH county overlap shares and 2020-2024 Special Tabulation CVAP.",
     ),
     CompanionModuleEntry(
+        module="companions.litigation.purcell_shadow_docket",
+        pillar="litigation",
+        tier="C",
+        subdir="litigation/purcell_shadow_docket",
+        description=(
+            "SCOTUS shadow-docket election orders, Purcell principle injunctions, and "
+            "Democracy Docket / Healthy Elections litigation timelines."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.pdf_ingest",
         pillar="pdf_ingest",
         tier="C",
         subdir="pdf_ingest",
         description="Verified JSONL-to-Parquet ingestion for 6 offline PDF extraction suites.",
+    ),
+    CompanionModuleEntry(
+        module="companions.policy.law_in_force",
+        pillar="policy",
+        tier="C",
+        subdir="policy/law_in_force",
+        description=(
+            "Point-in-time Law-in-Force master panel integrating TPM, COVI 1996-2024, "
+            "VRL/NCSL statutes, and pre-election judicial overrides."
+        ),
     ),
     CompanionModuleEntry(
         module="companions.policy.map_scores",
@@ -746,6 +816,23 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         tier="C",
         subdir="shocks_polls/noaa_storms",
         description="NOAA Storm Events 2004-2026 county weather shocks with NWS zone crosswalk.",
+    ),
+    CompanionModuleEntry(
+        module="companions.shocks_polls.tenex_electionlink",
+        pillar="shocks_polls",
+        tier="C",
+        subdir="shocks_polls/tenex_electionlink",
+        description="Tenex ElectionLink 2024-2026 county hourly check-in telemetry feeds.",
+    ),
+    CompanionModuleEntry(
+        module="companions.shocks_polls.wait_calibration_archives",
+        pillar="shocks_polls",
+        tier="C",
+        subdir="shocks_polls/wait_calibration_archives",
+        description=(
+            "Wait-time calibration archives: Chen et al. (2016) smartphone waits, "
+            "Stein/BPC/NCSL studies, NC 2020-2026 polling sites, and SPAE panels."
+        ),
     ),
     CompanionModuleEntry(
         module="companions.state_admin.direct_sw_az",
@@ -798,6 +885,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         ),
     ),
     CompanionModuleEntry(
+        module="companions.state_admin.eric_exit_panel",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/eric_exit_panel",
+        description=(
+            "ERIC-exit natural experiment panel (FL/MD/CO/VA/OH/LA), Jansa DORI scores, "
+            "and internal Rosenman/WRU name priors."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.state_admin.mail_late_risk_ingest",
         pillar="state_admin",
         tier="C",
@@ -815,6 +912,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description="Unified 7-state 8-stage mail-ballot lifecycle funnel & arrival curves.",
     ),
     CompanionModuleEntry(
+        module="companions.state_admin.mail_rejections_multistate",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/mail_rejections_multistate",
+        description=(
+            "Multi-state mail ballot rejection, cure, and racial-disparity panels "
+            "(GA, PA, WA, NC, FL)."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.state_admin.sentinel_churn_ingest",
         pillar="state_admin",
         tier="C",
@@ -822,6 +929,16 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         description=(
             "Tier-1 k>=11 sentinel voter-churn aggregates and national multilevel/NMF "
             "anomaly scores."
+        ),
+    ),
+    CompanionModuleEntry(
+        module="companions.state_admin.usps_rto_routing",
+        pillar="state_admin",
+        tier="C",
+        subdir="state_admin/usps_rto_routing",
+        description=(
+            "USPS post-RTO 2026 50-mile hub routing exposure, ZIP3 transit, and IMb "
+            "probe sampling strata."
         ),
     ),
     CompanionModuleEntry(

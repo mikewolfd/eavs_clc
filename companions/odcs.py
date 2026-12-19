@@ -2679,21 +2679,6 @@ _MODEL_METHODS: dict[str, ModelMethodSpec] = {
         ),
         review="spot_checked",
     ),
-    "mail_lifecycle_late_risk": ModelMethodSpec(
-        id="eavs-clc/mail-late-risk-loso",
-        version="1.0.0",
-        configuration_sha256=_model_config_sha256(
-            {
-                "module": "companions/state_admin/mail_late_risk_ingest.py",
-                "estimator": "structural_mail_late_arrival_risk_loso_gated",
-                "validation": "leave_one_state_out_cv",
-                "kill_gate_max_mae_pp": 1.5,
-                "kill_gate_min_r2": 0.0,
-                "temporal_lookahead_eliminated": True,
-            }
-        ),
-        review="spot_checked",
-    ),
     "bluedown_2020_county_tract_diagnostics": ModelMethodSpec(
         id="google-research/bluedown-das-2020",
         version="2020-pl94-v1",
@@ -2800,7 +2785,7 @@ _EXT_NYT_2024_PRECINCT = _ext_ref(
 )
 
 DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
-    # --- source_record / publisher (29 direct government & official publisher datasets) ---
+    # --- source_record / publisher (28 direct government & official publisher datasets) ---
     "irs_990_election_grants_2021_2025": DDKLayerEntry(
         role="source_record", origin="publisher", is_external_source=True
     ),
@@ -2835,9 +2820,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         role="source_record", origin="publisher", is_external_source=True
     ),
     "tenex_wayback_wait_snapshots": DDKLayerEntry(
-        role="source_record", origin="publisher", is_external_source=True
-    ),
-    "nc_2020_2026_early_vote_site_daily": DDKLayerEntry(
         role="source_record", origin="publisher", is_external_source=True
     ),
     "nc_2020_2026_polling_places": DDKLayerEntry(
@@ -2994,8 +2976,8 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
     ),
     "live_10_feeds_canary_snapshot": DDKLayerEntry(
         role="evidence",
-        origin="publisher",
-        is_external_source=True,
+        origin="rule",
+        is_external_source=False,
         dataset_id_override="shocks_polls_live_10_feeds_canary_snapshot",
         description=(
             "Point-in-time canary verification snapshot of 10 live county ArcGIS Online "
@@ -3009,16 +2991,24 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             ),
         ),
     ),
-    # --- derived / model (9 statistical/ML-modeled datasets, 4 internal + 5 external) ---
+    # --- derived / model (8 statistical/ML-modeled datasets, 3 internal + 5 external) ---
     "sentinel_churn_anomaly_scores": DDKLayerEntry(
         role="derived",
         origin="model",
         model_method=_MODEL_METHODS["sentinel_churn_anomaly_scores"],
         derived_from=(
             _local_ref("sentinel_voter_churn_k11"),
-            _local_ref("mart_3_list_maintenance_policy"),
             _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_county_2022"),
+            _ext_ref(
+                "IRS SOI County Migration & CDC 18+ Mortality Expected Natural Churn",
+                "publisher",
+            ),
+            _ext_ref(
+                "Historical Prior-Release EAVS A12 Quality-Mask Bootstrap",
+                "publisher",
+            ),
         ),
     ),
     "precinct_monotone_ei_diagnostics": DDKLayerEntry(
@@ -3046,19 +3036,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _EXT_SPAE_2024,
             _EXT_HUD_USPS,
             _EXT_LODES8,
-        ),
-    ),
-    "mail_lifecycle_late_risk": DDKLayerEntry(
-        role="derived",
-        origin="model",
-        model_method=_MODEL_METHODS["mail_lifecycle_late_risk"],
-        derived_from=(
-            _local_ref("eavs_dim_county_2022"),
-            _local_ref("state_admin_mail_lifecycle_funnel_7state"),
-            _local_ref("state_admin_usps_spm_county_rollup"),
-            _local_ref("state_admin_usps_rto_county_exposure_2026"),
-            _EXT_NOAA_GHCN,
-            _ext_ref("USPS MPFR/S&DC/PRC Facility Modernization Records", "publisher"),
         ),
     ),
     "bluedown_2020_county_tract_diagnostics": DDKLayerEntry(
@@ -3115,7 +3092,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _ext_ref("ERIC Membership History Records", "third_party"),
         ),
     ),
-    # --- derived / third_party (23 non-RDH external compiled/harmonized datasets) ---
+    # --- derived / third_party (21 non-RDH external compiled/harmonized datasets) ---
     "dataverse_hill_ca_election_finance": DDKLayerEntry(
         role="derived",
         origin="third_party",
@@ -3255,15 +3232,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _ext_ref("Building Footprint Polygons (via Chen et al. 2022)", "third_party"),
         ),
     ),
-    "fl_2012_2016_evid_5min_checkins": DDKLayerEntry(
-        role="derived",
-        origin="third_party",
-        is_external_source=True,
-        derived_from=(
-            _ext_ref("Florida County EViD Early-Voting Check-In Logs (2012 & 2016)", "publisher"),
-            _ext_ref("Cottrell et al. EViD Queue Calibration Archive", "third_party"),
-        ),
-    ),
     "ri_2018_ds200_scanner_calibration": DDKLayerEntry(
         role="derived",
         origin="third_party",
@@ -3329,17 +3297,57 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _ext_ref("Harvard Dataverse WA Signature/Late Archive (DVN/JHRTN6)", "third_party"),
         ),
     ),
+    # --- derived / rule (deterministic internal transforms/bridges/joins/aggregations) ---
     "sentinel_voter_churn_k11": DDKLayerEntry(
         role="derived",
-        origin="third_party",
-        is_external_source=True,
+        origin="rule",
+        is_external_source=False,
         derived_from=(
+            _local_ref("eavs_dim_county_2022"),
             _ext_ref("NC SBE Historical Voter Registration Snapshots (2024-2026)", "publisher"),
             _ext_ref("Washoe County NV Official Voter Roll Datafiles", "publisher"),
             _ext_ref("Civic Tech DC voter-snapshots Aggregate Panel", "third_party"),
         ),
     ),
-    # --- derived / rule (27 non-hive deterministic internal transforms/bridges/joins) ---
+    "nc_2020_2026_early_vote_site_daily": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        is_external_source=False,
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref(
+                "NC SBE Voter-Level Absentee Ballot Files (absentee_2020..2026.zip)",
+                "publisher",
+            ),
+        ),
+    ),
+    "fl_2012_2016_evid_5min_checkins": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        is_external_source=False,
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref(
+                "Cottrell/Herron/Smith UNC Dataverse FL EViD Logs (evid-db.sqlite3)",
+                "third_party",
+            ),
+            _ext_ref("Florida County EViD Early-Voting Check-In Logs (2012 & 2016)", "publisher"),
+        ),
+    ),
+    "mail_lifecycle_late_risk": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        is_external_source=False,
+        model_method=None,
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("state_admin_mail_lifecycle_funnel_7state"),
+            _local_ref("state_admin_usps_spm_county_rollup"),
+            _local_ref("state_admin_usps_rto_county_exposure_2026"),
+            _EXT_NOAA_GHCN,
+            _ext_ref("USPS MPFR/S&DC/PRC Facility Modernization Records", "publisher"),
+        ),
+    ),
     "dim_state": DDKLayerEntry(
         role="derived",
         origin="rule",
@@ -3426,8 +3434,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         origin="rule",
         derived_from=(
             _local_ref("finance_election_vendor_checkbooks"),
-            _local_ref("finance_vendor_checkbooks_expanded_v2"),
-            _local_ref("finance_macoupin_alliance_grant_items"),
             _local_ref("eavs_dim_county_2022"),
         ),
     ),
@@ -3590,9 +3596,9 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         derived_from=(
             _local_ref("eavs_processed_state_rates"),
             _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_state"),
             _local_ref("eavs_enriched_medsl_presidential"),
-            _local_ref("eavs_external_medsl_countypres"),
             _ext_ref("UF Election Lab VEP Turnout Dataset", "third_party"),
             _ext_ref("MIT Elections Performance Index (EPI)", "third_party"),
             _ext_ref("FEC Federal Election Totals Summary", "publisher"),
@@ -3626,15 +3632,16 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         derived_from=(
             _local_ref("eavs_cleaned_timeseries"),
             _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_cleaned_policy_survey"),
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
             _local_ref("policy_law_in_force_master_panel"),
-            _local_ref("policy_covi_raw_statutory_1996_2024"),
             _local_ref("state_admin_eric_exit_multistate_panel_2009_2026"),
             _local_ref("state_admin_jansa_dori_2004_2024"),
             _local_ref("sentinel_churn_anomaly_scores"),
             _local_ref("sentinel_voter_churn_k11"),
+            _ext_ref("COVI Statutory Panel Values (covi_values_1996_2024.parquet)", "third_party"),
             _ext_ref("State Monthly List Maintenance Reports (KY/TN/UT/WI)", "publisher"),
             _ext_ref("LegiScan & OpenStates Election Legislation Feeds", "third_party"),
             _ext_ref("MAP Scores & SDI 2.0 Policy Indicators", "third_party"),
@@ -3651,6 +3658,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_state"),
             _local_ref("shocks_polls_chen_2016_county_wait_times"),
             _local_ref("shocks_polls_county_polling_shock_features"),
+            _local_ref("shocks_polls_live_10_feeds_canary_snapshot"),
             _local_ref("shocks_polls_nc_2020_2026_polling_places"),
             _local_ref("shocks_polls_polling_wait_times_mrp_county"),
             _local_ref("shocks_polls_tenex_hourly_checkins_2024_2026"),
@@ -3666,9 +3674,13 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         derived_from=(
             _local_ref("eavs_processed_state_rates"),
             _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_state"),
-            _local_ref("policy_verified_voting_audit_recount_laws"),
             _local_ref("eavs_external_verified_voting_2024"),
+            _ext_ref(
+                "Verified Voting Audit Laws Panel (verified_voting_audit_laws.parquet)",
+                "third_party",
+            ),
             _ext_ref("EAC VVSG Voting Systems & VSTL Testing Labs", "publisher"),
             _ext_ref("Federal Register Voting-System Notices", "publisher"),
             _ext_ref("State Post-Election RLA/Sample Audits (CO/GA/NC/NM/RI)", "publisher"),
@@ -3689,7 +3701,10 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("finance_irs_990_election_grants_2021_2025"),
             _local_ref("finance_mi_wa_va_county_rollup"),
             _local_ref("finance_vendor_checkbooks_expanded_v2"),
-            _local_ref("eavs_external_openfema_disasters"),
+            _ext_ref(
+                "OpenFEMA Bulk Disaster Declarations (openfema_bulk_2004_2026.parquet)",
+                "publisher",
+            ),
             _ext_ref("NOAA Storm Events & USAspending HAVA Grants", "publisher"),
             _ext_ref("CA SCO, CO TRACER & NY Socrata Finance Disclosures", "publisher"),
             _ext_ref("EVIC/BPC/Ferrer/Hall/ALARM/Voteview Research Panels", "third_party"),
@@ -3870,41 +3885,71 @@ def _lookup_ddk_layer_entry(table_name: str) -> DDKLayerEntry | None:
     low = str(table_name).strip().lower()
     if low in DDK_LAYER_REGISTRY:
         return DDK_LAYER_REGISTRY[low]
-    if low.startswith("precinct_block_weights_2020__state_"):
-        st = low.removeprefix("precinct_block_weights_2020__state_")
+    if low == "precinct_block_weights_2020" or low.startswith(
+        "precinct_block_weights_2020__state_"
+    ):
+        st = low.removeprefix("precinct_block_weights_2020__state_") if "__state_" in low else None
+        upstream: list[dict[str, str]] = [_local_ref("eavs_dim_county_2022")]
+        if st:
+            upstream.append(_local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}"))
+        upstream.extend(
+            (
+                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+                _EXT_CENSUS_TIGER_BLOCKS,
+                _EXT_CENSUS_PL94,
+                _EXT_MRLC_NLCD,
+            )
+        )
         return DDKLayerEntry(
             role="derived",
             origin="rule",
+            is_external_source=False,
+            derived_from=tuple(upstream),
+        )
+    if low == "precinct_canonical_crosswalk" or low.startswith(
+        "precinct_canonical_crosswalk__state_"
+    ):
+        return DDKLayerEntry(
+            role="derived",
+            origin="rule",
+            is_external_source=False,
             derived_from=(
                 _local_ref("eavs_dim_county_2022"),
-                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}"),
                 _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
                 _EXT_CENSUS_TIGER_BLOCKS,
                 _EXT_CENSUS_PL94,
                 _EXT_MRLC_NLCD,
             ),
         )
-    if low.startswith("precinct_canonical_crosswalk__state_"):
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            derived_from=(
-                _local_ref("eavs_dim_county_2022"),
-                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+    if low == "precinct_2024_block_weights" or low.startswith(
+        "precinct_2024_block_weights__state_"
+    ):
+        st = low.removeprefix("precinct_2024_block_weights__state_") if "__state_" in low else None
+        upstream = [_local_ref("eavs_dim_county_2022")]
+        if st:
+            upstream.append(_local_ref(f"crosswalks_precinct_2024_expansion__state_{st}"))
+        upstream.extend(
+            (
+                _EXT_RDH_2024,
+                _EXT_STATE_SOS_2024,
                 _EXT_CENSUS_TIGER_BLOCKS,
                 _EXT_CENSUS_PL94,
                 _EXT_MRLC_NLCD,
-            ),
+            )
         )
-    if low.startswith("precinct_2024_block_weights__state_"):
-        st = low.removeprefix("precinct_2024_block_weights__state_")
         return DDKLayerEntry(
             role="derived",
-            origin="third_party",
-            is_external_source=True,
+            origin="rule",
+            is_external_source=False,
+            derived_from=tuple(upstream),
+        )
+    if low == "precinct_2024_expansion" or low.startswith("precinct_2024_expansion__state_"):
+        return DDKLayerEntry(
+            role="derived",
+            origin="rule",
+            is_external_source=False,
             derived_from=(
                 _local_ref("eavs_dim_county_2022"),
-                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}"),
                 _EXT_RDH_2024,
                 _EXT_STATE_SOS_2024,
                 _EXT_CENSUS_TIGER_BLOCKS,
@@ -3912,25 +3957,11 @@ def _lookup_ddk_layer_entry(table_name: str) -> DDKLayerEntry | None:
                 _EXT_MRLC_NLCD,
             ),
         )
-    if low.startswith("precinct_2024_expansion__state_"):
+    if low == "precinct_2026_rdh" or low.startswith("precinct_2026_rdh__state_"):
         return DDKLayerEntry(
             role="derived",
-            origin="third_party",
-            is_external_source=True,
-            derived_from=(
-                _local_ref("eavs_dim_county_2022"),
-                _EXT_RDH_2024,
-                _EXT_STATE_SOS_2024,
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-                _EXT_MRLC_NLCD,
-            ),
-        )
-    if low.startswith("precinct_2026_rdh__state_"):
-        return DDKLayerEntry(
-            role="derived",
-            origin="third_party",
-            is_external_source=True,
+            origin="rule",
+            is_external_source=False,
             derived_from=(
                 _local_ref("eavs_dim_county_2022"),
                 _EXT_RDH_2026,
@@ -4599,13 +4630,346 @@ def build_ddk_project(
     return project_doc, product_doc
 
 
+def _validate_ddk_artifact_metadata(
+    entry: Mapping[str, Any],
+    *,
+    context: str,
+) -> list[str]:
+    """Validate DDK ``role``, ``origin``, and optional ``model`` record invariants."""
+    errors: list[str] = []
+    role = entry.get("role")
+    origin = entry.get("origin")
+    if role not in _VALID_CONTRACT_ROLES:
+        errors.append(f"{context}: invalid or missing role {role!r}.")
+    if origin not in _VALID_CONTRACT_ORIGINS:
+        errors.append(f"{context}: invalid or missing origin {origin!r}.")
+    if role == "original" and origin not in {"publisher", "third_party"}:
+        errors.append(
+            f"{context}: role='original' requires origin in ('publisher', 'third_party'), "
+            f"got {origin!r}."
+        )
+    has_model = "model" in entry
+    if origin == "model":
+        if not has_model:
+            errors.append(f"{context}: origin='model' missing required 'model' record.")
+        else:
+            model = entry.get("model")
+            if not isinstance(model, Mapping):
+                errors.append(f"{context}: 'model' must be an object.")
+            else:
+                allowed_keys = {"id", "version", "configurationSha256", "review", "reviewer"}
+                extra_keys = sorted(set(model.keys()) - allowed_keys)
+                if extra_keys:
+                    errors.append(f"{context}: unexpected model key(s) {extra_keys!r}.")
+                for req_key in ("id", "version"):
+                    val = model.get(req_key)
+                    if not isinstance(val, str) or not val.strip():
+                        errors.append(f"{context}: model.{req_key} must be a non-empty string.")
+                sha = model.get("configurationSha256")
+                if not isinstance(sha, str) or not _DIGEST_SHA256_RE.fullmatch(sha):
+                    errors.append(
+                        f"{context}: model.configurationSha256 must be 64 lowercase hex chars."
+                    )
+                review = model.get("review")
+                if review not in _VALID_MODEL_REVIEW_STATES:
+                    errors.append(f"{context}: invalid model.review {review!r}.")
+                reviewer = model.get("reviewer")
+                if reviewer is not None and (not isinstance(reviewer, str) or not reviewer.strip()):
+                    errors.append(f"{context}: model.reviewer must be a non-empty string.")
+    elif has_model:
+        errors.append(f"{context}: non-model origin {origin!r} must omit 'model'.")
+    return errors
+
+
+def _detect_directed_cycles(
+    adj: Mapping[str, Sequence[str]],
+    *,
+    label: str,
+) -> list[str]:
+    """Deterministic DFS cycle detector across directed edges (including self-loops)."""
+    errors: list[str] = []
+    color: dict[str, int] = {}
+
+    def _dfs(node: str, stack: list[str]) -> None:
+        color[node] = 1
+        stack.append(node)
+        for nxt in adj.get(node, ()):
+            st = color.get(nxt, 0)
+            if st == 1:
+                cycle = " -> ".join([*stack[stack.index(nxt) :], nxt])
+                errors.append(f"{label}: {cycle}")
+            elif st == 0:
+                _dfs(nxt, stack)
+        stack.pop()
+        color[node] = 2
+
+    for node in sorted(adj):
+        if color.get(node, 0) == 0:
+            _dfs(node, [])
+    return errors
+
+
+def verify_lineage_sidecar(
+    lineage_doc: Mapping[str, Any],
+    *,
+    ddk_project: Mapping[str, Any] | None = None,
+    odps_product: Mapping[str, Any] | None = None,
+    require_complete_lineage: bool = True,
+) -> list[str]:
+    """Verify ``lineage.json`` DAG, layer/port direction, metadata parity, and coverage.
+
+    Recomputes ``dangling_local_refs``, ``edges``, and coverage counts directly from
+    ``datasets[*].derived_from`` so tampered summary fields cannot bypass validation even
+    when ``lineage_sha256`` in ``manifest.json`` is recomputed.
+    """
+    if not isinstance(lineage_doc, Mapping):
+        return ["lineage.json must be a JSON object."]
+
+    datasets = lineage_doc.get("datasets")
+    if not isinstance(datasets, list):
+        return ["lineage.json missing 'datasets' list."]
+
+    errors: list[str] = []
+    if lineage_doc.get("dataset_count") != len(datasets):
+        errors.append(
+            f"lineage.json dataset_count={lineage_doc.get('dataset_count')!r} "
+            f"does not match len(datasets)={len(datasets)}."
+        )
+
+    ds_by_id: dict[str, Mapping[str, Any]] = {}
+    ds_by_alias: dict[str, Mapping[str, Any]] = {}
+    recomputed_requiring = 0
+    recomputed_with_lineage = 0
+    recomputed_models = 0
+
+    for idx, entry in enumerate(datasets):
+        if not isinstance(entry, Mapping):
+            errors.append(f"lineage.json datasets[{idx}] must be an object.")
+            continue
+        ds_id = entry.get("dataset_id")
+        alias = entry.get("alias")
+        if not isinstance(ds_id, str) or not ds_id.strip():
+            errors.append(f"lineage.json datasets[{idx}] missing non-empty dataset_id.")
+            continue
+        if not isinstance(alias, str) or not alias.strip():
+            errors.append(f"lineage.json {ds_id!r} missing non-empty alias.")
+            continue
+        if ds_id in ds_by_id:
+            errors.append(f"lineage.json duplicate dataset_id {ds_id!r}.")
+            continue
+        if alias in ds_by_alias:
+            errors.append(f"lineage.json duplicate alias {alias!r}.")
+            continue
+        ds_by_id[ds_id] = entry
+        ds_by_alias[alias] = entry
+
+        errors.extend(_validate_ddk_artifact_metadata(entry, context=f"lineage {ds_id}"))
+        if not isinstance(entry.get("is_external_source"), bool):
+            errors.append(f"lineage {ds_id}: is_external_source must be a boolean.")
+        if entry.get("origin") == "model":
+            recomputed_models += 1
+
+        df = entry.get("derived_from")
+        if not isinstance(df, list):
+            errors.append(f"lineage {ds_id}: derived_from must be a list.")
+            df = []
+        if entry.get("role") in _ROLES_REQUIRING_LINEAGE:
+            recomputed_requiring += 1
+            if df:
+                recomputed_with_lineage += 1
+            elif require_complete_lineage:
+                errors.append(
+                    f"lineage {ds_id}: role={entry.get('role')!r} requires non-empty derived_from."
+                )
+
+    if lineage_doc.get("model_dataset_count") != recomputed_models:
+        errors.append(
+            f"lineage.json model_dataset_count={lineage_doc.get('model_dataset_count')!r} "
+            f"does not match recomputed {recomputed_models}."
+        )
+    if lineage_doc.get("datasets_requiring_lineage_count") != recomputed_requiring:
+        errors.append(
+            "lineage.json datasets_requiring_lineage_count="
+            f"{lineage_doc.get('datasets_requiring_lineage_count')!r} "
+            f"does not match recomputed {recomputed_requiring}."
+        )
+    if lineage_doc.get("datasets_with_lineage_count") != recomputed_with_lineage:
+        errors.append(
+            "lineage.json datasets_with_lineage_count="
+            f"{lineage_doc.get('datasets_with_lineage_count')!r} "
+            f"does not match recomputed {recomputed_with_lineage}."
+        )
+    if require_complete_lineage and recomputed_with_lineage < recomputed_requiring:
+        errors.append(
+            f"lineage.json incomplete coverage: {recomputed_with_lineage}/"
+            f"{recomputed_requiring} datasets requiring lineage have derived_from."
+        )
+
+    odps_in_ports: set[str] = set()
+    odps_out_ports: set[str] = set()
+    if odps_product is not None:
+        if not isinstance(odps_product, Mapping):
+            errors.append("product.odps.json must be an object.")
+        else:
+            for p in odps_product.get("inputPorts") or ():
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str):
+                    odps_in_ports.add(p["name"])
+            for p in odps_product.get("outputPorts") or ():
+                if isinstance(p, Mapping) and isinstance(p.get("name"), str):
+                    odps_out_ports.add(p["name"])
+            expected_in = {a for a, d in ds_by_alias.items() if d.get("is_external_source") is True}
+            expected_out = {
+                a for a, d in ds_by_alias.items() if d.get("is_external_source") is False
+            }
+            if odps_in_ports != expected_in:
+                errors.append(
+                    "product.odps.json inputPorts mismatch lineage is_external_source=True set."
+                )
+            if odps_out_ports != expected_out:
+                errors.append(
+                    "product.odps.json outputPorts mismatch lineage is_external_source=False set."
+                )
+
+    if ddk_project is not None:
+        artifacts = ddk_project.get("artifacts")
+        if isinstance(artifacts, Mapping):
+            ddk_ds: dict[str, Mapping[str, Any]] = {
+                str(a): v
+                for a, v in artifacts.items()
+                if isinstance(v, Mapping) and v.get("kind") == "dataset"
+            }
+            if set(ddk_ds.keys()) != set(ds_by_alias.keys()):
+                missing = sorted(set(ddk_ds.keys()) - set(ds_by_alias.keys()))[:5]
+                extra = sorted(set(ds_by_alias.keys()) - set(ddk_ds.keys()))[:5]
+                errors.append(
+                    f"lineage.json dataset aliases diverge from project.ddk.json "
+                    f"(missing={missing}, extra={extra})."
+                )
+            for alias in sorted(set(ddk_ds.keys()) & set(ds_by_alias.keys())):
+                p_ent = ddk_ds[alias]
+                l_ent = ds_by_alias[alias]
+                if p_ent.get("role") != l_ent.get("role"):
+                    errors.append(
+                        f"lineage {alias}: role {l_ent.get('role')!r} != "
+                        f"project.ddk.json role {p_ent.get('role')!r}."
+                    )
+                if p_ent.get("origin") != l_ent.get("origin"):
+                    errors.append(
+                        f"lineage {alias}: origin {l_ent.get('origin')!r} != "
+                        f"project.ddk.json origin {p_ent.get('origin')!r}."
+                    )
+                if p_ent.get("model") != l_ent.get("model"):
+                    errors.append(
+                        f"lineage {alias}: model metadata != project.ddk.json model metadata."
+                    )
+
+    # Recompute edges, dangling refs, layer/port invariants, and directed cycles from scratch.
+    recomputed_dangling: list[dict[str, str]] = []
+    recomputed_edges: list[dict[str, Any]] = []
+    dep_adj: dict[str, list[str]] = {}
+    for ds_id, entry in sorted(ds_by_id.items()):
+        role = str(entry.get("role") or "")
+        origin = str(entry.get("origin") or "")
+        alias = str(entry.get("alias") or "")
+        is_ext = entry.get("is_external_source") is True
+        df = entry.get("derived_from")
+        if not isinstance(df, list):
+            continue
+        for ref in df:
+            if not isinstance(ref, Mapping):
+                errors.append(f"lineage {ds_id}: derived_from entry must be an object.")
+                continue
+            kind = str(ref.get("kind") or "")
+            if kind == "local_dataset":
+                up_id = ref.get("dataset_id")
+                if not isinstance(up_id, str) or not up_id.strip():
+                    errors.append(f"lineage {ds_id}: local_dataset entry missing dataset_id.")
+                    continue
+                if up_id not in ds_by_id:
+                    recomputed_dangling.append(
+                        {"dataset_id": ds_id, "missing_upstream_dataset_id": up_id}
+                    )
+                else:
+                    up_ent = ds_by_id[up_id]
+                    up_role = str(up_ent.get("role") or "")
+                    up_alias = str(up_ent.get("alias") or "")
+                    up_is_ext = up_ent.get("is_external_source") is True
+                    if role in {"derived", "source_record"} and up_role == "application":
+                        errors.append(
+                            f"Lineage layer inversion: {ds_id} ({role}) depends on "
+                            f"same-release application dataset {up_id}."
+                        )
+                    if (is_ext or alias in odps_in_ports) and (
+                        not up_is_ext or up_alias in odps_out_ports
+                    ):
+                        errors.append(
+                            f"ODPS port inversion: inputPort {ds_id} depends on "
+                            f"internal outputPort {up_id}."
+                        )
+                    dep_adj.setdefault(ds_id, []).append(up_id)
+                recomputed_edges.append(
+                    {
+                        "from_id": up_id,
+                        "from_kind": "local_dataset",
+                        "to_dataset_id": ds_id,
+                        "to_origin": origin,
+                        "to_role": role,
+                    }
+                )
+            elif kind == "external_upstream":
+                up_src = ref.get("source")
+                up_orig = ref.get("upstream_origin")
+                if not isinstance(up_src, str) or not up_src.strip():
+                    errors.append(f"lineage {ds_id}: external_upstream entry missing source.")
+                    continue
+                if up_orig not in {"publisher", "third_party"}:
+                    errors.append(
+                        f"lineage {ds_id}: external_upstream invalid upstream_origin {up_orig!r}."
+                    )
+                    continue
+                recomputed_edges.append(
+                    {
+                        "from_id": up_src,
+                        "from_kind": "external_upstream",
+                        "from_origin": up_orig,
+                        "to_dataset_id": ds_id,
+                        "to_origin": origin,
+                        "to_role": role,
+                    }
+                )
+            else:
+                errors.append(f"lineage {ds_id}: invalid derived_from kind {kind!r}.")
+
+    recomputed_dangling.sort(key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"]))
+    recomputed_edges.sort(
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"]))
+    )
+
+    if lineage_doc.get("dangling_local_refs") != recomputed_dangling:
+        errors.append(
+            "lineage.json dangling_local_refs does not match recomputed dangling references."
+        )
+    if require_complete_lineage and recomputed_dangling:
+        sample = recomputed_dangling[:5]
+        errors.append(
+            f"lineage.json has {len(recomputed_dangling)} dangling local ref(s): {sample}"
+        )
+    if lineage_doc.get("edges") != recomputed_edges:
+        errors.append("lineage.json edges do not match recomputed datasets[*].derived_from.")
+
+    for src in dep_adj:
+        dep_adj[src] = sorted(dep_adj[src])
+    errors.extend(_detect_directed_cycles(dep_adj, label="Directed lineage cycle detected"))
+    return errors
+
+
 def verify_catalog_graph_topology(
     contracts_by_contract_rel: Mapping[str, Mapping[str, Any]],
     ddk_project: Mapping[str, Any],
     *,
     odcs_dir: Path | None = None,
 ) -> list[str]:
-    """Verify catalog graph integrity: 0 dangling edges, target-PK alignment, 0 lineage cycles."""
+    """Verify catalog graph integrity: role/origin/model, 0 dangling edges, target-PK, 0 cycles."""
     errors: list[str] = []
     artifacts = ddk_project.get("artifacts")
     if not isinstance(artifacts, Mapping):
@@ -4621,6 +4985,9 @@ def verify_catalog_graph_topology(
         path_val = str(entry.get("path") or "")
         if kind == "dataset":
             dataset_aliases[str(alias)] = entry
+            errors.extend(
+                _validate_ddk_artifact_metadata(entry, context=f"project.ddk.json {alias}")
+            )
         elif kind == "definition":
             def_paths.add(path_val)
             if odcs_dir is not None and not (odcs_dir / path_val).is_file():
@@ -4708,25 +5075,7 @@ def verify_catalog_graph_topology(
         adj.setdefault(s_ds, []).append(t_ds)
 
     # Check for cycles in directed FK/lineage graph (excluding self-loops already barred)
-    color: dict[str, int] = {}
-
-    def _dfs(node: str, stack: list[str]) -> None:
-        color[node] = 1
-        stack.append(node)
-        for nxt in adj.get(node, ()):
-            st = color.get(nxt, 0)
-            if st == 1:
-                cycle = " -> ".join([*stack[stack.index(nxt) :], nxt])
-                errors.append(f"Directed relationship cycle detected: {cycle}")
-            elif st == 0:
-                _dfs(nxt, stack)
-        stack.pop()
-        color[node] = 2
-
-    for node in sorted(adj):
-        if color.get(node, 0) == 0:
-            _dfs(node, [])
-
+    errors.extend(_detect_directed_cycles(adj, label="Directed relationship cycle detected"))
     return errors
 
 
@@ -4870,6 +5219,7 @@ def emit_catalog_odcs_contracts(
     *,
     out_dir: Path | None = None,
     include_tiers: Collection[str] = ("core", "tier_a", "tier_b", "tier_c"),
+    strict_lineage: bool = False,
 ) -> dict[str, Any]:
     """Emit deterministic ODCS v3.2.0 contracts, `definitions/*.json`, `project.ddk.json`,
     `external_ddk_links.json`, `lineage.json`, and `manifest.json` for all catalog Parquets.
@@ -4916,6 +5266,14 @@ def emit_catalog_odcs_contracts(
     ddk_project, odps_product = build_ddk_project(staged, used_concept_keys)
     lineage_doc = build_lineage_sidecar(staged, ddk_project)
     graph_errors = verify_catalog_graph_topology(contracts_by_contract_rel, ddk_project)
+    graph_errors.extend(
+        verify_lineage_sidecar(
+            lineage_doc,
+            ddk_project=ddk_project,
+            odps_product=odps_product,
+            require_complete_lineage=strict_lineage,
+        )
+    )
     if graph_errors:
         raise ValueError("ODCS catalog graph topology failure:\n- " + "\n- ".join(graph_errors))
 
@@ -5221,6 +5579,7 @@ def verify_catalog_odcs_parity(
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
     check_structural: bool = True,
+    strict_lineage: bool = False,
 ) -> dict[str, Any]:
     """Verify every catalog Parquet matches its emitted ODCS contract, concepts, graph, and PKs."""
     base = Path(data_dir).resolve()
@@ -5298,6 +5657,8 @@ def verify_catalog_odcs_parity(
 
     concept_type_errors = verify_concept_type_consistency(loaded_contracts)
     graph_topology_errors: list[str] = []
+    ddk_proj_doc: Mapping[str, Any] | None = None
+    odps_product_doc: Mapping[str, Any] | None = None
     ddk_rel = manifest.get("ddk_project_rel_path")
     if ddk_rel:
         ddk_path = target_odcs / str(ddk_rel)
@@ -5312,6 +5673,7 @@ def verify_catalog_odcs_parity(
                 if not isinstance(ddk_proj, Mapping):
                     graph_topology_errors.append("Malformed project.ddk.json: expected object.")
                 else:
+                    ddk_proj_doc = ddk_proj
                     graph_topology_errors = verify_catalog_graph_topology(
                         contracts_by_contract_rel,
                         ddk_proj,
@@ -5331,6 +5693,8 @@ def verify_catalog_odcs_parity(
             else:
                 if not isinstance(odps_doc, Mapping):
                     graph_topology_errors.append("Malformed product.odps.json: expected object.")
+                else:
+                    odps_product_doc = odps_doc
 
     ext_links_rel = manifest.get("external_ddk_links_rel_path")
     if ext_links_rel:
@@ -5345,16 +5709,48 @@ def verify_catalog_odcs_parity(
                 )
 
     lineage_rel = manifest.get("lineage_rel_path")
-    if lineage_rel:
-        lineage_path = target_odcs / str(lineage_rel)
+    if not isinstance(lineage_rel, str) or not lineage_rel.strip():
+        graph_topology_errors.append("manifest.json missing required 'lineage_rel_path'.")
+    else:
+        lineage_path = target_odcs / lineage_rel
+        expected_lsha = manifest.get("lineage_sha256")
+        if not isinstance(expected_lsha, str) or not _DIGEST_SHA256_RE.fullmatch(expected_lsha):
+            graph_topology_errors.append(
+                "manifest.json missing or invalid required 'lineage_sha256'."
+            )
         if not lineage_path.is_file():
             graph_topology_errors.append(f"Missing lineage sidecar file: {lineage_rel}")
         else:
-            expected_lsha = manifest.get("lineage_sha256")
-            if expected_lsha and file_sha256(lineage_path) != str(expected_lsha):
+            if (
+                isinstance(expected_lsha, str)
+                and _DIGEST_SHA256_RE.fullmatch(expected_lsha)
+                and file_sha256(lineage_path) != expected_lsha
+            ):
                 graph_topology_errors.append(
                     f"SHA-256 mismatch on {lineage_rel}: manifest does not match file on disk."
                 )
+            try:
+                lineage_doc = json.loads(lineage_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                graph_topology_errors.append(f"Malformed {lineage_rel} ({exc})")
+            else:
+                if not isinstance(lineage_doc, Mapping):
+                    graph_topology_errors.append(f"Malformed {lineage_rel}: expected object.")
+                else:
+                    # Ratchet: if manifest recorded a clean full-lineage state, reject any drift.
+                    manifest_complete = manifest.get(
+                        "dangling_local_lineage_ref_count"
+                    ) == 0 and manifest.get("datasets_with_lineage_count") == manifest.get(
+                        "datasets_requiring_lineage_count"
+                    )
+                    graph_topology_errors.extend(
+                        verify_lineage_sidecar(
+                            lineage_doc,
+                            ddk_project=ddk_proj_doc,
+                            odps_product=odps_product_doc,
+                            require_complete_lineage=strict_lineage or manifest_complete,
+                        )
+                    )
 
     structural_errors: dict[str, list[str]] = {}
     structural_checked_count = 0
@@ -5401,6 +5797,7 @@ def assert_catalog_odcs_parity(
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
     check_structural: bool = True,
+    strict_lineage: bool = False,
 ) -> dict[str, Any]:
     """Fail closed if catalog ODCS contracts drift from Parquet schemas, concepts, graph, or PKs."""
     report = verify_catalog_odcs_parity(
@@ -5408,6 +5805,7 @@ def assert_catalog_odcs_parity(
         odcs_dir=odcs_dir,
         include_tiers=include_tiers,
         check_structural=check_structural,
+        strict_lineage=strict_lineage,
     )
     if not report["ok"]:
         details: list[str] = []
@@ -5465,6 +5863,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Verify existing emitted contracts against on-disk Parquets without rewriting.",
     )
+    parser.add_argument(
+        "--strict-lineage",
+        action="store_true",
+        help=(
+            "Fail closed if lineage.json contains any dangling local refs or < 100%% coverage "
+            "across {derived, application, evidence}."
+        ),
+    )
     return parser
 
 
@@ -5476,6 +5882,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             base,
             odcs_dir=args.out_dir,
             include_tiers=args.tiers,
+            strict_lineage=args.strict_lineage,
         )
         logger.success(
             f"Verified {report['verified_count']} ODCS {ODCS_API_VERSION} contract(s) with 100% "
@@ -5488,6 +5895,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         base,
         out_dir=args.out_dir,
         include_tiers=emit_tiers,
+        strict_lineage=args.strict_lineage,
     )
 
 

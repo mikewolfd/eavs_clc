@@ -1173,8 +1173,12 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     assert any("lineage.json" in err for err in tampered["graph_topology_errors"])
 
 
-def test_staged_catalog_ddk_schema_and_lineage_integrity() -> None:
+def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None:
     """Validate staged 235-dataset ODCS catalog against DDK 0.1 schema and lineage invariants."""
+    import shutil
+
+    from companions.odcs import verify_lineage_sidecar
+
     env_stage = os.environ.get("DDK_STAGE_DIR", "").strip()
     stage_dir = (
         Path(env_stage)
@@ -1185,6 +1189,7 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity() -> None:
         pytest.skip("Staged DDK catalog not present locally.")
 
     proj_doc = json.loads((stage_dir / "project.ddk.json").read_text(encoding="utf-8"))
+    prod_doc = json.loads((stage_dir / "product.odps.json").read_text(encoding="utf-8"))
     _validate_ddk_project_inline(proj_doc)
     _validate_against_ddk_json_schema(proj_doc)
 
@@ -1198,14 +1203,106 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity() -> None:
     }
     assert sum(1 for v in ds_entries if v.get("origin") is None) == 0
     assert sum(1 for v in ds_entries if v.get("role") is None) == 0
-    assert sum(1 for v in ds_entries if v["origin"] == "model") == 9
-    assert sum(1 for v in ds_entries if "model" in v) == 9
+    assert sum(1 for v in ds_entries if v["origin"] == "model") == 8
+    assert sum(1 for v in ds_entries if "model" in v) == 8
 
     lineage = json.loads((stage_dir / "lineage.json").read_text(encoding="utf-8"))
     assert lineage["dataset_count"] == 235
     assert lineage["dangling_local_refs"] == []
     assert lineage["datasets_with_lineage_count"] == lineage["datasets_requiring_lineage_count"]
-    assert lineage["datasets_with_lineage_count"] == 206
+    assert lineage["datasets_with_lineage_count"] == 207
+    assert lineage["role_counts"] == {
+        "application": 21,
+        "derived": 172,
+        "evidence": 14,
+        "source_record": 28,
+    }
+    assert lineage["origin_counts"] == {
+        "model": 8,
+        "publisher": 28,
+        "rule": 178,
+        "third_party": 21,
+    }
+    assert (
+        verify_lineage_sidecar(
+            lineage,
+            ddk_project=proj_doc,
+            odps_product=prod_doc,
+            require_complete_lineage=True,
+        )
+        == []
+    )
+
+    by_id = {d["dataset_id"]: d for d in lineage["datasets"]}
+
+    def _local_deps(ds_id: str) -> set[str]:
+        return {
+            r["dataset_id"] for r in by_id[ds_id]["derived_from"] if r["kind"] == "local_dataset"
+        }
+
+    # BLOCKER-1: All 70 Wave 7-B RDH precinct overlay tables are derived:rule outputPorts.
+    rdh_tables = [
+        d
+        for d in lineage["datasets"]
+        if d["table_name"].startswith(
+            (
+                "precinct_2024_block_weights__state_",
+                "precinct_2024_expansion__state_",
+                "precinct_2026_rdh__state_",
+            )
+        )
+    ]
+    assert len(rdh_tables) == 70
+    assert all(
+        d["role"] == "derived" and d["origin"] == "rule" and d["is_external_source"] is False
+        for d in rdh_tables
+    )
+
+    # BLOCKER-2 & MAJOR-1: Verify acyclic sentinel anomaly scores and corrected origins.
+    assert "mart_3_list_maintenance_policy" not in _local_deps("sentinel_churn_anomaly_scores")
+    assert {
+        "sentinel_voter_churn_k11",
+        "eavs_cleaned_timeseries",
+        "eavs_cleaned_geo_bridge",
+        "eavs_dim_county_2022",
+    }.issubset(_local_deps("sentinel_churn_anomaly_scores"))
+    for rule_id in (
+        "sentinel_voter_churn_k11",
+        "shocks_polls_nc_2020_2026_early_vote_site_daily",
+        "shocks_polls_fl_2012_2016_evid_5min_checkins",
+        "state_admin_mail_lifecycle_late_risk",
+    ):
+        assert by_id[rule_id]["role"] == "derived"
+        assert by_id[rule_id]["origin"] == "rule"
+        assert by_id[rule_id]["is_external_source"] is False
+        assert "model" not in by_id[rule_id]
+    canary = by_id["shocks_polls_live_10_feeds_canary_snapshot"]
+    assert (canary["role"], canary["origin"], canary["is_external_source"]) == (
+        "evidence",
+        "rule",
+        False,
+    )
+    mrp = by_id["shocks_polls_polling_wait_times_mrp_county"]
+    assert (mrp["role"], mrp["origin"], mrp["is_external_source"]) == ("derived", "model", False)
+
+    # MAJOR-2: Verify exact synced direct parents on Marts 1, 3, 4, 5, 6 and vendor pricing.
+    assert "eavs_cleaned_geo_bridge" in _local_deps("mart_1_turnout_residual_votes")
+    assert "eavs_external_medsl_countypres" not in _local_deps("mart_1_turnout_residual_votes")
+    assert "eavs_cleaned_policy_survey" in _local_deps("mart_3_list_maintenance_policy")
+    assert "policy_covi_raw_statutory_1996_2024" not in _local_deps(
+        "mart_3_list_maintenance_policy"
+    )
+    assert "shocks_polls_live_10_feeds_canary_snapshot" in _local_deps(
+        "mart_4_polling_access_voter_exp"
+    )
+    assert "eavs_cleaned_geo_bridge" in _local_deps("mart_5_tech_audits_certification")
+    assert "policy_verified_voting_audit_recount_laws" not in _local_deps(
+        "mart_5_tech_audits_certification"
+    )
+    assert "eavs_external_openfema_disasters" not in _local_deps("mart_6_governance_finance_shocks")
+    vendor_deps = _local_deps("finance_election_vendor_contracts_pricing")
+    assert "finance_vendor_checkbooks_expanded_v2" not in vendor_deps
+    assert "finance_macoupin_alliance_grant_items" not in vendor_deps
 
     # Check every contract JSON emits ddk_role, origin, optional model, and derived_from.
     manifest = json.loads((stage_dir / "manifest.json").read_text(encoding="utf-8"))
@@ -1224,8 +1321,13 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity() -> None:
         if role in {"derived", "application", "evidence"}:
             assert cprops.get(("eavs", "derived_from")), f"{entry['dataset_id']} missing lineage"
 
-    ddk_cli = Path.home() / "Work" / "spicy-stack" / "spicy-regs" / ".venv" / "bin" / "ddk"
-    if ddk_cli.is_file():
+    ddk_candidates = [
+        shutil.which("ddk"),
+        str(Path.home() / "Work" / "data-design-kit" / ".venv" / "bin" / "ddk"),
+        str(Path.home() / "Work" / "spicy-stack" / "spicy-regs" / ".venv" / "bin" / "ddk"),
+    ]
+    ddk_cli = next((Path(c) for c in ddk_candidates if c and Path(c).is_file()), None)
+    if ddk_cli is not None:
         proc = subprocess.run(
             [str(ddk_cli), "check", str(stage_dir / "project.ddk.json"), "--format", "json"],
             capture_output=True,
@@ -1233,3 +1335,272 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity() -> None:
             check=False,
         )
         assert proc.returncode == 0, f"ddk check failed:\n{proc.stderr[:500]}"
+
+        cat_out = tmp_path / "ddk_catalog_out"
+        cat_proc = subprocess.run(
+            [
+                str(ddk_cli),
+                "catalog",
+                str(stage_dir / "project.ddk.json"),
+                "--output",
+                str(cat_out),
+                "--format",
+                "json",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert cat_proc.returncode == 0, (
+            f"ddk catalog failed:\n{cat_proc.stdout[:500]}\n{cat_proc.stderr[:500]}"
+        )
+        cat_json = json.loads(cat_proc.stdout)
+        assert cat_json.get("decision") == "passed", (
+            f"Unexpected ddk catalog decision: {cat_json.get('decision')!r}"
+        )
+        assert cat_json.get("operationalErrors") == [], (
+            f"Unexpected ddk catalog operationalErrors: {cat_json.get('operationalErrors')!r}"
+        )
+        checks = cat_json.get("checks") or []
+        assert len(checks) >= 1000, f"Expected >= 1000 ddk catalog checks, got {len(checks)}"
+        non_passed = [
+            {"id": c.get("id"), "status": c.get("status")}
+            for c in checks
+            if c.get("status") != "passed"
+        ]
+        assert non_passed == [], f"Unexpected non-passed ddk catalog checks: {non_passed}"
+        nested_diags = [dg for c in checks for dg in (c.get("diagnostics") or [])]
+        origin_or_unknown = [
+            dg
+            for dg in nested_diags
+            if str(dg.get("code") or "").startswith("CATALOG-ORIGIN-")
+            or dg.get("status") == "unknown"
+        ]
+        assert origin_or_unknown == [], f"Unexpected ddk catalog diagnostics: {origin_or_unknown}"
+
+
+def test_lookup_ddk_layer_entry_matches_unpartitioned_and_partitioned_precinct_names() -> None:
+    """MINOR-3: Both unpartitioned base names and __state_* names resolve as derived:rule."""
+    from companions.odcs import _lookup_ddk_layer_entry
+
+    for name in (
+        "precinct_2024_expansion",
+        "precinct_2026_rdh",
+        "precinct_2024_block_weights",
+        "precinct_block_weights_2020",
+        "precinct_canonical_crosswalk",
+        "precinct_2024_expansion__state_fl",
+        "precinct_2026_rdh__state_fl",
+        "precinct_2024_block_weights__state_fl",
+        "precinct_block_weights_2020__state_fl",
+        "precinct_canonical_crosswalk__state_fl",
+    ):
+        entry = _lookup_ddk_layer_entry(name)
+        assert entry is not None, f"Missing DDKLayerEntry for {name}"
+        assert entry.role == "derived"
+        assert entry.origin == "rule"
+        assert entry.is_external_source is False
+        assert entry.derived_from
+
+
+def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sha(
+    tmp_path: Path,
+) -> None:
+    """BLOCKER-2 & MINOR-1: Cycles, dangling refs, inversions, missing sha, and tampering fail."""
+    import copy
+
+    from companions.odcs import verify_lineage_sidecar
+    from eavs.io import file_sha256
+
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "odcs_out"
+
+    def _w(rel: str, df: pd.DataFrame) -> None:
+        write_parquet_atomic(df, data_dir / rel)
+
+    base_df = pd.DataFrame(
+        {
+            "Year": pd.Series([2024], dtype="int64"),
+            "State_Abbr": pd.Series(["VA"], dtype="string"),
+        }
+    )
+    ts_df = pd.DataFrame(
+        {
+            "eavs_row_id": pd.Series(["2024|VA|5101300000|ARLINGTON|1"], dtype="string"),
+            "Year": pd.Series([2024], dtype="int64"),
+            "State_Abbr": pd.Series(["VA"], dtype="string"),
+            "FIPSCode": pd.Series(["5101300000"], dtype="string"),
+        }
+    )
+    _w(
+        "enriched/companions/dimensions/dim_state.parquet",
+        pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
+    )
+    _w("external/state_cvap_1yr.parquet", base_df)
+    _w("cleaned/timeseries.parquet", ts_df)
+    _w("processed/state_rates.parquet", base_df)
+
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir, strict_lineage=True)
+    orig_manifest = res["manifest"]
+    orig_lineage = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
+    orig_proj = json.loads((out_dir / "project.ddk.json").read_text(encoding="utf-8"))
+    orig_prod = json.loads((out_dir / "product.odps.json").read_text(encoding="utf-8"))
+    assert assert_catalog_odcs_parity(data_dir, odcs_dir=out_dir, strict_lineage=True)["ok"] is True
+
+    def _write_tampered_lineage(lin_doc: dict[str, object], *, recompute_sha: bool = True) -> None:
+        lp = out_dir / "lineage.json"
+        lp.write_text(json.dumps(lin_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        m_doc = copy.deepcopy(orig_manifest)
+        if recompute_sha:
+            m_doc["lineage_sha256"] = file_sha256(lp)
+        (out_dir / "manifest.json").write_text(
+            json.dumps(m_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+        )
+
+    def _rebuild_edges(lin_doc: dict[str, object]) -> None:
+        ds_list = lin_doc["datasets"]
+        assert isinstance(ds_list, list)
+        known = {d["dataset_id"] for d in ds_list}
+        edges = []
+        dangling = []
+        for d in ds_list:
+            for ref in d["derived_from"]:
+                if ref["kind"] == "local_dataset":
+                    if ref["dataset_id"] not in known:
+                        dangling.append(
+                            {
+                                "dataset_id": d["dataset_id"],
+                                "missing_upstream_dataset_id": ref["dataset_id"],
+                            }
+                        )
+                    edges.append(
+                        {
+                            "from_id": ref["dataset_id"],
+                            "from_kind": "local_dataset",
+                            "to_dataset_id": d["dataset_id"],
+                            "to_origin": d["origin"],
+                            "to_role": d["role"],
+                        }
+                    )
+                else:
+                    edges.append(
+                        {
+                            "from_id": ref["source"],
+                            "from_kind": "external_upstream",
+                            "from_origin": ref["upstream_origin"],
+                            "to_dataset_id": d["dataset_id"],
+                            "to_origin": d["origin"],
+                            "to_role": d["role"],
+                        }
+                    )
+        dangling.sort(key=lambda x: (x["dataset_id"], x["missing_upstream_dataset_id"]))
+        edges.sort(key=lambda e: (e["to_dataset_id"], e["from_kind"], e["from_id"]))
+        lin_doc["dangling_local_refs"] = dangling
+        lin_doc["edges"] = edges
+
+    # 1. Direct 2-node cycle (even with recomputed edges & lineage_sha256!) fails closed.
+    cyc = copy.deepcopy(orig_lineage)
+    by_id = {d["dataset_id"]: d for d in cyc["datasets"]}
+    by_id["eavs_dim_state"]["derived_from"].append(
+        {"kind": "local_dataset", "dataset_id": "eavs_cleaned_timeseries"}
+    )
+    _rebuild_edges(cyc)
+    assert any("cycle" in e.lower() for e in verify_lineage_sidecar(cyc))
+    _write_tampered_lineage(cyc, recompute_sha=True)
+    rep_cyc = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_cyc["ok"] is False
+    assert any("cycle" in e.lower() for e in rep_cyc["graph_topology_errors"])
+
+    # 2. Layer inversion (derived -> application) fails closed even with recomputed SHA-256.
+    inv = copy.deepcopy(orig_lineage)
+    inv_by_id = {d["dataset_id"]: d for d in inv["datasets"]}
+    inv_by_id["eavs_cleaned_timeseries"]["derived_from"].append(
+        {"kind": "local_dataset", "dataset_id": "eavs_processed_state_rates"}
+    )
+    _rebuild_edges(inv)
+    _write_tampered_lineage(inv, recompute_sha=True)
+    rep_inv = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_inv["ok"] is False
+    assert any("layer inversion" in e.lower() for e in rep_inv["graph_topology_errors"])
+
+    # 3. Port inversion (inputPort -> outputPort) fails closed even with recomputed SHA-256.
+    pinv = copy.deepcopy(orig_lineage)
+    pinv_by_id = {d["dataset_id"]: d for d in pinv["datasets"]}
+    pinv_by_id["eavs_external_state_cvap_1yr"]["derived_from"].append(
+        {"kind": "local_dataset", "dataset_id": "eavs_dim_state"}
+    )
+    _rebuild_edges(pinv)
+    _write_tampered_lineage(pinv, recompute_sha=True)
+    rep_pinv = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_pinv["ok"] is False
+    assert any("port inversion" in e.lower() for e in rep_pinv["graph_topology_errors"])
+
+    # 4. Tampered summary edges: [] (with recomputed SHA-256!) fails closed.
+    bad_edges = copy.deepcopy(orig_lineage)
+    bad_edges["edges"] = []
+    _write_tampered_lineage(bad_edges, recompute_sha=True)
+    rep_edges = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_edges["ok"] is False
+    assert any("edges do not match" in e for e in rep_edges["graph_topology_errors"])
+
+    # 5. Dangling local ref fails closed in emit(strict_lineage=True) & parity (recomputed SHA).
+    dang = copy.deepcopy(orig_lineage)
+    dang_by_id = {d["dataset_id"]: d for d in dang["datasets"]}
+    dang_by_id["eavs_cleaned_timeseries"]["derived_from"].append(
+        {"kind": "local_dataset", "dataset_id": "nonexistent_upstream_table"}
+    )
+    _rebuild_edges(dang)
+    _write_tampered_lineage(dang, recompute_sha=True)
+    rep_dang = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_dang["ok"] is False
+    assert any("dangling" in e.lower() for e in rep_dang["graph_topology_errors"])
+
+    partial_dir = tmp_path / "partial_data"
+    write_parquet_atomic(ts_df, partial_dir / "cleaned" / "timeseries.parquet")
+    with pytest.raises(ValueError, match="dangling"):
+        emit_catalog_odcs_contracts(
+            partial_dir, out_dir=tmp_path / "partial_odcs", strict_lineage=True
+        )
+
+    # 6. Incomplete coverage (< 100% of derived/application/evidence) fails closed.
+    unreg_dir = tmp_path / "unreg_data"
+    write_parquet_atomic(base_df, unreg_dir / "cleaned" / "unregistered_derived.parquet")
+    with pytest.raises(ValueError, match="requires non-empty derived_from"):
+        emit_catalog_odcs_contracts(unreg_dir, out_dir=tmp_path / "unreg_odcs", strict_lineage=True)
+
+    # 7. Missing lineage_sha256 in manifest.json fails closed.
+    _write_tampered_lineage(orig_lineage, recompute_sha=True)
+    no_sha_manifest = copy.deepcopy(orig_manifest)
+    no_sha_manifest.pop("lineage_sha256", None)
+    (out_dir / "manifest.json").write_text(
+        json.dumps(no_sha_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    rep_nosha = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_nosha["ok"] is False
+    assert any("lineage_sha256" in e for e in rep_nosha["graph_topology_errors"])
+
+    # 8. Invalid project.ddk.json role/origin/model entry fails closed.
+    (out_dir / "manifest.json").write_text(
+        json.dumps(orig_manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
+    )
+    bad_proj = copy.deepcopy(orig_proj)
+    bad_proj["artifacts"]["state-rates"]["origin"] = "model"
+    (out_dir / "project.ddk.json").write_text(
+        json.dumps(bad_proj, indent=2) + "\n", encoding="utf-8"
+    )
+    rep_proj = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_proj["ok"] is False
+    assert any("missing required 'model'" in e for e in rep_proj["graph_topology_errors"])
+
+    # Restore valid project.ddk.json and confirm product.odps.json mismatch also fails.
+    (out_dir / "project.ddk.json").write_text(
+        json.dumps(orig_proj, indent=2) + "\n", encoding="utf-8"
+    )
+    bad_prod = copy.deepcopy(orig_prod)
+    bad_prod["inputPorts"] = []
+    (out_dir / "product.odps.json").write_text(
+        json.dumps(bad_prod, indent=2) + "\n", encoding="utf-8"
+    )
+    rep_prod = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_prod["ok"] is False
+    assert any("inputPorts mismatch" in e for e in rep_prod["graph_topology_errors"])

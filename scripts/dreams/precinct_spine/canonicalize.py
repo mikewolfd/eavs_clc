@@ -178,6 +178,23 @@ def classify_non_geographic_bucket(
     if st == "NC" and upper == "EV" and fips in {"37089", "00000"}:
         return False, None
 
+    # County-scoped NC administrative buckets verified against 2024 NC SBE GIS & voting modes:
+    # - NC "PROVI" is provisional everywhere except Caswell County (37033) geographic Providence.
+    # - Hoke County (37093) uses numeric GIS IDs ("01".."65"); bare "ROCKFISH" is a One-Stop
+    #   Early Voting site (7,427 early votes, 0 Election Day votes).
+    if st == "NC":
+        if upper == "PROVI":
+            if fips == "37033":
+                return False, None
+            return True, "provisional"
+        if upper == "ROCKFISH" and fips == "37093":
+            return True, "early_voting_one_stop"
+
+    # County-scoped CA administrative sentinel bucket: Orange County (06059) 99999 / 99999A
+    # (unallocated administrative returns with zero geometry in CA SWDB 2024 SRPREC GIS).
+    if st == "CA" and fips == "06059" and upper in {"99999", "99999A"}:
+        return True, "countywide_central_admin"
+
     for reason, pattern in _NON_GEO_PATTERNS:
         if pattern.search(upper):
             return True, reason

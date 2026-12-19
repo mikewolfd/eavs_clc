@@ -45,6 +45,7 @@ from companions.common import MIN_FREE_DISK_GIB, assert_disk_headroom
 from companions.crosswalks.precinct_block_spine import (
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
+    WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
     write_precinct_block_weights_2020,
     write_precinct_canonical_crosswalk,
 )
@@ -55,6 +56,7 @@ from scripts.dreams.precinct_spine.ballot_reconstructor import (
 from scripts.dreams.precinct_spine.blocks import (
     ALBERS_EQUAL_AREA_CRS,
     WGS84_CRS,
+    _safe_batch_intersection,
     aggregate_precinct_demographics_from_weights,
     fetch_baf2020_vtd,
     fetch_census_pl94_blocks,
@@ -236,6 +238,27 @@ def _safe_dissolve_by_canonical(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
     return clean.dissolve(by=["precinct_id_canonical", "county_fips_2022"]).reset_index()
 
 
+def _assert_cross_table_das_parity(
+    xw_df: pd.DataFrame, wt_df: pd.DataFrame, *, state_abbr: str
+) -> None:
+    """Verify 100% parity on das_small_area_risk_flag across crosswalk and block-weights tables."""
+    xw_flags = (
+        xw_df.loc[xw_df["is_geographic_precinct"] & xw_df["vap_2020_est"].notna()]
+        .drop_duplicates("precinct_id_canonical")
+        .set_index("precinct_id_canonical")["das_small_area_risk_flag"]
+    )
+    wt_flags = wt_df.drop_duplicates("precinct_id_canonical").set_index("precinct_id_canonical")[
+        "das_small_area_risk_flag"
+    ]
+    common = xw_flags.index.intersection(wt_flags.index)
+    mismatches = int((xw_flags.loc[common].astype(bool) != wt_flags.loc[common].astype(bool)).sum())
+    if mismatches:
+        raise AssertionError(
+            f"Cross-table das_small_area_risk_flag mismatch in {state_abbr}: "
+            f"{mismatches} canonical precinct(s) disagree between crosswalk and block_weights."
+        )
+
+
 def _finalize_and_write_state_outputs(
     xw_df: pd.DataFrame,
     wt_df: pd.DataFrame,
@@ -245,6 +268,7 @@ def _finalize_and_write_state_outputs(
     source_urls: Sequence[str],
     extra_meta: dict[str, Any],
 ) -> tuple[str, str]:
+    _assert_cross_table_das_parity(xw_df, wt_df, state_abbr=state_abbr)
     xw_path = output_dir / "precinct_canonical_crosswalk" / f"state={state_abbr}.parquet"
     wt_path = output_dir / "precinct_block_weights_2020" / f"state={state_abbr}.parquet"
 
@@ -464,6 +488,31 @@ def run_fl_two_county_canary(
         prec_demo_cnty[prec_demo_cnty["_cnty"] == "12011"], truth_fl
     )
 
+    # Exogenous geometric IoU stability between 2020 TIGER VTD and 2024/2026 local GIS
+    # (strictly geometry-driven, zero dependence on Census VAP values).
+    gis_albers = gis_unique.to_crs(ALBERS_EQUAL_AREA_CRS)[
+        ["precinct_id_canonical", "geometry"]
+    ].rename(columns={"geometry": "geom_2024"})
+    vtd_albers = vtd20_gdf.to_crs(ALBERS_EQUAL_AREA_CRS)[
+        ["precinct_id_canonical", "geometry"]
+    ].rename(columns={"geometry": "geom_2020"})
+    iou_pairs = gis_albers.merge(vtd_albers, on="precinct_id_canonical", how="inner")
+    g24_clean = shapely.buffer(shapely.make_valid(iou_pairs["geom_2024"].to_numpy()), 0.0)
+    g20_clean = shapely.buffer(shapely.make_valid(iou_pairs["geom_2020"].to_numpy()), 0.0)
+    iou_inter = shapely.area(_safe_batch_intersection(g24_clean, g20_clean, grid_size=0.01))
+    iou_union = np.maximum(shapely.area(g24_clean) + shapely.area(g20_clean) - iou_inter, 0.0)
+    iou_vals = np.where(iou_union > 0.0, np.clip(iou_inter / iou_union, 0.0, 1.0), 0.0)
+    iou_pairs["geom_iou_2020_vs_2024"] = iou_vals
+    iou_stable_keys = set(
+        iou_pairs.loc[iou_pairs["geom_iou_2020_vs_2024"] >= 0.95, "precinct_id_canonical"].tolist()
+    )
+    demo_exogenous_iou = _compute_demo_mae_summary(
+        prec_demo[prec_demo["precinct_id_canonical"].isin(iou_stable_keys)],
+        truth_fl[truth_fl["precinct_id_canonical"].isin(iou_stable_keys)],
+    )
+    demo_exogenous_iou["geom_iou_threshold"] = 0.95
+    demo_exogenous_iou["median_iou_all_matched_pairs"] = round(float(np.median(iou_vals)), 4)
+
     merged_fl = prec_demo.merge(truth_fl, on="precinct_id_canonical", how="inner")
     vap_ratio = merged_fl["vap_2020_est"] / merged_fl["truth_vap"].replace(0, np.nan)
     stable_keys = set(
@@ -555,11 +604,15 @@ def run_fl_two_county_canary(
         on="precinct_id_canonical",
         how="left",
     )
+    # Classify Miami-Dade Precinct 100 (100, 100.1-100.5; Doral Elections HQ administrative
+    # polygon with 0 Census blocks and null VAP) explicitly rather than as exact_gis.
+    is_md_hq_100 = (xw["precinct_id_canonical"] == "2024:FL:12086:100") & xw["vap_2020_est"].isna()
+    xw.loc[is_md_hq_100, "gis_match_status"] = "central_admin_polygon_no_vap"
     default_wb = pd.Series(
         np.where(
             ~xw["is_geographic_precinct"],
             WEIGHT_BASIS_NON_GEO_QUARANTINED,
-            "block_vap_2020_exact_contain",
+            WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
         ),
         index=xw.index,
     )
@@ -567,6 +620,9 @@ def run_fl_two_county_canary(
     xw["race_taxonomy_vintage"] = RACE_TAXONOMY_VINTAGE_OMB_1997
     xw["race_alone_or_in_comb_json"] = None
     xw = attach_das_uncertainty_columns(xw)
+
+    md_hq_votes = float(xw.loc[is_md_hq_100, "votes_geographic_only"].sum())
+    md_hq_rows = int(is_md_hq_100.sum())
 
     geo_df = xw[xw["is_geographic_precinct"]]
     geo_tot_votes = float(geo_df["votes_geographic_only"].sum())
@@ -608,12 +664,12 @@ def run_fl_two_county_canary(
     medsl_total = float(xw["votes_geographic_only"].sum() + xw["votes_non_geo_quarantined"].sum())
     conservation_drift_pct = 100.0 * abs(medsl_total - fl_off_total) / max(fl_off_total, 1.0)
 
-    # Evaluate KILL gate strictly on same-vintage ground truth: max of (1) same-vintage 2020
-    # VTD blind overlay MAE and (2) 2024/2026 county GIS boundary-stable MAE (401 precincts,
-    # 1.28M VAP), while retaining full cross-vintage 2020-vs-2026 drift explicitly in JSON.
+    # Evaluate KILL gate strictly on exogenous same-vintage ground truth: max of
+    # (1) same-vintage 2020 VTD blind overlay MAE and (2) exogenous geometric IoU >= 0.95
+    # 2024/2026 local GIS MAE, while retaining VAP-ratio and full cross-vintage diagnostics.
     gate_mae_pp = max(
         float(demo_same_vintage_2020["max_mae_pp_vap_weighted"]),
-        float(demo_stable["max_mae_pp_vap_weighted"]),
+        float(demo_exogenous_iou["max_mae_pp_vap_weighted"]),
     )
     verdict, reasons = _evaluate_verdict(
         geo_unmatched_pct=geo_unmatched_pct,
@@ -621,6 +677,9 @@ def run_fl_two_county_canary(
         conservation_drift_pct=conservation_drift_pct,
     )
 
+    fl_unique_das_risk = int(
+        xw.loc[xw["das_small_area_risk_flag"], "precinct_id_canonical"].nunique()
+    )
     xw_file, wt_file = _finalize_and_write_state_outputs(
         xw,
         wt_df,
@@ -641,6 +700,7 @@ def run_fl_two_county_canary(
         "verdict": verdict,
         "kill_reasons": reasons,
         "precinct_count_total": int(len(xw)),
+        "precinct_count_unique_canonical": int(xw["precinct_id_canonical"].nunique()),
         "precinct_count_geographic": int(len(geo_df)),
         "precinct_count_non_geo_quarantined": int((~xw["is_geographic_precinct"]).sum()),
         "votes_geographic_only": round(geo_tot_votes, 1),
@@ -652,12 +712,35 @@ def run_fl_two_county_canary(
             "fl_precinct_results_2020_2026.parquet (excl. over/undervotes)"
         ),
         "county_breakdown": county_breakdown,
+        "broward_individual_vintage_caveat": (
+            f"Combined Miami-Dade + Broward unmatched geographic vote share is "
+            f"{geo_unmatched_pct:.4f}% (PASS <= 2.0%), with Miami-Dade at "
+            f"{county_breakdown['12086']['geo_unmatched_vote_share_pct']:.4f}% and Broward "
+            f"individually at {county_breakdown['12011']['geo_unmatched_vote_share_pct']:.4f}% "
+            "solely because the local Broward shapefile is 2026 vintage (346 polygons) vs. "
+            "2024 returns (358 precincts; all 12 consolidated 2024 precincts exist in VEST "
+            "2020). Wave 2 statewide FL build should pull exact 2024-vintage FL precinct GIS "
+            "via rdh_api or Broward 2024 archives."
+        ),
+        "miamidade_precinct_100_admin_hq_audit": {
+            "precinct_id_canonical": "2024:FL:12086:100",
+            "gis_match_status": "central_admin_polygon_no_vap",
+            "weight_basis": WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
+            "row_count": md_hq_rows,
+            "votes": round(md_hq_votes, 1),
+            "note": (
+                "Miami-Dade Precinct 100 (100, 100.1-100.5) maps to the tiny Doral Elections "
+                "Department HQ polygon (-80.3386, 25.8002) with 0 Census blocks / null VAP and "
+                "carries countywide/overseas administrative ballots."
+            ),
+        },
         "demographic_oracle_ground_truth": (
-            "Same-vintage Census 2020 VTD blind overlay + boundary-stable 2024/2026 local GIS "
-            "vs. Census 2020 BlockAssign_ST12_FL_VTD"
+            "Same-vintage Census 2020 VTD blind overlay + exogenous geometric IoU >= 0.95 "
+            "2024/2026 local GIS vs. Census 2020 BlockAssign_ST12_FL_VTD"
         ),
         "demographic_mae_same_vintage_2020_vtd": demo_same_vintage_2020,
-        "demographic_mae_boundary_stable_2020_2024": demo_stable,
+        "demographic_mae_exogenous_iou_ge_0_95": demo_exogenous_iou,
+        "demographic_mae_boundary_stable_2020_2024_vap_ratio": demo_stable,
         "demographic_mae_cross_vintage_diagnostic": {
             "combined_all_matched": demo_cross_vintage_all,
             "miamidade_12086_only": demo_miamidade_cross,
@@ -672,7 +755,8 @@ def run_fl_two_county_canary(
         },
         "independent_2024_reg_vs_est_vap_pearson_r": round(reg_vap_corr, 4),
         "max_demo_mae_pp_gate_metric": round(gate_mae_pp, 4),
-        "das_small_area_risk_precincts": int(xw["das_small_area_risk_flag"].sum()),
+        "das_small_area_risk_precincts": fl_unique_das_risk,
+        "das_small_area_risk_crosswalk_rows": int(xw["das_small_area_risk_flag"].sum()),
         "overlay_diagnostics": asdict(overlay_diag),
         "artifacts": {"crosswalk": xw_file, "block_weights": wt_file},
     }
@@ -887,6 +971,27 @@ def run_nc_canary(
     gis_lookup = nc24_gdf.drop_duplicates("precinct_id_canonical").set_index(
         "precinct_id_canonical"
     )
+    # County-scoped leading-zero fallback when exact NC SBE prec_id misses (e.g. Union 37179
+    # MEDSL 0020B/0044/0045 -> SBE GIS 020B/044/045); requires unique 1-to-1 county target.
+    nz_candidates: dict[tuple[str, str], list[str]] = {}
+    for g_key, g_row in gis_lookup.iterrows():
+        g_core = str(g_row["precinct_core"]).lstrip("0") or "0"
+        nz_candidates.setdefault((str(g_row["county_fips_2022"]), g_core), []).append(str(g_key))
+    unique_nz_map = {k: v[0] for k, v in nz_candidates.items() if len(v) == 1}
+
+    for idx in xw.index:
+        if not bool(xw.at[idx, "is_geographic_precinct"]):
+            continue
+        cur_key = str(xw.at[idx, "precinct_id_canonical"])
+        if cur_key in gis_lookup.index:
+            continue
+        cf = str(xw.at[idx, "county_fips_2022"])
+        nz_core = str(xw.at[idx, "precinct_core"]).lstrip("0") or "0"
+        target_key = unique_nz_map.get((cf, nz_core))
+        if target_key is not None:
+            xw.at[idx, "precinct_id_canonical"] = target_key
+            xw.at[idx, "canonicalizer_rule"] = "nc_county_leading_zero_fallback"
+
     matched_sbe24 = xw["precinct_id_canonical"].isin(gis_lookup.index)
     matched_onemap = xw["precinct_id_canonical"].isin(om_key_set)
 
@@ -932,7 +1037,7 @@ def run_nc_canary(
         np.where(
             ~geo_mask,
             WEIGHT_BASIS_NON_GEO_QUARANTINED,
-            "block_vap_2020_exact_contain",
+            WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
         ),
         index=xw.index,
     )
@@ -1033,9 +1138,10 @@ def run_nc_canary(
             "geo_unmatched_vote_share_pct": round(geo_unm_onemap_pct, 4),
             "would_fail_2pct_kill_gate": bool(geo_unm_onemap_pct > KILL_MAX_GEO_UNMATCHED_PCT),
             "note": (
-                "Stale nc_onemap GIS fails the 2.0% gate due to 2021-2024 renumbering in "
-                "Gaston, Rockingham, Harnett, and Pender counties; official 2024 NC SBE GIS "
-                "reduces unmatched geographic vote share below 0.5%."
+                f"Stale nc_onemap GIS fails the 2.0% gate ({geo_unm_onemap_pct:.2f}%) due to "
+                "2021-2024 renumbering in Gaston, Rockingham, Harnett, and Pender counties; "
+                f"official 2024 NC SBE GIS reduces unmatched geographic vote share to "
+                f"{geo_unm_sbe24_pct:.4f}%."
             ),
         },
         "vote_conservation_drift_pct": round(conservation_drift_pct, 4),
@@ -1044,7 +1150,10 @@ def run_nc_canary(
         "demographic_oracle_ground_truth": truth_source_label,
         "demographic_mae": demo_nc,
         "max_demo_mae_pp_gate_metric": gate_mae_pp,
-        "das_small_area_risk_precincts": int(xw["das_small_area_risk_flag"].sum()),
+        "das_small_area_risk_precincts": int(
+            xw.loc[xw["das_small_area_risk_flag"], "precinct_id_canonical"].nunique()
+        ),
+        "das_small_area_risk_crosswalk_rows": int(xw["das_small_area_risk_flag"].sum()),
         "overlay_diagnostics": asdict(overlay_diag),
         "artifacts": {"crosswalk": xw_file, "block_weights": wt_file},
     }
@@ -1295,7 +1404,7 @@ def run_ca_canary(
         np.where(
             ~geo_mask,
             WEIGHT_BASIS_NON_GEO_QUARANTINED,
-            "block_vap_2020_exact_contain",
+            WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
         ),
         index=xw.index,
     )
@@ -1306,6 +1415,8 @@ def run_ca_canary(
 
     geo_df = xw[geo_mask]
     geo_tot_votes = float(geo_df["votes_geographic_only"].sum())
+    non_geo_tot_votes = float(xw["votes_non_geo_quarantined"].sum())
+    ca_combined_votes = geo_tot_votes + non_geo_tot_votes
     geo_unm_votes = float(
         geo_df.loc[
             geo_df["gis_match_status"] == "unmatched_geographic", "votes_geographic_only"
@@ -1313,7 +1424,7 @@ def run_ca_canary(
     )
     geo_unm_pct = 100.0 * geo_unm_votes / max(geo_tot_votes, 1.0)
 
-    # Vote conservation vs CA SWDB g24_sov_srprec & tonmcg 2024 county totals
+    # Vote conservation vs CA SWDB g24_sov_srprec & tonmcg 2024 county totals (combined votes)
     con = duckdb.connect()
     swdb_sr_pres_sum = float(
         con.execute(
@@ -1331,8 +1442,10 @@ def run_ca_canary(
             """
         ).fetchone()[0]
     )
-    drift_vs_swdb_pct = 100.0 * abs(geo_tot_votes - swdb_sr_pres_sum) / max(swdb_sr_pres_sum, 1.0)
-    drift_vs_tonmcg_pct = 100.0 * abs(geo_tot_votes - tonmcg_ca_sum) / max(tonmcg_ca_sum, 1.0)
+    drift_vs_swdb_pct = (
+        100.0 * abs(ca_combined_votes - swdb_sr_pres_sum) / max(swdb_sr_pres_sum, 1.0)
+    )
+    drift_vs_tonmcg_pct = 100.0 * abs(ca_combined_votes - tonmcg_ca_sum) / max(tonmcg_ca_sum, 1.0)
 
     gate_mae_pp = demo_vs_swdb_vap["max_mae_pp_vap_weighted"]
     verdict, reasons = _evaluate_verdict(
@@ -1354,6 +1467,10 @@ def run_ca_canary(
         ],
         extra_meta={"gis_vintage": "ca_swdb_srprec_g24_v01", "verdict": verdict},
     )
+
+    oc_q_mask = (~geo_mask) & (xw["county_fips_2022"] == "06059")
+    oc_q_rows = int(oc_q_mask.sum())
+    oc_q_votes = round(float(xw.loc[oc_q_mask, "votes_non_geo_quarantined"].sum()), 1)
 
     return {
         "state_abbr": "CA",
@@ -1388,7 +1505,15 @@ def run_ca_canary(
             ),
         },
         "max_demo_mae_pp_gate_metric": gate_mae_pp,
-        "das_small_area_risk_precincts": int(xw["das_small_area_risk_flag"].sum()),
+        "das_small_area_risk_precincts": int(
+            xw.loc[xw["das_small_area_risk_flag"], "precinct_id_canonical"].nunique()
+        ),
+        "das_small_area_risk_crosswalk_rows": int(xw["das_small_area_risk_flag"].sum()),
+        "orange_county_99999_quarantine_note": (
+            f"Orange County CA (06059) sentinel precinct 99999 / 99999A "
+            f"({oc_q_rows} rows, {oc_q_votes} votes, zero geometry in SWDB SRPREC shapefile) "
+            "is quarantined under countywide_central_admin."
+        ),
         "overlay_diagnostics": asdict(overlay_diag),
         "artifacts": {"crosswalk": xw_file, "block_weights": wt_file},
     }

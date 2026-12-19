@@ -21,6 +21,7 @@ from companions.crosswalks.precinct_block_spine import (
     WEIGHT_BASIS_BLOCK_VAP_EXACT,
     WEIGHT_BASIS_BLOCK_VAP_NLCD,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
+    WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
     build_spine_odcs_contracts,
     load_canary_oracle_receipt,
     load_precinct_block_weights_2020,
@@ -32,10 +33,15 @@ from companions.crosswalks.precinct_block_spine import (
     write_precinct_canonical_crosswalk,
 )
 from companions.odcs import (
+    CORE_DATASET_SPECS,
     DDK_ARROW_EXACT_PROFILE,
     ODCS_API_VERSION,
     assert_concept_type_consistency,
     assert_odcs_arrow_parity,
+    build_ddk_project,
+    build_odcs_contract,
+    verify_catalog_graph_topology,
+    verify_odcs_arrow_parity,
 )
 
 
@@ -247,6 +253,86 @@ def test_odcs_dataset_specs_and_arrow_parity() -> None:
         assert Path.home().as_posix() not in serialized
 
 
+def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: Path) -> None:
+    """B1: Spine FKs point to single-PK dim_county_2022 and many_to_many crosswalk with 0 errors."""
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    xw_spec = DATASET_SPECS["precinct_canonical_crosswalk"]
+    wt_spec = DATASET_SPECS["precinct_block_weights_2020"]
+
+    xw_rels = {(r.to_dataset, r.relationship_type, r.cardinality) for r in xw_spec.relationships}
+    assert ("dim_county_2022", "foreignKey", "many_to_one") in xw_rels
+
+    wt_rels = {(r.to_dataset, r.relationship_type, r.cardinality) for r in wt_spec.relationships}
+    assert ("dim_county_2022", "foreignKey", "many_to_one") in wt_rels
+    assert ("precinct_canonical_crosswalk", "project_rule", "many_to_many") in wt_rels
+
+    # Build a self-contained mini-catalog (dim_county_2022 + both spine tables) and verify
+    # build_odcs_contract, verify_odcs_arrow_parity, and verify_catalog_graph_topology.
+    dim_county_schema = pa.schema(
+        [
+            pa.field("county_fips_2022", pa.string(), nullable=False),
+            pa.field("State_Abbr", pa.string(), nullable=False),
+        ]
+    )
+    dim_county_spec = CORE_DATASET_SPECS["dim_county_2022"]
+
+    dim_pq = tmp_path / "dim_county_2022.parquet"
+    pq.write_table(
+        pa.Table.from_arrays(
+            [pa.array(["37183"], type=pa.string()), pa.array(["NC"], type=pa.string())],
+            schema=dim_county_schema,
+        ),
+        dim_pq,
+    )
+    xw_pq, _, _ = write_precinct_canonical_crosswalk(
+        _sample_crosswalk_df("NC", "37183"),
+        tmp_path / "precinct_canonical_crosswalk.parquet",
+        source_urls=["https://example.org/nc"],
+    )
+    wt_pq, _, _ = write_precinct_block_weights_2020(
+        _sample_weights_df("NC", "37183"),
+        tmp_path / "precinct_block_weights_2020.parquet",
+        source_urls=["https://example.org/nc"],
+    )
+
+    staged = []
+    contracts_by_rel: dict[str, dict[str, object]] = {}
+    used_concepts: set[str] = set()
+    for pq_path, rel_str, spec in (
+        (dim_pq, "dim_county_2022.parquet", dim_county_spec),
+        (xw_pq, "precinct_canonical_crosswalk.parquet", xw_spec),
+        (wt_pq, "precinct_block_weights_2020.parquet", wt_spec),
+    ):
+        schema = pq.read_schema(pq_path)
+        meta = pq.read_metadata(pq_path)
+        contract = build_odcs_contract(schema, spec, definition_rel_prefix="definitions")
+        assert verify_odcs_arrow_parity(schema, contract) == []
+        rel = Path(rel_str)
+        contracts_by_rel[rel.with_suffix(".odcs.json").as_posix()] = contract
+        for prop in contract["schema"][0]["properties"]:
+            for cp in prop.get("customProperties") or ():
+                if cp.get("vendor") == "ddk" and cp.get("property") == "concept":
+                    used_concepts.add(str(cp["value"]).rsplit(":", 1)[-1])
+        staged.append((pq_path, rel, "tier_c", spec, meta, contract))
+
+    ddk_project, _odps_product = build_ddk_project(staged, used_concepts)
+    assert verify_catalog_graph_topology(contracts_by_rel, ddk_project) == []
+
+    emitted_edges = {
+        (r["source"]["dataset"], r["target"]["dataset"], r["cardinality"])
+        for r in ddk_project["catalog"]["relationships"]
+    }
+    assert ("precinct-canonical-crosswalk", "dim-county-2022", "many_to_one") in emitted_edges
+    assert ("precinct-block-weights-2020", "dim-county-2022", "many_to_one") in emitted_edges
+    assert (
+        "precinct-block-weights-2020",
+        "precinct-canonical-crosswalk",
+        "many_to_many",
+    ) in emitted_edges
+
+
 def test_write_and_load_partitioned_spine_roundtrip(tmp_path: Path) -> None:
     xw_dir = tmp_path / "precinct_canonical_crosswalk"
     wt_dir = tmp_path / "precinct_block_weights_2020"
@@ -343,6 +429,23 @@ def test_quarantine_das_and_race_vintage_guards_fail_closed(tmp_path: Path) -> N
     loaded = load_precinct_canonical_crosswalk(pq_clean)
     assert "contact_email" not in loaded.columns
     assert "Editor" not in loaded.columns
+
+    # 5. Unmatched / central_admin_polygon_no_vap rows must carry weight_basis=unmatched_no_geometry
+    for bad_status in ("unmatched_geographic", "central_admin_polygon_no_vap"):
+        bad_wb = _sample_crosswalk_df()
+        bad_wb.loc[0, "gis_match_status"] = bad_status
+        bad_wb.loc[0, "vap_2020_est"] = None
+        bad_wb.loc[0, "weight_basis"] = WEIGHT_BASIS_BLOCK_VAP_EXACT
+        with pytest.raises(ValueError, match=WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY):
+            write_precinct_canonical_crosswalk(
+                bad_wb, tmp_path / f"bad_{bad_status}.parquet", source_urls=["https://example.org"]
+            )
+        bad_wb.loc[0, "weight_basis"] = WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY
+        ok_pq, _, _ = write_precinct_canonical_crosswalk(
+            bad_wb, tmp_path / f"ok_{bad_status}.parquet", source_urls=["https://example.org"]
+        )
+        ok_loaded = load_precinct_canonical_crosswalk(ok_pq)
+        assert ok_loaded.loc[0, "weight_basis"] == WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY
 
 
 def test_vote_conservation_and_canary_oracle_staging(tmp_path: Path) -> None:
@@ -470,6 +573,10 @@ def test_canonicalizer_bitemporal_state_rules_and_quarantine() -> None:
         ("ONE STOP 1", "NC", "37063"),
         ("PROVISIONAL", "NC", "37119"),
         ("PROVSIONAL", "NC", "37005"),
+        ("PROVI", "NC", "37183"),  # Wake County provisional bucket (3,127 votes)
+        ("ROCKFISH", "NC", "37093"),  # Hoke County One-Stop Early Voting site (ED=0)
+        ("99999", "CA", "06059"),  # Orange County CA zero-geometry sentinel bucket
+        ("99999A", "CA", "06059"),
         ("UOCAVA", "FL", "12086"),
         ("COUNTY_WIDE", "PA", "42101"),
         ("CENTRAL COUNT", "CA", "06037"),

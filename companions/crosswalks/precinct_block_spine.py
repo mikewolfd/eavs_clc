@@ -72,8 +72,10 @@ DAS_SMALL_AREA_VAP_THRESHOLD: int = 250
 WEIGHT_BASIS_BLOCK_VAP_NLCD: str = "block_vap_2020_nlcd_dasymetric"
 WEIGHT_BASIS_BLOCK_VAP_EXACT: str = "block_vap_2020_exact_contain"
 WEIGHT_BASIS_BLOCK_VAP_AREAL: str = "block_vap_2020_areal_subsplit"
+WEIGHT_BASIS_BLOCK_VAP_CENTROID: str = "block_vap_2020_centroid_fallback"
 WEIGHT_BASIS_SWDB_BLKREG: str = "ca_swdb_blkreg_2020"
 WEIGHT_BASIS_NON_GEO_QUARANTINED: str = "non_geographic_quarantined"
+WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY: str = "unmatched_no_geometry"
 
 VALID_ALLOCATION_METHODS: frozenset[str] = frozenset(
     {
@@ -164,12 +166,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "Links bitemporal canonical precincts to 2022+ county/equivalent units "
-                    "without asserting cross-cycle owl:sameAs identity."
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
                 ),
             ),
         ),
@@ -185,14 +187,19 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "precinct_id_canonical is strictly bitemporal and must always be joined with "
             "election_year; never assert owl:sameAs across election cycles.",
+            "Non-additive demographic grain: vap_2020_est and demographic shares attach at the "
+            "canonical polygon grain (precinct_id_canonical) and repeat across M:1 sub-precinct "
+            "rows (such as CA SVPREC VBM pairs and FL decimal sub-precincts); deduplicate by "
+            "precinct_id_canonical before summing VAP.",
             "Non-geographic administrative buckets (absentee, early voting, one-stop, "
             "provisional, UOCAVA, curbside, central count, federal-only) are quarantined with "
             "is_geographic_precinct=False and votes_geographic_only=0.0.",
             "Countywide non-geographic reallocations appear strictly in votes_mode_reallocated, "
             "leaving votes_geographic_only unmodified.",
             "2020 P.L. 94-171 demographics carry race_taxonomy_vintage='omb_1997' and "
-            "das_small_area_risk_flag=True for VAP < 250 or high-entropy small precincts; "
-            "race_alone_or_in_comb_json provides the forward hook for omb_2024_spd15.",
+            "das_small_area_risk_flag=True for VAP < 250 or (VAP < 500 and entropy >= 1.0); "
+            "race_alone_or_in_comb_json is intentionally null under omb_1997 and reserved as a "
+            "forward schema hook until omb_2024_spd15 ingestion activates.",
         ),
         description=(
             "Bitemporal canonical precinct resolution crosswalk with quarantined non-geographic "
@@ -216,6 +223,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         relationships=(
             RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+                ),
+            ),
+            RelationshipSpec(
                 from_columns=(
                     "election_year",
                     "State_Abbr",
@@ -230,8 +247,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                     "precinct_id_canonical",
                 ),
                 relationship_type="project_rule",
+                cardinality="many_to_many",
                 description=(
-                    "Maps 2020 Census blocks onto bitemporal canonical geographic precincts."
+                    "Maps 2020 Census blocks onto bitemporal canonical geographic precincts "
+                    "(many_to_many because CA SVPREC pairs and FL decimal sub-precincts share "
+                    "a canonical parent polygon)."
                 ),
             ),
         ),
@@ -251,7 +271,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "block_to_precinct_weight sums to 1.0 per assigned 2020 Census block; "
             "precinct_to_block_vap_weight sums to 1.0 per positive-VAP geographic precinct.",
             "Block VAP counts follow 2020 P.L. 94-171 (race_taxonomy_vintage='omb_1997') and "
-            "inherit Census TopDown DAS small-area risk flags for precinct VAP < 250.",
+            "inherit identical precinct-level das_small_area_risk_flag semantics "
+            "(VAP < 250 or VAP < 500 with racial entropy >= 1.0); race_alone_or_in_comb_json "
+            "is intentionally null under omb_1997 until omb_2024_spd15 ingestion activates.",
         ),
         description=(
             "Canonical precinct-to-2020-Census-block allocation weights with NLCD dasymetric "
@@ -352,6 +374,16 @@ def _validate_crosswalk_invariants(df: pd.DataFrame, *, context: str) -> None:
             raise ValueError(
                 f"{context}: {int(unflagged.sum())} precinct(s) with VAP < "
                 f"{DAS_SMALL_AREA_VAP_THRESHOLD} missing das_small_area_risk_flag=True."
+            )
+
+    # Guard against falsely stamping unmatched/null-VAP geographic rows with exact_contain.
+    unm_geo = df["gis_match_status"].isin({"unmatched_geographic", "central_admin_polygon_no_vap"})
+    if unm_geo.any():
+        bad_wb = unm_geo & (df["weight_basis"] != WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY)
+        if bad_wb.any():
+            raise ValueError(
+                f"{context}: {int(bad_wb.sum())} unmatched/no-VAP geographic row(s) must carry "
+                f"weight_basis={WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY!r}."
             )
 
 

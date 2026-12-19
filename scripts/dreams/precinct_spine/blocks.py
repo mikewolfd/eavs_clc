@@ -36,6 +36,12 @@ from shapely.strtree import STRtree
 
 from companions.common import MIN_FREE_DISK_GIB, assert_disk_headroom
 from eavs.download import DEFAULT_USER_AGENT
+from scripts.dreams.precinct_spine.das_uncertainty import (
+    DAS_HIGH_ENTROPY_THRESHOLD,
+    DAS_MIXED_SMALL_AREA_VAP_THRESHOLD,
+    DAS_SMALL_AREA_VAP_THRESHOLD,
+    shannon_racial_entropy,
+)
 
 ALBERS_EQUAL_AREA_CRS: str = "EPSG:5070"
 WGS84_CRS: str = "EPSG:4326"
@@ -401,6 +407,34 @@ def fetch_shapefile_zip_gdf(
     return gdf
 
 
+def score_nlcd_raster_window(
+    geom: shapely.Geometry,
+    sub_w: np.ndarray,
+    sub_transform: rasterio.Affine,
+    pixel_area_m2: float,
+) -> float:
+    """Score one EPSG:3857 sub-polygon in uniform weighted square meters (`weight * m^2`).
+
+    Both the small-window fallback (<= 4 pixels or unmasked sliver) and the rasterized mask
+    branch emit values in identical EPSG:3857 square-meter units so sibling pieces of a split
+    Census block never suffer a pixel-count vs. square-meter scale mismatch.
+    """
+    if geom is None or geom.is_empty or sub_w.size == 0:
+        return 0.0
+    geom_area = max(float(geom.area), 0.0)
+    if sub_w.size <= 4:
+        return float(sub_w.mean()) * geom_area
+    inside = ~geometry_mask(
+        [geom],
+        out_shape=sub_w.shape,
+        transform=sub_transform,
+        all_touched=True,
+    )
+    if not inside.any():
+        return float(sub_w.mean()) * geom_area
+    return float(sub_w[inside].sum()) * float(pixel_area_m2)
+
+
 def _score_subgeoms_with_nlcd_wcs(
     sub_geoms_albers: Sequence[shapely.Geometry],
     *,
@@ -492,6 +526,7 @@ def _score_subgeoms_with_nlcd_wcs(
                         arr = ds.read(1)
                         lut_arr = _NLCD_WEIGHT_LUT[arr]
                         transform = ds.transform
+                        pixel_area_m2 = abs(float(transform.a * transform.e))
                         inv_t = ~transform
                         h_img, w_img = arr.shape
                         for idx in indices:
@@ -510,20 +545,10 @@ def _score_subgeoms_with_nlcd_wcs(
                                 weights[idx] = 0.0
                                 continue
                             sub_w = lut_arr[r0:r1, c0:c1]
-                            if sub_w.size <= 4:
-                                weights[idx] = float(sub_w.mean()) * max(float(geom.area), 1.0)
-                                continue
-                            sub_transform = transform * rasterio.Affine.translation(c0, r0)
-                            inside = ~geometry_mask(
-                                [geom],
-                                out_shape=sub_w.shape,
-                                transform=sub_transform,
-                                all_touched=True,
+                            sub_transform = transform @ rasterio.Affine.translation(c0, r0)
+                            weights[idx] = score_nlcd_raster_window(
+                                geom, sub_w, sub_transform, pixel_area_m2
                             )
-                            if not inside.any():
-                                weights[idx] = float(sub_w.mean()) * max(float(geom.area), 1.0)
-                            else:
-                                weights[idx] = float(sub_w[inside].sum())
                 tiles_fetched += 1
             except Exception as exc:
                 logger.warning(f"NLCD WCS tile fetch failed ({exc}); falling back to AREALAND.")
@@ -676,24 +701,8 @@ def overlay_precincts_to_blocks_2020(
         b_cand_idx = b_cand_idx[same_cnty]
         p_cand_idx = p_cand_idx[same_cnty]
 
-        # Fast-path 1B: blocks intersecting exactly 1 same-county precinct need no intersection!
-        cand_counts = np.bincount(b_cand_idx, minlength=len(blk))
-        single_mask = cand_counts[b_cand_idx] == 1
-        if single_mask.any():
-            b_single = b_cand_idx[single_mask]
-            p_single = p_cand_idx[single_mask]
-            out_b_idx.extend(b_single.tolist())
-            out_p_idx.extend(p_single.tolist())
-            out_weights.extend([1.0] * len(b_single))
-            out_straddle.extend([False] * len(b_single))
-            out_method.extend(["exact_containment"] * len(b_single))
-            assigned_blocks[b_single] = True
-            exact_count += int(len(b_single))
-            b_cand_idx = b_cand_idx[~single_mask]
-            p_cand_idx = p_cand_idx[~single_mask]
-
-        # Fast-path 1C: drop pure boundary-touching pairs (zero shared interior area),
-        # then assign any block that reduces to a single interior-overlapping precinct.
+        # Fast-path 1B: drop pure zero-area boundary-touching pairs BEFORE single-candidate
+        # assignment so a block that merely touches a neighbor precinct edge never gets weight 1.0.
         if len(b_cand_idx) > 0:
             not_touch = ~shapely.touches(blk_geoms[b_cand_idx], prec_geoms[p_cand_idx])
             b_cand_idx = b_cand_idx[not_touch]
@@ -901,17 +910,58 @@ def overlay_precincts_to_blocks_2020(
         wt_df["_eff_vap"] / wt_df["precinct_vap_2020_total"],
         0.0,
     )
-    wt_df["das_small_area_risk_flag"] = wt_df["precinct_vap_2020_total"] < 250.0
+
+    # Propagate exact precinct-level DAS risk semantics (VAP < 250 OR VAP < 500 with
+    # Shannon racial entropy >= 1.0) so crosswalk and block-weights tables agree 100%.
+    prec_agg = (
+        pd.DataFrame(
+            {
+                "precinct_id_canonical": wt_df["precinct_id_canonical"],
+                "vap": wt_df["_eff_vap"],
+                "hvap": wt_df["block_hvap_2020"].to_numpy(dtype=np.float64) * w_arr,
+                "bvap": wt_df["block_bvap_2020"].to_numpy(dtype=np.float64) * w_arr,
+                "wvap": wt_df["block_wvap_2020"].to_numpy(dtype=np.float64) * w_arr,
+                "avap": wt_df["block_avap_2020"].to_numpy(dtype=np.float64) * w_arr,
+            }
+        )
+        .groupby("precinct_id_canonical", as_index=False)
+        .sum()
+    )
+    risk_by_prec: dict[str, bool] = {}
+    for pk, pv, hv, bv, wv, av in zip(
+        prec_agg["precinct_id_canonical"].tolist(),
+        prec_agg["vap"].tolist(),
+        prec_agg["hvap"].tolist(),
+        prec_agg["bvap"].tolist(),
+        prec_agg["wvap"].tolist(),
+        prec_agg["avap"].tolist(),
+        strict=True,
+    ):
+        if pv <= 0.0:
+            risk_by_prec[str(pk)] = True
+        else:
+            ent = shannon_racial_entropy(hv / pv, bv / pv, wv / pv, av / pv)
+            risk_by_prec[str(pk)] = bool(
+                (pv < DAS_SMALL_AREA_VAP_THRESHOLD)
+                or (pv < DAS_MIXED_SMALL_AREA_VAP_THRESHOLD and ent >= DAS_HIGH_ENTROPY_THRESHOLD)
+            )
+    wt_df["das_small_area_risk_flag"] = (
+        wt_df["precinct_id_canonical"].map(risk_by_prec).fillna(True).astype(bool)
+    )
     wt_df["race_taxonomy_vintage"] = "omb_1997"
     wt_df["race_alone_or_in_comb_json"] = None
-    wt_df["weight_basis"] = np.where(
-        wt_df["allocation_method"] == "nlcd_dasymetric",
-        "block_vap_2020_nlcd_dasymetric",
-        np.where(
+    wt_df["weight_basis"] = np.select(
+        [
+            wt_df["allocation_method"] == "nlcd_dasymetric",
             wt_df["allocation_method"] == "areal_subsplit",
+            wt_df["allocation_method"] == "centroid_fallback",
+        ],
+        [
+            "block_vap_2020_nlcd_dasymetric",
             "block_vap_2020_areal_subsplit",
-            "block_vap_2020_exact_contain",
-        ),
+            "block_vap_2020_centroid_fallback",
+        ],
+        default="block_vap_2020_exact_contain",
     )
     wt_df = wt_df.drop(columns=["_eff_vap"])
 
@@ -941,6 +991,7 @@ def overlay_precincts_to_blocks_2020(
 def aggregate_precinct_demographics_from_weights(weights_df: pd.DataFrame) -> pd.DataFrame:
     """Aggregate block-level VAP weights to precinct-level OMB 1997 demographic shares."""
     w = weights_df["block_to_precinct_weight"].to_numpy(dtype=np.float64)
+    methods = weights_df["allocation_method"].astype(str)
     tmp = pd.DataFrame(
         {
             "precinct_id_canonical": weights_df["precinct_id_canonical"].astype(str),
@@ -949,7 +1000,9 @@ def aggregate_precinct_demographics_from_weights(weights_df: pd.DataFrame) -> pd
             "bvap": weights_df["block_bvap_2020"].to_numpy(dtype=np.float64) * w,
             "wvap": weights_df["block_wvap_2020"].to_numpy(dtype=np.float64) * w,
             "avap": weights_df["block_avap_2020"].to_numpy(dtype=np.float64) * w,
-            "has_nlcd": (weights_df["allocation_method"] == "nlcd_dasymetric").to_numpy(dtype=bool),
+            "has_nlcd": (methods == "nlcd_dasymetric").to_numpy(dtype=bool),
+            "has_areal": (methods == "areal_subsplit").to_numpy(dtype=bool),
+            "has_centroid": (methods == "centroid_fallback").to_numpy(dtype=bool),
             "n_blocks_2020": 1,
         }
     )
@@ -961,15 +1014,21 @@ def aggregate_precinct_demographics_from_weights(weights_df: pd.DataFrame) -> pd
         avap_est=("avap", "sum"),
         n_blocks_2020=("n_blocks_2020", "sum"),
         any_nlcd=("has_nlcd", "any"),
+        any_areal=("has_areal", "any"),
+        any_centroid=("has_centroid", "any"),
     )
     denom = agg["vap_2020_est"].replace(0.0, np.nan)
     agg["hvap_share_2020"] = (agg["hvap_est"] / denom).fillna(0.0)
     agg["bvap_share_2020"] = (agg["bvap_est"] / denom).fillna(0.0)
     agg["wvap_share_2020"] = (agg["wvap_est"] / denom).fillna(0.0)
     agg["avap_share_2020"] = (agg["avap_est"] / denom).fillna(0.0)
-    agg["weight_basis"] = np.where(
-        agg["any_nlcd"],
-        "block_vap_2020_nlcd_dasymetric",
-        "block_vap_2020_exact_contain",
+    agg["weight_basis"] = np.select(
+        [agg["any_nlcd"], agg["any_areal"], agg["any_centroid"]],
+        [
+            "block_vap_2020_nlcd_dasymetric",
+            "block_vap_2020_areal_subsplit",
+            "block_vap_2020_centroid_fallback",
+        ],
+        default="block_vap_2020_exact_contain",
     )
     return agg

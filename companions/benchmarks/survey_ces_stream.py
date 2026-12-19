@@ -522,6 +522,11 @@ def _stream_dataverse_file(
     try:
         with client.stream("GET", url, timeout=timeout) as resp:
             resp.raise_for_status()
+            if resp.status_code != 200:
+                raise ValueError(
+                    f"Expected HTTP 200 for full Dataverse download {resp.url}, "
+                    f"got HTTP {resp.status_code}."
+                )
             ctype = resp.headers.get("content-type", "")
             assert_not_dataverse_throttle(content_type=ctype, url=str(resp.url))
 

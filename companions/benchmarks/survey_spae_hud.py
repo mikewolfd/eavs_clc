@@ -292,7 +292,9 @@ def read_spae_tab_from_zip(
 
         raw_headers = [
             col.strip().strip('"').strip("'")
-            for col in raw_header_line.decode("utf-8", errors="replace").rstrip("\r\n").split("\t")
+            for col in raw_header_line.decode("utf-8-sig", errors="replace")
+            .rstrip("\r\n")
+            .split("\t")
         ]
         # Match analytical columns case-insensitively while preserving actual TSV header strings.
         allowed_low = {c.lower() for c in _ANALYTICAL_SOURCE_COLS}
@@ -309,6 +311,7 @@ def read_spae_tab_from_zip(
             df = pd.read_csv(
                 data_fh,
                 sep="\t",
+                encoding="utf-8-sig",
                 quoting=csv.QUOTE_NONE,
                 usecols=selected_indices,
                 low_memory=False,

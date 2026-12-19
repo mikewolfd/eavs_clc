@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 from pathlib import Path
 import zipfile
 
@@ -21,10 +22,16 @@ from companions.common import (
     verify_parquet_receipt,
 )
 
-REAL_SPAE_ZIP = Path(
-    "/Users/mikewolfd/.gemini/antigravity/brain/"
-    "37ea9f70-3944-42c3-b6a6-3feefdd6c252/scratch/browser_harvest/mit_spae/dataverse_files.zip"
-)
+
+def _resolve_real_spae_zip() -> Path | None:
+    harvest_dir = os.environ.get("EAVS_HARVEST_DIR", "").strip()
+    if not harvest_dir:
+        return None
+    candidate = Path(harvest_dir) / "mit_spae" / "dataverse_files.zip"
+    return candidate if candidate.is_file() else None
+
+
+REAL_SPAE_ZIP: Path | None = _resolve_real_spae_zip()
 
 
 def _build_mock_spae_zip(zip_path: Path, *, include_case_collision: bool = True) -> Path:
@@ -295,12 +302,19 @@ def test_spae_in_memory_zip_case_collision_and_unescaped_quote(tmp_path: Path) -
     assert "birthyr" not in raw_df.columns
 
     # Fallback resolution when preferred name lives under a subdirectory with variant name
+    # + UTF-8 BOM on column 0 does not break column matching.
     alt_zip = tmp_path / "alt.zip"
     with zipfile.ZipFile(alt_zip, "w") as zf:
         zf.writestr("UPPER/MITU0051_2024.tab", "CASEID\n1\n")
-        zf.writestr("lower/spae_mitu0051_2024.tab", "weight_stacked\tinputstate\n1.0\t51\n")
+        zf.writestr(
+            "lower/spae_mitu0051_2024.tab",
+            "\ufeffweight_stacked\tinputstate\n1.0\t51\n".encode("utf-8"),
+        )
     with zipfile.ZipFile(alt_zip, "r") as zf:
         assert survey_spae_hud.resolve_spae_zip_member(zf) == "lower/spae_mitu0051_2024.tab"
+    bom_df = survey_spae_hud.read_spae_tab_from_zip(alt_zip)
+    assert list(bom_df.columns) == ["weight_stacked", "inputstate"]
+    assert len(bom_df) == 1
 
 
 def test_spae_weighted_state_aggregation_and_hud_county_bridge(tmp_path: Path) -> None:
@@ -466,10 +480,13 @@ def test_hud_usps_api_fetcher_and_spae_offline_receipt_reuse(
         survey_spae_hud.run_spae_hud(data_dir=data_dir, offline=True, min_free_gib=0.001)
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not REAL_SPAE_ZIP.is_file(), reason="Real MIT SPAE 2024 ZIP not present locally"
+    REAL_SPAE_ZIP is None,
+    reason="Real MIT SPAE 2024 ZIP not configured via EAVS_HARVEST_DIR",
 )
 def test_spae_real_2024_zip_in_memory_invariants() -> None:
+    assert REAL_SPAE_ZIP is not None
     raw_df = survey_spae_hud.read_spae_tab_from_zip(REAL_SPAE_ZIP)
     assert len(raw_df) == 10_200
     assert raw_df["inputstate"].isna().sum() == 0
@@ -632,6 +649,24 @@ def test_ces_dataverse_throttle_rejection_pacing_shred_and_offline_reuse(tmp_pat
         tmp_path / "throttled", tier="C", subdir=survey_ces_stream.CONNECTOR_SUBDIR
     ).raw_dir
     assert not any(raw_dir_t.glob("*")) if raw_dir_t.exists() else True
+
+    # 1b. Reject HTTP 206 Partial Content on full Dataverse downloads
+    def _partial_206_handler(request: httpx.Request) -> httpx.Response:
+        if "datafile" in str(request.url):
+            return httpx.Response(
+                206,
+                headers={"Content-Type": "application/octet-stream"},
+                content=b"ARROW1partial",
+            )
+        return _throttle_handler(request)
+
+    with pytest.raises(ValueError, match="Expected HTTP 200.*HTTP 206"):
+        survey_ces_stream.download_ces_stream(
+            data_dir=tmp_path / "partial206",
+            sleep_seconds=0.0,
+            transport=httpx.MockTransport(_partial_206_handler),
+            min_free_gib=0.001,
+        )
 
     # 2. Disk headroom check fails closed BEFORE attempting download
     with pytest.raises(RuntimeError, match="Disk headroom floor breached"):

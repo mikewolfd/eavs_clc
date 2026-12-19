@@ -13,6 +13,9 @@ Tables covered by :data:`DATASET_SPECS`:
   OMB race taxonomy vintage tagging (``omb_1997`` plus ``omb_2024_spd15`` forward hooks).
 - ``precinct_block_weights_2020``: canonical precinct-to-2020-Census-block allocation weights
   with explicit straddling-block dasymetric metadata and OMB 1997 P.L. 94-171 block VAP counts.
+- ``precinct_monotone_ei_diagnostics``: county- and state-level sharp Duncan-Davis / Manski
+  Frechet-Hoeffding bounds, Monotone EI (Elzayn et al. 2026) tightened bounds, mode-reallocation
+  sensitivity, and Census 2020 TopDown DAS uncertainty propagation (Ashmead et al. 2025).
 """
 
 from __future__ import annotations
@@ -87,6 +90,45 @@ VALID_ALLOCATION_METHODS: frozenset[str] = frozenset(
     }
 )
 
+CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
+    {
+        "09110",
+        "09120",
+        "09130",
+        "09140",
+        "09150",
+        "09160",
+        "09170",
+        "09180",
+        "09190",
+    }
+)
+
+VALID_EI_GEO_LEVELS: frozenset[str] = frozenset({"county", "state"})
+VALID_EI_RACE_GROUPS: frozenset[str] = frozenset({"white_nh", "black_nh", "hisp", "asian_nh"})
+VALID_EI_CONTEST_BASES: frozenset[str] = frozenset(
+    {
+        "presidential_turnout_vap",
+        "presidential_dem_share_vap",
+        "presidential_dem_two_party",
+    }
+)
+VALID_MONOTONE_DIRECTIONS: frozenset[str] = frozenset(
+    {
+        "non_decreasing",
+        "non_increasing",
+        "refuted_dd_fallback",
+        "insufficient_strata",
+    }
+)
+VALID_MANIFEST_STATE_STATUSES: frozenset[str] = frozenset(
+    {
+        "passed_verified",
+        "gated_needs_2024_official_gis",
+        "queued_resumable_runner",
+    }
+)
+
 PRECINCT_CANONICAL_CROSSWALK_SCHEMA: pa.Schema = pa.schema(
     [
         ("election_year", pa.int64()),
@@ -148,11 +190,49 @@ PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
+PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("geo_level", pa.string()),
+        ("geo_id", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("contest_basis", pa.string()),
+        ("race_group", pa.string()),
+        ("race_taxonomy_vintage", pa.string()),
+        ("n_precincts_evaluated", pa.int64()),
+        ("total_vap_2020", pa.float64()),
+        ("group_vap_2020", pa.float64()),
+        ("group_vap_share", pa.float64()),
+        ("votes_geographic_only_total", pa.float64()),
+        ("votes_mode_reallocated_total", pa.float64()),
+        ("dd_lower", pa.float64()),
+        ("dd_upper", pa.float64()),
+        ("dd_lower_reallocated", pa.float64()),
+        ("dd_upper_reallocated", pa.float64()),
+        ("mode_reallocation_dd_shift_pp", pa.float64()),
+        ("mei_lower", pa.float64()),
+        ("mei_upper", pa.float64()),
+        ("mei_point_est", pa.float64()),
+        ("width_reduction_pp", pa.float64()),
+        ("monotone_direction", pa.string()),
+        ("monotone_assumption_caveat", pa.string()),
+        ("das_bound_se_pp", pa.float64()),
+        ("das_small_area_vap_share", pa.float64()),
+        ("unmatched_geo_vote_share", pa.float64()),
+        ("non_geo_quarantined_vote_share", pa.float64()),
+    ]
+)
+
 PRECINCT_CANONICAL_CROSSWALK_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_CANONICAL_CROSSWALK_SCHEMA.names
 )
 PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA.names
+)
+PRECINCT_MONOTONE_EI_DIAGNOSTICS_COLUMNS: tuple[str, ...] = tuple(
+    PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA.names
 )
 
 DATASET_SPECS: dict[str, DatasetSpec] = {
@@ -282,11 +362,83 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         physical_name="precinct_block_weights_2020.parquet",
         tags=("crosswalk", "precinct", "census-block-2020", "nlcd-dasymetric", "omb-1997"),
     ),
+    "precinct_monotone_ei_diagnostics": DatasetSpec(
+        dataset_id="crosswalks_precinct_monotone_ei_diagnostics",
+        table_name="precinct_monotone_ei_diagnostics",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        visibility="public",
+        primary_key=(
+            "Year",
+            "State_Abbr",
+            "geo_level",
+            "geo_id",
+            "contest_basis",
+            "race_group",
+        ),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                nulls="skip",
+                description=(
+                    "Foreign key to single-PK dim_county_2022 (NULL on state-level rollup rows; "
+                    "CT uses 2022 Planning Regions 09110-09190 with county_fips_2020=NULL)."
+                ),
+            ),
+        ),
+        concept_tags={
+            "Year": "election-year",
+            "State_Abbr": "state-abbr",
+            "county_fips_2022": "county-fips-2022",
+            "county_fips_2020": "county-fips-2020",
+            "race_taxonomy_vintage": "race-taxonomy-vintage",
+        },
+        caveats=(
+            "dd_lower and dd_upper are exact sharp Duncan-Davis / Manski Frechet-Hoeffding bounds "
+            "computed strictly over deduplicated canonical geographic precincts using "
+            "votes_geographic_only; non-geographic countywide mode reallocation sensitivity is "
+            "isolated in dd_lower_reallocated, dd_upper_reallocated, and "
+            "mode_reallocation_dd_shift_pp.",
+            "mei_lower and mei_upper tighten Duncan-Davis bounds under Monotone Ecological "
+            "Inference (Elzayn et al. 2026) over ordered VAP-weighted strata; when the data "
+            "empirically refute monotonicity, bounds fall back cleanly to [dd_lower, dd_upper] "
+            "with monotone_direction='refuted_dd_fallback' and width_reduction_pp=0.0.",
+            "mei_point_est is populated only when monotone bounds are feasible and tightly "
+            "identified (bound width <= 20 pp); otherwise it is null to avoid false precision.",
+            "das_bound_se_pp propagates Census 2020 TopDown DAS approximate Monte Carlo variance "
+            "curves (Ashmead et al. 2025) into Duncan-Davis bound uncertainty, paired with "
+            "das_small_area_vap_share (Kenny et al. 2021; 2024) and "
+            "race_taxonomy_vintage='omb_1997'.",
+            "For Connecticut (CT), rows use 2022 Planning Regions (09110-09190) with "
+            "county_fips_2020 set strictly to NULL rather than stamping 1-to-1 legacy counties.",
+        ),
+        description=(
+            "County- and state-level ecological inference diagnostics reporting sharp "
+            "Duncan-Davis / Manski bounds, Monotone EI (Elzayn et al. 2026) tightened bounds, "
+            "non-geographic mode-reallocation sensitivity, and Census 2020 DAS uncertainty."
+        ),
+        physical_name="precinct_monotone_ei_diagnostics.parquet",
+        tags=(
+            "crosswalk",
+            "precinct",
+            "ecological-inference",
+            "monotone-ei",
+            "duncan-davis",
+            "das-uncertainty",
+            "omb-1997",
+        ),
+    ),
 }
 
 _SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
     "precinct_canonical_crosswalk": PRECINCT_CANONICAL_CROSSWALK_SCHEMA,
     "precinct_block_weights_2020": PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+    "precinct_monotone_ei_diagnostics": PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA,
 }
 
 
@@ -386,6 +538,31 @@ def _validate_crosswalk_invariants(df: pd.DataFrame, *, context: str) -> None:
                 f"weight_basis={WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY!r}."
             )
 
+    _validate_ct_planning_region_rule(df, context=context)
+
+
+def _validate_ct_planning_region_rule(df: pd.DataFrame, *, context: str) -> None:
+    """Enforce CT Planning Region rule: 09110-09190 with county_fips_2020 strictly NULL."""
+    if df.empty or "State_Abbr" not in df.columns:
+        return
+    ct_mask = df["State_Abbr"].astype(str).str.upper() == "CT"
+    if not ct_mask.any():
+        return
+    ct_df = df.loc[ct_mask]
+    if "county_fips_2022" in ct_df.columns:
+        ct_f22 = ct_df["county_fips_2022"].dropna().astype(str)
+        bad_f22 = sorted(set(ct_f22.unique().tolist()) - CT_PLANNING_REGION_FIPS)
+        if bad_f22:
+            raise ValueError(
+                f"{context}: CT row(s) carry non-Planning-Region county_fips_2022 {bad_f22}; "
+                "expected 09110-09190."
+            )
+    if "county_fips_2020" in ct_df.columns and ct_df["county_fips_2020"].notna().any():
+        raise ValueError(
+            f"{context}: CT Planning Region row(s) must set county_fips_2020=NULL "
+            "(never stamp bogus 1-to-1 legacy CT 09001-09015 onto 09110-09190)."
+        )
+
 
 def _validate_weights_invariants(df: pd.DataFrame, *, context: str) -> None:
     _validate_race_taxonomy_vintage(df, context=context)
@@ -432,6 +609,83 @@ def _validate_weights_invariants(df: pd.DataFrame, *, context: str) -> None:
                 f"{context}: {int(unflagged.sum())} block-weight row(s) with precinct VAP < "
                 f"{DAS_SMALL_AREA_VAP_THRESHOLD} missing das_small_area_risk_flag=True."
             )
+
+    _validate_ct_planning_region_rule(df, context=context)
+
+
+def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
+    _validate_race_taxonomy_vintage(df, context=context)
+    if df.empty:
+        return
+    for req_col in (
+        "Year",
+        "State_Abbr",
+        "geo_level",
+        "geo_id",
+        "contest_basis",
+        "race_group",
+        "n_precincts_evaluated",
+        "total_vap_2020",
+        "group_vap_2020",
+        "group_vap_share",
+        "dd_lower",
+        "dd_upper",
+        "mei_lower",
+        "mei_upper",
+        "width_reduction_pp",
+        "monotone_direction",
+        "monotone_assumption_caveat",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+
+    bad_geo = sorted(set(df["geo_level"].astype(str).unique().tolist()) - VALID_EI_GEO_LEVELS)
+    if bad_geo:
+        raise ValueError(f"{context}: invalid geo_level value(s) {bad_geo}.")
+    bad_race = sorted(set(df["race_group"].astype(str).unique().tolist()) - VALID_EI_RACE_GROUPS)
+    if bad_race:
+        raise ValueError(f"{context}: invalid race_group value(s) {bad_race}.")
+    bad_cb = sorted(set(df["contest_basis"].astype(str).unique().tolist()) - VALID_EI_CONTEST_BASES)
+    if bad_cb:
+        raise ValueError(f"{context}: invalid contest_basis value(s) {bad_cb}.")
+    bad_dir = sorted(
+        set(df["monotone_direction"].astype(str).unique().tolist()) - VALID_MONOTONE_DIRECTIONS
+    )
+    if bad_dir:
+        raise ValueError(f"{context}: invalid monotone_direction value(s) {bad_dir}.")
+
+    county_rows = df["geo_level"] == "county"
+    state_rows = df["geo_level"] == "state"
+    if county_rows.any() and df.loc[county_rows, "county_fips_2022"].isna().any():
+        raise ValueError(f"{context}: geo_level='county' row(s) missing county_fips_2022.")
+    if state_rows.any() and df.loc[state_rows, "county_fips_2022"].notna().any():
+        raise ValueError(f"{context}: geo_level='state' row(s) must set county_fips_2022=NULL.")
+
+    dd_lo = pd.to_numeric(df["dd_lower"], errors="coerce")
+    dd_hi = pd.to_numeric(df["dd_upper"], errors="coerce")
+    mei_lo = pd.to_numeric(df["mei_lower"], errors="coerce")
+    mei_hi = pd.to_numeric(df["mei_upper"], errors="coerce")
+    wr = pd.to_numeric(df["width_reduction_pp"], errors="coerce")
+    eps = 1e-6
+
+    if ((dd_lo < -eps) | (dd_hi > 1.0 + eps) | (dd_lo > dd_hi + eps)).any():
+        raise ValueError(f"{context}: invalid Duncan-Davis bounds [dd_lower, dd_upper].")
+    if ((mei_lo < dd_lo - eps) | (mei_hi > dd_hi + eps) | (mei_lo > mei_hi + eps)).any():
+        raise ValueError(
+            f"{context}: Monotone EI bounds [mei_lower, mei_upper] must nest inside "
+            "[dd_lower, dd_upper]."
+        )
+    if (wr < -1e-4).any():
+        raise ValueError(f"{context}: negative width_reduction_pp detected.")
+
+    pt = pd.to_numeric(df["mei_point_est"], errors="coerce")
+    pt_mask = pt.notna()
+    if pt_mask.any():
+        bad_pt = pt_mask & ((pt < mei_lo - eps) | (pt > mei_hi + eps))
+        if bad_pt.any():
+            raise ValueError(f"{context}: mei_point_est falls outside [mei_lower, mei_upper].")
+
+    _validate_ct_planning_region_rule(df, context=context)
 
 
 def _normalize_crosswalk_frame(df: pd.DataFrame) -> pd.DataFrame:
@@ -480,6 +734,30 @@ def _normalize_weights_frame(df: pd.DataFrame) -> pd.DataFrame:
             out[str_col] = clean_opt_str(out[str_col])
     typed = apply_arrow_schema(out, PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA)
     _validate_weights_invariants(typed, context="precinct_block_weights_2020")
+    return typed
+
+
+def _normalize_monotone_ei_frame(df: pd.DataFrame) -> pd.DataFrame:
+    projected = project_allowlist_columns(df, PRECINCT_MONOTONE_EI_DIAGNOSTICS_COLUMNS, strict=True)
+    out = projected.copy()
+    if not out.empty:
+        out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
+        if out["county_fips_2022"].notna().any():
+            out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
+        if out["county_fips_2020"].notna().any():
+            out["county_fips_2020"] = normalize_county_fips(out["county_fips_2020"])
+        for str_col in (
+            "geo_level",
+            "geo_id",
+            "contest_basis",
+            "race_group",
+            "race_taxonomy_vintage",
+            "monotone_direction",
+            "monotone_assumption_caveat",
+        ):
+            out[str_col] = clean_opt_str(out[str_col])
+    typed = apply_arrow_schema(out, PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA)
+    _validate_monotone_ei_invariants(typed, context="precinct_monotone_ei_diagnostics")
     return typed
 
 
@@ -534,6 +812,35 @@ def write_precinct_block_weights_2020(
         extra_meta=extra_meta,
     )
     contract = build_odcs_contract(PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA, spec)
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
+def write_precinct_monotone_ei_diagnostics(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, PII-check, and write `precinct_monotone_ei_diagnostics` Parquet+receipt+ODCS."""
+    clean_df = _normalize_monotone_ei_frame(df)
+    spec = DATASET_SPECS["precinct_monotone_ei_diagnostics"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA, spec)
     assert_odcs_arrow_parity(pq_path, contract)
     odcs_out: Path | None = None
     if write_odcs:
@@ -602,8 +909,10 @@ def _load_spine_table(
     combined = apply_arrow_schema(combined, expected_schema)
     if spec_key == "precinct_canonical_crosswalk":
         _validate_crosswalk_invariants(combined, context=str(path_or_dir))
-    else:
+    elif spec_key == "precinct_block_weights_2020":
         _validate_weights_invariants(combined, context=str(path_or_dir))
+    else:
+        _validate_monotone_ei_invariants(combined, context=str(path_or_dir))
     return combined
 
 
@@ -639,6 +948,152 @@ def load_precinct_block_weights_2020(
         verify_receipt=verify_receipt,
         verify_odcs=verify_odcs,
     )
+
+
+def load_precinct_monotone_ei_diagnostics(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify `precinct_monotone_ei_diagnostics` Parquet fail-closed."""
+    return _load_spine_table(
+        Path(path_or_dir),
+        spec_key="precinct_monotone_ei_diagnostics",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+
+
+def load_national_spine_manifest(manifest_path: Path) -> dict[str, Any]:
+    """Load and structurally validate a Wave 2 national 51-jurisdiction precinct spine manifest."""
+    target = Path(manifest_path)
+    if not target.is_file():
+        raise FileNotFoundError(f"Missing national spine manifest: {target}")
+    payload = json.loads(target.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        raise ValueError(f"Expected JSON object in {target}, got {type(payload).__name__}.")
+    required_top = (
+        "schema_version",
+        "generated_at_utc",
+        "election_year",
+        "race_taxonomy_vintage",
+        "gate_thresholds",
+        "jurisdiction_count",
+        "states",
+    )
+    missing = [k for k in required_top if k not in payload]
+    if missing:
+        raise ValueError(f"National spine manifest {target} missing required key(s): {missing}.")
+    if payload["race_taxonomy_vintage"] not in VALID_RACE_TAXONOMY_VINTAGES:
+        raise ValueError(
+            f"Invalid race_taxonomy_vintage in {target}: {payload['race_taxonomy_vintage']!r}."
+        )
+    states = payload["states"]
+    if not isinstance(states, Mapping) or len(states) != 51:
+        raise ValueError(
+            f"National spine manifest {target} must cover all 51 jurisdictions "
+            f"(50 states + DC), found {len(states) if isinstance(states, Mapping) else 0}."
+        )
+    for st_key, st_obj in states.items():
+        if not isinstance(st_obj, Mapping):
+            raise ValueError(f"Invalid state entry for {st_key!r} in {target}.")
+        status = st_obj.get("status")
+        if status not in VALID_MANIFEST_STATE_STATUSES:
+            raise ValueError(
+                f"Invalid status for {st_key!r} in {target}: {status!r} "
+                f"(expected one of {sorted(VALID_MANIFEST_STATE_STATUSES)})."
+            )
+    return payload
+
+
+def validate_state_spine_invariants(
+    crosswalk_df: pd.DataFrame,
+    weights_df: pd.DataFrame,
+    *,
+    valid_county_fips_2022: set[str] | frozenset[str] | None = None,
+    weight_tol: float = 1e-6,
+) -> dict[str, Any]:
+    """Verify quantitative W2-D3 weight-sum, DAS-parity, CT, and FK invariants (pure 8-dep)."""
+    _validate_crosswalk_invariants(crosswalk_df, context="validate_state_spine_invariants:xw")
+    _validate_weights_invariants(weights_df, context="validate_state_spine_invariants:wt")
+
+    errors: list[str] = []
+
+    if weights_df.empty:
+        max_blk_err = 0.0
+        max_prec_err = 0.0
+    else:
+        blk_sums = weights_df.groupby("block_geoid_2020")["block_to_precinct_weight"].sum()
+        max_blk_err = float((blk_sums.astype(float) - 1.0).abs().max()) if len(blk_sums) else 0.0
+        if max_blk_err > weight_tol:
+            errors.append(
+                f"block_to_precinct_weight sum deviation {max_blk_err:.2e} > {weight_tol:.1e}"
+            )
+
+        pos_wt = weights_df[weights_df["precinct_vap_2020_total"].astype(float) > 0.0]
+        if pos_wt.empty:
+            max_prec_err = 0.0
+        else:
+            prec_sums = pos_wt.groupby("precinct_id_canonical")[
+                "precinct_to_block_vap_weight"
+            ].sum()
+            max_prec_err = (
+                float((prec_sums.astype(float) - 1.0).abs().max()) if len(prec_sums) else 0.0
+            )
+        if max_prec_err > weight_tol:
+            errors.append(
+                f"precinct_to_block_vap_weight sum deviation {max_prec_err:.2e} > {weight_tol:.1e}"
+            )
+
+    # Cross-table das_small_area_risk_flag parity
+    xw_flags = (
+        crosswalk_df.loc[
+            crosswalk_df["is_geographic_precinct"].astype(bool)
+            & crosswalk_df["vap_2020_est"].notna()
+        ]
+        .drop_duplicates("precinct_id_canonical")
+        .set_index("precinct_id_canonical")["das_small_area_risk_flag"]
+    )
+    wt_flags = (
+        weights_df.drop_duplicates("precinct_id_canonical").set_index("precinct_id_canonical")[
+            "das_small_area_risk_flag"
+        ]
+        if not weights_df.empty
+        else pd.Series(dtype=bool)
+    )
+    common = xw_flags.index.intersection(wt_flags.index)
+    das_disagreements = (
+        int((xw_flags.loc[common].astype(bool) != wt_flags.loc[common].astype(bool)).sum())
+        if len(common)
+        else 0
+    )
+    if das_disagreements > 0:
+        errors.append(
+            f"das_small_area_risk_flag cross-table disagreements: {das_disagreements} precinct(s)"
+        )
+
+    # FK validity against dim_county_2022 when supplied
+    invalid_fips: list[str] = []
+    if valid_county_fips_2022 is not None:
+        obs_fips = set(crosswalk_df["county_fips_2022"].dropna().astype(str).unique().tolist())
+        if not weights_df.empty:
+            obs_fips |= set(weights_df["county_fips_2022"].dropna().astype(str).unique().tolist())
+        invalid_fips = sorted(obs_fips - set(valid_county_fips_2022))
+        if invalid_fips:
+            errors.append(f"invalid county_fips_2022 not in dim_county_2022: {invalid_fips[:10]}")
+
+    return {
+        "ok": len(errors) == 0,
+        "max_block_weight_sum_err": max_blk_err,
+        "max_precinct_weight_sum_err": max_prec_err,
+        "das_flag_disagreements": das_disagreements,
+        "invalid_county_fips_count": len(invalid_fips),
+        "invalid_county_fips": invalid_fips,
+        "errors": errors,
+    }
 
 
 def load_canary_oracle_receipt(oracle_path: Path) -> dict[str, Any]:
@@ -774,12 +1229,39 @@ def run_precinct_block_spine(
             f"{summary['tables'][table_key]['states']}"
         )
 
+    ei_src = in_root / "precinct_monotone_ei_diagnostics.parquet"
+    if ei_src.is_file():
+        ei_df = load_precinct_monotone_ei_diagnostics(ei_src, verify_receipt=True, verify_odcs=True)
+        if in_root.resolve() != cpaths.external_dir.resolve():
+            shutil.copy2(ei_src, cpaths.external_dir / ei_src.name)
+            rec = receipt_path_for(ei_src)
+            if rec.is_file():
+                shutil.copy2(rec, cpaths.external_dir / rec.name)
+            odcs_f = odcs_path_for(ei_src)
+            if odcs_f.is_file():
+                shutil.copy2(odcs_f, cpaths.external_dir / odcs_f.name)
+        summary["tables"]["precinct_monotone_ei_diagnostics"] = {
+            "rows": int(len(ei_df)),
+            "states": sorted(ei_df["State_Abbr"].dropna().astype(str).unique().tolist()),
+        }
+        logger.info(
+            f"Verified Tier C precinct_monotone_ei_diagnostics: {len(ei_df):,} rows across "
+            f"{summary['tables']['precinct_monotone_ei_diagnostics']['states']}"
+        )
+
     oracle_src = in_root / "w1_d3_canary_oracle.json"
     if oracle_src.is_file():
         oracle = load_canary_oracle_receipt(oracle_src)
         summary["canary_oracle_verdict"] = oracle["overall_verdict"]
         if in_root.resolve() != cpaths.external_dir.resolve():
             shutil.copy2(oracle_src, cpaths.external_dir / oracle_src.name)
+
+    manifest_src = in_root / "w2_d3_national_spine_manifest.json"
+    if manifest_src.is_file():
+        manifest = load_national_spine_manifest(manifest_src)
+        summary["national_spine_manifest_jurisdictions"] = int(manifest["jurisdiction_count"])
+        if in_root.resolve() != cpaths.external_dir.resolve():
+            shutil.copy2(manifest_src, cpaths.external_dir / manifest_src.name)
 
     return summary
 

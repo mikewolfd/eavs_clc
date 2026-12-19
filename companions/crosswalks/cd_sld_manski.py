@@ -72,12 +72,14 @@ REL2020_URLS: dict[str, str] = {
 
 DEFAULT_EXACT_SHARE_THRESHOLD: float = 0.50
 
+WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020: str = "precinct_block_vap_nlcd_2020"
 WEIGHT_BASIS_BLOCK_VAP_2020: str = "block_vap_2020"
 WEIGHT_BASIS_POP_2020_GEOCORR: str = "pop_2020_geocorr"
 WEIGHT_BASIS_AREALAND_2020_FALLBACK: str = "arealand_2020_fallback"
 WEIGHT_BASIS_STATEWIDE_AT_LARGE: str = "statewide_at_large"
 
 _SHARE_COL_PRIORITY: tuple[tuple[str, str, str], ...] = (
+    ("precinct_block_vap_share_in_cd", "vap20", WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020),
     ("county_vap_share_in_cd", "vap20", WEIGHT_BASIS_BLOCK_VAP_2020),
     ("afact_county_to_cd", "pop20", WEIGHT_BASIS_POP_2020_GEOCORR),
     ("county_land_share_in_cd", "arealand_part", WEIGHT_BASIS_AREALAND_2020_FALLBACK),
@@ -829,6 +831,109 @@ def build_cd119_county_2022(
     return apply_arrow_schema(combined, CD_COUNTY_2022_SCHEMA)
 
 
+def build_county_cd_vap_from_precinct_weights(
+    weights_df: pd.DataFrame,
+    *,
+    cd_col: str = "cd_geoid_119",
+) -> pd.DataFrame:
+    """Aggregate precinct-to-block 2020 VAP weights to county-to-CD VAP allocation shares.
+
+    Pure-8-dep helper accepting either pre-allocated ``block_vap20_allocated`` or
+    ``block_vap_2020 * block_to_precinct_weight``. Excludes ``ZZ`` water-only slivers and
+    non-positive VAP rows, returning county-to-CD VAP shares stamped with
+    :data:`WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020`.
+    """
+    base_cols = [
+        "State_Abbr",
+        "county_fips_2022",
+        cd_col,
+        "vap20",
+        "county_vap_share_in_cd",
+        "cd_vap_share_from_county",
+        "county_cd_count",
+        "is_split_county",
+        "weight_basis",
+    ]
+    if weights_df.empty:
+        return pd.DataFrame(columns=base_cols)
+    if cd_col not in weights_df.columns:
+        raise ValueError(f"weights_df missing required CD column {cd_col!r}.")
+
+    county_col = (
+        "county_fips_2022"
+        if "county_fips_2022" in weights_df.columns
+        else ("county_fips_2020" if "county_fips_2020" in weights_df.columns else None)
+    )
+    if county_col is None:
+        raise ValueError("weights_df missing county_fips_2022 / county_fips_2020 column.")
+
+    if "block_vap20_allocated" in weights_df.columns:
+        alloc_vap = pd.to_numeric(weights_df["block_vap20_allocated"], errors="coerce").astype(
+            "float64"
+        )
+    elif {"block_vap_2020", "block_to_precinct_weight"}.issubset(weights_df.columns):
+        alloc_vap = pd.to_numeric(weights_df["block_vap_2020"], errors="coerce").astype(
+            "float64"
+        ) * pd.to_numeric(weights_df["block_to_precinct_weight"], errors="coerce").astype("float64")
+    else:
+        raise ValueError(
+            "weights_df must provide 'block_vap20_allocated' or both "
+            "'block_vap_2020' and 'block_to_precinct_weight'."
+        )
+
+    co_norm = normalize_county_fips(weights_df[county_col])
+    cd_raw = weights_df[cd_col].astype("string").str.strip()
+    cd_norm = cd_raw.where(cd_raw != "", pd.NA).str.zfill(4)
+    not_zz = ~cd_norm.str.upper().str.endswith("ZZ", na=False)
+    valid = co_norm.notna() & cd_norm.notna() & not_zz & np.isfinite(alloc_vap) & (alloc_vap > 0.0)
+    if not valid.any():
+        return pd.DataFrame(columns=base_cols)
+
+    has_year = "election_year" in weights_df.columns
+    work_dict: dict[str, Any] = {
+        county_col: co_norm.loc[valid],
+        cd_col: cd_norm.loc[valid],
+        "vap20": alloc_vap.loc[valid],
+    }
+    if "State_Abbr" in weights_df.columns:
+        st_s = normalize_state_abbr(weights_df.loc[valid, "State_Abbr"])
+        work_dict["State_Abbr"] = st_s.fillna(
+            co_norm.loc[valid].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+        )
+    else:
+        work_dict["State_Abbr"] = normalize_state_abbr(
+            co_norm.loc[valid].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+        )
+    if has_year:
+        work_dict["election_year"] = pd.to_numeric(
+            weights_df.loc[valid, "election_year"], errors="coerce"
+        ).astype("Int64")
+
+    work = pd.DataFrame(work_dict)
+    group_cols = (
+        ["election_year", "State_Abbr", county_col, cd_col]
+        if has_year and work["election_year"].notna().any()
+        else ["State_Abbr", county_col, cd_col]
+    )
+    if has_year and "election_year" in group_cols:
+        work = work.dropna(subset=["election_year"])
+    if work.empty:
+        return pd.DataFrame(columns=base_cols)
+
+    agg = work.groupby(group_cols, as_index=False, sort=True).agg(vap20=("vap20", "sum"))
+    co_grp_keys = ["election_year", county_col] if "election_year" in group_cols else [county_col]
+    cd_grp_keys = ["election_year", cd_col] if "election_year" in group_cols else [cd_col]
+
+    co_tot = agg.groupby(co_grp_keys)["vap20"].transform("sum")
+    cd_tot = agg.groupby(cd_grp_keys)["vap20"].transform("sum")
+    agg["county_vap_share_in_cd"] = np.clip(agg["vap20"] / co_tot, 0.0, 1.0)
+    agg["cd_vap_share_from_county"] = np.clip(agg["vap20"] / cd_tot, 0.0, 1.0)
+    agg["county_cd_count"] = agg.groupby(co_grp_keys)[cd_col].transform("nunique").astype("int64")
+    agg["is_split_county"] = agg["county_cd_count"] > 1
+    agg["weight_basis"] = WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
+    return agg.reset_index(drop=True)
+
+
 def resolve_cd_crosswalk_weights(
     crosswalk_df: pd.DataFrame,
     *,
@@ -900,7 +1005,13 @@ def resolve_cd_crosswalk_weights(
             "(tried county_vap_share_in_cd, afact_county_to_cd, county_land_share_in_cd)."
         )
 
-    resolved_basis = weight_basis or _SHARE_COL_TO_BASIS.get(resolved_share_col, "custom")
+    resolved_basis = weight_basis
+    if resolved_basis is None and "weight_basis" in cw.columns:
+        wb_vals = cw["weight_basis"].dropna().astype(str).str.strip().unique().tolist()
+        if len(wb_vals) == 1 and wb_vals[0] == WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020:
+            resolved_basis = WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
+    if resolved_basis is None:
+        resolved_basis = _SHARE_COL_TO_BASIS.get(resolved_share_col, "custom")
 
     # Exclude 0-pop water-only ZZ rows cleanly so they never distort denominators or CD counts.
     cd_norm = cw[resolved_cd_col].astype("string").str.strip().str.upper()
@@ -911,7 +1022,12 @@ def resolve_cd_crosswalk_weights(
 
     # For demographic (VAP / pop20) weighting, also exclude flagged zero-population slivers.
     if (
-        resolved_basis in {WEIGHT_BASIS_BLOCK_VAP_2020, WEIGHT_BASIS_POP_2020_GEOCORR}
+        resolved_basis
+        in {
+            WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
+            WEIGHT_BASIS_BLOCK_VAP_2020,
+            WEIGHT_BASIS_POP_2020_GEOCORR,
+        }
         and "is_zero_pop_sliver" in cw.columns
     ):
         sliver_mask = cw["is_zero_pop_sliver"].astype("boolean").fillna(False).astype(bool)
@@ -1537,9 +1653,11 @@ __all__ = [
     "WEIGHT_BASIS_AREALAND_2020_FALLBACK",
     "WEIGHT_BASIS_BLOCK_VAP_2020",
     "WEIGHT_BASIS_POP_2020_GEOCORR",
+    "WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020",
     "WEIGHT_BASIS_STATEWIDE_AT_LARGE",
     "aggregate_county_to_cd_manski",
     "build_cd119_county_2022",
+    "build_county_cd_vap_from_precinct_weights",
     "build_ct_cd119_town_bridge",
     "download_rel2020_files",
     "parse_cd119_aiannh_rel",

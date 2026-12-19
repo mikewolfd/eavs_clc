@@ -43,6 +43,7 @@ from companions.odcs import (
     infer_default_concept_tags,
     verify_concept_type_consistency,
 )
+from companions.state_admin import sentinel_churn_ingest, voter_panel_agg_ingest
 from eavs.io import write_parquet_atomic
 
 
@@ -209,7 +210,17 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
         "voteview_members": set(voteview.MEMBERS_SCHEMA.names),
         "fedreg_documents": {name for name, _ in fedreg._FEDREG_SCHEMA},
         "rel2020_cd119_ct_town_bridge": set(cd_sld_manski.CT_CD119_TOWN_BRIDGE_SCHEMA.names),
+        "county_status_transitions": {
+            name for name, _ in voter_panel_agg_ingest.COUNTY_STATUS_TRANSITIONS_SCHEMA
+        },
+        "sentinel_voter_churn_k11": {
+            name for name, _ in sentinel_churn_ingest.SENTINEL_VOTER_CHURN_K11_SCHEMA
+        },
+        "sentinel_churn_anomaly_scores": {
+            name for name, _ in sentinel_churn_ingest.SENTINEL_CHURN_ANOMALY_SCORES_SCHEMA
+        },
     }
+    assert len(payload["shared_concepts"]) == 24
 
     for cat in payload["external_catalogs"]:
         assert "verified_anchor_join_keys" in cat
@@ -470,3 +481,153 @@ def test_dreams_2_to_6_canonical_concepts_and_type_consistency() -> None:
                     entity_grain="voter_aggregate",
                 ),
             )
+
+
+def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
+    tmp_path: Path,
+) -> None:
+    """Verify sentinel public visibility, Hive-partitioned symmetric aliases, and 4 mail specs."""
+    from companions.crosswalks.precinct_block_spine import (
+        PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+        PRECINCT_CANONICAL_CROSSWALK_SCHEMA,
+    )
+    from companions.dimensions import build_all_dimensions
+    from companions.odcs import (
+        CORE_DATASET_SPECS,
+        _is_sentinel_matrix_spec,
+        discover_registered_dataset_specs,
+        verify_catalog_graph_topology,
+    )
+    from companions.state_admin.mail_lifecycle_funnel import (
+        NC_MAIL_ARRIVAL_COUNTY_AGG_SCHEMA,
+        NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA,
+        USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+        USPS_SPM_ZCTA3_SCHEMA,
+    )
+
+    # 1. Sentinel churn tables are NOT internal EAC sentinel matrices and emit visibility="public".
+    reg = discover_registered_dataset_specs()
+    k11_spec = reg["sentinel_voter_churn_k11"]
+    anom_spec = reg["sentinel_churn_anomaly_scores"]
+    assert _is_sentinel_matrix_spec(k11_spec) is False
+    assert _is_sentinel_matrix_spec(anom_spec) is False
+    assert k11_spec.visibility == "public"
+    assert anom_spec.visibility == "public"
+    assert _is_sentinel_matrix_spec(CORE_DATASET_SPECS["timeseries_sentinels"]) is True
+
+    # 2. All 4 Wave 1 mail_lifecycle specs resolve cleanly with visibility="public" & Arrow parity.
+    for key, arrow_schema in (
+        ("usps_spm_county_rollup", USPS_SPM_COUNTY_ROLLUP_SCHEMA),
+        ("usps_spm_zcta3", USPS_SPM_ZCTA3_SCHEMA),
+        ("nc_mail_arrival_county_agg", NC_MAIL_ARRIVAL_COUNTY_AGG_SCHEMA),
+        ("nc_mail_arrival_county_race_k11", NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA),
+    ):
+        assert key in reg, f"Missing registered DatasetSpec for {key}"
+        spec = reg[key]
+        assert spec.visibility == "public"
+        contract = build_odcs_contract(arrow_schema, spec)
+        assert_odcs_arrow_parity(arrow_schema, contract)
+
+    # 3. Stage dimensions + sentinel churn tables + Hive-partitioned state={CA,FL,NC}.parquet.
+    data_dir = tmp_path / "data"
+    ts_rows = [
+        {
+            "eavs_row_id": "2024|CA|0600100000|ALAMEDA COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "CA",
+            "FIPSCode": "0600100000",
+            "Jurisdiction_Name": "ALAMEDA COUNTY",
+            "regist_tot": 100_000.0,
+        },
+        {
+            "eavs_row_id": "2024|NC|3700100000|ALAMANCE COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "NC",
+            "FIPSCode": "3700100000",
+            "Jurisdiction_Name": "ALAMANCE COUNTY",
+            "regist_tot": 90_000.0,
+        },
+    ]
+    gb_rows = [
+        {
+            "eavs_row_id": "2024|CA|0600100000|ALAMEDA COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "CA",
+            "FIPSCode": "0600100000",
+            "county_fips_2020": "06001",
+            "county_fips_2022": "06001",
+        },
+        {
+            "eavs_row_id": "2024|NC|3700100000|ALAMANCE COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "NC",
+            "FIPSCode": "3700100000",
+            "county_fips_2020": "37001",
+            "county_fips_2022": "37001",
+        },
+    ]
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(pd.DataFrame(gb_rows), data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    build_all_dimensions(data_dir)
+
+    ext = data_dir / "external" / "companions_local"
+    for schema_obj, target_path in (
+        (
+            pa.schema(list(sentinel_churn_ingest.SENTINEL_VOTER_CHURN_K11_SCHEMA)),
+            ext / "state_admin" / "sentinel_churn" / "sentinel_voter_churn_k11.parquet",
+        ),
+        (
+            pa.schema(list(sentinel_churn_ingest.SENTINEL_CHURN_ANOMALY_SCORES_SCHEMA)),
+            ext / "state_admin" / "sentinel_churn" / "sentinel_churn_anomaly_scores.parquet",
+        ),
+    ):
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        empty_tbl = pa.Table.from_arrays(
+            [pa.array([], type=f.type) for f in schema_obj], schema=schema_obj
+        )
+        pq.write_table(empty_tbl, target_path)
+
+    for st in ("CA", "FL", "NC"):
+        for parent_dir, schema_obj in (
+            ("precinct_canonical_crosswalk", PRECINCT_CANONICAL_CROSSWALK_SCHEMA),
+            ("precinct_block_weights_2020", PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA),
+        ):
+            p = ext / "crosswalks" / "precinct_block_spine" / parent_dir / f"state={st}.parquet"
+            p.parent.mkdir(parents=True, exist_ok=True)
+            empty_tbl = pa.Table.from_arrays(
+                [pa.array([], type=f.type) for f in schema_obj], schema=schema_obj
+            )
+            pq.write_table(empty_tbl, p)
+
+    odcs_out = tmp_path / "odcs_out"
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out)
+    assert res["manifest"]["graph_topology_ok"] is True
+    assert res["manifest"]["concept_type_consistency_ok"] is True
+    assert assert_catalog_odcs_parity(data_dir, odcs_dir=odcs_out)["ok"] is True
+
+    ddk_proj = json.loads((odcs_out / "project.ddk.json").read_text(encoding="utf-8"))
+    artifacts = ddk_proj["artifacts"]
+    for st_low in ("ca", "fl", "nc"):
+        assert f"precinct-canonical-crosswalk-state-{st_low}" in artifacts
+        assert f"precinct-block-weights-2020-state-{st_low}" in artifacts
+
+    contracts_by_rel = {
+        e["contract_rel_path"]: json.loads(
+            (odcs_out / e["contract_rel_path"]).read_text(encoding="utf-8")
+        )
+        for e in res["manifest"]["contracts"]
+    }
+    assert verify_catalog_graph_topology(contracts_by_rel, ddk_proj, odcs_dir=odcs_out) == []
+
+    for sent_name in (
+        "sentinel_voter_churn_k11.odcs.json",
+        "sentinel_churn_anomaly_scores.odcs.json",
+    ):
+        rel_key = f"external/companions_local/state_admin/sentinel_churn/{sent_name}"
+        c_doc = contracts_by_rel[rel_key]
+        vis = next(
+            cp["value"]
+            for cp in c_doc["customProperties"]
+            if cp["vendor"] == "eavs" and cp["property"] == "visibility"
+        )
+        assert vis == "public", f"{sent_name} must emit visibility='public', got {vis!r}"

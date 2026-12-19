@@ -57,6 +57,40 @@ CONGRESSIONAL_MANSKI_BOUNDS_NOTE: str = (
     "County-to-Congressional-District rollups with exact_share < 0.50 report sharp "
     "no-assumption Manski [lower, upper] bounds instead of naive proportional point estimates."
 )
+FINANCE_COA_HARMONIZATION_NOTE: str = (
+    "County election finance harmonization strictly separates election_only audited actuals "
+    "from bundled clerk or general-admin proxies; Census ALFIN Code 89 "
+    "(alfin_code89_general_gov_usd) is macro fiscal capacity context only and NEVER election-only "
+    "spend (zero imputed county dollars), and vendor annual cash disbursements "
+    "(vendor_contract_usd) are strictly segregated from contract ceiling awards "
+    "(vendor_ceiling_award_usd) with multi-borough NYC (3651000) excluded from single-county rows."
+)
+PRECINCT_SPINE_BITEMPORAL_DAS_NOTE: str = (
+    "precinct_id_canonical is strictly bitemporal (always joined with election_year), "
+    "non-geographic administrative vote buckets (absentee/early/central) are quarantined from "
+    "geographic precincts, and das_small_area_risk_flag marks 2020 Census TopDown DAS small-area "
+    "noise (VAP < 250); split-county CDs without direct block-to-CD weights mask county vote and "
+    "VAP totals rather than misattributing them."
+)
+MAIL_LIFECYCLE_USPS_SPM_NOTE: str = (
+    "Mart 2 mail lifecycle funnel metrics filter strictly to general-election domestic mail "
+    "channels (excluding UOCAVA and electronic returns) and attach W41-W44 USPS SPM delivery "
+    "metrics plus postal/storm exposure tiers without conflating unreturned ballots with "
+    "adjudicated rejections; predicted late rates remain NULL whenever the national late-risk "
+    "LOSO KILL gate is tripped."
+)
+POLLING_WAIT_SCALE_SEPARATION_NOTE: str = (
+    "Continuous live polling wait telemetry strictly excludes right-censored coded interval "
+    "feeds (such as LA County 06037 code 61 = >1 hour) and never mixes off-cycle canary ticks "
+    "into prior election years; verified consolidation and catchment-distance shocks remain "
+    "published even when synthetic county MRP point estimates are suppressed by the CV KILL gate."
+)
+SENTINEL_CHURN_NEUTRAL_K11_NOTE: str = (
+    "sentinel_churn_anomaly_z is a neutral statistical residual indicator under exact k >= 11 "
+    "disclosure control and never a standalone purge label; racial removal-rate gaps are gated "
+    "strictly to self-reported race states with unsuppressed cohorts unless BIRDiE passes its "
+    "<= 1.5 pp blind validation gate."
+)
 
 ManifestTier = Literal["core", "tier_a", "tier_b", "tier_c"]
 VALID_MANIFEST_TIERS: frozenset[str] = frozenset({"core", "tier_a", "tier_b", "tier_c"})
@@ -73,6 +107,11 @@ DEFAULT_METHODOLOGY_NOTES: dict[str, str] = {
     "ecological_fallacy_kuriwaki_mccartan": ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE,
     "mail_rejection_lost_votes_meredith": MAIL_REJECTION_LOST_VOTES_MEREDITH_NOTE,
     "congressional_manski_bounds": CONGRESSIONAL_MANSKI_BOUNDS_NOTE,
+    "finance_coa_harmonization": FINANCE_COA_HARMONIZATION_NOTE,
+    "precinct_spine_bitemporal_das": PRECINCT_SPINE_BITEMPORAL_DAS_NOTE,
+    "mail_lifecycle_usps_spm": MAIL_LIFECYCLE_USPS_SPM_NOTE,
+    "polling_wait_scale_separation": POLLING_WAIT_SCALE_SEPARATION_NOTE,
+    "sentinel_churn_neutral_k11": SENTINEL_CHURN_NEUTRAL_K11_NOTE,
 }
 
 _EAVS_PKG_DIR: Path = Path(__file__).parent

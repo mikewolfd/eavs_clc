@@ -683,6 +683,11 @@ def test_kill_list_methodology_notes_and_mart_dataset_specs_consistency() -> Non
         "ecological_fallacy_kuriwaki_mccartan",
         "mail_rejection_lost_votes_meredith",
         "congressional_manski_bounds",
+        "finance_coa_harmonization",
+        "precinct_spine_bitemporal_das",
+        "mail_lifecycle_usps_spm",
+        "polling_wait_scale_separation",
+        "sentinel_churn_neutral_k11",
     }
     assert expected_note_keys.issubset(DEFAULT_METHODOLOGY_NOTES.keys())
     assert "A12e" in DEFAULT_METHODOLOGY_NOTES["a12e_nonvoting_removals"]

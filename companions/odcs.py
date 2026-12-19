@@ -1259,8 +1259,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--tiers",
         nargs="+",
         choices=sorted(VALID_MANIFEST_TIERS),
-        default=sorted(VALID_MANIFEST_TIERS),
-        help="Manifest tiers to include (default: core tier_a tier_b tier_c).",
+        default=None,
+        help=(
+            "Manifest tiers to include (default: all 4 tiers when emitting; "
+            "manifest include_tiers when --verify-only)."
+        ),
     )
     parser.add_argument(
         "--verify-only",
@@ -1284,10 +1287,11 @@ def main(argv: Sequence[str] | None = None) -> None:
             "Arrow parity."
         )
         return
+    emit_tiers = args.tiers if args.tiers is not None else sorted(VALID_MANIFEST_TIERS)
     emit_catalog_odcs_contracts(
         base,
         out_dir=args.out_dir,
-        include_tiers=args.tiers,
+        include_tiers=emit_tiers,
     )
 
 

@@ -278,18 +278,22 @@ def run_pipeline(
     if build_marts:
         from companions import mart as companions_mart
 
-        mart_tier: Literal["A", "C", "auto"] = (
-            "C"
-            if (with_api_connectors or with_local_connectors or extra_companion_roots)
-            else "auto"
+        allowed_mart_tiers: list[Literal["A", "B", "C"]] = ["A"]
+        if with_api_connectors:
+            allowed_mart_tiers.append("B")
+        if with_local_connectors or extra_companion_roots:
+            allowed_mart_tiers.append("C")
+        mart_tier: Literal["A", "C"] = (
+            "C" if (with_local_connectors or extra_companion_roots) else "A"
         )
         mart_results = companions_mart.build_all_marts(
             core.data_dir,
             extra_roots=extra_companion_roots,
             tier=mart_tier,
+            allowed_tiers=allowed_mart_tiers,
         )
         for res in mart_results.values():
-            mart_tiers_written.add(str(res.get("tier") or "C"))
+            mart_tiers_written.add(str(res.get("tier") or mart_tier))
         executed.append("companions.marts")
 
     uses_extended_tiers = bool(

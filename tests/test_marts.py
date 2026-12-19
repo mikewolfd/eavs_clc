@@ -23,6 +23,13 @@ from companions.mart import (
     DATASET_SPECS,
     build_all_marts,
     build_mart_1_turnout_residual_votes,
+    build_mart_2_mail_rejection_lost_votes,
+    build_mart_3_list_maintenance_policy,
+    build_mart_4_polling_access_voter_exp,
+    build_mart_5_tech_audits_certification,
+    build_mart_6_governance_finance_shocks,
+    build_mart_7_equity_disability_tribal_litigation,
+    build_mart_8_cd_rollups_cvr_forensics,
 )
 from companions.odcs import (
     ODCS_API_VERSION,
@@ -31,6 +38,9 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     emit_catalog_odcs_contracts,
     verify_catalog_odcs_parity,
+)
+from companions.odcs import (
+    main as odcs_main,
 )
 from eavs import (
     aggregate as eavs_aggregate,
@@ -793,8 +803,16 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 },
             ]
         ),
-        data_dir / "external" / "verified_voting" / "verifier_2024.parquet",
+        data_dir / "external" / "verified_voting" / "verified_voting_2024.parquet",
         source_urls=["https://example.test/vv_eq"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Companion DRE audit rollup must be excluded from equipment counts!
+    write_parquet_with_receipt(
+        pd.DataFrame([{"Year": 2024, "State_Abbr": "TX", "dre_audit_gap_jurisdictions": 99}]),
+        data_dir / "external" / "verified_voting" / "verified_voting_dre_audit_2024_state.parquet",
+        source_urls=["https://example.test/vv_dre_audit"],
         entity_grain="voter_aggregate",
         tier="A",
     )
@@ -1628,3 +1646,1298 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
         assert proc.returncode == 0, f"{target} --help failed:\n{proc.stderr}"
         assert proc.stderr == "", f"Unexpected stderr for {target}:\n{proc.stderr}"
         assert "usage:" in proc.stdout.lower()
+
+
+# ---------------------------------------------------------------------------
+# R4 Blind Review Regression Tests (P0-1 .. P2-3)
+# ---------------------------------------------------------------------------
+
+
+def _stage_minimal_counties(
+    data_dir: Path,
+    rows: list[dict[str, object]],
+) -> None:
+    """Write a minimal Core EAVS timeseries + bitemporal geo bridge for targeted unit tests."""
+    ts_rows: list[dict[str, object]] = []
+    br_rows: list[dict[str, object]] = []
+    sr_rows: list[dict[str, object]] = []
+    seen_states: set[tuple[int, str]] = set()
+    for i, r in enumerate(rows):
+        yr = int(r.get("Year", 2024))
+        st = str(r["State_Abbr"])
+        c22 = str(r["county_fips_2022"])
+        c20 = str(r.get("county_fips_2020", c22))
+        fips = str(r.get("FIPSCode", f"{c22}{i:05d}"))
+        row_id = f"{yr}:{st}:{fips}"
+        ts_rows.append(
+            {
+                "eavs_row_id": row_id,
+                "Year": yr,
+                "State_Abbr": st,
+                "FIPSCode": fips,
+                "Jurisdiction_Name": str(r.get("Jurisdiction_Name", f"JUR_{i}")),
+                "county_fips": c22,
+                "turnout_tot": float(r.get("turnout_tot", 10_000.0)),
+                "regist_tot": float(r.get("regist_tot", 15_000.0)),
+                "regist_actv": float(r.get("regist_actv", 14_000.0)),
+                "regist_inctv": float(r.get("regist_inctv", 1_000.0)),
+                "mail_trans_tot": float(r.get("mail_trans_tot", 2_000.0)),
+                "mail_ret": float(r.get("mail_ret", 1_000.0)),
+                "mail_count": float(r.get("mail_count", 980.0)),
+                "mail_rej_tot": float(r.get("mail_rej_tot", 20.0)),
+                "mail_cure_tot": float(r.get("mail_cure_tot", 10.0)),
+                "mail_cure_count": float(r.get("mail_cure_count", 6.0)),
+                "mail_cure_rej": float(r.get("mail_cure_rej", 4.0)),
+                "prov_tot": float(r.get("prov_tot", 100.0)),
+                "prov_rej": float(r.get("prov_rej", 10.0)),
+                "remov_tot": float(r.get("remov_tot", 500.0)),
+                "remov_moved": float(r.get("remov_moved", 200.0)),
+                "remov_death": float(r.get("remov_death", 100.0)),
+                "remov_convic": float(r.get("remov_convic", 20.0)),
+                "remov_novote": float(r.get("remov_novote", 80.0)),
+                "confnotc_tot": float(r.get("confnotc_tot", 400.0)),
+                "dropbox_tot": float(r.get("dropbox_tot", 2.0)),
+                "mail_ret_dropbox_tot": float(r.get("mail_ret_dropbox_tot", 300.0)),
+                "pworker_tot": float(r.get("pworker_tot", 50.0)),
+                "pworker_new": float(r.get("pworker_new", 10.0)),
+                "drenovvpat_use": float(r.get("drenovvpat_use", 0.0)),
+                "epb_use": float(r.get("epb_use", 1.0)),
+            }
+        )
+        br_rows.append(
+            {
+                "eavs_row_id": row_id,
+                "Year": yr,
+                "State_Abbr": st,
+                "FIPSCode": fips,
+                "county_fips_2022": c22,
+                "county_fips_2020": c20,
+                "canonical_geo_id": c22,
+            }
+        )
+        if (yr, st) not in seen_states:
+            seen_states.add((yr, st))
+            sr_rows.append(
+                {
+                    "Year": yr,
+                    "State_Abbr": st,
+                    "cvap_est": 20_000.0,
+                    "turnout_rate": 0.65,
+                    "turnout_rate_cvap": 0.50,
+                    "active_registration_rate": 0.70,
+                }
+            )
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(pd.DataFrame(br_rows), data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    write_parquet_atomic(pd.DataFrame(sr_rows), data_dir / "processed" / "state_rates.parquet")
+
+
+def test_r4_p0_1_load_first_priority_and_openfema_pre_election_max(tmp_path: Path) -> None:
+    """P0-1: load_first honors pattern priority over fallback name; OpenFEMA uses max dr_count."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "CA", "county_fips_2022": "06001"},
+            {"State_Abbr": "AL", "county_fips_2022": "01001"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+
+    # Pattern priority: covi_values_*.parquet MUST beat alphabetically later covi_master_*.parquet!
+    write_parquet_with_receipt(
+        pd.DataFrame([{"Year": 2024, "State_Abbr": "CA", "final_covi": -1.4, "final_rank": 3.0}]),
+        t_a / "policy" / "covi" / "covi_values_1996_2024.parquet",
+        source_urls=["https://example.test/covi_values"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame([{"Year": 2024, "State_Abbr": "CA", "other_indicator": 999.0}]),
+        t_a / "policy" / "covi" / "covi_master_indicators.parquet",
+        source_urls=["https://example.test/covi_master"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Pattern priority: hall_ca_vbm_adoption*.parquet MUST beat hall_vbm_panel*.parquet!
+    write_parquet_with_receipt(
+        pd.DataFrame([{"county_fips_2022": "06001", "vca_first_year": 2018}]),
+        t_a / "governance" / "hall_vbm" / "hall_ca_vbm_adoption_county.parquet",
+        source_urls=["https://example.test/hall_ca"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame([{"county_fips_2022": "06001", "unrelated_col": 1}]),
+        t_a / "governance" / "hall_vbm" / "hall_vbm_panel.parquet",
+        source_urls=["https://example.test/hall_panel"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # OpenFEMA enriched pre-election table: 3 municipality rows in CA 06001 with dr_count=2
+    # MUST take max=2 (NOT sum=6!) and preserve state_has_tribal_noncounty_declaration!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2020": "06001",
+                    "dr_count": 2,
+                    "has_pre_election_dr": True,
+                    "state_has_tribal_noncounty_declaration": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2020": "06001",
+                    "dr_count": 2,
+                    "has_pre_election_dr": True,
+                    "state_has_tribal_noncounty_declaration": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2020": "06001",
+                    "dr_count": 1,
+                    "has_pre_election_dr": True,
+                    "state_has_tribal_noncounty_declaration": True,
+                },
+            ]
+        ),
+        data_dir / "enriched" / "openfema_pre_election_2024.parquet",
+        source_urls=["https://example.test/openfema_pre"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+
+    m3_res = build_mart_3_list_maintenance_policy(data_dir)
+    m3 = pd.read_parquet(m3_res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert float(m3.loc[(2024, "06001"), "covi_final_score"]) == pytest.approx(-1.4)
+    assert float(m3.loc[(2024, "06001"), "covi_final_rank"]) == pytest.approx(3.0)
+
+    m6_res = build_mart_6_governance_finance_shocks(data_dir)
+    m6 = pd.read_parquet(m6_res["parquet_path"]).set_index(["Year", "county_fips_2022"])
+    assert int(m6.loc[(2024, "06001"), "hall_vca_first_year"]) == 2018
+    assert bool(m6.loc[(2024, "06001"), "hall_vbm_adopted_flag"]) is True
+    assert int(m6.loc[(2024, "06001"), "fema_disaster_count"]) == 2
+    assert bool(m6.loc[(2024, "06001"), "fema_has_pre_election_dr"]) is True
+    assert bool(m6.loc[(2024, "06001"), "fema_state_has_tribal_decl"]) is True
+
+
+def test_r4_p0_2_ut_nvra_filter_and_nj_routing_to_mart_2(tmp_path: Path) -> None:
+    """P0-2: UT NVRA counts only voters_removed; NJ rejected ballots route to Mart 2, NOT Mart 3."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "UT", "county_fips_2022": "49035"},
+            {"State_Abbr": "NJ", "county_fips_2022": "34013"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "49035",
+                    "record_category": "voters_removed",
+                    "record_count": 400,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "49035",
+                    "record_category": "confirmations_sent",
+                    "record_count": 9_000,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "49035",
+                    "record_category": "confirmations_received",
+                    "record_count": 3_000,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "mail_ut" / "ut_nvra_monthly_county.parquet",
+        source_urls=["https://example.test/ut_nvra"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "34013",
+                    "election_type": "General",
+                    "vbm_ballots_issued": 5_000,
+                    "vbm_received_svrs": 4_000,
+                    "vbm_ballots_tallied": 3_850,
+                    "ballots_rejected": 150,
+                }
+            ]
+        ),
+        t_c / "pdf_ingest" / "nj_periodic_nvra_county.parquet",
+        source_urls=["https://example.test/nj_pdf"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m3 = pd.read_parquet(build_mart_3_list_maintenance_policy(data_dir)["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert float(m3.loc[(2024, "49035"), "state_nvra_removals_total"]) == pytest.approx(400.0)
+    assert str(m3.loc[(2024, "49035"), "state_nvra_geo_level"]) == "county"
+    # NJ rejected cast ballots must NEVER bleed into Mart 3 NVRA voter-roll removals!
+    assert pd.isna(m3.loc[(2024, "34013"), "state_nvra_removals_total"])
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_sent"]) == pytest.approx(5_000.0)
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_returned"]) == pytest.approx(4_000.0)
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_accepted"]) == pytest.approx(3_850.0)
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_rejected"]) == pytest.approx(150.0)
+    assert str(m2.loc[(2024, "34013"), "state_admin_mail_source"]) == "nj_periodic_pdf"
+
+
+def test_r4_p0_3_real_wave_filenames_and_columns(tmp_path: Path) -> None:
+    """P0-3: Real Wave 1-3 filenames/columns work across Marts 1, 2, 5, and 8."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "CA", "county_fips_2022": "06037"},
+            {"State_Abbr": "WI", "county_fips_2022": "55079"},
+            {"State_Abbr": "NY", "county_fips_2022": "36061"},
+            {"State_Abbr": "NY", "county_fips_2022": "36047"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    # Mart 1: real MEDSL county column `total_pres_votes`
+    write_parquet_with_receipt(
+        pd.DataFrame([{"Year": 2024, "State_Abbr": "CA", "total_pres_votes": 9_500.0}]),
+        data_dir / "enriched" / "eavs_medsl_presidential.parquet",
+        source_urls=["https://example.test/medsl_county"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Mart 2: real CA filename `ca_votecal_vbm_rejections.parquet` + WI latest as_of_date snapshot
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "06037",
+                    "election_label": "2024 General",
+                    "vbm_issued": 10_000,
+                    "vbm_returned": 8_000,
+                    "vbm_accepted": 7_680,
+                    "vbm_rejected": 320,
+                }
+            ]
+        ),
+        t_a / "state_admin" / "mail_ca" / "ca_votecal_vbm_rejections.parquet",
+        source_urls=["https://example.test/ca_vbm"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Statewide summary row (must be excluded!)
+                {
+                    "election_label": "2024_11_general",
+                    "as_of_date": "2024-11-05",
+                    "county_fips_2022": "55079",
+                    "is_statewide_total": True,
+                    "applications_total": 999_999,
+                    "ballots_sent": 999_999,
+                    "ballots_returned": 999_999,
+                },
+                # Earlier daily snapshot (must be superseded by 2024-11-05!)
+                {
+                    "election_label": "2024_11_general",
+                    "as_of_date": "2024-11-01",
+                    "county_fips_2022": "55079",
+                    "is_statewide_total": False,
+                    "ballots_sent": 1_500,
+                    "ballots_returned": 1_200,
+                },
+                # Latest daily snapshot
+                {
+                    "election_label": "2024_11_general",
+                    "as_of_date": "2024-11-05",
+                    "county_fips_2022": "55079",
+                    "is_statewide_total": False,
+                    "ballots_sent": 2_200,
+                    "ballots_returned": 2_000,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "admin_wi" / "wi_absentee_2024_county.parquet",
+        source_urls=["https://example.test/wi_abs"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Mart 8: CD119 crosswalk for NY-12 (36061) & NY-09 (36047) + NYC CVR real columns
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "3612",
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "3609",
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36047",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        t_a / "crosswalks" / "cd_sld_manski" / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/cd119"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36061",
+                    "ballots_cast": 100_000,
+                    "undervotes": 1_000,
+                    "overvotes": 500,
+                    "residual_votes": 1_500,
+                    "rcv_exhausted_ballots": 7_500,
+                }
+            ]
+        ),
+        t_c / "cvr" / "nyc" / "nyc_rcv_cvr_exhaustion.parquet",
+        source_urls=["https://example.test/nyc_rcv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NY",
+                    "county_fips_2022": "36047",
+                    "ballots_cast": 200_000,
+                    "explicit_undervotes": 3_000,
+                    "explicit_overvotes": 1_000,
+                    "residual_votes": 4_000,
+                }
+            ]
+        ),
+        t_c / "cvr" / "nyc" / "nyc_edlevel_residual_votes.parquet",
+        source_urls=["https://example.test/nyc_ed"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m1 = pd.read_parquet(build_mart_1_turnout_residual_votes(data_dir)["parquet_path"]).set_index(
+        ["Year", "State_Abbr"]
+    )
+    assert float(m1.loc[(2024, "CA"), "medsl_county_pres_total_votes"]) == pytest.approx(9_500.0)
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m2.loc[(2024, "06037"), "state_admin_mail_rejected"]) == pytest.approx(320.0)
+    assert str(m2.loc[(2024, "06037"), "state_admin_mail_source"]) == "ca_votecal"
+    # WI keeps ONLY latest 2024-11-05 non-statewide snapshot (2200 sent, 2000 returned)!
+    assert float(m2.loc[(2024, "55079"), "state_admin_mail_sent"]) == pytest.approx(2_200.0)
+    assert float(m2.loc[(2024, "55079"), "state_admin_mail_returned"]) == pytest.approx(2_000.0)
+
+    m8 = pd.read_parquet(build_mart_8_cd_rollups_cvr_forensics(data_dir)["parquet_path"]).set_index(
+        ["Year", "congress", "cd_geoid", "metric_name"]
+    )
+    ny12 = m8.loc[(2024, 119, "3612", "mail_rejection_rate")]
+    assert float(ny12["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.075)
+    assert float(ny12["cvr_residual_vote_rate"]) == pytest.approx(0.015)
+    ny09 = m8.loc[(2024, 119, "3609", "mail_rejection_rate")]
+    assert int(ny09["cvr_undervotes"]) == 3_000
+    assert int(ny09["cvr_overvotes"]) == 1_000
+    assert float(ny09["cvr_residual_vote_rate"]) == pytest.approx(0.020)
+
+
+def test_r4_p0_4_svra_summary_exclusion_al_monthly_and_pdf_precedence(tmp_path: Path) -> None:
+    """P0-4: SVRA excludes 'Total'/'All' summary rows; AL county_ballots_cast never shadows race."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "AL", "county_fips_2022": "01001"},
+            {"State_Abbr": "AL", "county_fips_2022": "01003"},
+            {"State_Abbr": "SC", "county_fips_2022": "45079"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    # SC long-format race table containing a "Total" summary row that must be excluded!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "45079",
+                    "race_group": "Black",
+                    "registered_voters": 400,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "45079",
+                    "race_group": "White",
+                    "registered_voters": 600,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "45079",
+                    "race_group": "Total",
+                    "registered_voters": 1_000,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "45079",
+                    "race_group": "All Races",
+                    "registered_voters": 1_000,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "race_sc" / "sc_vr_race_demographics.parquet",
+        source_urls=["https://example.test/sc_demo"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # AL monthly table: active + inactive + total across 2 report_months
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Earlier month (must be superseded by 2024-11!)
+                {
+                    "Year": 2024,
+                    "report_month": "2024-09",
+                    "county_fips_2022": "01001",
+                    "registration_status": "total",
+                    "race_group": "Black",
+                    "voter_count": 100,
+                },
+                {
+                    "Year": 2024,
+                    "report_month": "2024-09",
+                    "county_fips_2022": "01001",
+                    "registration_status": "total",
+                    "race_group": "White",
+                    "voter_count": 900,
+                },
+                # Latest month: active + inactive + total + Total race summary row
+                {
+                    "Year": 2024,
+                    "report_month": "2024-11",
+                    "county_fips_2022": "01001",
+                    "registration_status": "active",
+                    "race_group": "Black",
+                    "voter_count": 250,
+                },
+                {
+                    "Year": 2024,
+                    "report_month": "2024-11",
+                    "county_fips_2022": "01001",
+                    "registration_status": "total",
+                    "race_group": "Black",
+                    "voter_count": 300,
+                },
+                {
+                    "Year": 2024,
+                    "report_month": "2024-11",
+                    "county_fips_2022": "01001",
+                    "registration_status": "total",
+                    "race_group": "White",
+                    "voter_count": 700,
+                },
+                {
+                    "Year": 2024,
+                    "report_month": "2024-11",
+                    "county_fips_2022": "01001",
+                    "registration_status": "total",
+                    "race_group": "Grand Total",
+                    "voter_count": 1_000,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "race_al" / "al_vr_race_monthly.parquet",
+        source_urls=["https://example.test/al_vr"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # AL PDF: county_ballots_cast (NULL race) for 01001 MUST NOT shadow al_vr_race_monthly!
+    # participation_by_race for 01003 SHOULD populate cleanly.
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01001",
+                    "report_type": "county_ballots_cast",
+                    "total_ballots_cast": 25_000.0,
+                    "race_black": float("nan"),
+                    "race_white": float("nan"),
+                    "race_hispanic": float("nan"),
+                    "race_asian": float("nan"),
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01003",
+                    "report_type": "participation_by_race",
+                    "total_ballots_cast": 1_000.0,
+                    "race_black": 150.0,
+                    "race_white": 800.0,
+                    "race_hispanic": 30.0,
+                    "race_asian": 20.0,
+                },
+            ]
+        ),
+        t_c / "pdf_ingest" / "al_race_turnout_county.parquet",
+        source_urls=["https://example.test/al_pdf"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # SC excludes "Total" & "All Races": Black = 400/1000 = 0.40 (NOT 400/3000!)
+    assert float(m7.loc[(2024, "45079"), "svra_black_share"]) == pytest.approx(0.40)
+    assert float(m7.loc[(2024, "45079"), "svra_white_share"]) == pytest.approx(0.60)
+    # AL 01001 keeps al_vr_race_monthly latest total (0.30 Black, 0.70 White), NOT NULL from PDF!
+    assert str(m7.loc[(2024, "01001"), "svra_source"]) == "al_vr_race"
+    assert float(m7.loc[(2024, "01001"), "svra_black_share"]) == pytest.approx(0.30)
+    assert float(m7.loc[(2024, "01001"), "svra_white_share"]) == pytest.approx(0.70)
+    # AL 01003 gets participation_by_race from PDF!
+    assert str(m7.loc[(2024, "01003"), "svra_source"]) == "al_race_pdf"
+    assert float(m7.loc[(2024, "01003"), "svra_black_share"]) == pytest.approx(0.15)
+
+
+def test_r4_p1_1_ct_bitemporal_2020_to_2022_mart6_and_mart8(tmp_path: Path) -> None:
+    """P1-1: CT Planning Region spanning 2 legacy 2020 counties preserves BOTH in Mart 6 & 8."""
+    data_dir = tmp_path / "data"
+    # Two CT towns in the SAME 2022 Planning Region (09110 Capitol) from TWO 2020 counties:
+    # Town A: county_fips_2020 = 09003 (Hartford), mail_ret=1000, mail_rej=10 (1%)
+    # Town B: county_fips_2020 = 09013 (Tolland), mail_ret=500, mail_rej=25 (5%)
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "FIPSCode": "0900337000",
+                "mail_ret": 1_000.0,
+                "mail_rej_tot": 10.0,
+            },
+            {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09013",
+                "FIPSCode": "0901376500",
+                "mail_ret": 500.0,
+                "mail_rej_tot": 25.0,
+            },
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    # FEMA & NOAA hit ONLY 09013 (the second 2020 county in 09110, which f20_vals[0] would drop!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2020": "09013",
+                    "disaster_number": "4810",
+                    "is_tribal_noncounty_declaration": False,
+                }
+            ]
+        ),
+        data_dir / "external" / "openfema_disasters.parquet",
+        source_urls=["https://example.test/ct_fema"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2020": "09013",
+                    "storm_event_count": 3,
+                    "election_day_event_count": 1,
+                    "severe_storm_event_count": 2,
+                    "damage_property_usd": 75_000.0,
+                }
+            ]
+        ),
+        t_c / "shocks_polls" / "noaa_storms" / "noaa_storm_shocks_county.parquet",
+        source_urls=["https://example.test/ct_noaa"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # CD118 crosswalk on legacy 2020 counties: 09003 -> 0901, 09013 -> 0902
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 118,
+                    "cd_geoid": "0901",
+                    "State_Abbr": "CT",
+                    "county_fips_2020": "09003",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 118,
+                    "cd_geoid": "0902",
+                    "State_Abbr": "CT",
+                    "county_fips_2020": "09013",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        t_a / "crosswalks" / "cd_sld_manski" / "rel2020_cd118_county_2020.parquet",
+        source_urls=["https://example.test/ct_cd118"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert int(m6.loc[(2024, "09110"), "fema_disaster_count"]) == 1
+    assert int(m6.loc[(2024, "09110"), "noaa_storm_event_count"]) == 3
+
+    m8 = pd.read_parquet(build_mart_8_cd_rollups_cvr_forensics(data_dir)["parquet_path"]).set_index(
+        ["Year", "congress", "cd_geoid", "metric_name"]
+    )
+    # BOTH CT CDs present with their exact legacy-county mail rejection rates (1% vs 5%)!
+    assert float(m8.loc[(2024, 118, "0901", "mail_rejection_rate"), "cd_metric_point_safe"]) == (
+        pytest.approx(0.01)
+    )
+    assert float(m8.loc[(2024, 118, "0902", "mail_rejection_rate"), "cd_metric_point_safe"]) == (
+        pytest.approx(0.05)
+    )
+
+
+def test_r4_p1_2_ut_mail_formula_and_primary_vs_general_dedup(tmp_path: Path) -> None:
+    """P1-2: UT uses not_cured+non_curable (not sig_not_match); Primary+General never double."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "UT", "county_fips_2022": "49035"},
+            {"State_Abbr": "FL", "county_fips_2022": "12086"},
+            {"State_Abbr": "PA", "county_fips_2022": "42101"},
+            {"State_Abbr": "WA", "county_fips_2022": "53033"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    # UT master with Primary + General rows and sig_not_match != rejected!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "49035",
+                    "election_code": "2024PE",
+                    "counted_mail_dropbox": 100_000,
+                    "sig_not_match": 500,
+                    "total_challenged_ballots": 600,
+                    "total_not_cured": 200,
+                    "total_rejected_non_curable": 50,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "49035",
+                    "election_code": "2024GE",
+                    "counted_mail_dropbox": 250_000,
+                    "sig_not_match": 100,
+                    "total_challenged_ballots": 120,
+                    "total_not_cured": 30,
+                    "total_rejected_non_curable": 15,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "mail_ut" / "ut_master_aggregated.parquet",
+        source_urls=["https://example.test/ut_master"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # PA DOS Primary + General
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "42101",
+                    "election_type": "Primary",
+                    "total_ballots": 10_000,
+                    "returned_ballots": 8_000,
+                    "recorded_ballots": 7_900,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "42101",
+                    "election_type": "General",
+                    "total_ballots": 50_000,
+                    "returned_ballots": 45_000,
+                    "recorded_ballots": 44_700,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "mail_pa" / "pa_dos_mail_summary_county.parquet",
+        source_urls=["https://example.test/pa_mail"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # WA SOS reconciliation Primary + General
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "53033",
+                    "election_label": "2024 Primary",
+                    "ballots_received_total": 30_000,
+                    "ballots_counted_total": 29_500,
+                    "ballots_rejected_total": 500,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "53033",
+                    "election_label": "2024 General",
+                    "ballots_received_total": 100_000,
+                    "ballots_counted_total": 99_200,
+                    "ballots_rejected_total": 800,
+                },
+            ]
+        ),
+        t_a / "state_admin" / "race_wa" / "wa_sos_reconciliation.parquet",
+        source_urls=["https://example.test/wa_rec"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # FL PDF drop boxes Primary + General (must NOT double-count!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "12086",
+                    "election_type": "Primary",
+                    "has_drop_box": True,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "12086",
+                    "election_type": "General",
+                    "has_drop_box": True,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "12086",
+                    "election_type": "General",
+                    "has_drop_box": True,
+                },
+            ]
+        ),
+        t_c / "pdf_ingest" / "fl_ev_dropbox_locations.parquet",
+        source_urls=["https://example.test/fl_db"],
+        entity_grain="public_facility",
+        tier="C",
+    )
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # UT: General only -> rejected = 30 + 15 = 45 (NOT 100!), cured = 120 - 30 = 90!
+    assert float(m2.loc[(2024, "49035"), "state_admin_mail_accepted"]) == pytest.approx(250_000.0)
+    assert float(m2.loc[(2024, "49035"), "state_admin_mail_rejected"]) == pytest.approx(45.0)
+    assert float(m2.loc[(2024, "49035"), "state_admin_mail_cured"]) == pytest.approx(90.0)
+    # PA & WA: General only!
+    assert float(m2.loc[(2024, "42101"), "state_admin_mail_sent"]) == pytest.approx(50_000.0)
+    assert float(m2.loc[(2024, "42101"), "state_admin_mail_returned"]) == pytest.approx(45_000.0)
+    assert float(m2.loc[(2024, "42101"), "state_admin_mail_accepted"]) == pytest.approx(44_700.0)
+    assert float(m2.loc[(2024, "53033"), "state_admin_mail_rejected"]) == pytest.approx(800.0)
+
+    m4 = pd.read_parquet(build_mart_4_polling_access_voter_exp(data_dir)["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert int(m4.loc[(2024, "12086"), "pdf_dropbox_site_count"]) == 2
+
+
+def test_r4_p1_3_ky_statewide_nvra_no_county_broadcast(tmp_path: Path) -> None:
+    """P1-3: KY statewide NVRA populates state_nvra_removals_statewide, NOT county total."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "KY", "county_fips_2022": "21001"},
+            {"State_Abbr": "KY", "county_fips_2022": "21003"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+    write_parquet_with_receipt(
+        pd.DataFrame([{"report_year": 2024, "State_Abbr": "KY", "total_removals": 50_000.0}]),
+        t_a / "state_admin" / "admin_ky" / "ky_removals_monthly.parquet",
+        source_urls=["https://example.test/ky_vr"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+
+    m3 = pd.read_parquet(build_mart_3_list_maintenance_policy(data_dir)["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    for fips in ("21001", "21003"):
+        assert pd.isna(m3.loc[(2024, fips), "state_nvra_removals_total"])
+        assert float(m3.loc[(2024, fips), "state_nvra_removals_statewide"]) == pytest.approx(
+            50_000.0
+        )
+        assert str(m3.loc[(2024, fips), "state_nvra_geo_level"]) == "state"
+
+
+def test_r4_p2_1_odcs_verify_only_honors_manifest_include_tiers(tmp_path: Path) -> None:
+    """P2-1: `companions.odcs --verify-only` honors manifest['include_tiers'] when --tiers unset."""
+    data_dir = tmp_path / "data"
+    extra_root = tmp_path / "extra"
+    _stage_core_eavs(data_dir)
+    _stage_synthetic_companions(data_dir, extra_root)
+    odcs_dir = tmp_path / "odcs_core_a"
+
+    # Emit ONLY core + tier_a while tier_b and tier_c Parquets exist on disk
+    odcs_main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(odcs_dir),
+            "--tiers",
+            "core",
+            "tier_a",
+        ]
+    )
+    # Now verify WITHOUT passing --tiers: MUST succeed by honoring manifest["include_tiers"]!
+    odcs_main(["--data-dir", str(data_dir), "--out-dir", str(odcs_dir), "--verify-only"])
+
+
+def test_r4_p2_2_pipeline_build_marts_without_local_isolates_tier_c(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """P2-2: --build-marts without --with-local-connectors never sweeps companions_local/."""
+    data_dir = tmp_path / "data"
+    extra_root = tmp_path / "extra"
+    _stage_core_eavs(data_dir)
+    _stage_synthetic_companions(data_dir, extra_root)
+
+    for mod in (
+        eavs_download,
+        eavs_clean_timeseries,
+        eavs_cvap,
+        eavs_geo_bridge,
+        eavs_policy_survey,
+        eavs_aggregate,
+        eavs_export_tableau,
+        eavs_modules,
+    ):
+        monkeypatch.setattr(mod, "main", lambda argv=None: None)
+    monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", tmp_path)
+
+    eavs_pipeline.run_pipeline(
+        with_connectors=False,
+        with_api_connectors=False,
+        with_local_connectors=False,
+        build_marts=True,
+        emit_odcs=False,
+        skip_downloads=True,
+        data_dir=data_dir,
+    )
+
+    manifest = json.loads((data_dir / "processed" / "build_manifest.json").read_text("utf-8"))
+    assert manifest["manifest_tiers"] == ["core", "tier_a"]
+    out_names = {entry["name"] for entry in manifest["outputs"]}
+    assert not any("companions_local" in name for name in out_names)
+    assert not any("companions_api" in name for name in out_names)
+    assert "enriched/companions/marts/mart_3_list_maintenance_policy.parquet" in out_names
+    # Mart 3 must NOT have attached Tier C expected_churn when Tier C is disabled!
+    m3_path = (
+        data_dir / "enriched" / "companions" / "marts" / "mart_3_list_maintenance_policy.parquet"
+    )
+    m3_rec = verify_parquet_receipt(m3_path)
+    assert m3_rec["tier"] == "A"
+    assert "expected_churn" not in m3_rec["extra_meta"]["attached_sources"]
+
+
+def test_r4_p2_3_medsl_stage_gen_eac_active_only_tx_ssvr_general(tmp_path: Path) -> None:
+    """P2-3: MEDSL filters stage=='GEN'; EAC excludes decertified/rescinded; TX SSVR prefers Gen."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "VA", "county_fips_2022": "51059"},
+            {"State_Abbr": "TX", "county_fips_2022": "48453"},
+        ],
+    )
+    t_a = data_dir / "external" / "companions"
+
+    # Mart 1: MEDSL state summary with Primary + General rows
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "office": "US PRESIDENT",
+                    "stage": "PRI",
+                    "special": False,
+                    "total_votes": 100_000.0,
+                    "residual_votes": 5_000.0,
+                    "residual_vote_rate": 0.05,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "office": "US PRESIDENT",
+                    "stage": "GEN",
+                    "special": False,
+                    "total_votes": 495_000.0,
+                    "residual_votes": 4_950.0,
+                    "residual_vote_rate": 0.01,
+                },
+            ]
+        ),
+        t_a / "benchmarks" / "medsl_state" / "medsl_state_summary.parquet",
+        source_urls=["https://example.test/medsl_stage"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Mart 5: EAC systems with 1 active VVSG 2.0, 1 decertified VVSG 2.0, 1 rescinded VVSG 1.0
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "certification_date": "2023-05-01",
+                    "testing_standard": "VVSG 2.0",
+                    "certification_status": "Certified",
+                    "rescinded_date": None,
+                },
+                {
+                    "certification_date": "2023-01-01",
+                    "testing_standard": "VVSG 2.0",
+                    "certification_status": "Decertified",
+                    "rescinded_date": None,
+                },
+                {
+                    "certification_date": "2020-01-01",
+                    "testing_standard": "VVSG 1.0",
+                    "certification_status": "Certified",
+                    "rescinded_date": "2022-06-01",
+                },
+            ]
+        ),
+        t_a / "federal" / "eac_jsonapi" / "eac_voting_systems.parquet",
+        source_urls=["https://example.test/eac_active"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Mart 7: TX SSVR with Primary + General rows
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48453",
+                    "election_code": "2024p",
+                    "ssvr_share": 0.11,
+                    "ss_turnout_share_weighted": 0.09,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48453",
+                    "election_code": "2024g",
+                    "ssvr_share": 0.21,
+                    "ss_turnout_share_weighted": 0.17,
+                },
+            ]
+        ),
+        t_a / "protocols" / "tx_tlc_ckan" / "tx_ssvr_county_2024.parquet",
+        source_urls=["https://example.test/tx_ssvr_gen"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+
+    m1 = pd.read_parquet(build_mart_1_turnout_residual_votes(data_dir)["parquet_path"]).set_index(
+        ["Year", "State_Abbr"]
+    )
+    assert float(m1.loc[(2024, "VA"), "medsl_pres_total_votes"]) == pytest.approx(495_000.0)
+    assert float(m1.loc[(2024, "VA"), "medsl_pres_residual_vote_rate"]) == pytest.approx(0.01)
+
+    m5 = pd.read_parquet(
+        build_mart_5_tech_audits_certification(data_dir)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert int(m5.loc[(2024, "VA"), "eac_certified_systems_total"]) == 1
+    assert int(m5.loc[(2024, "VA"), "eac_vvsg_2_0_systems_total"]) == 1
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m7.loc[(2024, "48453"), "tx_ssvr_share"]) == pytest.approx(0.21)
+    assert float(m7.loc[(2024, "48453"), "tx_ss_turnout_share"]) == pytest.approx(0.17)
+
+
+def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: Path) -> None:
+    """Real-data hardening: string Yes/No bools, dot-prefixed extra_roots, NJ dedup, AK at-large."""
+    data_dir = tmp_path / "data"
+    # Stage NJ county + AK statewide row (county_fips_2022=None, matching real EAVS bridge!)
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024:NJ:3401300000",
+                "Year": 2024,
+                "State_Abbr": "NJ",
+                "FIPSCode": "3401300000",
+                "Jurisdiction_Name": "ESSEX",
+                "county_fips": "34013",
+                "turnout_tot": 200_000.0,
+                "regist_tot": 300_000.0,
+                "regist_actv": 280_000.0,
+                "mail_ret": 40_000.0,
+                "mail_rej_tot": 400.0,
+                "prov_tot": 2_000.0,
+                "prov_rej": 200.0,
+                "remov_tot": 5_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+            {
+                "eavs_row_id": "2024:AK:0200000000",
+                "Year": 2024,
+                "State_Abbr": "AK",
+                "FIPSCode": "0200000000",
+                "Jurisdiction_Name": "ALASKA",
+                "county_fips": None,
+                "turnout_tot": 320_000.0,
+                "regist_tot": 500_000.0,
+                "regist_actv": 460_000.0,
+                "mail_ret": 50_000.0,
+                "mail_rej_tot": 1_000.0,
+                "prov_tot": 3_000.0,
+                "prov_rej": 300.0,
+                "remov_tot": 10_000.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024:NJ:3401300000",
+                    "Year": 2024,
+                    "State_Abbr": "NJ",
+                    "FIPSCode": "3401300000",
+                    "county_fips_2022": "34013",
+                    "county_fips_2020": "34013",
+                },
+                {
+                    "eavs_row_id": "2024:AK:0200000000",
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "FIPSCode": "0200000000",
+                    "county_fips_2022": None,
+                    "county_fips_2020": None,
+                },
+            ]
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # 1. Verified Voting string Yes/No boolean column (`verifier_all_mail_ballot`)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "verifier_has_paperless_dre": False,
+                    "verifier_has_standalone_paperless_dre": False,
+                    "verifier_has_hybrid_paperless_dre": False,
+                    "verifier_all_mail_ballot": "Yes",
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NJ",
+                    "verifier_has_paperless_dre": False,
+                    "verifier_has_standalone_paperless_dre": False,
+                    "verifier_has_hybrid_paperless_dre": False,
+                    "verifier_all_mail_ballot": "No",
+                },
+            ]
+        ),
+        data_dir / "external" / "verified_voting" / "verified_voting_2024.parquet",
+        source_urls=["https://example.test/vv_str_bool"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # 2. NJ pl2023_c131_periodic + vbm_historical_chart overlap MUST NOT double-count tallied!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "34013",
+                    "election_type": "general",
+                    "report_type": "pl2023_c131_periodic",
+                    "vbm_ballots_issued": 50_000,
+                    "vbm_received_svrs": 40_000,
+                    "vbm_ballots_tallied": 39_500,
+                    "ballots_rejected": float("nan"),
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "34013",
+                    "election_type": "general",
+                    "report_type": "vbm_historical_chart",
+                    "vbm_ballots_issued": float("nan"),
+                    "vbm_received_svrs": float("nan"),
+                    "vbm_ballots_tallied": 39_400,
+                    "ballots_rejected": float("nan"),
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "34013",
+                    "election_type": "general",
+                    "report_type": "official_turnout_rejected",
+                    "vbm_ballots_issued": float("nan"),
+                    "vbm_received_svrs": float("nan"),
+                    "vbm_ballots_tallied": float("nan"),
+                    "ballots_rejected": 500,
+                },
+            ]
+        ),
+        data_dir
+        / "external"
+        / "companions_local"
+        / "pdf_extract"
+        / "nj_periodic_nvra_county.parquet",
+        source_urls=["https://example.test/nj_overlap"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # 3. Dot-prefixed extra_root with LegiScan real column names (biennial 2023-2024 -> Year=2024)
+    #    plus CD119 AK at-large crosswalk & AK CVR RCV exhaustion!
+    dot_extra = tmp_path / ".hidden_cache" / "harvest"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "state_abbr": "NJ",
+                    "year_start": 2023,
+                    "year_end": 2024,
+                    "election_bills": 40,
+                    "election_enacted_bills": 6,
+                }
+            ]
+        ),
+        dot_extra / "legiscan_session_summary_2007_2027.parquet",
+        source_urls=["https://example.test/legiscan_real"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "0200",
+                    "State_Abbr": "AK",
+                    "county_fips_2022": "02020",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                }
+            ]
+        ),
+        dot_extra / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/cd119_ak"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AK",
+                    "ballots_cast": 100_000,
+                    "undervotes": 1_000,
+                    "overvotes": 200,
+                    "residual_votes": 1_200,
+                    "rcv_exhausted_ballots": 3_000,
+                }
+            ]
+        ),
+        dot_extra / "ak_cvr_rcv_summary.parquet",
+        source_urls=["https://example.test/ak_cvr_real"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # NJ tallied prefers pl2023_c131_periodic (39500) without summing vbm_historical_chart (39400)!
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_accepted"]) == pytest.approx(39_500.0)
+    assert float(m2.loc[(2024, "34013"), "state_admin_mail_rejected"]) == pytest.approx(500.0)
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, extra_roots=(dot_extra,))["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert int(m3.loc[(2024, "34013"), "legiscan_election_bills_count"]) == 40
+    assert int(m3.loc[(2024, "34013"), "legiscan_enacted_election_bills"]) == 6
+
+    m5_res = build_mart_5_tech_audits_certification(data_dir)
+    assert "verified_voting_equipment" not in m5_res["missing_sources"]
+    m5 = pd.read_parquet(m5_res["parquet_path"]).set_index(["Year", "State_Abbr"])
+    assert int(m5.loc[(2024, "AK"), "vv_all_mail_count"]) == 1
+    assert int(m5.loc[(2024, "NJ"), "vv_all_mail_count"]) == 0
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, extra_roots=(dot_extra,))["parquet_path"]
+    ).set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    ak00 = m8.loc[(2024, 119, "0200", "mail_rejection_rate")]
+    assert str(ak00["aggregation_mode"]) == "statewide_at_large"
+    assert float(ak00["cd_metric_point_safe"]) == pytest.approx(1_000.0 / 50_000.0)
+    assert float(ak00["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.03)

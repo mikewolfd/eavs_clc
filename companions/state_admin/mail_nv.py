@@ -39,6 +39,8 @@ from companions.common import (
     assert_tier_a_url_safe,
     fetch_with_content_guard,
     paths_for,
+    receipt_path_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -743,6 +745,29 @@ def _emit_nv_table(
     row_counts[table_key] = len(df)
 
 
+def _reuse_verified_nv_table(
+    *,
+    table_key: str,
+    paths: CompanionPaths,
+    artifacts: dict[str, Path],
+    receipts: dict[str, Path],
+    odcs_contracts: dict[str, Path],
+    row_counts: dict[str, int],
+) -> None:
+    """Verify and reuse an existing receipt-backed Tier C Parquet in offline mode."""
+    spec = DATASET_SPECS[table_key]
+    pq_path = paths.external_dir / f"{spec.table_name}.parquet"
+    rec = verify_parquet_receipt(pq_path)
+    odcs_path = write_odcs_contract(
+        build_odcs_contract_from_parquet(pq_path, spec),
+        pq_path.with_suffix(".odcs.json"),
+    )
+    artifacts[table_key] = pq_path
+    receipts[table_key] = receipt_path_for(pq_path)
+    odcs_contracts[table_key] = odcs_path
+    row_counts[table_key] = int(rec["row_count"])
+
+
 def build_nv_mail(
     data_dir: Path | None = None,
     *,
@@ -803,55 +828,73 @@ def build_nv_mail(
             v_root = Path(vivid_dir) if vivid_dir is not None else (paths_c.raw_dir / "nv_vivid")
             ballot_path = v_root / "ballot-seed.json"
             turnout_path = v_root / "turnout-seed.json"
-            if not ballot_path.is_file():
-                ballot_path, _ = fetch_with_content_guard(
-                    NV_VIVID_BALLOT_SEED_URL,
-                    paths_c.raw_dir / "nv_vivid" / "ballot-seed.json",
-                    tier=TIER_C,
-                    expected_kind="json",
-                    client=client,
-                    offline=offline,
-                    label="NV VIVID ballot-seed.json",
+            if offline and (not ballot_path.is_file() or not turnout_path.is_file()):
+                _reuse_verified_nv_table(
+                    table_key="nv_vivid_mail_cure",
+                    paths=paths_c,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
                 )
-            if not turnout_path.is_file():
-                turnout_path, _ = fetch_with_content_guard(
-                    NV_VIVID_TURNOUT_SEED_URL,
-                    paths_c.raw_dir / "nv_vivid" / "turnout-seed.json",
-                    tier=TIER_C,
-                    expected_kind="json",
-                    client=client,
-                    offline=offline,
-                    label="NV VIVID turnout-seed.json",
+                _reuse_verified_nv_table(
+                    table_key="nv_vivid_daily_turnout",
+                    paths=paths_c,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
                 )
+            else:
+                if not ballot_path.is_file():
+                    ballot_path, _ = fetch_with_content_guard(
+                        NV_VIVID_BALLOT_SEED_URL,
+                        paths_c.raw_dir / "nv_vivid" / "ballot-seed.json",
+                        tier=TIER_C,
+                        expected_kind="json",
+                        client=client,
+                        offline=offline,
+                        label="NV VIVID ballot-seed.json",
+                    )
+                if not turnout_path.is_file():
+                    turnout_path, _ = fetch_with_content_guard(
+                        NV_VIVID_TURNOUT_SEED_URL,
+                        paths_c.raw_dir / "nv_vivid" / "turnout-seed.json",
+                        tier=TIER_C,
+                        expected_kind="json",
+                        client=client,
+                        offline=offline,
+                        label="NV VIVID turnout-seed.json",
+                    )
 
-            ballot_df = parse_nv_vivid_ballot_seed(
-                json.loads(ballot_path.read_text(encoding="utf-8"))
-            )
-            turnout_df = parse_nv_vivid_turnout_seed(
-                json.loads(turnout_path.read_text(encoding="utf-8"))
-            )
-            _emit_nv_table(
-                ballot_df,
-                table_key="nv_vivid_mail_cure",
-                paths=paths_c,
-                source_urls=[NV_VIVID_BALLOT_SEED_URL],
-                raw_sha256={ballot_path.name: file_sha256(ballot_path)},
-                artifacts=artifacts,
-                receipts=receipts,
-                odcs_contracts=odcs_contracts,
-                row_counts=row_counts,
-            )
-            _emit_nv_table(
-                turnout_df,
-                table_key="nv_vivid_daily_turnout",
-                paths=paths_c,
-                source_urls=[NV_VIVID_TURNOUT_SEED_URL],
-                raw_sha256={turnout_path.name: file_sha256(turnout_path)},
-                artifacts=artifacts,
-                receipts=receipts,
-                odcs_contracts=odcs_contracts,
-                row_counts=row_counts,
-            )
+                ballot_df = parse_nv_vivid_ballot_seed(
+                    json.loads(ballot_path.read_text(encoding="utf-8"))
+                )
+                turnout_df = parse_nv_vivid_turnout_seed(
+                    json.loads(turnout_path.read_text(encoding="utf-8"))
+                )
+                _emit_nv_table(
+                    ballot_df,
+                    table_key="nv_vivid_mail_cure",
+                    paths=paths_c,
+                    source_urls=[NV_VIVID_BALLOT_SEED_URL],
+                    raw_sha256={ballot_path.name: file_sha256(ballot_path)},
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
+                _emit_nv_table(
+                    turnout_df,
+                    table_key="nv_vivid_daily_turnout",
+                    paths=paths_c,
+                    source_urls=[NV_VIVID_TURNOUT_SEED_URL],
+                    raw_sha256={turnout_path.name: file_sha256(turnout_path)},
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
 
         # 3. Tier C: NV 2026 monthly VR Excel workbooks (calamine-only)
         if include_vr_2026:
@@ -867,72 +910,90 @@ def build_nv_mail(
                 if vr_root.is_dir()
                 else []
             )
-            if not workbooks:
+            if not workbooks and offline:
+                _reuse_verified_nv_table(
+                    table_key="nv_vr_2026_assembly_district",
+                    paths=paths_c,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
+                _reuse_verified_nv_table(
+                    table_key="nv_vr_2026_county_split",
+                    paths=paths_c,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
+            elif not workbooks:
                 raise FileNotFoundError(
                     f"Missing NV 2026 monthly VR Excel workbooks in {vr_root} "
                     f"(Tier C local browser harvest required)."
                 )
-            ad_frames: list[pd.DataFrame] = []
-            split_frames: list[pd.DataFrame] = []
-            vr_shas: dict[str, str] = {}
-            for wb in workbooks:
-                vr_shas[wb.name] = file_sha256(wb)
-                adf, sdf = parse_nv_vr_2026_workbook(wb)
-                if not adf.empty:
-                    ad_frames.append(adf)
-                if not sdf.empty:
-                    split_frames.append(sdf)
+            else:
+                ad_frames: list[pd.DataFrame] = []
+                split_frames: list[pd.DataFrame] = []
+                vr_shas: dict[str, str] = {}
+                for wb in workbooks:
+                    vr_shas[wb.name] = file_sha256(wb)
+                    adf, sdf = parse_nv_vr_2026_workbook(wb)
+                    if not adf.empty:
+                        ad_frames.append(adf)
+                    if not sdf.empty:
+                        split_frames.append(sdf)
 
-            all_ad = (
-                apply_arrow_schema(
-                    pd.concat(ad_frames, ignore_index=True)
-                    .drop_duplicates(subset=["snapshot_date", "assembly_district"], keep="last")
-                    .sort_values(["snapshot_date", "assembly_district"], kind="mergesort")
-                    .reset_index(drop=True),
-                    NV_VR_2026_AD_SCHEMA,
-                )
-                if ad_frames
-                else apply_arrow_schema(pd.DataFrame(), NV_VR_2026_AD_SCHEMA)
-            )
-            all_split = (
-                apply_arrow_schema(
-                    pd.concat(split_frames, ignore_index=True)
-                    .drop_duplicates(
-                        subset=["snapshot_date", "assembly_district", "county_fips_2022"],
-                        keep="last",
+                all_ad = (
+                    apply_arrow_schema(
+                        pd.concat(ad_frames, ignore_index=True)
+                        .drop_duplicates(subset=["snapshot_date", "assembly_district"], keep="last")
+                        .sort_values(["snapshot_date", "assembly_district"], kind="mergesort")
+                        .reset_index(drop=True),
+                        NV_VR_2026_AD_SCHEMA,
                     )
-                    .sort_values(
-                        ["snapshot_date", "assembly_district", "county_fips_2022"],
-                        kind="mergesort",
-                    )
-                    .reset_index(drop=True),
-                    NV_VR_2026_COUNTY_SPLIT_SCHEMA,
+                    if ad_frames
+                    else apply_arrow_schema(pd.DataFrame(), NV_VR_2026_AD_SCHEMA)
                 )
-                if split_frames
-                else apply_arrow_schema(pd.DataFrame(), NV_VR_2026_COUNTY_SPLIT_SCHEMA)
-            )
-            _emit_nv_table(
-                all_ad,
-                table_key="nv_vr_2026_assembly_district",
-                paths=paths_c,
-                source_urls=[NV_SOS_VR_2026_INDEX_URL],
-                raw_sha256=vr_shas,
-                artifacts=artifacts,
-                receipts=receipts,
-                odcs_contracts=odcs_contracts,
-                row_counts=row_counts,
-            )
-            _emit_nv_table(
-                all_split,
-                table_key="nv_vr_2026_county_split",
-                paths=paths_c,
-                source_urls=[NV_SOS_VR_2026_INDEX_URL],
-                raw_sha256=vr_shas,
-                artifacts=artifacts,
-                receipts=receipts,
-                odcs_contracts=odcs_contracts,
-                row_counts=row_counts,
-            )
+                all_split = (
+                    apply_arrow_schema(
+                        pd.concat(split_frames, ignore_index=True)
+                        .drop_duplicates(
+                            subset=["snapshot_date", "assembly_district", "county_fips_2022"],
+                            keep="last",
+                        )
+                        .sort_values(
+                            ["snapshot_date", "assembly_district", "county_fips_2022"],
+                            kind="mergesort",
+                        )
+                        .reset_index(drop=True),
+                        NV_VR_2026_COUNTY_SPLIT_SCHEMA,
+                    )
+                    if split_frames
+                    else apply_arrow_schema(pd.DataFrame(), NV_VR_2026_COUNTY_SPLIT_SCHEMA)
+                )
+                _emit_nv_table(
+                    all_ad,
+                    table_key="nv_vr_2026_assembly_district",
+                    paths=paths_c,
+                    source_urls=[NV_SOS_VR_2026_INDEX_URL],
+                    raw_sha256=vr_shas,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
+                _emit_nv_table(
+                    all_split,
+                    table_key="nv_vr_2026_county_split",
+                    paths=paths_c,
+                    source_urls=[NV_SOS_VR_2026_INDEX_URL],
+                    raw_sha256=vr_shas,
+                    artifacts=artifacts,
+                    receipts=receipts,
+                    odcs_contracts=odcs_contracts,
+                    row_counts=row_counts,
+                )
 
     logger.success(f"Built NV state_admin mail/provisional/VR artifacts: {row_counts}")
     return NvMailBuildResult(

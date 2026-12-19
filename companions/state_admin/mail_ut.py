@@ -297,17 +297,27 @@ def _parse_ut_sheet_meta(sheet_name: str) -> tuple[int, str, str] | None:
     return yr, code, etype
 
 
-def _to_unit_rate(val: object) -> float | None:
+def _to_unit_rate(val: object, *, is_percent_points: bool = False) -> float | None:
+    """Normalize a proportion or percentage value to `[0.0, 1.0]`.
+
+    Unconditionally divides by `100.0` when `is_percent_points=True` or the input string
+    includes `"%"` (avoiding 100x inflation on `"0.26%"` or `"1.0%"`), and also scales bare
+    numeric values `> 1.0`.
+    """
     if val is None or pd.isna(val):
         return None
-    txt = str(val).strip().replace("%", "").replace(",", "")
+    raw_txt = str(val).strip()
+    if not raw_txt:
+        return None
+    has_pct_sign = "%" in raw_txt
+    txt = raw_txt.replace("%", "").replace(",", "").strip()
     if not txt or txt.upper() in {"N/A", "NA", "-", "--", "#DIV/0!", "#VALUE!", "#REF!"}:
         return None
     try:
         fval = float(txt)
     except ValueError:
         return None
-    if fval > 1.0:
+    if is_percent_points or has_pct_sign or fval > 1.0:
         return fval / 100.0
     return fval
 

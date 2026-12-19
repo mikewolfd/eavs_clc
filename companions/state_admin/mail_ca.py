@@ -1565,9 +1565,13 @@ def build_ca_mail(
                     offline=offline,
                     label=f"CA VoteCal {fname}",
                 )
-                votecal_frames.append(parse_ca_votecal_workbook(dest))
-                votecal_shas[fname] = sha
-                votecal_sources.append(wb_url)
+                if "vbm_statistics" in fname.lower() or "2003_2026" in fname.lower():
+                    hist_df = parse_ca_vbm_historical_workbook(dest)
+                    hist_shas[fname] = sha
+                else:
+                    votecal_frames.append(parse_ca_votecal_workbook(dest))
+                    votecal_shas[fname] = sha
+                    votecal_sources.append(wb_url)
         elif not votecal_frames and offline:
             raise FileNotFoundError(
                 f"Offline mode (--skip-downloads): no cached CA VoteCal workbooks in "

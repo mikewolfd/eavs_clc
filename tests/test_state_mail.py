@@ -569,6 +569,41 @@ def test_nv_17_counties_vivid_washoe_vr_tier_isolation_and_offline(tmp_path: Pat
     assert "Provisional Tracking Number" not in washoe_df.columns
     assert int(washoe_df["ballot_count"].sum()) == 3
 
+    # Tier C offline receipt reuse when raw harvest dirs are absent
+    res_offline_reuse = mail_nv.build_nv_mail(
+        data_dir,
+        vivid_dir=tmp_path / "absent_vivid",
+        vr_2026_dir=tmp_path / "absent_vr",
+        offline=True,
+    )
+    assert res_offline_reuse.row_counts == res.row_counts
+    _assert_all_odcs_parity(
+        res_offline_reuse.artifacts, res_offline_reuse.odcs_contracts, mail_nv.DATASET_SPECS
+    )
+
+    # Tamper detection on Tier C receipt-backed Parquet must fail closed
+    tamper_rec = res.receipts["nv_vivid_mail_cure"]
+    bad_rec = json.loads(tamper_rec.read_text(encoding="utf-8"))
+    bad_rec["parquet_sha256"] = "0" * 64
+    tamper_rec.write_text(json.dumps(bad_rec), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        mail_nv.build_nv_mail(
+            data_dir,
+            vivid_dir=tmp_path / "absent_vivid",
+            vr_2026_dir=tmp_path / "absent_vr",
+            offline=True,
+        )
+
+    # Fail-closed offline when both raw dirs and Tier C receipts are missing
+    with pytest.raises(FileNotFoundError):
+        mail_nv.build_nv_mail(
+            tmp_path / "empty_nv",
+            vivid_dir=tmp_path / "absent_vivid",
+            vr_2026_dir=tmp_path / "absent_vr",
+            include_washoe=False,
+            offline=True,
+        )
+
     # Fail-closed offline when Washoe cache missing
     with pytest.raises(FileNotFoundError, match="Offline mode"):
         mail_nv.build_nv_mail(
@@ -935,12 +970,42 @@ def test_pa_67_counties_p0_pii_soda_guard_and_dos_bulk(tmp_path: Path) -> None:
     assert pytest.approx(float(alleg["provisional_counted_rate"]), rel=1e-6) == 0.6
     assert pytest.approx(float(alleg["reason_mail_not_returned_rate"]), rel=1e-6) == 0.5
 
+    # Verify mail summary < 1% percentage points (Adams 0.26 -> 0.0026, never 100x inflated!)
+    msum_df = pd.read_parquet(res.artifacts["pa_dos_mail_summary_county"])
+    adams_mail = msum_df[msum_df["county_fips_2022"] == "42001"].iloc[0]
+    assert pytest.approx(float(adams_mail["cancelled_rate_of_total"]), rel=1e-6) == 0.0026
+    assert pytest.approx(float(adams_mail["returned_rate_of_total"]), rel=1e-6) == 0.824
+    assert pytest.approx(float(adams_mail["recorded_rate_of_returned"]), rel=1e-6) == 0.9969
+    assert pytest.approx(mail_pa._normalize_rate_to_unit_interval("0.26%"), rel=1e-6) == 0.0026
+    assert pytest.approx(mail_pa._normalize_rate_to_unit_interval("1.0%"), rel=1e-6) == 0.01
+    assert (
+        pytest.approx(
+            mail_pa._normalize_rate_to_unit_interval(0.5, is_percent_points=True), rel=1e-6
+        )
+        == 0.005
+    )
+
+    # P2 regression: SODA PII guard checks ALL rows, not just raw_rows[:5]
+    late_pii_rows = [
+        {
+            "countyname": "ADAMS",
+            "mailapplicationtype": "MAILIN",
+            "party": "DEM",
+            "ballot_count": "1",
+        }
+        for _ in range(7)
+    ] + [{"countyname": "ADAMS", "dateofbirth": "1980-01-01", "ballot_count": "1"}]
+    with pytest.raises(ValueError, match="P0 PII guard blocked"):
+        mail_pa.parse_pa_sure_mail_summary(late_pii_rows, year=2020)
+    with pytest.raises(ValueError, match="P0 PII guard blocked"):
+        mail_pa.parse_pa_sure_status_reasons(late_pii_rows, year=2024)
+
     # Verify vrstat precinct rollup for Adams (42001)
     vrs_df = pd.read_parquet(res.artifacts["pa_dos_vrstat_county"])
     assert int(vrs_df.iloc[0]["precinct_count"]) == 2
     assert int(vrs_df.iloc[0]["democratic"]) == 257
 
-    # Verify Tier C local CSV ingestion isolates into companions_local/
+    # Verify Tier C local CSV ingestion isolates into companions_local/ AND emits tier:C ODCS!
     local_csvs = tmp_path / "pa_local_csvs"
     local_csvs.mkdir()
     (local_csvs / "pa_2026_general_county_summary.csv").write_text(
@@ -955,6 +1020,14 @@ def test_pa_67_counties_p0_pii_soda_guard_and_dos_bulk(tmp_path: Path) -> None:
         offline=True,
     )
     assert "companions_local" in res_c.artifacts["pa_sure_mail_summary"].parts
+    odcs_c = json.loads(res_c.odcs_contracts["pa_sure_mail_summary"].read_text(encoding="utf-8"))
+    assert "tier:C" in odcs_c["tags"]
+    assert "tier:A" not in odcs_c["tags"]
+    assert any(
+        cp["vendor"] == "eavs" and cp["property"] == "tier" and cp["value"] == "C"
+        for cp in odcs_c["customProperties"]
+    )
+    assert_odcs_arrow_parity(res_c.artifacts["pa_sure_mail_summary"], odcs_c)
 
     # Fail-closed offline on empty data_dir
     with pytest.raises(FileNotFoundError, match="Offline mode"):
@@ -1125,9 +1198,71 @@ def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path
     res_offline = mail_ut.build_ut_mail(data_dir, offline=True)
     assert res_offline.row_counts == res.row_counts
 
+    # Verify UT rate parser never inflates < 1% or 1.0% strings by 100x
+    assert pytest.approx(mail_ut._to_unit_rate("0.26%"), rel=1e-6) == 0.0026
+    assert pytest.approx(mail_ut._to_unit_rate("1.0%"), rel=1e-6) == 0.01
+    assert pytest.approx(mail_ut._to_unit_rate(0.26, is_percent_points=True), rel=1e-6) == 0.0026
+
     # Fail-closed offline when neither Master cache nor Tier C receipt exists
     with pytest.raises(FileNotFoundError):
         mail_ut.build_ut_mail(tmp_path / "empty_ut", offline=True)
+
+
+def test_ca_live_votecal_loop_routes_historical_vbm_statistics(tmp_path: Path) -> None:
+    """P2 regression: live VoteCal crawl routes vbm_statistics workbooks to historical parser."""
+    hist_xlsx = _xlsx_bytes(
+        {
+            "2024": [
+                ["County", "Ballots", "Ballots", "Returned "],
+                [None, "Issued", "Voted & Counted", "Not Counted"],
+                [None, "2024-11-05", "2024-11-05", "2024-11-05"],
+                ["Alameda", 950, 600, 12],
+                ["Total*", 950, 600, 12],
+            ]
+        }
+    )
+    rej_xlsx = _xlsx_bytes(
+        {
+            "Final RRR": [
+                [
+                    "Jurisdiction",
+                    "Total VBM Ballots Issued",
+                    "Total VBM Ballots Returned",
+                    "Total VBM Ballots Accepted",
+                    "Total VBM Ballots Rejected",
+                ],
+                ["Alameda", 1000, 600, 580, 20],
+                ["Total", 1000, 600, 580, 20],
+            ]
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url == mail_ca.CA_VOTECAL_INDEX_URL:
+            html = (
+                '<a href="https://elections.cdn.sos.ca.gov/vbm/ca_vbm_statistics_2003_2026.xlsx">h</a>'
+                '<a href="https://elections.cdn.sos.ca.gov/vbm/2024_general.xlsx">r</a>'
+            )
+            return httpx.Response(200, text=html)
+        if "ca_vbm_statistics_2003_2026.xlsx" in url:
+            return httpx.Response(200, content=hist_xlsx)
+        if "2024_general.xlsx" in url:
+            return httpx.Response(200, content=rej_xlsx)
+        return httpx.Response(404)
+
+    res = mail_ca.build_ca_mail(
+        tmp_path / "data_live_votecal",
+        include_nvra=False,
+        include_ror=False,
+        include_sov=False,
+        include_enr=False,
+        include_ceda=False,
+        transport=httpx.MockTransport(handler),
+    )
+    assert res.row_counts["ca_votecal_vbm_rejections"] == 1
+    assert res.row_counts["ca_vbm_historical_stats"] == 1
+    _assert_all_odcs_parity(res.artifacts, res.odcs_contracts, mail_ca.DATASET_SPECS)
 
 
 # ---------------------------------------------------------------------------

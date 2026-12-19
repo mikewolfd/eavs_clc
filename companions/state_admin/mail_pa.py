@@ -26,7 +26,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 import csv
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 from pathlib import Path
 import re
@@ -466,15 +466,28 @@ def _normalize_bool_token(raw: object) -> bool | None:
     return None
 
 
-def _normalize_rate_to_unit_interval(raw: object) -> float | None:
-    """Normalize either a `[0, 1]` proportion or `[0, 100]` percentage to `[0.0, 1.0]`."""
+def _normalize_rate_to_unit_interval(
+    raw: object,
+    *,
+    is_percent_points: bool = False,
+) -> float | None:
+    """Normalize a proportion or 0-100 percentage-point value strictly to `[0.0, 1.0]`.
+
+    Divides by `100.0` unconditionally whenever `is_percent_points=True` or the input text
+    contains `"%"` (preventing 100x inflation on `< 1%` values such as `0.26` or `"0.26%"`
+    or `"1.0%"`), and also divides bare numeric values `> 1.0`.
+    """
     if raw is None or pd.isna(raw):
         return None
-    txt = str(raw).strip().replace("%", "").replace(",", "")
+    raw_txt = str(raw).strip()
+    if not raw_txt:
+        return None
+    has_pct_sign = "%" in raw_txt
+    txt = raw_txt.replace("%", "").replace(",", "").strip()
     if not txt:
         return None
     val = float(txt)
-    if val > 1.0:
+    if is_percent_points or has_pct_sign or val > 1.0:
         return val / 100.0
     return val
 
@@ -557,13 +570,17 @@ def parse_pa_sure_mail_summary(
     if not raw_rows:
         return apply_arrow_schema(pd.DataFrame(), PA_SURE_MAIL_SUMMARY_SCHEMA)
 
-    # Reject any accidental voter-level dateofbirth field in upstream rows
-    for row in raw_rows[:5]:
+    # Reject any accidental voter-level dateofbirth field across ALL upstream rows
+    checked_keys: set[str] = set()
+    for row in raw_rows:
         for k in row:
-            if _FORBIDDEN_PA_PII_RE.search(str(k)):
-                raise ValueError(
-                    f"P0 PII guard blocked voter-level field {k!r} in PA SURE summary payload!"
-                )
+            ks = str(k)
+            if ks not in checked_keys:
+                checked_keys.add(ks)
+                if _FORBIDDEN_PA_PII_RE.search(ks):
+                    raise ValueError(
+                        f"P0 PII guard blocked voter-level field {k!r} in PA SURE summary payload!"
+                    )
 
     acc: dict[tuple[str, str, str, str], list[int]] = {}
     for row in raw_rows:
@@ -623,12 +640,16 @@ def parse_pa_sure_status_reasons(
     if not raw_rows:
         return apply_arrow_schema(pd.DataFrame(), PA_SURE_STATUS_REASONS_SCHEMA)
 
-    for row in raw_rows[:5]:
+    checked_keys: set[str] = set()
+    for row in raw_rows:
         for k in row:
-            if _FORBIDDEN_PA_PII_RE.search(str(k)):
-                raise ValueError(
-                    f"P0 PII guard blocked voter-level field {k!r} in PA SURE status payload!"
-                )
+            ks = str(k)
+            if ks not in checked_keys:
+                checked_keys.add(ks)
+                if _FORBIDDEN_PA_PII_RE.search(ks):
+                    raise ValueError(
+                        f"P0 PII guard blocked voter-level field {k!r} in PA SURE status payload!"
+                    )
 
     acc: dict[tuple[str, str, str, str, str, bool | None, str, str], int] = {}
     for row in raw_rows:
@@ -782,7 +803,7 @@ def parse_pa_dos_provisional_xlsx(
                     None,
                 )
                 rec["reason_mail_not_returned_rate"] = (
-                    _normalize_rate_to_unit_interval(row[pct_mail_col])
+                    _normalize_rate_to_unit_interval(row[pct_mail_col], is_percent_points=True)
                     if pct_mail_col is not None
                     else None
                 )
@@ -971,7 +992,11 @@ def parse_pa_dos_mail_summary_xlsx(
 
         def _gr(k: str) -> float | None:
             orig = cols.get(k)
-            return _normalize_rate_to_unit_interval(row[orig]) if orig is not None else None
+            return (
+                _normalize_rate_to_unit_interval(row[orig], is_percent_points=True)
+                if orig is not None
+                else None
+            )
 
         records.append(
             {
@@ -1011,7 +1036,7 @@ def _emit_pa_table(
     odcs_contracts: dict[str, Path],
     row_counts: dict[str, int],
 ) -> None:
-    spec = DATASET_SPECS[table_key]
+    spec = replace(DATASET_SPECS[table_key], tier=tier)
     pq_path, rec_path = write_parquet_with_receipt(
         df,
         paths.external_dir / f"{spec.table_name}.parquet",

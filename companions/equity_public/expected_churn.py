@@ -881,9 +881,18 @@ def run_expected_churn(
     if not validated_cycles:
         raise ValueError("At least one IRS SOI migration cycle must be specified.")
 
-    # Offline receipt shortcut when raw files are absent but receipt-backed Parquets exist
+    # Offline receipt shortcut when reusing existing verified outputs (or when raw CSVs are absent)
     expected_raw_outflows = [paths.raw_dir / f"countyoutflow{c}.csv" for c in validated_cycles]
-    if offline and not all(p.is_file() for p in expected_raw_outflows) and out_churn.is_file():
+    reuse_existing_offline = (
+        offline
+        and out_churn.is_file()
+        and out_irs.is_file()
+        and (
+            not all(p.is_file() for p in expected_raw_outflows)
+            or (cdc_wonder_tsv is None and cvap_denominator is None)
+        )
+    )
+    if reuse_existing_offline:
         irs_rec = verify_parquet_receipt(out_irs)
         churn_rec = verify_parquet_receipt(out_churn)
         cdc_pq_res: Path | None = None
@@ -894,6 +903,7 @@ def run_expected_churn(
             cdc_pq_res = out_cdc
             cdc_rec_res = out_cdc.with_name(f"{out_cdc.name}.sha256.json")
             cdc_cnt = int(cdc_rec["row_count"])
+        logger.info(f"Offline mode reused receipt-verified expected-churn Parquets: {out_churn}")
         return ExpectedChurnBuildResult(
             paths=paths,
             irs_parquet=out_irs,

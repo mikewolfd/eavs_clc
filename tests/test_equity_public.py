@@ -637,6 +637,16 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     assert nc23["expected_natural_churn_count"] == pytest.approx(9800.0)
     assert nc23["expected_natural_churn_rate"] == pytest.approx(9800.0 / 160000.0)
 
+    # Offline mode reuses receipt-verified combined expected_churn without clobbering CDC+CVAP
+    res_off = expected_churn.run_expected_churn(
+        data_dir=tmp_path,
+        cycles=("2223", "2324"),
+        offline=True,
+    )
+    assert res_off.irs_rows == 2
+    assert res_off.cdc_rows == 6
+    assert res_off.expected_churn_rows == 6
+
 
 @pytest.mark.real_data
 def test_cdc_wonder_real_harvest_if_env_provided() -> None:

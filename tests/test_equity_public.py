@@ -365,6 +365,10 @@ def test_pdb_county_chunked_weighted_rollup_shred_and_odcs(tmp_path: Path) -> No
         "1400000US01001020200,01001020200,01,Alabama,001,Autauga County,1,20.0,"
         "3000,3000,1200,900,30.0,50.0,52.0,16.0,480,20.0,180,75.0,675,45.0,405,"
         '20.0,240,"$80,000",ignore\n'
+        "1400000US01001990000,01001990000,01,Alabama,001,Autauga County,0,0.0,"
+        "0,-666666666,-666666666,-666666666,-999,-999,-999,-666666666,-666666666,"
+        "-666666666,-666666666,-666666666,-666666666,-666666666,-666666666,"
+        "-666666666,-666666666,-666666666,ignore\n"
         "1400000US35013000100,35013000100,35,New Mexico,013,Doña Ana County,0,50.0,"
         "2000,2000,800,700,22.5,60.0,61.0,12.0,240,15.0,105,80.0,560,35.0,245,"
         '15.0,120,"$55,000",ignore\n'
@@ -383,14 +387,15 @@ def test_pdb_county_chunked_weighted_rollup_shred_and_odcs(tmp_path: Path) -> No
         transport=transport,
     )
     assert res.county_rows == 2
-    assert res.tracts_streamed == 3
+    assert res.tracts_streamed == 4
     assert res.raw_shredded is True
     assert not (res.paths.raw_dir / pdb_county.PDB_RAW_FILENAME).exists()
 
     df = _assert_parquet_odcs_and_pii(res.parquet_path, pdb_county.DATASET_SPECS["pdb_2026_county"])
     al = df.loc[df["county_fips_2022"] == "01001"].iloc[0]
     assert al["State_Abbr"] == "AL"
-    assert al["tract_count"] == 2
+    assert al["tract_count"] == 3
+    assert al["lrs_valid_tract_count"] == 2
     assert al["aian_land_tract_count"] == 1
     assert al["tot_population_acs_20_24"] == pytest.approx(4000.0)
     # Pop-weighted LRS = (1000*10 + 3000*30) / 4000 = 25.0; unweighted mean = 20.0; max = 30.0

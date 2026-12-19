@@ -146,6 +146,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "PII column-name guardrails.",
             "Mail_Return_Rate_CEN_2010 is null in pdb2026tr.csv where Census replaced 2010 "
             "operational metrics with 2020 Census self-response and return rates.",
+            "Negative ACS/Census sentinel codes (e.g. -666666666, -888888888, -999999999) on "
+            "unpopulated/water tracts are masked to null before county sums and weighted means.",
         ),
         tags=("equity_public", "pdb", "hard_to_count"),
     ),
@@ -165,7 +167,7 @@ class PdbCountyBuildResult:
 
 
 def _clean_pdb_numeric(series: pd.Series) -> pd.Series:
-    """Parse PDB numeric/currency/percent strings (e.g., ``$68,421``) to float64."""
+    """Parse PDB numeric/currency/percent strings to float64, masking negative sentinels to NaN."""
     cleaned = (
         series.astype("string")
         .str.strip()
@@ -174,7 +176,9 @@ def _clean_pdb_numeric(series: pd.Series) -> pd.Series:
         .str.replace("%", "", regex=False)
     )
     vals = pd.to_numeric(cleaned, errors="coerce").astype("float64")
-    return vals.mask(~np.isfinite(vals), np.nan)
+    # Every selected PDB count, rate, percentage, LRS, and median income metric is non-negative;
+    # masking < 0 eliminates Census/ACS sentinel codes (-666666666, -888888888, -999999999, -999).
+    return vals.mask((~np.isfinite(vals)) | (vals < 0.0), np.nan)
 
 
 def _detect_csv_encoding(path: Path) -> str:

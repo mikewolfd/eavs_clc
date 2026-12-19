@@ -1,21 +1,27 @@
-"""Monotone Ecological Inference (Elzayn et al. 2026) and Sharp Duncan-Davis / Manski Diagnostics.
+"""Finite-Sample Manski-Pepper MIV / Monotone EI and Sharp Duncan-Davis Diagnostics.
 
 Computes county-level and state-level ecological inference diagnostics across all verified
-precinct-to-block spine states with zero silent assumptions:
+precinct-to-block spine states with strict statistical validity:
 1. Exact sharp Duncan-Davis / Manski Frechet-Hoeffding bounds [dd_lower, dd_upper] computed
    strictly over deduplicated canonical geographic precincts (votes_geographic_only), paired
    with separate votes_mode_reallocated sensitivity bounds (mode_reallocation_dd_shift_pp) so
    non-geographic countywide absentee/early votes never silently bias precinct EI.
-2. Monotone Ecological Inference (Elzayn et al. 2026) via exact HiGHS linear programming
-   (scipy.optimize.linprog) over ordered VAP-weighted strata, reporting [mei_lower, mei_upper],
-   width_reduction_pp = ((dd_upper - dd_lower) - (mei_upper - mei_lower)) * 100.0, optional
-   mei_point_est strictly when tightly identified (width <= 20 pp), and honest empirical
-   refutation fallback (monotone_direction='refuted_dd_fallback') whenever monotonicity is
-   infeasible on the observed strata.
-3. Census 2020 TopDown DAS uncertainty propagation (Ashmead et al. 2025; Kenny et al. 2021, 2024):
-   seeded vectorized parametric Monte Carlo propagation of precinct das_vap_se and racial share
-   SEs into das_bound_se_pp, paired with das_small_area_vap_share, unmatched_geo_vote_share,
-   non_geo_quarantined_vote_share, and race_taxonomy_vintage='omb_1997'.
+2. Finite-sample single-group Manski-Pepper (2000) / Elzayn et al. (2026) Monotone Instrumental
+   Variable (MIV) bounds with Bonferroni/CLR simultaneous within-bin SE padding, ZERO
+   complement-sign assumption, and ZERO Spearman direction snooping. Evaluates BOTH
+   non-decreasing ([mei_nondec_lower, mei_nondec_upper]) and non-increasing
+   ([mei_noninc_lower, mei_noninc_upper]) single-group MIV hypotheses and reports their
+   direction-agnostic union in [mei_lower, mei_upper] nested inside [dd_lower, dd_upper].
+3. Non-degenerate interior point estimate mei_point_est = (mei_lower + mei_upper) / 2.0
+   emitted strictly when interval width <= 20 pp, non_geo_quarantined_vote_share <= 20%,
+   unmatched_geo_vote_share <= 5%, and votes_clipped_exceeding_vap_share <= 5%; else NULL.
+4. Fail-closed cross-contest ordering invariant enforcing presidential_dem_share_vap <=
+   presidential_turnout_vap across bounds and point estimates, plus partial-state withholding
+   of geo_level='state' rows whenever covered counties represent < 80% of statewide CVAP.
+5. Seeded vectorized parametric Monte Carlo propagation of Census 2020 TopDown DAS variance
+   curves (Ashmead et al. 2025) specifically onto [dd_lower, dd_upper] (das_bound_se_pp),
+   paired with das_small_area_vap_share (Kenny et al. 2021; 2024),
+   votes_clipped_exceeding_vap_share, and race_taxonomy_vintage='omb_1997'.
 """
 
 from __future__ import annotations
@@ -33,8 +39,7 @@ import duckdb
 from loguru import logger
 import numpy as np
 import pandas as pd
-from scipy.optimize import linprog
-from scipy.stats import spearmanr
+from scipy.stats import norm
 
 from companions.crosswalks.precinct_block_spine import (
     RACE_TAXONOMY_VINTAGE_OMB_1997,
@@ -61,16 +66,24 @@ _RACE_ALLOC_ALIAS_MAP: dict[str, str] = {
 }
 
 POINT_IDENTIFICATION_MAX_WIDTH: float = 0.20
+POINT_IDENTIFICATION_MAX_NONGEO_SHARE: float = 0.20
+POINT_IDENTIFICATION_MAX_UNMATCHED_SHARE: float = 0.05
+POINT_IDENTIFICATION_MAX_CLIPPED_SHARE: float = 0.05
+STATE_ROLLUP_MIN_CVAP_COVERAGE: float = 0.80
 
 
 @dataclass(frozen=True)
 class MonotoneEiResult:
-    """Exact Duncan-Davis and Monotone EI bound summary for one region x group x contest."""
+    """Exact Duncan-Davis and finite-sample single-group Manski-Pepper MIV bound summary."""
 
     dd_lower: float
     dd_upper: float
     mei_lower: float
     mei_upper: float
+    mei_nondec_lower: float | None
+    mei_nondec_upper: float | None
+    mei_noninc_lower: float | None
+    mei_noninc_upper: float | None
     mei_point_est: float | None
     width_reduction_pp: float
     monotone_direction: str
@@ -100,14 +113,14 @@ def compute_exact_duncan_davis_bounds(
     return lo, hi
 
 
-def _build_ordered_strata(
+def _build_ordered_strata_with_se(
     votes: np.ndarray,
     vap: np.ndarray,
     group_share: np.ndarray,
     *,
-    max_bins: int = 12,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Aggregate precincts sorted by group_share into ordered VAP-weighted strata."""
+    max_bins: int = 10,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Aggregate precincts sorted by group_share into ordered VAP-weighted strata with bin SEs."""
     valid = (vap > 0.0) & np.isfinite(group_share) & np.isfinite(votes)
     n = vap[valid].astype(np.float64)
     x = np.clip(group_share[valid].astype(np.float64), 0.0, 1.0)
@@ -115,7 +128,7 @@ def _build_ordered_strata(
     p = len(n)
     if p == 0:
         empty = np.array([], dtype=np.float64)
-        return empty, empty, empty, empty
+        return empty, empty, empty, empty, empty
 
     order = np.argsort(x, kind="mergesort")
     n = n[order]
@@ -123,10 +136,9 @@ def _build_ordered_strata(
     y = y[order]
 
     if p <= 5:
-        n_bins = p
         bin_ids = np.arange(p, dtype=np.int64)
     else:
-        n_bins = min(max_bins, max(3, p // 4))
+        n_bins = min(max_bins, max(3, p // 6))
         cum_vap = np.cumsum(n)
         tot_vap = float(cum_vap[-1])
         edges = np.linspace(0.0, tot_vap, n_bins + 1)[1:-1]
@@ -136,116 +148,98 @@ def _build_ordered_strata(
     b_ng: list[float] = []
     b_y: list[float] = []
     b_x: list[float] = []
+    b_se: list[float] = []
     for b in np.unique(bin_ids):
         mask = bin_ids == b
         nb = float(n[mask].sum())
         ngb = float((n[mask] * x[mask]).sum())
         yb = float(y[mask].sum())
-        if nb > 0.0 and ngb > 1e-9:
-            b_n.append(nb)
-            b_ng.append(ngb)
-            b_y.append(yb)
-            b_x.append(ngb / nb)
+        if nb <= 0.0 or ngb <= 1e-9:
+            continue
+        t_i = y[mask] / n[mask]
+        w_i = n[mask] / nb
+        t_hat = yb / nb
+        sum_w2 = float(np.sum(w_i**2))
+        if int(mask.sum()) >= 2 and (1.0 - sum_w2) > 1e-9:
+            s2 = float(np.sum(w_i * (t_i - t_hat) ** 2) / (1.0 - sum_w2))
+            se_emp = float(np.sqrt(max(s2 * sum_w2, 0.0)))
+        else:
+            se_emp = 0.05
+        se_binom = float(np.sqrt(max(t_hat * (1.0 - t_hat) / nb, 0.0)))
+        b_n.append(nb)
+        b_ng.append(ngb)
+        b_y.append(yb)
+        b_x.append(ngb / nb)
+        b_se.append(max(se_emp, se_binom))
 
     return (
         np.asarray(b_n, dtype=np.float64),
         np.asarray(b_ng, dtype=np.float64),
         np.asarray(b_y, dtype=np.float64),
         np.asarray(b_x, dtype=np.float64),
+        np.asarray(b_se, dtype=np.float64),
     )
 
 
-def _solve_monotone_lp(
-    b_n: np.ndarray,
-    b_ng: np.ndarray,
-    b_y: np.ndarray,
+def compute_interior_point_estimate(
+    mei_lower: float,
+    mei_upper: float,
     *,
-    direction: str,
-    joint_complement_monotone: bool,
-) -> tuple[bool, float, float, float | None]:
-    """Solve exact HiGHS linear programs for Monotone EI bounds and parsimonious point."""
-    k = len(b_n)
-    if k < 2:
-        return False, 0.0, 1.0, None
-
-    b_nnot = np.maximum(b_n - b_ng, 0.0)
-    tot_ng = float(b_ng.sum())
-    if tot_ng <= 0.0:
-        return False, 0.0, 1.0, None
-    w = b_ng / tot_ng
-
-    lo_b = np.clip(np.maximum(0.0, b_y - b_nnot) / b_ng, 0.0, 1.0)
-    hi_b = np.clip(np.minimum(b_ng, b_y) / b_ng, lo_b, 1.0)
-    bounds = [(float(lo), float(hi)) for lo, hi in zip(lo_b.tolist(), hi_b.tolist(), strict=True)]
-
-    a_rows: list[np.ndarray] = []
-    b_rhs: list[float] = []
-    sign = 1.0 if direction == "non_decreasing" else -1.0
-
-    # Group g monotonicity: sign * (beta_b - beta_{b+1}) <= 0
-    for j in range(k - 1):
-        row = np.zeros(k, dtype=np.float64)
-        row[j] = sign
-        row[j + 1] = -sign
-        a_rows.append(row)
-        b_rhs.append(1e-9)
-
-    # Complement ~g monotonicity: sign * (beta_not_b - beta_not_{b+1}) <= 0
-    if joint_complement_monotone:
-        for j in range(k - 1):
-            if b_nnot[j] <= 1e-9 or b_nnot[j + 1] <= 1e-9:
-                continue
-            # beta_not_j = y_j / nnot_j - (ng_j / nnot_j) * beta_j
-            row = np.zeros(k, dtype=np.float64)
-            row[j] = -sign * (b_ng[j] / b_nnot[j])
-            row[j + 1] = sign * (b_ng[j + 1] / b_nnot[j + 1])
-            rhs = sign * ((b_y[j + 1] / b_nnot[j + 1]) - (b_y[j] / b_nnot[j])) + 1e-9
-            a_rows.append(row)
-            b_rhs.append(float(rhs))
-
-    a_ub = np.vstack(a_rows) if a_rows else None
-    b_ub = np.asarray(b_rhs, dtype=np.float64) if b_rhs else None
-
-    res_lo = linprog(c=w, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
-    if not res_lo.success or res_lo.fun is None:
-        return False, 0.0, 1.0, None
-    res_hi = linprog(c=-w, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
-    if not res_hi.success or res_hi.fun is None:
-        return False, 0.0, 1.0, None
-
-    mei_lo = float(np.clip(res_lo.fun, 0.0, 1.0))
-    mei_hi = float(np.clip(-res_hi.fun, mei_lo, 1.0))
-
-    # Parsimonious minimum-variation feasible monotone point estimate (minimizing |beta_K - beta_1|
-    # under monotonicity, i.e., closest to constant-rate ecological invariance inside the polytope).
-    pt_est: float | None = None
-    if (mei_hi - mei_lo) <= POINT_IDENTIFICATION_MAX_WIDTH:
-        c_tv = np.zeros(k, dtype=np.float64)
-        c_tv[0] = -sign
-        c_tv[-1] = sign
-        res_pt = linprog(c=c_tv, A_ub=a_ub, b_ub=b_ub, bounds=bounds, method="highs")
-        if res_pt.success and res_pt.x is not None:
-            pt_val = float(np.dot(w, res_pt.x))
-            pt_est = float(np.clip(pt_val, mei_lo, mei_hi))
-
-    return True, mei_lo, mei_hi, pt_est
+    non_geo_quarantined_vote_share: float = 0.0,
+    unmatched_geo_vote_share: float = 0.0,
+    votes_clipped_exceeding_vap_share: float = 0.0,
+    monotone_feasible: bool = True,
+) -> float | None:
+    """Return unique interior midpoint strictly when all precision & coverage gates pass."""
+    if not monotone_feasible:
+        return None
+    width = float(mei_upper - mei_lower)
+    if width > POINT_IDENTIFICATION_MAX_WIDTH + 1e-9:
+        return None
+    if non_geo_quarantined_vote_share > POINT_IDENTIFICATION_MAX_NONGEO_SHARE + 1e-9:
+        return None
+    if unmatched_geo_vote_share > POINT_IDENTIFICATION_MAX_UNMATCHED_SHARE + 1e-9:
+        return None
+    if votes_clipped_exceeding_vap_share > POINT_IDENTIFICATION_MAX_CLIPPED_SHARE + 1e-9:
+        return None
+    return float(0.5 * (mei_lower + mei_upper))
 
 
 def solve_monotone_ei_bounds(
     votes: np.ndarray,
     vap: np.ndarray,
     group_share: np.ndarray,
+    *,
+    max_bins: int = 10,
+    alpha: float = 0.05,
+    bin_se_override: np.ndarray | None = None,
+    non_geo_quarantined_vote_share: float = 0.0,
+    unmatched_geo_vote_share: float = 0.0,
+    votes_clipped_exceeding_vap_share: float = 0.0,
 ) -> MonotoneEiResult:
-    """Compute exact sharp Duncan-Davis bounds and Monotone EI tightened bounds for one group."""
-    dd_lo, dd_hi = compute_exact_duncan_davis_bounds(votes, vap, group_share)
-    b_n, b_ng, b_y, b_x = _build_ordered_strata(votes, vap, group_share)
+    """Compute exact Duncan-Davis and finite-sample single-group Manski-Pepper MIV bounds.
 
-    if len(b_n) < 2 or float(b_x.max() - b_x.min()) < 1e-6:
+    Evaluates BOTH non-decreasing and non-increasing single-group MIV hypotheses using
+    simultaneous Bonferroni/CLR within-bin SE padding (zero complement-sign assumption and
+    zero Spearman direction snooping), returning both directional intervals and their
+    direction-agnostic union clipped strictly inside [dd_lower, dd_upper].
+    """
+    dd_lo, dd_hi = compute_exact_duncan_davis_bounds(votes, vap, group_share)
+    b_n, b_ng, b_y, b_x, b_se = _build_ordered_strata_with_se(
+        votes, vap, group_share, max_bins=max_bins
+    )
+
+    k = len(b_n)
+    if k < 2 or float(b_x.max() - b_x.min()) < 1e-6:
         return MonotoneEiResult(
             dd_lower=dd_lo,
             dd_upper=dd_hi,
             mei_lower=dd_lo,
             mei_upper=dd_hi,
+            mei_nondec_lower=None,
+            mei_nondec_upper=None,
+            mei_noninc_lower=None,
+            mei_noninc_upper=None,
             mei_point_est=None,
             width_reduction_pp=0.0,
             monotone_direction="insufficient_strata",
@@ -255,68 +249,117 @@ def solve_monotone_ei_bounds(
             ),
         )
 
-    b_t = b_y / b_n
-    rho_res = spearmanr(b_x, b_t)
-    rho = float(rho_res.statistic) if np.isfinite(rho_res.statistic) else 0.0
-    primary_dir = "non_decreasing" if rho >= 0.0 else "non_increasing"
-    alt_dir = "non_increasing" if primary_dir == "non_decreasing" else "non_decreasing"
+    se_use = (
+        np.maximum(b_se, np.asarray(bin_se_override, dtype=np.float64))
+        if bin_se_override is not None and len(bin_se_override) == k
+        else b_se
+    )
+    w_b = b_ng / float(b_ng.sum())
+    z_k = float(norm.ppf(1.0 - alpha / (2.0 * k)))
+    t_hat = b_y / b_n
+    t_lo = np.clip(t_hat - z_k * se_use, 0.0, 1.0)
+    t_hi = np.clip(t_hat + z_k * se_use, 0.0, 1.0)
 
-    # Attempt (1) joint monotonicity in empirical Spearman direction, (2) single-group MIV
-    # monotonicity in primary direction, (3) single-group MIV in alternate direction if rho ~ 0.
-    attempts: list[tuple[str, bool, str]] = [
-        (primary_dir, True, "joint_group_and_complement_monotone"),
-        (primary_dir, False, "single_group_monotone_miv"),
-    ]
-    if abs(rho) < 0.15:
-        attempts.append((alt_dir, False, "single_group_monotone_miv_alt_sign"))
+    # Conservative finite-sample padded single-group bin DD bounds
+    l_pad = np.clip((t_lo - (1.0 - b_x)) / b_x, 0.0, 1.0)
+    u_pad = np.clip(t_hi / b_x, 0.0, 1.0)
 
-    for direction, joint_flag, regime_label in attempts:
-        ok, lp_lo, lp_hi, lp_pt = _solve_monotone_lp(
-            b_n, b_ng, b_y, direction=direction, joint_complement_monotone=joint_flag
-        )
-        if not ok:
-            continue
-        # Ensure binned LP bounds are consistent with exact precinct-level Duncan-Davis bounds
-        if lp_hi < dd_lo - 1e-6 or lp_lo > dd_hi + 1e-6:
-            continue
-        mei_lo = float(max(dd_lo, min(dd_hi, lp_lo)))
-        mei_hi = float(min(dd_hi, max(mei_lo, lp_hi)))
-        width_red = max(0.0, ((dd_hi - dd_lo) - (mei_hi - mei_lo)) * 100.0)
-        pt_clean: float | None = None
-        if (mei_hi - mei_lo) <= POINT_IDENTIFICATION_MAX_WIDTH:
-            if lp_pt is not None and (mei_lo - 1e-6) <= lp_pt <= (mei_hi + 1e-6):
-                pt_clean = float(np.clip(lp_pt, mei_lo, mei_hi))
-            else:
-                pt_clean = float(0.5 * (mei_lo + mei_hi))
+    # Single-group Manski-Pepper MIV non-decreasing: L_inc[b] = max_{j<=b} l_pad[j],
+    # U_inc[b] = min_{j>=b} u_pad[j] (zero assumption on complement group ~g).
+    l_inc = np.maximum.accumulate(l_pad)
+    u_inc = np.minimum.accumulate(u_pad[::-1])[::-1]
+    inc_ok = bool(np.all(l_inc <= u_inc + 1e-9))
+
+    # Single-group Manski-Pepper MIV non-increasing: L_dec[b] = max_{j>=b} l_pad[j],
+    # U_dec[b] = min_{j<=b} u_pad[j] (zero assumption on complement group ~g).
+    l_dec = np.maximum.accumulate(l_pad[::-1])[::-1]
+    u_dec = np.minimum.accumulate(u_pad)
+    dec_ok = bool(np.all(l_dec <= u_dec + 1e-9))
+
+    nondec_lo: float | None = None
+    nondec_hi: float | None = None
+    if inc_ok:
+        raw_ilo = float(np.dot(w_b, l_inc))
+        raw_ihi = float(np.dot(w_b, u_inc))
+        if raw_ihi >= dd_lo - 1e-6 and raw_ilo <= dd_hi + 1e-6:
+            nondec_lo = float(max(dd_lo, min(dd_hi, raw_ilo)))
+            nondec_hi = float(min(dd_hi, max(nondec_lo, raw_ihi)))
+        else:
+            inc_ok = False
+
+    noninc_lo: float | None = None
+    noninc_hi: float | None = None
+    if dec_ok:
+        raw_dlo = float(np.dot(w_b, l_dec))
+        raw_dhi = float(np.dot(w_b, u_dec))
+        if raw_dhi >= dd_lo - 1e-6 and raw_dlo <= dd_hi + 1e-6:
+            noninc_lo = float(max(dd_lo, min(dd_hi, raw_dlo)))
+            noninc_hi = float(min(dd_hi, max(noninc_lo, raw_dhi)))
+        else:
+            dec_ok = False
+
+    if inc_ok and dec_ok and nondec_lo is not None and noninc_lo is not None:
+        assert nondec_hi is not None and noninc_hi is not None
+        mei_lo = float(min(nondec_lo, noninc_lo))
+        mei_hi = float(max(nondec_hi, noninc_hi))
+        direction = "monotone_union_both_directions"
         caveat = (
-            f"Tightened via Elzayn et al. (2026) Monotone EI ({regime_label}, "
-            f"direction={direction}, bin_spearman_rho={rho:+.3f}, k_bins={len(b_n)}). "
-            "Valid conditional on monotone conditional outcome rates across group-share strata."
+            f"Direction-agnostic union of finite-sample single-group Manski-Pepper MIV bounds "
+            f"(k_bins={k}, z_clr={z_k:.2f}); both non-decreasing [{nondec_lo:.3f}, "
+            f"{nondec_hi:.3f}] and non-increasing [{noninc_lo:.3f}, {noninc_hi:.3f}] hypotheses "
+            "are empirically feasible with zero complement-sign restriction."
         )
-        return MonotoneEiResult(
-            dd_lower=dd_lo,
-            dd_upper=dd_hi,
-            mei_lower=mei_lo,
-            mei_upper=mei_hi,
-            mei_point_est=pt_clean,
-            width_reduction_pp=round(width_red, 4),
-            monotone_direction=direction,
-            monotone_assumption_caveat=caveat,
+        feasible = True
+    elif inc_ok and nondec_lo is not None and nondec_hi is not None:
+        mei_lo, mei_hi = nondec_lo, nondec_hi
+        direction = "non_decreasing"
+        caveat = (
+            f"Finite-sample single-group Manski-Pepper MIV (k_bins={k}, z_clr={z_k:.2f}): "
+            "non-increasing direction empirically refuted; reporting feasible non-decreasing MIV "
+            "bounds with zero complement-sign restriction."
         )
+        feasible = True
+    elif dec_ok and noninc_lo is not None and noninc_hi is not None:
+        mei_lo, mei_hi = noninc_lo, noninc_hi
+        direction = "non_increasing"
+        caveat = (
+            f"Finite-sample single-group Manski-Pepper MIV (k_bins={k}, z_clr={z_k:.2f}): "
+            "non-decreasing direction empirically refuted; reporting feasible non-increasing MIV "
+            "bounds with zero complement-sign restriction."
+        )
+        feasible = True
+    else:
+        mei_lo, mei_hi = dd_lo, dd_hi
+        direction = "refuted_dd_fallback"
+        caveat = (
+            f"Observed ordered strata empirically refuted both monotone directions under "
+            f"finite-sample MIV (k_bins={k}, z_clr={z_k:.2f}); fell back cleanly to exact "
+            "assumption-free Duncan-Davis bounds."
+        )
+        feasible = False
 
+    width_red = max(0.0, ((dd_hi - dd_lo) - (mei_hi - mei_lo)) * 100.0)
+    pt_est = compute_interior_point_estimate(
+        mei_lo,
+        mei_hi,
+        non_geo_quarantined_vote_share=non_geo_quarantined_vote_share,
+        unmatched_geo_vote_share=unmatched_geo_vote_share,
+        votes_clipped_exceeding_vap_share=votes_clipped_exceeding_vap_share,
+        monotone_feasible=feasible,
+    )
     return MonotoneEiResult(
         dd_lower=dd_lo,
         dd_upper=dd_hi,
-        mei_lower=dd_lo,
-        mei_upper=dd_hi,
-        mei_point_est=None,
-        width_reduction_pp=0.0,
-        monotone_direction="refuted_dd_fallback",
-        monotone_assumption_caveat=(
-            f"Observed ordered strata empirically refuted strict monotonicity "
-            f"(bin_spearman_rho={rho:+.3f}, k_bins={len(b_n)}); fell back cleanly to exact "
-            "assumption-free Duncan-Davis bounds."
-        ),
+        mei_lower=mei_lo,
+        mei_upper=mei_hi,
+        mei_nondec_lower=nondec_lo,
+        mei_nondec_upper=nondec_hi,
+        mei_noninc_lower=noninc_lo,
+        mei_noninc_upper=noninc_hi,
+        mei_point_est=pt_est,
+        width_reduction_pp=round(width_red, 4),
+        monotone_direction=direction,
+        monotone_assumption_caveat=caveat,
     )
 
 
@@ -412,8 +455,70 @@ def _deduplicate_canonical_precincts(xw_df: pd.DataFrame) -> pd.DataFrame:
     if "votes_dem_reallocated" in geo.columns:
         agg_dict["votes_dem_reallocated"] = "sum"
 
-    dedup = geo.groupby("precinct_id_canonical", as_index=False).agg(agg_dict)
-    return dedup
+    return geo.groupby("precinct_id_canonical", as_index=False).agg(agg_dict)
+
+
+def _reallocate_county_dem_votes_unified(
+    df: pd.DataFrame,
+    matched_dem: pd.Series,
+) -> tuple[pd.Series, pd.Series]:
+    """Unified countywide non-geo Democratic vote reallocation for both NYT and MEDSL inputs.
+
+    Allocates county non-geographic Democratic votes strictly proportionally to geographic
+    precinct total votes (c_ng_dem * (g_tot / c_tot)), clamped <= votes_mode_reallocated.
+    """
+    geo_mask = df["is_geographic_precinct"].astype(bool)
+    geo_tot = pd.to_numeric(df["votes_geographic_only"], errors="coerce").fillna(0.0)
+    reall_tot = pd.to_numeric(df["votes_mode_reallocated"], errors="coerce").fillna(geo_tot)
+
+    dem_geo = pd.Series(np.nan, index=df.index, dtype="float64")
+    dem_reall = pd.Series(np.nan, index=df.index, dtype="float64")
+
+    g_dem_raw = pd.to_numeric(matched_dem.loc[geo_mask], errors="coerce").fillna(0.0)
+    # Physical accounting identity: Democratic votes cannot exceed total votes in any precinct
+    g_dem_clamped = np.minimum(np.maximum(g_dem_raw, 0.0), np.maximum(geo_tot.loc[geo_mask], 0.0))
+    dem_geo.loc[geo_mask] = g_dem_clamped
+
+    non_geo_dem_by_cnty = (
+        pd.DataFrame(
+            {
+                "county_fips_2022": df.loc[~geo_mask, "county_fips_2022"].astype(str),
+                "v_dem": pd.to_numeric(matched_dem.loc[~geo_mask], errors="coerce").fillna(0.0),
+            }
+        )
+        .groupby("county_fips_2022")["v_dem"]
+        .sum()
+        .to_dict()
+        if (~geo_mask).any()
+        else {}
+    )
+    geo_tot_by_cnty = (
+        pd.DataFrame(
+            {
+                "county_fips_2022": df.loc[geo_mask, "county_fips_2022"].astype(str),
+                "v_tot": geo_tot.loc[geo_mask],
+            }
+        )
+        .groupby("county_fips_2022")["v_tot"]
+        .sum()
+        .to_dict()
+    )
+
+    reall_vals: list[float] = []
+    for idx in df.index[geo_mask]:
+        cf = str(df.at[idx, "county_fips_2022"])
+        g_d = float(dem_geo.at[idx])
+        g_t = float(geo_tot.at[idx])
+        r_t = float(reall_tot.at[idx])
+        c_tot = float(geo_tot_by_cnty.get(cf, 0.0))
+        c_ng_d = float(non_geo_dem_by_cnty.get(cf, 0.0))
+        if c_tot > 0.0 and c_ng_d > 0.0:
+            val = g_d + c_ng_d * (g_t / c_tot)
+        else:
+            val = g_d
+        reall_vals.append(min(max(val, 0.0), max(r_t, 0.0)))
+    dem_reall.loc[geo_mask] = reall_vals
+    return dem_geo, dem_reall
 
 
 def _attach_candidate_dem_votes(
@@ -428,14 +533,14 @@ def _attach_candidate_dem_votes(
     out["votes_dem_geographic"] = np.nan
     out["votes_dem_reallocated"] = np.nan
     con = duckdb.connect()
+    geo_mask = out["is_geographic_precinct"].astype(bool)
 
     # Fast exact match via NYT GEOID (matches W2 states built from NYT official boundaries)
     if nyt_parquet is not None and Path(nyt_parquet).is_file():
         nyt_dem = con.execute(
             f"""
             SELECT TRIM(GEOID) AS precinct_raw,
-                   SUM(COALESCE(votes_dem, 0)) AS v_dem,
-                   SUM(COALESCE(votes_total, 0)) AS v_tot
+                   SUM(COALESCE(votes_dem, 0)) AS v_dem
             FROM read_parquet('{Path(nyt_parquet).as_posix()}')
             WHERE State_Abbr = '{state_abbr}'
             GROUP BY 1
@@ -450,18 +555,10 @@ def _attach_candidate_dem_votes(
                 )
             )
             matched = out["precinct_raw"].astype(str).map(dem_map)
-            geo_mask = out["is_geographic_precinct"].astype(bool)
             if float(matched[geo_mask].notna().mean()) >= 0.90:
-                out.loc[geo_mask, "votes_dem_geographic"] = matched[geo_mask].fillna(0.0)
-                ratio = np.where(
-                    out["votes_geographic_only"].astype(float) > 0.0,
-                    out["votes_mode_reallocated"].astype(float)
-                    / out["votes_geographic_only"].astype(float),
-                    1.0,
-                )
-                out.loc[geo_mask, "votes_dem_reallocated"] = (
-                    out.loc[geo_mask, "votes_dem_geographic"] * ratio[geo_mask]
-                )
+                dem_geo, dem_reall = _reallocate_county_dem_votes_unified(out, matched)
+                out["votes_dem_geographic"] = dem_geo
+                out["votes_dem_reallocated"] = dem_reall
                 return out
 
     # Fallback exact match via MEDSL (county_fips_2022, precinct_raw) for W1 CA, NC, FL
@@ -498,48 +595,105 @@ def _attach_candidate_dem_votes(
                 )
             )
             matched2 = pd.Series([dem_map2.get(k, np.nan) for k in keys], index=out.index)
-            geo_mask = out["is_geographic_precinct"].astype(bool)
             if float(matched2[geo_mask].notna().mean()) >= 0.90:
-                out.loc[geo_mask, "votes_dem_geographic"] = matched2[geo_mask].fillna(0.0)
-                # Countywide non-geo Democratic vote reallocation for sensitivity check
-                non_geo_dem = (
-                    pd.DataFrame(
-                        {
-                            "county_fips_2022": out.loc[~geo_mask, "county_fips_2022"],
-                            "v_dem": matched2.loc[~geo_mask].fillna(0.0),
-                        }
-                    )
-                    .groupby("county_fips_2022")["v_dem"]
-                    .sum()
-                    .to_dict()
-                )
-                geo_tot_series = pd.to_numeric(
-                    out["votes_geographic_only"], errors="coerce"
-                ).fillna(0.0)
-                geo_dem_series = pd.to_numeric(out["votes_dem_geographic"], errors="coerce").fillna(
-                    0.0
-                )
-                geo_tot_cnty = (
-                    pd.DataFrame(
-                        {
-                            "county_fips_2022": out.loc[geo_mask, "county_fips_2022"],
-                            "v_tot": geo_tot_series.loc[geo_mask],
-                        }
-                    )
-                    .groupby("county_fips_2022")["v_tot"]
-                    .sum()
-                    .to_dict()
-                )
-                reall_vals = []
-                for idx in out.index[geo_mask]:
-                    cf = str(out.at[idx, "county_fips_2022"])
-                    g_dem = float(geo_dem_series.at[idx])
-                    g_tot = float(geo_tot_series.at[idx])
-                    c_tot = float(geo_tot_cnty.get(cf, 0.0))
-                    c_ng_dem = float(non_geo_dem.get(cf, 0.0))
-                    reall_vals.append(g_dem + c_ng_dem * (g_tot / c_tot) if c_tot > 0.0 else g_dem)
-                out.loc[geo_mask, "votes_dem_reallocated"] = reall_vals
+                dem_geo, dem_reall = _reallocate_county_dem_votes_unified(out, matched2)
+                out["votes_dem_geographic"] = dem_geo
+                out["votes_dem_reallocated"] = dem_reall
     return out
+
+
+def _load_state_cvap_by_county(cvap_parquet: Path | None) -> dict[str, dict[str, float]]:
+    """Load Census 2020-2024 county CVAP totals (lnnumber == 1) keyed by state -> county FIPS."""
+    if cvap_parquet is None or not Path(cvap_parquet).is_file():
+        return {}
+    df = pd.read_parquet(
+        cvap_parquet, columns=["State_Abbr", "county_fips_2022", "lnnumber", "cvap_est"]
+    )
+    tot = df[df["lnnumber"] == 1].copy()
+    by_state: dict[str, dict[str, float]] = {}
+    for st, cf, val in zip(
+        tot["State_Abbr"].astype(str).tolist(),
+        tot["county_fips_2022"].astype(str).str.zfill(5).tolist(),
+        pd.to_numeric(tot["cvap_est"], errors="coerce").fillna(0.0).tolist(),
+        strict=True,
+    ):
+        by_state.setdefault(st.upper(), {})[cf] = float(val)
+    return by_state
+
+
+def _compute_state_coverage_share(
+    state_abbr: str,
+    covered_counties: set[str],
+    cvap_by_state: dict[str, dict[str, float]],
+    dim_county_counts: dict[str, int] | None = None,
+) -> float:
+    """Return share of statewide CVAP (or county count fallback) covered by built counties."""
+    st = state_abbr.upper()
+    st_cvap = cvap_by_state.get(st)
+    if st_cvap:
+        tot = sum(st_cvap.values())
+        if tot > 0.0:
+            cov = sum(v for k, v in st_cvap.items() if k in covered_counties)
+            return float(np.clip(cov / tot, 0.0, 1.0))
+    if dim_county_counts and st in dim_county_counts and dim_county_counts[st] > 0:
+        return float(np.clip(len(covered_counties) / dim_county_counts[st], 0.0, 1.0))
+    return 1.0
+
+
+def assert_cross_contest_ei_ordering(df: pd.DataFrame) -> None:
+    """Fail-closed check asserting presidential_dem_share_vap <= presidential_turnout_vap."""
+    if df.empty:
+        return
+    turn = df[df["contest_basis"] == "presidential_turnout_vap"]
+    dem = df[df["contest_basis"] == "presidential_dem_share_vap"]
+    if turn.empty or dem.empty:
+        return
+    join_cols = ["Year", "State_Abbr", "geo_level", "geo_id", "race_group"]
+    val_cols = [
+        "dd_lower",
+        "dd_upper",
+        "mei_lower",
+        "mei_upper",
+        "mei_point_est",
+    ]
+    cmp = dem[[*join_cols, *val_cols]].merge(
+        turn[[*join_cols, *val_cols]],
+        on=join_cols,
+        suffixes=("_dem", "_turn"),
+        how="inner",
+    )
+    if cmp.empty:
+        return
+    eps = 1e-6
+    for c_dem, c_turn in (
+        ("dd_lower_dem", "dd_lower_turn"),
+        ("dd_upper_dem", "dd_upper_turn"),
+        ("mei_lower_dem", "mei_lower_turn"),
+        ("mei_upper_dem", "mei_upper_turn"),
+        ("mei_lower_dem", "mei_upper_turn"),
+    ):
+        bad = cmp[
+            pd.to_numeric(cmp[c_dem], errors="coerce")
+            > pd.to_numeric(cmp[c_turn], errors="coerce") + eps
+        ]
+        if not bad.empty:
+            sample = bad[join_cols + [c_dem, c_turn]].head(3).to_dict("records")
+            raise AssertionError(
+                f"Cross-contest ordering violation ({c_dem} > {c_turn}) in {len(bad)} row(s): "
+                f"{sample}"
+            )
+    both_pt = cmp["mei_point_est_dem"].notna() & cmp["mei_point_est_turn"].notna()
+    if both_pt.any():
+        bad_pt = cmp.loc[both_pt][
+            pd.to_numeric(cmp.loc[both_pt, "mei_point_est_dem"], errors="coerce")
+            > pd.to_numeric(cmp.loc[both_pt, "mei_point_est_turn"], errors="coerce") + eps
+        ]
+        if not bad_pt.empty:
+            sample = bad_pt[join_cols + ["mei_point_est_dem", "mei_point_est_turn"]].head(3)
+            raise AssertionError(
+                "Cross-contest violation (mei_point_est_dem > mei_point_est_turn) in "
+                f"{len(bad_pt)} row(s): {sample.to_dict('records')}"
+            )
 
 
 def _evaluate_region_diagnostics(
@@ -552,6 +706,8 @@ def _evaluate_region_diagnostics(
     geo_id: str,
     county_fips_2022: str | None,
     county_fips_2020: str | None,
+    state_county_coverage_share: float,
+    is_partial_state_scope: bool,
     race_groups: Sequence[str],
     contest_configs: Sequence[tuple[str, str, str]],
     mc_replicates: int,
@@ -582,7 +738,9 @@ def _evaluate_region_diagnostics(
     das_vap_se = dedup_df["das_vap_se"].to_numpy(dtype=np.float64)
     vintage = str(dedup_df["race_taxonomy_vintage"].iloc[0] or RACE_TAXONOMY_VINTAGE_OMB_1997)
 
-    rows: list[dict[str, Any]] = []
+    # Pre-extract contest vectors so paired turnout/dem contests share conservative bin SEs,
+    # guaranteeing dem <= turnout across every bin by mathematical monotonicity.
+    active_contests: list[tuple[str, np.ndarray, np.ndarray]] = []
     for contest_basis, geo_col, reall_col in contest_configs:
         if geo_col not in dedup_df.columns or dedup_df[geo_col].isna().all():
             continue
@@ -594,69 +752,155 @@ def _evaluate_region_diagnostics(
             v_reall = np.where(np.isfinite(raw_r), raw_r, v_geo)
         else:
             v_reall = v_geo
-        for rg in race_groups:
-            share_col, se_col = RACE_GROUP_SHARE_COLS[rg]
-            x = np.clip(
-                pd.to_numeric(dedup_df[share_col], errors="coerce")
-                .fillna(0.0)
-                .to_numpy(dtype=np.float64),
-                0.0,
-                1.0,
-            )
-            grp_vap = float((vap * x).sum())
-            if grp_vap < 1.0:
-                continue
+        active_contests.append((contest_basis, v_geo, v_reall))
 
-            mei = solve_monotone_ei_bounds(v_geo, vap, x)
+    rows: list[dict[str, Any]] = []
+    for rg in race_groups:
+        share_col, se_col = RACE_GROUP_SHARE_COLS[rg]
+        x = np.clip(
+            pd.to_numeric(dedup_df[share_col], errors="coerce")
+            .fillna(0.0)
+            .to_numpy(dtype=np.float64),
+            0.0,
+            1.0,
+        )
+        grp_vap = float((vap * x).sum())
+        if grp_vap < 1.0:
+            continue
+
+        if se_col is not None and se_col in dedup_df.columns:
+            x_se = pd.to_numeric(dedup_df[se_col], errors="coerce").to_numpy(dtype=np.float64)
+        else:
+            x_se = _derive_asian_share_se(vap, x, das_vap_se)
+
+        # Compute elementwise maximum bin SE across paired contests on the identical strata
+        shared_bin_se: np.ndarray | None = None
+        if len(active_contests) > 1:
+            bin_ses: list[np.ndarray] = []
+            for _cb, v_g, _v_r in active_contests:
+                _bn, _bng, _by, _bx, bse = _build_ordered_strata_with_se(v_g, vap, x)
+                if len(bse) > 0:
+                    bin_ses.append(bse)
+            if bin_ses and all(len(s) == len(bin_ses[0]) for s in bin_ses):
+                shared_bin_se = np.maximum.reduce(bin_ses)
+
+        per_contest_rows: dict[str, dict[str, Any]] = {}
+        for contest_basis, v_geo, v_reall in active_contests:
+            v_pos = np.maximum(v_geo, 0.0)
+            excess = np.maximum(0.0, v_pos - vap)
+            clipped_share = float(excess.sum() / max(float(v_pos.sum()), 1.0))
+            n_exceed = int((v_pos > vap + 1e-6).sum())
+
+            mei = solve_monotone_ei_bounds(
+                v_geo,
+                vap,
+                x,
+                bin_se_override=shared_bin_se,
+                non_geo_quarantined_vote_share=nongeo_share,
+                unmatched_geo_vote_share=unm_share,
+                votes_clipped_exceeding_vap_share=clipped_share,
+            )
             dd_lo_r, dd_hi_r = compute_exact_duncan_davis_bounds(v_reall, vap, x)
             mode_shift_pp = max(abs(dd_lo_r - mei.dd_lower), abs(dd_hi_r - mei.dd_upper)) * 100.0
-
-            if se_col is not None and se_col in dedup_df.columns:
-                x_se = pd.to_numeric(dedup_df[se_col], errors="coerce").to_numpy(dtype=np.float64)
-            else:
-                x_se = _derive_asian_share_se(vap, x, das_vap_se)
 
             mc_seed = _deterministic_seed(seed, year, state_abbr, geo_id, contest_basis, rg)
             das_se_pp = propagate_das_uncertainty_on_dd_bounds(
                 v_geo, vap, x, das_vap_se, x_se, n_replicates=mc_replicates, seed=mc_seed
             )
 
-            rows.append(
-                {
-                    "Year": int(year),
-                    "State_Abbr": state_abbr,
-                    "geo_level": geo_level,
-                    "geo_id": geo_id,
-                    "county_fips_2022": county_fips_2022,
-                    "county_fips_2020": county_fips_2020,
-                    "contest_basis": contest_basis,
-                    "race_group": rg,
-                    "race_taxonomy_vintage": vintage,
-                    "n_precincts_evaluated": int(len(dedup_df)),
-                    "total_vap_2020": round(tot_vap, 2),
-                    "group_vap_2020": round(grp_vap, 2),
-                    "group_vap_share": round(grp_vap / tot_vap, 6),
-                    "votes_geographic_only_total": round(float(v_geo.sum()), 2),
-                    "votes_mode_reallocated_total": round(float(v_reall.sum()), 2),
-                    "dd_lower": round(mei.dd_lower, 6),
-                    "dd_upper": round(mei.dd_upper, 6),
-                    "dd_lower_reallocated": round(dd_lo_r, 6),
-                    "dd_upper_reallocated": round(dd_hi_r, 6),
-                    "mode_reallocation_dd_shift_pp": round(mode_shift_pp, 4),
-                    "mei_lower": round(mei.mei_lower, 6),
-                    "mei_upper": round(mei.mei_upper, 6),
-                    "mei_point_est": (
-                        round(mei.mei_point_est, 6) if mei.mei_point_est is not None else None
+            per_contest_rows[contest_basis] = {
+                "Year": int(year),
+                "State_Abbr": state_abbr,
+                "geo_level": geo_level,
+                "geo_id": geo_id,
+                "county_fips_2022": county_fips_2022,
+                "county_fips_2020": county_fips_2020,
+                "contest_basis": contest_basis,
+                "race_group": rg,
+                "race_taxonomy_vintage": vintage,
+                "n_precincts_evaluated": int(len(dedup_df)),
+                "state_county_coverage_share": round(float(state_county_coverage_share), 6),
+                "is_partial_state_scope": bool(is_partial_state_scope),
+                "total_vap_2020": round(tot_vap, 2),
+                "group_vap_2020": round(grp_vap, 2),
+                "group_vap_share": round(grp_vap / tot_vap, 6),
+                "votes_geographic_only_total": round(float(v_geo.sum()), 2),
+                "votes_mode_reallocated_total": round(float(v_reall.sum()), 2),
+                "votes_clipped_exceeding_vap_share": round(clipped_share, 6),
+                "n_precincts_votes_exceeding_vap": n_exceed,
+                "dd_lower": round(mei.dd_lower, 6),
+                "dd_upper": round(mei.dd_upper, 6),
+                "dd_lower_reallocated": round(dd_lo_r, 6),
+                "dd_upper_reallocated": round(dd_hi_r, 6),
+                "mode_reallocation_dd_shift_pp": round(mode_shift_pp, 4),
+                "mei_lower": round(mei.mei_lower, 6),
+                "mei_upper": round(mei.mei_upper, 6),
+                "mei_nondec_lower": (
+                    round(mei.mei_nondec_lower, 6) if mei.mei_nondec_lower is not None else None
+                ),
+                "mei_nondec_upper": (
+                    round(mei.mei_nondec_upper, 6) if mei.mei_nondec_upper is not None else None
+                ),
+                "mei_noninc_lower": (
+                    round(mei.mei_noninc_lower, 6) if mei.mei_noninc_lower is not None else None
+                ),
+                "mei_noninc_upper": (
+                    round(mei.mei_noninc_upper, 6) if mei.mei_noninc_upper is not None else None
+                ),
+                "mei_point_est": (
+                    round(mei.mei_point_est, 6) if mei.mei_point_est is not None else None
+                ),
+                "width_reduction_pp": round(mei.width_reduction_pp, 4),
+                "monotone_direction": mei.monotone_direction,
+                "monotone_assumption_caveat": mei.monotone_assumption_caveat,
+                "das_bound_se_pp": round(das_se_pp, 4),
+                "das_small_area_vap_share": round(das_small_share, 6),
+                "unmatched_geo_vote_share": round(unm_share, 6),
+                "non_geo_quarantined_vote_share": round(nongeo_share, 6),
+            }
+
+        # Apply physical subset coupling (0 <= dem/VAP <= turnout/VAP <= 1) whenever asymmetric
+        # single-direction refutation occurs between the two contests on identical strata.
+        if (
+            "presidential_dem_share_vap" in per_contest_rows
+            and "presidential_turnout_vap" in per_contest_rows
+        ):
+            r_dem = per_contest_rows["presidential_dem_share_vap"]
+            r_trn = per_contest_rows["presidential_turnout_vap"]
+            new_dem_hi = min(float(r_dem["mei_upper"]), float(r_trn["mei_upper"]))
+            new_dem_lo = min(float(r_dem["mei_lower"]), float(r_trn["mei_lower"]), new_dem_hi)
+            if (
+                abs(new_dem_hi - float(r_dem["mei_upper"])) > 1e-9
+                or abs(new_dem_lo - float(r_dem["mei_lower"])) > 1e-9
+            ):
+                r_dem["mei_lower"] = round(max(float(r_dem["dd_lower"]), new_dem_lo), 6)
+                r_dem["mei_upper"] = round(
+                    min(float(r_dem["dd_upper"]), max(float(r_dem["mei_lower"]), new_dem_hi)), 6
+                )
+                r_dem["width_reduction_pp"] = round(
+                    max(
+                        0.0,
+                        (
+                            (float(r_dem["dd_upper"]) - float(r_dem["dd_lower"]))
+                            - (float(r_dem["mei_upper"]) - float(r_dem["mei_lower"]))
+                        )
+                        * 100.0,
                     ),
-                    "width_reduction_pp": round(mei.width_reduction_pp, 4),
-                    "monotone_direction": mei.monotone_direction,
-                    "monotone_assumption_caveat": mei.monotone_assumption_caveat,
-                    "das_bound_se_pp": round(das_se_pp, 4),
-                    "das_small_area_vap_share": round(das_small_share, 6),
-                    "unmatched_geo_vote_share": round(unm_share, 6),
-                    "non_geo_quarantined_vote_share": round(nongeo_share, 6),
-                }
-            )
+                    4,
+                )
+                pt_re = compute_interior_point_estimate(
+                    float(r_dem["mei_lower"]),
+                    float(r_dem["mei_upper"]),
+                    non_geo_quarantined_vote_share=float(r_dem["non_geo_quarantined_vote_share"]),
+                    unmatched_geo_vote_share=float(r_dem["unmatched_geo_vote_share"]),
+                    votes_clipped_exceeding_vap_share=float(
+                        r_dem["votes_clipped_exceeding_vap_share"]
+                    ),
+                    monotone_feasible=r_dem["monotone_direction"] != "refuted_dd_fallback",
+                )
+                r_dem["mei_point_est"] = round(pt_re, 6) if pt_re is not None else None
+
+        rows.extend(per_contest_rows.values())
     return rows
 
 
@@ -674,16 +918,19 @@ def run_seine_monotone_ei_diagnostics(
     states: Sequence[str] | None = None,
     medsl_parquet: Path | None = None,
     nyt_parquet: Path | None = None,
+    cvap_parquet: Path | None = None,
+    dim_county_2022_parquet: Path | None = None,
     include_dem_share: bool = True,
     mc_replicates: int = 100,
     seed: int = 20260401,
     output_path: Path | None = None,
     source_urls: Sequence[str] | None = None,
 ) -> pd.DataFrame:
-    """Compute sharp Duncan-Davis/Manski bounds + Monotone EI (Elzayn et al. 2026) + DAS SEs.
+    """Compute sharp Duncan-Davis + finite-sample Manski-Pepper MIV bounds + DAS SEs.
 
-    Works standalone from verified ``precinct_canonical_crosswalk`` Parquets and optionally adds
-    ``presidential_dem_share_vap`` diagnostics when ``nyt_parquet`` or ``medsl_parquet`` is given.
+    Works standalone from verified ``precinct_canonical_crosswalk`` Parquets, withholds
+    ``geo_level='state'`` rows whenever covered counties represent < 80% of statewide CVAP,
+    and enforces fail-closed cross-contest ordering (``dem <= turnout``).
     """
     _ = precinct_block_weights_path
     race_groups: list[str] = []
@@ -695,14 +942,20 @@ def run_seine_monotone_ei_diagnostics(
             race_groups.append(mapped)
 
     xw_root = Path(precinct_crosswalk_path)
-    if xw_root.is_file():
-        xw_all = load_precinct_canonical_crosswalk(xw_root, verify_receipt=True, verify_odcs=True)
-    else:
-        xw_all = load_precinct_canonical_crosswalk(xw_root, verify_receipt=True, verify_odcs=True)
+    xw_all = load_precinct_canonical_crosswalk(xw_root, verify_receipt=True, verify_odcs=True)
 
     if states is not None:
         st_set = {str(s).strip().upper() for s in states}
         xw_all = xw_all[xw_all["State_Abbr"].isin(st_set)].copy()
+
+    cvap_by_state = _load_state_cvap_by_county(cvap_parquet)
+    dim_county_counts: dict[str, int] | None = None
+    if dim_county_2022_parquet is not None and Path(dim_county_2022_parquet).is_file():
+        d22 = pd.read_parquet(dim_county_2022_parquet, columns=["State_Abbr", "county_fips_2022"])
+        dim_county_counts = {
+            str(k).upper(): int(v)
+            for k, v in d22.groupby("State_Abbr")["county_fips_2022"].nunique().to_dict().items()
+        }
 
     all_rows: list[dict[str, Any]] = []
     for st in sorted(xw_all["State_Abbr"].dropna().astype(str).unique().tolist()):
@@ -730,26 +983,41 @@ def run_seine_monotone_ei_diagnostics(
         if dedup_st.empty:
             continue
 
-        # State-level rollup row (county_fips_2022 = NULL, county_fips_2020 = NULL)
-        all_rows.extend(
-            _evaluate_region_diagnostics(
-                dedup_st,
-                st_df,
-                year=year,
-                state_abbr=st,
-                geo_level="state",
-                geo_id=st,
-                county_fips_2022=None,
-                county_fips_2020=None,
-                race_groups=race_groups,
-                contest_configs=contest_configs,
-                mc_replicates=mc_replicates,
-                seed=seed,
-            )
+        covered_counties = set(dedup_st["county_fips_2022"].dropna().astype(str).unique().tolist())
+        state_cov_share = _compute_state_coverage_share(
+            st, covered_counties, cvap_by_state, dim_county_counts
         )
+        is_partial = bool(state_cov_share < 0.999)
+
+        # MAJOR-1: Withhold geo_level='state' rows whenever covered counties < 80% of state CVAP
+        if state_cov_share >= STATE_ROLLUP_MIN_CVAP_COVERAGE:
+            all_rows.extend(
+                _evaluate_region_diagnostics(
+                    dedup_st,
+                    st_df,
+                    year=year,
+                    state_abbr=st,
+                    geo_level="state",
+                    geo_id=st,
+                    county_fips_2022=None,
+                    county_fips_2020=None,
+                    state_county_coverage_share=state_cov_share,
+                    is_partial_state_scope=is_partial,
+                    race_groups=race_groups,
+                    contest_configs=contest_configs,
+                    mc_replicates=mc_replicates,
+                    seed=seed,
+                )
+            )
+        else:
+            logger.info(
+                f"Monotone EI {st}: withholding geo_level='state' row because covered counties "
+                f"represent {state_cov_share * 100.0:.2f}% < "
+                f"{STATE_ROLLUP_MIN_CVAP_COVERAGE * 100.0:.0f}% statewide CVAP."
+            )
 
         # County-level rows
-        for cfips in sorted(dedup_st["county_fips_2022"].dropna().astype(str).unique().tolist()):
+        for cfips in sorted(covered_counties):
             c_dedup = dedup_st[dedup_st["county_fips_2022"] == cfips]
             c_raw = st_df[st_df["county_fips_2022"] == cfips]
             f20_vals = c_dedup["county_fips_2020"].dropna().astype(str).unique().tolist()
@@ -764,6 +1032,8 @@ def run_seine_monotone_ei_diagnostics(
                     geo_id=cfips,
                     county_fips_2022=cfips,
                     county_fips_2020=f20,
+                    state_county_coverage_share=1.0,
+                    is_partial_state_scope=is_partial,
                     race_groups=race_groups,
                     contest_configs=contest_configs,
                     mc_replicates=mc_replicates,
@@ -771,12 +1041,16 @@ def run_seine_monotone_ei_diagnostics(
                 )
             )
 
+        rollup_flag = "yes" if state_cov_share >= STATE_ROLLUP_MIN_CVAP_COVERAGE else "withheld"
         logger.info(
-            f"Monotone EI {st}: evaluated {dedup_st['county_fips_2022'].nunique()} counties + "
-            f"state rollup across {len(contest_configs)} contest(s)"
+            f"Monotone EI {st}: evaluated {len(covered_counties)} counties "
+            f"(state_cov={state_cov_share * 100.0:.1f}%, state_rollup={rollup_flag}) "
+            f"across {len(contest_configs)} contest(s)"
         )
 
     out_df = pd.DataFrame(all_rows)
+    assert_cross_contest_ei_ordering(out_df)
+
     if output_path is not None:
         urls = list(
             source_urls
@@ -800,8 +1074,8 @@ def run_seine_monotone_ei_diagnostics(
                 else [],
                 "methods": [
                     "duncan_davis_manski_exact_sharp_bounds",
-                    "elzayn_2026_monotone_ei_highs_lp",
-                    "ashmead_2025_topdown_das_mc_propagation",
+                    "manski_pepper_2000_elzayn_2026_single_group_finite_sample_miv",
+                    "ashmead_2025_topdown_das_mc_propagation_on_dd",
                 ],
             },
             write_odcs=True,
@@ -815,6 +1089,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     parser.add_argument("--spine-dir", type=Path, default=None)
     parser.add_argument("--corpora-root", type=Path, default=None)
+    parser.add_argument("--data-dir", type=Path, default=None)
     parser.add_argument("--output-path", type=Path, default=None)
     parser.add_argument("--mc-replicates", type=int, default=100)
     parser.add_argument("--seed", type=int, default=20260401)
@@ -832,6 +1107,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if spine_dir is None:
         raise ValueError("Pass --spine-dir or set EAVS_D3_SPINE_DIR / EAVS_CORPORA_ROOT.")
 
+    data_dir = args.data_dir or (
+        Path(os.environ["EAVS_DATA_DIR"]) if "EAVS_DATA_DIR" in os.environ else None
+    )
     out_path = args.output_path or (spine_dir / "precinct_monotone_ei_diagnostics.parquet")
     nyt_pq = (
         corp
@@ -851,11 +1129,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         if corp is not None
         else None
     )
+    cvap_pq = (
+        corp
+        / "w2_equity_public"
+        / "external"
+        / "companions_local"
+        / "equity_public"
+        / "tribal_aiannh"
+        / "cvap_2020_2024_county.parquet"
+        if corp is not None
+        else None
+    )
+    dim22_pq = (
+        data_dir / "enriched" / "companions" / "dimensions" / "dim_county_2022.parquet"
+        if data_dir is not None
+        else None
+    )
     df = run_seine_monotone_ei_diagnostics(
         spine_dir / "precinct_canonical_crosswalk",
         spine_dir / "precinct_block_weights_2020",
         medsl_parquet=medsl_pq,
         nyt_parquet=nyt_pq,
+        cvap_parquet=cvap_pq,
+        dim_county_2022_parquet=dim22_pq,
         include_dem_share=not args.no_dem_share,
         mc_replicates=args.mc_replicates,
         seed=args.seed,
@@ -864,6 +1160,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = {
         "rows": int(len(df)),
         "states": sorted(df["State_Abbr"].dropna().astype(str).unique().tolist())
+        if not df.empty
+        else [],
+        "state_rollup_states": sorted(
+            df.loc[df["geo_level"] == "state", "State_Abbr"].dropna().astype(str).unique().tolist()
+        )
         if not df.empty
         else [],
         "counties": int(df.loc[df["geo_level"] == "county", "county_fips_2022"].nunique())

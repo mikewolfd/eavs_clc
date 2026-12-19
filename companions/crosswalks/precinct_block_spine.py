@@ -115,6 +115,7 @@ VALID_EI_CONTEST_BASES: frozenset[str] = frozenset(
 )
 VALID_MONOTONE_DIRECTIONS: frozenset[str] = frozenset(
     {
+        "monotone_union_both_directions",
         "non_decreasing",
         "non_increasing",
         "refuted_dd_fallback",
@@ -202,11 +203,15 @@ PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
         ("race_group", pa.string()),
         ("race_taxonomy_vintage", pa.string()),
         ("n_precincts_evaluated", pa.int64()),
+        ("state_county_coverage_share", pa.float64()),
+        ("is_partial_state_scope", pa.bool_()),
         ("total_vap_2020", pa.float64()),
         ("group_vap_2020", pa.float64()),
         ("group_vap_share", pa.float64()),
         ("votes_geographic_only_total", pa.float64()),
         ("votes_mode_reallocated_total", pa.float64()),
+        ("votes_clipped_exceeding_vap_share", pa.float64()),
+        ("n_precincts_votes_exceeding_vap", pa.int64()),
         ("dd_lower", pa.float64()),
         ("dd_upper", pa.float64()),
         ("dd_lower_reallocated", pa.float64()),
@@ -214,6 +219,10 @@ PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
         ("mode_reallocation_dd_shift_pp", pa.float64()),
         ("mei_lower", pa.float64()),
         ("mei_upper", pa.float64()),
+        ("mei_nondec_lower", pa.float64()),
+        ("mei_nondec_upper", pa.float64()),
+        ("mei_noninc_lower", pa.float64()),
+        ("mei_noninc_upper", pa.float64()),
         ("mei_point_est", pa.float64()),
         ("width_reduction_pp", pa.float64()),
         ("monotone_direction", pa.string()),
@@ -404,16 +413,26 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "votes_geographic_only; non-geographic countywide mode reallocation sensitivity is "
             "isolated in dd_lower_reallocated, dd_upper_reallocated, and "
             "mode_reallocation_dd_shift_pp.",
-            "mei_lower and mei_upper tighten Duncan-Davis bounds under Monotone Ecological "
-            "Inference (Elzayn et al. 2026) over ordered VAP-weighted strata; when the data "
-            "empirically refute monotonicity, bounds fall back cleanly to [dd_lower, dd_upper] "
-            "with monotone_direction='refuted_dd_fallback' and width_reduction_pp=0.0.",
-            "mei_point_est is populated only when monotone bounds are feasible and tightly "
-            "identified (bound width <= 20 pp); otherwise it is null to avoid false precision.",
-            "das_bound_se_pp propagates Census 2020 TopDown DAS approximate Monte Carlo variance "
-            "curves (Ashmead et al. 2025) into Duncan-Davis bound uncertainty, paired with "
-            "das_small_area_vap_share (Kenny et al. 2021; 2024) and "
-            "race_taxonomy_vintage='omb_1997'.",
+            "mei_lower and mei_upper report direction-agnostic single-group finite-sample "
+            "Manski-Pepper (2000) / Elzayn et al. (2026) MIV bounds with simultaneous within-bin "
+            "SE padding (zero complement-sign assumption and zero Spearman direction snooping). "
+            "Both directional single-group MIV hypotheses are exposed separately in "
+            "[mei_nondec_lower, mei_nondec_upper] and [mei_noninc_lower, mei_noninc_upper].",
+            "mei_point_est is the unique interior midpoint (mei_lower + mei_upper) / 2.0 emitted "
+            "strictly when interval width <= 20 pp, non_geo_quarantined_vote_share <= 20%, "
+            "unmatched_geo_vote_share <= 5%, and votes_clipped_exceeding_vap_share <= 5%; "
+            "otherwise null to prevent false precision.",
+            "contest_basis='presidential_dem_share_vap' measures votes_dem / vap_2020_est "
+            "(turnout * dem_vote_share, strictly bounded in [0, 1]), distinct from "
+            "voter-denominated Democratic share (votes_dem / votes_total). Cross-contest ordering "
+            "dem <= turnout holds across bounds and point estimates.",
+            "geo_level='state' rows are withheld whenever covered counties represent < 80% of "
+            "statewide CVAP/votes (e.g., FL 2-county Miami-Dade + Broward scope emits county rows "
+            "only with is_partial_state_scope=True).",
+            "das_bound_se_pp measures Census 2020 TopDown DAS approximate Monte Carlo standard "
+            "error (Ashmead et al. 2025) specifically on [dd_lower, dd_upper], paired with "
+            "das_small_area_vap_share (Kenny et al. 2021; 2024), "
+            "votes_clipped_exceeding_vap_share, and race_taxonomy_vintage='omb_1997'.",
             "For Connecticut (CT), rows use 2022 Planning Regions (09110-09190) with "
             "county_fips_2020 set strictly to NULL rather than stamping 1-to-1 legacy counties.",
         ),
@@ -449,7 +468,7 @@ def odcs_path_for(parquet_path: Path) -> Path:
 
 
 def build_spine_odcs_contracts() -> dict[str, dict[str, Any]]:
-    """Build deterministic ODCS v3.2.0 DataContracts for both precinct spine tables."""
+    """Build deterministic ODCS v3.2.0 DataContracts for all three precinct spine tables."""
     contracts: dict[str, dict[str, Any]] = {}
     for key, spec in DATASET_SPECS.items():
         schema = _SCHEMA_BY_SPEC[key]
@@ -625,9 +644,13 @@ def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
         "contest_basis",
         "race_group",
         "n_precincts_evaluated",
+        "state_county_coverage_share",
+        "is_partial_state_scope",
         "total_vap_2020",
         "group_vap_2020",
         "group_vap_share",
+        "votes_clipped_exceeding_vap_share",
+        "n_precincts_votes_exceeding_vap",
         "dd_lower",
         "dd_upper",
         "mei_lower",
@@ -661,6 +684,22 @@ def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
     if state_rows.any() and df.loc[state_rows, "county_fips_2022"].notna().any():
         raise ValueError(f"{context}: geo_level='state' row(s) must set county_fips_2022=NULL.")
 
+    cov_share = pd.to_numeric(df["state_county_coverage_share"], errors="coerce")
+    if ((cov_share < -1e-6) | (cov_share > 1.0 + 1e-6)).any():
+        raise ValueError(f"{context}: state_county_coverage_share out of [0, 1] bounds.")
+    if state_rows.any() and (cov_share[state_rows] < 0.80 - 1e-6).any():
+        raise ValueError(
+            f"{context}: geo_level='state' row(s) with state_county_coverage_share < 0.80 "
+            "must be withheld."
+        )
+
+    clip_share = pd.to_numeric(df["votes_clipped_exceeding_vap_share"], errors="coerce")
+    if ((clip_share < -1e-6) | (clip_share > 1.0 + 1e-6)).any():
+        raise ValueError(f"{context}: votes_clipped_exceeding_vap_share out of [0, 1] bounds.")
+    n_clip = pd.to_numeric(df["n_precincts_votes_exceeding_vap"], errors="coerce")
+    if (n_clip < 0).any():
+        raise ValueError(f"{context}: negative n_precincts_votes_exceeding_vap detected.")
+
     dd_lo = pd.to_numeric(df["dd_lower"], errors="coerce")
     dd_hi = pd.to_numeric(df["dd_upper"], errors="coerce")
     mei_lo = pd.to_numeric(df["mei_lower"], errors="coerce")
@@ -675,6 +714,25 @@ def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
             f"{context}: Monotone EI bounds [mei_lower, mei_upper] must nest inside "
             "[dd_lower, dd_upper]."
         )
+    for lo_col, hi_col in (
+        ("mei_nondec_lower", "mei_nondec_upper"),
+        ("mei_noninc_lower", "mei_noninc_upper"),
+    ):
+        d_lo = pd.to_numeric(df[lo_col], errors="coerce")
+        d_hi = pd.to_numeric(df[hi_col], errors="coerce")
+        if (d_lo.notna() != d_hi.notna()).any():
+            raise ValueError(f"{context}: {lo_col} and {hi_col} must be paired non-null.")
+        both = d_lo.notna() & d_hi.notna()
+        if both.any():
+            if (
+                (d_lo[both] < dd_lo[both] - eps)
+                | (d_hi[both] > dd_hi[both] + eps)
+                | (d_lo[both] > d_hi[both] + eps)
+            ).any():
+                raise ValueError(
+                    f"{context}: directional bounds [{lo_col}, {hi_col}] must nest inside "
+                    "[dd_lower, dd_upper]."
+                )
     if (wr < -1e-4).any():
         raise ValueError(f"{context}: negative width_reduction_pp detected.")
 
@@ -684,6 +742,50 @@ def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
         bad_pt = pt_mask & ((pt < mei_lo - eps) | (pt > mei_hi + eps))
         if bad_pt.any():
             raise ValueError(f"{context}: mei_point_est falls outside [mei_lower, mei_upper].")
+
+    # Cross-contest mathematical ordering: votes_dem <= votes_total implies dem/VAP <= turnout/VAP
+    turn_df = df[df["contest_basis"] == "presidential_turnout_vap"]
+    dem_df = df[df["contest_basis"] == "presidential_dem_share_vap"]
+    if not turn_df.empty and not dem_df.empty:
+        join_cols = ["Year", "State_Abbr", "geo_level", "geo_id", "race_group"]
+        cmp = dem_df[
+            [*join_cols, "dd_lower", "dd_upper", "mei_lower", "mei_upper", "mei_point_est"]
+        ].merge(
+            turn_df[
+                [*join_cols, "dd_lower", "dd_upper", "mei_lower", "mei_upper", "mei_point_est"]
+            ],
+            on=join_cols,
+            suffixes=("_dem", "_turn"),
+            how="inner",
+        )
+        if not cmp.empty:
+            for c_dem, c_turn in (
+                ("dd_lower_dem", "dd_lower_turn"),
+                ("dd_upper_dem", "dd_upper_turn"),
+                ("mei_lower_dem", "mei_lower_turn"),
+                ("mei_upper_dem", "mei_upper_turn"),
+                ("mei_lower_dem", "mei_upper_turn"),
+            ):
+                bad_ord = (
+                    pd.to_numeric(cmp[c_dem], errors="coerce")
+                    > pd.to_numeric(cmp[c_turn], errors="coerce") + eps
+                )
+                if bad_ord.any():
+                    raise ValueError(
+                        f"{context}: cross-contest violation {c_dem} > {c_turn} in "
+                        f"{int(bad_ord.sum())} row(s)."
+                    )
+            both_pt = cmp["mei_point_est_dem"].notna() & cmp["mei_point_est_turn"].notna()
+            if both_pt.any():
+                bad_pt_ord = (
+                    pd.to_numeric(cmp.loc[both_pt, "mei_point_est_dem"], errors="coerce")
+                    > pd.to_numeric(cmp.loc[both_pt, "mei_point_est_turn"], errors="coerce") + eps
+                )
+                if bad_pt_ord.any():
+                    raise ValueError(
+                        f"{context}: cross-contest violation mei_point_est_dem > "
+                        f"mei_point_est_turn in {int(bad_pt_ord.sum())} row(s)."
+                    )
 
     _validate_ct_planning_region_rule(df, context=context)
 

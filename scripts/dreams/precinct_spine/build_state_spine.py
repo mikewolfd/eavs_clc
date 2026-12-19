@@ -41,6 +41,7 @@ import httpx
 from loguru import logger
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import shapely
 from shapely import wkt
 from shapely.strtree import STRtree
@@ -81,6 +82,21 @@ GATE_MAX_UNMATCHED_SHARE: float = 0.020
 GATE_MAX_COUNTY_DRIFT_PCT: float = 0.50
 GATE_MAX_DEMO_MAE_PP: float = 3.0
 GATE_WEIGHT_SUM_TOL: float = 1e-6
+MEDSL_COMPLETE_STATE_GAP_PCT: float = 0.30
+COUNTY_VAP_TO_CVAP_WARNING_THRESHOLD: float = 0.75
+COUNTY_VOTES_EXCEEDING_VAP_WARNING_THRESHOLD: float = 0.05
+
+# Jurisdictions whose NYT 2024 reporting units are municipalities/towns rather than precincts
+MUNICIPALITY_TOWN_GRAIN_STATES: frozenset[str] = frozenset({"CT", "ME", "NH", "RI", "VT"})
+
+
+def _geographic_grain_for(state_abbr: str) -> str:
+    return (
+        "municipality_town"
+        if str(state_abbr).strip().upper() in MUNICIPALITY_TOWN_GRAIN_STATES
+        else "precinct"
+    )
+
 
 NYT_2024_GEOJSON_URL_TMPL: str = (
     "https://int.nyt.com/newsgraphics/elections/map-data/2024/national/"
@@ -169,15 +185,20 @@ class SpineKillGateResult:
     status: str = "passed_verified"
     fail_reasons: tuple[str, ...] = ()
     official_reference_source: str = ""
+    benchmark_source: str = ""
+    geographic_grain: str = "precinct"
     geometry_source: str = ""
     precinct_count_total: int = 0
     precinct_count_geographic: int = 0
     block_weight_rows: int = 0
-    cd119_districts: int = 0
-    cd120_districts: int = 0
-    cd120_changed_from_cd119: bool = False
+    cd119_districts: int | None = None
+    cd120_districts: int | None = None
+    cd120_changed_from_cd119: bool | None = None
     nlcd_straddling_blocks: int = 0
     areal_straddling_blocks: int = 0
+    unassigned_vap_total: float | None = None
+    min_county_spine_vap_to_cvap_ratio: float | None = None
+    county_coverage_warnings: tuple[dict[str, Any], ...] = ()
     ct_planning_region_rule_applied: bool = False
 
 
@@ -477,15 +498,20 @@ def _compute_cd_coverage_diagnostic(
     state_abbr: str,
     corpora_root: Path,
 ) -> dict[str, Any]:
-    """Check precinct assignment coverage against local Census CD119 and CD120 boundaries."""
+    """Check precinct assignment coverage against local Census CD119 and CD120 boundaries.
+
+    Explicitly filters Census ``ZZ`` undefined/water-sliver polygons and zero-land polygons
+    (``AREALAND <= 0`` when ``AREALAND`` is present) before counting congressional districts
+    or building spatial indexes (e.g., excluding ``09ZZ`` so CT reports exactly 5 districts).
+    """
     st_fips = STATE_META_51[state_abbr][0]
     base_dir = corpora_root / "w5_expansion/5e_precinct_gis/fed_census_tiger_geocoder"
     cd119_pq = base_dir / "tigerweb_cd119_boundaries.parquet"
     cd120_pq = base_dir / "tigerweb_cd120_boundaries.parquet"
     result: dict[str, Any] = {
-        "cd119_districts": 0,
-        "cd120_districts": 0,
-        "cd120_changed_from_cd119": False,
+        "cd119_districts": None,
+        "cd120_districts": None,
+        "cd120_changed_from_cd119": None,
     }
     if precincts_gdf.empty or not cd119_pq.is_file():
         return result
@@ -498,8 +524,14 @@ def _compute_cd_coverage_diagnostic(
     )
 
     def _assign_cd(pq_path: Path) -> tuple[list[str], int]:
-        cdf = pd.read_parquet(pq_path, columns=["GEOID", "geom_wkt"])
-        cdf = cdf[cdf["GEOID"].astype(str).str.startswith(st_fips)].copy()
+        avail_cols = set(pq.read_schema(pq_path).names)
+        read_cols = ["GEOID", "geom_wkt"] + (["AREALAND"] if "AREALAND" in avail_cols else [])
+        cdf = pd.read_parquet(pq_path, columns=read_cols)
+        geoid_s = cdf["GEOID"].astype(str).str.strip().str.upper()
+        mask = geoid_s.str.startswith(st_fips) & (~geoid_s.str.endswith("ZZ"))
+        if "AREALAND" in cdf.columns:
+            mask = mask & (pd.to_numeric(cdf["AREALAND"], errors="coerce").fillna(0.0) > 0.0)
+        cdf = cdf.loc[mask].copy()
         if cdf.empty:
             return [""] * len(pts), 0
         cgdf = gpd.GeoDataFrame(
@@ -541,15 +573,16 @@ def _load_valid_dim_county_2022(data_dir: Path | None) -> set[str] | None:
     return set(df["county_fips_2022"].dropna().astype(str).str.zfill(5).tolist())
 
 
-def _extract_county_fips_from_geoid(geoid: Any, fallback_fips: Any = None) -> str:
+def _extract_county_fips_from_geoid(geoid: Any, fallback_fips: Any = None) -> str | None:
+    """Extract a 5-digit county FIPS cleanly, returning ``None`` (fail-closed) when unparsable."""
     if fallback_fips is not None and not pd.isna(fallback_fips):
         fb = str(fallback_fips).strip()
-        if len(fb) == 5 and fb.isdigit():
+        if len(fb) == 5 and fb.isdigit() and fb != "00000":
             return fb
     m = _FIPS5_PREFIX_RE.match(str(geoid or "").strip())
-    if m:
+    if m and m.group(1) != "00000":
         return m.group(1)
-    return "00000"
+    return None
 
 
 def _strip_geoid_county_prefix(geoid: str, cfips: str) -> str:
@@ -646,6 +679,211 @@ def _compute_max_county_drift(
     return max(drifts) if drifts else 100.0
 
 
+def _select_official_county_reference(
+    obs_by_county: dict[str, float],
+    medsl_cnty: dict[str, float],
+    ton_cnty: dict[str, float],
+    msum_total: float | None,
+) -> dict[str, Any]:
+    """Select the independent county benchmark strictly preferring certified MEDSL precinct totals.
+
+    Eliminates cherry-picking ``min(drift)`` against NYT-identical ``tonmcg`` totals:
+    1. Whenever ``medsl_2024_official_precinct.parquet`` is available AND its statewide total
+       agrees with certified ``medsl_2024_official_summaries.parquet`` within
+       ``MEDSL_COMPLETE_STATE_GAP_PCT`` (0.30%, strictly tighter than the 0.50% county drift gate),
+       enforce strictly ``medsl_2024_official_precinct.parquet`` with ZERO fallback to ``tonmcg``.
+    2. Only when MEDSL precinct is missing or internally incomplete/inconsistent relative to
+       certified state summaries (``medsl_state_gap_pct > 0.30%``, e.g., AZ, LA, ME, MO, NM) may
+       ``tonmcg`` be used as a fallback, and ONLY when BOTH the observed state total and ``tonmcg``
+       state total independently match certified ``medsl_2024_official_summaries.parquet`` within
+       ``<= 0.50%`` (explicitly flagged via ``benchmark_source``).
+    3. Otherwise fail closed.
+    """
+    obs_sum = float(sum(obs_by_county.values()))
+    med_sum = float(sum(medsl_cnty.values())) if medsl_cnty else 0.0
+    ton_sum = float(sum(ton_cnty.values())) if ton_cnty else 0.0
+    has_msum = msum_total is not None and float(msum_total) > 0.0
+    msum_val = float(msum_total) if has_msum else None
+
+    med_gap_pct = (
+        abs(med_sum - msum_val) / msum_val * 100.0
+        if (has_msum and medsl_cnty and msum_val is not None)
+        else None
+    )
+    obs_gap_pct = (
+        abs(obs_sum - msum_val) / msum_val * 100.0 if (has_msum and msum_val is not None) else None
+    )
+    ton_gap_pct = (
+        abs(ton_sum - msum_val) / msum_val * 100.0
+        if (has_msum and ton_cnty and msum_val is not None)
+        else None
+    )
+
+    if medsl_cnty and (med_gap_pct is None or med_gap_pct <= MEDSL_COMPLETE_STATE_GAP_PCT):
+        drift = _compute_max_county_drift(obs_by_county, medsl_cnty)
+        return {
+            "max_county_vote_drift_pct": drift,
+            "benchmark_source": "medsl_2024_official_precinct_certified",
+            "official_reference_source": "medsl_2024_official_precinct.parquet",
+            "medsl_precinct_state_gap_pct": (
+                round(med_gap_pct, 4) if med_gap_pct is not None else None
+            ),
+            "obs_vs_medsl_summary_gap_pct": (
+                round(obs_gap_pct, 4) if obs_gap_pct is not None else None
+            ),
+            "reference_verified": True,
+        }
+
+    if (
+        ton_cnty
+        and has_msum
+        and obs_gap_pct is not None
+        and ton_gap_pct is not None
+        and obs_gap_pct <= GATE_MAX_COUNTY_DRIFT_PCT
+        and ton_gap_pct <= GATE_MAX_COUNTY_DRIFT_PCT
+    ):
+        drift = _compute_max_county_drift(obs_by_county, ton_cnty)
+        return {
+            "max_county_vote_drift_pct": drift,
+            "benchmark_source": "tonmcg_fallback_medsl_summary_verified",
+            "official_reference_source": (
+                "tonmcg_county_presidential_08_24.parquet "
+                "(fallback: medsl_precinct incomplete vs certified medsl_summaries; "
+                "shares NYT county totals)"
+            ),
+            "medsl_precinct_state_gap_pct": (
+                round(med_gap_pct, 4) if med_gap_pct is not None else None
+            ),
+            "obs_vs_medsl_summary_gap_pct": round(obs_gap_pct, 4),
+            "reference_verified": True,
+        }
+
+    fallback_ref = medsl_cnty or ton_cnty
+    raw_drift = _compute_max_county_drift(obs_by_county, fallback_ref) if fallback_ref else 100.0
+    effective_drift = max(raw_drift, obs_gap_pct or 100.0)
+    return {
+        "max_county_vote_drift_pct": effective_drift,
+        "benchmark_source": "unverified_reference_mismatch",
+        "official_reference_source": (
+            "medsl_2024_official_precinct.parquet (incomplete/unverified vs certified summaries)"
+            if medsl_cnty
+            else "unavailable"
+        ),
+        "medsl_precinct_state_gap_pct": (
+            round(med_gap_pct, 4) if med_gap_pct is not None else None
+        ),
+        "obs_vs_medsl_summary_gap_pct": (
+            round(obs_gap_pct, 4) if obs_gap_pct is not None else None
+        ),
+        "reference_verified": False,
+    }
+
+
+def _load_county_cvap_maps(
+    corpora_root: Path,
+) -> tuple[dict[str, float], dict[str, float]]:
+    """Load Census ACS county 18+ CVAP and adult population maps keyed by ``county_fips_2022``."""
+    cvap_pq = (
+        corpora_root
+        / "w2_equity_public"
+        / "external"
+        / "companions_local"
+        / "equity_public"
+        / "tribal_aiannh"
+        / "cvap_2020_2024_county.parquet"
+    )
+    if not cvap_pq.is_file():
+        return {}, {}
+    df = pd.read_parquet(cvap_pq, columns=["county_fips_2022", "lnnumber", "adu_est", "cvap_est"])
+    df = df[df["lnnumber"] == 1].copy()
+    fips = df["county_fips_2022"].astype(str).str.zfill(5).tolist()
+    cvap_vals = pd.to_numeric(df["cvap_est"], errors="coerce").fillna(0.0).tolist()
+    adu_vals = pd.to_numeric(df["adu_est"], errors="coerce").fillna(0.0).tolist()
+    return (
+        {k: float(v) for k, v in zip(fips, cvap_vals, strict=True) if v > 0.0},
+        {k: float(v) for k, v in zip(fips, adu_vals, strict=True) if v > 0.0},
+    )
+
+
+def _compute_county_coverage_diagnostics(
+    xw_df: pd.DataFrame,
+    *,
+    cvap_map: dict[str, float],
+    adu_map: dict[str, float],
+) -> tuple[float | None, list[dict[str, Any]]]:
+    """Measure per-county spine VAP/CVAP coverage and ``votes > vap`` clipping warnings."""
+    if xw_df.empty:
+        return None, []
+    geo = xw_df[xw_df["is_geographic_precinct"].astype(bool)].copy()
+    if geo.empty:
+        return None, []
+
+    geo["cfips"] = geo["county_fips_2022"].astype(str).str.zfill(5)
+    geo["vap_num"] = pd.to_numeric(geo["vap_2020_est"], errors="coerce").fillna(0.0)
+    geo["votes_num"] = pd.to_numeric(geo["votes_geographic_only"], errors="coerce").fillna(0.0)
+
+    # Deduplicate split sub-precincts per precinct_id_canonical when summing county VAP
+    agg_prec = geo.groupby(["cfips", "precinct_id_canonical"], as_index=False).agg(
+        vap_2020_est=("vap_num", "first"),
+        votes_geographic_only=("votes_num", "sum"),
+    )
+
+    ratios: list[float] = []
+    warnings_list: list[dict[str, Any]] = []
+    for cfips, grp in agg_prec.groupby("cfips", sort=True):
+        cf_str = str(cfips)
+        spine_vap = float(grp["vap_2020_est"].sum())
+        cvap_est = float(cvap_map.get(cf_str, 0.0))
+        adu_est = float(adu_map.get(cf_str, 0.0))
+        ratio_cvap = (spine_vap / cvap_est) if cvap_est > 0.0 else None
+        ratio_adu = (spine_vap / adu_est) if adu_est > 0.0 else None
+        if ratio_cvap is not None:
+            ratios.append(ratio_cvap)
+
+        pos_mask = grp["vap_2020_est"] > 0.0
+        pos_votes = float(grp.loc[pos_mask, "votes_geographic_only"].sum())
+        excess = np.maximum(
+            grp.loc[pos_mask, "votes_geographic_only"].to_numpy(dtype=float)
+            - grp.loc[pos_mask, "vap_2020_est"].to_numpy(dtype=float),
+            0.0,
+        )
+        n_exceed = int(np.sum(excess > 0.0))
+        clipped_share = float(np.sum(excess) / pos_votes) if pos_votes > 0.0 else 0.0
+
+        reasons: list[str] = []
+        if ratio_cvap is not None and ratio_cvap < COUNTY_VAP_TO_CVAP_WARNING_THRESHOLD:
+            reasons.append(
+                f"spine_vap_to_cvap_ratio={ratio_cvap:.3f} < "
+                f"{COUNTY_VAP_TO_CVAP_WARNING_THRESHOLD:.2f}"
+            )
+        if clipped_share > COUNTY_VOTES_EXCEEDING_VAP_WARNING_THRESHOLD:
+            reasons.append(
+                f"votes_clipped_exceeding_vap_share={clipped_share:.4f} > "
+                f"{COUNTY_VOTES_EXCEEDING_VAP_WARNING_THRESHOLD:.2f}"
+            )
+        if reasons:
+            warnings_list.append(
+                {
+                    "county_fips_2022": cf_str,
+                    "spine_vap_2020": round(spine_vap, 1),
+                    "acs_cvap_est": round(cvap_est, 1) if cvap_est > 0.0 else None,
+                    "acs_adu_est": round(adu_est, 1) if adu_est > 0.0 else None,
+                    "spine_vap_to_cvap_ratio": (
+                        round(ratio_cvap, 4) if ratio_cvap is not None else None
+                    ),
+                    "spine_vap_to_adu_ratio": (
+                        round(ratio_adu, 4) if ratio_adu is not None else None
+                    ),
+                    "votes_clipped_exceeding_vap_share": round(clipped_share, 6),
+                    "n_precincts_votes_exceeding_vap": n_exceed,
+                    "warning_reasons": reasons,
+                }
+            )
+
+    min_ratio = round(min(ratios), 4) if ratios else None
+    return min_ratio, warnings_list
+
+
 def evaluate_state_pre_gate_from_local_returns(
     state_abbr: str,
     corpora_root: Path,
@@ -667,7 +905,9 @@ def evaluate_state_pre_gate_from_local_returns(
             "has_nyt_2024": False,
             "geographic_unmatched_vote_share": 1.0,
             "max_county_vote_drift_pct": 100.0,
+            "benchmark_source": "unavailable",
             "official_reference_source": "unavailable",
+            "geographic_grain": _geographic_grain_for(st),
             "pre_gate_passed": False,
             "reason": "nyt_2024_pres_precincts.parquet not found",
         }
@@ -688,15 +928,31 @@ def evaluate_state_pre_gate_from_local_returns(
             "has_nyt_2024": False,
             "geographic_unmatched_vote_share": 1.0,
             "max_county_vote_drift_pct": 100.0,
+            "benchmark_source": "missing_in_nyt_2024",
             "official_reference_source": "missing_in_nyt_2024",
+            "geographic_grain": _geographic_grain_for(st),
             "pre_gate_passed": False,
             "reason": f"{st} has 0 rows in nyt_2024_pres_precincts.parquet",
         }
 
-    nyt_df["cfips"] = [
+    extracted_cfips = [
         _extract_county_fips_from_geoid(g, c)
         for g, c in zip(nyt_df["GEOID"].tolist(), nyt_df["county_fips_2022"].tolist(), strict=True)
     ]
+    missing_fips_count = sum(1 for x in extracted_cfips if x is None)
+    if missing_fips_count > 0:
+        return {
+            "state_abbr": st,
+            "has_nyt_2024": True,
+            "geographic_unmatched_vote_share": 1.0,
+            "max_county_vote_drift_pct": 100.0,
+            "benchmark_source": "unparsable_county_fips",
+            "official_reference_source": "unparsable_county_fips",
+            "geographic_grain": _geographic_grain_for(st),
+            "pre_gate_passed": False,
+            "fail_reasons": [f"{missing_fips_count} rows in {st} lack a valid 5-digit county FIPS"],
+        }
+    nyt_df["cfips"] = extracted_cfips
     tot_votes = float(nyt_df["votes_total"].sum())
     off_votes = float(nyt_df.loc[nyt_df["official_boundary"].astype(bool), "votes_total"].sum())
     unmatched_share = 1.0 - (off_votes / tot_votes) if tot_votes > 0.0 else 1.0
@@ -704,34 +960,20 @@ def evaluate_state_pre_gate_from_local_returns(
     obs_by_cnty = nyt_df.groupby("cfips")["votes_total"].sum().to_dict()
     obs_by_cnty = {str(k): float(v) for k, v in obs_by_cnty.items()}
 
-    # Evaluate against both official county references, requiring reference statewide completeness
-    # (within 2.0% of MEDSL official state summary when available) so broken references are ignored.
-    candidates: list[tuple[float, str]] = []
-    for ref_name, ref_map in (
-        ("tonmcg_county_presidential_08_24.parquet", ton_cnty),
-        ("medsl_2024_official_precinct.parquet", medsl_cnty),
-    ):
-        if not ref_map:
-            continue
-        ref_sum = sum(ref_map.values())
-        if msum_total and msum_total > 0.0:
-            state_gap = abs(ref_sum - msum_total) / msum_total * 100.0
-            if state_gap > 2.5:
-                continue
-        drift = _compute_max_county_drift(obs_by_cnty, ref_map)
-        candidates.append((drift, ref_name))
+    ref_eval = _select_official_county_reference(obs_by_cnty, medsl_cnty, ton_cnty, msum_total)
+    best_drift = float(ref_eval["max_county_vote_drift_pct"])
+    best_ref = str(ref_eval["official_reference_source"])
+    bench_src = str(ref_eval["benchmark_source"])
+    ref_ok = bool(ref_eval["reference_verified"])
 
-    if candidates:
-        candidates.sort(key=lambda x: x[0])
-        best_drift, best_ref = candidates[0]
-    else:
-        best_drift = _compute_max_county_drift(obs_by_cnty, ton_cnty or medsl_cnty)
-        best_ref = "tonmcg_county_presidential_08_24.parquet" if ton_cnty else "medsl_2024"
-
-    pre_ok = (unmatched_share <= GATE_MAX_UNMATCHED_SHARE) and (
-        best_drift <= GATE_MAX_COUNTY_DRIFT_PCT
+    pre_ok = (
+        ref_ok
+        and (unmatched_share <= GATE_MAX_UNMATCHED_SHARE)
+        and (best_drift <= GATE_MAX_COUNTY_DRIFT_PCT)
     )
     reasons: list[str] = []
+    if not ref_ok:
+        reasons.append(f"benchmark_source={bench_src} failed certified summary completeness check")
     if unmatched_share > GATE_MAX_UNMATCHED_SHARE:
         reasons.append(
             f"official_boundary_unmatched_share={unmatched_share * 100.0:.3f}% > "
@@ -739,7 +981,8 @@ def evaluate_state_pre_gate_from_local_returns(
         )
     if best_drift > GATE_MAX_COUNTY_DRIFT_PCT:
         reasons.append(
-            f"max_county_vote_drift_pct={best_drift:.4f}% > {GATE_MAX_COUNTY_DRIFT_PCT:.2f}%"
+            f"max_county_vote_drift_pct={best_drift:.4f}% > {GATE_MAX_COUNTY_DRIFT_PCT:.2f}% "
+            f"(benchmark={bench_src})"
         )
     return {
         "state_abbr": st,
@@ -749,7 +992,11 @@ def evaluate_state_pre_gate_from_local_returns(
         "official_boundary_vote_share": round(1.0 - unmatched_share, 6),
         "geographic_unmatched_vote_share": round(unmatched_share, 6),
         "max_county_vote_drift_pct": round(best_drift, 4),
+        "benchmark_source": bench_src,
         "official_reference_source": best_ref,
+        "medsl_precinct_state_gap_pct": ref_eval["medsl_precinct_state_gap_pct"],
+        "obs_vs_medsl_summary_gap_pct": ref_eval["obs_vs_medsl_summary_gap_pct"],
+        "geographic_grain": _geographic_grain_for(st),
         "pre_gate_passed": pre_ok,
         "fail_reasons": reasons,
     }
@@ -880,6 +1127,8 @@ def build_and_verify_state_precinct_spine(
             status="gated_needs_2024_official_gis",
             fail_reasons=tuple(pre.get("fail_reasons") or [pre.get("reason", "pre_gate_failed")]),
             official_reference_source=str(pre.get("official_reference_source", "")),
+            benchmark_source=str(pre.get("benchmark_source", "")),
+            geographic_grain=_geographic_grain_for(st),
             geometry_source="nyt_2024_official_boundary_precheck",
             precinct_count_total=int(pre.get("nyt_precinct_count", 0)),
         )
@@ -899,9 +1148,18 @@ def build_and_verify_state_precinct_spine(
             st, stage_dir, disk_check_dir=out_dir, min_free_gib=min_free_gib
         )
         nyt_gdf["GEOID"] = nyt_gdf["GEOID"].astype(str).str.strip()
-        nyt_gdf["county_fips_2022"] = [
-            _extract_county_fips_from_geoid(g) for g in nyt_gdf["GEOID"].tolist()
-        ]
+        extracted_fips = [_extract_county_fips_from_geoid(g) for g in nyt_gdf["GEOID"].tolist()]
+        if any(f is None for f in extracted_fips):
+            bad_examples = [
+                g
+                for g, f in zip(nyt_gdf["GEOID"].tolist(), extracted_fips, strict=True)
+                if f is None
+            ][:5]
+            raise ValueError(
+                f"Failed to extract valid 5-digit county_fips_2022 in {st} for GEOIDs: "
+                f"{bad_examples}"
+            )
+        nyt_gdf["county_fips_2022"] = extracted_fips
         nyt_gdf["votes_total"] = pd.to_numeric(nyt_gdf["votes_total"], errors="coerce").fillna(0.0)
         nyt_gdf["official_boundary"] = nyt_gdf["official_boundary"].fillna(False).astype(bool)
 
@@ -1058,7 +1316,7 @@ def build_and_verify_state_precinct_spine(
         xw = attach_das_uncertainty_columns(xw)
         xw = xw.drop(columns=["n_blocks_2020"], errors="ignore")
 
-        # Measure exact post-overlay gate metrics
+        # Measure exact post-overlay gate metrics directly on the built xw DataFrame
         geo_df = xw[xw["is_geographic_precinct"]]
         geo_tot_votes = float(geo_df["votes_geographic_only"].sum())
         geo_unm_votes = float(
@@ -1068,6 +1326,30 @@ def build_and_verify_state_precinct_spine(
         )
         unmatched_share = geo_unm_votes / max(geo_tot_votes, 1.0)
 
+        # Recompute county vote drift directly on the built xw table (never copy pre-gate blindly!)
+        medsl_cnty, ton_cnty, msum_total = _load_official_county_references(corp, st)
+        xw_total_votes = pd.to_numeric(xw["votes_geographic_only"], errors="coerce").fillna(
+            0.0
+        ) + pd.to_numeric(xw["votes_non_geo_quarantined"], errors="coerce").fillna(0.0)
+        obs_out_by_cnty = {
+            str(k).zfill(5): float(v)
+            for k, v in xw_total_votes.groupby(xw["county_fips_2022"].astype(str).str.zfill(5))
+            .sum()
+            .items()
+        }
+        post_ref = _select_official_county_reference(
+            obs_out_by_cnty, medsl_cnty, ton_cnty, msum_total
+        )
+        actual_max_drift = float(post_ref["max_county_vote_drift_pct"])
+        actual_bench_src = str(post_ref["benchmark_source"])
+        actual_ref_src = str(post_ref["official_reference_source"])
+
+        # County VAP coverage & votes-exceeding-VAP diagnostics
+        cvap_map, adu_map = _load_county_cvap_maps(corp)
+        min_vap_cvap_ratio, cnty_cov_warnings = _compute_county_coverage_diagnostics(
+            xw, cvap_map=cvap_map, adu_map=adu_map
+        )
+
         # Validate pure-8-dep invariants + cross-table DAS parity + dim_county_2022 FK
         valid_fips = _load_valid_dim_county_2022(data_dir)
         inv = validate_state_spine_invariants(
@@ -1076,15 +1358,19 @@ def build_and_verify_state_precinct_spine(
         _assert_cross_table_das_parity(xw, wt_df, state_abbr=st)
 
         fail_reasons: list[str] = []
+        if not bool(post_ref["reference_verified"]):
+            fail_reasons.append(
+                f"benchmark_source={actual_bench_src} failed certified summary completeness check"
+            )
         if unmatched_share > GATE_MAX_UNMATCHED_SHARE:
             fail_reasons.append(
                 f"geographic_unmatched_vote_share={unmatched_share:.5f} "
                 f"> {GATE_MAX_UNMATCHED_SHARE}"
             )
-        if float(pre["max_county_vote_drift_pct"]) > GATE_MAX_COUNTY_DRIFT_PCT:
+        if actual_max_drift > GATE_MAX_COUNTY_DRIFT_PCT:
             fail_reasons.append(
-                f"max_county_vote_drift_pct={pre['max_county_vote_drift_pct']:.4f}% > "
-                f"{GATE_MAX_COUNTY_DRIFT_PCT:.2f}%"
+                f"max_county_vote_drift_pct={actual_max_drift:.4f}% > "
+                f"{GATE_MAX_COUNTY_DRIFT_PCT:.2f}% (benchmark={actual_bench_src})"
             )
         if not inv["ok"]:
             fail_reasons.extend(inv["errors"])
@@ -1105,14 +1391,19 @@ def build_and_verify_state_precinct_spine(
             extra_meta = {
                 "builder": "w2_d3_build_state_spine",
                 "election_year": int(election_year),
+                "geographic_grain": _geographic_grain_for(st),
                 "geometry_source": "nyt_2024_official_boundary",
-                "official_reference_source": str(pre["official_reference_source"]),
+                "benchmark_source": actual_bench_src,
+                "official_reference_source": actual_ref_src,
                 "geographic_unmatched_vote_share": round(unmatched_share, 6),
-                "max_county_vote_drift_pct": float(pre["max_county_vote_drift_pct"]),
+                "max_county_vote_drift_pct": round(actual_max_drift, 4),
                 "ct_planning_region_rule_applied": ct_applied,
                 "cd119_districts": cd_diag["cd119_districts"],
                 "cd120_districts": cd_diag["cd120_districts"],
                 "cd120_changed_from_cd119": cd_diag["cd120_changed_from_cd119"],
+                "unassigned_vap_total": round(float(overlay_diag.unassigned_vap_total), 1),
+                "min_county_spine_vap_to_cvap_ratio": min_vap_cvap_ratio,
+                "county_coverage_warnings": cnty_cov_warnings,
                 "overlay_diagnostics": asdict(overlay_diag),
             }
             xw_path = out_dir / "precinct_canonical_crosswalk" / f"state={st}.parquet"
@@ -1138,7 +1429,7 @@ def build_and_verify_state_precinct_spine(
         state_abbr=st,
         geographic_unmatched_vote_share=round(unmatched_share, 6),
         demo_vap_mae_pp_max=None,
-        max_county_vote_drift_pct=float(pre["max_county_vote_drift_pct"]),
+        max_county_vote_drift_pct=round(actual_max_drift, 4),
         disk_free_gib_after=free_after,
         kill_gate_passed=passed,
         max_block_weight_sum_err=float(inv["max_block_weight_sum_err"]),
@@ -1147,16 +1438,21 @@ def build_and_verify_state_precinct_spine(
         invalid_county_fips_count=int(inv["invalid_county_fips_count"]),
         status="passed_verified" if passed else "gated_needs_2024_official_gis",
         fail_reasons=tuple(fail_reasons),
-        official_reference_source=str(pre["official_reference_source"]),
+        official_reference_source=actual_ref_src,
+        benchmark_source=actual_bench_src,
+        geographic_grain=_geographic_grain_for(st),
         geometry_source="nyt_2024_official_boundary",
         precinct_count_total=int(len(xw)),
         precinct_count_geographic=int(len(geo_df)),
         block_weight_rows=int(len(wt_df)),
-        cd119_districts=int(cd_diag["cd119_districts"]),
-        cd120_districts=int(cd_diag["cd120_districts"]),
-        cd120_changed_from_cd119=bool(cd_diag["cd120_changed_from_cd119"]),
+        cd119_districts=cd_diag["cd119_districts"],
+        cd120_districts=cd_diag["cd120_districts"],
+        cd120_changed_from_cd119=cd_diag["cd120_changed_from_cd119"],
         nlcd_straddling_blocks=int(overlay_diag.straddling_blocks_nlcd),
         areal_straddling_blocks=int(overlay_diag.straddling_blocks_areal_fallback),
+        unassigned_vap_total=round(float(overlay_diag.unassigned_vap_total), 1),
+        min_county_spine_vap_to_cvap_ratio=min_vap_cvap_ratio,
+        county_coverage_warnings=tuple(cnty_cov_warnings),
         ct_planning_region_rule_applied=ct_applied,
     )
     logger.info(
@@ -1200,6 +1496,7 @@ def build_national_spine_manifest(
     """Compile and write the 51-jurisdiction ``w2_d3_national_spine_manifest.json``."""
     out_dir = Path(output_dir)
     valid_fips = _load_valid_dim_county_2022(data_dir)
+    cvap_map, adu_map = _load_county_cvap_maps(corpora_root)
     w1_oracle_path = out_dir / "w1_d3_canary_oracle.json"
     w1_oracle: dict[str, Any] = {}
     if w1_oracle_path.is_file():
@@ -1218,6 +1515,7 @@ def build_national_spine_manifest(
             entry: dict[str, Any] = {
                 "state_abbr": st,
                 "state_fips": STATE_META_51[st][0],
+                "geographic_grain": r.geographic_grain or _geographic_grain_for(st),
                 "status": r.status,
                 "wave": "W2-D3",
                 "kill_gate_passed": bool(r.kill_gate_passed),
@@ -1228,16 +1526,20 @@ def build_national_spine_manifest(
                 "das_flag_disagreements": int(r.das_flag_disagreements),
                 "invalid_county_fips_count": int(r.invalid_county_fips_count),
                 "disk_free_gib_after": float(r.disk_free_gib_after),
+                "benchmark_source": r.benchmark_source,
                 "official_reference_source": r.official_reference_source,
                 "geometry_source": r.geometry_source,
                 "precinct_count_total": int(r.precinct_count_total),
                 "precinct_count_geographic": int(r.precinct_count_geographic),
                 "block_weight_rows": int(r.block_weight_rows),
-                "cd119_districts": int(r.cd119_districts),
-                "cd120_districts": int(r.cd120_districts),
-                "cd120_changed_from_cd119": bool(r.cd120_changed_from_cd119),
+                "cd119_districts": r.cd119_districts,
+                "cd120_districts": r.cd120_districts,
+                "cd120_changed_from_cd119": r.cd120_changed_from_cd119,
                 "nlcd_straddling_blocks": int(r.nlcd_straddling_blocks),
                 "areal_straddling_blocks": int(r.areal_straddling_blocks),
+                "unassigned_vap_total": r.unassigned_vap_total,
+                "min_county_spine_vap_to_cvap_ratio": r.min_county_spine_vap_to_cvap_ratio,
+                "county_coverage_warnings": list(r.county_coverage_warnings),
                 "ct_planning_region_rule_applied": bool(r.ct_planning_region_rule_applied),
                 "fail_reasons": list(r.fail_reasons),
             }
@@ -1258,6 +1560,14 @@ def build_national_spine_manifest(
             inv = validate_state_spine_invariants(
                 xw_df, wt_df, valid_county_fips_2022=valid_fips, weight_tol=GATE_WEIGHT_SUM_TOL
             )
+
+            rec_meta: dict[str, Any] = {}
+            rec_file = receipt_path_for(xw_file)
+            if rec_file.is_file():
+                rec_doc = json.loads(rec_file.read_text(encoding="utf-8"))
+                rec_meta = rec_doc.get("extra_meta") or {}
+            ov_diag = rec_meta.get("overlay_diagnostics") or {}
+
             w1_info = w1_states.get(st, {})
             if w1_info:
                 unm_share = float(w1_info.get("geo_unmatched_vote_share_pct", 0.0)) / 100.0
@@ -1265,6 +1575,12 @@ def build_national_spine_manifest(
                 demo_mae = w1_info.get("max_demo_mae_pp_gate_metric")
                 scope_note = str(w1_info.get("scope", "W1-D3 verified"))
                 wave_tag = "W1-D3"
+                bench_src = "w1_d3_official_state_canvass_oracle"
+                ref_src = str(
+                    rec_meta.get("official_reference_source")
+                    or w1_info.get("official_reference_source")
+                    or "official_state_canvass_w1_d3"
+                )
             else:
                 geo_df = xw_df[xw_df["is_geographic_precinct"].astype(bool)]
                 geo_v = float(geo_df["votes_geographic_only"].sum())
@@ -1275,18 +1591,25 @@ def build_national_spine_manifest(
                     ].sum()
                 )
                 unm_share = unm_v / max(geo_v, 1.0)
-                pre_chk = evaluate_state_pre_gate_from_local_returns(st, corpora_root)
-                drift_pct = float(pre_chk.get("max_county_vote_drift_pct", 0.0))
+                # Recompute certified-first county vote drift directly on the persisted xw_df
+                medsl_c, ton_c, msum_t = _load_official_county_references(corpora_root, st)
+                xw_tot_v = pd.to_numeric(xw_df["votes_geographic_only"], errors="coerce").fillna(
+                    0.0
+                ) + pd.to_numeric(xw_df["votes_non_geo_quarantined"], errors="coerce").fillna(0.0)
+                obs_by_c = {
+                    str(k).zfill(5): float(v)
+                    for k, v in xw_tot_v.groupby(xw_df["county_fips_2022"].astype(str).str.zfill(5))
+                    .sum()
+                    .items()
+                }
+                ref_eval = _select_official_county_reference(obs_by_c, medsl_c, ton_c, msum_t)
+                drift_pct = float(ref_eval["max_county_vote_drift_pct"])
+                bench_src = str(ref_eval["benchmark_source"])
+                ref_src = str(ref_eval["official_reference_source"])
                 demo_mae = None
                 scope_note = "W2-D3 verified existing partition"
                 wave_tag = "W2-D3"
 
-            rec_meta: dict[str, Any] = {}
-            rec_file = receipt_path_for(xw_file)
-            if rec_file.is_file():
-                rec_doc = json.loads(rec_file.read_text(encoding="utf-8"))
-                rec_meta = rec_doc.get("extra_meta") or {}
-            ov_diag = rec_meta.get("overlay_diagnostics") or {}
             nlcd_blk = int(
                 ov_diag.get(
                     "straddling_blocks_nlcd",
@@ -1303,10 +1626,32 @@ def build_national_spine_manifest(
                     ].nunique(),
                 )
             )
+            unassigned_vap_raw = ov_diag.get(
+                "unassigned_vap_total", rec_meta.get("unassigned_vap_total")
+            )
+            unassigned_vap = (
+                round(float(unassigned_vap_raw), 1) if unassigned_vap_raw is not None else None
+            )
+            min_vap_cvap_ratio, cnty_cov_warnings = _compute_county_coverage_diagnostics(
+                xw_df, cvap_map=cvap_map, adu_map=adu_map
+            )
+
+            cd119_raw = rec_meta.get("cd119_districts")
+            cd120_raw = rec_meta.get("cd120_districts")
+            cd120_chg_raw = rec_meta.get("cd120_changed_from_cd119")
+            # Emit None (null) rather than bogus 0 when CD diagnostics were not run (e.g., W1-D3)
+            cd119_val = int(cd119_raw) if cd119_raw is not None and int(cd119_raw) > 0 else None
+            cd120_val = int(cd120_raw) if cd120_raw is not None and int(cd120_raw) > 0 else None
+            cd120_chg_val = (
+                bool(cd120_chg_raw) if (cd119_val is not None and cd120_val is not None) else None
+            )
 
             states_manifest[st] = {
                 "state_abbr": st,
                 "state_fips": STATE_META_51[st][0],
+                "geographic_grain": str(
+                    rec_meta.get("geographic_grain") or _geographic_grain_for(st)
+                ),
                 "status": "passed_verified",
                 "wave": wave_tag,
                 "scope": scope_note,
@@ -1318,21 +1663,22 @@ def build_national_spine_manifest(
                 "max_precinct_weight_sum_err": round(float(inv["max_precinct_weight_sum_err"]), 9),
                 "das_flag_disagreements": int(inv["das_flag_disagreements"]),
                 "invalid_county_fips_count": int(inv["invalid_county_fips_count"]),
-                "official_reference_source": str(
-                    rec_meta.get("official_reference_source")
-                    or w1_info.get("official_reference_source", "")
-                ),
+                "benchmark_source": bench_src,
+                "official_reference_source": ref_src,
                 "geometry_source": str(rec_meta.get("geometry_source", wave_tag.lower())),
                 "precinct_count_total": int(len(xw_df)),
                 "precinct_count_geographic": int(
                     xw_df["is_geographic_precinct"].astype(bool).sum()
                 ),
                 "block_weight_rows": int(len(wt_df)),
-                "cd119_districts": int(rec_meta.get("cd119_districts", 0)),
-                "cd120_districts": int(rec_meta.get("cd120_districts", 0)),
-                "cd120_changed_from_cd119": bool(rec_meta.get("cd120_changed_from_cd119", False)),
+                "cd119_districts": cd119_val,
+                "cd120_districts": cd120_val,
+                "cd120_changed_from_cd119": cd120_chg_val,
                 "nlcd_straddling_blocks": nlcd_blk,
                 "areal_straddling_blocks": areal_blk,
+                "unassigned_vap_total": unassigned_vap,
+                "min_county_spine_vap_to_cvap_ratio": min_vap_cvap_ratio,
+                "county_coverage_warnings": cnty_cov_warnings,
                 "ct_planning_region_rule_applied": bool(st == "CT"),
                 "artifacts": {
                     "crosswalk": f"precinct_canonical_crosswalk/state={st}.parquet",
@@ -1356,6 +1702,7 @@ def build_national_spine_manifest(
                 states_manifest[st] = {
                     "state_abbr": st,
                     "state_fips": STATE_META_51[st][0],
+                    "geographic_grain": _geographic_grain_for(st),
                     "status": "gated_needs_2024_official_gis",
                     "wave": "W2-D3",
                     "kill_gate_passed": False,
@@ -1363,6 +1710,7 @@ def build_national_spine_manifest(
                         pre_s["geographic_unmatched_vote_share"]
                     ),
                     "max_county_vote_drift_pct": float(pre_s["max_county_vote_drift_pct"]),
+                    "benchmark_source": str(pre_s.get("benchmark_source", "")),
                     "official_reference_source": str(pre_s.get("official_reference_source", "")),
                     "fail_reasons": list(pre_s.get("fail_reasons") or [pre_s.get("reason", "")]),
                 }
@@ -1370,6 +1718,7 @@ def build_national_spine_manifest(
                 states_manifest[st] = {
                     "state_abbr": st,
                     "state_fips": STATE_META_51[st][0],
+                    "geographic_grain": _geographic_grain_for(st),
                     "status": "queued_resumable_runner",
                     "wave": "W2-D3",
                     "kill_gate_passed": None,
@@ -1377,6 +1726,7 @@ def build_national_spine_manifest(
                         pre_s["geographic_unmatched_vote_share"]
                     ),
                     "pre_gate_max_county_vote_drift_pct": float(pre_s["max_county_vote_drift_pct"]),
+                    "benchmark_source": str(pre_s.get("benchmark_source", "")),
                     "official_reference_source": str(pre_s.get("official_reference_source", "")),
                     "precinct_count_expected": int(pre_s.get("nyt_precinct_count", 0)),
                 }
@@ -1384,6 +1734,7 @@ def build_national_spine_manifest(
             states_manifest[st] = {
                 "state_abbr": st,
                 "state_fips": STATE_META_51[st][0],
+                "geographic_grain": _geographic_grain_for(st),
                 "status": "queued_resumable_runner",
                 "wave": "W2-D3",
                 "kill_gate_passed": None,

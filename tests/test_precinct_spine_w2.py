@@ -55,11 +55,15 @@ def _sample_monotone_ei_df() -> pd.DataFrame:
                 "race_group": "white_nh",
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
                 "n_precincts_evaluated": 169,
+                "state_county_coverage_share": 1.0,
+                "is_partial_state_scope": False,
                 "total_vap_2020": 2880000.0,
                 "group_vap_2020": 1900000.0,
                 "group_vap_share": 0.659722,
                 "votes_geographic_only_total": 1758429.0,
                 "votes_mode_reallocated_total": 1758429.0,
+                "votes_clipped_exceeding_vap_share": 0.0,
+                "n_precincts_votes_exceeding_vap": 0,
                 "dd_lower": 0.45,
                 "dd_upper": 0.85,
                 "dd_lower_reallocated": 0.45,
@@ -67,13 +71,60 @@ def _sample_monotone_ei_df() -> pd.DataFrame:
                 "mode_reallocation_dd_shift_pp": 0.0,
                 "mei_lower": 0.58,
                 "mei_upper": 0.72,
-                "mei_point_est": 0.66,
+                "mei_nondec_lower": 0.58,
+                "mei_nondec_upper": 0.72,
+                "mei_noninc_lower": 0.50,
+                "mei_noninc_upper": 0.82,
+                "mei_point_est": 0.65,
                 "width_reduction_pp": 26.0,
-                "monotone_direction": "non_decreasing",
+                "monotone_direction": "monotone_union_both_directions",
                 "monotone_assumption_caveat": (
-                    "Tightened via Elzayn et al. (2026) Monotone EI under non-decreasing strata."
+                    "Finite-sample single-group Manski-Pepper MIV union across both monotone "
+                    "directions without complement-sign assumptions."
                 ),
                 "das_bound_se_pp": 0.14,
+                "das_small_area_vap_share": 0.002,
+                "unmatched_geo_vote_share": 0.0,
+                "non_geo_quarantined_vote_share": 0.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "geo_level": "state",
+                "geo_id": "CT",
+                "county_fips_2022": None,
+                "county_fips_2020": None,
+                "contest_basis": "presidential_dem_share_vap",
+                "race_group": "white_nh",
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "n_precincts_evaluated": 169,
+                "state_county_coverage_share": 1.0,
+                "is_partial_state_scope": False,
+                "total_vap_2020": 2880000.0,
+                "group_vap_2020": 1900000.0,
+                "group_vap_share": 0.659722,
+                "votes_geographic_only_total": 990000.0,
+                "votes_mode_reallocated_total": 990000.0,
+                "votes_clipped_exceeding_vap_share": 0.0,
+                "n_precincts_votes_exceeding_vap": 0,
+                "dd_lower": 0.20,
+                "dd_upper": 0.55,
+                "dd_lower_reallocated": 0.20,
+                "dd_upper_reallocated": 0.55,
+                "mode_reallocation_dd_shift_pp": 0.0,
+                "mei_lower": 0.28,
+                "mei_upper": 0.42,
+                "mei_nondec_lower": 0.28,
+                "mei_nondec_upper": 0.42,
+                "mei_noninc_lower": 0.22,
+                "mei_noninc_upper": 0.50,
+                "mei_point_est": 0.35,
+                "width_reduction_pp": 21.0,
+                "monotone_direction": "monotone_union_both_directions",
+                "monotone_assumption_caveat": (
+                    "Finite-sample single-group Manski-Pepper MIV union for votes_dem/VAP."
+                ),
+                "das_bound_se_pp": 0.12,
                 "das_small_area_vap_share": 0.002,
                 "unmatched_geo_vote_share": 0.0,
                 "non_geo_quarantined_vote_share": 0.0,
@@ -89,11 +140,15 @@ def _sample_monotone_ei_df() -> pd.DataFrame:
                 "race_group": "black_nh",
                 "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
                 "n_precincts_evaluated": 38,
+                "state_county_coverage_share": 1.0,
+                "is_partial_state_scope": False,
                 "total_vap_2020": 760000.0,
                 "group_vap_2020": 95000.0,
                 "group_vap_share": 0.125,
                 "votes_geographic_only_total": 450000.0,
                 "votes_mode_reallocated_total": 450000.0,
+                "votes_clipped_exceeding_vap_share": 0.0,
+                "n_precincts_votes_exceeding_vap": 0,
                 "dd_lower": 0.10,
                 "dd_upper": 0.82,
                 "dd_lower_reallocated": 0.10,
@@ -101,12 +156,15 @@ def _sample_monotone_ei_df() -> pd.DataFrame:
                 "mode_reallocation_dd_shift_pp": 0.0,
                 "mei_lower": 0.30,
                 "mei_upper": 0.65,
+                "mei_nondec_lower": 0.30,
+                "mei_nondec_upper": 0.65,
+                "mei_noninc_lower": 0.30,
+                "mei_noninc_upper": 0.65,
                 "mei_point_est": None,
                 "width_reduction_pp": 37.0,
-                "monotone_direction": "non_increasing",
+                "monotone_direction": "monotone_union_both_directions",
                 "monotone_assumption_caveat": (
-                    "Tightened via Elzayn et al. (2026) Monotone EI; width > 20 pp so "
-                    "mei_point_est is intentionally null."
+                    "Finite-sample MIV union; width > 20 pp so mei_point_est is intentionally null."
                 ),
                 "das_bound_se_pp": 0.42,
                 "das_small_area_vap_share": 0.01,
@@ -286,7 +344,7 @@ def test_monotone_ei_roundtrip_and_fail_closed_guards(tmp_path: Path) -> None:
         source_urls=["https://example.org/ei"],
     )
     loaded = load_precinct_monotone_ei_diagnostics(ei_pq, state_abbr="CT")
-    assert len(loaded) == 2
+    assert len(loaded) == 3
     assert loaded.loc[loaded["geo_level"] == "state", "county_fips_2022"].isna().all()
     assert loaded["county_fips_2020"].isna().all()
 
@@ -317,7 +375,7 @@ def test_monotone_ei_roundtrip_and_fail_closed_guards(tmp_path: Path) -> None:
 
     # 4. CT Planning Region row with legacy county_fips_2020 stamped fails closed
     bad_ct = _sample_monotone_ei_df()
-    bad_ct.loc[1, "county_fips_2020"] = "09003"
+    bad_ct.loc[2, "county_fips_2020"] = "09003"
     with pytest.raises(ValueError, match="county_fips_2020=NULL"):
         write_precinct_monotone_ei_diagnostics(
             bad_ct, tmp_path / "bad_ct.parquet", source_urls=["https://example.org/ei"]
@@ -329,6 +387,40 @@ def test_monotone_ei_roundtrip_and_fail_closed_guards(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="county_fips_2022=NULL"):
         write_precinct_monotone_ei_diagnostics(
             bad_state_fk, tmp_path / "bad_st.parquet", source_urls=["https://example.org/ei"]
+        )
+
+    # 6. Partial-state rollup (< 80% statewide CVAP coverage) fails closed (MAJOR-1)
+    bad_partial_state = _sample_monotone_ei_df()
+    bad_partial_state.loc[0, "state_county_coverage_share"] = 0.183
+    with pytest.raises(ValueError, match="state_county_coverage_share < 0.80"):
+        write_precinct_monotone_ei_diagnostics(
+            bad_partial_state,
+            tmp_path / "bad_partial_state.parquet",
+            source_urls=["https://example.org/ei"],
+        )
+
+    # 7. Cross-contest contradiction (dem_mei_lower > turnout_mei_upper) fails closed (BLOCKER-1)
+    bad_cross = _sample_monotone_ei_df()
+    bad_cross.loc[1, "dd_lower"] = 0.45
+    bad_cross.loc[1, "dd_upper"] = 0.85
+    bad_cross.loc[1, "mei_lower"] = 0.75
+    bad_cross.loc[1, "mei_upper"] = 0.80
+    bad_cross.loc[1, "mei_nondec_lower"] = 0.75
+    bad_cross.loc[1, "mei_nondec_upper"] = 0.80
+    bad_cross.loc[1, "mei_noninc_lower"] = 0.75
+    bad_cross.loc[1, "mei_noninc_upper"] = 0.80
+    bad_cross.loc[1, "mei_point_est"] = 0.775
+    with pytest.raises(ValueError, match="cross-contest"):
+        write_precinct_monotone_ei_diagnostics(
+            bad_cross, tmp_path / "bad_cross.parquet", source_urls=["https://example.org/ei"]
+        )
+
+    # 8. Directional MIV bounds escaping Duncan-Davis fail closed
+    bad_dir = _sample_monotone_ei_df()
+    bad_dir.loc[0, "mei_nondec_lower"] = 0.10
+    with pytest.raises(ValueError, match="mei_nondec"):
+        write_precinct_monotone_ei_diagnostics(
+            bad_dir, tmp_path / "bad_dir.parquet", source_urls=["https://example.org/ei"]
         )
 
 
@@ -468,7 +560,7 @@ def test_national_manifest_validation_and_tier_c_staging(tmp_path: Path) -> None
 
     data_dir = tmp_path / "data"
     staged = run_precinct_block_spine(data_dir=data_dir, source_dir=src_dir, skip_downloads=True)
-    assert staged["tables"]["precinct_monotone_ei_diagnostics"]["rows"] == 2
+    assert staged["tables"]["precinct_monotone_ei_diagnostics"]["rows"] == 3
     assert staged["national_spine_manifest_jurisdictions"] == 51
 
     staged_ei = (

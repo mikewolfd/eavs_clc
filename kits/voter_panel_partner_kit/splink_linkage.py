@@ -343,10 +343,26 @@ def build_probabilistic_link_table(
                 accepted,
             )
     finally:
-        # Immediately destroy all name/DOB/ZIP staging tables regardless of success/error
+        # Immediately destroy all name/DOB/ZIP staging tables AND any __splink__* temp objects
+        # so direct callers keeping `con` open never retain intermediate PII or Splink internals.
         con.execute("DROP TABLE IF EXISTS prob_candidate_pairs")
         con.execute("DROP TABLE IF EXISTS link_unmatched_t0")
         con.execute("DROP TABLE IF EXISTS link_unmatched_t1")
+        try:
+            splink_tbls = con.execute(
+                "SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '__splink__%'"
+            ).fetchall()
+            for (tname,) in splink_tbls:
+                safe_id = '"' + str(tname).replace('"', '""') + '"'
+                con.execute(f"DROP TABLE IF EXISTS {safe_id}")
+            splink_views = con.execute(
+                "SELECT view_name FROM duckdb_views() WHERE view_name LIKE '__splink__%'"
+            ).fetchall()
+            for (vname,) in splink_views:
+                safe_id = '"' + str(vname).replace('"', '""') + '"'
+                con.execute(f"DROP VIEW IF EXISTS {safe_id}")
+        except Exception:
+            pass
 
     prob_n = len(accepted) if (n_u0 > 0 and n_u1 > 0) else 0
     return ProbabilisticLinkageSummary(

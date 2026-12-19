@@ -69,6 +69,7 @@ UCS_7COUNTY_SCHEMA: pa.Schema = pa.schema(
         ("State_Abbr", pa.string()),
         ("county_fips_2022", pa.string()),
         ("county_name", pa.string()),
+        ("canonical_precinct_key", pa.string()),
         ("geoid", pa.string()),
         ("precinct_id", pa.string()),
         ("precinct_name", pa.string()),
@@ -127,7 +128,7 @@ STREET_50STATE_SCHEMA: pa.Schema = pa.schema(
         ("sigrej_pct", pa.float64()),
         ("nosig_count", pa.float64()),
         ("primchange_2020_flag", pa.float64()),
-        ("all_cures_policy_flag", pa.float64()),
+        ("all_cures_count", pa.float64()),
         ("data_license", pa.string()),
     ]
 )
@@ -199,7 +200,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="C",
         origin="third_party",
         entity_grain="voter_aggregate",
-        primary_key=("Year", "geoid", "precinct_id"),
+        primary_key=("Year", "State_Abbr", "canonical_precinct_key"),
         relationships=(_NULLABLE_COUNTY_REL,),
         concept_tags={
             "Year": "election-year",
@@ -210,6 +211,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Normalized from Union of Concerned Scientists Dataverse doi:10.7910/DVN/DZKGSJ "
             "(2016, 2020, 2024). Licensed CC-BY-NC-4.0 for non-commercial public-interest use with "
             "attribution.",
+            "Upstream 2016 WI Milwaukee many-to-many shapefile duplicates and split-polygon exact "
+            "duplicates are deduplicated; canonical_precinct_key guarantees a non-null unique PK.",
         ),
         description=(
             "Harmonized 2016/2020/2024 battleground-county precinct ballot rejection and turnout "
@@ -231,8 +234,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         },
         caveats=(
             "Normalized from Harvard Dataverse doi:10.7910/DVN/JHRTN6 (CC0-1.0) across all 39 "
-            "Washington counties and 25 elections; name_race_category reflects author-published "
-            "surname/firstname classification strata, not self-reported voter-file race.",
+            "Washington counties and 25 elections; aggregated cleanly to unique county x election "
+            "x name_race_category counts with recomputed rates. name_race_category reflects "
+            "author-published surname/firstname classification strata, not self-reported race.",
         ),
         description=(
             "Washington county x election x name-race signature mismatch and late mail ballot "
@@ -249,7 +253,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         concept_tags={"Year": "election-year", "State_Abbr": "state-abbr"},
         caveats=(
             "Normalized from Harvard Dataverse doi:10.7910/DVN/5YRY9T (CC0-1.0), covering "
-            "2010-2022 signature-verification and cure-policy calibration across matching states.",
+            "2010-2022 signature-verification and ballot-cure counts (all_cures_count is the "
+            "total cured-ballot count, not a binary indicator) across signature-matching states.",
         ),
         description=(
             "Multi-cycle 2010-2022 state signature rejection and ballot-cure calibration panel "
@@ -294,6 +299,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "geo_level",
             "geo_id",
             "party_group",
+            "report_date",
         ),
         relationships=(_NULLABLE_COUNTY_REL,),
         concept_tags={
@@ -376,12 +382,40 @@ def audit_tx_sb1_k11_suppression(
     }
 
 
+def _assert_nonnull_unique_pk(df: pd.DataFrame, pk_cols: Sequence[str], *, table_name: str) -> None:
+    cols = list(pk_cols)
+    for col in cols:
+        if df[col].isna().any():
+            raise ValueError(f"Primary key column {col!r} contains nulls in {table_name}.")
+    if df.duplicated(subset=cols).any():
+        n_dup = int(df.duplicated(subset=cols).sum())
+        raise ValueError(f"Duplicate PK rows ({n_dup}) on {cols} in {table_name}.")
+
+
+def _assert_no_literal_nan_strings(df: pd.DataFrame, *, schema: pa.Schema, table_name: str) -> None:
+    for field in schema:
+        if pa.types.is_string(field.type) and field.name in df.columns:
+            vals = df[field.name].dropna().astype(str).str.strip().str.lower()
+            if vals.isin({"nan", "none"}).any():
+                raise ValueError(
+                    f"Literal 'nan'/'None' string pollution detected in {table_name}.{field.name}."
+                )
+
+
 def validate_ucs_7county_frame(df: pd.DataFrame) -> pd.DataFrame:
     projected = project_allowlist_columns(df, UCS_7COUNTY_SCHEMA.names, strict=True)
     typed = apply_arrow_schema(projected, UCS_7COUNTY_SCHEMA)
     assert_entity_grain_pii_clean(typed, entity_grain=ENTITY_GRAIN)
     if typed.empty:
         return typed
+    _assert_nonnull_unique_pk(
+        typed,
+        ["Year", "State_Abbr", "canonical_precinct_key"],
+        table_name="ucs_7county_precinct_rejections",
+    )
+    _assert_no_literal_nan_strings(
+        typed, schema=UCS_7COUNTY_SCHEMA, table_name="ucs_7county_precinct_rejections"
+    )
     bad_lic = set(typed["data_license"].dropna().astype(str)) - ALLOWED_DATA_LICENSES
     if bad_lic:
         raise ValueError(f"Invalid data_license values in UCS table: {sorted(bad_lic)}")
@@ -394,6 +428,16 @@ def validate_wa_rejections_frame(df: pd.DataFrame) -> pd.DataFrame:
     assert_entity_grain_pii_clean(typed, entity_grain=ENTITY_GRAIN)
     if typed.empty:
         return typed
+    _assert_nonnull_unique_pk(
+        typed,
+        ["election_label", "county_name", "name_race_category"],
+        table_name="wa_signature_late_rejections",
+    )
+    if typed["Year"].isna().any():
+        raise ValueError("Null Year detected in wa_signature_late_rejections.")
+    cfips = typed["county_fips_2022"]
+    if cfips.isna().any() or (~cfips.astype(str).str.match(r"^53\d{3}$")).any():
+        raise ValueError("Malformed or non-WA county_fips_2022 in wa_signature_late_rejections.")
     for col in ("total_votes", "rejected_total", "sig_mismatch_rej", "too_late_rej"):
         vals = typed[col].dropna()
         if not vals.empty and (vals < 0).any():
@@ -407,8 +451,13 @@ def validate_street_50state_frame(df: pd.DataFrame) -> pd.DataFrame:
     assert_entity_grain_pii_clean(typed, entity_grain=ENTITY_GRAIN)
     if typed.empty:
         return typed
-    if typed.duplicated(subset=["Year", "State_Abbr"]).any():
-        raise ValueError("Duplicate (Year, State_Abbr) keys in street_50state_sigrej_2010_2022.")
+    _assert_nonnull_unique_pk(
+        typed, ["Year", "State_Abbr"], table_name="street_50state_sigrej_2010_2022"
+    )
+    for col in ("turnout_total", "absmail_total", "sigrej_count", "nosig_count", "all_cures_count"):
+        vals = typed[col].dropna().astype(float)
+        if not vals.empty and (vals < 0.0).any():
+            raise ValueError(f"Negative count in street_50state_sigrej_2010_2022.{col}.")
     return typed
 
 
@@ -421,8 +470,7 @@ def validate_tx_sb1_frame(
     if typed.empty:
         return typed
     pk_cols = ["county_fips_2022", "election_label", "record_stage", "reject_reason"]
-    if typed.duplicated(subset=pk_cols).any():
-        raise ValueError("Duplicate PK rows in tx_sb1_mail_rejections_county.")
+    _assert_nonnull_unique_pk(typed, pk_cols, table_name="tx_sb1_mail_rejections_county")
     fips = typed["county_fips_2022"].astype(str)
     if (~fips.str.match(_FIPS5_RE)).any() or (~fips.str.startswith("48")).any():
         raise ValueError(
@@ -451,6 +499,19 @@ def validate_live_mail_returns_frame(df: pd.DataFrame) -> pd.DataFrame:
     assert_entity_grain_pii_clean(typed, entity_grain=ENTITY_GRAIN)
     if typed.empty:
         return typed
+    _assert_nonnull_unique_pk(
+        typed,
+        [
+            "source_feed",
+            "Year",
+            "election_label",
+            "geo_level",
+            "geo_id",
+            "party_group",
+            "report_date",
+        ],
+        table_name="wi_md_or_az_mail_returns_2024_2026",
+    )
     for col in ("ballots_requested", "ballots_sent", "ballots_returned", "ballots_accepted"):
         vals = typed[col].dropna()
         if not vals.empty and (vals < 0).any():

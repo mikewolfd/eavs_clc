@@ -170,6 +170,8 @@ class ColumnMapping:
     self_reported_race_certified: bool = False
     race_taxonomy_vintage: str = "state_voter_file_legacy"
     county_fips_prefix: str | None = None
+    county_code_map: Mapping[str, str] = field(default_factory=dict)
+    allow_fips_suffix_padding: bool = True
     status_map: Mapping[str, str] = field(default_factory=dict)
     party_map: Mapping[str, str] = field(default_factory=dict)
     race_map: Mapping[str, str] = field(default_factory=dict)
@@ -375,6 +377,20 @@ def load_column_mapping(
         if not merged.get(req):
             raise ValueError(f"Column mapping missing required key {req!r}.")
 
+    raw_county_code_map = merged.get("county_code_map") or {}
+    county_code_map: dict[str, str] = {}
+    for raw_k, raw_v in raw_county_code_map.items():
+        k_norm = str(raw_k).strip().upper()
+        if re.fullmatch(r"0+[0-9]+", k_norm):
+            k_norm = k_norm.lstrip("0") or "0"
+        v_norm = str(raw_v).strip()
+        if not re.fullmatch(r"\d{5}", v_norm):
+            raise ValueError(
+                f"Invalid 5-digit county FIPS target {raw_v!r} for county_code_map[{raw_k!r}]."
+            )
+        county_code_map[k_norm] = v_norm
+    allow_pad = bool(merged.get("allow_fips_suffix_padding", not bool(county_code_map)))
+
     return ColumnMapping(
         voter_id=str(merged["voter_id"]),
         county_fips=str(merged["county_fips"]),
@@ -399,6 +415,8 @@ def load_column_mapping(
             if merged.get("county_fips_prefix") is not None
             else None
         ),
+        county_code_map=county_code_map,
+        allow_fips_suffix_padding=allow_pad,
         status_map={
             str(k).strip().upper(): str(v).strip().upper()
             for k, v in (merged.get("status_map") or {}).items()
@@ -1173,7 +1191,69 @@ def _normalize_age_band_sql(
     )
 
 
-def _normalize_county_fips_sql(col_expr: str, prefix: str | None) -> str:
+def _normalize_county_fips_sql(
+    col_expr: str,
+    prefix: str | None,
+    county_code_map: Mapping[str, str] | None = None,
+    allow_fips_suffix_padding: bool = True,
+) -> str:
+    raw_tok = f"UPPER(TRIM(REGEXP_REPLACE(COALESCE(CAST({col_expr} AS VARCHAR), ''), '\\.0$', '')))"
+    if county_code_map:
+        # Normalize SOS numeric codes (strip leading zeros) and county names (strip ' COUNTY')
+        # into a single lookup expression checked via O(1) SQL CASE switch.
+        norm_key = (
+            "CASE "
+            f"WHEN regexp_matches({raw_tok}, '^[0-9]{{1,4}}$') "
+            f"THEN COALESCE(NULLIF(LTRIM({raw_tok}, '0'), ''), '0') "
+            f"ELSE TRIM(REGEXP_REPLACE({raw_tok}, '\\s+COUNTY$', '')) "
+            "END"
+        )
+        when_clauses = " ".join(
+            f"WHEN {_sql_literal(k)} THEN {_sql_literal(v)}"
+            for k, v in sorted(county_code_map.items())
+        )
+        mapped = f"(CASE {norm_key} {when_clauses} ELSE NULL END)"
+        if prefix is not None:
+            p = _sql_literal(prefix)
+            return (
+                "COALESCE("
+                f"{mapped}, "
+                "CASE "
+                f"WHEN regexp_matches({raw_tok}, '^[0-9]{{5}}$') "
+                f"AND SUBSTR({raw_tok}, 1, 2) = {p} THEN {raw_tok} "
+                f"WHEN regexp_matches({raw_tok}, '^[0-9]{{10}}$') "
+                f"AND SUBSTR({raw_tok}, 1, 2) = {p} THEN SUBSTR({raw_tok}, 1, 5) "
+                "ELSE NULL END)"
+            )
+        return (
+            "COALESCE("
+            f"{mapped}, "
+            "CASE "
+            f"WHEN regexp_matches({raw_tok}, '^[0-9]{{5}}$') THEN {raw_tok} "
+            f"WHEN regexp_matches({raw_tok}, '^[0-9]{{10}}$') THEN SUBSTR({raw_tok}, 1, 5) "
+            "ELSE NULL END)"
+        )
+
+    if not allow_fips_suffix_padding:
+        # Strict fail-closed mode: accept ONLY canonical 5-digit (or 10-digit EAVS) FIPS.
+        # Never fabricate FIPS from raw 1..N SOS sequential county codes.
+        if prefix is not None:
+            p = _sql_literal(prefix)
+            return (
+                "CASE "
+                f"WHEN regexp_matches({raw_tok}, '^[0-9]{{5}}$') "
+                f"AND SUBSTR({raw_tok}, 1, 2) = {p} THEN {raw_tok} "
+                f"WHEN regexp_matches({raw_tok}, '^[0-9]{{10}}$') "
+                f"AND SUBSTR({raw_tok}, 1, 2) = {p} THEN SUBSTR({raw_tok}, 1, 5) "
+                "ELSE NULL END"
+            )
+        return (
+            "CASE "
+            f"WHEN regexp_matches({raw_tok}, '^[0-9]{{5}}$') THEN {raw_tok} "
+            f"WHEN regexp_matches({raw_tok}, '^[0-9]{{10}}$') THEN SUBSTR({raw_tok}, 1, 5) "
+            "ELSE NULL END"
+        )
+
     digits = (
         f"REGEXP_REPLACE(REGEXP_REPLACE(TRIM(COALESCE(CAST({col_expr} AS VARCHAR), '')), "
         r"'\.0$', ''), '[^0-9]', '', 'g')"
@@ -1361,7 +1441,12 @@ def export_partner_churn(
             conf_c = _resolve_optional_col(cols, col_map.confidential_ind)
 
             vid_norm = f"UPPER(TRIM(COALESCE(CAST({vid} AS VARCHAR), '')))"
-            fips_sql = _normalize_county_fips_sql(cfips, col_map.county_fips_prefix)
+            fips_sql = _normalize_county_fips_sql(
+                cfips,
+                col_map.county_fips_prefix,
+                county_code_map=col_map.county_code_map,
+                allow_fips_suffix_padding=col_map.allow_fips_suffix_padding,
+            )
             stat_sql = _normalize_status_sql(status, col_map.status_map)
             age_sql = _normalize_age_band_sql(
                 age_expr=age_c, birth_year_expr=byr_c, dob_expr=dob_c, ref_year=ref_yr

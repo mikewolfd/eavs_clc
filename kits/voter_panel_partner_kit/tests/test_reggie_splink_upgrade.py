@@ -123,7 +123,8 @@ address_fields:
     t0_rows = [
         {
             "SOS_VOTERID": f"OH{i:06d}",
-            "COUNTY_NUMBER": "049",
+            # Real Ohio SOS sequential code 25 -> Franklin County (39049), NOT 39025 Clermont!
+            "COUNTY_NUMBER": "25",
             "VOTER_STATUS": "ACTIVE" if i < 30 else "CONFIRMATION",
             "DATE_OF_BIRTH": "1980-05-15",
             "PARTY_AFFILIATION": "D" if i % 2 == 0 else "R",
@@ -136,7 +137,7 @@ address_fields:
     t1_rows = [
         {
             "SOS_VOTERID": f"OH{i:06d}",
-            "COUNTY_NUMBER": "049",
+            "COUNTY_NUMBER": "025",
             "VOTER_STATUS": "ACTIVE",
             "DATE_OF_BIRTH": "1980-05-15",
             "PARTY_AFFILIATION": "D" if i % 2 == 0 else "R",
@@ -180,7 +181,8 @@ def test_reggie_fl_preset_emits_certified_self_reported_race(tmp_path: Path) -> 
     t0_rows = [
         {
             "Voter_ID": f"FL{i:06d}",
-            "County_Code": "086",
+            # Real FL Division of Elections 3-letter alpha code DAD -> Miami-Dade (12086)
+            "County_Code": "DAD",
             "Voter_Status": "ACT",
             "Birth_Date": "1975-03-12",
             "Party_Affiliation": "DEM" if i % 2 == 0 else "NPA",
@@ -205,12 +207,164 @@ def test_reggie_fl_preset_emits_certified_self_reported_race(tmp_path: Path) -> 
     )
     assert res.race_table_emitted is True
     race_rows = pq.read_table(res.parquets["county_race_transitions"]).to_pylist()
+    assert all(r["county_fips_2022"] == "12086" for r in race_rows)
     counts = {
         r["self_reported_race"]: r["voter_count"]
         for r in race_rows
         if r["status_transition"] == "active_to_active"
     }
     assert counts == {"HISPANIC": 20, "WHITE": 20}
+
+
+def test_reggie_raw_sos_county_codes_and_fail_closed_unmapped(tmp_path: Path) -> None:
+    """Verify real SOS sequential/alpha codes map accurately and unknown codes fail closed."""
+    # Direct verified mapping assertions across sequential, alpha, and name-coded states
+    expected_pairs = [
+        ("reggie_tx", "101", "48201"),  # Harris County (NOT 48101 King County!)
+        ("reggie_oh", "25", "39049"),  # Franklin County (NOT 39025 Clermont!)
+        ("reggie_ga", "060", "13121"),  # Fulton County (accounts for skipped 13041)
+        ("reggie_fl", "DAD", "12086"),  # Miami-Dade
+        ("reggie_wa", "KI", "53033"),  # King County
+        ("reggie_de", "N", "10003"),  # New Castle
+        ("reggie_co", "64", "08014"),  # Broomfield (64 in SCORE)
+        ("reggie_wi", "40", "55078"),  # Menominee (40 in WEC HINDI)
+        ("reggie_pa", "ALLEGHENY", "42003"),  # Allegheny
+    ]
+    for preset_name, raw_code, expected_fips in expected_pairs:
+        cm = kit.load_column_mapping(preset=preset_name)
+        assert cm.allow_fips_suffix_padding is False
+        norm_k = raw_code.lstrip("0") if raw_code.isdigit() else raw_code
+        assert cm.county_code_map[norm_k] == expected_fips, (
+            f"{preset_name} failed on {raw_code!r}: got {cm.county_code_map.get(norm_k)!r}"
+        )
+
+    # End-to-end export with real TX SOS code 101 (Harris -> 48201), GA 060 (Fulton -> 13121),
+    # WA KI (King -> 53033), and DE N (New Castle -> 10003).
+    e2e_cases = [
+        ("reggie_tx", "TX", "VUID", "COUNTY_CODE", "STATUS_CODE", "101", "V", "48201"),
+        (
+            "reggie_ga",
+            "GA",
+            "REGISTRATION_NUMBER",
+            "COUNTY_CODE",
+            "VOTER_STATUS",
+            "060",
+            "A",
+            "13121",
+        ),
+        ("reggie_wa", "WA", "StateVoterID", "CountyCode", "StatusCode", "KI", "ACTIVE", "53033"),
+        ("reggie_de", "DE", "VOTER_ID", "COUNTY", "STATUS", "N", "A", "10003"),
+    ]
+    for preset_name, st, id_c, cnty_c, stat_c, raw_code, raw_stat, exp_fips in e2e_cases:
+        rows = [{id_c: f"{st}{i:05d}", cnty_c: raw_code, stat_c: raw_stat} for i in range(25)]
+        p0 = _write_csv(tmp_path / f"{st}_t0.csv", [id_c, cnty_c, stat_c], rows)
+        p1 = _write_csv(tmp_path / f"{st}_t1.csv", [id_c, cnty_c, stat_c], rows)
+        res = kit.export_partner_churn(
+            p0,
+            p1,
+            tmp_path / f"out_{st}",
+            state_abbr=st,
+            t0_date="2024-11-05",
+            t1_date="2026-11-03",
+            preset=preset_name,
+        )
+        out_rows = pq.read_table(res.parquets["county_status_transitions"]).to_pylist()
+        assert out_rows and all(r["county_fips_2022"] == exp_fips for r in out_rows)
+
+    # Fail closed on out-of-range raw SOS code in TX (must NOT fabricate 48999!)
+    bad_tx = [{"VUID": f"TXB{i}", "COUNTY_CODE": "999", "STATUS_CODE": "V"} for i in range(15)]
+    p_bad = _write_csv(tmp_path / "bad_tx.csv", ["VUID", "COUNTY_CODE", "STATUS_CODE"], bad_tx)
+    with pytest.raises(ValueError, match="malformed or missing 5-digit county_fips_2022"):
+        kit.export_partner_churn(
+            p_bad,
+            p_bad,
+            tmp_path / "out_bad_tx",
+            state_abbr="TX",
+            t0_date="2024-11-05",
+            t1_date="2026-11-03",
+            preset="reggie_tx",
+        )
+
+    # Fail closed when loading an unknown-state reggie YAML with raw sequential codes (no map!)
+    ut_yaml = tmp_path / "utah.yaml"
+    ut_yaml.write_text(
+        """
+state: utah
+abbreviation: ut
+voter_id: VOTER_ID
+county_identifier: COUNTY_ID
+voter_status: STATUS
+voter_status_active:
+  - Active
+""",
+        encoding="utf-8",
+    )
+    ut_rows = [{"VOTER_ID": f"UT{i}", "COUNTY_ID": "18", "STATUS": "Active"} for i in range(15)]
+    p_ut = _write_csv(tmp_path / "ut.csv", ["VOTER_ID", "COUNTY_ID", "STATUS"], ut_rows)
+    with pytest.raises(ValueError, match="malformed or missing 5-digit county_fips_2022"):
+        kit.export_partner_churn(
+            p_ut,
+            p_ut,
+            tmp_path / "out_ut",
+            state_abbr="UT",
+            t0_date="2024-11-05",
+            t1_date="2026-11-03",
+            reggie_config_file=ut_yaml,
+        )
+
+
+def test_splink_temp_table_cleanup_on_direct_connection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Direct callers keeping DuckDB `con` open see zero leftover __splink__* or PII temp tables."""
+    import duckdb
+
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            """
+            CREATE TEMP TABLE norm_t0 AS
+            SELECT 1::BIGINT AS row_uid, 'A1' AS voter_key, '39049' AS county_fips_2022,
+                   'MARIA' AS first_name_norm, 'GARCIA' AS last_name_norm,
+                   1980 AS birth_year_int, '43215' AS zip5_norm
+            """
+        )
+        con.execute(
+            """
+            CREATE TEMP TABLE norm_t1 AS
+            SELECT 1::BIGINT AS row_uid, 'B1' AS voter_key, '39049' AS county_fips_2022,
+                   'MARIA' AS first_name_norm, 'GARCIA' AS last_name_norm,
+                   1980 AS birth_year_int, '43215' AS zip5_norm
+            """
+        )
+
+        def _fake_splink_backend(conn: duckdb.DuckDBPyConnection, *, match_threshold: float) -> int:
+            _ = match_threshold
+            conn.execute("CREATE TEMP TABLE __splink__df_concat AS SELECT 1 AS x")
+            conn.execute("CREATE TEMP VIEW __splink__df_blocked AS SELECT 1 AS x")
+            conn.execute("INSERT INTO prob_candidate_pairs VALUES (1, 1, 0.99)")
+            return 1
+
+        monkeypatch.setattr(splink_linkage, "is_splink_available", lambda: True)
+        monkeypatch.setattr(splink_linkage, "_run_splink_duckdb_backend", _fake_splink_backend)
+
+        summary = splink_linkage.build_probabilistic_link_table(
+            con, linkage_engine="splink", match_threshold=0.90
+        )
+        assert summary.probabilistic_matches == 1
+        leftover_tbls = [
+            r[0]
+            for r in con.execute("SELECT table_name FROM duckdb_tables()").fetchall()
+            if str(r[0]).startswith("__splink__")
+            or str(r[0]) in {"link_unmatched_t0", "link_unmatched_t1", "prob_candidate_pairs"}
+        ]
+        leftover_views = [
+            r[0]
+            for r in con.execute("SELECT view_name FROM duckdb_views()").fetchall()
+            if str(r[0]).startswith("__splink__")
+        ]
+        assert leftover_tbls == []
+        assert leftover_views == []
+    finally:
+        con.close()
 
 
 def test_probabilistic_fellegi_sunter_recovers_changed_voter_ids_zero_pii(tmp_path: Path) -> None:
@@ -236,7 +390,7 @@ def test_probabilistic_fellegi_sunter_recovers_changed_voter_ids_zero_pii(tmp_pa
         t0_rows.append(
             {
                 "SOS_VOTERID": f"OLD_{i:04d}",
-                "COUNTY_NUMBER": "049",
+                "COUNTY_NUMBER": "25",
                 "VOTER_STATUS": "ACTIVE",
                 "DATE_OF_BIRTH": f"{by}-06-15",
                 "PARTY_AFFILIATION": "D" if i < 15 else "R",
@@ -251,7 +405,7 @@ def test_probabilistic_fellegi_sunter_recovers_changed_voter_ids_zero_pii(tmp_pa
         t1_rows.append(
             {
                 "SOS_VOTERID": new_id,
-                "COUNTY_NUMBER": "049",
+                "COUNTY_NUMBER": "25",
                 "VOTER_STATUS": "ACTIVE",
                 "DATE_OF_BIRTH": f"{by}-06-15",
                 "PARTY_AFFILIATION": "D" if i < 15 else "R",
@@ -265,7 +419,7 @@ def test_probabilistic_fellegi_sunter_recovers_changed_voter_ids_zero_pii(tmp_pa
         t0_rows.append(
             {
                 "SOS_VOTERID": f"PROT_{p}",
-                "COUNTY_NUMBER": "049",
+                "COUNTY_NUMBER": "25",
                 "VOTER_STATUS": "voters_removed_at_risk",
                 "DATE_OF_BIRTH": "1985-01-01",
                 "PARTY_AFFILIATION": "D",

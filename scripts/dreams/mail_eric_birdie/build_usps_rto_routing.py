@@ -25,6 +25,7 @@ Generates four zero-PII Tier C Parquets + sibling `.sha256.json` receipts:
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
 import csv
 from datetime import datetime
 import io
@@ -434,6 +435,39 @@ def _parse_fast_layout_and_routing(
     hud_primary_fips = hud_primary["geoid"].to_dict()
     hud_primary_state = hud_primary["State_Abbr"].to_dict()
 
+    # ZIP3 modal state from HUD ZIP-County (used strictly as fallback when HUD ZIP5 & DDU lack it)
+    hud_zip3_state_counts = (
+        hud_primary.assign(zip3=hud_primary.index.str[:3])
+        .groupby(["zip3", "State_Abbr"])
+        .size()
+        .reset_index(name="n")
+        .sort_values(["zip3", "n", "State_Abbr"], ascending=[True, False, True])
+        .drop_duplicates(subset=["zip3"], keep="first")
+    )
+    zip3_mode_state: dict[str, str] = dict(
+        zip(hud_zip3_state_counts["zip3"], hud_zip3_state_counts["State_Abbr"], strict=True)
+    )
+
+    def _territory_state_for_zip5(zip5_code: str) -> str | None:
+        z_int = int(zip5_code)
+        if zip5_code == "96799":
+            return "AS"
+        if 96910 <= z_int <= 96932:
+            return "GU"
+        if 96950 <= z_int <= 96952:
+            return "MP"
+        if 96939 <= z_int <= 96940:
+            return "PW"
+        if 96941 <= z_int <= 96944:
+            return "FM"
+        if z_int in (96960, 96970):
+            return "MH"
+        if 801 <= z_int <= 851:
+            return "VI"
+        if (600 <= z_int <= 799) or (900 <= z_int <= 999):
+            return "PR"
+        return None
+
     all_zips = sorted(set(hud_primary_fips.keys()) | set(ddu_by_zip5.keys()) | set(zcta_pts.keys()))
 
     rows: list[dict[str, Any]] = []
@@ -485,8 +519,6 @@ def _parse_fast_layout_and_routing(
             is_gt50 = False
 
         fac_state = (fac.get("FACILITY STATE") or "").strip().upper() or None
-        if st_abbr is None and fac_state:
-            st_abbr = fac_state
         fac_subtype = (fac.get("FACILITY SUBTYPE") or "").strip()
         fac_tier = _classify_facility_tier(fac_subtype, scf_rec["label"])
 
@@ -494,10 +526,20 @@ def _parse_fast_layout_and_routing(
         ddu_lk = ddu_pair[1]["locale_key"] if ddu_pair else None
         ddu_fac = fac_by_locale.get(ddu_lk) if ddu_lk else None
         ddu_subtype = (ddu_fac.get("FACILITY SUBTYPE") or "").strip() if ddu_fac else None
+        ddu_state = (ddu_fac.get("FACILITY STATE") or "").strip().upper() if ddu_fac else None
         is_sdc_ddu = bool(
             ddu_subtype
             and ("SDC" in ddu_subtype.upper() or "SORTING AND DELIVERY" in ddu_subtype.upper())
         )
+
+        # Resolve true ZIP5 state cleanly: HUD primary -> explicit territory range -> DDU state
+        # -> HUD ZIP3 mode. NEVER fall back to processing_facility_state (which corrupts cross-
+        # state corridors such as Juneau AK 99802 -> WA or American Samoa 96799 -> HI).
+        terr_state = _territory_state_for_zip5(z5)
+        if st_abbr is None:
+            st_abbr = terr_state or ddu_state or zip3_mode_state.get(z3)
+        elif terr_state is not None and st_abbr != terr_state:
+            st_abbr = terr_state
 
         rows.append(
             {
@@ -766,22 +808,28 @@ _WINDOW_RE = re.compile(
     r"Between\s+(\d{2}/\d{2}/\d{4})\s+and\s+(\d{2}/\d{2}/\d{4})",
     re.IGNORECASE,
 )
-_ROW_VAL_RE = re.compile(
-    r"^\s*([A-Za-z][A-Za-z0-9\-\s/\.]+?)\s+"
-    r"(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+"
-    r"(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+"
-    r"(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s*$"
-)
-# Older PDFs (e.g. FY2021) sometimes omit Overnight columns (only 6 numbers: Two-Day + 3-5 Day)
-_ROW_VAL6_RE = re.compile(
-    r"^\s*([A-Za-z][A-Za-z0-9\-\s/\.]+?)\s+"
-    r"(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+"
-    r"(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s+(N/A|\d+\.\d)\s*$"
-)
+_VAL_TOK = r"(N/A|\d+\.\d)"
+_NAME_PREFIX = r"^\s*([A-Za-z][A-Za-z0-9\-\s/\.\(\)]+?)\s+"
+# FY2026 Q1 publishes 5 triplets (15 tokens): Overnight, Two-Day, Three-Day, Four-Day, Five-Day
+_ROW_VAL15_RE = re.compile(_NAME_PREFIX + r"\s+".join([_VAL_TOK] * 15) + r"\s*$")
+# Defensive 4-triplet (12-token) layout: Overnight, Two-Day, Three-To-Five-Day, Composite
+_ROW_VAL12_RE = re.compile(_NAME_PREFIX + r"\s+".join([_VAL_TOK] * 12) + r"\s*$")
+# Standard 3-triplet (9-token) layout (FY2021-FY2025, FY2026 Q4): Overnight, Two-Day, 3-5 Day
+_ROW_VAL_RE = re.compile(_NAME_PREFIX + r"\s+".join([_VAL_TOK] * 9) + r"\s*$")
+# Legacy 2-triplet (6-token) layout without Overnight columns: Two-Day, 3-5 Day
+_ROW_VAL6_RE = re.compile(_NAME_PREFIX + r"\s+".join([_VAL_TOK] * 6) + r"\s*$")
+_BAD_DISTRICT_NAME_RE = re.compile(r"(?:\bN/A\b|\d+\.\d)", re.IGNORECASE)
 
 
 def _to_float_or_nan(tok: str) -> float:
     return np.nan if tok.upper() == "N/A" else float(tok)
+
+
+def _mean_finite(vals: Sequence[float]) -> float:
+    fin = [v for v in vals if np.isfinite(v)]
+    if not fin:
+        return np.nan
+    return round(float(np.mean(fin)), 2)
 
 
 def _norm_mdy_to_iso(mdy: str | None) -> str | None:
@@ -818,14 +866,31 @@ def _parse_variance_pdf(
         line = raw_line.strip()
         if not line:
             continue
-        m9 = _ROW_VAL_RE.match(line)
-        m6 = None if m9 else _ROW_VAL6_RE.match(line)
-        if not m9 and not m6:
+        m15 = _ROW_VAL15_RE.match(line)
+        m12 = None if m15 else _ROW_VAL12_RE.match(line)
+        m9 = None if (m15 or m12) else _ROW_VAL_RE.match(line)
+        m6 = None if (m15 or m12 or m9) else _ROW_VAL6_RE.match(line)
+        if not (m15 or m12 or m9 or m6):
             continue
 
-        if m9:
+        if m15:
+            name = re.sub(r"\s+", " ", m15.group(1)).strip()
+            # 15 values: 2..4 Overnight, 5..7 Two-Day, 8..10 3-Day, 11..13 4-Day, 14..16 5-Day
+            td1, td2, td3 = (_to_float_or_nan(m15.group(i)) for i in (5, 6, 7))
+            d3 = [_to_float_or_nan(m15.group(i)) for i in (8, 9, 10)]
+            d4 = [_to_float_or_nan(m15.group(i)) for i in (11, 12, 13)]
+            d5 = [_to_float_or_nan(m15.group(i)) for i in (14, 15, 16)]
+            tf1 = _mean_finite((d3[0], d4[0], d5[0]))
+            tf2 = _mean_finite((d3[1], d4[1], d5[1]))
+            tf3 = _mean_finite((d3[2], d4[2], d5[2]))
+        elif m12:
+            name = re.sub(r"\s+", " ", m12.group(1)).strip()
+            # 12 values: 2..4 Overnight, 5..7 Two-Day, 8..10 3-5 Day, 11..13 Composite
+            td1, td2, td3 = (_to_float_or_nan(m12.group(i)) for i in (5, 6, 7))
+            tf1, tf2, tf3 = (_to_float_or_nan(m12.group(i)) for i in (8, 9, 10))
+        elif m9:
             name = re.sub(r"\s+", " ", m9.group(1)).strip()
-            # groups 2,3,4 are Overnight; groups 5,6,7 are Two-Day; groups 8,9,10 are 3-5 Day
+            # 9 values: 2..4 Overnight, 5..7 Two-Day, 8..10 3-5 Day
             td1, td2, td3 = (_to_float_or_nan(m9.group(i)) for i in (5, 6, 7))
             tf1, tf2, tf3 = (_to_float_or_nan(m9.group(i)) for i in (8, 9, 10))
         else:
@@ -834,7 +899,17 @@ def _parse_variance_pdf(
             td1, td2, td3 = (_to_float_or_nan(m6.group(i)) for i in (2, 3, 4))
             tf1, tf2, tf3 = (_to_float_or_nan(m6.group(i)) for i in (5, 6, 7))
 
+        if _BAD_DISTRICT_NAME_RE.search(name):
+            raise ValueError(
+                f"Malformed USPS variance row label (possible column shift) in {quarter_code}: "
+                f"{name!r}"
+            )
+
         low = name.lower()
+        # Skip historical comparison rows on trailing pages (e.g. 'Nation FY2025 Q1 (SPLY)',
+        # 'Nation FY2009 Annual') so only the current quarter's Nation row is emitted.
+        if low.startswith("nation ") and ("annual" in low or "sply" in low):
+            continue
         if low in {"nation", "national", "nation total"} or low.startswith("nation"):
             geo_level = "national"
             area_name = "Nation"

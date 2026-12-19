@@ -218,6 +218,7 @@ SCHEMA_MCDONALD_RCT: pa.Schema = pa.schema(
         ("registration_rate", pa.float64()),
         ("turnout_n", pa.int64()),
         ("turnout_rate_all", pa.float64()),
+        ("turnout_among_registered_denom_n", pa.int64()),
         ("turnout_among_registered_n", pa.int64()),
         ("turnout_among_registered_rate", pa.float64()),
         ("dem_registered_n", pa.int64()),
@@ -231,22 +232,29 @@ SCHEMA_MCDONALD_RCT: pa.Schema = pa.schema(
 
 
 def _eric_status_for(state: str, year: int, month: int | None) -> tuple[str, str, str | None, bool]:
-    """Return (eric_treatment_group, eric_membership_status, eric_exit_date, post_eric_exit)."""
+    """Return (eric_treatment_group, eric_membership_status, eric_exit_date, post_eric_exit).
+
+    Aligned with ``eavs/assets/eric_membership_timeline.csv``:
+    - FL: joined 2019-08-01 (operational onboarding Jan 2020), exit announced 2023-03-06
+      (91-day bylaw effective 2023-06-05).
+    - VA: founding member 2012-06-01, exit announced 2023-05-11 (effective 2023-08-10).
+      The 2023 annual maintenance report (2022-09-01 to 2023-08-31) had 8.3/12 months pre-exit
+      and is tagged ``transition_exit_year`` with ``post_eric_exit_flag=False``.
+    - MD, CO: founding 2012-06-01 active ERIC control states.
+    """
     ym = (year, month if month is not None else 8)
     if state == "FL":
-        # FL joined ERIC Jan 2020, exited Mar 6, 2023
-        if ym < (2020, 1):
+        if ym < (2019, 8):
             return ("eric_exit_2023", "pre_eric_join", "2023-03-06", False)
         if ym <= (2023, 3):
             return ("eric_exit_2023", "active_eric", "2023-03-06", False)
         return ("eric_exit_2023", "ex_eric", "2023-03-06", True)
     if state == "VA":
-        # VA joined ERIC Jan 2014, exited May 11, 2023 (reports run Sep 1 - Aug 31)
         if year <= 2022:
             return ("eric_exit_2023", "active_eric", "2023-05-11", False)
         if year == 2023:
-            # 9/1/2022 - 8/31/2023 spans exit date May 11, 2023
-            return ("eric_exit_2023", "transition_exit_year", "2023-05-11", True)
+            # 2022-09-01 to 2023-08-31: 8.3/12 months preceded May 11 announced exit
+            return ("eric_exit_2023", "transition_exit_year", "2023-05-11", False)
         return ("eric_exit_2023", "ex_eric", "2023-05-11", True)
     if state in {"MD", "CO"}:
         return ("eric_active_control", "active_eric", None, False)
@@ -618,12 +626,32 @@ def _parse_md_msr_pdf(
         p for p in pages if "NEW REGISTRATION BY PARTY" in p.upper() and "REMOVALS" in p.upper()
     ]
 
+    printed_active_tot: int | None = None
+    printed_inactive_tot: int | None = None
+    _CONT_NUMS_RE = re.compile(r"^\s*[\d,]+(?:\s+[\d,]+)+\s*$")
+
     for cp in county_pages:
         has_inactive_tail = "INACTIVE" in cp.upper() and "CONF" in cp.upper()
-        for ln in cp.splitlines():
+        lines = cp.splitlines()
+        idx = 0
+        while idx < len(lines):
+            ln = lines[idx]
+            idx += 1
             s = ln.strip()
-            if not s or s.upper().startswith(
-                ("MARYLAND", "CHANGES", "ADDRESS", "COUNTY", "TOTAL", "STATEWIDE", "6 ", "CONF")
+            if not s:
+                continue
+            up_s = s.upper()
+            if up_s.startswith("TOTAL"):
+                t_nums = [int(t.replace(",", "")) for t in re.findall(r"\b\d[\d,]*\b", s)]
+                if len(t_nums) >= 6:
+                    if has_inactive_tail and len(t_nums) >= 10:
+                        printed_active_tot = t_nums[-3]
+                        printed_inactive_tot = t_nums[-1]
+                    else:
+                        printed_active_tot = t_nums[-1]
+                continue
+            if up_s.startswith(
+                ("MARYLAND", "CHANGES", "ADDRESS", "COUNTY", "STATEWIDE", "6 ", "CONF")
             ):
                 continue
             parts = re.split(r"\s{2,}", s)
@@ -638,13 +666,38 @@ def _parse_md_msr_pdf(
             ]
             if len(nums) < 6:
                 continue
+
+            # Detect 2-line wrapped county rows (e.g. MSR-2026_06.pdf Washington/Wicomico/Worcester
+            # where line 1 ends with active_total and line 2 has party counts + conf + inactive).
+            cont_nums: list[int] | None = None
+            peek = idx
+            while peek < len(lines) and not lines[peek].strip():
+                peek += 1
+            if peek < len(lines) and _CONT_NUMS_RE.match(lines[peek]):
+                cont_nums = [
+                    int(t.replace(",", "")) for t in re.findall(r"\b\d[\d,]*\b", lines[peek])
+                ]
+                idx = peek + 1
+
             addr_chg = nums[0]
-            if has_inactive_tail and len(nums) >= 10:
+            if cont_nums is not None:
+                active_tot = nums[-1]
+                inactive_tot = (
+                    cont_nums[-1] if (has_inactive_tail and len(cont_nums) >= 2) else None
+                )
+            elif has_inactive_tail and len(nums) >= 10:
                 active_tot = nums[-3]
                 inactive_tot = nums[-1]
             else:
                 active_tot = nums[-1]
                 inactive_tot = None
+
+            if inactive_tot is not None and inactive_tot > active_tot:
+                raise ValueError(
+                    f"MD MSR column-shift detected in {source_name} for {cname_cand}: "
+                    f"active={active_tot}, inactive={inactive_tot}."
+                )
+
             rec = _blank_panel_row()
             rec.update(
                 {
@@ -668,6 +721,31 @@ def _parse_md_msr_pdf(
                 }
             )
             out_rows.append(rec)
+
+    # Reconcile parsed MD county totals against printed statewide TOTAL line
+    county_rows_md = [r for r in out_rows if r["geo_level"] == "county"]
+    if county_rows_md and printed_active_tot is not None:
+        sum_act = sum(
+            int(r["active_registered"])
+            for r in county_rows_md
+            if r["active_registered"] is not None
+        )
+        if sum_act != printed_active_tot:
+            raise ValueError(
+                f"MD MSR active total mismatch in {source_name}: "
+                f"sum(counties)={sum_act} != printed_total={printed_active_tot}."
+            )
+    if county_rows_md and printed_inactive_tot is not None:
+        inacts = [
+            int(r["inactive_registered"])
+            for r in county_rows_md
+            if r["inactive_registered"] is not None
+        ]
+        if len(inacts) == len(county_rows_md) and sum(inacts) != printed_inactive_tot:
+            raise ValueError(
+                f"MD MSR inactive total mismatch in {source_name}: "
+                f"sum(counties)={sum(inacts)} != printed_total={printed_inactive_tot}."
+            )
 
     if summary_pages:
         p2 = summary_pages[0]
@@ -757,12 +835,21 @@ def _parse_md_msr_pdf(
                             st_rec[target_col] = val
                         has_any_p2 = True
         if has_any_p2:
-            # Sum county active_registered for statewide active_registered
+            # Sum county active_registered & inactive_registered for statewide totals
             cnty_act = [
-                r["active_registered"] for r in out_rows if r["active_registered"] is not None
+                r["active_registered"]
+                for r in out_rows
+                if r["geo_level"] == "county" and r["active_registered"] is not None
             ]
             if cnty_act:
                 st_rec["active_registered"] = int(sum(cnty_act))
+            cnty_inact = [
+                r["inactive_registered"]
+                for r in out_rows
+                if r["geo_level"] == "county" and r["inactive_registered"] is not None
+            ]
+            if cnty_inact and len(cnty_inact) == len(cnty_act):
+                st_rec["inactive_registered"] = int(sum(cnty_inact))
             out_rows.append(st_rec)
 
     return out_rows
@@ -961,7 +1048,9 @@ def _summarize_mcdonald_arm(
     n_rep = stats["n_rep"]
     n_oth = stats["n_oth"]
     two_p = n_dem + n_rep
-    sup = 0 < n_elig < 11
+    all_counts = (n_elig, n_reg, n_turn, n_tar_den, n_tar_num, n_dem, n_rep, n_oth)
+    # Fail-closed k >= 11 check across ALL count columns (suppress full arm if any cell 1..10)
+    sup = any(0 < c < 11 for c in all_counts)
     return {
         "State_Abbr": state,
         "stratum_name": stratum,
@@ -971,6 +1060,7 @@ def _summarize_mcdonald_arm(
         "registration_rate": np.nan if (sup or n_elig <= 0) else round(n_reg / n_elig, 6),
         "turnout_n": None if sup else n_turn,
         "turnout_rate_all": np.nan if (sup or n_elig <= 0) else round(n_turn / n_elig, 6),
+        "turnout_among_registered_denom_n": None if sup else n_tar_den,
         "turnout_among_registered_n": None if sup else n_tar_num,
         "turnout_among_registered_rate": (
             np.nan if (sup or n_tar_den <= 0) else round(n_tar_num / n_tar_den, 6)

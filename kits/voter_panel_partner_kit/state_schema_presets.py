@@ -18,6 +18,285 @@ from pathlib import Path
 import re
 from typing import Any
 
+
+def _build_odd_seq_map(state_fips: str, count: int) -> dict[str, str]:
+    """Map sequential 1..N SOS county codes to 5-digit odd FIPS (2*i - 1)."""
+    return {str(i): f"{state_fips}{2 * i - 1:03d}" for i in range(1, count + 1)}
+
+
+def _build_ga_county_map() -> dict[str, str]:
+    """Official GA SOS 1..159 sequential codes (skips dissolved 13041 Campbell & 13203 Milton)."""
+    suffixes = [s for s in range(1, 322, 2) if s not in (41, 203)]
+    return {str(i): f"13{suf:03d}" for i, suf in enumerate(suffixes, start=1)}
+
+
+def _build_wi_county_map() -> dict[str, str]:
+    """Official WI WEC 1..72 HINDI codes (40 = Menominee 55078, remaining 71 odd 55001..55141)."""
+    suffixes = sorted([s for s in range(1, 142, 2)] + [78])
+    return {str(i): f"55{suf:03d}" for i, suf in enumerate(suffixes, start=1)}
+
+
+def _build_co_county_map() -> dict[str, str]:
+    """Official CO SCORE 1..64 county codes (1..63 alphabetical odd 08001..08125; 64=Broomfield)."""
+    out = {str(i): f"08{2 * i - 1:03d}" for i in range(1, 64)}
+    out["64"] = "08014"
+    return out
+
+
+_FL_COUNTY_CODE_MAP: dict[str, str] = {
+    "ALA": "12001",
+    "BAK": "12003",
+    "BAY": "12005",
+    "BRA": "12007",
+    "BRE": "12009",
+    "BRO": "12011",
+    "CAL": "12013",
+    "CHA": "12015",
+    "CIT": "12017",
+    "CLA": "12019",
+    "CLL": "12021",
+    "CLM": "12023",
+    "DES": "12027",
+    "DIX": "12029",
+    "DUV": "12031",
+    "ESC": "12033",
+    "FLA": "12035",
+    "FRA": "12037",
+    "GAD": "12039",
+    "GIL": "12041",
+    "GLA": "12043",
+    "GUL": "12045",
+    "HAM": "12047",
+    "HAR": "12049",
+    "HEN": "12051",
+    "HER": "12053",
+    "HIG": "12055",
+    "HIL": "12057",
+    "HOL": "12059",
+    "IND": "12061",
+    "JAC": "12063",
+    "JEF": "12065",
+    "LAF": "12067",
+    "LAK": "12069",
+    "LEE": "12071",
+    "LEO": "12073",
+    "LEV": "12075",
+    "LIB": "12077",
+    "MAD": "12079",
+    "MAN": "12081",
+    "MRN": "12083",
+    "MRT": "12085",
+    "DAD": "12086",
+    "MON": "12087",
+    "NAS": "12089",
+    "OKA": "12091",
+    "OKE": "12093",
+    "ORA": "12095",
+    "OSC": "12097",
+    "PAL": "12099",
+    "PAS": "12101",
+    "PIN": "12103",
+    "POL": "12105",
+    "PUT": "12107",
+    "STJ": "12109",
+    "STL": "12111",
+    "SAN": "12113",
+    "SAR": "12115",
+    "SEM": "12117",
+    "SUM": "12119",
+    "SUW": "12121",
+    "TAY": "12123",
+    "UNI": "12125",
+    "VOL": "12127",
+    "WAK": "12129",
+    "WAL": "12131",
+    "WAS": "12133",
+}
+
+_WA_COUNTY_CODE_MAP: dict[str, str] = {
+    "AD": "53001",
+    "AS": "53003",
+    "BE": "53005",
+    "CH": "53007",
+    "CM": "53009",
+    "CR": "53011",
+    "CU": "53013",
+    "CZ": "53015",
+    "DG": "53017",
+    "FE": "53019",
+    "FR": "53021",
+    "GA": "53023",
+    "GR": "53025",
+    "GY": "53027",
+    "IS": "53029",
+    "JE": "53031",
+    "KI": "53033",
+    "KP": "53035",
+    "KS": "53037",
+    "KT": "53039",
+    "LE": "53041",
+    "LI": "53043",
+    "MA": "53045",
+    "OK": "53047",
+    "PA": "53049",
+    "PE": "53051",
+    "PI": "53053",
+    "SJ": "53055",
+    "SK": "53057",
+    "SM": "53059",
+    "SN": "53061",
+    "SP": "53063",
+    "ST": "53065",
+    "TH": "53067",
+    "WK": "53069",
+    "WL": "53071",
+    "WM": "53073",
+    "WT": "53075",
+    "YA": "53077",
+}
+
+_DE_COUNTY_CODE_MAP: dict[str, str] = {
+    "K": "10001",
+    "KENT": "10001",
+    "N": "10003",
+    "NEW CASTLE": "10003",
+    "S": "10005",
+    "SUSSEX": "10005",
+}
+
+_PA_COUNTY_NAMES: tuple[str, ...] = (
+    "ADAMS",
+    "ALLEGHENY",
+    "ARMSTRONG",
+    "BEAVER",
+    "BEDFORD",
+    "BERKS",
+    "BLAIR",
+    "BRADFORD",
+    "BUCKS",
+    "BUTLER",
+    "CAMBRIA",
+    "CAMERON",
+    "CARBON",
+    "CENTRE",
+    "CHESTER",
+    "CLARION",
+    "CLEARFIELD",
+    "CLINTON",
+    "COLUMBIA",
+    "CRAWFORD",
+    "CUMBERLAND",
+    "DAUPHIN",
+    "DELAWARE",
+    "ELK",
+    "ERIE",
+    "FAYETTE",
+    "FOREST",
+    "FRANKLIN",
+    "FULTON",
+    "GREENE",
+    "HUNTINGDON",
+    "INDIANA",
+    "JEFFERSON",
+    "JUNIATA",
+    "LACKAWANNA",
+    "LANCASTER",
+    "LAWRENCE",
+    "LEBANON",
+    "LEHIGH",
+    "LUZERNE",
+    "LYCOMING",
+    "MCKEAN",
+    "MERCER",
+    "MIFFLIN",
+    "MONROE",
+    "MONTGOMERY",
+    "MONTOUR",
+    "NORTHAMPTON",
+    "NORTHUMBERLAND",
+    "PERRY",
+    "PHILADELPHIA",
+    "PIKE",
+    "POTTER",
+    "SCHUYLKILL",
+    "SNYDER",
+    "SOMERSET",
+    "SULLIVAN",
+    "SUSQUEHANNA",
+    "TIOGA",
+    "UNION",
+    "VENANGO",
+    "WARREN",
+    "WASHINGTON",
+    "WAYNE",
+    "WESTMORELAND",
+    "WYOMING",
+    "YORK",
+)
+
+_PA_COUNTY_CODE_MAP: dict[str, str] = {
+    **_build_odd_seq_map("42", 67),
+    **{nm: f"42{2 * i - 1:03d}" for i, nm in enumerate(_PA_COUNTY_NAMES, start=1)},
+}
+
+_NV_COUNTY_CODE_MAP: dict[str, str] = {
+    "CHURCHILL": "32001",
+    "CLARK": "32003",
+    "DOUGLAS": "32005",
+    "ELKO": "32007",
+    "ESMERALDA": "32009",
+    "EUREKA": "32011",
+    "HUMBOLDT": "32013",
+    "LANDER": "32015",
+    "LINCOLN": "32017",
+    "LYON": "32019",
+    "MINERAL": "32021",
+    "NYE": "32023",
+    "PERSHING": "32027",
+    "STOREY": "32029",
+    "WASHOE": "32031",
+    "WHITE PINE": "32033",
+    "CARSON CITY": "32510",
+}
+
+_AZ_COUNTY_CODE_MAP: dict[str, str] = {
+    "APACHE": "04001",
+    "COCHISE": "04003",
+    "COCONINO": "04005",
+    "GILA": "04007",
+    "GRAHAM": "04009",
+    "GREENLEE": "04011",
+    "LA PAZ": "04012",
+    "MARICOPA": "04013",
+    "MOHAVE": "04015",
+    "NAVAJO": "04017",
+    "PIMA": "04019",
+    "PINAL": "04021",
+    "SANTA CRUZ": "04023",
+    "YAVAPAI": "04025",
+    "YUMA": "04027",
+}
+
+# Verified authoritative SOS county-code -> 5-digit Census FIPS lookup tables
+STATE_COUNTY_CODE_MAPS: dict[str, dict[str, str]] = {
+    "AZ": _AZ_COUNTY_CODE_MAP,
+    "CA": _build_odd_seq_map("06", 58),
+    "CO": _build_co_county_map(),
+    "DE": _DE_COUNTY_CODE_MAP,
+    "FL": _FL_COUNTY_CODE_MAP,
+    "GA": _build_ga_county_map(),
+    "MI": _build_odd_seq_map("26", 83),
+    "NC": _build_odd_seq_map("37", 100),
+    "NV": _NV_COUNTY_CODE_MAP,
+    "NY": _build_odd_seq_map("36", 62),
+    "OH": _build_odd_seq_map("39", 88),
+    "OK": _build_odd_seq_map("40", 77),
+    "PA": _PA_COUNTY_CODE_MAP,
+    "TX": _build_odd_seq_map("48", 254),
+    "WA": _WA_COUNTY_CODE_MAP,
+    "WI": _build_wi_county_map(),
+}
+
 # Built-in state schema presets aligned with Voteshield/reggie configs/data/*.yaml
 REGGIE_STATE_PRESETS: dict[str, dict[str, Any]] = {
     "reggie_fl": {
@@ -462,13 +741,19 @@ def list_reggie_presets() -> list[str]:
 
 
 def resolve_state_preset(preset_name: str) -> dict[str, Any]:
-    """Return a copy of a built-in reggie state preset dict (raises KeyError if unknown)."""
+    """Return a copy of a built-in reggie state preset dict with verified county_code_map."""
     key = str(preset_name).strip().lower()
     if key not in REGGIE_STATE_PRESETS:
         raise KeyError(
             f"Unknown reggie state preset {preset_name!r}; available={list_reggie_presets()}"
         )
-    return dict(REGGIE_STATE_PRESETS[key])
+    out = dict(REGGIE_STATE_PRESETS[key])
+    abbr = str(out.get("state_abbr") or "").strip().upper()
+    if abbr in STATE_COUNTY_CODE_MAPS:
+        out["county_code_map"] = dict(STATE_COUNTY_CODE_MAPS[abbr])
+    # Never allow silent prefix || LPAD(digits, 3, '0') on raw SOS county codes!
+    out["allow_fips_suffix_padding"] = False
+    return out
 
 
 def _strip_comment(line: str) -> str:
@@ -618,11 +903,16 @@ def translate_reggie_meta_to_mapping_dict(meta: Mapping[str, Any]) -> dict[str, 
     demos = {str(d).strip().lower() for d in (meta.get("demographic_fields_available") or [])}
     self_rep_cert = bool(abbr in SELF_REPORTED_RACE_STATES and "race" in demos)
 
+    county_code_map = dict(STATE_COUNTY_CODE_MAPS.get(abbr, {}))
+    # Fail closed on raw SOS county codes unless translated by county_code_map or already 5-digit
+    # Census FIPS (never silently pad raw 1..N SOS sequential codes into fake FIPS suffixes).
     return {
         "state_abbr": abbr or None,
         "voter_id": str(voter_id).strip(),
         "county_fips": str(county_col).strip(),
         "county_fips_prefix": _STATE_ABBR_TO_FIPS_PREFIX.get(abbr),
+        "county_code_map": county_code_map,
+        "allow_fips_suffix_padding": False,
         "status": str(status_col).strip(),
         "status_reason": str(meta["reason_code"]).strip() if meta.get("reason_code") else None,
         "age": None,

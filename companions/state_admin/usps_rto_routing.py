@@ -77,6 +77,7 @@ VALID_GEO_LEVELS_VARIANCE: frozenset[str] = frozenset({"national", "area", "dist
 _ZIP3_RE = re.compile(r"^\d{3}$")
 _ZIP5_RE = re.compile(r"^\d{5}$")
 _FIPS5_RE = re.compile(r"^\d{5}$")
+_BAD_VARIANCE_LABEL_RE = re.compile(r"(?:\bN/A\b|\d+\.\d)", re.IGNORECASE)
 
 USPS_3D_BASE_SCHEMA: pa.Schema = pa.schema(
     [
@@ -378,6 +379,14 @@ def validate_district_tail_variance_frame(df: pd.DataFrame) -> pd.DataFrame:
     bad_geo = set(typed["geo_level"].astype(str)) - VALID_GEO_LEVELS_VARIANCE
     if bad_geo:
         raise ValueError(f"Invalid geo_level values: {sorted(bad_geo)}")
+    for lbl_col in ("district_name", "area_name"):
+        bad_lbl = typed[lbl_col].dropna().astype(str).str.contains(_BAD_VARIANCE_LABEL_RE)
+        if bad_lbl.any():
+            sample = typed.loc[typed[lbl_col].notna(), lbl_col][bad_lbl].iloc[0]
+            raise ValueError(
+                f"Malformed {lbl_col} (contains N/A or numeric token, indicating column shift): "
+                f"{sample!r}"
+            )
     pct_cols = (
         "two_day_within_1d_pct",
         "two_day_within_2d_pct",
@@ -403,10 +412,24 @@ def validate_district_tail_variance_frame(df: pd.DataFrame) -> pd.DataFrame:
     ):
         sub = typed[[a, b, c]].dropna()
         if not sub.empty:
-            if (sub[a].astype(float) > sub[b].astype(float) + 0.11).any() or (
-                sub[b].astype(float) > sub[c].astype(float) + 0.11
+            if (sub[a].astype(float) > sub[b].astype(float) + 0.05).any() or (
+                sub[b].astype(float) > sub[c].astype(float) + 0.05
             ).any():
                 raise ValueError(f"Monotonic survival violated across ({a}, {b}, {c}).")
+    # Sanity check against column-shift inversions on national summary rows
+    nat = typed[typed["geo_level"].astype(str) == "national"][
+        ["quarter_code", "two_day_within_1d_pct", "three_to_five_day_within_1d_pct"]
+    ].dropna()
+    if not nat.empty:
+        inverted = nat[
+            nat["two_day_within_1d_pct"].astype(float)
+            < nat["three_to_five_day_within_1d_pct"].astype(float)
+        ]
+        if not inverted.empty:
+            bad_q = inverted["quarter_code"].tolist()
+            raise ValueError(
+                f"National Two-Day +1d < Three-To-Five-Day +1d (column shift) in quarters: {bad_q}"
+            )
     return typed
 
 

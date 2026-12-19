@@ -20,6 +20,7 @@ Also audits core ``timeseries.parquet`` 2024 EAVS V2 ``mail_cure_*`` coverage in
 from __future__ import annotations
 
 import argparse
+from datetime import UTC, datetime
 import io
 import json
 import os
@@ -97,6 +98,7 @@ SCHEMA_UCS: pa.Schema = pa.schema(
         ("State_Abbr", pa.string()),
         ("county_fips_2022", pa.string()),
         ("county_name", pa.string()),
+        ("canonical_precinct_key", pa.string()),
         ("geoid", pa.string()),
         ("precinct_id", pa.string()),
         ("precinct_name", pa.string()),
@@ -155,7 +157,7 @@ SCHEMA_STREET: pa.Schema = pa.schema(
         ("sigrej_pct", pa.float64()),
         ("nosig_count", pa.float64()),
         ("primchange_2020_flag", pa.float64()),
-        ("all_cures_policy_flag", pa.float64()),
+        ("all_cures_count", pa.float64()),
         ("data_license", pa.string()),
     ]
 )
@@ -392,6 +394,21 @@ def _apply_tx_k11_suppression(df: pd.DataFrame, min_k: int = K_SUPPRESSION_MIN) 
     return out
 
 
+def _clean_nullable_str(series: pd.Series) -> pd.Series:
+    """Trim string series while mapping genuine nulls and literal NA/nan/None to None."""
+    out: list[str | None] = []
+    for val in series.tolist():
+        if val is None or pd.isna(val):
+            out.append(None)
+            continue
+        s = str(val).strip()
+        if not s or s.lower() in {"nan", "none", "na", "n/a", "<na>"}:
+            out.append(None)
+        else:
+            out.append(s)
+    return pd.Series(out, index=series.index, dtype="object")
+
+
 def _build_ucs_7county(
     client: Any, county_lookup: dict[tuple[str, str], str]
 ) -> tuple[pd.DataFrame, dict[str, str], list[str]]:
@@ -410,19 +427,21 @@ def _build_ucs_7county(
             {
                 "Year": yr,
                 "State_Abbr": raw["state"].map(state_to_abbr),
-                "county_name": raw["county"].astype(str).str.strip(),
-                "geoid": raw["GEOID"].astype(str).str.strip(),
-                "precinct_id": raw["PREC_ID1"].astype(str).str.strip(),
-                "precinct_name": raw["NAME"].astype(str).str.strip(),
-                "maj_race": raw["maj_race"].astype("string").str.strip(),
+                "county_name": _clean_nullable_str(raw["county"]),
+                "geoid": _clean_nullable_str(raw["GEOID"]),
+                "precinct_id": _clean_nullable_str(raw["PREC_ID1"]),
+                "precinct_name": _clean_nullable_str(raw["NAME"]),
+                "maj_race": _clean_nullable_str(raw["maj_race"]),
                 "votes_cast": pd.to_numeric(raw.get(votes_col), errors="coerce"),
                 "voter_reg": pd.to_numeric(raw.get("voter_reg"), errors="coerce"),
                 "ballots_cast": pd.to_numeric(raw.get("ballots_cast"), errors="coerce"),
                 "pv_rej_count": pd.to_numeric(raw.get("pv_rej"), errors="coerce"),
                 "rej_pct": pd.to_numeric(raw.get("rej_pct"), errors="coerce"),
-                "rej_binned": raw.get("rej_binned", pd.Series([None] * len(raw)))
-                .astype("string")
-                .str.strip(),
+                "rej_binned": _clean_nullable_str(
+                    raw["rej_binned"]
+                    if "rej_binned" in raw.columns
+                    else pd.Series([None] * len(raw))
+                ),
                 "tot_cvap": pd.to_numeric(raw.get("tot_cvap"), errors="coerce"),
                 "voter_tnt_pct": pd.to_numeric(raw.get("voter_tnt"), errors="coerce"),
                 "voter_tnt_cvap_pct": pd.to_numeric(raw.get("voter_tnt_cvap"), errors="coerce"),
@@ -449,11 +468,73 @@ def _build_ucs_7county(
             _resolve_county_fips(st, cn, gid, county_lookup)
             for st, cn, gid in zip(df["State_Abbr"], df["county_name"], df["geoid"], strict=True)
         ]
-        # Clean literal "NA" strings to None
-        for scol in ("maj_race", "rej_binned"):
-            df[scol] = df[scol].replace({"NA": None, "nan": None, "": None})
+
+        # Deduplicate upstream 2016 WI Milwaukee many-to-many shapefile join rows (570 wards
+        # inflated to 2,746 rows), keeping the richest non-null record per (geoid, precinct_id).
+        df["_orig_idx"] = np.arange(len(df), dtype=np.int64)
+        df["_has_rej"] = df["pv_rej_count"].notna().astype(int)
+        df["_has_tnt"] = df["voter_tnt_cvap_pct"].notna().astype(int)
+        if yr == 2016:
+            is_wi16 = (df["State_Abbr"] == "WI") & df["geoid"].notna() & df["precinct_id"].notna()
+            wi_dedup = (
+                df[is_wi16]
+                .sort_values(["_has_rej", "_has_tnt", "_orig_idx"], ascending=[False, False, True])
+                .drop_duplicates(subset=["geoid", "precinct_id"], keep="first")
+            )
+            df = pd.concat([df[~is_wi16], wi_dedup], ignore_index=True).sort_values("_orig_idx")
+
+        # Deduplicate exact split-polygon duplicate rows with identical vote & reg counts
+        # (e.g., OH Lorain GRAFTON VILL #3/#4), preferring the row with non-null CVAP turnout.
+        df = (
+            df.sort_values(["_has_rej", "_has_tnt", "_orig_idx"], ascending=[False, False, True])
+            .drop_duplicates(
+                subset=[
+                    "Year",
+                    "State_Abbr",
+                    "county_fips_2022",
+                    "geoid",
+                    "precinct_id",
+                    "precinct_name",
+                    "votes_cast",
+                    "voter_reg",
+                ],
+                keep="first",
+            )
+            .sort_values("_orig_idx")
+            .drop(columns=["_orig_idx", "_has_rej", "_has_tnt"])
+            .reset_index(drop=True)
+        )
+
+        # Construct guaranteed non-null, unique canonical_precinct_key within (Year, State_Abbr)
+        seen_counts: dict[tuple[str, str], int] = {}
+        canon_keys: list[str] = []
+        for idx_r, row in df.iterrows():
+            st_k = str(row["State_Abbr"] or "UNK")
+            cnty_k = str(row["county_fips_2022"] or row["county_name"] or "UNK_COUNTY")
+            gid = row["geoid"]
+            pid = row["precinct_id"]
+            pnm = row["precinct_name"]
+            if gid and pid and gid != pid:
+                prec_part = f"{gid}|{pid}"
+            elif gid:
+                prec_part = str(gid)
+            elif pid:
+                prec_part = str(pid)
+            elif pnm:
+                prec_part = str(pnm)
+            else:
+                prec_part = f"ROW_{idx_r}"
+            base = f"{cnty_k}::{prec_part}"
+            occ = seen_counts.get((st_k, base), 0) + 1
+            seen_counts[(st_k, base)] = occ
+            canon_keys.append(base if occ == 1 else f"{base}#{occ}")
+        df["canonical_precinct_key"] = canon_keys
         frames.append(df)
-    return pd.concat(frames, ignore_index=True), hashes, urls
+    out = pd.concat(frames, ignore_index=True)
+    assert out["Year"].notna().all() and out["State_Abbr"].notna().all()
+    assert out["canonical_precinct_key"].notna().all()
+    assert not out.duplicated(subset=["Year", "State_Abbr", "canonical_precinct_key"]).any()
+    return out, hashes, urls
 
 
 def _build_wa_rejections(
@@ -469,55 +550,78 @@ def _build_wa_rejections(
         m = re.search(r"(20\d{2})", str(label or ""))
         return int(m.group(1)) if m else None
 
-    tot = pd.to_numeric(raw["total_votes"], errors="coerce").fillna(0).astype("Int64")
-    rej = pd.to_numeric(raw["Rejected"], errors="coerce").fillna(0).astype("Int64")
-    sig = pd.to_numeric(raw["sig_mismatch_rej"], errors="coerce").fillna(0).astype("Int64")
-    late = pd.to_numeric(raw["too_late_rej"], errors="coerce").fillna(0).astype("Int64")
-    pnp = pd.to_numeric(raw["primary_no_party"], errors="coerce").fillna(0).astype("Int64")
-
-    tot_f = tot.astype(float).replace(0.0, np.nan)
-    cat = (
-        raw["Category"]
-        .astype("string")
-        .str.strip()
-        .replace({"NA": "Unclassified", "": "Unclassified"})
-        .fillna("Unclassified")
-    )
-    cnames = raw["County"].astype(str).str.strip()
-    df = pd.DataFrame(
+    work = pd.DataFrame(
         {
             "Year": pd.Series([_extract_year(v) for v in raw["Election"]], dtype="Int64"),
-            "election_label": raw["Election"].astype(str).str.strip(),
+            "election_label": _clean_nullable_str(raw["Election"]),
             "State_Abbr": "WA",
-            "county_fips_2022": [
-                _resolve_county_fips("WA", cn, None, county_lookup) for cn in cnames
-            ],
-            "county_name": cnames,
-            "name_race_category": cat,
-            "total_votes": tot,
-            "rejected_total": rej,
-            "sig_mismatch_rej": sig,
-            "too_late_rej": late,
-            "primary_no_party": pnp,
-            "rejected_rate": (rej.astype(float) / tot_f).round(6),
-            "sig_mismatch_rate": (sig.astype(float) / tot_f).round(6),
-            "too_late_rate": (late.astype(float) / tot_f).round(6),
-            "spanish_surname_flag": pd.to_numeric(raw["spanish_surname"], errors="coerce")
+            "county_name": _clean_nullable_str(raw["County"]),
+            "name_race_category": _clean_nullable_str(raw["Category"]).fillna("Unclassified"),
+            "total_votes": pd.to_numeric(raw["total_votes"], errors="coerce")
             .fillna(0)
             .astype("Int64"),
-            "white_surname_flag": pd.to_numeric(raw["white_surname"], errors="coerce")
+            "rejected_total": pd.to_numeric(raw["Rejected"], errors="coerce")
             .fillna(0)
             .astype("Int64"),
-            "asian_surname_flag": pd.to_numeric(raw["asian_surname"], errors="coerce")
+            "sig_mismatch_rej": pd.to_numeric(raw["sig_mismatch_rej"], errors="coerce")
             .fillna(0)
             .astype("Int64"),
-            "black_surname_flag": pd.to_numeric(raw["black_surname"], errors="coerce")
+            "too_late_rej": pd.to_numeric(raw["too_late_rej"], errors="coerce")
             .fillna(0)
             .astype("Int64"),
-            "data_license": "CC0-1.0",
+            "primary_no_party": pd.to_numeric(raw["primary_no_party"], errors="coerce")
+            .fillna(0)
+            .astype("Int64"),
         }
     )
-    return df, sha, url
+    work["county_fips_2022"] = [
+        _resolve_county_fips("WA", cn, None, county_lookup) for cn in work["county_name"]
+    ]
+    # Drop malformed non-county/non-election rows (e.g. County='WA', Election='Mail')
+    work = work[
+        work["Year"].notna()
+        & work["election_label"].notna()
+        & work["county_name"].notna()
+        & work["county_fips_2022"].notna()
+    ].copy()
+
+    # Upstream file disaggregates by 12 cross-classified first/surname binary flags that map to
+    # overlapping Category labels; aggregate cleanly to canonical county x election x category.
+    grp_cols = [
+        "Year",
+        "election_label",
+        "State_Abbr",
+        "county_fips_2022",
+        "county_name",
+        "name_race_category",
+    ]
+    agg = work.groupby(grp_cols, as_index=False, sort=True)[
+        ["total_votes", "rejected_total", "sig_mismatch_rej", "too_late_rej", "primary_no_party"]
+    ].sum()
+    for c_int in (
+        "total_votes",
+        "rejected_total",
+        "sig_mismatch_rej",
+        "too_late_rej",
+        "primary_no_party",
+    ):
+        agg[c_int] = agg[c_int].astype("Int64")
+
+    tot_f = agg["total_votes"].astype(float).replace(0.0, np.nan)
+    agg["rejected_rate"] = (agg["rejected_total"].astype(float) / tot_f).round(6)
+    agg["sig_mismatch_rate"] = (agg["sig_mismatch_rej"].astype(float) / tot_f).round(6)
+    agg["too_late_rate"] = (agg["too_late_rej"].astype(float) / tot_f).round(6)
+
+    cat_low = agg["name_race_category"].astype(str).str.lower()
+    is_sur_or_both = cat_low.str.contains("surname") | cat_low.str.contains("both")
+    agg["spanish_surname_flag"] = (cat_low.str.contains("spanish") & is_sur_or_both).astype("Int64")
+    agg["white_surname_flag"] = (cat_low.str.contains("white") & is_sur_or_both).astype("Int64")
+    agg["asian_surname_flag"] = (cat_low.str.contains("asian") & is_sur_or_both).astype("Int64")
+    agg["black_surname_flag"] = (cat_low.str.contains("black") & is_sur_or_both).astype("Int64")
+    agg["data_license"] = "CC0-1.0"
+
+    assert not agg.duplicated(subset=["election_label", "county_name", "name_race_category"]).any()
+    return agg, sha, url
 
 
 def _build_street_50state(client: Any) -> tuple[pd.DataFrame, str, str]:
@@ -548,7 +652,7 @@ def _build_street_50state(client: Any) -> tuple[pd.DataFrame, str, str]:
                     if f"nosig{yr_short}" in raw.columns
                     else np.nan,
                     "primchange_2020_flag": primchange if yr == 2020 else np.nan,
-                    "all_cures_policy_flag": allcures,
+                    "all_cures_count": allcures,
                     "data_license": "CC0-1.0",
                 }
             )
@@ -911,6 +1015,18 @@ def _build_live_mail_returns(
 
     # 3. Maricopa AZ ArcGIS EV Return Statistics (paginated, returnGeometry=false)
     urls.append(MARICOPA_EV_LAYER_URL)
+    mc_report_date = datetime.now(UTC).strftime("%Y-%m-%d")
+    try:
+        meta_resp = client.get(MARICOPA_EV_LAYER_URL.rsplit("/query", 1)[0], params={"f": "json"})
+        if meta_resp.status_code == 200:
+            edit_info = meta_resp.json().get("editingInfo") or {}
+            edit_ms = edit_info.get("dataLastEditDate") or edit_info.get("lastEditDate")
+            if isinstance(edit_ms, (int, float)) and edit_ms > 0:
+                mc_report_date = datetime.fromtimestamp(edit_ms / 1000.0, tz=UTC).strftime(
+                    "%Y-%m-%d"
+                )
+    except Exception:
+        pass
     mc_feats: list[dict[str, Any]] = []
     offset = 0
     while True:
@@ -961,7 +1077,7 @@ def _build_live_mail_returns(
                 "county_fips_2022": "04013",
                 "geo_id": f"04013-{str(att.get('BdVal') or '').strip()}",
                 "geo_name": str(att.get("BdName") or "").strip(),
-                "report_date": None,
+                "report_date": mc_report_date,
                 "party_group": "ALL",
                 "ballots_requested": req,
                 "ballots_sent": req,
@@ -984,7 +1100,7 @@ def _build_live_mail_returns(
                 "county_fips_2022": "04013",
                 "geo_id": "04013",
                 "geo_name": "MARICOPA",
-                "report_date": None,
+                "report_date": mc_report_date,
                 "party_group": "ALL",
                 "ballots_requested": tot_req,
                 "ballots_sent": tot_req,

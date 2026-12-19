@@ -57,11 +57,16 @@ from companions.litigation.umich_vra import (
 )
 from eavs.fips import EAVS_STATE_ABBRS
 
-REAL_UMICH_CSV = Path(
-    "/Users/mikewolfd/.gemini/antigravity/brain/"
-    "37ea9f70-3944-42c3-b6a6-3feefdd6c252/scratch/browser_harvest/"
-    "umich_vra_s2/VRI-Database-August-2025.csv"
-)
+
+def _resolve_real_umich_csv() -> Path | None:
+    harvest_dir = os.environ.get("EAVS_HARVEST_DIR", "").strip()
+    if not harvest_dir:
+        return None
+    candidate = Path(harvest_dir) / "umich_vra_s2" / "VRI-Database-August-2025.csv"
+    return candidate if candidate.is_file() else None
+
+
+REAL_UMICH_CSV: Path | None = _resolve_real_umich_csv()
 
 
 # ---------------------------------------------------------------------------
@@ -107,10 +112,16 @@ def test_umich_vra_circuit_and_court_level_normalization() -> None:
     assert classify_court_level("U.S.") == "scotus"
     assert classify_court_level("5th Cir.") == "appellate"
     assert classify_court_level("2d Cir") == "appellate"
+    assert classify_court_level("2nd Cir.") == "appellate"
     assert classify_court_level("D.C. Cir.") == "appellate"
+    assert classify_court_level("Fed. Cir.") == "appellate"
     assert classify_court_level("S. D. Tex.") == "district"
     assert classify_court_level("D. Ariz.") == "district"
     assert classify_court_level("Md.") == "state"
+    # State circuit courts must not misclassify as federal appellate circuits.
+    assert classify_court_level("Va. Cir. Ct.") == "state"
+    assert classify_court_level("Cir. Ct.") == "state"
+    assert classify_court_level("Circuit Court of Cook County") == "state"
 
 
 def _synthetic_umich_df() -> pd.DataFrame:
@@ -350,11 +361,13 @@ def test_umich_vra_end_to_end_http_waf_guard_and_offline_rebuild(tmp_path: Path)
     assert offline_res.raw_sha256 == res.raw_sha256
 
 
+@pytest.mark.real_data
 @pytest.mark.skipif(
-    not REAL_UMICH_CSV.is_file(),
-    reason="Local UMich VRI August 2025 CSV harvest not present.",
+    REAL_UMICH_CSV is None,
+    reason="Set EAVS_HARVEST_DIR with umich_vra_s2/VRI-Database-August-2025.csv to run.",
 )
 def test_umich_vra_real_harvest_csv_invariants(tmp_path: Path) -> None:
+    assert REAL_UMICH_CSV is not None
     cases = parse_umich_vra_csv(REAL_UMICH_CSV)
     assert len(cases) == 466
     assert int(cases["Year"].min()) == 1982
@@ -636,6 +649,42 @@ def test_courtlistener_pagination_security_and_loop_guards(
     with pytest.raises(ValueError, match="downgraded HTTPS"):
         fetch_courtlistener_search(
             api_token="tok", max_pages=3, sleep_seconds=0.0, transport=downgrade
+        )
+
+    # Port change on same host must fail closed before forwarding Authorization token.
+    port_change = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "next": "https://www.courtlistener.com:8443/api/rest/v4/search/?cursor=abc",
+                "results": [{"id": 1}],
+            },
+        )
+    )
+    with pytest.raises(ValueError, match="port mismatch"):
+        fetch_courtlistener_search(
+            api_token="tok",
+            max_pages=3,
+            sleep_seconds=0.0,
+            transport=port_change,
+        )
+
+    # Embedded userinfo in next URL must fail closed.
+    userinfo = httpx.MockTransport(
+        lambda _r: httpx.Response(
+            200,
+            json={
+                "next": "https://user:pass@www.courtlistener.com/api/rest/v4/search/?cursor=abc",
+                "results": [{"id": 1}],
+            },
+        )
+    )
+    with pytest.raises(ValueError, match="embedded userinfo"):
+        fetch_courtlistener_search(
+            api_token="tok",
+            max_pages=3,
+            sleep_seconds=0.0,
+            transport=userinfo,
         )
 
     # Identical cursor loop must fail closed instead of spinning.

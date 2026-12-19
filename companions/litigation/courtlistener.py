@@ -716,10 +716,17 @@ def _validate_next_cursor_url(next_url: str, *, expected_endpoint: str) -> str:
         raise ValueError(
             f"CourtListener pagination 'next' URL downgraded HTTPS to {got_parsed.scheme!r}."
         )
+    if got_parsed.username is not None or got_parsed.password is not None:
+        raise ValueError("CourtListener pagination 'next' URL must not contain embedded userinfo.")
     if (got_parsed.hostname or "").lower() != (exp_parsed.hostname or "").lower():
         raise ValueError(
             f"CourtListener pagination 'next' URL host mismatch: expected "
             f"{exp_parsed.hostname!r}, got {got_parsed.hostname!r}."
+        )
+    if got_parsed.port != exp_parsed.port:
+        raise ValueError(
+            f"CourtListener pagination 'next' URL port mismatch: expected "
+            f"{exp_parsed.port!r}, got {got_parsed.port!r}."
         )
     return resolved
 

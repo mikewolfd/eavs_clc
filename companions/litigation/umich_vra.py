@@ -139,6 +139,13 @@ _DISTRICT_COURT_RE: re.Pattern[str] = re.compile(
     r"^(?:[NSEWMC]\.\s*D\.|D\.)",
     re.IGNORECASE,
 )
+_FEDERAL_APPELLATE_RE: re.Pattern[str] = re.compile(
+    r"(?:^(?:1[01]|[1-9])(?:st|nd|rd|th|d)\s+cir\.?$"
+    r"|^(?:d\.?\s*c\.?|fed\.?)\s+cir\.?$"
+    r"|\bu\.s\.\s+court\s+of\s+appeals\b"
+    r"|\bcourt\s+of\s+appeals\s+for\s+the\b)",
+    re.IGNORECASE,
+)
 _WASH_DC_COMMA_RE: re.Pattern[str] = re.compile(
     r"\bWashington\s*,\s*D\.?\s*C\.?",
     re.IGNORECASE,
@@ -361,7 +368,7 @@ def classify_court_level(raw_court: str | None) -> str | None:
         return None
     if low in {"u.s.", "us", "scotus"} or "supreme court of the united states" in low:
         return "scotus"
-    if "cir" in low:
+    if _FEDERAL_APPELLATE_RE.search(raw_court.strip()):
         return "appellate"
     if _DISTRICT_COURT_RE.match(raw_court.strip()):
         return "district"

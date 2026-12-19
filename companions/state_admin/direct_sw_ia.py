@@ -35,6 +35,8 @@ from companions.common import (
     fetch_with_content_guard,
     normalize_county_fips,
     paths_for,
+    receipt_path_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -864,18 +866,47 @@ def build_ia_nvra_local(
     data_dir: Path | None = None,
     *,
     local_dir: Path | None = None,
-    offline: bool = True,
+    offline: bool = False,
 ) -> IaNvraBuildResult:
-    """Normalize local harvested Iowa NVRA agency XLSXs under Tier C `companions_local/`."""
-    _ = offline  # Tier C local-only connector never makes HTTP requests.
+    """Normalize local harvested Iowa NVRA agency XLSXs under Tier C `companions_local/`.
+
+    When ``offline=True`` and the raw local harvest directory is absent or empty, verifies and
+    reuses the existing receipt-backed Parquet artifact in ``companions_local/`` (failing closed
+    on missing or tampered receipts).
+    """
     paths = paths_for(data_dir, tier=TIER_C, subdir=SUBDIR)
     src_dir = Path(local_dir) if local_dir is not None else paths.raw_dir
-    if not src_dir.is_dir():
-        raise FileNotFoundError(
-            f"Missing Tier C IA NVRA harvest directory: {src_dir}. Stage agency XLSXs first."
-        )
-    xlsx_files = sorted(p for p in src_dir.glob("*.xlsx") if p.is_file() and p.stat().st_size > 0)
+    xlsx_files = (
+        sorted(p for p in src_dir.glob("*.xlsx") if p.is_file() and p.stat().st_size > 0)
+        if src_dir.is_dir()
+        else []
+    )
     if not xlsx_files:
+        if offline:
+            pq_path = paths.external_dir / "ia_nvra_agency_reports.parquet"
+            rec_meta = verify_parquet_receipt(pq_path)
+            odcs_path = pq_path.with_suffix(".odcs.json")
+            if not odcs_path.is_file():
+                write_odcs_contract(
+                    build_odcs_contract_from_parquet(
+                        pq_path, DATASET_SPECS["ia_nvra_agency_reports"]
+                    ),
+                    odcs_path,
+                )
+            raw_meta = rec_meta.get("raw_sha256")
+            src_names = tuple(sorted(raw_meta)) if isinstance(raw_meta, Mapping) else ()
+            return IaNvraBuildResult(
+                paths=paths,
+                parquet_path=pq_path,
+                receipt_path=receipt_path_for(pq_path),
+                odcs_path=odcs_path,
+                source_files=src_names,
+                row_count=int(rec_meta["row_count"]),
+            )
+        if not src_dir.is_dir():
+            raise FileNotFoundError(
+                f"Missing Tier C IA NVRA harvest directory: {src_dir}. Stage agency XLSXs first."
+            )
         raise FileNotFoundError(f"No harvested IA NVRA .xlsx files found in {src_dir}.")
 
     eavs_lookup = load_eavs_county_lookup(data_dir)
@@ -924,8 +955,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--nvra-dir", type=Path, default=None, help="Local IA NVRA XLSX dir.")
     args = parser.parse_args(argv)
     build_ia_idh_vr(args.data_dir, offline=args.skip_downloads)
-    if args.nvra_dir is not None:
-        build_ia_nvra_local(args.data_dir, local_dir=args.nvra_dir)
+    if args.nvra_dir is not None or args.skip_downloads:
+        build_ia_nvra_local(args.data_dir, local_dir=args.nvra_dir, offline=args.skip_downloads)
 
 
 if __name__ == "__main__":

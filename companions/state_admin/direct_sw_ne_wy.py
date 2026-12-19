@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from hashlib import sha256
 import io
 import json
 from pathlib import Path
@@ -40,6 +41,7 @@ from companions.common import (
     CompanionPaths,
     ConnectorTier,
     EntityGrain,
+    assert_tier_a_url_safe,
     fetch_with_content_guard,
     paths_for,
     write_parquet_with_receipt,
@@ -57,8 +59,8 @@ from companions.state_admin._helpers import (
     normalize_county_name,
     strip_staff_pii_columns,
 )
-from eavs.download import blocked_network_transport
-from eavs.io import apply_arrow_schema, clean_opt_str
+from eavs.download import blocked_network_transport, build_http_client
+from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, write_text_atomic
 
 TIER: ConnectorTier = "A"
 VOTER_AGG_GRAIN: EntityGrain = "voter_aggregate"
@@ -593,6 +595,64 @@ def parse_wy_results_zip(
     )
 
 
+_WY_CANDIDATE_CONTACT_COLS: frozenset[str] = frozenset(
+    {
+        "mailing address",
+        "mailing city state & zip",
+        "campaign telephone",
+        "email address",
+        "website",
+    }
+)
+
+
+def scrub_wy_candidates_csv_bytes(raw_bytes: bytes) -> str:
+    """Strip personal mailing address, phone, email, and website columns before caching to disk."""
+    head_low = raw_bytes[:512].lstrip(b"\xef\xbb\xbf").lstrip().lower()
+    if any(m in head_low for m in (b"<html", b"<!doctype html", b"cf-mitigated", b"access denied")):
+        raise ValueError("Rejected soft-200 HTML/WAF challenge while fetching WY candidates CSV.")
+    enc = "utf-16" if raw_bytes.startswith((b"\xff\xfe", b"\xfe\xff")) else "utf-8-sig"
+    try:
+        text = raw_bytes.decode(enc)
+    except UnicodeDecodeError:
+        text = raw_bytes.decode("latin-1")
+    raw_df = pd.read_csv(io.StringIO(text), dtype=str)
+    raw_df.columns = [str(c).strip() for c in raw_df.columns]
+    scrubbed = strip_staff_pii_columns(raw_df)
+    drop_contact = [c for c in scrubbed.columns if c.lower() in _WY_CANDIDATE_CONTACT_COLS]
+    if drop_contact:
+        scrubbed = scrubbed.drop(columns=drop_contact)
+    return scrubbed.to_csv(index=False)
+
+
+def _fetch_wy_candidates_scrubbed(
+    url: str,
+    dest: Path,
+    *,
+    transport: httpx.BaseTransport | None,
+    offline: bool,
+) -> tuple[Path, str]:
+    """Fetch WY candidates CSV in memory, strip contact PII, and cache only scrubbed bytes."""
+    assert_tier_a_url_safe(url)
+    target = Path(dest)
+    if target.is_file() and target.stat().st_size > 0:
+        return target, file_sha256(target)
+    if offline:
+        raise FileNotFoundError(
+            f"Offline mode (--skip-downloads): missing cached scrubbed WY candidates CSV {target}."
+        )
+    with build_http_client(transport=transport) as client:
+        resp = client.get(url, timeout=60.0)
+        resp.raise_for_status()
+        raw_bytes = resp.content
+    if not raw_bytes:
+        raise ValueError(f"Downloaded empty 0-byte WY candidates CSV from {url}.")
+    upstream_sha = sha256(raw_bytes).hexdigest()
+    scrubbed_csv = scrub_wy_candidates_csv_bytes(raw_bytes)
+    write_text_atomic(scrubbed_csv, target, encoding="utf-8")
+    return target, upstream_sha
+
+
 def parse_wy_candidates_csv(csv_path: Path, *, year: int = 2026) -> pd.DataFrame:
     """Parse WY General Election Candidates CSV stripping all contact/address/phone/email PII."""
     path = Path(csv_path)
@@ -767,14 +827,11 @@ def build_ne_wy_direct(
         )
         row_counts["wy_precinct_results"] = len(wy_all)
 
-        wy_cpath, wy_csha = fetch_with_content_guard(
+        wy_cpath, wy_csha = _fetch_wy_candidates_scrubbed(
             wy_candidates_url,
-            paths.raw_dir / "2026_WY_General_Election_Candidates.csv",
-            tier=TIER,
-            expected_kind="csv",
+            paths.raw_dir / "2026_WY_General_Election_Candidates.scrubbed.csv",
             transport=eff_transport,
             offline=offline,
-            label="WY 2026G Candidates CSV",
         )
         wy_cand_df = parse_wy_candidates_csv(wy_cpath, year=2026)
         wy_cand_pq, wy_cand_rec = write_parquet_with_receipt(
@@ -784,6 +841,7 @@ def build_ne_wy_direct(
             entity_grain=OFFICIAL_GRAIN,
             tier=TIER,
             raw_sha256={wy_cpath.name: wy_csha},
+            extra_meta={"contact_pii_scrubbed_before_cache": True},
         )
         wy_cand_odcs = write_odcs_contract(
             build_odcs_contract_from_parquet(wy_cand_pq, DATASET_SPECS["wy_candidates"]),
@@ -849,4 +907,5 @@ __all__ = [
     "parse_ne_media_csv",
     "parse_wy_candidates_csv",
     "parse_wy_results_zip",
+    "scrub_wy_candidates_csv_bytes",
 ]

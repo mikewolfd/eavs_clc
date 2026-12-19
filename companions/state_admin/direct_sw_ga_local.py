@@ -35,6 +35,8 @@ from companions.common import (
     EntityGrain,
     fetch_with_content_guard,
     paths_for,
+    receipt_path_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -646,10 +648,14 @@ def build_ga_local_harvests(
     audits_dir: Path | None = None,
     include_absentee: bool = True,
     include_audits: bool = True,
-    offline: bool = True,
+    offline: bool = False,
 ) -> GaLocalHarvestBuildResult:
-    """Build Tier C GA absentee summary & RLA audit comparisons under `companions_local/`."""
-    _ = offline  # Tier C local-only connector never makes HTTP requests.
+    """Build Tier C GA absentee summary & RLA audit comparisons under `companions_local/`.
+
+    When ``offline=True`` and the raw local harvest file/directory is absent or empty, verifies
+    and reuses existing receipt-backed Parquets in ``companions_local/`` (failing closed on
+    missing or tampered receipts).
+    """
     paths = paths_for(data_dir, tier=TIER_C, subdir=SUBDIR)
     eavs_lookup = load_eavs_county_lookup(data_dir)
 
@@ -664,77 +670,113 @@ def build_ga_local_harvests(
             else paths.raw_dir / "ga_absentee_2026g_county_summary.csv"
         )
         if not csv_path.is_file():
-            raise FileNotFoundError(
-                f"Missing Tier C GA absentee summary CSV: {csv_path}. Stage harvested file first."
+            if offline:
+                abs_pq = paths.external_dir / "ga_absentee_2026g_county_summary.parquet"
+                abs_meta = verify_parquet_receipt(abs_pq)
+                abs_rec = receipt_path_for(abs_pq)
+                abs_odcs = abs_pq.with_suffix(".odcs.json")
+                if not abs_odcs.is_file():
+                    write_odcs_contract(
+                        build_odcs_contract_from_parquet(
+                            abs_pq, DATASET_SPECS["ga_absentee_2026g_county_summary"]
+                        ),
+                        abs_odcs,
+                    )
+                row_counts["ga_absentee_2026g_county_summary"] = int(abs_meta["row_count"])
+            else:
+                raise FileNotFoundError(
+                    f"Missing Tier C GA absentee summary CSV: {csv_path}. "
+                    "Stage harvested file first."
+                )
+        else:
+            abs_df = parse_ga_absentee_summary_csv(csv_path, eavs_lookup=eavs_lookup)
+            extra: dict[str, Any] = {
+                "unique_counties": int(abs_df["county_fips_2022"].nunique()),
+                "total_voters": int(abs_df["voter_count"].sum()) if not abs_df.empty else 0,
+            }
+            sib_meta = csv_path.with_suffix(".sha256.json")
+            if sib_meta.is_file():
+                extra["upstream_harvest_receipt"] = json.loads(sib_meta.read_text(encoding="utf-8"))
+            abs_pq, abs_rec = write_parquet_with_receipt(
+                abs_df,
+                paths.external_dir / "ga_absentee_2026g_county_summary.parquet",
+                source_urls=[GA_ABSENTEE_SOURCE_URL],
+                entity_grain=ENTITY_GRAIN,
+                tier=TIER_C,
+                raw_sha256={csv_path.name: file_sha256(csv_path)},
+                extra_meta=extra,
             )
-        abs_df = parse_ga_absentee_summary_csv(csv_path, eavs_lookup=eavs_lookup)
-        extra: dict[str, Any] = {
-            "unique_counties": int(abs_df["county_fips_2022"].nunique()),
-            "total_voters": int(abs_df["voter_count"].sum()) if not abs_df.empty else 0,
-        }
-        sib_meta = csv_path.with_suffix(".sha256.json")
-        if sib_meta.is_file():
-            extra["upstream_harvest_receipt"] = json.loads(sib_meta.read_text(encoding="utf-8"))
-        abs_pq, abs_rec = write_parquet_with_receipt(
-            abs_df,
-            paths.external_dir / "ga_absentee_2026g_county_summary.parquet",
-            source_urls=[GA_ABSENTEE_SOURCE_URL],
-            entity_grain=ENTITY_GRAIN,
-            tier=TIER_C,
-            raw_sha256={csv_path.name: file_sha256(csv_path)},
-            extra_meta=extra,
-        )
-        abs_odcs = write_odcs_contract(
-            build_odcs_contract_from_parquet(
-                abs_pq, DATASET_SPECS["ga_absentee_2026g_county_summary"]
-            ),
-            abs_pq.with_suffix(".odcs.json"),
-        )
-        row_counts["ga_absentee_2026g_county_summary"] = len(abs_df)
+            abs_odcs = write_odcs_contract(
+                build_odcs_contract_from_parquet(
+                    abs_pq, DATASET_SPECS["ga_absentee_2026g_county_summary"]
+                ),
+                abs_pq.with_suffix(".odcs.json"),
+            )
+            row_counts["ga_absentee_2026g_county_summary"] = len(abs_df)
 
     if include_audits:
         src_audits = Path(audits_dir) if audits_dir is not None else paths.raw_dir / "ga_audits"
-        if not src_audits.is_dir():
-            raise FileNotFoundError(
-                f"Missing Tier C GA audits directory: {src_audits}. Stage harvested ZIPs first."
-            )
-        zips = sorted(p for p in src_audits.glob("*.zip") if p.is_file() and p.stat().st_size > 0)
+        zips = (
+            sorted(p for p in src_audits.glob("*.zip") if p.is_file() and p.stat().st_size > 0)
+            if src_audits.is_dir()
+            else []
+        )
         if not zips:
-            raise FileNotFoundError(f"No GA audit ZIP files found in {src_audits}.")
-
-        frames: list[pd.DataFrame] = []
-        raw_shas: dict[str, str] = {}
-        discrepancy_zips_skipped: list[str] = []
-        for zp in zips:
-            raw_shas[zp.name] = file_sha256(zp)
-            parsed = parse_ga_audit_comparison_zip(zp, eavs_lookup=eavs_lookup)
-            if parsed is None:
-                discrepancy_zips_skipped.append(zp.name)
+            if offline:
+                aud_pq = paths.external_dir / "ga_rla_audit_comparisons.parquet"
+                aud_meta = verify_parquet_receipt(aud_pq)
+                aud_rec = receipt_path_for(aud_pq)
+                aud_odcs = aud_pq.with_suffix(".odcs.json")
+                if not aud_odcs.is_file():
+                    write_odcs_contract(
+                        build_odcs_contract_from_parquet(
+                            aud_pq, DATASET_SPECS["ga_rla_audit_comparisons"]
+                        ),
+                        aud_odcs,
+                    )
+                row_counts["ga_rla_audit_comparisons"] = int(aud_meta["row_count"])
+            elif not src_audits.is_dir():
+                raise FileNotFoundError(
+                    f"Missing Tier C GA audits directory: {src_audits}. Stage harvested ZIPs first."
+                )
             else:
-                frames.append(parsed)
+                raise FileNotFoundError(f"No GA audit ZIP files found in {src_audits}.")
+        else:
+            frames: list[pd.DataFrame] = []
+            raw_shas: dict[str, str] = {}
+            discrepancy_zips_skipped: list[str] = []
+            for zp in zips:
+                raw_shas[zp.name] = file_sha256(zp)
+                parsed = parse_ga_audit_comparison_zip(zp, eavs_lookup=eavs_lookup)
+                if parsed is None:
+                    discrepancy_zips_skipped.append(zp.name)
+                else:
+                    frames.append(parsed)
 
-        aud_df = (
-            apply_arrow_schema(pd.concat(frames, ignore_index=True), GA_AUDIT_COMPARISONS_SCHEMA)
-            if frames
-            else apply_arrow_schema(pd.DataFrame(), GA_AUDIT_COMPARISONS_SCHEMA)
-        )
-        aud_pq, aud_rec = write_parquet_with_receipt(
-            aud_df,
-            paths.external_dir / "ga_rla_audit_comparisons.parquet",
-            source_urls=[GA_AUDITS_SOURCE_URL],
-            entity_grain=ENTITY_GRAIN,
-            tier=TIER_C,
-            raw_sha256=raw_shas,
-            extra_meta={
-                "comparison_zips_parsed": len(frames),
-                "discrepancy_zips_routed_to_tier_a": discrepancy_zips_skipped,
-            },
-        )
-        aud_odcs = write_odcs_contract(
-            build_odcs_contract_from_parquet(aud_pq, DATASET_SPECS["ga_rla_audit_comparisons"]),
-            aud_pq.with_suffix(".odcs.json"),
-        )
-        row_counts["ga_rla_audit_comparisons"] = len(aud_df)
+            aud_df = (
+                apply_arrow_schema(
+                    pd.concat(frames, ignore_index=True), GA_AUDIT_COMPARISONS_SCHEMA
+                )
+                if frames
+                else apply_arrow_schema(pd.DataFrame(), GA_AUDIT_COMPARISONS_SCHEMA)
+            )
+            aud_pq, aud_rec = write_parquet_with_receipt(
+                aud_df,
+                paths.external_dir / "ga_rla_audit_comparisons.parquet",
+                source_urls=[GA_AUDITS_SOURCE_URL],
+                entity_grain=ENTITY_GRAIN,
+                tier=TIER_C,
+                raw_sha256=raw_shas,
+                extra_meta={
+                    "comparison_zips_parsed": len(frames),
+                    "discrepancy_zips_routed_to_tier_a": discrepancy_zips_skipped,
+                },
+            )
+            aud_odcs = write_odcs_contract(
+                build_odcs_contract_from_parquet(aud_pq, DATASET_SPECS["ga_rla_audit_comparisons"]),
+                aud_pq.with_suffix(".odcs.json"),
+            )
+            row_counts["ga_rla_audit_comparisons"] = len(aud_df)
 
     logger.success(f"Built GA Tier C local harvest artifacts: {row_counts}")
     return GaLocalHarvestBuildResult(
@@ -760,13 +802,14 @@ def main(argv: Sequence[str] | None = None) -> None:
     build_ga_discrepancy_report(
         args.data_dir, local_zip=args.local_discrepancy_zip, offline=args.skip_downloads
     )
-    if args.absentee_csv is not None or args.audits_dir is not None:
+    if args.absentee_csv is not None or args.audits_dir is not None or args.skip_downloads:
         build_ga_local_harvests(
             args.data_dir,
             absentee_csv=args.absentee_csv,
             audits_dir=args.audits_dir,
-            include_absentee=args.absentee_csv is not None,
-            include_audits=args.audits_dir is not None,
+            include_absentee=args.absentee_csv is not None or args.skip_downloads,
+            include_audits=args.audits_dir is not None or args.skip_downloads,
+            offline=args.skip_downloads,
         )
 
 

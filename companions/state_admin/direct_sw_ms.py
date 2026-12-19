@@ -356,8 +356,9 @@ def parse_ms_maris_features(features: Sequence[Mapping[str, Any]]) -> pd.DataFra
         if not isinstance(attrs, Mapping):
             continue
         st_fp = str(attrs.get("STATEFP20") or "28").strip().zfill(2)
-        co_fp = str(attrs.get("COUNTYFP20") or "").strip().zfill(3)
-        fips5 = f"{st_fp}{co_fp}" if co_fp.isdigit() and len(co_fp) == 3 else None
+        co_raw = str(attrs.get("COUNTYFP20") or "").strip()
+        co_fp = co_raw.zfill(3) if co_raw and co_raw.isdigit() else ""
+        fips5 = f"{st_fp}{co_fp}" if len(co_fp) == 3 and co_fp != "000" else None
         rows.append(
             {
                 "State_Abbr": "MS",

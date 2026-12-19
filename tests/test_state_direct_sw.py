@@ -385,6 +385,21 @@ def test_az_vr_local_tier_c_15_counties(tmp_path: Path) -> None:
     assert df_d["district_type"].iloc[0] == "Congressional"
     assert df_d["total"].iloc[0] == 517032
 
+    # P1: offline=True verifies & reuses existing receipt-backed Parquets when raw harvest absent
+    res_reuse = direct_sw_az.build_az_vr_local(
+        tmp_path / "data", local_dir=tmp_path / "deleted_raw", offline=True
+    )
+    assert res_reuse.row_counts == res.row_counts
+
+    # Tampered receipt fails closed in offline=True mode
+    tampered = json.loads(res.county_receipt.read_text(encoding="utf-8"))
+    tampered["parquet_sha256"] = "0" * 64
+    res.county_receipt.write_text(json.dumps(tampered), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_sw_az.build_az_vr_local(
+            tmp_path / "data", local_dir=tmp_path / "deleted_raw", offline=True
+        )
+
 
 def test_ga_discrepancy_tier_a_and_local_harvests_tier_c(tmp_path: Path) -> None:
     """GA strictly isolates Tier A 0.5% discrepancy ZIP vs Tier C absentee & RLA audit ZIPs."""
@@ -494,11 +509,34 @@ def test_ga_discrepancy_tier_a_and_local_harvests_tier_c(tmp_path: Path) -> None
     assert df_aud["detail_name"].iloc[0] == "Mike Collins"
     assert df_aud["county_fips_2022"].tolist() == ["13001", "13089"]
 
+    # P1: offline=True verifies & reuses existing Tier C Parquets when raw harvest files absent
+    res_c_reuse = direct_sw_ga_local.build_ga_local_harvests(
+        tmp_path / "data",
+        absentee_csv=tmp_path / "missing_abs.csv",
+        audits_dir=tmp_path / "missing_audits",
+        offline=True,
+    )
+    assert res_c_reuse.row_counts == res_c.row_counts
+
+    # Tampered receipt fails closed
+    assert res_c.absentee_receipt is not None
+    tampered_ga = json.loads(res_c.absentee_receipt.read_text(encoding="utf-8"))
+    tampered_ga["parquet_sha256"] = "f" * 64
+    res_c.absentee_receipt.write_text(json.dumps(tampered_ga), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_sw_ga_local.build_ga_local_harvests(
+            tmp_path / "data",
+            absentee_csv=tmp_path / "missing_abs.csv",
+            audits_dir=tmp_path / "missing_audits",
+            offline=True,
+        )
+
 
 def test_hi_2024g_utf16_comma_and_2026g_utf8_tab_multiline(tmp_path: Path) -> None:
     """HI handles BOTH 2024G UTF-16 LE comma AND 2026G UTF-8 tab multiline + PowerQuery banner."""
+    # Stray tab in banner must NOT fool comma-delimited 2024G header detection
     sum_24 = (
-        "Format#1\r\n"
+        "Format#1\tNOTE\r\n"
         "#Contest ID,Contest Title,Contest Seq Nbr,Contest Type,Contest Party,"
         "Mail Blank Votes,In-Person Blank Votes,Mail Over Votes,In-Person Over Votes,"
         "Mail Invalid Votes,In-Person Invalid Votes,Registered Voters,Total Precincts,"
@@ -759,6 +797,21 @@ def test_ia_idh_tier_a_and_nvra_4_agencies_tier_c(tmp_path: Path) -> None:
     blind_26 = df_nvra[(df_nvra["agency"] == "BLIND") & (df_nvra["Year"] == 2026)]
     assert blind_26["form_yes"].iloc[0] == 2 and blind_26["form_no"].iloc[0] == 38
 
+    # P1: offline=True verifies & reuses existing Tier C Parquet when raw NVRA dir absent
+    res_ia_reuse = direct_sw_ia.build_ia_nvra_local(
+        tmp_path / "data", local_dir=tmp_path / "missing_nvra", offline=True
+    )
+    assert res_ia_reuse.row_count == res_c.row_count
+
+    # Tampered receipt fails closed
+    tampered_ia = json.loads(res_c.receipt_path.read_text(encoding="utf-8"))
+    tampered_ia["parquet_sha256"] = "a" * 64
+    res_c.receipt_path.write_text(json.dumps(tampered_ia), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 mismatch"):
+        direct_sw_ia.build_ia_nvra_local(
+            tmp_path / "data", local_dir=tmp_path / "missing_nvra", offline=True
+        )
+
 
 def test_id_direct_padded_commas_and_offline(tmp_path: Path) -> None:
     """ID strips quoted comma- and space-padded integers and resolves 44-county FIPS."""
@@ -994,6 +1047,15 @@ def test_ms_direct_recap_and_maris_objectid_batching(tmp_path: Path) -> None:
     )
     assert len(df_m) == 2
     assert set(df_m["county_fips_2022"].tolist()) == {"28017"}
+
+    # P2: empty/null COUNTYFP20 must map to None, never bogus '28000'
+    blank_df = direct_sw_ms.parse_ms_maris_features(
+        [
+            {"attributes": {"FID": 99, "STATEFP20": "28", "COUNTYFP20": ""}},
+            {"attributes": {"FID": 100, "STATEFP20": "28", "COUNTYFP20": None}},
+        ]
+    )
+    assert blank_df["county_fips_2022"].isna().all()
 
 
 def test_mt_nm_direct_gis_blocklist_dbf_and_realfile(tmp_path: Path) -> None:
@@ -1266,10 +1328,20 @@ def test_ne_media_csv_azure_json_and_wy_zip_pii_scrub(tmp_path: Path) -> None:
         direct_sw_ne_wy.DATASET_SPECS["wy_candidates"],
         expected_tier="A",
     )
-    # Verify PII contact columns completely stripped
+    # Verify PII contact columns completely stripped in BOTH Parquet AND cached raw CSV
     for forbidden in ("Mailing Address", "Campaign Telephone", "Email Address"):
         assert forbidden not in df_wyc.columns
     assert df_wyc["candidate_name"].iloc[0] == "Harriet Hageman"
+    scrubbed_cache = res.paths.raw_dir / "2026_WY_General_Election_Candidates.scrubbed.csv"
+    assert scrubbed_cache.is_file()
+    cached_text = scrubbed_cache.read_text(encoding="utf-8")
+    for pii_val in ("P.O. BOX 4157", "307-228-4886", "INFO@EXAMPLE.COM"):
+        assert pii_val not in cached_text
+    assert not (res.paths.raw_dir / "2026_WY_General_Election_Candidates.csv").exists()
+
+    # Re-run strictly offline from scrubbed cache
+    res_off = direct_sw_ne_wy.build_ne_wy_direct(tmp_path, offline=True)
+    assert res_off.row_counts == res.row_counts
 
 
 @pytest.mark.real_data

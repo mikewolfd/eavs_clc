@@ -281,7 +281,11 @@ def _read_hi_delimited_rows(path: Path, *, header_needle: str) -> tuple[list[str
     enc = detect_text_encoding(path)
     raw_text = Path(path).read_text(encoding=enc, errors="strict")
     preview_lines = [ln for ln in raw_text.splitlines()[:10] if ln.strip()]
-    delimiter = "\t" if any("\t" in ln for ln in preview_lines) else ","
+    header_probe = next(
+        (ln for ln in preview_lines if header_needle in ln.lower()),
+        preview_lines[0] if preview_lines else "",
+    )
+    delimiter = "\t" if header_probe.count("\t") > header_probe.count(",") else ","
 
     reader = csv.reader(io.StringIO(raw_text, newline=""), delimiter=delimiter)
     header: list[str] | None = None

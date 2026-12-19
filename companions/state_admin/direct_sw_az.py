@@ -32,6 +32,8 @@ from companions.common import (
     ConnectorTier,
     EntityGrain,
     paths_for,
+    receipt_path_for,
+    verify_parquet_receipt,
     write_parquet_with_receipt,
 )
 from companions.odcs import (
@@ -349,18 +351,57 @@ def build_az_vr_local(
     data_dir: Path | None = None,
     *,
     local_dir: Path | None = None,
-    offline: bool = True,
+    offline: bool = False,
 ) -> AzDirectBuildResult:
-    """Normalize local harvested AZ VR CSVs into Tier C `companions_local/` Parquet outputs."""
-    _ = offline  # Tier C local-only connector never makes HTTP requests.
+    """Normalize local harvested AZ VR CSVs into Tier C `companions_local/` Parquet outputs.
+
+    When ``offline=True`` and the raw local harvest directory is absent or empty, verifies and
+    reuses existing receipt-backed Parquet artifacts in ``companions_local/`` (failing closed on
+    missing or tampered receipts).
+    """
     paths = paths_for(data_dir, tier=TIER, subdir=SUBDIR)
     src_dir = Path(local_dir) if local_dir is not None else paths.raw_dir
-    if not src_dir.is_dir():
-        raise FileNotFoundError(
-            f"Missing Tier C AZ VR harvest directory: {src_dir}. Stage harvested CSVs first."
-        )
-    csv_files = sorted(p for p in src_dir.glob("*.csv") if p.is_file() and p.stat().st_size > 0)
+    csv_files = (
+        sorted(p for p in src_dir.glob("*.csv") if p.is_file() and p.stat().st_size > 0)
+        if src_dir.is_dir()
+        else []
+    )
     if not csv_files:
+        if offline:
+            c_pq = paths.external_dir / "az_vr_county.parquet"
+            d_pq = paths.external_dir / "az_vr_district.parquet"
+            c_rec_meta = verify_parquet_receipt(c_pq)
+            d_rec_meta = verify_parquet_receipt(d_pq)
+            c_odcs = c_pq.with_suffix(".odcs.json")
+            if not c_odcs.is_file():
+                write_odcs_contract(
+                    build_odcs_contract_from_parquet(c_pq, DATASET_SPECS["az_vr_county"]), c_odcs
+                )
+            d_odcs = d_pq.with_suffix(".odcs.json")
+            if not d_odcs.is_file():
+                write_odcs_contract(
+                    build_odcs_contract_from_parquet(d_pq, DATASET_SPECS["az_vr_district"]), d_odcs
+                )
+            raw_meta = c_rec_meta.get("raw_sha256")
+            src_names = tuple(sorted(raw_meta)) if isinstance(raw_meta, Mapping) else ()
+            return AzDirectBuildResult(
+                paths=paths,
+                county_parquet=c_pq,
+                county_receipt=receipt_path_for(c_pq),
+                county_odcs=c_odcs,
+                district_parquet=d_pq,
+                district_receipt=receipt_path_for(d_pq),
+                district_odcs=d_odcs,
+                source_files=src_names,
+                row_counts={
+                    "az_vr_county": int(c_rec_meta["row_count"]),
+                    "az_vr_district": int(d_rec_meta["row_count"]),
+                },
+            )
+        if not src_dir.is_dir():
+            raise FileNotFoundError(
+                f"Missing Tier C AZ VR harvest directory: {src_dir}. Stage harvested CSVs first."
+            )
         raise FileNotFoundError(f"No harvested AZ VR CSV files found in {src_dir}.")
 
     eavs_lookup = load_eavs_county_lookup(data_dir)
@@ -432,8 +473,13 @@ def main(argv: Sequence[str] | None = None) -> None:
         default=None,
         help="Directory holding harvested State-Voter-Registration-*.csv files.",
     )
+    parser.add_argument(
+        "--skip-downloads",
+        action="store_true",
+        help="Offline mode: verify & reuse existing receipt-backed Tier C Parquets if raw absent.",
+    )
     args = parser.parse_args(argv)
-    build_az_vr_local(args.data_dir, local_dir=args.local_dir)
+    build_az_vr_local(args.data_dir, local_dir=args.local_dir, offline=args.skip_downloads)
 
 
 if __name__ == "__main__":

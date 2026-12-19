@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from datetime import timedelta
 from pathlib import Path
 import shutil
 from typing import Any
@@ -49,7 +50,7 @@ from companions.common import (
     write_parquet_with_receipt,
 )
 from companions.odcs import DatasetSpec, RelationshipSpec
-from eavs.io import apply_arrow_schema
+from eavs.io import apply_arrow_schema, federal_general_election_day
 
 CONNECTOR_NAME: str = "litigation_purcell_shadow_docket"
 CONNECTOR_TIER: ConnectorTier = "C"
@@ -405,6 +406,20 @@ def write_purcell_litigation_table(
     )
 
 
+def _iso_date_series(frame: pd.DataFrame, cols: Sequence[str]) -> pd.Series:
+    """Coalesce the first populated ISO YYYY-MM-DD date string across `cols`."""
+    if frame.empty:
+        return pd.Series([], dtype="object")
+    out = pd.Series([None] * len(frame), index=frame.index, dtype="object")
+    for col in cols:
+        if col not in frame.columns:
+            continue
+        vals = frame[col].astype("string").str.strip()
+        valid = vals.str.match(r"^\d{4}-\d{2}-\d{2}$", na=False)
+        out = out.where(out.notna(), vals.where(valid, None))
+    return out
+
+
 def summarize_litigation_by_state_cycle(
     cases_df: pd.DataFrame,
     shadow_df: pd.DataFrame | None = None,
@@ -412,81 +427,150 @@ def summarize_litigation_by_state_cycle(
     *,
     cycle_years: Sequence[int] = (2016, 2018, 2020, 2022, 2024, 2026),
 ) -> pd.DataFrame:
-    """Aggregate litigation activity into two-year federal election cycles ``(year-1, year]``."""
+    """Aggregate per-feed litigation counts into look-ahead-free pre- and post-election windows.
+
+    For each federal general election year ``Y`` with Election Day ``E(Y)``:
+    - Pre-election window: ``(E(Y - 2), E(Y)]`` (strictly ``<= E(Y)``, zero post-election
+      look-ahead contamination).
+    - Post-election 90-day window: ``(E(Y), E(Y) + 90 days]`` (post-election recount, canvas,
+      and certification contests separated cleanly from pre-election rules).
+    - Emits distinct per-feed counts (``dd``, ``he2020``, ``fjc_nos441``, ``scdb``) so cases
+      tracked by multiple feeds are never summed twice.
+    """
     rows: list[dict[str, Any]] = []
     valid_states: set[str] = set()
     for frame in (cases_df, shadow_df, cl_cites_df):
         if frame is not None and not frame.empty and "State_Abbr" in frame.columns:
             valid_states.update(str(s) for s in frame["State_Abbr"].dropna().unique().tolist())
 
+    c_work = cases_df.copy() if not cases_df.empty else pd.DataFrame()
+    if not c_work.empty:
+        c_work["_event_date"] = _iso_date_series(
+            c_work, ("date_filed", "effective_date", "date_decided")
+        )
+        c_work = c_work.loc[c_work["State_Abbr"].notna() & c_work["_event_date"].notna()]
+
+    s_work = shadow_df.copy() if shadow_df is not None and not shadow_df.empty else pd.DataFrame()
+    if not s_work.empty:
+        s_work["_event_date"] = _iso_date_series(s_work, ("date", "effective_date"))
+        s_work = s_work.loc[s_work["State_Abbr"].notna() & s_work["_event_date"].notna()]
+
+    cl_work = (
+        cl_cites_df.copy() if cl_cites_df is not None and not cl_cites_df.empty else pd.DataFrame()
+    )
+    if not cl_work.empty:
+        cl_work["_event_date"] = _iso_date_series(cl_work, ("date_filed", "effective_date"))
+        cl_work = cl_work.loc[
+            cl_work["State_Abbr"].notna()
+            & cl_work["_event_date"].notna()
+            & cl_work["is_purcell_citation"].fillna(False).astype(bool)
+        ]
+
     for cy in sorted(set(int(y) for y in cycle_years)):
-        lo, hi = cy - 1, cy
-        c_sub = (
-            cases_df.loc[
-                cases_df["State_Abbr"].notna()
-                & cases_df["Year"].notna()
-                & (cases_df["Year"] >= lo)
-                & (cases_df["Year"] <= hi)
-            ]
-            if not cases_df.empty
+        el_day = federal_general_election_day(cy)
+        prev_el_day = federal_general_election_day(cy - 2)
+        post_end_day = el_day + timedelta(days=90)
+        lo_iso = prev_el_day.isoformat()
+        el_iso = el_day.isoformat()
+        post_hi_iso = post_end_day.isoformat()
+
+        c_pre = (
+            c_work.loc[(c_work["_event_date"] > lo_iso) & (c_work["_event_date"] <= el_iso)]
+            if not c_work.empty
             else pd.DataFrame()
         )
-        s_sub = (
-            shadow_df.loc[
-                shadow_df["State_Abbr"].notna()
-                & shadow_df["Year"].notna()
-                & (shadow_df["Year"] >= lo)
-                & (shadow_df["Year"] <= hi)
-            ]
-            if shadow_df is not None and not shadow_df.empty
+        c_post = (
+            c_work.loc[(c_work["_event_date"] > el_iso) & (c_work["_event_date"] <= post_hi_iso)]
+            if not c_work.empty
             else pd.DataFrame()
         )
-        cl_sub = (
-            cl_cites_df.loc[
-                cl_cites_df["State_Abbr"].notna()
-                & cl_cites_df["Year"].notna()
-                & (cl_cites_df["Year"] >= lo)
-                & (cl_cites_df["Year"] <= hi)
-                & (cl_cites_df["is_purcell_citation"].astype(bool))
-            ]
-            if cl_cites_df is not None and not cl_cites_df.empty
+        s_pre = (
+            s_work.loc[(s_work["_event_date"] > lo_iso) & (s_work["_event_date"] <= el_iso)]
+            if not s_work.empty
+            else pd.DataFrame()
+        )
+        s_post = (
+            s_work.loc[(s_work["_event_date"] > el_iso) & (s_work["_event_date"] <= post_hi_iso)]
+            if not s_work.empty
+            else pd.DataFrame()
+        )
+        cl_pre = (
+            cl_work.loc[(cl_work["_event_date"] > lo_iso) & (cl_work["_event_date"] <= el_iso)]
+            if not cl_work.empty
             else pd.DataFrame()
         )
 
         for st in sorted(valid_states):
-            cs = c_sub.loc[c_sub["State_Abbr"] == st] if not c_sub.empty else pd.DataFrame()
-            ss = s_sub.loc[s_sub["State_Abbr"] == st] if not s_sub.empty else pd.DataFrame()
-            cls = cl_sub.loc[cl_sub["State_Abbr"] == st] if not cl_sub.empty else pd.DataFrame()
-            if cs.empty and ss.empty and cls.empty:
+            cp = c_pre.loc[c_pre["State_Abbr"] == st] if not c_pre.empty else pd.DataFrame()
+            cq = c_post.loc[c_post["State_Abbr"] == st] if not c_post.empty else pd.DataFrame()
+            sp = s_pre.loc[s_pre["State_Abbr"] == st] if not s_pre.empty else pd.DataFrame()
+            sq = s_post.loc[s_post["State_Abbr"] == st] if not s_post.empty else pd.DataFrame()
+            clp = cl_pre.loc[cl_pre["State_Abbr"] == st] if not cl_pre.empty else pd.DataFrame()
+            if cp.empty and cq.empty and sp.empty and sq.empty and clp.empty:
                 continue
+
+            def _feed_count(frame: pd.DataFrame, feed: str) -> int:
+                if frame.empty:
+                    return 0
+                return int((frame["source_feed"] == feed).sum())
+
+            dd_pre = (
+                cp.loc[cp["source_feed"] == "democracy_docket"] if not cp.empty else pd.DataFrame()
+            )
+            # Deduplicate Purcell-mentioned cases across feeds by (date_filed, normalized case stem)
+            purcell_pre = 0
+            if not cp.empty:
+                p_sub = cp.loc[cp["purcell_mentioned_flag"].fillna(False).astype(bool)]
+                if not p_sub.empty:
+                    dedup_keys = {
+                        (
+                            str(r.get("_event_date") or ""),
+                            str(r.get("case_name") or "").lower().strip()[:40],
+                        )
+                        for r in p_sub.to_dict(orient="records")
+                    }
+                    purcell_pre = len(dedup_keys)
+
             rows.append(
                 {
                     "State_Abbr": st,
                     "Year": cy,
-                    "cycle_purcell_cases_count": (
-                        int(cs["purcell_mentioned_flag"].fillna(False).astype(bool).sum())
-                        if not cs.empty
+                    "pre_election_dd_cases_count": len(dd_pre),
+                    "pre_election_dd_emergency_count": (
+                        int(dd_pre["emergency_relief_flag"].fillna(False).astype(bool).sum())
+                        if not dd_pre.empty
                         else 0
                     ),
-                    "cycle_emergency_litigation_cases_count": (
-                        int(cs["emergency_relief_flag"].fillna(False).astype(bool).sum())
-                        if not cs.empty
-                        else 0
+                    "pre_election_he2020_cases_count": _feed_count(cp, "healthy_elections_2020"),
+                    "pre_election_fjc_nos441_cases_count": _feed_count(cp, "fjc_idb_nos_441"),
+                    "pre_election_scdb_cases_count": _feed_count(cp, "scdb_2026_01"),
+                    "pre_election_purcell_cases_count": purcell_pre,
+                    "pre_election_scotus_shadow_orders_count": int(len(sp)),
+                    "pre_election_courtlistener_purcell_cites_count": int(len(clp)),
+                    "post_election_90d_dd_cases_count": _feed_count(cq, "democracy_docket"),
+                    "post_election_90d_he2020_cases_count": _feed_count(
+                        cq, "healthy_elections_2020"
                     ),
-                    "cycle_total_litigation_cases_count": int(len(cs)),
-                    "cycle_scotus_shadow_election_orders_count": int(len(ss)),
-                    "cycle_courtlistener_purcell_cites_count": int(len(cls)),
+                    "post_election_90d_fjc_nos441_cases_count": _feed_count(cq, "fjc_idb_nos_441"),
+                    "post_election_90d_scotus_shadow_orders_count": int(len(sq)),
                 }
             )
 
     schema = (
         ("State_Abbr", pa.string()),
         ("Year", pa.int64()),
-        ("cycle_purcell_cases_count", pa.int64()),
-        ("cycle_emergency_litigation_cases_count", pa.int64()),
-        ("cycle_total_litigation_cases_count", pa.int64()),
-        ("cycle_scotus_shadow_election_orders_count", pa.int64()),
-        ("cycle_courtlistener_purcell_cites_count", pa.int64()),
+        ("pre_election_dd_cases_count", pa.int64()),
+        ("pre_election_dd_emergency_count", pa.int64()),
+        ("pre_election_he2020_cases_count", pa.int64()),
+        ("pre_election_fjc_nos441_cases_count", pa.int64()),
+        ("pre_election_scdb_cases_count", pa.int64()),
+        ("pre_election_purcell_cases_count", pa.int64()),
+        ("pre_election_scotus_shadow_orders_count", pa.int64()),
+        ("pre_election_courtlistener_purcell_cites_count", pa.int64()),
+        ("post_election_90d_dd_cases_count", pa.int64()),
+        ("post_election_90d_he2020_cases_count", pa.int64()),
+        ("post_election_90d_fjc_nos441_cases_count", pa.int64()),
+        ("post_election_90d_scotus_shadow_orders_count", pa.int64()),
     )
     return apply_arrow_schema(pd.DataFrame(rows), schema)
 

@@ -225,6 +225,94 @@ def _make_sample_events_df() -> pd.DataFrame:
             "source_name": "TPM",
             "data_license": "CC-BY-4.0",
         },
+        # Multi-ID semicolon supersession (mirrors KS Fish v. Kobach chain)
+        {
+            "event_id": "ks-dpoc-a",
+            "State_Abbr": "KS",
+            "policy": "no_dpoc",
+            "value": "dpoc_required",
+            "days": None,
+            "effective_date": "2016-01-01",
+            "effective_precision": "exact",
+            "end_date": None,
+            "ends_kind": None,
+            "is_temporary": False,
+            "is_judicial_override": False,
+            "source_type": "statute",
+            "citation_raw": "Kan. Stat. Ann. § 25-2309",
+            "citation_normalized": "Kan. Stat. Ann. § 25-2309",
+            "citation_all_parsed": "Kan. Stat. Ann. § 25-2309",
+            "citation_parser": "eyecite",
+            "citation_parsed_flag": True,
+            "citation_url": None,
+            "source_url": None,
+            "enacted_date": None,
+            "first_election": "2016-general",
+            "supersedes_event_id": None,
+            "direction": None,
+            "locations": None,
+            "notes": None,
+            "source_name": "TPM",
+            "data_license": "CC-BY-4.0",
+        },
+        {
+            "event_id": "ks-dpoc-b",
+            "State_Abbr": "KS",
+            "policy": "no_dpoc",
+            "value": "enjoined_temp",
+            "days": None,
+            "effective_date": "2020-04-29",
+            "effective_precision": "exact",
+            "end_date": None,
+            "ends_kind": None,
+            "is_temporary": True,
+            "is_judicial_override": True,
+            "source_type": "court_order",
+            "citation_raw": "Fish v. Kobach",
+            "citation_normalized": "Fish v. Kobach",
+            "citation_all_parsed": "Fish v. Kobach",
+            "citation_parser": "structured_statute_regex",
+            "citation_parsed_flag": True,
+            "citation_url": None,
+            "source_url": None,
+            "enacted_date": None,
+            "first_election": None,
+            "supersedes_event_id": None,
+            "direction": None,
+            "locations": None,
+            "notes": None,
+            "source_name": "TPM",
+            "data_license": "CC-BY-4.0",
+        },
+        {
+            "event_id": "ks-dpoc-affirmed",
+            "State_Abbr": "KS",
+            "policy": "no_dpoc",
+            "value": "no_dpoc_required",
+            "days": None,
+            "effective_date": "2020-04-29",
+            "effective_precision": "exact",
+            "end_date": None,
+            "ends_kind": None,
+            "is_temporary": False,
+            "is_judicial_override": True,
+            "source_type": "court_order",
+            "citation_raw": "Fish v. Schwab, 957 F.3d 1105 (10th Cir. 2020)",
+            "citation_normalized": "957 F.3d 1105",
+            "citation_all_parsed": "957 F.3d 1105",
+            "citation_parser": "eyecite+citeurl",
+            "citation_parsed_flag": True,
+            "citation_url": None,
+            "source_url": None,
+            "enacted_date": "2020-04-29",
+            "first_election": "2020-general",
+            "supersedes_event_id": "ks-dpoc-a;ks-dpoc-b",
+            "direction": "expand",
+            "locations": None,
+            "notes": None,
+            "source_name": "TPM",
+            "data_license": "CC-BY-4.0",
+        },
     ]
     return apply_arrow_schema(pd.DataFrame(rows), EVENTS_SCHEMA)
 
@@ -329,6 +417,15 @@ def test_query_law_in_force_temporal_intervals_and_judicial_stay() -> None:
     assert len(q_sup) == 1
     assert q_sup.iloc[0]["event_id"] == "nc-mail-2023"
     assert q_sup.iloc[0]["value"] == "no_excuse_witness"
+
+    # Semicolon-delimited multi-ID supersession (MINOR-1): permanent ruling supersedes
+    # same-day temporary event listed after ';' in supersedes_event_id
+    q_multi = query_law_in_force(
+        "KS", "2020-11-03", "no_dpoc", events_df=events_df, include_context=False
+    )
+    assert len(q_multi) == 1
+    assert q_multi.iloc[0]["event_id"] == "ks-dpoc-affirmed"
+    assert q_multi.iloc[0]["value"] == "no_dpoc_required"
 
     # Context layer resolution
     q_ctx = query_law_in_force(
@@ -486,6 +583,9 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
                 "source_feed": "democracy_docket",
                 "State_Abbr": "NC",
                 "Year": 2024,
+                "date_filed": "2024-10-15",
+                "effective_date": "2024-10-15",
+                "case_name": "NC Mail Ballot Challenge",
                 "purcell_mentioned_flag": True,
                 "emergency_relief_flag": True,
                 "is_voting_rights_case": True,
@@ -497,6 +597,8 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
                 "shadow_record_uid": "sd:1",
                 "docket_number": "24A164",
                 "term": 2023,
+                "date": "2024-08-22",
+                "effective_date": "2024-08-22",
                 "Year": 2024,
                 "State_Abbr": "AZ",
                 "emergency_application": True,
@@ -522,6 +624,8 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
                 "cited_landmark_citation": "549 U.S. 1",
                 "is_purcell_citation": True,
                 "State_Abbr": "NC",
+                "date_filed": "2024-09-01",
+                "effective_date": "2024-09-01",
                 "Year": 2024,
             },
         ),
@@ -546,7 +650,7 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
     assert len(load_all_law_in_force_tables(data_dir=data_dir)) == 6
     assert len(load_all_purcell_litigation_tables(data_dir=data_dir)) == 4
 
-    # Cycle summary helper
+    # Cycle summary helper (pre-election window (2022-11-08, 2024-11-05])
     cyc = summarize_litigation_by_state_cycle(
         loaded_lit["purcell_litigation_cases"],
         shadow_df=loaded_lit["scotus_shadow_docket_elections"],
@@ -554,8 +658,10 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
         cycle_years=(2024,),
     )
     nc_row = cyc.loc[cyc["State_Abbr"] == "NC"].iloc[0]
-    assert int(nc_row["cycle_purcell_cases_count"]) == 1
-    assert int(nc_row["cycle_courtlistener_purcell_cites_count"]) == 1
+    assert int(nc_row["pre_election_dd_cases_count"]) == 1
+    assert int(nc_row["pre_election_purcell_cases_count"]) == 1
+    assert int(nc_row["pre_election_courtlistener_purcell_cites_count"]) == 1
+    assert int(nc_row["post_election_90d_dd_cases_count"]) == 0
 
     # Fail closed on SHA-256 tamper
     target_pq = src_dir / "law_in_force_events.parquet"
@@ -568,6 +674,62 @@ def test_policy_and_litigation_receipt_roundtrip_and_fail_closed(tmp_path: Path)
     receipt_path_for(lit_pq).unlink()
     with pytest.raises(FileNotFoundError, match="Missing sibling provenance receipt"):
         verify_purcell_litigation_bundle(src_dir, tables=("purcell_litigation_cases",))
+
+
+def test_summarize_litigation_look_ahead_free_and_per_feed() -> None:
+    """Pre-election counts exclude post-Election-Day filings and separate feeds (BLOCKER-3)."""
+    cases_df = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                # Pre-election GA case in BOTH Democracy Docket and Healthy Elections 2020
+                {
+                    "case_uid": "dd:ga1",
+                    "source_feed": "democracy_docket",
+                    "State_Abbr": "GA",
+                    "Year": 2020,
+                    "date_filed": "2020-09-15",
+                    "effective_date": "2020-09-15",
+                    "case_name": "Fair Fight v. Raffensperger",
+                    "purcell_mentioned_flag": True,
+                    "emergency_relief_flag": True,
+                },
+                {
+                    "case_uid": "he:ga1",
+                    "source_feed": "healthy_elections_2020",
+                    "State_Abbr": "GA",
+                    "Year": 2020,
+                    "date_filed": "2020-09-15",
+                    "effective_date": "2020-09-15",
+                    "case_name": "Fair Fight v. Raffensperger",
+                    "purcell_mentioned_flag": True,
+                    "emergency_relief_flag": True,
+                },
+                # Post-election GA contest filed 2020-11-12 (after Election Day 2020-11-03)
+                {
+                    "case_uid": "he:ga_post",
+                    "source_feed": "healthy_elections_2020",
+                    "State_Abbr": "GA",
+                    "Year": 2020,
+                    "date_filed": "2020-11-12",
+                    "effective_date": "2020-11-12",
+                    "case_name": "Wood v. Raffensperger",
+                    "purcell_mentioned_flag": False,
+                    "emergency_relief_flag": True,
+                },
+            ]
+        ),
+        LIT_SCHEMAS["purcell_litigation_cases"],
+    )
+    res = summarize_litigation_by_state_cycle(cases_df, cycle_years=(2020,))
+    assert len(res) == 1
+    row = res.iloc[0]
+    assert int(row["pre_election_dd_cases_count"]) == 1
+    assert int(row["pre_election_he2020_cases_count"]) == 1
+    # Cross-feed duplicate Purcell case is deduplicated to 1, NOT summed to 2
+    assert int(row["pre_election_purcell_cases_count"]) == 1
+    # Post-election 2020-11-12 filing lands strictly in post_election_90d, NOT pre_election
+    assert int(row["post_election_90d_he2020_cases_count"]) == 1
+    assert int(row["post_election_90d_dd_cases_count"]) == 0
 
 
 def test_w7a_owned_files_hygiene() -> None:
@@ -620,6 +782,48 @@ def test_live_w7a_harvest_invariants() -> None:
     for txt in vv["audit_summary_text"].dropna().tolist():
         assert "[vc_" not in str(txt).lower()
 
+    # BLOCKER-1 spot checks on Verified Voting audit/recount flags
+    # Note: Verified Voting explicitly states GA audit statute does not specify binding status.
+    vv_by_st = vv.set_index("State_Abbr")
+    for st in ("MS", "FL", "WI", "IA", "UT", "VT", "GA"):
+        assert bool(vv_by_st.loc[st, "audit_binding_flag"]) is False, f"{st} should not be binding"
+    for st in ("CA", "CO", "MA", "NH", "RI", "VA"):
+        assert bool(vv_by_st.loc[st, "audit_binding_flag"]) is True, f"{st} should be binding"
+    for st in ("DE", "MA", "MN", "SC", "TN"):
+        assert bool(vv_by_st.loc[st, "audit_statute_required_flag"]) is True, f"{st} requires audit"
+    for st in ("NE", "MS"):
+        assert bool(vv_by_st.loc[st, "audit_statute_required_flag"]) is False, f"{st} optional"
+    assert bool(vv_by_st.loc["AZ", "recount_candidate_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["AZ", "recount_voter_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["HI", "recount_automatic_close_margin_flag"]) is True
+    assert bool(vv_by_st.loc["HI", "recount_candidate_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["HI", "recount_voter_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["MS", "recount_automatic_close_margin_flag"]) is False
+    assert bool(vv_by_st.loc["MS", "recount_candidate_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["MS", "recount_voter_initiated_flag"]) is False
+    assert bool(vv_by_st.loc["LA", "recount_automatic_close_margin_flag"]) is False
+
+    # BLOCKER-2 checks on SCOTUS Shadow Docket precision & deduplication
+    shadow = lit["scotus_shadow_docket_elections"]
+    assert not shadow.duplicated(
+        subset=["docket_number", "date", "action_class", "petitioner", "respondent"]
+    ).any()
+    parties_blob = (
+        shadow["petitioner"].fillna("") + " " + shadow["respondent"].fillna("")
+    ).str.lower()
+    for bad_tok in (
+        "warren christopher",
+        "albright",
+        "zivotofsky",
+        "muthana",
+        "blinken",
+        "osha",
+        "coventry health care",
+        "carman deck",
+        "center for auto safety",
+    ):
+        assert not parties_blob.str.contains(bad_tok, regex=False).any(), f"Leaked {bad_tok}"
+
     cases = lit["purcell_litigation_cases"]
     feeds = set(cases["source_feed"].dropna().unique().tolist())
     assert feeds == {
@@ -628,6 +832,35 @@ def test_live_w7a_harvest_invariants() -> None:
         "scdb_2026_01",
         "fjc_idb_nos_441",
     }
+    # MAJOR-1: zero FJC 1900-01-01 sentinels or end_date < effective_date
+    dated = cases.loc[cases["end_date"].notna() & cases["effective_date"].notna()]
+    assert not (dated["end_date"] < dated["effective_date"]).any()
+    assert not (cases["date_decided"].fillna("") == "1900-01-01").any()
+
+    # MAJOR-2: Healthy Elections HTML stripped, no 's.' dockets, clean SCOTUS classification
+    he = cases.loc[cases["source_feed"] == "healthy_elections_2020"]
+    assert not he["topics"].fillna("").str.contains("<", regex=False).any()
+    assert not (he["docket_number"].fillna("") == "s.").any()
+    he_scotus = he.loc[he["court_level"] == "scotus", "court_name"].dropna().tolist()
+    for cname in he_scotus:
+        assert not any(
+            st_tok in cname.lower()
+            for st_tok in ("tex.", "penn.", "iowa", "mass.", "n.y.", "n.j.", "ariz.", "nev.")
+        ), f"State court misclassified as scotus: {cname}"
+
+    # MINOR-3: zero § ch/art/tit corruptions and zero REED v. PURCELL false positives
+    for tbl_name in ("law_in_force_events", "law_in_force_context"):
+        c_norm = pol[tbl_name]["citation_normalized"].fillna("")
+        assert not c_norm.str.contains(r"§\s*(?:ch|art|tit)\b", case=False, regex=True).any()
+    reed_rows = cases.loc[cases["case_name"].fillna("").str.contains("REED v. PURCELL", case=False)]
+    assert not reed_rows["purcell_mentioned_flag"].fillna(False).any()
+
+    # MINOR-1: semicolon supersession on KS Fish v. Schwab chain
+    ks_dpoc = query_law_in_force(
+        "KS", "2020-11-03", "no_dpoc", events_df=pol["law_in_force_events"], include_context=False
+    )
+    assert len(ks_dpoc) == 1
+    assert ks_dpoc.iloc[0]["event_id"] == "ks-dpoc-2020-fish-affirmed"
 
     cl = lit["courtlistener_purcell_citations"]
     assert int(cl["is_purcell_citation"].astype(bool).sum()) >= 500
@@ -635,6 +868,17 @@ def test_live_w7a_harvest_invariants() -> None:
     master = pol["law_in_force_master_panel"]
     assert len(master) >= 500
     assert not master.duplicated(subset=["State_Abbr", "election_date"]).any()
+    # BLOCKER-1: zero pre-2024 Verified Voting time-travel
+    pre_2024 = master.loc[master["Year"] < 2024]
+    assert pre_2024["vv_audit_statute_required_flag"].isna().all()
+    assert pre_2024["vv_rla_authorized_or_required_flag"].isna().all()
+    assert not pre_2024["has_verified_voting_row"].astype(bool).any()
+    # BLOCKER-3: post-election 2020 filings cleanly separated from pre-election counts
+    m2020 = master.loc[master["Year"] == 2020]
+    assert int(m2020["post_election_90d_he2020_cases_count"].sum()) > 0
+    # MINOR-2: COVI 2000-2008 all-mail indicator populated via cross-year coalescing
+    m00_08 = master.loc[master["Year"].isin([2000, 2004, 2008])]
+    assert m00_08["covi_no_all_mail_voting"].notna().all()
 
     receipt_path = live_dir / "w7a_law_in_force_receipt.json"
     receipt_text = receipt_path.read_text(encoding="utf-8")

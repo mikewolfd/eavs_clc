@@ -129,7 +129,14 @@ STATE_NAME_TO_ABBR: dict[str, str] = {
 _COVI_HEADER_TYPO_ALIASES: dict[str, str] = {
     "rerqtrain": "reqtrain",
     "addreguirements4mailballotreturn": "addrequirements4mailballotreturn",
-    "noallmailornopolllocations": "noallmailornopolllocations",
+    "noallmailvote": "noallmailvoting",
+    "nofelonreg": "nofelonsreg",
+    "avgpollhours": "pollhrsavg",
+    "maxpollhours": "pollhoursmax",
+    "minpollhours": "pollhoursmin",
+    "allmailnopolllocations": "noallmailornopolllocations",
+    "noautomaticregdmv": "noautomaticreg",
+    "sec5reducepollingloc_gt_50_someareas": "reducepollingloc_gt_50_someareas",
 }
 
 
@@ -625,34 +632,121 @@ def _extract_recount_main_text(page_html: str) -> tuple[str, dict[str, str]]:
     return full_text, sections
 
 
+def _extract_audit_sections(clean_text: str) -> dict[str, str]:
+    """Split Verified Voting auditlaw cleaned prose into canonical labeled sections."""
+    sections: dict[str, str] = {}
+    m_sum = re.search(
+        r"State Summary\s+(.*?)(?:Unless otherwise specified|Voting Systems Used|"
+        r"Audit Comprehensiveness|Transparency|$)",
+        clean_text,
+        re.IGNORECASE,
+    )
+    if m_sum:
+        sections["summary"] = m_sum.group(1).strip()
+    m_bind = re.search(
+        r"Binding On Official (?:Outcomes|Results)\s+(.*?)(?:Oversight\s*&\s*Conduct|"
+        r"Ballot Protection|Additional Targeted|Resources|Secure Elections|$)",
+        clean_text,
+        re.IGNORECASE,
+    )
+    if m_bind:
+        sections["binding"] = m_bind.group(1).strip()
+    return sections
+
+
 def _infer_audit_flags(text: str) -> dict[str, bool]:
-    low = text.lower()
-    no_req = bool(
+    """Negation-safe, section-aware inference of Verified Voting post-election audit flags."""
+    sections = _extract_audit_sections(text)
+    summary_text = sections.get("summary") or text[:1000]
+    binding_text = sections.get("binding") or ""
+    low_full = text.lower()
+    low_sum = summary_text.lower()
+
+    # 1. audit_statute_required_flag: evaluate strictly on present-tense sentences in State Summary
+    # (ignoring historical "Prior to YYYY..." / "Previously..." sentences and narrow recount caveats).
+    no_req = False
+    for sent in re.split(r"(?<=[.!?])\s+", low_sum):
+        if re.search(
+            r"\b(?:prior to \d{4}|previously|before \d{4}|formerly|originally|in 2012)\b", sent
+        ):
+            continue
+        if re.search(
+            r"\b(?:does not require post-election audits|"
+            r"is not required by (?:a )?statute|"
+            r"authorizes,\s*though does not require|"
+            r"are not mandatory|"
+            r"no statutory post-election audit requirement|"
+            r"not require(?:d)? by law)\b",
+            sent,
+        ):
+            no_req = True
+            break
+
+    # 2. rla_authorized_or_required_flag: exclude expired-only pilots or explicit non-authorization
+    rla_positive = bool(re.search(r"\brisk-limiting audit|\brla\b", low_full))
+    rla_negated_only = bool(
         re.search(
-            r"\b(?:does not require|no (?:statutory )?(?:post-election )?audit(?:s)? (?:is|are) required|"
-            r"no mandatory post-election audit|not require post-election audits)\b",
-            low,
+            r"does not (?:require|authorize) (?:a )?risk-limiting|"
+            r"study post-election audit methods,\s*including evaluating risk-limiting",
+            low_sum,
+        )
+    ) and not bool(
+        re.search(
+            r"(?:requires?|authorizes?|conducts?|may choose to conduct)\s+(?:a\s+|an\s+)?"
+            r"(?:traditional[^.]*or\s+a\s+)?risk-limiting audit",
+            low_sum,
         )
     )
-    rla = bool(re.search(r"\brisk-limiting audit|\brla\b", low)) and not bool(
-        re.search(r"does not (?:require|authorize) (?:a )?risk-limiting", low)
-    )
+    rla = rla_positive and not rla_negated_only
+
+    # 3. traditional_audit_flag
     trad = bool(
         re.search(
             r"\b(?:traditional (?:post-election )?(?:tabulation )?audit|fixed percentage|"
-            r"hand[- ]to[- ]eye|manual (?:tally|audit|recount)|statistically random)\b",
-            low,
+            r"hand[- ]to[- ]eye|manual (?:tally|audit|count)|statistically random)\b",
+            low_full,
         )
     )
-    binding = bool(
+
+    # 4. audit_binding_flag: evaluate strictly on Binding section (fallback to State Summary)
+    # with explicit negation-first precedence so "not binding" / "no guidance" NEVER flips True.
+    bind_scope = (binding_text or summary_text).lower()
+    bind_negated = bool(
         re.search(
-            r"\b(?:binding|can (?:lead to|trigger|escalate to) a full (?:hand )?recount|"
-            r"before certification|prior to certification|final official results)\b",
-            low,
+            r"\b(?:not binding|non[- ]?binding|no legal effect|no bearing on certified|"
+            r"shall not change the results|cannot (?:change|alter|affect)|"
+            r"do not (?:automatically )?change|does not (?:provide|specify|stipulate|state|address)|"
+            r"do not address whether|no (?:statutory )?guidance|"
+            r"no mechanism for the audit to affect|neither[^.]{0,80}binding|"
+            r"does not require post-election audits|not required by statute)\b",
+            bind_scope,
         )
     )
+    bind_positive = bool(
+        re.search(
+            r"\b(?:(?:is|are|considered|deemed|consider\s+it)\s+(?:to\s+be\s+)?binding\b|"
+            r"binding\s+(?:on|upon)\s+(?:the\s+)?(?:official|these|target|election|outcome)|"
+            r"paper record will govern|"
+            r"vote counts according to that manual tally replace|"
+            r"(?:manual|hand) count of the (?:voter-verified )?paper ballots[^.]{0,60}"
+            r"(?:is the|shall be the official) vote of record|"
+            r"results of the hand count are to be used to certify|"
+            r"audit counts replace the machine counts|"
+            r"results of the audit are the official results|"
+            r"must be used by the (?:county )?board of canvassers|"
+            r"shall be used by the canvassing board|"
+            r"shall be deemed the true and correct results|"
+            r"must correct the election result|"
+            r"official certified results are to be (?:amended|changed|corrected)|"
+            r"become part of the certified returns|"
+            r"alter official totals)\b",
+            bind_scope,
+        )
+    )
+    binding = (not no_req) and (not bind_negated) and bind_positive
+
     return {
-        "audit_statute_required_flag": not no_req and bool(text.strip()),
+        "audit_statute_required_flag": (not no_req) and bool(text.strip()),
         "rla_authorized_or_required_flag": rla,
         "traditional_audit_flag": trad,
         "audit_binding_flag": binding,
@@ -660,48 +754,122 @@ def _infer_audit_flags(text: str) -> dict[str, bool]:
 
 
 def _infer_recount_flags(text: str, sections: dict[str, str]) -> dict[str, bool]:
+    """Negation-safe, section-aware inference of Verified Voting recount law flags."""
     low = text.lower()
-    close_sec = sections.get("close vote margin options", "")
-    cand_sec = sections.get("candidate-initiated options", "")
-    voter_sec = sections.get("voter-initiated options", "")
+    summary_sec = (sections.get("state summary") or text[:900]).lower()
+    close_sec = (sections.get("close vote margin options") or "").lower()
+    cand_sec = (sections.get("candidate-initiated options") or "").lower()
+    voter_sec = (sections.get("voter-initiated options") or "").lower()
 
-    auto_close = False
-    if close_sec:
-        auto_close = not bool(
+    global_no_recount = bool(
+        re.search(
+            r"does not provide for candidate-initiated,\s*voter-initiated,\s*or close-vote margin recounts",
+            summary_sec,
+        )
+    )
+    neither_cand_nor_voter = bool(re.search(r"\bneither candidates nor voters\b", summary_sec))
+
+    # 1. Automatic / close-vote-margin recount
+    summary_no_auto = bool(
+        re.search(
+            r"\b(?:has no automatic recount|no automatic recount|does not provide (?:for )?"
+            r"(?:an )?automatic recount|only if[^.]{0,60}tie|only in the (?:event|case) of a tie)\b",
+            summary_sec,
+        )
+    )
+    if global_no_recount or summary_no_auto:
+        auto_close = False
+    elif close_sec:
+        close_neg = bool(
             re.search(
-                r"\b(?:does not provide|no automatic|does not have|not require)\b",
-                close_sec.lower(),
+                r"\b(?:does not provide|no automatic|has no automatic|does not have|"
+                r"not require|tie vote only|only if[^.]{0,60}tie|"
+                r"only in the (?:event|case) of a tie|"
+                r"required for candidate and voter-initiated recounts)\b",
+                close_sec,
             )
         )
+        close_pos = bool(
+            re.search(
+                r"\b(?:initiated automatically|automatic(?:ally)?(?:\s+hand)?\s+recount|"
+                r"recount of the vote is required|mandatory recount|must conduct a recount)\b",
+                close_sec,
+            )
+        )
+        auto_close = (not close_neg) and close_pos
     else:
         auto_close = bool(
-            re.search(r"\bautomatic recount\b|\bclose vote margin\b", low)
-        ) and not bool(re.search(r"does not provide (?:for )?(?:an )?automatic recount", low))
+            re.search(
+                r"\bautomatic(?:ally)?(?:\s+hand)?\s+recount|\bclose[- ]vote margin recount",
+                summary_sec,
+            )
+        )
 
-    cand_flag = False
-    if cand_sec:
+    # 2. Candidate-initiated recount
+    if global_no_recount or neither_cand_nor_voter:
+        cand_flag = False
+    elif cand_sec:
         cand_flag = not bool(
             re.search(
-                r"\b(?:does not allow|not permitted|no candidate-initiated)\b", cand_sec.lower()
+                r"\b(?:does not allow|does not provide|not permitted|no candidate-initiated|"
+                r"no provisions for candidate-initiated|candidates (?:may|can) not|"
+                r"neither candidates nor voters|"
+                r"only allows for recounts (?:initiated )?(?:due to|in the case of) "
+                r"a close[- ]vote margin)\b",
+                cand_sec,
             )
         )
     else:
-        cand_flag = bool(re.search(r"\bcandidate(?:s)? may (?:request|petition|apply)\b", low))
+        cand_neg = bool(
+            re.search(
+                r"\b(?:does not provide for candidate-initiated|no candidate-initiated|"
+                r"only allows for recounts (?:initiated )?(?:due to|in the case of) "
+                r"a close[- ]vote margin)\b",
+                summary_sec,
+            )
+        )
+        cand_flag = (not cand_neg) and bool(
+            re.search(
+                r"\bcandidate(?:s)?(?:\s+and\s+voters)?\s+(?:may|can)\s+(?:request|petition|apply)|"
+                r"candidate-initiated\s+recount|available to all candidates",
+                summary_sec,
+            )
+        )
 
-    voter_flag = False
-    if voter_sec:
+    # 3. Voter-initiated recount
+    if global_no_recount or neither_cand_nor_voter:
+        voter_flag = False
+    elif voter_sec:
         voter_flag = not bool(
             re.search(
-                r"\b(?:does not allow|no voter-initiated|not permitted|voters (?:may|can) not)\b",
-                voter_sec.lower(),
+                r"\b(?:does not allow|does not provide|no voter-initiated|"
+                r"no provisions for voter-initiated|not permitted|"
+                r"voters (?:may|can) not|neither candidates nor voters|"
+                r"only allows for recounts (?:initiated )?(?:due to|in the case of) "
+                r"a close[- ]vote margin)\b",
+                voter_sec,
             )
         )
     else:
-        voter_flag = bool(
-            re.search(r"\b(?:voters|electors) (?:may|can) (?:request|petition|file)\b", low)
+        voter_neg = bool(
+            re.search(
+                r"\b(?:does not provide for voter-initiated|no voter-initiated|"
+                r"only allows for recounts (?:initiated )?(?:due to|in the case of) "
+                r"a close[- ]vote margin)\b",
+                summary_sec,
+            )
+        )
+        voter_flag = (not voter_neg) and bool(
+            re.search(
+                r"\b(?:voters|electors)[^.]{0,40}(?:may|can)\s+(?:request|petition|file)|"
+                r"voter-initiated\s+recount",
+                summary_sec,
+            )
         )
 
-    hand_opt = bool(re.search(r"\b(?:hand count|manual recount|counted by hand|by hand)\b", low))
+    hand_opt = (not global_no_recount) and bool(
+        re.search(r"\b(?:hand count|manual recount|counted by hand|by hand)\b", low)
+    )
     return {
         "recount_automatic_close_margin_flag": auto_close,
         "recount_candidate_initiated_flag": cand_flag,

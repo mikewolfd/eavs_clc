@@ -201,18 +201,26 @@ def build_master_panel(
         (str(r["State_Abbr"]), int(r["Year"])): r for r in lit_cycle_df.to_dict(orient="records")
     }
 
-    # Pre-index judicial events by (State_Abbr, effective_year) for fast cycle counts
+    # Pre-index judicial events strictly within pre-election windows (prev_el_day, el_day]
     jud_events_by_state_yr: dict[tuple[str, int], int] = {}
+    cycle_windows = [
+        (
+            cy,
+            federal_general_election_day(cy - 2).isoformat(),
+            federal_general_election_day(cy).isoformat(),
+        )
+        for cy in cycle_years
+    ]
     for rec in events_df.to_dict(orient="records"):
         if not bool(rec.get("is_judicial_override") is True):
             continue
         st = clean_opt_str_scalar(rec.get("State_Abbr"))
         eff = clean_opt_str_scalar(rec.get("effective_date"))
-        if st and eff and eff[:4].isdigit():
-            ey = int(eff[:4])
-            # Map odd years into the upcoming even federal cycle (ey + 1), even years to ey
-            cy = ey if ey % 2 == 0 else ey + 1
-            jud_events_by_state_yr[(st, cy)] = jud_events_by_state_yr.get((st, cy), 0) + 1
+        if st and eff:
+            for cy, lo_iso, hi_iso in cycle_windows:
+                if lo_iso < eff <= hi_iso:
+                    jud_events_by_state_yr[(st, cy)] = jud_events_by_state_yr.get((st, cy), 0) + 1
+                    break
 
     panel_rows: list[dict[str, Any]] = []
     for st, yr in sorted(all_keys, key=lambda k: (k[1], k[0])):
@@ -266,6 +274,10 @@ def build_master_panel(
         src_type = (
             "harmonized_tpm_covi_vv_litigation" if trec is not None else "covi_historical_statute"
         )
+        # Verified Voting snapshot reflects 2025-2026 statutory law: restrict strictly to Year >= 2024
+        # so historical 1996-2022 rows never receive anachronistic post-2024 RLA/audit flags.
+        vrec_current = vrec if yr >= 2024 else None
+
         panel_rows.append(
             {
                 "State_Abbr": st,
@@ -279,7 +291,7 @@ def build_master_panel(
                 "has_tpm_election_row": trec is not None,
                 "has_covi_baseline_row": crec is not None,
                 "has_covi_covid_snapshot": ccov is not None,
-                "has_verified_voting_row": vrec is not None,
+                "has_verified_voting_row": vrec_current is not None,
                 "tpm_options_offered": trec.get("options_offered") if trec else None,
                 "tpm_temporary_rules": trec.get("temporary_rules") if trec else None,
                 "tpm_mail_eligibility": trec.get("mail_eligibility") if trec else None,
@@ -315,7 +327,7 @@ def build_master_panel(
                     _covi_opt_bin(crec, "absenteeexcusereq") if crec else None
                 ),
                 "covi_no_all_mail_voting": (
-                    _covi_opt_bin(crec, "noallmailvoting") if crec else None
+                    _covi_opt_bin(crec, "noallmailvoting", "noallmailvote") if crec else None
                 ),
                 "covi_no_same_day_reg": _covi_opt_bin(crec, "nosamedayreg") if crec else None,
                 "covi_no_online_registration": (
@@ -357,55 +369,79 @@ def build_master_panel(
                 "tpm_covi_disagreement_count": int(rrec["disagreement_count"]) if rrec else None,
                 "tpm_covi_disagreement_rules": rrec.get("disagreement_rules") if rrec else None,
                 "vv_audit_statute_required_flag": (
-                    bool(vrec["audit_statute_required_flag"])
-                    if vrec
-                    and vrec.get("audit_statute_required_flag") is not None
-                    and not pd.isna(vrec["audit_statute_required_flag"])
+                    bool(vrec_current["audit_statute_required_flag"])
+                    if vrec_current
+                    and vrec_current.get("audit_statute_required_flag") is not None
+                    and not pd.isna(vrec_current["audit_statute_required_flag"])
                     else None
                 ),
                 "vv_rla_authorized_or_required_flag": (
-                    bool(vrec["rla_authorized_or_required_flag"])
-                    if vrec
-                    and vrec.get("rla_authorized_or_required_flag") is not None
-                    and not pd.isna(vrec["rla_authorized_or_required_flag"])
+                    bool(vrec_current["rla_authorized_or_required_flag"])
+                    if vrec_current
+                    and vrec_current.get("rla_authorized_or_required_flag") is not None
+                    and not pd.isna(vrec_current["rla_authorized_or_required_flag"])
                     else None
                 ),
                 "vv_recount_automatic_close_margin_flag": (
-                    bool(vrec["recount_automatic_close_margin_flag"])
-                    if vrec
-                    and vrec.get("recount_automatic_close_margin_flag") is not None
-                    and not pd.isna(vrec["recount_automatic_close_margin_flag"])
+                    bool(vrec_current["recount_automatic_close_margin_flag"])
+                    if vrec_current
+                    and vrec_current.get("recount_automatic_close_margin_flag") is not None
+                    and not pd.isna(vrec_current["recount_automatic_close_margin_flag"])
                     else None
                 ),
                 "vv_recount_candidate_initiated_flag": (
-                    bool(vrec["recount_candidate_initiated_flag"])
-                    if vrec
-                    and vrec.get("recount_candidate_initiated_flag") is not None
-                    and not pd.isna(vrec["recount_candidate_initiated_flag"])
+                    bool(vrec_current["recount_candidate_initiated_flag"])
+                    if vrec_current
+                    and vrec_current.get("recount_candidate_initiated_flag") is not None
+                    and not pd.isna(vrec_current["recount_candidate_initiated_flag"])
                     else None
                 ),
                 "vv_recount_voter_initiated_flag": (
-                    bool(vrec["recount_voter_initiated_flag"])
-                    if vrec
-                    and vrec.get("recount_voter_initiated_flag") is not None
-                    and not pd.isna(vrec["recount_voter_initiated_flag"])
+                    bool(vrec_current["recount_voter_initiated_flag"])
+                    if vrec_current
+                    and vrec_current.get("recount_voter_initiated_flag") is not None
+                    and not pd.isna(vrec_current["recount_voter_initiated_flag"])
                     else None
                 ),
                 "active_judicial_override_count": active_jud_cnt,
                 "active_court_stay_count": active_stay_cnt,
                 "active_temporary_rule_count": active_temp_cnt,
-                "cycle_judicial_events_count": jud_events_by_state_yr.get((st, yr), 0),
-                "cycle_purcell_cases_count": (
-                    int(lrec["cycle_purcell_cases_count"]) if lrec else 0
+                "pre_election_judicial_events_count": jud_events_by_state_yr.get((st, yr), 0),
+                "pre_election_dd_cases_count": (
+                    int(lrec["pre_election_dd_cases_count"]) if lrec else 0
                 ),
-                "cycle_emergency_litigation_cases_count": (
-                    int(lrec["cycle_emergency_litigation_cases_count"]) if lrec else 0
+                "pre_election_dd_emergency_count": (
+                    int(lrec["pre_election_dd_emergency_count"]) if lrec else 0
                 ),
-                "cycle_scotus_shadow_election_orders_count": (
-                    int(lrec["cycle_scotus_shadow_election_orders_count"]) if lrec else 0
+                "pre_election_he2020_cases_count": (
+                    int(lrec["pre_election_he2020_cases_count"]) if lrec else 0
                 ),
-                "cycle_courtlistener_purcell_cites_count": (
-                    int(lrec["cycle_courtlistener_purcell_cites_count"]) if lrec else 0
+                "pre_election_fjc_nos441_cases_count": (
+                    int(lrec["pre_election_fjc_nos441_cases_count"]) if lrec else 0
+                ),
+                "pre_election_scdb_cases_count": (
+                    int(lrec["pre_election_scdb_cases_count"]) if lrec else 0
+                ),
+                "pre_election_purcell_cases_count": (
+                    int(lrec["pre_election_purcell_cases_count"]) if lrec else 0
+                ),
+                "pre_election_scotus_shadow_orders_count": (
+                    int(lrec["pre_election_scotus_shadow_orders_count"]) if lrec else 0
+                ),
+                "pre_election_courtlistener_purcell_cites_count": (
+                    int(lrec["pre_election_courtlistener_purcell_cites_count"]) if lrec else 0
+                ),
+                "post_election_90d_dd_cases_count": (
+                    int(lrec["post_election_90d_dd_cases_count"]) if lrec else 0
+                ),
+                "post_election_90d_he2020_cases_count": (
+                    int(lrec["post_election_90d_he2020_cases_count"]) if lrec else 0
+                ),
+                "post_election_90d_fjc_nos441_cases_count": (
+                    int(lrec["post_election_90d_fjc_nos441_cases_count"]) if lrec else 0
+                ),
+                "post_election_90d_scotus_shadow_orders_count": (
+                    int(lrec["post_election_90d_scotus_shadow_orders_count"]) if lrec else 0
                 ),
                 "data_license": "CC-BY-4.0 / CC0-1.0 / Public Attribution",
             }

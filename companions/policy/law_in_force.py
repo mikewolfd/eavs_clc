@@ -276,11 +276,19 @@ MASTER_PANEL_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("active_judicial_override_count", pa.int64()),
     ("active_court_stay_count", pa.int64()),
     ("active_temporary_rule_count", pa.int64()),
-    ("cycle_judicial_events_count", pa.int64()),
-    ("cycle_purcell_cases_count", pa.int64()),
-    ("cycle_emergency_litigation_cases_count", pa.int64()),
-    ("cycle_scotus_shadow_election_orders_count", pa.int64()),
-    ("cycle_courtlistener_purcell_cites_count", pa.int64()),
+    ("pre_election_judicial_events_count", pa.int64()),
+    ("pre_election_dd_cases_count", pa.int64()),
+    ("pre_election_dd_emergency_count", pa.int64()),
+    ("pre_election_he2020_cases_count", pa.int64()),
+    ("pre_election_fjc_nos441_cases_count", pa.int64()),
+    ("pre_election_scdb_cases_count", pa.int64()),
+    ("pre_election_purcell_cases_count", pa.int64()),
+    ("pre_election_scotus_shadow_orders_count", pa.int64()),
+    ("pre_election_courtlistener_purcell_cites_count", pa.int64()),
+    ("post_election_90d_dd_cases_count", pa.int64()),
+    ("post_election_90d_he2020_cases_count", pa.int64()),
+    ("post_election_90d_fjc_nos441_cases_count", pa.int64()),
+    ("post_election_90d_scotus_shadow_orders_count", pa.int64()),
     ("data_license", pa.string()),
 )
 
@@ -418,7 +426,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Unified State_Abbr x election_date ground-truth panel joining TPM (2016-2026), COVI "
             "raw statutory indicators (1996-2024 + 2020CCOVI), Verified Voting audit/recount "
-            "flags, and active judicial stay/injunction/Purcell litigation counts.",
+            "flags, and look-ahead-free pre-election litigation counts.",
+            "Verified Voting vv_* flags represent the 2025-2026 statutory snapshot and are "
+            "populated strictly for Year >= 2024 (NULL for Year < 2024 to prevent historical "
+            "time-travel).",
+            "Litigation counts separate pre-election windows (prev_election_date, election_date] "
+            "from post-election 90-day windows (election_date, election_date + 90d] and emit "
+            "per-feed columns (dd, he2020, fjc_nos441, scdb) so cross-feed cases are never "
+            "double-counted.",
             "Explicitly surfaces TPM-vs-COVI statutory disagreements in "
             "tpm_covi_disagreement_count and tpm_covi_disagreement_rules rather than silently "
             "overwriting either source.",
@@ -605,11 +620,14 @@ def _resolve_active_interval_rows(
     resolved: list[dict[str, Any]] = []
     for dom in sorted(grouped):
         cands = grouped[dom]
-        superseded_ids = {
-            clean_opt_str_scalar(c.get("supersedes_event_id"))
-            for c in cands
-            if clean_opt_str_scalar(c.get("supersedes_event_id")) is not None
-        }
+        superseded_ids: set[str] = set()
+        for c in cands:
+            raw_sup = clean_opt_str_scalar(c.get("supersedes_event_id"))
+            if raw_sup is not None:
+                for token in raw_sup.split(";"):
+                    tok = token.strip()
+                    if tok:
+                        superseded_ids.add(tok)
         non_sup = [
             c for c in cands if clean_opt_str_scalar(c.get("event_id")) not in superseded_ids
         ] or cands

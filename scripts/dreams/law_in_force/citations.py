@@ -28,13 +28,13 @@ from eyecite.models import FullCaseCitation, FullLawCitation
 # Every entry maps real state election-code shorthand onto forms recognized by eyecite/citeurl.
 PRACTITIONER_SHORTHAND_ALIASES: tuple[tuple[re.Pattern[str], str], ...] = (
     # Arizona
-    (re.compile(r"\bA\.R\.S\.\s*(?:§§?\s*)?", re.IGNORECASE), "Ariz. Rev. Stat. Ann. § "),
+    (re.compile(r"\bA\.R\.S\.\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "Ariz. Rev. Stat. Ann. § "),
     # Georgia
-    (re.compile(r"\bO\.C\.G\.A\.\s*(?:§§?\s*)?", re.IGNORECASE), "Ga. Code Ann. § "),
+    (re.compile(r"\bO\.C\.G\.A\.\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "Ga. Code Ann. § "),
     # Nevada
     (re.compile(r"\bN\.?R\.?S\.?\s*(?:§§?\s*)?(?=\d)"), "Nev. Rev. Stat. § "),
     # Colorado
-    (re.compile(r"\bC\.R\.S\.\s*(?:§§?\s*)?", re.IGNORECASE), "Colo. Rev. Stat. § "),
+    (re.compile(r"\bC\.R\.S\.\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "Colo. Rev. Stat. § "),
     # Hawaii
     (re.compile(r"\bH\.?R\.?S\.?\s*(?:§§?\s*)?(?=\d)"), "Haw. Rev. Stat. § "),
     (
@@ -46,97 +46,129 @@ PRACTITIONER_SHORTHAND_ALIASES: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bInd\.\s+Code\s+ch\.\s*(\d+-\d+-\d+)", re.IGNORECASE), r"Ind. Code § \1"),
     # Kansas
     (
-        re.compile(r"\bK\.S\.A\.\s*(?:Supp\.\s*\d{4},?\s*)?(?:§§?\s*)?", re.IGNORECASE),
+        re.compile(r"\bK\.S\.A\.\s*(?:Supp\.\s*\d{4},?\s*)?(?:§§?\s*)?(?=\d)", re.IGNORECASE),
         "Kan. Stat. Ann. § ",
     ),
     # Kentucky
-    (re.compile(r"\bKy\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Ky. Rev. Stat. Ann. § "),
+    (
+        re.compile(r"\bKy\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "Ky. Rev. Stat. Ann. § ",
+    ),
     (re.compile(r"\bK\.?R\.?S\.?\s*(?:§§?\s*)?(?=\d)"), "Ky. Rev. Stat. Ann. § "),
     # Louisiana
-    (re.compile(r"\bLa\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "La. Stat. Ann. § "),
-    (re.compile(r"\bLa\.\s+R\.S\.\s*(?:§§?\s*)?"), "La. Stat. Ann. § "),
+    (
+        re.compile(r"\bLa\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "La. Stat. Ann. § ",
+    ),
+    (re.compile(r"\bLa\.\s+R\.S\.\s*(?:§§?\s*)?(?=\d)"), "La. Stat. Ann. § "),
     # Michigan
     (re.compile(r"\bM\.?C\.?L\.?A?\.?\s*(?:§§?\s*)?(?=\d)"), "Mich. Comp. Laws § "),
     # Minnesota
-    (re.compile(r"\bMinn\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Minn. Stat. Ann. § "),
+    (re.compile(r"\bMinn\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"), "Minn. Stat. Ann. § "),
     # Missouri
-    (re.compile(r"\bRSMo\s*(?:§§?\s*)?", re.IGNORECASE), "Mo. Rev. Stat. § "),
+    (re.compile(r"\bRSMo\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "Mo. Rev. Stat. § "),
     # Montana
     (re.compile(r"\bM\.?C\.?A\.?\s*(?:§§?\s*)?(?=\d+-\d+)"), "Mont. Code Ann. § "),
     # North Carolina
     (re.compile(r"\b(?:N\.C\.\s*)?G\.S\.\s*(?:§§?\s*)?(?=\d)"), "N.C. Gen. Stat. § "),
     # New Hampshire
     (re.compile(r"\b(?:N\.H\.\s*)?RSA\s*(?:§§?\s*)?(?=\d)"), "N.H. Rev. Stat. Ann. § "),
-    (re.compile(r"\bN\.H\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "N.H. Rev. Stat. Ann. § "),
+    (
+        re.compile(r"\bN\.H\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "N.H. Rev. Stat. Ann. § ",
+    ),
     # New Jersey
-    (re.compile(r"\bN\.J\.S\.A\.\s*(?:§§?\s*)?", re.IGNORECASE), "N.J. Stat. Ann. § "),
+    (re.compile(r"\bN\.J\.S\.A\.\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "N.J. Stat. Ann. § "),
     # New Mexico
-    (re.compile(r"\bNMSA\s+1978,?\s*(?:§§?\s*)?", re.IGNORECASE), "N.M. Stat. Ann. § "),
-    (re.compile(r"\bN\.M\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "N.M. Stat. Ann. § "),
+    (re.compile(r"\bNMSA\s+1978,?\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "N.M. Stat. Ann. § "),
+    (re.compile(r"\bN\.M\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"), "N.M. Stat. Ann. § "),
     # Ohio
-    (re.compile(r"\bOhio\s+Rev\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Ohio Rev. Code Ann. § "),
-    (re.compile(r"\bO\.R\.C\.\s*(?:§§?\s*)?"), "Ohio Rev. Code Ann. § "),
+    (
+        re.compile(r"\bOhio\s+Rev\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "Ohio Rev. Code Ann. § ",
+    ),
+    (re.compile(r"\bO\.R\.C\.\s*(?:§§?\s*)?(?=\d)"), "Ohio Rev. Code Ann. § "),
     # Oklahoma
     (
-        re.compile(r"\b(\d+)\s+O\.S\.(?:\s+Supp\.\s*\d{4})?,?\s*(?:§§?\s*)?"),
+        re.compile(r"\b(\d+)\s+O\.S\.(?:\s+Supp\.\s*\d{4})?,?\s*(?:§§?\s*)?(?=\d)"),
         r"Okla. Stat. tit. \1, § ",
     ),
     # Oregon
     (re.compile(r"\bO\.?R\.?S\.?\s*(?:§§?\s*)?(?=\d)"), "Or. Rev. Stat. § "),
     # Pennsylvania
-    (re.compile(r"\b(\d+)\s+P\.S\.\s*(?:§§?\s*)?"), r"Pa. Stat. and Cons. Stat. Ann. tit. \1, § "),
-    (re.compile(r"\b(\d+)\s+Pa\.\s*C\.S\.A?\.?\s*(?:§§?\s*)?"), r"Pa. Cons. Stat. tit. \1, § "),
+    (
+        re.compile(r"\b(\d+)\s+P\.S\.\s*(?:§§?\s*)?(?=\d)"),
+        r"Pa. Stat. and Cons. Stat. Ann. tit. \1, § ",
+    ),
+    (
+        re.compile(r"\b(\d+)\s+Pa\.\s*C\.S\.A?\.?\s*(?:§§?\s*)?(?=\d)"),
+        r"Pa. Cons. Stat. tit. \1, § ",
+    ),
     # Rhode Island
-    (re.compile(r"\bR\.I\.\s+Gen\.\s+Laws(?!\s+Ann\.)\s*(?:§§?\s*)?"), "R.I. Gen. Laws Ann. § "),
+    (
+        re.compile(r"\bR\.I\.\s+Gen\.\s+Laws(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "R.I. Gen. Laws Ann. § ",
+    ),
+    (
+        re.compile(r"\bR\.I\.\s+Gen\.\s+Laws(?!\s+Ann\.)\s+ch\.\s*"),
+        "R.I. Gen. Laws Ann. ch. ",
+    ),
     # South Carolina
-    (re.compile(r"\bS\.C\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?"), "S.C. Code Ann. § "),
+    (re.compile(r"\bS\.C\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"), "S.C. Code Ann. § "),
     # South Dakota
-    (re.compile(r"\bSDCL\s*(?:§§?\s*)?", re.IGNORECASE), "S.D. Codified Laws § "),
+    (re.compile(r"\bSDCL\s*(?:§§?\s*)?(?=\d)", re.IGNORECASE), "S.D. Codified Laws § "),
     # Texas
-    (re.compile(r"\bTex\.\s+Elec\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Tex. Elec. Code Ann. § "),
+    (
+        re.compile(r"\bTex\.\s+Elec\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"),
+        "Tex. Elec. Code Ann. § ",
+    ),
     # Virginia
-    (re.compile(r"\bVa\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Va. Code Ann. § "),
+    (re.compile(r"\bVa\.\s+Code(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"), "Va. Code Ann. § "),
     # Vermont
-    (re.compile(r"\b(\d+)\s+V\.S\.A\.\s*(?:§§?\s*)?"), r"Vt. Stat. Ann. tit. \1, § "),
+    (re.compile(r"\b(\d+)\s+V\.S\.A\.\s*(?:§§?\s*)?(?=\d)"), r"Vt. Stat. Ann. tit. \1, § "),
     # Maine
     (
-        re.compile(r"\b([0-9A-Za-z-]+)\s+M\.R\.S\.A?\.?\s*(?:§§?\s*)?"),
+        re.compile(r"\b([0-9A-Za-z-]+)\s+M\.R\.S\.A?\.?\s*(?:§§?\s*)?(?=\d)"),
         r"Me. Rev. Stat. Ann. tit. \1, § ",
     ),
     (
         re.compile(
-            r"\bMe\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s+tit\.\s*([0-9A-Za-z-]+),?\s*(?:§§?\s*)?"
+            r"\bMe\.\s+Rev\.\s+Stat\.(?!\s+Ann\.)\s+tit\.\s*([0-9A-Za-z-]+),?\s*(?:§§?\s*)?(?=\d)"
         ),
         r"Me. Rev. Stat. Ann. tit. \1, § ",
     ),
     # Delaware
     (
-        re.compile(r"\b(\d+)\s+Del\.\s*C\.\s*(?:§§?\s*)?"),
+        re.compile(r"\b(\d+)\s+Del\.\s*C\.\s*(?:§§?\s*)?(?=\d)"),
         r"Del. Code Ann. tit. \1, § ",
     ),
     (
-        re.compile(r"\bDel\.\s+Code(?!\s+Ann\.)\s+tit\.\s*(\d+),?\s*(?:§§?\s*)?"),
+        re.compile(r"\b(\d+)\s+Del\.\s*C\.\s+ch\.\s*"),
+        r"Del. Code Ann. tit. \1, ch. ",
+    ),
+    (
+        re.compile(r"\bDel\.\s+Code(?!\s+Ann\.)\s+tit\.\s*(\d+),?\s*(?:§§?\s*)?(?=\d)"),
         r"Del. Code Ann. tit. \1, § ",
     ),
     # Maryland
     (
-        re.compile(r"\bMd\.\s+Code(?!\s+Ann\.),\s*Elec\.\s+Law\s*(?:§§?\s*)?"),
+        re.compile(r"\bMd\.\s+Code(?!\s+Ann\.),\s*Elec\.\s+Law\s*(?:§§?\s*)?(?=\d)"),
         "Md. Code Ann., Elec. Law § ",
     ),
     # Massachusetts
     (
-        re.compile(r"\bG\.L\.\s+c\.\s*(\d+),?\s*(?:§§?\s*)?"),
+        re.compile(r"\bG\.L\.\s+c\.\s*(\d+),?\s*(?:§§?\s*)?(?=\d)"),
         r"Mass. Gen. Laws ch. \1, § ",
     ),
     (
-        re.compile(r"\bMass\.\s+Gen\.\s+Laws(?!\s+Ann\.)\s+ch\.\s*(\d+),?\s*(?:§§?\s*)?"),
+        re.compile(r"\bMass\.\s+Gen\.\s+Laws(?!\s+Ann\.)\s+ch\.\s*(\d+),?\s*(?:§§?\s*)?(?=\d)"),
         r"Mass. Gen. Laws Ann. ch. \1, § ",
     ),
     # Washington
-    (re.compile(r"\bRev\.\s+Code\s+Wash\.\s*(?:§§?\s*)?"), "Wash. Rev. Code § "),
+    (re.compile(r"\bRev\.\s+Code\s+Wash\.\s*(?:§§?\s*)?(?=\d)"), "Wash. Rev. Code § "),
     (re.compile(r"\bR\.?C\.?W\.?\s*(?:§§?\s*)?(?=\d)"), "Wash. Rev. Code § "),
     # Wyoming
-    (re.compile(r"\bWyo\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?"), "Wyo. Stat. Ann. § "),
+    (re.compile(r"\bWyo\.\s+Stat\.(?!\s+Ann\.)\s*(?:§§?\s*)?(?=\d)"), "Wyo. Stat. Ann. § "),
     (re.compile(r"\bW\.S\.\s*(?:§§?\s*)?(?=\d)"), "Wyo. Stat. Ann. § "),
     # Illinois
     (re.compile(r"\b(\d+)\s+ILCS\s+"), r"\1 Ill. Comp. Stat. "),
@@ -174,7 +206,7 @@ _STRUCTURED_STATUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"|St\.\s*\d{4},?\s*c\.\s*\d+"
         r"|L\.\s*\d{4},?\s*ch\.\s*\d+"
         r"|\d{4}\s+[A-Z][A-Za-z.]+\s+(?:Acts|Sess\.\s+Laws|Laws|Stat\.)"
-        r"(?:\s+No\.|\s+ch\.)?\s*[0-9A-Za-z-]+"
+        r"(?:\s+(?:No\.|ch\.)\s*[0-9A-Za-z-]+|\s+[0-9A-Za-z-]+)"
         r"|\d{4}\s+Wis\.\s+Act\s+\d+"
         r"|Act\s+\d+(?:,\s*SLH\s*\d{4}|\s+of\s+\d{4})"
         r"|Acts\s+\d{4},\s*No\.\s*\d+"

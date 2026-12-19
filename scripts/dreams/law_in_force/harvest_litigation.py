@@ -281,15 +281,49 @@ COURTLISTENER_S3_FALLBACK_OIDS: dict[str, tuple[str, str, str, bool]] = {
     "112743": ("Burdick v. Takushi", "504 U.S. 428", "112743", False),
 }
 
-_PURCELL_RE = re.compile(r"\bpurcell\b", re.IGNORECASE)
+# Require doctrine/citation context for Purcell mentions (prevents party-name false positives
+# such as REED v. PURCELL 2010 or prisoner IFP petitioner Purcell Bronson).
+_PURCELL_RE = re.compile(
+    r"\b(?:purcell\s+(?:principle|doctrine|rule|bar|factor|v\.\s+gonzalez|stay|limit|restraint|"
+    r"exception|concern|standard|rationale|precedent)|"
+    r"(?:citing|under|invok(?:e|ed|es|ing)|barred\s+by|pursuant\s+to)\s+purcell|"
+    r"549\s+u\.s\.\s+1|"
+    r"helen\s+purcell.{0,80}gonzalez)\b",
+    re.IGNORECASE,
+)
 _EMERGENCY_RELIEF_RE = re.compile(
     r"\b(?:emergency\s+(?:stay|application|injunction|relief)|preliminary\s+injunction|"
     r"temporary\s+restraining\s+order|writ\s+of\s+injunction|stay\s+(?:granted|denied|pending)|"
     r"enjoined|vacate\s+stay|shadow\s+docket)\b",
     re.IGNORECASE,
 )
-_SHADOW_ELECTION_PARTY_RE = re.compile(
-    r"\b(?:secretary\s+of\s+state|board\s+of\s+elections?|elections?\s+(?:board|commission|comm'n)|"
+# Hard exclusions for SCOTUS Shadow Docket non-election federal/prison/DMV/memorial entries.
+_SHADOW_MEMORIAL_OR_ADMIN_RE = re.compile(
+    r"\b(?:special\s+session|in\s+memoriam|memorial\s+tribute|memorial\s+resolutions?|"
+    r"retirement\s+of\s+justice|death\s+of\s+justice|bar\s+of\s+this\s+court)\b",
+    re.IGNORECASE,
+)
+_SHADOW_FED_SOS_RE = re.compile(
+    r"\b(?:warren\s+christopher|madeleine(?:\s+k\.)?\s+albright|colin(?:\s+l\.)?\s+powell|"
+    r"condoleezza\s+rice|hillary(?:\s+rodham)?\s+clinton|john(?:\s+f\.)?\s+kerry|"
+    r"rex(?:\s+w\.)?\s+tillerson|michael(?:\s+r\.)?\s+pompeo|antony(?:\s+j\.)?\s+blinken|"
+    r"marco\s+rubio|secretary\s+of\s+state\s+of\s+the\s+united\s+states|"
+    r"u\.s\.\s+secretary\s+of\s+state|united\s+states\s+secretary\s+of\s+state|"
+    r"department\s+of\s+state|assistant\s+secretary\s+of\s+state|"
+    r"deputy\s+secretary\s+of\s+state)\b",
+    re.IGNORECASE,
+)
+_SHADOW_NON_ELECTION_OPPONENT_RE = re.compile(
+    r"\b(?:osha|occupational\s+safety|department\s+of\s+labor|warden|correctional|"
+    r"penitentiary|superintendent,\s+state|internal\s+revenue|(?:\birs\b)|"
+    r"health\s+and\s+human\s+services|department\s+of\s+homeland\s+security|"
+    r"u\.s\.\s+fidelity|center\s+for\s+auto\s+safety|immigration\s+and\s+naturalization|"
+    r"coventry\s+health\s+care|nevils|carman\s+deck|haitian\s+refugee|"
+    r"cuban\s+american\s+bar|zivotofsky|muthana|harbury)\b",
+    re.IGNORECASE,
+)
+_SHADOW_EXPLICIT_ELECTION_PARTY_RE = re.compile(
+    r"\b(?:board\s+of\s+elections?|elections?\s+(?:board|commission|comm'n)|"
     r"voting\s+rights|league\s+of\s+women\s+voters|democratic\s+national\s+committee|"
     r"republican\s+national\s+committee|democratic\s+senatorial|republican\s+party|"
     r"democratic\s+party|common\s+cause|mi\s+familia\s+vota|black\s+voters\s+matter|"
@@ -298,13 +332,26 @@ _SHADOW_ELECTION_PARTY_RE = re.compile(
     r"absentee\s+ballot|mail[- ]in\s+ballot|voter\s+id|ballot\s+access)\b",
     re.IGNORECASE,
 )
+_SHADOW_STATE_SOS_RE = re.compile(r"\bsecretary\s+of\s+state\b", re.IGNORECASE)
+_SHADOW_STATE_SOS_ELECTION_CONTEXT_RE = re.compile(
+    r"\b(?:party|democratic|republican|libertarian|green\s+party|vote|voter|voting|"
+    r"election|ballot|league\s+of\s+women\s+voters|naacp|aclu|common\s+cause|"
+    r"campaign|candidate|committee|congressional|legislative|redistrict|reapportion|"
+    r"pac|initiative|referendum|for\s+president|term\s+limits|franchise|precinct|"
+    r"canvass|primary|absentee|constitutional\s+law\s+foundation|larouche|bush|gore|"
+    r"milligan|castor|caster|veasey|shelby|brnovich|purcell|moore|harper|"
+    r"anderson|burdick|crawford|husted|callais|bost|watson|abbott|mi\s+familia)\b",
+    re.IGNORECASE,
+)
 _SHADOW_ELECTION_TEXT_RE = re.compile(
     r"\b(?:voting\s+rights\s+act|section\s+2\s+of\s+the\s+voting|election\s+code|"
     r"absentee\s+ballots?|mail[- ]in\s+ballots?|provisional\s+ballots?|redistricting|"
     r"reapportionment|congressional\s+district|legislative\s+district|voter\s+registration|"
     r"voter\s+identification|polling\s+place|ballot\s+drop\s+box|general\s+election|"
     r"primary\s+election|presidential\s+electors?|purcell\s+v\.\s+gonzalez|"
-    r"549\s+u\.s\.\s+1|help\s+america\s+vote|nvra|ballot\s+harvesting|recount)\b",
+    r"549\s+u\.s\.\s+1|help\s+america\s+vote|nvra|ballot\s+harvesting|"
+    r"(?:ballot|election|vote|votes|canvass|presidential)\s+recount|"
+    r"recount\s+of\s+(?:votes|ballots))\b",
     re.IGNORECASE,
 )
 _PDF_HREF_RE = re.compile(r'href=["\'](https?://[^"\']+\.pdf(?:\?[^"\']*)?)["\']', re.IGNORECASE)
@@ -493,6 +540,11 @@ def harvest_democracy_docket(
                 emerg_flag = bool(_EMERGENCY_RELIEF_RE.search(combined_text))
                 parties = sanitize_ascii_dashes(clean_opt_str_scalar(meta.get("case_parties")))
 
+                end_iso = (
+                    date_decided
+                    if date_decided and (not date_filed or date_decided >= date_filed)
+                    else None
+                )
                 records.append(
                     {
                         "case_uid": f"democracy_docket:{case_id}",
@@ -509,8 +561,8 @@ def harvest_democracy_docket(
                         "date_filed": date_filed,
                         "date_decided": date_decided,
                         "effective_date": date_filed,
-                        "end_date": date_decided,
-                        "ends_kind": "decided" if date_decided else None,
+                        "end_date": end_iso,
+                        "ends_kind": "decided" if end_iso else None,
                         "source_type": "court_case",
                         "status": status_str,
                         "topics": "; ".join(topics) if topics else None,
@@ -546,8 +598,13 @@ def harvest_healthy_elections_2020(
     hasher = sha256()
     seen_keys: set[tuple[str, str, str, str]] = set()
     records: list[dict[str, Any]] = []
-    docket_re = re.compile(r",\s*No\.?\s*([0-9A-Za-z:._-]+)")
+    docket_re = re.compile(r",\s*Nos?\.?\s+([0-9A-Za-z:._-]+)")
     court_paren_re = re.compile(r"\(([^()]{2,60})\)\s*$")
+    scotus_exact_re = re.compile(
+        r"^(?:u\.s\.?\s+)?(?:sup(?:reme)?\.?\s*ct\.?|s\.?\s*ct\.?|u\.s\.|"
+        r"supreme\s+court\s+of\s+the\s+united\s+states)$",
+        re.IGNORECASE,
+    )
     try:
         # Establish session cookie before paginating ajax.json
         home = http.get(HE_HOME_URL)
@@ -557,6 +614,38 @@ def harvest_healthy_elections_2020(
         hasher.update(first.content)
         payload = first.json()
         total_expected = int(payload.get("total") or 0)
+
+        def _classify_he_court_level(label: str | None) -> str | None:
+            if not label:
+                return None
+            clow = " ".join(label.strip().lower().split())
+            if scotus_exact_re.fullmatch(clow):
+                return "scotus"
+            if "cir." in clow or "court of appeals for" in clow:
+                return "federal_appellate"
+            if re.search(r"\b(?:[nsewmc]\.\s*d\.|d\.\s+[a-z])", clow):
+                return "federal_district"
+            if any(
+                tok in clow
+                for tok in (
+                    "cnty.",
+                    "county",
+                    "super. ct.",
+                    "cir. ct.",
+                    "dist. ct.",
+                    "ct. com. pl.",
+                    "ch. ct.",
+                    "trial ct.",
+                    "superior ct",
+                    "circuit ct",
+                )
+            ):
+                return "state_trial"
+            if any(tok in clow for tok in ("ct. app.", "app. div.", "commw. ct.", "appellate")):
+                return "state_appellate"
+            if "sup. ct." in clow or "s. ct." in clow or "supreme" in clow:
+                return "state_supreme"
+            return None
 
         def _ingest_batch(items: list[dict[str, Any]]) -> None:
             for item in items:
@@ -572,41 +661,15 @@ def harvest_healthy_elections_2020(
                 docket_num = dm.group(1).strip() if dm else None
                 cm = court_paren_re.search(name)
                 court_lbl = cm.group(1).strip() if cm else None
-                court_lvl = None
-                if court_lbl:
-                    clow = court_lbl.lower()
-                    if "sup. ct." in clow or "s. ct." in clow:
-                        court_lvl = (
-                            "state_supreme"
-                            if any(
-                                tok in clow
-                                for tok in (
-                                    "pa.",
-                                    "wi",
-                                    "mi",
-                                    "nc",
-                                    "ga",
-                                    "az",
-                                    "fl",
-                                    "oh",
-                                    "tx",
-                                    "nv",
-                                    "mn",
-                                    "ny",
-                                )
-                            )
-                            else "scotus"
-                        )
-                    elif "cir." in clow:
-                        court_lvl = "federal_appellate"
-                    elif "d." in clow:
-                        court_lvl = "federal_district"
-                summary = sanitize_ascii_dashes(clean_opt_str_scalar(item.get("summary"))) or ""
+                court_lvl = _classify_he_court_level(court_lbl)
+                summary = _strip_html(str(item.get("summary") or ""))
                 issues_raw = item.get("issues")
                 if isinstance(issues_raw, list):
-                    issues_str = "; ".join(str(x).strip() for x in issues_raw if str(x).strip())
+                    issues_str = "; ".join(
+                        _strip_html(str(x)) for x in issues_raw if _strip_html(str(x))
+                    )
                 else:
-                    issues_str = clean_opt_str_scalar(issues_raw) or ""
+                    issues_str = _strip_html(str(issues_raw or ""))
                 docs_raw = item.get("documents")
                 doc_urls: list[str] = []
                 if isinstance(docs_raw, list):
@@ -625,6 +688,8 @@ def harvest_healthy_elections_2020(
                 )
                 st_abbr = _resolve_state_name_to_abbr(clean_opt_str_scalar(item.get("state")))
                 combined = f"{name} {summary} {issues_str}"
+                eff_iso = date_filed or "2020-01-01"
+                end_iso = last_order if last_order and last_order >= eff_iso else None
                 records.append(
                     {
                         "case_uid": f"healthy_elections_2020:{cid}:{len(records)}",
@@ -640,9 +705,9 @@ def harvest_healthy_elections_2020(
                         "Year": yr_filed or 2020,
                         "date_filed": date_filed,
                         "date_decided": last_order,
-                        "effective_date": date_filed or "2020-01-01",
-                        "end_date": last_order,
-                        "ends_kind": "last_order" if last_order else None,
+                        "effective_date": eff_iso,
+                        "end_date": end_iso,
+                        "ends_kind": "last_order" if end_iso else None,
                         "source_type": "court_case",
                         "status": status_raw or None,
                         "topics": sanitize_ascii_dashes(issues_str) or None,
@@ -868,6 +933,11 @@ def harvest_fjc_nos_441(
                     office = _col(office_i) or ""
                     file_iso, file_yr = _parse_iso_or_mdy_date(_col(filedate_i))
                     term_iso, _ = _parse_iso_or_mdy_date(_col(termdate_i))
+                    # FJC encodes open/unterminated cases with sentinel TERMDATE 1900-01-01.
+                    if term_iso is not None and term_iso <= "1901-01-01":
+                        term_iso = None
+                    if file_iso is not None and term_iso is not None and term_iso < file_iso:
+                        term_iso = None
                     plt = sanitize_ascii_dashes(_col(plt_i))
                     defn = sanitize_ascii_dashes(_col(def_i))
                     case_name = (
@@ -944,7 +1014,7 @@ def _clean_shadow_str(val: object) -> str | None:
 def _match_shadow_election(
     row: dict[str, str], *, term_int: int | None, emergency_application: bool
 ) -> tuple[bool, bool, str | None]:
-    """Identify election/voting/redistricting/Purcell shadow-docket orders with zero bar-admission noise."""
+    """Identify genuine election/voting/Purcell shadow-docket orders with high precision."""
     # Exclude SCOTUS bar admissions (AttB), non-case administrative entries, and attorney discipline.
     docket_raw = (row.get("docket_number") or "").strip()
     if (
@@ -961,8 +1031,15 @@ def _match_shadow_election(
     text_low = text.lower()
     parties_low = parties.lower()
 
-    # Exact Purcell v. Gonzalez / Helen Purcell election-law check (never unrelated litigants like
-    # prisoner IFP petitioner Purcell Bronson or tax/criminal litigants named Purcell).
+    # Reject Special Session / Justice memorial tribute announcements (never election litigation).
+    if _SHADOW_MEMORIAL_OR_ADMIN_RE.search(text):
+        return False, False, None
+
+    # Reject U.S. Federal Secretaries of State / Dept. of State immigration & foreign-affairs suits.
+    if _SHADOW_FED_SOS_RE.search(parties):
+        return False, False, None
+
+    # Exact Purcell v. Gonzalez / Helen Purcell election-law check.
     explicit_purcell = bool(
         (term_int is None or term_int >= 2006)
         and (
@@ -975,15 +1052,35 @@ def _match_shadow_election(
     if explicit_purcell:
         return True, True, "purcell_explicit"
 
-    m_party = _SHADOW_ELECTION_PARTY_RE.search(parties)
+    m_text = _SHADOW_ELECTION_TEXT_RE.search(text)
+    has_explicit_election_text = m_text is not None
+
+    # Exclude non-election regulatory/prison/DMV opponents (OSHA, Warden, IRS, HHS, DHS, Auto
+    # Safety, etc.) unless explicit election-law terms appear in the order text itself.
+    if _SHADOW_NON_ELECTION_OPPONENT_RE.search(parties) and not has_explicit_election_text:
+        return False, False, None
+
+    # Explicit election boards, commissions, voting-rights orgs, and political parties.
+    m_party = _SHADOW_EXPLICIT_ELECTION_PARTY_RE.search(parties)
     if m_party:
         is_purcell_era_emerg = bool(
             emergency_application and term_int is not None and term_int >= 2006
         )
         return True, is_purcell_era_emerg, f"election_party:{m_party.group(0).lower()[:40]}"
 
-    m_text = _SHADOW_ELECTION_TEXT_RE.search(text)
-    if m_text:
+    # State Secretaries of State: require election co-party or election-law text so Illinois DMV /
+    # corporate-filing suits against a Secretary of State are excluded cleanly.
+    if _SHADOW_STATE_SOS_RE.search(parties):
+        if has_explicit_election_text or _SHADOW_STATE_SOS_ELECTION_CONTEXT_RE.search(
+            f"{parties} {text}"
+        ):
+            is_purcell_era_emerg = bool(
+                emergency_application and term_int is not None and term_int >= 2006
+            )
+            return True, is_purcell_era_emerg, "election_party:state_secretary_of_state"
+        return False, False, None
+
+    if m_text is not None:
         is_purcell_era_emerg = bool(
             emergency_application and term_int is not None and term_int >= 2006
         )
@@ -1146,7 +1243,39 @@ def harvest_scotus_shadow_docket(
             el_df["State_Abbr"] = normalize_state_abbr(el_df["State_Abbr"])
             el_df = el_df.sort_values(
                 ["term", "date", "docket_number", "shadow_record_uid"], kind="mergesort"
+            )
+            before_dedup = len(el_df)
+            el_df = el_df.drop_duplicates(
+                subset=["docket_number", "date", "action_class", "petitioner", "respondent"],
+                keep="first",
             ).reset_index(drop=True)
+            if len(el_df) < before_dedup:
+                logger.info(
+                    f"Deduplicated {before_dedup - len(el_df)} exact duplicate shadow-docket "
+                    f"election order rows ({before_dedup} -> {len(el_df)})."
+                )
+            # Recompute per-term election/purcell summary counts from the deduplicated election table
+            for t in annual:
+                annual[t]["election_case_count"] = 0
+                annual[t]["election_emergency_count"] = 0
+                annual[t]["election_relief_granted_count"] = 0
+                annual[t]["purcell_related_count"] = 0
+            for erow in el_df.to_dict(orient="records"):
+                tval = erow.get("term")
+                if tval is None or pd.isna(tval):
+                    continue
+                t_int = int(tval)
+                if t_int in annual:
+                    annual[t_int]["election_case_count"] += 1
+                    annual[t_int]["election_emergency_count"] += int(
+                        bool(erow.get("emergency_application") is True)
+                    )
+                    annual[t_int]["election_relief_granted_count"] += int(
+                        bool(erow.get("relief_granted") is True)
+                    )
+                    annual[t_int]["purcell_related_count"] += int(
+                        bool(erow.get("is_purcell_related") is True)
+                    )
 
         sum_rows = [
             {"term": t, **vals, "data_license": "CC0-1.0"} for t, vals in sorted(annual.items())

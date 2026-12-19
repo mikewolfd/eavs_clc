@@ -173,10 +173,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Clark County, NV FIPS 32003 join to eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Clark County, NV FIPS 32003 foreign key to single-PK dim_county_2022.",
             ),
         ),
         concept_tags={
@@ -210,10 +211,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Clark County, NV FIPS 32003 join to eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Clark County, NV FIPS 32003 foreign key to single-PK dim_county_2022.",
             ),
         ),
         concept_tags={

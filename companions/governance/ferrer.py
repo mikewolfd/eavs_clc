@@ -50,6 +50,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.io import (
     apply_default_file_mode,
@@ -120,7 +121,6 @@ _INT_COLS: frozenset[str] = frozenset(
         "rank",
         "clerk_tier",
         "state_id",
-        "state_fips",
         "county_fips",
         "vra_covered",
         "vbm",
@@ -140,6 +140,126 @@ _INT_COLS: frozenset[str] = frozenset(
 )
 
 _FIVE_DIGIT_RE = re.compile(r"^\d{5}$")
+
+FERRER_COUNTY_DEMOGRAPHICS_CORE_SCHEMA = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county", pa.string()),
+        ("state_fips", pa.string()),
+    ]
+)
+
+FERRER_DID_ELECTION_ANALYSIS_CORE_SCHEMA = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county", pa.string()),
+        ("state_fips", pa.string()),
+        ("clerk_election_year", pa.int64()),
+        ("clerk_turnover", pa.bool_()),
+    ]
+)
+
+FERRER_ELEC_DID_CORE_SCHEMA = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county", pa.string()),
+        ("clerk_election_year", pa.int64()),
+        ("clerk_turnover", pa.bool_()),
+    ]
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_county_2022 (5-digit Census 2022+ county/equivalent FIPS)."
+    ),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "ferrer_county_demographics": DatasetSpec(
+        dataset_id="governance_ferrer_county_demographics",
+        table_name="ferrer_county_demographics",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Ferrer, Geyn, & Thompson (2024) county_demographics.tab (doi:10.7910/DVN/SHYPDU); "
+            "county_fips_2022 is constructed from fips or (state_fips, 3-digit county_fips).",
+            "state_fips is normalized to canonical 2-digit zero-padded Utf8.",
+        ),
+        description=(
+            "Ferrer-Geyn-Thompson county-year demographic and clerk-tier covariates from Harvard "
+            "Dataverse."
+        ),
+        physical_name="ferrer_county_demographics.parquet",
+        tags=("governance", "ferrer", "leo", "dataverse"),
+    ),
+    "ferrer_did_election_analysis": DatasetSpec(
+        dataset_id="governance_ferrer_did_election_analysis",
+        table_name="ferrer_did_election_analysis",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        concept_tags={"Year": "calendar-year", "clerk_election_year": "election-year"},
+        caveats=(
+            "Personal clerk name columns (name, original_name) are dropped after computing the "
+            "non-PII boolean clerk_turnover indicator to enforce voter_aggregate grain.",
+            "Rows may span multiple offices per county-year; Year records policy_year while "
+            "clerk_election_year records the underlying clerk election year.",
+        ),
+        description=(
+            "Ferrer-Geyn-Thompson difference-in-differences election administration analysis "
+            "panel (PII-free voter_aggregate grain with clerk_turnover)."
+        ),
+        physical_name="ferrer_did_election_analysis.parquet",
+        tags=("governance", "ferrer", "leo", "did"),
+    ),
+    "ferrer_elec_did": DatasetSpec(
+        dataset_id="governance_ferrer_elec_did",
+        table_name="ferrer_elec_did",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        concept_tags={"Year": "calendar-year", "clerk_election_year": "election-year"},
+        caveats=(
+            "Upstream elec_did_data.tab omits fips; county_fips_2022 is backfilled via "
+            "(State_Abbr, county) crosswalk from county_demographics and did_election_analysis.",
+            "Personal clerk name columns are dropped after computing clerk_turnover.",
+        ),
+        description=(
+            "Ferrer-Geyn-Thompson county-office election clerk turnover panel with backfilled "
+            "5-digit county_fips_2022."
+        ),
+        physical_name="ferrer_elec_did.parquet",
+        tags=("governance", "ferrer", "leo", "turnover"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -462,6 +582,26 @@ def _extract_ferrer_county_fips(df: pd.DataFrame) -> pd.Series:
     return result
 
 
+def _normalize_state_fips_series(series: pd.Series) -> pd.Series:
+    """Normalize numeric/string state FIPS (e.g. '1.0', '6', '06') to 2-digit zero-padded Utf8."""
+    num = pd.to_numeric(series, errors="coerce")
+    out_vals: list[str | None] = []
+    for raw_val, num_val in zip(series.tolist(), num.tolist()):
+        if pd.notna(num_val) and np.isfinite(num_val):
+            val_i = int(round(float(num_val)))
+            if 1 <= val_i <= 99:
+                out_vals.append(f"{val_i:02d}")
+                continue
+        cleaned = clean_opt_str_scalar(raw_val)
+        if cleaned is not None and re.fullmatch(r"\d{1,2}", cleaned):
+            val_i = int(cleaned)
+            if 1 <= val_i <= 99:
+                out_vals.append(f"{val_i:02d}")
+                continue
+        out_vals.append(None)
+    return pd.Series(out_vals, index=series.index, dtype=pd.ArrowDtype(pa.string()))
+
+
 def build_ferrer_county_crosswalk(
     *tables: pd.DataFrame,
 ) -> dict[tuple[str, str], str]:
@@ -605,6 +745,8 @@ def parse_ferrer_tab(
         out["county_fips_2022"] = pd.Series(
             filled, index=out.index, dtype=pd.ArrowDtype(pa.string())
         )
+    if "state_fips" in out.columns:
+        out["state_fips"] = _normalize_state_fips_series(out["state_fips"])
 
     # 4. Derive non-PII clerk_turnover flag (when personal clerk names exist), then drop names!
     if _CLERK_NAME_COLS & set(out.columns):
@@ -621,6 +763,7 @@ def parse_ferrer_tab(
     for col in list(out.columns):
         if col in {
             "State_Abbr",
+            "state_fips",
             "county_fips_2022",
             "Year",
             "clerk_election_year",

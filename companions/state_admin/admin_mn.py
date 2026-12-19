@@ -294,9 +294,10 @@ MN_SOS_EQUIPMENT_SCHEMA: pa.Schema = pa.schema(
 _MN_BRIDGE_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
         description="Minnesota 87-county FIPS join (27001-27173).",
     ),
 )

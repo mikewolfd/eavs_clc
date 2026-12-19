@@ -250,19 +250,21 @@ NM_REALFILE_CATALOG_SCHEMA = pa.schema(
 _MT_COUNTY_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
-        description="Montana 56-county join via eavs_geo_bridge (30001-30111).",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
+        description="Montana 56-county foreign key to dim_county_2022 (30001-30111).",
     ),
 )
 _NM_COUNTY_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
-        description="New Mexico 33-county join via eavs_geo_bridge (35001-35061).",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
+        description="New Mexico 33-county foreign key to dim_county_2022 (35001-35061).",
     ),
 )
 

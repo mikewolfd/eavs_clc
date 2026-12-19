@@ -54,6 +54,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import (
@@ -455,7 +456,7 @@ _ISO_DATE_PREFIX_RE: re.Pattern[str] = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 _YEAR_PREFIX_RE: re.Pattern[str] = re.compile(r"^(\d{4})\b")
 
 _OPINION_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
-    ("cluster_id", pa.int64()),
+    ("cluster_id", pa.string()),
     ("docket_id", pa.int64()),
     ("opinion_id", pa.int64()),
     ("Year", pa.int64()),
@@ -501,6 +502,63 @@ _STATE_YEAR_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("unique_docket_count", pa.int64()),
     ("total_cite_count", pa.int64()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_state (nulls skipped for SCOTUS and multi-state "
+        "federal appellate circuits)."
+    ),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "courtlistener_opinions": DatasetSpec(
+        dataset_id="litigation_courtlistener_opinions",
+        table_name="courtlistener_opinions",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("cluster_id",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "State_Abbr is intentionally null on SCOTUS and multi-state federal appellate circuit "
+            "opinions (federal_circuit is populated instead).",
+            "cluster_id is emitted as canonical RefSpec Utf8 (^[0-9]{1,12}$).",
+        ),
+        description=(
+            "Opinion-level CourtListener REST API v4 voting and election-administration rulings "
+            "(public_official grain) with court geography mapped to State_Abbr and federal_circuit."
+        ),
+        physical_name=OPINIONS_PARQUET_NAME,
+        tags=("litigation", "courtlistener", "opinions", "judicial"),
+    ),
+    "courtlistener_court_state_year": DatasetSpec(
+        dataset_id="litigation_courtlistener_court_state_year",
+        table_name="courtlistener_court_state_year",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=AGGREGATE_ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Derived aggregation of courtlistener_opinions by "
+            "(Year, State_Abbr, federal_circuit, court_level, court_id); preserves appellate and "
+            "SCOTUS rows with null State_Abbr.",
+        ),
+        description=(
+            "Court- and state-by-calendar-year counts of CourtListener election litigation "
+            "opinions, published rulings, unique dockets, and total citations."
+        ),
+        physical_name=COURT_STATE_YEAR_PARQUET_NAME,
+        tags=("litigation", "courtlistener", "aggregate", "judicial"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -889,7 +947,8 @@ def normalize_courtlistener_opinions(
     query_val = clean_opt_str_scalar(search_query)
 
     for rec in records:
-        cluster_id = parse_nonneg_int(rec.get("cluster_id"))
+        cluster_id_num = parse_nonneg_int(rec.get("cluster_id"))
+        cluster_id = str(cluster_id_num) if cluster_id_num is not None else None
         docket_id = parse_nonneg_int(rec.get("docket_id"))
         opinion_id = _extract_opinion_id(rec)
 

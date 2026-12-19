@@ -45,7 +45,8 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
-from companions.odcs import DatasetSpec
+from companions.odcs import DatasetSpec, RelationshipSpec
+from eavs.cvap import race_schema_vintage_for_acs_year
 from eavs.fips import STATE_FIPS_TO_ABBR
 from eavs.io import apply_arrow_schema, file_sha256, find_zip_member, parse_nonneg_int
 
@@ -71,6 +72,26 @@ CVAP_SPECIAL_TAB_ROUNDING_GRID: int = 5
 CVAP_LN_TOTAL: int = 1
 CVAP_LN_AIAN_ALONE: int = 3
 CVAP_LN_AIAN_COMBO_SET: frozenset[int] = frozenset({3, 8, 11})
+CVAP_RACE_SCHEMA_VINTAGE: str = race_schema_vintage_for_acs_year(2024)
+_CT_LEGACY_FIPS: frozenset[str] = frozenset(
+    {"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"}
+)
+_DIM_STATE_FK = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state.",
+)
+_DIM_COUNTY_2022_FK = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022.",
+)
 
 TRIBAL_AIANNH_COUNTY_SCHEMA: pa.Schema = pa.schema(
     [
@@ -95,6 +116,7 @@ TRIBAL_AIANNH_COUNTY_SCHEMA: pa.Schema = pa.schema(
         ("aiannh_tract_cvap_est", pa.float64()),
         ("aiannh_tract_cvap_share", pa.float64()),
         ("has_aiannh_overlap", pa.bool_()),
+        ("race_schema_vintage", pa.string()),
     ]
 )
 
@@ -116,6 +138,7 @@ CVAP_2020_2024_COUNTY_SCHEMA: pa.Schema = pa.schema(
         ("cvap_moe", pa.int64()),
         ("cvap_share_of_total", pa.float64()),
         ("cvap_rounding_grid", pa.int64()),
+        ("race_schema_vintage", pa.string()),
     ]
 )
 
@@ -127,10 +150,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022",),
+        relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
         concept_tags={
+            "state_fips": "state-fips",
             "total_cvap_est": "cvap-adult-citizen",
-            "aian_cvap_est": "cvap-adult-citizen",
-            "aian_alone_or_combo_cvap_est": "cvap-adult-citizen",
+            "aian_cvap_est": "cvap-aian-subgroup",
+            "aian_alone_or_combo_cvap_est": "cvap-aian-subgroup",
+            "race_schema_vintage": "race-schema-vintage",
         },
         physical_name=TRIBAL_COUNTY_PARQUET_FILENAME,
         description=(
@@ -139,14 +165,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         caveats=(
             "Census 2020 rel2020 AIANNH-Tract uses 2020 county tract FIPS (Connecticut legacy "
-            "counties 09001-09015, county_fips_vintage='2020'), whereas 2020-2024 CVAP uses "
-            "2022+ Connecticut Planning Regions (09110-09190, county_fips_vintage='2022'). "
-            "Counties absent from rel2020 (has_rel2020_coverage=False, including CT Planning "
-            "Region 09180 covering Mashantucket Pequot & Mohegan Reservations) emit null for "
-            "aiannh_count and has_aiannh_overlap instead of false-negative 0/False.",
+            "counties 09001-09015), whereas 2020-2024 CVAP uses 2022+ Connecticut Planning "
+            "Regions (09110-09190). Legacy CT county FIPS 09001-09015 are excluded from the "
+            "county_fips_2022 spine to preserve dim_county_2022 FK integrity; CT Planning Regions "
+            "(has_rel2020_coverage=False, including 09180 covering Mashantucket Pequot & Mohegan "
+            "Reservations) emit null for aiannh_count and has_aiannh_overlap instead of "
+            "false-negative 0/False.",
             "aiannh_tract_cvap_est allocates tract-level Total CVAP proportionally by "
             "tract-in-AIANNH land-area share (uniform within-tract spatial density assumption).",
-            "CVAP Special Tabulation rounds estimates and MOEs to nearest 5 (Gordon 2026).",
+            "CVAP Special Tabulation rounds estimates and MOEs to nearest 5 (Gordon 2026) and "
+            "uses OMB 1997 SPD 15 race categories (race_schema_vintage='spd15_1997').",
         ),
         tags=("equity_public", "tribal", "aiannh", "cvap"),
     ),
@@ -157,6 +185,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022", "lnnumber"),
+        relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
+        concept_tags={
+            "state_fips": "state-fips",
+            "race_schema_vintage": "race-schema-vintage",
+        },
         physical_name=CVAP_COUNTY_PARQUET_FILENAME,
         description=(
             "Census 2020-2024 ACS Citizen Voting Age Population (CVAP) Special Tabulation "
@@ -164,7 +197,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         caveats=(
             "CVAP Special Tabulation applies 5-unit rounding to estimates and MOEs "
-            "(cvap_rounding_grid=5), unlike unrounded Table B29001.",
+            "(cvap_rounding_grid=5), unlike unrounded Table B29001, and uses OMB 1997 SPD 15 "
+            "categories (race_schema_vintage='spd15_1997').",
         ),
         tags=("equity_public", "cvap"),
     ),
@@ -372,6 +406,7 @@ def _parse_cvap_county_stream(binary_stream: Any, *, description: str) -> pd.Dat
                 "cvap_moe": parse_nonneg_int(row[idx["cvap_moe"]]),
                 "cvap_share_of_total": np.nan,
                 "cvap_rounding_grid": CVAP_SPECIAL_TAB_ROUNDING_GRID,
+                "race_schema_vintage": CVAP_RACE_SCHEMA_VINTAGE,
             }
         )
 
@@ -489,7 +524,9 @@ def parse_tribal_aiannh_and_cvap(
                 county_aian_combo_cvap[c5] += est
                 county_has_combo_row.add(c5)
 
-    all_counties = sorted(set(county_tot_cvap) | set(county_rel))
+    # Keep county_fips_2022 strictly clean (exclude legacy CT 09001-09015 from 2022 PK spine
+    # while keeping Island Area counties AS/GU/MP/VI whose FIPS did not change in 2022).
+    all_counties = sorted((set(county_tot_cvap) | set(county_rel)) - _CT_LEGACY_FIPS)
     tribal_rows: list[dict[str, Any]] = []
     for fips5 in all_counties:
         st_fips = fips5[:2]
@@ -557,6 +594,7 @@ def parse_tribal_aiannh_and_cvap(
                 "aiannh_tract_cvap_est": aiannh_tr_cvap,
                 "aiannh_tract_cvap_share": aiannh_tr_share,
                 "has_aiannh_overlap": (bool(len(codes) > 0) if codes is not None else None),
+                "race_schema_vintage": CVAP_RACE_SCHEMA_VINTAGE,
             }
         )
 

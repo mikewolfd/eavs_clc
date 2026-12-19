@@ -230,9 +230,10 @@ RI_EV_API_RESULTS_SCHEMA: pa.Schema = pa.schema(
 _RI_BRIDGE_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
         description="Rhode Island 39 towns/cities mapped to 5 counties (44001-44009).",
     ),
 )

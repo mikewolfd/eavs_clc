@@ -125,10 +125,13 @@ TX_CKAN_RESOURCES_SCHEMA: pa.Schema = pa.schema(
 _GEO_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
-        description="Exact 254-county Texas FIPS bridge (48001..48507) via eavs_geo_bridge.",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
+        description=(
+            "Exact 254-county Texas FIPS foreign key to single-PK dim_county_2022 (48001..48507)."
+        ),
     ),
 )
 

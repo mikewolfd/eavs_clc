@@ -48,6 +48,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import build_http_client
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar
 
@@ -156,6 +157,59 @@ _BALLOT_RULES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("instructions", pa.string()),
     ("source_url", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "fvap_election_offices": DatasetSpec(
+        dataset_id="federal_fvap_election_offices",
+        table_name="fvap_election_offices",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("State_Abbr", "jurisdiction_name", "office_name", "office_type"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "UOCAVA covers 55 jurisdictions (MP returns HTTP 404 on live FVAP XML and is "
+            "gracefully skipped).",
+            "FVAP XML does not publish FIPS codes; duplicate county entries (e.g. mailing vs "
+            "physical office) are preserved and disambiguated in office_name.",
+            "Contact columns describe official public election offices, not voter PII.",
+        ),
+        description=(
+            "Federal Voting Assistance Program (FVAP) eVAG directory of local and state UOCAVA "
+            "election offices across U.S. jurisdictions."
+        ),
+        physical_name="fvap_election_offices.parquet",
+        tags=("federal", "fvap", "uocava", "election-offices"),
+    ),
+    "fvap_ballot_rules": DatasetSpec(
+        dataset_id="federal_fvap_ballot_rules",
+        table_name="fvap_ballot_rules",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("State_Abbr", "rule_index"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "UOCAVA ballot return and transmission rules per jurisdiction from FVAP eVAG XML "
+            "(MP is omitted when upstream returns HTTP 404).",
+        ),
+        description=(
+            "FVAP eVAG UOCAVA military and overseas ballot rules and submission instructions by "
+            "state and territory."
+        ),
+        physical_name="fvap_ballot_rules.parquet",
+        tags=("federal", "fvap", "uocava", "ballot-rules"),
+    ),
+}
 
 
 def fvap_state_slug(state_abbr: str) -> str:
@@ -674,6 +728,7 @@ __all__ = [
     "ALL_56_STATE_ABBRS",
     "COMPANION_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "ENTITY_GRAIN",
     "FVAP_FALLBACK_NAMES",
     "FVAP_XML_BASE_URL",

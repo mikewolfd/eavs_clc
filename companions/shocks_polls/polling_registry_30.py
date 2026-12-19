@@ -181,12 +181,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
-                    "Single-county metro polling feeds carry 5-digit county_fips_2022; "
-                    "statewide feeds resolve via State_Abbr + jurisdiction_name."
+                    "Single-county metro polling feeds carry 5-digit county_fips_2022 linking to "
+                    "single-PK dim_county_2022; statewide feeds resolve via State_Abbr + "
+                    "jurisdiction_name."
                 ),
             ),
         ),

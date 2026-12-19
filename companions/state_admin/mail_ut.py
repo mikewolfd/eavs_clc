@@ -156,10 +156,11 @@ _UT_NVRA_DATE_TOKEN_RE = re.compile(
 
 _UT_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="Utah 29-county join via eavs_geo_bridge (49001-49057).",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Utah 29-county foreign key to dim_county_2022 (49001-49057).",
 )
 
 UT_MASTER_AGG_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (

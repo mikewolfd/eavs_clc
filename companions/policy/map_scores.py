@@ -30,6 +30,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, normalize_year_state_keys
 
 TIER: ConnectorTier = "C"
@@ -114,6 +115,26 @@ STATE_FULL_TO_ABBR: dict[str, str] = {
 
 _FRACTION_RE = re.compile(r"^\s*([+-]?\d+(?:\.\d+)?)\s*/\s*([+-]?\d+(?:\.\d+)?)\s*$")
 
+_MAP_WIDE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("State_Full", pa.string()),
+    *(
+        col_spec
+        for _, slug in MAP_CATEGORY_COLUMNS
+        for col_spec in (
+            (f"{slug}_raw", pa.string()),
+            (f"{slug}_score_num", pa.float64()),
+            (f"{slug}_score_den", pa.float64()),
+            (f"{slug}_score_pct", pa.float64()),
+        )
+    ),
+    ("overall_score", pa.float64()),
+    ("overall_score_den", pa.float64()),
+    ("overall_score_pct", pa.float64()),
+    ("category_sum_check", pa.float64()),
+)
+
 _MAP_LONG_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("Year", pa.int64()),
     ("State_Abbr", pa.string()),
@@ -140,6 +161,69 @@ _ERIC_TIMELINE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("primary_source_url", pa.string()),
     ("notes", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_MAP_WIDE_REL = RelationshipSpec(
+    from_columns=("Year", "State_Abbr"),
+    to_dataset=f"map_scores_{DEFAULT_MAP_YEAR}",
+    to_columns=("Year", "State_Abbr"),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        f"Foreign key linking long category rows to wide state summary "
+        f"map_scores_{DEFAULT_MAP_YEAR}(Year, State_Abbr)."
+    ),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    f"map_scores_{DEFAULT_MAP_YEAR}": DatasetSpec(
+        dataset_id=f"policy_map_scores_{DEFAULT_MAP_YEAR}",
+        table_name=f"map_scores_{DEFAULT_MAP_YEAR}",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Tier C Movement Advancement Project (MAP) Democracy Maps state policy scores "
+            "(50 states + DC; omits territories); requires local harvested CSV.",
+        ),
+        description=(
+            "Wide state-level MAP Democracy Maps overall and 6-category election policy scores."
+        ),
+        physical_name=f"map_scores_{DEFAULT_MAP_YEAR}.parquet",
+        tags=("policy", "map-scores", "democracy-maps"),
+    ),
+    f"map_scores_long_{DEFAULT_MAP_YEAR}": DatasetSpec(
+        dataset_id=f"policy_map_scores_long_{DEFAULT_MAP_YEAR}",
+        table_name=f"map_scores_long_{DEFAULT_MAP_YEAR}",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "category"),
+        relationships=(_STATE_DIM_REL, _MAP_WIDE_REL),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Long category-level view of Tier C MAP Democracy Maps policy scores (6 categories "
+            "per jurisdiction; 50 states + DC).",
+        ),
+        description=(
+            "Long state-by-category MAP Democracy Maps election policy fraction scores and "
+            "percentages."
+        ),
+        physical_name=f"map_scores_long_{DEFAULT_MAP_YEAR}.parquet",
+        tags=("policy", "map-scores", "democracy-maps"),
+    ),
+}
 
 
 def parse_fraction_score(value: object) -> tuple[float | None, float | None, float | None]:
@@ -253,29 +337,7 @@ def parse_map_scores(
     )
     wide_df = wide_df.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
 
-    wide_schema: list[tuple[str, pa.DataType]] = [
-        ("Year", pa.int64()),
-        ("State_Abbr", pa.string()),
-        ("State_Full", pa.string()),
-    ]
-    for _, slug in MAP_CATEGORY_COLUMNS:
-        wide_schema.extend(
-            [
-                (f"{slug}_raw", pa.string()),
-                (f"{slug}_score_num", pa.float64()),
-                (f"{slug}_score_den", pa.float64()),
-                (f"{slug}_score_pct", pa.float64()),
-            ]
-        )
-    wide_schema.extend(
-        [
-            ("overall_score", pa.float64()),
-            ("overall_score_den", pa.float64()),
-            ("overall_score_pct", pa.float64()),
-            ("category_sum_check", pa.float64()),
-        ]
-    )
-    wide_df = apply_arrow_schema(wide_df, wide_schema)
+    wide_df = apply_arrow_schema(wide_df, _MAP_WIDE_SCHEMA)
 
     long_df = pd.DataFrame(long_records)
     long_df = normalize_year_state_keys(

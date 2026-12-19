@@ -309,7 +309,8 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
         min_free_gib=0.0,
         transport=httpx.MockTransport(_handler),
     )
-    assert res.tribal_county_rows == 4
+    # CT legacy 09011 is excluded from county_fips_2022 PK spine -> 3 rows (04001, 09180, 35013)
+    assert res.tribal_county_rows == 3
     assert res.cvap_county_rows == 6
     assert res.cvap_zip_shredded is True
     assert not (res.paths.raw_dir / tribal_aiannh.CVAP_ZIP_RAW_FILENAME).exists()
@@ -322,6 +323,13 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
     cvap_df = _assert_parquet_odcs_and_pii(
         res.cvap_county_parquet, tribal_aiannh.DATASET_SPECS["cvap_2020_2024_county"]
     )
+    assert (tribal_df["race_schema_vintage"] == "spd15_1997").all()
+    assert (cvap_df["race_schema_vintage"] == "spd15_1997").all()
+    # Concept disambiguation: total_cvap_est vs AIAN subgroup CVAP concepts must differ!
+    tribal_tags = tribal_aiannh.DATASET_SPECS["tribal_aiannh_county_2024"].concept_tags
+    assert tribal_tags["total_cvap_est"] == "cvap-adult-citizen"
+    assert tribal_tags["aian_cvap_est"] == "cvap-aian-subgroup"
+    assert tribal_tags["aian_alone_or_combo_cvap_est"] == "cvap-aian-subgroup"
 
     az = tribal_df.loc[tribal_df["county_fips_2022"] == "04001"].iloc[0]
     assert az["State_Abbr"] == "AZ"
@@ -352,20 +360,15 @@ def test_tribal_aiannh_cvap_zip_stream_shred_and_odcs(tmp_path: Path) -> None:
     assert bool(ct_pr["has_rel2020_coverage"]) is False
     assert pd.isna(ct_pr["aiannh_count"])
     assert pd.isna(ct_pr["has_aiannh_overlap"])
-
-    # CT legacy 2020 county 09011 retains vintage="2020" and true Mashantucket/Mohegan overlap
-    ct_leg = tribal_df.loc[tribal_df["county_fips_2022"] == "09011"].iloc[0]
-    assert ct_leg["county_fips_vintage"] == "2020"
-    assert bool(ct_leg["has_rel2020_coverage"]) is True
-    assert ct_leg["aiannh_count"] == 2
-    assert bool(ct_leg["has_aiannh_overlap"]) is True
+    # CT legacy 2020 county 09011 must NEVER pollute county_fips_2022 PK spine
+    assert "09011" not in tribal_df["county_fips_2022"].tolist()
 
     assert "Doña Ana County, New Mexico" in cvap_df["geoname"].tolist()
     assert (cvap_df["cvap_rounding_grid"] == 5).all()
 
     # Offline verification after CVAP ZIP shredding
     res_off = tribal_aiannh.run_tribal_aiannh(data_dir=tmp_path, offline=True)
-    assert res_off.tribal_county_rows == 4
+    assert res_off.tribal_county_rows == 3
     assert res_off.cvap_county_rows == 6
 
 
@@ -744,6 +747,104 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
             cycles=("2122", "2223", "2324"),
             offline=True,
         )
+
+
+def test_expected_churn_bridges_sd_46113_and_ct_bitemporal_without_owl_sameas() -> None:
+    """CDC WONDER 46113->46102 bridges 1:1; CT 09001->09120/09190 never aliases 2020 into 2022."""
+    irs_df = pd.DataFrame(
+        [
+            {
+                "county_fips_2022": "46102",
+                "Year": 2024,
+                "irs_cycle": "2324",
+                "outflow_returns": 100,
+                "outflow_exemptions": 250,
+                "nonmigrant_returns": 1900,
+                "base_exemptions": 5000,
+                "implied_out_migration_rate": 0.05,
+            },
+            {
+                "county_fips_2022": "09120",
+                "Year": 2024,
+                "irs_cycle": "2324",
+                "outflow_returns": 500,
+                "outflow_exemptions": 1000,
+                "nonmigrant_returns": 9500,
+                "base_exemptions": 20000,
+                "implied_out_migration_rate": 0.05,
+            },
+            {
+                "county_fips_2022": "09190",
+                "Year": 2024,
+                "irs_cycle": "2324",
+                "outflow_returns": 600,
+                "outflow_exemptions": 1200,
+                "nonmigrant_returns": 11400,
+                "base_exemptions": 24000,
+                "implied_out_migration_rate": 0.05,
+            },
+        ]
+    )
+    cdc_df = pd.DataFrame(
+        [
+            # Legacy Shannon County SD 46113 -> Oglala Lakota 46102
+            {
+                "county_fips_2020": "46113",
+                "Year": 2024,
+                "deaths_18plus": 150,
+                "is_suppressed": False,
+                "is_provisional": False,
+                "is_partial_year": False,
+            },
+            # Legacy Fairfield County CT 09001 (must NOT pollute county_fips_2022!)
+            {
+                "county_fips_2020": "09001",
+                "Year": 2024,
+                "deaths_18plus": 1000,
+                "is_suppressed": False,
+                "is_provisional": False,
+                "is_partial_year": False,
+            },
+        ]
+    )
+
+    # Without explicit ct_bridge_df: SD 46113->46102 resolves; CT PRs flagged unbridged; 09001 out
+    unbridged = expected_churn.build_expected_churn_ceilings(irs_df, cdc_df)
+    assert "09001" not in unbridged["county_fips_2022"].tolist()
+    assert "46113" not in unbridged["county_fips_2022"].tolist()
+    sd = unbridged.loc[unbridged["county_fips_2022"] == "46102"].iloc[0]
+    assert float(sd["adult_deaths_count"]) == pytest.approx(150.0)
+    assert bool(sd["churn_components_complete"]) is True
+    assert sd["mortality_geo_bridge_method"] == "renamed_1to1"
+
+    ct_120_u = unbridged.loc[unbridged["county_fips_2022"] == "09120"].iloc[0]
+    assert pd.isna(ct_120_u["adult_deaths_count"])
+    assert bool(ct_120_u["ct_bitemporal_unbridged"]) is True
+    assert ct_120_u["mortality_geo_bridge_method"] == "ct_unbridged"
+
+    # With explicit ct_bridge_df voter shares: CT Planning Regions receive allocated mortality!
+    ct_bridge = pd.DataFrame(
+        [
+            {
+                "county_fips_2020": "09001",
+                "county_fips_2022": "09120",
+                "voter_share_of_2020_county": 0.35,
+            },
+            {
+                "county_fips_2020": "09001",
+                "county_fips_2022": "09190",
+                "voter_share_of_2020_county": 0.65,
+            },
+        ]
+    )
+    bridged = expected_churn.build_expected_churn_ceilings(irs_df, cdc_df, ct_bridge_df=ct_bridge)
+    ct_120_b = bridged.loc[bridged["county_fips_2022"] == "09120"].iloc[0]
+    assert float(ct_120_b["adult_deaths_count"]) == pytest.approx(350.0)
+    assert bool(ct_120_b["churn_components_complete"]) is True
+    assert bool(ct_120_b["ct_bitemporal_unbridged"]) is False
+    assert ct_120_b["mortality_geo_bridge_method"] == "ct_bridge_allocated"
+    ct_190_b = bridged.loc[bridged["county_fips_2022"] == "09190"].iloc[0]
+    assert float(ct_190_b["adult_deaths_count"]) == pytest.approx(650.0)
 
 
 @pytest.mark.real_data

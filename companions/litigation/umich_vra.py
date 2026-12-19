@@ -45,6 +45,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import (
     apply_arrow_schema,
@@ -269,6 +270,60 @@ _STATE_YEAR_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("vra_district_case_count", pa.int64()),
     ("federal_circuits", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "umich_vra_cases": DatasetSpec(
+        dataset_id="litigation_umich_vra_cases",
+        table_name="umich_vra_cases",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("vri_case_id",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "University of Michigan Law School Voting Rights Initiative (VRI) Section 2 final-word "
+            "published opinions database (1982-2024); Year is the judicial decision calendar year.",
+            "Multi-state decisions record the primary state in State_Abbr and preserve all "
+            "attributed jurisdictions in state_abbr_all.",
+        ),
+        description=(
+            "UMich Law Voting Rights Initiative (VRI) VRA Section 2 case-level litigation "
+            "database with Gingles and Senate factor codings."
+        ),
+        physical_name=CASES_PARQUET_NAME,
+        tags=("litigation", "umich-vra", "vra-section-2", "courts"),
+    ),
+    "umich_vra_state_year": DatasetSpec(
+        dataset_id="litigation_umich_vra_state_year",
+        table_name="umich_vra_state_year",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Derived state-by-decision-year counts and plaintiff-success / violation-found rates "
+            "aggregated from umich_vra_cases (multi-state cases attributed to each listed state).",
+        ),
+        description=(
+            "State-by-year aggregate counts and outcome rates of VRA Section 2 litigation from "
+            "the UMich Law VRI database."
+        ),
+        physical_name=STATE_YEAR_PARQUET_NAME,
+        tags=("litigation", "umich-vra", "vra-section-2", "rollup"),
+    ),
+}
 
 
 @dataclass(frozen=True)

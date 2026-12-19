@@ -40,6 +40,16 @@ class CompanionModuleEntry:
 COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
     # --- Tier A: Zero-Key Public Reproducible Companions ---
     CompanionModuleEntry(
+        module="companions.dimensions",
+        pillar="dimensions",
+        tier="A",
+        subdir="dimensions",
+        description=(
+            "Single-column-PK dimension anchors (dim_state, dim_county_2020/2022, "
+            "dim_cd_118/119) and bitemporal county bridge."
+        ),
+    ),
+    CompanionModuleEntry(
         module="companions.benchmarks.turnout_fec",
         pillar="benchmarks",
         tier="A",

@@ -35,6 +35,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, normalize_year_state_keys
 
 TIER: ConnectorTier = "A"
@@ -134,6 +135,103 @@ _SDI_SCORES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("democracy_additive", pa.float64()),
 )
 
+_SDI_ITEMS_CORE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("state_name", pa.string()),
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_SDI_SCORES_REL = RelationshipSpec(
+    from_columns=("Year", "State_Abbr"),
+    to_dataset="sdi_2_0_scores",
+    to_columns=("Year", "State_Abbr"),
+    relationship_type="foreignKey",
+    cardinality="one_to_one",
+    description="1:1 join to sdi_2_0_scores on (Year, State_Abbr).",
+)
+
+_SDI_ITEMS_REL = RelationshipSpec(
+    from_columns=("Year", "State_Abbr"),
+    to_dataset="sdi_2_0_items",
+    to_columns=("Year", "State_Abbr"),
+    relationship_type="foreignKey",
+    cardinality="one_to_one",
+    description="1:1 join to sdi_2_0_items on (Year, State_Abbr).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "sdi_2_0_scores": DatasetSpec(
+        dataset_id="policy_sdi_2_0_scores",
+        table_name="sdi_2_0_scores",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Grumbach State Democracy Index 2.0 covers 50 U.S. states across annual calendar "
+            "years 2000-2023 (1,200 rows; omits DC and U.S. territories).",
+        ),
+        description=(
+            "Grumbach State Democracy Index (SDI) 2.0 annual state MCMC and additive democracy "
+            "scores (2000-2023)."
+        ),
+        physical_name=SDI_SCORES_PARQUET_NAME,
+        tags=("policy", "sdi", "democracy-index"),
+    ),
+    "sdi_2_0_items": DatasetSpec(
+        dataset_id="policy_sdi_2_0_items",
+        table_name="sdi_2_0_items",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "54 annual state policy indicators (50 states x 2000-2023; omits DC); upstream "
+            "voterid_* policy indicators are renamed to voter_identification_law_* for PII-guard "
+            "clarity.",
+        ),
+        description=(
+            "Grumbach State Democracy Index (SDI) 2.0 component policy indicators (54 items, "
+            "2000-2023)."
+        ),
+        physical_name=SDI_ITEMS_PARQUET_NAME,
+        tags=("policy", "sdi", "policy-indicators"),
+    ),
+    "sdi_2_0_panel": DatasetSpec(
+        dataset_id="policy_sdi_2_0_panel",
+        table_name="sdi_2_0_panel",
+        tier=TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL, _SDI_SCORES_REL, _SDI_ITEMS_REL),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Derived 1:1 outer join of sdi_2_0_scores and sdi_2_0_items on (Year, State_Abbr) "
+            "covering 50 states across 2000-2023.",
+        ),
+        description=(
+            "Combined Grumbach State Democracy Index (SDI) 2.0 scores and 54-indicator panel "
+            "keyed by (Year, State_Abbr)."
+        ),
+        physical_name=SDI_PANEL_PARQUET_NAME,
+        tags=("policy", "sdi", "democracy-index", "panel"),
+    ),
+}
+
 
 def map_state_name_to_abbr(series: pd.Series, *, context: str = "SDI") -> pd.Series:
     """Map full U.S. state/territory names (or 2-letter codes) to uppercase ``State_Abbr``."""
@@ -212,11 +310,9 @@ def parse_sdi_items(csv_path: Path) -> pd.DataFrame:
         out, context=f"SDI items ({csv_path.name})", require_unique=True
     )
     out = out.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
-    schema: list[tuple[str, pa.DataType]] = [
-        ("Year", pa.int64()),
-        ("State_Abbr", pa.string()),
-        ("state_name", pa.string()),
-    ] + [(col, pa.float64()) for col in indicator_cols]
+    schema: list[tuple[str, pa.DataType]] = list(_SDI_ITEMS_CORE_SCHEMA) + [
+        (col, pa.float64()) for col in indicator_cols
+    ]
     return apply_arrow_schema(out, schema)
 
 

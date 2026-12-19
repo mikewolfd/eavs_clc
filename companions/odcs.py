@@ -30,6 +30,7 @@ from dataclasses import dataclass, field, replace
 import importlib
 import json
 from pathlib import Path
+import posixpath
 import re
 import sys
 from typing import Any, Literal
@@ -70,6 +71,12 @@ class ConceptDef:
     logical_format: str | None = None
     pattern: str | None = None
     exact_match: tuple[str, ...] = ()
+    close_match: tuple[str, ...] = ()
+    multiplicity: str | None = None
+    usage_note: str | None = None
+    resolver: str | None = None
+    examples: tuple[str, ...] = ()
+    canonical_urls: tuple[str, ...] = ()
 
     @property
     def type_signature(self) -> tuple[str, str | None, str]:
@@ -144,7 +151,7 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="cd-118",
         urn="urn:ddk:eavs:concept:cd-118",
         kind="identifier",
-        description="4-digit 118th U.S. Congressional District GEOID (state FIPS + district).",
+        description="4-character 118th U.S. Congressional District GEOID (Census canonical).",
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^\d{2}(\d{2}|ZZ)$",
@@ -153,7 +160,7 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="cd-119",
         urn="urn:ddk:eavs:concept:cd-119",
         kind="identifier",
-        description="4-digit 119th U.S. Congressional District GEOID (state FIPS + district).",
+        description="4-character 119th U.S. Congressional District GEOID (Census canonical).",
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^\d{2}(\d{2}|ZZ)$",
@@ -185,11 +192,56 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         physical_type="Utf8",
         pattern=r"^\d{3}$",
     ),
+    "state-fips": ConceptDef(
+        key="state-fips",
+        urn="urn:ddk:eavs:concept:state-fips",
+        kind="identifier",
+        description="2-digit zero-padded Census state or territory FIPS code.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{2}$",
+    ),
     "election-year": ConceptDef(
         key="election-year",
         urn="urn:ddk:eavs:concept:election-year",
         kind="identifier",
         description="Four-digit federal or state election cycle year.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "calendar-year": ConceptDef(
+        key="calendar-year",
+        urn="urn:ddk:eavs:concept:calendar-year",
+        kind="identifier",
+        description="Four-digit non-election calendar observation or reporting year.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "acs-vintage-year": ConceptDef(
+        key="acs-vintage-year",
+        urn="urn:ddk:eavs:concept:acs-vintage-year",
+        kind="identifier",
+        description="Census American Community Survey (ACS) vintage end-year.",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "crosswalk-vintage-year": ConceptDef(
+        key="crosswalk-vintage-year",
+        urn="urn:ddk:eavs:concept:crosswalk-vintage-year",
+        kind="identifier",
+        description="Geographic crosswalk release vintage year (e.g., HUD USPS quarterly file).",
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "congress-number": ConceptDef(
+        key="congress-number",
+        urn="urn:ddk:eavs:concept:congress-number",
+        kind="identifier",
+        description="Ordinal U.S. Congress session number (e.g., 118, 119).",
         logical_type="integer",
         logical_format="i64",
         physical_type="Int64",
@@ -205,118 +257,218 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         physical_type="Utf8",
         pattern=r"^[A-Z]{2}$",
     ),
-    # --- Shared RefSpec Cross-Catalog Spine Identifiers ---
+    # --- Shared RefSpec Cross-Catalog Spine Identifiers (synced verbatim with RefSpec) ---
     "bioguide-id": ConceptDef(
         key="bioguide-id",
         urn="urn:ddk:legislative:concept:bioguide-id",
         kind="identifier",
-        description="Biographical Directory of the United States Congress member identifier.",
+        description=(
+            "Biographical Directory of the United States Congress member identifier, e.g. P000197."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^[A-Z]\d{6}$",
+        pattern=r"^[A-Z][0-9]{6}$",
         exact_match=("https://www.wikidata.org/entity/P1157",),
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Retired IDs are re-issued to new members (e.g. W000790 Enid Greene Waldholtz, "
+            "then Raphael Warnock); identify together with an era."
+        ),
+        resolver="https://bioguide.congress.gov/search/bio/$1",
+        examples=("P000197", "S000148", "C001098"),
+        canonical_urls=(
+            "https://www.wikidata.org/entity/P1157",
+            "https://bioguide.congress.gov/",
+        ),
     ),
     "bill-id": ConceptDef(
         key="bill-id",
         urn="urn:ddk:legislative:concept:bill-id",
         kind="identifier",
-        description="Canonical federal bill identifier ({congress}-{bill_type}-{bill_number}).",
+        description=(
+            "Bill or resolution identifier in CongressKey form: congress-type-number, "
+            "e.g. 119-hr-1."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[0-9]+-(hr|s|hjres|sjres|hconres|sconres|hres|sres)-[0-9]+$",
+        close_match=("https://schema.org/legislationIdentifier",),
+        multiplicity="once_per_entity",
+        examples=("119-hr-1", "117-hr-5376", "118-s-222"),
+        canonical_urls=("https://github.com/unitedstates/congress/wiki/bills",),
     ),
     "icpsr-id": ConceptDef(
         key="icpsr-id",
         urn="urn:ddk:legislative:concept:icpsr-id",
         kind="identifier",
-        description="ICPSR legislator identifier (Voteview / DW-NOMINATE).",
-        logical_type="integer",
-        logical_format="i64",
-        physical_type="Int64",
+        description="ICPSR/Voteview congressional member code (up to 5 digits, no leading zeros).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[1-9][0-9]{0,4}$",
+        multiplicity="multiple",
+        usage_note=(
+            "A member gets a new ICPSR code on a party switch or re-entry; 99999 is Voteview's "
+            "placeholder, not a member."
+        ),
+        examples=("29147", "15448", "14921"),
+        canonical_urls=("https://voteview.com/",),
     ),
     "roll-call-id": ConceptDef(
         key="roll-call-id",
         urn="urn:ddk:legislative:concept:roll-call-id",
         kind="identifier",
-        description="Legislative roll-call vote identifier.",
+        description=(
+            "Roll call vote identifier scoped by session: congress-chamber-session-roll, "
+            "e.g. 119-house-1-12."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[0-9]+-(house|senate)-[1-2]-[0-9]+$",
+        multiplicity="once_per_entity",
+        examples=("119-house-1-12", "119-house-2-99", "118-senate-1-450"),
+        canonical_urls=(
+            "https://clerk.house.gov/",
+            "https://www.senate.gov/legislative/votes_new.htm",
+        ),
     ),
     "fec-candidate-id": ConceptDef(
         key="fec-candidate-id",
         urn="urn:ddk:fec:concept:candidate-id",
         kind="identifier",
-        description="Federal Election Commission (FEC) candidate identifier.",
+        description="FEC nine-character candidate identifier, e.g. P80001571, H8NY14149.",
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^[HSP][0-9][A-Z0-9]{2}[0-9]{5}$",
+        multiplicity="multiple",
+        usage_note=(
+            "A person holds one ID per office sought; group a person's candidate IDs through "
+            "a crosswalk, never by name."
+        ),
+        resolver="https://www.fec.gov/data/candidate/$1/",
+        examples=("P80001571", "H8NY14149", "H8CA05035"),
+        canonical_urls=("https://www.fec.gov/data/browse-data/?tab=candidates",),
     ),
     "fec-committee-id": ConceptDef(
         key="fec-committee-id",
         urn="urn:ddk:fec:concept:committee-id",
         kind="identifier",
-        description="Federal Election Commission (FEC) committee identifier.",
+        description="FEC nine-character committee identifier, e.g. C00003418.",
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^C[0-9]{8}$",
+        multiplicity="once_per_entity",
+        resolver="https://www.fec.gov/data/committee/$1/",
+        examples=("C00003418", "C00213512"),
+        canonical_urls=("https://www.fec.gov/data/browse-data/?tab=committees",),
     ),
     "federal-register-document-number": ConceptDef(
         key="federal-register-document-number",
         urn="urn:ddk:regulatory:concept:federal-register-document-number",
         kind="identifier",
-        description="Federal Register published document number.",
+        description=(
+            "Document number assigned by the Office of the Federal Register, e.g. 2026-16134."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[A-Z0-9]*-?\d{4}-\d{4,6}$",
+        multiplicity="multiple",
+        usage_note=(
+            "Numbers before 1996 can collide across documents; a publication date disambiguates."
+        ),
+        resolver="https://www.federalregister.gov/d/$1",
+        examples=("2026-16134", "C1-2026-13078"),
+        canonical_urls=("https://www.federalregister.gov/developers/documentation/api/v1",),
     ),
     "cfr-reference": ConceptDef(
         key="cfr-reference",
         urn="urn:ddk:regulatory:concept:cfr-reference",
         kind="identifier",
-        description="Code of Federal Regulations title/part reference.",
+        description=(
+            "Code of Federal Regulations title and part/section reference, e.g. 40 CFR Part 60."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[0-9]{1,2}\s*CFR\s+\S.*$",
+        multiplicity="once_per_entity",
+        examples=("40 CFR Part 60", "21 CFR 314.50", "45 CFR 162.406"),
+        canonical_urls=("https://www.ecfr.gov/",),
     ),
     "courtlistener-court-id": ConceptDef(
         key="courtlistener-court-id",
         urn="urn:ddk:judicial:concept:courtlistener-court-id",
         kind="identifier",
-        description="CourtListener canonical court slug identifier.",
+        description="CourtListener court identifier, e.g. scotus, ca9, dcd.",
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[a-z0-9][a-z0-9-]{0,31}$",
+        multiplicity="once_per_entity",
+        examples=("scotus", "ca9", "dcd", "cadc"),
+        canonical_urls=("https://www.courtlistener.com/",),
     ),
     "courtlistener-cluster-id": ConceptDef(
         key="courtlistener-cluster-id",
         urn="urn:ddk:judicial:concept:courtlistener-cluster-id",
         kind="identifier",
-        description="CourtListener opinion cluster identifier.",
-        logical_type="integer",
-        logical_format="i64",
-        physical_type="Int64",
+        description="CourtListener opinion cluster identifier, e.g. 104523.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[0-9]{1,12}$",
+        multiplicity="once_per_entity",
+        examples=("104523", "9812450"),
+        canonical_urls=("https://www.courtlistener.com/",),
     ),
     "opensecrets-id": ConceptDef(
         key="opensecrets-id",
         urn="urn:ddk:campaign-finance:concept:opensecrets-id",
         kind="identifier",
-        description="OpenSecrets CRP candidate/politician identifier.",
+        description=(
+            "OpenSecrets (Center for Responsive Politics) candidate identifier: N + 8 digits."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^N[0-9]{8}$",
         exact_match=("https://www.wikidata.org/entity/P2686",),
+        multiplicity="once_per_entity",
+        examples=("N00000528", "N00007360", "N00027500"),
+        canonical_urls=(
+            "https://www.wikidata.org/entity/P2686",
+            "https://www.opensecrets.org/",
+        ),
     ),
     "votesmart-id": ConceptDef(
         key="votesmart-id",
         urn="urn:ddk:campaign-finance:concept:votesmart-id",
         kind="identifier",
-        description="Vote Smart candidate/official identifier.",
+        description="Vote Smart candidate identifier.",
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[1-9][0-9]*$",
+        multiplicity="once_per_entity",
+        examples=("27110", "26732", "65092"),
+        canonical_urls=("https://justfacts.votesmart.org/",),
     ),
     "ballotpedia-title": ConceptDef(
         key="ballotpedia-title",
         urn="urn:ddk:campaign-finance:concept:ballotpedia-title",
         kind="identifier",
-        description="Ballotpedia page title/slug identifier.",
+        description=(
+            "Ballotpedia page title in its spaced form, e.g. Bernie Sanders; "
+            "the underscore form is an alias."
+        ),
         logical_type="string",
         physical_type="Utf8",
+        pattern=r"^[^\s_](?:[^_\t\n\r]*[^\s_])?$",
         exact_match=("https://www.wikidata.org/entity/P2390",),
+        multiplicity="multiple",
+        usage_note=(
+            "Page titles rename; an attribute that locates a page, not a merge key. "
+            "Underscored URL forms (e.g. Barack_Obama) normalize to spaces before validation."
+        ),
+        examples=("Bernie Sanders", "Mitch McConnell", "Amy Klobuchar"),
+        canonical_urls=(
+            "https://www.wikidata.org/entity/P2390",
+            "https://ballotpedia.org/",
+        ),
     ),
     # --- Core Harmonized Civic-Election Attributes ---
     "nvra-removal-nonvoting-a12e": ConceptDef(
@@ -343,10 +495,45 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="cvap-adult-citizen",
         urn="urn:ddk:eavs:concept:cvap-adult-citizen",
         kind="attribute",
-        description="Citizen Voting Age Population (adult U.S. citizens age 18+).",
+        description="Total Citizen Voting Age Population (all adult U.S. citizens age 18+).",
         logical_type="integer",
         logical_format="i64",
         physical_type="Int64",
+    ),
+    "cvap-aian-subgroup": ConceptDef(
+        key="cvap-aian-subgroup",
+        urn="urn:ddk:eavs:concept:cvap-aian-subgroup",
+        kind="attribute",
+        description=(
+            "American Indian / Alaska Native (AIAN) subgroup Citizen Voting Age Population count."
+        ),
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "uf-vep": ConceptDef(
+        key="uf-vep",
+        urn="urn:ddk:eavs:concept:uf-vep",
+        kind="attribute",
+        description=(
+            "UF Election Lab Voting-Eligible Population (adjusts VAP for non-citizens, "
+            "ineligible felons, and overseas citizens)."
+        ),
+        logical_type="integer",
+        logical_format="i64",
+        physical_type="Int64",
+    ),
+    "race-schema-vintage": ConceptDef(
+        key="race-schema-vintage",
+        urn="urn:ddk:eavs:concept:race-schema-vintage",
+        kind="attribute",
+        description=(
+            "OMB Statistical Policy Directive No. 15 race/ethnicity schema vintage "
+            "(spd15_1997 vs spd15_2024 for >=2027 combined Hispanic/MENA break)."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^spd15_(1997|2024)$",
     ),
     "paperless-dre-flag": ConceptDef(
         key="paperless-dre-flag",
@@ -471,8 +658,11 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "canonical_geo_id": "canonical-geo-id",
     "state_abbr": "state-abbr",
     "state_po": "state-abbr",
+    "state_fips": "state-fips",
     "year": "election-year",
     "election_year": "election-year",
+    "cvap_vintage": "acs-vintage-year",
+    "congress": "congress-number",
     "fipscode": "eavs-fips-10",
     "fips_10_digit": "eavs-fips-10",
     "county_fips_2020": "county-fips-2020",
@@ -483,6 +673,7 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cd120": "cd-120",
     "cd_geoid_118": "cd-118",
     "cd_geoid_119": "cd-119",
+    "cd_geoid_119_census": "cd-119",
     "cd_geoid_120": "cd-120",
     "cd120_geoid": "cd-120",
     "ocd_division_id": "ocd-division-id",
@@ -510,6 +701,7 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cvap_est": "cvap-adult-citizen",
     "cvap_5yr_est": "cvap-adult-citizen",
     "cvap_total": "cvap-adult-citizen",
+    "race_schema_vintage": "race-schema-vintage",
     "verifier_has_paperless_dre": "paperless-dre-flag",
     "weight_basis": "weight-basis",
     "election_spend_operating_usd": "election-spend-operating-usd",
@@ -548,36 +740,97 @@ _FLOAT_FORMAT_TO_ARROW: dict[str, tuple[pa.DataType, str]] = {
 }
 
 
+RelationshipCardinality = Literal["one_to_one", "one_to_many", "many_to_one", "many_to_many"]
+RelationshipNulls = Literal["skip", "reject", "match", "unknown"]
+
+
 @dataclass(frozen=True)
 class RelationshipSpec:
-    """Declared verified foreign-key or bitemporal bridge relationship in ODCS v3.2.0."""
+    """Declared verified foreign-key or bitemporal bridge relationship in ODCS v3.2.0 / DDK."""
 
     from_columns: tuple[str, ...]
     to_dataset: str
     to_columns: tuple[str, ...]
     relationship_type: Literal["foreignKey", "project_rule"] = "foreignKey"
     description: str = ""
+    cardinality: RelationshipCardinality = "many_to_one"
+    nulls: RelationshipNulls = "skip"
+    rule_id: str | None = None
 
-    def to_odcs_dict(self) -> dict[str, Any]:
+    def to_odcs_dict(self, *, from_table: str | None = None) -> dict[str, Any]:
+        """Emit an ODCS v3.2.0 schema-level relationship compliant with `$defs/RelationshipBase`.
+
+        ODCS v3.2.0 requires `type == 'foreignKey'`, `ShorthandReference` (`table.column`) on
+        both `from` and `to`, and prohibits top-level `description`
+        (`unevaluatedProperties: false`).
+        """
         if len(self.from_columns) != len(self.to_columns) or not self.from_columns:
             raise ValueError(
                 f"Invalid relationship column mapping: {self.from_columns!r} -> {self.to_columns!r}"
             )
+        src_prefix = f"{from_table}." if from_table else ""
         from_val: str | list[str] = (
-            self.from_columns[0] if len(self.from_columns) == 1 else list(self.from_columns)
+            f"{src_prefix}{self.from_columns[0]}"
+            if len(self.from_columns) == 1
+            else [f"{src_prefix}{c}" for c in self.from_columns]
         )
         to_val: str | list[str] = (
             f"{self.to_dataset}.{self.to_columns[0]}"
             if len(self.to_columns) == 1
             else [f"{self.to_dataset}.{c}" for c in self.to_columns]
         )
-        out: dict[str, Any] = {
-            "type": self.relationship_type,
+        rel_id_parts = [p for p in (from_table, "to", self.to_dataset, *self.from_columns) if p]
+        rel_id = re.sub(r"[^A-Za-z0-9_-]+", "_", "_".join(rel_id_parts))
+        match_mode = "project_rule" if self.relationship_type == "project_rule" else "equal"
+        cprops: list[dict[str, Any]] = [
+            {"vendor": "ddk", "property": "match", "value": match_mode},
+            {"vendor": "ddk", "property": "cardinality", "value": self.cardinality},
+        ]
+        if self.rule_id:
+            cprops.append({"vendor": "ddk", "property": "ruleId", "value": self.rule_id})
+        if self.description:
+            cprops.append({"vendor": "eavs", "property": "description", "value": self.description})
+        return {
+            "id": rel_id,
+            "type": "foreignKey",
             "from": from_val,
             "to": to_val,
+            "customProperties": cprops,
         }
-        if self.description:
-            out["description"] = self.description
+
+    def to_ddk_catalog_dict(
+        self,
+        *,
+        rel_id: str,
+        source_alias: str,
+        target_alias: str,
+    ) -> dict[str, Any]:
+        """Emit a DDK `catalog.relationships` declaration for `project.ddk.json`."""
+        match_mode = "project_rule" if self.relationship_type == "project_rule" else "equal"
+        out: dict[str, Any] = {
+            "id": rel_id,
+            "source": {
+                "dataset": source_alias,
+                "paths": [[{"field": c}] for c in self.from_columns],
+            },
+            "target": {
+                "dataset": target_alias,
+                "paths": [[{"field": c}] for c in self.to_columns],
+            },
+            "match": match_mode,
+            "cardinality": self.cardinality,
+            "scope": "version_pair",
+            "resolution": "unresolved_allowed",
+            "meaning": self.description
+            or f"Join {source_alias}({', '.join(self.from_columns)}) to "
+            f"{target_alias}({', '.join(self.to_columns)}).",
+            "nulls": self.nulls,
+        }
+        if match_mode == "project_rule":
+            out["rule"] = {
+                "id": self.rule_id or f"urn:eavs-clc:rule:{source_alias}-to-{target_alias}",
+                "version": ODCS_CONTRACT_VERSION,
+            }
         return out
 
 
@@ -593,7 +846,7 @@ class DatasetSpec:
     pii_status: str = "no_pii_aggregate"
     primary_key: tuple[str, ...] = ()
     relationships: tuple[RelationshipSpec, ...] = ()
-    concept_tags: Mapping[str, str] = field(default_factory=dict)
+    concept_tags: Mapping[str, str | None] = field(default_factory=dict)
     caveats: tuple[str, ...] = ()
     visibility: ContractVisibility = "public"
     description: str = ""
@@ -696,7 +949,6 @@ def arrow_type_to_odcs(pa_type: pa.DataType, *, field_name: str = "") -> dict[st
                     "defaultTimezone": "UTC",
                     "format": f"yyyy-MM-dd'T'HH:mm:ss{frac}XXX",
                 },
-                "physicalType": f"Timestamp({pa_type.unit}, UTC)",
             }
         return {
             "logicalType": "timestamp",
@@ -704,25 +956,25 @@ def arrow_type_to_odcs(pa_type: pa.DataType, *, field_name: str = "") -> dict[st
                 "timezone": False,
                 "format": f"yyyy-MM-dd'T'HH:mm:ss{frac}",
             },
-            "physicalType": f"Timestamp({pa_type.unit})",
         }
     if pa.types.is_time64(pa_type):
         frac = ".SSSSSSSSS" if pa_type.unit == "ns" else ".SSSSSS"
         return {
             "logicalType": "time",
             "logicalTypeOptions": {"timezone": False, "format": f"HH:mm:ss{frac}"},
-            "physicalType": f"Time64({pa_type.unit})",
         }
     if pa.types.is_list(pa_type) or pa.types.is_large_list(pa_type):
         val_field = pa_type.value_field
         item_decl = arrow_type_to_odcs(val_field.type, field_name=f"{field_name}.element")
         item_decl["name"] = "element"
         item_decl["required"] = not val_field.nullable
-        return {
+        out_arr: dict[str, Any] = {
             "logicalType": "array",
-            "physicalType": "LargeList" if pa.types.is_large_list(pa_type) else "List",
             "items": item_decl,
         }
+        if pa.types.is_large_list(pa_type):
+            out_arr["physicalType"] = "LargeList"
+        return out_arr
     if pa.types.is_struct(pa_type):
         if len(pa_type) == 0:
             raise ValueError(
@@ -737,7 +989,6 @@ def arrow_type_to_odcs(pa_type: pa.DataType, *, field_name: str = "") -> dict[st
             children.append(child_decl)
         return {
             "logicalType": "object",
-            "physicalType": "Struct",
             "properties": children,
         }
     if pa.types.is_null(pa_type):
@@ -796,6 +1047,8 @@ def odcs_property_to_arrow(prop: Mapping[str, Any]) -> pa.DataType:
             unit = "us"
         elif isinstance(fmt, str) and ".SSS" in fmt:
             unit = "ms"
+        elif isinstance(fmt, str) and "HH:mm:ss" in fmt and "." not in fmt:
+            unit = "s"
         elif phys.startswith("Timestamp(s"):
             unit = "s"
         else:
@@ -928,16 +1181,79 @@ def assert_concept_type_consistency(
         raise ValueError("ODCS concept type consistency failure:\n- " + "\n- ".join(errors))
 
 
+def build_concept_definition_doc(cdef: ConceptDef) -> dict[str, Any]:
+    """Build a standalone DDK/RefSpec-compliant `definitions/<key>.json` fragment."""
+    doc: dict[str, Any] = {
+        "description": cdef.description,
+        "logicalType": cdef.logical_type,
+    }
+    opts: dict[str, Any] = {}
+    if cdef.logical_format is not None:
+        opts["format"] = cdef.logical_format
+    if cdef.pattern is not None and cdef.logical_type == "string":
+        opts["pattern"] = cdef.pattern
+    if opts:
+        doc["logicalTypeOptions"] = opts
+    if cdef.examples:
+        doc["examples"] = list(cdef.examples)
+
+    cprops: list[dict[str, Any]] = [
+        {"vendor": "ddk", "property": "concept", "value": cdef.urn},
+        {"vendor": "ddk", "property": "conceptKind", "value": cdef.kind},
+    ]
+    if cdef.exact_match:
+        cprops.append({"vendor": "ddk", "property": "exactMatch", "value": list(cdef.exact_match)})
+    if cdef.close_match:
+        cprops.append({"vendor": "ddk", "property": "closeMatch", "value": list(cdef.close_match)})
+    if cdef.multiplicity:
+        cprops.append({"vendor": "refspec", "property": "multiplicity", "value": cdef.multiplicity})
+    if cdef.usage_note:
+        cprops.append({"vendor": "refspec", "property": "usageNote", "value": cdef.usage_note})
+    if cdef.resolver:
+        cprops.append({"vendor": "refspec", "property": "resolver", "value": cdef.resolver})
+    doc["customProperties"] = cprops
+
+    if cdef.canonical_urls:
+        doc["authoritativeDefinitions"] = [
+            {"type": "canonicalUrl", "url": url} for url in cdef.canonical_urls
+        ]
+    return doc
+
+
+def _ddk_alias(raw: str) -> str:
+    """Convert a dataset/definition identifier to a DDK-valid alias (`^[a-z][a-z0-9-]*$`)."""
+    cleaned = re.sub(r"[^a-z0-9]+", "-", str(raw).strip().lower()).strip("-")
+    if not cleaned or not cleaned[0].isalpha():
+        cleaned = f"d-{cleaned}" if cleaned else "d-table"
+    return cleaned
+
+
+def _sanitize_odcs_table_name(raw_name: str, rel: Path | None = None) -> str:
+    """Ensure ODCS `table_name` matches `$defs/ShorthandReference` (`^[A-Za-z_][A-Za-z0-9_-]*$`)."""
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "_", str(raw_name).strip())
+    if cleaned and (cleaned[0].isalpha() or cleaned[0] == "_"):
+        return cleaned
+    if rel is not None and len(rel.parts) >= 2:
+        parent = re.sub(r"[^A-Za-z0-9_-]+", "_", rel.parts[-2].strip().lower())
+        if parent and (parent[0].isalpha() or parent[0] == "_"):
+            return f"{parent}_{cleaned}" if cleaned else parent
+    return f"t_{cleaned}" if cleaned else "t_table"
+
+
 def build_odcs_contract(
     schema: pa.Schema,
     spec: DatasetSpec,
     *,
     enforce_concept_types: bool = True,
+    definition_rel_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Mechanically build a deterministic ODCS v3.2.0 DataContract from a PyArrow Schema.
 
     When `enforce_concept_types=True` (default), fails closed if any concept-tagged column's
     physical Arrow type diverges from its canonical type in :data:`CONCEPT_REGISTRY`.
+    When `definition_rel_prefix` is provided (e.g. ``'../definitions'``), each concept-tagged
+    property also emits an ODCS `authoritativeDefinitions` entry pointing to its standalone
+    DDK definition file so DDK's `CatalogBuilder.concepts()` ingests it automatically.
     """
     col_names = [f.name for f in schema]
     if not col_names:
@@ -950,12 +1266,24 @@ def build_odcs_contract(
         raise ValueError(
             f"DatasetSpec {spec.dataset_id} concept_tags missing columns: {missing_concepts}"
         )
+    for rel in spec.relationships:
+        missing_rel_cols = [c for c in rel.from_columns if c not in col_names]
+        if missing_rel_cols:
+            raise ValueError(
+                f"DatasetSpec {spec.dataset_id} relationship to {rel.to_dataset!r} "
+                f"references missing source columns: {missing_rel_cols}"
+            )
 
+    table_name = _sanitize_odcs_table_name(spec.table_name)
     merged_concepts = infer_default_concept_tags(
         col_names,
         identifiers_only=_is_sentinel_matrix_spec(spec),
     )
-    merged_concepts.update(spec.concept_tags)
+    for col_name, concept_key in spec.concept_tags.items():
+        if concept_key is None:
+            merged_concepts.pop(col_name, None)
+        else:
+            merged_concepts[col_name] = concept_key
 
     pk_pos = {k: i + 1 for i, k in enumerate(spec.primary_key)}
     properties: list[dict[str, Any]] = []
@@ -978,6 +1306,9 @@ def build_odcs_contract(
                 opts = dict(prop.get("logicalTypeOptions") or {})
                 opts["pattern"] = cdef.pattern
                 prop["logicalTypeOptions"] = opts
+            if definition_rel_prefix is not None:
+                def_url = posixpath.join(definition_rel_prefix, f"{cdef.key}.json")
+                prop["authoritativeDefinitions"] = [{"type": "definition", "url": def_url}]
             cprops: list[dict[str, Any]] = [
                 {"vendor": "ddk", "property": "concept", "value": cdef.urn},
                 {"vendor": "ddk", "property": "conceptKind", "value": cdef.kind},
@@ -991,20 +1322,34 @@ def build_odcs_contract(
                         "value": list(cdef.exact_match),
                     }
                 )
+            if cdef.close_match:
+                cprops.append(
+                    {
+                        "vendor": "ddk",
+                        "property": "closeMatch",
+                        "value": list(cdef.close_match),
+                    }
+                )
             prop["customProperties"] = cprops
         properties.append(prop)
 
     schema_obj: dict[str, Any] = {
-        "id": spec.table_name,
-        "name": spec.table_name,
-        "physicalName": spec.physical_name or f"{spec.table_name}.parquet",
+        "id": table_name,
+        "name": table_name,
+        "physicalName": spec.physical_name or f"{table_name}.parquet",
         "logicalType": "object",
         "physicalType": "parquet",
-        "description": spec.description or f"Normalized {spec.table_name} Parquet table.",
+        "description": spec.description or f"Normalized {table_name} Parquet table.",
         "properties": properties,
     }
+    if spec.primary_key:
+        schema_obj["customProperties"] = [
+            {"vendor": "ddk", "property": "rowIdentity", "value": list(spec.primary_key)}
+        ]
     if spec.relationships:
-        schema_obj["relationships"] = [rel.to_odcs_dict() for rel in spec.relationships]
+        schema_obj["relationships"] = [
+            rel.to_odcs_dict(from_table=table_name) for rel in spec.relationships
+        ]
 
     contract_custom_props: list[dict[str, Any]] = [
         {"vendor": "ddk", "property": "mappingProfile", "value": DDK_ARROW_EXACT_PROFILE},
@@ -1043,7 +1388,7 @@ def build_odcs_contract(
         "kind": "DataContract",
         "id": f"urn:eavs-clc:odcs:{spec.dataset_id}",
         "version": ODCS_CONTRACT_VERSION,
-        "name": f"eavs_clc {spec.table_name}",
+        "name": f"eavs_clc {table_name}",
         "status": "active",
         "domain": spec.domain,
         "dataProduct": spec.domain,
@@ -1059,10 +1404,16 @@ def build_odcs_contract_from_parquet(
     spec: DatasetSpec,
     *,
     enforce_concept_types: bool = True,
+    definition_rel_prefix: str | None = None,
 ) -> dict[str, Any]:
     """Read Parquet Arrow footer metadata (zero row reads) and emit an ODCS v3.2.0 contract."""
     schema = pq.read_schema(Path(parquet_path))
-    return build_odcs_contract(schema, spec, enforce_concept_types=enforce_concept_types)
+    return build_odcs_contract(
+        schema,
+        spec,
+        enforce_concept_types=enforce_concept_types,
+        definition_rel_prefix=definition_rel_prefix,
+    )
 
 
 def verify_odcs_arrow_parity(
@@ -1172,7 +1523,155 @@ _VALID_ENTITY_GRAINS: frozenset[str] = frozenset(
     {"voter_aggregate", "public_facility", "election_office", "public_official"}
 )
 
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+_STATE_DIM_REL_LOWER = RelationshipSpec(
+    from_columns=("state_abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions).",
+)
+_COUNTY_2020_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2020",),
+    to_dataset="dim_county_2020",
+    to_columns=("county_fips_2020",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2020 (Census 2020 / CT legacy counties).",
+)
+_TIMESERIES_ROW_1TO1_REL = RelationshipSpec(
+    from_columns=("eavs_row_id",),
+    to_dataset="timeseries",
+    to_columns=("eavs_row_id",),
+    relationship_type="foreignKey",
+    cardinality="one_to_one",
+    description="1:1 jurisdiction-cycle row anchor joining Core EAVS timeseries.",
+)
+_TIMESERIES_ROW_MTO1_REL = RelationshipSpec(
+    from_columns=("eavs_row_id",),
+    to_dataset="timeseries",
+    to_columns=("eavs_row_id",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Many-to-one row anchor joining Core EAVS timeseries.",
+)
+
+# Path-suffix overrides for multi-directory basenames (e.g. USDA ERS RUCC/2023.parquet).
+_PATH_SUFFIX_SPEC_KEYS: dict[str, str] = {
+    "rucc/2023.parquet": "usda_ers_rucc_2023",
+    "uic/2024.parquet": "usda_ers_uic_2024",
+    "ersct/2025.parquet": "usda_ers_ersct_2025",
+}
+
 CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
+    # --- L2 Single-Column-PK Dimension & Bitemporal Bridge Anchors ---
+    "dim_state": DatasetSpec(
+        dataset_id="eavs_dim_state",
+        table_name="dim_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("State_Abbr",),
+        description=(
+            "Single-PK dimension anchor for the 56 EAVS states, DC, and U.S. territories "
+            "(State_Abbr, state_fips, state_full, ocd_id, is_territory)."
+        ),
+        physical_name="dim_state.parquet",
+        tags=("dimension", "anchor", "eavs", "state"),
+    ),
+    "dim_county_2020": DatasetSpec(
+        dataset_id="eavs_dim_county_2020",
+        table_name="dim_county_2020",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips_2020",),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Single-PK dimension anchor for Census 2020 county/equivalent FIPS codes "
+            "(retains CT legacy counties 09001-09015 and historical override codes)."
+        ),
+        physical_name="dim_county_2020.parquet",
+        tags=("dimension", "anchor", "eavs", "county", "bitemporal"),
+    ),
+    "dim_county_2022": DatasetSpec(
+        dataset_id="eavs_dim_county_2022",
+        table_name="dim_county_2022",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips_2022",),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Single-PK dimension anchor for Census 2022+ county/equivalent FIPS codes "
+            "(uses CT Planning Regions 09110-09190)."
+        ),
+        physical_name="dim_county_2022.parquet",
+        tags=("dimension", "anchor", "eavs", "county", "bitemporal"),
+    ),
+    "dim_cd_118": DatasetSpec(
+        dataset_id="eavs_dim_cd_118",
+        table_name="dim_cd_118",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("cd_geoid_118",),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Single-PK dimension anchor for 118th U.S. Congressional Districts "
+            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
+        ),
+        physical_name="dim_cd_118.parquet",
+        tags=("dimension", "anchor", "eavs", "cd118"),
+    ),
+    "dim_cd_119": DatasetSpec(
+        dataset_id="eavs_dim_cd_119",
+        table_name="dim_cd_119",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("cd_geoid_119",),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Single-PK dimension anchor for 119th U.S. Congressional Districts "
+            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
+        ),
+        physical_name="dim_cd_119.parquet",
+        tags=("dimension", "anchor", "eavs", "cd119"),
+    ),
+    "bridge_county_2020_2022": DatasetSpec(
+        dataset_id="eavs_bridge_county_2020_2022",
+        table_name="bridge_county_2020_2022",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips_2020", "county_fips_2022"),
+        relationships=(_COUNTY_2020_DIM_REL, _COUNTY_2022_DIM_REL, _STATE_DIM_REL),
+        description=(
+            "Explicit bitemporal bridge between Census 2020 counties and 2022+ counties / CT "
+            "Planning Regions (never owl:sameAs across M:N splits; records relation type and "
+            "CT town/VAP bridge weights)."
+        ),
+        physical_name="bridge_county_2020_2022.parquet",
+        tags=("dimension", "bridge", "eavs", "bitemporal"),
+    ),
+    # --- Core EAVS Cleaned & Processed Tables ---
     "timeseries": DatasetSpec(
         dataset_id="eavs_cleaned_timeseries",
         table_name="timeseries",
@@ -1180,6 +1679,17 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("eavs_row_id",),
+                to_dataset="eavs_geo_bridge",
+                to_columns=("eavs_row_id",),
+                relationship_type="foreignKey",
+                cardinality="one_to_one",
+                description="1:1 geographic crosswalk bridge for each EAVS jurisdiction-cycle row.",
+            ),
+        ),
         description="Cleaned Core EAVS v2.0 jurisdiction-by-cycle timeseries Parquet.",
         physical_name="timeseries.parquet",
         tags=("core", "eavs", "timeseries"),
@@ -1191,6 +1701,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL, _COUNTY_2020_DIM_REL),
         description=(
             "Bitemporal EAVS 2004-2024 geographic bridge mapping reporting units to both "
             "county_fips_2020 and county_fips_2022 without false owl:sameAs assertions."
@@ -1205,6 +1716,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
         description="Cleaned EAC Election Administration Policy Survey with ERIC membership.",
         physical_name="policy_survey.parquet",
         tags=("core", "eavs", "policy-survey", "eric"),
@@ -1216,6 +1728,17 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="state_cvap_1yr",
+                to_columns=("Year", "State_Abbr"),
+                relationship_type="foreignKey",
+                cardinality="one_to_one",
+                description="Year-matched ACS 1-year state CVAP denominator join.",
+            ),
+        ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
         physical_name="state_rates.parquet",
         tags=("core", "eavs", "state-rates"),
@@ -1227,6 +1750,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
         description="Census ACS 1-year state Citizen Voting Age Population (B29001).",
         physical_name="state_cvap_1yr.parquet",
         tags=("core", "census", "cvap"),
@@ -1238,6 +1762,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
+        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
         visibility="internal",
         description="Internal lossless int8 sentinel matrix (-99/-88/-77/-66) for EAVS timeseries.",
         physical_name="timeseries_sentinels.parquet",
@@ -1249,6 +1774,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr", "variable"),
+        relationships=(_STATE_DIM_REL,),
         visibility="internal",
         description="Internal per-variable missingness & sentinel tally ledger.",
         physical_name="timeseries_missingness.parquet",
@@ -1260,6 +1787,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id", "column"),
+        relationships=(_TIMESERIES_ROW_MTO1_REL, _STATE_DIM_REL),
         visibility="internal",
         description=(
             "Internal log of non-sentinel negative numeric anomalies stripped from raw EAVS."
@@ -1273,10 +1802,423 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr", "variable"),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="policy_survey",
+                to_columns=("Year", "State_Abbr"),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Sentinel ledger rows referencing EAC Policy Survey state-cycle.",
+            ),
+        ),
         visibility="internal",
         description="Internal int8 sentinel ledger for EAC Policy Survey.",
         physical_name="policy_survey_sentinels.parquet",
         tags=("core", "eavs", "policy-survey", "sentinels", "internal"),
+    ),
+    # --- Core Domain Modules (10 tables) ---
+    "confirmation_notices_state": DatasetSpec(
+        dataset_id="eavs_module_confirmation_notices_state",
+        table_name="confirmation_notices_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle NVRA Section 8(d)(2) confirmation notice rates and ERIC context.",
+        physical_name="confirmation_notices_state.parquet",
+        tags=("core", "modules", "nvra"),
+    ),
+    "confirmation_notice_reasons_state": DatasetSpec(
+        dataset_id="eavs_module_confirmation_notice_reasons_state",
+        table_name="confirmation_notice_reasons_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr", "reason_key"),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="confirmation_notices_state",
+                to_columns=("Year", "State_Abbr"),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Notice-reason breakdown joining state confirmation_notices_state.",
+            ),
+        ),
+        description="State-cycle breakdown of confirmation notice disposition reasons.",
+        physical_name="confirmation_notice_reasons_state.parquet",
+        tags=("core", "modules", "nvra"),
+    ),
+    "dropbox_state": DatasetSpec(
+        dataset_id="eavs_module_dropbox_state",
+        table_name="dropbox_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle ballot drop-box density and mail-return share (2020-2024).",
+        physical_name="dropbox_state.parquet",
+        tags=("core", "modules", "dropbox"),
+    ),
+    "equipment_pollworkers_state": DatasetSpec(
+        dataset_id="eavs_module_equipment_pollworkers_state",
+        table_name="equipment_pollworkers_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle DRE/EPB voting equipment and poll-worker recruitment metrics.",
+        physical_name="equipment_pollworkers_state.parquet",
+        tags=("core", "modules", "equipment", "pollworkers"),
+    ),
+    "mail_curing_state": DatasetSpec(
+        dataset_id="eavs_module_mail_curing_state",
+        table_name="mail_curing_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle mail ballot curing success and rejection rates (2022-2024).",
+        physical_name="mail_curing_state.parquet",
+        tags=("core", "modules", "mail-curing"),
+    ),
+    "sdr_state": DatasetSpec(
+        dataset_id="eavs_module_sdr_state",
+        table_name="sdr_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle Same-Day Registration (SDR) turnout shares.",
+        physical_name="sdr_state.parquet",
+        tags=("core", "modules", "sdr"),
+    ),
+    "transparency_scorecard_state": DatasetSpec(
+        dataset_id="eavs_module_transparency_scorecard_state",
+        table_name="transparency_scorecard_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-cycle EAVS reporting completeness and sentinel transparency scorecard.",
+        physical_name="transparency_scorecard_state.parquet",
+        tags=("core", "modules", "transparency"),
+    ),
+    "transparency_scorecard_jurisdiction": DatasetSpec(
+        dataset_id="eavs_module_transparency_scorecard_jurisdiction",
+        table_name="transparency_scorecard_jurisdiction",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
+        description="Jurisdiction-cycle EAVS reporting completeness transparency scorecard.",
+        physical_name="transparency_scorecard_jurisdiction.parquet",
+        tags=("core", "modules", "transparency"),
+    ),
+    "uocava_state": DatasetSpec(
+        dataset_id="eavs_module_uocava_state",
+        table_name="uocava_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "State-cycle UOCAVA military/overseas ballot transmission, return, and rejection."
+        ),
+        physical_name="uocava_state.parquet",
+        tags=("core", "modules", "uocava"),
+    ),
+    "uocava_anomalies": DatasetSpec(
+        dataset_id="eavs_module_uocava_anomalies",
+        table_name="uocava_anomalies",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id", "anomaly_type"),
+        relationships=(_TIMESERIES_ROW_MTO1_REL, _STATE_DIM_REL),
+        visibility="internal",
+        description="Jurisdiction-level UOCAVA cross-item and FPCA/FWAB anomaly diagnostics.",
+        physical_name="uocava_anomalies.parquet",
+        tags=("core", "modules", "uocava", "anomalies", "internal"),
+    ),
+    # --- Core Tableau Exports (5 tables) ---
+    "tableau_rates": DatasetSpec(
+        dataset_id="eavs_tableau_rates",
+        table_name="tableau_rates",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Jurisdiction-level pairwise-matched rates formatted for BI/Tableau dashboards."
+        ),
+        physical_name="tableau_rates.parquet",
+        tags=("core", "tableau"),
+    ),
+    "tableau_totals": DatasetSpec(
+        dataset_id="eavs_tableau_totals",
+        table_name="tableau_totals",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL,),
+        description="Jurisdiction-level EAVS metric totals formatted for BI/Tableau dashboards.",
+        physical_name="tableau_totals.parquet",
+        tags=("core", "tableau"),
+    ),
+    "tableau_breakdowns": DatasetSpec(
+        dataset_id="eavs_tableau_breakdowns",
+        table_name="tableau_breakdowns",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL,),
+        description="Jurisdiction-level EAVS categorical breakdowns formatted for BI/Tableau.",
+        physical_name="tableau_breakdowns.parquet",
+        tags=("core", "tableau"),
+    ),
+    "tableau_channel_rates": DatasetSpec(
+        dataset_id="eavs_tableau_channel_rates",
+        table_name="tableau_channel_rates",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL,),
+        description="Jurisdiction-level registration-channel rejection rates for BI/Tableau.",
+        physical_name="tableau_channel_rates.parquet",
+        tags=("core", "tableau"),
+    ),
+    "tableau_mail_reasons": DatasetSpec(
+        dataset_id="eavs_tableau_mail_reasons",
+        table_name="tableau_mail_reasons",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL,),
+        description="Jurisdiction-level 18-category mail ballot rejection reasons for BI/Tableau.",
+        physical_name="tableau_mail_reasons.parquet",
+        tags=("core", "tableau"),
+    ),
+    # --- Core Connectors (USDA ERS, MEDSL, Verified Voting, Census Context) ---
+    "enr_eavs": DatasetSpec(
+        dataset_id="eavs_enriched_usda_ers",
+        table_name="enr_eavs",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        relationships=(
+            _TIMESERIES_ROW_1TO1_REL,
+            _STATE_DIM_REL,
+            _COUNTY_2022_DIM_REL,
+            _COUNTY_2020_DIM_REL,
+        ),
+        description="Core EAVS timeseries enriched with USDA ERS RUCC/UIC/ERSCT rural-urban codes.",
+        physical_name="enr_eavs.parquet",
+        tags=("tier_a", "usda_ers", "enriched"),
+    ),
+    "usda_ers_rucc_2023": DatasetSpec(
+        dataset_id="eavs_external_usda_ers_rucc_2023",
+        table_name="usda_ers_rucc_2023",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips",),
+        relationships=(_STATE_DIM_REL_LOWER,),
+        concept_tags={"county_fips": "county-fips-2022"},
+        description="USDA ERS 2023 Rural-Urban Continuum Codes (RUCC) by 2022+ county FIPS.",
+        physical_name="RUCC/2023.parquet",
+        tags=("tier_a", "usda_ers", "rucc"),
+    ),
+    "usda_ers_uic_2024": DatasetSpec(
+        dataset_id="eavs_external_usda_ers_uic_2024",
+        table_name="usda_ers_uic_2024",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips",),
+        relationships=(_STATE_DIM_REL_LOWER,),
+        concept_tags={"county_fips": "county-fips-2022"},
+        description="USDA ERS 2024 Urban Influence Codes (UIC) by 2022+ county FIPS.",
+        physical_name="UIC/2024.parquet",
+        tags=("tier_a", "usda_ers", "uic"),
+    ),
+    "usda_ers_ersct_2025": DatasetSpec(
+        dataset_id="eavs_external_usda_ers_ersct_2025",
+        table_name="usda_ers_ersct_2025",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips",),
+        relationships=(_STATE_DIM_REL_LOWER,),
+        caveats=(
+            "USDA ERS 2025 County Typology Codes preserve dual CT coding (legacy 09001-09015 and "
+            "2022 Planning Regions 09110-09190) in county_fips; join via eavs_geo_bridge.",
+        ),
+        description="USDA ERS 2025 County Economic & Policy Typology Codes (ERSCT).",
+        physical_name="ERSCT/2025.parquet",
+        tags=("tier_a", "usda_ers", "ersct"),
+    ),
+    "medsl_countypres_clean": DatasetSpec(
+        dataset_id="eavs_external_medsl_countypres",
+        table_name="medsl_countypres_clean",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("year", "medsl_join_fips"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("state_po",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="MEDSL county presidential returns state link to dim_state.",
+            ),
+        ),
+        description="Cleaned MIT MEDSL County Presidential Election Returns (2020-2024).",
+        physical_name="medsl_countypres_clean.parquet",
+        tags=("tier_a", "medsl", "presidential"),
+    ),
+    "eavs_medsl_presidential": DatasetSpec(
+        dataset_id="eavs_enriched_medsl_presidential",
+        table_name="eavs_medsl_presidential",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "medsl_join_fips"),
+        relationships=(_STATE_DIM_REL,),
+        description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
+        physical_name="eavs_medsl_presidential.parquet",
+        tags=("tier_a", "medsl", "residual-votes"),
+    ),
+    "verified_voting_2024": DatasetSpec(
+        dataset_id="eavs_external_verified_voting_2024",
+        table_name="verified_voting_2024",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr", "fips_10_digit"),
+        relationships=(_STATE_DIM_REL,),
+        description="Cleaned Verified Voting Verifier 2024 jurisdiction voting equipment table.",
+        physical_name="verified_voting_2024.parquet",
+        tags=("tier_a", "verified-voting", "equipment"),
+    ),
+    "verified_voting_dre_audit_2024_jurisdiction": DatasetSpec(
+        dataset_id="eavs_enriched_vv_dre_audit_2024_jurisdiction",
+        table_name="verified_voting_dre_audit_2024_jurisdiction",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
+        description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
+        physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",
+        tags=("tier_a", "verified-voting", "audit"),
+    ),
+    "verified_voting_dre_audit_2024_state": DatasetSpec(
+        dataset_id="eavs_enriched_vv_dre_audit_2024_state",
+        table_name="verified_voting_dre_audit_2024_state",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        description="State-level 2024 EAVS vs Verified Voting paperless DRE concordance audit.",
+        physical_name="verified_voting_dre_audit_2024_state.parquet",
+        tags=("tier_a", "verified-voting", "audit"),
+    ),
+    "county_cvap_5yr": DatasetSpec(
+        dataset_id="eavs_external_county_cvap_5yr",
+        table_name="county_cvap_5yr",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("county_fips_2022",),
+        relationships=(_COUNTY_2022_DIM_REL,),
+        description="Census ACS 5-year (2020-2024) county Citizen Voting Age Population.",
+        physical_name="county_cvap_5yr.parquet",
+        tags=("tier_a", "census", "cvap"),
+    ),
+    "cvap_5yr_county_2024": DatasetSpec(
+        dataset_id="eavs_enriched_cvap_5yr_county_2024",
+        table_name="cvap_5yr_county_2024",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "county_fips_2022"),
+        relationships=(_COUNTY_2022_DIM_REL, _STATE_DIM_REL),
+        description="County-level 2024 EAVS turnout/registration joined to ACS 5-year CVAP.",
+        physical_name="cvap_5yr_county_2024.parquet",
+        tags=("tier_a", "census", "cvap"),
+    ),
+    "vra_sec203": DatasetSpec(
+        dataset_id="eavs_external_vra_sec203",
+        table_name="vra_sec203",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        primary_key=("S203_GEOID", "LANGUAGE"),
+        description="Census 2021 VRA Section 203 minority-language assistance determinations.",
+        physical_name="vra_sec203.parquet",
+        tags=("tier_a", "census", "vra-sec203"),
+    ),
+    "sec203_eavs_2024": DatasetSpec(
+        dataset_id="eavs_enriched_sec203_eavs_2024",
+        table_name="sec203_eavs_2024",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        relationships=(
+            _TIMESERIES_ROW_1TO1_REL,
+            _STATE_DIM_REL,
+            _COUNTY_2022_DIM_REL,
+            _COUNTY_2020_DIM_REL,
+        ),
+        description="2024 EAVS jurisdictions joined to VRA Section 203 covered languages.",
+        physical_name="sec203_eavs_2024.parquet",
+        tags=("tier_a", "census", "vra-sec203"),
+    ),
+    "openfema_disasters": DatasetSpec(
+        dataset_id="eavs_external_openfema_disasters",
+        table_name="openfema_disasters",
+        tier="A",
+        origin="publisher",
+        entity_grain="voter_aggregate",
+        relationships=(_STATE_DIM_REL_LOWER, _COUNTY_2020_DIM_REL),
+        description="OpenFEMA pre-election major disaster declarations (uses 2020 county FIPS).",
+        physical_name="openfema_disasters.parquet",
+        tags=("tier_a", "openfema", "shocks"),
+    ),
+    "openfema_pre_election_2024": DatasetSpec(
+        dataset_id="eavs_enriched_openfema_pre_election_2024",
+        table_name="openfema_pre_election_2024",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("eavs_row_id",),
+        relationships=(
+            _TIMESERIES_ROW_1TO1_REL,
+            _STATE_DIM_REL,
+            _COUNTY_2022_DIM_REL,
+            _COUNTY_2020_DIM_REL,
+        ),
+        description="2024 EAVS jurisdictions joined to OpenFEMA pre-election disaster windows.",
+        physical_name="openfema_pre_election_2024.parquet",
+        tags=("tier_a", "openfema", "shocks"),
     ),
 }
 
@@ -1286,32 +2228,42 @@ def default_odcs_dir(data_dir: Path) -> Path:
     return Path(data_dir).resolve() / "enriched" / "companions" / "odcs"
 
 
-def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
-    """Collect declared :class:`DatasetSpec` entries from core and registered companion modules."""
+def _is_dataset_spec(obj: object) -> bool:
+    """Return True if `obj` is a `DatasetSpec` (safe against `__main__` double-imports)."""
+    if isinstance(obj, DatasetSpec):
+        return True
+    cls = type(obj)
+    return cls.__name__ == "DatasetSpec" and cls.__module__ in {"companions.odcs", "__main__"}
+
+
+_VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
+
+
+def discover_registered_dataset_specs_with_diagnostics() -> tuple[
+    dict[str, DatasetSpec], list[dict[str, str]]
+]:
+    """Collect registered :class:`DatasetSpec` entries and any skipped modules with reasons."""
     from companions import COMPANION_REGISTRY
 
     # Match both local DatasetSpec and canonical companions.odcs.DatasetSpec so invoking
     # ``python -m companions.odcs`` (where __name__ == "__main__") never misses registered specs.
-    spec_classes: list[type[Any]] = [DatasetSpec]
-    canonical_mod = sys.modules.get("companions.odcs")
-    if canonical_mod is None:
-        try:
-            canonical_mod = importlib.import_module("companions.odcs")
-        except Exception:  # pragma: no cover - defensive fallback
-            canonical_mod = None
-    canonical_cls = (
-        getattr(canonical_mod, "DatasetSpec", None) if canonical_mod is not None else None
-    )
-    if isinstance(canonical_cls, type) and canonical_cls is not DatasetSpec:
-        spec_classes.append(canonical_cls)
-    spec_types = tuple(spec_classes)
-
     by_key: dict[str, DatasetSpec] = {}
+    skipped_modules: list[dict[str, str]] = []
 
     def _register(spec: DatasetSpec) -> None:
         if spec.physical_name:
-            by_key.setdefault(spec.physical_name.lower(), spec)
-        by_key.setdefault(spec.table_name.lower(), spec)
+            phys_low = spec.physical_name.lower()
+            by_key.setdefault(phys_low, spec)
+            phys_stem = Path(phys_low).stem
+            by_key.setdefault(phys_stem, spec)
+            stripped_phys = _VINTAGE_SUFFIX_RE.sub("", phys_stem)
+            if stripped_phys and stripped_phys != phys_stem:
+                by_key.setdefault(f"__vintage__:{stripped_phys}", spec)
+        tbl_low = spec.table_name.lower()
+        by_key.setdefault(tbl_low, spec)
+        stripped_tbl = _VINTAGE_SUFFIX_RE.sub("", tbl_low)
+        if stripped_tbl and stripped_tbl != tbl_low:
+            by_key.setdefault(f"__vintage__:{stripped_tbl}", spec)
 
     for spec in CORE_DATASET_SPECS.values():
         _register(spec)
@@ -1320,21 +2272,28 @@ def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
         try:
             mod = importlib.import_module(entry.module)
         except Exception as exc:  # pragma: no cover - defensive against optional import errors
-            logger.debug(f"Skipping DatasetSpec scan for {entry.module}: {exc}")
+            logger.warning(f"Skipping DatasetSpec scan for {entry.module}: {exc}")
+            skipped_modules.append({"module": entry.module, "error": str(exc)})
             continue
         specs_map = getattr(mod, "DATASET_SPECS", None)
         if isinstance(specs_map, Mapping):
             for spec in specs_map.values():
-                if isinstance(spec, spec_types):
+                if _is_dataset_spec(spec):
                     _register(spec)
         elif isinstance(specs_map, Sequence):
             for spec in specs_map:
-                if isinstance(spec, spec_types):
+                if _is_dataset_spec(spec):
                     _register(spec)
         single = getattr(mod, "DATASET_SPEC", None)
-        if isinstance(single, spec_types):
+        if _is_dataset_spec(single):
             _register(single)
 
+    return by_key, skipped_modules
+
+
+def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
+    """Collect declared :class:`DatasetSpec` entries from core and registered companion modules."""
+    by_key, _skipped = discover_registered_dataset_specs_with_diagnostics()
     return by_key
 
 
@@ -1396,9 +2355,27 @@ def _resolve_spec_for_parquet(
     fallback_id = rel.as_posix().removesuffix(".parquet").replace("/", "__")
     schema_cols = set(schema.names)
 
-    reg = registered.get(pq_path.name.lower()) or registered.get(pq_path.stem.lower())
+    rel_low = rel.as_posix().lower()
+    reg: DatasetSpec | None = None
+    for suffix, spec_key in _PATH_SUFFIX_SPEC_KEYS.items():
+        if rel_low.endswith(suffix):
+            reg = CORE_DATASET_SPECS.get(spec_key)
+            break
+    if reg is None:
+        stem_low = pq_path.stem.lower()
+        reg = registered.get(pq_path.name.lower()) or registered.get(stem_low)
+        if reg is None:
+            stripped_stem = _VINTAGE_SUFFIX_RE.sub("", stem_low)
+            if stripped_stem and stripped_stem != stem_low:
+                reg = registered.get(stripped_stem) or registered.get(
+                    f"__vintage__:{stripped_stem}"
+                )
     if reg is not None:
         pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
+        rels = tuple(
+            r for r in reg.relationships if all(col in schema_cols for col in r.from_columns)
+        )
+        ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
         ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
         seen_dataset_ids.add(ds_id)
         return replace(
@@ -1406,6 +2383,8 @@ def _resolve_spec_for_parquet(
             dataset_id=ds_id,
             tier=connector_tier,
             primary_key=pk,
+            relationships=rels,
+            concept_tags=ctags,
             physical_name=pq_path.name,
         )
 
@@ -1417,9 +2396,10 @@ def _resolve_spec_for_parquet(
     grain = _infer_entity_grain_from_receipt(pq_path)
     ds_id = fallback_id
     seen_dataset_ids.add(ds_id)
+    safe_table = _sanitize_odcs_table_name(pq_path.stem, rel=rel)
     return DatasetSpec(
         dataset_id=ds_id,
-        table_name=pq_path.stem,
+        table_name=safe_table,
         tier=connector_tier,
         origin=origin,
         entity_grain=grain,
@@ -1680,8 +2660,11 @@ def build_external_ddk_links() -> dict[str, Any]:
         for key in (
             "bill-id",
             "bioguide-id",
+            "icpsr-id",
             "fec-candidate-id",
             "fec-committee-id",
+            "federal-register-document-number",
+            "cfr-reference",
             "courtlistener-court-id",
             "courtlistener-cluster-id",
             "ocd-division-id",
@@ -1721,17 +2704,332 @@ def emit_external_ddk_links(out_path: Path) -> Path:
     )
 
 
+def build_odps_product(
+    staged: Sequence[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]],
+    alias_by_rel: Mapping[str, str],
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Build a deterministic ODPS v1.1.0 DataProduct (`product.odps.json`) and DDK ports."""
+    input_ports: list[dict[str, Any]] = []
+    output_ports: list[dict[str, Any]] = []
+    ddk_ports: list[dict[str, Any]] = []
+
+    for _pq_path, rel, _rel_tier, spec, _meta, contract in staged:
+        alias = alias_by_rel[rel.as_posix()]
+        contract_id = str(contract["id"])
+        port_obj = {
+            "name": alias,
+            "contractId": contract_id,
+            "version": ODCS_CONTRACT_VERSION,
+        }
+        if spec.origin in {"publisher", "third_party"}:
+            input_ports.append(port_obj)
+            direction = "input"
+        else:
+            output_ports.append(port_obj)
+            direction = "output"
+        ddk_ports.append(
+            {
+                "product": "eavs-clc-product",
+                "direction": direction,
+                "port": alias,
+                "version": ODCS_CONTRACT_VERSION,
+                "dataset": alias,
+            }
+        )
+
+    input_ports.sort(key=lambda p: str(p["name"]))
+    output_ports.sort(key=lambda p: str(p["name"]))
+    ddk_ports.sort(key=lambda p: (str(p["direction"]), str(p["port"])))
+
+    product_doc: dict[str, Any] = {
+        "apiVersion": "v1.1.0",
+        "kind": "DataProduct",
+        "id": "urn:eavs-clc:product",
+        "version": ODCS_CONTRACT_VERSION,
+        "name": "EAVS Civic Election Data & Analytical Marts",
+        "status": "active",
+        "description": {
+            "purpose": (
+                "Harmonized EAC Election Administration and Voting Survey (2004-2024), "
+                "dimension/bitemporal bridge anchors, companion datasets, and Analytical Marts."
+            ),
+            "limitations": (
+                "Excludes Bucket 1 raw upstream files (pinned via SHA-256 receipts) and "
+                "restricted voter-level PII panels."
+            ),
+        },
+        "team": {
+            "name": "eavs_clc maintainers",
+            "members": [{"username": "eavs-clc-maintainers", "role": "owner"}],
+        },
+    }
+    if input_ports:
+        product_doc["inputPorts"] = input_ports
+    if output_ports:
+        product_doc["outputPorts"] = output_ports
+    return product_doc, ddk_ports
+
+
+def build_ddk_project(
+    staged: Sequence[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]],
+    used_concept_keys: Collection[str],
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Build standalone DDK `project.ddk.json` and ODPS `product.odps.json` catalog artifacts.
+
+    Only emits `catalog.relationships` whose source and target datasets are present in this
+    catalog and whose `many_to_one`/`one_to_one` target paths cover the target's full PK
+    (matching DDK `CATALOG-KEY-INCOMPLETE`).
+    """
+    artifacts: dict[str, dict[str, Any]] = {}
+    alias_by_table: dict[str, str] = {}
+    alias_by_rel: dict[str, str] = {}
+    pk_by_alias: dict[str, tuple[str, ...]] = {}
+    cols_by_alias: dict[str, set[str]] = {}
+    used_aliases: set[str] = set()
+
+    for _pq_path, rel, _rel_tier, spec, _meta, contract in staged:
+        tbl_obj = contract["schema"][0]
+        table_name = str(tbl_obj["name"])
+        base_alias = _ddk_alias(table_name)
+        alias = base_alias
+        if alias in used_aliases:
+            alias = _ddk_alias(spec.dataset_id)
+        suffix = 2
+        while alias in used_aliases:
+            alias = f"{base_alias}-{suffix}"
+            suffix += 1
+        used_aliases.add(alias)
+        alias_by_table.setdefault(table_name, alias)
+        alias_by_rel[rel.as_posix()] = alias
+        pk_by_alias[alias] = tuple(spec.primary_key)
+        cols_by_alias[alias] = {str(p["name"]) for p in tbl_obj.get("properties") or ()}
+
+        role = "source_record" if spec.origin in {"publisher", "third_party"} else "derived"
+        art_entry: dict[str, Any] = {
+            "kind": "dataset",
+            "path": rel.with_suffix(".odcs.json").as_posix(),
+            "object": table_name,
+            "catalogId": f"urn:eavs-clc:dataset:{alias}",
+            "role": role,
+        }
+        if spec.origin in {"publisher", "third_party"}:
+            art_entry["origin"] = spec.origin
+        artifacts[alias] = art_entry
+
+    for ckey in sorted(used_concept_keys):
+        def_alias = _ddk_alias(f"def-{ckey}")
+        artifacts[def_alias] = {
+            "kind": "definition",
+            "path": f"definitions/{ckey}.json",
+        }
+
+    product_doc, ddk_ports = build_odps_product(staged, alias_by_rel)
+    artifacts["eavs-clc-product"] = {
+        "kind": "product",
+        "path": "product.odps.json",
+    }
+
+    relationships: list[dict[str, Any]] = []
+    seen_rel_ids: set[str] = set()
+    for _pq_path, _rel, _rel_tier, spec, _meta, _contract in staged:
+        src_alias = alias_by_rel.get(_rel.as_posix())
+        if not src_alias:
+            continue
+        for rel_spec in spec.relationships:
+            tgt_alias = alias_by_table.get(rel_spec.to_dataset)
+            if not tgt_alias or tgt_alias == src_alias:
+                continue
+            if not all(c in cols_by_alias[src_alias] for c in rel_spec.from_columns):
+                continue
+            if not all(c in cols_by_alias[tgt_alias] for c in rel_spec.to_columns):
+                continue
+            tgt_pk = pk_by_alias.get(tgt_alias, ())
+            if rel_spec.cardinality in {"many_to_one", "one_to_one"}:
+                if not tgt_pk or tuple(rel_spec.to_columns) != tgt_pk:
+                    continue
+            base_id = (
+                f"urn:eavs-clc:relationship:{src_alias}-to-{tgt_alias}-"
+                f"{_ddk_alias('-'.join(rel_spec.from_columns))}"
+            )
+            rel_id = base_id
+            idx = 2
+            while rel_id in seen_rel_ids:
+                rel_id = f"{base_id}-{idx}"
+                idx += 1
+            seen_rel_ids.add(rel_id)
+            relationships.append(
+                rel_spec.to_ddk_catalog_dict(
+                    rel_id=rel_id,
+                    source_alias=src_alias,
+                    target_alias=tgt_alias,
+                )
+            )
+
+    relationships.sort(key=lambda r: str(r["id"]))
+    project_doc: dict[str, Any] = {
+        "specVersion": "0.1",
+        "kind": "project",
+        "id": "urn:eavs-clc:project",
+        "version": ODCS_CONTRACT_VERSION,
+        "artifacts": dict(sorted(artifacts.items())),
+        "imports": {},
+        "requiredChecks": [
+            "core.documents",
+            "core.references",
+            "core.datasets",
+            "core.policies",
+        ],
+        "catalog": {
+            "id": "urn:eavs-clc:catalog",
+            "ports": ddk_ports,
+            "relationships": relationships,
+        },
+    }
+    return project_doc, product_doc
+
+
+def verify_catalog_graph_topology(
+    contracts_by_contract_rel: Mapping[str, Mapping[str, Any]],
+    ddk_project: Mapping[str, Any],
+    *,
+    odcs_dir: Path | None = None,
+) -> list[str]:
+    """Verify catalog graph integrity: 0 dangling edges, target-PK alignment, 0 lineage cycles."""
+    errors: list[str] = []
+    artifacts = ddk_project.get("artifacts")
+    if not isinstance(artifacts, Mapping):
+        return ["project.ddk.json missing 'artifacts' mapping."]
+
+    dataset_aliases: dict[str, Mapping[str, Any]] = {}
+    def_paths: set[str] = set()
+    for alias, entry in artifacts.items():
+        if not isinstance(entry, Mapping):
+            errors.append(f"Artifact {alias!r} must be an object.")
+            continue
+        kind = entry.get("kind")
+        path_val = str(entry.get("path") or "")
+        if kind == "dataset":
+            dataset_aliases[str(alias)] = entry
+        elif kind == "definition":
+            def_paths.add(path_val)
+            if odcs_dir is not None and not (odcs_dir / path_val).is_file():
+                errors.append(f"Missing standalone definition file: {path_val}")
+
+    cols_by_alias: dict[str, set[str]] = {}
+    pk_by_alias: dict[str, tuple[str, ...]] = {}
+    for alias, entry in dataset_aliases.items():
+        c_rel = str(entry.get("path") or "")
+        contract = contracts_by_contract_rel.get(c_rel)
+        if contract is None:
+            errors.append(f"DDK dataset artifact {alias!r} references unloaded contract {c_rel!r}.")
+            continue
+        schema_list = contract.get("schema") or ()
+        if not schema_list or not isinstance(schema_list[0], Mapping):
+            errors.append(f"DDK dataset artifact {alias!r} missing schema object.")
+            continue
+        tbl = schema_list[0]
+        props = tbl.get("properties") or ()
+        cols_by_alias[alias] = {str(p.get("name") or "") for p in props if isinstance(p, Mapping)}
+        pk_pairs = sorted(
+            (int(p.get("primaryKeyPosition", 999)), str(p.get("name") or ""))
+            for p in props
+            if isinstance(p, Mapping) and p.get("primaryKey")
+        )
+        pk_by_alias[alias] = tuple(name for _, name in pk_pairs)
+
+        # Verify authoritativeDefinitions links resolve to registered definitions/*.json
+        c_parent = posixpath.dirname(c_rel)
+        for prop in props:
+            if not isinstance(prop, Mapping):
+                continue
+            for adef in prop.get("authoritativeDefinitions") or ():
+                if isinstance(adef, Mapping) and adef.get("type") == "definition":
+                    url = str(adef.get("url") or "")
+                    norm = posixpath.normpath(posixpath.join(c_parent, url))
+                    if norm not in def_paths:
+                        errors.append(
+                            f"{alias}.{prop.get('name')}: definition link {url!r} "
+                            f"(resolved {norm!r}) not registered in project.ddk.json."
+                        )
+
+    catalog_obj = ddk_project.get("catalog")
+    if not isinstance(catalog_obj, Mapping):
+        errors.append("project.ddk.json missing 'catalog' object.")
+        return errors
+
+    rels = catalog_obj.get("relationships") or ()
+    adj: dict[str, list[str]] = {}
+    for rel in rels:
+        if not isinstance(rel, Mapping):
+            errors.append("Malformed non-object entry in catalog.relationships.")
+            continue
+        rid = str(rel.get("id") or "<unnamed>")
+        src = rel.get("source") or {}
+        tgt = rel.get("target") or {}
+        s_ds = str(src.get("dataset") or "")
+        t_ds = str(tgt.get("dataset") or "")
+        if s_ds not in dataset_aliases:
+            errors.append(f"Relationship {rid}: dangling source dataset {s_ds!r}.")
+            continue
+        if t_ds not in dataset_aliases:
+            errors.append(f"Relationship {rid}: dangling target dataset {t_ds!r}.")
+            continue
+        s_cols = tuple(
+            str(seg[0]["field"]) for seg in (src.get("paths") or ()) if seg and "field" in seg[0]
+        )
+        t_cols = tuple(
+            str(seg[0]["field"]) for seg in (tgt.get("paths") or ()) if seg and "field" in seg[0]
+        )
+        missing_s = [c for c in s_cols if c not in cols_by_alias.get(s_ds, set())]
+        missing_t = [c for c in t_cols if c not in cols_by_alias.get(t_ds, set())]
+        if missing_s:
+            errors.append(f"Relationship {rid}: missing source column(s) {missing_s} in {s_ds!r}.")
+        if missing_t:
+            errors.append(f"Relationship {rid}: missing target column(s) {missing_t} in {t_ds!r}.")
+        card = str(rel.get("cardinality") or "")
+        if card in {"many_to_one", "one_to_one"}:
+            t_pk = pk_by_alias.get(t_ds, ())
+            if not t_pk or t_cols != t_pk:
+                errors.append(
+                    f"Relationship {rid}: {card} target {t_ds!r} columns {t_cols!r} do not cover "
+                    f"target primaryKey {t_pk!r}."
+                )
+        adj.setdefault(s_ds, []).append(t_ds)
+
+    # Check for cycles in directed FK/lineage graph (excluding self-loops already barred)
+    color: dict[str, int] = {}
+
+    def _dfs(node: str, stack: list[str]) -> None:
+        color[node] = 1
+        stack.append(node)
+        for nxt in adj.get(node, ()):
+            st = color.get(nxt, 0)
+            if st == 1:
+                cycle = " -> ".join([*stack[stack.index(nxt) :], nxt])
+                errors.append(f"Directed relationship cycle detected: {cycle}")
+            elif st == 0:
+                _dfs(nxt, stack)
+        stack.pop()
+        color[node] = 2
+
+    for node in sorted(adj):
+        if color.get(node, 0) == 0:
+            _dfs(node, [])
+
+    return errors
+
+
 def emit_catalog_odcs_contracts(
     data_dir: Path,
     *,
     out_dir: Path | None = None,
     include_tiers: Collection[str] = ("core", "tier_a", "tier_b", "tier_c"),
 ) -> dict[str, Any]:
-    """Emit deterministic ODCS v3.2.0 contracts + ``manifest.json`` for all catalog Parquets.
+    """Emit deterministic ODCS v3.2.0 contracts, `definitions/*.json`, `project.ddk.json`,
+    `external_ddk_links.json`, and `manifest.json` for all catalog Parquets.
 
-    Strictly skips ``data/raw/**`` and ``external/**/raw/**`` (Bucket 1). Calls
-    :func:`assert_odcs_arrow_parity` on every emitted contract before finalizing ``manifest.json``.
-    Also emits ``external_ddk_links.json`` alongside ``manifest.json``.
+    Strictly skips ``data/raw/**`` and ``external/**/raw/**`` (Bucket 1). Validates Arrow parity,
+    cross-catalog concept type consistency, and graph topology before writing any files.
     """
     base = Path(data_dir).resolve()
     target_out = default_odcs_dir(base) if out_dir is None else Path(out_dir).resolve()
@@ -1742,27 +3040,48 @@ def emit_catalog_odcs_contracts(
         )
 
     active_tiers = _normalize_manifest_tiers(include_tiers)
-    registered = discover_registered_dataset_specs()
+    registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics()
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
 
     seen_ids: set[str] = set()
     staged: list[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]] = []
     emitted_contracts: dict[str, Mapping[str, Any]] = {}
+    contracts_by_contract_rel: dict[str, Mapping[str, Any]] = {}
     tagged_concepts: set[str] = set()
+    used_concept_keys: set[str] = set()
     for pq_path, rel, rel_tier in discovered:
         schema = pq.read_schema(pq_path)
         meta = pq.read_metadata(pq_path)
         spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
-        contract = build_odcs_contract(schema, spec)
+        contract_rel = rel.with_suffix(".odcs.json")
+        def_prefix = posixpath.relpath("definitions", contract_rel.parent.as_posix())
+        contract = build_odcs_contract(schema, spec, definition_rel_prefix=def_prefix)
         assert_odcs_arrow_parity(pq_path, contract)
         emitted_contracts[rel.as_posix()] = contract
+        contracts_by_contract_rel[contract_rel.as_posix()] = contract
         for tbl in contract.get("schema") or ():
             for prop in tbl.get("properties") or ():
                 if (urn := _property_concept_urn(prop)) is not None:
                     tagged_concepts.add(urn)
+                    used_concept_keys.add(_resolve_concept(urn).key)
         staged.append((pq_path, rel, rel_tier, spec, meta, contract))
 
     assert_concept_type_consistency(emitted_contracts)
+    ddk_project, odps_product = build_ddk_project(staged, used_concept_keys)
+    graph_errors = verify_catalog_graph_topology(contracts_by_contract_rel, ddk_project)
+    if graph_errors:
+        raise ValueError("ODCS catalog graph topology failure:\n- " + "\n- ".join(graph_errors))
+
+    # Phase 2: all validations passed; write standalone definitions, ODCS contracts,
+    # product.odps.json, project.ddk.json, and manifest.json atomically.
+    for ckey in sorted(used_concept_keys):
+        cdef = CONCEPT_REGISTRY[ckey]
+        def_doc = build_concept_definition_doc(cdef)
+        write_text_atomic(
+            json.dumps(def_doc, indent=2, ensure_ascii=False) + "\n",
+            target_out / "definitions" / f"{ckey}.json",
+            encoding="utf-8",
+        )
 
     entries: list[dict[str, Any]] = []
     for pq_path, rel, rel_tier, spec, meta, contract in staged:
@@ -1783,12 +3102,27 @@ def emit_catalog_odcs_contracts(
                 "parquet_rel_path": rel.as_posix(),
                 "parquet_sha256": file_sha256(pq_path),
                 "row_count": int(meta.num_rows),
-                "table_name": spec.table_name,
+                "table_name": str(contract["schema"][0]["name"]),
                 "tier": spec.tier,
                 "visibility": spec.visibility,
             }
         )
 
+    odps_product_path = target_out / "product.odps.json"
+    write_text_atomic(
+        json.dumps(odps_product, indent=2, ensure_ascii=False) + "\n",
+        odps_product_path,
+        encoding="utf-8",
+    )
+
+    ddk_project_path = target_out / "project.ddk.json"
+    write_text_atomic(
+        json.dumps(ddk_project, indent=2, ensure_ascii=False) + "\n",
+        ddk_project_path,
+        encoding="utf-8",
+    )
+
+    rel_count = len(ddk_project["catalog"]["relationships"])
     entries.sort(key=lambda e: str(e["parquet_rel_path"]))
     external_links_path = emit_external_ddk_links(target_out / "external_ddk_links.json")
     manifest: dict[str, Any] = {
@@ -1796,11 +3130,17 @@ def emit_catalog_odcs_contracts(
         "concept_type_consistency_ok": True,
         "contract_count": len(entries),
         "contracts": entries,
+        "ddk_project_rel_path": "project.ddk.json",
+        "definition_count": len(used_concept_keys),
         "external_ddk_links_rel_path": "external_ddk_links.json",
         "external_ddk_links_sha256": file_sha256(external_links_path),
+        "graph_topology_ok": True,
         "include_tiers": sorted(active_tiers),
         "mappingProfile": DDK_ARROW_EXACT_PROFILE,
         "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
+        "odps_product_rel_path": "product.odps.json",
+        "relationship_count": rel_count,
+        "skipped_modules": skipped_modules,
         "tagged_concept_count": len(tagged_concepts),
     }
     manifest_path = target_out / "manifest.json"
@@ -1810,14 +3150,19 @@ def emit_catalog_odcs_contracts(
         encoding="utf-8",
     )
     logger.success(
-        f"Emitted {len(entries)} ODCS {ODCS_API_VERSION} contract(s) + manifest -> {manifest_path}"
+        f"Emitted {len(entries)} ODCS {ODCS_API_VERSION} contract(s), "
+        f"{len(used_concept_keys)} definition(s), {rel_count} DDK relationship(s) "
+        f"-> {manifest_path}"
     )
     return {
         "manifest": manifest,
         "manifest_path": manifest_path,
+        "ddk_project_path": ddk_project_path,
         "external_ddk_links_path": external_links_path,
         "out_dir": target_out,
         "contract_count": len(entries),
+        "definition_count": len(used_concept_keys),
+        "relationship_count": rel_count,
     }
 
 
@@ -1827,7 +3172,7 @@ def verify_catalog_odcs_parity(
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Verify every catalog Parquet matches its emitted ODCS v3.2.0 contract with 100% parity."""
+    """Verify every catalog Parquet matches its emitted ODCS contract, concepts, and graph."""
     base = Path(data_dir).resolve()
     target_odcs = default_odcs_dir(base) if odcs_dir is None else Path(odcs_dir).resolve()
     manifest_path = target_odcs / "manifest.json"
@@ -1841,6 +3186,7 @@ def verify_catalog_odcs_parity(
             "raw_violations": [],
             "parity_errors": {"manifest.json": [f"Missing ODCS catalog manifest: {manifest_path}"]},
             "concept_type_errors": [],
+            "graph_topology_errors": [],
         }
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -1868,6 +3214,7 @@ def verify_catalog_odcs_parity(
     stale_contracts = sorted(set(by_rel) - set(expected_parquets))
     parity_errors: dict[str, list[str]] = {}
     loaded_contracts: dict[str, Mapping[str, Any]] = {}
+    contracts_by_contract_rel: dict[str, Mapping[str, Any]] = {}
     verified_count = 0
 
     for rel_str in sorted(set(expected_parquets) & set(by_rel)):
@@ -1889,6 +3236,7 @@ def verify_catalog_odcs_parity(
             ]
             continue
         loaded_contracts[rel_str] = contract
+        contracts_by_contract_rel[c_rel] = contract
         errs = verify_odcs_arrow_parity(pq_path, contract)
         if errs:
             parity_errors[rel_str] = errs
@@ -1896,12 +3244,60 @@ def verify_catalog_odcs_parity(
             verified_count += 1
 
     concept_type_errors = verify_concept_type_consistency(loaded_contracts)
+    graph_topology_errors: list[str] = []
+    ddk_rel = manifest.get("ddk_project_rel_path")
+    if ddk_rel:
+        ddk_path = target_odcs / str(ddk_rel)
+        if not ddk_path.is_file():
+            graph_topology_errors.append(f"Missing DDK project file: {ddk_rel}")
+        else:
+            try:
+                ddk_proj = json.loads(ddk_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                graph_topology_errors.append(f"Malformed project.ddk.json ({exc})")
+            else:
+                if not isinstance(ddk_proj, Mapping):
+                    graph_topology_errors.append("Malformed project.ddk.json: expected object.")
+                else:
+                    graph_topology_errors = verify_catalog_graph_topology(
+                        contracts_by_contract_rel,
+                        ddk_proj,
+                        odcs_dir=target_odcs,
+                    )
+
+    odps_rel = manifest.get("odps_product_rel_path")
+    if odps_rel:
+        odps_path = target_odcs / str(odps_rel)
+        if not odps_path.is_file():
+            graph_topology_errors.append(f"Missing ODPS product file: {odps_rel}")
+        else:
+            try:
+                odps_doc = json.loads(odps_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                graph_topology_errors.append(f"Malformed product.odps.json ({exc})")
+            else:
+                if not isinstance(odps_doc, Mapping):
+                    graph_topology_errors.append("Malformed product.odps.json: expected object.")
+
+    ext_links_rel = manifest.get("external_ddk_links_rel_path")
+    if ext_links_rel:
+        ext_path = target_odcs / str(ext_links_rel)
+        if not ext_path.is_file():
+            graph_topology_errors.append(f"Missing external DDK links file: {ext_links_rel}")
+        else:
+            expected_sha = manifest.get("external_ddk_links_sha256")
+            if expected_sha and file_sha256(ext_path) != str(expected_sha):
+                graph_topology_errors.append(
+                    f"SHA-256 mismatch on {ext_links_rel}: manifest does not match file on disk."
+                )
+
     ok = (
         not missing_contracts
         and not stale_contracts
         and not raw_violations
         and not parity_errors
         and not concept_type_errors
+        and not graph_topology_errors
         and verified_count == len(expected_parquets)
     )
     return {
@@ -1913,6 +3309,7 @@ def verify_catalog_odcs_parity(
         "raw_violations": raw_violations,
         "parity_errors": parity_errors,
         "concept_type_errors": concept_type_errors,
+        "graph_topology_errors": graph_topology_errors,
     }
 
 
@@ -1922,7 +3319,7 @@ def assert_catalog_odcs_parity(
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
 ) -> dict[str, Any]:
-    """Fail closed if catalog ODCS contracts drift from Parquet schemas or concept types."""
+    """Fail closed if catalog ODCS contracts drift from Parquet schemas, concepts, or graph."""
     report = verify_catalog_odcs_parity(
         data_dir,
         odcs_dir=odcs_dir,
@@ -1941,6 +3338,8 @@ def assert_catalog_odcs_parity(
             details.append(f"parity_errors={sample}")
         if report["concept_type_errors"]:
             details.append(f"concept_type_errors={report['concept_type_errors'][:5]}")
+        if report["graph_topology_errors"]:
+            details.append(f"graph_topology_errors={report['graph_topology_errors'][:5]}")
         raise ValueError("Catalog ODCS Arrow parity failure: " + "; ".join(details))
     return report
 
@@ -1948,8 +3347,8 @@ def assert_catalog_odcs_parity(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            f"Emit or verify full-catalog ODCS {ODCS_API_VERSION} DataContracts with exact "
-            "Arrow schema parity (skipping data/raw/**)."
+            f"Emit or verify full-catalog ODCS {ODCS_API_VERSION} DataContracts, DDK definitions, "
+            "and project.ddk.json with exact Arrow schema parity (skipping data/raw/**)."
         )
     )
     parser.add_argument(
@@ -1962,7 +3361,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--out-dir",
         type=Path,
         default=None,
-        help="Output directory for *.odcs.json contracts and manifest.json.",
+        help="Output directory for *.odcs.json contracts, definitions/, and project.ddk.json.",
     )
     parser.add_argument(
         "--tiers",
@@ -2005,4 +3404,10 @@ def main(argv: Sequence[str] | None = None) -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # Delegate through canonical module name so `DatasetSpec` never double-imports as `__main__`.
+    if "companions.odcs" not in sys.modules:
+        import companions.odcs as _canonical_odcs
+
+        _canonical_odcs.main()
+    else:
+        sys.modules["companions.odcs"].main()

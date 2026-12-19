@@ -38,6 +38,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256
 
@@ -143,6 +144,39 @@ _OPENSTATES_BILLS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("sponsor_count", pa.int64()),
     ("legislator_name", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "openstates_bills": DatasetSpec(
+        dataset_id="policy_openstates_bills",
+        table_name="openstates_bills",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("bill_id",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Tier B OpenStates v3 API / CC0 bulk session bills table (public_official grain with "
+            "sponsor_name and legislator_name; zero voter PII).",
+            "Year is inferred from session identifier or bill action/creation calendar dates.",
+        ),
+        description=(
+            "OpenStates v3 state election-related legislative bills with session, action dates, "
+            "and primary sponsor metadata."
+        ),
+        physical_name=OPENSTATES_BILLS_PARQUET,
+        tags=("policy", "openstates", "legislation", "bills"),
+    ),
+}
 
 
 def resolve_openstates_state_abbr(

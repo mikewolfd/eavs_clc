@@ -373,10 +373,11 @@ UT_CVR_SUMMARY_SCHEMA: pa.Schema = pa.schema(
 _GEO_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
-        description="Bitemporal county/locality bridge via eavs_geo_bridge.",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
+        description="Bitemporal county/locality foreign key to single-PK dim_county_2022.",
     ),
 )
 

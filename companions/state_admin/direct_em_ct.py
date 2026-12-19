@@ -116,10 +116,24 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="CT 2022 Planning Region bridge (09110-09190); never owl:sameAs.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "CT 2022 Planning Region foreign key to single-PK dim_county_2022 "
+                    "(09110-09190); never owl:sameAs."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips_2020",),
+                to_dataset="dim_county_2020",
+                to_columns=("county_fips_2020",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "CT 2020 legacy county foreign key to single-PK dim_county_2020 (09001-09015)."
+                ),
             ),
         ),
         caveats=(
@@ -150,10 +164,23 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Bitemporal CT town bridge from 2020 counties to Planning Regions.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal CT town foreign key to 2022 Planning Regions (dim_county_2022)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips_2020",),
+                to_dataset="dim_county_2020",
+                to_columns=("county_fips_2020",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal CT town foreign key to 2020 legacy counties (dim_county_2020)."
+                ),
             ),
         ),
         description="CTData 169-town crosswalk to legacy counties & 2022 Planning Regions.",

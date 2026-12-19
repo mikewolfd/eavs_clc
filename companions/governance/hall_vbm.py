@@ -46,6 +46,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import blocked_network_transport
 from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar, is_exact_int_array
 
@@ -85,6 +86,100 @@ CVAP_CROSSWALK_SCHEMA = pa.schema(
         ("cvap_moe_2018_2022", pa.int64()),
     ]
 )
+
+HALL_VBM_PANEL_CORE_SCHEMA = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("county", pa.string()),
+        ("provenance_tier", pa.string()),
+    ]
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_county_2022 (5-digit Census 2022+ county/equivalent FIPS)."
+    ),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "hall_vbm_panel": DatasetSpec(
+        dataset_id="governance_hall_vbm_panel",
+        table_name="hall_vbm_panel",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        caveats=(
+            "P0 provenance gate: defaults strictly to peer-reviewed 1996-2018 Stata replication "
+            "data (provenance_tier='peer_reviewed_1996_2018'); AI-generated 2020-2024 extension "
+            "rows are only appended when include_unverified_extension=True.",
+            "Covers CA, UT, and WA county elections (both primary and general elections per year).",
+        ),
+        description=(
+            "Thompson, Wu, Yoder, & Hall (2020) Universal Vote-by-Mail (VBM) county-election "
+            "replication panel with strict provenance_tier tagging."
+        ),
+        physical_name="hall_vbm_panel.parquet",
+        tags=("governance", "hall-vbm", "vbm", "replication"),
+    ),
+    "hall_ca_vbm_adoption": DatasetSpec(
+        dataset_id="governance_hall_ca_vbm_adoption",
+        table_name="hall_ca_vbm_adoption",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("county_fips_2022",),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        concept_tags={"vca_first_year": "election-year"},
+        caveats=(
+            "California Voter's Choice Act (VCA) county adoption schedule (58 CA counties); "
+            "vca_first_year is null for non-VCA counties.",
+        ),
+        description=(
+            "California county Voter's Choice Act (VCA) universal VBM adoption schedule keyed by "
+            "5-digit county_fips_2022."
+        ),
+        physical_name="hall_ca_vbm_adoption.parquet",
+        tags=("governance", "hall-vbm", "california", "vca"),
+    ),
+    "hall_cvap_crosswalk": DatasetSpec(
+        dataset_id="governance_hall_cvap_crosswalk",
+        table_name="hall_cvap_crosswalk",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("county_fips_2022",),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        concept_tags={"cvap_2018_2022": "cvap-adult-citizen"},
+        caveats=(
+            "Verified county-name to 5-digit county_fips_2022 crosswalk and ACS 2018-2022 CVAP "
+            "reference for CA, UT, and WA (126 counties).",
+        ),
+        description=(
+            "Hall VBM county-name to county_fips_2022 crosswalk and 2018-2022 CVAP table for "
+            "CA, UT, and WA."
+        ),
+        physical_name="hall_cvap_crosswalk.parquet",
+        tags=("governance", "hall-vbm", "cvap", "crosswalk"),
+    ),
+}
 
 _PANEL_INT_COLS: frozenset[str] = frozenset(
     {

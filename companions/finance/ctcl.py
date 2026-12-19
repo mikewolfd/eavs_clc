@@ -208,17 +208,21 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Bitemporal 2022+ county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Bitemporal 2022+ county foreign key to single-PK dim_county_2022.",
             ),
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
-                description="Bitemporal pre-2022 legacy county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal pre-2022 legacy county foreign key to single-PK dim_county_2020."
+                ),
             ),
         ),
         caveats=(
@@ -246,17 +250,21 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Bitemporal 2022+ county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Bitemporal 2022+ county foreign key to single-PK dim_county_2022.",
             ),
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
-                description="Bitemporal pre-2022 legacy county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal pre-2022 legacy county foreign key to single-PK dim_county_2020."
+                ),
             ),
         ),
         caveats=(

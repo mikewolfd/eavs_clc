@@ -38,6 +38,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec
 from eavs.download import build_http_client
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
 
@@ -114,6 +115,32 @@ _FEDREG_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("html_url", pa.string()),
     ("pdf_url", pa.string()),
 )
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "fedreg_documents": DatasetSpec(
+        dataset_id="federal_fedreg_documents",
+        table_name="fedreg_documents",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("query_tag", "document_number"),
+        relationships=(),
+        concept_tags={"publication_year": "calendar-year"},
+        caveats=(
+            "Covers Federal Register API queries for EAC documents and Census VRA Section 203 "
+            "language-minority determinations; national regulatory documents with no state FK.",
+            "document_number carries canonical RefSpec urn:ddk:regulatory:concept:"
+            "federal-register-document-number; the same document may appear under multiple "
+            "query_tag values.",
+        ),
+        description=(
+            "Federal Register regulatory notices, rules, and VRA Section 203 determinations for "
+            "the EAC and Census Bureau."
+        ),
+        physical_name="fedreg_documents.parquet",
+        tags=("federal", "federal-register", "eac", "vra-203"),
+    ),
+}
 
 
 def build_fedreg_query_url(
@@ -494,6 +521,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 __all__ = [
     "COMPANION_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "DEFAULT_QUERY_TAGS",
     "ENTITY_GRAIN",
     "FEDREG_API_URL",

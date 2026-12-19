@@ -172,6 +172,7 @@ def test_ferrer_build_pacing_normalization_and_offline_reuse(tmp_path: Path) -> 
     demo_df = pd.read_parquet(result.county_demographics_parquet)
     # 1001.0 -> "01001"; fallback (state_fips=1.0, county_fips=3.0) -> "01003" (NOT "00003"!)
     assert demo_df["county_fips_2022"].tolist() == ["01001", "01003"]
+    assert demo_df["state_fips"].tolist() == ["01", "01"]
     assert demo_df["Year"].tolist() == [2008, 2012]
     assert demo_df["State_Abbr"].tolist() == ["AL", "AL"]
 
@@ -179,6 +180,7 @@ def test_ferrer_build_pacing_normalization_and_offline_reuse(tmp_path: Path) -> 
     assert "name" not in did_df.columns
     assert "original_name" not in did_df.columns
     assert did_df["county_fips_2022"].tolist() == ["01001", "01001"]
+    assert did_df["state_fips"].tolist() == ["01", "01"]
     assert did_df["Year"].tolist() == [2008, 2012]
     assert did_df["clerk_election_year"].tolist() == [2006, 2012]
     assert pd.isna(did_df["clerk_turnover"].iloc[0])
@@ -850,7 +852,7 @@ def test_voteview_excludes_president_usa_and_emits_dual_tables(tmp_path: Path) -
         "nominate_log_likelihood,nominate_geo_mean_probability,nominate_number_of_votes,"
         "nominate_number_of_errors,conditional,nokken_poole_dim1,nokken_poole_dim2",
         '119,President,99912,99,0,USA,200,,,"TRUMP, Donald John",,1946.0,,0.403,0.162,,,,,,,',
-        '119,House,20100,40,8,VA,100,0,1,"BEYER, Donald Sternoff Jr.",'
+        '119,House,20100.0,40,8,VA,100,0,1,"BEYER, Donald Sternoff Jr.",'
         "B001292,1950.0,,-0.40,0.05,-10.0,0.98,500,5,,-0.41,0.04",
         '119,House,20101,40,5,VA,200,0,1,"MCGUIRE, John",'
         "M001239,1968.0,,0.60,0.15,-12.0,0.97,490,8,,0.62,0.14",
@@ -858,7 +860,7 @@ def test_voteview_excludes_president_usa_and_emits_dual_tables(tmp_path: Path) -
         "W000805,1954.0,,-0.20,-0.10,-8.0,0.99,510,3,,-0.19,-0.09",
         '119,Senate,20103,6,0,VT,328,0,1,"SANDERS, Bernard",'
         "S000033,1941.0,,-0.55,-0.25,-9.0,0.99,505,4,,-0.54,-0.24",
-        '119,House,20104,6,1,VT,100,0,1,"BALINT, Becca",B001318,1968.0,,,,,,,,,,',
+        '119,House,,6,1,VT,100,0,1,"BALINT, Becca",B001318,1968.0,,,,,,,,,,',
     ]
     csv_body = "\n".join(fixed_lines) + "\n"
 
@@ -882,6 +884,10 @@ def test_voteview_excludes_president_usa_and_emits_dual_tables(tmp_path: Path) -
     assert "state_fips" not in members_df.columns
     assert "county_fips_2022" not in members_df.columns
     assert members_df.loc[members_df["State_Abbr"] == "VA", "state_icpsr"].unique().tolist() == [40]
+    # RefSpec icpsr-id is canonical Utf8 (float strings like "20100.0" -> "20100", blanks -> NA)
+    assert pd.api.types.is_string_dtype(members_df["icpsr"].dtype)
+    assert members_df["icpsr"].iloc[:4].tolist() == ["20100", "20101", "20102", "20103"]
+    assert pd.isna(members_df["icpsr"].iloc[4])
     assert members_df["congress_start_year"].unique().tolist() == [2025]
     assert members_df["congress_end_year"].unique().tolist() == [2027]
     assert members_df["election_year"].unique().tolist() == [2024]

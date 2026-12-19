@@ -94,9 +94,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description="District of Columbia county-equivalent FIPS 11001.",
             ),
         ),

@@ -47,6 +47,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import blocked_network_transport
 from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar, file_sha256
 
@@ -272,6 +273,145 @@ WORKFORCE_STATE_YEAR_SCHEMA = pa.schema(
         ("salary_reported_count", pa.int64()),
     ]
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_county_2022 (5-digit Census 2022+ county/equivalent FIPS)."
+    ),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "bpc_dotgov_trend": DatasetSpec(
+        dataset_id="governance_bpc_dotgov_trend",
+        table_name="bpc_dotgov_trend",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year",),
+        relationships=(),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "National annual percentage series of U.S. election offices adopting .gov domains; "
+            "no state or county breakdown.",
+        ),
+        description=(
+            "Bipartisan Policy Center (BPC) annual .gov domain adoption trend across U.S. "
+            "election offices."
+        ),
+        physical_name="bpc_dotgov_trend.parquet",
+        tags=("governance", "bpc", "dotgov", "cybersecurity"),
+    ),
+    "bpc_job_descriptions": DatasetSpec(
+        dataset_id="governance_bpc_job_descriptions",
+        table_name="bpc_job_descriptions",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Dedicated HR contact columns are dropped and free-text emails/phones are scrubbed "
+            "to [REDACTED_EMAIL]/[REDACTED_PHONE] before Parquet emission.",
+            "No publisher surrogate primary key; rows represent individual scraped job postings.",
+        ),
+        description=(
+            "PII-scrubbed BPC election official job postings dataset with salary ranges and "
+            "role classifications."
+        ),
+        physical_name="bpc_job_descriptions.parquet",
+        tags=("governance", "bpc", "workforce", "job-postings"),
+    ),
+    "bpc_election_workers_w_pop": DatasetSpec(
+        dataset_id="governance_bpc_election_workers_w_pop",
+        table_name="bpc_election_workers_w_pop",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Dedicated HR contact columns are dropped and free-text emails/phones are scrubbed "
+            "before Parquet emission; no guaranteed publisher primary key.",
+        ),
+        description=(
+            "PII-scrubbed BPC election worker job postings linked to jurisdiction registration "
+            "size."
+        ),
+        physical_name="bpc_election_workers_w_pop.parquet",
+        tags=("governance", "bpc", "workforce"),
+    ),
+    "bpc_leo_population": DatasetSpec(
+        dataset_id="governance_bpc_leo_population",
+        table_name="bpc_leo_population",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        caveats=(
+            "Local Election Official (LEO) jurisdiction registration population table; sub-county "
+            "townships/municipalities may share a county_fips_2022 or leave county_fips_2022 null.",
+        ),
+        description=(
+            "BPC Local Election Official (LEO) jurisdiction voter-registration size table with "
+            "normalized 5-digit county_fips_2022."
+        ),
+        physical_name="bpc_leo_population.parquet",
+        tags=("governance", "bpc", "leo", "workforce"),
+    ),
+    "bpc_weighted_equipment_age": DatasetSpec(
+        dataset_id="governance_bpc_weighted_equipment_age",
+        table_name="bpc_weighted_equipment_age",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("State_Abbr",),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "State-level registration-weighted average years in use for voting equipment (2026 "
+            "BPC release); unjoinable equipment_ages_by_registered_voters.csv is excluded.",
+        ),
+        description=("BPC state-level weighted average voting equipment age in years."),
+        physical_name="bpc_weighted_equipment_age.parquet",
+        tags=("governance", "bpc", "equipment"),
+    ),
+    "bpc_workforce_state_year": DatasetSpec(
+        dataset_id="governance_bpc_workforce_state_year",
+        table_name="bpc_workforce_state_year",
+        tier=TIER,
+        origin="rule",
+        entity_grain=AGGREGATE_ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Derived state-by-calendar-year workforce posting counts and salary summaries "
+            "computed from deduplicated scrubbed BPC job descriptions.",
+        ),
+        description=(
+            "State-by-year aggregate counts and salary statistics of election official job "
+            "postings derived from BPC data."
+        ),
+        physical_name="bpc_workforce_state_year.parquet",
+        tags=("governance", "bpc", "workforce", "rollup"),
+    ),
+}
 
 
 @dataclass(frozen=True)

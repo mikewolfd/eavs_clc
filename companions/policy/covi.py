@@ -40,6 +40,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.io import apply_arrow_schema, file_sha256, normalize_year_state_keys
 
 TIER: ConnectorTier = "A"
@@ -75,6 +76,65 @@ _COVI_VALUES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("covi_2022_irt", pa.float64()),
     ("covi_2022_irt_rank", pa.int64()),
 )
+
+_COVI_MASTER_CORE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("state_num", pa.int64()),
+    ("sheet_name", pa.string()),
+    ("is_covid_variant", pa.bool_()),
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "covi_values_1996_2024": DatasetSpec(
+        dataset_id="policy_covi_values_1996_2024",
+        table_name="covi_values_1996_2024",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Covers 50 U.S. states across 9 federal election cycles (presidential 1996-2024 plus "
+            "2022 midterm); omits DC and U.S. territories.",
+        ),
+        description=(
+            "Cost of Voting Index (COVI) state-by-election-cycle index values and rankings "
+            "(1996-2024)."
+        ),
+        physical_name=COVI_VALUES_PARQUET_NAME,
+        tags=("policy", "covi", "voting-access", "index"),
+    ),
+    "covi_master_1996_2024": DatasetSpec(
+        dataset_id="policy_covi_master_1996_2024",
+        table_name="covi_master_1996_2024",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "sheet_name"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Multi-sheet state-by-election-cycle COVI statutory voting-requirement indicators "
+            "(50 states, no DC); sheet_name distinguishes standard cycle sheets from optional "
+            "2020CCOVI COVID-variant rows.",
+        ),
+        description=(
+            "Cost of Voting Index (COVI) master workbook voting-requirement component indicators "
+            "(1996-2024)."
+        ),
+        physical_name=COVI_MASTER_PARQUET_NAME,
+        tags=("policy", "covi", "voting-requirements"),
+    ),
+}
 
 _VALUES_RENAME_MAP: dict[str, str] = {
     "statenu": "state_num",
@@ -338,13 +398,7 @@ def parse_covi_master(
         drop=True
     )
 
-    fixed_cols = [
-        ("Year", pa.int64()),
-        ("State_Abbr", pa.string()),
-        ("state_num", pa.int64()),
-        ("sheet_name", pa.string()),
-        ("is_covid_variant", pa.bool_()),
-    ]
+    fixed_cols = list(_COVI_MASTER_CORE_SCHEMA)
     fixed_names = {c for c, _ in fixed_cols}
     indicator_cols = sorted(c for c in out.columns if c not in fixed_names)
     schema = fixed_cols + [(c, pa.float64()) for c in indicator_cols]

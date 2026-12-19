@@ -94,12 +94,23 @@ def test_odcs_roundtrip_exact_arrow_types_and_concepts(tmp_path: Path) -> None:
     }
     assert bio_concepts["concept"] == "urn:ddk:legislative:concept:bioguide-id"
     assert bio_concepts["conceptKind"] == "identifier"
-    assert props_by_name["bioguide_id"]["logicalTypeOptions"]["pattern"] == r"^[A-Z]\d{6}$"
+    assert props_by_name["bioguide_id"]["logicalTypeOptions"]["pattern"] == r"^[A-Z][0-9]{6}$"
     assert props_by_name["county_fips_2022"]["logicalTypeOptions"]["pattern"] == r"^\d{5}$"
     assert props_by_name["State_Abbr"]["logicalTypeOptions"]["pattern"] == r"^[A-Z]{2}$"
     assert props_by_name["Year"]["primaryKey"] is True
     assert props_by_name["Year"]["primaryKeyPosition"] == 1
-    assert contract["schema"][0]["relationships"][0]["type"] == "project_rule"
+    rel_out = contract["schema"][0]["relationships"][0]
+    assert rel_out["type"] == "foreignKey"
+    assert rel_out["from"] == "mart_sample_turnout.county_fips_2022"
+    assert rel_out["to"] == "eavs_geo_bridge.county_fips_2022"
+    assert "description" not in rel_out
+    assert any(
+        cp["vendor"] == "ddk" and cp["property"] == "match" and cp["value"] == "project_rule"
+        for cp in rel_out["customProperties"]
+    )
+    # DDK EXACT_PROFILE requires physicalType omitted on temporal and nested container types
+    for col_no_pt in ("captured_at", "tags", "bounds"):
+        assert "physicalType" not in props_by_name[col_no_pt]
 
     # Write Parquet + ODCS JSON and verify file roundtrip
     out_pq = tmp_path / "mart_sample_turnout.parquet"
@@ -444,6 +455,8 @@ def test_all_registered_companion_schemas_match_canonical_concept_types() -> Non
 
             for spec in specs:
                 for col, ckey in spec.concept_tags.items():
+                    if ckey is None:
+                        continue
                     if ckey not in CONCEPT_REGISTRY:
                         mismatches.append(
                             f"{modname}.{spec.dataset_id}.{col}: unknown concept {ckey}"
@@ -472,6 +485,245 @@ def test_all_registered_companion_schemas_match_canonical_concept_types() -> Non
 
     assert checked_schemas >= 250
     assert mismatches == []
+
+
+def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> None:
+    """Dimensions, standalone definitions/, product.odps.json, project.ddk.json, and CLI."""
+    import subprocess
+    import sys
+
+    import pandas as pd
+
+    from companions.dimensions import build_all_dimensions
+    from companions.odcs import (
+        discover_registered_dataset_specs_with_diagnostics,
+        verify_catalog_graph_topology,
+    )
+
+    # 1. Verify RefSpec Utf8 spine concepts match RefSpec verbatim
+    assert CONCEPT_REGISTRY["icpsr-id"].type_signature == ("string", None, "Utf8")
+    assert CONCEPT_REGISTRY["courtlistener-cluster-id"].type_signature == ("string", None, "Utf8")
+    assert CONCEPT_REGISTRY["uf-vep"].type_signature == ("integer", "i64", "Int64")
+    assert CONCEPT_REGISTRY["race-schema-vintage"].pattern == r"^spd15_(1997|2024)$"
+
+    # 2. Verify registered specs include dimensions & marts and diagnostics list is well-typed
+    reg, skipped = discover_registered_dataset_specs_with_diagnostics()
+    assert isinstance(skipped, list)
+    for required_key in (
+        "dim_state",
+        "dim_county_2020",
+        "dim_county_2022",
+        "dim_cd_118",
+        "dim_cd_119",
+        "bridge_county_2020_2022",
+        "mart_1_turnout_residual_votes",
+        "mart_8_cd_rollups_cvr_forensics",
+    ):
+        assert required_key in reg
+
+    # 3. Stage partial CT 09001 (only 2 of 23 towns -> must fall back uniformly to town_share)
+    # AND complete CT 09013 Tolland (all 13 towns: 12 in 09110 + 1 in 09150 -> exact 0.60/0.40
+    # voter shares!) plus SD 46102; verify partition-of-unity across EVERY 2020 legacy county.
+    data_dir = tmp_path / "data"
+    ts_rows = [
+        {
+            "eavs_row_id": "2024|CT|0900108070|BRIDGEPORT TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0900108070",
+            "Jurisdiction_Name": "BRIDGEPORT TOWN",
+            "regist_tot": 70_000.0,
+        },
+        {
+            "eavs_row_id": "2024|CT|0900104720|BETHEL TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0900104720",
+            "Jurisdiction_Name": "BETHEL TOWN",
+            "regist_tot": 30_000.0,
+        },
+        {
+            "eavs_row_id": "2024|SD|4610200000|OGLALA LAKOTA COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "SD",
+            "FIPSCode": "4610200000",
+            "Jurisdiction_Name": "OGLALA LAKOTA COUNTY",
+            "regist_tot": 9_000.0,
+        },
+    ]
+    gb_rows = [
+        {
+            "eavs_row_id": "2024|CT|0900108070|BRIDGEPORT TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0900108070",
+            "county_fips_2020": "09001",
+            "county_fips_2022": "09120",
+        },
+        {
+            "eavs_row_id": "2024|CT|0900104720|BETHEL TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0900104720",
+            "county_fips_2020": "09001",
+            "county_fips_2022": "09190",
+        },
+        {
+            "eavs_row_id": "2024|SD|4610200000|OGLALA LAKOTA COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "SD",
+            "FIPSCode": "4610200000",
+            "county_fips_2020": "46102",
+            "county_fips_2022": "46102",
+        },
+    ]
+    # Add all 13 towns of CT 09013 (12 in 09110 = 60k voters; 1 in 09150 = 40k voters)
+    for idx in range(12):
+        rid = f"2024|CT|09013{idx:05d}|TOLLAND_CAP_{idx}|1"
+        ts_rows.append(
+            {
+                "eavs_row_id": rid,
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": f"09013{idx:05d}",
+                "Jurisdiction_Name": f"TOLLAND_CAP_{idx}",
+                "regist_tot": 5_000.0,
+            }
+        )
+        gb_rows.append(
+            {
+                "eavs_row_id": rid,
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": f"09013{idx:05d}",
+                "county_fips_2020": "09013",
+                "county_fips_2022": "09110",
+            }
+        )
+    ts_rows.append(
+        {
+            "eavs_row_id": "2024|CT|0901399999|UNION TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0901399999",
+            "Jurisdiction_Name": "UNION TOWN",
+            "regist_tot": 40_000.0,
+        }
+    )
+    gb_rows.append(
+        {
+            "eavs_row_id": "2024|CT|0901399999|UNION TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0901399999",
+            "county_fips_2020": "09013",
+            "county_fips_2022": "09150",
+        }
+    )
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(pd.DataFrame(gb_rows), data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    dim_res = build_all_dimensions(data_dir)
+    assert set(dim_res) == {
+        "dim_state",
+        "dim_county_2020",
+        "dim_county_2022",
+        "dim_cd_118",
+        "dim_cd_119",
+        "bridge_county_2020_2022",
+    }
+    assert dim_res["dim_state"]["row_count"] == 56
+    bridge_df = pd.read_parquet(dim_res["bridge_county_2020_2022"]["parquet_path"])
+    # Check 1:1 historical rename (46113 -> 46102)
+    sd_row = bridge_df.loc[bridge_df["county_fips_2020"] == "46113"].iloc[0]
+    assert sd_row["county_fips_2022"] == "46102"
+    assert sd_row["bitemporal_relation_type"] == "renamed_1to1"
+    # Partial CT 09001 (only 2/23 towns) MUST fall back cleanly to town_share (never > 1.0!)
+    ct_09001 = bridge_df.loc[bridge_df["county_fips_2020"] == "09001"]
+    assert float(ct_09001["voter_share_of_2020_county"].sum()) == pytest.approx(1.0)
+    assert ct_09001["voter_share_of_2020_county"].tolist() == pytest.approx(
+        ct_09001["town_share_of_2020_county"].tolist()
+    )
+    # Complete CT 09013 (all 13 towns) uses exact voter shares (0.60 / 0.40) instead of 12/13 & 1/13
+    ct_09013_cap = bridge_df.loc[
+        (bridge_df["county_fips_2020"] == "09013") & (bridge_df["county_fips_2022"] == "09110")
+    ].iloc[0]
+    assert float(ct_09013_cap["voter_share_of_2020_county"]) == pytest.approx(0.60)
+    # Partition-of-unity holds across EVERY county_fips_2020 in bridge_county_2020_2022!
+    sums_by_2020 = bridge_df.groupby("county_fips_2020")["voter_share_of_2020_county"].sum()
+    assert (sums_by_2020 - 1.0).abs().max() < 1e-9
+
+    # Verify vintage-suffix fallback resolution (e.g. non-default HUD vintage 2025q4)
+    from companions.crosswalks.hud_zip import ZIP_COUNTY_CD119_SCHEMA
+    from companions.odcs import _resolve_spec_for_parquet
+
+    v_path = data_dir / "external" / "companions_local" / "zip_to_county_cd119_2025q4.parquet"
+    v_spec = _resolve_spec_for_parquet(
+        v_path,
+        v_path.relative_to(data_dir),
+        "tier_c",
+        ZIP_COUNTY_CD119_SCHEMA,
+        reg,
+        set(),
+    )
+    assert v_spec.dataset_id == "crosswalks_hud_zip_to_county_cd119"
+    assert v_spec.concept_tags["year"] == "crosswalk-vintage-year"
+    assert v_spec.concept_tags["cd_geoid_119"] is None
+    assert len(v_spec.relationships) == 3
+
+    # Run `python -m companions.odcs` in a subprocess to verify __main__ double-import is fixed.
+    odcs_out = tmp_path / "odcs_out"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.odcs",
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(odcs_out),
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, f"python -m companions.odcs failed:\n{proc.stderr}"
+    manifest = json.loads((odcs_out / "manifest.json").read_text(encoding="utf-8"))
+    assert manifest["graph_topology_ok"] is True
+    assert manifest["relationship_count"] > 0
+    assert manifest["definition_count"] > 0
+    assert (odcs_out / "project.ddk.json").is_file()
+    assert (odcs_out / "product.odps.json").is_file()
+    assert list((odcs_out / "definitions").glob("*.json"))
+
+    # Verify emitted project.ddk.json + contracts pass standalone topology check and --verify-only
+    ddk_proj = json.loads((odcs_out / "project.ddk.json").read_text(encoding="utf-8"))
+    contracts_by_rel = {
+        e["contract_rel_path"]: json.loads(
+            (odcs_out / e["contract_rel_path"]).read_text(encoding="utf-8")
+        )
+        for e in manifest["contracts"]
+    }
+    assert verify_catalog_graph_topology(contracts_by_rel, ddk_proj, odcs_dir=odcs_out) == []
+
+    v_proc = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.odcs",
+            "--data-dir",
+            str(data_dir),
+            "--out-dir",
+            str(odcs_out),
+            "--verify-only",
+        ],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert v_proc.returncode == 0, f"--verify-only failed:\n{v_proc.stderr}"
 
 
 @pytest.mark.real_data

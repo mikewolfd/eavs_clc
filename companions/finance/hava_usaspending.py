@@ -144,6 +144,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("award_id",),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "USAspending Search API hard-floors time periods at 2007-10-01 (excludes FY2003-FY2007 "
             "initial HAVA disbursements).",
@@ -167,6 +168,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("Year", "State_Abbr"),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Derived aggregation of hava_usaspending_awards over awards with non-null Year "
             "(Start Date year) and State_Abbr.",

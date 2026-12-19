@@ -296,9 +296,10 @@ KY_PRECINCTS_GIS_SCHEMA: pa.Schema = pa.schema(
 _KY_BRIDGE_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
         description="Kentucky 120-county FIPS join (21001-21239; null for statewide totals).",
     ),
 )

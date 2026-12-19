@@ -721,9 +721,9 @@ def _sample_courtlistener_records() -> list[dict[str, Any]]:
             "voter_id": "SHOULD_NOT_PROPAGATE",
             "email": "ignored@example.org",
         },
-        # Duplicate cluster_id must be deduplicated cleanly.
+        # Duplicate cluster_id (string-formatted integer) must normalize to "9001" & deduplicate.
         {
-            "cluster_id": 9001,
+            "cluster_id": "9001",
             "docket_id": 5001,
             "caseName": "Allen v. Milligan",
             "dateFiled": "2023-06-08",
@@ -793,6 +793,8 @@ def test_courtlistener_normalization_pii_guard_and_summaries() -> None:
         search_query=DEFAULT_SEARCH_QUERY,
     )
     assert len(opinions) == 5  # duplicate cluster_id=9001 collapsed
+    assert pd.api.types.is_string_dtype(opinions["cluster_id"].dtype)
+    assert sorted(opinions["cluster_id"].tolist()) == ["9001", "9002", "9003", "9004", "9005"]
     assert "voter_id" not in opinions.columns
     assert "email" not in opinions.columns
     assert_entity_grain_pii_clean(opinions, entity_grain="public_official")

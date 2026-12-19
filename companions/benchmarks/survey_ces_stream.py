@@ -64,6 +64,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.cvap import STATE_FIPS_TO_META
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.fips import STATE_FIPS_TO_ABBR
@@ -244,6 +245,79 @@ CES_COUNTY_YEAR_SCHEMA: pa.Schema = pa.schema(
         *_SHARED_METRIC_SCHEMA_FIELDS,
     ]
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022 (Census 2022+ county/equivalent FIPS).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "ces_state_year": DatasetSpec(
+        dataset_id="benchmarks_ces_state_year",
+        table_name="ces_state_year",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Streaming weighted survey aggregates from Cumulative CES (2006-2025) and optional "
+            "annual waves; spans both federal election and odd-numbered calendar years.",
+            "Drops respondent identifiers and birthyr prior to output; Kish effective_n quantifies "
+            "weighted sample precision.",
+        ),
+        description=(
+            "State-by-year Cooperative Election Study (CES) weighted validated turnout, voting "
+            "mode, partisan, and demographic survey aggregates."
+        ),
+        physical_name="ces_state_year.parquet",
+        tags=("benchmarks", "ces", "survey", "turnout"),
+    ),
+    "ces_county_year": DatasetSpec(
+        dataset_id="benchmarks_ces_county_year",
+        table_name="ces_county_year",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "county_fips_2022"),
+        relationships=(
+            _STATE_DIM_REL,
+            _COUNTY_2022_DIM_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="ces_state_year",
+                to_columns=("Year", "State_Abbr"),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Parent state-year CES survey aggregate.",
+            ),
+        ),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "County-level CES samples can have small unweighted_n / effective_n in rural counties; "
+            "filter by effective_n before county-level inference.",
+        ),
+        description=(
+            "County-by-year Cooperative Election Study (CES) weighted validated turnout, voting "
+            "mode, and voter-experience survey aggregates."
+        ),
+        physical_name="ces_county_year.parquet",
+        tags=("benchmarks", "ces", "survey", "county"),
+    ),
+}
 
 
 @dataclass(frozen=True)

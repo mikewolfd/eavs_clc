@@ -41,6 +41,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import blocked_network_transport
 from eavs.io import apply_arrow_schema, clean_opt_str, is_exact_int_array
 
@@ -64,7 +65,7 @@ MEMBERS_SCHEMA = pa.schema(
         ("State_Abbr", pa.string()),
         ("chamber", pa.string()),
         ("district_code", pa.int64()),
-        ("icpsr", pa.int64()),
+        ("icpsr", pa.string()),
         ("state_icpsr", pa.int64()),
         ("bioguide_id", pa.string()),
         ("legislator_name", pa.string()),
@@ -108,6 +109,65 @@ STATE_DELEGATION_SCHEMA = pa.schema(
     ]
 )
 
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "voteview_members": DatasetSpec(
+        dataset_id="governance_voteview_members",
+        table_name="voteview_members",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=MEMBER_ENTITY_GRAIN,
+        primary_key=("congress", "chamber", "icpsr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={
+            "congress_start_year": "calendar-year",
+            "congress_end_year": "calendar-year",
+        },
+        caveats=(
+            "Excludes President rows (state_abbrev='USA'); covers House and Senate members only.",
+            "state_icpsr is the ICPSR state code and must NEVER be treated as Census state FIPS.",
+            "icpsr is emitted as canonical RefSpec Utf8 (^[1-9][0-9]{0,4}$); 99999 is Voteview's "
+            "placeholder code, not a member.",
+        ),
+        description=(
+            "Voteview Congressional DW-NOMINATE member ideology panel (House & Senate, "
+            "public_official grain) with canonical Utf8 icpsr and bioguide_id identifiers."
+        ),
+        physical_name="voteview_members.parquet",
+        tags=("governance", "voteview", "dw-nominate", "congress"),
+    ),
+    "voteview_state_delegation": DatasetSpec(
+        dataset_id="governance_voteview_state_delegation",
+        table_name="voteview_state_delegation",
+        tier=TIER,
+        origin="rule",
+        entity_grain=DELEGATION_ENTITY_GRAIN,
+        primary_key=("congress", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={
+            "congress_start_year": "calendar-year",
+            "congress_end_year": "calendar-year",
+        },
+        caveats=(
+            "Derived state-by-Congress delegation summary aggregated from voteview_members "
+            "(House and Senate only; zero personal columns).",
+        ),
+        description=(
+            "State-by-Congress DW-NOMINATE delegation ideology mean/SD and partisan share summary."
+        ),
+        physical_name="voteview_state_delegation.parquet",
+        tags=("governance", "voteview", "dw-nominate", "delegation"),
+    ),
+}
+
 
 @dataclass(frozen=True)
 class VoteviewBuildResult:
@@ -130,6 +190,19 @@ def _coerce_nullable_int(series: pd.Series) -> pd.Series:
     if not valid.empty and not is_exact_int_array(valid):
         num = num.where(num == np.trunc(num), np.nan)
     return num.astype("Int64").astype(pd.ArrowDtype(pa.int64()))
+
+
+def _normalize_icpsr_id(series: pd.Series) -> pd.Series:
+    """Normalize ICPSR codes (e.g. '29147.0' -> '29147') to canonical RefSpec Utf8 strings."""
+    nums = _coerce_nullable_int(series)
+    out: list[str | None] = []
+    for val in nums.tolist():
+        if val is None or pd.isna(val):
+            out.append(None)
+            continue
+        ival = int(val)
+        out.append(str(ival) if ival > 0 else None)
+    return pd.Series(out, index=series.index, dtype=pd.ArrowDtype(pa.string()))
 
 
 def _classify_party_group(party_codes: pd.Series) -> pd.Series:
@@ -210,7 +283,11 @@ def parse_voteview_members(csv_path: Path) -> tuple[pd.DataFrame, int]:
             "State_Abbr": state_abbr,
             "chamber": clean_opt_str(filtered["chamber"]),
             "district_code": _opt_int("district_code"),
-            "icpsr": _opt_int("icpsr"),
+            "icpsr": (
+                _normalize_icpsr_id(filtered["icpsr"])
+                if "icpsr" in filtered.columns
+                else pd.Series([pd.NA] * len(filtered), dtype=pd.ArrowDtype(pa.string()))
+            ),
             "state_icpsr": _opt_int("state_icpsr"),
             "bioguide_id": _opt_str("bioguide_id"),
             "legislator_name": clean_opt_str(filtered["bioname"]),

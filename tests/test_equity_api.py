@@ -962,6 +962,29 @@ def test_hud_zip_all_five_types_dc1100_zcta3_rollup_and_odcs(tmp_path: Path) -> 
     assert bool(ct_z3.loc["09110", "is_primary_county"]) is True
     assert bool(ct_z3.loc["09140", "is_primary_county"]) is False
     assert ct_z3["res_ratio"].sum() == pytest.approx(1.0)
+    assert set(z3["aggregation_weight_basis"].tolist()) == {"equal_zip_weight_fallback"}
+
+    # Check weighted zcta3_to_county rollup (Mapping & DataFrame zip_weights + unmatched fallback)
+    zip_co_df = pd.read_parquet(res["zip_county_parquet"])
+    z3_weighted_map = hud_zip.build_zcta3_to_county(
+        zip_co_df,
+        zip_weights={"06103": 1000.0, "06105": 3000.0},
+    )
+    ct_w = z3_weighted_map.loc[z3_weighted_map["zcta3"] == "061"].set_index("county_fips_2022")
+    assert ct_w.loc["09110", "res_ratio"] == pytest.approx(3750.0 / 4000.0)
+    assert ct_w.loc["09140", "res_ratio"] == pytest.approx(250.0 / 4000.0)
+    assert set(ct_w["aggregation_weight_basis"].tolist()) == {"external_zip_weights"}
+    dc_w = z3_weighted_map.loc[z3_weighted_map["zcta3"] == "200"]
+    assert dc_w.iloc[0]["aggregation_weight_basis"] == "equal_zip_weight_fallback"
+
+    z3_weighted_df = hud_zip.build_zcta3_to_county(
+        zip_co_df,
+        zip_weights=pd.DataFrame({"zip5": ["06103", "06105"], "res_addresses": [1000.0, 3000.0]}),
+        weight_basis="usps_residential_addresses",
+    )
+    ct_wdf = z3_weighted_df.loc[z3_weighted_df["zcta3"] == "061"].set_index("county_fips_2022")
+    assert ct_wdf.loc["09110", "res_ratio"] == pytest.approx(0.9375)
+    assert set(ct_wdf["aggregation_weight_basis"].tolist()) == {"usps_residential_addresses"}
 
     # Check unified zip_to_county_cd119 (DC 1100 preserved + 1198 Census code)
     uni = pd.read_parquet(res["zip_to_county_cd119_parquet"])
@@ -972,13 +995,16 @@ def test_hud_zip_all_five_types_dc1100_zcta3_rollup_and_odcs(tmp_path: Path) -> 
     assert bool(dc_row["is_single_county_zip"]) is True
     assert bool(dc_row["is_single_cd_zip"]) is True
 
-    # Verify ODCS Arrow parity on ALL 7 HUD Parquet artifacts
+    # Verify ODCS Arrow parity, year/CD119 concept tags, and dim_* FKs on ALL 7 HUD artifacts
     for tname in ("zip_tract", "zip_county", "zip_cbsa", "zip_cd119", "county_zip"):
         _assert_parquet_odcs_parity(
             res[f"{tname}_parquet"],
             hud_zip.HUD_CROSSWALK_SCHEMA,
             f"hud_{tname}",
             hud_zip,
+        )
+        assert hud_zip.DATASET_SPECS[f"hud_{tname}"].concept_tags["year"] == (
+            "crosswalk-vintage-year"
         )
     _assert_parquet_odcs_parity(
         res["zcta3_to_county_parquet"],
@@ -992,6 +1018,35 @@ def test_hud_zip_all_five_types_dc1100_zcta3_rollup_and_odcs(tmp_path: Path) -> 
         "zip_to_county_cd119",
         hud_zip,
     )
+    z3_spec = hud_zip.DATASET_SPECS["zcta3_to_county"]
+    assert z3_spec.concept_tags["year"] == "crosswalk-vintage-year"
+    assert {(r.from_columns, r.to_dataset, r.to_columns) for r in z3_spec.relationships} == {
+        (("county_fips_2022",), "dim_county_2022", ("county_fips_2022",)),
+        (("State_Abbr",), "dim_state", ("State_Abbr",)),
+    }
+    uni_spec = hud_zip.DATASET_SPECS["zip_to_county_cd119"]
+    assert uni_spec.concept_tags["year"] == "crosswalk-vintage-year"
+    assert uni_spec.concept_tags["cd_geoid_119"] is None
+    assert uni_spec.concept_tags["cd_geoid_119_census"] == "cd-119"
+    assert {(r.from_columns, r.to_dataset, r.to_columns) for r in uni_spec.relationships} == {
+        (("county_fips_2022",), "dim_county_2022", ("county_fips_2022",)),
+        (("State_Abbr",), "dim_state", ("State_Abbr",)),
+        (("cd_geoid_119_census",), "dim_cd_119", ("cd_geoid_119",)),
+    }
+    uni_contract = build_odcs_contract(hud_zip.ZIP_COUNTY_CD119_SCHEMA, uni_spec)
+    props_by_name = {p["name"]: p for p in uni_contract["schema"][0]["properties"]}
+    raw_cd_concepts = [
+        cp["value"]
+        for cp in props_by_name["cd_geoid_119"].get("customProperties", [])
+        if cp.get("vendor") == "ddk" and cp.get("property") == "concept"
+    ]
+    canon_cd_concepts = [
+        cp["value"]
+        for cp in props_by_name["cd_geoid_119_census"].get("customProperties", [])
+        if cp.get("vendor") == "ddk" and cp.get("property") == "concept"
+    ]
+    assert raw_cd_concepts == [], "Raw HUD cd_geoid_119 must NOT inherit cd-119 concept"
+    assert canon_cd_concepts == ["urn:ddk:eavs:concept:cd-119"]
 
 
 # ---------------------------------------------------------------------------

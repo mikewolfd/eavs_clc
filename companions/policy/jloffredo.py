@@ -52,6 +52,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, normalize_year_state_keys
 
@@ -92,6 +93,113 @@ _YEAR_PREFIX_RE = re.compile(r"^((?:19|20)\d{2})")
 NCSL_PARQUET_NAME: str = "jloffredo_ncsl_bills.parquet"
 VRL_PARQUET_NAME: str = "jloffredo_vrl_bills.parquet"
 SUMMARY_PARQUET_NAME: str = "jloffredo_state_year_summary.parquet"
+
+_JLOFFREDO_NCSL_CORE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("uuid", pa.string()),
+    ("raw_uuid", pa.string()),
+    ("has_synthetic_uuid", pa.bool_()),
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("source_era", pa.string()),
+    ("source_file", pa.string()),
+)
+
+_JLOFFREDO_VRL_CORE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("uuid", pa.string()),
+    ("raw_uuid", pa.string()),
+    ("has_synthetic_uuid", pa.bool_()),
+    ("has_orphan_vrl_uuid", pa.bool_()),
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("source_era", pa.string()),
+    ("source_file", pa.string()),
+)
+
+_JLOFFREDO_SUMMARY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("Year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("ncsl_bill_count", pa.int64()),
+    ("ncsl_enacted_count", pa.int64()),
+    ("vrl_bill_count", pa.int64()),
+    ("vrl_expansive_count", pa.int64()),
+    ("vrl_restrictive_count", pa.int64()),
+    ("vrl_mixed_count", pa.int64()),
+    ("vrl_orphan_uuid_count", pa.int64()),
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "jloffredo_ncsl_bills": DatasetSpec(
+        dataset_id="policy_jloffredo_ncsl_bills",
+        table_name="jloffredo_ncsl_bills",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("uuid",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Harmonized NCSL state election legislation bills (1999-2026) from "
+            "jloffredo2/state-elect-law-db; leaked federal Congress rows are filtered out.",
+            "Deduplicated on uuid; rows lacking upstream UUID receive deterministic SYNTH_* "
+            "keys flagged by has_synthetic_uuid=True.",
+        ),
+        description=(
+            "Deduplicated NCSL state election legislation bills database (1999-2026) from "
+            "jloffredo2/state-elect-law-db."
+        ),
+        physical_name=NCSL_PARQUET_NAME,
+        tags=("policy", "jloffredo", "ncsl", "legislation"),
+    ),
+    "jloffredo_vrl_bills": DatasetSpec(
+        dataset_id="policy_jloffredo_vrl_bills",
+        table_name="jloffredo_vrl_bills",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("uuid",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Outer join of Voting Rights Lab (VRL) bills, provisions, and process-check tables "
+            "(2020-2026); preserves orphan VRL UUIDs with has_orphan_vrl_uuid=True.",
+        ),
+        description=(
+            "Voting Rights Lab (VRL) state election bills joined 1:1 with policy provision and "
+            "process-check classifications."
+        ),
+        physical_name=VRL_PARQUET_NAME,
+        tags=("policy", "jloffredo", "vrl", "legislation"),
+    ),
+    "jloffredo_state_year_summary": DatasetSpec(
+        dataset_id="policy_jloffredo_state_year_summary",
+        table_name="jloffredo_state_year_summary",
+        tier=TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"Year": "calendar-year"},
+        caveats=(
+            "Derived state-by-calendar-year counts of NCSL bills/enactments and VRL "
+            "expansive/restrictive/mixed legislation.",
+        ),
+        description=(
+            "State-by-year summary of NCSL and Voting Rights Lab (VRL) election legislation "
+            "activity derived from jloffredo2/state-elect-law-db."
+        ),
+        physical_name=SUMMARY_PARQUET_NAME,
+        tags=("policy", "jloffredo", "legislation", "rollup"),
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -482,37 +590,11 @@ def build_state_year_summary(ncsl_df: pd.DataFrame, vrl_df: pd.DataFrame) -> pd.
             summary[col] = pd.to_numeric(summary[col], errors="coerce").fillna(0).astype("int64")
 
     if summary.empty:
-        return apply_arrow_schema(
-            summary,
-            [
-                ("Year", pa.int64()),
-                ("State_Abbr", pa.string()),
-                ("ncsl_bill_count", pa.int64()),
-                ("ncsl_enacted_count", pa.int64()),
-                ("vrl_bill_count", pa.int64()),
-                ("vrl_expansive_count", pa.int64()),
-                ("vrl_restrictive_count", pa.int64()),
-                ("vrl_mixed_count", pa.int64()),
-                ("vrl_orphan_uuid_count", pa.int64()),
-            ],
-        )
+        return apply_arrow_schema(summary, _JLOFFREDO_SUMMARY_SCHEMA)
 
     summary = normalize_year_state_keys(summary, context="jloffredo summary", require_unique=True)
     summary = summary.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
-    return apply_arrow_schema(
-        summary,
-        [
-            ("Year", pa.int64()),
-            ("State_Abbr", pa.string()),
-            ("ncsl_bill_count", pa.int64()),
-            ("ncsl_enacted_count", pa.int64()),
-            ("vrl_bill_count", pa.int64()),
-            ("vrl_expansive_count", pa.int64()),
-            ("vrl_restrictive_count", pa.int64()),
-            ("vrl_mixed_count", pa.int64()),
-            ("vrl_orphan_uuid_count", pa.int64()),
-        ],
-    )
+    return apply_arrow_schema(summary, _JLOFFREDO_SUMMARY_SCHEMA)
 
 
 def _normalize_mixed_object_cols(df: pd.DataFrame) -> pd.DataFrame:

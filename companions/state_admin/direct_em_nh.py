@@ -144,9 +144,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description="NH 10 counties (33001-33019); granit_fips_raw is NH-internal only.",
             ),
         ),

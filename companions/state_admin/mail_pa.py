@@ -211,10 +211,11 @@ PA_COUNTY_CODE_TO_FIPS: dict[int, str] = {
 
 _PA_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="Pennsylvania 67-county join via eavs_geo_bridge (42001-42133).",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Pennsylvania 67-county foreign key to dim_county_2022 (42001-42133).",
 )
 
 PA_SURE_MAIL_SUMMARY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (

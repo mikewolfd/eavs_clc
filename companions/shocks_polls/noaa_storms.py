@@ -184,12 +184,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
                     "NWS ZoneCounty crosswalk (bp16ap26.dbx) emits legacy Connecticut county "
-                    "FIPS (09001-09015); join via eavs_geo_bridge.county_fips_2020."
+                    "FIPS (09001-09015); links to single-PK dim_county_2020."
                 ),
             ),
         ),
@@ -215,16 +216,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
                 description=(
                     "NOAA Storm Events county-level shocks resolve both CZ_TYPE='C' and "
-                    "CZ_TYPE='Z' onto county_fips_2020; bridge CT legacy counties via "
-                    "eavs_geo_bridge.county_fips_2020."
+                    "CZ_TYPE='Z' onto county_fips_2020; links to single-PK dim_county_2020."
                 ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "When a CZ_TYPE='Z' forecast zone spans K counties, the event increments each covered "
             "county's exposure counts and attributes zone-reported injuries/damages per exposed "

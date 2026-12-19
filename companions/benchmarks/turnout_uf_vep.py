@@ -38,6 +38,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import EAVS_STATE_ABBRS, TERRITORY_ABBRS
 from eavs.io import apply_arrow_schema, file_sha256, normalize_year_state_keys
 
@@ -87,6 +88,41 @@ UF_VEP_SCHEMA: pa.Schema = pa.schema(
         ("source_file", pa.string()),
     ]
 )
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "uf_vep_turnout": DatasetSpec(
+        dataset_id="benchmarks_uf_vep_turnout",
+        table_name="uf_vep_turnout",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (50 U.S. states + DC per federal cycle)."
+                ),
+            ),
+        ),
+        concept_tags={"vep": "uf-vep"},
+        caveats=(
+            "Covers 50 U.S. states + DC (51 jurisdictions) per even-year federal general election "
+            "cycle (1980-2024); excludes U.S. territories and national 'United States' totals.",
+            "VEP adjusts VAP for non-citizens, ineligible felons, and eligible overseas citizens.",
+        ),
+        description=(
+            "University of Florida Election Lab Voting-Eligible Population (VEP) and VAP "
+            "general-election turnout benchmark panel (1980-2024)."
+        ),
+        physical_name="uf_vep_turnout.parquet",
+        tags=("benchmarks", "uf-vep", "turnout", "vep"),
+    ),
+}
 
 
 def _strip_footnote(value: object) -> str | None:
@@ -398,6 +434,7 @@ __all__ = [
     "CONNECTOR_NAME",
     "CONNECTOR_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "ENTITY_GRAIN",
     "UF_VEP_2024_URL",
     "UF_VEP_HIST_URL",

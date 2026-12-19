@@ -408,8 +408,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "State_Abbr": "AL",
-                    "vep": 48_000.0,
-                    "vap": 52_000.0,
+                    "vep": 48_000,
+                    "vap": 52_000,
                     "total_ballots_counted": 28_500.0,
                     "highest_office_votes": 28_200.0,
                     "vep_turnout_rate": 0.59375,
@@ -419,8 +419,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "State_Abbr": "VA",
-                    "vep": 740_000.0,
-                    "vap": 790_000.0,
+                    "vep": 740_000,
+                    "vap": 790_000,
                     "total_ballots_counted": 502_000.0,
                     "highest_office_votes": 498_000.0,
                     "vep_turnout_rate": 0.67838,
@@ -659,6 +659,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 # AL Autauga: expected churn=1000 vs EAVS remov_tot=3000 -> ratio=3.0 (anomaly!)
                 {
                     "Year": 2024,
+                    "State_Abbr": "AL",
+                    "state_fips": "01",
                     "county_fips_2022": "01001",
                     "cvap_denominator": 40_000,
                     "migration_outflow_count": 700.0,
@@ -670,6 +672,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 # VA Fairfax: expected churn=8000 vs EAVS remov_tot=10000 -> ratio=1.25 (normal)
                 {
                     "Year": 2024,
+                    "State_Abbr": "VA",
+                    "state_fips": "51",
                     "county_fips_2022": "51059",
                     "cvap_denominator": 750_000,
                     "migration_outflow_count": 6_000.0,
@@ -681,6 +685,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 # NV Clark: incomplete churn components -> ratio & excess must stay NaN!
                 {
                     "Year": 2024,
+                    "State_Abbr": "NV",
+                    "state_fips": "32",
                     "county_fips_2022": "32003",
                     "cvap_denominator": 1_400_000,
                     "migration_outflow_count": 15_000.0,
@@ -1043,6 +1049,8 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
             [
                 {
                     "county_fips_2022": "02020",
+                    "state_fips": "02",
+                    "State_Abbr": "AK",
                     "has_aiannh_overlap": True,
                     "aiannh_land_area_share": 0.18,
                     "aian_cvap_share": 0.09,
@@ -1050,6 +1058,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "total_cvap_est": 210_000,
                     "aian_cvap_est": 18_900,
                     "aian_alone_or_combo_cvap_est": 24_000,
+                    "race_schema_vintage": "spd15_1997",
                 }
             ]
         ),
@@ -4956,3 +4965,445 @@ def test_reviewer_b_nyc_overlap_ak_rcv_denom_noaa_mask_fvap_de_and_mpls(tmp_path
             m8_res["parquet_path"], DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"]
         ),
     )
+
+
+def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim_fks(
+    tmp_path: Path,
+) -> None:
+    """Verify all 4 live Mart fixes + Mart 1/spine/FK invariants end-to-end."""
+    # 0. Zero non-PK eavs_geo_bridge FKs across all 8 Mart DatasetSpecs
+    for mkey, mspec in DATASET_SPECS.items():
+        for rel in mspec.relationships:
+            assert rel.to_dataset != "eavs_geo_bridge", f"{mkey} still targets eavs_geo_bridge"
+
+    data_dir = tmp_path / "data"
+    extra_root = tmp_path / "extra"
+    # Stage multi-MCD partial-reporting county (CT 09180 spanning 09011 & 09015), WI dropped MCD,
+    # SD 46102 Oglala Lakota, and CA 06037 across 2020 + 2024 for retrojected-boundary & VAP tests.
+    ts_rows = [
+        # CT 09180 town 1 (legacy 09011): reports both mail_trans_tot & mail_ret cleanly (100/200)
+        {
+            "eavs_row_id": "2024|CT|0901152280|NEW LONDON TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0901152280",
+            "Jurisdiction_Name": "NEW LONDON TOWN",
+            "turnout_tot": 10_000.0,
+            "regist_tot": 20_000.0,
+            "regist_actv": 19_000.0,
+            "mail_trans_tot": 200.0,
+            "mail_ret": 100.0,
+            "mail_rej_tot": 10,
+            "remov_tot": 1_000.0,
+            "remov_novote": 200,
+        },
+        # CT 09180 town 2 (legacy 09015): reports mail_ret=500 with NULL mail_trans_tot ->
+        # raw sum would give mail_return_rate = 600/200 = 3.0 (>1.0 leak)!
+        {
+            "eavs_row_id": "2024|CT|0901580000|VOLUNTOWN TOWN|1",
+            "Year": 2024,
+            "State_Abbr": "CT",
+            "FIPSCode": "0901580000",
+            "Jurisdiction_Name": "VOLUNTOWN TOWN",
+            "turnout_tot": 5_000.0,
+            "regist_tot": 10_000.0,
+            "regist_actv": 9_500.0,
+            "mail_trans_tot": float("nan"),
+            "mail_ret": 500.0,
+            "mail_rej_tot": 600,  # N > D anomaly on town 2!
+            "remov_tot": 15_000.0,  # N > D purge anomaly on town 2!
+            "remov_novote": 12_000,  # N > D A12e anomaly on town 2!
+        },
+        # WI single-county MCD + WI multi-county dropped MCD (county_fips_2022=None, 20% voters)
+        {
+            "eavs_row_id": "2024|WI|55025|MADISON - DANE COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "WI",
+            "FIPSCode": "55025",
+            "Jurisdiction_Name": "MADISON - DANE COUNTY",
+            "turnout_tot": 60_000.0,
+            "regist_tot": 80_000.0,
+            "regist_actv": 78_000.0,
+            "mail_trans_tot": 10_000.0,
+            "mail_ret": 8_000.0,
+            "mail_rej_tot": 80,
+            "remov_tot": 2_000.0,
+            "remov_novote": 400,
+        },
+        {
+            "eavs_row_id": "2024|WI|55999|WHITEWATER - MULTIPLE COUNTIES|1",
+            "Year": 2024,
+            "State_Abbr": "WI",
+            "FIPSCode": "55999",
+            "Jurisdiction_Name": "WHITEWATER - MULTIPLE COUNTIES",
+            "turnout_tot": 15_000.0,
+            "regist_tot": 20_000.0,
+            "regist_actv": 19_000.0,
+            "mail_trans_tot": 2_000.0,
+            "mail_ret": 1_500.0,
+            "mail_rej_tot": 15,
+            "remov_tot": 500.0,
+            "remov_novote": 100,
+        },
+        # SD 46102 Oglala Lakota County (previously blinded by CDC WONDER 46113 mismatch!)
+        {
+            "eavs_row_id": "2024|SD|4610200000|OGLALA LAKOTA COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "SD",
+            "FIPSCode": "4610200000",
+            "Jurisdiction_Name": "OGLALA LAKOTA COUNTY",
+            "turnout_tot": 3_000.0,
+            "regist_tot": 8_000.0,
+            "regist_actv": 7_000.0,
+            "mail_trans_tot": 500.0,
+            "mail_ret": 400.0,
+            "mail_rej_tot": 4,
+            "remov_tot": 900.0,
+            "remov_novote": 100,
+        },
+        # CA 06037 Los Angeles County in BOTH 2020 (retrojected) and 2024 (in-decade)
+        {
+            "eavs_row_id": "2020|CA|0603700000|LOS ANGELES COUNTY|1",
+            "Year": 2020,
+            "State_Abbr": "CA",
+            "FIPSCode": "0603700000",
+            "Jurisdiction_Name": "LOS ANGELES COUNTY",
+            "turnout_tot": 4_000_000.0,
+            "regist_tot": 5_600_000.0,
+            "regist_actv": 5_400_000.0,
+            "mail_trans_tot": 5_000_000.0,
+            "mail_ret": 3_000_000.0,
+            "mail_rej_tot": 30_000,
+            "remov_tot": 200_000.0,
+            "remov_novote": 50_000,
+        },
+        {
+            "eavs_row_id": "2024|CA|0603700000|LOS ANGELES COUNTY|1",
+            "Year": 2024,
+            "State_Abbr": "CA",
+            "FIPSCode": "0603700000",
+            "Jurisdiction_Name": "LOS ANGELES COUNTY",
+            "turnout_tot": 3_800_000.0,
+            "regist_tot": 5_700_000.0,
+            "regist_actv": 5_500_000.0,
+            "mail_trans_tot": 5_200_000.0,
+            "mail_ret": 3_100_000.0,
+            "mail_rej_tot": 31_000,
+            "remov_tot": 210_000.0,
+            "remov_novote": 55_000,
+        },
+    ]
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024|CT|0901152280|NEW LONDON TOWN|1",
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "FIPSCode": "0901152280",
+                    "county_fips_2020": "09011",
+                    "county_fips_2022": "09180",
+                },
+                {
+                    "eavs_row_id": "2024|CT|0901580000|VOLUNTOWN TOWN|1",
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "FIPSCode": "0901580000",
+                    "county_fips_2020": "09015",
+                    "county_fips_2022": "09180",
+                },
+                {
+                    "eavs_row_id": "2024|WI|55025|MADISON - DANE COUNTY|1",
+                    "Year": 2024,
+                    "State_Abbr": "WI",
+                    "FIPSCode": "55025",
+                    "county_fips_2020": "55025",
+                    "county_fips_2022": "55025",
+                },
+                {
+                    "eavs_row_id": "2024|WI|55999|WHITEWATER - MULTIPLE COUNTIES|1",
+                    "Year": 2024,
+                    "State_Abbr": "WI",
+                    "FIPSCode": "55999",
+                    "county_fips_2020": None,
+                    "county_fips_2022": None,
+                },
+                {
+                    "eavs_row_id": "2024|SD|4610200000|OGLALA LAKOTA COUNTY|1",
+                    "Year": 2024,
+                    "State_Abbr": "SD",
+                    "FIPSCode": "4610200000",
+                    "county_fips_2020": "46102",
+                    "county_fips_2022": "46102",
+                },
+                {
+                    "eavs_row_id": "2020|CA|0603700000|LOS ANGELES COUNTY|1",
+                    "Year": 2020,
+                    "State_Abbr": "CA",
+                    "FIPSCode": "0603700000",
+                    "county_fips_2020": "06037",
+                    "county_fips_2022": "06037",
+                },
+                {
+                    "eavs_row_id": "2024|CA|0603700000|LOS ANGELES COUNTY|1",
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "FIPSCode": "0603700000",
+                    "county_fips_2020": "06037",
+                    "county_fips_2022": "06037",
+                },
+            ]
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WI",
+                    "cvap_est": 90_000,
+                    "turnout_rate": 0.75,
+                    "turnout_rate_cvap": 0.83,
+                    "active_registration_rate": 1.08,  # > 1.0 flag trigger!
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "SD",
+                    "cvap_est": 10_000,
+                    "turnout_rate": 0.375,
+                    "turnout_rate_cvap": 0.30,
+                    "active_registration_rate": 0.70,
+                },
+            ]
+        ),
+        data_dir / "processed" / "state_rates.parquet",
+    )
+
+    # Stage legacy unbridged expected_churn (SD 46113 deaths separated from SD 46102 migration)
+    t_c = data_dir / "external" / "companions_local"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "46102",
+                    "migration_outflow_count": 200.0,
+                    "adult_deaths_count": float("nan"),
+                    "denominator_population": 8_000.0,
+                    "expected_natural_churn_count": float("nan"),
+                    "expected_natural_churn_rate": float("nan"),
+                    "churn_components_complete": False,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "46113",
+                    "migration_outflow_count": float("nan"),
+                    "adult_deaths_count": 100.0,
+                    "denominator_population": float("nan"),
+                    "expected_natural_churn_count": float("nan"),
+                    "expected_natural_churn_rate": float("nan"),
+                    "churn_components_complete": False,
+                },
+            ]
+        ),
+        t_c / "equity_public" / "expected_churn" / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Stage tribal_aiannh with intentional NULL has_aiannh_overlap on CT 09180!
+    tribal_df = pd.DataFrame(
+        {
+            "county_fips_2022": pd.Series(["09180", "46102"], dtype="string"),
+            "state_fips": pd.Series(["09", "46"], dtype="string"),
+            "State_Abbr": pd.Series(["CT", "SD"], dtype="string"),
+            "has_aiannh_overlap": pd.Series([pd.NA, True], dtype="boolean"),
+            "aiannh_land_area_share": pd.Series([float("nan"), 0.99], dtype="float64"),
+            "aian_cvap_share": pd.Series([0.01, 0.92], dtype="float64"),
+            "aiannh_tract_cvap_share": pd.Series([float("nan"), 0.99], dtype="float64"),
+            "total_cvap_est": pd.Series([210_000, 9_000], dtype="Int64"),
+            "race_schema_vintage": pd.Series(["spd15_1997", "spd15_1997"], dtype="string"),
+        }
+    )
+    write_parquet_with_receipt(
+        tribal_df,
+        t_c / "equity_public" / "tribal_aiannh" / "tribal_aiannh_county_2024.parquet",
+        source_urls=["https://example.test/tribal"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Stage block-VAP county_to_cd_vap_weights.parquet where VAP share (0.05) != land share (0.90)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid": "0623",
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06037",
+                    "county_vap_share_in_cd": 0.05,
+                    "county_land_share_in_cd": 0.90,
+                    "vap20": 350_000,
+                    "is_split_county": True,
+                }
+            ]
+        ),
+        extra_root / "5c_vap_polling_covars" / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06037",
+                    "ballots_cast": 1_000_000.0,
+                    "undervotes": 10_000.0,
+                    "overvotes": 2_000.0,
+                    "residual_votes": 12_000.0,
+                }
+            ]
+        ),
+        extra_root / "cvr" / "ga_cvr_forensics.parquet",
+        source_urls=["https://example.test/cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    res = build_all_marts(data_dir, extra_roots=(extra_root,), tier="C")
+
+    # 1. Mart 1: >1.0 active registration rate flag
+    m1 = pd.read_parquet(res["mart_1_turnout_residual_votes"]["parquet_path"]).set_index(
+        ["Year", "State_Abbr"]
+    )
+    assert bool(m1.loc[(2024, "WI"), "eavs_active_registration_rate_exceeds_one_flag"]) is True
+    assert bool(m1.loc[(2024, "SD"), "eavs_active_registration_rate_exceeds_one_flag"]) is False
+
+    # 2. Mart 2: pairwise strict-binomial rates block >1.0; CT 09180 county_fips_2020 is NULL;
+    # WI dropped_muni_voter_share = 0.20 & is_partial_county_reporting = True!
+    m2 = pd.read_parquet(res["mart_2_mail_rejection_lost_votes"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    ct2 = m2.loc[(2024, "09180")]
+    assert pd.isna(ct2["county_fips_2020"]), "Multi-legacy-county CT PR must NOT use lossy .first()"
+    assert bool(ct2["is_partial_county_reporting"]) is True
+    assert float(ct2["eavs_mail_return_rate"]) == pytest.approx(0.50)  # Town 1 only (100/200)
+    assert float(ct2["eavs_mail_rejection_rate"]) == pytest.approx(0.10)  # Town 1 only (10/100)
+    assert (m2["eavs_mail_return_rate"].dropna() <= 1.0).all()
+    assert (m2["eavs_mail_rejection_rate"].dropna() <= 1.0).all()
+    wi2 = m2.loc[(2024, "55025")]
+    assert float(wi2["dropped_muni_voter_share"]) == pytest.approx(0.20)
+    assert bool(wi2["is_partial_county_reporting"]) is True
+
+    # 3. Mart 3: pairwise strict-binomial purge/A12e rates block >1.0 AND SD 46113 -> 46102 bridged!
+    m3 = pd.read_parquet(res["mart_3_list_maintenance_policy"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    ct3 = m3.loc[(2024, "09180")]
+    assert float(ct3["eavs_purge_rate_tot"]) == pytest.approx(1_000.0 / 20_000.0)
+    assert float(ct3["eavs_a12e_nonvoting_removal_rate"]) == pytest.approx(200.0 / 20_000.0)
+    sd3 = m3.loc[(2024, "46102")]
+    assert float(sd3["expected_adult_deaths_count"]) == pytest.approx(100.0)
+    assert float(sd3["expected_natural_churn_count"]) == pytest.approx(300.0)
+    assert bool(sd3["churn_components_complete"]) is True
+    assert float(sd3["purge_vs_expected_churn_ratio"]) == pytest.approx(3.0)
+    assert bool(sd3["excess_purge_anomaly_flag"]) is True
+
+    # 4. Mart 7: CT 09180 has_aiannh_overlap stays NULL (never False!) + race_schema_vintage
+    m7 = pd.read_parquet(
+        res["mart_7_equity_disability_tribal_litigation"]["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m7.loc[(2024, "09180"), "has_aiannh_overlap"])
+    assert bool(m7.loc[(2024, "46102"), "has_aiannh_overlap"]) is True
+    assert str(m7.loc[(2024, "09180"), "race_schema_vintage"]) == "spd15_1997"
+
+    # 5. Mart 8: block-VAP weights (0.05) beat land share (0.90) + is_retrojected_boundary!
+    m8 = pd.read_parquet(res["mart_8_cd_rollups_cvr_forensics"]["parquet_path"]).set_index(
+        ["Year", "congress", "cd_geoid", "metric_name"]
+    )
+    ca24 = m8.loc[(2024, 119, "0623", "mail_rejection_rate")]
+    assert str(ca24["weight_basis"]) == "block_vap_2020"
+    assert bool(ca24["is_retrojected_boundary"]) is False
+    # Weighted denominator = 0.05 * 3_100_000 = 155_000 (NOT 0.90 * 3_100_000 = 2_790_000!)
+    assert float(ca24["cd_denom_weighted_est"]) == pytest.approx(155_000.0)
+    # CVR ballots allocated via 0.05 block VAP = 50_000 (NOT 900_000!)
+    assert float(ca24["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    ca20 = m8.loc[(2020, 119, "0623", "mail_rejection_rate")]
+    assert bool(ca20["is_retrojected_boundary"]) is True
+
+
+def test_reconcile_expected_churn_bedford_va_coalescing_and_suppressed_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Coalescing VA 51515 -> 51019 refreshes churn count/rate and fails closed on suppression."""
+    from companions.mart import _reconcile_expected_churn_bitemporal
+
+    legacy = pd.DataFrame(
+        [
+            # 2018: BOTH 51019 and 51515 have mortality -> churn MUST recompute to 1350 (NOT 1300!)
+            {
+                "Year": 2018,
+                "county_fips_2022": "51019",
+                "migration_outflow_count": 500.0,
+                "adult_deaths_count": 800.0,
+                "denominator_population": 60_000.0,
+                "expected_natural_churn_count": 1_300.0,
+                "expected_natural_churn_rate": 1_300.0 / 60_000.0,
+                "churn_components_complete": True,
+                "is_mortality_suppressed": False,
+            },
+            {
+                "Year": 2018,
+                "county_fips_2022": "51515",
+                "migration_outflow_count": float("nan"),
+                "adult_deaths_count": 50.0,
+                "denominator_population": float("nan"),
+                "expected_natural_churn_count": float("nan"),
+                "expected_natural_churn_rate": float("nan"),
+                "churn_components_complete": False,
+                "is_mortality_suppressed": False,
+            },
+            # 2020: 51515 mortality is suppressed -> MUST fail closed (NaN deaths/churn, False)
+            {
+                "Year": 2020,
+                "county_fips_2022": "51019",
+                "migration_outflow_count": 500.0,
+                "adult_deaths_count": 800.0,
+                "denominator_population": 60_000.0,
+                "expected_natural_churn_count": 1_300.0,
+                "expected_natural_churn_rate": 1_300.0 / 60_000.0,
+                "churn_components_complete": True,
+                "is_mortality_suppressed": False,
+            },
+            {
+                "Year": 2020,
+                "county_fips_2022": "51515",
+                "migration_outflow_count": float("nan"),
+                "adult_deaths_count": float("nan"),
+                "denominator_population": float("nan"),
+                "expected_natural_churn_count": float("nan"),
+                "expected_natural_churn_rate": float("nan"),
+                "churn_components_complete": False,
+                "is_mortality_suppressed": True,
+            },
+        ]
+    )
+    out = _reconcile_expected_churn_bitemporal(legacy, data_dir=tmp_path).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    r18 = out.loc[(2018, "51019")]
+    assert float(r18["adult_deaths_count"]) == pytest.approx(850.0)
+    assert float(r18["expected_natural_churn_count"]) == pytest.approx(1_350.0)
+    assert float(r18["expected_natural_churn_rate"]) == pytest.approx(1_350.0 / 60_000.0)
+    assert bool(r18["churn_components_complete"]) is True
+
+    r20 = out.loc[(2020, "51019")]
+    assert pd.isna(r20["adult_deaths_count"])
+    assert pd.isna(r20["expected_natural_churn_count"])
+    assert pd.isna(r20["expected_natural_churn_rate"])
+    assert bool(r20["churn_components_complete"]) is False

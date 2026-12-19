@@ -44,7 +44,9 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT
+from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import apply_arrow_schema, clean_opt_str
 
 TIER: ConnectorTier = "B"
@@ -55,7 +57,11 @@ LEGISCAN_API_URL: str = "https://api.legiscan.com/"
 LEGISCAN_ENV_VAR: str = "LEGISCAN_API_KEY"
 ZIP_MAGIC: bytes = b"PK\x03\x04"
 
-# LegiScan state_id 1..50 = 50 U.S. states alphabetically by full name, 51 = DC, 52 = US Congress.
+# LegiScan state_id 1..50 = 50 U.S. states alphabetically by full name, 51 = DC.
+# state_id 52 = US Congress (federal scope: jurisdiction_scope="federal", State_Abbr=None so
+# State_Abbr strictly stays within the 56 EAVS state/territory units).
+LEGISCAN_FEDERAL_STATE_ID: int = 52
+
 LEGISCAN_STATE_ID_TO_ABBR: dict[int, str] = {
     1: "AL",
     2: "AK",
@@ -108,7 +114,6 @@ LEGISCAN_STATE_ID_TO_ABBR: dict[int, str] = {
     49: "WI",
     50: "WY",
     51: "DC",
-    52: "US",
 }
 
 EXPECTED_ZIP_CSVS: tuple[str, ...] = (
@@ -194,6 +199,7 @@ _SESSION_SUMMARY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("state_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("year_start", pa.int64()),
     ("year_end", pa.int64()),
     ("session_tag", pa.string()),
@@ -228,6 +234,7 @@ _ELECTION_BILLS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("bill_id", pa.int64()),
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("year_start", pa.int64()),
     ("year_end", pa.int64()),
     ("session_title", pa.string()),
@@ -255,6 +262,7 @@ _ELECTION_BILLS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 _ELECTION_SPONSORS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("bill_id", pa.int64()),
     ("people_id", pa.int64()),
     ("sponsor_position", pa.int64()),
@@ -276,6 +284,7 @@ _ELECTION_SPONSORS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 _ELECTION_HISTORY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("bill_id", pa.int64()),
     ("action_date", pa.string()),
     ("chamber", pa.string()),
@@ -286,6 +295,7 @@ _ELECTION_HISTORY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 _ELECTION_ROLLCALLS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("bill_id", pa.int64()),
     ("roll_call_id", pa.int64()),
     ("roll_call_date", pa.string()),
@@ -301,6 +311,7 @@ _ELECTION_ROLLCALLS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 _ELECTION_VOTES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("bill_id", pa.int64()),
     ("roll_call_id", pa.int64()),
     ("people_id", pa.int64()),
@@ -311,6 +322,7 @@ _ELECTION_VOTES_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 _ELECTION_DOCUMENTS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("session_id", pa.int64()),
     ("State_Abbr", pa.string()),
+    ("jurisdiction_scope", pa.string()),
     ("bill_id", pa.int64()),
     ("document_id", pa.int64()),
     ("document_type", pa.string()),
@@ -320,6 +332,160 @@ _ELECTION_DOCUMENTS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("url", pa.string()),
     ("state_link", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_state (nulls skipped for federal U.S. Congress "
+        "state_id=52 rows tagged jurisdiction_scope='federal')."
+    ),
+)
+_SESSION_SUMMARY_REL = RelationshipSpec(
+    from_columns=("session_id",),
+    to_dataset="legiscan_session_summary",
+    to_columns=("session_id",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to parent LegiScan legislative session summary.",
+)
+_ELECTION_BILL_REL = RelationshipSpec(
+    from_columns=("session_id", "bill_id"),
+    to_dataset="legiscan_election_bills",
+    to_columns=("session_id", "bill_id"),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to parent LegiScan election-related bill.",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "legiscan_session_summary": DatasetSpec(
+        dataset_id="policy_legiscan_session_summary",
+        table_name="legiscan_session_summary",
+        tier=TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id",),
+        relationships=(_STATE_DIM_REL,),
+        concept_tags={"year_start": "calendar-year"},
+        caveats=(
+            "Federal U.S. Congress sessions (state_id=52) set jurisdiction_scope='federal' and "
+            "State_Abbr=None so State_Abbr strictly adheres to the 56 EAVS units.",
+            "Raw session ZIP archives are shredded immediately after in-memory extraction.",
+        ),
+        description=(
+            "Session-level LegiScan summary across all bills and election-filtered bills, "
+            "rollcalls, votes, sponsors, and documents."
+        ),
+        physical_name=SESSION_SUMMARY_PARQUET,
+        tags=("policy", "legiscan", "sessions", "legislation"),
+    ),
+    "legiscan_election_bills": DatasetSpec(
+        dataset_id="policy_legiscan_election_bills",
+        table_name="legiscan_election_bills",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "bill_id"),
+        relationships=(_STATE_DIM_REL, _SESSION_SUMMARY_REL),
+        concept_tags={
+            "year_start": "calendar-year",
+            "year_end": "calendar-year",
+        },
+        caveats=(
+            "Filtered to election/voting keyword matches; federal Congress rows carry "
+            "jurisdiction_scope='federal' and State_Abbr=None.",
+        ),
+        description=(
+            "Election- and voting-related state and federal bills extracted from LegiScan bulk "
+            "session CSV datasets (public_official grain)."
+        ),
+        physical_name=ELECTION_BILLS_PARQUET,
+        tags=("policy", "legiscan", "bills", "legislation"),
+    ),
+    "legiscan_election_sponsors": DatasetSpec(
+        dataset_id="policy_legiscan_election_sponsors",
+        table_name="legiscan_election_sponsors",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "bill_id", "people_id", "sponsor_position"),
+        relationships=(_STATE_DIM_REL, _SESSION_SUMMARY_REL, _ELECTION_BILL_REL),
+        caveats=(
+            "Legislator personal names are prefixed (legislator_name, legislator_first_name, "
+            "legislator_last_name) for public_official grain compliance.",
+        ),
+        description=(
+            "Sponsor-level legislator records joined to LegiScan election bills with Vote Smart "
+            "and Ballotpedia cross-reference identifiers."
+        ),
+        physical_name=ELECTION_SPONSORS_PARQUET,
+        tags=("policy", "legiscan", "sponsors", "legislation"),
+    ),
+    "legiscan_election_history": DatasetSpec(
+        dataset_id="policy_legiscan_election_history",
+        table_name="legiscan_election_history",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "bill_id", "sequence"),
+        relationships=(_STATE_DIM_REL, _SESSION_SUMMARY_REL, _ELECTION_BILL_REL),
+        description="Chronological legislative action history for LegiScan election bills.",
+        physical_name=ELECTION_HISTORY_PARQUET,
+        tags=("policy", "legiscan", "history", "legislation"),
+    ),
+    "legiscan_election_rollcalls": DatasetSpec(
+        dataset_id="policy_legiscan_election_rollcalls",
+        table_name="legiscan_election_rollcalls",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "roll_call_id"),
+        relationships=(_STATE_DIM_REL, _SESSION_SUMMARY_REL, _ELECTION_BILL_REL),
+        description="Chamber roll-call vote summaries for LegiScan election bills.",
+        physical_name=ELECTION_ROLLCALLS_PARQUET,
+        tags=("policy", "legiscan", "rollcalls", "legislation"),
+    ),
+    "legiscan_election_votes": DatasetSpec(
+        dataset_id="policy_legiscan_election_votes",
+        table_name="legiscan_election_votes",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "roll_call_id", "people_id"),
+        relationships=(
+            _STATE_DIM_REL,
+            _SESSION_SUMMARY_REL,
+            _ELECTION_BILL_REL,
+            RelationshipSpec(
+                from_columns=("session_id", "roll_call_id"),
+                to_dataset="legiscan_election_rollcalls",
+                to_columns=("session_id", "roll_call_id"),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Foreign key to parent LegiScan election roll call.",
+            ),
+        ),
+        description="Individual legislator roll-call vote records for LegiScan election bills.",
+        physical_name=ELECTION_VOTES_PARQUET,
+        tags=("policy", "legiscan", "votes", "legislation"),
+    ),
+    "legiscan_election_documents": DatasetSpec(
+        dataset_id="policy_legiscan_election_documents",
+        table_name="legiscan_election_documents",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("session_id", "document_id"),
+        relationships=(_STATE_DIM_REL, _SESSION_SUMMARY_REL, _ELECTION_BILL_REL),
+        description="Bill text and amendment document metadata for LegiScan election bills.",
+        physical_name=ELECTION_DOCUMENTS_PARQUET,
+        tags=("policy", "legiscan", "documents", "legislation"),
+    ),
+}
 
 
 @dataclass
@@ -340,16 +506,45 @@ def sanitize_error_text(text: str) -> str:
     return _SECRET_PARAM_RE.sub(r"\1***", str(text))
 
 
-def resolve_state_abbr(state_id: int, *, zip_prefix: str | None = None) -> str:
-    """Resolve LegiScan ``state_id`` (1..52) to 2-letter uppercase ``State_Abbr``."""
-    mapped = LEGISCAN_STATE_ID_TO_ABBR.get(int(state_id))
+def resolve_jurisdiction_scope(state_id: int) -> str:
+    """Return ``'federal'`` for LegiScan U.S. Congress (``state_id == 52``), else ``'state'``."""
+    return "federal" if int(state_id) == LEGISCAN_FEDERAL_STATE_ID else "state"
+
+
+def resolve_state_abbr(state_id: int, *, zip_prefix: str | None = None) -> str | None:
+    """Resolve LegiScan ``state_id`` (1..51) to EAVS ``State_Abbr``, or ``None`` for US Congress.
+
+    Federal U.S. Congress rows (``state_id == 52``) return ``None`` rather than ``"US"`` so
+    ``State_Abbr`` strictly stays within the 56-unit ``urn:ddk:eavs:concept:state-abbr`` domain.
+    """
+    sid = int(state_id)
+    if sid == LEGISCAN_FEDERAL_STATE_ID:
+        if zip_prefix:
+            clean_prefix = zip_prefix.strip().upper()
+            if len(clean_prefix) == 2 and clean_prefix.isalpha() and clean_prefix != "US":
+                raise ValueError(
+                    f"LegiScan state mismatch: state_id={state_id} (federal) vs "
+                    f"ZIP prefix {clean_prefix!r}."
+                )
+        return None
+
+    mapped = LEGISCAN_STATE_ID_TO_ABBR.get(sid)
     if zip_prefix:
         clean_prefix = zip_prefix.strip().upper()
         if len(clean_prefix) == 2 and clean_prefix.isalpha():
+            if clean_prefix == "US":
+                raise ValueError(
+                    f"LegiScan state mismatch: state_id={state_id} ({mapped}) vs "
+                    f"federal ZIP prefix {clean_prefix!r}."
+                )
             if mapped is not None and mapped != clean_prefix:
                 raise ValueError(
                     f"LegiScan state mismatch: state_id={state_id} ({mapped}) vs "
                     f"ZIP prefix {clean_prefix!r}."
+                )
+            if clean_prefix not in EAVS_STATE_ABBRS:
+                raise ValueError(
+                    f"LegiScan ZIP prefix {clean_prefix!r} is not a valid 56-unit EAVS State_Abbr."
                 )
             return clean_prefix
     if mapped is None:
@@ -389,14 +584,27 @@ def filter_sessions(
 
         state_id = int(raw_item.get("state_id", 0) or 0)
         state_abbr = resolve_state_abbr(state_id)
-        if allowed_states is not None and state_abbr not in allowed_states:
-            continue
+        scope = resolve_jurisdiction_scope(state_id)
+        if allowed_states is not None:
+            if state_abbr is not None:
+                if state_abbr not in allowed_states:
+                    continue
+            elif "US" not in allowed_states and "FEDERAL" not in allowed_states:
+                continue
 
         item = dict(raw_item)
         item["State_Abbr"] = state_abbr
+        item["jurisdiction_scope"] = scope
         selected.append(item)
 
-    selected.sort(key=lambda d: (str(d["State_Abbr"]), int(d["year_start"]), int(d["session_id"])))
+    selected.sort(
+        key=lambda d: (
+            1 if d["State_Abbr"] is None else 0,
+            str(d["State_Abbr"] or ""),
+            int(d["year_start"]),
+            int(d["session_id"]),
+        )
+    )
     return selected
 
 
@@ -484,6 +692,7 @@ def extract_session_zip_bytes(
         if names and "/" in names[0]:
             zip_prefix = names[0].split("/", 1)[0]
         state_abbr = resolve_state_abbr(state_id, zip_prefix=zip_prefix)
+        jurisdiction_scope = resolve_jurisdiction_scope(state_id)
 
         members_by_base: dict[str, str] = {}
         for name in names:
@@ -545,6 +754,7 @@ def extract_session_zip_bytes(
         elec_history = elec_history.rename(columns={"date": "action_date"})
         elec_history["session_id"] = session_id
         elec_history["State_Abbr"] = state_abbr
+        elec_history["jurisdiction_scope"] = jurisdiction_scope
     else:
         elec_history = pd.DataFrame()
 
@@ -553,6 +763,7 @@ def extract_session_zip_bytes(
         elec_docs = docs_raw.loc[db.isin(elec_bill_ids)].copy()
         elec_docs["session_id"] = session_id
         elec_docs["State_Abbr"] = state_abbr
+        elec_docs["jurisdiction_scope"] = jurisdiction_scope
     else:
         elec_docs = pd.DataFrame()
 
@@ -562,6 +773,7 @@ def extract_session_zip_bytes(
         elec_rollcalls = elec_rollcalls.rename(columns={"date": "roll_call_date"})
         elec_rollcalls["session_id"] = session_id
         elec_rollcalls["State_Abbr"] = state_abbr
+        elec_rollcalls["jurisdiction_scope"] = jurisdiction_scope
     else:
         elec_rollcalls = pd.DataFrame()
 
@@ -586,6 +798,7 @@ def extract_session_zip_bytes(
             )
             elec_votes_full["session_id"] = session_id
             elec_votes_full["State_Abbr"] = state_abbr
+            elec_votes_full["jurisdiction_scope"] = jurisdiction_scope
             elec_votes = elec_votes_full
         else:
             elec_votes = pd.DataFrame()
@@ -650,6 +863,7 @@ def extract_session_zip_bytes(
             elec_sponsors = elec_sponsors.merge(people_safe, on="people_id", how="left")
         elec_sponsors["session_id"] = session_id
         elec_sponsors["State_Abbr"] = state_abbr
+        elec_sponsors["jurisdiction_scope"] = jurisdiction_scope
     else:
         elec_sponsors = pd.DataFrame()
 
@@ -689,6 +903,7 @@ def extract_session_zip_bytes(
 
         elec_bills_raw["session_id"] = session_id
         elec_bills_raw["State_Abbr"] = state_abbr
+        elec_bills_raw["jurisdiction_scope"] = jurisdiction_scope
         elec_bills_raw["year_start"] = year_start
         elec_bills_raw["year_end"] = year_end
         elec_bills_raw["session_title"] = session_title
@@ -718,6 +933,7 @@ def extract_session_zip_bytes(
         "session_id": session_id,
         "state_id": state_id,
         "State_Abbr": state_abbr,
+        "jurisdiction_scope": jurisdiction_scope,
         "year_start": year_start,
         "year_end": year_end,
         "session_tag": str(session_meta.get("session_tag") or ""),
@@ -979,7 +1195,7 @@ def run(
 
         for idx, meta in enumerate(selected, start=1):
             sid = int(meta["session_id"])
-            st = str(meta["State_Abbr"])
+            st_label = str(meta["State_Abbr"]) if meta.get("State_Abbr") is not None else "US"
             access_key = str(meta["access_key"])
             if idx > 1 and delay_seconds > 0:
                 time.sleep(delay_seconds)
@@ -1002,7 +1218,7 @@ def run(
             del zip_bytes
 
             summaries.append(bundle.summary)
-            raw_hashes[f"{st}_{sid}"] = str(bundle.summary["raw_zip_sha256"])
+            raw_hashes[f"{st_label}_{sid}"] = str(bundle.summary["raw_zip_sha256"])
             bills_frames.append(bundle.election_bills)
             sponsors_frames.append(bundle.election_sponsors)
             history_frames.append(bundle.election_history)
@@ -1014,22 +1230,38 @@ def run(
             if idx % 15 == 0 or idx == len(selected):
                 logger.info(
                     f"LegiScan progress: {idx}/{len(selected)} sessions processed "
-                    f"(latest={st} session_id={sid}, total_bills={bundle.summary['total_bills']}, "
+                    f"(latest={st_label} session_id={sid}, "
+                    f"total_bills={bundle.summary['total_bills']}, "
                     f"election_bills={bundle.summary['election_bills_count']})."
                 )
 
     summary_df = apply_arrow_schema(pd.DataFrame(summaries), _SESSION_SUMMARY_SCHEMA)
     if not summary_df.empty:
         summary_df["State_Abbr"] = normalize_state_abbr(summary_df["State_Abbr"])
+        bad_sum_states = sorted(set(summary_df["State_Abbr"].dropna().tolist()) - EAVS_STATE_ABBRS)
+        if bad_sum_states:
+            raise ValueError(
+                f"LegiScan summary contains non-EAVS State_Abbr value(s): {bad_sum_states}"
+            )
         summary_df = summary_df.sort_values(
-            ["State_Abbr", "year_start", "session_id"], kind="mergesort"
+            ["State_Abbr", "year_start", "session_id"],
+            kind="mergesort",
+            na_position="last",
         ).reset_index(drop=True)
 
     bills_df = _concat_nonempty(bills_frames, _ELECTION_BILLS_SCHEMA)
     if not bills_df.empty:
+        bills_df["State_Abbr"] = normalize_state_abbr(bills_df["State_Abbr"])
+        bad_bill_states = sorted(set(bills_df["State_Abbr"].dropna().tolist()) - EAVS_STATE_ABBRS)
+        if bad_bill_states:
+            raise ValueError(
+                f"LegiScan bills contains non-EAVS State_Abbr value(s): {bad_bill_states}"
+            )
         bills_df = bills_df.drop_duplicates(subset=["session_id", "bill_id"], keep="first")
         bills_df = bills_df.sort_values(
-            ["State_Abbr", "session_id", "bill_id"], kind="mergesort"
+            ["State_Abbr", "session_id", "bill_id"],
+            kind="mergesort",
+            na_position="last",
         ).reset_index(drop=True)
 
     sponsors_df = _concat_nonempty(sponsors_frames, _ELECTION_SPONSORS_SCHEMA)

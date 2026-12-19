@@ -239,10 +239,13 @@ EXTRACTOR_SCRIPTS: dict[str, str] = {
 
 _GEO_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="Canonical 5-digit Census 2022 county/LEA FIPS linked via eavs_geo_bridge.",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Canonical 5-digit Census 2022 county/LEA FIPS linked to single-PK dim_county_2022."
+    ),
 )
 
 DATASET_SPECS: dict[str, DatasetSpec] = {

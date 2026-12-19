@@ -51,6 +51,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar, is_exact_int_array
 
@@ -184,6 +185,135 @@ PLACES_GEOCODED_SCHEMA = pa.schema(
         ("lat", pa.float64()),
     ]
 )
+
+LDE_CANDIDATES_CORE_SCHEMA = pa.schema(
+    [
+        ("Year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("place_or_district_fips", pa.string()),
+        ("raw_geo_fips", pa.string()),
+        ("geo_name", pa.string()),
+        ("ledb_candid", pa.string()),
+        ("candidate_name", pa.string()),
+        ("candidate_first_name", pa.string()),
+        ("candidate_last_name", pa.string()),
+    ]
+)
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description=(
+        "Foreign key to single-PK dim_county_2022 (5-digit Census 2022+ county/equivalent FIPS)."
+    ),
+)
+
+_LDE_CONSTITUENCY_FILES: tuple[tuple[str, str], ...] = (
+    ("counties_constituency_data", "county constituencies"),
+    ("cities_constituency_data", "municipal/city constituencies"),
+    ("county_leg_districts_constituency_data", "county legislative district constituencies"),
+    ("city_council_districts_constituency_data", "city council district constituencies"),
+    ("schools_districts_constituency_data", "school district constituencies"),
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "lde_candidates": DatasetSpec(
+        dataset_id="governance_lde_candidates",
+        table_name="lde_candidates",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=CANDIDATE_ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        caveats=(
+            "public_official grain: candidate names are prefixed (candidate_name, "
+            "candidate_first_name, candidate_last_name); zero voter PII.",
+            "Mixes county, municipal/place, and school-district contests: only genuine 4-5 digit "
+            "county codes populate county_fips_2022; 6-7 digit codes populate "
+            "place_or_district_fips.",
+        ),
+        description=(
+            "Local Elections in America (LDE, OSF mv5e6) candidate-level local contest dataset "
+            "with split county vs municipal/school FIPS normalization."
+        ),
+        physical_name="lde_candidates.parquet",
+        tags=("governance", "lde", "local-elections", "candidates"),
+    ),
+    "lde_places_geocoded": DatasetSpec(
+        dataset_id="governance_lde_places_geocoded",
+        table_name="lde_places_geocoded",
+        tier=TIER,
+        origin="third_party",
+        entity_grain=AGGREGATE_ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        caveats=(
+            "Covers counties, cities, and school districts; county_fips_2022 is populated only "
+            "for county-level geographies (municipal/school rows populate place_or_district_fips).",
+        ),
+        description=(
+            "Geocoded local jurisdiction directory from Local Elections in America (LDE) with "
+            "2020 population and election counts."
+        ),
+        physical_name="lde_places_geocoded.parquet",
+        tags=("governance", "lde", "local-elections", "geography"),
+    ),
+    "lde_competitiveness_turnover": DatasetSpec(
+        dataset_id="governance_lde_competitiveness_turnover",
+        table_name="lde_competitiveness_turnover",
+        tier=TIER,
+        origin="rule",
+        entity_grain=AGGREGATE_ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+        caveats=(
+            "Derived strictly PII-free voter_aggregate jurisdiction-year competitiveness, "
+            "winning-margin, and incumbent-turnover rollup computed from lde_candidates.",
+            "canonical_geo_id coalesces county_fips_2022, place_or_district_fips, and "
+            "raw_geo_fips.",
+        ),
+        description=(
+            "Jurisdiction-year local election competitiveness, contested share, winning margins, "
+            "and incumbent turnover derived from LDE candidates."
+        ),
+        physical_name="lde_competitiveness_turnover.parquet",
+        tags=("governance", "lde", "competitiveness", "turnover"),
+    ),
+    **{
+        f"lde_{stem}": DatasetSpec(
+            dataset_id=f"governance_lde_{stem}",
+            table_name=f"lde_{stem}",
+            tier=TIER,
+            origin="third_party",
+            entity_grain=AGGREGATE_ENTITY_GRAIN,
+            primary_key=(),
+            relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL),
+            caveats=(
+                f"Optional OSF constituency-level dataset for {label} (emitted when "
+                "include_constituency=True); county_fips_2022 is populated only for county rows.",
+            ),
+            description=(
+                f"Local Elections in America (LDE) constituency-level covariates for {label}."
+            ),
+            physical_name=f"lde_{stem}.parquet",
+            tags=("governance", "lde", "constituency"),
+        )
+        for stem, label in _LDE_CONSTITUENCY_FILES
+    },
+}
 
 
 @dataclass(frozen=True)

@@ -106,10 +106,11 @@ NV_VALID_FIPS: frozenset[str] = frozenset(NV_COUNTY_NAME_TO_FIPS.values())
 
 _NV_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="Nevada 17-county (incl. Carson City 32510) join via eavs_geo_bridge.",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Nevada 17-county (incl. Carson City 32510) foreign key to dim_county_2022.",
 )
 
 NV_VIVID_MAIL_CURE_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (

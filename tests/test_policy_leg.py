@@ -536,13 +536,22 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
         {"state_id": 30, "session_id": 2125, "year_start": 2024, "year_end": 2025, "prefile": 0},
         {"state_id": 46, "session_id": 2190, "year_start": 2025, "year_end": 2026, "prefile": 0},
         {"state_id": 51, "session_id": 2198, "year_start": 2026, "year_end": 2026, "prefile": 0},
+        {"state_id": 52, "session_id": 2199, "year_start": 2025, "year_end": 2026, "prefile": 0},
         {"state_id": 43, "session_id": 2300, "year_start": 2027, "year_end": 2028, "prefile": 1},
         {"state_id": 5, "session_id": 2301, "year_start": 2027, "year_end": 2028, "prefile": 0},
         {"state_id": 1, "session_id": 1900, "year_start": 2023, "year_end": 2024, "prefile": 0},
     ]
     selected = legiscan.filter_sessions(sample_catalog, min_year=2025, max_year=2026)
-    assert [s["session_id"] for s in selected] == [2198, 2125, 2190]
+    # Federal Congress (state_id=52) has State_Abbr=None, jurisdiction_scope="federal", sorted last.
+    assert [s["session_id"] for s in selected] == [2198, 2125, 2190, 2199]
+    assert [s["State_Abbr"] for s in selected] == ["DC", "NJ", "VA", None]
+    assert [s["jurisdiction_scope"] for s in selected] == ["state", "state", "state", "federal"]
     assert all(int(s["year_start"]) < 2027 for s in selected)
+    assert legiscan.resolve_state_abbr(52) is None
+    assert legiscan.resolve_state_abbr(52, zip_prefix="US") is None
+    assert legiscan.resolve_jurisdiction_scope(52) == "federal"
+    assert legiscan.resolve_jurisdiction_scope(46) == "state"
+    assert "US" not in legiscan.LEGISCAN_STATE_ID_TO_ABBR.values()
 
     # Reject HTTP-200 JSON error payload returned instead of ZIP magic bytes
     json_err = b'{"status":"ERROR","alert":{"message":"API key quota exceeded for key=SECRET999"}}'
@@ -553,9 +562,10 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
     with pytest.raises(ValueError, match="Expected ZIP magic"):
         legiscan.validate_legiscan_zip_bytes(b"<html>Cloudflare block</html>")
 
-    # End-to-end MockTransport run with secret hygiene & zero raw ZIPs on disk
+    # End-to-end MockTransport run with secret hygiene, federal state_id=52, & zero raw ZIPs on disk
     monkeypatch.setenv("LEGISCAN_API_KEY", "SUPER_SECRET_LEGISCAN_KEY_XYZ")
     va_zip = _build_synthetic_legiscan_zip("VA", 2190)
+    us_zip = _build_synthetic_legiscan_zip("US", 2199)
 
     def _handler(request: httpx.Request) -> httpx.Response:
         op = request.url.params.get("op")
@@ -583,6 +593,22 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
                             "access_key": "pub_access_key",
                         },
                         {
+                            "state_id": 52,
+                            "session_id": 2199,
+                            "year_start": 2025,
+                            "year_end": 2026,
+                            "prefile": 0,
+                            "sine_die": 0,
+                            "prior": 0,
+                            "special": 0,
+                            "session_tag": "Regular Session",
+                            "session_title": "119th Congress",
+                            "session_name": "US 119th Congress",
+                            "dataset_date": "2026-11-01",
+                            "dataset_hash": "cafebabe",
+                            "access_key": "fed_access_key",
+                        },
+                        {
                             "state_id": 43,
                             "session_id": 2300,
                             "year_start": 2027,
@@ -594,9 +620,13 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
                 },
             )
         if op == "getDatasetRaw":
-            assert request.url.params.get("id") == "2190"
             assert request.url.params.get("format") == "csv"
-            return httpx.Response(200, content=va_zip)
+            req_id = request.url.params.get("id")
+            if req_id == "2190":
+                return httpx.Response(200, content=va_zip)
+            if req_id == "2199":
+                return httpx.Response(200, content=us_zip)
+            return httpx.Response(404)
         return httpx.Response(404)
 
     outputs = legiscan.run(
@@ -613,19 +643,34 @@ def test_legiscan_session_filtering_and_magic_byte_rejection(
     sponsors = pd.read_parquet(outputs["election_sponsors"])
     votes = pd.read_parquet(outputs["election_votes"])
 
-    assert len(summary) == 1
+    # State row sorted before federal row (na_position="last"); State_Abbr never contains "US"
+    assert len(summary) == 2
+    assert summary.at[0, "State_Abbr"] == "VA"
+    assert summary.at[0, "jurisdiction_scope"] == "state"
+    assert pd.isna(summary.at[1, "State_Abbr"])
+    assert summary.at[1, "jurisdiction_scope"] == "federal"
+    assert int(summary.at[1, "state_id"]) == 52
     assert int(summary.at[0, "total_bills"]) == 3
     assert int(summary.at[0, "election_bills_count"]) == 2
     assert int(summary.at[0, "enacted_total_bills"]) == 1
     assert int(summary.at[0, "enacted_election_bills"]) == 1
 
-    assert sorted(bills["bill_id"].tolist()) == [101, 103]
+    va_bills = bills.loc[bills["jurisdiction_scope"] == "state"]
+    fed_bills = bills.loc[bills["jurisdiction_scope"] == "federal"]
+    assert sorted(va_bills["bill_id"].tolist()) == [101, 103]
+    assert sorted(fed_bills["bill_id"].tolist()) == [101, 103]
+    assert fed_bills["State_Abbr"].isna().all()
     assert "legislator_first_name" in sponsors.columns
     assert "legislator_last_name" in sponsors.columns
     assert "legislator_name" in sponsors.columns
     assert "first_name" not in sponsors.columns
     assert "last_name" not in sponsors.columns
-    assert len(votes) == 2
+    assert len(votes) == 4
+    # Verify State_Abbr never contains "US" in ANY LegiScan output table
+    for pq_path in outputs.values():
+        tbl = pd.read_parquet(pq_path)
+        assert "jurisdiction_scope" in tbl.columns
+        assert "US" not in set(tbl["State_Abbr"].dropna().tolist())
 
     # Verify receipts contain zero leaked API key & pass offline verification
     for p in outputs.values():

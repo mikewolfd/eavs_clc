@@ -47,7 +47,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
-from companions.odcs import DatasetSpec
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import STATE_FIPS_TO_ABBR
 from eavs.io import apply_arrow_schema, file_sha256
 
@@ -116,6 +116,25 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022", "Year", "period"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Foreign key to single-PK dim_county_2022.",
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Foreign key to single-PK dim_state.",
+            ),
+        ),
+        concept_tags={"Year": "calendar-year", "state_fips": "state-fips"},
         physical_name=BLS_PARQUET_FILENAME,
         description=(
             "BLS Local Area Unemployment Statistics (LAUS) county-level unemployment rate, "

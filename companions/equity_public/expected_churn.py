@@ -50,8 +50,8 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
-from companions.odcs import DatasetSpec
-from eavs.fips import STATE_FIPS_TO_ABBR
+from companions.odcs import DatasetSpec, RelationshipSpec
+from eavs.fips import STATE_FIPS_TO_ABBR, load_historical_overrides
 from eavs.io import apply_arrow_schema, file_sha256, parse_nonneg_int
 
 CONNECTOR_NAME: str = "equity_public_expected_churn"
@@ -160,7 +160,40 @@ EXPECTED_CHURN_COUNTY_YEAR_SCHEMA: pa.Schema = pa.schema(
         ("is_mortality_suppressed", pa.bool_()),
         ("is_mortality_provisional", pa.bool_()),
         ("is_mortality_partial_year", pa.bool_()),
+        ("ct_bitemporal_unbridged", pa.bool_()),
+        ("mortality_geo_bridge_method", pa.string()),
     ]
+)
+
+_DIM_STATE_FK = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state.",
+)
+_DIM_COUNTY_2022_FK = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022.",
+)
+_DIM_COUNTY_2020_FK = RelationshipSpec(
+    from_columns=("county_fips_2020",),
+    to_dataset="dim_county_2020",
+    to_columns=("county_fips_2020",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2020.",
+)
+_CT_LEGACY_FIPS: frozenset[str] = frozenset(
+    {"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"}
+)
+_CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
+    {"09110", "09120", "09130", "09140", "09150", "09160", "09170", "09180", "09190"}
 )
 
 DATASET_SPECS: dict[str, DatasetSpec] = {
@@ -171,6 +204,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022", "Year"),
+        relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
+        concept_tags={"Year": "calendar-year", "state_fips": "state-fips"},
         physical_name=IRS_MIGRATION_PARQUET_FILENAME,
         description=(
             "IRS Statistics of Income (SOI) county-level annual migration inflows, outflows, "
@@ -190,6 +225,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2020", "Year"),
+        relationships=(_DIM_COUNTY_2020_FK, _DIM_STATE_FK),
+        concept_tags={"Year": "calendar-year", "state_fips": "state-fips"},
         physical_name=CDC_MORTALITY_PARQUET_FILENAME,
         description=(
             "CDC WONDER county-by-year adult (age 18+) mortality counts parsed from local "
@@ -197,9 +234,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         caveats=(
             "CDC WONDER Provisional Mortality reports Connecticut using legacy 2020 county FIPS "
-            "(09001-09015) across 2018-2026 rather than 2022+ Planning Regions (09110-09190); "
-            "county key is named county_fips_2020 (urn:ddk:eavs:concept:county-fips-2020); "
-            "bridge across CT bitemporal boundaries via eavs_geo_bridge rather than owl:sameAs.",
+            "(09001-09015) and Oglala Lakota SD using legacy 46113 across 2018-2026 rather than "
+            "2022+ Planning Regions (09110-09190) / 46102; county key is county_fips_2020 "
+            "(urn:ddk:eavs:concept:county-fips-2020); bridge via bridge_county_2020_2022.",
             "2025 is provisional and 2026 is provisional and partial; cells with <10 deaths "
             "may be suppressed or omitted by WONDER confidentiality rules.",
         ),
@@ -212,7 +249,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("county_fips_2022", "Year"),
-        concept_tags={"cvap_denominator": "cvap-adult-citizen"},
+        relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
+        concept_tags={
+            "Year": "calendar-year",
+            "state_fips": "state-fips",
+            "cvap_denominator": "cvap-adult-citizen",
+        },
         physical_name=EXPECTED_CHURN_PARQUET_FILENAME,
         description=(
             "Expected natural adult voter-roll churn ceiling combining Tier A county IRS "
@@ -222,6 +264,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Written under Tier C (companions_local/) because it combines Tier A IRS SOI with "
             "Tier C local CDC WONDER mortality.",
+            "Bridges 1:1 historical county FIPS renames/merges (e.g. Shannon 46113 -> Oglala "
+            "Lakota 46102, Bedford City 51515 -> 51019) via historical_geo_overrides.csv and "
+            "never aliases CT legacy county_fips_2020 (09001-09015) into county_fips_2022; CT "
+            "mortality is either allocated via an explicit ct_bridge_df or flagged "
+            "ct_bitemporal_unbridged=True.",
             "When cvap_denominator is supplied, migration_outflow_count scales "
             "implied_out_migration_rate * cvap_denominator; otherwise falls back to IRS "
             "outflow_exemptions (recorded in denominator_source).",
@@ -703,13 +750,190 @@ def _load_cvap_denominator_map(
     return out
 
 
+def _historical_county_rename_map() -> dict[str, str]:
+    """Return 1:1 2020->2022 county FIPS rename/merge map (e.g. 46113->46102, 51515->51019)."""
+    overrides = load_historical_overrides()
+    out: dict[str, str] = {}
+    for rec in overrides.to_dict(orient="records"):
+        c20 = str(rec.get("county_fips_2020") or "").strip()
+        c22 = str(rec.get("county_fips_2022") or "").strip()
+        if len(c20) == 5 and c20.isdigit() and len(c22) == 5 and c22.isdigit() and c20 != c22:
+            out[c20] = c22
+    return out
+
+
+def _bridge_cdc_mortality_to_2022(
+    cdc_df: pd.DataFrame,
+    *,
+    ct_bridge_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Bridge CDC WONDER ``county_fips_2020`` mortality onto ``county_fips_2022`` cleanly.
+
+    - Applies exact 1:1 historical county renames/merges (``46113 -> 46102``, ``51515 -> 51019``).
+    - Never aliases CT legacy counties (``09001-09015``) as ``county_fips_2022``:
+      allocates via ``ct_bridge_df`` shares when provided, otherwise excludes unbridged legacy CT
+      rows so downstream CT Planning Regions (``09110-09190``) are explicitly marked
+      ``ct_bitemporal_unbridged=True``.
+    """
+    cdc_fips_col = (
+        "county_fips_2020" if "county_fips_2020" in cdc_df.columns else "county_fips_2022"
+    )
+    rename_map = _historical_county_rename_map()
+
+    non_ct_acc: dict[tuple[str, int], dict[str, Any]] = {}
+    ct_legacy_by_yr: dict[int, dict[str, dict[str, Any]]] = {}
+
+    for rec in cdc_df.to_dict(orient="records"):
+        raw_f = rec.get(cdc_fips_col)
+        raw_yr = rec.get("Year")
+        if raw_f is None or pd.isna(raw_f) or raw_yr is None or pd.isna(raw_yr):
+            continue
+        fips20 = _norm_fips_part(str(raw_f), 5)
+        if not fips20:
+            continue
+        yr = int(raw_yr)
+        d_raw = rec.get("deaths_18plus")
+        deaths_val = None if (d_raw is None or pd.isna(d_raw)) else float(d_raw)
+        is_supp = bool(rec.get("is_suppressed") if not pd.isna(rec.get("is_suppressed")) else False)
+        is_prov = bool(
+            rec.get("is_provisional") if not pd.isna(rec.get("is_provisional")) else False
+        )
+        is_part = bool(
+            rec.get("is_partial_year") if not pd.isna(rec.get("is_partial_year")) else False
+        )
+
+        if fips20 in _CT_LEGACY_FIPS:
+            ct_legacy_by_yr.setdefault(yr, {})[fips20] = {
+                "deaths": deaths_val,
+                "is_suppressed": is_supp,
+                "is_provisional": is_prov,
+                "is_partial_year": is_part,
+            }
+            continue
+
+        fips22 = rename_map.get(fips20, fips20)
+        method = "renamed_1to1" if fips22 != fips20 else "exact_1to1"
+        key = (fips22, yr)
+        cur = non_ct_acc.get(key)
+        if cur is None:
+            non_ct_acc[key] = {
+                "county_fips_2022": fips22,
+                "Year": yr,
+                "adult_deaths_count": deaths_val,
+                "is_mortality_suppressed": is_supp,
+                "is_mortality_provisional": is_prov,
+                "is_mortality_partial_year": is_part,
+                "ct_bitemporal_unbridged": False,
+                "mortality_geo_bridge_method": method,
+                "_any_missing": deaths_val is None,
+            }
+        else:
+            cur["is_mortality_suppressed"] = cur["is_mortality_suppressed"] or is_supp
+            cur["is_mortality_provisional"] = cur["is_mortality_provisional"] or is_prov
+            cur["is_mortality_partial_year"] = cur["is_mortality_partial_year"] or is_part
+            if method == "renamed_1to1":
+                cur["mortality_geo_bridge_method"] = "renamed_1to1"
+            if deaths_val is None or cur["_any_missing"]:
+                cur["_any_missing"] = True
+                cur["adult_deaths_count"] = None
+            else:
+                cur["adult_deaths_count"] = float(cur["adult_deaths_count"]) + deaths_val
+
+    bridged_rows: list[dict[str, Any]] = []
+    for cur in non_ct_acc.values():
+        cur.pop("_any_missing", None)
+        bridged_rows.append(cur)
+
+    # Optionally allocate CT legacy counties (09001-09015) onto 2022 Planning Regions (09110-09190)
+    if ct_legacy_by_yr and ct_bridge_df is not None and not ct_bridge_df.empty:
+        share_col = next(
+            (
+                c
+                for c in (
+                    "voter_share_of_2020_county",
+                    "vap_share_of_2020_county",
+                    "town_share_of_2020_county",
+                    "weight_share",
+                )
+                if c in ct_bridge_df.columns
+            ),
+            None,
+        )
+        if share_col is not None and {"county_fips_2020", "county_fips_2022"}.issubset(
+            ct_bridge_df.columns
+        ):
+            pr_to_parts: dict[str, list[tuple[str, float]]] = {}
+            for brec in ct_bridge_df.to_dict(orient="records"):
+                c20 = _norm_fips_part(str(brec.get("county_fips_2020") or ""), 5)
+                c22 = _norm_fips_part(str(brec.get("county_fips_2022") or ""), 5)
+                sh_raw = brec.get(share_col)
+                if (
+                    c20 in _CT_LEGACY_FIPS
+                    and c22 in _CT_PLANNING_REGION_FIPS
+                    and sh_raw is not None
+                    and not pd.isna(sh_raw)
+                ):
+                    sh_val = float(sh_raw)
+                    if np.isfinite(sh_val) and sh_val > 0.0:
+                        pr_to_parts.setdefault(c22, []).append((c20, sh_val))
+
+            for yr, leg_map in sorted(ct_legacy_by_yr.items()):
+                for pr_fips, parts in sorted(pr_to_parts.items()):
+                    if not parts:
+                        continue
+                    alloc = 0.0
+                    complete_parts = True
+                    any_supp = False
+                    any_prov = False
+                    any_part = False
+                    for c20, sh_val in parts:
+                        entry = leg_map.get(c20)
+                        if entry is None or entry["deaths"] is None:
+                            complete_parts = False
+                            if entry is not None and entry["is_suppressed"]:
+                                any_supp = True
+                            continue
+                        alloc += float(entry["deaths"]) * sh_val
+                        any_supp = any_supp or bool(entry["is_suppressed"])
+                        any_prov = any_prov or bool(entry["is_provisional"])
+                        any_part = any_part or bool(entry["is_partial_year"])
+                    bridged_rows.append(
+                        {
+                            "county_fips_2022": pr_fips,
+                            "Year": yr,
+                            "adult_deaths_count": alloc if complete_parts else None,
+                            "is_mortality_suppressed": any_supp,
+                            "is_mortality_provisional": any_prov,
+                            "is_mortality_partial_year": any_part,
+                            "ct_bitemporal_unbridged": False,
+                            "mortality_geo_bridge_method": "ct_bridge_allocated",
+                        }
+                    )
+
+    if not bridged_rows:
+        return pd.DataFrame(
+            columns=[
+                "county_fips_2022",
+                "Year",
+                "adult_deaths_count",
+                "is_mortality_suppressed",
+                "is_mortality_provisional",
+                "is_mortality_partial_year",
+                "ct_bitemporal_unbridged",
+                "mortality_geo_bridge_method",
+            ]
+        )
+    return pd.DataFrame(bridged_rows)
+
+
 def build_expected_churn_ceilings(
     irs_df: pd.DataFrame,
     cdc_df: pd.DataFrame | None = None,
     *,
     cvap_denominator: pd.DataFrame | Path | None = None,
+    ct_bridge_df: pd.DataFrame | None = None,
 ) -> pd.DataFrame:
-    """Join IRS out-migration, CDC 18+ mortality, and CVAP denominator into churn ceilings."""
+    """Join IRS out-migration, bitemporally bridged CDC 18+ mortality, and CVAP denominator."""
     cvap_map = _load_cvap_denominator_map(cvap_denominator)
 
     irs_cols = [
@@ -732,31 +956,18 @@ def build_expected_churn_ceilings(
         }
     )
 
+    ct_legacy_years: set[int] = set()
     if cdc_df is not None and not cdc_df.empty:
         cdc_fips_col = (
             "county_fips_2020" if "county_fips_2020" in cdc_df.columns else "county_fips_2022"
         )
-        cdc_cols = [
-            cdc_fips_col,
-            "Year",
-            "deaths_18plus",
-            "is_suppressed",
-            "is_provisional",
-            "is_partial_year",
-        ]
-        right = (
-            cdc_df[cdc_cols]
-            .copy()
-            .rename(
-                columns={
-                    cdc_fips_col: "county_fips_2022",
-                    "deaths_18plus": "adult_deaths_count",
-                    "is_suppressed": "is_mortality_suppressed",
-                    "is_provisional": "is_mortality_provisional",
-                    "is_partial_year": "is_mortality_partial_year",
-                }
-            )
-        )
+        ct_leg_mask = cdc_df[cdc_fips_col].astype("string").str.strip().isin(_CT_LEGACY_FIPS)
+        if ct_leg_mask.any() and "Year" in cdc_df.columns:
+            ct_legacy_years = {
+                int(y)
+                for y in pd.to_numeric(cdc_df.loc[ct_leg_mask, "Year"], errors="coerce").dropna()
+            }
+        right = _bridge_cdc_mortality_to_2022(cdc_df, ct_bridge_df=ct_bridge_df)
         merged = pd.merge(left, right, on=["county_fips_2022", "Year"], how="outer")
     else:
         merged = left.copy()
@@ -764,6 +975,8 @@ def build_expected_churn_ceilings(
         merged["is_mortality_suppressed"] = False
         merged["is_mortality_provisional"] = False
         merged["is_mortality_partial_year"] = False
+        merged["ct_bitemporal_unbridged"] = False
+        merged["mortality_geo_bridge_method"] = "none"
 
     if merged.empty:
         return apply_arrow_schema(pd.DataFrame(), EXPECTED_CHURN_COUNTY_YEAR_SCHEMA)
@@ -823,6 +1036,18 @@ def build_expected_churn_ceilings(
             else np.nan
         )
 
+        raw_method = rec.get("mortality_geo_bridge_method")
+        bridge_method = None if (raw_method is None or pd.isna(raw_method)) else str(raw_method)
+        rec_year = int(rec["Year"])
+        is_ct_unbridged = bool(
+            fips5 in _CT_PLANNING_REGION_FIPS
+            and rec_year in ct_legacy_years
+            and bridge_method != "ct_bridge_allocated"
+            and not np.isfinite(deaths)
+        )
+        if bridge_method is None:
+            bridge_method = "ct_unbridged" if is_ct_unbridged else "none"
+
         rows.append(
             {
                 "county_fips_2022": fips5,
@@ -877,6 +1102,8 @@ def build_expected_churn_ceilings(
                     if not pd.isna(rec.get("is_mortality_partial_year"))
                     else False
                 ),
+                "ct_bitemporal_unbridged": is_ct_unbridged,
+                "mortality_geo_bridge_method": bridge_method,
             }
         )
 
@@ -894,6 +1121,7 @@ def run_expected_churn(
     cycles: Sequence[str] = DEFAULT_IRS_MIGRATION_CYCLES,
     cdc_wonder_tsv: Path | None = None,
     cvap_denominator: pd.DataFrame | Path | None = None,
+    ct_bridge_df: pd.DataFrame | None = None,
     include_inflow: bool = True,
     base_url: str = IRS_SOI_BASE_URL,
     transport: httpx.BaseTransport | None = None,
@@ -1044,6 +1272,7 @@ def run_expected_churn(
         irs_df,
         cdc_df,
         cvap_denominator=cvap_denominator,
+        ct_bridge_df=ct_bridge_df,
     )
     churn_pq, churn_rec_p = write_parquet_with_receipt(
         churn_df,

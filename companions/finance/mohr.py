@@ -265,19 +265,27 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Bitemporal 2022+ county/CT Planning Region join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal 2022+ county/CT Planning Region foreign key to single-PK "
+                    "dim_county_2022."
+                ),
             ),
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
-                description="Bitemporal pre-2022 legacy county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal pre-2022 legacy county foreign key to single-PK dim_county_2020."
+                ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Mohr et al. (2024) doi:10.7910/DVN/CSA1IL v1.0; excludes SPAE 2008-2020.dta (282 MB).",
             "New England towns carry 10-digit COUSUB codes in jurisdiction_fips_10; CT towns map "
@@ -304,19 +312,24 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Bitemporal 2022+ county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Bitemporal 2022+ county foreign key to single-PK dim_county_2022.",
             ),
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2020",
                 to_columns=("county_fips_2020",),
-                relationship_type="project_rule",
-                description="Bitemporal pre-2022 legacy county join via eavs_geo_bridge.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Bitemporal pre-2022 legacy county foreign key to single-PK dim_county_2020."
+                ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Mohr et al. MIT 2017 Grant doi:10.7910/DVN/YTIS9L v1.0 omits FIPS codes upstream; "
             "county_fips_2020/county_fips_2022 are backfilled via unambiguous (State_Abbr, "

@@ -194,6 +194,55 @@ MANSKI_AGG_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
+_DIM_STATE_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state.",
+)
+_DIM_COUNTY_2020_REL = RelationshipSpec(
+    from_columns=("county_fips_2020",),
+    to_dataset="dim_county_2020",
+    to_columns=("county_fips_2020",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2020.",
+)
+_DIM_COUNTY_2022_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022.",
+)
+_DIM_CD118_REL = RelationshipSpec(
+    from_columns=("cd_geoid",),
+    to_dataset="dim_cd_118",
+    to_columns=("cd_geoid_118",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_cd_118.",
+)
+_DIM_CD119_GENERIC_REL = RelationshipSpec(
+    from_columns=("cd_geoid",),
+    to_dataset="dim_cd_119",
+    to_columns=("cd_geoid_119",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_cd_119.",
+)
+_DIM_CD119_REL = RelationshipSpec(
+    from_columns=("cd_geoid_119",),
+    to_dataset="dim_cd_119",
+    to_columns=("cd_geoid_119",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_cd_119.",
+)
+
 DATASET_SPECS: dict[str, DatasetSpec] = {
     "cd119_county_2020": DatasetSpec(
         dataset_id="crosswalks_rel2020_cd119_county_2020",
@@ -202,7 +251,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("congress", "cd_geoid", "county_fips_2020"),
+        relationships=(_DIM_CD119_GENERIC_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
         concept_tags={
+            "congress": "congress-number",
             "cd_geoid": "cd-119",
             "State_Abbr": "state-abbr",
             "county_fips_2020": "county-fips-2020",
@@ -225,7 +276,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("congress", "cd_geoid", "county_fips_2020"),
+        relationships=(_DIM_CD118_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
         concept_tags={
+            "congress": "congress-number",
             "cd_geoid": "cd-118",
             "State_Abbr": "state-abbr",
             "county_fips_2020": "county-fips-2020",
@@ -245,19 +298,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("congress", "cd_geoid_119", "county_fips_2022"),
-        relationships=(
-            RelationshipSpec(
-                from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
-                to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description=(
-                    "Replaces CT legacy 09001-09015 rows with exact town-bridged 2022+ Planning "
-                    "Regions 09110-09190 via rel2020_cd119_ct_town_bridge."
-                ),
-            ),
-        ),
+        relationships=(_DIM_CD119_REL, _DIM_COUNTY_2022_REL, _DIM_STATE_REL),
         concept_tags={
+            "congress": "congress-number",
             "cd_geoid_119": "cd-119",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
@@ -281,18 +324,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         primary_key=("congress", "cd_geoid_119", "ct_town_fips"),
         relationships=(
-            RelationshipSpec(
-                from_columns=("ct_town_fips",),
-                to_dataset="eavs_geo_bridge",
-                to_columns=("canonical_geo_id",),
-                relationship_type="project_rule",
-                description=(
-                    "Exact bitemporal CT town bridge mapping 169 CT towns to CD119, "
-                    "county_fips_2020 (09001-09015), and county_fips_2022 (09110-09190)."
-                ),
-            ),
+            _DIM_CD119_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_COUNTY_2022_REL,
+            _DIM_STATE_REL,
         ),
         concept_tags={
+            "congress": "congress-number",
             "cd_geoid_119": "cd-119",
             "State_Abbr": "state-abbr",
             "ct_town_fips": "ct-town-fips",
@@ -317,7 +355,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("congress", "cd_geoid_119", "aiannh_geoid"),
+        relationships=(_DIM_CD119_REL, _DIM_STATE_REL),
         concept_tags={
+            "congress": "congress-number",
             "cd_geoid_119": "cd-119",
             "State_Abbr": "state-abbr",
         },
@@ -335,6 +375,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("cd_geoid", "metric_name"),
+        relationships=(_DIM_STATE_REL,),
         concept_tags={
             "State_Abbr": "state-abbr",
             "weight_basis": "weight-basis",

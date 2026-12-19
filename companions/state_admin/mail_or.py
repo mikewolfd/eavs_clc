@@ -129,10 +129,11 @@ OR_COUNTY_NAME_TO_FIPS: dict[str, str] = {
 
 _OR_BRIDGE_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
-    to_dataset="eavs_geo_bridge",
+    to_dataset="dim_county_2022",
     to_columns=("county_fips_2022",),
-    relationship_type="project_rule",
-    description="Oregon 36-county join via eavs_geo_bridge (41001-41071).",
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Oregon 36-county foreign key to dim_county_2022 (41001-41071).",
 )
 
 OR_SOCRATA_VR_COUNTY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (

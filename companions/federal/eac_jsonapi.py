@@ -35,6 +35,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import build_http_client
 from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
@@ -278,6 +279,129 @@ _GENERIC_EMPTY_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("resource_type", pa.string()),
     ("title", pa.string()),
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "eac_voting_systems": DatasetSpec(
+        dataset_id="federal_eac_voting_systems",
+        table_name="eac_voting_systems",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("node_id",),
+        relationships=(),
+        caveats=(
+            "National-grain EAC voting system certification catalog from Drupal JSON:API "
+            "(node--voting_system); not keyed by state or county.",
+        ),
+        description=(
+            "U.S. Election Assistance Commission (EAC) certified voting systems catalog with "
+            "sideloaded manufacturer, testing lab, certification status, and VVSG standard."
+        ),
+        physical_name="eac_voting_systems.parquet",
+        tags=("federal", "eac", "voting-systems", "equipment"),
+    ),
+    "eac_testing_labs": DatasetSpec(
+        dataset_id="federal_eac_testing_labs",
+        table_name="eac_testing_labs",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("node_id",),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Accredited Voting System Test Laboratories (VSTLs) directory from EAC Drupal "
+            "JSON:API; office contact fields describe institutional test facilities, not "
+            "voter PII.",
+        ),
+        description=(
+            "EAC Voting System Test Laboratory (VSTL) directory with accreditation status and "
+            "institutional office location metadata."
+        ),
+        physical_name="eac_testing_labs.parquet",
+        tags=("federal", "eac", "vstl", "testing-labs"),
+    ),
+    "eac_state_funds": DatasetSpec(
+        dataset_id="federal_eac_state_funds",
+        table_name="eac_state_funds",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("node_id",),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "State and territory HAVA/CARES grant award summary nodes published via EAC Drupal "
+            "JSON:API (node--state_funds); dollar amounts are cumulative program allocations.",
+        ),
+        description=(
+            "EAC HAVA/CARES state and territory election grant allocations and financial report "
+            "links from Drupal JSON:API."
+        ),
+        physical_name="eac_state_funds.parquet",
+        tags=("federal", "eac", "hava", "grants"),
+    ),
+    "eac_es_funds": DatasetSpec(
+        dataset_id="federal_eac_es_funds",
+        table_name="eac_es_funds",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("node_id",),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "State and territory Election Security grant award nodes from EAC Drupal JSON:API "
+            "(node--es_funds).",
+        ),
+        description=(
+            "EAC Election Security grant allocations, state match shares, and financial report "
+            "links by state/territory."
+        ),
+        physical_name="eac_es_funds.parquet",
+        tags=("federal", "eac", "election-security", "grants"),
+    ),
+    "eac_eavs_data": DatasetSpec(
+        dataset_id="federal_eac_eavs_data",
+        table_name="eac_eavs_data",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        visibility="internal",
+        primary_key=("node_id",),
+        relationships=(),
+        caveats=(
+            "Optional EAC Drupal JSON:API paragraph/eavs_data endpoint; typically returns 0 items "
+            "and is retained as an internal empty-guarded probe table.",
+        ),
+        description="Empty-guarded EAC Drupal JSON:API paragraph/eavs_data collection table.",
+        physical_name="eac_eavs_data.parquet",
+        tags=("federal", "eac", "internal"),
+    ),
+    "eac_jurisdiction_data": DatasetSpec(
+        dataset_id="federal_eac_jurisdiction_data",
+        table_name="eac_jurisdiction_data",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        visibility="internal",
+        primary_key=("node_id",),
+        relationships=(),
+        caveats=(
+            "Optional EAC Drupal JSON:API node/jurisdiction_data endpoint; typically returns 0 "
+            "items and is retained as an internal empty-guarded probe table.",
+        ),
+        description="Empty-guarded EAC Drupal JSON:API node/jurisdiction_data collection table.",
+        physical_name="eac_jurisdiction_data.parquet",
+        tags=("federal", "eac", "internal"),
+    ),
+}
 
 
 def strip_html_text(value: Any) -> str | None:
@@ -923,6 +1047,7 @@ def main(argv: Sequence[str] | None = None) -> None:
 __all__ = [
     "COMPANION_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "DEFAULT_COLLECTIONS",
     "EAC_JSONAPI_ROOT",
     "EMPTY_GUARDED_COLLECTIONS",

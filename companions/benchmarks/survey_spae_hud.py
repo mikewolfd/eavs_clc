@@ -65,6 +65,7 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.fips import STATE_FIPS_TO_ABBR
 from eavs.io import apply_arrow_schema, file_sha256, write_parquet_atomic
@@ -211,6 +212,76 @@ HUD_CROSSWALK_SCHEMA: pa.Schema = pa.schema(
         ("res_ratio", pa.float64()),
     ]
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (50 U.S. states + DC in SPAE 2024).",
+)
+_COUNTY_2022_DIM_REL = RelationshipSpec(
+    from_columns=("county_fips_2022",),
+    to_dataset="dim_county_2022",
+    to_columns=("county_fips_2022",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_county_2022 (HUD USPS ZIP-to-County bridged).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "spae_2024_state": DatasetSpec(
+        dataset_id="benchmarks_spae_2024_state",
+        table_name="spae_2024_state",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Weighted via weight_stacked (200 weighted units per state across 50 states + DC = "
+            "10,200 respondents); respondent IDs, ZIP codes, and free-text fields are stripped.",
+        ),
+        description=(
+            "State-level MIT Survey of the Performance of American Elections (SPAE 2024) weighted "
+            "wait-time, polling-place, voter-ID, mail-ballot, and confidence aggregates."
+        ),
+        physical_name=f"spae_{SPAE_2024_YEAR}_state.parquet",
+        tags=("benchmarks", "spae", "survey", "voter-experience"),
+    ),
+    "spae_2024_county_hud": DatasetSpec(
+        dataset_id="benchmarks_spae_2024_county_hud",
+        table_name="spae_2024_county_hud",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "county_fips_2022"),
+        relationships=(
+            _STATE_DIM_REL,
+            _COUNTY_2022_DIM_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="spae_2024_state",
+                to_columns=("Year", "State_Abbr"),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description="Parent state-level MIT SPAE 2024 survey aggregate.",
+            ),
+        ),
+        caveats=(
+            "Derived via HUD USPS ZIP-to-County residential ratio (res_ratio) bridge weighting "
+            "each (respondent, county) link by weight_stacked * res_ratio; check effective_n and "
+            "unmatched_zip_share before small-county inference.",
+        ),
+        description=(
+            "County-level MIT SPAE 2024 voter-experience survey aggregates bridged from respondent "
+            "ZIP codes via HUD USPS residential ratios."
+        ),
+        physical_name=f"spae_{SPAE_2024_YEAR}_county_hud.parquet",
+        tags=("benchmarks", "spae", "survey", "hud-crosswalk", "county"),
+    ),
+}
 
 
 def _assert_zip_magic(path: Path) -> None:

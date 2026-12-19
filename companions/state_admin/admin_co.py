@@ -287,9 +287,10 @@ CO_RLA_CONTEST_SCHEMA: pa.Schema = pa.schema(
 _CO_BRIDGE_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
         description="Colorado 64-county FIPS join (includes Broomfield 08014; null for statewide).",
     ),
 )

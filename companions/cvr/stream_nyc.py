@@ -196,10 +196,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Join NYC 5-borough FIPS (36005,36047,36061,36081,36085) to EAVS.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Join NYC 5-borough FIPS (36005,36047,36061,36081,36085) to single-PK "
+                    "dim_county_2022."
+                ),
             ),
         ),
         concept_tags={
@@ -230,10 +234,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Join NYC 5-borough FIPS (36005,36047,36061,36081,36085) to EAVS.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Join NYC 5-borough FIPS (36005,36047,36061,36081,36085) to single-PK "
+                    "dim_county_2022."
+                ),
             ),
         ),
         concept_tags={

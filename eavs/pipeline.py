@@ -274,6 +274,15 @@ def run_pipeline(
         )
         executed.append("companions.tier_c")
 
+    if build_marts or emit_odcs:
+        from companions import dimensions as companions_dimensions
+
+        companions_dimensions.build_all_dimensions(
+            core.data_dir,
+            extra_roots=extra_companion_roots,
+        )
+        executed.append("companions.dimensions")
+
     mart_tiers_written: set[str] = set()
     if build_marts:
         from companions import mart as companions_mart
@@ -291,6 +300,7 @@ def run_pipeline(
             extra_roots=extra_companion_roots,
             tier=mart_tier,
             allowed_tiers=allowed_mart_tiers,
+            build_dimensions=False,
         )
         for res in mart_results.values():
             mart_tiers_written.add(str(res.get("tier") or mart_tier))

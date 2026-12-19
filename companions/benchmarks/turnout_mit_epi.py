@@ -41,6 +41,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.fips import STATE_ABBR_TO_FIPS
 from eavs.io import apply_arrow_schema, file_sha256, is_exact_int_array, normalize_year_state_keys
@@ -82,6 +83,43 @@ _CORE_SCHEMA_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("epi_release_doi", pa.string()),
     ("epi_index", pa.float64()),
 )
+
+MIT_EPI_CORE_SCHEMA: pa.Schema = pa.schema(list(_CORE_SCHEMA_FIELDS))
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "mit_epi_indicators": DatasetSpec(
+        dataset_id="benchmarks_mit_epi_indicators",
+        table_name="mit_epi_indicators",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (56 EAVS states, DC, and territories)."
+                ),
+            ),
+        ),
+        concept_tags={"epi_release_year": "calendar-year"},
+        caveats=(
+            "Deduplicates overlapping (Year, State_Abbr) rows across Dataverse releases by "
+            "retaining the latest epi_release_year DOI release.",
+            "Dynamic float64 EPI component indicator columns vary across 2008-2024 releases.",
+        ),
+        description=(
+            "MIT Election Performance Index (EPI) state-by-election-year composite index and "
+            "component election-administration indicators (2008-2024)."
+        ),
+        physical_name="mit_epi_indicators.parquet",
+        tags=("benchmarks", "mit-epi", "performance-index"),
+    ),
+}
 
 
 class _DataverseGuardTransport(httpx.BaseTransport):
@@ -505,9 +543,11 @@ __all__ = [
     "CONNECTOR_NAME",
     "CONNECTOR_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "DATAVERSE_BASE_URL",
     "DEFAULT_SLEEP_SECONDS",
     "ENTITY_GRAIN",
+    "MIT_EPI_CORE_SCHEMA",
     "MIT_EPI_DOIS",
     "clean_mit_epi",
     "download_mit_epi",

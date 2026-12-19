@@ -203,9 +203,10 @@ _WA_SUMMARY_TOKENS: frozenset[str] = frozenset(
 _GEO_REL = (
     RelationshipSpec(
         from_columns=("county_fips_2022",),
-        to_dataset="eavs_geo_bridge",
+        to_dataset="dim_county_2022",
         to_columns=("county_fips_2022",),
-        relationship_type="project_rule",
+        relationship_type="foreignKey",
+        cardinality="many_to_one",
         description="Bitemporal county bridge to EAVS jurisdictions (39 Washington counties).",
     ),
 )

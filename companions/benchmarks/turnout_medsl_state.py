@@ -53,6 +53,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.fips import STATE_ABBR_TO_FIPS
 from eavs.io import apply_arrow_schema, file_sha256, is_exact_int_array
@@ -155,6 +156,58 @@ MEDSL_STATE_SUMMARY_SCHEMA: pa.Schema = pa.schema(
         ("margin_pct", pa.float64()),
     ]
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "medsl_state_candidates": DatasetSpec(
+        dataset_id="benchmarks_medsl_state_candidates",
+        table_name="medsl_state_candidates",
+        tier=CONNECTOR_TIER,
+        origin="third_party",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Separates undervote/overvote rows via row_type so residual ballots are never "
+            "commingled with third-party candidate vote sums.",
+            "Normalizes 2024 Dataverse drift (DEMOCRATIC->DEMOCRAT, float-formatted vote counts, "
+            "heterogeneous version dates, 2-digit zero-padded state_fips).",
+        ),
+        description=(
+            "Candidate-level MIT MEDSL certified U.S. President and Senate state returns "
+            "(1976-2024) from Harvard Dataverse."
+        ),
+        physical_name="medsl_state_candidates.parquet",
+        tags=("benchmarks", "medsl", "state-returns", "candidates"),
+    ),
+    "medsl_state_summary": DatasetSpec(
+        dataset_id="benchmarks_medsl_state_summary",
+        table_name="medsl_state_summary",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "office", "stage", "special"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Residual-vote rate denominator uses max(total_votes, candidate_votes_sum + "
+            "residual_votes) to guard states such as DC 2024 where totalvotes excludes residuals.",
+        ),
+        description=(
+            "State-by-cycle-and-office MIT MEDSL Presidential/Senate summary with partisan vote "
+            "totals, margins, undervotes/overvotes, and residual_vote_rate."
+        ),
+        physical_name="medsl_state_summary.parquet",
+        tags=("benchmarks", "medsl", "state-returns", "residual-votes"),
+    ),
+}
 
 
 class _DataverseGuardTransport(httpx.BaseTransport):
@@ -799,6 +852,7 @@ __all__ = [
     "CONNECTOR_NAME",
     "CONNECTOR_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "DATAVERSE_BASE_URL",
     "DEFAULT_SLEEP_SECONDS",
     "ENTITY_GRAIN",

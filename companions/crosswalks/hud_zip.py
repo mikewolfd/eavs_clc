@@ -119,6 +119,7 @@ ZCTA3_COUNTY_SCHEMA: pa.Schema = pa.schema(
         ("zip5_count", pa.int64()),
         ("zcta3_total_zips", pa.int64()),
         ("is_primary_county", pa.bool_()),
+        ("aggregation_weight_basis", pa.string()),
     ]
 )
 
@@ -155,7 +156,20 @@ def _make_base_spec(type_code: int, name: str, desc: str, caveats: tuple[str, ..
         origin="publisher",
         entity_grain=ENTITY_GRAIN,
         primary_key=("year", "quarter", "crosswalk_type", "zip5", "geoid"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (USPS state/territory abbreviation)."
+                ),
+            ),
+        ),
         concept_tags={
+            "year": "crosswalk-vintage-year",
             "zcta3": "zcta3",
             "State_Abbr": "state-abbr",
         },
@@ -213,13 +227,28 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Maps 3-digit USPS SPM ZIP prefixes to 2022+ counties/CT regions.",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Maps 3-digit USPS SPM ZIP prefixes to single-PK dim_county_2022 "
+                    "(2022+ counties / CT Planning Regions)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (USPS state/territory abbreviation)."
+                ),
             ),
         ),
         concept_tags={
+            "year": "crosswalk-vintage-year",
             "zcta3": "zcta3",
             "county_fips_2022": "county-fips-2022",
             "State_Abbr": "state-abbr",
@@ -227,6 +256,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         caveats=(
             "Derived by aggregating HUD type=2 (zip_county) ratios across constituent 5-digit "
             "ZIPs within each 3-digit ZCTA3 prefix and renormalizing to sum to 1.0 per zcta3.",
+            "HUD USPS type=2 supplies only per-ZIP ratios (no ZIP address or population counts); "
+            "without external zip_weights, build_zcta3_to_county falls back to equal-ZIP "
+            "weighting (recorded in aggregation_weight_basis).",
         ),
         description=(
             "Derived 3-digit USPS ZCTA3 to county_fips_2022 crosswalk for USPS Service "
@@ -245,23 +277,50 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Pure-tabular ZIP -> County + CD119 bridge (SpicyGov ss-5s7x).",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Pure-tabular ZIP -> 2022+ County anchor in dim_county_2022 (SpicyGov ss-5s7x)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (USPS state/territory abbreviation)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("cd_geoid_119_census",),
+                to_dataset="dim_cd_119",
+                to_columns=("cd_geoid_119",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Census-canonical 119th Congressional District anchor in dim_cd_119 "
+                    "(maps HUD 1100/7200 delegate codes to Census 1198/7298)."
+                ),
             ),
         ),
         concept_tags={
+            "year": "crosswalk-vintage-year",
             "zcta3": "zcta3",
             "county_fips_2022": "county-fips-2022",
-            "cd_geoid_119": "cd-119",
+            "cd_geoid_119": None,
+            "cd_geoid_119_census": "cd-119",
             "State_Abbr": "state-abbr",
         },
         caveats=(
             "Pure-tabular join of HUD type=2 (zip_county) and type=5 (zip_cd119) on zip5; "
             "joint_res_weight assumes conditional independence within split ZIPs.",
-            "Preserves HUD DC cd_geoid_119='1100' alongside Census-aligned "
-            "cd_geoid_119_census='1198'.",
+            "Preserves raw HUD non-voting delegate codes in cd_geoid_119 (e.g. DC '1100', "
+            "PR '7200') alongside Census-canonical cd_geoid_119_census ('1198', '7298'); "
+            "always join to dim_cd_119 and Census rel2020 tables via cd_geoid_119_census.",
         ),
         description=(
             "Unified pure-tabular 5-digit ZIP to County (2022+) and 119th Congressional District "
@@ -478,19 +537,96 @@ def fetch_hud_crosswalk(
             active_client.close()
 
 
-def build_zcta3_to_county(zip_county_df: pd.DataFrame) -> pd.DataFrame:
+_ZIP_WEIGHT_ZIP_COLS: tuple[str, ...] = ("zip5", "zip", "zcta5")
+_ZIP_WEIGHT_VAL_COLS: tuple[str, ...] = (
+    "weight",
+    "zip_weight",
+    "res_addresses",
+    "residential_addresses",
+    "address_count",
+    "population",
+    "pop",
+    "tot_pop",
+    "cvap_est",
+    "housing_units",
+)
+
+
+def _resolve_zip_weights(zip_weights: Mapping[str, float] | pd.DataFrame) -> dict[str, float]:
+    """Normalize external 5-digit ZIP population/address weights into `{zip5: weight}`."""
+    weights: dict[str, float] = {}
+    if isinstance(zip_weights, Mapping):
+        for raw_zip, raw_val in zip_weights.items():
+            z5 = _norm_digits(raw_zip, 5)
+            if z5 is None or raw_val is None or pd.isna(raw_val):
+                continue
+            try:
+                fval = float(raw_val)
+            except (TypeError, ValueError):
+                continue
+            if np.isfinite(fval) and fval > 0.0:
+                weights[z5] = weights.get(z5, 0.0) + fval
+        return weights
+
+    if isinstance(zip_weights, pd.DataFrame):
+        if zip_weights.empty:
+            return weights
+        cols_by_low = {str(c).strip().lower(): str(c) for c in zip_weights.columns}
+        zip_col = next((cols_by_low[c] for c in _ZIP_WEIGHT_ZIP_COLS if c in cols_by_low), None)
+        if zip_col is None:
+            raise ValueError(
+                "zip_weights DataFrame must contain a ZIP column "
+                f"({_ZIP_WEIGHT_ZIP_COLS}); got {list(zip_weights.columns)}."
+            )
+        val_col = next((cols_by_low[c] for c in _ZIP_WEIGHT_VAL_COLS if c in cols_by_low), None)
+        if val_col is None:
+            other_cols = [str(c) for c in zip_weights.columns if str(c) != zip_col]
+            if len(other_cols) == 1:
+                val_col = other_cols[0]
+            else:
+                raise ValueError(
+                    "zip_weights DataFrame must contain a recognized weight column "
+                    f"({_ZIP_WEIGHT_VAL_COLS}) or exactly two columns; "
+                    f"got {list(zip_weights.columns)}."
+                )
+        nums = pd.to_numeric(zip_weights[val_col], errors="coerce")
+        for raw_zip, fval in zip(zip_weights[zip_col].tolist(), nums.tolist(), strict=True):
+            z5 = _norm_digits(raw_zip, 5)
+            if z5 is None or fval is None or pd.isna(fval):
+                continue
+            fv = float(fval)
+            if np.isfinite(fv) and fv > 0.0:
+                weights[z5] = weights.get(z5, 0.0) + fv
+        return weights
+
+    raise TypeError(
+        "zip_weights must be a Mapping[str, float], pandas.DataFrame, or None; "
+        f"got {type(zip_weights).__name__}."
+    )
+
+
+def build_zcta3_to_county(
+    zip_county_df: pd.DataFrame,
+    zip_weights: Mapping[str, float] | pd.DataFrame | None = None,
+    *,
+    weight_basis: str | None = None,
+) -> pd.DataFrame:
     """Aggregate normalized HUD ``type=2`` (zip_county) crosswalk to 3-digit ``zcta3`` rollup.
 
-    Sums ``res_ratio``, ``bus_ratio``, ``oth_ratio``, and ``tot_ratio`` across constituent
-    5-digit ZIP codes within each ``(zcta3, county_fips_2022)`` pair and normalizes per
-    ``zcta3`` so each ratio column sums to ``1.0`` (when positive) across overlapping counties.
+    HUD USPS ``type=2`` files carry per-ZIP ratios only (no ZIP-level address or population
+    counts). When ``zip_weights`` is provided (a ``{zip5: weight}`` mapping or DataFrame of
+    ZIP population/residential-address counts), each constituent ZIP's ratios are weighted by
+    its supplied count before renormalizing per ``zcta3`` (falling back to equal ZIP weights
+    only for ZCTA3 prefixes with zero matched external weights). When ``zip_weights`` is
+    omitted, equal-ZIP weighting is used and recorded in ``aggregation_weight_basis``.
     """
     if zip_county_df.empty:
         return apply_arrow_schema(pd.DataFrame(), ZCTA3_COUNTY_SCHEMA)
 
     work = zip_county_df.copy()
     work["county_fips_2022"] = work["geoid"].astype("string").str.strip().str.zfill(5)
-    work["zcta3"] = work["zip5"].astype("string").str.strip().str.slice(0, 3)
+    work["zip5"] = work["zip5"].astype("string").str.strip().str.zfill(5)
+    work["zcta3"] = work["zip5"].str.slice(0, 3)
 
     # Keep rows with valid 5-digit county FIPS (dropping any 99999 / invalid placeholders).
     valid_county = work["county_fips_2022"].str.slice(0, 2).isin(STATE_FIPS_TO_ABBR)
@@ -501,14 +637,42 @@ def build_zcta3_to_county(zip_county_df: pd.DataFrame) -> pd.DataFrame:
     year_val = int(pd.to_numeric(work["year"], errors="coerce").dropna().iloc[0])
     qtr_val = int(pd.to_numeric(work["quarter"], errors="coerce").dropna().iloc[0])
 
+    if zip_weights is None:
+        work["_zip_w"] = np.ones(len(work), dtype="float64")
+        basis_label = weight_basis or "equal_zip_weight_fallback"
+        basis_by_zcta3: dict[str, str] = {
+            str(z): basis_label for z in work["zcta3"].dropna().unique().tolist()
+        }
+    else:
+        wmap = _resolve_zip_weights(zip_weights)
+        matched_w = work["zip5"].map(wmap).astype("float64")
+        zcta3_has_w = matched_w.fillna(0.0).groupby(work["zcta3"]).transform("sum") > 0.0
+        work["_zip_w"] = np.where(zcta3_has_w, matched_w.fillna(0.0), 1.0).astype("float64")
+        weighted_label = weight_basis or "external_zip_weights"
+        zcta3_weighted = matched_w.fillna(0.0).groupby(work["zcta3"]).sum().to_dict()
+        basis_by_zcta3 = {
+            str(z): (weighted_label if float(tot_w) > 0.0 else "equal_zip_weight_fallback")
+            for z, tot_w in zcta3_weighted.items()
+        }
+
+    for col, wcol in (
+        ("res_ratio", "_w_res"),
+        ("bus_ratio", "_w_bus"),
+        ("oth_ratio", "_w_oth"),
+        ("tot_ratio", "_w_tot"),
+    ):
+        work[wcol] = pd.to_numeric(work[col], errors="coerce").fillna(0.0).to_numpy(
+            dtype="float64"
+        ) * work["_zip_w"].to_numpy(dtype="float64")
+
     zcta3_total_zips = work.groupby("zcta3")["zip5"].nunique().to_dict()
     grouped = (
         work.groupby(["zcta3", "county_fips_2022"], as_index=False, sort=True)
         .agg(
-            res_raw=("res_ratio", "sum"),
-            bus_raw=("bus_ratio", "sum"),
-            oth_raw=("oth_ratio", "sum"),
-            tot_raw=("tot_ratio", "sum"),
+            res_raw=("_w_res", "sum"),
+            bus_raw=("_w_bus", "sum"),
+            oth_raw=("_w_oth", "sum"),
+            tot_raw=("_w_tot", "sum"),
             zip5_count=("zip5", "nunique"),
         )
         .reset_index(drop=True)
@@ -534,6 +698,9 @@ def build_zcta3_to_county(zip_county_df: pd.DataFrame) -> pd.DataFrame:
     grouped["quarter"] = np.full(len(grouped), qtr_val, dtype="int64")
     grouped["zcta3_total_zips"] = [
         int(zcta3_total_zips.get(str(z), 0)) for z in grouped["zcta3"].tolist()
+    ]
+    grouped["aggregation_weight_basis"] = [
+        basis_by_zcta3.get(str(z), "equal_zip_weight_fallback") for z in grouped["zcta3"].tolist()
     ]
 
     # Deterministic primary county per zcta3 (highest res_ratio, then tot_ratio, then lowest FIPS).
@@ -681,6 +848,7 @@ def run_hud_zip_crosswalks(
     hud_api_token: str | None = None,
     env_file: Path | None = None,
     out_dir: Path | None = None,
+    zip_weights: Mapping[str, float] | pd.DataFrame | None = None,
     client: httpx.Client | None = None,
     transport: httpx.BaseTransport | None = None,
     timeout: float = 120.0,
@@ -733,7 +901,12 @@ def run_hud_zip_crosswalks(
         logger.success(f"HUD {tname} ({tag}) written: {pq_path} ({len(df):,} rows)")
 
     if 2 in frames_by_type:
-        zcta3_df = build_zcta3_to_county(frames_by_type[2])
+        zcta3_df = build_zcta3_to_county(frames_by_type[2], zip_weights=zip_weights)
+        weight_bases = (
+            sorted(zcta3_df["aggregation_weight_basis"].dropna().astype(str).unique().tolist())
+            if len(zcta3_df)
+            else []
+        )
         z3_pq, z3_rec = write_parquet_with_receipt(
             zcta3_df,
             target_dir / f"zcta3_to_county_{tag}.parquet",
@@ -746,6 +919,7 @@ def run_hud_zip_crosswalks(
                 "year": int(year),
                 "quarter": int(quarter),
                 "zcta3_count": int(zcta3_df["zcta3"].nunique()) if len(zcta3_df) else 0,
+                "aggregation_weight_bases": weight_bases,
             },
         )
         outputs["zcta3_to_county_parquet"] = z3_pq

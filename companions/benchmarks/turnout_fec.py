@@ -46,6 +46,7 @@ from companions.common import (
     paths_for,
     write_parquet_with_receipt,
 )
+from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import EAVS_STATE_ABBRS
 from eavs.io import apply_arrow_schema, file_sha256, normalize_year_state_keys
 
@@ -129,6 +130,73 @@ FEC_STATE_SUMMARY_SCHEMA: pa.Schema = pa.schema(
         ("fec_highest_office_votes", pa.int64()),
     ]
 )
+
+_STATE_DIM_REL = RelationshipSpec(
+    from_columns=("State_Abbr",),
+    to_dataset="dim_state",
+    to_columns=("State_Abbr",),
+    relationship_type="foreignKey",
+    cardinality="many_to_one",
+    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
+)
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
+    "fec_state_summary": DatasetSpec(
+        dataset_id="benchmarks_fec_state_summary",
+        table_name="fec_state_summary",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr"),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Unexpired-term concurrent Senate/House races (e.g. CA/OK Senate, IN-02 House) are "
+            "isolated from single-ballot turnout totals to prevent double-counting voters.",
+            "federalelections2024.xlsx is not yet published by FEC; 2024 covers certified "
+            "Presidential totals and 2022 covers certified Senate/House totals.",
+        ),
+        description=(
+            "State-by-cycle FEC certified federal general-election turnout, margin, and "
+            "highest-office vote benchmarks (2022 congressional & 2024 presidential)."
+        ),
+        physical_name="fec_state_summary.parquet",
+        tags=("benchmarks", "fec", "turnout", "federal-elections"),
+    ),
+    "fec_pres_2024_candidates": DatasetSpec(
+        dataset_id="benchmarks_fec_pres_2024_candidates",
+        table_name="fec_pres_2024_candidates",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("Year", "State_Abbr", "candidate"),
+        relationships=(_STATE_DIM_REL,),
+        description=(
+            "Candidate-level FEC 2024 certified Presidential general-election vote totals and "
+            "state vote shares."
+        ),
+        physical_name="fec_pres_2024_candidates.parquet",
+        tags=("benchmarks", "fec", "presidential", "candidates"),
+    ),
+    "fec_congress_2022_candidates": DatasetSpec(
+        dataset_id="benchmarks_fec_congress_2022_candidates",
+        table_name="fec_congress_2022_candidates",
+        tier=CONNECTOR_TIER,
+        origin="publisher",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(),
+        relationships=(_STATE_DIM_REL,),
+        caveats=(
+            "Preserves separate fusion-party candidate lines (CT/NY) while stripping FEC "
+            "'Combined Parties:' subtotal rows.",
+        ),
+        description=(
+            "Candidate-level FEC 2022 certified U.S. Senate and House general-election results "
+            "with canonical FEC candidate identifiers (fec_id)."
+        ),
+        physical_name="fec_congress_2022_candidates.parquet",
+        tags=("benchmarks", "fec", "congress", "candidates"),
+    ),
+}
 
 
 def _clean_text(value: object) -> str | None:
@@ -730,6 +798,7 @@ __all__ = [
     "CONNECTOR_NAME",
     "CONNECTOR_SUBDIR",
     "CONNECTOR_TIER",
+    "DATASET_SPECS",
     "ENTITY_GRAIN",
     "FEC_2022_FED_URL",
     "FEC_2024_PRES_URL",

@@ -200,6 +200,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_dataset="uf_vep_turnout",
                 to_columns=("Year", "State_Abbr"),
                 relationship_type="foreignKey",
+                cardinality="one_to_one",
                 description="UF Election Lab VEP turnout benchmark used for Hur & Achen raking.",
             ),
         ),
@@ -237,10 +238,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="Identified-county CPS subset only (~45% of U.S. population).",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_county_2022 (identified-county CPS subset only, "
+                    "~45% of U.S. population)."
+                ),
             ),
         ),
         concept_tags={

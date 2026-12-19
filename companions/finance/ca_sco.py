@@ -204,12 +204,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="California county join via eavs_geo_bridge (06001-06115).",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "California county foreign key to single-PK dim_county_2022 (06001-06115)."
+                ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Filtered via Socrata $where on the 5 election fund form_tables "
             "(GEN_ELECTIONS, SR_ELECTIONS, DEBT_ELECTIONS, CAPPROJ_ELECTIONS, PERM_ELECTIONS) "
@@ -235,12 +239,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
-                to_dataset="eavs_geo_bridge",
+                to_dataset="dim_county_2022",
                 to_columns=("county_fips_2022",),
-                relationship_type="project_rule",
-                description="California county join via eavs_geo_bridge (06001-06115).",
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "California county foreign key to single-PK dim_county_2022 (06001-06115)."
+                ),
             ),
         ),
+        concept_tags={"Year": "calendar-year"},
         caveats=(
             "Derived county-fiscal-year rollup summing all 5 CA SCO election fund form_tables.",
             "San Francisco (06075) is omitted upstream in CA SCO Counties (uctr-c2j8).",

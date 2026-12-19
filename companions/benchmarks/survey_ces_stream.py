@@ -149,6 +149,7 @@ _CANDIDATE_SOURCE_COLS_LOW: frozenset[str] = frozenset(
         *_COUNTY_COL_CANDIDATES,
         *_WEIGHT_CANDIDATES,
         *_VV_TURNOUT_CANDIDATES,
+        "vv_regstatus",
         *_SELF_TURNOUT_EXACT_CANDIDATES,
         *_MODE_EXACT_CANDIDATES,
         "pid3",
@@ -170,6 +171,8 @@ _ACCUM_COLS: tuple[str, ...] = (
     "vv_den",
     "vv_voted_num",
     "vv_matched_den",
+    "vv_reg_den",
+    "vv_reg_active_num",
     "self_valid_n",
     "self_den",
     "self_voted_num",
@@ -204,6 +207,7 @@ _SHARED_METRIC_SCHEMA_FIELDS: tuple[tuple[str, pa.DataType], ...] = (
     ("vv_turnout_rate", pa.float64()),
     ("vv_turnout_matched_rate", pa.float64()),
     ("vv_file_match_share", pa.float64()),
+    ("vv_reg_active_share", pa.float64()),
     ("self_turnout_valid_n", pa.int64()),
     ("self_turnout_rate", pa.float64()),
     ("mode_valid_n", pa.int64()),
@@ -759,36 +763,60 @@ def iter_ces_chunks(
             yield chunk
 
 
+def _normalize_scalar_text(raw: Any) -> str:
+    if raw is None or pd.isna(raw):
+        return ""
+    text = str(raw).strip().strip('"').strip("'").lower()
+    if text.endswith(".0"):
+        text = text[:-2]
+    return text
+
+
+def _factorize_map_flags(
+    series: pd.Series,
+    num_flags: int,
+    classifier: Callable[[str], tuple[bool, ...]],
+) -> tuple[np.ndarray, ...]:
+    """Classify unique values of `series` once via `pd.factorize`, then vector-index flags."""
+    codes, uniques = pd.factorize(series, sort=False)
+    n_uniq = len(uniques)
+    lut = np.zeros((n_uniq + 1, num_flags), dtype=bool)
+    for idx, val in enumerate(uniques.tolist()):
+        text = _normalize_scalar_text(val)
+        if text:
+            lut[idx] = classifier(text)
+    # Missing values have code == -1, which maps to the all-False sentinel row lut[-1].
+    mapped = lut[codes]
+    return tuple(mapped[:, j] for j in range(num_flags))
+
+
 def _normalize_ces_state_series(df: pd.DataFrame) -> pd.Series:
     col_map = {str(c).strip().lower(): str(c) for c in df.columns}
     for cand in ("st", "state_abbr", "state", "inputstate", "state_fips"):
         if cand not in col_map:
             continue
         raw = df[col_map[cand]]
-        parsed: list[str | None] = []
-        for val in raw.tolist():
+        codes, uniques = pd.factorize(raw, sort=False)
+        lut: list[str | None] = []
+        for val in uniques.tolist():
             if val is None or pd.isna(val):
-                parsed.append(None)
+                lut.append(None)
                 continue
             text = str(val).strip().strip('"').strip("'")
             if not text:
-                parsed.append(None)
+                lut.append(None)
                 continue
             up = text.upper()
             if up in _VALID_STATE_ABBRS:
-                parsed.append(up)
-                continue
-            if up in _STATE_NAME_TO_ABBR:
-                parsed.append(_STATE_NAME_TO_ABBR[up])
-                continue
-            # Numeric FIPS fallback (e.g., 51 or 51.0 or "06")
-            if text.endswith(".0"):
-                text = text[:-2]
-            if text.isdigit():
-                parsed.append(STATE_FIPS_TO_ABBR.get(text.zfill(2)))
-                continue
-            parsed.append(None)
-        s = pd.Series(parsed, index=df.index, dtype="string")
+                lut.append(up)
+            elif up in _STATE_NAME_TO_ABBR:
+                lut.append(_STATE_NAME_TO_ABBR[up])
+            else:
+                if text.endswith(".0"):
+                    text = text[:-2]
+                lut.append(STATE_FIPS_TO_ABBR.get(text.zfill(2)) if text.isdigit() else None)
+        lut_arr = np.array([*lut, None], dtype=object)
+        s = pd.Series(lut_arr[codes], index=df.index, dtype="string")
         if s.notna().any():
             return normalize_state_abbr(s)
     raise ValueError(
@@ -802,27 +830,29 @@ def _normalize_ces_county_series(df: pd.DataFrame) -> pd.Series:
     for cand in _COUNTY_COL_CANDIDATES:
         if cand not in col_map:
             continue
-        cleaned: list[str | None] = []
-        for raw in df[col_map[cand]].tolist():
+        codes, uniques = pd.factorize(df[col_map[cand]], sort=False)
+        lut: list[str | None] = []
+        for raw in uniques.tolist():
             if raw is None or pd.isna(raw):
-                cleaned.append(None)
+                lut.append(None)
                 continue
             text = str(raw).strip().strip('"').strip("'")
             if not text:
-                cleaned.append(None)
+                lut.append(None)
                 continue
             if text.endswith(".0"):
                 text = text[:-2]
             digits = re.sub(r"\D", "", text)
             if not digits or len(digits) > 10:
-                cleaned.append(None)
+                lut.append(None)
                 continue
             fips = digits.zfill(5) if len(digits) <= 5 else digits[:5]
             if len(fips) == 5 and fips[:2] in STATE_FIPS_TO_ABBR and fips != "00000":
-                cleaned.append(fips)
+                lut.append(fips)
             else:
-                cleaned.append(None)
-        return normalize_county_fips(pd.Series(cleaned, index=df.index, dtype="string"))
+                lut.append(None)
+        lut_arr = np.array([*lut, None], dtype=object)
+        return normalize_county_fips(pd.Series(lut_arr[codes], index=df.index, dtype="string"))
     return pd.Series([pd.NA] * len(df), index=df.index, dtype=pd.ArrowDtype(pa.string()))
 
 
@@ -846,35 +876,45 @@ def _resolve_ces_weight_series(
 
 def _classify_vv_turnout(series: pd.Series) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Classify `vv_turnout_gvm` -> `(voted, matched_to_voter_file, valid)` boolean arrays."""
-    n = len(series)
-    voted = np.zeros(n, dtype=bool)
-    matched = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    for i, raw in enumerate(series.tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>", "not applicable", "missing"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+
+    def _clf(text: str) -> tuple[bool, bool, bool]:
+        if text in {"na", "nan", "none", "<na>", "not applicable", "missing"}:
+            return (False, False, False)
         if text == "1" or (
             text.startswith("voted")
             and "did not" not in text
             and "not voted" not in text
             and "no record" not in text
         ):
-            voted[i] = True
-            matched[i] = True
-            valid[i] = True
-        elif text == "2" or "no record" in text or "did not vote" in text or "not voted" in text:
-            matched[i] = True
-            valid[i] = True
-        elif text in {"3", "4", "5", "6"} or any(
+            return (True, True, True)
+        if text == "2" or "no record" in text or "did not vote" in text or "not voted" in text:
+            return (False, True, True)
+        if text in {"3", "4", "5", "6"} or any(
             tok in text for tok in ("no voter file", "unmatched", "ineligible", "not registered")
         ):
-            valid[i] = True
-    return voted, matched, valid
+            return (False, False, True)
+        return (False, False, False)
+
+    v, m, ok = _factorize_map_flags(series, 3, _clf)
+    return v, m, ok
+
+
+def _classify_vv_regstatus(series: pd.Series) -> tuple[np.ndarray, np.ndarray]:
+    """Classify `vv_regstatus` -> `(active_registered, valid)` boolean arrays."""
+
+    def _clf(text: str) -> tuple[bool, bool]:
+        if text in {"na", "nan", "none", "<na>", "not applicable", "missing"}:
+            return (False, False)
+        if text == "active":
+            return (True, True)
+        if any(
+            tok in text for tok in ("no record", "inactive", "dropped", "unregistered", "multiple")
+        ):
+            return (False, True)
+        return (False, False)
+
+    active, ok = _factorize_map_flags(series, 2, _clf)
+    return active, ok
 
 
 def _classify_self_turnout(
@@ -897,43 +937,37 @@ def _classify_self_turnout(
             target_col = col_map["intent_turnout_self"]
             is_intent = True
 
-    voted = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
     if target_col is None:
-        return voted, valid
+        return np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
 
-    for i, raw in enumerate(df[target_col].tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>", "skipped", "not asked"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+    def _clf(text: str) -> tuple[bool, bool]:
+        if text in {"na", "nan", "none", "<na>", "skipped", "not asked"}:
+            return (False, False)
         if is_cc401:
             if text == "5" or "definitely voted" in text:
-                voted[i] = True
-                valid[i] = True
-            elif text in {"1", "2", "3", "4"} or any(
+                return (True, True)
+            if text in {"1", "2", "3", "4"} or any(
                 tok in text
                 for tok in ("did not vote", "thought about", "usually vote", "tried to vote")
             ):
-                valid[i] = True
-        elif is_intent:
+                return (False, True)
+            return (False, False)
+        if is_intent:
             if text in {"1", "2"} or "yes, definitely" in text or "already voted" in text:
-                voted[i] = True
-                valid[i] = True
-            elif text in {"3", "4", "5"} or any(
+                return (True, True)
+            if text in {"3", "4", "5"} or any(
                 tok in text for tok in ("probably", "no", "undecided")
             ):
-                valid[i] = True
-        else:
-            if text == "1" or text in {"yes", "voted"} or "definitely voted" in text:
-                voted[i] = True
-                valid[i] = True
-            elif text in {"0", "2"} or text == "no" or "did not" in text or "not vote" in text:
-                valid[i] = True
-    return voted, valid
+                return (False, True)
+            return (False, False)
+        if text == "1" or text in {"yes", "voted"} or "definitely voted" in text:
+            return (True, True)
+        if text in {"0", "2"} or text == "no" or "did not" in text or "not vote" in text:
+            return (False, True)
+        return (False, False)
+
+    voted, ok = _factorize_map_flags(df[target_col], 2, _clf)
+    return voted, ok
 
 
 def _classify_voting_mode(
@@ -952,163 +986,126 @@ def _classify_voting_mode(
         if cc_matches:
             target_col = cc_matches[0]
     if target_col is None:
-        # Check if vv_turnout_gvm carries mode-labeled strings (e.g. "Voted - Mail")
         for cand in _VV_TURNOUT_CANDIDATES:
             if cand in col_map:
                 target_col = col_map[cand]
                 break
 
-    ed = np.zeros(n, dtype=bool)
-    early = np.zeros(n, dtype=bool)
-    mail = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
     if target_col is None:
-        return ed, early, mail, valid
+        z = np.zeros(n, dtype=bool)
+        return z, z.copy(), z.copy(), z.copy()
 
     is_vv_fallback = target_col.lower() in _VV_TURNOUT_CANDIDATES
-    for i, raw in enumerate(df[target_col].tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>", "don't know", "not sure", "9"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+
+    def _clf(text: str) -> tuple[bool, bool, bool, bool]:
+        if text in {"na", "nan", "none", "<na>", "don't know", "not sure", "9"}:
+            return (False, False, False, False)
         if is_vv_fallback:
             if "mail" in text or "absentee" in text:
-                mail[i] = True
-                valid[i] = True
-            elif "early" in text:
-                early[i] = True
-                valid[i] = True
-            elif "polling" in text or "election day" in text:
-                ed[i] = True
-                valid[i] = True
-            continue
+                return (False, False, True, True)
+            if "early" in text:
+                return (False, True, False, True)
+            if "polling" in text or "election day" in text:
+                return (True, False, False, True)
+            return (False, False, False, False)
         if text == "3" or "mail" in text or "absentee" in text:
-            mail[i] = True
-            valid[i] = True
-        elif text == "2" or "early" in text or "before election day" in text:
-            early[i] = True
-            valid[i] = True
-        elif text == "1" or "election day" in text or "polling" in text or "in person" in text:
-            ed[i] = True
-            valid[i] = True
-    return ed, early, mail, valid
+            return (False, False, True, True)
+        if text == "2" or "early" in text or "before election day" in text:
+            return (False, True, False, True)
+        if text == "1" or "election day" in text or "polling" in text or "in person" in text:
+            return (True, False, False, True)
+        return (False, False, False, False)
+
+    ed, early, mail, ok = _factorize_map_flags(df[target_col], 4, _clf)
+    return ed, early, mail, ok
 
 
 def _classify_pid3(series: pd.Series) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    n = len(series)
-    dem = np.zeros(n, dtype=bool)
-    rep = np.zeros(n, dtype=bool)
-    ind = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    for i, raw in enumerate(series.tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>", "not sure", "5", "8", "9"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+    def _clf(text: str) -> tuple[bool, bool, bool, bool]:
+        if text in {"na", "nan", "none", "<na>", "not sure", "5", "8", "9"}:
+            return (False, False, False, False)
         if text == "1" or text.startswith("dem"):
-            dem[i] = True
-            valid[i] = True
-        elif text == "2" or text.startswith("rep"):
-            rep[i] = True
-            valid[i] = True
-        elif text == "3" or text.startswith("ind"):
-            ind[i] = True
-            valid[i] = True
-        elif text == "4" or "other" in text:
-            valid[i] = True
-    return dem, rep, ind, valid
+            return (True, False, False, True)
+        if text == "2" or text.startswith("rep"):
+            return (False, True, False, True)
+        if text == "3" or text.startswith("ind"):
+            return (False, False, True, True)
+        if text == "4" or "other" in text:
+            return (False, False, False, True)
+        return (False, False, False, False)
+
+    dem, rep, ind, ok = _factorize_map_flags(series, 4, _clf)
+    return dem, rep, ind, ok
 
 
 def _classify_race(
     series: pd.Series,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    n = len(series)
-    white = np.zeros(n, dtype=bool)
-    black = np.zeros(n, dtype=bool)
-    hisp = np.zeros(n, dtype=bool)
-    asian = np.zeros(n, dtype=bool)
-    other = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    for i, raw in enumerate(series.tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+    def _clf(text: str) -> tuple[bool, bool, bool, bool, bool, bool]:
+        if text in {"na", "nan", "none", "<na>"}:
+            return (False, False, False, False, False, False)
         if text == "1" or "white" in text:
-            white[i] = True
-            valid[i] = True
-        elif text == "2" or "black" in text or "african" in text:
-            black[i] = True
-            valid[i] = True
-        elif text == "3" or "hispanic" in text or "latino" in text:
-            hisp[i] = True
-            valid[i] = True
-        elif text == "4" or "asian" in text:
-            asian[i] = True
-            valid[i] = True
-        elif text in {"5", "6", "7", "8"} or any(
+            return (True, False, False, False, False, True)
+        if text == "2" or "black" in text or "african" in text:
+            return (False, True, False, False, False, True)
+        if text == "3" or "hispanic" in text or "latino" in text:
+            return (False, False, True, False, False, True)
+        if text == "4" or "asian" in text:
+            return (False, False, False, True, False, True)
+        if text in {"5", "6", "7", "8"} or any(
             tok in text for tok in ("native", "mixed", "other", "two", "middle")
         ):
-            other[i] = True
-            valid[i] = True
-    return white, black, hisp, asian, other, valid
+            return (False, False, False, False, True, True)
+        return (False, False, False, False, False, False)
+
+    w, b, h, a, o, ok = _factorize_map_flags(series, 6, _clf)
+    return w, b, h, a, o, ok
 
 
 def _classify_female(df: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """Coalesce `gender4` (2021-2025 inclusive) and `gender` (2006-2025) row-by-row."""
     col_map = {str(c).strip().lower(): str(c) for c in df.columns}
-    col = col_map.get("gender") or col_map.get("gender4")
+    g4_col = col_map.get("gender4")
+    g2_col = col_map.get("gender")
     n = len(df)
-    female = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    if col is None:
-        return female, valid
-    for i, raw in enumerate(df[col].tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+    if g4_col is None and g2_col is None:
+        return np.zeros(n, dtype=bool), np.zeros(n, dtype=bool)
+
+    if g4_col is not None and g2_col is not None:
+        # Prefer gender4 where populated so 2021-2025 non-binary/other rows stay in denominator.
+        s = df[g4_col].astype("object").combine_first(df[g2_col].astype("object"))
+    else:
+        s = df[g4_col or g2_col]
+
+    def _clf(text: str) -> tuple[bool, bool]:
+        if text in {"na", "nan", "none", "<na>"}:
+            return (False, False)
         if text == "2" or text in {"female", "woman"}:
-            female[i] = True
-            valid[i] = True
-        elif text in {"1", "3", "4"} or text in {"male", "man", "non-binary", "other"}:
-            valid[i] = True
-    return female, valid
+            return (True, True)
+        if text in {"1", "3", "4"} or text in {"male", "man", "non-binary", "other"}:
+            return (False, True)
+        return (False, False)
+
+    fem, ok = _factorize_map_flags(s, 2, _clf)
+    return fem, ok
 
 
 def _classify_ba_plus(series: pd.Series) -> tuple[np.ndarray, np.ndarray]:
-    n = len(series)
-    ba_plus = np.zeros(n, dtype=bool)
-    valid = np.zeros(n, dtype=bool)
-    for i, raw in enumerate(series.tolist()):
-        if raw is None or pd.isna(raw):
-            continue
-        text = str(raw).strip().lower()
-        if not text or text in {"na", "nan", "none", "<na>"}:
-            continue
-        if text.endswith(".0"):
-            text = text[:-2]
+    def _clf(text: str) -> tuple[bool, bool]:
+        if text in {"na", "nan", "none", "<na>"}:
+            return (False, False)
         if text in {"5", "6"} or any(
             tok in text for tok in ("4-year", "post-grad", "postgrad", "bachelor")
         ):
-            ba_plus[i] = True
-            valid[i] = True
-        elif text in {"1", "2", "3", "4"} or any(
+            return (True, True)
+        if text in {"1", "2", "3", "4"} or any(
             tok in text for tok in ("no hs", "high school", "some college", "2-year")
         ):
-            valid[i] = True
-    return ba_plus, valid
+            return (False, True)
+        return (False, False)
+
+    ba, ok = _factorize_map_flags(series, 2, _clf)
+    return ba, ok
 
 
 def _extract_age_array(df: pd.DataFrame, year_arr: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -1179,6 +1176,11 @@ class _CesStreamAccumulator:
         else:
             vv_voted = vv_matched = vv_valid = np.zeros(len(sub), dtype=bool)
 
+        if "vv_regstatus" in sub_map:
+            vv_reg_active, vv_reg_valid = _classify_vv_regstatus(sub[sub_map["vv_regstatus"]])
+        else:
+            vv_reg_active = vv_reg_valid = np.zeros(len(sub), dtype=bool)
+
         self_voted, self_valid = _classify_self_turnout(sub)
         mode_ed, mode_early, mode_mail, mode_valid = _classify_voting_mode(sub)
 
@@ -1211,6 +1213,8 @@ class _CesStreamAccumulator:
                 "vv_den": np.where(vv_valid, w_arr, 0.0),
                 "vv_voted_num": np.where(vv_voted, w_arr, 0.0),
                 "vv_matched_den": np.where(vv_matched, w_arr, 0.0),
+                "vv_reg_den": np.where(vv_reg_valid, w_arr, 0.0),
+                "vv_reg_active_num": np.where(vv_reg_active, w_arr, 0.0),
                 "self_valid_n": self_valid.astype("int64"),
                 "self_den": np.where(self_valid, w_arr, 0.0),
                 "self_voted_num": np.where(self_voted, w_arr, 0.0),
@@ -1311,6 +1315,7 @@ class _CesStreamAccumulator:
                 "vv_turnout_rate": _ratio("vv_voted_num", "vv_den"),
                 "vv_turnout_matched_rate": _ratio("vv_voted_num", "vv_matched_den"),
                 "vv_file_match_share": _ratio("vv_matched_den", "vv_den"),
+                "vv_reg_active_share": _ratio("vv_reg_active_num", "vv_reg_den"),
                 "self_turnout_valid_n": summed["self_valid_n"],
                 "self_turnout_rate": _ratio("self_voted_num", "self_den"),
                 "mode_valid_n": summed["mode_valid_n"],

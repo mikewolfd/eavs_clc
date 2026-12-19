@@ -222,6 +222,14 @@ def _sample_ces_df() -> pd.DataFrame:
                 "Voted",
                 "No Record of Voting",
             ],
+            "vv_regstatus": [
+                "Active",
+                "Inactive",
+                "No Record of Registration",
+                "Active",
+                "Active",
+                "Dropped",
+            ],
             "voted_turnout_self": ["Yes", "No", "Yes", "Yes", "Yes", "No"],
             "voted_mode": [
                 "In person on election day",
@@ -240,7 +248,8 @@ def _sample_ces_df() -> pd.DataFrame:
                 "Republican",
             ],
             "race": ["White", "Black", "Hispanic", "Asian", "White", "Other"],
-            "gender": ["Female", "Male", "Female", "Female", "Male", "Female"],
+            "gender": ["Female", "Male", "Female", "Female", "Male", None],
+            "gender4": [None, None, None, 2.0, 1.0, 3.0],
             "educ": [
                 "4-year",
                 "High school graduate",
@@ -525,6 +534,11 @@ def test_ces_feather_and_dta_chunked_streaming_parity(tmp_path: Path) -> None:
     assert va["vv_turnout_rate"] == pytest.approx(1.0 / 6.0)
     assert va["vv_turnout_matched_rate"] == pytest.approx(1.0 / 4.0)
     assert va["vv_file_match_share"] == pytest.approx(4.0 / 6.0)
+    assert va["vv_reg_active_share"] == pytest.approx(1.0 / 6.0)
+    # CA 2024 coalesces gender4=3 (w=1) where gender is null: female=2 / total_valid=5
+    ca24 = st_fea.loc[(st_fea["Year"] == 2024) & (st_fea["State_Abbr"] == "CA")].iloc[0]
+    assert ca24["gender_female_share"] == pytest.approx(2.0 / 5.0)
+    assert ca24["vv_reg_active_share"] == pytest.approx(4.0 / 5.0)
     assert va["self_turnout_rate"] == pytest.approx(3.0 / 6.0)
     assert va["mode_in_person_ed_share"] == pytest.approx(1.0 / 6.0)
     assert va["mode_early_in_person_share"] == pytest.approx(3.0 / 6.0)

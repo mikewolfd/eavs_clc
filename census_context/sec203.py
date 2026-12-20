@@ -122,8 +122,8 @@ _NON_MCD_GEO_RESOLUTIONS: frozenset[str] = frozenset(
 )
 
 # Core EAVS + geo_bridge identification columns retained by default when
-# `join_sec203_to_eavs(..., include_all_eavs_cols=False)` builds a slim join table
-# (matching `openfema_pre_election_2024.parquet` hygiene: <=19 columns instead of 600+).
+# `join_sec203_to_eavs(..., include_all_eavs_cols=False)` builds a slim in-memory join frame
+# (<=19 columns instead of 600+).
 _SLIM_EAVS_ID_COLS: tuple[str, ...] = (
     "eavs_row_id",
     "Year",
@@ -331,7 +331,7 @@ def join_sec203_to_eavs(
     core EAVS/bridge identification columns (`eavs_row_id`, `Year`, `State_Abbr`, `FIPSCode`,
     `Jurisdiction_Name`, `canonical_geo_id`, `county_fips_2020`, `county_fips_2022`,
     `geo_resolution` — whichever are present on the joined frame) plus all `sec203_*` output
-    columns (up to 19 columns total, matching `openfema_pre_election_2024.parquet` hygiene).
+    columns (up to 19 columns total instead of 600+).
     Pass `include_all_eavs_cols=True` to retain all EAVS timeseries columns alongside the
     `sec203_*` columns.
 

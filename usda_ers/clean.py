@@ -1,4 +1,9 @@
-"""Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) tables and join to EAVS.
+"""Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) canonical county tables.
+
+Materializes the three canonical USDA ERS county reference Parquets under
+``data/external/usda_ers/processed/{RUCC/2023,UIC/2024,ERSCT/2025}.parquet`` and provides
+in-memory helper functions (:func:`combine_ers_datasets`, :func:`merge_ERS_to_EAVS`) for
+bitemporal vintage-aware county joins without writing legacy pre-joined EAVS views.
 
 Key geography and vintage rules:
 - **Connecticut dual-vintage coalescing:** In the real USDA ERS 2025 County Typology Codes
@@ -19,9 +24,9 @@ Key geography and vintage rules:
   masked to ``<NA>`` on rows where ``ers_vintage_applicable == False`` (``Year < 2020``) so
   2023–2025 classifications are not silently projected onto 2004–2018 elections while preserving
   all EAVS rows. Pass ``mask_pre_2020=False`` to opt in to historical projections.
-- **Slim join output by default:** ``include_all_eavs_cols=False`` emits a compact join table
-  (EAVS + geo-bridge keys, ``ers_vintage_applicable``, ``ers_fips_shift_erratum_flag``, and ERS
-  fields) matching ``sec203_eavs_2024.parquet`` / ``openfema_pre_election_2024.parquet`` hygiene.
+- **Slim in-memory join helper:** ``merge_ERS_to_EAVS(..., include_all_eavs_cols=False)`` returns
+  a compact join frame (EAVS + geo-bridge keys, ``ers_vintage_applicable``,
+  ``ers_fips_shift_erratum_flag``, and ERS fields).
 - **Upstream FIPS-shift erratum flag:** ``ers_fips_shift_erratum_flag`` flags state-year rows
   affected by multi-jurisdiction/statewide ``FIPSCode``-shift errata from
   ``eavs/assets/upstream_errata.csv`` (e.g., ``VT_S_TOWN_FIPS_SHIFT`` in 2014, 2016, 2020, 2024).
@@ -42,19 +47,16 @@ import pyarrow as pa
 from yaml import safe_load
 
 from eavs.fips import derive_county_fips, normalize_fips_series
-from eavs.geo_bridge import align_eavs_geo_bridge, load_or_build_geo_bridge
+from eavs.geo_bridge import align_eavs_geo_bridge
 from eavs.io import write_parquet_atomic
 from eavs.provenance import extract_fips_shift_errata
 from usda_ers.config import (
-    CLEANED_DATA_DIR,
-    ENRICHED_DATA_DIR,
     PROC_DATA_DIR,
     RAW_DATA_DIR,
 )
 from usda_ers.download import MANIFEST_PATH
 
 COLUMN_METADATA_DIR = Path(__file__).parent / "assets" / "column_mappings"
-DEFAULT_OUT_PATH: Path = ENRICHED_DATA_DIR / "enr_eavs.parquet"
 ERSCT_2025_SHEET = "2025 ERS County Typology Codes"
 ERSCT_2025_NOT_AVAILABLE = 99
 ERSCT_2025_NOT_DETERMINED = -1
@@ -523,73 +525,29 @@ def run_ers_clean(
     *,
     raw_data_dir: Path = RAW_DATA_DIR,
     proc_data_dir: Path = PROC_DATA_DIR,
-    timeseries_path: Path | None = None,
-    geo_bridge_path: Path | None = None,
-    out_path: Path | None = None,
-    include_all_eavs_cols: bool = False,
-    mask_pre_2020: bool = True,
-) -> pd.DataFrame:
-    """Clean all registered USDA ERS workbooks and write enriched EAVS Parquet atomically."""
-    cleaned_frames: list[pd.DataFrame] = []
+) -> dict[tuple[str, int], Path]:
+    """Clean all registered USDA ERS workbooks into canonical per-measure Parquet tables."""
+    written: dict[tuple[str, int], Path] = {}
     for (measure, year), fn in PROCESSING_FNS.items():
         logger.info(f"Cleaning {measure} data for {year}")
         cleaned_df = fn(raw_data_dir=raw_data_dir)
 
-        interim_output_path = Path(proc_data_dir) / measure / f"{year}.parquet"
-        write_parquet_atomic(cleaned_df, interim_output_path, single_row_group=True)
-        cleaned_frames.append(cleaned_df)
-
-    ers_df = combine_ers_datasets(cleaned_frames)
-    source_eavs_path = (
-        Path(timeseries_path)
-        if timeseries_path is not None
-        else CLEANED_DATA_DIR / "timeseries.parquet"
-    )
-    eavs_df = pd.read_parquet(source_eavs_path)
-    bridge_df = load_or_build_geo_bridge(
-        eavs_df,
-        ts_path=source_eavs_path,
-        geo_bridge_path=geo_bridge_path,
-    )
-
-    enriched_df = merge_ERS_to_EAVS(
-        ers_df,
-        eavs_df,
-        geo_bridge_df=bridge_df,
-        include_all_eavs_cols=include_all_eavs_cols,
-        mask_pre_2020=mask_pre_2020,
-    )
-
-    target_out = Path(out_path) if out_path is not None else DEFAULT_OUT_PATH
-    write_parquet_atomic(enriched_df, target_out, single_row_group=True)
-    logger.info(
-        f"Saved enriched EAVS parquet ({len(enriched_df):,} rows, "
-        f"{len(enriched_df.columns)} cols): {target_out}"
-    )
-    return enriched_df
+        output_path = Path(proc_data_dir) / measure / f"{year}.parquet"
+        written[(measure, year)] = write_parquet_atomic(
+            cleaned_df, output_path, single_row_group=True
+        )
+        logger.info(
+            f"Saved canonical USDA ERS {measure} {year} parquet "
+            f"({len(cleaned_df):,} rows, {len(cleaned_df.columns)} cols): {output_path}"
+        )
+    return written
 
 
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
-        description="Clean USDA ERS RUCC/UIC/ERSCT workbooks and join to EAVS timeseries."
-    )
-    parser.add_argument(
-        "--timeseries-path",
-        type=Path,
-        default=None,
-        help="Input EAVS timeseries Parquet path (defaults to data/cleaned/timeseries.parquet).",
-    )
-    parser.add_argument(
-        "--geo-bridge-path",
-        type=Path,
-        default=None,
-        help="Optional EAVS geo bridge Parquet path (loads sibling or auto-builds if omitted).",
-    )
-    parser.add_argument(
-        "--out-path",
-        type=Path,
-        default=DEFAULT_OUT_PATH,
-        help="Output enriched EAVS Parquet path (defaults to data/enriched/enr_eavs.parquet).",
+        description=(
+            "Clean USDA ERS RUCC (2023), UIC (2024), and ERSCT (2025) canonical county tables."
+        )
     )
     parser.add_argument(
         "--raw-dir",
@@ -601,27 +559,12 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--proc-dir",
         type=Path,
         default=PROC_DATA_DIR,
-        help="Output directory for per-measure processed USDA ERS Parquet files.",
-    )
-    parser.add_argument(
-        "--include-all-eavs-cols",
-        action="store_true",
-        help="Retain all input EAVS columns instead of emitting the slim join table.",
-    )
-    parser.add_argument(
-        "--no-mask-pre-2020",
-        action="store_true",
-        help="Project 2023-2025 ERS columns onto pre-2020 EAVS rows instead of masking to NA.",
+        help="Output directory for canonical per-measure processed USDA ERS Parquet files.",
     )
     args = parser.parse_args(argv)
     run_ers_clean(
         raw_data_dir=args.raw_dir,
         proc_data_dir=args.proc_dir,
-        timeseries_path=args.timeseries_path,
-        geo_bridge_path=args.geo_bridge_path,
-        out_path=args.out_path,
-        include_all_eavs_cols=args.include_all_eavs_cols,
-        mask_pre_2020=not args.no_mask_pre_2020,
     )
 
 

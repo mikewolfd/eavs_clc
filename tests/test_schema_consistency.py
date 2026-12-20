@@ -470,8 +470,8 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
         data_dir / "external" / "county_cvap_5yr.parquet",
         data_dir / "external" / "vra_sec203.parquet",
         data_dir / "external" / "openfema_disasters.parquet",
-        data_dir / "enriched" / "enr_eavs.parquet",
-        data_dir / "enriched" / "census_context" / "cvap_5yr_county_2024.parquet",
+        data_dir / "enriched" / "eavs_medsl_presidential.parquet",
+        data_dir / "enriched" / "verified_voting_dre_audit_2024_state.parquet",
     ]
     for p in (core_raw_ts, core_raw_cvap, core_raw_ps, literal_raw_file, *conn_files):
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -491,7 +491,7 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     assert "external/future_connector/future.parquet" in all_outputs
     assert "external/usda_ers/raw/RUCC/2023.xlsx" in all_inputs
     assert "raw/medsl/2024.tab" in all_inputs
-    assert "enriched/enr_eavs.parquet" in all_outputs
+    assert "enriched/eavs_medsl_presidential.parquet" in all_outputs
     assert "external/county_cvap_5yr.parquet" in all_outputs
 
     # Core-only collection uses fail-closed allowlist: excludes all connector and unknown files.

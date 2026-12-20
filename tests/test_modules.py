@@ -13,22 +13,13 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from eavs.channel_rates import MAIL_REASON_SPECS, REGISTRATION_CHANNEL_SPECS
 from eavs.fips import assign_eavs_row_id
+from eavs.io import extract_value
 import eavs.modules as modules_mod
 from eavs.modules import (
-    CONFRSN_SPECS,
     build_all_modules,
     build_jurisdiction_transparency_scorecard,
     build_state_transparency_scorecard,
-    compute_confirmation_notice_metrics,
-    compute_dropbox_metrics,
-    compute_equipment_and_pollworker_metrics,
-    compute_mail_curing_metrics,
-    compute_sdr_metrics,
-    compute_uocava_metrics,
-    detect_uocava_cross_item_anomalies,
-    detect_uocava_structural_quarantine,
 )
 from eavs.modules import main as modules_main
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
@@ -44,6 +35,33 @@ from eavs.provenance import (
 from eavs.sentinels import (
     CORE_RATE_COLUMNS,
     clean_sentinels_and_summarize,
+)
+import eavs.state_topic_metrics as topic_metrics_mod
+from eavs.state_topic_metrics import (
+    CONFIRMATION_NOTICE_REASON_COLUMNS,
+    CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS,
+    CONFRSN_SPECS,
+    DROPBOX_STATE_RATIO_COLUMNS,
+    EQUIPMENT_POLLWORKER_STATE_RATIO_COLUMNS,
+    MAIL_CURING_STATE_RATIO_COLUMNS,
+    SDR_STATE_RATIO_COLUMNS,
+    UOCAVA_STATE_RATIO_COLUMNS,
+    compute_all_state_topic_ratios,
+    compute_confirmation_notice_metrics,
+    compute_confirmation_notice_reason_shares,
+    compute_confirmation_notice_state_ratios,
+    compute_dropbox_metrics,
+    compute_dropbox_state_ratios,
+    compute_equipment_and_pollworker_metrics,
+    compute_equipment_pollworker_state_ratios,
+    compute_mail_curing_metrics,
+    compute_mail_curing_state_ratios,
+    compute_sdr_metrics,
+    compute_sdr_state_ratios,
+    compute_uocava_metrics,
+    compute_uocava_state_ratios,
+    detect_uocava_cross_item_anomalies,
+    detect_uocava_structural_quarantine,
 )
 
 
@@ -580,7 +598,7 @@ def test_dropbox_metrics_cycle_guard_and_density() -> None:
 def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -> None:
     """Every sentinel-queried column across analytics modules is captured losslessly by cleaning."""
     eavs_dir = Path(__file__).resolve().parents[1] / "eavs"
-    target_files = ("aggregate.py", "channel_rates.py", "export_tableau.py", "modules.py")
+    target_files = ("aggregate.py", "modules.py", "state_topic_metrics.py")
     queried_by_file: dict[str, set[str]] = {}
     unresolved: list[str] = []
 
@@ -652,27 +670,7 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
                                     resolved_var = True
                     elif isinstance(cur, ast.FunctionDef):
                         if (
-                            fname == "channel_rates.py"
-                            and cur.name == "build_channel_rates_table"
-                            and arg.id == "regrej_col"
-                        ):
-                            found.update(
-                                f"regrej_{stem}" for _, stem, _ in REGISTRATION_CHANNEL_SPECS
-                            )
-                            resolved_var = True
-                        elif (
-                            fname == "channel_rates.py"
-                            and cur.name == "build_mail_reasons_table"
-                            and arg.id in {"src", "c"}
-                        ):
-                            for _, src, *_ in MAIL_REASON_SPECS:
-                                if isinstance(src, str):
-                                    found.add(src)
-                                else:
-                                    found.update(src)
-                            resolved_var = True
-                        elif (
-                            fname == "modules.py"
+                            fname == "state_topic_metrics.py"
                             and cur.name == "_build_confirmation_notice_reasons"
                             and arg.id in {"src", "c"}
                         ):
@@ -703,14 +701,13 @@ def test_every_sentinel_queried_column_across_analytics_modules_is_in_ledger() -
     assert not unresolved, f"Unresolved sentinel_series_for_column call(s): {unresolved}"
     all_queried = set().union(*queried_by_file.values())
     assert {
-        "regrej_drives",
         "turnout_ed",
         "turnout_ev",
         "fpca_tot",
         "confrsn_undeliv",
         "confrsn_oth1",
-        "mail_rej_late",
-        "mail_rej_oth1",
+        "mail_ret",
+        "mail_rej_tot",
     }.issubset(all_queried)
 
     # Lossless single-pass matrix captures EVERY queried column plus unlisted columns.
@@ -2086,7 +2083,9 @@ def test_module_rate_integrity_fixes_mail_cure_sdr_inperson_recruit_and_null_jke
     assert int(u_state["uocava_cross_item_anomaly_jurisdictions"].iloc[0]) >= 1
 
 
-def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path: Path) -> None:
+def test_modules_cli_writes_3_surviving_parquets_and_complete_build_manifest(
+    tmp_path: Path,
+) -> None:
     data_dir = tmp_path / "data"
     raw_file = data_dir / "raw" / "timeseries" / "2.0" / "EAVS.xlsx"
     raw_file.parent.mkdir(parents=True, exist_ok=True)
@@ -2100,9 +2099,11 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"], "cvap_est": [8_000_000]}).to_parquet(
         ext_pq, index=False
     )
-    enr_pq = data_dir / "enriched" / "enr_eavs.parquet"
-    enr_pq.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"]}).to_parquet(enr_pq, index=False)
+    rucc_pq = data_dir / "external" / "usda_ers" / "processed" / "RUCC" / "2023.parquet"
+    rucc_pq.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"county_fips": ["13121"], "rural_urban_continuum_code_2023": [1]}).to_parquet(
+        rucc_pq, index=False
+    )
     sr_pq = data_dir / "processed" / "state_rates.parquet"
     sr_pq.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"Year": [2024], "State_Abbr": ["GA"]}).to_parquet(sr_pq, index=False)
@@ -2173,33 +2174,27 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     )
 
     expected_parquets = {
-        "uocava_state.parquet",
         "uocava_anomalies.parquet",
-        "mail_curing_state.parquet",
-        "dropbox_state.parquet",
-        "confirmation_notices_state.parquet",
-        "confirmation_notice_reasons_state.parquet",
-        "sdr_state.parquet",
-        "equipment_pollworkers_state.parquet",
         "transparency_scorecard_state.parquet",
         "transparency_scorecard_jurisdiction.parquet",
     }
     assert {p.name for p in out_dir.glob("*.parquet")} == expected_parquets
     for p in out_dir.glob("*.parquet"):
         assert pq.ParquetFile(p).metadata.num_row_groups <= 1
-    # eavs.modules owns module Parquets only (build_manifest.json is owned by eavs.provenance).
+    # eavs.modules owns ONLY the 3 surviving Parquets (build_manifest.json is owned by provenance).
     assert not (data_dir / "processed" / "build_manifest.json").exists()
 
-    # Policy Survey ERIC columns were auto-loaded and joined onto confirmation_notices_state!
-    notices = pd.read_parquet(out_dir / "confirmation_notices_state.parquet")
+    # In-memory state_topic_metrics computes confirmation notices + ERIC & 12 notice reasons.
+    ps_df = pd.read_parquet(ps_path)
+    notices, reasons = compute_confirmation_notice_metrics(
+        cleaned_ts, sentinels=ledger, policy_survey=ps_df, years=(2024,)
+    )
     assert bool(notices["eric_member_election_day"].iloc[0]) is True
     assert notices["eric_member_intercycle"].iloc[0] == "full_cycle_member"
     assert not [c for c in notices.columns if c.startswith("confrsn_")]
-
-    reasons = pd.read_parquet(out_dir / "confirmation_notice_reasons_state.parquet")
     assert len(reasons) == 12
 
-    # eavs.provenance catalogs ALL raw inputs and ALL cleaned/external/processed/enriched outputs
+    # eavs.provenance catalogs ALL raw inputs and ALL cleaned/external/processed outputs
     # without self-referencing build_manifest.json.
     manifest_out = data_dir / "processed" / "build_manifest.json"
     inps, outs = collect_manifest_files(data_dir, exclude_paths=(manifest_out,))
@@ -2212,7 +2207,7 @@ def test_modules_cli_writes_all_10_parquets_and_complete_build_manifest(tmp_path
     assert "cleaned/timeseries.parquet" in out_names
     assert "cleaned/policy_survey.parquet" in out_names
     assert "external/state_cvap_1yr.parquet" in out_names
-    assert "enriched/enr_eavs.parquet" in out_names
+    assert "external/usda_ers/processed/RUCC/2023.parquet" in out_names
     assert "processed/state_rates.parquet" in out_names
     for fname in expected_parquets:
         assert f"processed/modules/{fname}" in out_names
@@ -2627,7 +2622,7 @@ def test_r3_uocava_sentinel_fallback_and_ca2020_joint_count_rejection_partition(
     u_df, _ = compute_uocava_metrics(ts, years=(2020, 2024))
     u_sy = u_df.set_index(["State_Abbr", "Year"])
 
-    # Zero NaN sentinel cells anywhere in uocava_state.
+    # Zero NaN sentinel cells anywhere in UOCAVA state metrics.
     for col in u_df.columns:
         if col.endswith("_not_available_share") or col.endswith("_not_applicable_share"):
             assert u_df[col].notna().all(), f"Unexpected NaN in {col}"
@@ -2891,7 +2886,7 @@ def test_r3_equipment_inperson_sentinels_ut2022_dual_recruit_gate_and_nd_dre_epb
             assert pd.isna(nd20[f"{base}{suf}"])
         assert int(nd20[f"{base}_reporting_jurisdictions"]) == 0
 
-    # ND 2024 dropbox_state: dropboxes_per_100k_registered gets not_applicable_share == 1.0!
+    # ND 2024 dropbox metrics: dropboxes_per_100k_registered gets not_applicable_share == 1.0!
     db = compute_dropbox_metrics(ts, years=(2024,)).set_index(["State_Abbr", "Year"])
     assert pd.isna(db.loc[("ND", 2024), "dropboxes_per_100k_registered"])
     assert db.loc[("ND", 2024), "dropboxes_per_100k_registered_not_applicable_share"] == (
@@ -2963,8 +2958,9 @@ def test_r4_active_sibling_partitions_inperson_weight_fpca_denom_and_standalone_
 ) -> None:
     """R4-1/R4-2/R4-3/R4-4: active-sibling partitions, -99 propagation, weights, fpca_tot, ERIC."""
     # DRY cleanup checks (R4-3 Finding 5).
+    assert not hasattr(topic_metrics_mod, "_pair_sum_exceeds_one")
+    assert "zd0" not in topic_metrics_mod._RateSpec.__dataclass_fields__
     assert not hasattr(modules_mod, "_pair_sum_exceeds_one")
-    assert "zd0" not in modules_mod._RateSpec.__dataclass_fields__
 
     # 1. SDR: NH/CT Election-Day-only (-88 noed) & NE/NC early-voting-only (-88 ed) publish cleanly,
     # while WY 2020 dual-publishable intersects cleanly AND propagates sibling -99 sentinel!
@@ -3084,7 +3080,9 @@ def test_r4_active_sibling_partitions_inperson_weight_fpca_denom_and_standalone_
     ):
         assert by_st.loc["OH", f"{col}_not_available_share"] == pytest.approx(0.10)
 
-    # Standalone build_all_modules without policy_survey.parquet still emits all 7 ERIC columns.
+    # Standalone compute_confirmation_notice_metrics without policy_survey still emits all 7 ERIC
+    # columns, while build_all_modules writes only the 3 surviving module Parquets.
+    assert set(ERIC_DERIVED_COLUMNS).issubset(set(notices.columns))
     standalone_ts = tmp_path / "timeseries.parquet"
     cn_ts.assign(
         FIPSCode=["2403100000", "3904900000", "3903500000"],
@@ -3093,12 +3091,11 @@ def test_r4_active_sibling_partitions_inperson_weight_fpca_denom_and_standalone_
     mod_out = build_all_modules(
         timeseries_path=standalone_ts, out_dir=tmp_path / "mods", years=(2024,)
     )
-    standalone_notices = pd.read_parquet(mod_out["confirmation_notices_state"])
-    assert set(ERIC_DERIVED_COLUMNS).issubset(set(standalone_notices.columns))
-    assert (
-        bool(standalone_notices.set_index("State_Abbr").loc["MD", "eric_member_election_day"])
-        is True
-    )
+    assert set(mod_out.keys()) == {
+        "uocava_anomalies",
+        "transparency_scorecard_state",
+        "transparency_scorecard_jurisdiction",
+    }
 
     # 3. UOCAVA: single-sibling ID 2022 publishes count_rate; partial fpca_tot=-99 reports -99!
     u_ts = pd.DataFrame(
@@ -3399,12 +3396,12 @@ def test_r5_uocava_me_fpca_sentinels_rej_subitem_joint_mask_cycle_and_confrsn_qa
     # 3. _mask_cycle masks null-year rows even when ONLY exclude_years is provided.
     vals = pd.Series([1.0, 2.0, 3.0], dtype="float64")
     yrs = pd.Series([2018, 2020, pd.NA], dtype=pd.ArrowDtype(pa.int64()))
-    masked = modules_mod._mask_cycle(vals, yrs, exclude_years=(2018,))
+    masked = topic_metrics_mod._mask_cycle(vals, yrs, exclude_years=(2018,))
     assert pd.isna(masked.iloc[0])
     assert masked.iloc[1] == pytest.approx(2.0)
     assert pd.isna(masked.iloc[2])
 
-    # 4. confirmation_notice_reasons_state emits sentinels + confrsn_sum_gt_one_flag.
+    # 4. Confirmation-notice reason breakdown emits sentinels + confrsn_sum_gt_one_flag.
     cn_ts = pd.DataFrame(
         [
             {
@@ -3452,7 +3449,7 @@ def test_r5_uocava_me_fpca_sentinels_rej_subitem_joint_mask_cycle_and_confrsn_qa
 
 def test_r6_confrsn_cleaned_ledger_and_centralized_vzd_exclusion_across_modules() -> None:
     """R6 Root Causes 1 & 2: cleaned confrsn_* + wide ledger, and -88/-99 VZD exclusion."""
-    # 1. Cleaned timeseries + wide sentinel matrix for confirmation_notice_reasons_state:
+    # 1. Cleaned timeseries + wide sentinel matrix for confirmation-notice reason breakdowns:
     #    - AL 2024: confnotc_tot > 0, confrsn_undeliv=-99 -> not_available_share==1.0
     #    - NH 2024: confnotc_tot == 0, confrsn_moved=-88, confrsn_oth1..3=(-88,-77,-77) ->
     #      NOT verified zero, voter_base_coverage_share==0.0, not_applicable_share==1.0
@@ -4064,3 +4061,221 @@ def test_r8_mail_curing_active_sibling_strict_binomial_parity_and_ghost_suppress
     assert pd.isna(res_g["mail_cure_success_rate"])
     assert res_g["mail_cure_rejection_rate"] == pytest.approx(20.0 / 100.0)
     assert int(res_g["mail_cure_rejection_rate_reporting_jurisdictions"]) == 3
+
+
+def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
+    """Verify all 6 (Year, State_Abbr)-indexed state-cycle ratio functions for mart_1..mart_5."""
+    # 1. eavs.io.extract_value handles single column and multi-slot tuples with min_count=1.
+    df_ev = pd.DataFrame({"a": [10.0, -99.0, np.nan], "b": [5.0, np.nan, np.nan]})
+    s_single = extract_value(df_ev, "a")
+    assert s_single.iloc[0] == pytest.approx(10.0)
+    assert pd.isna(s_single.iloc[1]) and pd.isna(s_single.iloc[2])
+    s_multi = extract_value(df_ev, ("a", "b"))
+    assert s_multi.iloc[0] == pytest.approx(15.0)
+    assert pd.isna(s_multi.iloc[1]) and pd.isna(s_multi.iloc[2])
+
+    # 2. Multi-year synthetic timeseries (2020/2022/2024) exercising all 6 topics.
+    raw = pd.DataFrame(
+        [
+            {
+                **_uocava_row("GEORGIA", "GA", 2020, "FULTON", "1312100000"),
+                "regist_tot": 90_000.0,
+                "regist_actv": 82_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 30_000.0,
+                "mail_ret": 10_000.0,
+                "mail_cure_tot": -66.0,
+                "mail_cure_count": -66.0,
+                "mail_cure_rej": -66.0,
+                "dropbox_tot": -66.0,
+                "mail_ret_dropbox_tot": -66.0,
+                "confnotc_tot": 1_200.0,
+                "confnotc_unret": 600.0,
+                "confnotc_udeliv": 120.0,
+                "confnotc_nochange": 240.0,
+                "confnotc_update": -66.0,
+                "sdr_tot": -88.0,
+                "sdr_ed": -77.0,
+                "sdr_noed": -77.0,
+                "pworker_tot": 450.0,
+                "pworker_new": -66.0,
+                "pworker_recruit": "Somewhat difficult",
+                "drenovvpat_use": 0.0,
+                "epb_use": -66.0,
+            },
+            {
+                **_uocava_row("GEORGIA", "GA", 2022, "FULTON", "1312100000"),
+                "regist_tot": 100_000.0,
+                "regist_actv": 90_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 30_000.0,
+                "mail_ret": 10_000.0,
+                "mail_cure_tot": -66.0,
+                "mail_cure_count": 200.0,
+                "mail_cure_rej": -66.0,
+                "dropbox_tot": 10.0,
+                "mail_ret_dropbox_tot": 2_500.0,
+                "confnotc_tot": 2_000.0,
+                "confnotc_unret": 1_000.0,
+                "confnotc_udeliv": 200.0,
+                "confnotc_nochange": 300.0,
+                "confnotc_update": -66.0,
+                "sdr_tot": -88.0,
+                "sdr_ed": -77.0,
+                "sdr_noed": -77.0,
+                "pworker_tot": 500.0,
+                "pworker_new": 100.0,
+                "pworker_recruit": "Very difficult",
+                "drenovvpat_use": 0.0,
+                "epb_use": -66.0,
+            },
+            {
+                **_uocava_row("GEORGIA", "GA", 2024, "FULTON", "1312100000"),
+                "regist_tot": 100_000.0,
+                "regist_actv": 92_000.0,
+                "turnout_tot": 70_000.0,
+                "turnout_ed": 25_000.0,
+                "turnout_ev": 35_000.0,
+                "mail_ret": 10_000.0,
+                "mail_cure_tot": 400.0,
+                "mail_cure_count": 300.0,
+                "mail_cure_rej": 100.0,
+                "dropbox_tot": 20.0,
+                "mail_ret_dropbox_tot": 3_000.0,
+                "confnotc_tot": 2_000.0,
+                "confnotc_unret": 1_000.0,
+                "confnotc_udeliv": 200.0,
+                "confnotc_nochange": 300.0,
+                "confnotc_update": 100.0,
+                "confrsn_moved": 1_200.0,
+                "sdr_tot": 7_000.0,
+                "sdr_ed": 4_200.0,
+                "sdr_noed": 2_800.0,
+                "pworker_tot": 600.0,
+                "pworker_new": 150.0,
+                "pworker_recruit": "Somewhat difficult",
+                "drenovvpat_use": 0.0,
+                "epb_use": 1.0,
+            },
+        ]
+    )
+    raw["eavs_row_id"] = assign_eavs_row_id(raw)
+    cleaned, _, _, sent = clean_sentinels_and_summarize(raw)
+
+    db = compute_dropbox_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
+    mc = compute_mail_curing_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
+    sdr = compute_sdr_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    cn = compute_confirmation_notice_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    cnr = compute_confirmation_notice_reason_shares(
+        cleaned, sentinels=sent, years=(2020, 2022, 2024)
+    )
+    uoc = compute_uocava_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    eq = compute_equipment_pollworker_state_ratios(
+        cleaned, sentinels=sent, years=(2020, 2022, 2024)
+    )
+
+    expected_specs = (
+        (db, DROPBOX_STATE_RATIO_COLUMNS, {(2022, "GA"), (2024, "GA")}),
+        (mc, MAIL_CURING_STATE_RATIO_COLUMNS, {(2022, "GA"), (2024, "GA")}),
+        (sdr, SDR_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (cn, CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (uoc, UOCAVA_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (
+            eq,
+            EQUIPMENT_POLLWORKER_STATE_RATIO_COLUMNS,
+            {(2020, "GA"), (2022, "GA"), (2024, "GA")},
+        ),
+    )
+    for frame, cols, expected_keys in expected_specs:
+        assert frame.index.names == ["Year", "State_Abbr"]
+        assert frame.index.is_unique
+        assert tuple(frame.columns) == cols
+        assert set(frame.index.tolist()) == expected_keys
+
+    # Exact ratio spot-checks matching underlying domain formulas.
+    assert db.loc[(2024, "GA"), "dropbox_mail_return_share"] == pytest.approx(0.30)
+    assert db.loc[(2024, "GA"), "dropboxes_per_100k_registered"] == pytest.approx(20.0)
+    assert mc.loc[(2024, "GA"), "mail_cure_success_rate"] == pytest.approx(0.75)
+    assert mc.loc[(2024, "GA"), "mail_cure_rejection_rate"] == pytest.approx(0.25)
+    assert mc.loc[(2022, "GA"), "cured_share_of_returned_mail"] == pytest.approx(0.02)
+    assert pd.isna(mc.loc[(2022, "GA"), "mail_cure_success_rate"])
+    assert pd.isna(sdr.loc[(2022, "GA"), "sdr_share_of_turnout"])
+    assert sdr.loc[(2022, "GA"), "sdr_not_applicable_share"] == pytest.approx(1.0)
+    assert sdr.loc[(2024, "GA"), "sdr_share_of_turnout"] == pytest.approx(0.10)
+    assert sdr.loc[(2024, "GA"), "sdr_election_day_share"] == pytest.approx(0.60)
+    assert sdr.loc[(2024, "GA"), "sdr_non_election_day_share"] == pytest.approx(0.40)
+    assert cn.loc[(2024, "GA"), "confnotc_rate_of_registered"] == pytest.approx(0.02)
+    assert cn.loc[(2024, "GA"), "confnotc_update_share"] == pytest.approx(0.05)
+    assert pd.isna(cn.loc[(2022, "GA"), "confnotc_update_share"])
+    assert cn.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    assert cnr.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    assert cnr.index.names == ["Year", "State_Abbr", "reason_key"]
+    assert cnr.index.is_unique
+    assert tuple(cnr.columns) == CONFIRMATION_NOTICE_REASON_COLUMNS
+    assert cnr.loc[(2024, "GA", "confrsn_moved"), "share_of_notices"] == pytest.approx(0.60)
+    assert uoc.loc[(2024, "GA"), "uocava_return_rate"] == pytest.approx(0.80)
+    assert uoc.loc[(2024, "GA"), "uocava_count_rate"] == pytest.approx(75.0 / 80.0)
+    assert eq.loc[(2024, "GA"), "in_person_voters_per_pollworker"] == pytest.approx(100.0)
+    assert eq.loc[(2024, "GA"), "new_pollworker_share"] == pytest.approx(0.25)
+    assert eq.loc[(2024, "GA"), "pworker_recruit_difficult_voter_share"] == pytest.approx(1.0)
+    assert eq.loc[(2024, "GA"), "epb_voter_share"] == pytest.approx(1.0)
+    assert pd.isna(eq.loc[(2022, "GA"), "epb_voter_share"])
+
+    # Duplicate (Year, State_Abbr, reason_key) guard when conflicting State_Full labels exist.
+    dup_ts = pd.concat(
+        [
+            cleaned[cleaned["Year"] == 2024],
+            cleaned[cleaned["Year"] == 2024].assign(State_Full="GEORGIA_DUP"),
+        ],
+        ignore_index=True,
+    )
+    with pytest.raises(ValueError, match="duplicate.*reason_key"):
+        compute_confirmation_notice_reason_shares(dup_ts, years=(2024,))
+
+    # One-call convenience aggregator + years=None excludes pre-2022 from dropbox/mail_curing.
+    bundle = compute_all_state_topic_ratios(cleaned, sentinels=sent, years=None)
+    assert set(bundle.keys()) == {
+        "dropbox",
+        "mail_curing",
+        "sdr",
+        "confirmation_notices",
+        "uocava",
+        "equipment_pollworkers",
+    }
+    assert set(bundle["dropbox"].index.tolist()) == {(2022, "GA"), (2024, "GA")}
+    assert set(bundle["mail_curing"].index.tolist()) == {(2022, "GA"), (2024, "GA")}
+    pd.testing.assert_frame_equal(bundle["dropbox"], db)
+    pd.testing.assert_frame_equal(bundle["mail_curing"], mc)
+    pd.testing.assert_frame_equal(bundle["sdr"], sdr)
+    pd.testing.assert_frame_equal(bundle["confirmation_notices"], cn)
+    pd.testing.assert_frame_equal(bundle["uocava"], uoc)
+    pd.testing.assert_frame_equal(bundle["equipment_pollworkers"], eq)
+
+    # Pre-2022-only subset emits properly typed empty frames for dropbox/mail_curing.
+    bundle_2020 = compute_all_state_topic_ratios(cleaned, sentinels=sent, years=(2020,))
+    assert bundle_2020["dropbox"].empty
+    assert tuple(bundle_2020["dropbox"].columns) == DROPBOX_STATE_RATIO_COLUMNS
+    assert bundle_2020["mail_curing"].empty
+    assert tuple(bundle_2020["mail_curing"].columns) == MAIL_CURING_STATE_RATIO_COLUMNS
+    assert set(bundle_2020["sdr"].index.tolist()) == {(2020, "GA")}
+
+    empty_ts = cleaned.iloc[0:0].copy()
+    empty_bundle = compute_all_state_topic_ratios(empty_ts, years=(2024,))
+    for key, cols in (
+        ("dropbox", DROPBOX_STATE_RATIO_COLUMNS),
+        ("mail_curing", MAIL_CURING_STATE_RATIO_COLUMNS),
+        ("sdr", SDR_STATE_RATIO_COLUMNS),
+        ("confirmation_notices", CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS),
+        ("uocava", UOCAVA_STATE_RATIO_COLUMNS),
+        ("equipment_pollworkers", EQUIPMENT_POLLWORKER_STATE_RATIO_COLUMNS),
+    ):
+        assert empty_bundle[key].empty
+        assert empty_bundle[key].index.names == ["Year", "State_Abbr"]
+        assert tuple(empty_bundle[key].columns) == cols
+    empty_cnr = compute_confirmation_notice_reason_shares(empty_ts, years=(2024,))
+    assert empty_cnr.empty
+    assert empty_cnr.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    assert empty_cnr.index.names == ["Year", "State_Abbr", "reason_key"]
+    assert tuple(empty_cnr.columns) == CONFIRMATION_NOTICE_REASON_COLUMNS

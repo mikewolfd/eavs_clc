@@ -1691,7 +1691,8 @@ def test_census_context_submodules_zero_runtime_warnings_and_cli_orchestration(
         )
         assert res.returncode == 0, f"{mod} --help emitted warning/error: {res.stderr}"
 
-    # End-to-end mocked CLI run of `python -m census_context` writing all external + enriched files.
+    # End-to-end mocked CLI run of `python -m census_context` writing ONLY the 3 canonical external
+    # Parquets (retiring legacy pre-joined enriched/census_context/* views).
     dat_bytes = _make_acs5_b29001_dat()
     sec_bytes = _make_sec203_zip_bytes()
     mock_manifest = {
@@ -1765,41 +1766,18 @@ def test_census_context_submodules_zero_runtime_warnings_and_cli_orchestration(
     monkeypatch.setattr("census_context.config.build_http_client", fake_build_http_client)
     monkeypatch.setattr("census_context.openfema.build_http_client", fake_build_http_client)
 
-    ts_df = pd.DataFrame(
-        {
-            "Year": [2024, 2024],
-            "State_Abbr": ["CT", "IL"],
-            "FIPSCode": ["0900108070", "1703100000"],
-            "Jurisdiction_Name": ["BRIDGEPORT TOWN", "COOK COUNTY"],
-            "regist_tot": [80_000, 1_500_000],
-            "regist_actv": [70_000, 1_200_000],
-            "turnout_tot": [45_000, 1_100_000],
-        }
-    )
-    ts_path = tmp_path / "timeseries.parquet"
-    ts_df.to_parquet(ts_path, index=False)
-    bridge_path = tmp_path / "eavs_geo_bridge.parquet"
-    build_geo_bridge(ts_df, out_path=bridge_path)
-
     raw_dir = tmp_path / "raw"
     ext_dir = tmp_path / "external"
-    out_dir = tmp_path / "enriched" / "census_context"
     census_context_main(
         [
             "--year",
             "2024",
             "--days-before",
             "95",
-            "--timeseries-parquet",
-            str(ts_path),
-            "--geo-bridge-parquet",
-            str(bridge_path),
             "--raw-dir",
             str(raw_dir),
             "--external-dir",
             str(ext_dir),
-            "--out-dir",
-            str(out_dir),
             "--manifest",
             str(manifest_path),
         ]
@@ -1809,16 +1787,15 @@ def test_census_context_submodules_zero_runtime_warnings_and_cli_orchestration(
     assert (ext_dir / "vra_sec203.parquet").exists()
     assert (ext_dir / "openfema_disasters.parquet").exists()
     assert (raw_dir / "openfema" / "openfema_2024_d95.json").exists()
-    cvap_out = pd.read_parquet(out_dir / "cvap_5yr_county_2024.parquet")
-    sec_out = pd.read_parquet(out_dir / "sec203_eavs_2024.parquet")
-    fema_out = pd.read_parquet(out_dir / "openfema_pre_election_2024.parquet")
-    assert len(cvap_out) == 2
-    assert len(sec_out) == 2 and bool(sec_out["sec203_covered"].all())
-    assert len(fema_out) == 2
-    assert not bool(fema_out["has_statewide_declaration"].any())
-    assert bool(
-        fema_out.set_index("Jurisdiction_Name").loc["BRIDGEPORT TOWN", "has_pre_election_dr"]
-    )
+    assert not (tmp_path / "enriched").exists()
+
+    cvap_ext = pd.read_parquet(ext_dir / "county_cvap_5yr.parquet")
+    sec_ext = pd.read_parquet(ext_dir / "vra_sec203.parquet")
+    fema_ext = pd.read_parquet(ext_dir / "openfema_disasters.parquet")
+    assert len(cvap_ext) > 0
+    assert len(sec_ext) > 0
+    assert len(fema_ext) == 2
+    assert set(fema_ext["fema_declaration_string"].tolist()) == {"DR-4820-CT", "DR-4847-MT"}
 
 
 def test_config_reexports_removed_ensure_cached_raw_and_default_window_consistency(
@@ -1842,7 +1819,7 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
     cc_root = (tmp_path / "cc_root").resolve()
     assert cc_paths.raw_dir == cc_root / "raw" / "census_context"
     assert cc_paths.external_dir == cc_root / "external"
-    assert cc_paths.out_dir == cc_root / "enriched" / "census_context"
+    assert not hasattr(cc_paths, "out_dir")
     assert cc_paths.county_cvap_parquet == cc_root / "external" / "county_cvap_5yr.parquet"
     assert cc_paths.sec203_parquet == cc_root / "external" / "vra_sec203.parquet"
     assert cc_paths.openfema_parquet == cc_root / "external" / "openfema_disasters.parquet"
@@ -1917,11 +1894,11 @@ def test_config_reexports_removed_ensure_cached_raw_and_default_window_consisten
     }
 
 
-def test_cli_skip_downloads_and_custom_timeseries_no_global_bridge_leak(
+def test_cli_skip_downloads_offline_fail_closed_and_canonical_outputs(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """R2-4 BLOCKER #1 & R2-3 Finding 5: --skip-downloads fail-closed + full-ts bridge isolation."""
+    """R2-4 BLOCKER #1: --skip-downloads fails closed offline and writes canonical Parquets only."""
     dat_bytes = _make_acs5_b29001_dat()
     sec_bytes = _make_sec203_zip_bytes()
     mock_manifest = {
@@ -1947,52 +1924,8 @@ def test_cli_skip_downloads_and_custom_timeseries_no_global_bridge_leak(
     manifest_path = tmp_path / "manifest.json"
     manifest_path.write_text(json.dumps(mock_manifest), encoding="utf-8")
 
-    # Multi-year custom timeseries (2022 + 2024) with >15% regist_tot jump in 2024 (no sibling
-    # bridge). Auto-build must use FULL ts_df (not single-year slice) and ignore global bridge!
-    ts_df = pd.DataFrame(
-        {
-            "Year": [2022, 2024, 2022, 2024],
-            "State_Abbr": ["CT", "CT", "IL", "IL"],
-            "FIPSCode": ["0900108070", "0900108070", "1703100000", "1703100000"],
-            "Jurisdiction_Name": [
-                "BRIDGEPORT TOWN",
-                "BRIDGEPORT TOWN",
-                "COOK COUNTY",
-                "COOK COUNTY",
-            ],
-            "regist_tot": [50_000, 80_000, 1_500_000, 1_550_000],  # CT +60% jump, IL +3.3%
-            "regist_actv": [45_000, 70_000, 1_200_000, 1_240_000],
-            "turnout_tot": [30_000, 45_000, 1_050_000, 1_100_000],
-        }
-    )
-    custom_ts_dir = tmp_path / "custom_ts"
-    custom_ts_dir.mkdir()
-    ts_path = custom_ts_dir / "timeseries.parquet"
-    ts_df.to_parquet(ts_path, index=False)
-
-    # Plant a poisoned global GEO_BRIDGE_PATH elsewhere; custom --timeseries-parquet must NEVER
-    # read it (only sibling bridge next to ts_path or explicit --geo-bridge-parquet).
-    poison_bridge = tmp_path / "global_cleaned" / "eavs_geo_bridge.parquet"
-    poison_bridge.parent.mkdir(parents=True)
-    pd.DataFrame(
-        {
-            "eavs_row_id": ["POISON"],
-            "canonical_geo_id": ["99999"],
-            "Year": [2024],
-            "State_Abbr": ["ZZ"],
-            "FIPSCode": ["9999900000"],
-            "Jurisdiction_Name": ["POISON COUNTY"],
-            "county_fips_2020": ["99999"],
-            "county_fips_2022": ["99999"],
-            "geo_resolution": ["county"],
-            "regist_tot_jump_flag": [False],
-        }
-    ).to_parquet(poison_bridge, index=False)
-    monkeypatch.setattr("eavs.geo_bridge.GEO_BRIDGE_PATH", poison_bridge)
-
     raw_dir = tmp_path / "raw"
     ext_dir = tmp_path / "external"
-    out_dir = tmp_path / "enriched" / "census_context"
 
     # 1. Conflicting --skip-downloads + --refresh-openfema fails closed immediately.
     with pytest.raises(ValueError, match="Conflicting flags"):
@@ -2000,14 +1933,10 @@ def test_cli_skip_downloads_and_custom_timeseries_no_global_bridge_leak(
             [
                 "--skip-downloads",
                 "--refresh-openfema",
-                "--timeseries-parquet",
-                str(ts_path),
                 "--raw-dir",
                 str(raw_dir),
                 "--external-dir",
                 str(ext_dir),
-                "--out-dir",
-                str(out_dir),
                 "--manifest",
                 str(manifest_path),
             ]
@@ -2018,14 +1947,10 @@ def test_cli_skip_downloads_and_custom_timeseries_no_global_bridge_leak(
         census_context_main(
             [
                 "--skip-downloads",
-                "--timeseries-parquet",
-                str(ts_path),
                 "--raw-dir",
                 str(raw_dir),
                 "--external-dir",
                 str(ext_dir),
-                "--out-dir",
-                str(out_dir),
                 "--manifest",
                 str(manifest_path),
             ]
@@ -2096,28 +2021,23 @@ def test_cli_skip_downloads_and_custom_timeseries_no_global_bridge_leak(
     census_context_main(
         [
             "--skip-downloads",
-            "--timeseries-parquet",
-            str(ts_path),
             "--raw-dir",
             str(raw_dir),
             "--external-dir",
             str(ext_dir),
-            "--out-dir",
-            str(out_dir),
             "--manifest",
             str(manifest_path),
         ]
     )
     assert http_attempts == 0
+    assert (ext_dir / "county_cvap_5yr.parquet").is_file()
+    assert (ext_dir / "vra_sec203.parquet").is_file()
+    assert (ext_dir / "openfema_disasters.parquet").is_file()
+    assert not (tmp_path / "enriched").exists()
 
-    fema_out = pd.read_parquet(out_dir / "openfema_pre_election_2024.parquet").set_index(
-        "Jurisdiction_Name"
-    )
-    # Poison global bridge was NOT leaked, and full-timeseries bridge preserved 2022->2024 jump!
-    assert set(fema_out.index) == {"BRIDGEPORT TOWN", "COOK COUNTY"}
-    assert bool(fema_out.loc["BRIDGEPORT TOWN", "regist_tot_jump_flag"])
-    assert not bool(fema_out.loc["COOK COUNTY", "regist_tot_jump_flag"])
-    assert bool(fema_out.loc["BRIDGEPORT TOWN", "has_pre_election_dr"])
+    fema_df = pd.read_parquet(ext_dir / "openfema_disasters.parquet")
+    assert fema_df["fema_declaration_string"].tolist() == ["DR-4820-CT"]
+    assert fema_df["county_fips_2020"].tolist() == ["09001"]
 
 
 def test_parsers_and_validation_guards_fail_closed(tmp_path: Path) -> None:
@@ -2458,65 +2378,27 @@ def test_county_cvap_excludes_all_88_consolidated_townships_and_scopes_fips_erra
 
     outputs = run_census_context_pipeline(
         year=2024,
-        timeseries_parquet=ts_path,
         raw_dir=raw_dir,
         external_dir=tmp_path / "external",
-        out_dir=tmp_path / "enriched",
         manifest_path=manifest_path,
         skip_downloads=True,
     )
-    pipe_cvap = pd.read_parquet(outputs["cvap_5yr_county"]).set_index("county_fips_2022")
+    assert set(outputs.keys()) == {
+        "county_cvap_external",
+        "sec203_external",
+        "openfema_external",
+        "openfema_raw",
+    }
+    ext_cvap = pd.read_parquet(outputs["county_cvap_external"])
+    pipe_cvap = join_county_cvap_to_eavs(
+        ext_cvap,
+        ts_me,
+        year=2024,
+        sentinels_df=sentinels_df[sentinels_df["FIPSCode"].str.startswith("23003")],
+    ).set_index("county_fips_2022")
     assert not bool(pipe_cvap.loc["23003", "is_partial_county_reporting"])
     assert pd.isna(pipe_cvap.loc["23003", "county_rate_suppressed_reason"])
     assert float(pipe_cvap.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
-
-    # 5. Pipeline --sentinels-path fails closed when missing and loads an explicit non-sibling file.
-    with pytest.raises(FileNotFoundError, match="Sentinel ledger"):
-        run_census_context_pipeline(
-            year=2024,
-            timeseries_parquet=ts_path,
-            sentinels_path=tmp_path / "missing_sentinels.parquet",
-            raw_dir=raw_dir,
-            external_dir=tmp_path / "external_missing_sent",
-            out_dir=tmp_path / "enriched_missing_sent",
-            manifest_path=manifest_path,
-            skip_downloads=True,
-        )
-
-    alt_ts_dir = tmp_path / "cleaned_no_sibling"
-    alt_ts_dir.mkdir()
-    alt_ts_path = alt_ts_dir / "timeseries.parquet"
-    ts_me.to_parquet(alt_ts_path, index=False)
-    explicit_sent_path = tmp_path / "external_sentinels_ledger.parquet"
-    sentinels_df[sentinels_df["FIPSCode"].str.startswith("23003")].to_parquet(
-        explicit_sent_path, index=False
-    )
-    explicit_out_dir = tmp_path / "enriched_explicit_sent"
-    census_context_main(
-        [
-            "--year",
-            "2024",
-            "--timeseries-parquet",
-            str(alt_ts_path),
-            "--sentinels-path",
-            str(explicit_sent_path),
-            "--raw-dir",
-            str(raw_dir),
-            "--external-dir",
-            str(tmp_path / "external_explicit_sent"),
-            "--out-dir",
-            str(explicit_out_dir),
-            "--manifest",
-            str(manifest_path),
-            "--skip-downloads",
-        ]
-    )
-    explicit_cvap = pd.read_parquet(explicit_out_dir / "cvap_5yr_county_2024.parquet").set_index(
-        "county_fips_2022"
-    )
-    assert not bool(explicit_cvap.loc["23003", "is_partial_county_reporting"])
-    assert pd.isna(explicit_cvap.loc["23003", "county_rate_suppressed_reason"])
-    assert float(explicit_cvap.loc["23003", "county_turnout_rate_cvap"]) == pytest.approx(0.69)
 
 
 def test_county_cvap_tightened_88_guard_rejects_regist_actv_only_and_partial_sentinels() -> None:

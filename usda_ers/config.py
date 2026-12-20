@@ -6,13 +6,11 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from eavs.config import (
-    CLEANED_DATA_DIR,
-    ENRICHED_DATA_DIR,
-    EXTERNAL_DATA_DIR,
-    DataLayout,
+    DATA_DIR as _DATA_DIR,
 )
 from eavs.config import (
-    DATA_DIR as _DATA_DIR,
+    EXTERNAL_DATA_DIR,
+    DataLayout,
 )
 
 
@@ -23,7 +21,6 @@ class UsdaErsPaths:
     ers_dir: Path
     raw_dir: Path
     proc_dir: Path
-    enriched_parquet: Path
 
 
 def paths_for(data_dir: Path) -> UsdaErsPaths:
@@ -34,7 +31,6 @@ def paths_for(data_dir: Path) -> UsdaErsPaths:
         ers_dir=ers_dir,
         raw_dir=ers_dir / "raw",
         proc_dir=ers_dir / "processed",
-        enriched_parquet=layout.enriched_dir / "enr_eavs.parquet",
     )
 
 
@@ -44,8 +40,6 @@ RAW_DATA_DIR: Path = _DEFAULT_PATHS.raw_dir
 PROC_DATA_DIR: Path = _DEFAULT_PATHS.proc_dir
 
 __all__ = [
-    "CLEANED_DATA_DIR",
-    "ENRICHED_DATA_DIR",
     "EXTERNAL_DATA_DIR",
     "USDA_ERS_DIR",
     "RAW_DATA_DIR",

@@ -232,6 +232,9 @@ def test_odcs_dataset_specs_and_arrow_parity() -> None:
         "precinct_canonical_crosswalk",
         "precinct_block_weights_2020",
         "precinct_monotone_ei_diagnostics",
+        "precinct_crosswalk_2024",
+        "precinct_block_weights_2024",
+        "precinct_crosswalk_2024_qa",
     }
 
     contracts = build_spine_odcs_contracts()
@@ -247,10 +250,18 @@ def test_odcs_dataset_specs_and_arrow_parity() -> None:
         assert contract["apiVersion"] == ODCS_API_VERSION
         serialized = json.dumps(contract)
         assert DDK_ARROW_EXACT_PROFILE in serialized
-        assert "urn:ddk:geography:concept:county-fips-2022" in serialized
-        if key in {"precinct_canonical_crosswalk", "precinct_block_weights_2020"}:
+        if key != "precinct_crosswalk_2024_qa":
+            assert "urn:ddk:geography:concept:county-fips-2022" in serialized
+            assert "urn:ddk:eavs:concept:race-taxonomy-vintage" in serialized
+        else:
+            assert "urn:ddk:geography:concept:state-fips" in serialized
+        if key in {
+            "precinct_canonical_crosswalk",
+            "precinct_block_weights_2020",
+            "precinct_crosswalk_2024",
+            "precinct_block_weights_2024",
+        }:
             assert "urn:ddk:eavs:concept:precinct-id-canonical" in serialized
-        assert "urn:ddk:eavs:concept:race-taxonomy-vintage" in serialized
         assert "\u2014" not in serialized
         assert "\u2013" not in serialized
         assert Path.home().as_posix() not in serialized

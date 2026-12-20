@@ -51,11 +51,22 @@ from companions.crosswalks.precinct_block_spine import (
     CT_PLANNING_REGION_FIPS,
     DAS_SMALL_AREA_VAP_THRESHOLD,
     PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+    PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+    PRECINCT_CROSSWALK_2024_QA_SCHEMA,
+    PRECINCT_CROSSWALK_2024_SCHEMA,
+    PRECINCT_CROSSWALK_SERIES_ID,
+    PRECINCT_CROSSWALK_SERIES_MEMBERS,
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     VALID_RACE_TAXONOMY_VINTAGES,
     load_precinct_block_weights_2020,
+    load_precinct_block_weights_2024,
+    load_precinct_crosswalk_2024,
+    load_precinct_crosswalk_2024_qa,
     odcs_path_for,
     write_precinct_block_weights_2020,
+    write_precinct_block_weights_2024,
+    write_precinct_crosswalk_2024,
+    write_precinct_crosswalk_2024_qa,
 )
 from companions.crosswalks.precinct_block_spine import (
     DATASET_SPECS as SPINE_DATASET_SPECS,
@@ -151,6 +162,7 @@ W7B_2024_EXPANSION_STATES: tuple[str, ...] = (
 
 W7B_2026_RDH_STATES: tuple[str, ...] = ("FL", "MD", "VT", "SC", "MS", "NE")
 W7B_2026_MEDSL_STATES: tuple[str, ...] = ("ID", "OK", "SC", "VT")
+PRECINCT_2026_SERIES_VINTAGE: str = "2026"
 
 PRECINCT_2024_EXPANSION_SCHEMA: pa.Schema = pa.schema(
     [
@@ -416,7 +428,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "bitemporal schema with 2020 P.L. 94-171 block VAP overlays."
         ),
         physical_name="precinct_2026_rdh.parquet",
-        tags=("crosswalk", "precinct", "rdh", "2026-general", "midterm"),
+        tags=(
+            "crosswalk",
+            "precinct",
+            "rdh",
+            "2026-general",
+            "midterm",
+            "precinct-crosswalk-series",
+        ),
     ),
     "precinct_2026_rdh_qa": DatasetSpec(
         dataset_id="crosswalks_precinct_2026_rdh_qa",
@@ -1183,7 +1202,13 @@ __all__ = [
     "PRECINCT_2026_RDH_QA_COLUMNS",
     "PRECINCT_2026_RDH_QA_SCHEMA",
     "PRECINCT_2026_RDH_SCHEMA",
+    "PRECINCT_2026_SERIES_VINTAGE",
     "PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA",
+    "PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA",
+    "PRECINCT_CROSSWALK_2024_QA_SCHEMA",
+    "PRECINCT_CROSSWALK_2024_SCHEMA",
+    "PRECINCT_CROSSWALK_SERIES_ID",
+    "PRECINCT_CROSSWALK_SERIES_MEMBERS",
     "RACE_TAXONOMY_VINTAGE_OMB_1997",
     "STRICT_BLOCK_WEIGHT_TOL",
     "VALID_GEOMETRY_VINTAGES",
@@ -1198,6 +1223,9 @@ __all__ = [
     "load_precinct_2026_rdh",
     "load_precinct_2026_rdh_qa",
     "load_precinct_block_weights_2020",
+    "load_precinct_block_weights_2024",
+    "load_precinct_crosswalk_2024",
+    "load_precinct_crosswalk_2024_qa",
     "parse_g26_contest_column",
     "run_rdh_precinct_expansion",
     "validate_strict_block_weights",
@@ -1206,6 +1234,9 @@ __all__ = [
     "write_precinct_2026_rdh",
     "write_precinct_2026_rdh_qa",
     "write_precinct_block_weights_2020",
+    "write_precinct_block_weights_2024",
+    "write_precinct_crosswalk_2024",
+    "write_precinct_crosswalk_2024_qa",
 ]
 
 

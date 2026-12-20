@@ -4513,6 +4513,17 @@ def build_external_ddk_links() -> dict[str, Any]:
             "concept_kind": cdef.kind,
         }
 
+    def _entity_key(table: str, column: str, concept: str, system: str) -> dict[str, Any]:
+        # A person can have several ICPSR or FEC codes. The identifier index carries them all.
+        key = _companion_key(table, column, "source_identifier", concept)
+        return {
+            **key,
+            "external_table": "entity_identifiers",
+            "external_when_equals": {"source_system": system},
+            "target_column": "org_id" if system == "courtlistener_court" else "person_id",
+            **({"local_cast": "VARCHAR"} if system == "icpsr" else {}),
+        }
+
     catalogs: list[dict[str, Any]] = [
         {
             "catalog_id": "spicygov_fec",
@@ -4675,6 +4686,42 @@ def build_external_ddk_links() -> dict[str, Any]:
                 "notices, and CFR text are served by SpicyGov / GovInfo DDK catalogs. Mart 8 "
                 "joins by composite (congress, cd_geoid) across CD118/CD119/CD120; member and "
                 "regulatory document identifiers live on voteview_members and fedreg_documents."
+            ),
+        },
+        {
+            "catalog_id": "urn:spicyentities:catalog",
+            "public_catalog_id": "urn:spicyentities:catalog:public",
+            "owner": "SpicyEntities",
+            "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json",
+            "publication_url": "https://data.spicygov.ai/spicyentities/publication.v1.json",
+            "federation_mode": "zero_copy_external_reference",
+            "eavs_anchor_tables": [],
+            "verified_anchor_join_keys": [],
+            "companion_detail_join_keys": [
+                _entity_key("voteview_members", "bioguide_id", "bioguide-id", "bioguide"),
+                _entity_key("voteview_members", "icpsr", "icpsr-id", "icpsr"),
+                _entity_key(
+                    "fec_congress_2022_candidates", "fec_id", "fec-candidate-id", "fec_candidate"
+                ),
+                _entity_key(
+                    "courtlistener_opinions",
+                    "court_id",
+                    "courtlistener-court-id",
+                    "courtlistener_court",
+                ),
+                _entity_key(
+                    "courtlistener_court_state_year",
+                    "court_id",
+                    "courtlistener-court-id",
+                    "courtlistener_court",
+                ),
+            ],
+            "notes": (
+                "Read entity_identifiers, entity_resolution and projected_relationships from "
+                "one release. Match both source_system and source_identifier. Keep unmatched "
+                "rows and follow redirects through current_entity_id. Exclude Voteview "
+                "placeholder 99999. A member can have multiple codes. No local FEC committee "
+                "or recipient UEI field is verified for these tables."
             ),
         },
         {

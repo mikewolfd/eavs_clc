@@ -176,7 +176,25 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
         "spicygov_courtlistener",
         "spicygov_govinfo_congressional_tech",
         "civictechdc_voter_snapshots",
+        "urn:spicyentities:catalog",
     }
+    entities = by_id["urn:spicyentities:catalog"]
+    assert entities["federation_mode"] == "zero_copy_external_reference"
+    links = entities["companion_detail_join_keys"]
+    assert all(
+        k["external_table"] == "entity_identifiers" and k["external_column"] == "source_identifier"
+        for k in links
+    )
+    assert {
+        (k["local_column"], k["external_when_equals"]["source_system"], k["target_column"])
+        for k in links
+    } == {
+        ("icpsr", "icpsr", "person_id"),
+        ("bioguide_id", "bioguide", "person_id"),
+        ("fec_id", "fec_candidate", "person_id"),
+        ("court_id", "courtlistener_court", "org_id"),
+    }
+    assert next(k for k in links if k["local_column"] == "icpsr")["local_cast"] == "VARCHAR"
     assert by_id["spicygov_fec"]["table_count"] == 65
     assert by_id["spicygov_courtlistener"]["table_count"] == 28
     assert by_id["civictechdc_voter_snapshots"]["pii_boundary"] == (
@@ -1184,7 +1202,7 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
 
 
 def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None:
-    """Validate staged 235-dataset ODCS catalog against DDK 0.1 schema and lineage invariants."""
+    """Validate the staged ODCS catalog against DDK 0.1 schema and lineage invariants."""
     import shutil
 
     from companions.odcs import verify_lineage_sidecar
@@ -1204,7 +1222,7 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
     _validate_against_ddk_json_schema(proj_doc)
 
     ds_entries = [v for v in proj_doc["artifacts"].values() if v.get("kind") == "dataset"]
-    assert len(ds_entries) == 235
+    assert len(ds_entries) == 128
     assert {v["role"] for v in ds_entries} == {
         "source_record",
         "derived",
@@ -1217,20 +1235,20 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
     assert sum(1 for v in ds_entries if "model" in v) == 8
 
     lineage = json.loads((stage_dir / "lineage.json").read_text(encoding="utf-8"))
-    assert lineage["dataset_count"] == 235
+    assert lineage["dataset_count"] == len(ds_entries)
     assert lineage["dangling_local_refs"] == []
     assert lineage["datasets_with_lineage_count"] == lineage["datasets_requiring_lineage_count"]
-    assert lineage["datasets_with_lineage_count"] == 207
+    assert lineage["datasets_with_lineage_count"] == 100
     assert lineage["role_counts"] == {
         "application": 21,
-        "derived": 172,
+        "derived": 65,
         "evidence": 14,
         "source_record": 28,
     }
     assert lineage["origin_counts"] == {
         "model": 8,
         "publisher": 28,
-        "rule": 178,
+        "rule": 71,
         "third_party": 21,
     }
     assert (
@@ -1311,7 +1329,23 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
 
     # Check every contract JSON emits ddk_role, origin, optional model, and derived_from.
     manifest = json.loads((stage_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["contract_count"] == 235
+    assert manifest["contract_count"] == len(ds_entries)
+    # The same public files are now grouped by dataset (one contract per partitioned table).
+    paths = [
+        part["parquet_rel_path"]
+        for entry in manifest["contracts"]
+        for part in (entry.get("partitions") or [entry])
+    ]
+    assert len(paths) == len(set(paths)) == 235
+    assert sorted(len(e["partitions"]) for e in manifest["contracts"] if e.get("partitions")) == [
+        8,
+        21,
+        21,
+        31,
+        31,
+    ]
+    links = json.loads((stage_dir / manifest["external_ddk_links_rel_path"]).read_bytes())
+    assert links == build_external_ddk_links()
     for entry in manifest["contracts"]:
         c_doc = json.loads((stage_dir / entry["contract_rel_path"]).read_text(encoding="utf-8"))
         cprops = {(cp["vendor"], cp["property"]): cp["value"] for cp in c_doc["customProperties"]}
@@ -1367,7 +1401,15 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
             f"Unexpected ddk catalog operationalErrors: {cat_json.get('operationalErrors')!r}"
         )
         checks = cat_json.get("checks") or []
-        assert len(checks) >= 1000, f"Expected >= 1000 ddk catalog checks, got {len(checks)}"
+        # Partition grouping changes the number of DDK diagnostics. Require a check
+        # for each actual project artifact and relationship, including the join keys.
+        check_ids = {c["id"] for c in checks}
+        assert {f"core.documents/DDK-SYNTAX-002/{k}" for k in proj_doc["artifacts"]} <= check_ids
+        relationships = proj_doc["catalog"]["relationships"]
+        assert len(relationships) == manifest["relationship_count"] == 270
+        assert {
+            f"catalog.relationships/DDK-CATALOG-004/{r['id']}" for r in relationships
+        } <= check_ids
         non_passed = [
             {"id": c.get("id"), "status": c.get("status")}
             for c in checks

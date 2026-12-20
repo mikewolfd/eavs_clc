@@ -871,10 +871,12 @@ def test_end_to_end_outputs_odcs_parity_concepts_and_hygiene(tmp_path: Path) -> 
         eavs_timeseries_path=inp_dir / "timeseries.parquet",
         eavs_geo_bridge_path=inp_dir / "geo_bridge.parquet",
         dim_county_2022_path=inp_dir / "dim_county_2022.parquet",
+        min_free_gib=0.0,
     )
 
     verify_parquet_receipt(res.budgets_parquet_path)
     verify_parquet_receipt(res.vendors_parquet_path)
+    assert res.vendors_parquet_path.name == "election_vendor_checkbooks.parquet"
 
     c_budgets = build_odcs_contract_from_parquet(
         res.budgets_parquet_path,
@@ -882,7 +884,7 @@ def test_end_to_end_outputs_odcs_parity_concepts_and_hygiene(tmp_path: Path) -> 
     )
     c_vendors = build_odcs_contract_from_parquet(
         res.vendors_parquet_path,
-        budget_harmonizer.DATASET_SPECS["election_vendor_contracts_pricing"],
+        budget_harmonizer.DATASET_SPECS["election_vendor_checkbooks"],
     )
     assert_odcs_arrow_parity(res.budgets_parquet_path, c_budgets)
     assert_odcs_arrow_parity(res.vendors_parquet_path, c_vendors)
@@ -1574,6 +1576,638 @@ def test_vendor_cook_suburban_fipscode_contract_terms_and_regex_stems() -> None:
     assert row["vendor_usd_per_registered_voter"] == pytest.approx(20.0)
     assert row["contract_term_years"] == pytest.approx(10.0, rel=1e-3)
     assert row["annualized_vendor_usd_per_registered_voter"] == pytest.approx(2.0, rel=1e-3)
+
+
+def test_unified_vendor_checkbooks_cook_dedup_chicago_override_lhs_and_delaware_units() -> None:
+    """Verify 3->1 vendor unification: Cook dedup, Cook/Chicago overrides, LHS, and DE units."""
+    ts_il_ca = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024_1703100000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "regist_tot": 1_800_000,
+                "regist_actv": 1_650_000,
+                "turnout_tot": 1_100_000,
+            },
+            {
+                "eavs_row_id": "2024_1714000000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1714000000",
+                "regist_tot": 1_770_000,
+                "regist_actv": 1_500_000,
+                "turnout_tot": 1_050_000,
+            },
+            {
+                "eavs_row_id": "2024_0607500000",
+                "Year": 2024,
+                "State_Abbr": "CA",
+                "FIPSCode": "0607500000",
+                "regist_tot": 550_000,
+                "regist_actv": 500_000,
+                "turnout_tot": 400_000,
+            },
+        ]
+    )
+    gb_il_ca = pd.DataFrame(
+        [
+            {"eavs_row_id": "2024_1703100000", "county_fips_2022": "17031"},
+            {"eavs_row_id": "2024_1714000000", "county_fips_2022": "17031"},
+            {"eavs_row_id": "2024_0607500000", "county_fips_2022": "06075"},
+        ]
+    )
+    eavs_county = budget_harmonizer.build_eavs_county_voter_panel(ts_il_ca, gb_il_ca)
+    eavs_jur = budget_harmonizer.build_eavs_jurisdiction_voter_panel(ts_il_ca)
+
+    v1 = pd.DataFrame(
+        [
+            {
+                "record_uid": "v1_sf_lv",
+                "Year": 2025,
+                "fiscal_year": 2025,
+                "State_Abbr": "CA",
+                "jurisdiction_fips": "06075",
+                "county_fips_2022": "06075",
+                "jurisdiction_name": "San Francisco",
+                "source_portal": "sf_socrata_n9pm_xkyq",
+                "department": "REG Elections",
+                "fund_category": "Operating",
+                "vendor_canonical": "DOMINION",
+                "vendor_raw": "LIBERTY VOTE USA INC.",
+                "contract_id": "PO1",
+                "voucher_or_notice_id": "V1",
+                "award_or_paid_basis": "cash_disbursement",
+                "award_or_paid_usd": 550_000.0,
+                "start_date": None,
+                "end_date": None,
+                "contract_description": "Elections / Software Maintenance",
+                "source_url": "https://data.sfgov.org/resource/n9pm-xkyq.json",
+            },
+            # Legacy Cook v1 row with null Year MUST be dropped in favor of v2 Cook row.
+            {
+                "record_uid": "v1_cook_dup",
+                "Year": pd.NA,
+                "fiscal_year": pd.NA,
+                "State_Abbr": "IL",
+                "jurisdiction_fips": "17031",
+                "county_fips_2022": "17031",
+                "jurisdiction_name": "Cook County",
+                "source_portal": "cook_socrata_qh8j_6k63",
+                "department": "1110.COUNTY CLERK",
+                "fund_category": "Goods",
+                "vendor_canonical": "DOMINION",
+                "vendor_raw": "DOMINION VOTING SYSTEMS INC",
+                "contract_id": "18-DOM-001",
+                "voucher_or_notice_id": None,
+                "award_or_paid_basis": "contract_ceiling_award",
+                "award_or_paid_usd": 36_000_000.0,
+                "start_date": "2024-01-01",
+                "end_date": "2027-12-31",
+                "contract_description": "ELECTION EQUIPMENT",
+                "source_url": "https://datacatalog.cookcountyil.gov/resource/qh8j-6k63.json",
+            },
+        ]
+    )
+
+    v2 = pd.DataFrame(
+        [
+            {
+                "record_uid": "v2_cook_fixed",
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "IL",
+                "jurisdiction_fips": "1703100000",
+                "county_fips_2022": "17031",
+                "jurisdiction_name": "Cook County (Suburban Clerk)",
+                "jurisdiction_scope": "cook_county_awarded_contracts",
+                "source_portal": "cook_il_contracts_qh8j_6k63",
+                "department": "1110.COUNTY CLERK",
+                "fund_category": "Goods",
+                "vendor_canonical": "DOMINION",
+                "vendor_parent_lineage": "Dominion / Liberty Vote",
+                "rebrand_post_oct2025_flag": False,
+                "vendor_raw": "DOMINION VOTING SYSTEMS INC",
+                "contract_id": "18-DOM-001",
+                "short_contract_number": None,
+                "voucher_or_notice_id": None,
+                "award_or_paid_basis": "contract_ceiling_award",
+                "award_or_paid_usd": 36_000_000.0,
+                "start_date": "2024-01-01",
+                "end_date": "2027-12-31",
+                "contract_description": "ELECTION EQUIPMENT",
+                "item_description": None,
+                "unit_of_measure": None,
+                "unit_quantity": float("nan"),
+                "unit_rate_usd": float("nan"),
+                "line_count": 1,
+                "source_url": "https://datacatalog.cookcountyil.gov/resource/qh8j-6k63.json",
+            },
+            {
+                "record_uid": "v2_chicago_boec",
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "IL",
+                "jurisdiction_fips": "1714000000",
+                "county_fips_2022": "17031",
+                "jurisdiction_name": "City of Chicago",
+                "jurisdiction_scope": "chicago_boec",
+                "source_portal": "chicago_boec_s4vu_giwb",
+                "department": "City of Chicago / Board of Election Commissioners",
+                "fund_category": None,
+                "vendor_canonical": "DOMINION",
+                "vendor_parent_lineage": "Dominion / Liberty Vote",
+                "rebrand_post_oct2025_flag": True,
+                "vendor_raw": "LIBERTY VOTE USA INC",
+                "contract_id": "CHI-01",
+                "short_contract_number": None,
+                "voucher_or_notice_id": "VCH-01",
+                "award_or_paid_basis": "cash_disbursement",
+                "award_or_paid_usd": 1_770_000.0,
+                "start_date": "2024-05-01",
+                "end_date": None,
+                "contract_description": None,
+                "item_description": None,
+                "unit_of_measure": None,
+                "unit_quantity": float("nan"),
+                "unit_rate_usd": float("nan"),
+                "line_count": 1,
+                "source_url": "https://data.cityofchicago.org/resource/s4vu-giwb.json",
+            },
+            {
+                "record_uid": "v2_ct_lhs",
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "CT",
+                "jurisdiction_fips": "09",
+                "county_fips_2022": None,
+                "jurisdiction_name": "State of Connecticut",
+                "jurisdiction_scope": "state_ct_checkbook",
+                "source_portal": "ct_state_ajdm_rvz7",
+                "department": "Secretary of the State",
+                "fund_category": "General",
+                "vendor_canonical": "LHS_ASSOCIATES",
+                "vendor_parent_lineage": "LHS Associates",
+                "rebrand_post_oct2025_flag": False,
+                "vendor_raw": "LHS ASSOCIATES INC",
+                "contract_id": "CT-PO-1",
+                "short_contract_number": None,
+                "voucher_or_notice_id": "CT-V-1",
+                "award_or_paid_basis": "cash_disbursement",
+                "award_or_paid_usd": 250_000.0,
+                "start_date": "2024-06-01",
+                "end_date": None,
+                "contract_description": "TABULATOR MAINTENANCE",
+                "item_description": None,
+                "unit_of_measure": None,
+                "unit_quantity": float("nan"),
+                "unit_rate_usd": float("nan"),
+                "line_count": 1,
+                "source_url": "https://data.ct.gov/resource/ajdm-rvz7.json",
+            },
+            {
+                "record_uid": "v2_de_units",
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "DE",
+                "jurisdiction_fips": "10",
+                "county_fips_2022": None,
+                "jurisdiction_name": "State of Delaware",
+                "jurisdiction_scope": "state_de_central_contract_spend",
+                "source_portal": "delaware_state_75y3_eci7",
+                "department": "Department of Elections",
+                "fund_category": "Central",
+                "vendor_canonical": "ES&S",
+                "vendor_parent_lineage": "ES&S",
+                "rebrand_post_oct2025_flag": False,
+                "vendor_raw": "ELECTION SYSTEMS  SOFTWARE LLC",
+                "contract_id": "GSS23845",
+                "short_contract_number": "GSS23845",
+                "voucher_or_notice_id": "ITEM-1",
+                "award_or_paid_basis": "cash_disbursement",
+                "award_or_paid_usd": 24_660.17,
+                "start_date": "2024-01-01",
+                "end_date": "2024-01-31",
+                "contract_description": "VOTING SYSTEMS",
+                "item_description": "EXPRESSVOTE BALLOT MARKING DEVICE",
+                "unit_of_measure": "EACH",
+                "unit_quantity": 7.0,
+                "unit_rate_usd": 3_522.88,
+                "line_count": 1,
+                "source_url": "https://data.delaware.gov/resource/75y3-eci7.json",
+            },
+            {
+                "record_uid": "v2_credit_memo",
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "CA",
+                "jurisdiction_fips": "06075",
+                "county_fips_2022": "06075",
+                "jurisdiction_name": "San Francisco",
+                "jurisdiction_scope": "sf_city_county_checkbook",
+                "source_portal": "sf_socrata_n9pm_xkyq",
+                "department": "REG Elections",
+                "fund_category": "Operating",
+                "vendor_canonical": "DOMINION",
+                "vendor_parent_lineage": "Dominion / Liberty Vote",
+                "rebrand_post_oct2025_flag": False,
+                "vendor_raw": "DOMINION VOTING SYSTEMS INC",
+                "contract_id": "PO2",
+                "short_contract_number": None,
+                "voucher_or_notice_id": "V2",
+                "award_or_paid_basis": "cash_disbursement",
+                "award_or_paid_usd": -5_000.0,
+                "start_date": None,
+                "end_date": None,
+                "contract_description": "CREDIT ADJUSTMENT",
+                "item_description": None,
+                "unit_of_measure": None,
+                "unit_quantity": float("nan"),
+                "unit_rate_usd": float("nan"),
+                "line_count": 1,
+                "source_url": "https://data.sfgov.org/resource/n9pm-xkyq.json",
+            },
+        ]
+    )
+
+    out = budget_harmonizer.build_unified_vendor_checkbooks(
+        v1,
+        checkbooks_v2_df=v2,
+        eavs_county_df=eavs_county,
+        eavs_jurisdiction_df=eavs_jur,
+        dim_county_2022_df=_make_dim_county_2022(),
+    )
+    # 1 unique v1 row (SF) + 5 v2 rows = 6 rows; duplicate Cook v1 row dropped!
+    assert len(out) == 6
+    assert out["record_uid"].nunique() == 6
+    assert "v1_cook_dup" not in set(out["record_uid"])
+    by_uid = {r.record_uid: r for r in out.itertuples(index=False)}
+
+    # Trap #1: Suburban Cook (1.80M) & Chicago BoEC (1.77M) use exact jurisdiction denominators!
+    cook = by_uid["v2_cook_fixed"]
+    assert cook.eavs_registered_voters == pytest.approx(1_800_000.0)
+    assert cook.vendor_usd_per_registered_voter == pytest.approx(20.0)
+    assert cook.contract_term_years == pytest.approx(4.0, rel=1e-3)
+    assert cook.annualized_vendor_usd_per_registered_voter == pytest.approx(5.0, rel=1e-3)
+
+    chi = by_uid["v2_chicago_boec"]
+    assert chi.eavs_registered_voters == pytest.approx(1_770_000.0)
+    assert chi.vendor_usd_per_registered_voter == pytest.approx(1.0)
+    assert chi.annualized_vendor_usd_per_registered_voter == pytest.approx(1.0)
+
+    # Trap #2: LHS_ASSOCIATES preserved verbatim (never rewritten to OTHER_ELECTION_VENDOR).
+    lhs = by_uid["v2_ct_lhs"]
+    assert lhs.vendor_canonical == "LHS_ASSOCIATES"
+    assert lhs.vendor_parent_lineage == "LHS Associates"
+    assert pd.isna(lhs.county_fips_2022)
+    assert bool(lhs.is_multi_county_jurisdiction) is True
+    assert pd.isna(lhs.eavs_registered_voters)
+
+    # Trap #3: Delaware unit_quantity & unit_rate_usd preserved verbatim.
+    de = by_uid["v2_de_units"]
+    assert de.unit_quantity == pytest.approx(7.0)
+    assert de.unit_rate_usd == pytest.approx(3_522.88)
+    assert de.unit_of_measure == "EACH"
+    assert de.short_contract_number == "GSS23845"
+    assert de.product_category == "voting_system"
+    assert bool(de.is_multi_county_jurisdiction) is True
+
+    # v1 SF row enriched with lineage, scope, rebrand flag, and per-voter benchmark.
+    sf = by_uid["v1_sf_lv"]
+    assert sf.jurisdiction_scope == "sf_city_county_checkbook"
+    assert sf.vendor_parent_lineage == "Dominion / Liberty Vote"
+    assert bool(sf.rebrand_post_oct2025_flag) is True
+    assert sf.vendor_usd_per_registered_voter == pytest.approx(1.0)
+    assert sf.annualized_vendor_usd_per_registered_voter == pytest.approx(1.0)
+
+    # Negative credit memo retained in dollars with NULL per-voter rate.
+    cred = by_uid["v2_credit_memo"]
+    assert cred.award_or_paid_usd == pytest.approx(-5_000.0)
+    assert pd.isna(cred.vendor_usd_per_registered_voter)
+    assert pd.isna(cred.annualized_vendor_usd_per_registered_voter)
+
+    # Fail-closed check against false-positive vendors.
+    bad_fp = v2.iloc[[0]].copy()
+    bad_fp["vendor_raw"] = "XTENEX CORPORATION"
+    with pytest.raises(ValueError, match="False-positive"):
+        budget_harmonizer.build_unified_vendor_checkbooks(checkbooks_v2_df=bad_fp)
+
+
+def test_folded_mi_wa_va_coa_priority_tier_budget_share_and_cost_class() -> None:
+    """Verify 2->1 COA budget fold: priority over Mohr, NULL MI budget share, and cost_class."""
+    dim = pd.concat(
+        [
+            _make_dim_county_2022(),
+            pd.DataFrame(
+                [
+                    {
+                        "county_fips_2022": "26163",
+                        "state_fips": "26",
+                        "State_Abbr": "MI",
+                        "county_name": "Wayne County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "53033",
+                        "state_fips": "53",
+                        "State_Abbr": "WA",
+                        "county_name": "King County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "51013",
+                        "state_fips": "51",
+                        "State_Abbr": "VA",
+                        "county_name": "Arlington County",
+                        "is_ct_planning_region": False,
+                    },
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    eavs_panel = pd.concat(
+        [
+            _make_eavs_county_panel(),
+            pd.DataFrame(
+                [
+                    {
+                        "Year": yr,
+                        "county_fips_2022": fips,
+                        "eavs_active_voters": 200_000.0,
+                        "eavs_registered_voters": 220_000.0,
+                        "eavs_turnout_tot": 140_000.0,
+                        "eavs_mail_share": 0.50,
+                    }
+                    for yr in (2012, 2014, 2016, 2018, 2020, 2022, 2024)
+                    for fips in ("26163", "53033", "51013")
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    # Mohr overlapping WA 2015-2016 + MI 2015 county-clerk-only.
+    mohr_gen = pd.DataFrame(
+        [
+            {
+                "Year": yr,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "county_fips_2020": "53033",
+                "jurisdiction_name": "King",
+                "jurisdiction_type": "County",
+                "total_expenditure": 10_000_000.0,
+            }
+            for yr in (2015, 2016)
+        ]
+    )
+    mi_wa_va = pd.DataFrame(
+        [
+            # MI 2015-2018: BOTH county_gov_only and county_plus_muni_twp_total + partial 2019.
+            *[
+                {
+                    "Year": yr,
+                    "fiscal_year": yr,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "county_fips_2020": "26163",
+                    "county_name": "Wayne",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "county_clerk_partial_authority",
+                    "authority_coverage_tier": "county_gov_only",
+                    "spend_basis": "actual_expenditure",
+                    "cost_class": "unsplit",
+                    "revenue_source": "county_general",
+                    "election_spend_total_usd": 1_000_000.0,
+                    "election_spend_operating_usd": float("nan"),
+                    "election_spend_capital_usd": float("nan"),
+                    "election_spend_debt_usd": float("nan"),
+                    "sum_check_verified": True,
+                    "data_quality_flag": "mi_county_clerk_partial_authority_excludes_munis",
+                }
+                for yr in (2015, 2016, 2017, 2018)
+            ],
+            *[
+                {
+                    "Year": yr,
+                    "fiscal_year": yr,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "county_fips_2020": "26163",
+                    "county_name": "Wayne",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_plus_muni_twp_total",
+                    "spend_basis": "actual_expenditure",
+                    "cost_class": "unsplit",
+                    "revenue_source": "unsplit",
+                    "election_spend_total_usd": 4_000_000.0,
+                    "election_spend_operating_usd": float("nan"),
+                    "election_spend_capital_usd": float("nan"),
+                    "election_spend_debt_usd": float("nan"),
+                    "sum_check_verified": True,
+                    "data_quality_flag": None,
+                }
+                for yr in (2015, 2016, 2017, 2018)
+            ],
+            {
+                "Year": 2019,
+                "fiscal_year": 2019,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "county_name": "Wayne",
+                "source_system": "mi_treasury_f65",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_plus_muni_twp_total",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "unsplit",
+                "election_spend_total_usd": 1_200_000.0,
+                "election_spend_operating_usd": float("nan"),
+                "election_spend_capital_usd": float("nan"),
+                "election_spend_debt_usd": float("nan"),
+                "sum_check_verified": False,
+                "data_quality_flag": "mi_partial_unit_panel",
+            },
+            # WA 2015-2018: operating-only rows (cap == 0.0 -> normalized to NaN under operating!).
+            *[
+                {
+                    "Year": yr,
+                    "fiscal_year": yr,
+                    "State_Abbr": "WA",
+                    "county_fips_2022": "53033",
+                    "county_fips_2020": "53033",
+                    "county_name": "King",
+                    "source_system": "wa_sao_fit",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_full_authority",
+                    "spend_basis": "actual_expenditure",
+                    "cost_class": "operating",
+                    "revenue_source": "county_general",
+                    "election_spend_total_usd": 12_000_000.0,
+                    "election_spend_operating_usd": 12_000_000.0,
+                    "election_spend_capital_usd": 0.0,
+                    "election_spend_debt_usd": float("nan"),
+                    "sum_check_verified": True,
+                    "data_quality_flag": None,
+                }
+                for yr in (2015, 2016, 2017, 2018)
+            ],
+            # VA 2024 clean row.
+            {
+                "Year": 2024,
+                "fiscal_year": 2024,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+                "county_name": "Arlington",
+                "source_system": "va_apa_exhibit_c1",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_or_independent_city_full_authority",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "county_general",
+                "election_spend_total_usd": 3_500_000.0,
+                "election_spend_operating_usd": float("nan"),
+                "election_spend_capital_usd": float("nan"),
+                "election_spend_debt_usd": float("nan"),
+                "sum_check_verified": True,
+                "data_quality_flag": None,
+            },
+        ]
+    )
+    alfin = pd.DataFrame(
+        [
+            {
+                "Year": 2018,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "county_gov_code_89_total_usd": 20_000_000.0,
+                "county_gov_general_expenditure_usd": 500_000_000.0,
+                "code_89_total_usd": 50_000_000.0,
+                "total_general_expenditure_usd": 900_000_000.0,
+            },
+            {
+                "Year": 2018,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "county_gov_code_89_total_usd": 40_000_000.0,
+                "county_gov_general_expenditure_usd": 1_200_000_000.0,
+                "code_89_total_usd": 80_000_000.0,
+                "total_general_expenditure_usd": 2_000_000_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51013",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "county_gov_code_89_total_usd": 15_000_000.0,
+                "county_gov_general_expenditure_usd": 700_000_000.0,
+                "code_89_total_usd": 15_000_000.0,
+                "total_general_expenditure_usd": 700_000_000.0,
+            },
+        ]
+    )
+
+    out = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_general_df=mohr_gen,
+        mi_wa_va_rollup_df=mi_wa_va,
+        alfin_units_df=alfin,
+        eavs_county_df=eavs_panel,
+        dim_county_2022_df=dim,
+    )
+    assert len(out) == 2 + len(mi_wa_va)
+    assert (
+        int(out.loc[out["is_preferred_source"]].duplicated(["county_fips_2022", "Year"]).sum()) == 0
+    )
+
+    # Invariant #1: wa_sao_fit beats mohr_general on overlapping 2015-2016!
+    wa_2015 = out[(out["county_fips_2022"] == "53033") & (out["Year"] == 2015)]
+    assert set(wa_2015.loc[wa_2015["is_preferred_source"], "source_system"]) == {"wa_sao_fit"}
+    assert set(wa_2015.loc[~wa_2015["is_preferred_source"], "source_system"]) == {"mohr_general"}
+
+    # MI county_gov_only retained at is_preferred_source=False; MI full 2018 is headline.
+    mi_cgo = out[out["authority_coverage_tier"] == "county_gov_only"]
+    assert len(mi_cgo) == 4
+    assert not bool(mi_cgo["is_preferred_source"].any())
+
+    # Invariant #2: MI county_plus_muni_twp_total has NULL budget share despite ALFIN match!
+    mi_2018 = out[
+        (out["county_fips_2022"] == "26163")
+        & (out["Year"] == 2018)
+        & (out["authority_coverage_tier"] == "county_plus_muni_twp_total")
+    ].iloc[0]
+    assert bool(mi_2018["is_preferred_source"]) is True
+    assert bool(mi_2018["is_headline_comparable"]) is True
+    assert mi_2018["alfin_total_direct_exp_usd"] == pytest.approx(500_000_000.0)
+    assert pd.isna(mi_2018["election_share_of_county_budget"])
+
+    # Quarantined mi_partial_unit_panel row has 0 cycle4_years_observed & is_preferred_source=False.
+    mi_2019 = out[(out["county_fips_2022"] == "26163") & (out["Year"] == 2019)].iloc[0]
+    assert int(mi_2019["cycle4_years_observed"]) == 0
+    assert bool(mi_2019["is_preferred_source"]) is False
+
+    # WA operating-only rows have cost_class="operating", capital=NaN, valid ALFIN share & cycle4!
+    wa_2018 = out[
+        (out["county_fips_2022"] == "53033")
+        & (out["Year"] == 2018)
+        & (out["source_system"] == "wa_sao_fit")
+    ].iloc[0]
+    assert wa_2018["cost_class"] == "operating"
+    assert wa_2018["election_spend_operating_usd"] == pytest.approx(12_000_000.0)
+    assert pd.isna(wa_2018["election_spend_capital_usd"])
+    assert pd.isna(wa_2018["cycle4_capital_spend_usd"])
+    assert wa_2018["cycle4_operating_spend_usd"] == pytest.approx(48_000_000.0)
+    assert wa_2018["election_share_of_county_budget"] == pytest.approx(
+        12_000_000.0 / 1_200_000_000.0
+    )
+    assert bool(wa_2018["is_headline_comparable"]) is True
+
+    # VA clean row gets preferred status and valid ALFIN share.
+    va_2024 = out[(out["county_fips_2022"] == "51013") & (out["Year"] == 2024)].iloc[0]
+    assert bool(va_2024["is_preferred_source"]) is True
+    assert va_2024["election_share_of_county_budget"] == pytest.approx(3_500_000.0 / 700_000_000.0)
+
+    # Idempotent re-fold via existing_budgets_df reproduces exact same rows and values.
+    refolded = budget_harmonizer.build_county_election_budgets_harmonized(
+        existing_budgets_df=out,
+        mi_wa_va_rollup_df=mi_wa_va,
+        alfin_units_df=alfin,
+        eavs_county_df=eavs_panel,
+        dim_county_2022_df=dim,
+    )
+    assert len(refolded) == len(out)
+    assert refolded["source_system"].value_counts().to_dict() == (
+        out["source_system"].value_counts().to_dict()
+    )
+
+
+def test_unified_finance_dataset_specs_discovery_contract() -> None:
+    """ODCS discovery resolves unified finance specs and omits the 3 retired split specs."""
+    from companions.odcs import discover_registered_dataset_specs
+
+    specs = discover_registered_dataset_specs()
+    assert "election_vendor_checkbooks" in specs
+    assert specs["election_vendor_checkbooks"].primary_key == ("record_uid",)
+    assert specs["election_vendor_checkbooks"].physical_name == "election_vendor_checkbooks.parquet"
+    assert "county_election_budgets_harmonized" in specs
+    assert "macoupin_alliance_grant_items" in specs
+    assert "mi_wa_va_election_coa_actuals" in specs
+
+    # Retired split specs are no longer exported in DATASET_SPECS.
+    assert "vendor_checkbooks_expanded_v2" not in specs
+    assert "election_vendor_contracts_pricing" not in specs
+    assert "mi_wa_va_county_rollup" not in specs
 
 
 def test_w2_d2_repo_files_have_no_dashes_or_host_paths() -> None:

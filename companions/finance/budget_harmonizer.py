@@ -1,27 +1,38 @@
-"""Tier C pure-8-dep L2/L3 harmonizer for county election budgets and vendor contract pricing.
+"""Tier C pure-8-dep L2/L3 harmonizer for county election budgets and unified vendor checkbooks.
 
-Harmonizes audited local election finance records and vendor checkbooks into two ODCS v3.2.0
-Arrow-typed tables without adding any dependency outside the 8 pinned runtime packages:
+Harmonizes audited local election finance records and expanded vendor checkbooks into two
+ODCS v3.2.0 Arrow-typed tables without adding any dependency outside the 8 pinned runtime
+packages:
 
 1. ``county_election_budgets_harmonized.parquet``:
    - Combines Mohr et al. General Finance (``mohr_general``), Mohr MIT Operating/Capital
-     (``mohr_mit_opcap``), California State Controller (``ca_sco``), and State Comptrollers
+     (``mohr_mit_opcap``), California State Controller (``ca_sco``), State Comptrollers
      (``ny_osc_st3`` election-only ST-3, ``wi_dor_cmreb`` county-only general-admin proxy,
-     ``ct_opm_ucoa`` Planning Region general-admin proxy).
+     ``ct_opm_ucoa`` Planning Region general-admin proxy), and audited MI/WA/VA uniform-COA
+     actuals (``mi_treasury_f65``, ``wa_sao_fit``, ``va_apa_exhibit_c1``) with explicit
+     ``authority_coverage_tier`` separation.
    - Strictly separates ``coa_scope_grade`` in
-     ``{"election_only", "clerk_elections_bundled", "general_admin_proxy"}``,
-     ``spend_basis`` in ``{"actual_expenditure", "adopted_budget"}``,
+     ``{"election_only", "clerk_elections_bundled", "county_clerk_partial_authority",
+     "general_admin_proxy"}``, ``spend_basis`` in ``{"actual_expenditure", "adopted_budget"}``,
      ``cost_class`` in ``{"operating", "capital", "debt_service", "split_op_cap", "unsplit"}``,
      and ``revenue_source``.
    - Joins Census ALFIN Individual Units (``alfin_county_units.parquet``, strictly
      ``coa_scope_grade="general_admin_proxy"``) solely as a county fiscal-capacity denominator
      (``alfin_code89_general_gov_usd``, ``alfin_total_direct_exp_usd``,
-     ``election_share_of_county_budget``) with zero imputed national county election dollars.
+     ``election_share_of_county_budget``) with zero imputed national county election dollars,
+     and enforces ``election_share_of_county_budget = NULL`` on Michigan
+     ``county_plus_muni_twp_total`` rows so county+municipal numerators never divide a
+     county-government-only ALFIN denominator.
    - Computes 4-year cycle-smoothed per-active-voter operating spend (EAVS ``A1b``
      ``regist_actv``) and per-federal-general-ballot operating spend (sum of 2 biennial
      federal general EAVS ``F1a`` ``turnout_tot`` cycles, explicitly documenting omission of
      odd-year local and primary ballots).
    - Enforces accounting integrity guards:
+     * Audited state COA actuals (``ny_osc_st3``, ``wa_sao_fit``,
+       ``mi_treasury_f65[county_plus_muni_twp_total]``, ``va_apa_exhibit_c1``, ``ca_sco``)
+       take priority over ``mohr_*`` on overlapping county-years, with strictly zero duplicate
+       ``(county_fips_2022, Year)`` keys where ``is_preferred_source == True``.
+     * Retains Michigan ``county_gov_only`` rows explicitly with ``is_preferred_source=False``.
      * Never double-counts NY OSC ``total_jurisdiction_expenditure_usd`` or county-wide
        ``debt_service_usd`` across paired operating/capital rows.
      * Never double-counts WI DOR county and nested municipal populations/totals (retains
@@ -35,15 +46,22 @@ Arrow-typed tables without adding any dependency outside the 8 pinned runtime pa
      * Reconstructs true FL operating spend in ``mohr_mit_opcap`` as
        ``personal_services + operating_expenditure`` (sum-checked against ``elect_tot_expnd``).
 
-2. ``election_vendor_contracts_pricing.parquet``:
-   - Normalizes ``election_vendor_checkbooks.parquet`` (including San Francisco
-     ``LIBERTY VOTE`` -> ``DOMINION`` continuity rows while retaining ``vendor_raw`` verbatim).
-   - Strictly keeps ``annual_cash_disbursement`` disjoint from ``contract_ceiling_award`` via
-     ``usd_basis``.
-   - Computes single-county per-registered-voter benchmark rates from EAVS ``regist_tot``
-     (falling back to ``regist_actv``), while cleanly documenting multi-county New York City
-     (Census PLACE ``3651000``, 5 boroughs) with null ``county_fips_2022`` and null
-     single-county per-voter rate.
+2. ``election_vendor_checkbooks.parquet``:
+   - Unifies v1 Socrata checkbooks (San Francisco, NYC, Montgomery County MD, King County WA)
+     and v2 expanded Socrata checkbooks (11 portals including Cook County IL with fixed years
+     and Chicago BoEC, CT, DE, NJ, Fulton GA, Pierce WA, Riverside CA, Denver CO, Macoupin IL,
+     East Baton Rouge LA) into ONE canonical table keyed by ``record_uid``.
+   - Deduplicates the 24 overlapping Cook County rows between v1 (``cook_socrata_qh8j_6k63``)
+     and v2 (``cook_il_contracts_qh8j_6k63``), retaining v2's richer columns and fixed years.
+   - Strictly keeps ``cash_disbursement`` disjoint from ``contract_ceiling_award`` via
+     ``award_or_paid_basis``, preserves ``LHS_ASSOCIATES`` and Delaware's real
+     ``unit_quantity`` / ``unit_rate_usd`` line-item pricing columns, and preserves Dominion ->
+     Liberty Vote continuity while retaining ``vendor_raw`` verbatim.
+   - Computes single-county/jurisdiction per-registered-voter and annualized benchmark rates
+     from EAVS ``regist_tot`` (falling back to ``regist_actv``), applying exact 10-digit EAVS
+     overrides for Suburban Cook (``1703100000``) and Chicago BoEC (``1714000000``), while
+     cleanly keeping multi-county NYC (``3651000``) and statewide CT/DE/NJ rows with null
+     ``county_fips_2022`` and null single-county per-voter rates.
 """
 
 from __future__ import annotations
@@ -65,6 +83,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from companions.common import (
+    MIN_FREE_DISK_GIB,
     CompanionPaths,
     ConnectorTier,
     EntityGrain,
@@ -75,6 +94,8 @@ from companions.common import (
     verify_parquet_receipt,
     write_parquet_with_receipt,
 )
+from companions.finance.mi_wa_va_coa import build_mi_wa_va_county_rollup
+from companions.finance.vendor_checkbooks_v2 import is_false_positive_vendor
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
@@ -99,9 +120,14 @@ VALID_SOURCE_SYSTEMS: frozenset[str] = frozenset(
         "ny_osc_st3",
         "ct_opm_ucoa",
         "ct_mfi",
+        "mi_treasury_f65",
         "wa_sao_fit",
+        "va_apa_exhibit_c1",
         "cafr_tablevision",
     }
+)
+MI_WA_VA_SOURCE_SYSTEMS: frozenset[str] = frozenset(
+    {"mi_treasury_f65", "wa_sao_fit", "va_apa_exhibit_c1"}
 )
 VALID_COA_SCOPE_GRADES: frozenset[str] = frozenset(
     {
@@ -109,6 +135,15 @@ VALID_COA_SCOPE_GRADES: frozenset[str] = frozenset(
         "clerk_elections_bundled",
         "county_clerk_partial_authority",
         "general_admin_proxy",
+    }
+)
+VALID_AUTHORITY_COVERAGE_TIERS: frozenset[str] = frozenset(
+    {
+        "county_gov_full_authority",
+        "county_or_independent_city_full_authority",
+        "county_plus_muni_twp_total",
+        "county_gov_only",
+        "planning_region_town_rollup",
     }
 )
 VALID_SPEND_BASES: frozenset[str] = frozenset({"actual_expenditure", "adopted_budget"})
@@ -120,6 +155,9 @@ VALID_REVENUE_SOURCES: frozenset[str] = frozenset(
 )
 VALID_USD_BASES: frozenset[str] = frozenset(
     {"annual_cash_disbursement", "contract_ceiling_award", "purchase_order_encumbrance"}
+)
+VALID_AWARD_OR_PAID_BASES: frozenset[str] = frozenset(
+    {"cash_disbursement", "contract_ceiling_award"}
 )
 VALID_PRODUCT_CATEGORIES: frozenset[str] = frozenset(
     {
@@ -145,6 +183,7 @@ VALID_VENDOR_CANONICAL: frozenset[str] = frozenset(
         "RUNBECK",
         "DEMTECH",
         "BPRO",
+        "LHS_ASSOCIATES",
         "OTHER_ELECTION_VENDOR",
     }
 )
@@ -155,6 +194,38 @@ _CHECKBOOK_BASIS_MAP: dict[str, str] = {
     "contract_ceiling_award": "contract_ceiling_award",
     "purchase_order_encumbrance": "purchase_order_encumbrance",
 }
+_UNIFIED_CHECKBOOK_BASIS_MAP: dict[str, str] = {
+    "cash_disbursement": "cash_disbursement",
+    "annual_cash_disbursement": "cash_disbursement",
+    "contract_ceiling_award": "contract_ceiling_award",
+}
+
+COOK_V1_PORTAL_ID: str = "cook_socrata_qh8j_6k63"
+COOK_V2_PORTAL_ID: str = "cook_il_contracts_qh8j_6k63"
+
+V1_PORTAL_JURISDICTION_SCOPES: dict[str, str] = {
+    "sf_socrata_n9pm_xkyq": "sf_city_county_checkbook",
+    "nyc_socrata_qyyg_4tf5": "nyc_five_borough_awards",
+    "cook_socrata_qh8j_6k63": "cook_county_awarded_contracts",
+    "king_socrata_dqit_zt74": "king_county_procurement_contracts",
+    "montgomery_md_socrata_vpf9_6irq": "montgomery_county_checkbook",
+}
+
+VENDOR_CANONICAL_TO_LINEAGE: dict[str, str] = {
+    "DOMINION": "Dominion / Liberty Vote",
+    "ES&S": "ES&S",
+    "ESS": "ES&S",
+    "HART_INTERCIVIC": "Hart InterCivic",
+    "CLEAR_BALLOT": "Clear Ballot Group",
+    "UNISYN": "Unisyn Voting Solutions",
+    "KNOWINK": "KNOWiNK",
+    "TENEX": "Tenex Software Solutions",
+    "RUNBECK": "Runbeck Election Services",
+    "DEMTECH": "DemTech Voting Solutions",
+    "BPRO": "BPro / TotalVote",
+    "LHS_ASSOCIATES": "LHS Associates",
+    "OTHER_ELECTION_VENDOR": "Other Election Vendor",
+}
 
 NYC_MULTI_COUNTY_FIPS: str = "3651000"
 NYC_CONSOLIDATED_COUNTY_FIPS: str = "36061"
@@ -163,11 +234,26 @@ NYC_MULTI_COUNTY_NOTE: str = (
     "Multi-county 5-borough city (FIPS 36005, 36047, 36061, 36081, 36085); "
     "county_fips_2022 and single-county per-registered-voter benchmark intentionally null."
 )
+STATEWIDE_MULTI_COUNTY_NOTE: str = (
+    "Statewide or multi-county jurisdiction; county_fips_2022 and single-county "
+    "per-registered-voter benchmark intentionally null."
+)
 PORTAL_EAVS_FIPSCODE_OVERRIDES: dict[str, str] = {
     # Suburban Cook County Clerk administers elections outside the City of Chicago
     # (Chicago Board of Election Commissioners reports separately as EAVS 1714000000).
     "cook_socrata_qh8j_6k63": "1703100000",
+    "cook_il_contracts_qh8j_6k63": "1703100000",
+    "chicago_boec_s4vu_giwb": "1714000000",
 }
+_CYCLE4_EXCLUDED_DQ_FLAGS: frozenset[str] = frozenset(
+    {
+        "cross_source_gt10x_outlier",
+        "mi_partial_unit_panel",
+        "non_filer_audit_missing",
+        "boe_unreported_or_bundled",
+    }
+)
+_LIBERTY_VOTE_RE = re.compile(r"\bLIBERTY\s+VOTE\b", re.IGNORECASE)
 MUNICIPAL_PARTIAL_AUTHORITY_STATES: frozenset[str] = frozenset({"MI"})
 
 CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
@@ -213,6 +299,7 @@ COUNTY_ELECTION_BUDGETS_HARMONIZED_SCHEMA: tuple[tuple[str, pa.DataType], ...] =
     ("county_name", pa.string()),
     ("source_system", pa.string()),
     ("coa_scope_grade", pa.string()),
+    ("authority_coverage_tier", pa.string()),
     ("spend_basis", pa.string()),
     ("cost_class", pa.string()),
     ("revenue_source", pa.string()),
@@ -243,6 +330,49 @@ COUNTY_ELECTION_BUDGETS_HARMONIZED_SCHEMA: tuple[tuple[str, pa.DataType], ...] =
 
 COUNTY_ELECTION_BUDGETS_HARMONIZED_ALLOWLIST: tuple[str, ...] = tuple(
     name for name, _ in COUNTY_ELECTION_BUDGETS_HARMONIZED_SCHEMA
+)
+
+ELECTION_VENDOR_CHECKBOOKS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
+    ("record_uid", pa.string()),
+    ("Year", pa.int64()),
+    ("fiscal_year", pa.int64()),
+    ("State_Abbr", pa.string()),
+    ("jurisdiction_fips", pa.string()),
+    ("county_fips_2022", pa.string()),
+    ("jurisdiction_name", pa.string()),
+    ("jurisdiction_scope", pa.string()),
+    ("source_portal", pa.string()),
+    ("department", pa.string()),
+    ("fund_category", pa.string()),
+    ("vendor_canonical", pa.string()),
+    ("vendor_parent_lineage", pa.string()),
+    ("rebrand_post_oct2025_flag", pa.bool_()),
+    ("vendor_raw", pa.string()),
+    ("product_category", pa.string()),
+    ("contract_id", pa.string()),
+    ("short_contract_number", pa.string()),
+    ("voucher_or_notice_id", pa.string()),
+    ("award_or_paid_basis", pa.string()),
+    ("award_or_paid_usd", pa.float64()),
+    ("start_date", pa.string()),
+    ("end_date", pa.string()),
+    ("contract_description", pa.string()),
+    ("item_description", pa.string()),
+    ("unit_of_measure", pa.string()),
+    ("unit_quantity", pa.float64()),
+    ("unit_rate_usd", pa.float64()),
+    ("line_count", pa.int64()),
+    ("eavs_registered_voters", pa.float64()),
+    ("vendor_usd_per_registered_voter", pa.float64()),
+    ("contract_term_years", pa.float64()),
+    ("annualized_vendor_usd_per_registered_voter", pa.float64()),
+    ("is_multi_county_jurisdiction", pa.bool_()),
+    ("multi_county_note", pa.string()),
+    ("source_url", pa.string()),
+)
+
+ELECTION_VENDOR_CHECKBOOKS_ALLOWLIST: tuple[str, ...] = tuple(
+    name for name, _ in ELECTION_VENDOR_CHECKBOOKS_SCHEMA
 )
 
 ELECTION_VENDOR_CONTRACTS_PRICING_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
@@ -279,6 +409,47 @@ ELECTION_VENDOR_CONTRACTS_PRICING_ALLOWLIST: tuple[str, ...] = tuple(
     name for name, _ in ELECTION_VENDOR_CONTRACTS_PRICING_SCHEMA
 )
 
+# Deprecated standalone pricing spec retained only for legacy helper compatibility.
+# Canonical vendor checkbooks + pricing benchmarks are published under
+# ``DATASET_SPECS["election_vendor_checkbooks"]``.
+LEGACY_ELECTION_VENDOR_CONTRACTS_PRICING_SPEC: DatasetSpec = DatasetSpec(
+    dataset_id="finance_election_vendor_contracts_pricing",
+    table_name="election_vendor_contracts_pricing",
+    tier=CONNECTOR_TIER,
+    origin="rule",
+    entity_grain=ENTITY_GRAIN,
+    pii_status="no_pii_aggregate",
+    primary_key=("source_portal", "jurisdiction_fips", "line_item_hash"),
+    relationships=(
+        RelationshipSpec(
+            from_columns=("county_fips_2022",),
+            to_dataset="dim_county_2022",
+            to_columns=("county_fips_2022",),
+            relationship_type="foreignKey",
+            cardinality="many_to_one",
+            description=(
+                "County-level foreign key to single-PK dim_county_2022 for single-county "
+                "vendor checkbooks (intentionally null for multi-county NYC 3651000)."
+            ),
+        ),
+    ),
+    concept_tags={
+        "Year": "calendar-year",
+        "State_Abbr": "state-abbr",
+        "county_fips_2022": "county-fips-2022",
+        "vendor_contract_usd": "vendor-contract-usd",
+    },
+    caveats=(
+        "Deprecated legacy L3 projection superseded by unified election_vendor_checkbooks.parquet.",
+    ),
+    description=(
+        "Legacy normalized L3 election vendor contract pricing table superseded by unified "
+        "election_vendor_checkbooks.parquet."
+    ),
+    physical_name="election_vendor_contracts_pricing.parquet",
+    tags=("finance", "vendors", "pricing", "contracts", "checkbooks"),
+)
+
 DATASET_SPECS: dict[str, DatasetSpec] = {
     "county_election_budgets_harmonized": DatasetSpec(
         dataset_id="finance_county_election_budgets_harmonized",
@@ -304,7 +475,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 cardinality="many_to_one",
                 description=(
                     "County-level foreign key to single-PK dim_county_2022 (2022+ vintage "
-                    "including CT Planning Regions 09110-09190)."
+                    "including CT Planning Regions 09110-09190 and VA independent cities)."
                 ),
             ),
         ),
@@ -318,15 +489,29 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         },
         caveats=(
             "All dollar values are nominal (unadjusted for CPI inflation) and aligned to each "
-            "state publisher's fiscal year end (e.g., June 30 in CA, Sept 30 in FL, Dec 31 in "
-            "NY and WI).",
+            "state publisher's fiscal year end (e.g., June 30 in CA and VA, Sept 30 in FL, "
+            "Dec 31 in NY, WA, and WI).",
             "Never compare single-year county spending without 4-year cycle smoothing "
             "(Mohr et al. 2019; 2024); capital equipment buys create 5x-10x single-year spikes.",
-            "Filter strictly on is_headline_comparable == True for national rankings; "
+            "Filter strictly on is_headline_comparable == True for national 4-year rankings; "
             "is_preferred_source selects exactly one canonical election_only source per "
-            "(county_fips_2022, Year) using priority ny_osc_st3 > ca_sco > wi_dor_cmreb > "
-            "mohr_mit_opcap[split_op_cap] > mohr_mit_opcap[unsplit] > mohr_general, guaranteeing "
-            "zero duplicate (county_fips_2022, Year) keys among headline-comparable rows.",
+            "(county_fips_2022, Year) using priority ny_osc_st3 / wa_sao_fit > "
+            "mi_treasury_f65[county_plus_muni_twp_total] / va_apa_exhibit_c1 / ca_sco > "
+            "wi_dor_cmreb > mohr_mit_opcap[split_op_cap] > mohr_mit_opcap[unsplit] > "
+            "mohr_general, guaranteeing zero duplicate (county_fips_2022, Year) keys among "
+            "preferred or headline-comparable rows.",
+            "Michigan Form F-65 (mi_treasury_f65) preserves TWO disjoint authority_coverage_tier "
+            "rows per county-year: 'county_plus_muni_twp_total' (coa_scope_grade='election_only', "
+            "full county+municipal/township actuals) and 'county_gov_only' "
+            "(coa_scope_grade='county_clerk_partial_authority', is_preferred_source=False). NEVER "
+            "sum both tiers together. election_share_of_county_budget is strictly NULL on "
+            "county_plus_muni_twp_total rows so county+municipal numerators never divide a "
+            "county-government-only ALFIN denominator.",
+            "cost_class is normalized strictly across all sources: 'split_op_cap' indicates both "
+            "operating and capital outlays are observed on the COA; 'operating' indicates "
+            "operating-only COA lines (e.g., WA SAO FIT BARS 514.40/514.90 where election capital "
+            "is recorded under BARS 594.14, keeping election_spend_capital_usd NULL); 'unsplit' "
+            "keeps both operating and capital NULL.",
             "Never pool clerk_elections_bundled (NJ unsplit county clerks, propagated across "
             "mohr_mit_opcap and mohr_general), county_clerk_partial_authority (MI county-clerk-"
             "only totals excluding 1,520 municipal clerks), or general_admin_proxy (WI DOR, "
@@ -344,8 +529,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Mohr rows coded to New York County (36061) represent 5-borough NYC Board of "
             "Elections totals and are tagged data_quality_flag='nyc_five_borough_consolidated' "
             "with single-county per-voter ratios nulled; cross-source >10x transcription "
-            "outliers (e.g., Somerset NJ 2012 in mohr_mit_opcap) are quarantined via "
-            "data_quality_flag='cross_source_gt10x_outlier' and excluded from 4-year cycles.",
+            "outliers (e.g., Somerset NJ 2012 in mohr_mit_opcap), MI partial local-unit panels "
+            "('mi_partial_unit_panel'), and VA/WA non-filers ('non_filer_audit_missing', "
+            "'boe_unreported_or_bundled') are excluded from 4-year cycle sums and preferred "
+            "selection.",
             "NY OSC ST-3 operating and capital rows pivot into one county-year row without "
             "double-counting total_jurisdiction_expenditure_usd or county-wide debt service; "
             "WI DOR CMREB retains county-government rows only; incomplete 1-year WI 2016 "
@@ -358,22 +545,23 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "authoritative NY operating/capital splits.",
         ),
         description=(
-            "Harmonized L2/L3 county election administration expenditures with strict Chart of "
-            "Accounts scope grading, 4-year cycle-smoothed per-active-voter and "
-            "per-federal-general-ballot operating metrics, and Census ALFIN fiscal-capacity "
-            "context denominators."
+            "Harmonized L2/L3 county election administration expenditures combining Mohr panels, "
+            "CA SCO, NY OSC ST-3, WI DOR, CT OPM, and audited MI/WA/VA COA actuals with explicit "
+            "authority_coverage_tier and Chart of Accounts scope grading, 4-year cycle-smoothed "
+            "per-active-voter and per-federal-general-ballot operating metrics, and Census ALFIN "
+            "fiscal-capacity context denominators."
         ),
         physical_name="county_election_budgets_harmonized.parquet",
-        tags=("finance", "budgets", "harmonized", "cycle4", "alfin_denominator"),
+        tags=("finance", "budgets", "harmonized", "cycle4", "alfin_denominator", "mi_wa_va_coa"),
     ),
-    "election_vendor_contracts_pricing": DatasetSpec(
-        dataset_id="finance_election_vendor_contracts_pricing",
-        table_name="election_vendor_contracts_pricing",
+    "election_vendor_checkbooks": DatasetSpec(
+        dataset_id="finance_election_vendor_checkbooks",
+        table_name="election_vendor_checkbooks",
         tier=CONNECTOR_TIER,
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
-        primary_key=("source_portal", "jurisdiction_fips", "line_item_hash"),
+        primary_key=("record_uid",),
         relationships=(
             RelationshipSpec(
                 from_columns=("county_fips_2022",),
@@ -383,7 +571,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 cardinality="many_to_one",
                 description=(
                     "County-level foreign key to single-PK dim_county_2022 for single-county "
-                    "vendor checkbooks (intentionally null for multi-county NYC 3651000)."
+                    "and municipal vendor checkbooks (intentionally null for multi-county NYC "
+                    "3651000 and statewide CT, DE, and NJ checkbooks)."
                 ),
             ),
         ),
@@ -391,37 +580,51 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
-            "vendor_contract_usd": "vendor-contract-usd",
+            "award_or_paid_usd": "vendor-contract-usd",
         },
         caveats=(
-            "All dollar values are nominal USD aligned to each portal's fiscal year. Never sum "
-            "contract_ceiling_award rows with annual_cash_disbursement rows; filter strictly on "
-            "usd_basis before aggregating vendor_contract_usd.",
-            "Multi-year contract ceilings expose contract_term_years (when contract_start_date "
-            "and contract_end_date span >= 30 days) and annualized_vendor_usd_per_registered_voter "
-            "so multi-year awards are never compared directly against single-year vouchers.",
-            "Cook County IL (cook_socrata_qh8j_6k63) benchmarks against Suburban Cook County "
-            "Clerk EAVS FIPSCode 1703100000 only, excluding the separate City of Chicago Board "
-            "of Election Commissioners (1714000000).",
-            "Positive column allowlist projection strips upstream staff/contact columns prior "
-            "to Parquet write. unit_count and unit_price_usd are reserved schema placeholders "
-            "(currently null because Socrata checkbook feeds do not itemize hardware unit counts).",
-            "San Francisco LIBERTY VOTE USA INC vouchers (2025 Dominion Voting Systems rebrand) "
-            "map to vendor_canonical='DOMINION' while retaining exact vendor_raw strings; "
-            "zero-dollar ($0.00) SF accounting offset vouchers are retained verbatim.",
-            "Single-county per-registered-voter benchmark rates are computed only for single-"
-            "county checkbooks; multi-county New York City (jurisdiction_fips='3651000', 5 "
-            "boroughs) keeps county_fips_2022 and per-voter rates null with explicit "
-            "multi_county_note documentation.",
-            "Akamai-blocked webapi.legistar.com is excluded and never bypassed.",
+            "Unifies 15 live-verified Socrata state, county, and municipal portals (v1 SF, NYC, "
+            "Montgomery County MD, King County WA + v2 Cook County IL, Chicago BoEC, Riverside CA, "
+            "CT, NJ, DE, Fulton GA, Pierce WA, Denver CO, Macoupin IL, East Baton Rouge LA) into "
+            "one table keyed by record_uid, deduplicating Cook County's 24 overlapping rows in "
+            "favor of v2's fixed years and richer metadata.",
+            "All dollar values are nominal USD aligned to each portal's fiscal year. "
+            "award_or_paid_basis strictly separates 'cash_disbursement' (vendor vouchers/checks "
+            "paid) from 'contract_ceiling_award' (multi-year contract ceilings / not-to-exceed "
+            "awards); NEVER sum across bases.",
+            "Suburban Cook County Clerk (cook_il_contracts_qh8j_6k63, jurisdiction_fips="
+            "'1703100000') and City of Chicago Board of Election Commissioners "
+            "(chicago_boec_s4vu_giwb, jurisdiction_fips='1714000000') share county_fips_2022="
+            "'17031' but administer disjoint voter rolls; per-registered-voter benchmarks use "
+            "exact 10-digit EAVS FIPSCode denominators (1703100000 and 1714000000), never whole-"
+            "county 17031.",
+            "Multi-year contract ceilings expose contract_term_years (when start_date and end_date "
+            "span >= 30 days) and annualized_vendor_usd_per_registered_voter so multi-year awards "
+            "are never compared directly against single-year vouchers.",
+            "Preserves Delaware central contract line-item pricing (short_contract_number, "
+            "item_description, unit_of_measure, unit_quantity, unit_rate_usd) verbatim and "
+            "retains LHS_ASSOCIATES as a canonical election vendor.",
+            "Dominion Voting Systems and post-October-2025 rebrand Liberty Vote USA Inc both "
+            "normalize to vendor_canonical='DOMINION' and vendor_parent_lineage='Dominion / "
+            "Liberty Vote' while retaining exact vendor_raw strings. rebrand_post_oct2025_flag="
+            "True indicates the upstream ERP vendor-master string carries LIBERTY VOTE (which "
+            "ERPs such as SF, Chicago, and Denver retroactively applied to historical rows).",
+            "Single-county per-registered-voter benchmark rates are computed strictly for single-"
+            "county/jurisdiction portals with non-negative award_or_paid_usd; multi-county New "
+            "York City (jurisdiction_fips='3651000', 5 boroughs) and statewide CT/DE/NJ portals "
+            "keep county_fips_2022 and per-voter rates null with is_multi_county_jurisdiction=True "
+            "and explicit multi_county_note documentation.",
+            "Positive column allowlist projection strips upstream staff contact columns prior to "
+            "Parquet write; Akamai-blocked webapi.legistar.com is excluded and never bypassed.",
         ),
         description=(
-            "Normalized L3 election vendor contract pricing and open-checkbook disbursement "
-            "table with disjoint usd_basis accounting, canonical vendor and product "
-            "classification, and single-county per-registered-voter benchmark rates."
+            "Unified election vendor open-checkbook disbursements and awarded contracts across 15 "
+            "Socrata portals with strict cash vs ceiling basis separation, Delaware line-item "
+            "pricing, Dominion/Liberty Vote lineage, canonical product classification, and "
+            "jurisdiction-exact annualized per-registered-voter pricing benchmarks."
         ),
-        physical_name="election_vendor_contracts_pricing.parquet",
-        tags=("finance", "vendors", "pricing", "contracts", "checkbooks"),
+        physical_name="election_vendor_checkbooks.parquet",
+        tags=("finance", "vendors", "checkbooks", "pricing", "contracts", "socrata"),
     ),
 }
 
@@ -764,6 +967,24 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
     return out.drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
 
 
+def _default_authority_coverage_tier(
+    source_system: str,
+    coa_scope_grade: str,
+    state_abbr: str | None,
+) -> str:
+    """Derive canonical authority_coverage_tier when not explicitly provided upstream."""
+    src = str(source_system).strip().lower()
+    grade = str(coa_scope_grade).strip().lower()
+    st = str(state_abbr).strip().upper() if state_abbr is not None else ""
+    if grade == "county_clerk_partial_authority" or src == "wi_dor_cmreb":
+        return "county_gov_only"
+    if src == "ct_opm_ucoa":
+        return "planning_region_town_rollup"
+    if src == "va_apa_exhibit_c1" or st in INDEPENDENT_CITY_COUNTY_EQUIV_STATES:
+        return "county_or_independent_city_full_authority"
+    return "county_gov_full_authority"
+
+
 def _empty_harmonized_stage_frame() -> pd.DataFrame:
     return pd.DataFrame(
         columns=[
@@ -775,6 +996,7 @@ def _empty_harmonized_stage_frame() -> pd.DataFrame:
             "county_name",
             "source_system",
             "coa_scope_grade",
+            "authority_coverage_tier",
             "spend_basis",
             "cost_class",
             "revenue_source",
@@ -783,6 +1005,7 @@ def _empty_harmonized_stage_frame() -> pd.DataFrame:
             "election_spend_capital_usd",
             "election_spend_debt_usd",
             "sum_check_verified",
+            "data_quality_flag",
         ]
     )
 
@@ -847,6 +1070,10 @@ def harmonize_mohr_general(
         "county_clerk_partial_authority",
         "election_only",
     )
+    auth_tier = [
+        _default_authority_coverage_tier("mohr_general", g, s)
+        for g, s in zip(coa_grade, sub["State_Abbr"].astype(str), strict=True)
+    ]
 
     return pd.DataFrame(
         {
@@ -858,6 +1085,7 @@ def harmonize_mohr_general(
             "county_name": cname,
             "source_system": "mohr_general",
             "coa_scope_grade": coa_grade,
+            "authority_coverage_tier": auth_tier,
             "spend_basis": "actual_expenditure",
             "cost_class": "unsplit",
             "revenue_source": "unsplit",
@@ -866,6 +1094,7 @@ def harmonize_mohr_general(
             "election_spend_capital_usd": np.nan,
             "election_spend_debt_usd": np.nan,
             "sum_check_verified": False,
+            "data_quality_flag": None,
         }
     )
 
@@ -1056,6 +1285,9 @@ def harmonize_mohr_mit_opcap(
                     "county_name": cname,
                     "source_system": "mohr_mit_opcap",
                     "coa_scope_grade": coa_grade,
+                    "authority_coverage_tier": _default_authority_coverage_tier(
+                        "mohr_mit_opcap", coa_grade, st
+                    ),
                     "spend_basis": "actual_expenditure",
                     "cost_class": cost_class,
                     "revenue_source": "unsplit",
@@ -1064,6 +1296,7 @@ def harmonize_mohr_mit_opcap(
                     "election_spend_capital_usd": cap,
                     "election_spend_debt_usd": debt,
                     "sum_check_verified": sum_ok,
+                    "data_quality_flag": None,
                 }
             )
 
@@ -1142,6 +1375,7 @@ def harmonize_ca_sco(ca_sco_df: pd.DataFrame) -> pd.DataFrame:
             ),
             "source_system": "ca_sco",
             "coa_scope_grade": "election_only",
+            "authority_coverage_tier": "county_gov_full_authority",
             "spend_basis": "actual_expenditure",
             "cost_class": "unsplit",
             "revenue_source": "county_general",
@@ -1150,6 +1384,7 @@ def harmonize_ca_sco(ca_sco_df: pd.DataFrame) -> pd.DataFrame:
             "election_spend_capital_usd": np.nan,
             "election_spend_debt_usd": debt_s.loc[sub.index].astype("float64"),
             "sum_check_verified": sum_ok.loc[sub.index].astype(bool),
+            "data_quality_flag": None,
         }
     )
 
@@ -1271,6 +1506,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "county_name": ny_piv["county_name"],
                         "source_system": "ny_osc_st3",
                         "coa_scope_grade": "election_only",
+                        "authority_coverage_tier": "county_gov_full_authority",
                         "spend_basis": "actual_expenditure",
                         "cost_class": ny_cc,
                         "revenue_source": "county_general",
@@ -1286,6 +1522,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         # NY OSC debt_service_usd is county-wide debt, NOT election debt.
                         "election_spend_debt_usd": np.nan,
                         "sum_check_verified": True,
+                        "data_quality_flag": None,
                     }
                 )
             )
@@ -1322,6 +1559,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "county_name": wi_raw["jurisdiction_name"].map(clean_opt_str_scalar),
                         "source_system": "wi_dor_cmreb",
                         "coa_scope_grade": "general_admin_proxy",
+                        "authority_coverage_tier": "county_gov_only",
                         "spend_basis": "actual_expenditure",
                         "cost_class": "unsplit",
                         "revenue_source": "unsplit",
@@ -1330,6 +1568,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "election_spend_capital_usd": np.nan,
                         "election_spend_debt_usd": np.nan,
                         "sum_check_verified": True,
+                        "data_quality_flag": None,
                     }
                 )
             )
@@ -1362,6 +1601,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "county_name": None,
                         "source_system": "ct_opm_ucoa",
                         "coa_scope_grade": "general_admin_proxy",
+                        "authority_coverage_tier": "planning_region_town_rollup",
                         "spend_basis": "actual_expenditure",
                         "cost_class": "unsplit",
                         "revenue_source": "unsplit",
@@ -1370,6 +1610,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "election_spend_capital_usd": np.nan,
                         "election_spend_debt_usd": np.nan,
                         "sum_check_verified": True,
+                        "data_quality_flag": None,
                     }
                 )
             )
@@ -1377,6 +1618,199 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
     if not parts:
         return _empty_harmonized_stage_frame()
     return pd.concat(parts, ignore_index=True)
+
+
+def harmonize_mi_wa_va_coa(
+    mi_wa_va_rollup_df: pd.DataFrame,
+    *,
+    valid_county_fips: frozenset[str] | set[str] | None = None,
+) -> pd.DataFrame:
+    """Fold MI Form F-65, WA SAO FIT, and VA APA county rollups into harmonized budget stage.
+
+    Preserves all rows including MI ``county_gov_only`` (partial authority) alongside
+    ``county_plus_muni_twp_total`` (full authority) and explicit non-filer / partial-panel
+    rows with their upstream ``data_quality_flag``. Normalizes ``cost_class`` strictly so:
+    - ``split_op_cap`` holds both operating and capital outlays (capital observed > 0 or
+      explicitly split on COA);
+    - ``operating`` holds operating-only COA rows (e.g., WA BARS 514.40/514.90) with
+      ``election_spend_capital_usd = NaN`` so unobserved capital is never mistaken for $0;
+    - ``unsplit`` holds total spend only with both operating and capital ``NaN``.
+    """
+    if mi_wa_va_rollup_df.empty:
+        return _empty_harmonized_stage_frame()
+
+    df = mi_wa_va_rollup_df.copy()
+    df["Year"] = _to_int64_nullable(df["Year"])
+    df["fiscal_year"] = (
+        _to_int64_nullable(df["fiscal_year"]) if "fiscal_year" in df.columns else df["Year"]
+    )
+    df["State_Abbr"] = df["State_Abbr"].map(clean_opt_str_scalar)
+    df["county_fips_2022"] = df["county_fips_2022"].map(_clean_fips5)
+    df["county_fips_2020"] = (
+        df["county_fips_2020"].map(_clean_fips5)
+        if "county_fips_2020" in df.columns
+        else df["county_fips_2022"]
+    )
+
+    keep = df["Year"].notna() & df["State_Abbr"].notna() & df["county_fips_2022"].notna()
+    if valid_county_fips is not None:
+        keep = keep & df["county_fips_2022"].isin(valid_county_fips)
+    sub = df.loc[keep].copy()
+    if sub.empty:
+        return _empty_harmonized_stage_frame()
+
+    rows: list[dict[str, Any]] = []
+    for r in sub.itertuples(index=False):
+        st = str(r.State_Abbr)
+        fips22 = str(r.county_fips_2022)
+        fips20 = clean_opt_str_scalar(getattr(r, "county_fips_2020", None)) or fips22
+        cname = clean_opt_str_scalar(getattr(r, "county_name", None))
+        src = clean_opt_str_scalar(getattr(r, "source_system", None))
+        if src not in MI_WA_VA_SOURCE_SYSTEMS:
+            raise ValueError(f"Unsupported MI/WA/VA source_system: {src!r}")
+        grade = clean_opt_str_scalar(getattr(r, "coa_scope_grade", None)) or "election_only"
+        tier = clean_opt_str_scalar(
+            getattr(r, "authority_coverage_tier", None)
+        ) or _default_authority_coverage_tier(src, grade, st)
+        if tier not in VALID_AUTHORITY_COVERAGE_TIERS:
+            raise ValueError(f"Unsupported authority_coverage_tier: {tier!r}")
+        spend_basis = clean_opt_str_scalar(getattr(r, "spend_basis", None)) or "actual_expenditure"
+        rev_src = clean_opt_str_scalar(getattr(r, "revenue_source", None)) or "unsplit"
+        raw_cc = (clean_opt_str_scalar(getattr(r, "cost_class", None)) or "unsplit").lower()
+        dq = clean_opt_str_scalar(getattr(r, "data_quality_flag", None))
+
+        tot_raw = getattr(r, "election_spend_total_usd", np.nan)
+        op_raw = getattr(r, "election_spend_operating_usd", np.nan)
+        cap_raw = getattr(r, "election_spend_capital_usd", np.nan)
+        debt_raw = getattr(r, "election_spend_debt_usd", np.nan)
+
+        tot = float(tot_raw) if pd.notna(tot_raw) else float("nan")
+        op = float(op_raw) if pd.notna(op_raw) else float("nan")
+        cap = float(cap_raw) if pd.notna(cap_raw) else float("nan")
+        debt = float(debt_raw) if pd.notna(debt_raw) else float("nan")
+
+        # Normalize cost_class strictly across MI/WA/VA rows.
+        if grade != "election_only" or pd.isna(tot):
+            cost_cls = "unsplit"
+            op = float("nan")
+            cap = float("nan")
+        elif raw_cc == "split_op_cap" and pd.notna(op) and pd.notna(cap):
+            cost_cls = "split_op_cap"
+        elif raw_cc == "operating" and pd.notna(op):
+            if pd.notna(cap) and cap > 0.0:
+                cost_cls = "split_op_cap"
+            else:
+                cost_cls = "operating"
+                cap = float("nan")
+        elif pd.notna(op) and pd.notna(cap) and cap > 0.0:
+            cost_cls = "split_op_cap"
+        else:
+            cost_cls = "unsplit"
+            op = float("nan")
+            cap = float("nan")
+
+        sum_ok = bool(getattr(r, "sum_check_verified", False))
+        rows.append(
+            {
+                "Year": int(r.Year),
+                "fiscal_year": int(r.fiscal_year) if pd.notna(r.fiscal_year) else int(r.Year),
+                "State_Abbr": st,
+                "county_fips_2022": fips22,
+                "county_fips_2020": fips20,
+                "county_name": cname,
+                "source_system": src,
+                "coa_scope_grade": grade,
+                "authority_coverage_tier": tier,
+                "spend_basis": spend_basis,
+                "cost_class": cost_cls,
+                "revenue_source": rev_src,
+                "election_spend_total_usd": tot,
+                "election_spend_operating_usd": op,
+                "election_spend_capital_usd": cap,
+                "election_spend_debt_usd": debt,
+                "sum_check_verified": sum_ok,
+                "data_quality_flag": dq,
+            }
+        )
+
+    if not rows:
+        return _empty_harmonized_stage_frame()
+    return pd.DataFrame(rows)
+
+
+def _extract_existing_budgets_stage(
+    existing_budgets_df: pd.DataFrame,
+    *,
+    exclude_sources: frozenset[str] = MI_WA_VA_SOURCE_SYSTEMS,
+) -> pd.DataFrame:
+    """Extract base stage rows from a prior harmonized table for idempotent COA folding."""
+    if existing_budgets_df.empty:
+        return _empty_harmonized_stage_frame()
+
+    df = existing_budgets_df.copy()
+    src_s = df["source_system"].map(clean_opt_str_scalar)
+    df = df.loc[~src_s.isin(exclude_sources)].copy()
+    if df.empty:
+        return _empty_harmonized_stage_frame()
+
+    if "authority_coverage_tier" in df.columns:
+        raw_tiers = [clean_opt_str_scalar(v) for v in df["authority_coverage_tier"].tolist()]
+    else:
+        raw_tiers = [None] * len(df)
+    derived_tier = pd.Series(
+        [
+            t
+            if t is not None
+            else _default_authority_coverage_tier(str(s), str(g), clean_opt_str_scalar(st))
+            for t, s, g, st in zip(
+                raw_tiers,
+                df["source_system"],
+                df["coa_scope_grade"],
+                df["State_Abbr"],
+                strict=True,
+            )
+        ],
+        index=df.index,
+        dtype="object",
+    )
+
+    dq_col = (
+        df["data_quality_flag"].map(clean_opt_str_scalar)
+        if "data_quality_flag" in df.columns
+        else pd.Series(None, index=df.index, dtype="object")
+    )
+    return pd.DataFrame(
+        {
+            "Year": _to_int64_nullable(df["Year"]),
+            "fiscal_year": (
+                _to_int64_nullable(df["fiscal_year"])
+                if "fiscal_year" in df.columns
+                else _to_int64_nullable(df["Year"])
+            ),
+            "State_Abbr": df["State_Abbr"].map(clean_opt_str_scalar),
+            "county_fips_2022": df["county_fips_2022"].map(_clean_fips5),
+            "county_fips_2020": (
+                df["county_fips_2020"].map(_clean_fips5)
+                if "county_fips_2020" in df.columns
+                else None
+            ),
+            "county_name": (
+                df["county_name"].map(clean_opt_str_scalar) if "county_name" in df.columns else None
+            ),
+            "source_system": df["source_system"].map(clean_opt_str_scalar),
+            "coa_scope_grade": df["coa_scope_grade"].map(clean_opt_str_scalar),
+            "authority_coverage_tier": derived_tier,
+            "spend_basis": df["spend_basis"].map(clean_opt_str_scalar),
+            "cost_class": df["cost_class"].map(clean_opt_str_scalar),
+            "revenue_source": df["revenue_source"].map(clean_opt_str_scalar),
+            "election_spend_total_usd": _to_float_series(df["election_spend_total_usd"]),
+            "election_spend_operating_usd": _to_float_series(df["election_spend_operating_usd"]),
+            "election_spend_capital_usd": _to_float_series(df["election_spend_capital_usd"]),
+            "election_spend_debt_usd": _to_float_series(df["election_spend_debt_usd"]),
+            "sum_check_verified": df["sum_check_verified"].fillna(False).astype(bool),
+            "data_quality_flag": dq_col,
+        }
+    )
 
 
 def propagate_bundled_coa_grades(df: pd.DataFrame) -> pd.DataFrame:
@@ -1411,17 +1845,27 @@ def propagate_bundled_coa_grades(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def flag_data_quality_outliers(df: pd.DataFrame) -> pd.DataFrame:
-    """Tag NYC 5-borough consolidated rows (36061) and >10x cross-source transcription outliers."""
+    """Tag NYC 5-borough consolidated rows (36061) and >10x cross-source transcription outliers.
+
+    Preserves any pre-existing upstream ``data_quality_flag`` values (e.g., MI/WA/VA
+    ``mi_partial_unit_panel``, ``non_filer_audit_missing``, ``boe_unreported_or_bundled``,
+    ``mi_county_clerk_partial_authority_excludes_munis``).
+    """
     out = df.copy()
     if out.empty:
         out["data_quality_flag"] = pd.Series(dtype="object")
         return out
 
-    flags = pd.Series(None, index=out.index, dtype="object")
+    if "data_quality_flag" in out.columns:
+        flags = out["data_quality_flag"].map(clean_opt_str_scalar).astype("object")
+    else:
+        flags = pd.Series(None, index=out.index, dtype="object")
 
     # 1. Mohr rows coded to 36061 (New York County) consolidate all 5 NYC boroughs.
-    nyc_mohr = out["source_system"].isin({"mohr_general", "mohr_mit_opcap"}) & (
-        out["county_fips_2022"] == NYC_CONSOLIDATED_COUNTY_FIPS
+    nyc_mohr = (
+        out["source_system"].isin({"mohr_general", "mohr_mit_opcap"})
+        & (out["county_fips_2022"] == NYC_CONSOLIDATED_COUNTY_FIPS)
+        & flags.isna()
     )
     flags.loc[nyc_mohr] = "nyc_five_borough_consolidated"
 
@@ -1483,12 +1927,19 @@ def assign_preferred_source(df: pd.DataFrame) -> pd.DataFrame:
 
     is_pref = pd.Series(False, index=out.index, dtype=bool)
     dq = (
-        out["data_quality_flag"]
+        out["data_quality_flag"].map(clean_opt_str_scalar)
         if "data_quality_flag" in out.columns
         else pd.Series(None, index=out.index, dtype="object")
     )
+    tier_low = (
+        out["authority_coverage_tier"].astype("string").str.strip().str.lower()
+        if "authority_coverage_tier" in out.columns
+        else pd.Series(pd.NA, index=out.index, dtype="string")
+    )
+    not_mi_county_only = (tier_low != "county_gov_only").fillna(True)
     elig_mask = (
         (out["coa_scope_grade"] == "election_only")
+        & not_mi_county_only
         & dq.isna()
         & out["election_spend_total_usd"].notna()
         & (out["election_spend_total_usd"] > 0.0)
@@ -1497,9 +1948,9 @@ def assign_preferred_source(df: pd.DataFrame) -> pd.DataFrame:
     if not elig.empty:
 
         def _prio_rank(src: str, cc: str) -> int:
-            if src == "ny_osc_st3":
+            if src in {"ny_osc_st3", "wa_sao_fit"}:
                 return 1
-            if src == "ca_sco":
+            if src in {"mi_treasury_f65", "va_apa_exhibit_c1", "ca_sco"}:
                 return 2
             if src == "wi_dor_cmreb":
                 return 3
@@ -1551,6 +2002,8 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
         "coa_scope_grade",
         "spend_basis",
     ]
+    if "authority_coverage_tier" in out.columns:
+        series_cols.append("authority_coverage_tier")
     out = out.sort_values([*series_cols, "Year"]).reset_index(drop=True)
     if "data_quality_flag" not in out.columns:
         out["data_quality_flag"] = None
@@ -1571,8 +2024,9 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
         cap_map: dict[int, float] = {}
 
         for row in grp.itertuples(index=False):
-            # Exclude quarantined >10x cross-source transcription outliers from 4-year cycles.
-            if getattr(row, "data_quality_flag", None) == "cross_source_gt10x_outlier":
+            # Exclude quarantined outliers, partial MI panels, and audit non-filers from 4-yr sums.
+            dq_row = clean_opt_str_scalar(getattr(row, "data_quality_flag", None))
+            if dq_row in _CYCLE4_EXCLUDED_DQ_FLAGS:
                 continue
             yr = int(row.Year)
             tot_v = row.election_spend_total_usd
@@ -1593,7 +2047,7 @@ def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
             yr = int(yr_raw)
             win = range(yr - 3, yr + 1)
             win_start[idx] = yr - 3
-            if dq_val == "cross_source_gt10x_outlier":
+            if clean_opt_str_scalar(dq_val) in _CYCLE4_EXCLUDED_DQ_FLAGS:
                 yrs_obs[idx] = 0
                 continue
 
@@ -1660,6 +2114,9 @@ def build_county_election_budgets_harmonized(
     mohr_opcap_df: pd.DataFrame | None = None,
     ca_sco_df: pd.DataFrame | None = None,
     state_comptrollers_df: pd.DataFrame | None = None,
+    mi_wa_va_rollup_df: pd.DataFrame | None = None,
+    mi_wa_va_actuals_df: pd.DataFrame | None = None,
+    existing_budgets_df: pd.DataFrame | None = None,
     alfin_units_df: pd.DataFrame | None = None,
     eavs_county_df: pd.DataFrame | None = None,
     dim_county_2022_df: pd.DataFrame | None = None,
@@ -1677,6 +2134,8 @@ def build_county_election_budgets_harmonized(
                     county_name_map[f22] = cname
 
     stages: list[pd.DataFrame] = []
+    if existing_budgets_df is not None and not existing_budgets_df.empty:
+        stages.append(_extract_existing_budgets_stage(existing_budgets_df))
     if mohr_general_df is not None and not mohr_general_df.empty:
         stages.append(harmonize_mohr_general(mohr_general_df, valid_county_fips=valid_fips))
     if mohr_opcap_df is not None and not mohr_opcap_df.empty:
@@ -1685,6 +2144,16 @@ def build_county_election_budgets_harmonized(
         stages.append(harmonize_ca_sco(ca_sco_df))
     if state_comptrollers_df is not None and not state_comptrollers_df.empty:
         stages.append(harmonize_state_comptrollers(state_comptrollers_df))
+
+    eff_mi_wa_va = mi_wa_va_rollup_df
+    if (
+        (eff_mi_wa_va is None or eff_mi_wa_va.empty)
+        and mi_wa_va_actuals_df is not None
+        and not mi_wa_va_actuals_df.empty
+    ):
+        eff_mi_wa_va = build_mi_wa_va_county_rollup(mi_wa_va_actuals_df)
+    if eff_mi_wa_va is not None and not eff_mi_wa_va.empty:
+        stages.append(harmonize_mi_wa_va_coa(eff_mi_wa_va, valid_county_fips=valid_fips))
 
     non_empty = [s for s in stages if not s.empty]
     if non_empty:
@@ -1711,7 +2180,7 @@ def build_county_election_budgets_harmonized(
     combined = flag_data_quality_outliers(combined)
     combined = assign_preferred_source(combined)
 
-    # Enforce strict COA scope invariants before denominator joins.
+    # Enforce strict COA scope & cost_class invariants before denominator joins.
     if not combined.empty:
         non_elec = combined["coa_scope_grade"] != "election_only"
         combined.loc[non_elec, "election_spend_operating_usd"] = np.nan
@@ -1719,6 +2188,10 @@ def build_county_election_budgets_harmonized(
         unsplit = combined["cost_class"] == "unsplit"
         combined.loc[unsplit, "election_spend_operating_usd"] = np.nan
         combined.loc[unsplit, "election_spend_capital_usd"] = np.nan
+        op_only = combined["cost_class"] == "operating"
+        combined.loc[op_only, "election_spend_capital_usd"] = np.nan
+        cap_only = combined["cost_class"] == "capital"
+        combined.loc[cap_only, "election_spend_operating_usd"] = np.nan
 
     # Attach ALFIN fiscal-capacity context denominator strictly on exact (Year, county_fips_2022).
     if alfin_units_df is not None and not alfin_units_df.empty and not combined.empty:
@@ -1729,10 +2202,19 @@ def build_county_election_budgets_harmonized(
         combined["alfin_total_direct_exp_usd"] = np.nan
         combined["alfin_survey_kind"] = None
 
-    # Compute election_share_of_county_budget ONLY for clean election_only rows and guard
-    # impossible shares >= 1.0 (e.g., corrupted ALFIN county totals).
-    elec_only = (combined["coa_scope_grade"] == "election_only") & (
-        combined["data_quality_flag"].isna()
+    # Compute election_share_of_county_budget ONLY for clean county-government-grain election_only
+    # rows; strictly NULL on MI county_plus_muni_twp_total (county+municipal numerator must NEVER
+    # divide county-only ALFIN denominator) and guard impossible shares >= 1.0.
+    tier_low = (
+        combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
+        if not combined.empty
+        else pd.Series(dtype="string")
+    )
+    county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
+    elec_only = (
+        (combined["coa_scope_grade"] == "election_only")
+        & combined["data_quality_flag"].isna()
+        & county_gov_tier_ok
     )
     alfin_tot = _to_float_series(combined["alfin_total_direct_exp_usd"]).where(
         lambda s: s > 0.0, np.nan
@@ -1748,12 +2230,13 @@ def build_county_election_budgets_harmonized(
     combined = attach_eavs_cycle_denominators(combined, eavs_county_df)
     combined = compute_cycle4_metrics(combined)
 
-    # Validate enums, PK uniqueness, and strict canonical deduplication before projection.
+    # Validate enums, PK uniqueness, government-tier share guard, and canonical deduplication.
     pk_cols = list(DATASET_SPECS["county_election_budgets_harmonized"].primary_key)
     if not combined.empty:
         for col, valid in (
             ("source_system", VALID_SOURCE_SYSTEMS),
             ("coa_scope_grade", VALID_COA_SCOPE_GRADES),
+            ("authority_coverage_tier", VALID_AUTHORITY_COVERAGE_TIERS),
             ("spend_basis", VALID_SPEND_BASES),
             ("cost_class", VALID_COST_CLASSES),
             ("revenue_source", VALID_REVENUE_SOURCES),
@@ -1761,6 +2244,20 @@ def build_county_election_budgets_harmonized(
             bad = set(combined[col].dropna().unique()) - valid
             if bad:
                 raise ValueError(f"Invalid {col} values in harmonized budgets: {sorted(bad)}")
+        if combined["authority_coverage_tier"].isna().any():
+            raise ValueError("Null authority_coverage_tier values detected in harmonized budgets.")
+        mi_full_mask = (
+            combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
+            == "county_plus_muni_twp_total"
+        ).fillna(False)
+        if (
+            mi_full_mask.any()
+            and combined.loc[mi_full_mask, "election_share_of_county_budget"].notna().any()
+        ):
+            raise ValueError(
+                "Government-tier mismatch: election_share_of_county_budget must be NULL "
+                "on county_plus_muni_twp_total rows."
+            )
         if combined[pk_cols].isna().any().any():
             raise ValueError(f"Null primary key values detected in {pk_cols}.")
         dups = int(combined.duplicated(subset=pk_cols).sum())
@@ -1802,10 +2299,13 @@ def classify_vendor_product_category(
     department: str | None = None,
     fund_category: str | None = None,
     vendor_canonical: str | None = None,
+    item_description: str | None = None,
 ) -> str:
     """Deterministically classify a vendor checkbook row into a controlled product_category."""
     text = " ".join(
-        p for p in (contract_description, fund_category, department) if p and str(p).strip()
+        p
+        for p in (contract_description, item_description, fund_category, department)
+        if p and str(p).strip()
     )
     if _EPB_RE.search(text):
         return "epb"
@@ -1843,24 +2343,16 @@ def _compute_contract_term_years(start_dt: str | None, end_dt: str | None) -> fl
     return round((days + 1) / 365.25, 4)
 
 
-def build_election_vendor_contracts_pricing(
-    checkbooks_df: pd.DataFrame,
-    *,
-    eavs_county_df: pd.DataFrame | None = None,
-    eavs_jurisdiction_df: pd.DataFrame | None = None,
-    dim_county_2022_df: pd.DataFrame | None = None,
-) -> pd.DataFrame:
-    """Build normalized L3 ``election_vendor_contracts_pricing`` from vendor checkbooks."""
-    if checkbooks_df.empty:
-        empty = pd.DataFrame(columns=list(ELECTION_VENDOR_CONTRACTS_PRICING_ALLOWLIST))
-        return apply_arrow_schema(empty, ELECTION_VENDOR_CONTRACTS_PRICING_SCHEMA)
-
-    valid_fips: set[str] | None = None
-    if dim_county_2022_df is not None and not dim_county_2022_df.empty:
-        valid_fips = set(dim_county_2022_df["county_fips_2022"].map(_clean_fips5).dropna().tolist())
-
-    # Build nearest-EAVS-year registered voter lookup for single-county checkbooks plus
-    # exact 10-digit FIPSCode overrides (e.g., Suburban Cook Clerk 1703100000 excl. Chicago).
+def _build_eavs_registered_voter_lookup(
+    eavs_county_df: pd.DataFrame | None,
+    eavs_jurisdiction_df: pd.DataFrame | None,
+) -> tuple[
+    dict[tuple[int, str], float],
+    list[int],
+    dict[tuple[int, str], float],
+    list[int],
+]:
+    """Build nearest-EAVS-year county and 10-digit jurisdiction registered-voter lookups."""
     reg_lookup: dict[tuple[int, str], float] = {}
     ev_years: list[int] = []
     if eavs_county_df is not None and not eavs_county_df.empty:
@@ -1889,30 +2381,324 @@ def build_election_vendor_contracts_pricing(
             if pd.notna(val) and float(val) > 0.0:
                 jur_reg_lookup[(int(row.Year), str(row.FIPSCode))] = float(val)
 
-    def _lookup_registered_voters(
-        yr: int | None,
-        fips22: str | None,
-        portal: str,
-    ) -> float:
-        if yr is None or fips22 is None:
-            return float("nan")
-        target = yr if yr % 2 == 0 else yr - 1
-        # Apply jurisdiction-level EAVS override when available (e.g., Cook Clerk 1703100000).
-        override_fips10 = PORTAL_EAVS_FIPSCODE_OVERRIDES.get(portal)
-        if override_fips10 is not None and jur_years:
-            j_candidates = sorted(jur_years, key=lambda y: (abs(y - target), -y))
-            j_best = j_candidates[0]
-            if abs(j_best - yr) <= 4:
-                j_val = jur_reg_lookup.get((j_best, override_fips10))
-                if j_val is not None:
-                    return j_val
-        if not ev_years:
-            return float("nan")
-        candidates = sorted(ev_years, key=lambda y: (abs(y - target), -y))
-        best = candidates[0]
-        if abs(best - yr) > 4:
-            return float("nan")
-        return reg_lookup.get((best, fips22), float("nan"))
+    return reg_lookup, ev_years, jur_reg_lookup, jur_years
+
+
+def _lookup_portal_registered_voters(
+    yr: int | None,
+    fips22: str | None,
+    portal: str,
+    *,
+    reg_lookup: dict[tuple[int, str], float],
+    ev_years: list[int],
+    jur_reg_lookup: dict[tuple[int, str], float],
+    jur_years: list[int],
+) -> float:
+    """Resolve nearest-EAVS-year registered voters using 10-digit jurisdiction overrides first."""
+    if yr is None or fips22 is None:
+        return float("nan")
+    target = yr if yr % 2 == 0 else yr - 1
+    override_fips10 = PORTAL_EAVS_FIPSCODE_OVERRIDES.get(portal)
+    if override_fips10 is not None and jur_years:
+        j_candidates = sorted(jur_years, key=lambda y: (abs(y - target), -y))
+        j_best = j_candidates[0]
+        if abs(j_best - yr) <= 4:
+            j_val = jur_reg_lookup.get((j_best, override_fips10))
+            if j_val is not None:
+                return j_val
+    if not ev_years:
+        return float("nan")
+    candidates = sorted(ev_years, key=lambda y: (abs(y - target), -y))
+    best = candidates[0]
+    if abs(best - yr) > 4:
+        return float("nan")
+    return reg_lookup.get((best, fips22), float("nan"))
+
+
+def build_unified_vendor_checkbooks(
+    checkbooks_v1_df: pd.DataFrame | None = None,
+    *,
+    checkbooks_v2_df: pd.DataFrame | None = None,
+    eavs_county_df: pd.DataFrame | None = None,
+    eavs_jurisdiction_df: pd.DataFrame | None = None,
+    dim_county_2022_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Unify v1 + v2 vendor checkbooks with pricing benchmarks into ONE canonical table.
+
+    Deduplicates overlapping Cook County contracts (preferring v2 ``cook_il_contracts_qh8j_6k63``
+    over v1 ``cook_socrata_qh8j_6k63`` to preserve fixed years and richer metadata), preserves
+    v2 line-item pricing (``unit_quantity``, ``unit_rate_usd``) and ``LHS_ASSOCIATES``, applies
+    exact 10-digit EAVS jurisdiction voter overrides for Suburban Cook (``1703100000``) and
+    Chicago BoEC (``1714000000``), keeps ``record_uid`` as unique primary key, and enforces strict
+    ``cash_disbursement`` vs ``contract_ceiling_award`` accounting separation.
+    """
+    frames: list[pd.DataFrame] = []
+    has_v2_cook = False
+    if checkbooks_v2_df is not None and not checkbooks_v2_df.empty:
+        v2_clean = checkbooks_v2_df.copy()
+        if "source_portal" in v2_clean.columns:
+            has_v2_cook = bool((v2_clean["source_portal"] == COOK_V2_PORTAL_ID).any())
+        frames.append(v2_clean)
+    if checkbooks_v1_df is not None and not checkbooks_v1_df.empty:
+        v1_clean = checkbooks_v1_df.copy()
+        if has_v2_cook and "source_portal" in v1_clean.columns:
+            v1_clean = v1_clean.loc[v1_clean["source_portal"] != COOK_V1_PORTAL_ID].copy()
+        if not v1_clean.empty:
+            frames.append(v1_clean)
+
+    if not frames:
+        empty = pd.DataFrame(columns=list(ELECTION_VENDOR_CHECKBOOKS_ALLOWLIST))
+        return apply_arrow_schema(empty, ELECTION_VENDOR_CHECKBOOKS_SCHEMA)
+
+    merged_input = pd.concat(frames, ignore_index=True)
+
+    valid_fips: set[str] | None = None
+    if dim_county_2022_df is not None and not dim_county_2022_df.empty:
+        valid_fips = set(dim_county_2022_df["county_fips_2022"].map(_clean_fips5).dropna().tolist())
+
+    reg_lookup, ev_years, jur_reg_lookup, jur_years = _build_eavs_registered_voter_lookup(
+        eavs_county_df, eavs_jurisdiction_df
+    )
+
+    rows: list[dict[str, Any]] = []
+    for row in merged_input.itertuples(index=False):
+        raw_basis = clean_opt_str_scalar(getattr(row, "award_or_paid_basis", None))
+        if raw_basis is None:
+            raw_basis = clean_opt_str_scalar(getattr(row, "usd_basis", None))
+        if raw_basis is None or raw_basis not in _UNIFIED_CHECKBOOK_BASIS_MAP:
+            raise ValueError(f"Unsupported award_or_paid_basis in checkbooks: {raw_basis!r}")
+        basis = _UNIFIED_CHECKBOOK_BASIS_MAP[raw_basis]
+
+        vendor_raw = clean_opt_str_scalar(getattr(row, "vendor_raw", None))
+        if vendor_raw is not None and is_false_positive_vendor(vendor_raw):
+            raise ValueError(f"False-positive non-election vendor leaked: {vendor_raw!r}")
+
+        vendor_canonical = clean_opt_str_scalar(getattr(row, "vendor_canonical", None))
+        if vendor_canonical is None or vendor_canonical not in VALID_VENDOR_CANONICAL:
+            vendor_canonical = "OTHER_ELECTION_VENDOR"
+
+        vendor_lineage = clean_opt_str_scalar(getattr(row, "vendor_parent_lineage", None))
+        if vendor_lineage is None:
+            vendor_lineage = VENDOR_CANONICAL_TO_LINEAGE.get(
+                vendor_canonical, "Other Election Vendor"
+            )
+
+        raw_rebrand = getattr(row, "rebrand_post_oct2025_flag", None)
+        if raw_rebrand is not None and not pd.isna(raw_rebrand):
+            rebrand_flag = bool(raw_rebrand)
+        else:
+            rebrand_flag = bool(vendor_raw and _LIBERTY_VOTE_RE.search(vendor_raw))
+
+        portal = clean_opt_str_scalar(getattr(row, "source_portal", None))
+        jfips = clean_opt_str_scalar(getattr(row, "jurisdiction_fips", None))
+        state = clean_opt_str_scalar(getattr(row, "State_Abbr", None))
+        if not portal or not jfips or not state:
+            raise ValueError(
+                f"Checkbook row missing required keys (portal={portal!r}, jfips={jfips!r}, "
+                f"state={state!r})."
+            )
+
+        is_nyc = jfips == NYC_MULTI_COUNTY_FIPS
+        fips22 = None if is_nyc else _clean_fips5(getattr(row, "county_fips_2022", None))
+        if fips22 is not None and valid_fips is not None and fips22 not in valid_fips:
+            raise ValueError(
+                f"Vendor checkbook county_fips_2022={fips22!r} not in dim_county_2022."
+            )
+        is_multi = is_nyc or (fips22 is None)
+        multi_note = (
+            NYC_MULTI_COUNTY_NOTE if is_nyc else (STATEWIDE_MULTI_COUNTY_NOTE if is_multi else None)
+        )
+
+        jscope = clean_opt_str_scalar(getattr(row, "jurisdiction_scope", None))
+        if jscope is None:
+            jscope = V1_PORTAL_JURISDICTION_SCOPES.get(portal, portal)
+
+        fy_raw = getattr(row, "fiscal_year", None)
+        yr_raw = getattr(row, "Year", fy_raw)
+        fy = int(fy_raw) if pd.notna(fy_raw) else None
+        yr = int(yr_raw) if pd.notna(yr_raw) else fy
+
+        contract_id = clean_opt_str_scalar(getattr(row, "contract_id", None))
+        short_contract = clean_opt_str_scalar(getattr(row, "short_contract_number", None))
+        voucher_id = clean_opt_str_scalar(getattr(row, "voucher_or_notice_id", None))
+        dept = clean_opt_str_scalar(getattr(row, "department", None))
+        fund = clean_opt_str_scalar(getattr(row, "fund_category", None))
+        desc = clean_opt_str_scalar(getattr(row, "contract_description", None))
+        item_desc = clean_opt_str_scalar(getattr(row, "item_description", None))
+        uom = clean_opt_str_scalar(getattr(row, "unit_of_measure", None))
+
+        amt_raw = getattr(row, "award_or_paid_usd", np.nan)
+        if pd.isna(amt_raw):
+            amt_raw = getattr(row, "vendor_contract_usd", np.nan)
+        amt = float(amt_raw) if pd.notna(amt_raw) else float("nan")
+        if pd.isna(amt):
+            raise ValueError(f"Checkbook row missing award_or_paid_usd (portal={portal!r}).")
+
+        uqty_raw = getattr(row, "unit_quantity", np.nan)
+        unit_qty = float(uqty_raw) if pd.notna(uqty_raw) else float("nan")
+        urate_raw = getattr(row, "unit_rate_usd", np.nan)
+        unit_rate = float(urate_raw) if pd.notna(urate_raw) else float("nan")
+        lcnt_raw = getattr(row, "line_count", None)
+        line_cnt = int(lcnt_raw) if (lcnt_raw is not None and pd.notna(lcnt_raw)) else 1
+
+        start_dt = clean_opt_str_scalar(getattr(row, "start_date", None)) or clean_opt_str_scalar(
+            getattr(row, "contract_start_date", None)
+        )
+        end_dt = clean_opt_str_scalar(getattr(row, "end_date", None)) or clean_opt_str_scalar(
+            getattr(row, "contract_end_date", None)
+        )
+        src_url = clean_opt_str_scalar(getattr(row, "source_url", None))
+
+        record_uid = clean_opt_str_scalar(getattr(row, "record_uid", None))
+        if record_uid is None:
+            sig = "|".join(
+                [
+                    portal,
+                    jfips,
+                    "" if fy is None else str(fy),
+                    contract_id or "",
+                    voucher_id or "",
+                    basis,
+                    vendor_raw or vendor_canonical,
+                    f"{amt:.2f}",
+                    desc or "",
+                ]
+            )
+            record_uid = sha256(sig.encode("utf-8")).hexdigest()[:24]
+
+        prod_cat = classify_vendor_product_category(
+            contract_description=desc,
+            department=dept,
+            fund_category=fund,
+            vendor_canonical=vendor_canonical,
+            item_description=item_desc,
+        )
+
+        reg_voters = (
+            float("nan")
+            if is_multi
+            else _lookup_portal_registered_voters(
+                yr,
+                fips22,
+                portal,
+                reg_lookup=reg_lookup,
+                ev_years=ev_years,
+                jur_reg_lookup=jur_reg_lookup,
+                jur_years=jur_years,
+            )
+        )
+        usd_per_voter = (
+            amt / reg_voters
+            if (
+                not is_multi
+                and pd.notna(amt)
+                and amt >= 0.0
+                and pd.notna(reg_voters)
+                and reg_voters > 0.0
+            )
+            else float("nan")
+        )
+        term_yrs = (
+            _compute_contract_term_years(start_dt, end_dt)
+            if basis == "contract_ceiling_award"
+            else float("nan")
+        )
+        if is_multi or pd.isna(usd_per_voter):
+            ann_usd_per_voter = float("nan")
+        elif basis == "cash_disbursement":
+            ann_usd_per_voter = usd_per_voter
+        elif pd.notna(term_yrs) and term_yrs > 0.0:
+            ann_usd_per_voter = usd_per_voter / term_yrs
+        else:
+            ann_usd_per_voter = float("nan")
+
+        rows.append(
+            {
+                "record_uid": record_uid,
+                "Year": yr,
+                "fiscal_year": fy,
+                "State_Abbr": state,
+                "jurisdiction_fips": jfips,
+                "county_fips_2022": fips22,
+                "jurisdiction_name": clean_opt_str_scalar(getattr(row, "jurisdiction_name", None)),
+                "jurisdiction_scope": jscope,
+                "source_portal": portal,
+                "department": dept,
+                "fund_category": fund,
+                "vendor_canonical": vendor_canonical,
+                "vendor_parent_lineage": vendor_lineage,
+                "rebrand_post_oct2025_flag": rebrand_flag,
+                "vendor_raw": vendor_raw,
+                "product_category": prod_cat,
+                "contract_id": contract_id,
+                "short_contract_number": short_contract,
+                "voucher_or_notice_id": voucher_id,
+                "award_or_paid_basis": basis,
+                "award_or_paid_usd": amt,
+                "start_date": start_dt,
+                "end_date": end_dt,
+                "contract_description": desc,
+                "item_description": item_desc,
+                "unit_of_measure": uom,
+                "unit_quantity": unit_qty,
+                "unit_rate_usd": unit_rate,
+                "line_count": line_cnt,
+                "eavs_registered_voters": reg_voters,
+                "vendor_usd_per_registered_voter": usd_per_voter,
+                "contract_term_years": term_yrs,
+                "annualized_vendor_usd_per_registered_voter": ann_usd_per_voter,
+                "is_multi_county_jurisdiction": is_multi,
+                "multi_county_note": multi_note,
+                "source_url": src_url,
+            }
+        )
+
+    out = pd.DataFrame(rows)
+    pk_cols = list(DATASET_SPECS["election_vendor_checkbooks"].primary_key)
+    if out[pk_cols].isna().any().any():
+        raise ValueError(f"Null primary key detected in unified vendor checkbooks ({pk_cols}).")
+    dups = int(out.duplicated(subset=pk_cols).sum())
+    if dups > 0:
+        raise ValueError(f"Duplicate primary keys ({dups} rows) in unified vendor checkbooks.")
+    bad_bases = set(out["award_or_paid_basis"].dropna().unique()) - VALID_AWARD_OR_PAID_BASES
+    if bad_bases:
+        raise ValueError(f"Invalid award_or_paid_basis values: {sorted(bad_bases)}")
+    bad_vendors = set(out["vendor_canonical"].dropna().unique()) - VALID_VENDOR_CANONICAL
+    if bad_vendors:
+        raise ValueError(f"Invalid vendor_canonical values: {sorted(bad_vendors)}")
+
+    projected = project_allowlist_columns(out, ELECTION_VENDOR_CHECKBOOKS_ALLOWLIST, strict=True)
+    projected = projected.sort_values(
+        ["source_portal", "fiscal_year", "vendor_canonical", "record_uid"],
+        kind="mergesort",
+        na_position="last",
+    ).reset_index(drop=True)
+    typed = apply_arrow_schema(projected, ELECTION_VENDOR_CHECKBOOKS_SCHEMA)
+    assert_entity_grain_pii_clean(
+        typed, entity_grain=ENTITY_GRAIN, context="election_vendor_checkbooks"
+    )
+    return typed
+
+
+def build_election_vendor_contracts_pricing(
+    checkbooks_df: pd.DataFrame,
+    *,
+    eavs_county_df: pd.DataFrame | None = None,
+    eavs_jurisdiction_df: pd.DataFrame | None = None,
+    dim_county_2022_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Legacy L3 ``election_vendor_contracts_pricing`` projection (superseded by unified table)."""
+    if checkbooks_df.empty:
+        empty = pd.DataFrame(columns=list(ELECTION_VENDOR_CONTRACTS_PRICING_ALLOWLIST))
+        return apply_arrow_schema(empty, ELECTION_VENDOR_CONTRACTS_PRICING_SCHEMA)
+
+    valid_fips: set[str] | None = None
+    if dim_county_2022_df is not None and not dim_county_2022_df.empty:
+        valid_fips = set(dim_county_2022_df["county_fips_2022"].map(_clean_fips5).dropna().tolist())
+
+    reg_lookup, ev_years, jur_reg_lookup, jur_years = _build_eavs_registered_voter_lookup(
+        eavs_county_df, eavs_jurisdiction_df
+    )
 
     rows: list[dict[str, Any]] = []
     for row in checkbooks_df.itertuples(index=False):
@@ -1942,14 +2728,7 @@ def build_election_vendor_contracts_pricing(
             )
         is_multi = is_nyc or (fips22 is None)
         multi_note = (
-            NYC_MULTI_COUNTY_NOTE
-            if is_nyc
-            else (
-                "Multi-county or statewide jurisdiction; county_fips_2022 and single-county "
-                "per-registered-voter benchmark intentionally null."
-                if is_multi
-                else None
-            )
+            NYC_MULTI_COUNTY_NOTE if is_nyc else (STATEWIDE_MULTI_COUNTY_NOTE if is_multi else None)
         )
 
         fy_raw = getattr(row, "fiscal_year", None)
@@ -1966,11 +2745,21 @@ def build_election_vendor_contracts_pricing(
         dept = clean_opt_str_scalar(getattr(row, "department", None))
         fund = clean_opt_str_scalar(getattr(row, "fund_category", None))
         desc = clean_opt_str_scalar(getattr(row, "contract_description", None))
+        item_desc = clean_opt_str_scalar(getattr(row, "item_description", None))
         amt_raw = getattr(row, "award_or_paid_usd", np.nan)
         amt = float(amt_raw) if pd.notna(amt_raw) else float("nan")
         start_dt = clean_opt_str_scalar(getattr(row, "start_date", None))
         end_dt = clean_opt_str_scalar(getattr(row, "end_date", None))
         src_url = clean_opt_str_scalar(getattr(row, "source_url", None))
+
+        uqty_raw = getattr(row, "unit_quantity", np.nan)
+        unit_cnt = (
+            int(round(float(uqty_raw)))
+            if pd.notna(uqty_raw) and float(uqty_raw).is_integer()
+            else None
+        )
+        urate_raw = getattr(row, "unit_rate_usd", np.nan)
+        unit_price = float(urate_raw) if pd.notna(urate_raw) else float("nan")
 
         sig = "|".join(
             [
@@ -1993,9 +2782,22 @@ def build_election_vendor_contracts_pricing(
             department=dept,
             fund_category=fund,
             vendor_canonical=vendor_canonical,
+            item_description=item_desc,
         )
 
-        reg_voters = float("nan") if is_multi else _lookup_registered_voters(yr, fips22, portal)
+        reg_voters = (
+            float("nan")
+            if is_multi
+            else _lookup_portal_registered_voters(
+                yr,
+                fips22,
+                portal,
+                reg_lookup=reg_lookup,
+                ev_years=ev_years,
+                jur_reg_lookup=jur_reg_lookup,
+                jur_years=jur_years,
+            )
+        )
         usd_per_voter = (
             amt / reg_voters
             if (
@@ -2041,8 +2843,8 @@ def build_election_vendor_contracts_pricing(
                 "vendor_contract_usd": amt,
                 "contract_start_date": start_dt,
                 "contract_end_date": end_dt,
-                "unit_count": None,
-                "unit_price_usd": float("nan"),
+                "unit_count": unit_cnt,
+                "unit_price_usd": unit_price,
                 "source_url": src_url,
                 "eavs_registered_voters": reg_voters,
                 "vendor_usd_per_registered_voter": usd_per_voter,
@@ -2054,7 +2856,7 @@ def build_election_vendor_contracts_pricing(
         )
 
     out = pd.DataFrame(rows)
-    pk_cols = list(DATASET_SPECS["election_vendor_contracts_pricing"].primary_key)
+    pk_cols = list(LEGACY_ELECTION_VENDOR_CONTRACTS_PRICING_SPEC.primary_key)
     if out[pk_cols].isna().any().any():
         raise ValueError(f"Null primary key detected in vendor pricing table ({pk_cols}).")
     dups = int(out.duplicated(subset=pk_cols).sum())
@@ -2083,17 +2885,22 @@ def build_budget_harmonizer_outputs(
     mohr_opcap_path: Path | None = None,
     ca_sco_path: Path | None = None,
     state_comptrollers_path: Path | None = None,
+    mi_wa_va_rollup_path: Path | None = None,
+    mi_wa_va_actuals_path: Path | None = None,
+    existing_budgets_path: Path | None = None,
     alfin_units_path: Path | None = None,
     vendor_checkbooks_path: Path | None = None,
+    vendor_checkbooks_v2_path: Path | None = None,
     eavs_timeseries_path: Path | None = None,
     eavs_geo_bridge_path: Path | None = None,
     dim_county_2022_path: Path | None = None,
+    min_free_gib: float = MIN_FREE_DISK_GIB,
 ) -> BudgetHarmonizerBuildResult:
-    """Build and verify both L2/L3 Dream #2 Parquet outputs with receipts and ODCS contracts."""
+    """Build and verify harmonized budgets and unified vendor checkbooks with ODCS contracts."""
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=SUBDIR)
     out_root = Path(output_dir).resolve() if output_dir is not None else paths.external_dir
     out_root.mkdir(parents=True, exist_ok=True)
-    assert_disk_headroom(out_root)
+    assert_disk_headroom(out_root, min_free_gib=min_free_gib)
 
     def _read_opt(p: Path | None) -> pd.DataFrame | None:
         if p is None:
@@ -2109,8 +2916,12 @@ def build_budget_harmonizer_outputs(
         ("mohr_mit_opcap_finance.parquet", mohr_opcap_path),
         ("ca_sco_county_elections_annual.parquet", ca_sco_path),
         ("state_comptroller_elections.parquet", state_comptrollers_path),
+        ("mi_wa_va_county_rollup.parquet", mi_wa_va_rollup_path),
+        ("mi_wa_va_election_coa_actuals.parquet", mi_wa_va_actuals_path),
+        ("existing_county_election_budgets_harmonized.parquet", existing_budgets_path),
         ("alfin_county_units.parquet", alfin_units_path),
         ("election_vendor_checkbooks.parquet", vendor_checkbooks_path),
+        ("vendor_checkbooks_expanded_v2.parquet", vendor_checkbooks_v2_path),
         ("timeseries.parquet", eavs_timeseries_path),
         ("eavs_geo_bridge.parquet", eavs_geo_bridge_path),
         ("dim_county_2022.parquet", dim_county_2022_path),
@@ -2152,16 +2963,17 @@ def build_budget_harmonizer_outputs(
         mohr_opcap_df=_read_opt(mohr_opcap_path),
         ca_sco_df=_read_opt(ca_sco_path),
         state_comptrollers_df=_read_opt(state_comptrollers_path),
+        mi_wa_va_rollup_df=_read_opt(mi_wa_va_rollup_path),
+        mi_wa_va_actuals_df=_read_opt(mi_wa_va_actuals_path),
+        existing_budgets_df=_read_opt(existing_budgets_path),
         alfin_units_df=_read_opt(alfin_units_path),
         eavs_county_df=eavs_county_df,
         dim_county_2022_df=dim_df,
     )
 
-    checkbooks_df = _read_opt(vendor_checkbooks_path)
-    if checkbooks_df is None:
-        checkbooks_df = pd.DataFrame()
-    vendors_df = build_election_vendor_contracts_pricing(
-        checkbooks_df,
+    vendors_df = build_unified_vendor_checkbooks(
+        _read_opt(vendor_checkbooks_path),
+        checkbooks_v2_df=_read_opt(vendor_checkbooks_v2_path),
         eavs_county_df=eavs_county_df,
         eavs_jurisdiction_df=eavs_jurisdiction_df,
         dim_county_2022_df=dim_df,
@@ -2174,6 +2986,9 @@ def build_budget_harmonizer_outputs(
         "https://wwe1.osc.state.ny.us/localgov/findata/detailedzip.cfm",
         "https://www.revenue.wi.gov/SLFReportscotvc/CMREB2024.xlsx",
         "https://data.ct.gov/resource/e2qt-k238.json",
+        "https://gisago-qa.mcgi.state.mi.us/arcgis/rest/services/CSS/TreasuryFinancialDashboard/FeatureServer/0/query",
+        "https://portal.sao.wa.gov/FIT/extracts/GetFullExtractYears",
+        "https://data.virginia.gov/dataset/da68d6ad-7101-47d7-8ae7-32b79d72e345",
         "https://www2.census.gov/programs-surveys/gov-finances/tables/2022/2022_Individual_Unit_File.zip",
     ]
     vendor_sources = sorted(
@@ -2184,20 +2999,22 @@ def build_budget_harmonizer_outputs(
         }
     ) or ["https://data.sfgov.org/resource/n9pm-xkyq.json"]
 
+    vendor_input_keys = {
+        "election_vendor_checkbooks.parquet",
+        "vendor_checkbooks_expanded_v2.parquet",
+    }
     budgets_pq, budgets_rec = write_parquet_with_receipt(
         budgets_df,
         out_root / "county_election_budgets_harmonized.parquet",
         source_urls=budget_sources,
         entity_grain=ENTITY_GRAIN,
         tier=CONNECTOR_TIER,
-        raw_sha256={
-            k: v for k, v in input_hashes.items() if k != "election_vendor_checkbooks.parquet"
-        },
+        raw_sha256={k: v for k, v in input_hashes.items() if k not in vendor_input_keys},
         extra_meta={"alfin_role": "fiscal_capacity_denominator_only"},
     )
     vendors_pq, vendors_rec = write_parquet_with_receipt(
         vendors_df,
-        out_root / "election_vendor_contracts_pricing.parquet",
+        out_root / "election_vendor_checkbooks.parquet",
         source_urls=vendor_sources,
         entity_grain=ENTITY_GRAIN,
         tier=CONNECTOR_TIER,
@@ -2207,6 +3024,7 @@ def build_budget_harmonizer_outputs(
             if k
             in {
                 "election_vendor_checkbooks.parquet",
+                "vendor_checkbooks_expanded_v2.parquet",
                 "timeseries.parquet",
                 "eavs_geo_bridge.parquet",
                 "dim_county_2022.parquet",
@@ -2222,7 +3040,7 @@ def build_budget_harmonizer_outputs(
         budgets_pq, DATASET_SPECS["county_election_budgets_harmonized"]
     )
     vendors_contract = build_odcs_contract_from_parquet(
-        vendors_pq, DATASET_SPECS["election_vendor_contracts_pricing"]
+        vendors_pq, DATASET_SPECS["election_vendor_checkbooks"]
     )
     assert_odcs_arrow_parity(budgets_pq, budgets_contract)
     assert_odcs_arrow_parity(vendors_pq, vendors_contract)
@@ -2232,7 +3050,7 @@ def build_budget_harmonizer_outputs(
         budgets_contract, out_root / "county_election_budgets_harmonized.odcs.json"
     )
     vendors_odcs = write_odcs_contract(
-        vendors_contract, out_root / "election_vendor_contracts_pricing.odcs.json"
+        vendors_contract, out_root / "election_vendor_checkbooks.odcs.json"
     )
 
     source_counts = {
@@ -2242,7 +3060,8 @@ def build_budget_harmonizer_outputs(
         str(k): int(v) for k, v in budgets_df["coa_scope_grade"].value_counts().sort_index().items()
     }
     basis_counts = {
-        str(k): int(v) for k, v in vendors_df["usd_basis"].value_counts().sort_index().items()
+        str(k): int(v)
+        for k, v in vendors_df["award_or_paid_basis"].value_counts().sort_index().items()
     }
 
     logger.info(
@@ -2266,20 +3085,27 @@ def build_budget_harmonizer_outputs(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    """CLI entrypoint for building harmonized county election budgets and vendor pricing."""
+    """CLI entrypoint for building harmonized county budgets and unified vendor checkbooks."""
     parser = argparse.ArgumentParser(
-        description="Build harmonized Dream #2 county election budgets and vendor pricing tables."
+        description=(
+            "Build harmonized county election budgets and unified election vendor checkbooks."
+        )
     )
     parser.add_argument("--output-dir", type=Path, required=True, help="Output directory.")
     parser.add_argument("--mohr-general", type=Path, default=None)
     parser.add_argument("--mohr-opcap", type=Path, default=None)
     parser.add_argument("--ca-sco", type=Path, default=None)
     parser.add_argument("--state-comptrollers", type=Path, default=None)
+    parser.add_argument("--mi-wa-va-rollup", type=Path, default=None)
+    parser.add_argument("--mi-wa-va-actuals", type=Path, default=None)
+    parser.add_argument("--existing-budgets", type=Path, default=None)
     parser.add_argument("--alfin-units", type=Path, default=None)
     parser.add_argument("--vendor-checkbooks", type=Path, default=None)
+    parser.add_argument("--vendor-checkbooks-v2", type=Path, default=None)
     parser.add_argument("--eavs-timeseries", type=Path, default=None)
     parser.add_argument("--eavs-geo-bridge", type=Path, default=None)
     parser.add_argument("--dim-county-2022", type=Path, default=None)
+    parser.add_argument("--min-free-gib", type=float, default=MIN_FREE_DISK_GIB)
     args = parser.parse_args(argv)
     res = build_budget_harmonizer_outputs(
         output_dir=args.output_dir,
@@ -2287,11 +3113,16 @@ def main(argv: Sequence[str] | None = None) -> None:
         mohr_opcap_path=args.mohr_opcap,
         ca_sco_path=args.ca_sco,
         state_comptrollers_path=args.state_comptrollers,
+        mi_wa_va_rollup_path=args.mi_wa_va_rollup,
+        mi_wa_va_actuals_path=args.mi_wa_va_actuals,
+        existing_budgets_path=args.existing_budgets,
         alfin_units_path=args.alfin_units,
         vendor_checkbooks_path=args.vendor_checkbooks,
+        vendor_checkbooks_v2_path=args.vendor_checkbooks_v2,
         eavs_timeseries_path=args.eavs_timeseries,
         eavs_geo_bridge_path=args.eavs_geo_bridge,
         dim_county_2022_path=args.dim_county_2022,
+        min_free_gib=args.min_free_gib,
     )
     print(
         json.dumps(

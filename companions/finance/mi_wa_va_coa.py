@@ -465,6 +465,76 @@ MI_WA_VA_COUNTY_ROLLUP_ALLOWLIST: tuple[str, ...] = tuple(
     name for name, _ in MI_WA_VA_COUNTY_ROLLUP_SCHEMA
 )
 
+# Deprecated standalone rollup spec retained for internal validation; county-level MI/WA/VA
+# COA rollups are folded directly into ``county_election_budgets_harmonized`` in
+# ``companions.finance.budget_harmonizer``.
+LEGACY_MI_WA_VA_COUNTY_ROLLUP_SPEC: DatasetSpec = DatasetSpec(
+    dataset_id="finance_mi_wa_va_county_rollup",
+    table_name="mi_wa_va_county_rollup",
+    tier=CONNECTOR_TIER,
+    origin="rule",
+    entity_grain=ENTITY_GRAIN,
+    pii_status="no_pii_aggregate",
+    primary_key=(
+        "Year",
+        "State_Abbr",
+        "county_fips_2022",
+        "source_system",
+        "authority_coverage_tier",
+    ),
+    relationships=(
+        RelationshipSpec(
+            from_columns=("county_fips_2022",),
+            to_dataset="dim_county_2022",
+            to_columns=("county_fips_2022",),
+            relationship_type="foreignKey",
+            cardinality="many_to_one",
+            description="County/independent-city foreign key to dim_county_2022.",
+        ),
+    ),
+    concept_tags={
+        "Year": "calendar-year",
+        "State_Abbr": "state-abbr",
+        "county_fips_2022": "county-fips-2022",
+        "county_fips_2020": "county-fips-2020",
+        "election_spend_operating_usd": "election-spend-operating-usd",
+        "election_spend_capital_usd": "election-spend-capital-usd",
+    },
+    caveats=(
+        "Harmonized directly to budget_harmonizer.py schema conventions with strict "
+        "coa_purity='election_only' and explicit authority_coverage_tier.",
+        "Michigan emits TWO disjoint rows per (Year, county_fips_2022): "
+        "authority_coverage_tier='county_gov_only' (coa_scope_grade="
+        "'county_clerk_partial_authority', is_headline_comparable=False) and "
+        "authority_coverage_tier='county_plus_muni_twp_total' "
+        "(coa_scope_grade='election_only', is_headline_comparable=True). Consumers querying "
+        "Michigan MUST filter on authority_coverage_tier (county_plus_muni_twp_total for full "
+        "local spend vs county_gov_only for county-clerk partial spend) and NEVER sum both "
+        "tiers together.",
+        "Washington county rollups include County Auditor (GovTypeCode='06') BARS 514.40 + "
+        "514.90 expenditures only; municipal RCW 29A.04.410 reimbursements are excluded from "
+        "election_spend_total_usd and surfaced separately in "
+        "wa_muni_reimbursement_excluded_usd (including explicit null-spend "
+        "non_filer_audit_missing rows for unfiled WA county-years so municipal memos "
+        "reconcile 100% with unit-level actuals).",
+        "Virginia non-filing localities (Total == 0 and Board of Elections == 0) carry null "
+        "election_spend_total_usd, is_headline_comparable=False, and "
+        "data_quality_flag='non_filer_audit_missing'; localities reporting $0 Board of "
+        "Elections with Board of Elections Population == 0 carry null election spend and "
+        "data_quality_flag='boe_unreported_or_bundled'.",
+    ),
+    description=(
+        "County-level harmonized election-only COA expenditure rollup for Michigan, "
+        "Washington, and Virginia with explicit authority-coverage separation."
+    ),
+    physical_name="mi_wa_va_county_rollup.parquet",
+    tags=("finance", "coa", "county_rollup", "budget_harmonizer_aligned"),
+)
+
+LEGACY_DATASET_SPECS: dict[str, DatasetSpec] = {
+    "mi_wa_va_county_rollup": LEGACY_MI_WA_VA_COUNTY_ROLLUP_SPEC,
+}
+
 DATASET_SPECS: dict[str, DatasetSpec] = {
     "mi_wa_va_election_coa_actuals": DatasetSpec(
         dataset_id="finance_mi_wa_va_election_coa_actuals",
@@ -510,7 +580,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Services (FY2015-2025), and VA APA Exhibit C1 Board of Elections (FY2023-2025).",
             "Michigan splits election administration across 83 counties plus ~1,520 cities, "
             "townships, and villages; filter jurisdiction_type carefully or use "
-            "mi_wa_va_county_rollup.parquet for explicit county_gov_only vs "
+            "county_election_budgets_harmonized.parquet for explicit county_gov_only vs "
             "county_plus_muni_twp_total rollups.",
             "Washington counties administer elections under RCW 29A.04.410 and bill cities/towns "
             "for proportionate shares; municipal WA rows are tagged "
@@ -526,68 +596,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mi_wa_va_election_coa_actuals.parquet",
         tags=("finance", "coa", "election_only", "michigan", "washington", "virginia"),
-    ),
-    "mi_wa_va_county_rollup": DatasetSpec(
-        dataset_id="finance_mi_wa_va_county_rollup",
-        table_name="mi_wa_va_county_rollup",
-        tier=CONNECTOR_TIER,
-        origin="rule",
-        entity_grain=ENTITY_GRAIN,
-        pii_status="no_pii_aggregate",
-        primary_key=(
-            "Year",
-            "State_Abbr",
-            "county_fips_2022",
-            "source_system",
-            "authority_coverage_tier",
-        ),
-        relationships=(
-            RelationshipSpec(
-                from_columns=("county_fips_2022",),
-                to_dataset="dim_county_2022",
-                to_columns=("county_fips_2022",),
-                relationship_type="foreignKey",
-                cardinality="many_to_one",
-                description="County/independent-city foreign key to dim_county_2022.",
-            ),
-        ),
-        concept_tags={
-            "Year": "calendar-year",
-            "State_Abbr": "state-abbr",
-            "county_fips_2022": "county-fips-2022",
-            "county_fips_2020": "county-fips-2020",
-            "election_spend_operating_usd": "election-spend-operating-usd",
-            "election_spend_capital_usd": "election-spend-capital-usd",
-        },
-        caveats=(
-            "Harmonized directly to budget_harmonizer.py schema conventions with strict "
-            "coa_purity='election_only' and explicit authority_coverage_tier.",
-            "Michigan emits TWO disjoint rows per (Year, county_fips_2022): "
-            "authority_coverage_tier='county_gov_only' (coa_scope_grade="
-            "'county_clerk_partial_authority', is_headline_comparable=False) and "
-            "authority_coverage_tier='county_plus_muni_twp_total' "
-            "(coa_scope_grade='election_only', is_headline_comparable=True). Consumers querying "
-            "Michigan MUST filter on authority_coverage_tier (county_plus_muni_twp_total for full "
-            "local spend vs county_gov_only for county-clerk partial spend) and NEVER sum both "
-            "tiers together.",
-            "Washington county rollups include County Auditor (GovTypeCode='06') BARS 514.40 + "
-            "514.90 expenditures only; municipal RCW 29A.04.410 reimbursements are excluded from "
-            "election_spend_total_usd and surfaced separately in "
-            "wa_muni_reimbursement_excluded_usd (including explicit null-spend "
-            "non_filer_audit_missing rows for unfiled WA county-years so municipal memos "
-            "reconcile 100% with unit-level actuals).",
-            "Virginia non-filing localities (Total == 0 and Board of Elections == 0) carry null "
-            "election_spend_total_usd, is_headline_comparable=False, and "
-            "data_quality_flag='non_filer_audit_missing'; localities reporting $0 Board of "
-            "Elections with Board of Elections Population == 0 carry null election spend and "
-            "data_quality_flag='boe_unreported_or_bundled'.",
-        ),
-        description=(
-            "County-level harmonized election-only COA expenditure rollup for Michigan, "
-            "Washington, and Virginia with explicit authority-coverage separation."
-        ),
-        physical_name="mi_wa_va_county_rollup.parquet",
-        tags=("finance", "coa", "county_rollup", "budget_harmonizer_aligned"),
     ),
 }
 
@@ -630,7 +638,7 @@ def _validate_coa_table(
     spec_key: str,
     valid_county_fips: Collection[str] | None = None,
 ) -> None:
-    spec = DATASET_SPECS[spec_key]
+    spec = DATASET_SPECS.get(spec_key) or LEGACY_DATASET_SPECS[spec_key]
     pk_cols = list(spec.primary_key)
     missing_pk = [c for c in pk_cols if c not in df.columns]
     if missing_pk:
@@ -1970,7 +1978,7 @@ def build_mi_wa_va_coa(
     )
     verify_parquet_receipt(rol_pq)
     rol_odcs = write_odcs_contract(
-        build_odcs_contract_from_parquet(rol_pq, DATASET_SPECS["mi_wa_va_county_rollup"]),
+        build_odcs_contract_from_parquet(rol_pq, LEGACY_MI_WA_VA_COUNTY_ROLLUP_SPEC),
         rol_pq.with_suffix(".odcs.json"),
     )
     if shred_raw:
@@ -2030,6 +2038,8 @@ __all__ = [
     "DEFAULT_WA_MAX_YEAR",
     "DEFAULT_WA_MIN_YEAR",
     "ENTITY_GRAIN",
+    "LEGACY_DATASET_SPECS",
+    "LEGACY_MI_WA_VA_COUNTY_ROLLUP_SPEC",
     "MI_ARCGIS_LAYER_URL",
     "MI_COUNTY_NAME_TO_FIPS",
     "MI_ELECTIONS_WHERE",

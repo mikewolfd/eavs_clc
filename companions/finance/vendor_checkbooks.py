@@ -49,6 +49,7 @@ import pandas as pd
 import pyarrow as pa
 
 from companions.common import (
+    MIN_FREE_DISK_GIB,
     CompanionPaths,
     ConnectorTier,
     EntityGrain,
@@ -232,58 +233,64 @@ VENDOR_CHECKBOOKS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
 
 VENDOR_CHECKBOOKS_ALLOWLIST: tuple[str, ...] = tuple(name for name, _ in VENDOR_CHECKBOOKS_SCHEMA)
 
-DATASET_SPECS: dict[str, DatasetSpec] = {
-    "election_vendor_checkbooks": DatasetSpec(
-        dataset_id="finance_election_vendor_checkbooks",
-        table_name="election_vendor_checkbooks",
-        tier=CONNECTOR_TIER,
-        origin="publisher",
-        entity_grain=ENTITY_GRAIN,
-        pii_status="no_pii_aggregate",
-        primary_key=("record_uid",),
-        relationships=(
-            RelationshipSpec(
-                from_columns=("county_fips_2022",),
-                to_dataset="dim_county_2022",
-                to_columns=("county_fips_2022",),
-                relationship_type="foreignKey",
-                cardinality="many_to_one",
-                description=(
-                    "County-level foreign key to single-PK dim_county_2022 for single-county "
-                    "checkbooks (null for multi-county New York City 3651000)."
-                ),
+# Staging-only spec for the raw 5-portal Socrata v1 harvest.
+# The single canonical unified ``election_vendor_checkbooks`` DatasetSpec (combining v1 + v2
+# portals with Cook overlap deduplication and EAVS per-registered-voter pricing benchmarks)
+# is published by ``companions.finance.budget_harmonizer.DATASET_SPECS``.
+RAW_V1_VENDOR_CHECKBOOKS_SPEC: DatasetSpec = DatasetSpec(
+    dataset_id="finance_election_vendor_checkbooks",
+    table_name="election_vendor_checkbooks",
+    tier=CONNECTOR_TIER,
+    origin="publisher",
+    entity_grain=ENTITY_GRAIN,
+    pii_status="no_pii_aggregate",
+    primary_key=("record_uid",),
+    relationships=(
+        RelationshipSpec(
+            from_columns=("county_fips_2022",),
+            to_dataset="dim_county_2022",
+            to_columns=("county_fips_2022",),
+            relationship_type="foreignKey",
+            cardinality="many_to_one",
+            description=(
+                "County-level foreign key to single-PK dim_county_2022 for single-county "
+                "checkbooks (null for multi-county New York City 3651000)."
             ),
         ),
-        concept_tags={
-            "Year": "calendar-year",
-            "award_or_paid_usd": "vendor-contract-usd",
-        },
-        caveats=(
-            "Pivoted OFF Akamai-blocked webapi.legistar.com onto verified 200 OK Socrata open "
-            "checkbooks and procurement portals (San Francisco, NYC, Cook County IL, King "
-            "County WA, Montgomery County MD).",
-            "award_or_paid_basis strictly separates annual cash disbursements "
-            "('cash_disbursement') from multi-year contract ceilings "
-            "('contract_ceiling_award'); NEVER sum both bases together.",
-            "Strict positive column allowlist projection drops upstream staff contact columns "
-            "(contact_name, contact_phone, email, contact, vendor_address) prior to Parquet write.",
-            "New York City spans 5 counties (36005, 36047, 36061, 36081, 36085); jurisdiction_fips "
-            "uses Census PLACE 3651000 and county_fips_2022 is intentionally null.",
-            "Following the 2025 corporate acquisition/rebrand of Dominion Voting Systems to "
-            "Liberty Vote USA Inc. (which San Francisco applied retroactively to FY2018-FY2027 "
-            "vouchers in n9pm-xkyq), vendor_canonical maps LIBERTY VOTE to 'DOMINION' to preserve "
-            "longitudinal continuity while retaining the exact vendor_raw string.",
-            "San Francisco n9pm-xkyq publishes fiscal_year without voucher payment dates; "
-            "start_date is intentionally null for SF rows (never populated from ETL data_as_of).",
-        ),
-        description=(
-            "Verified municipal and county open-checkbook cash disbursements and awarded "
-            "contracts for canonical U.S. election technology and ballot-printing vendors."
-        ),
-        physical_name="election_vendor_checkbooks.parquet",
-        tags=("finance", "vendors", "checkbooks", "socrata", "contracts"),
     ),
-}
+    concept_tags={
+        "Year": "calendar-year",
+        "award_or_paid_usd": "vendor-contract-usd",
+    },
+    caveats=(
+        "Pivoted OFF Akamai-blocked webapi.legistar.com onto verified 200 OK Socrata open "
+        "checkbooks and procurement portals (San Francisco, NYC, Cook County IL, King "
+        "County WA, Montgomery County MD).",
+        "award_or_paid_basis strictly separates annual cash disbursements "
+        "('cash_disbursement') from multi-year contract ceilings "
+        "('contract_ceiling_award'); NEVER sum both bases together.",
+        "Strict positive column allowlist projection drops upstream staff contact columns "
+        "(contact_name, contact_phone, email, contact, vendor_address) prior to Parquet write.",
+        "New York City spans 5 counties (36005, 36047, 36061, 36081, 36085); jurisdiction_fips "
+        "uses Census PLACE 3651000 and county_fips_2022 is intentionally null.",
+        "Following the 2025 corporate acquisition/rebrand of Dominion Voting Systems to "
+        "Liberty Vote USA Inc. (which San Francisco applied retroactively to FY2018-FY2027 "
+        "vouchers in n9pm-xkyq), vendor_canonical maps LIBERTY VOTE to 'DOMINION' to preserve "
+        "longitudinal continuity while retaining the exact vendor_raw string.",
+        "San Francisco n9pm-xkyq publishes fiscal_year without voucher payment dates; "
+        "start_date is intentionally null for SF rows (never populated from ETL data_as_of).",
+    ),
+    description=(
+        "Verified municipal and county open-checkbook cash disbursements and awarded "
+        "contracts for canonical U.S. election technology and ballot-printing vendors."
+    ),
+    physical_name="election_vendor_checkbooks.parquet",
+    tags=("finance", "vendors", "checkbooks", "socrata", "contracts"),
+)
+
+# Empty so ODCS discovery registers only the unified ``election_vendor_checkbooks`` spec
+# from ``companions.finance.budget_harmonizer``.
+DATASET_SPECS: dict[str, DatasetSpec] = {}
 
 
 @dataclass(frozen=True)
@@ -609,12 +616,13 @@ def build_vendor_checkbooks(
     transport: httpx.BaseTransport | None = None,
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     offline: bool = False,
+    min_free_gib: float = MIN_FREE_DISK_GIB,
 ) -> VendorCheckbooksBuildResult:
     """Harvest Socrata open checkbooks and emit `election_vendor_checkbooks.parquet`."""
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=SUBDIR)
     eff_out_dir = Path(output_dir).resolve() if output_dir is not None else paths.external_dir
     eff_raw_dir = Path(raw_dir).resolve() if raw_dir is not None else paths.raw_dir
-    assert_disk_headroom(eff_out_dir)
+    assert_disk_headroom(eff_out_dir, min_free_gib=min_free_gib)
 
     eff_transport = blocked_network_transport() if offline else transport
     frames: list[pd.DataFrame] = []
@@ -716,7 +724,7 @@ def build_vendor_checkbooks(
     )
     verify_parquet_receipt(out_pq)
     out_odcs = write_odcs_contract(
-        build_odcs_contract_from_parquet(out_pq, DATASET_SPECS["election_vendor_checkbooks"]),
+        build_odcs_contract_from_parquet(out_pq, RAW_V1_VENDOR_CHECKBOOKS_SPEC),
         out_pq.with_suffix(".odcs.json"),
     )
 
@@ -772,6 +780,7 @@ __all__ = [
     "DATASET_SPECS",
     "ENTITY_GRAIN",
     "PORTALS_BY_ID",
+    "RAW_V1_VENDOR_CHECKBOOKS_SPEC",
     "SOCRATA_PORTALS",
     "SOCRATA_VENDOR_LIKE_STEMS",
     "SUBDIR",

@@ -1046,7 +1046,7 @@ def test_hud_zip_all_five_types_dc1100_zcta3_rollup_and_odcs(tmp_path: Path) -> 
         if cp.get("vendor") == "ddk" and cp.get("property") == "concept"
     ]
     assert raw_cd_concepts == [], "Raw HUD cd_geoid_119 must NOT inherit cd-119 concept"
-    assert canon_cd_concepts == ["urn:ddk:eavs:concept:cd-119"]
+    assert canon_cd_concepts == ["urn:ddk:geography:concept:cd-119"]
 
 
 # ---------------------------------------------------------------------------

@@ -130,12 +130,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("Year", "geo_id", "govtype_code", "agg_desc_code"),
-        concept_tags={"Year": "calendar-year"},
+        concept_tags={"Year": "calendar-year", "State_Abbr": None, "state_fips": None},
         skip_auto_links=("State_Abbr",),
         caveats=(
             "Census API timeseries/govslocalfin exposes ONLY national (sumlevel 010) and "
             "state-level (sumlevel 040) aggregates; county-level local units are published "
             "separately in alfin_county_units.parquet.",
+            "National aggregate rows (sumlevel 010) carry State_Abbr='US' and state_fips='00', "
+            "so State_Abbr and state_fips suppress RefSpec geography concept tags and opt out "
+            "of dim_state auto-linking.",
             "Upstream AMOUNT is reported in thousands of USD ($1,000) and multiplied by 1000.0 "
             "into amount_usd.",
             "Election administration is pooled inside Other and Unallocable general expenditure "

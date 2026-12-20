@@ -965,3 +965,17 @@ def test_constructive_attacks_a_and_b_blocked(tmp_path: Path) -> None:
             if r["county_fips_2022"] == county and r["status_transition"] == "active_to_active"
         )
         assert aa["is_suppressed"] or aa["county_t0_total"] is None
+
+
+def test_partner_kit_concept_defs_match_refspec_geo_iris() -> None:
+    """Partner kit ODCS concepts use canonical RefSpec geography IRIs and RE2 patterns."""
+    state_def = kit._CONCEPT_DEFS["State_Abbr"]
+    assert state_def["urn"] == "urn:ddk:geography:concept:state-abbr"
+    assert state_def["kind"] == "identifier"
+    assert state_def["pattern"] == r"^[A-Z]{2}$"
+
+    county_def = kit._CONCEPT_DEFS["county_fips_2022"]
+    assert county_def["urn"] == "urn:ddk:geography:concept:county-fips-2022"
+    assert county_def["kind"] == "identifier"
+    assert county_def["pattern"] == r"^[0-9]{5}$"
+    assert r"\d" not in county_def["pattern"]

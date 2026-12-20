@@ -236,7 +236,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "CDC WONDER Provisional Mortality reports Connecticut using legacy 2020 county FIPS "
             "(09001-09015) and Oglala Lakota SD using legacy 46113 across 2018-2026 rather than "
             "2022+ Planning Regions (09110-09190) / 46102; county key is county_fips_2020 "
-            "(urn:ddk:eavs:concept:county-fips-2020); bridge via bridge_county_2020_2022.",
+            "(urn:ddk:geography:concept:county-fips-2020); bridge via bridge_county_2020_2022.",
             "2025 is provisional and 2026 is provisional and partial; cells with <10 deaths "
             "may be suppressed or omitted by WONDER confidentiality rules.",
         ),

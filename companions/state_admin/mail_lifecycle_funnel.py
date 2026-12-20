@@ -373,7 +373,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         relationships=(),
         concept_tags={
             "Year": "election-year",
-            "county_fips_2022": "county-fips-2022",
+            "county_fips_2022": None,
         },
         skip_auto_links=("county_fips_2022",),
         caveats=(
@@ -382,9 +382,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Check native_zcta3_weight_share to distinguish native 2026 ZCTA3 coverage from "
             "2024 district-widened coverage; low_volume_weight_share is null for 2024 rows.",
             "The current published snapshot retains 64 HUD 00060/00064/00068/00070 Pacific/FAS "
-            "pseudo-county rows outside dim_county_2022 (so county_fips_2022 opts out of "
-            "dim_county_2022 auto-linking); fetch_usps_spm_zcta3.py filters ^00 pseudo-counties "
-            "on future rebuilds.",
+            "pseudo-county rows outside dim_county_2022 (so county_fips_2022 suppresses the "
+            "RefSpec county-fips-2022 concept tag and opts out of dim_county_2022 auto-linking); "
+            "fetch_usps_spm_zcta3.py filters ^00 pseudo-counties on future rebuilds.",
         ),
         description=(
             "HUD residential-weighted county-level USPS Service Performance Measurement (SPM) "

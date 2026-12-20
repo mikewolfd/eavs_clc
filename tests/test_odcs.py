@@ -80,8 +80,8 @@ def test_spicygov_ddk_concept_alignment_and_inference() -> None:
         "fec-candidate-id": "urn:ddk:fec:concept:candidate-id",
         "fec-committee-id": "urn:ddk:fec:concept:committee-id",
         "courtlistener-court-id": "urn:ddk:judicial:concept:courtlistener-court-id",
-        "ocd-division-id": "urn:ddk:civic:concept:ocd-division-id",
-        "cd-120": "urn:ddk:eavs:concept:cd-120",
+        "ocd-division-id": "urn:ddk:geography:concept:ocd-division-id",
+        "cd-120": "urn:ddk:geography:concept:cd-120",
         "weight-basis": "urn:ddk:eavs:concept:weight-basis",
     }
     for key, urn in expected_urns.items():
@@ -97,7 +97,7 @@ def test_spicygov_ddk_concept_alignment_and_inference() -> None:
         cdef = CONCEPT_REGISTRY[key]
         assert cdef.logical_type == "string"
         assert cdef.physical_type == "Utf8"
-    assert CONCEPT_REGISTRY["cd-120"].pattern == r"^\d{2}(\d{2}|ZZ)$"
+    assert CONCEPT_REGISTRY["cd-120"].pattern == r"^[0-9]{2}(?:[0-9]{2}|ZZ)$"
     assert CONCEPT_REGISTRY["fec-committee-id"].pattern == r"^C[0-9]{8}$"
     assert CONCEPT_REGISTRY["ocd-division-id"].pattern is not None
 
@@ -141,8 +141,8 @@ def test_odcs_arrow_parity_with_new_cross_catalog_concepts(tmp_path: Path) -> No
     assert (
         _concept_urn("courtlistener_court_id") == "urn:ddk:judicial:concept:courtlistener-court-id"
     )
-    assert _concept_urn("ocd_division_id") == "urn:ddk:civic:concept:ocd-division-id"
-    assert _concept_urn("cd120_geoid") == "urn:ddk:eavs:concept:cd-120"
+    assert _concept_urn("ocd_division_id") == "urn:ddk:geography:concept:ocd-division-id"
+    assert _concept_urn("cd120_geoid") == "urn:ddk:geography:concept:cd-120"
     assert _concept_urn("weight_basis") == "urn:ddk:eavs:concept:weight-basis"
 
     pq_path = tmp_path / "federated_civic_spine.parquet"

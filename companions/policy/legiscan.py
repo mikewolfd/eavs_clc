@@ -515,7 +515,7 @@ def resolve_state_abbr(state_id: int, *, zip_prefix: str | None = None) -> str |
     """Resolve LegiScan ``state_id`` (1..51) to EAVS ``State_Abbr``, or ``None`` for US Congress.
 
     Federal U.S. Congress rows (``state_id == 52``) return ``None`` rather than ``"US"`` so
-    ``State_Abbr`` strictly stays within the 56-unit ``urn:ddk:eavs:concept:state-abbr`` domain.
+    ``State_Abbr`` stays within the 56-unit ``urn:ddk:geography:concept:state-abbr`` domain.
     """
     sid = int(state_id)
     if sid == LEGISCAN_FEDERAL_STATE_ID:

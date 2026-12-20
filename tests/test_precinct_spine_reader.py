@@ -247,7 +247,7 @@ def test_odcs_dataset_specs_and_arrow_parity() -> None:
         assert contract["apiVersion"] == ODCS_API_VERSION
         serialized = json.dumps(contract)
         assert DDK_ARROW_EXACT_PROFILE in serialized
-        assert "urn:ddk:eavs:concept:county-fips-2022" in serialized
+        assert "urn:ddk:geography:concept:county-fips-2022" in serialized
         if key in {"precinct_canonical_crosswalk", "precinct_block_weights_2020"}:
             assert "urn:ddk:eavs:concept:precinct-id-canonical" in serialized
         assert "urn:ddk:eavs:concept:race-taxonomy-vintage" in serialized

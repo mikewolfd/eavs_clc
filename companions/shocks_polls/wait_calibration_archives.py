@@ -429,6 +429,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         pii_status="no_pii_aggregate",
         primary_key=("polling_place_id", "county_fips_2020", "block_group_fips"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("polling_place_id",),
+                to_dataset="chen_2016_polling_buildings",
+                to_columns=("polling_place_id",),
+                description="The polling place where these 2016 waits were observed.",
+            ),
+        ),
         concept_tags={
             "wait_mean_minutes": "polling-wait-minutes",
             "wait_median_minutes": "polling-wait-minutes",

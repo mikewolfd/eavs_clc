@@ -317,8 +317,19 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                     "government; null for ambiguous multi-county ZIPs."
                 ),
             ),
+            RelationshipSpec(
+                from_columns=("object_id",),
+                to_dataset="irs_990_funder_filings_summary",
+                to_columns=("object_id",),
+                cardinality="many_to_many",
+                description="The IRS filing that reported this grant, by its IRS object ID.",
+            ),
         ),
-        concept_tags={"tax_year": "calendar-year"},
+        concept_tags={
+            "tax_year": "calendar-year",
+            "recipient_state": "state-abbr",
+            "recipient_zip5": "zip5",
+        },
         caveats=(
             "Extracted from official IRS Form 990 Schedule I (RecipientTable) and Form 990-PF "
             "Part XV (GrantOrContributionPdDurYrGrp) XML filings indexed in IRS index_2022..2026 "

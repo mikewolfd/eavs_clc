@@ -269,7 +269,7 @@ def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: P
 
     wt_rels = {(r.to_dataset, r.relationship_type, r.cardinality) for r in wt_spec.relationships}
     assert ("dim_county_2022", "foreignKey", "many_to_one") in wt_rels
-    assert ("precinct_canonical_crosswalk", "project_rule", "many_to_many") in wt_rels
+    assert ("precinct_canonical_crosswalk", "foreignKey", "many_to_many") in wt_rels
 
     # Build a self-contained mini-catalog (dim_county_2022 + both spine tables) and verify
     # build_odcs_contract, verify_odcs_arrow_parity, and verify_catalog_graph_topology.

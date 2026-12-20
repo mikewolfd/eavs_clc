@@ -268,6 +268,24 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         physical_type="Utf8",
         pattern=r"^\d{3}$",
     ),
+    "zip5": ConceptDef(
+        key="zip5",
+        urn="urn:ddk:eavs:concept:zip5",
+        kind="identifier",
+        description="5-digit USPS ZIP Code.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{5}$",
+    ),
+    "census-block-2020": ConceptDef(
+        key="census-block-2020",
+        urn="urn:ddk:eavs:concept:census-block-2020",
+        kind="identifier",
+        description="15-digit 2020 Census block GEOID.",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^\d{15}$",
+    ),
     "state-fips": ConceptDef(
         key="state-fips",
         urn="urn:ddk:eavs:concept:state-fips",
@@ -754,8 +772,11 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cd120_geoid": "cd-120",
     "ocd_division_id": "ocd-division-id",
     "ocd_id": "ocd-division-id",
+    "block_geoid_2020": "census-block-2020",
     "zcta3": "zcta3",
     "zip3": "zcta3",
+    "zip5": "zip5",
+    "zip_code": "zip5",
     "bioguide_id": "bioguide-id",
     "congress_bill_id": "bill-id",
     "icpsr": "icpsr-id",
@@ -832,6 +853,11 @@ class RelationshipSpec:
     cardinality: RelationshipCardinality = "many_to_one"
     nulls: RelationshipNulls = "skip"
     rule_id: str | None = None
+    # The target is stored in the same partitions as the source (one file per state): link each
+    # source partition to its own target partition.
+    same_partition: bool = False
+    # Follow the link only from rows where this column holds this value.
+    when_equals: tuple[str, str | int] | None = None
 
     def to_odcs_dict(self, *, from_table: str | None = None) -> dict[str, Any]:
         """Emit an ODCS v3.2.0 schema-level relationship compliant with `$defs/RelationshipBase`.
@@ -902,6 +928,9 @@ class RelationshipSpec:
             f"{target_alias}({', '.join(self.to_columns)}).",
             "nulls": self.nulls,
         }
+        if self.when_equals is not None:
+            column, value = self.when_equals
+            out["source"]["when"] = {"field": column, "equals": value}
         if match_mode == "project_rule":
             out["rule"] = {
                 "id": self.rule_id or f"urn:eavs-clc:rule:{source_alias}-to-{target_alias}",
@@ -1004,6 +1033,19 @@ def infer_default_concept_tags(
                 continue
             out[str(col)] = key
     return out
+
+
+def _column_concepts(spec: DatasetSpec, column_names: Sequence[str]) -> dict[str, str]:
+    """Return each column's concept key: inferred from its name, then overridden by the spec."""
+    concepts = infer_default_concept_tags(
+        column_names, identifiers_only=_is_sentinel_matrix_spec(spec)
+    )
+    for column, key in spec.concept_tags.items():
+        if key is None:
+            concepts.pop(column, None)
+        else:
+            concepts[column] = key
+    return concepts
 
 
 def arrow_type_to_odcs(pa_type: pa.DataType, *, field_name: str = "") -> dict[str, Any]:
@@ -1399,15 +1441,7 @@ def build_odcs_contract(
             )
 
     table_name = _sanitize_odcs_table_name(spec.table_name)
-    merged_concepts = infer_default_concept_tags(
-        col_names,
-        identifiers_only=_is_sentinel_matrix_spec(spec),
-    )
-    for col_name, concept_key in spec.concept_tags.items():
-        if concept_key is None:
-            merged_concepts.pop(col_name, None)
-        else:
-            merged_concepts[col_name] = concept_key
+    merged_concepts = _column_concepts(spec, col_names)
 
     pk_pos = {k: i + 1 for i, k in enumerate(spec.primary_key)}
     properties: list[dict[str, Any]] = []
@@ -1670,14 +1704,6 @@ _STATE_DIM_REL = RelationshipSpec(
     cardinality="many_to_one",
     description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
 )
-_STATE_DIM_REL_LOWER = RelationshipSpec(
-    from_columns=("state_abbr",),
-    to_dataset="dim_state",
-    to_columns=("State_Abbr",),
-    relationship_type="foreignKey",
-    cardinality="many_to_one",
-    description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
-)
 _COUNTY_2022_DIM_REL = RelationshipSpec(
     from_columns=("county_fips_2022",),
     to_dataset="dim_county_2022",
@@ -1693,6 +1719,47 @@ _COUNTY_2020_DIM_REL = RelationshipSpec(
     relationship_type="foreignKey",
     cardinality="many_to_one",
     description="Foreign key to single-PK dim_county_2020 (Census 2020 / CT legacy counties).",
+)
+# The table that lists every value of each shared identifier. A column tagged with the concept links
+# to its list, so a spec declares only the links that a tag cannot express.
+_IDENTIFIER_LISTS: dict[str, RelationshipSpec] = {
+    "state-abbr": _STATE_DIM_REL,
+    "county-fips-2020": _COUNTY_2020_DIM_REL,
+    "county-fips-2022": _COUNTY_2022_DIM_REL,
+    "cd-118": RelationshipSpec(
+        from_columns=("cd_geoid_118",),
+        to_dataset="dim_cd_118",
+        to_columns=("cd_geoid_118",),
+        description="Foreign key to single-PK dim_cd_118.",
+    ),
+    "cd-119": RelationshipSpec(
+        from_columns=("cd_geoid_119",),
+        to_dataset="dim_cd_119",
+        to_columns=("cd_geoid_119",),
+        description="Foreign key to single-PK dim_cd_119.",
+    ),
+    "census-block-2020": RelationshipSpec(
+        from_columns=("block_geoid_2020",),
+        to_dataset="census_rdo_2027_bef_cd120_sld26",
+        to_columns=("block_geoid_2020",),
+        description="The 2020 Census block, with its 120th Congress and 2026 state districts.",
+    ),
+    "zip5": RelationshipSpec(
+        from_columns=("zip5",),
+        to_dataset="usps_fast_facility_routing_2026",
+        to_columns=("zip5",),
+        description="The ZIP Code's primary county and 2026 USPS processing facility.",
+    ),
+}
+_TIMESERIES_JURISDICTION_REL = RelationshipSpec(
+    from_columns=("Year", "FIPSCode"),
+    to_dataset="timeseries",
+    to_columns=("Year", "FIPSCode"),
+    cardinality="many_to_many",
+    description=(
+        "The jurisdiction's survey row for that year. Ten Year and FIPSCode pairs name several "
+        "jurisdictions, so a few rows reach more than one."
+    ),
 )
 _TIMESERIES_ROW_1TO1_REL = RelationshipSpec(
     from_columns=("eavs_row_id",),
@@ -1741,7 +1808,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2020",),
-        relationships=(_STATE_DIM_REL,),
         description=(
             "Single-PK dimension anchor for Census 2020 county/equivalent FIPS codes "
             "(retains CT legacy counties 09001-09015 and historical override codes)."
@@ -1756,7 +1822,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2022",),
-        relationships=(_STATE_DIM_REL,),
         description=(
             "Single-PK dimension anchor for Census 2022+ county/equivalent FIPS codes "
             "(uses CT Planning Regions 09110-09190)."
@@ -1771,7 +1836,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_118",),
-        relationships=(_STATE_DIM_REL,),
         description=(
             "Single-PK dimension anchor for 118th U.S. Congressional Districts "
             "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
@@ -1786,7 +1850,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_119",),
-        relationships=(_STATE_DIM_REL,),
         description=(
             "Single-PK dimension anchor for 119th U.S. Congressional Districts "
             "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
@@ -1801,7 +1864,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2020", "county_fips_2022"),
-        relationships=(_COUNTY_2020_DIM_REL, _COUNTY_2022_DIM_REL, _STATE_DIM_REL),
         description=(
             "Explicit bitemporal bridge between Census 2020 counties and 2022+ counties / CT "
             "Planning Regions (never owl:sameAs across M:N splits; records relation type and "
@@ -1819,7 +1881,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
         relationships=(
-            _STATE_DIM_REL,
             RelationshipSpec(
                 from_columns=("eavs_row_id",),
                 to_dataset="eavs_geo_bridge",
@@ -1829,6 +1890,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 description="1:1 geographic crosswalk bridge for each EAVS jurisdiction-cycle row.",
             ),
         ),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Cleaned Core EAVS v2.0 jurisdiction-by-cycle timeseries Parquet.",
         physical_name="timeseries.parquet",
         tags=("core", "eavs", "timeseries"),
@@ -1840,7 +1902,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_STATE_DIM_REL, _COUNTY_2022_DIM_REL, _COUNTY_2020_DIM_REL),
         description=(
             "Bitemporal EAVS 2004-2024 geographic bridge mapping reporting units to both "
             "county_fips_2020 and county_fips_2022 without false owl:sameAs assertions."
@@ -1855,7 +1916,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="Cleaned EAC Election Administration Policy Survey with ERIC membership.",
         physical_name="policy_survey.parquet",
         tags=("core", "eavs", "policy-survey", "eric"),
@@ -1868,7 +1928,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
         relationships=(
-            _STATE_DIM_REL,
             RelationshipSpec(
                 from_columns=("Year", "State_Abbr"),
                 to_dataset="state_cvap_1yr",
@@ -1889,7 +1948,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="Census ACS 1-year state Citizen Voting Age Population (B29001).",
         physical_name="state_cvap_1yr.parquet",
         tags=("core", "census", "cvap"),
@@ -1901,7 +1959,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
         visibility="internal",
         description="Internal lossless int8 sentinel matrix (-99/-88/-77/-66) for EAVS timeseries.",
         physical_name="timeseries_sentinels.parquet",
@@ -1914,7 +1972,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "variable"),
-        relationships=(_STATE_DIM_REL,),
         visibility="internal",
         description="Internal per-variable missingness & sentinel tally ledger.",
         physical_name="timeseries_missingness.parquet",
@@ -1927,7 +1984,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id", "column"),
-        relationships=(_TIMESERIES_ROW_MTO1_REL, _STATE_DIM_REL),
+        relationships=(_TIMESERIES_ROW_MTO1_REL,),
         visibility="internal",
         description=(
             "Internal log of non-sentinel negative numeric anomalies stripped from raw EAVS."
@@ -1943,7 +2000,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "variable"),
         relationships=(
-            _STATE_DIM_REL,
             RelationshipSpec(
                 from_columns=("Year", "State_Abbr"),
                 to_dataset="policy_survey",
@@ -1966,7 +2022,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle NVRA Section 8(d)(2) confirmation notice rates and ERIC context.",
         physical_name="confirmation_notices_state.parquet",
         tags=("core", "modules", "nvra"),
@@ -1979,7 +2034,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "reason_key"),
         relationships=(
-            _STATE_DIM_REL,
             RelationshipSpec(
                 from_columns=("Year", "State_Abbr"),
                 to_dataset="confirmation_notices_state",
@@ -2000,7 +2054,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle ballot drop-box density and mail-return share (2020-2024).",
         physical_name="dropbox_state.parquet",
         tags=("core", "modules", "dropbox"),
@@ -2012,7 +2065,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle DRE/EPB voting equipment and poll-worker recruitment metrics.",
         physical_name="equipment_pollworkers_state.parquet",
         tags=("core", "modules", "equipment", "pollworkers"),
@@ -2024,7 +2076,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle mail ballot curing success and rejection rates (2022-2024).",
         physical_name="mail_curing_state.parquet",
         tags=("core", "modules", "mail-curing"),
@@ -2036,7 +2087,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle Same-Day Registration (SDR) turnout shares.",
         physical_name="sdr_state.parquet",
         tags=("core", "modules", "sdr"),
@@ -2048,7 +2098,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-cycle EAVS reporting completeness and sentinel transparency scorecard.",
         physical_name="transparency_scorecard_state.parquet",
         tags=("core", "modules", "transparency"),
@@ -2060,7 +2109,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Jurisdiction-cycle EAVS reporting completeness transparency scorecard.",
         physical_name="transparency_scorecard_jurisdiction.parquet",
         tags=("core", "modules", "transparency"),
@@ -2072,7 +2122,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description=(
             "State-cycle UOCAVA military/overseas ballot transmission, return, and rejection."
         ),
@@ -2086,7 +2135,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id", "anomaly_type"),
-        relationships=(_TIMESERIES_ROW_MTO1_REL, _STATE_DIM_REL),
+        relationships=(_TIMESERIES_ROW_MTO1_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         visibility="internal",
         description="Jurisdiction-level UOCAVA cross-item and FPCA/FWAB anomaly diagnostics.",
         physical_name="uocava_anomalies.parquet",
@@ -2099,7 +2149,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL,),
+        relationships=(_TIMESERIES_JURISDICTION_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description=(
             "Jurisdiction-level pairwise-matched rates formatted for BI/Tableau dashboards."
         ),
@@ -2112,7 +2163,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL,),
+        relationships=(_TIMESERIES_JURISDICTION_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Jurisdiction-level EAVS metric totals formatted for BI/Tableau dashboards.",
         physical_name="tableau_totals.parquet",
         tags=("core", "tableau"),
@@ -2123,7 +2175,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL,),
+        relationships=(_TIMESERIES_JURISDICTION_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Jurisdiction-level EAVS categorical breakdowns formatted for BI/Tableau.",
         physical_name="tableau_breakdowns.parquet",
         tags=("core", "tableau"),
@@ -2134,7 +2187,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL,),
+        relationships=(_TIMESERIES_JURISDICTION_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Jurisdiction-level registration-channel rejection rates for BI/Tableau.",
         physical_name="tableau_channel_rates.parquet",
         tags=("core", "tableau"),
@@ -2145,7 +2199,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="rule",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL,),
+        relationships=(_TIMESERIES_JURISDICTION_REL,),
+        concept_tags={"county_fips": "county-fips-2022"},
         description="Jurisdiction-level 18-category mail ballot rejection reasons for BI/Tableau.",
         physical_name="tableau_mail_reasons.parquet",
         tags=("core", "tableau"),
@@ -2158,12 +2213,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(
-            _TIMESERIES_ROW_1TO1_REL,
-            _STATE_DIM_REL,
-            _COUNTY_2022_DIM_REL,
-            _COUNTY_2020_DIM_REL,
-        ),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
         description="Core EAVS timeseries enriched with USDA ERS RUCC/UIC/ERSCT rural-urban codes.",
         physical_name="enr_eavs.parquet",
         tags=("tier_a", "usda_ers", "enriched"),
@@ -2175,7 +2225,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
-        relationships=(_STATE_DIM_REL_LOWER,),
         concept_tags={"county_fips": "county-fips-2022"},
         description="USDA ERS 2023 Rural-Urban Continuum Codes (RUCC) by 2022+ county FIPS.",
         physical_name="RUCC/2023.parquet",
@@ -2188,7 +2237,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
-        relationships=(_STATE_DIM_REL_LOWER,),
         concept_tags={"county_fips": "county-fips-2022"},
         description="USDA ERS 2024 Urban Influence Codes (UIC) by 2022+ county FIPS.",
         physical_name="UIC/2024.parquet",
@@ -2201,7 +2249,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
-        relationships=(_STATE_DIM_REL_LOWER,),
         caveats=(
             "USDA ERS 2025 County Typology Codes preserve dual CT coding (legacy 09001-09015 and "
             "2022 Planning Regions 09110-09190) in county_fips; join via eavs_geo_bridge.",
@@ -2238,7 +2285,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "medsl_join_fips"),
-        relationships=(_STATE_DIM_REL,),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
         physical_name="eavs_medsl_presidential.parquet",
         tags=("tier_a", "medsl", "residual-votes"),
@@ -2250,7 +2296,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "fips_10_digit"),
-        relationships=(_STATE_DIM_REL,),
         description="Cleaned Verified Voting Verifier 2024 jurisdiction voting equipment table.",
         physical_name="verified_voting_2024.parquet",
         tags=("tier_a", "verified-voting", "equipment"),
@@ -2262,7 +2307,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_TIMESERIES_ROW_1TO1_REL, _STATE_DIM_REL),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
         description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
         physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",
         tags=("tier_a", "verified-voting", "audit"),
@@ -2274,7 +2319,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_DIM_REL,),
         description="State-level 2024 EAVS vs Verified Voting paperless DRE concordance audit.",
         physical_name="verified_voting_dre_audit_2024_state.parquet",
         tags=("tier_a", "verified-voting", "audit"),
@@ -2286,7 +2330,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2022",),
-        relationships=(_COUNTY_2022_DIM_REL,),
         description="Census ACS 5-year (2020-2024) county Citizen Voting Age Population.",
         physical_name="county_cvap_5yr.parquet",
         tags=("tier_a", "census", "cvap"),
@@ -2298,7 +2341,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "county_fips_2022"),
-        relationships=(_COUNTY_2022_DIM_REL, _STATE_DIM_REL),
         description="County-level 2024 EAVS turnout/registration joined to ACS 5-year CVAP.",
         physical_name="cvap_5yr_county_2024.parquet",
         tags=("tier_a", "census", "cvap"),
@@ -2321,12 +2363,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(
-            _TIMESERIES_ROW_1TO1_REL,
-            _STATE_DIM_REL,
-            _COUNTY_2022_DIM_REL,
-            _COUNTY_2020_DIM_REL,
-        ),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
         description="2024 EAVS jurisdictions joined to VRA Section 203 covered languages.",
         physical_name="sec203_eavs_2024.parquet",
         tags=("tier_a", "census", "vra-sec203"),
@@ -2337,7 +2374,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         tier="A",
         origin="publisher",
         entity_grain="voter_aggregate",
-        relationships=(_STATE_DIM_REL_LOWER, _COUNTY_2020_DIM_REL),
         description="OpenFEMA pre-election major disaster declarations (uses 2020 county FIPS).",
         physical_name="openfema_disasters.parquet",
         tags=("tier_a", "openfema", "shocks"),
@@ -2349,12 +2385,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(
-            _TIMESERIES_ROW_1TO1_REL,
-            _STATE_DIM_REL,
-            _COUNTY_2022_DIM_REL,
-            _COUNTY_2020_DIM_REL,
-        ),
+        relationships=(_TIMESERIES_ROW_1TO1_REL,),
         description="2024 EAVS jurisdictions joined to OpenFEMA pre-election disaster windows.",
         physical_name="openfema_pre_election_2024.parquet",
         tags=("tier_a", "openfema", "shocks"),
@@ -2379,6 +2410,10 @@ _VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
 _HIVE_PARTITION_STEM_RE = re.compile(r"^[a-z0-9_]+=[a-z0-9_-]+$")
 _HIVE_PARENT_SPEC_ALIASES: dict[str, str] = {
     "precinct_2024_block_weights": "precinct_block_weights_2020",
+}
+# A folder that borrows another table's spec can belong to a different partitioned target.
+_HIVE_PARENT_TARGETS: dict[str, dict[str, str]] = {
+    "precinct_2024_block_weights": {"precinct_canonical_crosswalk": "precinct_2024_expansion"},
 }
 
 # Case-sensitive exact sentinel strings that indicate accidental stringification of NaN/None/NA.
@@ -4001,6 +4036,19 @@ def _apply_ddk_layer_override(
     )
 
 
+def _with_identifier_links(spec: DatasetSpec, column_names: Sequence[str]) -> DatasetSpec:
+    """Link every column tagged with a shared identifier to the table that lists its values."""
+    declared = {(r.from_columns, r.to_dataset) for r in spec.relationships}
+    links = tuple(
+        replace(_IDENTIFIER_LISTS[concept], from_columns=(column,))
+        for column, concept in _column_concepts(spec, column_names).items()
+        if concept in _IDENTIFIER_LISTS
+        and _IDENTIFIER_LISTS[concept].to_dataset != spec.table_name
+        and ((column,), _IDENTIFIER_LISTS[concept].to_dataset) not in declared
+    )
+    return replace(spec, relationships=(*spec.relationships, *links))
+
+
 def _resolve_spec_for_parquet(
     pq_path: Path,
     rel: Path,
@@ -4049,6 +4097,16 @@ def _resolve_spec_for_parquet(
         )
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
         if partition_token:
+            targets = _HIVE_PARENT_TARGETS.get(partition_parent_override or "", {})
+            rels = tuple(
+                replace(
+                    r,
+                    to_dataset=f"{targets.get(r.to_dataset, r.to_dataset)}__{partition_token}",
+                )
+                if r.same_partition
+                else r
+                for r in rels
+            )
             if partition_parent_override:
                 base_ds_id = f"{reg.dataset_id}__{partition_parent_override}__{partition_token}"
                 raw_table_name = f"{partition_parent_override}__{partition_token}"
@@ -4517,8 +4575,9 @@ def build_ddk_project(
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Build standalone DDK `project.ddk.json` and ODPS `product.odps.json` catalog artifacts.
 
-    Only emits `catalog.relationships` whose source and target datasets are present in this
-    catalog and whose `many_to_one`/`one_to_one` target paths cover the target's full PK
+    Links whose target table is absent from this catalog are left out with a warning, because a
+    catalog may cover only some tiers. Any other link that cannot be published is an error: its
+    columns must exist, and a `many_to_one`/`one_to_one` target must be the target's full PK
     (matching DDK `CATALOG-KEY-INCOMPLETE`).
     """
     artifacts: dict[str, dict[str, Any]] = {}
@@ -4572,6 +4631,7 @@ def build_ddk_project(
     }
 
     relationships: list[dict[str, Any]] = []
+    absent_targets: Counter[str] = Counter()
     seen_rel_ids: set[str] = set()
     for _pq_path, _rel, _rel_tier, spec, _meta, _contract in staged:
         src_alias = alias_by_rel.get(_rel.as_posix())
@@ -4579,16 +4639,18 @@ def build_ddk_project(
             continue
         for rel_spec in spec.relationships:
             tgt_alias = alias_by_table.get(rel_spec.to_dataset)
-            if not tgt_alias or tgt_alias == src_alias:
+            if not tgt_alias:
+                absent_targets[rel_spec.to_dataset] += 1
                 continue
-            if not all(c in cols_by_alias[src_alias] for c in rel_spec.from_columns):
-                continue
-            if not all(c in cols_by_alias[tgt_alias] for c in rel_spec.to_columns):
-                continue
+            missing = [c for c in rel_spec.from_columns if c not in cols_by_alias[src_alias]]
+            missing += [c for c in rel_spec.to_columns if c not in cols_by_alias[tgt_alias]]
             tgt_pk = pk_by_alias.get(tgt_alias, ())
-            if rel_spec.cardinality in {"many_to_one", "one_to_one"}:
-                if not tgt_pk or tuple(rel_spec.to_columns) != tgt_pk:
-                    continue
+            needs_pk = rel_spec.cardinality in {"many_to_one", "one_to_one"}
+            if missing or (needs_pk and rel_spec.to_columns != tgt_pk):
+                raise ValueError(
+                    f"Link {src_alias}{rel_spec.from_columns} -> {tgt_alias}{rel_spec.to_columns} "
+                    f"cannot be published: missing columns {missing}, target key {tgt_pk}."
+                )
             base_id = (
                 f"urn:eavs-clc:relationship:{src_alias}-to-{tgt_alias}-"
                 f"{_ddk_alias('-'.join(rel_spec.from_columns))}"
@@ -4607,6 +4669,8 @@ def build_ddk_project(
                 )
             )
 
+    if absent_targets:
+        logger.warning(f"Links left out because their target is absent: {dict(absent_targets)}")
     relationships.sort(key=lambda r: str(r["id"]))
     project_doc: dict[str, Any] = {
         "specVersion": "0.1",
@@ -5072,9 +5136,13 @@ def verify_catalog_graph_topology(
                     f"Relationship {rid}: {card} target {t_ds!r} columns {t_cols!r} do not cover "
                     f"target primaryKey {t_pk!r}."
                 )
-        adj.setdefault(s_ds, []).append(t_ds)
+        # A row may point to another row of its own table, such as a law to the law it replaced.
+        if s_ds != t_ds:
+            adj.setdefault(s_ds, []).append(t_ds)
+        elif s_cols == t_cols:
+            errors.append(f"Relationship {rid}: links {s_ds!r} columns {s_cols!r} to themselves.")
 
-    # Check for cycles in directed FK/lineage graph (excluding self-loops already barred)
+    # Check for cycles between tables in the directed FK/lineage graph
     errors.extend(_detect_directed_cycles(adj, label="Directed relationship cycle detected"))
     return errors
 
@@ -5248,7 +5316,10 @@ def emit_catalog_odcs_contracts(
     for pq_path, rel, rel_tier in discovered:
         schema = pq.read_schema(pq_path)
         meta = pq.read_metadata(pq_path)
-        spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
+        spec = _with_identifier_links(
+            _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids),
+            schema.names,
+        )
         contract_rel = rel.with_suffix(".odcs.json")
         def_prefix = posixpath.relpath("definitions", contract_rel.parent.as_posix())
         contract = build_odcs_contract(schema, spec, definition_rel_prefix=def_prefix)

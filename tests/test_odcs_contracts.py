@@ -756,3 +756,120 @@ def test_odcs_baseline_39_built_parquets_arrow_parity() -> None:
         assert_odcs_arrow_parity(pq_path, contract)
         contracts[rel] = contract
     assert_concept_type_consistency(contracts)
+
+
+def _emit_links(data_dir: Path, tables: dict[str, dict[str, list[object]]]) -> dict[str, dict]:
+    """Write small tables at their real paths, emit the catalog, and return its links by ID."""
+    for rel, columns in tables.items():
+        path = data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.table(columns), path)
+    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
+    project = json.loads((data_dir / "odcs" / "project.ddk.json").read_text(encoding="utf-8"))
+    return {r["id"].rsplit(":", 1)[-1]: r for r in project["catalog"]["relationships"]}
+
+
+_DIM_STATE = {"State_Abbr": ["FL"], "state_fips": ["12"]}
+_DIM_COUNTY_2022 = {"county_fips_2022": ["12001"], "State_Abbr": ["FL"]}
+
+
+def test_tagged_identifiers_link_to_their_list(tmp_path: Path) -> None:
+    """A table with no spec still links; a tag on an unusual name links; a list skips itself."""
+    links = _emit_links(
+        tmp_path,
+        {
+            "enriched/dim_state.parquet": _DIM_STATE,
+            "enriched/dim_county_2022.parquet": _DIM_COUNTY_2022,
+            "external/companions/brand_new_table.parquet": {
+                "state_abbr": ["FL"],
+                "county_fips_2022": ["12001"],
+            },
+            "cleaned/timeseries.parquet": {"eavs_row_id": ["r1"], "county_fips": ["12001"]},
+        },
+    )
+    assert {k: r["target"]["paths"] for k, r in links.items()} == {
+        "brand-new-table-to-dim-county-2022-county-fips-2022": [[{"field": "county_fips_2022"}]],
+        "brand-new-table-to-dim-state-state-abbr": [[{"field": "State_Abbr"}]],
+        "dim-county-2022-to-dim-state-state-abbr": [[{"field": "State_Abbr"}]],
+        "timeseries-to-dim-county-2022-county-fips": [[{"field": "county_fips_2022"}]],
+    }
+
+
+def test_block_weights_link_to_the_precincts_of_their_own_state_and_election(
+    tmp_path: Path,
+) -> None:
+    """Florida has both precinct tables, so each weights table must name its own."""
+    precinct = {
+        "election_year": [2024],
+        "State_Abbr": ["FL"],
+        "county_fips_2022": ["12001"],
+        "precinct_raw": ["1"],
+        "precinct_id_canonical": ["2024:FL:12001:1"],
+    }
+    weights = {k: v for k, v in precinct.items() if k != "precinct_raw"}
+    folder = "external/companions_local/crosswalks"
+    links = _emit_links(
+        tmp_path,
+        {
+            f"{folder}/{name}/state={state}.parquet": columns
+            for name, columns in (
+                ("precinct_canonical_crosswalk", precinct),
+                ("precinct_2024_expansion", precinct),
+                ("precinct_block_weights_2020", weights),
+                ("precinct_2024_block_weights", weights),
+            )
+            for state in ("FL", "GA")
+        },
+    )
+    assert {(r["source"]["dataset"], r["target"]["dataset"]) for r in links.values()} == {
+        (f"{source}-state-{state}", f"{target}-state-{state}")
+        for source, target in (
+            ("precinct-block-weights-2020", "precinct-canonical-crosswalk"),
+            ("precinct-2024-block-weights", "precinct-2024-expansion"),
+        )
+        for state in ("fl", "ga")
+    }
+    assert all(r["match"] == "equal" for r in links.values())
+
+
+def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
+    links = _emit_links(
+        tmp_path,
+        {
+            "external/companions_local/policy/law_in_force_events.parquet": {
+                "event_id": ["new", "old"],
+                "supersedes_event_id": ["old", None],
+            },
+            "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
+            "enriched/dim_cd_119.parquet": {"cd_geoid_119": ["1201"]},
+            "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
+                "congress": [118, 119, 120],
+                "cd_geoid": ["1201"] * 3,
+            },
+        },
+    )
+    law = links["law-in-force-events-to-law-in-force-events-supersedes-event-id"]
+    assert law["target"]["paths"] == [[{"field": "event_id"}]]
+    mart = {k: r["source"]["when"] for k, r in links.items() if k.startswith("mart-8")}
+    assert mart == {
+        "mart-8-cd-rollups-cvr-forensics-to-dim-cd-118-cd-geoid": {
+            "field": "congress",
+            "equals": 118,
+        },
+        "mart-8-cd-rollups-cvr-forensics-to-dim-cd-119-cd-geoid": {
+            "field": "congress",
+            "equals": 119,
+        },
+    }
+
+
+def test_a_link_that_cannot_be_published_is_an_error(tmp_path: Path) -> None:
+    """A dim_state without its key once dropped the link without a word."""
+    with pytest.raises(ValueError, match="cannot be published: missing columns"):
+        _emit_links(
+            tmp_path,
+            {
+                "enriched/dim_state.parquet": {"state_fips": ["12"]},
+                "external/companions/brand_new_table.parquet": {"state_abbr": ["FL"]},
+            },
+        )

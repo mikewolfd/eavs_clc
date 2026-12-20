@@ -2167,3 +2167,26 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
         assert kdef["kind"] == rdef.kind
         assert kdef["pattern"] == rdef.pattern
         assert kdef["description"] == rdef.description
+
+
+@pytest.mark.parametrize(
+    "key, examples, rejected",
+    [
+        ("sldu", ("01001", "0200A", "25D01", "50ADD"), ("1001", "0200a", "50A-1", "11ZZZ")),
+        ("sldl", ("01001", "2401A", "2701B", "50A-1"), ("1001", "2401a", "50ADD", "31ZZZ")),
+    ],
+)
+def test_census_block_district_fields_keep_chamber_and_spelling(key, examples, rejected):
+    from companions.crosswalks.das_bluedown_crosswalk import build_das_bluedown_odcs_contracts
+
+    schema = build_das_bluedown_odcs_contracts()["census_rdo_2027_bef_cd120_sld26"]["schema"][0]
+    field = next(p for p in schema["properties"] if p["name"] == f"{key}26_geoid")
+    assert field["physicalType"] == "Utf8" and not field["required"]
+    assert {
+        "vendor": "ddk",
+        "property": "concept",
+        "value": f"urn:ddk:geography:concept:{key}",
+    } in field.get("customProperties", [])
+    pattern = re.compile(field["logicalTypeOptions"]["pattern"])
+    assert all(pattern.fullmatch(example) for example in examples)
+    assert not any(pattern.fullmatch(example) for example in rejected)

@@ -377,6 +377,56 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
             "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
         ),
     ),
+    "sldu": ConceptDef(
+        key="sldu",
+        urn="urn:ddk:geography:concept:sldu",
+        kind="identifier",
+        description="Five-character Census 2026 upper or unicameral state legislative district GEOID (STATEFP + SLDUST).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=(
+            r"^(?:[0-9]{5}|0200[A-T]|25D(?:0[1-9]|[1-3][0-9]|40)|50(?:ADD|BEN|CAL|CH[CNS]|ESX|FRA|GRI|LAM"
+            r"|OR[AL]|RUT|WAS|WDH|WSR))$"
+        ),
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical concept urn:ddk:geography:concept:sldu. Use the 2026 assignments in the Census "
+            "Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and vintage with the code. "
+            "ZZZ indicates an unassigned block and has no district key. DC and Nebraska use this field alone. "
+            "Preserve the letter codes in Alaska, Massachusetts and Vermont. SlduKey checks each state range."
+        ),
+        examples=("01001", "0200A", "11001", "25D01", "31001", "50ADD"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldu26.zip",
+        ),
+    ),
+    "sldl": ConceptDef(
+        key="sldl",
+        urn="urn:ddk:geography:concept:sldl",
+        kind="identifier",
+        description="Five-character Census 2026 lower state legislative district GEOID (STATEFP + SLDLST).",
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=(
+            r"^(?:[0-9]{5}|(?:24|27|38|46)[0-9]{2}[AB]|24[0-9]{2}C|50(?:[AB]-[1-5R]|C-[1-9F]|C(?:1[0-9]"
+            r"|2[0-5])|CA[123EW]|E-[CO]|F-[1-8]|GIC|L-[123W]|O-[1-4L]|OR[123C]|OWA|R-[1-9BW]|R1[01]|W-[1-9]"
+            r"|WA[1-6CO]|WWB|Y-[1-6AW]|YO[12]))$"
+        ),
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical concept urn:ddk:geography:concept:sldl. Use the 2026 assignments in the Census "
+            "Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and vintage with the code. "
+            "ZZZ indicates an unassigned block and has no district key. DC and Nebraska have no lower "
+            "chamber. Preserve split districts and Vermont hyphens. SldlKey checks each state range and "
+            "disallows the unsplit number for a split district."
+        ),
+        examples=("01001", "2401A", "2701B", "50A-1", "50YO2", "72001"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldl26.zip",
+        ),
+    ),
     "ocd-division-id": ConceptDef(
         key="ocd-division-id",
         urn="urn:ddk:geography:concept:ocd-division-id",

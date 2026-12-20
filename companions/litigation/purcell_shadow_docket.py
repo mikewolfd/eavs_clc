@@ -221,7 +221,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="third_party",
         entity_grain=ENTITY_GRAIN,
         primary_key=("shadow_record_uid",),
-        relationships=(_STATE_DIM_REL,),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("term",),
+                to_dataset="scotus_shadow_docket_annual_summary",
+                to_columns=("term",),
+                description="Totals for every shadow-docket order in the same Supreme Court term.",
+            ),
+        ),
         concept_tags={"Year": "calendar-year"},
         caveats=(
             "Filtered subset of the SCOTUS Shadow Docket Database v2.0 (doi:10.7910/DVN/89VEX8, "

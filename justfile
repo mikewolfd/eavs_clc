@@ -106,6 +106,10 @@ odcs *args:
 odcs-verify *args:
     uv run -m companions.odcs --verify-only {{ args }}
 
+# Describe the emitted catalog for `ddk publish-external` (checks the public files; uploads nothing)
+ddk-descriptor *args:
+    uv run -m companions.ddk_descriptor {{ args }}
+
 # Run EAVS pipeline with opt-in connectors, all 8 analytical marts, and catalog ODCS emission
 pipeline-marts *args:
     uv run eavs-pipeline --with-connectors --build-marts --emit-odcs {{ args }}

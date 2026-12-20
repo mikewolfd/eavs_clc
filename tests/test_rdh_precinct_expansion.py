@@ -289,10 +289,11 @@ def _sample_block_weights_df(*, split_w1: float = 0.6, split_w2: float = 0.4) ->
     )
 
 
-def test_odcs_contracts_parity_all_eight_tables() -> None:
+def test_odcs_contracts_parity_all_tables() -> None:
     c_rdh = build_rdh_expansion_odcs_contracts()
     c_das = build_das_bluedown_odcs_contracts()
     assert set(c_rdh) == {
+        "precinct_2024_block_weights",
         "precinct_2024_expansion",
         "precinct_2024_expansion_qa",
         "precinct_2026_rdh",

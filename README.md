@@ -114,6 +114,37 @@ Or run any connector independently after building the core timeseries and geo br
   - *Live-curated captures:* OpenFEMA v2 (95-day pre-election window) and Verified Voting Verifier query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes. In offline mode (`--skip-downloads`), Verified Voting verifies both the cached ZIP structure and its `.sha256.json` capture receipt fail-closed.
 - **Deferred CD119 District Allocation:** County-to-CD119 congressional district allocation is intentionally deferred until vintage-matched block-level 18+ VAP weights and MCD crosswalks exist (naive county-level total-population splits break on WI/CT/MA municipal boundaries and ignore VAP demographic skew).
 
+## Publishing the Catalog
+
+The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a
+DDK release over Parquet files that are already public under `https://dad.spicygov.ai/data/`.
+
+```bash
+just odcs --strict-lineage                        # Contracts, links and lineage for every table
+just odcs-verify --strict-lineage                 # Check them against the Parquet files
+just ddk-descriptor --out /tmp/eavs-catalog.json  # Check the public files and describe the release
+```
+
+`ddk-descriptor` stops if a public file is not the one that the catalog describes. Its output names
+folders on your computer, so keep that file to yourself. Then rehearse from a DDK checkout, and compare
+`/tmp/eavs-release/catalog.ddk.json` with the live catalog:
+
+```bash
+uv run ddk publish-external /tmp/eavs-catalog.json -o /tmp/eavs-release --dry-run \
+  --owned-prefix s3://BUCKET --public-base-url https://dad.spicygov.ai \
+  --release-prefix ddk-catalogs/eavs-clc/releases --pointer-key ddk-catalogs/eavs-clc/current.json \
+  --federation-url https://data.spicygov.ai/ddk-catalogs/federation/current.json \
+  --expected-prior-release-id RELEASE_ID
+```
+
+`RELEASE_ID` is the `release_id` in the live `current.json`, so a publish never replaces a release that
+you have not seen. The DDK command cannot sign uploads with S3 keys. To go live, pass the same
+arguments to `ddk.publication` (`build_external_generation_bundle`, then
+`publish_and_verify_remote_publication`) with the `Boto3BridgeStorageAdapter` from spicy-regs, set to
+this bucket and the prefix `ddk-catalogs/eavs-clc`. It only adds files, and refuses to upload Parquet.
+
+Tables split by state (`state=FL.parquet`) are published as one table made of those files.
+
 ## Testing & Linting
 
 ```bash

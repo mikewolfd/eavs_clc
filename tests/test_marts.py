@@ -888,7 +888,9 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
         tier="A",
     )
     write_parquet_with_receipt(
-        pd.DataFrame([{"election_year": 2024, "contest_name": "President"}]),
+        pd.DataFrame(
+            [{"county_fips_2022": "08031", "election_year": 2024, "contest_name": "President"}]
+        ),
         t_a / "state_admin" / "admin_co" / "co_rla_contest_list.parquet",
         source_urls=["https://example.test/co_rla_c"],
         entity_grain="voter_aggregate",
@@ -897,8 +899,18 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
     write_parquet_with_receipt(
         pd.DataFrame(
             [
-                {"election_year": 2024, "batch_id": "B1", "difference": 0},
-                {"election_year": 2024, "batch_id": "B2", "difference": -2},
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "08031",
+                    "batch_id": "B1",
+                    "difference": 0,
+                },
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "08031",
+                    "batch_id": "B2",
+                    "difference": -2,
+                },
             ]
         ),
         t_a / "state_admin" / "admin_co" / "co_rla_batch_comparison.parquet",
@@ -914,6 +926,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "county_fips_2022": "51059",
+                    "county_fips_2020": "51059",
                     "total_expenditure": 8_000_000.0,
                     "cost_per_registered_voter": 11.43,
                     "cost_per_ballot": 16.0,
@@ -1655,7 +1668,8 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
     disk_modules = sorted(
         p.relative_to(repo_root).with_suffix("").as_posix().replace("/", ".")
         for p in comp_root.rglob("*.py")
-        if not p.name.startswith("_") and p.name not in {"common.py", "odcs.py"}
+        if not p.name.startswith("_")
+        and p.name not in {"common.py", "ddk_descriptor.py", "odcs.py"}
     )
     reg_modules = [entry.module for entry in COMPANION_REGISTRY]
     assert len(reg_modules) == len(set(reg_modules)), "Duplicate module in COMPANION_REGISTRY"
@@ -1667,7 +1681,7 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
     assert len(list_companion_modules(tier="B")) >= 8
     assert any(e.module == "companions.mart" for e in by_tier["C"])
 
-    for target in ("companions.mart", "companions.odcs"):
+    for target in ("companions.mart", "companions.odcs", "companions.ddk_descriptor"):
         proc = subprocess.run(
             [sys.executable, "-W", "error", "-m", target, "--help"],
             cwd=repo_root,

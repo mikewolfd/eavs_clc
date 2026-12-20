@@ -126,6 +126,12 @@ _STATE_RATES_REL = RelationshipSpec(
     cardinality="many_to_one",
     description="State-year anchor joining Core EAVS state_rates.parquet.",
 )
+_STATE_YEAR_MART_REL = RelationshipSpec(
+    from_columns=("Year", "State_Abbr"),
+    to_dataset="mart_1_turnout_residual_votes",
+    to_columns=("Year", "State_Abbr"),
+    description="The state's own totals for the same election year (Mart 1).",
+)
 _DIM_STATE_REL = RelationshipSpec(
     from_columns=("State_Abbr",),
     to_dataset="dim_state",
@@ -722,7 +728,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
+        relationships=(
+            _DIM_COUNTY_2022_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_STATE_REL,
+            _STATE_YEAR_MART_REL,
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -756,7 +767,24 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
+        relationships=(
+            _DIM_COUNTY_2022_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_STATE_REL,
+            _STATE_YEAR_MART_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="policy_survey",
+                to_columns=("Year", "State_Abbr"),
+                description="The state's policy answers for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr", "Year"),
+                to_dataset="jansa_dori_2004_2024",
+                to_columns=("State_Abbr", "Year"),
+                description="The state's voter-registration rules for that year.",
+            ),
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -791,7 +819,31 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
+        relationships=(
+            _DIM_COUNTY_2022_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_STATE_REL,
+            _STATE_YEAR_MART_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr", "county_fips_2022"),
+                to_dataset="polling_wait_times_mrp_county",
+                to_columns=("Year", "State_Abbr", "county_fips_2022"),
+                description="The county's modeled wait times for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022"),
+                to_dataset="county_polling_shock_features",
+                to_columns=("Year", "county_fips_2022"),
+                description="The county's polling-place changes for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips_2020",),
+                to_dataset="chen_2016_county_wait_times",
+                to_columns=("county_fips_2020",),
+                when_equals=("Year", 2016),
+                description="The county's 2016 wait times from smartphone data.",
+            ),
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -835,7 +887,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_RATES_REL, _DIM_STATE_REL),
+        relationships=(_STATE_RATES_REL, _DIM_STATE_REL, _STATE_YEAR_MART_REL),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -858,7 +910,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
+        relationships=(
+            _DIM_COUNTY_2022_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_STATE_REL,
+            _STATE_YEAR_MART_REL,
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -917,7 +974,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_REL, _DIM_COUNTY_2020_REL, _DIM_STATE_REL),
+        relationships=(
+            _DIM_COUNTY_2022_REL,
+            _DIM_COUNTY_2020_REL,
+            _DIM_STATE_REL,
+            _STATE_YEAR_MART_REL,
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",
@@ -951,7 +1013,20 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "congress", "cd_geoid", "metric_name"),
-        relationships=(_DIM_STATE_REL,),
+        # cd_geoid means a different map in each Congress. No table lists the 120th's districts yet.
+        relationships=(
+            _DIM_STATE_REL,
+            *(
+                RelationshipSpec(
+                    from_columns=("cd_geoid",),
+                    to_dataset=f"dim_cd_{congress}",
+                    to_columns=(f"cd_geoid_{congress}",),
+                    when_equals=("congress", congress),
+                    description=f"The congressional district, for {congress}th Congress rows.",
+                )
+                for congress in (118, 119)
+            ),
+        ),
         concept_tags={
             "Year": "election-year",
             "congress": "congress-number",

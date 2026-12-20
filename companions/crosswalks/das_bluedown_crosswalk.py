@@ -295,7 +295,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         },
         caveats=(
             "Streamed live on-demand from Census AWS Open Data 2020 DHC AMC PPMF replicates "
-            "(s3://uscb-2020-product-releases/decennial/amc/2020/mdf/2020-dhc-mdf-replicates/) "
+            "(https://uscb-2020-product-releases.s3.amazonaws.com/decennial/amc/2020/mdf/"
+            "2020-dhc-mdf-replicates/) "
             "with zero persistent raw microdata disk footprint.",
             "Implements Ashmead et al. (2025) Approximate Monte Carlo replicate SE and 90% CI "
             "bounds around official 2020 P.L. 94-171 baseline (PPMF0) VAP and race shares.",

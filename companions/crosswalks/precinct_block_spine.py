@@ -322,23 +322,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 ),
             ),
             RelationshipSpec(
-                from_columns=(
-                    "election_year",
-                    "State_Abbr",
-                    "county_fips_2022",
-                    "precinct_id_canonical",
-                ),
+                # The ID holds the state and county. The county column is the block's own county,
+                # which differs where a precinct crosses a county line (Alaska).
+                from_columns=("election_year", "precinct_id_canonical"),
                 to_dataset="precinct_canonical_crosswalk",
-                to_columns=(
-                    "election_year",
-                    "State_Abbr",
-                    "county_fips_2022",
-                    "precinct_id_canonical",
-                ),
-                relationship_type="project_rule",
+                to_columns=("election_year", "precinct_id_canonical"),
                 cardinality="many_to_many",
                 description=(
-                    "Maps 2020 Census blocks onto bitemporal canonical geographic precincts "
+                    "Maps 2020 Census blocks onto the canonical precincts of the same election "
                     "(many_to_many because CA SVPREC pairs and FL decimal sub-precincts share "
                     "a canonical parent polygon)."
                 ),

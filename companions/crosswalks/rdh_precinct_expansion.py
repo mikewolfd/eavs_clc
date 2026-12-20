@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -55,6 +56,9 @@ from companions.crosswalks.precinct_block_spine import (
     load_precinct_block_weights_2020,
     odcs_path_for,
     write_precinct_block_weights_2020,
+)
+from companions.crosswalks.precinct_block_spine import (
+    DATASET_SPECS as SPINE_DATASET_SPECS,
 )
 from companions.odcs import (
     DatasetSpec,
@@ -289,6 +293,8 @@ _COUNTY_FK_REL = (
     ),
 )
 
+_BLOCK_WEIGHTS_SPEC = SPINE_DATASET_SPECS["precinct_block_weights_2020"]
+
 DATASET_SPECS: dict[str, DatasetSpec] = {
     "precinct_2024_expansion": DatasetSpec(
         dataset_id="crosswalks_precinct_2024_expansion",
@@ -326,6 +332,27 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="precinct_2024_expansion.parquet",
         tags=("crosswalk", "precinct", "rdh", "2024-general", "omb-1997"),
+    ),
+    # The 2020 table's columns and key, for the 2024 precincts.
+    "precinct_2024_block_weights": replace(
+        _BLOCK_WEIGHTS_SPEC,
+        dataset_id="crosswalks_precinct_2024_block_weights",
+        table_name="precinct_2024_block_weights",
+        physical_name="precinct_2024_block_weights.parquet",
+        description=(
+            "2024 precinct-to-2020-Census-block allocation weights for the precincts in "
+            "precinct_2024_expansion, with P.L. 94-171 block VAP denominators."
+        ),
+        relationships=tuple(
+            replace(
+                r,
+                to_dataset="precinct_2024_expansion",
+                description="Maps 2020 Census blocks onto the 2024 precincts of the same election.",
+            )
+            if r.to_dataset == "precinct_canonical_crosswalk"
+            else r
+            for r in _BLOCK_WEIGHTS_SPEC.relationships
+        ),
     ),
     "precinct_2024_expansion_qa": DatasetSpec(
         dataset_id="crosswalks_precinct_2024_expansion_qa",
@@ -405,6 +432,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 
 _SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
     "precinct_2024_expansion": PRECINCT_2024_EXPANSION_SCHEMA,
+    "precinct_2024_block_weights": PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
     "precinct_2024_expansion_qa": PRECINCT_2024_EXPANSION_QA_SCHEMA,
     "precinct_2026_rdh": PRECINCT_2026_RDH_SCHEMA,
     "precinct_2026_rdh_qa": PRECINCT_2026_RDH_QA_SCHEMA,

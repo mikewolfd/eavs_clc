@@ -2,30 +2,37 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
+import re
 
+from loguru import logger
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from companions.odcs import (
+    _IDENTIFIER_LISTS,
     CONCEPT_REGISTRY,
     DDK_ARROW_EXACT_PROFILE,
     ODCS_API_VERSION,
     DatasetSpec,
     RelationshipSpec,
+    _with_identifier_links,
     assert_concept_type_consistency,
     assert_odcs_arrow_parity,
     build_odcs_contract,
     build_odcs_contract_from_parquet,
+    discover_registered_dataset_specs_with_diagnostics,
     emit_catalog_odcs_contracts,
+    verify_catalog_graph_topology,
     verify_catalog_odcs_parity,
     verify_concept_type_consistency,
     verify_odcs_arrow_parity,
     write_odcs_contract,
 )
-from eavs.io import write_parquet_atomic
+from eavs.io import file_sha256, write_parquet_atomic
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
@@ -756,3 +763,459 @@ def test_odcs_baseline_39_built_parquets_arrow_parity() -> None:
         assert_odcs_arrow_parity(pq_path, contract)
         contracts[rel] = contract
     assert_concept_type_consistency(contracts)
+
+
+def _emit_links(data_dir: Path, tables: dict[str, dict[str, list[object]]]) -> dict[str, dict]:
+    """Write small tables at their real paths, emit the catalog, and return its links by ID."""
+    for rel, columns in tables.items():
+        path = data_dir / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.table(columns), path)
+    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
+    project = json.loads((data_dir / "odcs" / "project.ddk.json").read_text(encoding="utf-8"))
+    return {r["id"].rsplit(":", 1)[-1]: r for r in project["catalog"]["relationships"]}
+
+
+_DIM_STATE = {"State_Abbr": ["FL"], "state_fips": ["12"]}
+_DIM_COUNTY_2022 = {"county_fips_2022": ["12001"], "State_Abbr": ["FL"]}
+
+
+def _ends(links: dict[str, dict]) -> set[tuple[str, str]]:
+    return {(r["source"]["dataset"], r["target"]["dataset"]) for r in links.values()}
+
+
+@pytest.mark.parametrize(
+    ("concept", "target", "column"),
+    [
+        ("state-abbr", "dim_state", "State_Abbr"),
+        ("county-fips-2020", "dim_county_2020", "county_fips_2020"),
+        ("county-fips-2022", "dim_county_2022", "county_fips_2022"),
+        ("cd-118", "dim_cd_118", "cd_geoid_118"),
+        ("cd-119", "dim_cd_119", "cd_geoid_119"),
+        ("census-block-2020", "census_rdo_2027_bef_cd120_sld26", "block_geoid_2020"),
+        ("zip5", "usps_fast_facility_routing_2026", "zip5"),
+    ],
+)
+def test_each_shared_identifier_links_to_its_own_list(
+    concept: str, target: str, column: str
+) -> None:
+    spec = DatasetSpec(
+        dataset_id="t",
+        table_name="t",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        concept_tags={"an_odd_name": concept},
+    )
+    (link,) = _with_identifier_links(spec, ["an_odd_name"]).relationships
+    assert (link.from_columns, link.to_dataset, link.to_columns) == (
+        ("an_odd_name",),
+        target,
+        (column,),
+    )
+    # The list itself, and a link that the spec already declares, add nothing.
+    as_list = replace(spec, table_name=target)
+    assert _with_identifier_links(as_list, ["an_odd_name"]).relationships == ()
+    declared = replace(spec, relationships=(link,))
+    assert _with_identifier_links(declared, ["an_odd_name"]).relationships == (link,)
+
+
+def test_every_identifier_list_is_tested() -> None:
+    marks = test_each_shared_identifier_links_to_its_own_list.pytestmark  # type: ignore[attr-defined]
+    assert {case[0] for case in marks[0].args[1]} == set(_IDENTIFIER_LISTS)
+
+
+@pytest.mark.parametrize(
+    ("table", "columns", "target", "target_columns"),
+    [
+        *(
+            (f"tableau_{name}", ("Year", "FIPSCode"), "timeseries", ("Year", "FIPSCode"))
+            for name in ("rates", "totals", "breakdowns", "channel_rates", "mail_reasons")
+        ),
+        *(
+            (
+                f"mart_{name}",
+                ("Year", "State_Abbr"),
+                "mart_1_turnout_residual_votes",
+                ("Year", "State_Abbr"),
+            )
+            for name in (
+                "2_mail_rejection_lost_votes",
+                "3_list_maintenance_policy",
+                "4_polling_access_voter_exp",
+                "5_tech_audits_certification",
+                "6_governance_finance_shocks",
+                "7_equity_disability_tribal_litigation",
+            )
+        ),
+        (
+            "irs_990_election_grants_2021_2025",
+            ("object_id",),
+            "irs_990_funder_filings_summary",
+            ("object_id",),
+        ),
+        (
+            "chen_2016_site_bg_wait_summary",
+            ("polling_place_id",),
+            "chen_2016_polling_buildings",
+            ("polling_place_id",),
+        ),
+        ("law_in_force_events", ("supersedes_event_id",), "law_in_force_events", ("event_id",)),
+        (
+            "scotus_shadow_docket_elections",
+            ("term",),
+            "scotus_shadow_docket_annual_summary",
+            ("term",),
+        ),
+        ("vra_sec203", ("ST",), "dim_state", ("state_fips",)),
+        (
+            "eavs_medsl_presidential",
+            ("Year", "medsl_join_fips"),
+            "medsl_countypres_clean",
+            ("year", "medsl_join_fips"),
+        ),
+        (
+            "verified_voting_dre_audit_2024_jurisdiction",
+            ("Year", "State_Abbr"),
+            "verified_voting_dre_audit_2024_state",
+            ("Year", "State_Abbr"),
+        ),
+        (
+            "nc_mail_arrival_county_race_k11",
+            ("Year", "county_fips_2022", "mail_channel"),
+            "nc_mail_arrival_county_agg",
+            ("Year", "county_fips_2022", "mail_channel"),
+        ),
+        (
+            "precinct_block_weights_2020",
+            ("election_year", "precinct_id_canonical"),
+            "precinct_canonical_crosswalk",
+            ("election_year", "precinct_id_canonical"),
+        ),
+        (
+            "precinct_2024_block_weights",
+            ("election_year", "precinct_id_canonical"),
+            "precinct_2024_expansion",
+            ("election_year", "precinct_id_canonical"),
+        ),
+        *(
+            (table, key, target, key)
+            for table, key, target in (
+                ("confirmation_notices_state", ("Year", "State_Abbr"), "policy_survey"),
+                ("uocava_anomalies", ("Year", "State_Abbr"), "uocava_state"),
+                ("cvap_5yr_county_2024", ("county_fips_2022",), "county_cvap_5yr"),
+                (
+                    "verified_voting_dre_audit_2024_jurisdiction",
+                    ("Year", "State_Abbr", "fips_10_digit"),
+                    "verified_voting_2024",
+                ),
+                (
+                    "law_in_force_master_panel",
+                    ("State_Abbr", "election_date"),
+                    "law_in_force_elections",
+                ),
+                (
+                    "mail_lifecycle_funnel_7state",
+                    ("Year", "county_fips_2022", "mail_channel"),
+                    "nc_mail_arrival_county_agg",
+                ),
+                ("mart_3_list_maintenance_policy", ("Year", "State_Abbr"), "policy_survey"),
+                ("mart_3_list_maintenance_policy", ("State_Abbr", "Year"), "jansa_dori_2004_2024"),
+                (
+                    "mart_4_polling_access_voter_exp",
+                    ("Year", "State_Abbr", "county_fips_2022"),
+                    "polling_wait_times_mrp_county",
+                ),
+                (
+                    "mart_4_polling_access_voter_exp",
+                    ("Year", "county_fips_2022"),
+                    "county_polling_shock_features",
+                ),
+                (
+                    "polling_wait_times_mrp_county",
+                    ("Year", "county_fips_2022"),
+                    "county_polling_shock_features",
+                ),
+            )
+        ),
+    ],
+)
+def test_links_that_a_tag_cannot_express_are_declared(
+    table: str, columns: tuple[str, ...], target: str, target_columns: tuple[str, ...]
+) -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    assert (columns, target, target_columns, "foreignKey") in {
+        (r.from_columns, r.to_dataset, r.to_columns, r.relationship_type)
+        for r in specs[table].relationships
+    }
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "target", "condition"),
+    [
+        *(
+            ("enr_eavs", "county_fips", target, ("ers_vintage_applicable", True))
+            for target in ("usda_ers_rucc_2023", "usda_ers_uic_2024", "usda_ers_ersct_2025")
+        ),
+        (
+            "mart_4_polling_access_voter_exp",
+            "county_fips_2020",
+            "chen_2016_county_wait_times",
+            ("Year", 2016),
+        ),
+        (
+            "law_in_force_master_panel",
+            "State_Abbr",
+            "verified_voting_audit_recount_laws",
+            ("has_verified_voting_row", True),
+        ),
+        ("mart_8_cd_rollups_cvr_forensics", "cd_geoid", "dim_cd_118", ("congress", 118)),
+        ("mart_8_cd_rollups_cvr_forensics", "cd_geoid", "dim_cd_119", ("congress", 119)),
+    ],
+)
+def test_links_that_hold_for_some_rows_state_which(
+    table: str, column: str, target: str, condition: tuple[str, str | int]
+) -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    (link,) = (r for r in specs[table].relationships if r.to_dataset == target)
+    assert (link.from_columns, link.when_equals) == ((column,), condition)
+
+
+@pytest.mark.parametrize(
+    ("table", "column", "concept"),
+    [
+        *(
+            (table, "county_fips", "county-fips-2022")
+            for table in (
+                "timeseries",
+                "transparency_scorecard_jurisdiction",
+                "uocava_anomalies",
+                "tableau_rates",
+                "tableau_totals",
+                "tableau_breakdowns",
+                "tableau_channel_rates",
+                "tableau_mail_reasons",
+            )
+        ),
+        ("irs_990_election_grants_2021_2025", "recipient_state", "state-abbr"),
+        ("irs_990_election_grants_2021_2025", "recipient_zip5", "zip5"),
+        ("usps_fast_facility_routing_2026", "processing_facility_state", "state-abbr"),
+        ("usps_rto_county_exposure_2026", "primary_processing_facility_state", "state-abbr"),
+    ],
+)
+def test_identifiers_under_other_names_are_tagged(table: str, column: str, concept: str) -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    assert specs[table].concept_tags[column] == concept
+
+
+def test_a_column_cannot_link_to_itself(tmp_path: Path) -> None:
+    contract = {
+        "schema": [{"name": "t", "properties": [{"name": "a", "primaryKey": True}]}],
+    }
+    end = {"dataset": "t", "paths": [[{"field": "a"}]]}
+    project = {
+        "artifacts": {
+            "t": {"kind": "dataset", "path": "t.odcs.json", "role": "derived", "origin": "rule"}
+        },
+        "catalog": {
+            "relationships": [
+                {"id": "loop", "source": end, "target": end, "cardinality": "many_to_one"}
+            ]
+        },
+    }
+    errors = verify_catalog_graph_topology({"t.odcs.json": contract}, project)
+    assert [e for e in errors if "to themselves" in e]
+
+
+def test_a_table_without_a_spec_links_by_column_name(tmp_path: Path) -> None:
+    links = _emit_links(
+        tmp_path,
+        {
+            "enriched/dim_state.parquet": _DIM_STATE,
+            "enriched/dim_county_2022.parquet": _DIM_COUNTY_2022,
+            "external/companions/brand_new_table.parquet": {
+                "state_abbr": ["FL"],
+                "county_fips_2022": ["12001"],
+            },
+        },
+    )
+    assert {k: r["target"]["paths"] for k, r in links.items()} == {
+        "brand-new-table-to-dim-county-2022-county-fips-2022": [[{"field": "county_fips_2022"}]],
+        "brand-new-table-to-dim-state-state-abbr": [[{"field": "State_Abbr"}]],
+        "dim-county-2022-to-dim-state-state-abbr": [[{"field": "State_Abbr"}]],
+    }
+
+
+_PRECINCT = {
+    "election_year": [2024],
+    "State_Abbr": ["FL"],
+    "county_fips_2022": ["12001"],
+    "precinct_raw": ["1"],
+    "precinct_id_canonical": ["2024:FL:12001:1"],
+}
+_FOLDER = "external/companions_local/crosswalks/precinct_2024_expansion"
+
+
+def test_state_files_become_one_table(tmp_path: Path) -> None:
+    paths = [f"{_FOLDER}/state={state}.parquet" for state in ("FL", "GA")]
+    _emit_links(tmp_path, {paths[0]: _PRECINCT, paths[1]: _PRECINCT | {"State_Abbr": ["GA"]}})
+    manifest = json.loads((tmp_path / "odcs" / "manifest.json").read_text(encoding="utf-8"))
+    (entry,) = manifest["contracts"]
+    assert (entry["table_name"], entry["row_count"]) == ("precinct_2024_expansion", 2)
+    assert entry["partitions"] == [
+        {
+            "parquet_rel_path": path,
+            "parquet_sha256": file_sha256(tmp_path / path),
+            "partition_values": {"state": state},
+            "row_count": 1,
+        }
+        for path, state in zip(paths, ("FL", "GA"), strict=True)
+    ]
+    assert verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")["ok"] is True
+
+
+def test_a_plain_file_beside_state_files_is_its_own_table(tmp_path: Path) -> None:
+    """Its name sorts between the two partitions."""
+    _emit_links(
+        tmp_path,
+        {
+            f"{_FOLDER}/state=FL.parquet": _PRECINCT,
+            f"{_FOLDER}/state=FL_notes.txt.parquet": {"note": ["x"]},
+            f"{_FOLDER}/state=GA.parquet": _PRECINCT | {"State_Abbr": ["GA"]},
+        },
+    )
+    manifest = json.loads((tmp_path / "odcs" / "manifest.json").read_text(encoding="utf-8"))
+    assert sorted(e["row_count"] for e in manifest["contracts"]) == [1, 2]
+
+
+@pytest.mark.parametrize(
+    ("second_file", "columns", "message"),
+    [
+        ("state=GA", _PRECINCT, r"state=GA.parquet: State_Abbr holds \['FL'\], not only 'GA'"),
+        ("state=fl", _PRECINCT, r"state=fl.parquet: State_Abbr holds \['FL'\], not only 'fl'"),
+        ("county=12001", _PRECINCT, "county=12001.parquet: no column holds partition 'county'"),
+        (
+            "state=GA",
+            {k: v for k, v in _PRECINCT.items() if k != "precinct_raw"},
+            "state=GA.parquet: .*precinct_raw",
+        ),
+        ("state=GA", _PRECINCT | {"election_year": ["2024"]}, "state=GA.parquet: .*election_year"),
+    ],
+)
+def test_a_state_file_that_does_not_belong_is_refused(
+    tmp_path: Path, second_file: str, columns: dict[str, list[object]], message: str
+) -> None:
+    """The catalog is not written, and a file that changes later fails verification."""
+    good = _PRECINCT | {"State_Abbr": ["GA"]}
+    files = {f"{_FOLDER}/state=AL.parquet": _PRECINCT | {"State_Abbr": ["AL"]}}
+    with pytest.raises(ValueError, match=message):
+        _emit_links(tmp_path / "new", files | {f"{_FOLDER}/{second_file}.parquet": columns})
+
+    _emit_links(tmp_path / "old", files | {f"{_FOLDER}/state=GA.parquet": good})
+    folder = tmp_path / "old" / _FOLDER
+    (folder / "state=GA.parquet").unlink()
+    pq.write_table(pa.table(columns), folder / f"{second_file}.parquet")
+    report = verify_catalog_odcs_parity(tmp_path / "old", odcs_dir=tmp_path / "old" / "odcs")
+    assert report["ok"] is False
+    assert re.search(message, " ".join(report["parity_errors"][_FOLDER]))
+
+
+def test_a_key_without_the_partition_column_is_refused(tmp_path: Path) -> None:
+    """The same key could repeat in two state files, and no single file would show it."""
+    event = {"event_id": ["e1"], "supersedes_event_id": [None], "State_Abbr": ["FL"]}
+    event["supersedes_event_id"] = pa.array([None], type=pa.string())
+    with pytest.raises(ValueError, match="lacks the partition column State_Abbr"):
+        _emit_links(
+            tmp_path,
+            {"external/companions_local/policy/law_in_force_events/state=FL.parquet": event},
+        )
+
+
+def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
+    links = _emit_links(
+        tmp_path,
+        {
+            "external/companions_local/policy/law_in_force_events.parquet": {
+                "event_id": ["new", "old"],
+                "supersedes_event_id": ["old", None],
+                "State_Abbr": ["FL", "FL"],
+            },
+            "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
+            "enriched/dim_cd_119.parquet": {"cd_geoid_119": ["1201"]},
+            "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
+                "congress": [118, 119, 120],
+                "cd_geoid": ["1201"] * 3,
+                "State_Abbr": ["FL"] * 3,
+            },
+        },
+    )
+    law = links["law-in-force-events-to-law-in-force-events-supersedes-event-id"]
+    assert law["target"]["paths"] == [[{"field": "event_id"}]]
+    mart = {k: r["source"]["when"] for k, r in links.items() if k.startswith("mart-8")}
+    assert mart == {
+        f"mart-8-cd-rollups-cvr-forensics-to-dim-cd-{n}-cd-geoid": {
+            "field": "congress",
+            "equals": n,
+        }
+        for n in (118, 119)
+    }
+
+
+@pytest.mark.parametrize(
+    ("tables", "message"),
+    [
+        pytest.param(
+            {
+                "enriched/dim_state.parquet": {"state_fips": ["12"]},
+                "external/companions/brand_new_table.parquet": {"state_abbr": ["FL"]},
+            },
+            "missing columns",
+            id="the target lacks its key",
+        ),
+        pytest.param(
+            {
+                "external/companions_local/policy/law_in_force_events.parquet": {
+                    "event_id": ["new"],
+                    "State_Abbr": ["FL"],
+                },
+            },
+            "supersedes_event_id",
+            id="the source lost a linked column",
+        ),
+        pytest.param(
+            {
+                "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
+                "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
+                    "cd_geoid": ["1201"],
+                    "State_Abbr": ["FL"],
+                },
+            },
+            "missing columns .*congress",
+            id="the source lost the column of a condition",
+        ),
+    ],
+)
+def test_a_link_that_cannot_be_published_is_an_error(
+    tmp_path: Path, tables: dict[str, dict[str, list[object]]], message: str
+) -> None:
+    with pytest.raises(ValueError, match=message):
+        _emit_links(tmp_path, tables)
+
+
+def test_a_link_to_an_absent_table_is_left_out_with_a_warning(tmp_path: Path) -> None:
+    messages: list[str] = []
+    sink = logger.add(messages.append, level="WARNING")
+    try:
+        links = _emit_links(
+            tmp_path, {"external/companions/brand_new_table.parquet": {"state_abbr": ["FL"]}}
+        )
+    finally:
+        logger.remove(sink)
+    assert links == {}
+    assert any("target is absent: {'dim_state': 1}" in m for m in messages)

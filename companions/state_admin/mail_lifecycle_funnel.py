@@ -323,6 +323,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                     "Foreign key to dim_county_2022 across NC, NV, ME, GA, PA, FL, and CA counties."
                 ),
             ),
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022", "mail_channel"),
+                to_dataset="nc_mail_arrival_county_agg",
+                to_columns=("Year", "county_fips_2022", "mail_channel"),
+                description="North Carolina's arrival detail for the same county and channel.",
+            ),
         ),
         concept_tags={
             "stage_8_rejected_total": "mail-rejection-count",
@@ -450,7 +456,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         visibility="public",
         primary_key=("Year", "county_fips_2022", "mail_channel", "race", "ethnicity"),
-        relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
+        relationships=(
+            _DIM_COUNTY_2022_FK,
+            _DIM_STATE_FK,
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022", "mail_channel"),
+                to_dataset="nc_mail_arrival_county_agg",
+                to_columns=("Year", "county_fips_2022", "mail_channel"),
+                description="The same county, year and channel for all voters.",
+            ),
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",

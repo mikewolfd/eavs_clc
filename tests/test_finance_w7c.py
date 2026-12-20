@@ -974,7 +974,7 @@ def test_r7c_major1_all_nine_validators_fail_closed_on_dup_null_and_bad_fk() -> 
         ),
         (
             irs_990_grants.validate_irs_990_funder_summary,
-            pd.DataFrame([{"summary_uid": "s1", "funder_name": "CTCL"}]),
+            pd.DataFrame([{"summary_uid": "s1", "object_id": "2024001", "funder_name": "CTCL"}]),
             "summary_uid",
         ),
         (
@@ -1037,3 +1037,19 @@ def test_w7c_codebase_hygiene_no_dashes_or_host_paths() -> None:
         forbidden_home = "/" + "home/"
         assert forbidden_users not in text, f"macOS host path found in {path.name}"
         assert forbidden_home not in text, f"Linux host path found in {path.name}"
+
+
+def test_irs_990_funder_summary_enforces_unique_object_id() -> None:
+    """Alternate unique_keys (object_id) fail closed on duplicate or null values."""
+    dup_obj = pd.DataFrame(
+        [
+            {"summary_uid": "s1", "object_id": "2024001", "funder_name": "CTCL"},
+            {"summary_uid": "s2", "object_id": "2024001", "funder_name": "CTCL"},
+        ]
+    )
+    with pytest.raises(ValueError, match="duplicate unique key"):
+        irs_990_grants.validate_irs_990_funder_summary(dup_obj)
+
+    null_obj = pd.DataFrame([{"summary_uid": "s1", "object_id": None, "funder_name": "CTCL"}])
+    with pytest.raises(ValueError, match="unique key column 'object_id' has 1 null"):
+        irs_990_grants.validate_irs_990_funder_summary(null_obj)

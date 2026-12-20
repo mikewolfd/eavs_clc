@@ -561,6 +561,21 @@ def _validate_table_contract(
         n_dup = int(df.duplicated(subset=pk_cols, keep=False).sum())
         raise ValueError(f"{spec_key}: {n_dup} duplicate primary key row(s) on {pk_cols}.")
 
+    for uk in spec.unique_keys:
+        uk_cols = list(uk)
+        missing_uk = [c for c in uk_cols if c not in df.columns]
+        if missing_uk:
+            raise ValueError(f"{spec_key}: missing unique key column(s): {missing_uk}")
+        for col in uk_cols:
+            if df[col].isna().any():
+                n_null = int(df[col].isna().sum())
+                raise ValueError(
+                    f"{spec_key}: unique key column {col!r} has {n_null} null value(s)."
+                )
+        if not df.empty and df.duplicated(subset=uk_cols, keep=False).any():
+            n_dup = int(df.duplicated(subset=uk_cols, keep=False).sum())
+            raise ValueError(f"{spec_key}: {n_dup} duplicate unique key row(s) on {uk_cols}.")
+
     # Reject literal 'nan'/'None'/'<NA>'/'null' tokens in any string/object column.
     for col in df.columns:
         dtype = df[col].dtype

@@ -570,6 +570,9 @@ def build_hud_county_to_zcta3_weights(hud_county_zip_df: pd.DataFrame) -> pd.Dat
     fips_col = "geoid" if "geoid" in work.columns else "county_fips_2022"
     zip_col = "zip5" if "zip5" in work.columns else "zip"
     work["county_fips_2022"] = work[fips_col].astype(str).str.strip().str.zfill(5)
+    # Exclude HUD Pacific/FAS 000xx pseudo-county codes (e.g. 00060/00064/00068/00070)
+    # outside Census dim_county_2022.
+    work = work[~work["county_fips_2022"].str.startswith("00")].copy()
     if "zcta3" in work.columns:
         work["zcta3"] = work["zcta3"].astype(str).str.strip().str.zfill(3)
     else:

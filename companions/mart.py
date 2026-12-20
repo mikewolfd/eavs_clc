@@ -124,7 +124,10 @@ _STATE_RATES_REL = RelationshipSpec(
     to_columns=("Year", "State_Abbr"),
     relationship_type="foreignKey",
     cardinality="many_to_one",
-    description="State-year anchor joining Core EAVS state_rates.parquet.",
+    description=(
+        "State-year anchor joining Core EAVS state_rates.parquet "
+        "(2020-2024 cycles only; PR absent in 2022)."
+    ),
 )
 _STATE_YEAR_MART_REL = RelationshipSpec(
     from_columns=("Year", "State_Abbr"),
@@ -751,6 +754,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "historical cycles.",
             "Law-in-Force mail rule indicators (lif_mail_*) join on (State_Abbr, Year) with "
             "strictly resolved election-day rules.",
+            "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
+            "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
         description=(
             "Mart 2: County-year mail ballot rejection, curing, 7-state lifecycle funnel, "
@@ -809,6 +814,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "eric_panel_removed_total) populate strictly from county-level disclosures "
             "(FL/MD/CO) and NEVER broadcast state totals (e.g., VA or MD statewide removals) "
             "onto county rows.",
+            "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
+            "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
         description=(
             "Mart 3: County-year NVRA list-maintenance, A12e non-voting removals, ERIC/COVI/SDI/"
@@ -851,7 +858,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 when_equals=("Year", 2016),
                 description=(
                     "The county's 2016 wait times from smartphone data "
-                    "(2,313 covered counties; Year == 2016 rows only)."
+                    "(2,307 matched rows of 2,313 in chen_2016; CT Planning Regions masked in "
+                    "mart_4; Year == 2016 rows only)."
                 ),
             ),
         ),
@@ -882,6 +890,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Tenex ElectionLink hourly check-in telemetry (tenex_*) is strictly matched on "
             "(county_fips_2022, Year) for Year in {2024, 2026}; tenex_ed_checkins_total sums "
             "election_day check-ins only and remains NULL for early-voting-only counties.",
+            "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
+            "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
         description=(
             "Mart 4: County-year polling place access, consolidation/distance shocks, scale-"
@@ -969,6 +979,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "from Manhattan 36061; full nonprofit HQ grants remain in "
             "irs_990_election_grants_2021_2025.parquet). Year == 2020 IRS 990 CTCL government "
             "grants overlap with legacy ctcl_grant_amount_usd; never sum both columns together.",
+            "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
+            "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
         description=(
             "Mart 6: County-year harmonized COA election finance (Mohr/State Comptrollers/CA SCO/"
@@ -1008,6 +1020,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "counts.",
             "Urban Institute CCD/SAIPE education metrics (urban_ed_*) are static latest-vintage "
             "cross-sectional county covariates repeated across election years.",
+            "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
+            "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
         description=(
             "Mart 7: County-year voting equity, self-reported race/SVRA anchors, disability "
@@ -1039,7 +1053,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "congress": "congress-number",
             "State_Abbr": "state-abbr",
             "weight_basis": "weight-basis",

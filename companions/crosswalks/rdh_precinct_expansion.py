@@ -326,6 +326,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "span multiple Census boroughs (29 precincts / 10,259 votes cross 2 boroughs); "
             "county_fips_2022 on AK precinct rows is a single point_on_surface label only, so "
             "borough rollups MUST disaggregate via precinct_2024_block_weights/state=AK.parquet.",
+            "precinct_id_canonical is 1:1 row-scoped in precinct_2024_expansion "
+            "(strip_ca_vbm_suffix=False), unlike the M:1 polygon-grouped canonical IDs in "
+            "precinct_canonical_crosswalk.",
         ),
         description=(
             "Wave 7-B 50-state 2024 General Election precinct-to-2020-block expansion from "
@@ -343,6 +346,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         description=(
             "2024 precinct-to-2020-Census-block allocation weights for the precincts in "
             "precinct_2024_expansion, with P.L. 94-171 block VAP denominators."
+        ),
+        caveats=(
+            *_BLOCK_WEIGHTS_SPEC.caveats,
+            "64 uninhabited IL ZZ/ZZZ water blocks (block_vap_2020 == 0) are omitted from "
+            "census_rdo_2027_bef_cd120_sld26.",
         ),
         relationships=tuple(
             replace(
@@ -553,6 +561,8 @@ def _validate_2024_expansion_invariants(df: pd.DataFrame, *, context: str) -> No
     _assert_primary_key_unique(
         df, DATASET_SPECS["precinct_2024_expansion"].primary_key, context=context
     )
+    for uk in DATASET_SPECS["precinct_2024_expansion"].unique_keys:
+        _assert_primary_key_unique(df, uk, context=f"{context} unique_key={list(uk)}")
     _validate_ct_rule(df, context=context)
 
 

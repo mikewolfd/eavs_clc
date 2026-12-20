@@ -52,6 +52,7 @@ from companions.crosswalks.precinct_block_spine import (
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
     WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
+    assert_weights_canonical_ids_in_crosswalk,
     load_canary_oracle_receipt,
     load_precinct_block_weights_2020,
     load_precinct_canonical_crosswalk,
@@ -1356,6 +1357,7 @@ def build_and_verify_state_precinct_spine(
             xw, wt_df, valid_county_fips_2022=valid_fips, weight_tol=GATE_WEIGHT_SUM_TOL
         )
         _assert_cross_table_das_parity(xw, wt_df, state_abbr=st)
+        assert_weights_canonical_ids_in_crosswalk(xw, wt_df, state_abbr=st)
 
         fail_reasons: list[str] = []
         if not bool(post_ref["reference_verified"]):

@@ -847,7 +847,7 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
     )
     assert cli_fail.returncode != 0
 
-    # Fix the literal "nan" -> valid FIPS and confirm --verify-only passes!
+    # Fix the literal "nan" -> valid FIPS, re-emit manifest hashes, and confirm verify passes!
     write_parquet_atomic(
         pd.DataFrame(
             {
@@ -858,6 +858,7 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
         ),
         bad_geo_pq,
     )
+    emit_catalog_odcs_contracts(data_dir, out_dir=out_dir)
     rep_ok = assert_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
     assert rep_ok["ok"] is True
     assert rep_ok["structural_errors"] == {}

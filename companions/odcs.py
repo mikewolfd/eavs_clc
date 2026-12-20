@@ -1480,6 +1480,29 @@ def build_odcs_contract(
                 f"DatasetSpec {spec.dataset_id} relationship to {rel.to_dataset!r} "
                 f"references missing source columns: {missing_rel_cols}"
             )
+        if rel.when_equals is not None:
+            w_col, w_val = rel.when_equals
+            if w_col not in col_names:
+                raise ValueError(
+                    f"DatasetSpec {spec.dataset_id} relationship to {rel.to_dataset!r} "
+                    f"when_equals references missing columns {[w_col]}."
+                )
+            if rel.cardinality in {"one_to_one", "one_to_many"} and w_col in rel.from_columns:
+                raise ValueError(
+                    f"DatasetSpec {spec.dataset_id} relationship to {rel.to_dataset!r} "
+                    f"when_equals column {w_col!r} overlaps unique source key columns "
+                    f"{rel.from_columns!r}."
+                )
+            wanted_w = _when_value_logical_type(w_val)
+            actual_w = arrow_type_to_odcs(schema.field(w_col).type, field_name=w_col).get(
+                "logicalType"
+            )
+            if wanted_w is None or actual_w != wanted_w:
+                raise ValueError(
+                    f"DatasetSpec {spec.dataset_id} relationship to {rel.to_dataset!r} "
+                    f"when_equals field {w_col!r} has logicalType {actual_w!r}, "
+                    f"expected {wanted_w!r} for value {w_val!r}."
+                )
 
     table_name = _sanitize_odcs_table_name(spec.table_name)
     merged_concepts = _column_concepts(spec, col_names)
@@ -1634,7 +1657,7 @@ def build_odcs_contract_from_parquet(
 
 
 def verify_odcs_arrow_parity(
-    parquet_or_schema: Path | pa.Schema,
+    parquet_or_schema: Path | pa.Schema | pq.ParquetFile,
     contract: Mapping[str, Any],
     *,
     table_name: str | None = None,
@@ -1668,11 +1691,16 @@ def verify_odcs_arrow_parity(
         if target_obj is None:
             return [*errors, f"Table {table_name!r} not found in ODCS contract schema."]
 
-    actual = (
-        parquet_or_schema
-        if isinstance(parquet_or_schema, pa.Schema)
-        else pq.read_schema(Path(parquet_or_schema))
-    )
+    if isinstance(parquet_or_schema, pa.Schema):
+        actual = parquet_or_schema
+    elif isinstance(parquet_or_schema, pq.ParquetFile):
+        actual = parquet_or_schema.schema_arrow
+    else:
+        pq_path = Path(parquet_or_schema)
+        try:
+            actual = pq.read_schema(pq_path)
+        except (pa.ArrowInvalid, OSError) as exc:
+            return [*errors, f"Unreadable or corrupt Parquet file {pq_path.name}: {exc}"]
     props = target_obj.get("properties")
     if not isinstance(props, Sequence) or not props:
         return [*errors, "ODCS schema object missing non-empty 'properties'."]
@@ -1973,7 +2001,10 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_columns=("Year", "State_Abbr"),
                 relationship_type="foreignKey",
                 cardinality="one_to_one",
-                description="Year-matched ACS 1-year state CVAP denominator join.",
+                description=(
+                    "Year-matched ACS 1-year state CVAP denominator join "
+                    "(50 states + DC + PR only; excludes AS, GU, MP, VI)."
+                ),
             ),
         ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
@@ -2291,8 +2322,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 when_equals=("ers_vintage_applicable", True),
                 description=(
                     "The county's 2025 economic and policy typology (CT Planning Regions "
-                    "09110-09190 match with policy indicators populated and "
-                    "industry-dependence NULL)."
+                    "09110-09190 populate low_postsecondary_ed_2025, low_employment_2025, and "
+                    "housing_stress_2025, while population_loss_2025, "
+                    "retirement_destination_2025, persistent_poverty_1721, and "
+                    "industry_dependence_2025 are legacy-county-only; 190 EAVS rows have NULL "
+                    "county_fips)."
                 ),
             ),
         ),
@@ -2372,7 +2406,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("Year", "medsl_join_fips"),
                 to_dataset="medsl_countypres_clean",
                 to_columns=("year", "medsl_join_fips"),
-                description="The county's certified presidential returns that year.",
+                when_equals=("medsl_matched", True),
+                description=(
+                    "The county's certified presidential returns that year "
+                    "(matched rows only; excludes unmatched Kalawao HI 15005)."
+                ),
             ),
         ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
@@ -2655,52 +2693,116 @@ def _discover_catalog_parquets(
 
 
 def _table_files(table_path: Path) -> list[Path]:
-    """Return a table's Parquet files: the file itself, or every partition in its folder."""
+    """Return a table's Parquet file, or every Hive partition file in its folder."""
     if table_path.is_file():
         return [table_path]
+    if not table_path.is_dir():
+        return []
     return [
         f
         for f in sorted(table_path.glob("*.parquet"))
-        if _HIVE_PARTITION_STEM_RE.fullmatch(f.stem.lower())
+        if f.is_file() and _HIVE_PARTITION_STEM_RE.fullmatch(f.stem.lower())
     ]
 
 
-def _partition_values(file: Path) -> dict[str, str]:
+def _rogue_partition_entries(
+    table_path: Path,
+    *,
+    known_table_paths: Collection[Path] = (),
+) -> list[str]:
+    """Detect ``*.parquet`` directories or untracked non-Hive ``*.parquet`` files in a folder."""
+    if not table_path.is_dir():
+        return []
+    known = {p.resolve() for p in known_table_paths}
+    errors: list[str] = []
+    for entry in sorted(table_path.glob("*.parquet")):
+        if entry.is_dir():
+            errors.append(
+                f"{entry.name}: unexpected directory ending in '.parquet' inside partitioned table."
+            )
+            continue
+        if not _HIVE_PARTITION_STEM_RE.fullmatch(entry.stem.lower()):
+            if entry.resolve() not in known:
+                errors.append(
+                    f"{entry.name}: unexpected non-Hive '.parquet' file inside partitioned table."
+                )
+    return errors
+
+
+def partition_values_for_path(file: Path) -> dict[str, str]:
     """Return the label in a partition's name: ``state=FL.parquet`` is ``{"state": "FL"}``."""
     key, _, value = file.stem.partition("=")
     return {key: value}
 
 
-def _verify_table(table_path: Path, contract: Mapping[str, Any]) -> list[str]:
+_partition_values = partition_values_for_path
+
+
+def _verify_table(
+    table_path: Path,
+    contract: Mapping[str, Any],
+    *,
+    known_table_paths: Collection[Path] = (),
+    open_files: dict[Path, pq.ParquetFile] | None = None,
+) -> list[str]:
     """Check every file of a table against its contract, and every partition against its label."""
-    errors = []
-    for file in _table_files(table_path):
-        found = verify_odcs_arrow_parity(file, contract)
+    errors = _rogue_partition_entries(table_path, known_table_paths=known_table_paths)
+    files = _table_files(table_path)
+    if not files:
+        errors.append(f"No readable Parquet files found for {table_path.name}.")
+        return errors
+    for file in files:
+        pf: pq.ParquetFile | None = open_files.get(file) if open_files is not None else None
+        if pf is None:
+            try:
+                pf = pq.ParquetFile(file)
+            except (pa.ArrowInvalid, OSError) as exc:
+                prefix = f"{file.name}: " if file != table_path else ""
+                errors.append(f"{prefix}Unreadable or corrupt Parquet file: {exc}")
+                continue
+            if open_files is not None:
+                open_files[file] = pf
+        found = verify_odcs_arrow_parity(pf, contract)
         if file != table_path:
             found = [
-                f"{file.name}: {e}" for e in (*found, *_verify_partition_label(file, contract))
+                f"{file.name}: {e}"
+                for e in (*found, *_verify_partition_label(file, contract, pf=pf))
             ]
         errors += found
     return errors
 
 
-def _verify_partition_label(file: Path, contract: Mapping[str, Any]) -> list[str]:
+def _verify_partition_label(
+    file: Path,
+    contract: Mapping[str, Any],
+    *,
+    pf: pq.ParquetFile | None = None,
+) -> list[str]:
     """Check that a partition holds only the value in its name, and that the key includes it.
 
     Together these keep keys unique across a table's files when they are unique in each file.
     """
     errors = []
     primary_key = _extract_contract_primary_key(contract)
-    for key, value in _partition_values(file).items():
+    try:
+        reader = pf if pf is not None else pq.ParquetFile(file)
+        schema_names = set(reader.schema_arrow.names)
+    except (pa.ArrowInvalid, OSError) as exc:
+        return [f"Unreadable or corrupt Parquet file: {exc}"]
+    for key, value in partition_values_for_path(file).items():
         column = PARTITION_COLUMNS.get(key)
-        if column not in pq.read_schema(file).names:
+        if column is None or column not in schema_names:
             errors.append(f"no column holds partition {key!r} (expected {column}).")
             continue
         if not primary_key:
             errors.append(f"partitioned table lacks a declared primaryKey containing {column}.")
         elif column not in primary_key:
             errors.append(f"primaryKey {list(primary_key)} lacks the partition column {column}.")
-        held = pc.unique(pq.read_table(file, columns=[column])[column]).to_pylist()
+        try:
+            held = pc.unique(reader.read(columns=[column])[column]).to_pylist()
+        except (pa.ArrowInvalid, OSError) as exc:
+            errors.append(f"failed reading partition column {column!r}: {exc}")
+            continue
         if held not in ([], [value]):
             errors.append(f"{column} holds {held[:5]}, not only {value!r}.")
     return errors
@@ -4583,8 +4685,9 @@ def build_ddk_project(
 
     Links whose target table is absent from this catalog are left out with a warning, because a
     catalog may cover only some tiers. Any other link that cannot be published is an error: its
-    columns must exist, and a `many_to_one`/`one_to_one` target must be the target's full PK
-    (matching DDK `CATALOG-KEY-INCOMPLETE`).
+    columns and `when_equals` predicate must exist with matching logical types, and a
+    `many_to_one`/`one_to_one` target must match either the target's `primaryKey` or a declared
+    alternate `unique_keys` identity (matching DDK `CATALOG-KEY-INCOMPLETE`).
     """
     artifacts: dict[str, dict[str, Any]] = {}
     alias_by_table: dict[str, str] = {}
@@ -4637,6 +4740,12 @@ def build_ddk_project(
                         (uk_t, f"Declared alternate unique key ({', '.join(uk_t)}).")
                     )
             for key_cols, meaning in declared_keys:
+                missing_id_cols = [col for col in key_cols if col not in phys_by_col]
+                if missing_id_cols:
+                    raise ValueError(
+                        f"DDK identity for {alias!r} references missing column(s): "
+                        f"{missing_id_cols}."
+                    )
                 identities.append(
                     {
                         "dataset": alias,
@@ -4709,6 +4818,14 @@ def build_ddk_project(
                 )
             if rel_spec.when_equals is not None:
                 w_col, w_val = rel_spec.when_equals
+                if (
+                    rel_spec.cardinality in {"one_to_one", "one_to_many"}
+                    and w_col in rel_spec.from_columns
+                ):
+                    raise ValueError(
+                        f"Link {src_alias}{rel_spec.from_columns} -> {tgt_alias}: "
+                        f"when_equals field {w_col!r} overlaps unique source key columns."
+                    )
                 wanted_type = _when_value_logical_type(w_val)
                 actual_type = col_types_by_alias[src_alias].get(w_col)
                 if wanted_type is None or actual_type != wanted_type:
@@ -5120,8 +5237,11 @@ def _validate_endpoint_when(
     dataset_alias: str,
     cols: Collection[str],
     col_types: Mapping[str, str],
+    endpoint_cols: Collection[str] = (),
+    *,
+    is_unique_endpoint: bool = False,
 ) -> list[str]:
-    """Validate DDK relationship ``when`` predicate field existence and type compatibility."""
+    """Validate DDK relationship ``when`` keys, field existence, and logical type compatibility."""
     if "when" not in endpoint or endpoint["when"] is None:
         return []
     when = endpoint["when"]
@@ -5129,6 +5249,12 @@ def _validate_endpoint_when(
         return [f"Relationship {rid}: {side}.when must be an object, got {type(when).__name__}."]
     clauses: list[Any]
     if "all" in when:
+        extra_when_keys = sorted(set(when.keys()) - {"all"})
+        if extra_when_keys:
+            return [
+                f"Relationship {rid}: {side}.when cannot mix 'all' with extra key(s) "
+                f"{extra_when_keys!r}."
+            ]
         raw_all = when["all"]
         if not isinstance(raw_all, list) or not raw_all:
             return [f"Relationship {rid}: {side}.when.all must be a non-empty list."]
@@ -5138,9 +5264,16 @@ def _validate_endpoint_when(
 
     errors: list[str] = []
     seen_fields: set[str] = set()
+    ep_col_set = set(endpoint_cols)
     for clause in clauses:
         if not isinstance(clause, Mapping):
             errors.append(f"Relationship {rid}: {side}.when clause must be an object.")
+            continue
+        extra_keys = sorted(set(clause.keys()) - {"field", "equals"})
+        if extra_keys:
+            errors.append(
+                f"Relationship {rid}: {side}.when clause has unknown key(s) {extra_keys!r}."
+            )
             continue
         w_field = clause.get("field")
         if not isinstance(w_field, str) or not w_field:
@@ -5150,6 +5283,12 @@ def _validate_endpoint_when(
             errors.append(f"Relationship {rid}: {side}.when repeats field {w_field!r}.")
             continue
         seen_fields.add(w_field)
+        if is_unique_endpoint and w_field in ep_col_set:
+            errors.append(
+                f"Relationship {rid}: {side}.when field {w_field!r} overlaps unique {side} "
+                f"key path."
+            )
+            continue
         if w_field not in cols:
             errors.append(
                 f"Relationship {rid}: {side}.when field {w_field!r} missing from {dataset_alias!r}."
@@ -5163,12 +5302,41 @@ def _validate_endpoint_when(
         w_val = clause["equals"]
         wanted = _when_value_logical_type(w_val)
         actual = col_types.get(w_field)
-        if wanted is None or (actual and actual != wanted):
+        if wanted is None or actual != wanted:
             errors.append(
                 f"Relationship {rid}: {side}.when field {w_field!r} has logicalType {actual!r}, "
                 f"expected {wanted!r} for value {w_val!r}."
             )
     return errors
+
+
+def _endpoint_when_fields(endpoint: Mapping[str, Any]) -> set[str]:
+    """Extract valid ``field`` names from a DDK endpoint ``when`` clause."""
+    when = endpoint.get("when")
+    if not isinstance(when, Mapping):
+        return set()
+    clauses = when.get("all") if "all" in when else [when]
+    if not isinstance(clauses, list):
+        return set()
+    return {
+        str(c["field"])
+        for c in clauses
+        if isinstance(c, Mapping) and isinstance(c.get("field"), str) and c["field"]
+    }
+
+
+def _endpoint_covers_key(
+    ep_cols: tuple[str, ...],
+    when_fields: set[str],
+    id_cols: tuple[str, ...],
+) -> bool:
+    """Mirror DDK ``_endpoint_covers_identity``: full key in order, or key pinned by ``when``."""
+    if ep_cols == id_cols:
+        return True
+    if not when_fields or any(c in when_fields for c in ep_cols):
+        return False
+    remaining = tuple(c for c in id_cols if c not in when_fields)
+    return ep_cols == remaining and len(remaining) < len(id_cols)
 
 
 def verify_catalog_graph_topology(
@@ -5320,6 +5488,9 @@ def verify_catalog_graph_topology(
             errors.append(f"Relationship {rid}: missing source column(s) {missing_s} in {s_ds!r}.")
         if missing_t:
             errors.append(f"Relationship {rid}: missing target column(s) {missing_t} in {t_ds!r}.")
+        card = str(rel.get("cardinality") or "")
+        src_is_unique = card in {"one_to_one", "one_to_many"}
+        tgt_is_unique = card in {"many_to_one", "one_to_one"}
         errors.extend(
             _validate_endpoint_when(
                 rid,
@@ -5328,6 +5499,8 @@ def verify_catalog_graph_topology(
                 s_ds,
                 cols_by_alias.get(s_ds, set()),
                 col_types_by_alias.get(s_ds, {}),
+                endpoint_cols=s_cols,
+                is_unique_endpoint=src_is_unique,
             )
         )
         errors.extend(
@@ -5338,12 +5511,22 @@ def verify_catalog_graph_topology(
                 t_ds,
                 cols_by_alias.get(t_ds, set()),
                 col_types_by_alias.get(t_ds, {}),
+                endpoint_cols=t_cols,
+                is_unique_endpoint=tgt_is_unique,
             )
         )
-        card = str(rel.get("cardinality") or "")
-        if card in {"many_to_one", "one_to_one"}:
+        if src_is_unique:
+            s_keys = key_identities_by_alias.get(s_ds, set())
+            s_when = _endpoint_when_fields(src)
+            if not s_keys or not any(_endpoint_covers_key(s_cols, s_when, k) for k in s_keys):
+                errors.append(
+                    f"Relationship {rid}: {card} source {s_ds!r} columns {s_cols!r} do not cover "
+                    f"any declared source key {sorted(s_keys)!r}."
+                )
+        if tgt_is_unique:
             t_keys = key_identities_by_alias.get(t_ds, set())
-            if not t_keys or t_cols not in t_keys:
+            t_when = _endpoint_when_fields(tgt)
+            if not t_keys or not any(_endpoint_covers_key(t_cols, t_when, k) for k in t_keys):
                 errors.append(
                     f"Relationship {rid}: {card} target {t_ds!r} columns {t_cols!r} do not cover "
                     f"any declared target key {sorted(t_keys)!r}."
@@ -5518,22 +5701,49 @@ def emit_catalog_odcs_contracts(
     active_tiers = _normalize_manifest_tiers(include_tiers)
     registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics()
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
+    known_table_paths = [pq_path for pq_path, _rel, _tier in discovered]
 
     seen_ids: set[str] = set()
     staged: list[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]] = []
+    verified_files_by_rel: dict[str, list[dict[str, Any]]] = {}
     emitted_contracts: dict[str, Mapping[str, Any]] = {}
     contracts_by_contract_rel: dict[str, Mapping[str, Any]] = {}
     tagged_concepts: set[str] = set()
     used_concept_keys: set[str] = set()
     for pq_path, rel, rel_tier in discovered:
-        schema = pq.read_schema(_table_files(pq_path)[0])
+        table_files = _table_files(pq_path)
+        if not table_files:
+            raise ValueError(f"{rel}: no readable Parquet files found.")
+        open_files: dict[Path, pq.ParquetFile] = {}
+        try:
+            first_pf = pq.ParquetFile(table_files[0])
+        except (pa.ArrowInvalid, OSError) as exc:
+            raise ValueError(
+                f"{rel}: unreadable Parquet file {table_files[0].name}: {exc}"
+            ) from exc
+        open_files[table_files[0]] = first_pf
+        schema = first_pf.schema_arrow
         spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
         spec = _with_identifier_links(spec, schema.names)
         contract_rel = rel.with_suffix(".odcs.json")
         def_prefix = posixpath.relpath("definitions", contract_rel.parent.as_posix())
         contract = build_odcs_contract(schema, spec, definition_rel_prefix=def_prefix)
-        if errors := _verify_table(pq_path, contract):
+        if errors := _verify_table(
+            pq_path,
+            contract,
+            known_table_paths=known_table_paths,
+            open_files=open_files,
+        ):
             raise ValueError(f"{rel} does not match its contract:\n- " + "\n- ".join(errors))
+        verified_files_by_rel[rel.as_posix()] = [
+            {
+                "parquet_rel_path": file.relative_to(base).as_posix(),
+                "parquet_sha256": file_sha256(file),
+                "row_count": int(open_files[file].metadata.num_rows),
+            }
+            | ({} if file == pq_path else {"partition_values": partition_values_for_path(file)})
+            for file in table_files
+        ]
         emitted_contracts[rel.as_posix()] = contract
         contracts_by_contract_rel[contract_rel.as_posix()] = contract
         for tbl in contract.get("schema") or ():
@@ -5559,30 +5769,28 @@ def emit_catalog_odcs_contracts(
         raise ValueError("ODCS catalog graph topology failure:\n- " + "\n- ".join(graph_errors))
 
     # Phase 2: all validations passed; write standalone definitions, ODCS contracts,
-    # product.odps.json, project.ddk.json, lineage.json, and manifest.json atomically.
+    # product.odps.json, project.ddk.json, lineage.json, and manifest.json atomically,
+    # then prune any stale unreferenced .odcs.json / definitions/*.json artifacts.
+    emitted_def_paths: set[Path] = set()
     for ckey in sorted(used_concept_keys):
         cdef = CONCEPT_REGISTRY[ckey]
         def_doc = build_concept_definition_doc(cdef)
+        def_path = (target_out / "definitions" / f"{ckey}.json").resolve()
         write_text_atomic(
             json.dumps(def_doc, indent=2, ensure_ascii=False) + "\n",
-            target_out / "definitions" / f"{ckey}.json",
+            def_path,
             encoding="utf-8",
         )
+        emitted_def_paths.add(def_path)
 
+    emitted_contract_paths: set[Path] = set()
     entries: list[dict[str, Any]] = []
     for pq_path, rel, rel_tier, spec, schema, contract in staged:
-        files = [
-            {
-                "parquet_rel_path": file.relative_to(base).as_posix(),
-                "parquet_sha256": file_sha256(file),
-                "row_count": int(pq.read_metadata(file).num_rows),
-            }
-            | ({} if file == pq_path else {"partition_values": _partition_values(file)})
-            for file in _table_files(pq_path)
-        ]
+        files = verified_files_by_rel[rel.as_posix()]
         contract_rel = rel.with_suffix(".odcs.json")
-        contract_path = target_out / contract_rel
+        contract_path = (target_out / contract_rel).resolve()
         write_odcs_contract(contract, contract_path)
+        emitted_contract_paths.add(contract_path)
         role = _effective_ddk_role(spec)
 
         entries.append(
@@ -5610,6 +5818,27 @@ def emit_catalog_odcs_contracts(
                 "visibility": spec.visibility,
             }
         )
+
+    # Prune stale unreferenced .odcs.json and definitions/*.json files from prior emissions.
+    if target_out.is_dir():
+        for stale_odcs in sorted(target_out.rglob("*.odcs.json")):
+            if stale_odcs.is_file() and stale_odcs.resolve() not in emitted_contract_paths:
+                stale_odcs.unlink()
+        defs_dir = target_out / "definitions"
+        if defs_dir.is_dir():
+            for stale_def in sorted(defs_dir.glob("*.json")):
+                if stale_def.is_file() and stale_def.resolve() not in emitted_def_paths:
+                    stale_def.unlink()
+        # Clean up any empty subdirectories left behind inside target_out.
+        for sub in sorted(
+            (p for p in target_out.rglob("*") if p.is_dir()),
+            key=lambda p: len(p.parts),
+            reverse=True,
+        ):
+            try:
+                sub.rmdir()
+            except OSError:
+                pass
 
     odps_product_path = target_out / "product.odps.json"
     write_text_atomic(
@@ -5716,21 +5945,109 @@ def _extract_contract_primary_key(
     return tuple(name for _, name in pk_pairs)
 
 
+def _extract_contract_unique_keys(
+    contract: Mapping[str, Any],
+    *,
+    table_name: str | None = None,
+) -> tuple[tuple[str, ...], ...]:
+    """Return declared single-column ``unique: true`` keys from an ODCS v3.2.0 contract."""
+    schema_list = contract.get("schema")
+    if not isinstance(schema_list, Sequence) or not schema_list:
+        return ()
+    target_obj: Mapping[str, Any] | None = None
+    if table_name is None:
+        if len(schema_list) == 1 and isinstance(schema_list[0], Mapping):
+            target_obj = schema_list[0]
+    else:
+        for obj in schema_list:
+            if isinstance(obj, Mapping) and obj.get("name") == table_name:
+                target_obj = obj
+                break
+    if target_obj is None:
+        return ()
+    props = target_obj.get("properties") or ()
+    return tuple(
+        (str(p["name"]),)
+        for p in props
+        if isinstance(p, Mapping) and p.get("unique") is True and p.get("name")
+    )
+
+
+def _extract_project_unique_keys_by_contract_rel(
+    ddk_project: Mapping[str, Any] | None,
+) -> dict[str, tuple[tuple[str, ...], ...]]:
+    """Return ``contract_rel_path -> tuple of key column tuples`` from ``catalog.identities``."""
+    if not isinstance(ddk_project, Mapping):
+        return {}
+    artifacts = ddk_project.get("artifacts")
+    catalog = ddk_project.get("catalog")
+    if not isinstance(artifacts, Mapping) or not isinstance(catalog, Mapping):
+        return {}
+    rel_by_alias = {
+        str(alias): str(entry.get("path") or "")
+        for alias, entry in artifacts.items()
+        if isinstance(entry, Mapping) and entry.get("kind") == "dataset" and entry.get("path")
+    }
+    by_rel: dict[str, list[tuple[str, ...]]] = {}
+    for ident in catalog.get("identities") or ():
+        if not isinstance(ident, Mapping) or ident.get("kind") != "key":
+            continue
+        c_rel = rel_by_alias.get(str(ident.get("dataset") or ""))
+        if not c_rel:
+            continue
+        cols: list[str] = []
+        valid = True
+        for fld in ident.get("fields") or ():
+            if not isinstance(fld, Mapping) or fld.get("virtual", False):
+                valid = False
+                break
+            fpath = fld.get("path")
+            if (
+                not isinstance(fpath, list)
+                or len(fpath) != 1
+                or not isinstance(fpath[0], Mapping)
+                or not isinstance(fpath[0].get("field"), str)
+            ):
+                valid = False
+                break
+            cols.append(fpath[0]["field"])
+        if valid and cols:
+            key_t = tuple(cols)
+            bucket = by_rel.setdefault(c_rel, [])
+            if key_t not in bucket:
+                bucket.append(key_t)
+    return {c_rel: tuple(keys) for c_rel, keys in by_rel.items()}
+
+
 def verify_parquet_structural_invariants(
     parquet_path: Path,
     contract: Mapping[str, Any],
     *,
     table_name: str | None = None,
+    pf: pq.ParquetFile | None = None,
+    extra_unique_keys: Sequence[tuple[str, ...]] = (),
 ) -> list[str]:
-    """Verify PK non-nullness, PK uniqueness, and zero literal-null strings via columnar read.
+    """Verify PK/unique-key non-nullness, uniqueness, and zero literal-null strings.
 
-    Reads ONLY declared ``primaryKey`` columns and recognized geographic identifier columns
-    (``STRUCTURAL_GEO_ID_COLUMNS``) using PyArrow columnar projection so wide Parquets never
-    trigger full-table reads.
+    Reads ONLY declared ``primaryKey`` / ``unique`` / identity key columns and recognized
+    geographic identifier columns (``STRUCTURAL_GEO_ID_COLUMNS``) using PyArrow columnar
+    projection so wide Parquets never trigger full-table reads.
     """
     pq_path = Path(parquet_path)
     pk_cols = _extract_contract_primary_key(contract, table_name=table_name)
-    actual_schema = pq.read_schema(pq_path)
+    unique_keys: list[tuple[str, ...]] = []
+    for uk in (*_extract_contract_unique_keys(contract, table_name=table_name), *extra_unique_keys):
+        uk_t = tuple(uk)
+        if uk_t and uk_t != pk_cols and uk_t not in unique_keys:
+            unique_keys.append(uk_t)
+
+    try:
+        reader = pf if pf is not None else pq.ParquetFile(pq_path)
+        actual_schema = reader.schema_arrow
+        n_rows_meta = int(reader.metadata.num_rows)
+    except (pa.ArrowInvalid, OSError) as exc:
+        return [f"Unreadable or corrupt Parquet file {pq_path.name}: {exc}"]
+
     actual_names = set(actual_schema.names)
     errors: list[str] = []
 
@@ -5738,45 +6055,73 @@ def verify_parquet_structural_invariants(
     if missing_pk:
         errors.append(f"Declared primaryKey column(s) missing from Parquet: {missing_pk}")
     present_pk = [c for c in pk_cols if c in actual_names]
+
+    present_uk_cols: list[str] = []
+    valid_unique_keys: list[tuple[str, ...]] = []
+    for uk in unique_keys:
+        missing_uk = [c for c in uk if c not in actual_names]
+        if missing_uk:
+            errors.append(f"Declared unique key column(s) missing from Parquet: {missing_uk}")
+        else:
+            valid_unique_keys.append(uk)
+        present_uk_cols.extend(c for c in uk if c in actual_names)
+
     geo_cols = [c for c in STRUCTURAL_GEO_ID_COLUMNS if c in actual_names]
-    cols_to_read = list(dict.fromkeys([*present_pk, *geo_cols]))
-    if not cols_to_read:
+    cols_to_read = list(dict.fromkeys([*present_pk, *present_uk_cols, *geo_cols]))
+    if not cols_to_read or n_rows_meta == 0:
         return errors
 
-    meta = pq.read_metadata(pq_path)
-    if int(meta.num_rows) == 0:
-        return errors
-
-    tbl = pq.read_table(pq_path, columns=cols_to_read)
+    try:
+        tbl = reader.read(columns=cols_to_read)
+    except (pa.ArrowInvalid, OSError) as exc:
+        return [*errors, f"Failed reading Parquet columns from {pq_path.name}: {exc}"]
     n_rows = int(tbl.num_rows)
 
-    # 1. Zero null values (or float NaNs) in any declared primaryKey column.
-    for col in present_pk:
-        arr = tbl[col]
-        nc = int(arr.null_count)
-        if nc > 0:
-            errors.append(f"Null primaryKey value(s) in {col!r}: {nc} null row(s) of {n_rows}.")
-        if pa.types.is_floating(arr.type):
-            nan_cnt = int(pc.sum(pc.is_nan(arr)).as_py() or 0)
-            if nan_cnt > 0:
+    def _check_key_nulls_and_dups(key_cols: tuple[str, ...], *, label: str) -> None:
+        for col in key_cols:
+            arr = tbl[col]
+            nc = int(arr.null_count)
+            if nc > 0:
+                errors.append(f"Null {label} value(s) in {col!r}: {nc} null row(s) of {n_rows}.")
+            if pa.types.is_floating(arr.type):
+                nan_cnt = int(pc.sum(pc.is_nan(arr)).as_py() or 0)
+                if nan_cnt > 0:
+                    errors.append(
+                        f"NaN {label} value(s) in {col!r}: {nan_cnt} NaN row(s) of {n_rows}."
+                    )
+        if n_rows > 1:
+            if len(key_cols) == 1:
+                n_unique = int(pc.count_distinct(tbl[key_cols[0]], mode="all").as_py())
+            else:
+                n_unique = int(
+                    tbl.select(list(key_cols)).group_by(list(key_cols)).aggregate([]).num_rows
+                )
+            dup_rows = n_rows - n_unique
+            if dup_rows > 0:
                 errors.append(
-                    f"NaN primaryKey value(s) in {col!r}: {nan_cnt} NaN row(s) of {n_rows}."
+                    f"Duplicate {label} rows on {list(key_cols)!r}: {dup_rows} duplicate row(s) "
+                    f"({n_rows} total vs {n_unique} unique)."
                 )
 
-    # 2. Zero duplicate rows on the full declared primaryKey.
-    if pk_cols and not missing_pk and n_rows > 1:
-        if len(pk_cols) == 1:
-            n_unique = int(pc.count_distinct(tbl[pk_cols[0]], mode="all").as_py())
-        else:
-            n_unique = int(tbl.select(list(pk_cols)).group_by(list(pk_cols)).aggregate([]).num_rows)
-        dup_rows = n_rows - n_unique
-        if dup_rows > 0:
-            errors.append(
-                f"Duplicate primaryKey rows on {list(pk_cols)!r}: {dup_rows} duplicate row(s) "
-                f"({n_rows} total vs {n_unique} unique)."
-            )
+    # 1-2. Zero nulls/NaNs and zero duplicates on primaryKey and every alternate unique key.
+    if pk_cols and not missing_pk:
+        _check_key_nulls_and_dups(pk_cols, label="primaryKey")
+    else:
+        for col in present_pk:
+            arr = tbl[col]
+            nc = int(arr.null_count)
+            if nc > 0:
+                errors.append(f"Null primaryKey value(s) in {col!r}: {nc} null row(s) of {n_rows}.")
+            if pa.types.is_floating(arr.type):
+                nan_cnt = int(pc.sum(pc.is_nan(arr)).as_py() or 0)
+                if nan_cnt > 0:
+                    errors.append(
+                        f"NaN primaryKey value(s) in {col!r}: {nan_cnt} NaN row(s) of {n_rows}."
+                    )
+    for uk in valid_unique_keys:
+        _check_key_nulls_and_dups(uk, label="unique key")
 
-    # 3. Zero literal "nan"/"NaN"/"None"/"<NA>"/"null" strings in PK or geo ID columns.
+    # 3. Zero literal "nan"/"NaN"/"None"/"<NA>"/"null" strings in key or geo ID columns.
     bad_utf8 = pa.array(sorted(LITERAL_NULL_STRINGS), type=pa.string())
     bad_large_utf8 = pa.array(sorted(LITERAL_NULL_STRINGS), type=pa.large_string())
     for col in cols_to_read:
@@ -5812,8 +6157,10 @@ def verify_catalog_structural_invariants(
     *,
     odcs_dir: Path | None = None,
     include_tiers: Collection[str] | None = None,
+    extra_unique_keys_by_rel: Mapping[str, Sequence[tuple[str, ...]]] | None = None,
+    open_files: dict[Path, pq.ParquetFile] | None = None,
 ) -> dict[str, list[str]]:
-    """Verify structural PK uniqueness/non-nullness and zero literal-null strings across a catalog.
+    """Verify structural PK/unique-key uniqueness/non-nullness and zero literal-null strings.
 
     Accepts either:
     - ``(parquet_paths_by_rel, contracts_by_rel)`` mappings (zero duplicate manifest/JSON reads), or
@@ -5821,6 +6168,9 @@ def verify_catalog_structural_invariants(
 
     Returns a mapping of ``parquet_rel_path -> list[str]`` (empty dict == 100% structurally clean).
     """
+    resolved_extra_uks: dict[str, Sequence[tuple[str, ...]]] = (
+        dict(extra_unique_keys_by_rel) if extra_unique_keys_by_rel is not None else {}
+    )
     if isinstance(parquets_or_data_dir, (Path, str)):
         base = Path(parquets_or_data_dir).resolve()
         target_odcs = default_odcs_dir(base) if odcs_dir is None else Path(odcs_dir).resolve()
@@ -5839,16 +6189,27 @@ def verify_catalog_structural_invariants(
                 base, active_tiers=tiers_to_check
             )
         }
+        proj_uks_by_contract: dict[str, tuple[tuple[str, ...], ...]] = {}
+        ddk_rel = manifest.get("ddk_project_rel_path")
+        if ddk_rel and (target_odcs / str(ddk_rel)).is_file():
+            try:
+                proj_doc = json.loads((target_odcs / str(ddk_rel)).read_text(encoding="utf-8"))
+                proj_uks_by_contract = _extract_project_unique_keys_by_contract_rel(proj_doc)
+            except ValueError:
+                pass
         loaded_contracts: dict[str, Mapping[str, Any]] = {}
         for entry in manifest.get("contracts", []):
             rel_str = str(entry.get("parquet_rel_path") or "")
             if rel_str not in expected_parquets:
                 continue
-            c_path = target_odcs / str(entry.get("contract_rel_path") or "")
+            c_rel = str(entry.get("contract_rel_path") or "")
+            c_path = target_odcs / c_rel
             if c_path.is_file():
                 doc = json.loads(c_path.read_text(encoding="utf-8"))
                 if isinstance(doc, Mapping):
                     loaded_contracts[rel_str] = doc
+                    if c_rel in proj_uks_by_contract and rel_str not in resolved_extra_uks:
+                        resolved_extra_uks[rel_str] = proj_uks_by_contract[c_rel]
         pq_map: Mapping[str, Path] = expected_parquets
         contract_map: Mapping[str, Mapping[str, Any]] = loaded_contracts
     else:
@@ -5859,12 +6220,66 @@ def verify_catalog_structural_invariants(
         pq_map = parquets_or_data_dir
         contract_map = contracts_by_rel
 
+    known_table_paths = [Path(p) for p in pq_map.values()]
     structural_errors: dict[str, list[str]] = {}
     for rel_str in sorted(set(pq_map) & set(contract_map)):
         table_path = Path(pq_map[rel_str])
-        errs = []
-        for file in _table_files(table_path):
-            errs += verify_parquet_structural_invariants(file, contract_map[rel_str])
+        contract = contract_map[rel_str]
+        extra_uks = tuple(resolved_extra_uks.get(rel_str, ()))
+        errs = _rogue_partition_entries(table_path, known_table_paths=known_table_paths)
+        files = _table_files(table_path)
+        for file in files:
+            pf = open_files.get(file) if open_files is not None else None
+            file_errs = verify_parquet_structural_invariants(
+                file,
+                contract,
+                pf=pf,
+                extra_unique_keys=extra_uks,
+            )
+            if file != table_path:
+                file_errs = [f"{file.name}: {e}" for e in file_errs]
+            errs += file_errs
+        # For partitioned tables, also verify cross-partition uniqueness on any unique key
+        # that does not include the partition column.
+        if table_path.is_dir() and len(files) > 1 and not errs:
+            part_cols = {
+                PARTITION_COLUMNS[k]
+                for file in files
+                for k in partition_values_for_path(file)
+                if k in PARTITION_COLUMNS
+            }
+            all_uks = list(
+                dict.fromkeys(
+                    (*_extract_contract_unique_keys(contract), *extra_uks),
+                )
+            )
+            for uk in all_uks:
+                if uk and not (set(uk) & part_cols):
+                    try:
+                        chunks = [
+                            (
+                                open_files[f].read(columns=list(uk))
+                                if open_files is not None and f in open_files
+                                else pq.read_table(f, columns=list(uk))
+                            )
+                            for f in files
+                        ]
+                        combined = pa.concat_tables(chunks)
+                        n_tot = int(combined.num_rows)
+                        if n_tot > 1:
+                            if len(uk) == 1:
+                                n_uniq = int(pc.count_distinct(combined[uk[0]], mode="all").as_py())
+                            else:
+                                n_uniq = int(combined.group_by(list(uk)).aggregate([]).num_rows)
+                            if n_tot > n_uniq:
+                                errs.append(
+                                    f"Duplicate cross-partition unique key rows on {list(uk)!r}: "
+                                    f"{n_tot - n_uniq} duplicate row(s) across {len(files)} files."
+                                )
+                    except (pa.ArrowInvalid, OSError) as exc:
+                        errs.append(
+                            f"Cross-partition unique key check failed on {list(uk)!r}: {exc}"
+                        )
         if errs:
             structural_errors[rel_str] = errs
     return structural_errors
@@ -5911,19 +6326,34 @@ def verify_catalog_odcs_parity(
 
     manifest_entries = manifest.get("contracts", [])
     by_rel: dict[str, Mapping[str, Any]] = {}
+    seen_contract_rels: set[str] = set()
     raw_violations: list[str] = []
+    parity_errors: dict[str, list[str]] = {}
     for entry in manifest_entries:
         rel_str = str(entry.get("parquet_rel_path") or "")
+        c_rel_str = str(entry.get("contract_rel_path") or "")
         parts = Path(rel_str).parts
         if (parts and parts[0] == "raw") or (len(parts) >= 3 and "raw" in parts[1:-1]):
             raw_violations.append(rel_str)
+        if rel_str in by_rel:
+            parity_errors.setdefault("manifest.json", []).append(
+                f"Duplicate parquet_rel_path in manifest.json: {rel_str!r}."
+            )
+            continue
+        if c_rel_str in seen_contract_rels:
+            parity_errors.setdefault("manifest.json", []).append(
+                f"Duplicate contract_rel_path in manifest.json: {c_rel_str!r}."
+            )
+        seen_contract_rels.add(c_rel_str)
         by_rel[rel_str] = entry
 
     missing_contracts = sorted(set(expected_parquets) - set(by_rel))
     stale_contracts = sorted(set(by_rel) - set(expected_parquets))
-    parity_errors: dict[str, list[str]] = {}
     loaded_contracts: dict[str, Mapping[str, Any]] = {}
     contracts_by_contract_rel: dict[str, Mapping[str, Any]] = {}
+    contract_rel_by_pq_rel: dict[str, str] = {}
+    open_files: dict[Path, pq.ParquetFile] = {}
+    known_table_paths = [expected_parquets[r] for r in by_rel if r in expected_parquets]
     verified_count = 0
 
     for rel_str in sorted(set(expected_parquets) & set(by_rel)):
@@ -5934,43 +6364,111 @@ def verify_catalog_odcs_parity(
         if not c_path.is_file():
             parity_errors[rel_str] = [f"Missing ODCS contract JSON file: {c_rel}"]
             continue
+        expected_c_sha = entry.get("contract_sha256")
+        errs: list[str] = []
+        if not isinstance(expected_c_sha, str) or not _DIGEST_SHA256_RE.fullmatch(expected_c_sha):
+            errs.append(f"Manifest entry missing valid contract_sha256 for {c_rel}.")
+        elif file_sha256(c_path) != expected_c_sha:
+            errs.append(f"SHA-256 mismatch on contract {c_rel}: manifest does not match disk.")
         try:
             contract = json.loads(c_path.read_text(encoding="utf-8"))
         except ValueError as exc:
-            parity_errors[rel_str] = [f"Malformed ODCS JSON ({exc})"]
+            parity_errors[rel_str] = [*errs, f"Malformed ODCS JSON ({exc})"]
             continue
         if not isinstance(contract, Mapping):
             parity_errors[rel_str] = [
-                f"Malformed ODCS JSON: expected object, got {type(contract).__name__}"
+                *errs,
+                f"Malformed ODCS JSON: expected object, got {type(contract).__name__}",
             ]
             continue
         loaded_contracts[rel_str] = contract
         contracts_by_contract_rel[c_rel] = contract
-        errs = _verify_table(pq_path, contract)
+        contract_rel_by_pq_rel[rel_str] = c_rel
+        errs.extend(
+            _verify_table(
+                pq_path,
+                contract,
+                known_table_paths=known_table_paths,
+                open_files=open_files,
+            )
+        )
         if pq_path.is_dir():
             raw_parts = entry.get("partitions")
             if not isinstance(raw_parts, list) or not raw_parts:
                 errs.append("Partitioned table manifest entry missing non-empty 'partitions' list.")
             else:
-                expected_part_rels = [
-                    str(p.get("parquet_rel_path") or "")
-                    for p in raw_parts
-                    if isinstance(p, Mapping) and p.get("parquet_rel_path")
-                ]
-                expected_set = set(expected_part_rels)
-                if len(expected_set) != len(raw_parts):
-                    errs.append(
-                        "Partitioned table manifest entry has duplicate/malformed partitions."
-                    )
-                actual_set = {f.relative_to(base).as_posix() for f in _table_files(pq_path)}
-                missing_parts = sorted(expected_set - actual_set)
-                unlisted_parts = sorted(actual_set - expected_set)
+                expected_part_by_rel: dict[str, Mapping[str, Any]] = {}
+                for part in raw_parts:
+                    if not isinstance(part, Mapping) or not part.get("parquet_rel_path"):
+                        errs.append(
+                            "Partitioned table manifest entry has malformed partition item."
+                        )
+                        continue
+                    p_rel = str(part["parquet_rel_path"])
+                    if p_rel in expected_part_by_rel:
+                        errs.append(f"Duplicate partition parquet_rel_path in manifest: {p_rel!r}.")
+                        continue
+                    expected_part_by_rel[p_rel] = part
+                actual_files_by_rel = {
+                    f.relative_to(base).as_posix(): f for f in _table_files(pq_path)
+                }
+                missing_parts = sorted(set(expected_part_by_rel) - set(actual_files_by_rel))
+                unlisted_parts = sorted(set(actual_files_by_rel) - set(expected_part_by_rel))
                 if missing_parts:
                     errs.append(f"Missing partition file(s) listed in manifest: {missing_parts}")
                 if unlisted_parts:
                     errs.append(f"Unlisted partition file(s) not in manifest: {unlisted_parts}")
-        elif "partitions" in entry:
-            errs.append("Single-file table manifest entry unexpectedly declares 'partitions'.")
+                total_rows = 0
+                for p_rel in sorted(set(expected_part_by_rel) & set(actual_files_by_rel)):
+                    p_entry = expected_part_by_rel[p_rel]
+                    p_file = actual_files_by_rel[p_rel]
+                    exp_sha = p_entry.get("parquet_sha256")
+                    if not isinstance(exp_sha, str) or not _DIGEST_SHA256_RE.fullmatch(exp_sha):
+                        errs.append(f"{p_file.name}: manifest missing valid parquet_sha256.")
+                    elif file_sha256(p_file) != exp_sha:
+                        errs.append(
+                            f"{p_file.name}: parquet_sha256 mismatch (file changed since emit)."
+                        )
+                    if p_entry.get("partition_values") != partition_values_for_path(p_file):
+                        errs.append(
+                            f"{p_file.name}: manifest partition_values "
+                            f"{p_entry.get('partition_values')!r} != filename label "
+                            f"{partition_values_for_path(p_file)!r}."
+                        )
+                    pf = open_files.get(p_file)
+                    if pf is not None:
+                        actual_rows = int(pf.metadata.num_rows)
+                        total_rows += actual_rows
+                        if p_entry.get("row_count") != actual_rows:
+                            errs.append(
+                                f"{p_file.name}: manifest row_count {p_entry.get('row_count')!r} "
+                                f"!= actual {actual_rows}."
+                            )
+                if (
+                    not missing_parts
+                    and not unlisted_parts
+                    and all(f in open_files for f in actual_files_by_rel.values())
+                ):
+                    if entry.get("row_count") != total_rows:
+                        errs.append(
+                            f"Manifest total row_count {entry.get('row_count')!r} != "
+                            f"partition sum {total_rows}."
+                        )
+        else:
+            if "partitions" in entry:
+                errs.append("Single-file table manifest entry unexpectedly declares 'partitions'.")
+            exp_sha = entry.get("parquet_sha256")
+            if not isinstance(exp_sha, str) or not _DIGEST_SHA256_RE.fullmatch(exp_sha):
+                errs.append("Manifest entry missing valid parquet_sha256.")
+            elif file_sha256(pq_path) != exp_sha:
+                errs.append("parquet_sha256 mismatch (file changed since emit).")
+            pf = open_files.get(pq_path)
+            if pf is not None:
+                actual_rows = int(pf.metadata.num_rows)
+                if entry.get("row_count") != actual_rows:
+                    errs.append(
+                        f"Manifest row_count {entry.get('row_count')!r} != actual {actual_rows}."
+                    )
         if errs:
             parity_errors[rel_str] = errs
         else:
@@ -6077,6 +6575,12 @@ def verify_catalog_odcs_parity(
     structural_checked_count = 0
     structural_pk_checked_count = 0
     if check_structural and loaded_contracts:
+        proj_uks_by_contract = _extract_project_unique_keys_by_contract_rel(ddk_proj_doc)
+        extra_uks_by_rel = {
+            rel_str: proj_uks_by_contract[c_rel]
+            for rel_str, c_rel in contract_rel_by_pq_rel.items()
+            if c_rel in proj_uks_by_contract
+        }
         structural_checked_count = len(loaded_contracts)
         structural_pk_checked_count = sum(
             1 for contract in loaded_contracts.values() if _extract_contract_primary_key(contract)
@@ -6084,6 +6588,8 @@ def verify_catalog_odcs_parity(
         structural_errors = verify_catalog_structural_invariants(
             expected_parquets,
             loaded_contracts,
+            extra_unique_keys_by_rel=extra_uks_by_rel,
+            open_files=open_files,
         )
 
     ok = (

@@ -335,6 +335,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={
+            "Year": "calendar-year",
             "stage_8_rejected_total": "mail-rejection-count",
         },
         caveats=(
@@ -369,16 +370,21 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         visibility="public",
         primary_key=("Year", "week", "mail_class", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_FK,),
+        relationships=(),
         concept_tags={
             "Year": "election-year",
             "county_fips_2022": "county-fips-2022",
         },
+        skip_auto_links=("county_fips_2022",),
         caveats=(
             "County USPS SPM scores are weighted by HUD 2026 Q3 residential address share "
             "P(zcta3 | county) with tot_ratio fallback when res_ratio sums to 0.",
             "Check native_zcta3_weight_share to distinguish native 2026 ZCTA3 coverage from "
             "2024 district-widened coverage; low_volume_weight_share is null for 2024 rows.",
+            "The current published snapshot retains 64 HUD 00060/00064/00068/00070 Pacific/FAS "
+            "pseudo-county rows outside dim_county_2022 (so county_fips_2022 opts out of "
+            "dim_county_2022 auto-linking); fetch_usps_spm_zcta3.py filters ^00 pseudo-counties "
+            "on future rebuilds.",
         ),
         description=(
             "HUD residential-weighted county-level USPS Service Performance Measurement (SPM) "
@@ -435,7 +441,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("Year", "county_fips_2022", "mail_channel"),
         relationships=(_DIM_COUNTY_2022_FK, _DIM_STATE_FK),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
             "ballots_rejected_total": "mail-rejection-count",
@@ -471,7 +477,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
             "race_taxonomy_vintage": "race-taxonomy-vintage",

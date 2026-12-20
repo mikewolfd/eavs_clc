@@ -200,6 +200,11 @@ def test_guards_empty_partitions_and_unknown_lineage_targets(data_dir: Path) -> 
         }
     )
     lineage_path.write_text(json.dumps(lineage), encoding="utf-8")
+    with pytest.raises(ValueError, match="lineage.json changed or missing"):
+        _describe(data_dir)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["lineage_sha256"] = file_sha256(lineage_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
     with pytest.raises(ValueError, match="unknown dataset_id"):
         _describe(data_dir)
 
@@ -239,3 +244,189 @@ def test_cli_main_sends_explicit_user_agent(
     )
     assert out_file.is_file()
     assert seen_ua and all(ua == USER_AGENT for ua in seen_ua)
+
+
+def test_retries_transient_http_errors_and_sends_identity_header(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("companions.ddk_descriptor._RETRY_BACKOFF_SECONDS", 0.0)
+    attempts: dict[str, int] = {}
+    seen_accept_encoding: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_accept_encoding.append(request.headers.get("accept-encoding", ""))
+        key = f"{request.method}:{request.url.path}"
+        attempts[key] = attempts.get(key, 0) + 1
+        if attempts[key] == 1:
+            return httpx.Response(503)
+        path = data_dir / request.url.path.removeprefix("/data/")
+        return httpx.Response(
+            200,
+            headers={"content-length": str(path.stat().st_size), "etag": f'"{_md5(path)}"'},
+        )
+
+    base_url = "https://example.test"
+    with httpx.Client(
+        base_url=base_url,
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        descriptor = build_descriptor(data_dir, data_dir / "odcs", base_url=base_url, client=client)
+
+    assert len(descriptor["tables"]) == 3
+    assert all(enc == "identity" for enc in seen_accept_encoding)
+    assert all(count == 2 for count in attempts.values())
+
+
+def test_multipart_stream_if_match_uppercase_etag_and_overflow_abort(data_dir: Path) -> None:
+    upper_etag = '"0123456789ABCDEF0123456789ABCDEF-2"'
+    seen_if_match: list[str] = []
+
+    class _ChunkedStream(httpx.SyncByteStream):
+        def __init__(self, chunks: list[bytes], counter: list[int] | None = None) -> None:
+            self._chunks = chunks
+            self._counter = counter
+
+        def __iter__(self):
+            for chunk in self._chunks:
+                if self._counter is not None:
+                    self._counter[0] += 1
+                yield chunk
+
+    def respond_ok(request: httpx.Request) -> httpx.Response:
+        path = data_dir / request.url.path.removeprefix("/data/")
+        body = path.read_bytes()
+        headers = {"content-length": str(len(body)), "etag": upper_etag}
+        if request.method == "HEAD":
+            return httpx.Response(200, headers=headers)
+        seen_if_match.append(request.headers.get("if-match", ""))
+        mid = len(body) // 2
+        return httpx.Response(200, headers=headers, stream=_ChunkedStream([body[:mid], body[mid:]]))
+
+    base_url = "https://example.test"
+    with httpx.Client(
+        base_url=base_url,
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        transport=httpx.MockTransport(respond_ok),
+    ) as client:
+        desc = build_descriptor(data_dir, data_dir / "odcs", base_url=base_url, client=client)
+
+    assert seen_if_match and all(h == upper_etag.lower() for h in seen_if_match)
+    (state_member,) = next(t["members"] for t in desc["tables"] if t["table_name"] == "dim-state")
+    assert state_member["etag"] == upper_etag.strip('"').lower()
+
+    # Non-identity content-encoding fails closed.
+    def respond_gzip(request: httpx.Request) -> httpx.Response:
+        path = data_dir / request.url.path.removeprefix("/data/")
+        body = path.read_bytes()
+        headers = {"content-length": str(len(body)), "etag": upper_etag}
+        if request.method == "HEAD":
+            return httpx.Response(200, headers=headers)
+        return httpx.Response(
+            200,
+            headers={**headers, "content-encoding": "gzip"},
+            stream=_ChunkedStream([body]),
+        )
+
+    with httpx.Client(base_url=base_url, transport=httpx.MockTransport(respond_gzip)) as client:
+        with pytest.raises(ValueError, match="unexpected content-encoding"):
+            build_descriptor(data_dir, data_dir / "odcs", base_url=base_url, client=client)
+
+    # Overflow stream aborts immediately without consuming trailing chunks.
+    chunks_by_url: dict[str, int] = {}
+
+    class _TrackedStream(httpx.SyncByteStream):
+        def __init__(self, url: str, chunks: list[bytes]) -> None:
+            self._url = url
+            self._chunks = chunks
+
+        def __iter__(self):
+            for chunk in self._chunks:
+                chunks_by_url[self._url] = chunks_by_url.get(self._url, 0) + 1
+                yield chunk
+
+    def respond_overflow(request: httpx.Request) -> httpx.Response:
+        path = data_dir / request.url.path.removeprefix("/data/")
+        body = path.read_bytes()
+        if request.method == "HEAD":
+            return httpx.Response(
+                200, headers={"content-length": str(len(body)), "etag": upper_etag}
+            )
+        return httpx.Response(
+            200,
+            headers={"etag": upper_etag},
+            stream=_TrackedStream(
+                request.url.path, [body + b"EXTRA", b"NEVER_READ_1", b"NEVER_READ_2"]
+            ),
+        )
+
+    with httpx.Client(base_url=base_url, transport=httpx.MockTransport(respond_overflow)) as client:
+        with pytest.raises(ValueError, match="exceeded expected size"):
+            build_descriptor(data_dir, data_dir / "odcs", base_url=base_url, client=client)
+    assert chunks_by_url and all(count == 1 for count in chunks_by_url.values())
+
+
+def test_preflight_blocks_corrupt_local_catalog_before_any_http_io(data_dir: Path) -> None:
+    http_calls = 0
+
+    def fail_on_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError(f"Unexpected HTTP call during failing preflight: {request.url}")
+
+    def _run() -> None:
+        with httpx.Client(
+            base_url="https://example.test", transport=httpx.MockTransport(fail_on_http)
+        ) as client:
+            build_descriptor(
+                data_dir, data_dir / "odcs", base_url="https://example.test", client=client
+            )
+
+    manifest_path = data_dir / "odcs" / "manifest.json"
+    orig_manifest = manifest_path.read_text(encoding="utf-8")
+
+    # 1. Tampered contract_sha256
+    doc = json.loads(orig_manifest)
+    doc["contracts"][0]["contract_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="changed or missing relative to manifest.json"):
+        _run()
+
+    # 2. Manifest row_count mismatch vs Parquet metadata
+    doc = json.loads(orig_manifest)
+    for entry in doc["contracts"]:
+        if "partitions" not in entry:
+            entry["row_count"] = 999
+            break
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="row_count mismatch"):
+        _run()
+
+    # 3. Partition values mismatch vs path
+    doc = json.loads(orig_manifest)
+    for entry in doc["contracts"]:
+        if "partitions" in entry:
+            entry["partitions"][0]["partition_values"] = {"state": "ZZ"}
+            break
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="partition_values .* != filename label"):
+        _run()
+
+    # 4. Duplicate parquet_rel_path in manifest
+    doc = json.loads(orig_manifest)
+    for entry in doc["contracts"]:
+        if "partitions" in entry:
+            entry["partitions"].append(dict(entry["partitions"][0]))
+            break
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="Duplicate or missing member parquet_rel_path"):
+        _run()
+
+    # 5. Manifest/project dataset artifact mismatch
+    doc = json.loads(orig_manifest)
+    doc["contracts"] = doc["contracts"][:-1]
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    with pytest.raises(ValueError, match="not 1-to-1"):
+        _run()
+
+    assert http_calls == 0

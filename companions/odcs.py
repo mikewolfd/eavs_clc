@@ -4695,8 +4695,17 @@ def build_external_ddk_links() -> dict[str, Any]:
             "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json",
             "publication_url": "https://data.spicygov.ai/spicyentities/publication.v1.json",
             "federation_mode": "zero_copy_external_reference",
-            "eavs_anchor_tables": [],
-            "verified_anchor_join_keys": [],
+            "eavs_anchor_tables": ["eavs_geo_bridge"],
+            "verified_anchor_join_keys": [
+                {
+                    **_anchor_key("county_fips_2022", "source_identifier", "county-fips-2022"),
+                    "external_table": "government_unit_codes",
+                    "external_when_equals": {"source_system": "census_county_fips"},
+                    "target_column": "gov_unit_id",
+                    "valid_on": "2022-12-31",
+                    "requires_external_table": True,
+                },
+            ],
             "companion_detail_join_keys": [
                 _entity_key("voteview_members", "bioguide_id", "bioguide-id", "bioguide"),
                 _entity_key("voteview_members", "icpsr", "icpsr-id", "icpsr"),
@@ -4709,6 +4718,17 @@ def build_external_ddk_links() -> dict[str, Any]:
                     "courtlistener-court-id",
                     "courtlistener_court",
                 ),
+                {
+                    **_companion_key(
+                        "courtlistener_opinions", "court_id", "source_identifier", "courtlistener-court-id"
+                    ),
+                    "external_table": "government_unit_codes",
+                    "external_when_equals": {"source_system": "courtlistener_court"},
+                    "when_in": {"court_jurisdiction": ["S", "SA", "ST", "TS", "TA", "TT"]},
+                    "target_column": "gov_unit_id",
+                    "valid_on_column": "date_filed",
+                    "requires_external_table": True,
+                },
                 _entity_key(
                     "courtlistener_court_state_year",
                     "court_id",
@@ -4721,7 +4741,11 @@ def build_external_ddk_links() -> dict[str, Any]:
                 "one release. Match both source_system and source_identifier. Keep unmatched "
                 "rows and follow redirects through current_entity_id. Exclude Voteview "
                 "placeholder 99999. A member can have multiple codes. No local FEC committee "
-                "or recipient UEI field is verified for these tables."
+                "or recipient UEI field is verified for these tables. Only releases with "
+                "government_unit_codes support state or territorial courts and county areas. "
+                "Keep source rows without a match. Check both inclusive validity bounds on the "
+                "specified date. A missing date is unknown. Never assign a county total to "
+                "multiple successors or treat a state court as a federal organization."
             ),
         },
         {

@@ -180,7 +180,20 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
     }
     entities = by_id["urn:spicyentities:catalog"]
     assert entities["federation_mode"] == "zero_copy_external_reference"
-    links = entities["companion_detail_join_keys"]
+    county, = entities["verified_anchor_join_keys"]
+    assert county["local_column"] == "county_fips_2022"
+    assert county["external_table"] == "government_unit_codes"
+    assert county["external_when_equals"]["source_system"] == "census_county_fips"
+    assert county["valid_on"] == "2022-12-31"
+    assert county["target_column"] == "gov_unit_id"
+    detail = entities["companion_detail_join_keys"]
+    court, = (link for link in detail if link["external_table"] == "government_unit_codes")
+    assert court["target_column"] == "gov_unit_id"
+    assert court["external_when_equals"]["source_system"] == "courtlistener_court"
+    assert court["when_in"] == {"court_jurisdiction": ["S", "SA", "ST", "TS", "TA", "TT"]}
+    assert court["valid_on_column"] == "date_filed"
+    assert court["requires_external_table"] and county["requires_external_table"]
+    links = [link for link in detail if link != court]
     assert all(
         k["external_table"] == "entity_identifiers" and k["external_column"] == "source_identifier"
         for k in links
@@ -271,6 +284,9 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
             assert cjk["concept_kind"] == cdef.kind
             ctbl = cjk["companion_table"]
             assert ctbl in companion_schemas
+            if "valid_on_column" in cjk:
+                assert cjk["valid_on_column"] in companion_schemas[ctbl]
+            assert set(cjk.get("when_in", {})) <= companion_schemas[ctbl]
             assert cjk["local_column"] in companion_schemas[ctbl], (
                 f"Companion join column {cjk['local_column']!r} missing from {ctbl!r}"
             )

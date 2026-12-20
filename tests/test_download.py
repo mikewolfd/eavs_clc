@@ -487,7 +487,7 @@ def test_config_resolve_data_dir_and_write_text_atomic(
     assert layout.state_cvap_raw_dir == resolved_root / "raw" / "census_cvap"
     assert layout.state_cvap_parquet == resolved_root / "external" / "state_cvap_1yr.parquet"
     assert layout.state_rates_parquet == resolved_root / "processed" / "state_rates.parquet"
-    assert layout.tableau_dir == resolved_root / "processed" / "tableau"
+    assert not hasattr(layout, "tableau_dir")
     assert layout.modules_dir == resolved_root / "processed" / "modules"
     assert layout.build_manifest_json == resolved_root / "processed" / "build_manifest.json"
 

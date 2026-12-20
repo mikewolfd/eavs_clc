@@ -4074,9 +4074,36 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
     assert s_multi.iloc[0] == pytest.approx(15.0)
     assert pd.isna(s_multi.iloc[1]) and pd.isna(s_multi.iloc[2])
 
-    # 2. Multi-year synthetic timeseries exercising all 6 topics.
+    # 2. Multi-year synthetic timeseries (2020/2022/2024) exercising all 6 topics.
     raw = pd.DataFrame(
         [
+            {
+                **_uocava_row("GEORGIA", "GA", 2020, "FULTON", "1312100000"),
+                "regist_tot": 90_000.0,
+                "regist_actv": 82_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 30_000.0,
+                "mail_ret": 10_000.0,
+                "mail_cure_tot": -66.0,
+                "mail_cure_count": -66.0,
+                "mail_cure_rej": -66.0,
+                "dropbox_tot": -66.0,
+                "mail_ret_dropbox_tot": -66.0,
+                "confnotc_tot": 1_200.0,
+                "confnotc_unret": 600.0,
+                "confnotc_udeliv": 120.0,
+                "confnotc_nochange": 240.0,
+                "confnotc_update": -66.0,
+                "sdr_tot": -88.0,
+                "sdr_ed": -77.0,
+                "sdr_noed": -77.0,
+                "pworker_tot": 450.0,
+                "pworker_new": -66.0,
+                "pworker_recruit": "Somewhat difficult",
+                "drenovvpat_use": 0.0,
+                "epb_use": -66.0,
+            },
             {
                 **_uocava_row("GEORGIA", "GA", 2022, "FULTON", "1312100000"),
                 "regist_tot": 100_000.0,
@@ -4139,25 +4166,33 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
 
     db = compute_dropbox_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
     mc = compute_mail_curing_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
-    sdr = compute_sdr_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
-    cn = compute_confirmation_notice_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
-    cnr = compute_confirmation_notice_reason_shares(cleaned, sentinels=sent, years=(2022, 2024))
-    uoc = compute_uocava_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
-    eq = compute_equipment_pollworker_state_ratios(cleaned, sentinels=sent, years=(2022, 2024))
+    sdr = compute_sdr_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    cn = compute_confirmation_notice_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    cnr = compute_confirmation_notice_reason_shares(
+        cleaned, sentinels=sent, years=(2020, 2022, 2024)
+    )
+    uoc = compute_uocava_state_ratios(cleaned, sentinels=sent, years=(2020, 2022, 2024))
+    eq = compute_equipment_pollworker_state_ratios(
+        cleaned, sentinels=sent, years=(2020, 2022, 2024)
+    )
 
     expected_specs = (
-        (db, DROPBOX_STATE_RATIO_COLUMNS),
-        (mc, MAIL_CURING_STATE_RATIO_COLUMNS),
-        (sdr, SDR_STATE_RATIO_COLUMNS),
-        (cn, CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS),
-        (uoc, UOCAVA_STATE_RATIO_COLUMNS),
-        (eq, EQUIPMENT_POLLWORKER_STATE_RATIO_COLUMNS),
+        (db, DROPBOX_STATE_RATIO_COLUMNS, {(2022, "GA"), (2024, "GA")}),
+        (mc, MAIL_CURING_STATE_RATIO_COLUMNS, {(2022, "GA"), (2024, "GA")}),
+        (sdr, SDR_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (cn, CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (uoc, UOCAVA_STATE_RATIO_COLUMNS, {(2020, "GA"), (2022, "GA"), (2024, "GA")}),
+        (
+            eq,
+            EQUIPMENT_POLLWORKER_STATE_RATIO_COLUMNS,
+            {(2020, "GA"), (2022, "GA"), (2024, "GA")},
+        ),
     )
-    for frame, cols in expected_specs:
+    for frame, cols, expected_keys in expected_specs:
         assert frame.index.names == ["Year", "State_Abbr"]
         assert frame.index.is_unique
         assert tuple(frame.columns) == cols
-        assert set(frame.index.tolist()) == {(2022, "GA"), (2024, "GA")}
+        assert set(frame.index.tolist()) == expected_keys
 
     # Exact ratio spot-checks matching underlying domain formulas.
     assert db.loc[(2024, "GA"), "dropbox_mail_return_share"] == pytest.approx(0.30)
@@ -4175,7 +4210,9 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
     assert cn.loc[(2024, "GA"), "confnotc_update_share"] == pytest.approx(0.05)
     assert pd.isna(cn.loc[(2022, "GA"), "confnotc_update_share"])
     assert cn.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
+    assert cnr.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
     assert cnr.index.names == ["Year", "State_Abbr", "reason_key"]
+    assert cnr.index.is_unique
     assert tuple(cnr.columns) == CONFIRMATION_NOTICE_REASON_COLUMNS
     assert cnr.loc[(2024, "GA", "confrsn_moved"), "share_of_notices"] == pytest.approx(0.60)
     assert uoc.loc[(2024, "GA"), "uocava_return_rate"] == pytest.approx(0.80)
@@ -4186,7 +4223,18 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
     assert eq.loc[(2024, "GA"), "epb_voter_share"] == pytest.approx(1.0)
     assert pd.isna(eq.loc[(2022, "GA"), "epb_voter_share"])
 
-    # One-call convenience aggregator + years=None support + empty input contract.
+    # Duplicate (Year, State_Abbr, reason_key) guard when conflicting State_Full labels exist.
+    dup_ts = pd.concat(
+        [
+            cleaned[cleaned["Year"] == 2024],
+            cleaned[cleaned["Year"] == 2024].assign(State_Full="GEORGIA_DUP"),
+        ],
+        ignore_index=True,
+    )
+    with pytest.raises(ValueError, match="duplicate.*reason_key"):
+        compute_confirmation_notice_reason_shares(dup_ts, years=(2024,))
+
+    # One-call convenience aggregator + years=None excludes pre-2022 from dropbox/mail_curing.
     bundle = compute_all_state_topic_ratios(cleaned, sentinels=sent, years=None)
     assert set(bundle.keys()) == {
         "dropbox",
@@ -4196,12 +4244,22 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
         "uocava",
         "equipment_pollworkers",
     }
+    assert set(bundle["dropbox"].index.tolist()) == {(2022, "GA"), (2024, "GA")}
+    assert set(bundle["mail_curing"].index.tolist()) == {(2022, "GA"), (2024, "GA")}
     pd.testing.assert_frame_equal(bundle["dropbox"], db)
     pd.testing.assert_frame_equal(bundle["mail_curing"], mc)
     pd.testing.assert_frame_equal(bundle["sdr"], sdr)
     pd.testing.assert_frame_equal(bundle["confirmation_notices"], cn)
     pd.testing.assert_frame_equal(bundle["uocava"], uoc)
     pd.testing.assert_frame_equal(bundle["equipment_pollworkers"], eq)
+
+    # Pre-2022-only subset emits properly typed empty frames for dropbox/mail_curing.
+    bundle_2020 = compute_all_state_topic_ratios(cleaned, sentinels=sent, years=(2020,))
+    assert bundle_2020["dropbox"].empty
+    assert tuple(bundle_2020["dropbox"].columns) == DROPBOX_STATE_RATIO_COLUMNS
+    assert bundle_2020["mail_curing"].empty
+    assert tuple(bundle_2020["mail_curing"].columns) == MAIL_CURING_STATE_RATIO_COLUMNS
+    assert set(bundle_2020["sdr"].index.tolist()) == {(2020, "GA")}
 
     empty_ts = cleaned.iloc[0:0].copy()
     empty_bundle = compute_all_state_topic_ratios(empty_ts, years=(2024,))
@@ -4218,5 +4276,6 @@ def test_state_topic_metrics_indexed_ratio_api_and_extract_value() -> None:
         assert tuple(empty_bundle[key].columns) == cols
     empty_cnr = compute_confirmation_notice_reason_shares(empty_ts, years=(2024,))
     assert empty_cnr.empty
+    assert empty_cnr.attrs["methodology_note"] == LIST_MAINTENANCE_METHODOLOGY_NOTE
     assert empty_cnr.index.names == ["Year", "State_Abbr", "reason_key"]
     assert tuple(empty_cnr.columns) == CONFIRMATION_NOTICE_REASON_COLUMNS

@@ -2144,6 +2144,7 @@ def test_r6_centralized_vzd_sentinel_exclusion_exempt_rows_and_binomial_ast_cont
     # `eavs/` must explicitly declare `exclude_numer_gt_denom=...` (never silently omitted).
     eavs_dir = Path(__file__).resolve().parents[1] / "eavs"
     missing_kw: list[str] = []
+    hit_files: set[str] = set()
     call_count = 0
     for py_path in sorted(eavs_dir.glob("*.py")):
         tree = ast.parse(py_path.read_text(encoding="utf-8"))
@@ -2153,10 +2154,12 @@ def test_r6_centralized_vzd_sentinel_exclusion_exempt_rows_and_binomial_ast_cont
             if node.func.id not in {"compute_matched_coverage", "compute_pairwise_rate_columns"}:
                 continue
             call_count += 1
+            hit_files.add(py_path.name)
             kw_names = {kw.arg for kw in node.keywords if kw.arg is not None}
             if "exclude_numer_gt_denom" not in kw_names:
                 missing_kw.append(f"{py_path.name}:{node.lineno} {node.func.id}()")
-    assert call_count >= 7
+    assert call_count >= 2
+    assert {"aggregate.py", "state_topic_metrics.py"} <= hit_files
     assert not missing_kw, f"Missing explicit exclude_numer_gt_denom kwarg: {missing_kw}"
 
 

@@ -1192,7 +1192,7 @@ def _build_confirmation_notice_reasons(
     d_sent = (
         denom_sent.reindex(sub_2024.index)
         if denom_sent is not None
-        else pd.Series(np.nan, index=sub_2024.index, dtype="float64")
+        else _col_sentinel(sub_2024, "confnotc_tot", sentinels_2024)
     )
     fb_w = (
         fallback_sentinel_weight.reindex(sub_2024.index)
@@ -1263,35 +1263,16 @@ def _build_confirmation_notice_reasons(
     return reasons_df
 
 
-def compute_confirmation_notice_metrics(
-    ts: pd.DataFrame,
+def _build_confirmation_notice_state_df(
+    sub: pd.DataFrame,
+    gcols: list[str],
+    min_coverage_share: float,
     *,
     sentinels: pd.DataFrame | None = None,
     policy_survey: pd.DataFrame | None = None,
-    years: Sequence[int] | None = (2020, 2022, 2024),
-    min_coverage_share: float = MIN_COVERAGE_SHARE,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Compute neutral state-year NVRA confirmation-notice metrics and long 2024+ reason breakdowns.
-
-    Returns ``(notices_state, notice_reasons_state)`` where:
-    - ``notices_state`` holds core confirmation-notice counts, shares, coverage, sentinel shares,
-      and optional audited ERIC membership context joined from ``policy_survey`` on
-      ``(Year, State_Abbr)`` (without the 60+ sparse 2024-only ``confrsn_*`` wide columns).
-    - ``notice_reasons_state`` holds the 12 2024+ confirmation-notice reason breakdowns in long
-      format (``reason_key``, ``reason_label``, ``count``, ``share_of_notices``, coverage, and
-      ``meets_coverage_threshold``).
-
-    Always attaches ``LIST_MAINTENANCE_METHODOLOGY_NOTE`` (Huber et al. 2021; Stewart 2018/2019).
-    """
-    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
-    gcols = _group_cols_for(sub) if not sub.empty else ["State_Full", "State_Abbr", "Year"]
-    if sub.empty:
-        out = pd.DataFrame()
-        out.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
-        reasons_empty = pd.DataFrame(columns=[*gcols, *_NOTICE_REASONS_METRIC_COLS])
-        reasons_empty.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
-        return out, reasons_empty
-
+    include_eric: bool = True,
+) -> tuple[pd.DataFrame, pd.Series, pd.Series]:
+    """Build state-year confirmation-notice ratios plus shared denominator sentinel & fallback."""
     reg_tot = col_nonneg(sub, "regist_tot").astype("float64")
     reg_actv = col_nonneg(sub, "regist_actv").astype("float64")
     c_tot = col_nonneg(sub, "confnotc_tot").astype("float64")
@@ -1395,29 +1376,69 @@ def compute_confirmation_notice_metrics(
     notices_state["confnotc_share_sum_exceeds_one_flag"] = _any_rate_exceeds_one(
         notices_state, _CONFNOTC_OUTCOME_SHARES
     ) | _partition_sum_exceeds_one(notices_state, _CONFNOTC_OUTCOME_SHARES)
-    if policy_survey is not None and not policy_survey.empty:
-        notices_state = _join_policy_survey_eric(notices_state, policy_survey)
-    else:
-        eric_years = (
-            pd.to_numeric(notices_state["Year"], errors="coerce")
-            .dropna()
-            .astype(int)
-            .unique()
-            .tolist()
-        )
-        eric_states = (
-            notices_state["State_Abbr"]
-            .astype("string")
-            .str.strip()
-            .str.upper()
-            .dropna()
-            .unique()
-            .tolist()
-        )
-        eric_df = derive_eric_cycle_membership(years=eric_years, states=eric_states)
-        notices_state = _join_policy_survey_eric(notices_state, eric_df)
+    if include_eric:
+        if policy_survey is not None and not policy_survey.empty:
+            notices_state = _join_policy_survey_eric(notices_state, policy_survey)
+        else:
+            eric_years = (
+                pd.to_numeric(notices_state["Year"], errors="coerce")
+                .dropna()
+                .astype(int)
+                .unique()
+                .tolist()
+            )
+            eric_states = (
+                notices_state["State_Abbr"]
+                .astype("string")
+                .str.strip()
+                .str.upper()
+                .dropna()
+                .unique()
+                .tolist()
+            )
+            eric_df = derive_eric_cycle_membership(years=eric_years, states=eric_states)
+            notices_state = _join_policy_survey_eric(notices_state, eric_df)
     notices_state.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
+    return notices_state, s_tot, fb_w
 
+
+def compute_confirmation_notice_metrics(
+    ts: pd.DataFrame,
+    *,
+    sentinels: pd.DataFrame | None = None,
+    policy_survey: pd.DataFrame | None = None,
+    years: Sequence[int] | None = (2020, 2022, 2024),
+    min_coverage_share: float = MIN_COVERAGE_SHARE,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Compute neutral state-year NVRA confirmation-notice metrics and long 2024+ reason breakdowns.
+
+    Returns ``(notices_state, notice_reasons_state)`` where:
+    - ``notices_state`` holds core confirmation-notice counts, shares, coverage, sentinel shares,
+      and optional audited ERIC membership context joined from ``policy_survey`` on
+      ``(Year, State_Abbr)`` (without the 60+ sparse 2024-only ``confrsn_*`` wide columns).
+    - ``notice_reasons_state`` holds the 12 2024+ confirmation-notice reason breakdowns in long
+      format (``reason_key``, ``reason_label``, ``count``, ``share_of_notices``, coverage, and
+      ``meets_coverage_threshold``).
+
+    Always attaches ``LIST_MAINTENANCE_METHODOLOGY_NOTE`` (Huber et al. 2021; Stewart 2018/2019).
+    """
+    sub, sentinels = _filter_ts_and_sentinels(ts, sentinels, years)
+    gcols = _group_cols_for(sub) if not sub.empty else ["State_Full", "State_Abbr", "Year"]
+    if sub.empty:
+        out = pd.DataFrame()
+        out.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
+        reasons_empty = pd.DataFrame(columns=[*gcols, *_NOTICE_REASONS_METRIC_COLS])
+        reasons_empty.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
+        return out, reasons_empty
+
+    notices_state, s_tot, fb_w = _build_confirmation_notice_state_df(
+        sub,
+        gcols,
+        min_coverage_share,
+        sentinels=sentinels,
+        policy_survey=policy_survey,
+        include_eric=True,
+    )
     notice_reasons_state = _build_confirmation_notice_reasons(
         sub,
         gcols,
@@ -1852,11 +1873,22 @@ def compute_confirmation_notice_state_ratios(
     - ``active_share_of_registered``: ``regist_actv / regist_tot`` + coverage/sentinel shares.
     - ``confnotc_share_sum_exceeds_one_flag``: non-destructive QA flag if outcome shares sum > 1.
     """
-    notices, _ = compute_confirmation_notice_metrics(
-        ts,
-        sentinels=sentinels,
-        years=years,
-        min_coverage_share=min_coverage_share,
+    sub, sent_sub = _filter_ts_and_sentinels(ts, sentinels, years)
+    if sub.empty:
+        empty_notices = pd.DataFrame()
+        empty_notices.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
+        return _index_by_year_state(
+            empty_notices,
+            CONFIRMATION_NOTICE_STATE_RATIO_COLUMNS,
+            context="confirmation_notice_state_ratios",
+        )
+    gcols = _group_cols_for(sub)
+    notices, _, _ = _build_confirmation_notice_state_df(
+        sub,
+        gcols,
+        min_coverage_share,
+        sentinels=sent_sub,
+        include_eric=False,
     )
     return _index_by_year_state(
         notices,
@@ -1882,12 +1914,18 @@ def compute_confirmation_notice_reason_shares(
       ``meets_coverage_threshold``, ``not_available_share``, ``not_applicable_share``,
       ``confrsn_sum_gt_one_flag``.
     """
-    _, reasons = compute_confirmation_notice_metrics(
-        ts,
-        sentinels=sentinels,
-        years=years,
-        min_coverage_share=min_coverage_share,
-    )
+    sub, sent_sub = _filter_ts_and_sentinels(ts, sentinels, years)
+    if sub.empty:
+        reasons = pd.DataFrame()
+        reasons.attrs["methodology_note"] = LIST_MAINTENANCE_METHODOLOGY_NOTE
+    else:
+        gcols = _group_cols_for(sub)
+        reasons = _build_confirmation_notice_reasons(
+            sub,
+            gcols,
+            min_coverage_share,
+            sentinels=sent_sub,
+        )
     attrs = dict(reasons.attrs)
     if reasons.empty:
         empty_idx = pd.MultiIndex.from_arrays(
@@ -1908,6 +1946,18 @@ def compute_confirmation_notice_reason_shares(
     norm["Year"] = norm["Year"].astype("int64")
     norm["State_Abbr"] = norm["State_Abbr"].astype("string")
     norm["reason_key"] = norm["reason_key"].astype("string")
+    dup_mask = norm.duplicated(subset=["Year", "State_Abbr", "reason_key"], keep=False)
+    if dup_mask.any():
+        dups = (
+            norm.loc[dup_mask, ["Year", "State_Abbr", "reason_key"]]
+            .drop_duplicates()
+            .head(5)
+            .to_dict(orient="records")
+        )
+        raise ValueError(
+            "confirmation_notice_reason_shares has duplicate "
+            f"(Year, State_Abbr, reason_key) keys: {dups}"
+        )
     out = (
         norm.loc[:, ["Year", "State_Abbr", "reason_key", *CONFIRMATION_NOTICE_REASON_COLUMNS]]
         .sort_values(["Year", "State_Abbr", "reason_key"], kind="mergesort")
@@ -1996,13 +2046,25 @@ def compute_all_state_topic_ratios(
 
     Returns a dictionary keyed by ``"dropbox"``, ``"mail_curing"``, ``"sdr"``,
     ``"confirmation_notices"``, ``"uocava"``, and ``"equipment_pollworkers"``.
-    When ``years`` includes ``>= 2022`` cycles, ``"dropbox"`` and ``"mail_curing"``
-    automatically scope to those ``>= 2022`` cycles (matching their active EAVS items).
+    ``"dropbox"`` and ``"mail_curing"`` are automatically restricted to ``>= 2022`` cycles
+    (including when ``years=None``) so inactive pre-2022 rows are never emitted.
     """
     ts_sub, sent_sub = _filter_ts_and_sentinels(ts, sentinels, years)
-    years_2022_plus = (
-        None if years is None else (tuple(y for y in years if int(y) >= 2022) or tuple(years))
-    )
+    if years is None:
+        if "Year" in ts_sub.columns and not ts_sub.empty:
+            years_2022_plus: Sequence[int] = tuple(
+                sorted(
+                    {
+                        int(y)
+                        for y in pd.to_numeric(ts_sub["Year"], errors="coerce").dropna().unique()
+                        if int(y) >= 2022
+                    }
+                )
+            )
+        else:
+            years_2022_plus = ()
+    else:
+        years_2022_plus = tuple(y for y in years if int(y) >= 2022)
     ts_22, sent_22 = _filter_ts_and_sentinels(ts_sub, sent_sub, years_2022_plus)
     return {
         "dropbox": compute_dropbox_state_ratios(

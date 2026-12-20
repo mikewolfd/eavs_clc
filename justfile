@@ -52,6 +52,10 @@ export-tableau *args:
 modules *args:
     uv run -m eavs.modules {{ args }}
 
+# Prototype convergence score: rank local findings and national patterns by agreeing checks
+convergence *args:
+    uv run -m eavs.convergence {{ args }}
+
 # Write deterministic build_manifest.json from existing data artifacts (pass --core-only for core scope)
 manifest *args:
     uv run -m eavs.provenance {{ args }}

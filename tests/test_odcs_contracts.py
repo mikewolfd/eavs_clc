@@ -102,7 +102,7 @@ def test_odcs_roundtrip_exact_arrow_types_and_concepts(tmp_path: Path) -> None:
     assert bio_concepts["concept"] == "urn:ddk:legislative:concept:bioguide-id"
     assert bio_concepts["conceptKind"] == "identifier"
     assert props_by_name["bioguide_id"]["logicalTypeOptions"]["pattern"] == r"^[A-Z][0-9]{6}$"
-    assert props_by_name["county_fips_2022"]["logicalTypeOptions"]["pattern"] == r"^\d{5}$"
+    assert props_by_name["county_fips_2022"]["logicalTypeOptions"]["pattern"] == r"^[0-9]{5}$"
     assert props_by_name["State_Abbr"]["logicalTypeOptions"]["pattern"] == r"^[A-Z]{2}$"
     assert props_by_name["Year"]["primaryKey"] is True
     assert props_by_name["Year"]["primaryKeyPosition"] == 1
@@ -1937,3 +1937,140 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
 
     assert any("strip_ca_vbm_suffix=False" in c for c in specs["precinct_2024_expansion"].caveats)
     assert any("02261" in c for c in specs["alfin_county_units"].caveats)
+
+
+def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
+    """Shared RefSpec concepts pin exact URNs, RE2-clean patterns, and vintage/domain boundaries."""
+    from companions.odcs import build_concept_definition_doc
+
+    pinned_refspec: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...]]] = {
+        "ein": (
+            "urn:ddk:entity:concept:ein",
+            r"^[0-9]{9}$",
+            ("410417775", "360727175"),
+            ("41-0417775", "12345678"),
+        ),
+        "courtlistener-court-id": (
+            "urn:ddk:judicial:concept:courtlistener-court-id",
+            r"^[a-z0-9][a-z0-9-]{0,31}$",
+            ("scotus", "ca9", "dcd"),
+            ("SCOTUS", "-bad"),
+        ),
+        "courtlistener-cluster-id": (
+            "urn:ddk:judicial:concept:courtlistener-cluster-id",
+            r"^[0-9]{1,12}$",
+            ("104523", "9812450"),
+            ("", "abc123"),
+        ),
+        "state-abbr": (
+            "urn:ddk:geography:concept:state-abbr",
+            r"^[A-Z]{2}$",
+            ("AL", "CT", "DC", "PR"),
+            ("ca", "USA", "12"),
+        ),
+        "state-fips": (
+            "urn:ddk:geography:concept:state-fips",
+            r"^[0-9]{2}$",
+            ("01", "09", "48", "72"),
+            ("9", "010", "VA"),
+        ),
+        "county-fips-2020": (
+            "urn:ddk:geography:concept:county-fips-2020",
+            r"^[0-9]{5}$",
+            ("01001", "09001", "51515"),
+            ("9001", "0900104720"),
+        ),
+        "county-fips-2022": (
+            "urn:ddk:geography:concept:county-fips-2022",
+            r"^[0-9]{5}$",
+            ("01001", "09110", "46102"),
+            ("9110", "0919004720"),
+        ),
+        "ct-town-fips": (
+            "urn:ddk:geography:concept:ct-town-fips",
+            r"^09[0-9]{8}$",
+            ("0900104720", "0919004720"),
+            ("0600104720", "09001", "091900472"),
+        ),
+        "cd-118": (
+            "urn:ddk:geography:concept:cd-118",
+            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+            ("0101", "0200", "1198", "17ZZ"),
+            ("902", "01", "17zz"),
+        ),
+        "cd-119": (
+            "urn:ddk:geography:concept:cd-119",
+            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+            ("0102", "0200", "7298", "17ZZ"),
+            ("902", "01", "17zz"),
+        ),
+        "cd-120": (
+            "urn:ddk:geography:concept:cd-120",
+            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+            ("0102", "0200", "7298", "17ZZ"),
+            ("902", "01", "17zz"),
+        ),
+        "ocd-division-id": (
+            "urn:ddk:geography:concept:ocd-division-id",
+            r"^ocd-division/country:[a-z]{2}(?:/[a-z][a-z_-]*:[a-z0-9._~-]+)*$",
+            (
+                "ocd-division/country:us",
+                "ocd-division/country:us/state:al/cd:2",
+                "ocd-division/country:us/state:ak/cd:at-large",
+            ),
+            (
+                "ocd-jurisdiction/country:us/state:al/government",
+                "ocd-division/country:US/state:al",
+                "ocd-division/country:us/",
+            ),
+        ),
+    }
+
+    for key, (
+        expected_urn,
+        expected_pattern,
+        valid_samples,
+        invalid_samples,
+    ) in pinned_refspec.items():
+        cdef = CONCEPT_REGISTRY[key]
+        assert cdef.urn == expected_urn
+        assert cdef.kind == "identifier"
+        assert cdef.logical_type == "string"
+        assert cdef.physical_type == "Utf8"
+        assert cdef.pattern == expected_pattern
+        # RE2-clean: no Python-specific \d/\w/\s shorthands or lookarounds.
+        for bad_tok in (r"\d", r"\w", r"\s", "(?=", "(?!", "(?<="):
+            assert bad_tok not in expected_pattern, f"Non-RE2 token {bad_tok!r} in {key}"
+        rx = re.compile(expected_pattern)
+        for sample in valid_samples:
+            assert rx.fullmatch(sample), f"{key} pattern rejected valid sample {sample!r}"
+        for sample in invalid_samples:
+            assert not rx.fullmatch(sample), f"{key} pattern accepted invalid sample {sample!r}"
+        def_doc = build_concept_definition_doc(cdef)
+        assert def_doc["logicalTypeOptions"]["pattern"] == expected_pattern
+        assert any(
+            cp == {"vendor": "ddk", "property": "concept", "value": expected_urn}
+            for cp in def_doc["customProperties"]
+        )
+
+    # 1. Connecticut 2020 vs 2022 vintage separation (no owl:sameAs / exactMatch conflation).
+    c20 = CONCEPT_REGISTRY["county-fips-2020"]
+    c22 = CONCEPT_REGISTRY["county-fips-2022"]
+    assert c20.urn != c22.urn
+    assert c22.urn not in c20.exact_match and c20.urn not in c22.exact_match
+    assert CONCEPT_REGISTRY["ct-town-fips"].urn == "urn:ddk:geography:concept:ct-town-fips"
+
+    # 2. Zero HUD/SSDD conflation: CD vintages carry distinct URNs, and HUD zip_to_county_cd119
+    # suppresses raw HUD cd_geoid_119 while tagging Census-normalized cd_geoid_119_census.
+    assert len({CONCEPT_REGISTRY[k].urn for k in ("cd-118", "cd-119", "cd-120")}) == 3
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    hud_spec = specs["zip_to_county_cd119"]
+    assert hud_spec.concept_tags.get("cd_geoid_119") is None
+    assert hud_spec.concept_tags.get("cd_geoid_119_census") == "cd-119"
+
+    # 3. Zero USPS ZIP5 / Census ZCTA5 conflation.
+    assert CONCEPT_REGISTRY["zip5"].urn == "urn:ddk:eavs:concept:zip5"
+    assert CONCEPT_REGISTRY["zcta3"].urn == "urn:ddk:eavs:concept:zcta3"
+    assert "urn:ddk:geography:concept:zcta5" not in {c.urn for c in CONCEPT_REGISTRY.values()}

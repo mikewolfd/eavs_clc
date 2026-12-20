@@ -636,7 +636,7 @@ def test_expected_churn_irs_encodings_cdc_footer_suppressed_and_odcs(tmp_path: P
     cdc_props = {p["name"]: p for p in cdc_contract["schema"][0]["properties"]}
     assert "county_fips_2020" in cdc_props
     assert any(
-        cp["property"] == "concept" and cp["value"] == "urn:ddk:eavs:concept:county-fips-2020"
+        cp["property"] == "concept" and cp["value"] == "urn:ddk:geography:concept:county-fips-2020"
         for cp in cdc_props["county_fips_2020"]["customProperties"]
     )
 

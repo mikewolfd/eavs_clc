@@ -543,8 +543,8 @@ def test_odcs_endswith_sentinels_auto_tags_visibility_and_dim_county_fk(tmp_path
                 return str(cp["value"])
         return None
 
-    assert _concept_urn("county_fips_2022") == "urn:ddk:eavs:concept:county-fips-2022"
-    assert _concept_urn("State_Abbr") == "urn:ddk:eavs:concept:state-abbr"
+    assert _concept_urn("county_fips_2022") == "urn:ddk:geography:concept:county-fips-2022"
+    assert _concept_urn("State_Abbr") == "urn:ddk:geography:concept:state-abbr"
     assert _concept_urn("voter_churn_rate") == "urn:ddk:eavs:concept:voter-churn-rate"
     assert _concept_urn("race_taxonomy_vintage") == "urn:ddk:eavs:concept:race-taxonomy-vintage"
 

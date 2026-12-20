@@ -193,72 +193,180 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
     ),
     "county-fips-2020": ConceptDef(
         key="county-fips-2020",
-        urn="urn:ddk:eavs:concept:county-fips-2020",
+        urn="urn:ddk:geography:concept:county-fips-2020",
         kind="identifier",
         description=(
-            "5-digit Census 2020 vintage county FIPS (retains CT legacy counties 09001-09015)."
+            "Five-digit zero-padded Census 2020 vintage county or county-equivalent FIPS GEOID "
+            "(STATE + COUNTY), e.g. 01001, 09001, 48201."
         ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{5}$",
+        pattern=r"^[0-9]{5}$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical RefSpec geography concept retaining Connecticut's 8 legacy counties "
+            "(09001-09015) and historical county codes (e.g. VA Bedford City 51515, SD Shannon "
+            "46113, AK Valdez-Cordova 02261). Never assert owl:sameAs or join directly by string "
+            "equality with 2022+ Connecticut Planning Regions (09110-09190); bridge via "
+            "ct-town-fips or an explicit bitemporal crosswalk."
+        ),
+        examples=("01001", "09001", "48201", "51515"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/library/reference/code-lists/ansi.html",
+        ),
     ),
     "county-fips-2022": ConceptDef(
         key="county-fips-2022",
-        urn="urn:ddk:eavs:concept:county-fips-2022",
+        urn="urn:ddk:geography:concept:county-fips-2022",
         kind="identifier",
         description=(
-            "5-digit Census 2022+ county/equivalent FIPS (uses CT Planning Regions 09110-09190)."
+            "Five-digit zero-padded Census 2022+ vintage county, county-equivalent, or "
+            "Connecticut Planning Region FIPS GEOID (STATE + COUNTY), e.g. 01001, 09110, 48201."
         ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{5}$",
+        pattern=r"^[0-9]{5}$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical RefSpec geography concept adopting Connecticut's 9 Planning Regions "
+            "(09110-09190) in place of the 8 retired CT legacy counties (09001-09015), alongside "
+            "post-split/post-rename codes (AK Chugach 02063 / Copper River 02066, SD Oglala "
+            "Lakota 46102, VA Bedford County 51019). Never assert owl:sameAs with "
+            "county-fips-2020 for Connecticut; bridge via ct-town-fips or eavs_geo_bridge."
+        ),
+        examples=("01001", "09110", "46102", "48201", "51019"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/library/reference/code-lists/ansi.html",
+        ),
     ),
     "ct-town-fips": ConceptDef(
         key="ct-town-fips",
-        urn="urn:ddk:eavs:concept:ct-town-fips",
+        urn="urn:ddk:geography:concept:ct-town-fips",
         kind="identifier",
         description=(
-            "10-digit Connecticut town/MCD FIPS bridging legacy counties and Planning Regions."
+            "Ten-digit Census TIGER Connecticut Minor Civil Division (COUSUB) FIPS GEOID "
+            "(09 + 3-digit legacy county or Planning Region + 5-digit town code), "
+            "e.g. 0900104720, 0919004720."
         ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{10}$",
+        pattern=r"^09[0-9]{8}$",
+        multiplicity="multiple",
+        usage_note=(
+            "Connecticut's 169 towns carry pre-2022 legacy county prefixes (09001-09015) and "
+            "2022+ Planning Region prefixes (09110-09190) sharing the 5-digit town suffix; "
+            "never equate raw 10-digit strings across vintages without a CT town crosswalk."
+        ),
+        examples=("0900104720", "0919004720", "0900337070", "0911037070"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
+        ),
     ),
     "cd-118": ConceptDef(
         key="cd-118",
-        urn="urn:ddk:eavs:concept:cd-118",
+        urn="urn:ddk:geography:concept:cd-118",
         kind="identifier",
-        description="4-character 118th U.S. Congressional District GEOID (Census canonical).",
+        description=(
+            "Four-character Census TIGER/Line 118th U.S. Congressional District GEOID "
+            "(STATE + CD, e.g. 0101, 0200, 0902, 1198, 17ZZ)."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{2}(\d{2}|ZZ)$",
+        pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Vintage-scoped strictly to the 118th Congress (2023-2025). Census canonical "
+            "4-char GEOID uses '00' for at-large states, '98' for non-voting delegates "
+            "(1198/7298), and 'ZZ' for zero-population water areas. Distinct from HUD "
+            "hud_cd_geoid aliases (e.g. 1100/7200) and cd-119/cd-120."
+        ),
+        examples=("0101", "0200", "0902", "1198", "17ZZ"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
+        ),
     ),
     "cd-119": ConceptDef(
         key="cd-119",
-        urn="urn:ddk:eavs:concept:cd-119",
+        urn="urn:ddk:geography:concept:cd-119",
         kind="identifier",
-        description="4-character 119th U.S. Congressional District GEOID (Census canonical).",
+        description=(
+            "Four-character Census TIGER/Line 119th U.S. Congressional District GEOID "
+            "(STATE + CD, e.g. 0102, 0200, 0902, 1198, 17ZZ)."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{2}(\d{2}|ZZ)$",
+        pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Vintage-scoped strictly to the 119th Congress (2025-2027). Census canonical "
+            "4-char GEOID uses '00' for at-large states, '98' for non-voting delegates "
+            "(1198/7298), and 'ZZ' for zero-population water areas. Distinct from HUD "
+            "hud_cd_geoid aliases (e.g. 1100/7200) and cd-118/cd-120."
+        ),
+        examples=("0102", "0200", "0902", "1198", "7298", "17ZZ"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
+        ),
     ),
     "cd-120": ConceptDef(
         key="cd-120",
-        urn="urn:ddk:eavs:concept:cd-120",
+        urn="urn:ddk:geography:concept:cd-120",
         kind="identifier",
-        description="4-digit 120th U.S. Congressional District GEOID (state FIPS + district).",
+        description=(
+            "Four-character Census RDO 2027 / TIGER 120th U.S. Congressional District GEOID "
+            "(STATE + CD, e.g. 0102, 0200, 0902, 1198, 17ZZ)."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{2}(\d{2}|ZZ)$",
+        pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Vintage-scoped strictly to the 120th Congress (2027-2029, Census RDO 2027 cd120 "
+            "BEFs). Distinct from HUD hud_cd_geoid aliases and cd-118/cd-119 due to mid-decade "
+            "redistricting."
+        ),
+        examples=("0102", "0200", "0902", "1198", "7298", "17ZZ"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/120-congressional-district-befs/",
+            "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
+        ),
     ),
     "ocd-division-id": ConceptDef(
         key="ocd-division-id",
-        urn="urn:ddk:civic:concept:ocd-division-id",
+        urn="urn:ddk:geography:concept:ocd-division-id",
         kind="identifier",
-        description="Open Civic Data (OCD) Division Identifier (ocd-division/country:us/...).",
+        description=(
+            "Open Civic Data (OCD) Division Identifier encoding hierarchical political "
+            "geography, e.g. ocd-division/country:us/state:al/cd:2."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^ocd-division/country:us(?:/[a-z0-9_]+:[a-z0-9_.-]+)*$",
+        pattern=r"^ocd-division/country:[a-z]{2}(?:/[a-z][a-z_-]*:[a-z0-9._~-]+)*$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Identifies an Open Civic Data political division, distinct from ocd-jurisdiction "
+            "governing-body IDs. Congressional and legislative OCD-IDs are not vintage-scoped, "
+            "so qualify joins to cd-118/cd-119/cd-120 by Congress or effective era."
+        ),
+        examples=(
+            "ocd-division/country:us",
+            "ocd-division/country:us/state:vt",
+            "ocd-division/country:us/district:dc",
+            "ocd-division/country:us/state:al/cd:2",
+            "ocd-division/country:us/state:ak/cd:at-large",
+            "ocd-division/country:us/state:ca/county:los_angeles",
+        ),
+        canonical_urls=(
+            "https://open-civic-data.readthedocs.io/en/latest/data/division.html",
+            "https://open-civic-data.readthedocs.io/en/latest/proposals/0002.html",
+            "https://github.com/opencivicdata/ocd-division-ids",
+        ),
     ),
     "zcta3": ConceptDef(
         key="zcta3",
@@ -267,16 +375,21 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description="3-digit USPS ZIP prefix / ZCTA3 geographic unit.",
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{3}$",
+        pattern=r"^[0-9]{3}$",
     ),
     "zip5": ConceptDef(
         key="zip5",
         urn="urn:ddk:eavs:concept:zip5",
         kind="identifier",
-        description="5-digit USPS ZIP Code.",
+        description="5-digit operational USPS ZIP Code (distinct from Census ZCTA5).",
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{5}$",
+        pattern=r"^[0-9]{5}$",
+        usage_note=(
+            "Operational USPS mail-routing ZIP5 code; strictly separate from Census Bureau "
+            "ZCTA5 polygons (urn:ddk:geography:concept:zcta5) because PO-Box, point/unique, "
+            "and military APO/FPO ZIPs do not map 1:1 to ZCTA5 areas."
+        ),
     ),
     "census-block-2020": ConceptDef(
         key="census-block-2020",
@@ -285,16 +398,29 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description="15-digit 2020 Census block GEOID.",
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{15}$",
+        pattern=r"^[0-9]{15}$",
     ),
     "state-fips": ConceptDef(
         key="state-fips",
-        urn="urn:ddk:eavs:concept:state-fips",
+        urn="urn:ddk:geography:concept:state-fips",
         kind="identifier",
-        description="2-digit zero-padded Census state or territory FIPS code.",
+        description=(
+            "Two-digit zero-padded Census/ANSI INCITS 38 state, District of Columbia, or "
+            "territory FIPS code, e.g. 01, 09, 48, 72."
+        ),
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^\d{2}$",
+        pattern=r"^[0-9]{2}$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Zero-padded 2-character ASCII string ('01'..'78'); never coerce to integer or "
+            "strip leading zeros."
+        ),
+        examples=("01", "09", "48", "72"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www.census.gov/library/reference/code-lists/ansi.html",
+        ),
     ),
     "election-year": ConceptDef(
         key="election-year",
@@ -343,14 +469,25 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
     ),
     "state-abbr": ConceptDef(
         key="state-abbr",
-        urn="urn:ddk:eavs:concept:state-abbr",
+        urn="urn:ddk:geography:concept:state-abbr",
         kind="identifier",
         description=(
-            "Two-letter uppercase USPS state, DC, or territory abbreviation (56 EAVS units)."
+            "Two-letter uppercase USPS/ANSI postal abbreviation for a U.S. state, District of "
+            "Columbia, territory, or freely associated area, e.g. AL, CT, DC, PR."
         ),
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^[A-Z]{2}$",
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical RefSpec geography concept. Refuses the 'US' national aggregate sentinel; "
+            "EAVS 56 units cover the 50 states + DC + AS, GU, MP, PR, VI."
+        ),
+        examples=("AL", "CA", "CT", "DC", "PR"),
+        canonical_urls=(
+            "https://pe.usps.com/text/pub28/28apb.htm",
+            "https://www.census.gov/library/reference/code-lists/ansi.html",
+        ),
     ),
     # --- Shared RefSpec Cross-Catalog Spine Identifiers (synced verbatim with RefSpec) ---
     "bioguide-id": ConceptDef(

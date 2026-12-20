@@ -887,7 +887,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "State-year confirmation notice benchmarks (state_confnotc_*) are 80% matched-coverage "
             "state-cycle ratios (Year >= 2020; update share & top reason summary Year >= 2024) "
             "repeated across counties for context; full 12-reason breakdowns live on timeseries "
-            "(confrsn_*).",
+            "(confrsn_*). County-level eavs_confnotc_rate_of_registered intentionally clamps to "
+            "[0, 1] via strict-binomial pairwise guarding, whereas state-level "
+            "state_confnotc_rate_of_registered permits values > 1.0 when cumulative 2-year NVRA "
+            "notices exceed end-of-cycle registered voters.",
             "County-year grain covers 50 states + DC county equivalents and excludes Alaska's "
             "statewide reporter and U.S. territories (covered in state-year Marts 1 and 5).",
         ),
@@ -5837,8 +5840,7 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
         h = harm.copy()
         if "is_preferred_source" in h.columns:
             pref_mask = _nullable_bool_series(h, "is_preferred_source").fillna(False)
-            if pref_mask.any():
-                h = h.loc[pref_mask].copy()
+            h = h.loc[pref_mask].copy()
         if "data_quality_flag" in h.columns:
             dq_low = clean_opt_str(h["data_quality_flag"]).str.lower()
             h = h.loc[~dq_low.isin(_NON_ADMISSIBLE_BUDGET_FLAGS).fillna(False)].copy()

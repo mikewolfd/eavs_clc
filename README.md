@@ -163,9 +163,11 @@ UNPIVOT (reason_count FOR reason_key IN (
 ORDER BY State_Abbr, reason_key;
 ```
 
-`ddk-descriptor` stops if a public file is not the one that the catalog describes. Its output names
-folders on your computer, so keep that file to yourself. Then rehearse from a DDK checkout, and compare
-`/tmp/eavs-release/catalog.ddk.json` with the live catalog:
+`ddk-descriptor` stops if a public file is not the one that the catalog describes. Contracts are
+inlined directly into the descriptor JSON (zero local host paths), and optional `--url-overrides`
+maps `parquet_rel_path` entries to immutable content-addressed R2 object keys/URLs for zero-overwrite
+releases. Rehearse from a DDK checkout and compare `/tmp/eavs-release/catalog.ddk.json` with the live
+catalog:
 
 ```bash
 uv run ddk publish-external /tmp/eavs-catalog.json -o /tmp/eavs-release --dry-run \
@@ -181,7 +183,7 @@ arguments to `ddk.publication` (`build_external_generation_bundle`, then
 `publish_and_verify_remote_publication`) with the `Boto3BridgeStorageAdapter` from spicy-regs, set to
 this bucket and the prefix `ddk-catalogs/eavs-clc`. It only adds files, and refuses to upload Parquet.
 
-Tables split by state (`state=FL.parquet`) are published as one table made of those files. Whenever a release removes or renames tables or catalog relationship IRIs (such as grouping per-state files into a single partitioned table), coordinate a reviewed SpicyGov federation rebuild (`ddk federation` / `publish_federation`) alongside the cutover; automated `ddk federation refresh` rejects removed join IRIs fail-closed until the reviewed federation lock updates. `ddk-descriptor` output is strictly local-only (it embeds absolute local contract paths) and requires a DDK release supporting external `inputPorts` and `identities` forwarding (`ddk >= 0.3.3`). Before making any HTTP calls, `ddk-descriptor` preflights local manifest, contract, lineage, Parquet SHA-256, row-count, and partition-label parity; HTTP checks send explicit `User-Agent` and `Accept-Encoding: identity` headers with bounded retries and verify multipart R2 ETags (`hex-N`) via `If-Match` streamed raw SHA-256 readback.
+Tables split by state (`state=FL.parquet`) are published as one table made of those files. Whenever a release removes or renames tables or catalog relationship IRIs (such as grouping per-state files into a single partitioned table), coordinate a reviewed SpicyGov federation rebuild (`ddk federation` / `publish_federation`) alongside the cutover; automated `ddk federation refresh` rejects removed join IRIs fail-closed until the reviewed federation lock updates. `ddk-descriptor` inlines all ODCS contracts cleanly (zero host paths) and requires a DDK release supporting multi-product ODPS, DCAT 3 `DatasetSeries`, `layer`, `identities`, and `urn:ddk:publisher:discovery` rebinding (`ddk >= 0.3.3`). Before making any HTTP calls, `ddk-descriptor` preflights local manifest, contract, lineage, Parquet SHA-256, row-count, and partition-label parity; HTTP checks send explicit `User-Agent` and `Accept-Encoding: identity` headers with bounded retries and verify multipart R2 ETags (`hex-N`) via `If-Match` streamed raw SHA-256 readback.
 
 ## Testing & Linting
 

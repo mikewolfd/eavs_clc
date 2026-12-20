@@ -30,10 +30,12 @@ import threading
 import time
 from types import MappingProxyType
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from loguru import logger
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from companions.odcs import (
@@ -66,7 +68,167 @@ _MULTIPART_ETAG_RE = re.compile(r"^[0-9a-f]{32}-[1-9]\d*$")
 _DIGEST_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _CALENDAR_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DOI_RE = re.compile(r"\b(?:doi:)?(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)", re.IGNORECASE)
+_YEAR4_RE = re.compile(r"(?:^|[^0-9])(1[789]\d{2}|20\d{2})(?:[^0-9]|$)")
+_URL_UNSAFE_RE = re.compile(r"[\s\\\x00-\x1f\x7f]")
 _VALID_VISIBILITIES: frozenset[str] = frozenset({"public", "internal"})
+
+_STATE_NAMES: Mapping[str, str] = MappingProxyType(
+    {
+        "AL": "Alabama",
+        "AK": "Alaska",
+        "AZ": "Arizona",
+        "AR": "Arkansas",
+        "CA": "California",
+        "CO": "Colorado",
+        "CT": "Connecticut",
+        "DE": "Delaware",
+        "DC": "District of Columbia",
+        "FL": "Florida",
+        "GA": "Georgia",
+        "HI": "Hawaii",
+        "ID": "Idaho",
+        "IL": "Illinois",
+        "IN": "Indiana",
+        "IA": "Iowa",
+        "KS": "Kansas",
+        "KY": "Kentucky",
+        "LA": "Louisiana",
+        "ME": "Maine",
+        "MD": "Maryland",
+        "MA": "Massachusetts",
+        "MI": "Michigan",
+        "MN": "Minnesota",
+        "MS": "Mississippi",
+        "MO": "Missouri",
+        "MT": "Montana",
+        "NE": "Nebraska",
+        "NV": "Nevada",
+        "NH": "New Hampshire",
+        "NJ": "New Jersey",
+        "NM": "New Mexico",
+        "NY": "New York",
+        "NC": "North Carolina",
+        "ND": "North Dakota",
+        "OH": "Ohio",
+        "OK": "Oklahoma",
+        "OR": "Oregon",
+        "PA": "Pennsylvania",
+        "RI": "Rhode Island",
+        "SC": "South Carolina",
+        "SD": "South Dakota",
+        "TN": "Tennessee",
+        "TX": "Texas",
+        "UT": "Utah",
+        "VT": "Vermont",
+        "VA": "Virginia",
+        "WA": "Washington",
+        "WV": "West Virginia",
+        "WI": "Wisconsin",
+        "WY": "Wyoming",
+        "AS": "American Samoa",
+        "GU": "Guam",
+        "MP": "Northern Mariana Islands",
+        "PR": "Puerto Rico",
+        "VI": "U.S. Virgin Islands",
+    }
+)
+_FIPS2_TO_STATE: Mapping[str, str] = MappingProxyType(
+    {
+        "01": "AL",
+        "02": "AK",
+        "04": "AZ",
+        "05": "AR",
+        "06": "CA",
+        "08": "CO",
+        "09": "CT",
+        "10": "DE",
+        "11": "DC",
+        "12": "FL",
+        "13": "GA",
+        "15": "HI",
+        "16": "ID",
+        "17": "IL",
+        "18": "IN",
+        "19": "IA",
+        "20": "KS",
+        "21": "KY",
+        "22": "LA",
+        "23": "ME",
+        "24": "MD",
+        "25": "MA",
+        "26": "MI",
+        "27": "MN",
+        "28": "MS",
+        "29": "MO",
+        "30": "MT",
+        "31": "NE",
+        "32": "NV",
+        "33": "NH",
+        "34": "NJ",
+        "35": "NM",
+        "36": "NY",
+        "37": "NC",
+        "38": "ND",
+        "39": "OH",
+        "40": "OK",
+        "41": "OR",
+        "42": "PA",
+        "44": "RI",
+        "45": "SC",
+        "46": "SD",
+        "47": "TN",
+        "48": "TX",
+        "49": "UT",
+        "50": "VT",
+        "51": "VA",
+        "53": "WA",
+        "54": "WV",
+        "55": "WI",
+        "56": "WY",
+        "60": "AS",
+        "66": "GU",
+        "69": "MP",
+        "72": "PR",
+        "78": "VI",
+    }
+)
+_STATE_NAME_TO_ABBR: Mapping[str, str] = MappingProxyType(
+    {name.lower(): abbr for abbr, name in _STATE_NAMES.items()}
+)
+_TERRITORY_CODES: frozenset[str] = frozenset({"AS", "GU", "MP", "PR", "VI"})
+_YEAR_COLUMNS: tuple[str, ...] = (
+    "Year",
+    "election_year",
+    "year",
+    "tax_year",
+    "determination_year",
+    "cycle",
+    "term",
+    "bef_release_year",
+    "fiscal_year",
+    "cvap_vintage",
+    "cvap_5yr_vintage",
+)
+_DATE_COLUMNS: tuple[str, ...] = (
+    "declaration_date",
+    "election_date",
+    "effective_date",
+    "snapshot_t0_date",
+    "snapshot_t1_date",
+    "observation_date",
+)
+_STATE_COLUMNS: tuple[str, ...] = (
+    "State_Abbr",
+    "state_abbr",
+    "state_po",
+    "state",
+    "recipient_state",
+    "processing_facility_state",
+    "primary_processing_facility_state",
+    "ST",
+    "state_fips",
+    "state_name",
+)
 
 # Pinned cross-catalog federation anchors depended on by SpicyGov (17 joins).
 PINNED_FEDERATION_ANCHORS: frozenset[str] = frozenset(
@@ -535,7 +697,9 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "(2021), "
                     "removal rates reflect statutory notice/response friction and must not be "
                     "treated as a standalone list-cleanliness score. state_* confirmation-notice "
-                    "columns are state-year benchmarks repeated across counties."
+                    "columns are state-year benchmarks repeated across counties; county-level "
+                    "eavs_confnotc_rate_of_registered clamps to [0, 1] while state-level "
+                    "state_confnotc_rate_of_registered permits > 1.0 cumulative 2-year notices."
                 ),
             ),
         ),
@@ -814,6 +978,7 @@ def _project_public_lineage(
       - ``propagated_external``: ``{pub_alias: sorted[(src, upstream_origin, via_hidden)]}``
     """
     adj: dict[str, set[str]] = {}
+    all_local_pairs: set[tuple[str, str]] = set()
     ext_by_alias: dict[str, set[tuple[str, str]]] = {}
     for edge in lineage_doc.get("edges") or ():
         to_id = edge.get("to_dataset_id")
@@ -824,17 +989,22 @@ def _project_public_lineage(
         if kind == "local_dataset":
             from_id = edge.get("from_id")
             if from_id not in alias_by_id:
-                continue
-            adj.setdefault(alias_by_id[from_id], set()).add(to_a)
+                raise ValueError(f"lineage.json local edge has unknown from_id {from_id!r}.")
+            from_a = alias_by_id[from_id]
+            adj.setdefault(from_a, set()).add(to_a)
+            all_local_pairs.add((from_a, to_a))
         elif kind == "external_upstream":
             src = str(edge.get("from_id") or "").strip()
             orig = str(edge.get("from_origin") or "third_party").strip()
             if src:
                 ext_by_alias.setdefault(to_a, set()).add((src, orig))
 
+    # 0. Fail closed on ANY pre-contraction self-loop, hidden-only cycle, or pub->hid+->pub cycle!
+    _assert_dag_tarjan(all_local_pairs, valid_nodes=public_aliases | hidden_aliases)
+
     # 1. Direct public -> public edges (preferred over synthetic contracted duplicates).
     direct_pairs: set[tuple[str, str]] = {
-        (u, v) for u in public_aliases for v in adj.get(u, ()) if v in public_aliases and u != v
+        (u, v) for u in public_aliases for v in adj.get(u, ()) if v in public_aliases
     }
 
     # 2. Traverse hidden-only subgraphs to collect ALL reachable public descendants R_pub(h).
@@ -860,7 +1030,7 @@ def _project_public_lineage(
         for h in adj.get(u, ()):
             if h in hidden_aliases:
                 for v in r_pub_by_hidden[h]:
-                    if u != v and (u, v) not in direct_pairs:
+                    if (u, v) not in direct_pairs:
                         contracted_pairs.add((u, v))
 
     # 4. Propagate external_upstream from hidden intermediates to reachable public descendants.
@@ -875,7 +1045,7 @@ def _project_public_lineage(
                 if (src, orig) not in existing:
                     propagated_ext.setdefault(v, set()).add((src, orig, h))
 
-    # 5. Fail closed on Tarjan SCC cycles or dangling endpoints.
+    # 5. Double-check contracted public graph is a cycle-free DAG over public_aliases.
     final_pairs = direct_pairs | contracted_pairs
     _assert_dag_tarjan(final_pairs, valid_nodes=public_aliases)
 
@@ -945,75 +1115,232 @@ def _extract_custom_prop(doc: Mapping[str, Any], vendor: str, prop: str) -> Any:
     return None
 
 
-def _infer_coverage(alias: str, table_name: str, entry: Mapping[str, Any]) -> dict[str, Any]:
-    """Build schema-valid ``coverage`` (strict YYYY-MM-DD period + plain-English geography)."""
+def _extract_years_from_value(val: Any) -> list[int]:
+    """Extract valid calendar years (1776-2100) from an int, float, date, or string scalar."""
+    if val is None:
+        return []
+    if isinstance(val, bool):
+        return []
+    if isinstance(val, (int, float)):
+        try:
+            iv = int(val)
+        except (ValueError, OverflowError):
+            return []
+        return [iv] if 1776 <= iv <= 2100 else []
+    if hasattr(val, "year") and isinstance(val.year, int):
+        return [val.year] if 1776 <= val.year <= 2100 else []
+    if isinstance(val, bytes):
+        val = val.decode("utf-8", errors="ignore")
+    if isinstance(val, str):
+        found = [int(m) for m in _YEAR4_RE.findall(val)]
+        return [y for y in found if 1776 <= y <= 2100]
+    return []
+
+
+def _normalize_state_code(val: Any, *, col_name: str) -> str | None:
+    """Normalize a state/territory postal code, 2-digit FIPS, or state name to 2-letter abbr."""
+    if val is None:
+        return None
+    raw = str(val).strip()
+    if not raw:
+        return None
+    up = raw.upper()
+    if up in _STATE_NAMES:
+        return up
+    if col_name in {"ST", "state_fips"}:
+        digits = raw.zfill(2) if raw.isdigit() and len(raw) <= 2 else raw
+        return _FIPS2_TO_STATE.get(digits)
+    if col_name == "state_name":
+        return _STATE_NAME_TO_ABBR.get(raw.lower())
+    return None
+
+
+def _observe_table_coverage(
+    data_dir: Path,
+    raw_members: Sequence[Mapping[str, Any]],
+) -> tuple[tuple[int, int] | None, frozenset[str], frozenset[str]]:
+    """Observe actual ``(yr_min, yr_max)``, state set, and columns via Parquet metadata/slices."""
+    if not raw_members:
+        return None, frozenset(), frozenset()
+    first_path = data_dir / str(raw_members[0]["parquet_rel_path"])
+    try:
+        schema = pq.read_schema(first_path)
+    except (pa.ArrowInvalid, OSError):
+        return None, frozenset(), frozenset()
+
+    col_names = frozenset(schema.names)
+    year_col = next((c for c in _YEAR_COLUMNS if c in col_names), None)
+    date_cols = [c for c in _DATE_COLUMNS if c in col_names][:2] if year_col is None else []
+    state_col = next((c for c in _STATE_COLUMNS if c in col_names), None)
+
+    yr_min: int | None = None
+    yr_max: int | None = None
+    states: set[str] = set()
+
+    # Fast path: partitioned state files already declare exact State_Abbr in partition_values.
+    part_states: set[str] = set()
+    for m in raw_members:
+        pv = m.get("partition_values") or {}
+        if "state" in pv:
+            norm = _normalize_state_code(pv["state"], col_name="State_Abbr")
+            if norm:
+                part_states.add(norm)
+    if part_states:
+        states.update(part_states)
+
+    def _update_years(vals: Sequence[int]) -> None:
+        nonlocal yr_min, yr_max
+        for y in vals:
+            yr_min = y if yr_min is None else min(yr_min, y)
+            yr_max = y if yr_max is None else max(yr_max, y)
+
+    def _scan_col_min_max_years(p: Path, col: str) -> bool:
+        """Read Parquet row-group min/max stats without decoding column buffers when numeric."""
+        pf = pq.ParquetFile(p)
+        md = pf.metadata
+        col_idx = pf.schema_arrow.get_field_index(col)
+        if col_idx < 0 or md.num_row_groups == 0:
+            return False
+        field_type = pf.schema_arrow.field(col_idx).type
+        if not (
+            pa.types.is_integer(field_type)
+            or pa.types.is_floating(field_type)
+            or pa.types.is_date(field_type)
+            or pa.types.is_timestamp(field_type)
+        ):
+            return False
+        got_any = False
+        for rg_i in range(md.num_row_groups):
+            stats = md.row_group(rg_i).column(col_idx).statistics
+            if stats is None or not stats.has_min_max:
+                return False
+            lo_ys = _extract_years_from_value(stats.min)
+            hi_ys = _extract_years_from_value(stats.max)
+            if lo_ys or hi_ys:
+                _update_years([*lo_ys, *hi_ys])
+                got_any = True
+        return got_any
+
+    for m in raw_members:
+        p = data_dir / str(m["parquet_rel_path"])
+        if not p.is_file():
+            continue
+        cols_to_read: list[str] = []
+        if year_col is not None and not _scan_col_min_max_years(p, year_col):
+            cols_to_read.append(year_col)
+        for dc in date_cols:
+            if not _scan_col_min_max_years(p, dc):
+                cols_to_read.append(dc)
+        if state_col is not None and not part_states:
+            cols_to_read.append(state_col)
+        if not cols_to_read:
+            continue
+        try:
+            tbl = pq.read_table(p, columns=cols_to_read)
+        except (pa.ArrowInvalid, OSError):
+            continue
+        for c in cols_to_read:
+            col_arr = tbl.column(c).drop_null()
+            if len(col_arr) == 0:
+                continue
+            uniq_vals = pc.unique(col_arr).to_pylist()
+            if c == year_col or c in date_cols:
+                for v in uniq_vals:
+                    _update_years(_extract_years_from_value(v))
+            elif c == state_col:
+                for v in uniq_vals:
+                    norm = _normalize_state_code(v, col_name=c)
+                    if norm:
+                        states.add(norm)
+
+    year_bounds = (yr_min, yr_max) if yr_min is not None and yr_max is not None else None
+    return year_bounds, frozenset(states), col_names
+
+
+def _format_observed_geography(
+    alias: str,
+    states: frozenset[str],
+    col_names: frozenset[str],
+) -> str:
+    """Format an honest, plain-English geography label from actual observed states/columns."""
     if alias == "mart-8-cd-rollups-cvr-forensics":
-        return {
-            "period": {"start": "2020-01-01", "end": "2026-12-31"},
-            "geography": "438 U.S. Congressional Districts (CD118, CD119, and CD120)",
-        }
-    if alias == "precinct-crosswalk-2024" or alias == "precinct-block-weights-2024":
-        return {
-            "period": {"start": "2024-01-01", "end": "2024-12-31"},
-            "geography": (
-                "50 U.S. states and District of Columbia "
-                "(51 jurisdictions; 45 PASS, 5 WARN_DRIFT, 1 GATED)"
-            ),
-        }
-    if alias == "precinct-2026-rdh":
-        return {
-            "period": {"start": "2026-01-01", "end": "2026-12-31"},
-            "geography": (
-                "Available 2026 U.S. state precinct boundaries from Redistricting Data Hub"
-            ),
-        }
-    if alias in {"mart-1-turnout-residual-votes", "mart-5-tech-audits-certification"}:
-        return {
-            "period": {"start": "2004-01-01", "end": "2024-12-31"},
-            "geography": (
-                "50 U.S. states, District of Columbia, and 5 territories (state-year grain)"
-            ),
-        }
-    if alias.startswith("mart-"):
-        return {
-            "period": {"start": "2004-01-01", "end": "2026-12-31"},
-            "geography": (
-                "50 U.S. states and District of Columbia county equivalents "
-                "(2022+ Census / CT Planning Regions)"
-            ),
-        }
-    if alias in {"dim-state", "policy-survey", "transparency-scorecard-state"} or "state" in alias:
-        return {
-            "period": {"start": "2004-01-01", "end": "2026-12-31"},
-            "geography": "50 U.S. states, District of Columbia, and U.S. territories",
-        }
-    if "2026" in alias or "2026" in table_name:
-        return {
-            "period": {"start": "2025-01-01", "end": "2026-12-31"},
-            "geography": "United States (2025-2026 election cycle coverage)",
-        }
-    if "2024" in alias or "2024" in table_name:
-        return {
-            "period": {"start": "2024-01-01", "end": "2024-12-31"},
-            "geography": "United States (2024 federal election cycle coverage)",
-        }
-    if (
-        "2022" in alias
-        or "county" in alias
-        or entry.get("product_alias") == "eavs-geographic-reference"
+        return "438 U.S. Congressional Districts (CD118, CD119, and CD120)"
+    if alias in {"precinct-crosswalk-2024", "precinct-block-weights-2024"} and len(states) >= 50:
+        return (
+            "50 U.S. states and District of Columbia "
+            f"({len(states)} jurisdictions; 45 PASS, 5 WARN_DRIFT, 1 GATED)"
+        )
+    if alias in {"mart-1-turnout-residual-votes", "mart-5-tech-audits-certification"} and (
+        len(states) >= 52
     ):
-        return {
-            "period": {"start": "2004-01-01", "end": "2026-12-31"},
-            "geography": (
-                "United States county and county-equivalent jurisdictions (Census 2020/2022+ FIPS)"
-            ),
-        }
-    return {
-        "period": {"start": "2004-01-01", "end": "2026-12-31"},
-        "geography": (
-            "United States election jurisdictions (50 states, DC, and territories where reported)"
-        ),
+        return (
+            f"50 U.S. states, District of Columbia, and U.S. territories "
+            f"({len(states)} jurisdictions, state-year grain)"
+        )
+    if alias.startswith("mart-") and len(states) == 51 and "DC" in states:
+        return (
+            "50 U.S. states and District of Columbia county equivalents "
+            "(2022+ Census / CT Planning Regions)"
+        )
+
+    n_st = len(states)
+    if n_st == 1:
+        st = next(iter(states))
+        return f"{_STATE_NAMES[st]} ({st})"
+    if 2 <= n_st <= 12:
+        has_non_state = bool(states & (_TERRITORY_CODES | {"DC"}))
+        unit = "jurisdictions" if has_non_state else "states"
+        return f"{n_st} {unit} ({', '.join(sorted(states))})"
+    if 13 <= n_st <= 49:
+        return f"{n_st} U.S. states/jurisdictions"
+    if n_st == 50 and "DC" not in states and not (states & _TERRITORY_CODES):
+        return "50 U.S. states"
+    if n_st == 51 and "DC" in states and not (states & _TERRITORY_CODES):
+        return "50 U.S. states and District of Columbia"
+    if n_st >= 52:
+        return f"50 U.S. states, District of Columbia, and U.S. territories ({n_st} jurisdictions)"
+    if n_st >= 50:
+        return f"{n_st} U.S. states and territories"
+
+    if col_names & {"county_fips_2022", "county_fips_2020", "county_fips"}:
+        return "United States counties and county equivalents"
+    if col_names & {"zcta3", "origin_zip3", "dest_zip3", "zip3"} or "zcta3" in alias:
+        return "United States 3-digit ZIP Code prefixes (ZCTA3)"
+    return "United States (national)"
+
+
+def _infer_coverage(
+    alias: str,
+    table_name: str,
+    entry: Mapping[str, Any],
+    *,
+    observed: tuple[tuple[int, int] | None, frozenset[str], frozenset[str]] | None = None,
+) -> dict[str, Any]:
+    """Build ground-truth schema-valid ``coverage`` from observed Parquet years & states."""
+    yr_bounds, states, col_names = (
+        observed if observed is not None else (None, frozenset(), frozenset())
+    )
+
+    if yr_bounds is None:
+        # Fallback for static vintage-stamped tables without a year column (e.g. rucc-2023).
+        alias_years = [int(y) for y in _YEAR4_RE.findall(alias)]
+        if not alias_years:
+            alias_years = [int(y) for y in _YEAR4_RE.findall(table_name)]
+        # Also catch YYYYMM stamps like usps-3d-base-service-standards-202611.
+        if not alias_years:
+            m_ym = re.search(r"(?:^|[^0-9])(20\d{2})(?:0[1-9]|1[0-2])(?:[^0-9]|$)", alias)
+            if m_ym:
+                alias_years = [int(m_ym.group(1))]
+        if alias_years:
+            yr_bounds = (min(alias_years), max(alias_years))
+
+    cov: dict[str, Any] = {
+        "geography": _format_observed_geography(alias, states, col_names),
     }
+    if yr_bounds is not None:
+        lo, hi = yr_bounds
+        cov["period"] = {"start": f"{lo:04d}-01-01", "end": f"{hi:04d}-12-31"}
+    return cov
 
 
 def _infer_update_frequency(alias: str, entry: Mapping[str, Any]) -> str:
@@ -1040,6 +1367,9 @@ def _build_publisher_discovery(
     contracts_by_alias: Mapping[str, Mapping[str, Any]],
     effective_sha256_by_alias: Mapping[str, str],
     propagated_ext: Mapping[str, Sequence[tuple[str, str, str]]],
+    observed_coverage_by_alias: Mapping[
+        str, tuple[tuple[int, int] | None, frozenset[str], frozenset[str]]
+    ],
     project_version: str,
     reviewed_on: str,
 ) -> dict[str, Any]:
@@ -1158,7 +1488,12 @@ def _build_publisher_discovery(
             publishers[0]["url"] = "https://github.com/mikewolfd/eavs_clc"
 
         record["publishers"] = publishers
-        record["coverage"] = _infer_coverage(alias, table_name, entry)
+        record["coverage"] = _infer_coverage(
+            alias,
+            table_name,
+            entry,
+            observed=observed_coverage_by_alias.get(alias),
+        )
         record["updateFrequency"] = _truncate_text(_infer_update_frequency(alias, entry), 256)
 
         # Citation.
@@ -1209,16 +1544,22 @@ def _build_publisher_discovery(
         if cautions:
             record["cautions"] = cautions
 
-        # History notes for propagated hidden-intermediate external_upstream sources.
+        # History notes for propagated hidden-intermediate external_upstream sources
+        # (never disclose withheld internal table slugs in public metadata).
         if prop_list:
             history: list[dict[str, str]] = []
-            for src, orig, via_hidden in prop_list[:20]:
+            seen_prop: set[tuple[str, str]] = set()
+            for src, orig, _via_hidden in prop_list:
+                if (src, orig) in seen_prop or len(history) >= 20:
+                    continue
+                seen_prop.add((src, orig))
                 desc = (
                     f"Propagated upstream source '{src}' ({orig}) "
-                    f"via local staging table '{via_hidden}'."
+                    "via internal pipeline staging intermediates."
                 )
                 history.append({"kind": "note", "description": _truncate_text(desc, 4096)})
-            record["history"] = history
+            if history:
+                record["history"] = history
 
         records.append(record)
 
@@ -1256,6 +1597,7 @@ def _verify_multipart_remote_sha256(
     client: httpx.Client,
     key: str,
     *,
+    request_target: str | None = None,
     expected_size: int,
     expected_sha256: str,
     expected_etag: str,
@@ -1266,12 +1608,13 @@ def _verify_multipart_remote_sha256(
         "If-Match": f'"{expected_etag}"',
         "Accept-Encoding": "identity",
     }
+    target = request_target or f"/{key}"
     with multipart_semaphore:
         for attempt in range(1, _MAX_HTTP_ATTEMPTS + 1):
             sha = hashlib.sha256()
             seen_bytes = 0
             try:
-                with client.stream("GET", f"/{key}", headers=req_headers) as response:
+                with client.stream("GET", target, headers=req_headers) as response:
                     if (
                         response.status_code in _RETRYABLE_STATUS_CODES
                         and attempt < _MAX_HTTP_ATTEMPTS
@@ -1493,15 +1836,20 @@ def _preflight_local_catalog(
     else:
         lineage_pairs: set[tuple[str, str]] = set()
         for edge in lineage_doc.get("edges") or ():
-            from_id = edge.get("from_id")
             to_id = edge.get("to_dataset_id")
-            if from_id not in alias_by_id:
-                continue
             if to_id not in alias_by_id:
                 raise ValueError(
-                    f"lineage.json edge {from_id!r} -> {to_id!r} targets unknown dataset_id."
+                    f"lineage.json edge {edge.get('from_id')!r} -> {to_id!r} "
+                    "targets unknown dataset_id."
                 )
-            lineage_pairs.add((alias_by_id[from_id], alias_by_id[to_id]))
+            kind = edge.get("from_kind")
+            from_id = edge.get("from_id")
+            if kind == "local_dataset":
+                if from_id not in alias_by_id:
+                    raise ValueError(f"lineage.json local edge has unknown from_id {from_id!r}.")
+                lineage_pairs.add((alias_by_id[from_id], alias_by_id[to_id]))
+            elif from_id in alias_by_id:
+                lineage_pairs.add((alias_by_id[from_id], alias_by_id[to_id]))
         _assert_dag_tarjan(lineage_pairs, valid_nodes=selected_aliases)
         derivations = [{"upstream": u, "downstream": d} for u, d in sorted(lineage_pairs)]
         propagated_ext = {}
@@ -1607,6 +1955,64 @@ def _preflight_local_catalog(
     }
 
 
+def _resolve_url_overrides(
+    url_overrides: Mapping[str, str] | None,
+    *,
+    base_url: str,
+    valid_rel_paths: frozenset[str],
+) -> dict[str, tuple[str, str, str | None]]:
+    """Validate ``url_overrides`` fail-closed -> ``rel_path: (remote_key, req_target, url)``."""
+    if url_overrides is None:
+        return {}
+    if not isinstance(url_overrides, Mapping):
+        raise ValueError("url_overrides must be a mapping of parquet_rel_path -> key or URL.")
+    clean_base = base_url.rstrip("/")
+    resolved: dict[str, tuple[str, str, str | None]] = {}
+    bad_keys: list[str] = []
+    for raw_k, raw_v in url_overrides.items():
+        if not isinstance(raw_k, str) or not raw_k.strip():
+            raise ValueError(f"url_overrides contains invalid key: {raw_k!r}.")
+        if not isinstance(raw_v, str) or not raw_v.strip():
+            raise ValueError(f"url_overrides[{raw_k!r}] must be a non-empty string.")
+        if raw_k not in valid_rel_paths:
+            bad_keys.append(raw_k)
+            continue
+        val = raw_v.strip()
+        if _URL_UNSAFE_RE.search(val):
+            raise ValueError(f"url_overrides[{raw_k!r}] contains unsafe characters: {val!r}.")
+        if val.startswith(("https://", "http://")):
+            parsed = urlparse(val)
+            if not parsed.netloc or not parsed.path or parsed.path == "/":
+                raise ValueError(f"url_overrides[{raw_k!r}] is not a valid object URL: {val!r}.")
+            if parsed.username or parsed.password:
+                raise ValueError(f"url_overrides[{raw_k!r}] must not contain credentials.")
+            if val.startswith(clean_base + "/"):
+                remote_key = val[len(clean_base) + 1 :].lstrip("/")
+                if not remote_key or ".." in remote_key.split("/"):
+                    raise ValueError(
+                        f"url_overrides[{raw_k!r}] resolves to invalid remote_key: {val!r}."
+                    )
+                resolved[raw_k] = (remote_key, f"/{remote_key}", None)
+            else:
+                remote_key = parsed.path.lstrip("/")
+                if not remote_key or ".." in remote_key.split("/"):
+                    raise ValueError(f"url_overrides[{raw_k!r}] has invalid URL path: {val!r}.")
+                resolved[raw_k] = (remote_key, val, val)
+        else:
+            if "://" in val:
+                raise ValueError(f"url_overrides[{raw_k!r}] uses unsupported scheme: {val!r}.")
+            remote_key = val.lstrip("/")
+            if not remote_key or ".." in remote_key.split("/"):
+                raise ValueError(f"url_overrides[{raw_k!r}] is an invalid relative key: {val!r}.")
+            resolved[raw_k] = (remote_key, f"/{remote_key}", None)
+    if bad_keys:
+        bad_sorted = sorted(bad_keys)
+        raise ValueError(
+            f"url_overrides contains unknown or non-selected parquet_rel_path(s): {bad_sorted[:10]}"
+        )
+    return resolved
+
+
 def _checked_file(
     client: httpx.Client,
     file: Mapping[str, Any],
@@ -1615,10 +2021,16 @@ def _checked_file(
     local_sha256: str,
     local_md5: str,
     multipart_semaphore: threading.Semaphore,
+    override: tuple[str, str, str | None] | None = None,
 ) -> dict[str, Any]:
     """Return a file's public address and identity, after proving remote agrees with preflight."""
-    key = KEY_PREFIX + file["parquet_rel_path"]
-    response = _head_with_retry(client, f"/{key}")
+    if override is not None:
+        key, request_target, explicit_url = override
+    else:
+        key = KEY_PREFIX + file["parquet_rel_path"]
+        request_target = f"/{key}"
+        explicit_url = None
+    response = _head_with_retry(client, request_target)
     here = (str(size), f'"{local_md5}"')
     public_len = response.headers.get("content-length")
     raw_etag = response.headers.get("etag")
@@ -1633,6 +2045,7 @@ def _checked_file(
         _verify_multipart_remote_sha256(
             client,
             key,
+            request_target=request_target,
             expected_size=size,
             expected_sha256=local_sha256,
             expected_etag=norm_etag,
@@ -1642,7 +2055,7 @@ def _checked_file(
         raise ValueError(f"{key} has size and ETag {public} in public but {here} here.")
 
     labels = {PARTITION_COLUMNS[k]: v for k, v in (file.get("partition_values") or {}).items()}
-    return {
+    member: dict[str, Any] = {
         "remote_key": key,
         "sha256": file["parquet_sha256"],
         "size": size,
@@ -1650,6 +2063,9 @@ def _checked_file(
         "rows": file["row_count"],
         **({"partition_values": labels} if labels else {}),
     }
+    if explicit_url is not None:
+        member["url"] = explicit_url
+    return member
 
 
 def build_descriptor(
@@ -1661,6 +2077,7 @@ def build_descriptor(
     public_only: bool = False,
     require_federation_anchors: bool = True,
     reviewed_on: str | None = None,
+    url_overrides: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
     """Describe selected tables of an emitted catalog with files, links, lineage, and discovery."""
     pf = _preflight_local_catalog(
@@ -1681,6 +2098,11 @@ def build_descriptor(
     derivations: list[dict[str, str]] = pf["derivations"]
     propagated_ext: dict[str, list[tuple[str, str, str]]] = pf["propagated_ext"]
 
+    valid_rel_paths = frozenset(str(file["parquet_rel_path"]) for file, *_ in preflight_files)
+    resolved_overrides = _resolve_url_overrides(
+        url_overrides, base_url=base_url, valid_rel_paths=valid_rel_paths
+    )
+
     multipart_semaphore = threading.Semaphore(2)
     checked: dict[str, dict[str, Any]] = {}
     pool = ThreadPoolExecutor(max_workers=8)
@@ -1694,6 +2116,7 @@ def build_descriptor(
                 local_sha256=local_sha256,
                 local_md5=local_md5,
                 multipart_semaphore=multipart_semaphore,
+                override=resolved_overrides.get(str(file["parquet_rel_path"])),
             ): str(file["parquet_rel_path"])
             for file, size, local_sha256, local_md5 in preflight_files
         }
@@ -1715,6 +2138,9 @@ def build_descriptor(
     tables = []
     contracts_by_alias: dict[str, dict[str, Any]] = {}
     effective_sha256_by_alias: dict[str, str] = {}
+    observed_coverage_by_alias: dict[
+        str, tuple[tuple[int, int] | None, frozenset[str], frozenset[str]]
+    ] = {}
     sorted_selected = sorted(selected_aliases)
 
     for alias in sorted_selected:
@@ -1729,6 +2155,8 @@ def build_descriptor(
             if sorted(member.get("partition_values", {})) != part_keys:
                 raise ValueError(f"Table {alias!r} has inconsistent partition_keys across members.")
 
+        observed_coverage_by_alias[alias] = _observe_table_coverage(data_dir, raw_members)
+
         raw_contract_doc = contracts_by_path[dataset["path"]]
         scrubbed = (
             _scrub_hidden_contract_relationships(raw_contract_doc, hidden_table_names)
@@ -1737,12 +2165,14 @@ def build_descriptor(
         )
         if scrubbed is not None:
             scrubbed_doc, scrubbed_sha = scrubbed
-            contract_ref: Any = scrubbed_doc
+            contract_ref: dict[str, Any] = scrubbed_doc
             contracts_by_alias[alias] = scrubbed_doc
             effective_sha256_by_alias[alias] = scrubbed_sha
         else:
-            contract_ref = str((odcs_dir / dataset["path"]).resolve())
-            contracts_by_alias[alias] = raw_contract_doc
+            # Inline contract dicts uniformly so the descriptor JSON carries zero host paths.
+            inlined_doc = deepcopy(raw_contract_doc)
+            contract_ref = inlined_doc
+            contracts_by_alias[alias] = inlined_doc
             effective_sha256_by_alias[alias] = str(entry["contract_sha256"])
 
         table_entry: dict[str, Any] = {
@@ -1803,6 +2233,7 @@ def build_descriptor(
         contracts_by_alias=contracts_by_alias,
         effective_sha256_by_alias=effective_sha256_by_alias,
         propagated_ext=propagated_ext,
+        observed_coverage_by_alias=observed_coverage_by_alias,
         project_version=str(project["version"]),
         reviewed_on=eff_reviewed_on,
     )
@@ -1844,10 +2275,24 @@ def main(argv: Sequence[str] | None = None) -> None:
             "contract hidden+ lineage, enforce federation anchors)."
         ),
     )
+    parser.add_argument(
+        "--url-overrides",
+        type=Path,
+        help=(
+            "Optional JSON file mapping parquet_rel_path -> overridden relative R2 key "
+            "(e.g. data/objects/<sha256>/<file>) or full https:// URL."
+        ),
+    )
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args(argv)
     data_dir = (args.data_dir or resolve_data_dir()).resolve()
     odcs_dir = (args.odcs_dir or default_odcs_dir(data_dir)).resolve()
+    overrides: dict[str, str] | None = None
+    if args.url_overrides is not None:
+        raw_overrides = _read(args.url_overrides)
+        if not isinstance(raw_overrides, dict):
+            raise ValueError("--url-overrides JSON must be an object mapping rel_path -> key/URL.")
+        overrides = raw_overrides
     with httpx.Client(
         base_url=args.base_url,
         headers=dict(DEFAULT_HEADERS),
@@ -1859,6 +2304,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             base_url=args.base_url,
             client=client,
             public_only=args.public_only,
+            url_overrides=overrides,
         )
     write_text_atomic(json.dumps(descriptor, indent=2) + "\n", args.out, encoding="utf-8")
     logger.success(

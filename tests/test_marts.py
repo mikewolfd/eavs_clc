@@ -8158,3 +8158,39 @@ def test_wave2a_marts_1_to_5_in_memory_state_topic_ratios(tmp_path: Path) -> Non
     assert float(m5.loc[(2024, "VA"), "eavs_epb_voter_share"]) == pytest.approx(1.0)
     assert float(m5.loc[(2024, "VA"), "eavs_paperless_dre_voter_share"]) == pytest.approx(0.0)
     assert pd.isna(m5.loc[(2018, "VA"), "eavs_epb_voter_share"])
+
+
+def test_mart6_harmonized_budgets_fail_closed_when_zero_preferred_rows(tmp_path: Path) -> None:
+    """P2-2: is_preferred_source all-False filters to empty rather than leaking non-preferred."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [{"Year": 2024, "State_Abbr": "MI", "county_fips_2022": "26163"}],
+    )
+    ext = data_dir / "external" / "companions_local" / "finance"
+    ext.mkdir(parents=True, exist_ok=True)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_only",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 999_000.0,
+                    "election_spend_operating_usd": 999_000.0,
+                    "election_spend_capital_usd": 0.0,
+                    "is_headline_comparable": False,
+                    "is_preferred_source": False,
+                }
+            ]
+        ),
+        ext / "county_election_budgets_harmonized.parquet",
+    )
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m6.loc[(2024, "26163"), "election_spend_total_usd"])

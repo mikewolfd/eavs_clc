@@ -30,28 +30,32 @@ PRECINCTS = "external/companions_local/crosswalks/precinct_crosswalk_2024"
 def data_dir(tmp_path: Path) -> Path:
     tables = {
         "enriched/dim_state.parquet": {"State_Abbr": ["FL", "GA"], "state_fips": ["12", "13"]},
+        "enriched/dim_county_2022.parquet": {
+            "county_fips_2022": ["12001", "13001"],
+            "State_Abbr": ["FL", "GA"],
+        },
         "external/vra_sec203.parquet": {
             "S203_GEOID": ["12001"],
             "LANGUAGE": ["Spanish"],
             "ST": ["12"],
+            "determination_year": [2021],
         },
         **{
             f"{PRECINCTS}/state={state}.parquet": {
                 "election_year": [2024],
                 "State_Abbr": [state],
-                "county_fips_2022": ["12001"],
+                "county_fips_2022": ["12001" if state == "FL" else "13001"],
                 "precinct_raw": ["1"],
                 "qa_status": ["PASS"],
             }
             for state in ("FL", "GA")
         },
     }
-    # Precincts also link to counties; that list is not in this small catalog.
     for rel, columns in tables.items():
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(columns), path)
-    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs")
+    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs", strict_lineage=True)
     return tmp_path
 
 
@@ -93,8 +97,13 @@ def _describe(
 
 def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> None:
     descriptor = _describe(data_dir)
+    # P1-3: All contracts are inlined cleanly with zero host paths in serialized descriptor JSON.
+    raw_json = json.dumps(descriptor)
+    assert "/Users/" not in raw_json and "/private/tmp/" not in raw_json
+    assert all(isinstance(t["contract"], dict) for t in descriptor["tables"])
+
     tables = {t["table_name"]: t for t in descriptor["tables"]}
-    assert set(tables) == {"dim-state", "precinct-crosswalk-2024", "vra-sec203"}
+    assert set(tables) == {"dim-county-2022", "dim-state", "precinct-crosswalk-2024", "vra-sec203"}
     precincts = tables["precinct-crosswalk-2024"]
     assert precincts["partition_keys"] == ["State_Abbr"]
     assert precincts["layer"] == "linked"
@@ -120,6 +129,8 @@ def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> N
     assert {
         (r["source"]["dataset"], r["target"]["dataset"]) for r in descriptor["relationships"]
     } == {
+        ("dim-county-2022", "dim-state"),
+        ("precinct-crosswalk-2024", "dim-county-2022"),
         ("precinct-crosswalk-2024", "dim-state"),
         ("vra-sec203", "dim-state"),
     }
@@ -133,7 +144,7 @@ def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> N
         p["name"] for pdoc in descriptor["products"].values() for p in pdoc.get("outputPorts", [])
     }
     assert all_in_ports == {"vra-sec203"}
-    assert all_out_ports == {"dim-state", "precinct-crosswalk-2024"}
+    assert all_out_ports == {"dim-county-2022", "dim-state", "precinct-crosswalk-2024"}
     # Alternate unique-key identities are forwarded from project.ddk.json.
     dim_id_fields = {
         tuple(f["path"][0]["field"] for f in ident["fields"])
@@ -141,20 +152,29 @@ def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> N
         if ident["dataset"] == "dim-state"
     }
     assert dim_id_fields == {("State_Abbr",), ("state_fips",)}
-    # Publisher discovery extension binds all selected datasets.
+    # Publisher discovery binds all selected datasets with observed ground-truth coverage.
     disc = descriptor["extensions"][PUBLISHER_DISCOVERY_EXT]
     assert disc["schemaVersion"] == 1
-    assert {r["target"]["datasetId"] for r in disc["records"]} == {
+    recs = {r["target"]["datasetId"]: r for r in disc["records"]}
+    assert set(recs) == {
+        "urn:eavs-clc:dataset:dim-county-2022",
         "urn:eavs-clc:dataset:dim-state",
         "urn:eavs-clc:dataset:precinct-crosswalk-2024",
         "urn:eavs-clc:dataset:vra-sec203",
     }
+    # P2-1: Ground-truth observed period & geography from actual Parquet values.
+    assert recs["urn:eavs-clc:dataset:vra-sec203"]["coverage"] == {
+        "geography": "Florida (FL)",
+        "period": {"start": "2021-01-01", "end": "2021-12-31"},
+    }
+    assert recs["urn:eavs-clc:dataset:precinct-crosswalk-2024"]["coverage"] == {
+        "geography": "2 states (FL, GA)",
+        "period": {"start": "2024-01-01", "end": "2024-12-31"},
+    }
+    assert "period" not in recs["urn:eavs-clc:dataset:dim-state"]["coverage"]
 
 
 def test_lineage_runs_from_the_source_to_the_table_built_from_it(data_dir: Path) -> None:
-    table = pa.table({"county_fips_2022": ["12001"], "State_Abbr": ["FL"]})
-    pq.write_table(table, data_dir / "enriched" / "dim_county_2022.parquet")
-    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
     assert {
         "upstream": "dim-county-2022",
         "downstream": "precinct-crosswalk-2024",
@@ -300,7 +320,7 @@ def test_retries_transient_http_errors_and_sends_identity_header(
     ) as client:
         descriptor = build_descriptor(data_dir, data_dir / "odcs", base_url=base_url, client=client)
 
-    assert len(descriptor["tables"]) == 3
+    assert len(descriptor["tables"]) == 4
     assert all(enc == "identity" for enc in seen_accept_encoding)
     assert all(count == 2 for count in attempts.values())
 
@@ -485,9 +505,12 @@ def test_public_only_enforces_pinned_federation_anchors_fail_closed(data_dir: Pa
 def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lineage(
     tmp_path: Path,
 ) -> None:
-    # Public tables + internal state_rates (bridging state_cvap_1yr -> mart_1) + sentinels.
+    # Closed lineage subgraph with public tables + internal intermediates (state_rates, sentinels,
+    # eavs_medsl_presidential).
     tables = {
         "enriched/dim_state.parquet": {"State_Abbr": ["FL"], "state_fips": ["12"]},
+        "enriched/dim_county_2020.parquet": {"county_fips_2020": ["12001"], "State_Abbr": ["FL"]},
+        "enriched/dim_county_2022.parquet": {"county_fips_2022": ["12001"], "State_Abbr": ["FL"]},
         "external/state_cvap_1yr.parquet": {
             "Year": [2024],
             "State_Abbr": ["FL"],
@@ -505,6 +528,23 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
             "FIPSCode": ["1200100000"],
             "State_Abbr": ["FL"],
         },
+        "cleaned/eavs_geo_bridge.parquet": {
+            "eavs_row_id": ["row-1"],
+            "Year": [2024],
+            "FIPSCode": ["1200100000"],
+            "State_Abbr": ["FL"],
+        },
+        "external/medsl_countypres_clean.parquet": {
+            "year": [2024],
+            "medsl_join_fips": ["12001"],
+            "state_po": ["FL"],
+        },
+        "enriched/eavs_medsl_presidential.parquet": {
+            "Year": [2024],
+            "medsl_join_fips": ["12001"],
+            "State_Abbr": ["FL"],
+            "medsl_matched": [True],
+        },
         "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"]},
         "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet": {
             "Year": [2024],
@@ -515,7 +555,7 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(cols), p)
-    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs")
+    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs", strict_lineage=True)
 
     seen_urls: list[str] = []
 
@@ -545,16 +585,27 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
     # Internal tables excluded from tables, HTTP calls, relationships, and products.
     table_names = {t["table_name"] for t in desc["tables"]}
     assert table_names == {
+        "dim-county-2020",
+        "dim-county-2022",
         "dim-state",
+        "eavs-geo-bridge",
         "mart-1-turnout-residual-votes",
+        "medsl-countypres-clean",
         "state-cvap-1yr",
         "timeseries",
     }
-    assert not any("state_rates" in u or "timeseries_sentinels" in u for u in seen_urls)
+    assert not any(
+        bad in u
+        for u in seen_urls
+        for bad in ("state_rates", "timeseries_sentinels", "eavs_medsl_presidential")
+    )
     assert all(
         r["source"]["dataset"] in table_names and r["target"]["dataset"] in table_names
         for r in desc["relationships"]
     )
+    # P1-3: Zero host paths anywhere in serialized public descriptor JSON.
+    raw_json = json.dumps(desc)
+    assert "/Users/" not in raw_json and "/private/tmp/" not in raw_json
     # Mart 1 contract had a pub->int FK to state_rates scrubbed inline.
     mart1_entry = next(
         t for t in desc["tables"] if t["table_name"] == "mart-1-turnout-residual-votes"
@@ -565,12 +616,16 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
         "state_rates" not in json.dumps(rel)
         for rel in mart1_entry["contract"]["schema"][0].get("relationships", [])
     )
-    # Hidden intermediate state-rates contracted state-cvap-1yr -> mart-1-turnout-residual-votes.
+    # Hidden intermediates contracted state-cvap-1yr & medsl-countypres-clean -> mart-1.
     assert {
         "upstream": "state-cvap-1yr",
         "downstream": "mart-1-turnout-residual-votes",
     } in desc["derivations"]
-    # Hidden external_upstream from timeseries-sentinels propagated into mart-1 discovery history.
+    assert {
+        "upstream": "medsl-countypres-clean",
+        "downstream": "mart-1-turnout-residual-votes",
+    } in desc["derivations"]
+    # P2-2: Propagated hidden external_upstream uses generic wording, NEVER withheld internal slugs.
     disc = desc["extensions"][PUBLISHER_DISCOVERY_EXT]
     assert len(disc["guides"]) == 1 and disc["guides"][0]["id"] == "guide-turnout-benchmarks"
     mart1_rec = next(
@@ -578,7 +633,9 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
         for r in disc["records"]
         if r["target"]["datasetId"] == "urn:eavs-clc:dataset:mart-1-turnout-residual-votes"
     )
-    assert any("timeseries-sentinels" in h["description"] for h in mart1_rec.get("history", []))
+    hist_descs = [h["description"] for h in mart1_rec.get("history", [])]
+    assert any("internal pipeline staging intermediates" in d for d in hist_descs)
+    assert all("timeseries-sentinels" not in d for d in hist_descs)
 
 
 def test_hidden_plus_multi_hop_lineage_contraction_and_tarjan_cycle_guard() -> None:
@@ -588,6 +645,8 @@ def test_hidden_plus_multi_hop_lineage_contraction_and_tarjan_cycle_guard() -> N
         "h_2": "hid-2",
         "p_b": "pub-b",
     }
+    pub_set = frozenset({"pub-a", "pub-b"})
+    hid_set = frozenset({"hid-1", "hid-2"})
     lineage_doc = {
         "edges": [
             {"from_kind": "local_dataset", "from_id": "p_a", "to_dataset_id": "h_1"},
@@ -601,16 +660,126 @@ def test_hidden_plus_multi_hop_lineage_contraction_and_tarjan_cycle_guard() -> N
             },
         ]
     }
-    derivs, prop_ext = _project_public_lineage(
-        lineage_doc,
-        alias_by_id,
-        frozenset({"pub-a", "pub-b"}),
-        frozenset({"hid-1", "hid-2"}),
-    )
+    derivs, prop_ext = _project_public_lineage(lineage_doc, alias_by_id, pub_set, hid_set)
     assert derivs == [{"upstream": "pub-a", "downstream": "pub-b"}]
     assert prop_ext == {"pub-b": [("External Archive X", "publisher", "hid-1")]}
 
+    # P1-2: Self-loops, pub->hid->pub cycles, hidden-only cycles, & unknown from_id fail closed!
     with pytest.raises(ValueError, match="self-loop"):
         _assert_dag_tarjan({("a", "a")}, valid_nodes=frozenset({"a"}))
     with pytest.raises(ValueError, match="cycle"):
         _assert_dag_tarjan({("a", "b"), ("b", "a")}, valid_nodes=frozenset({"a", "b"}))
+
+    pub_hid_pub_cycle = {
+        "edges": [
+            {"from_kind": "local_dataset", "from_id": "p_a", "to_dataset_id": "h_1"},
+            {"from_kind": "local_dataset", "from_id": "h_1", "to_dataset_id": "p_a"},
+        ]
+    }
+    with pytest.raises(ValueError, match="cycle"):
+        _project_public_lineage(pub_hid_pub_cycle, alias_by_id, pub_set, hid_set)
+
+    hidden_only_cycle = {
+        "edges": [
+            {"from_kind": "local_dataset", "from_id": "h_1", "to_dataset_id": "h_2"},
+            {"from_kind": "local_dataset", "from_id": "h_2", "to_dataset_id": "h_1"},
+        ]
+    }
+    with pytest.raises(ValueError, match="cycle"):
+        _project_public_lineage(hidden_only_cycle, alias_by_id, pub_set, hid_set)
+
+    unknown_from = {
+        "edges": [
+            {"from_kind": "local_dataset", "from_id": "missing_parent", "to_dataset_id": "p_b"},
+        ]
+    }
+    with pytest.raises(ValueError, match="unknown from_id"):
+        _project_public_lineage(unknown_from, alias_by_id, pub_set, hid_set)
+
+
+def test_url_overrides_verify_overridden_keys_and_reject_unknown_keys(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """P1-1: url_overrides verifies overridden remote keys/URLs and fails closed on stale keys."""
+    dim_rel = "enriched/dim_state.parquet"
+    vra_rel = "external/vra_sec203.parquet"
+    dim_sha = file_sha256(data_dir / dim_rel)
+    vra_sha = file_sha256(data_dir / vra_rel)
+    rel_key_override = f"data/objects/{dim_sha}/dim_state.parquet"
+    full_url_override = f"https://example.test/data/objects/{vra_sha}/vra_sec203.parquet"
+
+    seen_paths: list[str] = []
+    override_to_local = {
+        f"/{rel_key_override}": data_dir / dim_rel,
+        f"/data/objects/{vra_sha}/vra_sec203.parquet": data_dir / vra_rel,
+    }
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        local_p = override_to_local.get(request.url.path)
+        if local_p is None:
+            local_p = data_dir / request.url.path.removeprefix("/data/")
+        return httpx.Response(
+            200,
+            headers={"content-length": str(local_p.stat().st_size), "etag": f'"{_md5(local_p)}"'},
+        )
+
+    # 1. Valid relative key + full https:// URL overrides succeed via CLI --url-overrides.
+    overrides_file = tmp_path / "overrides.json"
+    overrides_file.write_text(
+        json.dumps({dim_rel: rel_key_override, vra_rel: full_url_override}),
+        encoding="utf-8",
+    )
+    out_file = tmp_path / "desc_overridden.json"
+    real_client = httpx.Client
+
+    def _patched_client(*args, **kwargs):
+        kwargs["transport"] = httpx.MockTransport(respond)
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr("companions.ddk_descriptor.httpx.Client", _patched_client)
+    main(
+        [
+            "--data-dir",
+            str(data_dir),
+            "--odcs-dir",
+            str(data_dir / "odcs"),
+            "--base-url",
+            "https://example.test",
+            "--url-overrides",
+            str(overrides_file),
+            "--out",
+            str(out_file),
+        ]
+    )
+    desc = json.loads(out_file.read_text(encoding="utf-8"))
+    by_name = {t["table_name"]: t for t in desc["tables"]}
+    assert by_name["dim-state"]["members"][0]["remote_key"] == rel_key_override
+    assert (
+        by_name["vra-sec203"]["members"][0]["remote_key"]
+        == f"data/objects/{vra_sha}/vra_sec203.parquet"
+    )
+    assert f"/{rel_key_override}" in seen_paths
+    assert f"/data/objects/{vra_sha}/vra_sec203.parquet" in seen_paths
+    assert "/data/enriched/dim_state.parquet" not in seen_paths
+
+    # 2. Unknown / stale override key fails closed BEFORE any HTTP I/O!
+    http_calls = 0
+
+    def fail_on_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    with httpx.Client(
+        base_url="https://example.test", transport=httpx.MockTransport(fail_on_http)
+    ) as client:
+        with pytest.raises(ValueError, match="unknown or non-selected parquet_rel_path"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url="https://example.test",
+                client=client,
+                url_overrides={"nonexistent/stale_table.parquet": "data/objects/abc/stale.parquet"},
+            )
+    assert http_calls == 0

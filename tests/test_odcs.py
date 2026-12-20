@@ -610,9 +610,18 @@ def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
 
     ddk_proj = json.loads((odcs_out / "project.ddk.json").read_text(encoding="utf-8"))
     artifacts = ddk_proj["artifacts"]
-    for st_low in ("ca", "fl", "nc"):
-        assert f"precinct-canonical-crosswalk-state-{st_low}" in artifacts
-        assert f"precinct-block-weights-2020-state-{st_low}" in artifacts
+    # One table each, made of the three state files.
+    assert {a for a in artifacts if a.startswith("precinct-")} == {
+        "precinct-canonical-crosswalk",
+        "precinct-block-weights-2020",
+    }
+    for entry in res["manifest"]["contracts"]:
+        if entry["table_name"].startswith("precinct_"):
+            assert [f["partition_values"] for f in entry["partitions"]] == [
+                {"state": "CA"},
+                {"state": "FL"},
+                {"state": "NC"},
+            ]
 
     contracts_by_rel = {
         e["contract_rel_path"]: json.loads(
@@ -788,7 +797,7 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
         ),
         bad_geo_pq,
     )
-    # Also test Hive-partitioned Wave 7-B precinct_2024_block_weights alias resolution!
+    # The 2024 block weights have their own spec, built from the 2020 one.
     w7b_pbw = (
         data_dir
         / "external"
@@ -808,7 +817,7 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
     )
     emit_res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir)
     c_ids = {e["dataset_id"] for e in emit_res["manifest"]["contracts"]}
-    assert "crosswalks_precinct_block_weights_2020__precinct_2024_block_weights__state_fl" in c_ids
+    assert "crosswalks_precinct_2024_block_weights" in c_ids
 
     rep = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
     assert rep["ok"] is False
@@ -1240,19 +1249,14 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
             r["dataset_id"] for r in by_id[ds_id]["derived_from"] if r["kind"] == "local_dataset"
         }
 
-    # BLOCKER-1: All 70 Wave 7-B RDH precinct overlay tables are derived:rule outputPorts.
+    # BLOCKER-1: The Wave 7-B RDH precinct overlay tables are derived:rule outputPorts.
     rdh_tables = [
         d
         for d in lineage["datasets"]
-        if d["table_name"].startswith(
-            (
-                "precinct_2024_block_weights__state_",
-                "precinct_2024_expansion__state_",
-                "precinct_2026_rdh__state_",
-            )
-        )
+        if d["table_name"]
+        in {"precinct_2024_block_weights", "precinct_2024_expansion", "precinct_2026_rdh"}
     ]
-    assert len(rdh_tables) == 70
+    assert len(rdh_tables) == 3
     assert all(
         d["role"] == "derived" and d["origin"] == "rule" and d["is_external_source"] is False
         for d in rdh_tables
@@ -1379,8 +1383,7 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
         assert origin_or_unknown == [], f"Unexpected ddk catalog diagnostics: {origin_or_unknown}"
 
 
-def test_lookup_ddk_layer_entry_matches_unpartitioned_and_partitioned_precinct_names() -> None:
-    """MINOR-3: Both unpartitioned base names and __state_* names resolve as derived:rule."""
+def test_precinct_tables_are_derived_by_rule() -> None:
     from companions.odcs import _lookup_ddk_layer_entry
 
     for name in (
@@ -1389,11 +1392,6 @@ def test_lookup_ddk_layer_entry_matches_unpartitioned_and_partitioned_precinct_n
         "precinct_2024_block_weights",
         "precinct_block_weights_2020",
         "precinct_canonical_crosswalk",
-        "precinct_2024_expansion__state_fl",
-        "precinct_2026_rdh__state_fl",
-        "precinct_2024_block_weights__state_fl",
-        "precinct_block_weights_2020__state_fl",
-        "precinct_canonical_crosswalk__state_fl",
     ):
         entry = _lookup_ddk_layer_entry(name)
         assert entry is not None, f"Missing DDKLayerEntry for {name}"

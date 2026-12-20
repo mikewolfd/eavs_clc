@@ -888,7 +888,9 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
         tier="A",
     )
     write_parquet_with_receipt(
-        pd.DataFrame([{"election_year": 2024, "contest_name": "President"}]),
+        pd.DataFrame(
+            [{"county_fips_2022": "08031", "election_year": 2024, "contest_name": "President"}]
+        ),
         t_a / "state_admin" / "admin_co" / "co_rla_contest_list.parquet",
         source_urls=["https://example.test/co_rla_c"],
         entity_grain="voter_aggregate",
@@ -897,8 +899,18 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
     write_parquet_with_receipt(
         pd.DataFrame(
             [
-                {"election_year": 2024, "batch_id": "B1", "difference": 0},
-                {"election_year": 2024, "batch_id": "B2", "difference": -2},
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "08031",
+                    "batch_id": "B1",
+                    "difference": 0,
+                },
+                {
+                    "election_year": 2024,
+                    "county_fips_2022": "08031",
+                    "batch_id": "B2",
+                    "difference": -2,
+                },
             ]
         ),
         t_a / "state_admin" / "admin_co" / "co_rla_batch_comparison.parquet",
@@ -914,6 +926,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                 {
                     "Year": 2024,
                     "county_fips_2022": "51059",
+                    "county_fips_2020": "51059",
                     "total_expenditure": 8_000_000.0,
                     "cost_per_registered_voter": 11.43,
                     "cost_per_ballot": 16.0,

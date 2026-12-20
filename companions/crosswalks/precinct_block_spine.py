@@ -327,7 +327,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("election_year", "precinct_id_canonical"),
                 to_dataset="precinct_canonical_crosswalk",
                 to_columns=("election_year", "precinct_id_canonical"),
-                same_partition=True,
                 cardinality="many_to_many",
                 description=(
                     "Maps 2020 Census blocks onto the canonical precincts of the same election "

@@ -856,7 +856,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("Year", "State_Abbr"),
-        relationships=(_STATE_RATES_REL, _DIM_STATE_REL),
+        relationships=(_STATE_RATES_REL, _DIM_STATE_REL, _STATE_YEAR_MART_REL),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",

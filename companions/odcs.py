@@ -745,8 +745,8 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
     ),
 }
 
-# Column-name heuristics for automatic identifier/attribute concept tagging (never creates
-# unverified relationships; only tags shared DDK concepts for candidate discovery).
+# Concepts inferred from column names. An identifier in _IDENTIFIER_LISTS also links to its list, so
+# add a name here only if every column with that name holds that identifier.
 _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "eavs_row_id": "eavs-row-id",
     "canonical_geo_id": "canonical-geo-id",
@@ -853,9 +853,6 @@ class RelationshipSpec:
     cardinality: RelationshipCardinality = "many_to_one"
     nulls: RelationshipNulls = "skip"
     rule_id: str | None = None
-    # The target is stored in the same partitions as the source (one file per state): link each
-    # source partition to its own target partition.
-    same_partition: bool = False
     # Follow the link only from rows where this column holds this value.
     when_equals: tuple[str, str | int] | None = None
 
@@ -1757,8 +1754,8 @@ _TIMESERIES_JURISDICTION_REL = RelationshipSpec(
     to_columns=("Year", "FIPSCode"),
     cardinality="many_to_many",
     description=(
-        "The jurisdiction's survey row for that year. Ten Year and FIPSCode pairs name several "
-        "jurisdictions, so a few rows reach more than one."
+        "The jurisdiction's survey row for that year. One 2012 FIPSCode names two jurisdictions; "
+        "every later code names one."
     ),
 )
 _TIMESERIES_ROW_1TO1_REL = RelationshipSpec(
@@ -2285,6 +2282,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "medsl_join_fips"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("Year", "medsl_join_fips"),
+                to_dataset="medsl_countypres_clean",
+                to_columns=("year", "medsl_join_fips"),
+                description="The county's certified presidential returns that year.",
+            ),
+        ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
         physical_name="eavs_medsl_presidential.parquet",
         tags=("tier_a", "medsl", "residual-votes"),
@@ -2307,7 +2312,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_TIMESERIES_ROW_1TO1_REL,),
+        relationships=(
+            _TIMESERIES_ROW_1TO1_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="verified_voting_dre_audit_2024_state",
+                to_columns=("Year", "State_Abbr"),
+                description="The same audit, totaled for the state.",
+            ),
+        ),
         description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
         physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",
         tags=("tier_a", "verified-voting", "audit"),
@@ -2352,6 +2365,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("S203_GEOID", "LANGUAGE"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("ST",),
+                to_dataset="dim_state",
+                to_columns=("state_fips",),
+                cardinality="many_to_many",
+                description="The state of the covered jurisdiction. Each state_fips appears once.",
+            ),
+        ),
         description="Census 2021 VRA Section 203 minority-language assistance determinations.",
         physical_name="vra_sec203.parquet",
         tags=("tier_a", "census", "vra-sec203"),
@@ -2408,13 +2430,8 @@ def _is_dataset_spec(obj: object) -> bool:
 
 _VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
 _HIVE_PARTITION_STEM_RE = re.compile(r"^[a-z0-9_]+=[a-z0-9_-]+$")
-_HIVE_PARENT_SPEC_ALIASES: dict[str, str] = {
-    "precinct_2024_block_weights": "precinct_block_weights_2020",
-}
-# A folder that borrows another table's spec can belong to a different partitioned target.
-_HIVE_PARENT_TARGETS: dict[str, dict[str, str]] = {
-    "precinct_2024_block_weights": {"precinct_canonical_crosswalk": "precinct_2024_expansion"},
-}
+# The column that must hold a partitioned file's label, so keys stay unique across a table's files.
+_PARTITION_COLUMNS: dict[str, str] = {"state": "State_Abbr"}
 
 # Case-sensitive exact sentinel strings that indicate accidental stringification of NaN/None/NA.
 # Case-sensitive matching intentionally preserves legitimate uppercase surnames (e.g., "NULL",
@@ -2502,8 +2519,9 @@ def _discover_catalog_parquets(
     *,
     active_tiers: frozenset[str],
 ) -> list[tuple[Path, Path, str]]:
-    """Return sorted ``(abs_path, rel_path, manifest_tier)`` for all contract-eligible Parquets.
+    """Return sorted ``(abs_path, rel_path, manifest_tier)`` for all contract-eligible tables.
 
+    A table is one Parquet file, or a folder of partitions named like ``state=FL.parquet``.
     Strictly skips ``data/raw/**``, ``external/**/raw/**``, hidden paths, and ``*.tmp`` files.
     """
     base = Path(data_dir).resolve()
@@ -2524,8 +2542,43 @@ def _discover_catalog_parquets(
             rel_tier = _classify_rel_tier(rel)
             if rel_tier not in active_tiers:
                 continue
+            if _HIVE_PARTITION_STEM_RE.fullmatch(pq_path.stem.lower()):
+                pq_path, rel = pq_path.parent, rel.parent
+                if found and found[-1][1] == rel:
+                    continue
             found.append((pq_path, rel, rel_tier))
     return found
+
+
+def _table_files(table_path: Path) -> list[Path]:
+    """Return a table's Parquet files: the file itself, or every partition in its folder."""
+    if table_path.is_file():
+        return [table_path]
+    return [
+        f
+        for f in sorted(table_path.glob("*.parquet"))
+        if _HIVE_PARTITION_STEM_RE.fullmatch(f.stem.lower())
+    ]
+
+
+def _partition_values(file: Path) -> dict[str, str]:
+    """Return the label in a partition's name: ``state=FL.parquet`` is ``{"state": "FL"}``."""
+    key, _, value = file.stem.partition("=")
+    return {key: value}
+
+
+def _verify_partition_label(file: Path) -> list[str]:
+    """Check that every row of a partition holds the value that its file name claims."""
+    errors = []
+    for key, value in _partition_values(file).items():
+        column = _PARTITION_COLUMNS.get(key)
+        if column not in pq.read_schema(file).names:
+            errors.append(f"{file.name}: no column holds partition {key!r} (expected {column}).")
+            continue
+        held = pc.unique(pq.read_table(file, columns=[column])[column]).to_pylist()
+        if held not in ([], [value]):
+            errors.append(f"{file.name}: {column} holds {held[:5]}, not only {value!r}.")
+    return errors
 
 
 def _infer_entity_grain_from_receipt(pq_path: Path) -> EntityGrain:
@@ -2579,91 +2632,6 @@ def _is_external_model_dataset(spec: DatasetSpec) -> bool:
     entry = _lookup_ddk_layer_entry(spec.table_name)
     return entry is not None and entry.is_external_source
 
-
-_PRECINCT_2024_EXPANSION_STATES: tuple[str, ...] = (
-    "ak",
-    "al",
-    "ar",
-    "fl",
-    "ga",
-    "ia",
-    "id",
-    "il",
-    "in",
-    "ks",
-    "ky",
-    "ma",
-    "md",
-    "mi",
-    "mn",
-    "ms",
-    "nd",
-    "ne",
-    "nh",
-    "nj",
-    "ny",
-    "oh",
-    "ok",
-    "or",
-    "pa",
-    "ri",
-    "sc",
-    "sd",
-    "tx",
-    "ut",
-    "vt",
-)
-_MART_8_RDH_2024_STATES: tuple[str, ...] = (
-    "al",
-    "ar",
-    "fl",
-    "ga",
-    "ia",
-    "id",
-    "il",
-    "ks",
-    "ky",
-    "ma",
-    "md",
-    "mn",
-    "ms",
-    "nd",
-    "ne",
-    "nh",
-    "nj",
-    "oh",
-    "ok",
-    "or",
-    "pa",
-    "ri",
-    "sc",
-    "tx",
-    "vt",
-)
-_PRECINCT_SPINE_2020_STATES: tuple[str, ...] = (
-    "az",
-    "ca",
-    "co",
-    "ct",
-    "dc",
-    "de",
-    "fl",
-    "hi",
-    "la",
-    "me",
-    "mo",
-    "mt",
-    "nc",
-    "nm",
-    "nv",
-    "tn",
-    "va",
-    "wa",
-    "wi",
-    "wv",
-    "wy",
-)
-_PRECINCT_2026_RDH_STATES: tuple[str, ...] = ("fl", "id", "md", "ms", "ne", "ok", "sc", "vt")
 
 _MODEL_METHODS: dict[str, ModelMethodSpec] = {
     "sentinel_churn_anomaly_scores": ModelMethodSpec(
@@ -2981,10 +2949,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         role="evidence",
         origin="rule",
         derived_from=(
-            *(
-                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}")
-                for st in _PRECINCT_2024_EXPANSION_STATES
-            ),
+            _local_ref("crosswalks_precinct_2024_expansion"),
             _EXT_RDH_2024,
         ),
     ),
@@ -2992,10 +2957,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         role="evidence",
         origin="rule",
         derived_from=(
-            *(
-                _local_ref(f"crosswalks_precinct_2026_rdh__state_{st}")
-                for st in _PRECINCT_2026_RDH_STATES
-            ),
+            _local_ref("crosswalks_precinct_2026_rdh"),
             _EXT_RDH_2026,
         ),
     ),
@@ -3052,10 +3014,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         model_method=_MODEL_METHODS["precinct_monotone_ei_diagnostics"],
         derived_from=(
             _local_ref("eavs_dim_county_2022"),
-            *(
-                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}")
-                for st in _PRECINCT_SPINE_2020_STATES
-            ),
+            _local_ref("crosswalks_precinct_canonical_crosswalk"),
             _EXT_CENSUS_PL94,
             _EXT_NYT_2024_PRECINCT,
         ),
@@ -3776,24 +3735,10 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_state"),
             _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26"),
             _local_ref("crosswalks_precinct_2024_expansion_qa"),
-            *(
-                _local_ref(f"crosswalks_precinct_2024_expansion__state_{st}")
-                for st in _MART_8_RDH_2024_STATES
-            ),
-            *(
-                _local_ref(
-                    f"crosswalks_precinct_block_weights_2020__precinct_2024_block_weights__state_{st}"
-                )
-                for st in _MART_8_RDH_2024_STATES
-            ),
-            *(
-                _local_ref(f"crosswalks_precinct_block_weights_2020__state_{st}")
-                for st in _PRECINCT_SPINE_2020_STATES
-            ),
-            *(
-                _local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}")
-                for st in _PRECINCT_SPINE_2020_STATES
-            ),
+            _local_ref("crosswalks_precinct_2024_expansion"),
+            _local_ref("crosswalks_precinct_2024_block_weights"),
+            _local_ref("crosswalks_precinct_block_weights_2020"),
+            _local_ref("crosswalks_precinct_canonical_crosswalk"),
             _ext_ref("MCDC Geocorr CD Crosswalk & Block-VAP Weights", "third_party"),
             _ext_ref(
                 "Cast Vote Record (CVR) Archives (AK/NV/GA/MN/NYC/WI/Kuriwaki)", "third_party"
@@ -3912,100 +3857,71 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_state"),
         ),
     ),
+    "precinct_canonical_crosswalk": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+            _EXT_CENSUS_TIGER_BLOCKS,
+            _EXT_CENSUS_PL94,
+            _EXT_MRLC_NLCD,
+        ),
+    ),
+    "precinct_block_weights_2020": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("crosswalks_precinct_canonical_crosswalk"),
+            _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
+            _EXT_CENSUS_TIGER_BLOCKS,
+            _EXT_CENSUS_PL94,
+            _EXT_MRLC_NLCD,
+        ),
+    ),
+    "precinct_2024_expansion": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_RDH_2024,
+            _EXT_STATE_SOS_2024,
+            _EXT_CENSUS_TIGER_BLOCKS,
+            _EXT_CENSUS_PL94,
+            _EXT_MRLC_NLCD,
+        ),
+    ),
+    "precinct_2024_block_weights": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("crosswalks_precinct_2024_expansion"),
+            _EXT_RDH_2024,
+            _EXT_STATE_SOS_2024,
+            _EXT_CENSUS_TIGER_BLOCKS,
+            _EXT_CENSUS_PL94,
+            _EXT_MRLC_NLCD,
+        ),
+    ),
+    "precinct_2026_rdh": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        derived_from=(
+            _local_ref("eavs_dim_county_2022"),
+            _EXT_RDH_2026,
+            _EXT_STATE_SOS_2026,
+            _EXT_CENSUS_TIGER_BLOCKS,
+            _EXT_CENSUS_PL94,
+        ),
+    ),
 }
 
 
 def _lookup_ddk_layer_entry(table_name: str) -> DDKLayerEntry | None:
     """Resolve explicit DDK layer, origin, model, and lineage metadata for any table name."""
-    low = str(table_name).strip().lower()
-    if low in DDK_LAYER_REGISTRY:
-        return DDK_LAYER_REGISTRY[low]
-    if low == "precinct_block_weights_2020" or low.startswith(
-        "precinct_block_weights_2020__state_"
-    ):
-        st = low.removeprefix("precinct_block_weights_2020__state_") if "__state_" in low else None
-        upstream: list[dict[str, str]] = [_local_ref("eavs_dim_county_2022")]
-        if st:
-            upstream.append(_local_ref(f"crosswalks_precinct_canonical_crosswalk__state_{st}"))
-        upstream.extend(
-            (
-                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-                _EXT_MRLC_NLCD,
-            )
-        )
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            is_external_source=False,
-            derived_from=tuple(upstream),
-        )
-    if low == "precinct_canonical_crosswalk" or low.startswith(
-        "precinct_canonical_crosswalk__state_"
-    ):
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            is_external_source=False,
-            derived_from=(
-                _local_ref("eavs_dim_county_2022"),
-                _ext_ref("Official State/County Precinct GIS Shapefiles", "publisher"),
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-                _EXT_MRLC_NLCD,
-            ),
-        )
-    if low == "precinct_2024_block_weights" or low.startswith(
-        "precinct_2024_block_weights__state_"
-    ):
-        st = low.removeprefix("precinct_2024_block_weights__state_") if "__state_" in low else None
-        upstream = [_local_ref("eavs_dim_county_2022")]
-        if st:
-            upstream.append(_local_ref(f"crosswalks_precinct_2024_expansion__state_{st}"))
-        upstream.extend(
-            (
-                _EXT_RDH_2024,
-                _EXT_STATE_SOS_2024,
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-                _EXT_MRLC_NLCD,
-            )
-        )
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            is_external_source=False,
-            derived_from=tuple(upstream),
-        )
-    if low == "precinct_2024_expansion" or low.startswith("precinct_2024_expansion__state_"):
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            is_external_source=False,
-            derived_from=(
-                _local_ref("eavs_dim_county_2022"),
-                _EXT_RDH_2024,
-                _EXT_STATE_SOS_2024,
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-                _EXT_MRLC_NLCD,
-            ),
-        )
-    if low == "precinct_2026_rdh" or low.startswith("precinct_2026_rdh__state_"):
-        return DDKLayerEntry(
-            role="derived",
-            origin="rule",
-            is_external_source=False,
-            derived_from=(
-                _local_ref("eavs_dim_county_2022"),
-                _EXT_RDH_2026,
-                _EXT_STATE_SOS_2026,
-                _EXT_CENSUS_TIGER_BLOCKS,
-                _EXT_CENSUS_PL94,
-            ),
-        )
-    return None
+    return DDK_LAYER_REGISTRY.get(str(table_name).strip().lower())
 
 
 def _apply_ddk_layer_override(
@@ -4049,6 +3965,34 @@ def _with_identifier_links(spec: DatasetSpec, column_names: Sequence[str]) -> Da
     return replace(spec, relationships=(*spec.relationships, *links))
 
 
+def _with_source_links(
+    spec: DatasetSpec,
+    column_names: Collection[str],
+    specs_by_id: Mapping[str, DatasetSpec],
+) -> DatasetSpec:
+    """Link a table to each table it was built from, when it carries that table's full key."""
+    linked = {r.to_dataset for r in spec.relationships}
+    links = []
+    for ref in spec.derived_from:
+        source = specs_by_id.get(ref.get("dataset_id", ""))
+        if (
+            source is not None
+            and source.primary_key
+            and source.table_name not in {spec.table_name, *linked}
+            and set(source.primary_key) <= set(column_names)
+            and all(r.to_dataset != spec.table_name for r in source.relationships)
+        ):
+            links.append(
+                RelationshipSpec(
+                    from_columns=source.primary_key,
+                    to_dataset=source.table_name,
+                    to_columns=source.primary_key,
+                    description=f"The {source.table_name} row that this row was built from.",
+                )
+            )
+    return replace(spec, relationships=(*spec.relationships, *links))
+
+
 def _resolve_spec_for_parquet(
     pq_path: Path,
     rel: Path,
@@ -4069,8 +4013,6 @@ def _resolve_spec_for_parquet(
         if rel_low.endswith(suffix):
             reg = CORE_DATASET_SPECS.get(spec_key)
             break
-    partition_token: str | None = None
-    partition_parent_override: str | None = None
     if reg is None:
         stem_low = pq_path.stem.lower()
         reg = registered.get(pq_path.name.lower()) or registered.get(stem_low)
@@ -4080,53 +4022,17 @@ def _resolve_spec_for_parquet(
                 reg = registered.get(stripped_stem) or registered.get(
                     f"__vintage__:{stripped_stem}"
                 )
-        if reg is None and _HIVE_PARTITION_STEM_RE.fullmatch(stem_low):
-            parent_low = pq_path.parent.name.lower()
-            reg = registered.get(parent_low) or registered.get(f"{parent_low}.parquet")
-            if reg is None and parent_low in _HIVE_PARENT_SPEC_ALIASES:
-                alias_key = _HIVE_PARENT_SPEC_ALIASES[parent_low]
-                reg = registered.get(alias_key) or registered.get(f"{alias_key}.parquet")
-                if reg is not None:
-                    partition_parent_override = parent_low
-            if reg is not None:
-                partition_token = re.sub(r"[^a-z0-9]+", "_", stem_low).strip("_")
     if reg is not None:
         pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
-        rels = tuple(
-            r for r in reg.relationships if all(col in schema_cols for col in r.from_columns)
-        )
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
-        if partition_token:
-            targets = _HIVE_PARENT_TARGETS.get(partition_parent_override or "", {})
-            rels = tuple(
-                replace(
-                    r,
-                    to_dataset=f"{targets.get(r.to_dataset, r.to_dataset)}__{partition_token}",
-                )
-                if r.same_partition
-                else r
-                for r in rels
-            )
-            if partition_parent_override:
-                base_ds_id = f"{reg.dataset_id}__{partition_parent_override}__{partition_token}"
-                raw_table_name = f"{partition_parent_override}__{partition_token}"
-            else:
-                base_ds_id = f"{reg.dataset_id}__{partition_token}"
-                raw_table_name = f"{reg.table_name}__{partition_token}"
-            ds_id = base_ds_id if base_ds_id not in seen_dataset_ids else fallback_id
-            out_table_name = _sanitize_odcs_table_name(raw_table_name, rel=rel)
-        else:
-            ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
-            out_table_name = reg.table_name
+        ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
         seen_dataset_ids.add(ds_id)
         return _apply_ddk_layer_override(
             replace(
                 reg,
                 dataset_id=ds_id,
-                table_name=out_table_name,
                 tier=connector_tier,
                 primary_key=pk,
-                relationships=rels,
                 concept_tags=ctags,
                 physical_name=pq_path.name,
             )
@@ -4642,7 +4548,9 @@ def build_ddk_project(
             if not tgt_alias:
                 absent_targets[rel_spec.to_dataset] += 1
                 continue
-            missing = [c for c in rel_spec.from_columns if c not in cols_by_alias[src_alias]]
+            when = rel_spec.when_equals[:1] if rel_spec.when_equals else ()
+            needed = (*rel_spec.from_columns, *when)
+            missing = [c for c in needed if c not in cols_by_alias[src_alias]]
             missing += [c for c in rel_spec.to_columns if c not in cols_by_alias[tgt_alias]]
             tgt_pk = pk_by_alias.get(tgt_alias, ())
             needs_pk = rel_spec.cardinality in {"many_to_one", "one_to_one"}
@@ -5306,6 +5214,7 @@ def emit_catalog_odcs_contracts(
     active_tiers = _normalize_manifest_tiers(include_tiers)
     registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics()
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
+    specs_by_id = {s.dataset_id: s for s in registered.values()}
 
     seen_ids: set[str] = set()
     staged: list[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]] = []
@@ -5314,16 +5223,16 @@ def emit_catalog_odcs_contracts(
     tagged_concepts: set[str] = set()
     used_concept_keys: set[str] = set()
     for pq_path, rel, rel_tier in discovered:
-        schema = pq.read_schema(pq_path)
-        meta = pq.read_metadata(pq_path)
-        spec = _with_identifier_links(
-            _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids),
-            schema.names,
-        )
+        files = _table_files(pq_path)
+        schema = pq.read_schema(files[0])
+        spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
+        spec = _with_identifier_links(spec, schema.names)
+        spec = _with_source_links(spec, schema.names, specs_by_id)
         contract_rel = rel.with_suffix(".odcs.json")
         def_prefix = posixpath.relpath("definitions", contract_rel.parent.as_posix())
         contract = build_odcs_contract(schema, spec, definition_rel_prefix=def_prefix)
-        assert_odcs_arrow_parity(pq_path, contract)
+        for file in files:
+            assert_odcs_arrow_parity(file, contract)
         emitted_contracts[rel.as_posix()] = contract
         contracts_by_contract_rel[contract_rel.as_posix()] = contract
         for tbl in contract.get("schema") or ():
@@ -5331,7 +5240,7 @@ def emit_catalog_odcs_contracts(
                 if (urn := _property_concept_urn(prop)) is not None:
                     tagged_concepts.add(urn)
                     used_concept_keys.add(_resolve_concept(urn).key)
-        staged.append((pq_path, rel, rel_tier, spec, meta, contract))
+        staged.append((pq_path, rel, rel_tier, spec, schema, contract))
 
     assert_concept_type_consistency(emitted_contracts)
     ddk_project, odps_product = build_ddk_project(staged, used_concept_keys)
@@ -5360,7 +5269,16 @@ def emit_catalog_odcs_contracts(
         )
 
     entries: list[dict[str, Any]] = []
-    for pq_path, rel, rel_tier, spec, meta, contract in staged:
+    for pq_path, rel, rel_tier, spec, schema, contract in staged:
+        files = [
+            {
+                "parquet_rel_path": file.relative_to(base).as_posix(),
+                "parquet_sha256": file_sha256(file),
+                "row_count": int(pq.read_metadata(file).num_rows),
+            }
+            | ({} if file == pq_path else {"partition_values": _partition_values(file)})
+            for file in _table_files(pq_path)
+        ]
         contract_rel = rel.with_suffix(".odcs.json")
         contract_path = target_out / contract_rel
         write_odcs_contract(contract, contract_path)
@@ -5369,7 +5287,7 @@ def emit_catalog_odcs_contracts(
         entries.append(
             {
                 "arrow_parity_ok": True,
-                "column_count": int(meta.num_columns),
+                "column_count": len(schema),
                 "contract_rel_path": contract_rel.as_posix(),
                 "contract_sha256": file_sha256(contract_path),
                 "dataset_id": spec.dataset_id,
@@ -5379,9 +5297,13 @@ def emit_catalog_odcs_contracts(
                 "manifest_tier": rel_tier,
                 "origin": spec.origin,
                 "parquet_rel_path": rel.as_posix(),
-                "parquet_sha256": file_sha256(pq_path),
                 "role": role,
-                "row_count": int(meta.num_rows),
+                "row_count": sum(f["row_count"] for f in files),
+                **(
+                    {"parquet_sha256": files[0]["parquet_sha256"]}
+                    if pq_path.is_file()
+                    else {"partitions": files}
+                ),
                 "table_name": str(contract["schema"][0]["name"]),
                 "tier": spec.tier,
                 "visibility": spec.visibility,
@@ -5638,7 +5560,12 @@ def verify_catalog_structural_invariants(
 
     structural_errors: dict[str, list[str]] = {}
     for rel_str in sorted(set(pq_map) & set(contract_map)):
-        errs = verify_parquet_structural_invariants(pq_map[rel_str], contract_map[rel_str])
+        table_path = Path(pq_map[rel_str])
+        errs = []
+        for file in _table_files(table_path):
+            errs += verify_parquet_structural_invariants(file, contract_map[rel_str])
+            if file != table_path:
+                errs += _verify_partition_label(file)
         if errs:
             structural_errors[rel_str] = errs
     return structural_errors
@@ -5720,7 +5647,7 @@ def verify_catalog_odcs_parity(
             continue
         loaded_contracts[rel_str] = contract
         contracts_by_contract_rel[c_rel] = contract
-        errs = verify_odcs_arrow_parity(pq_path, contract)
+        errs = [e for f in _table_files(pq_path) for e in verify_odcs_arrow_parity(f, contract)]
         if errs:
             parity_errors[rel_str] = errs
         else:

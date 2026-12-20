@@ -1668,7 +1668,8 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
     disk_modules = sorted(
         p.relative_to(repo_root).with_suffix("").as_posix().replace("/", ".")
         for p in comp_root.rglob("*.py")
-        if not p.name.startswith("_") and p.name not in {"common.py", "odcs.py"}
+        if not p.name.startswith("_")
+        and p.name not in {"common.py", "ddk_descriptor.py", "odcs.py"}
     )
     reg_modules = [entry.module for entry in COMPANION_REGISTRY]
     assert len(reg_modules) == len(set(reg_modules)), "Duplicate module in COMPANION_REGISTRY"
@@ -1680,7 +1681,7 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
     assert len(list_companion_modules(tier="B")) >= 8
     assert any(e.module == "companions.mart" for e in by_tier["C"])
 
-    for target in ("companions.mart", "companions.odcs"):
+    for target in ("companions.mart", "companions.odcs", "companions.ddk_descriptor"):
         proc = subprocess.run(
             [sys.executable, "-W", "error", "-m", target, "--help"],
             cwd=repo_root,

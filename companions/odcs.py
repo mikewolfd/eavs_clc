@@ -2019,6 +2019,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="policy_survey",
+                to_columns=("Year", "State_Abbr"),
+                description="The state's policy answers for that year.",
+            ),
+        ),
         description="State-cycle NVRA Section 8(d)(2) confirmation notice rates and ERIC context.",
         physical_name="confirmation_notices_state.parquet",
         tags=("core", "modules", "nvra"),
@@ -2132,7 +2140,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id", "anomaly_type"),
-        relationships=(_TIMESERIES_ROW_MTO1_REL,),
+        relationships=(
+            _TIMESERIES_ROW_MTO1_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="uocava_state",
+                to_columns=("Year", "State_Abbr"),
+                description="The state's UOCAVA totals for that year.",
+            ),
+        ),
         concept_tags={"county_fips": "county-fips-2022"},
         visibility="internal",
         description="Jurisdiction-level UOCAVA cross-item and FPCA/FWAB anomaly diagnostics.",
@@ -2210,7 +2226,30 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
-        relationships=(_TIMESERIES_ROW_1TO1_REL,),
+        relationships=(
+            _TIMESERIES_ROW_1TO1_REL,
+            RelationshipSpec(
+                from_columns=("county_fips",),
+                to_dataset="usda_ers_rucc_2023",
+                to_columns=("county_fips",),
+                when_equals=("ers_vintage_applicable", True),
+                description="The county's 2023 Rural-Urban Continuum Code.",
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips",),
+                to_dataset="usda_ers_uic_2024",
+                to_columns=("county_fips",),
+                when_equals=("ers_vintage_applicable", True),
+                description="The county's 2024 Urban Influence Code.",
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips",),
+                to_dataset="usda_ers_ersct_2025",
+                to_columns=("county_fips",),
+                when_equals=("ers_vintage_applicable", True),
+                description="The county's 2025 economic type.",
+            ),
+        ),
         description="Core EAVS timeseries enriched with USDA ERS RUCC/UIC/ERSCT rural-urban codes.",
         physical_name="enr_eavs.parquet",
         tags=("tier_a", "usda_ers", "enriched"),
@@ -2320,6 +2359,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_columns=("Year", "State_Abbr"),
                 description="The same audit, totaled for the state.",
             ),
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr", "fips_10_digit"),
+                to_dataset="verified_voting_2024",
+                to_columns=("Year", "State_Abbr", "fips_10_digit"),
+                description="The equipment that Verified Voting lists for the jurisdiction.",
+            ),
         ),
         description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
         physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",
@@ -2354,6 +2399,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "county_fips_2022"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="county_cvap_5yr",
+                to_columns=("county_fips_2022",),
+                description="The county's full 5-year citizen voting-age population record.",
+            ),
+        ),
         description="County-level 2024 EAVS turnout/registration joined to ACS 5-year CVAP.",
         physical_name="cvap_5yr_county_2024.parquet",
         tags=("tier_a", "census", "cvap"),
@@ -2526,6 +2579,7 @@ def _discover_catalog_parquets(
     """
     base = Path(data_dir).resolve()
     found: list[tuple[Path, Path, str]] = []
+    folders: set[Path] = set()
     for bucket in _CATALOG_PARQUET_BUCKETS:
         bdir = base / bucket
         if not bdir.is_dir():
@@ -2544,8 +2598,9 @@ def _discover_catalog_parquets(
                 continue
             if _HIVE_PARTITION_STEM_RE.fullmatch(pq_path.stem.lower()):
                 pq_path, rel = pq_path.parent, rel.parent
-                if found and found[-1][1] == rel:
+                if rel in folders:
                     continue
+                folders.add(rel)
             found.append((pq_path, rel, rel_tier))
     return found
 
@@ -2567,17 +2622,34 @@ def _partition_values(file: Path) -> dict[str, str]:
     return {key: value}
 
 
-def _verify_partition_label(file: Path) -> list[str]:
-    """Check that every row of a partition holds the value that its file name claims."""
+def _verify_table(table_path: Path, contract: Mapping[str, Any]) -> list[str]:
+    """Check every file of a table against its contract, and every partition against its label."""
     errors = []
+    for file in _table_files(table_path):
+        found = verify_odcs_arrow_parity(file, contract)
+        if file != table_path:
+            found = [f"{file.name}: {e}" for e in found or _verify_partition_label(file, contract)]
+        errors += found
+    return errors
+
+
+def _verify_partition_label(file: Path, contract: Mapping[str, Any]) -> list[str]:
+    """Check that a partition holds only the value in its name, and that the key includes it.
+
+    Together these keep keys unique across a table's files when they are unique in each file.
+    """
+    errors = []
+    primary_key = _extract_contract_primary_key(contract)
     for key, value in _partition_values(file).items():
         column = _PARTITION_COLUMNS.get(key)
         if column not in pq.read_schema(file).names:
-            errors.append(f"{file.name}: no column holds partition {key!r} (expected {column}).")
+            errors.append(f"no column holds partition {key!r} (expected {column}).")
             continue
+        if primary_key and column not in primary_key:
+            errors.append(f"primaryKey {list(primary_key)} lacks the partition column {column}.")
         held = pc.unique(pq.read_table(file, columns=[column])[column]).to_pylist()
         if held not in ([], [value]):
-            errors.append(f"{file.name}: {column} holds {held[:5]}, not only {value!r}.")
+            errors.append(f"{column} holds {held[:5]}, not only {value!r}.")
     return errors
 
 
@@ -2898,10 +2970,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
     "uocava_anomalies": DDKLayerEntry(
         role="evidence",
         origin="rule",
-        derived_from=(
-            _local_ref("eavs_cleaned_timeseries"),
-            _local_ref("eavs_module_uocava_state"),
-        ),
+        derived_from=(_local_ref("eavs_cleaned_timeseries"),),
     ),
     "transparency_scorecard_state": DDKLayerEntry(
         role="evidence",
@@ -3337,7 +3406,6 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("state_admin_mail_lifecycle_funnel_7state"),
             _local_ref("state_admin_usps_spm_county_rollup"),
-            _local_ref("state_admin_usps_rto_county_exposure_2026"),
             _EXT_NOAA_GHCN,
             _ext_ref("USPS MPFR/S&DC/PRC Facility Modernization Records", "publisher"),
         ),
@@ -3418,9 +3486,9 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("finance_alfin_county_units"),
             _local_ref("finance_mi_wa_va_county_rollup"),
             _local_ref("finance_state_comptroller_elections"),
-            _local_ref("finance_dataverse_pope_mohr_nc_spending"),
-            _local_ref("finance_dataverse_hill_ca_election_finance"),
             _local_ref("eavs_dim_county_2022"),
+            _ext_ref("Mohr et al. county election finance panels", "third_party"),
+            _ext_ref("California State Controller county election spending", "publisher"),
         ),
     ),
     "election_vendor_contracts_pricing": DDKLayerEntry(
@@ -3962,34 +4030,6 @@ def _with_identifier_links(spec: DatasetSpec, column_names: Sequence[str]) -> Da
         and _IDENTIFIER_LISTS[concept].to_dataset != spec.table_name
         and ((column,), _IDENTIFIER_LISTS[concept].to_dataset) not in declared
     )
-    return replace(spec, relationships=(*spec.relationships, *links))
-
-
-def _with_source_links(
-    spec: DatasetSpec,
-    column_names: Collection[str],
-    specs_by_id: Mapping[str, DatasetSpec],
-) -> DatasetSpec:
-    """Link a table to each table it was built from, when it carries that table's full key."""
-    linked = {r.to_dataset for r in spec.relationships}
-    links = []
-    for ref in spec.derived_from:
-        source = specs_by_id.get(ref.get("dataset_id", ""))
-        if (
-            source is not None
-            and source.primary_key
-            and source.table_name not in {spec.table_name, *linked}
-            and set(source.primary_key) <= set(column_names)
-            and all(r.to_dataset != spec.table_name for r in source.relationships)
-        ):
-            links.append(
-                RelationshipSpec(
-                    from_columns=source.primary_key,
-                    to_dataset=source.table_name,
-                    to_columns=source.primary_key,
-                    description=f"The {source.table_name} row that this row was built from.",
-                )
-            )
     return replace(spec, relationships=(*spec.relationships, *links))
 
 
@@ -5214,7 +5254,6 @@ def emit_catalog_odcs_contracts(
     active_tiers = _normalize_manifest_tiers(include_tiers)
     registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics()
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
-    specs_by_id = {s.dataset_id: s for s in registered.values()}
 
     seen_ids: set[str] = set()
     staged: list[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]] = []
@@ -5223,16 +5262,14 @@ def emit_catalog_odcs_contracts(
     tagged_concepts: set[str] = set()
     used_concept_keys: set[str] = set()
     for pq_path, rel, rel_tier in discovered:
-        files = _table_files(pq_path)
-        schema = pq.read_schema(files[0])
+        schema = pq.read_schema(_table_files(pq_path)[0])
         spec = _resolve_spec_for_parquet(pq_path, rel, rel_tier, schema, registered, seen_ids)
         spec = _with_identifier_links(spec, schema.names)
-        spec = _with_source_links(spec, schema.names, specs_by_id)
         contract_rel = rel.with_suffix(".odcs.json")
         def_prefix = posixpath.relpath("definitions", contract_rel.parent.as_posix())
         contract = build_odcs_contract(schema, spec, definition_rel_prefix=def_prefix)
-        for file in files:
-            assert_odcs_arrow_parity(file, contract)
+        if errors := _verify_table(pq_path, contract):
+            raise ValueError(f"{rel} does not match its contract:\n- " + "\n- ".join(errors))
         emitted_contracts[rel.as_posix()] = contract
         contracts_by_contract_rel[contract_rel.as_posix()] = contract
         for tbl in contract.get("schema") or ():
@@ -5564,8 +5601,6 @@ def verify_catalog_structural_invariants(
         errs = []
         for file in _table_files(table_path):
             errs += verify_parquet_structural_invariants(file, contract_map[rel_str])
-            if file != table_path:
-                errs += _verify_partition_label(file)
         if errs:
             structural_errors[rel_str] = errs
     return structural_errors
@@ -5647,7 +5682,7 @@ def verify_catalog_odcs_parity(
             continue
         loaded_contracts[rel_str] = contract
         contracts_by_contract_rel[c_rel] = contract
-        errs = [e for f in _table_files(pq_path) for e in verify_odcs_arrow_parity(f, contract)]
+        errs = _verify_table(pq_path, contract)
         if errs:
             parity_errors[rel_str] = errs
         else:

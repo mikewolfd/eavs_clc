@@ -429,7 +429,22 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("State_Abbr", "election_date"),
-        relationships=(_STATE_DIM_REL,),
+        relationships=(
+            _STATE_DIM_REL,
+            RelationshipSpec(
+                from_columns=("State_Abbr", "election_date"),
+                to_dataset="law_in_force_elections",
+                to_columns=("State_Abbr", "election_date"),
+                description="The rules in force for that state's general election.",
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="verified_voting_audit_recount_laws",
+                to_columns=("State_Abbr",),
+                when_equals=("has_verified_voting_row", True),
+                description="The state's audit and recount laws.",
+            ),
+        ),
         concept_tags={"Year": "election-year"},
         caveats=(
             "Unified State_Abbr x election_date ground-truth panel joining TPM (2016-2026), COVI "

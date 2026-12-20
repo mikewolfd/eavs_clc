@@ -772,6 +772,18 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             _DIM_COUNTY_2020_REL,
             _DIM_STATE_REL,
             _STATE_YEAR_MART_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="policy_survey",
+                to_columns=("Year", "State_Abbr"),
+                description="The state's policy answers for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("State_Abbr", "Year"),
+                to_dataset="jansa_dori_2004_2024",
+                to_columns=("State_Abbr", "Year"),
+                description="The state's voter-registration rules for that year.",
+            ),
         ),
         concept_tags={
             "Year": "election-year",
@@ -812,6 +824,25 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             _DIM_COUNTY_2020_REL,
             _DIM_STATE_REL,
             _STATE_YEAR_MART_REL,
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr", "county_fips_2022"),
+                to_dataset="polling_wait_times_mrp_county",
+                to_columns=("Year", "State_Abbr", "county_fips_2022"),
+                description="The county's modeled wait times for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022"),
+                to_dataset="county_polling_shock_features",
+                to_columns=("Year", "county_fips_2022"),
+                description="The county's polling-place changes for that year.",
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips_2020",),
+                to_dataset="chen_2016_county_wait_times",
+                to_columns=("county_fips_2020",),
+                when_equals=("Year", 2016),
+                description="The county's 2016 wait times from smartphone data.",
+            ),
         ),
         concept_tags={
             "Year": "election-year",

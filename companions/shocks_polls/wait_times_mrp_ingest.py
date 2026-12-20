@@ -278,7 +278,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         pii_status="no_pii_aggregate",
         primary_key=("Year", "State_Abbr", "county_fips_2022"),
-        relationships=(_DIM_COUNTY_2022_FK,),
+        relationships=(
+            _DIM_COUNTY_2022_FK,
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022"),
+                to_dataset="county_polling_shock_features",
+                to_columns=("Year", "county_fips_2022"),
+                description="The county's polling-place changes for that year.",
+            ),
+        ),
         concept_tags={
             "Year": "election-year",
             "State_Abbr": "state-abbr",

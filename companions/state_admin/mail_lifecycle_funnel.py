@@ -323,6 +323,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                     "Foreign key to dim_county_2022 across NC, NV, ME, GA, PA, FL, and CA counties."
                 ),
             ),
+            RelationshipSpec(
+                from_columns=("Year", "county_fips_2022", "mail_channel"),
+                to_dataset="nc_mail_arrival_county_agg",
+                to_columns=("Year", "county_fips_2022", "mail_channel"),
+                description="North Carolina's arrival detail for the same county and channel.",
+            ),
         ),
         concept_tags={
             "stage_8_rejected_total": "mail-rejection-count",

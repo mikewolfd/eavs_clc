@@ -19,9 +19,23 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from census_context.cvap_county import join_county_cvap_to_eavs
+from census_context.openfema import join_openfema_to_eavs
+from census_context.sec203 import join_sec203_to_eavs
 import eavs
+from eavs.aggregate import (
+    MIN_COVERAGE_SHARE,
+    combine_rate_sentinels,
+    compute_excl_updates_denom,
+    compute_matched_coverage,
+    compute_new_app_denom,
+    compute_provisional_denom_sentinel,
+    compute_provisional_denominator,
+    compute_provisional_weight,
+    reconcile_not_applicable_reg_rej,
+)
 from eavs.config import resolve_data_dir
-from eavs.io import file_sha256
+from eavs.io import col_nonneg, file_sha256
 from eavs.policy_survey import ERIC_DERIVED_COLUMNS
 from eavs.provenance import (
     CONNECTOR_CURATED_ASSET_REL_PATHS,
@@ -29,22 +43,28 @@ from eavs.provenance import (
     collect_manifest_files,
     load_upstream_errata,
 )
-from eavs.sentinels import PURE_STRING_SENTINEL_RE, SENTINEL_MATRIX_KEY_COLUMNS
+from eavs.sentinels import (
+    PURE_STRING_SENTINEL_RE,
+    SENTINEL_MATRIX_KEY_COLUMNS,
+    filter_sentinel_ledger_by_years,
+    sentinel_series_for_column,
+)
+from eavs.state_topic_metrics import (
+    compute_all_state_topic_ratios,
+    compute_confirmation_notice_metrics,
+    compute_dropbox_metrics,
+    compute_equipment_and_pollworker_metrics,
+    compute_mail_curing_metrics,
+    compute_sdr_metrics,
+    compute_uocava_metrics,
+)
 from medsl.clean import summarize_eavs_medsl_coverage
 import usda_ers
-from usda_ers.clean import ERSCT_2025_TYPOLOGY_COLS
+from usda_ers.clean import ERSCT_2025_TYPOLOGY_COLS, combine_ers_datasets, merge_ERS_to_EAVS
 
 pytestmark = pytest.mark.real_data
 
 _SHA_HEX_RE = re.compile(r"^[0-9a-f]{40}$")
-_SHARED_TABLEAU_RATE_PAIRS: tuple[tuple[str, str], ...] = (
-    ("Applicants", "reg_rejection_rate"),
-    ("Applicants (New + Rejected)", "reg_rejection_rate_new_applicants"),
-    ("Applicants (Excl Updates)", "reg_rejection_rate_excl_updates"),
-    ("Mail Rejected", "mail_rejection_rate"),
-    ("Provisional Rejected", "provisional_rejection_rate"),
-    ("Purged (EAC)", "purge_rate"),
-)
 _CONFNOTC_OUTCOME_COLS: tuple[str, ...] = (
     "confnotc_unreturned_share",
     "confnotc_undeliverable_share",
@@ -81,6 +101,38 @@ def real_data_dir() -> Path:
     if not ts_path.is_file() or not manifest_path.is_file():
         pytest.skip("Real built EAVS data not present in data_dir")
     return data_dir
+
+
+@pytest.fixture(scope="module")
+def real_topic_tables(real_data_dir: Path) -> dict[str, pd.DataFrame]:
+    """Compute in-memory state-topic metrics once from real cleaned EAVS artifacts."""
+    ts = pd.read_parquet(real_data_dir / "cleaned" / "timeseries.parquet")
+    sent_path = real_data_dir / "cleaned" / "timeseries_sentinels.parquet"
+    sent = pd.read_parquet(sent_path) if sent_path.is_file() else None
+    ps_path = real_data_dir / "cleaned" / "policy_survey.parquet"
+    ps = pd.read_parquet(ps_path) if ps_path.is_file() else None
+
+    uocava, _ = compute_uocava_metrics(ts, sentinels=sent, years=(2020, 2022, 2024))
+    mail_curing = compute_mail_curing_metrics(ts, sentinels=sent, years=(2022, 2024))
+    dropbox = compute_dropbox_metrics(ts, sentinels=sent, years=(2022, 2024))
+    notices, notice_reasons = compute_confirmation_notice_metrics(
+        ts, sentinels=sent, policy_survey=ps, years=(2020, 2022, 2024)
+    )
+    sdr = compute_sdr_metrics(ts, sentinels=sent, years=(2020, 2022, 2024))
+    equipment = compute_equipment_and_pollworker_metrics(
+        ts, sentinels=sent, years=(2020, 2022, 2024)
+    )
+    ratios_bundle = compute_all_state_topic_ratios(ts, sentinels=sent, years=(2020, 2022, 2024))
+    return {
+        "uocava": uocava,
+        "mail_curing": mail_curing,
+        "dropbox": dropbox,
+        "confirmation_notices": notices,
+        "confirmation_notice_reasons": notice_reasons,
+        "sdr": sdr,
+        "equipment_pollworkers": equipment,
+        **{f"ratios_{k}": v for k, v in ratios_bundle.items()},
+    }
 
 
 def _assert_no_unflagged_partition_sum_gt_one(
@@ -215,50 +267,191 @@ def test_build_manifest_disk_and_errata_parity(real_data_dir: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# B. state_rates.parquet <-> tableau_rates.parquet exact parity & guards
+# B. timeseries.parquet <-> state_rates.parquet pairwise-matched coverage & guards
 # ---------------------------------------------------------------------------
 
 
-def test_state_rates_and_tableau_rates_exact_parity(real_data_dir: Path) -> None:
-    """`state_rates.parquet` and `tableau_rates.parquet` match to <= 1e-12 across all 6 metrics."""
+def test_state_rates_pairwise_matched_coverage_invariants(real_data_dir: Path) -> None:
+    """`state_rates.parquet` matches direct pairwise-matched `timeseries` recomputation <= 1e-12."""
     sr = pd.read_parquet(real_data_dir / "processed" / "state_rates.parquet")
-    tb = pd.read_parquet(real_data_dir / "processed" / "tableau" / "tableau_rates.parquet")
+    years = sorted(pd.to_numeric(sr["Year"], errors="raise").astype(int).unique().tolist())
+    ts = pd.read_parquet(real_data_dir / "cleaned" / "timeseries.parquet")
+    sub = ts[ts["Year"].isin(years)].copy().reset_index(drop=True)
+    sent_path = real_data_dir / "cleaned" / "timeseries_sentinels.parquet"
+    sent_sub = (
+        filter_sentinel_ledger_by_years(pd.read_parquet(sent_path), years)
+        if sent_path.is_file()
+        else None
+    )
 
     sr_idx = sr.set_index(["Year", "State_Abbr"])
     expected_keys = set(sr_idx.index.tolist())
 
-    for tb_metric, sr_col in _SHARED_TABLEAU_RATE_PAIRS:
-        sub = tb[tb["Metric"] == tb_metric]
+    regist_tot = col_nonneg(sub, "regist_tot").astype("float64")
+    remov_tot = col_nonneg(sub, "remov_tot").astype("float64")
+    reg_tot = col_nonneg(sub, "reg_tot").astype("float64")
+    reg_rej_clean = col_nonneg(sub, "reg_rej").astype("float64")
+    mail_ret = col_nonneg(sub, "mail_ret").astype("float64")
+    mail_rej = col_nonneg(sub, "mail_rej_tot").astype("float64")
+    prov_rej = col_nonneg(sub, "prov_rej").astype("float64")
+
+    reg_tot_sent = sentinel_series_for_column(sub, "reg_tot", sub["reg_tot"], sent_sub)
+    reg_rej_sent = sentinel_series_for_column(sub, "reg_rej", sub["reg_rej"], sent_sub)
+    reg_valid_sent = sentinel_series_for_column(sub, "reg_valid", sub["reg_valid"], sent_sub)
+    reg_updt_sent = sentinel_series_for_column(sub, "reg_updt", sub["reg_updt"], sent_sub)
+    mail_ret_sent = sentinel_series_for_column(sub, "mail_ret", sub["mail_ret"], sent_sub)
+    mail_rej_sent = sentinel_series_for_column(sub, "mail_rej_tot", sub["mail_rej_tot"], sent_sub)
+    prov_rej_sent = sentinel_series_for_column(sub, "prov_rej", sub["prov_rej"], sent_sub)
+    reg_rej = reconcile_not_applicable_reg_rej(sub, reg_rej_clean, reg_rej_sent).astype("float64")
+
+    prov_denom = compute_provisional_denominator(sub).astype("float64")
+    prov_weight = compute_provisional_weight(sub, prov_denom).astype("float64")
+    prov_denom_sent = compute_provisional_denom_sentinel(sub, prov_denom, sent_sub)
+
+    year_num = pd.to_numeric(sub["Year"], errors="raise")
+    rate_specs = (
+        (
+            "reg_rejection_rate",
+            reg_rej,
+            reg_tot,
+            reg_tot,
+            "reg",
+            combine_rate_sentinels(reg_rej_sent, reg_tot_sent),
+            True,
+            None,
+        ),
+        (
+            "reg_rejection_rate_new_applicants",
+            reg_rej,
+            compute_new_app_denom(sub, reg_rej).astype("float64"),
+            reg_tot,
+            "reg",
+            combine_rate_sentinels(
+                reg_rej_sent, combine_rate_sentinels(reg_valid_sent, reg_tot_sent)
+            ),
+            True,
+            None,
+        ),
+        (
+            "reg_rejection_rate_excl_updates",
+            reg_rej,
+            compute_excl_updates_denom(sub).astype("float64"),
+            reg_tot,
+            "reg",
+            combine_rate_sentinels(
+                reg_rej_sent, combine_rate_sentinels(reg_updt_sent, reg_tot_sent)
+            ),
+            True,
+            year_num < 2024,
+        ),
+        (
+            "mail_rejection_rate",
+            mail_rej,
+            mail_ret,
+            mail_ret,
+            "mail",
+            combine_rate_sentinels(mail_rej_sent, mail_ret_sent),
+            True,
+            None,
+        ),
+        (
+            "provisional_rejection_rate",
+            prov_rej,
+            prov_denom,
+            prov_weight,
+            "prov",
+            combine_rate_sentinels(prov_rej_sent, prov_denom_sent),
+            True,
+            None,
+        ),
+        (
+            "purge_rate",
+            remov_tot,
+            regist_tot,
+            regist_tot,
+            None,
+            None,
+            False,
+            None,
+        ),
+    )
+
+    for (
+        sr_col,
+        numer_raw,
+        denom_raw,
+        weight_raw,
+        zd_kind,
+        comb_sent,
+        strict_binom,
+        not_cov,
+    ) in rate_specs:
+        nc = (
+            not_cov.fillna(False).astype("bool")
+            if not_cov is not None
+            else pd.Series(False, index=sub.index, dtype="bool")
+        )
+        numer = numer_raw.mask(nc, np.nan)
+        denom = denom_raw.mask(nc, np.nan)
+        cov_w = weight_raw.mask(nc, np.nan)
+        eff_sent = comb_sent.mask(nc, np.nan) if comb_sent is not None else None
+        mc = compute_matched_coverage(
+            sub,
+            numer,
+            denom,
+            group_cols=["Year", "State_Abbr"],
+            coverage_weight=cov_w,
+            zero_denom_kind=zd_kind,
+            numer_sentinel=eff_sent,
+            min_coverage_share=MIN_COVERAGE_SHARE,
+            exclude_numer_gt_denom=strict_binom,
+        )
+        if strict_binom:
+            # Strict-binomial guard: zero matched N>D rows & zero -88/-99 VZD leaks.
+            assert not (mc.both_ok & (numer > denom)).fillna(False).any(), (
+                f"Matched N>D row leaked into {sr_col}"
+            )
+            if eff_sent is not None:
+                vzd_sent_bad = mc.verified_zero & eff_sent.isin([-88.0, -99.0]).fillna(False)
+                assert not vzd_sent_bad.any(), f"VZD -88/-99 sentinel leak in {sr_col}"
+
+        grp_df = mc.group.set_index(["Year", "State_Abbr"])
         seen_keys: set[tuple[int, str]] = set()
-        for (yr, st), grp in sub.groupby(["Year", "State_Abbr"], sort=False):
+        for (yr, st), row in grp_df.iterrows():
             key = (int(yr), str(st))
             seen_keys.add(key)
-            assert key in sr_idx.index, f"Key {key} in tableau_rates missing from state_rates"
-
+            assert key in sr_idx.index, f"Key {key} missing from state_rates for {sr_col}"
+            is_inactive = sr_col == "reg_rejection_rate_excl_updates" and int(yr) < 2024
             sr_cov = sr_idx.loc[key, f"{sr_col}_coverage_share"]
-            tb_cov = grp["State_Coverage_Share"].iloc[0]
-            if pd.isna(sr_cov):
-                assert pd.isna(tb_cov), f"{tb_metric} {key} coverage mismatch: {tb_cov} vs NA"
+            exp_cov = np.nan if is_inactive else row["coverage_share"]
+            if pd.isna(exp_cov):
+                assert pd.isna(sr_cov), f"{sr_col} {key} coverage mismatch: {sr_cov} vs NA"
             else:
-                assert float(tb_cov) == pytest.approx(float(sr_cov), abs=1e-12), (
-                    f"{tb_metric} {key} coverage mismatch: {tb_cov} vs {sr_cov}"
+                assert float(sr_cov) == pytest.approx(float(exp_cov), abs=1e-12), (
+                    f"{sr_col} {key} coverage mismatch: {sr_cov} vs {exp_cov}"
                 )
 
             sr_val = sr_idx.loc[key, sr_col]
-            meets = bool(grp["Meets_Coverage_Threshold"].iloc[0])
-            if meets and grp["Denominator"].notna().any():
-                tb_val = float(grp["Numerator"].sum() / grp["Denominator"].sum())
-                assert not pd.isna(sr_val), f"Expected non-null {sr_col} for {key}"
-                assert tb_val == pytest.approx(float(sr_val), abs=1e-12), (
-                    f"{tb_metric}/{sr_col} {key} parity drift: {tb_val} vs {sr_val}"
+            if (
+                (not is_inactive)
+                and bool(row["meets_coverage_threshold"])
+                and pd.notna(row["mat_d"])
+                and float(row["mat_d"]) > 0.0
+            ):
+                exp_val = float(row["mat_n"]) / float(row["mat_d"])
+                assert pd.notna(sr_val), f"Expected non-null {sr_col} for {key}"
+                assert float(sr_val) == pytest.approx(exp_val, abs=1e-12), (
+                    f"{sr_col} {key} pairwise rate drift: {sr_val} vs {exp_val}"
                 )
+                if strict_binom:
+                    assert 0.0 <= float(sr_val) <= 1.0, (
+                        f"Strict-binomial rate {sr_col} out of [0, 1] for {key}: {sr_val}"
+                    )
             else:
                 assert pd.isna(sr_val), (
-                    f"Expected NA {sr_col} for {key} when tableau is suppressed, got {sr_val}"
+                    f"Expected NA {sr_col} for {key} when suppressed/inactive, got {sr_val}"
                 )
-        assert seen_keys == expected_keys, (
-            f"Key mismatch between tableau & state_rates: {tb_metric}"
-        )
+        assert seen_keys == expected_keys, f"Key mismatch on {sr_col}"
 
 
 def test_state_rates_algebraic_and_fallback_invariants(real_data_dir: Path) -> None:
@@ -286,19 +479,23 @@ def test_state_rates_algebraic_and_fallback_invariants(real_data_dir: Path) -> N
 
 
 # ---------------------------------------------------------------------------
-# C. Active-sibling partition publishability floors & sum bounds
+# C. Active-sibling partition publishability floors & sum bounds (state_topic_metrics)
 # ---------------------------------------------------------------------------
 
 
-def test_sdr_state_active_sibling_invariants(real_data_dir: Path) -> None:
-    """SDR state table preserves single-sibling states, dual-sibling sums, and -99 telemetry."""
-    sdr = pd.read_parquet(real_data_dir / "processed" / "modules" / "sdr_state.parquet")
+def test_sdr_state_active_sibling_invariants(real_topic_tables: dict[str, pd.DataFrame]) -> None:
+    """SDR metrics preserve single-sibling states, dual-sibling sums, and -99 telemetry."""
+    sdr = real_topic_tables["sdr"]
     assert int(sdr["sdr_election_day_share"].notna().sum()) >= 60
     assert int(sdr["sdr_non_election_day_share"].notna().sum()) >= 58
 
     sdr_idx = sdr.set_index(["Year", "State_Abbr"])
+    sdr_ratios = real_topic_tables["ratios_sdr"]
     for key in ((2020, "NH"), (2022, "NH"), (2024, "NH"), (2020, "CT"), (2022, "CT")):
         assert pd.notna(sdr_idx.loc[key, "sdr_election_day_share"]), f"Missing SDR ED share: {key}"
+        assert float(sdr_ratios.loc[key, "sdr_election_day_share"]) == pytest.approx(
+            float(sdr_idx.loc[key, "sdr_election_day_share"]), abs=1e-12
+        )
     for key in ((2020, "NE"), (2022, "NE"), (2024, "NE"), (2024, "NC")):
         assert pd.notna(sdr_idx.loc[key, "sdr_non_election_day_share"]), (
             f"Missing SDR non-ED share: {key}"
@@ -319,13 +516,11 @@ def test_sdr_state_active_sibling_invariants(real_data_dir: Path) -> None:
     )
 
 
-def test_confirmation_notices_state_active_sibling_and_eric_invariants(
-    real_data_dir: Path,
+def test_confirmation_notices_active_sibling_and_eric_invariants(
+    real_topic_tables: dict[str, pd.DataFrame],
 ) -> None:
     """Confirmation notices preserve single/multi-sibling outcomes, OH 2024 sum, ERIC, and -66."""
-    cn = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "confirmation_notices_state.parquet"
-    )
+    cn = real_topic_tables["confirmation_notices"]
     assert int(cn["confnotc_unreturned_share"].notna().sum()) >= 85
     assert int(cn["confnotc_undeliverable_share"].notna().sum()) >= 85
     assert int(cn["confnotc_nochange_share"].notna().sum()) >= 85
@@ -353,7 +548,7 @@ def test_confirmation_notices_state_active_sibling_and_eric_invariants(
         )
 
     missing_eric = [c for c in ERIC_DERIVED_COLUMNS if c not in cn.columns]
-    assert not missing_eric, f"Missing ERIC columns on confirmation_notices_state: {missing_eric}"
+    assert not missing_eric, f"Missing ERIC columns on confirmation notices: {missing_eric}"
 
     _assert_no_unflagged_partition_sum_gt_one(
         cn, _CONFNOTC_OUTCOME_COLS, "confnotc_share_sum_exceeds_one_flag"
@@ -374,11 +569,12 @@ def test_confirmation_notices_state_active_sibling_and_eric_invariants(
     )
 
 
-def test_confirmation_notice_reasons_state_sentinels_and_conservation(real_data_dir: Path) -> None:
-    """2024 confirmation_notice_reasons_state preserves -99/-88 telemetry & missingness parity."""
-    cnr = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "confirmation_notice_reasons_state.parquet"
-    )
+def test_confirmation_notice_reasons_sentinels_and_conservation(
+    real_data_dir: Path,
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
+    """2024 confirmation-notice reasons preserve -99/-88 telemetry & missingness parity."""
+    cnr = real_topic_tables["confirmation_notice_reasons"]
     assert not cnr.empty
     assert (cnr["Year"] >= 2024).all()
     cnr_idx = cnr.set_index(["State_Abbr", "reason_key"])
@@ -451,9 +647,12 @@ def test_confirmation_notice_reasons_state_sentinels_and_conservation(real_data_
     assert not leaks_99, f"2024 confrsn -99 collapsed to 0.0: {leaks_99}"
 
 
-def test_uocava_state_active_sibling_invariants(real_data_dir: Path) -> None:
-    """UOCAVA preserves ID 2022, CA 2020 matched disposition sum/-99, and ME 0.0 DNA share."""
-    uoc = pd.read_parquet(real_data_dir / "processed" / "modules" / "uocava_state.parquet")
+def test_uocava_active_sibling_and_anomalies_invariants(
+    real_data_dir: Path,
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
+    """UOCAVA preserves ID 2022, CA 2020 matched disposition sum/-99, ME 0.0 DNA, and anomalies."""
+    uoc = real_topic_tables["uocava"]
     assert int(uoc["uocava_count_rate"].notna().sum()) >= 150
 
     uoc_idx = uoc.set_index(["Year", "State_Abbr"])
@@ -497,7 +696,7 @@ def test_uocava_state_active_sibling_invariants(real_data_dir: Path) -> None:
     assert pd.isna(wv22["uocava_signature_rejection_share"])
     assert float(wv22["uocava_signature_rejection_share_coverage_share"]) < 0.80
 
-    # v0.3.0: FPCA and year-masked FWAB cross-item anomalies surfaced without 2024 -66 false hits.
+    # Surviving processed/modules/uocava_anomalies.parquet surfaces FPCA & year-masked FWAB hits.
     anoms = pd.read_parquet(real_data_dir / "processed" / "modules" / "uocava_anomalies.parquet")
     anom_types = set(anoms["anomaly_type"].astype(str).unique())
     assert {
@@ -512,9 +711,11 @@ def test_uocava_state_active_sibling_invariants(real_data_dir: Path) -> None:
     assert not fwab_rej_anoms["Year"].isin([2018, 2024]).any()
 
 
-def test_mail_curing_state_active_sibling_and_cycle_guard_invariants(real_data_dir: Path) -> None:
+def test_mail_curing_active_sibling_and_cycle_guard_invariants(
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
     """Mail curing preserves IN/OH 2024, HI 2024 sum==1.0, and zero -66 pre-2024 leaks."""
-    mc = pd.read_parquet(real_data_dir / "processed" / "modules" / "mail_curing_state.parquet")
+    mc = real_topic_tables["mail_curing"]
     assert int(mc["mail_cure_rejection_rate"].notna().sum()) >= 25
 
     mc_idx = mc.set_index(["Year", "State_Abbr"])
@@ -546,11 +747,11 @@ def test_mail_curing_state_active_sibling_and_cycle_guard_invariants(real_data_d
         assert float(ks24[f"{base}_not_available_share"]) == pytest.approx(1.0, abs=1e-12)
 
 
-def test_dropbox_state_strict_binomial_ut_suppression_and_ks_retention(real_data_dir: Path) -> None:
+def test_dropbox_strict_binomial_ut_suppression_and_ks_retention(
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
     """R7: UT 2022/2024 dropbox_mail_return_share suppressed (<80% cov); KS 2022 stays published."""
-    db_idx = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "dropbox_state.parquet"
-    ).set_index(["Year", "State_Abbr"])
+    db_idx = real_topic_tables["dropbox"].set_index(["Year", "State_Abbr"])
     for yr in (2022, 2024):
         row = db_idx.loc[(yr, "UT")]
         assert pd.isna(row["dropbox_mail_return_share"]), (
@@ -569,20 +770,19 @@ def test_dropbox_state_strict_binomial_ut_suppression_and_ks_retention(real_data
 # ---------------------------------------------------------------------------
 
 
-def test_partial_denominator_and_weight_not_available_telemetry(real_data_dir: Path) -> None:
+def test_partial_denominator_and_weight_not_available_telemetry(
+    real_data_dir: Path,
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
     """Voter-base fallback weights preserve partial-denominator/weight -99 sentinel shares."""
-    mc_idx = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "mail_curing_state.parquet"
-    ).set_index(["Year", "State_Abbr"])
+    mc_idx = real_topic_tables["mail_curing"].set_index(["Year", "State_Abbr"])
     for st, floor in (("AR", 0.80), ("IL", 0.30), ("CA", 0.15), ("OH", 0.15)):
         assert float(mc_idx.loc[(2024, st), "mail_cure_success_rate_not_available_share"]) >= floor
         assert (
             float(mc_idx.loc[(2024, st), "mail_cure_rejection_rate_not_available_share"]) >= floor
         )
 
-    pw_idx = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "equipment_pollworkers_state.parquet"
-    ).set_index(["Year", "State_Abbr"])
+    pw_idx = real_topic_tables["equipment_pollworkers"].set_index(["Year", "State_Abbr"])
     assert float(pw_idx.loc[(2024, "AL"), "new_pollworker_share_not_available_share"]) >= 0.40
     assert float(pw_idx.loc[(2024, "GA"), "new_pollworker_share_not_available_share"]) >= 0.25
     assert (
@@ -618,9 +818,7 @@ def test_partial_denominator_and_weight_not_available_telemetry(real_data_dir: P
     assert float(sr_idx.loc[(2024, "ME"), "turnout_rate_regist_actv_not_available_share"]) >= 0.007
     assert float(sr_idx.loc[(2024, "ME"), "mail_rejection_rate_not_available_share"]) >= 0.007
 
-    uoc_idx = pd.read_parquet(
-        real_data_dir / "processed" / "modules" / "uocava_state.parquet"
-    ).set_index(["Year", "State_Abbr"])
+    uoc_idx = real_topic_tables["uocava"].set_index(["Year", "State_Abbr"])
     assert float(uoc_idx.loc[(2024, "AR"), "fpca_rejection_rate_not_available_share"]) >= 0.40
     assert float(uoc_idx.loc[(2022, "MT"), "fpca_rejection_rate_not_available_share"]) >= 0.30
     assert float(uoc_idx.loc[(2024, "SD"), "fpca_rejection_rate_not_available_share"]) >= 0.40
@@ -709,7 +907,7 @@ def test_policy_survey_zero_negatives_and_2024_eric_count(real_data_dir: Path) -
 
 
 # ---------------------------------------------------------------------------
-# D2. Universal conservation invariants (Sentinel matrix, state tables, Tableau)
+# D2. Universal conservation invariants (Sentinel matrix, state tables)
 # ---------------------------------------------------------------------------
 
 
@@ -782,18 +980,27 @@ def test_universal_sentinel_matrix_conservation(real_data_dir: Path) -> None:
     )
 
 
-def test_universal_state_table_sentinel_conservation(real_data_dir: Path) -> None:
-    """Scan state_rates + every modules/*_state table for sentinel bounds and <= 0.20 DNA gate."""
-    state_tables = [real_data_dir / "processed" / "state_rates.parquet"] + sorted(
-        (real_data_dir / "processed" / "modules").glob("*_state.parquet")
-    )
-    assert len(state_tables) >= 8
-    for path in state_tables:
-        if path.name == "transparency_scorecard_state.parquet":
-            continue
-        df = pd.read_parquet(path)
+def test_universal_state_table_sentinel_conservation(
+    real_data_dir: Path,
+    real_topic_tables: dict[str, pd.DataFrame],
+) -> None:
+    """Scan state_rates + every state_topic_metrics frame for sentinel bounds and <= 0.20 DNA."""
+    named_tables: list[tuple[str, pd.DataFrame]] = [
+        (
+            "state_rates.parquet",
+            pd.read_parquet(real_data_dir / "processed" / "state_rates.parquet"),
+        ),
+        ("uocava", real_topic_tables["uocava"]),
+        ("mail_curing", real_topic_tables["mail_curing"]),
+        ("dropbox", real_topic_tables["dropbox"]),
+        ("confirmation_notices", real_topic_tables["confirmation_notices"]),
+        ("confirmation_notice_reasons", real_topic_tables["confirmation_notice_reasons"]),
+        ("sdr", real_topic_tables["sdr"]),
+        ("equipment_pollworkers", real_topic_tables["equipment_pollworkers"]),
+    ]
+    for name, df in named_tables:
         dna_cols = [c for c in df.columns if c.endswith("not_available_share")]
-        assert dna_cols, f"Expected sentinel share columns in {path.name}"
+        assert dna_cols, f"Expected sentinel share columns in {name}"
         for c99 in dna_cols:
             c88 = c99.replace("not_available_share", "not_applicable_share")
             s99 = pd.to_numeric(df[c99], errors="coerce")
@@ -803,13 +1010,13 @@ def test_universal_state_table_sentinel_conservation(real_data_dir: Path) -> Non
                 else pd.Series(0.0, index=df.index, dtype="float64")
             )
             assert not ((s99 < -1e-12) | (s99 > 1.0 + 1e-12)).fillna(False).any(), (
-                f"Out-of-bounds {c99} in {path.name}"
+                f"Out-of-bounds {c99} in {name}"
             )
             assert not ((s88 < -1e-12) | (s88 > 1.0 + 1e-12)).fillna(False).any(), (
-                f"Out-of-bounds {c88} in {path.name}"
+                f"Out-of-bounds {c88} in {name}"
             )
             assert not ((s99.fillna(0.0) + s88.fillna(0.0)) > 1.0 + 1e-9).any(), (
-                f"s99 + s88 > 1.0 for {c99}/{c88} in {path.name}"
+                f"s99 + s88 > 1.0 for {c99}/{c88} in {name}"
             )
             base = (
                 "share_of_notices"
@@ -819,83 +1026,18 @@ def test_universal_state_table_sentinel_conservation(real_data_dir: Path) -> Non
             if base in df.columns:
                 bad = df[df[base].notna() & (s99 > 0.20 + 1e-9)]
                 assert bad.empty, (
-                    f"Published rate {base} with not_available_share > 0.20 in {path.name}:\n"
+                    f"Published rate {base} with not_available_share > 0.20 in {name}:\n"
                     f"{bad[['Year', 'State_Abbr', base, c99]]}"
                 )
 
 
-def test_universal_tableau_binomial_and_vzd_conservation(real_data_dir: Path) -> None:
-    """Zero N>D across binomial Tableau tables, KS mail_reasons clean, zero -88/-99 VZD leaks."""
-    tr = pd.read_parquet(real_data_dir / "processed" / "tableau" / "tableau_rates.parquet")
-    tr_binom = tr[tr["Metric"] != "Purged (EAC)"]
-    assert (
-        int(
-            (
-                tr_binom["Numerator"].notna() & (tr_binom["Numerator"] > tr_binom["Denominator"])
-            ).sum()
-        )
-        == 0
-    )
-
-    tc = pd.read_parquet(real_data_dir / "processed" / "tableau" / "tableau_channel_rates.parquet")
-    assert int((tc["Numerator"].notna() & (tc["Numerator"] > tc["Denominator"])).sum()) == 0
-
-    sent = pd.read_parquet(real_data_dir / "cleaned" / "timeseries_sentinels.parquet")
-    sent_recent = sent[sent["Year"].isin([2020, 2022, 2024])]
-    vzd_bad = 0
-    for stem in tc["Channel_Stem"].unique():
-        col = f"regrej_{stem}"
-        if col not in sent_recent.columns:
-            continue
-        sub_vzd = tc[(tc["Channel_Stem"] == stem) & tc["Verified_Zero_Denom"].fillna(False)]
-        if sub_vzd.empty:
-            continue
-        merged = sub_vzd.merge(
-            sent_recent[["Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name", col]],
-            on=["Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"],
-            how="left",
-        )
-        vzd_bad += int(merged[col].isin([-88, -99]).fillna(False).sum())
-    assert vzd_bad == 0, f"Found {vzd_bad} Verified_Zero_Denom rows with -88/-99 in channel_rates"
-
-    tm = pd.read_parquet(real_data_dir / "processed" / "tableau" / "tableau_mail_reasons.parquet")
-    assert int((tm["Numerator"].notna() & (tm["Numerator"] > tm["Denominator"])).sum()) == 0
-    assert (
-        int(
-            (
-                tm["Reason_Share_Numerator"].notna()
-                & (tm["Reason_Share_Numerator"] > tm["Total_Mail_Rejected_Matched"])
-            ).sum()
-        )
-        == 0
-    )
-    ks_unseal = tm[
-        (tm["Year"] == 2024) & (tm["State_Abbr"] == "KS") & (tm["Reason"] == "Envelope Not Sealed")
-    ]
-    ks_post = tm[
-        (tm["Year"] == 2024)
-        & (tm["State_Abbr"] == "KS")
-        & (tm["Reason"] == "Missing/Illegible Postmark")
-    ]
-    unseal_share = float(
-        ks_unseal["Reason_Share_Numerator"].sum() / ks_unseal["Total_Mail_Rejected_Matched"].sum()
-    )
-    post_share = float(
-        ks_post["Reason_Share_Numerator"].sum() / ks_post["Total_Mail_Rejected_Matched"].sum()
-    )
-    assert 0.0 < unseal_share < 0.02, (
-        f"Expected 2024 KS Envelope Not Sealed < 2%, got {unseal_share}"
-    )
-    assert 0.0 < post_share < 0.06, f"Expected 2024 KS Missing Postmark < 6%, got {post_share}"
-
-
 # ---------------------------------------------------------------------------
-# E. Geo bridge & optional connector invariants
+# E. Geo bridge & canonical external connector invariants
 # ---------------------------------------------------------------------------
 
 
 def test_geo_bridge_maine_synthetic_overrides(real_data_dir: Path) -> None:
-    """Maine 23099* townships resolve to real counties across bridge, timeseries, and tableau."""
+    """Maine 23099* townships resolve to real counties across geo_bridge and timeseries."""
     gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
     for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
         sub = gb[gb["FIPSCode"] == fips_code]
@@ -906,20 +1048,19 @@ def test_geo_bridge_maine_synthetic_overrides(real_data_dir: Path) -> None:
     assert int((gb["county_fips_2020"] == "23099").fillna(False).sum()) == 0
     assert int((gb["county_fips_2022"] == "23099").fillna(False).sum()) == 0
 
-    for rel_path in ("cleaned/timeseries.parquet", "processed/tableau/tableau_totals.parquet"):
-        df = pd.read_parquet(real_data_dir / rel_path, columns=["FIPSCode", "county_fips"])
-        assert int((df["county_fips"] == "23099").fillna(False).sum()) == 0, (
-            f"23099 county_fips leak in {rel_path}"
+    df = pd.read_parquet(
+        real_data_dir / "cleaned" / "timeseries.parquet", columns=["FIPSCode", "county_fips"]
+    )
+    assert int((df["county_fips"] == "23099").fillna(False).sum()) == 0, (
+        "23099 county_fips leak in cleaned/timeseries.parquet"
+    )
+    for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
+        sub = df[df["FIPSCode"] == fips_code]
+        assert not sub.empty, f"Expected Maine rows in timeseries for FIPSCode={fips_code}"
+        assert sub["county_fips"].notna().all(), f"Null county_fips on {fips_code} in timeseries"
+        assert set(sub["county_fips"].astype(str)) == {expected_county}, (
+            f"Wrong county_fips on {fips_code} in timeseries"
         )
-        for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
-            sub = df[df["FIPSCode"] == fips_code]
-            assert not sub.empty, f"Expected Maine rows in {rel_path} for FIPSCode={fips_code}"
-            assert sub["county_fips"].notna().all(), (
-                f"Null county_fips on {fips_code} in {rel_path}"
-            )
-            assert set(sub["county_fips"].astype(str)) == {expected_county}, (
-                f"Wrong county_fips on {fips_code} in {rel_path}"
-            )
 
     # Universal geography parity: zero unmapped rows in 2020-2024 AND zero contradictions between
     # timeseries.county_fips and eavs_geo_bridge.county_fips_2022 across all cycles.
@@ -943,12 +1084,18 @@ def test_geo_bridge_maine_synthetic_overrides(real_data_dir: Path) -> None:
 
 
 def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Path) -> None:
-    """Maine consolidated counties are unmasked, WI/VT masked, and zero active>total inversions."""
-    cvap_path = real_data_dir / "enriched" / "census_context" / "cvap_5yr_county_2024.parquet"
+    """Canonical `county_cvap_5yr.parquet` joins cleanly: ME unmasked, WI/VT masked, 0 inverse."""
+    cvap_path = real_data_dir / "external" / "county_cvap_5yr.parquet"
     if not cvap_path.is_file():
-        pytest.skip(f"Optional connector output not present: {cvap_path.name}")
+        pytest.skip(f"Optional canonical source output not present: {cvap_path.name}")
 
-    df = pd.read_parquet(cvap_path)
+    cvap_df = pd.read_parquet(cvap_path)
+    ts = pd.read_parquet(real_data_dir / "cleaned" / "timeseries.parquet")
+    gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    sent_path = real_data_dir / "cleaned" / "timeseries_sentinels.parquet"
+    sent = pd.read_parquet(sent_path) if sent_path.is_file() else None
+    df = join_county_cvap_to_eavs(cvap_df, ts, gb, year=2024, sentinels_df=sent)
+
     rate_cols = (
         "county_registration_rate",
         "county_active_registration_rate",
@@ -970,7 +1117,7 @@ def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Pa
 
     for st in ("WI", "VT"):
         sub = df[df["State_Abbr"] == st]
-        assert not sub.empty, f"Expected {st} rows in county CVAP table"
+        assert not sub.empty, f"Expected {st} rows in county CVAP join"
         assert sub["county_rate_suppressed_reason"].notna().all()
         for col in rate_cols:
             assert sub[col].isna().all(), f"Expected masked {col} for {st}"
@@ -979,12 +1126,31 @@ def test_connector_county_cvap_maine_unmasked_and_wi_vt_masked(real_data_dir: Pa
 def test_connector_usda_ers_ct_towns_pre2020_masking_and_maine_overrides(
     real_data_dir: Path,
 ) -> None:
-    """`enr_eavs.parquet`: 169/169 CT towns non-null, 0 pre-2020 leaks, ME overrides intact."""
-    enr_path = real_data_dir / "enriched" / "enr_eavs.parquet"
-    if not enr_path.is_file():
-        pytest.skip(f"Optional connector output not present: {enr_path.name}")
+    """Canonical USDA ERS Parquets join cleanly: 169/169 CT towns, 0 pre-2020 leaks, ME intact."""
+    ers_proc = real_data_dir / "external" / "usda_ers" / "processed"
+    measure_paths = (
+        ers_proc / "RUCC" / "2023.parquet",
+        ers_proc / "UIC" / "2024.parquet",
+        ers_proc / "ERSCT" / "2025.parquet",
+    )
+    if not all(p.is_file() for p in measure_paths):
+        pytest.skip("Optional canonical USDA ERS Parquets not present")
 
-    enr = pd.read_parquet(enr_path)
+    ers_combined = combine_ers_datasets([pd.read_parquet(p) for p in measure_paths])
+    ts = pd.read_parquet(
+        real_data_dir / "cleaned" / "timeseries.parquet",
+        columns=[
+            "eavs_row_id",
+            "Year",
+            "State_Abbr",
+            "FIPSCode",
+            "Jurisdiction_Name",
+            "county_fips",
+        ],
+    )
+    gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    enr = merge_ERS_to_EAVS(ers_combined, ts, geo_bridge_df=gb)
+
     ers_cols = (
         "rural_urban_continuum_code_2023",
         "rural_urban_continuum_desc_2023",
@@ -997,33 +1163,42 @@ def test_connector_usda_ers_ct_towns_pre2020_masking_and_maine_overrides(
     ct24 = enr[(enr["Year"] == 2024) & (enr["State_Abbr"] == "CT")]
     assert len(ct24) == 169
     for col in ers_cols:
-        assert int(ct24[col].isna().sum()) == 0, f"CT 2024 null leak in enr_eavs.{col}"
+        assert int(ct24[col].isna().sum()) == 0, f"CT 2024 null leak in ERS join.{col}"
 
     pre2020 = enr[enr["Year"] < 2020]
     assert not pre2020.empty
     for col in ers_cols:
-        assert int(pre2020[col].notna().sum()) == 0, f"Pre-2020 non-null leak in enr_eavs.{col}"
+        assert int(pre2020[col].notna().sum()) == 0, f"Pre-2020 non-null leak in ERS join.{col}"
 
     assert int((enr["county_fips"] == "23099").fillna(False).sum()) == 0
     assert int((enr["county_fips_2022"] == "23099").fillna(False).sum()) == 0
     for fips_code, expected_county in _EXPECTED_ME_SYNTHETIC_COUNTIES.items():
         sub = enr[enr["FIPSCode"] == fips_code]
-        assert not sub.empty, f"Expected Maine rows in enr_eavs for FIPSCode={fips_code}"
-        assert sub["county_fips"].notna().all(), f"Null county_fips on {fips_code} in enr_eavs"
+        assert not sub.empty, f"Expected Maine rows in ERS join for FIPSCode={fips_code}"
+        assert sub["county_fips"].notna().all(), f"Null county_fips on {fips_code} in ERS join"
         assert sub["county_fips_2022"].notna().all(), (
-            f"Null county_fips_2022 on {fips_code} in enr_eavs"
+            f"Null county_fips_2022 on {fips_code} in ERS join"
         )
         assert set(sub["county_fips"].astype(str)) == {expected_county}
         assert set(sub["county_fips_2022"].astype(str)) == {expected_county}
 
 
 def test_connector_sec203_exact_tier_match_counts(real_data_dir: Path) -> None:
-    """`sec203_eavs_2024.parquet` matches exact 3-state, 232-county, 13-AK, and 86-MCD counts."""
-    sec_path = real_data_dir / "enriched" / "census_context" / "sec203_eavs_2024.parquet"
+    """Canonical `vra_sec203.parquet` matches exact 3-state, 232-county, 13-AK, & 86-MCD counts."""
+    sec_path = real_data_dir / "external" / "vra_sec203.parquet"
     if not sec_path.is_file():
-        pytest.skip(f"Optional connector output not present: {sec_path.name}")
+        pytest.skip(f"Optional canonical source output not present: {sec_path.name}")
 
-    df = pd.read_parquet(sec_path)
+    sec_df = pd.read_parquet(sec_path)
+    ts = pd.read_parquet(
+        real_data_dir / "cleaned" / "timeseries.parquet",
+        columns=["eavs_row_id", "Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"],
+    )
+    ts24 = ts[ts["Year"] == 2024].copy()
+    gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    gb24 = gb[gb["Year"] == 2024].copy()
+    df = join_sec203_to_eavs(sec_df, ts24, gb24)
+
     statewide_states = set(
         df.loc[df["sec203_statewide_covered"].fillna(False), "State_Abbr"].astype(str)
     )
@@ -1052,12 +1227,16 @@ def test_connector_sec203_exact_tier_match_counts(real_data_dir: Path) -> None:
 
 
 def test_connector_openfema_ct_dr4820_and_tribal_separation(real_data_dir: Path) -> None:
-    """`openfema_pre_election_2024.parquet` matches DR-4820-CT and separates tribal 000 rows."""
-    fema_path = real_data_dir / "enriched" / "census_context" / "openfema_pre_election_2024.parquet"
+    """Canonical `openfema_disasters.parquet` matches DR-4820-CT and separates tribal 000 rows."""
+    fema_path = real_data_dir / "external" / "openfema_disasters.parquet"
     if not fema_path.is_file():
-        pytest.skip(f"Optional connector output not present: {fema_path.name}")
+        pytest.skip(f"Optional canonical source output not present: {fema_path.name}")
 
-    df = pd.read_parquet(fema_path)
+    fema_df = pd.read_parquet(fema_path)
+    gb = pd.read_parquet(real_data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    gb24 = gb[gb["Year"] == 2024].copy()
+    df = join_openfema_to_eavs(fema_df, gb24, year=2024, days_before=95)
+
     ct_dr = df[(df["State_Abbr"] == "CT") & df["has_pre_election_dr"].fillna(False)]
     assert not ct_dr.empty, "Expected CT towns matched to DR-4820-CT"
     assert set(ct_dr["county_fips_2020"].astype(str)) == {"09001", "09005", "09009"}

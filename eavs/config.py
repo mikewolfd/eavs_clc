@@ -40,7 +40,6 @@ class DataLayout:
     state_cvap_raw_dir: Path
     state_cvap_parquet: Path
     state_rates_parquet: Path
-    tableau_dir: Path
     modules_dir: Path
     build_manifest_json: Path
 
@@ -66,7 +65,6 @@ class DataLayout:
             state_cvap_raw_dir=raw_dir / "census_cvap",
             state_cvap_parquet=external_dir / "state_cvap_1yr.parquet",
             state_rates_parquet=processed_dir / "state_rates.parquet",
-            tableau_dir=processed_dir / "tableau",
             modules_dir=processed_dir / "modules",
             build_manifest_json=processed_dir / "build_manifest.json",
         )

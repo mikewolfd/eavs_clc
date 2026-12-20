@@ -353,6 +353,14 @@ def col_nonneg(df: pd.DataFrame, col: str) -> pd.Series:
     return nonneg_float(df[col])
 
 
+def extract_value(df: pd.DataFrame, source: str | tuple[str, ...]) -> pd.Series:
+    """Extract a single non-negative column or sum a tuple of columns with `min_count=1`."""
+    if isinstance(source, str):
+        return col_nonneg(df, source)
+    parts = pd.DataFrame({c: col_nonneg(df, c) for c in source}, index=df.index)
+    return parts.sum(axis=1, min_count=1).astype("Float64")
+
+
 def safe_rate(numer: pd.Series, denom: pd.Series) -> pd.Series:
     """Compute nullable `Float64` ratio `numer / denom`, returning `pd.NA` if `denom <= 0` or NA."""
     num = pd.to_numeric(numer, errors="coerce").astype("Float64")

@@ -15,8 +15,6 @@ import pyarrow.parquet as pq
 import pytest
 
 from eavs.config import (
-    CLEANED_DATA_DIR,
-    ENRICHED_DATA_DIR,
     EXTERNAL_DATA_DIR,
 )
 from eavs.geo_bridge import build_geo_bridge
@@ -188,7 +186,7 @@ def test_combine_ers_datasets_outer_joins_on_county_fips_without_dropping_partia
     assert combined.loc["09001", "jurisdiction_name"] == "FAIRFIELD COUNTY"
 
 
-def test_usda_ers_clean_joins_timeseries_parquet_preserving_all_rows(tmp_path: Path) -> None:
+def test_usda_ers_clean_writes_canonical_measure_parquets_only(tmp_path: Path) -> None:
     raw_dir = tmp_path / "ers_raw"
     _write_rucc_xlsx(
         raw_dir / "RUCC" / "2023" / get_manifest_version("RUCC", 2023) / "rucc2023.xlsx"
@@ -198,53 +196,34 @@ def test_usda_ers_clean_joins_timeseries_parquet_preserving_all_rows(tmp_path: P
         raw_dir / "ERSCT" / "2025" / get_manifest_version("ERSCT", 2025) / "ersct2025.xlsx"
     )
 
-    eavs_path = tmp_path / "cleaned" / "timeseries.parquet"
-    eavs_path.parent.mkdir(parents=True)
-    eavs_df = pd.DataFrame(
-        {
-            "FIPSCode": ["0100100000", "0900337070", "1718563000", "00100"],
-            "county_fips": ["01001", "09110", "17183", None],
-            "Jurisdiction_Name": ["AUTAUGA", "HARTFORD TOWN", "DANVILLE CITY", "ABBOTSFORD"],
-            "State_Abbr": ["AL", "CT", "IL", "WI"],
-            "Year": [2024, 2024, 2024, 2024],
-        }
-    )
-    eavs_df.to_parquet(eavs_path, index=False)
-
-    out_pq = tmp_path / "enriched" / "enr_eavs.parquet"
-    enriched = run_ers_clean(
+    proc_dir = tmp_path / "ers_proc"
+    written = run_ers_clean(
         raw_data_dir=raw_dir,
-        proc_data_dir=tmp_path / "ers_proc",
-        timeseries_path=eavs_path,
-        out_path=out_pq,
+        proc_data_dir=proc_dir,
     )
 
-    assert len(enriched) == 4
-    assert out_pq.exists()
+    assert set(written.keys()) == {("RUCC", 2023), ("UIC", 2024), ("ERSCT", 2025)}
     # Parquet-first policy: no unsolicited legacy CSV duplicates emitted.
-    assert list((tmp_path / "ers_proc").rglob("*.csv")) == []
-    assert list((tmp_path / "enriched").rglob("*.csv")) == []
+    assert list(proc_dir.rglob("*.csv")) == []
     for pq_path in [
-        tmp_path / "ers_proc" / "RUCC" / "2023.parquet",
-        tmp_path / "ers_proc" / "UIC" / "2024.parquet",
-        tmp_path / "ers_proc" / "ERSCT" / "2025.parquet",
-        out_pq,
+        proc_dir / "RUCC" / "2023.parquet",
+        proc_dir / "UIC" / "2024.parquet",
+        proc_dir / "ERSCT" / "2025.parquet",
     ]:
         assert pq_path.exists()
         pf = pq.ParquetFile(pq_path)
         assert pf.metadata.num_row_groups == 1
         assert pf.metadata.row_group(0).column(0).compression == "ZSTD"
 
-    by_j = pd.read_parquet(out_pq).set_index("Jurisdiction_Name")
-    assert by_j.loc["AUTAUGA", "rural_urban_continuum_code_2023"] == 2
-    assert by_j.loc["AUTAUGA", "urban_influence_code_2024"] == 4
-    assert by_j.loc["AUTAUGA", "metro_2023"] == 1
-    assert bool(by_j.loc["AUTAUGA", "ers_vintage_applicable"]) is True
-    assert by_j.loc["HARTFORD TOWN", "rural_urban_continuum_code_2023"] == 1
-    assert by_j.loc["HARTFORD TOWN", "metro_2023"] == 1
-    assert pd.isna(by_j.loc["HARTFORD TOWN", "industry_dependence_2025"])
-    assert by_j.loc["DANVILLE CITY", "industry_dependence_2025"] == 3
-    assert pd.isna(by_j.loc["ABBOTSFORD", "rural_urban_continuum_code_2023"])
+    rucc = pd.read_parquet(proc_dir / "RUCC" / "2023.parquet").set_index("county_fips")
+    uic = pd.read_parquet(proc_dir / "UIC" / "2024.parquet").set_index("county_fips")
+    ersct = pd.read_parquet(proc_dir / "ERSCT" / "2025.parquet").set_index("county_fips")
+    assert rucc.loc["01001", "rural_urban_continuum_code_2023"] == 2
+    assert rucc.loc["09110", "rural_urban_continuum_code_2023"] == 1
+    assert uic.loc["01001", "urban_influence_code_2024"] == 4
+    assert ersct.loc["01001", "metro_2023"] == 1
+    assert ersct.loc["17183", "industry_dependence_2025"] == 3
+    assert pd.isna(ersct.loc["09110", "industry_dependence_2025"])
 
 
 def test_merge_ers_to_eavs_handles_both_county_fips_and_ers_fips_code() -> None:
@@ -522,7 +501,8 @@ def test_ct_ersct_2025_dual_vintage_coalescing_auto_bridge_and_pre_2020_masking(
     assert merged_unmasked.loc["BEDFORD CITY", "retirement_destination_2025"] == 1
     assert merged_unmasked.loc["BEDFORD CITY", "persistent_poverty_1721"] == 1
 
-    # 3. run_ers_clean auto-builds geo bridge when NO sibling eavs_geo_bridge.parquet exists!
+    # 3. run_ers_clean writes ONLY the 3 canonical measure Parquets (no pre-joined EAVS file);
+    #    combining them in memory and calling merge_ERS_to_EAVS coalesces all 14 CT fields.
     raw_dir = tmp_path / "main_raw"
     _write_rucc_xlsx(
         raw_dir / "RUCC" / "2023" / get_manifest_version("RUCC", 2023) / "rucc2023.xlsx"
@@ -535,19 +515,14 @@ def test_ct_ersct_2025_dual_vintage_coalescing_auto_bridge_and_pre_2020_masking(
     with pd.ExcelWriter(ersct_main_path, engine="openpyxl") as writer:
         ersct_df.to_excel(writer, sheet_name=ERSCT_2025_SHEET, index=False)
 
-    cleaned_dir = tmp_path / "cleaned_no_bridge"
-    cleaned_dir.mkdir(parents=True)
-    eavs_pq = cleaned_dir / "timeseries.parquet"
-    eavs.to_parquet(eavs_pq, index=False)
-    assert not (cleaned_dir / "eavs_geo_bridge.parquet").exists()
-
-    main_out = tmp_path / "enr_auto" / "enr_eavs.parquet"
-    main_enr = run_ers_clean(
+    proc_auto = tmp_path / "proc_auto"
+    written = run_ers_clean(
         raw_data_dir=raw_dir,
-        proc_data_dir=tmp_path / "proc_auto",
-        timeseries_path=eavs_pq,
-        out_path=main_out,
-    ).set_index("Jurisdiction_Name")
+        proc_data_dir=proc_auto,
+    )
+    assert set(written.keys()) == {("RUCC", 2023), ("UIC", 2024), ("ERSCT", 2025)}
+    combined_ers = combine_ers_datasets([pd.read_parquet(p) for p in written.values()])
+    main_enr = merge_ERS_to_EAVS(combined_ers, eavs).set_index("Jurisdiction_Name")
     assert "turnout_tot" not in main_enr.columns
     assert main_enr.loc["HARTFORD TOWN", "county_fips_2020"] == "09003"
     assert main_enr.loc["HARTFORD TOWN", "county_fips_2022"] == "09110"
@@ -681,9 +656,7 @@ def test_find_file_and_manifest_version_fail_closed(tmp_path: Path) -> None:
 
 
 def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
-    assert ers_config.CLEANED_DATA_DIR == CLEANED_DATA_DIR
     assert ers_config.EXTERNAL_DATA_DIR == EXTERNAL_DATA_DIR
-    assert ers_config.ENRICHED_DATA_DIR == ENRICHED_DATA_DIR
     assert ers_config.USDA_ERS_DIR == EXTERNAL_DATA_DIR / "usda_ers"
     assert ers_config.RAW_DATA_DIR == ers_config.USDA_ERS_DIR / "raw"
     assert ers_config.PROC_DATA_DIR == ers_config.USDA_ERS_DIR / "processed"
@@ -692,7 +665,7 @@ def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     assert custom_paths.ers_dir == resolved_custom / "external" / "usda_ers"
     assert custom_paths.raw_dir == resolved_custom / "external" / "usda_ers" / "raw"
     assert custom_paths.proc_dir == resolved_custom / "external" / "usda_ers" / "processed"
-    assert custom_paths.enriched_parquet == resolved_custom / "enriched" / "enr_eavs.parquet"
+    assert not hasattr(custom_paths, "enriched_parquet")
     for removed in (
         "PROJ_RAW_DATA_DIR",
         "PROJ_CLEANED_DATA_DIR",
@@ -709,7 +682,10 @@ def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     )
     assert res.returncode == 0, f"usda_ers.clean --help failed: {res.stderr}"
     assert res.stderr == ""
-    assert "--timeseries-path" in res.stdout
+    assert "--raw-dir" in res.stdout
+    assert "--proc-dir" in res.stdout
+    assert "--timeseries-path" not in res.stdout
+    assert "--out-path" not in res.stdout
 
     raw_dir = tmp_path / "cli_raw"
     _write_rucc_xlsx(
@@ -719,30 +695,25 @@ def test_usda_ers_cli_and_config_paths(tmp_path: Path) -> None:
     _write_ersct_xlsx(
         raw_dir / "ERSCT" / "2025" / get_manifest_version("ERSCT", 2025) / "ersct2025.xlsx"
     )
-    ts_pq = tmp_path / "ts.parquet"
-    pd.DataFrame(
-        {
-            "FIPSCode": ["0100100000"],
-            "Jurisdiction_Name": ["AUTAUGA"],
-            "State_Abbr": ["AL"],
-            "Year": [2024],
-        }
-    ).to_parquet(ts_pq, index=False)
-    out_pq = tmp_path / "cli_out.parquet"
+    cli_proc = tmp_path / "cli_proc"
     ers_cli_main(
         [
-            "--timeseries-path",
-            str(ts_pq),
-            "--out-path",
-            str(out_pq),
             "--raw-dir",
             str(raw_dir),
             "--proc-dir",
-            str(tmp_path / "cli_proc"),
+            str(cli_proc),
         ]
     )
-    assert out_pq.exists()
-    assert pd.read_parquet(out_pq)["rural_urban_continuum_code_2023"].iloc[0] == 2
+    rucc_pq = cli_proc / "RUCC" / "2023.parquet"
+    uic_pq = cli_proc / "UIC" / "2024.parquet"
+    ersct_pq = cli_proc / "ERSCT" / "2025.parquet"
+    assert rucc_pq.is_file() and uic_pq.is_file() and ersct_pq.is_file()
+    assert (
+        pd.read_parquet(rucc_pq)
+        .set_index("county_fips")
+        .loc["01001", "rural_urban_continuum_code_2023"]
+        == 2
+    )
 
 
 def test_usda_ers_download_offline_mode_url_guard_and_cli_flag(

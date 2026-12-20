@@ -90,7 +90,6 @@ def run_pipeline(
         clean_timeseries,
         cvap,
         download,
-        export_tableau,
         geo_bridge,
         modules,
         policy_survey,
@@ -157,11 +156,6 @@ def run_pipeline(
     )
     executed.append("aggregate")
 
-    export_tableau.main(
-        ["--input", str(core.timeseries_parquet), "--out-dir", str(core.tableau_dir)]
-    )
-    executed.append("export_tableau")
-
     modules.main(["--input", str(core.timeseries_parquet), "--out-dir", str(core.modules_dir)])
     executed.append("modules")
 
@@ -188,12 +182,6 @@ def run_pipeline(
                 str(ers_paths.raw_dir),
                 "--proc-dir",
                 str(ers_paths.proc_dir),
-                "--timeseries-path",
-                str(core.timeseries_parquet),
-                "--geo-bridge-path",
-                str(core.geo_bridge_parquet),
-                "--out-path",
-                str(ers_paths.enriched_parquet),
             ]
         )
         executed.append("usda_ers.clean")
@@ -254,11 +242,8 @@ def run_pipeline(
 
         cc_paths = census_context_config.paths_for(core.data_dir)
         census_context_pipeline.run_census_context_pipeline(
-            timeseries_parquet=core.timeseries_parquet,
-            geo_bridge_parquet=core.geo_bridge_parquet,
             raw_dir=cc_paths.raw_dir,
             external_dir=cc_paths.external_dir,
-            out_dir=cc_paths.out_dir,
             skip_downloads=skip_downloads,
         )
         executed.append("census_context")
@@ -373,7 +358,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Run the EAVS v2.0 core pipeline (download -> clean_timeseries -> cvap -> "
-            "geo_bridge -> policy_survey -> aggregate -> export_tableau -> modules -> "
+            "geo_bridge -> policy_survey -> aggregate -> modules -> "
             "build_manifest) and optionally all opt-in connectors."
         )
     )

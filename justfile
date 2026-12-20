@@ -44,11 +44,7 @@ policy-survey *args:
 aggregate *args:
     uv run -m eavs.aggregate {{ args }}
 
-# Build reproducible Tableau export tables (Parquet default; pass --with-csv for CSV)
-export-tableau *args:
-    uv run -m eavs.export_tableau {{ args }}
-
-# Build all 10 domain-module & transparency scorecard Parquets
+# Build surviving EAVS module audit & transparency scorecard Parquets (uocava_anomalies, transparency_scorecard_{state,jurisdiction})
 modules *args:
     uv run -m eavs.modules {{ args }}
 
@@ -56,7 +52,7 @@ modules *args:
 manifest *args:
     uv run -m eavs.provenance {{ args }}
 
-# Download and clean USDA ERS county metadata (RUCC, UIC, ERSCT) and join to EAVS (pass --skip-downloads for offline runs)
+# Download and clean USDA ERS canonical county tables (RUCC 2023, UIC 2024, ERSCT 2025; pass --skip-downloads for offline runs)
 ers *args:
     uv run -m usda_ers.download {{ args }}
     uv run -m usda_ers.clean
@@ -72,7 +68,7 @@ verified-voting year="2024" *args:
     uv run -m verified_voting.clean --year {{ year }}
     uv run -m verified_voting.audit --year {{ year }}
 
-# Run all substate census_context connectors (ACS 5-yr CVAP, VRA Sec 203, OpenFEMA v2)
+# Run all canonical substate census_context connectors (ACS 5-yr CVAP, VRA Sec 203, OpenFEMA v2)
 census-context *args:
     uv run -m census_context {{ args }}
 

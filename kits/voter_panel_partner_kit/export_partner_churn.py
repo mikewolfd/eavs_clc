@@ -438,20 +438,22 @@ def load_column_mapping(
 
 _CONCEPT_DEFS: dict[str, dict[str, Any]] = {
     "State_Abbr": {
-        "urn": "urn:ddk:eavs:concept:state-abbr",
+        "urn": "urn:ddk:geography:concept:state-abbr",
         "kind": "identifier",
         "description": (
-            "Two-letter uppercase USPS state, DC, or territory abbreviation (56 EAVS units)."
+            "Two-letter uppercase USPS/ANSI postal abbreviation for a U.S. state, District of "
+            "Columbia, territory, or freely associated area, e.g. AL, CT, DC, PR."
         ),
         "pattern": r"^[A-Z]{2}$",
     },
     "county_fips_2022": {
-        "urn": "urn:ddk:eavs:concept:county-fips-2022",
+        "urn": "urn:ddk:geography:concept:county-fips-2022",
         "kind": "identifier",
         "description": (
-            "5-digit Census 2022+ county/equivalent FIPS (uses CT Planning Regions 09110-09190)."
+            "Five-digit zero-padded Census 2022+ vintage county, county-equivalent, or "
+            "Connecticut Planning Region FIPS GEOID (STATE + COUNTY), e.g. 01001, 09110, 48201."
         ),
-        "pattern": r"^\d{5}$",
+        "pattern": r"^[0-9]{5}$",
     },
     "voter_churn_rate": {
         "urn": "urn:ddk:eavs:concept:voter-churn-rate",

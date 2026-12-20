@@ -189,7 +189,7 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description="10-digit zero-padded EAC EAVS reporting jurisdiction FIPSCode.",
         logical_type="string",
         physical_type="Utf8",
-        pattern=r"^(\d{2}|\d{5}|\d{10})$",
+        pattern=r"^([0-9]{2}|[0-9]{5}|[0-9]{10})$",
     ),
     "county-fips-2020": ConceptDef(
         key="county-fips-2020",
@@ -204,11 +204,18 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{5}$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Canonical RefSpec geography concept retaining Connecticut's 8 legacy counties "
-            "(09001-09015) and historical county codes (e.g. VA Bedford City 51515, SD Shannon "
-            "46113, AK Valdez-Cordova 02261). Never assert owl:sameAs or join directly by string "
-            "equality with 2022+ Connecticut Planning Regions (09110-09190); bridge via "
-            "ct-town-fips or an explicit bitemporal crosswalk."
+            "Canonical concept urn:ddk:geography:concept:county-fips-2020 (superseding "
+            "urn:ddk:eavs:concept:county-fips-2020; distinct from unvintage county-geoid). "
+            "Census 2020 / pre-2022 county vintage retaining Connecticut's 8 legacy counties "
+            "(09001-09015) and historical county codes where preserved (e.g. VA Bedford City "
+            "51515, SD Shannon County 46113, AK Valdez-Cordova 02261, AK Wade Hampton 02270). "
+            "Never assert owl:sameAs or join directly by string equality with 2022+ Connecticut "
+            "Planning Regions (09110-09190); bridge across vintages via ct-town-fips or an "
+            "explicit bitemporal crosswalk. Never truncate raw EAVS 10-digit PLACE municipal "
+            "boards via [:5] (e.g. 17140, 17185, 29380) or Wisconsin 5-digit MCD codes (55xxx) "
+            "directly into county-fips-2020 without jurisdiction disambiguation. CountyFips2020Key "
+            "rejects CT Planning Regions (09110-09190), statewide SS000/unknown SS999 sentinels, "
+            "and synthetic EAC Maine prefix 23099."
         ),
         examples=("01001", "09001", "48201", "51515"),
         canonical_urls=(
@@ -229,11 +236,19 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{5}$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Canonical RefSpec geography concept adopting Connecticut's 9 Planning Regions "
+            "Canonical concept urn:ddk:geography:concept:county-fips-2022 (superseding "
+            "urn:ddk:eavs:concept:county-fips-2022; distinct from unvintage county-geoid). "
+            "Census 2022+ county/equivalent vintage adopting Connecticut's 9 Planning Regions "
             "(09110-09190) in place of the 8 retired CT legacy counties (09001-09015), alongside "
-            "post-split/post-rename codes (AK Chugach 02063 / Copper River 02066, SD Oglala "
-            "Lakota 46102, VA Bedford County 51019). Never assert owl:sameAs with "
-            "county-fips-2020 for Connecticut; bridge via ct-town-fips or eavs_geo_bridge."
+            "post-split/post-rename codes (AK Chugach 02063 / Copper River 02066, AK Kusilvak "
+            "02158, SD Oglala Lakota 46102, VA Bedford County 51019). Never assert owl:sameAs or "
+            "join directly with county-fips-2020 for Connecticut; bridge via ct-town-fips or an "
+            "explicit bitemporal crosswalk. Never truncate raw EAVS 10-digit PLACE municipal "
+            "boards via [:5] (e.g. 17140, 17185, 29380) or Wisconsin 5-digit MCD codes (55xxx) "
+            "directly into county-fips-2022 without jurisdiction disambiguation. CountyFips2022Key "
+            "rejects CT legacy counties (09001-09015), retired pre-2020 county codes (02201, "
+            "02232, 02261, 02270, 02280, 12025, 30113, 46113, 51515, 51560), statewide "
+            "SS000/unknown SS999 sentinels, and synthetic EAC Maine prefix 23099."
         ),
         examples=("01001", "09110", "46102", "48201", "51019"),
         canonical_urls=(
@@ -255,9 +270,15 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^09[0-9]{8}$",
         multiplicity="multiple",
         usage_note=(
-            "Connecticut's 169 towns carry pre-2022 legacy county prefixes (09001-09015) and "
-            "2022+ Planning Region prefixes (09110-09190) sharing the 5-digit town suffix; "
-            "never equate raw 10-digit strings across vintages without a CT town crosswalk."
+            "Canonical concept urn:ddk:geography:concept:ct-town-fips (superseding "
+            "urn:ddk:eavs:concept:ct-town-fips). Connecticut's 169 towns carry two distinct "
+            "10-digit Census COUSUB GEOIDs across active datasets: pre-2022 legacy county-prefixed "
+            "codes (09001-09015 + 5-digit town code, retained by EAC EAVS and Census rel2020) and "
+            "2022+ Planning Region-prefixed codes (09110-09190 + the same 5-digit FIPS 55 town "
+            "code, published in 2022+ Census TIGER/ACS). Never equate raw 10-digit strings across "
+            "vintages without bridging on the 5-digit town suffix and an explicit CT town "
+            "crosswalk. CtTownFipsKey requires a valid CT legacy county or Planning Region prefix "
+            "and refuses undefined water-remainder or placeholder suffixes (00000, 99999)."
         ),
         examples=("0900104720", "0919004720", "0900337070", "0911037070"),
         canonical_urls=(
@@ -278,10 +299,15 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Vintage-scoped strictly to the 118th Congress (2023-2025). Census canonical "
-            "4-char GEOID uses '00' for at-large states, '98' for non-voting delegates "
-            "(1198/7298), and 'ZZ' for zero-population water areas. Distinct from HUD "
-            "hud_cd_geoid aliases (e.g. 1100/7200) and cd-119/cd-120."
+            "Canonical concept urn:ddk:geography:concept:cd-118 (superseding "
+            "urn:ddk:eavs:concept:cd-118). Vintage-scoped strictly to the 118th Congress "
+            "(2023-2025): cannot share an unvintage URN with cd-119 or cd-120 due to mid-decade "
+            "court-ordered and enacted redistricting (e.g. AL, GA, LA, NC, NY between 118 and "
+            "119). Census canonical 4-char GEOID uses '00' for single-district at-large states "
+            "(AK/DE/ND/SD/VT/WY), '98' for non-voting DC/territory delegates (1198, 6098, 6698, "
+            "6998, 7298, 7898), and 'ZZ' for zero-population unassigned water-only areas (exclude "
+            "SSZZ before district rollups). Distinct from HUD crosswalk aliases (hud_cd_geoid, "
+            "e.g. 1100/7200), EAC un-prefixed 2-char cd_code ('01'), and integer-stripped '902'."
         ),
         examples=("0101", "0200", "0902", "1198", "17ZZ"),
         canonical_urls=(
@@ -302,10 +328,16 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Vintage-scoped strictly to the 119th Congress (2025-2027). Census canonical "
-            "4-char GEOID uses '00' for at-large states, '98' for non-voting delegates "
-            "(1198/7298), and 'ZZ' for zero-population water areas. Distinct from HUD "
-            "hud_cd_geoid aliases (e.g. 1100/7200) and cd-118/cd-120."
+            "Canonical concept urn:ddk:geography:concept:cd-119 (superseding "
+            "urn:ddk:eavs:concept:cd-119). Vintage-scoped strictly to the 119th Congress "
+            "(2025-2027): cannot share an unvintage URN with cd-118 or cd-120 due to mid-decade "
+            "court-ordered and enacted redistricting (AL, GA, LA, NC, NY for 118->119, plus "
+            "2025-2026 redistricting in TX, CA, OH, UT, NC ahead of 120). Census canonical 4-char "
+            "GEOID uses '00' for single-district at-large states (AK/DE/ND/SD/VT/WY), '98' for "
+            "non-voting DC/territory delegates (1198, 6098, 6698, 6998, 7298, 7898), and 'ZZ' for "
+            "zero-population unassigned water-only areas (exclude SSZZ before district rollups). "
+            "Distinct from HUD crosswalk aliases (hud_cd_geoid, e.g. 1100/7200), EAC un-prefixed "
+            "2-char cd_code ('01'), and integer-stripped '902'."
         ),
         examples=("0102", "0200", "0902", "1198", "7298", "17ZZ"),
         canonical_urls=(
@@ -326,9 +358,17 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Vintage-scoped strictly to the 120th Congress (2027-2029, Census RDO 2027 cd120 "
-            "BEFs). Distinct from HUD hud_cd_geoid aliases and cd-118/cd-119 due to mid-decade "
-            "redistricting."
+            "Canonical concept urn:ddk:geography:concept:cd-120 (superseding "
+            "urn:ddk:eavs:concept:cd-120). Vintage-scoped strictly to the 120th Congress "
+            "(2027-2029, Census Redistricting Data Office 2027 cd120 BEFs): cannot share an "
+            "unvintage URN with cd-118 or cd-119 due to mid-decade court-ordered and enacted "
+            "redistricting (AL, GA, LA, NC, NY between 118 and 119, and 2025-2026 redistricting "
+            "in TX, CA, OH, UT, NC ahead of 120). Census canonical 4-char GEOID uses '00' for "
+            "single-district at-large states (AK/DE/ND/SD/VT/WY), '98' for non-voting DC/territory "
+            "delegates (1198, 6098, 6698, 6998, 7298, 7898), and 'ZZ' for zero-population "
+            "unassigned water-only areas (exclude SSZZ before district rollups). Distinct from HUD "
+            "crosswalk aliases (hud_cd_geoid, e.g. 1100/7200), EAC un-prefixed 2-char cd_code "
+            "('01'), and integer-stripped '902'."
         ),
         examples=("0102", "0200", "0902", "1198", "7298", "17ZZ"),
         canonical_urls=(
@@ -350,9 +390,17 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^ocd-division/country:[a-z]{2}(?:/[a-z][a-z_-]*:[a-z0-9._~-]+)*$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Identifies an Open Civic Data political division, distinct from ocd-jurisdiction "
-            "governing-body IDs. Congressional and legislative OCD-IDs are not vintage-scoped, "
-            "so qualify joins to cd-118/cd-119/cd-120 by Congress or effective era."
+            "Canonical concept urn:ddk:geography:concept:ocd-division-id (superseding "
+            "urn:ddk:civic:concept:ocd-division-id). Identifies an Open Civic Data political "
+            "division, distinct from ocd-jurisdiction/... governing-body identifiers (never "
+            "accept or conflate ocd-jurisdiction IDs as divisions). OCD congressional and "
+            "legislative division IDs (e.g. .../state:al/cd:2) are NOT "
+            "redistricting-vintage-scoped: pre- and post-redistricting maps reuse the same OCD-ID "
+            "string, so qualify joins to cd-118/cd-119/cd-120 by Congress or effective era. "
+            "OCDEP 2 permits lowercase UTF-8 letters, whereas RefSpec restricts to ASCII-only "
+            "lowercase letters (<type> matches [a-z][a-z_-]*; <type_id> matches "
+            "[a-z0-9._~-]+) for identical DuckDB RE2 and Python validation across U.S. division "
+            "IDs; refuse uppercase, whitespace, and trailing slashes."
         ),
         examples=(
             "ocd-division/country:us",
@@ -376,6 +424,11 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         logical_type="string",
         physical_type="Utf8",
         pattern=r"^[0-9]{3}$",
+        usage_note=(
+            "Live columns store operational 3-digit USPS Sectional Center Facility (SCF) ZIP "
+            "prefixes (e.g. USPS SPM and HUD ZIP3 rollups); the Census Bureau retired formal "
+            "ZCTA3 tabulation areas after the 2000 Census."
+        ),
     ),
     "zip5": ConceptDef(
         key="zip5",
@@ -413,8 +466,12 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[0-9]{2}$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Zero-padded 2-character ASCII string ('01'..'78'); never coerce to integer or "
-            "strip leading zeros."
+            "Canonical concept urn:ddk:geography:concept:state-fips (superseding "
+            "urn:ddk:eavs:concept:state-fips). Must remain a zero-padded 2-character ASCII "
+            "string ('01'..'78'); never coerce to integer or strip leading zeros ('1' or '9'). "
+            "StateFipsKey enforces the 60 active Census/ANSI state, DC, territory, and "
+            "outlying-area codes, rejecting reserved gap codes (03, 07, 14, 43, 52) and "
+            "sentinels (00, 99)."
         ),
         examples=("01", "09", "48", "72"),
         canonical_urls=(
@@ -480,8 +537,14 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         pattern=r"^[A-Z]{2}$",
         multiplicity="once_per_entity",
         usage_note=(
-            "Canonical RefSpec geography concept. Refuses the 'US' national aggregate sentinel; "
-            "EAVS 56 units cover the 50 states + DC + AS, GU, MP, PR, VI."
+            "Canonical concept urn:ddk:geography:concept:state-abbr (superseding "
+            "urn:ddk:eavs:concept:state-abbr). The ODCS SQL/JSON-Schema pattern admits "
+            "^[A-Z]{2}$, while StateAbbrKey restricts to the 63 recognized codes: 60 "
+            "Census/ANSI INCITS 38 jurisdictions (50 states + DC + AS, GU, MP, PR, VI + Freely "
+            "Associated States FM, MH, PW + ANSI/ISO Minor Outlying Islands UM, which is not a "
+            "USPS Pub 28 mail code) plus 3 USPS armed-forces postal codes (AA, AE, AP), refusing "
+            "the 'US' national aggregate sentinel. EAVS 56 units cover only the 50 states + DC + "
+            "AS, GU, MP, PR, VI."
         ),
         examples=("AL", "CA", "CT", "DC", "PR"),
         canonical_urls=(
@@ -4416,6 +4479,7 @@ def build_external_ddk_links() -> dict[str, Any]:
         concept_key: str,
         *,
         anchor_tables: Sequence[str] | None = None,
+        when_equals: Mapping[str, str | int | bool] | None = None,
     ) -> dict[str, Any]:
         cdef = _resolve_concept(concept_key)
         entry: dict[str, Any] = {
@@ -4429,6 +4493,8 @@ def build_external_ddk_links() -> dict[str, Any]:
         }
         if anchor_tables is not None:
             entry["anchor_tables"] = list(anchor_tables)
+        if when_equals is not None:
+            entry["when_equals"] = dict(when_equals)
         return entry
 
     def _companion_key(
@@ -4567,11 +4633,15 @@ def build_external_ddk_links() -> dict[str, Any]:
             "verified_anchor_join_keys": [
                 _anchor_key("State_Abbr", "state_abbr", "state-abbr"),
                 _anchor_key("Year", "election_year", "election-year"),
-                _anchor_key(
-                    ("congress", "cd_geoid"),
-                    ("congress", "cd_geoid"),
-                    "cd-119",
-                    anchor_tables=("mart_8_cd_rollups_cvr_forensics",),
+                *(
+                    _anchor_key(
+                        ("congress", "cd_geoid"),
+                        ("congress", "cd_geoid"),
+                        f"cd-{congress}",
+                        anchor_tables=("mart_8_cd_rollups_cvr_forensics",),
+                        when_equals={"congress": congress},
+                    )
+                    for congress in (118, 119, 120)
                 ),
             ],
             "companion_detail_join_keys": [

@@ -776,13 +776,19 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("Year", "State_Abbr"),
                 to_dataset="policy_survey",
                 to_columns=("Year", "State_Abbr"),
-                description="The state's policy answers for that year.",
+                description=(
+                    "The state's EAVS Policy Survey answers for that year "
+                    "(2008+ cycles only; no Policy Survey exists for 2004 or 2006)."
+                ),
             ),
             RelationshipSpec(
                 from_columns=("State_Abbr", "Year"),
                 to_dataset="jansa_dori_2004_2024",
                 to_columns=("State_Abbr", "Year"),
-                description="The state's voter-registration rules for that year.",
+                description=(
+                    "The state's voter-registration rules for that year "
+                    "(50 U.S. states; excludes DC)."
+                ),
             ),
         ),
         concept_tags={
@@ -828,20 +834,25 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("Year", "State_Abbr", "county_fips_2022"),
                 to_dataset="polling_wait_times_mrp_county",
                 to_columns=("Year", "State_Abbr", "county_fips_2022"),
-                description="The county's modeled wait times for that year.",
+                when_equals=("Year", 2024),
+                description="The county's 2024 modeled wait times (Year == 2024 rows only).",
             ),
             RelationshipSpec(
                 from_columns=("Year", "county_fips_2022"),
                 to_dataset="county_polling_shock_features",
                 to_columns=("Year", "county_fips_2022"),
-                description="The county's polling-place changes for that year.",
+                when_equals=("Year", 2024),
+                description="The county's 2024 polling-place changes (Year == 2024 rows only).",
             ),
             RelationshipSpec(
                 from_columns=("county_fips_2020",),
                 to_dataset="chen_2016_county_wait_times",
                 to_columns=("county_fips_2020",),
                 when_equals=("Year", 2016),
-                description="The county's 2016 wait times from smartphone data.",
+                description=(
+                    "The county's 2016 wait times from smartphone data "
+                    "(2,313 covered counties; Year == 2016 rows only)."
+                ),
             ),
         ),
         concept_tags={

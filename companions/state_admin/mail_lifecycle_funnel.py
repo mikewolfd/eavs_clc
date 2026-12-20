@@ -327,7 +327,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("Year", "county_fips_2022", "mail_channel"),
                 to_dataset="nc_mail_arrival_county_agg",
                 to_columns=("Year", "county_fips_2022", "mail_channel"),
-                description="North Carolina's arrival detail for the same county and channel.",
+                when_equals=("State_Abbr", "NC"),
+                description=(
+                    "North Carolina's arrival detail for the same county and channel "
+                    "(NC rows only)."
+                ),
             ),
         ),
         concept_tags={

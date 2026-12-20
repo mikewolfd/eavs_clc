@@ -303,6 +303,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain=ENTITY_GRAIN,
         primary_key=("election_year", "State_Abbr", "county_fips_2022", "precinct_raw"),
+        unique_keys=(("election_year", "precinct_id_canonical"),),
         relationships=_COUNTY_FK_REL,
         concept_tags={
             "election_year": "election-year",
@@ -347,6 +348,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             replace(
                 r,
                 to_dataset="precinct_2024_expansion",
+                cardinality="many_to_one",
                 description="Maps 2020 Census blocks onto the 2024 precincts of the same election.",
             )
             if r.to_dataset == "precinct_canonical_crosswalk"

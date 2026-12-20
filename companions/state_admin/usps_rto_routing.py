@@ -218,7 +218,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 description="Nullable HUD primary county FIPS for each 5-digit USPS ZIP.",
             ),
         ),
-        concept_tags={"processing_facility_state": "state-abbr"},
+        concept_tags={
+            "primary_county_fips_2022": "county-fips-2022",
+            "processing_facility_state": "state-abbr",
+            "processing_facility_zip5": "zip5",
+        },
+        skip_auto_links=("state_abbr",),
         caveats=(
             "Parsed from USPS FAST MAILDIRECTIONv4 fixed-width layout (LAYOUT.ZIP) joined to "
             "FACILITY.ZIP on active letter (LTRS) SCF/LPC/RPDC processing assignments.",

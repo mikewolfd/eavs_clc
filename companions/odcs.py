@@ -35,6 +35,7 @@ from pathlib import Path
 import posixpath
 import re
 import sys
+from types import MappingProxyType
 from typing import Any, Literal
 
 from loguru import logger
@@ -511,6 +512,27 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         examples=("104523", "9812450"),
         canonical_urls=("https://www.courtlistener.com/",),
     ),
+    "ein": ConceptDef(
+        key="ein",
+        urn="urn:ddk:entity:concept:ein",
+        kind="identifier",
+        description=(
+            "IRS 9-digit Employer Identification Number bridging IRS Form 990, SEC EDGAR, "
+            "SAM, and FEC/LDA organizations."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=r"^[0-9]{9}$",
+        multiplicity="multiple",
+        usage_note=(
+            "Shared across related filers (e.g. a sponsor and its PAC); "
+            "a crosswalk attribute, never a merge key."
+        ),
+        examples=("410417775", "360727175"),
+        canonical_urls=(
+            "https://www.irs.gov/charities-non-profits/tax-exempt-organization-search",
+        ),
+    ),
     "opensecrets-id": ConceptDef(
         key="opensecrets-id",
         urn="urn:ddk:campaign-finance:concept:opensecrets-id",
@@ -761,6 +783,7 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "fips_10_digit": "eavs-fips-10",
     "county_fips_2020": "county-fips-2020",
     "county_fips_2022": "county-fips-2022",
+    "primary_county_fips_2022": "county-fips-2022",
     "ct_town_fips": "ct-town-fips",
     "cd118": "cd-118",
     "cd119": "cd-119",
@@ -789,6 +812,10 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "court_id": "courtlistener-court-id",
     "courtlistener_court_id": "courtlistener-court-id",
     "cluster_id": "courtlistener-cluster-id",
+    "cited_cluster_id": "courtlistener-cluster-id",
+    "citing_cluster_id": "courtlistener-cluster-id",
+    "funder_ein": "ein",
+    "recipient_ein": "ein",
     "opensecrets_id": "opensecrets-id",
     "votesmart_id": "votesmart-id",
     "ballotpedia": "ballotpedia-title",
@@ -854,7 +881,7 @@ class RelationshipSpec:
     nulls: RelationshipNulls = "skip"
     rule_id: str | None = None
     # Follow the link only from rows where this column holds this value.
-    when_equals: tuple[str, str | int] | None = None
+    when_equals: tuple[str, str | int | bool] | None = None
 
     def to_odcs_dict(self, *, from_table: str | None = None) -> dict[str, Any]:
         """Emit an ODCS v3.2.0 schema-level relationship compliant with `$defs/RelationshipBase`.
@@ -885,6 +912,15 @@ class RelationshipSpec:
             {"vendor": "ddk", "property": "match", "value": match_mode},
             {"vendor": "ddk", "property": "cardinality", "value": self.cardinality},
         ]
+        if self.when_equals is not None:
+            when_col, when_val = self.when_equals
+            cprops.append(
+                {
+                    "vendor": "ddk",
+                    "property": "when",
+                    "value": {"field": when_col, "equals": when_val},
+                }
+            )
         if self.rule_id:
             cprops.append({"vendor": "ddk", "property": "ruleId", "value": self.rule_id})
         if self.description:
@@ -947,8 +983,10 @@ class DatasetSpec:
     entity_grain: EntityGrain
     pii_status: str = "no_pii_aggregate"
     primary_key: tuple[str, ...] = ()
+    unique_keys: tuple[tuple[str, ...], ...] = ()
     relationships: tuple[RelationshipSpec, ...] = ()
     concept_tags: Mapping[str, str | None] = field(default_factory=dict)
+    skip_auto_links: tuple[str, ...] = ()
     caveats: tuple[str, ...] = ()
     visibility: ContractVisibility = "public"
     description: str = ""
@@ -1424,6 +1462,12 @@ def build_odcs_contract(
     missing_pk = [k for k in spec.primary_key if k not in col_names]
     if missing_pk:
         raise ValueError(f"DatasetSpec {spec.dataset_id} primary_key missing columns: {missing_pk}")
+    for uk in spec.unique_keys:
+        missing_uk = [k for k in uk if k not in col_names]
+        if not uk or missing_uk:
+            raise ValueError(
+                f"DatasetSpec {spec.dataset_id} unique_keys {uk!r} missing columns: {missing_uk}"
+            )
     missing_concepts = [c for c in spec.concept_tags if c not in col_names]
     if missing_concepts:
         raise ValueError(
@@ -1441,6 +1485,7 @@ def build_odcs_contract(
     merged_concepts = _column_concepts(spec, col_names)
 
     pk_pos = {k: i + 1 for i, k in enumerate(spec.primary_key)}
+    single_unique_cols = {uk[0] for uk in spec.unique_keys if len(uk) == 1}
     properties: list[dict[str, Any]] = []
     for fld in schema:
         prop: dict[str, Any] = {"name": fld.name}
@@ -1449,6 +1494,8 @@ def build_odcs_contract(
         if fld.name in pk_pos:
             prop["primaryKey"] = True
             prop["primaryKeyPosition"] = pk_pos[fld.name]
+        if fld.name in single_unique_cols and spec.primary_key != (fld.name,):
+            prop["unique"] = True
         if fld.name in merged_concepts:
             cdef = _resolve_concept(merged_concepts[fld.name])
             actual_sig = _property_type_signature(prop)
@@ -1741,12 +1788,6 @@ _IDENTIFIER_LISTS: dict[str, RelationshipSpec] = {
         to_columns=("block_geoid_2020",),
         description="The 2020 Census block, with its 120th Congress and 2026 state districts.",
     ),
-    "zip5": RelationshipSpec(
-        from_columns=("zip5",),
-        to_dataset="usps_fast_facility_routing_2026",
-        to_columns=("zip5",),
-        description="The ZIP Code's primary county and 2026 USPS processing facility.",
-    ),
 }
 _TIMESERIES_JURISDICTION_REL = RelationshipSpec(
     from_columns=("Year", "FIPSCode"),
@@ -1791,6 +1832,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("State_Abbr",),
+        unique_keys=(("state_fips",),),
         description=(
             "Single-PK dimension anchor for the 56 EAVS states, DC, and U.S. territories "
             "(State_Abbr, state_fips, state_full, ocd_id, is_territory)."
@@ -2247,7 +2289,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_dataset="usda_ers_ersct_2025",
                 to_columns=("county_fips",),
                 when_equals=("ers_vintage_applicable", True),
-                description="The county's 2025 economic type (none for Connecticut).",
+                description=(
+                    "The county's 2025 economic and policy typology (CT Planning Regions "
+                    "09110-09190 match with policy indicators populated and "
+                    "industry-dependence NULL)."
+                ),
             ),
         ),
         description="Core EAVS timeseries enriched with USDA ERS RUCC/UIC/ERSCT rural-urban codes.",
@@ -2423,8 +2469,10 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("ST",),
                 to_dataset="dim_state",
                 to_columns=("state_fips",),
-                cardinality="many_to_many",
-                description="The state of the covered jurisdiction. Each state_fips appears once.",
+                cardinality="many_to_one",
+                description=(
+                    "The state of the covered jurisdiction, by its unique 2-digit state FIPS."
+                ),
             ),
         ),
         description="Census 2021 VRA Section 203 minority-language assistance determinations.",
@@ -2484,7 +2532,8 @@ def _is_dataset_spec(obj: object) -> bool:
 _VINTAGE_SUFFIX_RE = re.compile(r"_(?:19|20)\d{2}(?:q[1-4]|_(?:19|20)\d{2})?$")
 _HIVE_PARTITION_STEM_RE = re.compile(r"^[a-z0-9_]+=[a-z0-9_-]+$")
 # The column that must hold a partitioned file's label, so keys stay unique across a table's files.
-_PARTITION_COLUMNS: dict[str, str] = {"state": "State_Abbr"}
+PARTITION_COLUMNS: Mapping[str, str] = MappingProxyType({"state": "State_Abbr"})
+_PARTITION_COLUMNS: Mapping[str, str] = PARTITION_COLUMNS
 
 # Case-sensitive exact sentinel strings that indicate accidental stringification of NaN/None/NA.
 # Case-sensitive matching intentionally preserves legitimate uppercase surnames (e.g., "NULL",
@@ -2628,7 +2677,9 @@ def _verify_table(table_path: Path, contract: Mapping[str, Any]) -> list[str]:
     for file in _table_files(table_path):
         found = verify_odcs_arrow_parity(file, contract)
         if file != table_path:
-            found = [f"{file.name}: {e}" for e in found or _verify_partition_label(file, contract)]
+            found = [
+                f"{file.name}: {e}" for e in (*found, *_verify_partition_label(file, contract))
+            ]
         errors += found
     return errors
 
@@ -2641,11 +2692,13 @@ def _verify_partition_label(file: Path, contract: Mapping[str, Any]) -> list[str
     errors = []
     primary_key = _extract_contract_primary_key(contract)
     for key, value in _partition_values(file).items():
-        column = _PARTITION_COLUMNS.get(key)
+        column = PARTITION_COLUMNS.get(key)
         if column not in pq.read_schema(file).names:
             errors.append(f"no column holds partition {key!r} (expected {column}).")
             continue
-        if primary_key and column not in primary_key:
+        if not primary_key:
+            errors.append(f"partitioned table lacks a declared primaryKey containing {column}.")
+        elif column not in primary_key:
             errors.append(f"primaryKey {list(primary_key)} lacks the partition column {column}.")
         held = pc.unique(pq.read_table(file, columns=[column])[column]).to_pylist()
         if held not in ([], [value]):
@@ -4026,10 +4079,12 @@ def _apply_ddk_layer_override(
 def _with_identifier_links(spec: DatasetSpec, column_names: Sequence[str]) -> DatasetSpec:
     """Link every column tagged with a shared identifier to the table that lists its values."""
     declared = {(r.from_columns, r.to_dataset) for r in spec.relationships}
+    skipped = set(spec.skip_auto_links)
     links = tuple(
         replace(_IDENTIFIER_LISTS[concept], from_columns=(column,))
         for column, concept in _column_concepts(spec, column_names).items()
-        if concept in _IDENTIFIER_LISTS
+        if column not in skipped
+        and concept in _IDENTIFIER_LISTS
         and _IDENTIFIER_LISTS[concept].to_dataset != spec.table_name
         and ((column,), _IDENTIFIER_LISTS[concept].to_dataset) not in declared
     )
@@ -4067,6 +4122,7 @@ def _resolve_spec_for_parquet(
                 )
     if reg is not None:
         pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
+        ukeys = tuple(uk for uk in reg.unique_keys if uk and all(k in schema_cols for k in uk))
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
         ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
         seen_dataset_ids.add(ds_id)
@@ -4076,6 +4132,7 @@ def _resolve_spec_for_parquet(
                 dataset_id=ds_id,
                 tier=connector_tier,
                 primary_key=pk,
+                unique_keys=ukeys,
                 concept_tags=ctags,
                 physical_name=pq_path.name,
             )
@@ -4533,7 +4590,10 @@ def build_ddk_project(
     alias_by_table: dict[str, str] = {}
     alias_by_rel: dict[str, str] = {}
     pk_by_alias: dict[str, tuple[str, ...]] = {}
+    unique_keys_by_alias: dict[str, tuple[tuple[str, ...], ...]] = {}
     cols_by_alias: dict[str, set[str]] = {}
+    col_types_by_alias: dict[str, dict[str, str]] = {}
+    identities: list[dict[str, Any]] = []
     used_aliases: set[str] = set()
 
     for _pq_path, rel, _rel_tier, spec, _meta, contract in staged:
@@ -4551,7 +4611,48 @@ def build_ddk_project(
         alias_by_table.setdefault(table_name, alias)
         alias_by_rel[rel.as_posix()] = alias
         pk_by_alias[alias] = tuple(spec.primary_key)
-        cols_by_alias[alias] = {str(p["name"]) for p in tbl_obj.get("properties") or ()}
+        unique_keys_by_alias[alias] = tuple(spec.unique_keys)
+        props = [p for p in (tbl_obj.get("properties") or ()) if isinstance(p, Mapping)]
+        cols_by_alias[alias] = {str(p["name"]) for p in props}
+        col_types_by_alias[alias] = {str(p["name"]): str(p.get("logicalType") or "") for p in props}
+        phys_by_col = {
+            str(p["name"]): str(p.get("physicalType") or p.get("logicalType") or "unknown")
+            for p in props
+        }
+
+        if spec.unique_keys:
+            # DDK skips deriving the ODCS primary key whenever catalog.identities lists any
+            # kind=="key" identity for a dataset, so emit both the primary key and alternate keys.
+            declared_keys: list[tuple[tuple[str, ...], str]] = []
+            if spec.primary_key:
+                declared_keys.append(
+                    (tuple(spec.primary_key), "Declared primary key from the ODCS object.")
+                )
+            seen_keys = {k for k, _ in declared_keys}
+            for uk in spec.unique_keys:
+                uk_t = tuple(uk)
+                if uk_t and uk_t not in seen_keys:
+                    seen_keys.add(uk_t)
+                    declared_keys.append(
+                        (uk_t, f"Declared alternate unique key ({', '.join(uk_t)}).")
+                    )
+            for key_cols, meaning in declared_keys:
+                identities.append(
+                    {
+                        "dataset": alias,
+                        "kind": "key",
+                        "scope": "dataset_version",
+                        "fields": [
+                            {
+                                "path": [{"field": col}],
+                                "virtual": False,
+                                "physicalType": phys_by_col[col],
+                            }
+                            for col in key_cols
+                        ],
+                        "meaning": meaning,
+                    }
+                )
 
         role = _validate_ddk_layer_contract(spec, context=f"DDK artifact {alias}")
         art_entry: dict[str, Any] = {
@@ -4595,13 +4696,27 @@ def build_ddk_project(
             needed = (*rel_spec.from_columns, *when)
             missing = [c for c in needed if c not in cols_by_alias[src_alias]]
             missing += [c for c in rel_spec.to_columns if c not in cols_by_alias[tgt_alias]]
-            tgt_pk = pk_by_alias.get(tgt_alias, ())
-            needs_pk = rel_spec.cardinality in {"many_to_one", "one_to_one"}
-            if missing or (needs_pk and rel_spec.to_columns != tgt_pk):
+            tgt_valid_keys: set[tuple[str, ...]] = set()
+            if pk_by_alias.get(tgt_alias):
+                tgt_valid_keys.add(pk_by_alias[tgt_alias])
+            tgt_valid_keys.update(unique_keys_by_alias.get(tgt_alias, ()))
+            needs_key = rel_spec.cardinality in {"many_to_one", "one_to_one"}
+            if missing or (needs_key and rel_spec.to_columns not in tgt_valid_keys):
                 raise ValueError(
                     f"Link {src_alias}{rel_spec.from_columns} -> {tgt_alias}{rel_spec.to_columns} "
-                    f"cannot be published: missing columns {missing}, target key {tgt_pk}."
+                    f"cannot be published: missing columns {missing}, "
+                    f"target keys {sorted(tgt_valid_keys)}."
                 )
+            if rel_spec.when_equals is not None:
+                w_col, w_val = rel_spec.when_equals
+                wanted_type = _when_value_logical_type(w_val)
+                actual_type = col_types_by_alias[src_alias].get(w_col)
+                if wanted_type is None or actual_type != wanted_type:
+                    raise ValueError(
+                        f"Link {src_alias}{rel_spec.from_columns} -> {tgt_alias}: "
+                        f"when_equals field {w_col!r} has logicalType {actual_type!r}, "
+                        f"expected {wanted_type!r} for value {w_val!r}."
+                    )
             base_id = (
                 f"urn:eavs-clc:relationship:{src_alias}-to-{tgt_alias}-"
                 f"{_ddk_alias('-'.join(rel_spec.from_columns))}"
@@ -4623,6 +4738,19 @@ def build_ddk_project(
     if absent_targets:
         logger.warning(f"Links left out because their target is absent: {dict(absent_targets)}")
     relationships.sort(key=lambda r: str(r["id"]))
+    identities.sort(
+        key=lambda item: (
+            str(item["dataset"]),
+            tuple(str(f["path"][0]["field"]) for f in item["fields"]),
+        )
+    )
+    catalog_cfg: dict[str, Any] = {
+        "id": "urn:eavs-clc:catalog",
+        "ports": ddk_ports,
+        "relationships": relationships,
+    }
+    if identities:
+        catalog_cfg["identities"] = identities
     project_doc: dict[str, Any] = {
         "specVersion": "0.1",
         "kind": "project",
@@ -4636,11 +4764,7 @@ def build_ddk_project(
             "core.datasets",
             "core.policies",
         ],
-        "catalog": {
-            "id": "urn:eavs-clc:catalog",
-            "ports": ddk_ports,
-            "relationships": relationships,
-        },
+        "catalog": catalog_cfg,
     }
     return project_doc, product_doc
 
@@ -4978,13 +5102,82 @@ def verify_lineage_sidecar(
     return errors
 
 
+def _when_value_logical_type(value: Any) -> str | None:
+    """Map a DDK relationship ``when.equals`` literal to its expected ODCS ``logicalType``."""
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, int):
+        return "integer"
+    if isinstance(value, str):
+        return "string"
+    return None
+
+
+def _validate_endpoint_when(
+    rid: str,
+    side: str,
+    endpoint: Mapping[str, Any],
+    dataset_alias: str,
+    cols: Collection[str],
+    col_types: Mapping[str, str],
+) -> list[str]:
+    """Validate DDK relationship ``when`` predicate field existence and type compatibility."""
+    if "when" not in endpoint or endpoint["when"] is None:
+        return []
+    when = endpoint["when"]
+    if not isinstance(when, Mapping):
+        return [f"Relationship {rid}: {side}.when must be an object, got {type(when).__name__}."]
+    clauses: list[Any]
+    if "all" in when:
+        raw_all = when["all"]
+        if not isinstance(raw_all, list) or not raw_all:
+            return [f"Relationship {rid}: {side}.when.all must be a non-empty list."]
+        clauses = raw_all
+    else:
+        clauses = [when]
+
+    errors: list[str] = []
+    seen_fields: set[str] = set()
+    for clause in clauses:
+        if not isinstance(clause, Mapping):
+            errors.append(f"Relationship {rid}: {side}.when clause must be an object.")
+            continue
+        w_field = clause.get("field")
+        if not isinstance(w_field, str) or not w_field:
+            errors.append(f"Relationship {rid}: {side}.when clause missing non-empty 'field'.")
+            continue
+        if w_field in seen_fields:
+            errors.append(f"Relationship {rid}: {side}.when repeats field {w_field!r}.")
+            continue
+        seen_fields.add(w_field)
+        if w_field not in cols:
+            errors.append(
+                f"Relationship {rid}: {side}.when field {w_field!r} missing from {dataset_alias!r}."
+            )
+            continue
+        if "equals" not in clause:
+            errors.append(
+                f"Relationship {rid}: {side}.when clause for {w_field!r} missing 'equals'."
+            )
+            continue
+        w_val = clause["equals"]
+        wanted = _when_value_logical_type(w_val)
+        actual = col_types.get(w_field)
+        if wanted is None or (actual and actual != wanted):
+            errors.append(
+                f"Relationship {rid}: {side}.when field {w_field!r} has logicalType {actual!r}, "
+                f"expected {wanted!r} for value {w_val!r}."
+            )
+    return errors
+
+
 def verify_catalog_graph_topology(
     contracts_by_contract_rel: Mapping[str, Mapping[str, Any]],
     ddk_project: Mapping[str, Any],
     *,
     odcs_dir: Path | None = None,
 ) -> list[str]:
-    """Verify catalog graph integrity: role/origin/model, 0 dangling edges, target-PK, 0 cycles."""
+    """Verify catalog graph integrity: role/origin/model, 0 dangling edges, target-key, 0 cycles."""
     errors: list[str] = []
     artifacts = ddk_project.get("artifacts")
     if not isinstance(artifacts, Mapping):
@@ -5009,6 +5202,7 @@ def verify_catalog_graph_topology(
                 errors.append(f"Missing standalone definition file: {path_val}")
 
     cols_by_alias: dict[str, set[str]] = {}
+    col_types_by_alias: dict[str, dict[str, str]] = {}
     pk_by_alias: dict[str, tuple[str, ...]] = {}
     for alias, entry in dataset_aliases.items():
         c_rel = str(entry.get("path") or "")
@@ -5023,6 +5217,11 @@ def verify_catalog_graph_topology(
         tbl = schema_list[0]
         props = tbl.get("properties") or ()
         cols_by_alias[alias] = {str(p.get("name") or "") for p in props if isinstance(p, Mapping)}
+        col_types_by_alias[alias] = {
+            str(p.get("name") or ""): str(p.get("logicalType") or "")
+            for p in props
+            if isinstance(p, Mapping)
+        }
         pk_pairs = sorted(
             (int(p.get("primaryKeyPosition", 999)), str(p.get("name") or ""))
             for p in props
@@ -5049,6 +5248,48 @@ def verify_catalog_graph_topology(
     if not isinstance(catalog_obj, Mapping):
         errors.append("project.ddk.json missing 'catalog' object.")
         return errors
+
+    key_identities_by_alias: dict[str, set[tuple[str, ...]]] = {}
+    for ident in catalog_obj.get("identities") or ():
+        if not isinstance(ident, Mapping):
+            errors.append("Malformed non-object entry in catalog.identities.")
+            continue
+        i_ds = str(ident.get("dataset") or "")
+        if i_ds not in dataset_aliases:
+            errors.append(f"Identity references unknown dataset {i_ds!r}.")
+            continue
+        raw_fields = ident.get("fields")
+        if not isinstance(raw_fields, list) or not raw_fields:
+            errors.append(f"Identity on {i_ds!r} must declare a non-empty 'fields' list.")
+            continue
+        i_cols: list[str] = []
+        for fld in raw_fields:
+            if not isinstance(fld, Mapping):
+                errors.append(f"Identity on {i_ds!r} contains malformed field entry.")
+                continue
+            fpath = fld.get("path")
+            if (
+                not isinstance(fpath, list)
+                or len(fpath) != 1
+                or not isinstance(fpath[0], Mapping)
+                or not isinstance(fpath[0].get("field"), str)
+                or not fpath[0]["field"]
+            ):
+                errors.append(f"Identity on {i_ds!r} has invalid field path {fpath!r}.")
+                continue
+            fname = fpath[0]["field"]
+            if not fld.get("virtual", False) and fname not in cols_by_alias.get(i_ds, set()):
+                errors.append(f"Identity on {i_ds!r} references missing column {fname!r}.")
+                continue
+            i_cols.append(fname)
+        if len(i_cols) != len(set(i_cols)):
+            errors.append(f"Identity on {i_ds!r} repeats key column(s): {i_cols!r}.")
+        elif i_cols and ident.get("kind") in {"key", "row_position"}:
+            key_identities_by_alias.setdefault(i_ds, set()).add(tuple(i_cols))
+
+    for alias in dataset_aliases:
+        if alias not in key_identities_by_alias and pk_by_alias.get(alias):
+            key_identities_by_alias[alias] = {pk_by_alias[alias]}
 
     rels = catalog_obj.get("relationships") or ()
     adj: dict[str, list[str]] = {}
@@ -5079,13 +5320,33 @@ def verify_catalog_graph_topology(
             errors.append(f"Relationship {rid}: missing source column(s) {missing_s} in {s_ds!r}.")
         if missing_t:
             errors.append(f"Relationship {rid}: missing target column(s) {missing_t} in {t_ds!r}.")
+        errors.extend(
+            _validate_endpoint_when(
+                rid,
+                "source",
+                src,
+                s_ds,
+                cols_by_alias.get(s_ds, set()),
+                col_types_by_alias.get(s_ds, {}),
+            )
+        )
+        errors.extend(
+            _validate_endpoint_when(
+                rid,
+                "target",
+                tgt,
+                t_ds,
+                cols_by_alias.get(t_ds, set()),
+                col_types_by_alias.get(t_ds, {}),
+            )
+        )
         card = str(rel.get("cardinality") or "")
         if card in {"many_to_one", "one_to_one"}:
-            t_pk = pk_by_alias.get(t_ds, ())
-            if not t_pk or t_cols != t_pk:
+            t_keys = key_identities_by_alias.get(t_ds, set())
+            if not t_keys or t_cols not in t_keys:
                 errors.append(
                     f"Relationship {rid}: {card} target {t_ds!r} columns {t_cols!r} do not cover "
-                    f"target primaryKey {t_pk!r}."
+                    f"any declared target key {sorted(t_keys)!r}."
                 )
         # A row may point to another row of its own table, such as a law to the law it replaced.
         if s_ds != t_ds:
@@ -5686,6 +5947,30 @@ def verify_catalog_odcs_parity(
         loaded_contracts[rel_str] = contract
         contracts_by_contract_rel[c_rel] = contract
         errs = _verify_table(pq_path, contract)
+        if pq_path.is_dir():
+            raw_parts = entry.get("partitions")
+            if not isinstance(raw_parts, list) or not raw_parts:
+                errs.append("Partitioned table manifest entry missing non-empty 'partitions' list.")
+            else:
+                expected_part_rels = [
+                    str(p.get("parquet_rel_path") or "")
+                    for p in raw_parts
+                    if isinstance(p, Mapping) and p.get("parquet_rel_path")
+                ]
+                expected_set = set(expected_part_rels)
+                if len(expected_set) != len(raw_parts):
+                    errs.append(
+                        "Partitioned table manifest entry has duplicate/malformed partitions."
+                    )
+                actual_set = {f.relative_to(base).as_posix() for f in _table_files(pq_path)}
+                missing_parts = sorted(expected_set - actual_set)
+                unlisted_parts = sorted(actual_set - expected_set)
+                if missing_parts:
+                    errs.append(f"Missing partition file(s) listed in manifest: {missing_parts}")
+                if unlisted_parts:
+                    errs.append(f"Unlisted partition file(s) not in manifest: {unlisted_parts}")
+        elif "partitions" in entry:
+            errs.append("Single-file table manifest entry unexpectedly declares 'partitions'.")
         if errs:
             parity_errors[rel_str] = errs
         else:

@@ -321,11 +321,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("object_id",),
                 to_dataset="irs_990_funder_filings_summary",
                 to_columns=("object_id",),
-                cardinality="many_to_many",
-                description="The IRS filing that reported this grant, by its IRS object ID.",
+                cardinality="many_to_one",
+                description="The IRS filing that reported this grant, by its unique IRS object ID.",
             ),
         ),
         concept_tags={
+            "funder_ein": "ein",
+            "recipient_ein": "ein",
             "tax_year": "calendar-year",
             "recipient_state": "state-abbr",
             "recipient_zip5": "zip5",
@@ -356,7 +358,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("summary_uid",),
-        concept_tags={"tax_year": "calendar-year"},
+        unique_keys=(("object_id",),),
+        concept_tags={"funder_ein": "ein", "tax_year": "calendar-year"},
         caveats=(
             "Reconciles ProPublica Nonprofit Explorer API v2 summary financials with IRS "
             "index_2022..2026.csv OBJECT_ID manifests and TEOS batch availability status "

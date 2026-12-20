@@ -255,6 +255,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={"Year": "calendar-year"},
+        skip_auto_links=("county_fips_2020",),
         caveats=(
             "Census Government Finance pools election administration inside Code 89 "
             "(General Government NEC / Other and Unallocable: E89, F89, G89); every row is "

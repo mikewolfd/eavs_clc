@@ -1021,8 +1021,9 @@ def test_pa_67_counties_p0_pii_soda_guard_and_dos_bulk(tmp_path: Path) -> None:
     )
     assert "companions_local" in res_c.artifacts["pa_sure_mail_summary"].parts
     odcs_c = json.loads(res_c.odcs_contracts["pa_sure_mail_summary"].read_text(encoding="utf-8"))
-    assert "tier:C" in odcs_c["tags"]
-    assert "tier:A" not in odcs_c["tags"]
+    assert not any(t.startswith("tier:") for t in odcs_c["tags"])
+    cprops = {(cp["vendor"], cp["property"]): cp["value"] for cp in odcs_c["customProperties"]}
+    assert cprops[("eavs", "tier")] == "C"
     assert any(
         cp["vendor"] == "eavs" and cp["property"] == "tier" and cp["value"] == "C"
         for cp in odcs_c["customProperties"]

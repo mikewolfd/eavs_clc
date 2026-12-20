@@ -108,23 +108,23 @@ USPS_SPM_ZCTA3_SCHEMA: pa.Schema = pa.schema(
 
 USPS_SPM_COUNTY_ROLLUP_SCHEMA: pa.Schema = pa.schema(
     [
-        pa.field("Year", pa.int64(), nullable=False),
-        pa.field("week", pa.string(), nullable=False),
-        pa.field("rptg_start_date", pa.string(), nullable=False),
-        pa.field("rptg_end_date", pa.string(), nullable=False),
-        pa.field("county_fips_2022", pa.string(), nullable=False),
-        pa.field("mail_class", pa.string(), nullable=False),
-        pa.field("zcta3_count", pa.int64(), nullable=False),
-        pa.field("native_zcta3_weight_share", pa.float64(), nullable=False),
+        pa.field("Year", pa.int64(), nullable=True),
+        pa.field("week", pa.string(), nullable=True),
+        pa.field("rptg_start_date", pa.string(), nullable=True),
+        pa.field("rptg_end_date", pa.string(), nullable=True),
+        pa.field("county_fips_2022", pa.string(), nullable=True),
+        pa.field("mail_class", pa.string(), nullable=True),
+        pa.field("zcta3_count", pa.int64(), nullable=True),
+        pa.field("native_zcta3_weight_share", pa.float64(), nullable=True),
         pa.field("low_volume_weight_share", pa.float64(), nullable=True),
         pa.field("weighted_on_time_pct", pa.float64(), nullable=True),
         pa.field("weighted_on_time_plus1_pct", pa.float64(), nullable=True),
         pa.field("weighted_avg_days_to_deliver", pa.float64(), nullable=True),
-        pa.field("usps_mod_suspended_po_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_active_sdc_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_active_scf_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_mpfr_lpc_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_has_sdc_or_mpfr", pa.bool_(), nullable=False),
+        pa.field("usps_mod_suspended_po_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_active_sdc_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_active_scf_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_mpfr_lpc_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_has_sdc_or_mpfr", pa.bool_(), nullable=True),
     ]
 )
 

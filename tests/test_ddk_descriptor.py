@@ -11,11 +11,19 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from companions.ddk_descriptor import USER_AGENT, build_descriptor, main
+from companions.ddk_descriptor import (
+    PINNED_FEDERATION_ANCHORS,
+    PUBLISHER_DISCOVERY_EXT,
+    USER_AGENT,
+    _assert_dag_tarjan,
+    _project_public_lineage,
+    build_descriptor,
+    main,
+)
 from companions.odcs import emit_catalog_odcs_contracts
 from eavs.io import file_sha256
 
-PRECINCTS = "external/companions_local/crosswalks/precinct_2024_expansion"
+PRECINCTS = "external/companions_local/crosswalks/precinct_crosswalk_2024"
 
 
 @pytest.fixture
@@ -33,6 +41,7 @@ def data_dir(tmp_path: Path) -> Path:
                 "State_Abbr": [state],
                 "county_fips_2022": ["12001"],
                 "precinct_raw": ["1"],
+                "qa_status": ["PASS"],
             }
             for state in ("FL", "GA")
         },
@@ -85,9 +94,15 @@ def _describe(
 def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> None:
     descriptor = _describe(data_dir)
     tables = {t["table_name"]: t for t in descriptor["tables"]}
-    assert set(tables) == {"dim-state", "precinct-2024-expansion", "vra-sec203"}
-    precincts = tables["precinct-2024-expansion"]
+    assert set(tables) == {"dim-state", "precinct-crosswalk-2024", "vra-sec203"}
+    precincts = tables["precinct-crosswalk-2024"]
     assert precincts["partition_keys"] == ["State_Abbr"]
+    assert precincts["layer"] == "linked"
+    assert precincts["series"] == {
+        "id": "urn:eavs-clc:series:precinct-crosswalk",
+        "edition": "2024",
+        "title": "U.S. Precinct-to-Block Crosswalk",
+    }
     assert precincts["members"] == [
         {
             "remote_key": f"data/{PRECINCTS}/state={state}.parquet",
@@ -105,16 +120,20 @@ def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> N
     assert {
         (r["source"]["dataset"], r["target"]["dataset"]) for r in descriptor["relationships"]
     } == {
-        ("precinct-2024-expansion", "dim-state"),
+        ("precinct-crosswalk-2024", "dim-state"),
         ("vra-sec203", "dim-state"),
     }
     assert (descriptor["purpose"], descriptor["audience"]) == ("public-release", "public")
-    # inputPorts and outputPorts are preserved without flattening.
-    assert {p["name"] for p in descriptor["product"]["inputPorts"]} == {"vra-sec203"}
-    assert {p["name"] for p in descriptor["product"]["outputPorts"]} == {
-        "dim-state",
-        "precinct-2024-expansion",
+    # Multi-product ODPS emission preserves inputPorts and outputPorts without legacy 'product'.
+    assert "product" not in descriptor
+    all_in_ports = {
+        p["name"] for pdoc in descriptor["products"].values() for p in pdoc.get("inputPorts", [])
     }
+    all_out_ports = {
+        p["name"] for pdoc in descriptor["products"].values() for p in pdoc.get("outputPorts", [])
+    }
+    assert all_in_ports == {"vra-sec203"}
+    assert all_out_ports == {"dim-state", "precinct-crosswalk-2024"}
     # Alternate unique-key identities are forwarded from project.ddk.json.
     dim_id_fields = {
         tuple(f["path"][0]["field"] for f in ident["fields"])
@@ -122,6 +141,14 @@ def test_describes_files_links_ports_identities_and_lineage(data_dir: Path) -> N
         if ident["dataset"] == "dim-state"
     }
     assert dim_id_fields == {("State_Abbr",), ("state_fips",)}
+    # Publisher discovery extension binds all selected datasets.
+    disc = descriptor["extensions"][PUBLISHER_DISCOVERY_EXT]
+    assert disc["schemaVersion"] == 1
+    assert {r["target"]["datasetId"] for r in disc["records"]} == {
+        "urn:eavs-clc:dataset:dim-state",
+        "urn:eavs-clc:dataset:precinct-crosswalk-2024",
+        "urn:eavs-clc:dataset:vra-sec203",
+    }
 
 
 def test_lineage_runs_from_the_source_to_the_table_built_from_it(data_dir: Path) -> None:
@@ -130,7 +157,7 @@ def test_lineage_runs_from_the_source_to_the_table_built_from_it(data_dir: Path)
     emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
     assert {
         "upstream": "dim-county-2022",
-        "downstream": "precinct-2024-expansion",
+        "downstream": "precinct-crosswalk-2024",
     } in _describe(data_dir)["derivations"]
 
 
@@ -430,3 +457,160 @@ def test_preflight_blocks_corrupt_local_catalog_before_any_http_io(data_dir: Pat
         _run()
 
     assert http_calls == 0
+
+
+def test_public_only_enforces_pinned_federation_anchors_fail_closed(data_dir: Path) -> None:
+    http_calls = 0
+
+    def fail_on_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    with httpx.Client(
+        base_url="https://example.test", transport=httpx.MockTransport(fail_on_http)
+    ) as client:
+        with pytest.raises(ValueError, match="pinned SpicyGov federation anchor"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url="https://example.test",
+                client=client,
+                public_only=True,
+            )
+    assert http_calls == 0
+    assert len(PINNED_FEDERATION_ANCHORS) == 6
+
+
+def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lineage(
+    tmp_path: Path,
+) -> None:
+    # Public tables + internal state_rates (bridging state_cvap_1yr -> mart_1) + sentinels.
+    tables = {
+        "enriched/dim_state.parquet": {"State_Abbr": ["FL"], "state_fips": ["12"]},
+        "external/state_cvap_1yr.parquet": {
+            "Year": [2024],
+            "State_Abbr": ["FL"],
+            "cvap_est": [100],
+        },
+        "cleaned/timeseries.parquet": {
+            "eavs_row_id": ["row-1"],
+            "Year": [2024],
+            "FIPSCode": ["1200100000"],
+            "State_Abbr": ["FL"],
+        },
+        "cleaned/timeseries_sentinels.parquet": {
+            "eavs_row_id": ["row-1"],
+            "Year": [2024],
+            "FIPSCode": ["1200100000"],
+            "State_Abbr": ["FL"],
+        },
+        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"]},
+        "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet": {
+            "Year": [2024],
+            "State_Abbr": ["FL"],
+        },
+    }
+    for rel, cols in tables.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.table(cols), p)
+    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs")
+
+    seen_urls: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        seen_urls.append(request.url.path)
+        p = tmp_path / request.url.path.removeprefix("/data/")
+        return httpx.Response(
+            200,
+            headers={"content-length": str(p.stat().st_size), "etag": f'"{_md5(p)}"'},
+        )
+
+    with httpx.Client(
+        base_url="https://example.test",
+        headers={"User-Agent": USER_AGENT, "Accept-Encoding": "identity"},
+        transport=httpx.MockTransport(respond),
+    ) as client:
+        desc = build_descriptor(
+            tmp_path,
+            tmp_path / "odcs",
+            base_url="https://example.test",
+            client=client,
+            public_only=True,
+            require_federation_anchors=False,
+            reviewed_on="2026-04-17",
+        )
+
+    # Internal tables excluded from tables, HTTP calls, relationships, and products.
+    table_names = {t["table_name"] for t in desc["tables"]}
+    assert table_names == {
+        "dim-state",
+        "mart-1-turnout-residual-votes",
+        "state-cvap-1yr",
+        "timeseries",
+    }
+    assert not any("state_rates" in u or "timeseries_sentinels" in u for u in seen_urls)
+    assert all(
+        r["source"]["dataset"] in table_names and r["target"]["dataset"] in table_names
+        for r in desc["relationships"]
+    )
+    # Mart 1 contract had a pub->int FK to state_rates scrubbed inline.
+    mart1_entry = next(
+        t for t in desc["tables"] if t["table_name"] == "mart-1-turnout-residual-votes"
+    )
+    assert isinstance(mart1_entry["contract"], dict)
+    assert mart1_entry["layer"] == "answers"
+    assert all(
+        "state_rates" not in json.dumps(rel)
+        for rel in mart1_entry["contract"]["schema"][0].get("relationships", [])
+    )
+    # Hidden intermediate state-rates contracted state-cvap-1yr -> mart-1-turnout-residual-votes.
+    assert {
+        "upstream": "state-cvap-1yr",
+        "downstream": "mart-1-turnout-residual-votes",
+    } in desc["derivations"]
+    # Hidden external_upstream from timeseries-sentinels propagated into mart-1 discovery history.
+    disc = desc["extensions"][PUBLISHER_DISCOVERY_EXT]
+    assert len(disc["guides"]) == 1 and disc["guides"][0]["id"] == "guide-turnout-benchmarks"
+    mart1_rec = next(
+        r
+        for r in disc["records"]
+        if r["target"]["datasetId"] == "urn:eavs-clc:dataset:mart-1-turnout-residual-votes"
+    )
+    assert any("timeseries-sentinels" in h["description"] for h in mart1_rec.get("history", []))
+
+
+def test_hidden_plus_multi_hop_lineage_contraction_and_tarjan_cycle_guard() -> None:
+    alias_by_id = {
+        "p_a": "pub-a",
+        "h_1": "hid-1",
+        "h_2": "hid-2",
+        "p_b": "pub-b",
+    }
+    lineage_doc = {
+        "edges": [
+            {"from_kind": "local_dataset", "from_id": "p_a", "to_dataset_id": "h_1"},
+            {"from_kind": "local_dataset", "from_id": "h_1", "to_dataset_id": "h_2"},
+            {"from_kind": "local_dataset", "from_id": "h_2", "to_dataset_id": "p_b"},
+            {
+                "from_kind": "external_upstream",
+                "from_id": "External Archive X",
+                "from_origin": "publisher",
+                "to_dataset_id": "h_1",
+            },
+        ]
+    }
+    derivs, prop_ext = _project_public_lineage(
+        lineage_doc,
+        alias_by_id,
+        frozenset({"pub-a", "pub-b"}),
+        frozenset({"hid-1", "hid-2"}),
+    )
+    assert derivs == [{"upstream": "pub-a", "downstream": "pub-b"}]
+    assert prop_ext == {"pub-b": [("External Archive X", "publisher", "hid-1")]}
+
+    with pytest.raises(ValueError, match="self-loop"):
+        _assert_dag_tarjan({("a", "a")}, valid_nodes=frozenset({"a"}))
+    with pytest.raises(ValueError, match="cycle"):
+        _assert_dag_tarjan({("a", "b"), ("b", "a")}, valid_nodes=frozenset({"a", "b"}))

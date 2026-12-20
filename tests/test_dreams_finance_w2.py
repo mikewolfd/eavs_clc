@@ -2210,6 +2210,33 @@ def test_unified_finance_dataset_specs_discovery_contract() -> None:
     assert "mi_wa_va_county_rollup" not in specs
 
 
+def test_lookup_portal_registered_voters_no_county_fallthrough_on_override_fips10_miss() -> None:
+    """R1C P2: override_fips10 miss returns NaN rather than whole-county denominator."""
+    reg_lookup = {(2024, "17031"): 3_100_000.0}
+    jur_reg_lookup = {(2024, "1703100000"): 1_550_000.0}
+    # Exact match for Suburban Cook (cook_socrata_qh8j_6k63 -> 1703100000) succeeds.
+    assert budget_harmonizer._lookup_portal_registered_voters(
+        2024,
+        "17031",
+        "cook_socrata_qh8j_6k63",
+        reg_lookup=reg_lookup,
+        ev_years=[2024],
+        jur_reg_lookup=jur_reg_lookup,
+        jur_years=[2024],
+    ) == pytest.approx(1_550_000.0)
+    # Missing Chicago BoEC FIPS10 (chicago_boec_s4vu_giwb -> 1714000000) must not fall back!
+    missed = budget_harmonizer._lookup_portal_registered_voters(
+        2024,
+        "17031",
+        "chicago_boec_s4vu_giwb",
+        reg_lookup=reg_lookup,
+        ev_years=[2024],
+        jur_reg_lookup=jur_reg_lookup,
+        jur_years=[2024],
+    )
+    assert pd.isna(missed)
+
+
 def test_w2_d2_repo_files_have_no_dashes_or_host_paths() -> None:
     """All W2-D2 owned files contain zero em/en dashes and zero personal host paths."""
     root = Path(__file__).resolve().parents[1]

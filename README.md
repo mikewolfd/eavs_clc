@@ -38,9 +38,10 @@ uv sync --group dev --group tests
 │   ├── raw/             <- Original source archives & live-capture raw caches/receipts
 │   ├── external/        <- External reference Parquets (CVAP, ERS, MEDSL, `verified_voting/`, VRA §203, OpenFEMA)
 │   ├── cleaned/         <- Cleaned EAVS timeseries, sidecars, geo bridge, & Policy Survey
-│   ├── processed/       <- State rates, Tableau Parquets, domain modules, & `build_manifest.json`
-│   └── enriched/        <- Opt-in connector joins (ERS, MEDSL, year-scoped DRE audits, `census_context/`)
-├── eavs/                <- Core pipeline (`pipeline.py`, `__main__.py`, `config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, stages, & `assets/`)
+│   ├── processed/       <- State rates (internal), module audit/scorecards, & `build_manifest.json`
+│   └── enriched/        <- Opt-in connector joins, dimensions, & 8 cross-pillar analytical marts (`companions_local/marts/`)
+├── eavs/                <- Core pipeline (`pipeline.py`, `__main__.py`, `config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, `state_topic_metrics.py`, stages, & `assets/`)
+├── companions/          <- Companion ingestors, 8 analytical marts (`mart.py`), ODCS/ODPS emitter (`odcs.py`), & public DDK descriptor (`ddk_descriptor.py`)
 ├── usda_ers/            <- Opt-in USDA ERS county metadata connector (RUCC, UIC, ERSCT) & `assets/`
 ├── medsl/               <- Opt-in MIT MEDSL County Presidential Returns connector & `assets/`
 ├── verified_voting/     <- Opt-in Verified Voting Verifier equipment & paperless DRE audit & `assets/`
@@ -80,13 +81,13 @@ just clean-timeseries        # eavs.clean_timeseries -> data/cleaned/timeseries.
 just cvap                    # eavs.cvap             -> data/external/state_cvap_1yr.parquet (2019–2025 ACS 1-yr B29001)
 just geo-bridge              # eavs.geo_bridge       -> data/cleaned/eavs_geo_bridge.parquet
 just policy-survey           # eavs.policy_survey    -> data/cleaned/policy_survey.parquet (+ audited ERIC timeline)
-just aggregate               # eavs.aggregate        -> data/processed/state_rates.parquet
-just export-tableau          # eavs.export_tableau   -> data/processed/tableau/tableau_*.parquet (5 tables; --with-csv optional)
-just modules                 # eavs.modules          -> data/processed/modules/*.parquet (10 tables)
+just aggregate               # eavs.aggregate        -> data/processed/state_rates.parquet (internal intermediate)
+just modules                 # eavs.modules          -> data/processed/modules/{uocava_anomalies,transparency_scorecard_*}.parquet
+just marts                   # companions.mart       -> data/enriched/companions_local/marts/mart_{1..8}_*.parquet
 just manifest                # eavs.provenance       -> data/processed/build_manifest.json (--core-only optional)
 ```
 
-`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, all 585 sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `modules`, `channel_rates`, and `export_tableau` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs).
+`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, all 585 sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, `modules`, and `channel_rates` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
 
 ### Opt-In Connectors
 
@@ -118,11 +119,48 @@ Or run any connector independently after building the core timeseries and geo br
 
 The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a
 DDK release over Parquet files that are already public under `https://dad.spicygov.ai/data/`.
+The consolidated workspace emits ODCS v3.2.0 contracts, 9 ODPS v1.1.0 domain products (`products/*.odps.json`),
+and a DCAT 3 `DatasetSeries` (`urn:eavs-clc:series:precinct-crosswalk` spanning `2024` and `2026`). Passing
+`--public-only` (the default in `just ddk-descriptor`) projects the local workspace onto the curated public
+surface (`8` L4 `answers` Marts, `26` L3 `linked` dimensions/panels/scorecards, `54` L1 `source` tables),
+excluding internal QA/staging/sentinel tables, transitively contracting multi-hop `hidden+` lineage edges,
+propagating hidden upstream citations into `urn:ddk:publisher:discovery`, and guarding all 6 pinned SpicyGov
+federation anchors.
 
 ```bash
-just odcs --strict-lineage                        # Contracts, links and lineage for every table
-just odcs-verify --strict-lineage                 # Check them against the Parquet files
-just ddk-descriptor --out /tmp/eavs-catalog.json  # Check the public files and describe the release
+just odcs --strict-lineage                        # Contracts, 9 ODPS products, links and lineage
+just odcs-verify --strict-lineage                 # Check Arrow parity, PKs, and lineage against Parquet files
+just ddk-descriptor --out /tmp/eavs-catalog.json  # Project public surface, verify R2 files, emit discovery metadata
+```
+
+### Querying 2024 Confirmation-Notice Reasons (`confrsn_*`) Directly
+
+The legacy long `confirmation_notice_reasons_state` module table was retired; `mart_3_list_maintenance_policy`
+carries the top 2024 reason (`state_confnotc_top_reason_key`, `state_confnotc_top_reason_share`), and the full
+12-reason breakdown is queryable directly over `timeseries.parquet` with DuckDB:
+
+```sql
+WITH sums AS (
+  SELECT State_Abbr, SUM(confnotc_tot) AS confnotc_tot,
+         SUM(confrsn_undeliv) AS undeliv, SUM(confrsn_moved) AS moved,
+         SUM(confrsn_novote) AS novote, SUM(confrsn_convic) AS convic,
+         SUM(confrsn_voterreq) AS voterreq, SUM(confrsn_incomp) AS incomp,
+         SUM(confrsn_death) AS death, SUM(confrsn_license) AS license,
+         SUM(confrsn_nocontct) AS nocontct, SUM(confrsn_routine) AS routine,
+         SUM(confrsn_duplicate) AS duplicate,
+         SUM(COALESCE(confrsn_oth1, 0) + COALESCE(confrsn_oth2, 0) + COALESCE(confrsn_oth3, 0)) AS other
+  FROM 'data/cleaned/timeseries.parquet'
+  WHERE Year = 2024
+  GROUP BY State_Abbr
+)
+SELECT State_Abbr, reason_key, reason_count,
+       CASE WHEN confnotc_tot > 0 THEN reason_count / confnotc_tot END AS reason_share
+FROM sums
+UNPIVOT (reason_count FOR reason_key IN (
+  undeliv, moved, novote, convic, voterreq, incomp,
+  death, license, nocontct, routine, duplicate, other
+))
+ORDER BY State_Abbr, reason_key;
 ```
 
 `ddk-descriptor` stops if a public file is not the one that the catalog describes. Its output names
@@ -154,7 +192,7 @@ just test                    # Offline pytest regression suite (network tests ex
 uv run pytest -m real_data   # Empirical non-regression invariants against locally built EAVS Parquets
 ```
 
-`tests/test_real_data_invariants.py` (marked `real_data`) verifies bidirectional manifest/disk parity, `state_rates`/`tableau_rates` parity, transparency scorecard parity, Policy Survey/ERIC invariants, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge/county-FIPS overrides, and optional connector checks (USDA ERS, MEDSL, Verified Voting, ACS 5-yr County CVAP, VRA §203, OpenFEMA) against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
+`tests/test_real_data_invariants.py` (marked `real_data`) verifies bidirectional manifest/disk parity, `state_rates` invariants, transparency scorecard parity, Policy Survey/ERIC invariants, active-sibling partition bounds, partial-denominator `-99` telemetry, geo-bridge/county-FIPS overrides, and optional connector checks (USDA ERS, MEDSL, Verified Voting, ACS 5-yr County CVAP, VRA §203, OpenFEMA) against built outputs under `resolve_data_dir()`; it runs automatically when `data/` (or `$EAVS_DATA_DIR`) is built and auto-skips cleanly in offline CI.
 
 ## Notebooks
 

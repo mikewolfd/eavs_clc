@@ -1090,12 +1090,29 @@ def test_ddk_role_origin_model_and_lineage_constraints() -> None:
             build_odcs_contract(schema, pub_spec),
         ),
     ]
-    ddk_proj, product_doc = build_ddk_project(staged, ())
+    ddk_proj, products_by_alias = build_ddk_project(staged, ())
     _validate_ddk_project_inline(ddk_proj)
-    assert "role:derived" in staged[0][5]["tags"]
-    assert "role:source_record" in staged[2][5]["tags"]
-    in_ports = {p["name"] for p in product_doc.get("inputPorts", ())}
-    out_ports = {p["name"] for p in product_doc.get("outputPorts", ())}
+    # Machine tags (role:*, origin:*, tier:*, grain:*, visibility:*) are kept in customProperties,
+    # never emitted in human ODCS tags.
+    for idx, expected_role in ((0, "derived"), (2, "source_record")):
+        assert not any(
+            t.startswith(("role:", "origin:", "tier:", "grain:", "visibility:"))
+            for t in staged[idx][5]["tags"]
+        )
+        cprops = {
+            (cp["vendor"], cp["property"]): cp["value"] for cp in staged[idx][5]["customProperties"]
+        }
+        assert cprops[("eavs", "ddk_role")] == expected_role
+    in_ports = {
+        p["name"]
+        for product_doc in products_by_alias.values()
+        for p in product_doc.get("inputPorts", ())
+    }
+    out_ports = {
+        p["name"]
+        for product_doc in products_by_alias.values()
+        for p in product_doc.get("outputPorts", ())
+    }
     assert "bluedown-2020-blocks" in in_ports
     assert "state-cvap-1yr" in in_ports
     assert "sentinel-churn-anomaly-scores" in out_ports
@@ -1136,6 +1153,15 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
     )
     _w(
+        "enriched/companions/dimensions/dim_county_2020.parquet",
+        pd.DataFrame(
+            {
+                "county_fips_2020": pd.Series(["51013"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+            }
+        ),
+    )
+    _w(
         "enriched/companions/dimensions/dim_county_2022.parquet",
         pd.DataFrame(
             {
@@ -1147,7 +1173,30 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     _w("external/state_cvap_1yr.parquet", base_df)
     _w("cleaned/timeseries.parquet", ts_df)
     _w("cleaned/timeseries_sentinels.parquet", ts_df)
+    _w("cleaned/eavs_geo_bridge.parquet", ts_df)
     _w("processed/state_rates.parquet", base_df)
+    _w(
+        "external/medsl_countypres_clean.parquet",
+        pd.DataFrame(
+            {
+                "year": pd.Series([2024], dtype="int64"),
+                "medsl_join_fips": pd.Series(["51013"], dtype="string"),
+                "state_po": pd.Series(["VA"], dtype="string"),
+            }
+        ),
+    )
+    _w(
+        "enriched/eavs_medsl_presidential.parquet",
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "medsl_join_fips": pd.Series(["51013"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "medsl_matched": pd.Series([True], dtype="boolean"),
+            }
+        ),
+    )
+    _w("enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet", base_df)
     _w(
         "external/companions_local/crosswalks/das_bluedown/bluedown_2020_blocks.parquet",
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
@@ -1159,13 +1208,17 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     assert len(manifest["lineage_sha256"]) == 64
     assert manifest["role_counts"] == {
         "application": 1,
-        "derived": 4,
+        "derived": 9,
         "evidence": 1,
         "source_record": 1,
     }
-    assert manifest["origin_counts"] == {"model": 1, "publisher": 1, "rule": 5}
+    assert manifest["origin_counts"] == {"model": 1, "publisher": 1, "rule": 9, "third_party": 1}
     assert manifest["model_dataset_count"] == 1
     assert manifest["dangling_local_lineage_ref_count"] == 0
+    assert manifest["visibility_counts"] == {"internal": 4, "public": 8}
+    assert manifest["odps_product_count"] >= 3
+    assert not (out_dir / "product.odps.json").exists()
+    assert (out_dir / "products").is_dir()
 
     proj_doc = json.loads((out_dir / "project.ddk.json").read_text(encoding="utf-8"))
     _validate_ddk_project_inline(proj_doc)
@@ -1385,14 +1438,17 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
 
 
 def test_precinct_tables_are_derived_by_rule() -> None:
-    from companions.odcs import _lookup_ddk_layer_entry
+    from companions.odcs import (
+        DDK_LAYER_REGISTRY,
+        ODPS_DOMAIN_PRODUCTS,
+        PRECINCT_CROSSWALK_SERIES_ID,
+        _lookup_ddk_layer_entry,
+    )
 
     for name in (
-        "precinct_2024_expansion",
+        "precinct_crosswalk_2024",
+        "precinct_block_weights_2024",
         "precinct_2026_rdh",
-        "precinct_2024_block_weights",
-        "precinct_block_weights_2020",
-        "precinct_canonical_crosswalk",
     ):
         entry = _lookup_ddk_layer_entry(name)
         assert entry is not None, f"Missing DDKLayerEntry for {name}"
@@ -1400,6 +1456,42 @@ def test_precinct_tables_are_derived_by_rule() -> None:
         assert entry.origin == "rule"
         assert entry.is_external_source is False
         assert entry.derived_from
+
+    # DCAT 3 DatasetSeries binds 2024 and 2026 precinct crosswalk editions.
+    assert (
+        _lookup_ddk_layer_entry("precinct_crosswalk_2024").series.id == PRECINCT_CROSSWALK_SERIES_ID
+    )
+    assert _lookup_ddk_layer_entry("precinct_crosswalk_2024").series.edition == "2024"
+    assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.id == PRECINCT_CROSSWALK_SERIES_ID
+    assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.edition == "2026"
+
+    # Consolidated registry: 107 tables = 88 public (8 answers, 26 linked, 54 source) + 19 internal.
+    assert len(DDK_LAYER_REGISTRY) == 107
+    assert len(ODPS_DOMAIN_PRODUCTS) == 9
+    pub_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "public"]
+    int_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "internal"]
+    assert len(pub_entries) == 88
+    assert len(int_entries) == 19
+    assert sum(1 for e in pub_entries if e.layer == "answers") == 8
+    assert sum(1 for e in pub_entries if e.layer == "linked") == 26
+    assert sum(1 for e in pub_entries if e.layer == "source") == 54
+    assert _lookup_ddk_layer_entry("state_rates").role == "derived"
+    assert _lookup_ddk_layer_entry("state_rates").visibility == "internal"
+    assert _lookup_ddk_layer_entry("election_vendor_checkbooks").role == "derived"
+    assert _lookup_ddk_layer_entry("election_vendor_checkbooks").origin == "rule"
+    assert _lookup_ddk_layer_entry("election_vendor_checkbooks").layer == "source"
+    for retired in (
+        "tableau_rates",
+        "uocava_state",
+        "enr_eavs",
+        "mi_wa_va_county_rollup",
+        "vendor_checkbooks_expanded_v2",
+        "election_vendor_contracts_pricing",
+        "precinct_canonical_crosswalk",
+        "precinct_block_weights_2020",
+        "precinct_2024_expansion",
+    ):
+        assert retired not in DDK_LAYER_REGISTRY
 
 
 def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sha(
@@ -1435,15 +1527,58 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
         "enriched/companions/dimensions/dim_state.parquet",
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
     )
+    _w(
+        "enriched/companions/dimensions/dim_county_2020.parquet",
+        pd.DataFrame(
+            {
+                "county_fips_2020": pd.Series(["51013"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+            }
+        ),
+    )
+    _w(
+        "enriched/companions/dimensions/dim_county_2022.parquet",
+        pd.DataFrame(
+            {
+                "county_fips_2022": pd.Series(["51013"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+            }
+        ),
+    )
     _w("external/state_cvap_1yr.parquet", base_df)
     _w("cleaned/timeseries.parquet", ts_df)
+    _w("cleaned/timeseries_sentinels.parquet", ts_df)
+    _w("cleaned/eavs_geo_bridge.parquet", ts_df[["eavs_row_id", "Year", "State_Abbr", "FIPSCode"]])
     _w("processed/state_rates.parquet", base_df)
+    _w(
+        "external/medsl_countypres_clean.parquet",
+        pd.DataFrame(
+            {
+                "year": pd.Series([2024], dtype="int64"),
+                "medsl_join_fips": pd.Series(["51013"], dtype="string"),
+                "state_po": pd.Series(["VA"], dtype="string"),
+            }
+        ),
+    )
+    _w(
+        "enriched/eavs_medsl_presidential.parquet",
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "medsl_join_fips": pd.Series(["51013"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "medsl_matched": pd.Series([True], dtype="boolean"),
+            }
+        ),
+    )
+    _w("enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet", base_df)
 
     res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir, strict_lineage=True)
     orig_manifest = res["manifest"]
     orig_lineage = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
     orig_proj = json.loads((out_dir / "project.ddk.json").read_text(encoding="utf-8"))
-    orig_prod = json.loads((out_dir / "product.odps.json").read_text(encoding="utf-8"))
+    geo_prod_path = out_dir / "products" / "eavs-geographic-reference.odps.json"
+    orig_prod = json.loads(geo_prod_path.read_text(encoding="utf-8"))
     assert assert_catalog_odcs_parity(data_dir, odcs_dir=out_dir, strict_lineage=True)["ok"] is True
 
     def _write_tampered_lineage(lin_doc: dict[str, object], *, recompute_sha: bool = True) -> None:
@@ -1514,7 +1649,7 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     inv = copy.deepcopy(orig_lineage)
     inv_by_id = {d["dataset_id"]: d for d in inv["datasets"]}
     inv_by_id["eavs_cleaned_timeseries"]["derived_from"].append(
-        {"kind": "local_dataset", "dataset_id": "eavs_processed_state_rates"}
+        {"kind": "local_dataset", "dataset_id": "mart_1_turnout_residual_votes"}
     )
     _rebuild_edges(inv)
     _write_tampered_lineage(inv, recompute_sha=True)
@@ -1591,15 +1726,13 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     assert rep_proj["ok"] is False
     assert any("missing required 'model'" in e for e in rep_proj["graph_topology_errors"])
 
-    # Restore valid project.ddk.json and confirm product.odps.json mismatch also fails.
+    # Restore valid project.ddk.json and confirm ODPS product mismatch also fails.
     (out_dir / "project.ddk.json").write_text(
         json.dumps(orig_proj, indent=2) + "\n", encoding="utf-8"
     )
     bad_prod = copy.deepcopy(orig_prod)
     bad_prod["inputPorts"] = []
-    (out_dir / "product.odps.json").write_text(
-        json.dumps(bad_prod, indent=2) + "\n", encoding="utf-8"
-    )
+    geo_prod_path.write_text(json.dumps(bad_prod, indent=2) + "\n", encoding="utf-8")
     rep_prod = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
     assert rep_prod["ok"] is False
-    assert any("inputPorts mismatch" in e for e in rep_prod["graph_topology_errors"])
+    assert any("inputPorts" in e and "mismatch" in e for e in rep_prod["graph_topology_errors"])

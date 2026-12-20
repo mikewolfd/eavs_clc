@@ -497,11 +497,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
     ),
 }
 
-# Clean Wave-2A-ready DatasetSpec for the rebuilt 51,664-row usps_spm_county_rollup Parquet
-# (after stripping the 64 HUD 00060/00064/00068/00070 pseudo-county rows). Wave 1 keeps
-# DATASET_SPECS["usps_spm_county_rollup"] backward-compatible with the prior 51,728-row live
-# snapshot; Wave 2A swaps DATASET_SPECS["usps_spm_county_rollup"] to
-# USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC upon publishing the rebuilt Parquet.
+# Clean DatasetSpec for the rebuilt 51,664-row usps_spm_county_rollup Parquet
+# (with all 64 HUD 00060/00064/00068/00070 pseudo-county rows stripped so county_fips_2022
+# carries RefSpec county-fips-2022 and links cleanly to dim_county_2022).
 USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC: DatasetSpec = DatasetSpec(
     dataset_id="state_admin_usps_spm_county_rollup",
     table_name="usps_spm_county_rollup",
@@ -533,6 +531,7 @@ USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC: DatasetSpec = DatasetSpec(
     physical_name="usps_spm_county_rollup.parquet",
     tags=("usps", "spm", "county_rollup", "mail_lifecycle", "dream4"),
 )
+DATASET_SPECS["usps_spm_county_rollup"] = USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC
 
 
 def _safe_rate(num: int | None, den: int | None) -> float | None:

@@ -2399,13 +2399,15 @@ def _lookup_portal_registered_voters(
         return float("nan")
     target = yr if yr % 2 == 0 else yr - 1
     override_fips10 = PORTAL_EAVS_FIPSCODE_OVERRIDES.get(portal)
-    if override_fips10 is not None and jur_years:
+    if override_fips10 is not None:
+        if not jur_years:
+            return float("nan")
         j_candidates = sorted(jur_years, key=lambda y: (abs(y - target), -y))
         j_best = j_candidates[0]
-        if abs(j_best - yr) <= 4:
-            j_val = jur_reg_lookup.get((j_best, override_fips10))
-            if j_val is not None:
-                return j_val
+        if abs(j_best - yr) > 4:
+            return float("nan")
+        j_val = jur_reg_lookup.get((j_best, override_fips10))
+        return float(j_val) if j_val is not None else float("nan")
     if not ev_years:
         return float("nan")
     candidates = sorted(ev_years, key=lambda y: (abs(y - target), -y))

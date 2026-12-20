@@ -2,7 +2,7 @@
 
 Builds and verifies both L2/L3 Dream #2 Parquets:
   - ``county_election_budgets_harmonized.parquet``
-  - ``election_vendor_contracts_pricing.parquet``
+  - ``election_vendor_checkbooks.parquet``
 
 Then runs an honest, leakage-free blind calibration oracle evaluating whether Census ALFIN
 Code 89 (General Government NEC) + total direct general expenditure + county covariates can
@@ -574,6 +574,9 @@ def run_w2_d2_pipeline(
     eavs_timeseries_path: Path,
     eavs_geo_bridge_path: Path,
     dim_county_2022_path: Path,
+    mi_wa_va_rollup_path: Path | None = None,
+    mi_wa_va_actuals_path: Path | None = None,
+    vendor_checkbooks_v2_path: Path | None = None,
     pdb_county_path: Path | None = None,
 ) -> dict[str, Any]:
     """Build verified Dream #2 L2/L3 Parquets and emit ``w2_d2_calibration_oracle.json``."""
@@ -588,8 +591,11 @@ def run_w2_d2_pipeline(
         mohr_opcap_path=mohr_opcap_path,
         ca_sco_path=ca_sco_path,
         state_comptrollers_path=state_comptrollers_path,
+        mi_wa_va_rollup_path=mi_wa_va_rollup_path,
+        mi_wa_va_actuals_path=mi_wa_va_actuals_path,
         alfin_units_path=alfin_units_path,
         vendor_checkbooks_path=vendor_checkbooks_path,
+        vendor_checkbooks_v2_path=vendor_checkbooks_v2_path,
         eavs_timeseries_path=eavs_timeseries_path,
         eavs_geo_bridge_path=eavs_geo_bridge_path,
         dim_county_2022_path=dim_county_2022_path,
@@ -604,7 +610,7 @@ def run_w2_d2_pipeline(
         budgets_df, entity_grain="voter_aggregate", context="county_election_budgets_harmonized"
     )
     assert_entity_grain_pii_clean(
-        vendors_df, entity_grain="voter_aggregate", context="election_vendor_contracts_pricing"
+        vendors_df, entity_grain="voter_aggregate", context="election_vendor_checkbooks"
     )
     budgets_contract = json.loads(build_res.budgets_odcs_path.read_text(encoding="utf-8"))
     vendors_contract = json.loads(build_res.vendors_odcs_path.read_text(encoding="utf-8"))
@@ -708,6 +714,9 @@ def run_w2_d2_pipeline(
         dim_county_2022_path,
     ):
         input_hashes[Path(p).name] = file_sha256(Path(p))
+    for opt_p in (mi_wa_va_rollup_path, mi_wa_va_actuals_path, vendor_checkbooks_v2_path):
+        if opt_p is not None and Path(opt_p).is_file():
+            input_hashes[Path(opt_p).name] = file_sha256(Path(opt_p))
     if pdb_county_path is not None and Path(pdb_county_path).is_file():
         input_hashes[Path(pdb_county_path).name] = file_sha256(Path(pdb_county_path))
 
@@ -823,14 +832,14 @@ def run_w2_d2_pipeline(
                     budgets_df["cycle4_operating_spend_per_active_voter"].notna().sum()
                 ),
             },
-            "election_vendor_contracts_pricing": {
+            "election_vendor_checkbooks": {
                 "parquet": build_res.vendors_parquet_path.name,
                 "odcs": build_res.vendors_odcs_path.name,
                 "row_count": build_res.vendors_row_count,
                 "col_count": int(len(vendors_df.columns)),
                 "size_bytes": int(build_res.vendors_parquet_path.stat().st_size),
                 "parquet_sha256": vendors_receipt["parquet_sha256"],
-                "usd_basis_counts": build_res.vendor_basis_counts,
+                "award_or_paid_basis_counts": build_res.vendor_basis_counts,
                 "product_category_counts": {
                     str(k): int(v)
                     for k, v in vendors_df["product_category"].value_counts().sort_index().items()
@@ -895,6 +904,9 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--eavs-timeseries", type=Path, required=True)
     parser.add_argument("--eavs-geo-bridge", type=Path, required=True)
     parser.add_argument("--dim-county-2022", type=Path, required=True)
+    parser.add_argument("--mi-wa-va-rollup", type=Path, default=None)
+    parser.add_argument("--mi-wa-va-actuals", type=Path, default=None)
+    parser.add_argument("--vendor-checkbooks-v2", type=Path, default=None)
     parser.add_argument("--pdb-county", type=Path, default=None)
     args = parser.parse_args(argv)
 
@@ -909,6 +921,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         eavs_timeseries_path=args.eavs_timeseries,
         eavs_geo_bridge_path=args.eavs_geo_bridge,
         dim_county_2022_path=args.dim_county_2022,
+        mi_wa_va_rollup_path=args.mi_wa_va_rollup,
+        mi_wa_va_actuals_path=args.mi_wa_va_actuals,
+        vendor_checkbooks_v2_path=args.vendor_checkbooks_v2,
         pdb_county_path=args.pdb_county,
     )
     print(json.dumps(summary, indent=2, sort_keys=True))

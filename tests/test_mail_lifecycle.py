@@ -1367,3 +1367,106 @@ def test_build_hud_county_to_zcta3_weights_excludes_00xxx_pseudo_counties() -> N
     assert not weights["county_fips_2022"].str.startswith("00").any()
     assert weights.loc[0, "zcta3"] == "276"
     assert weights.loc[0, "county_zcta3_weight"] == pytest.approx(1.0)
+
+
+def test_build_hud_zcta3_summaries_excludes_00xxx_pseudo_counties() -> None:
+    """Fallback HUD ZIP->County summarizer also excludes ^00 Pacific/FAS pseudo-counties."""
+    spm_mod = _load_script_module("fetch_usps_spm_zcta3.py")
+    hud_df = pd.DataFrame(
+        [
+            {"zip": "96799", "county_fips_2022": "00060", "res_ratio": 1.0},
+            {"zip": "96941", "county_fips_2022": "00064", "res_ratio": 1.0},
+            {"zip": "27601", "county_fips_2022": "37183", "res_ratio": 0.8},
+            {"zip": "27602", "county_fips_2022": "37183", "res_ratio": 0.2},
+        ]
+    )
+    primary, z3_cty = spm_mod.build_hud_zcta3_summaries(hud_df)
+    assert list(primary["primary_county_fips_2022"].unique()) == ["37183"]
+    assert not z3_cty["county_fips_2022"].str.startswith("00").any()
+
+
+def test_rebuild_usps_spm_county_rollup_offline_strips_00xxx_and_matches_clean_spec(
+    tmp_path: Path,
+) -> None:
+    """Offline rebuild strips ^00 pseudo-counties, matches dim_county_2022, and passes ODCS."""
+    from companions.odcs import assert_odcs_arrow_parity, build_odcs_contract
+    from companions.state_admin.mail_lifecycle_funnel import (
+        USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC,
+        USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+    )
+
+    spm_mod = _load_script_module("fetch_usps_spm_zcta3.py")
+
+    # Verify Wave-2A-ready clean spec restores RefSpec county-fips-2022 + dim_county_2022 FK
+    assert USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC.skip_auto_links == ()
+    assert USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC.concept_tags["county_fips_2022"] == "county-fips-2022"
+    assert any(
+        r.to_dataset == "dim_county_2022" for r in USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC.relationships
+    )
+    clean_contract = build_odcs_contract(
+        USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+        USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC,
+        enforce_concept_types=True,
+    )
+    assert_odcs_arrow_parity(USPS_SPM_COUNTY_ROLLUP_SCHEMA, clean_contract)
+
+    # Synthetic existing snapshot containing 2 valid counties + 4 HUD 000xx pseudo-county rows
+    existing_df = pd.DataFrame(
+        [
+            {
+                "Year": 2026,
+                "week": "2026-W44",
+                "rptg_start_date": "2026-10-24",
+                "rptg_end_date": "2026-10-30",
+                "county_fips_2022": fips,
+                "mail_class": "election_mail",
+                "zcta3_count": 1,
+                "native_zcta3_weight_share": 1.0,
+                "low_volume_weight_share": 0.0,
+                "weighted_on_time_pct": 97.5,
+                "weighted_on_time_plus1_pct": 99.1,
+                "weighted_avg_days_to_deliver": 1.8,
+                "usps_mod_suspended_po_count": 0,
+                "usps_mod_active_sdc_count": 0,
+                "usps_mod_active_scf_count": 1,
+                "usps_mod_mpfr_lpc_count": 0,
+                "usps_mod_has_sdc_or_mpfr": False,
+            }
+            for fips in ("00060", "00064", "00068", "00070", "37183", "06073")
+        ]
+    )
+    existing_pq = tmp_path / "prior_usps_spm_county_rollup.parquet"
+    existing_df.to_parquet(existing_pq, index=False)
+
+    dim_pq = tmp_path / "dim_county_2022.parquet"
+    pd.DataFrame([{"county_fips_2022": "37183"}, {"county_fips_2022": "06073"}]).to_parquet(
+        dim_pq, index=False
+    )
+
+    out_dir = tmp_path / "rebuilt"
+    res = spm_mod.rebuild_usps_spm_county_rollup_offline(
+        out_dir=out_dir,
+        existing_county_rollup_parquet=existing_pq,
+        dim_county_parquet=dim_pq,
+    )
+    assert res["rows_before"] == 6
+    assert res["rows_after"] == 2
+    assert res["dropped_00xx_rows"] == 4
+    assert res["dropped_00xx_fips"] == ["00060", "00064", "00068", "00070"]
+    assert res["dim_county_2022_orphans"] == 0
+
+    rebuilt = pd.read_parquet(out_dir / "usps_spm_county_rollup.parquet")
+    assert sorted(rebuilt["county_fips_2022"].tolist()) == ["06073", "37183"]
+    assert not rebuilt["county_fips_2022"].str.startswith("00").any()
+    assert (out_dir / "usps_spm_county_rollup.parquet.sha256.json").is_file()
+    assert (out_dir / "usps_spm_county_rollup.odcs.json").is_file()
+
+    # Fail closed if a non-00xx county is absent from dim_county_2022
+    bad_dim_pq = tmp_path / "dim_county_missing.parquet"
+    pd.DataFrame([{"county_fips_2022": "37183"}]).to_parquet(bad_dim_pq, index=False)
+    with pytest.raises(ValueError, match="orphan"):
+        spm_mod.rebuild_usps_spm_county_rollup_offline(
+            out_dir=tmp_path / "rebuilt_fail",
+            existing_county_rollup_parquet=existing_pq,
+            dim_county_parquet=bad_dim_pq,
+        )

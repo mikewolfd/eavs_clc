@@ -539,7 +539,7 @@ def compute_matched_coverage(
 ) -> MatchedCoverage:
     """Compute dual-coverage (metric weight + voter-base weight) with 3-way denom==0 partition.
 
-    3-way denominator partition (shared verbatim by aggregate.py and export_tableau.py):
+    3-way denominator partition (shared by aggregate.py and state_topic_metrics.py):
     1. denom == 0 & numer > 0: excluded anomaly (not in sums, not counted as covered).
     2. denom == 0 & (numer == 0 | numer.isna()): excluded from matched rate sums (no 0/0 rows);
        counted as covered in voter_base_coverage_share iff verified_zero_denom holds AND the

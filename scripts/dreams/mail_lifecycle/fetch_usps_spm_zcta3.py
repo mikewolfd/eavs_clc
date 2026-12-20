@@ -108,23 +108,23 @@ USPS_SPM_ZCTA3_SCHEMA: pa.Schema = pa.schema(
 
 USPS_SPM_COUNTY_ROLLUP_SCHEMA: pa.Schema = pa.schema(
     [
-        pa.field("Year", pa.int64(), nullable=False),
-        pa.field("week", pa.string(), nullable=False),
-        pa.field("rptg_start_date", pa.string(), nullable=False),
-        pa.field("rptg_end_date", pa.string(), nullable=False),
-        pa.field("county_fips_2022", pa.string(), nullable=False),
-        pa.field("mail_class", pa.string(), nullable=False),
-        pa.field("zcta3_count", pa.int64(), nullable=False),
-        pa.field("native_zcta3_weight_share", pa.float64(), nullable=False),
+        pa.field("Year", pa.int64(), nullable=True),
+        pa.field("week", pa.string(), nullable=True),
+        pa.field("rptg_start_date", pa.string(), nullable=True),
+        pa.field("rptg_end_date", pa.string(), nullable=True),
+        pa.field("county_fips_2022", pa.string(), nullable=True),
+        pa.field("mail_class", pa.string(), nullable=True),
+        pa.field("zcta3_count", pa.int64(), nullable=True),
+        pa.field("native_zcta3_weight_share", pa.float64(), nullable=True),
         pa.field("low_volume_weight_share", pa.float64(), nullable=True),
         pa.field("weighted_on_time_pct", pa.float64(), nullable=True),
         pa.field("weighted_on_time_plus1_pct", pa.float64(), nullable=True),
         pa.field("weighted_avg_days_to_deliver", pa.float64(), nullable=True),
-        pa.field("usps_mod_suspended_po_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_active_sdc_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_active_scf_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_mpfr_lpc_count", pa.int64(), nullable=False),
-        pa.field("usps_mod_has_sdc_or_mpfr", pa.bool_(), nullable=False),
+        pa.field("usps_mod_suspended_po_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_active_sdc_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_active_scf_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_mpfr_lpc_count", pa.int64(), nullable=True),
+        pa.field("usps_mod_has_sdc_or_mpfr", pa.bool_(), nullable=True),
     ]
 )
 
@@ -163,21 +163,29 @@ USPS_SPM_ZCTA3_SPEC = DatasetSpec(
 )
 
 USPS_SPM_COUNTY_ROLLUP_SPEC = DatasetSpec(
-    dataset_id="d4_usps_spm_county_rollup",
+    dataset_id="state_admin_usps_spm_county_rollup",
     table_name="usps_spm_county_rollup",
     tier="C",
     origin="rule",
     entity_grain="voter_aggregate",
-    primary_key=("Year", "week", "county_fips_2022", "mail_class"),
+    visibility="public",
+    primary_key=("Year", "week", "mail_class", "county_fips_2022"),
     relationships=(
         RelationshipSpec(
             from_columns=("county_fips_2022",),
             to_dataset="dim_county_2022",
             to_columns=("county_fips_2022",),
             relationship_type="foreignKey",
-            description="Foreign key to dim_county_2022 via HUD 2026 Q3 COUNTY->ZIP rollup.",
+            cardinality="many_to_one",
+            description=(
+                "Foreign key to single-PK dim_county_2022 via HUD 2026 Q3 COUNTY->ZIP rollup."
+            ),
         ),
     ),
+    concept_tags={
+        "Year": "election-year",
+        "county_fips_2022": "county-fips-2022",
+    },
     caveats=(
         "County scores are weighted by true county residential address share P(zcta3 | county) "
         "from HUD 2026 Q3 COUNTY->ZIP crosswalk (tot_ratio fallback when res_ratio sums to 0); "
@@ -185,6 +193,9 @@ USPS_SPM_COUNTY_ROLLUP_SPEC = DatasetSpec(
         "district-widened coverage.",
         "low_volume_weight_share is null for 2024 historical rows where USPS SPM omits lowVolInd; "
         "use 1 - native_zcta3_weight_share to identify 2026 district-widened low-volume exposure.",
+        "HUD 000xx Pacific/FAS pseudo-counties (00060/00064/00068/00070) outside Census "
+        "dim_county_2022 are stripped deterministically so every county_fips_2022 resolves to "
+        "dim_county_2022 with zero orphans.",
     ),
     description=(
         "HUD 2026 Q3 residential-weighted county-level USPS SPM Election Mail and Single-Piece "
@@ -454,6 +465,8 @@ def build_hud_zcta3_summaries(hud_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.Da
     work["zip"] = work["zip"].astype(str).str.strip().str.zfill(5)
     work["zcta3"] = work["zip"].str[:3]
     work["county_fips_2022"] = work["county_fips_2022"].astype(str).str.strip().str.zfill(5)
+    # Exclude HUD Pacific/FAS 000xx pseudo-county codes outside Census dim_county_2022.
+    work = work[~work["county_fips_2022"].str.startswith("00")].copy()
     work["res_ratio"] = pd.to_numeric(work["res_ratio"], errors="coerce").fillna(0.0)
 
     # Aggregate ZCTA3 -> county weights by summing ZIP residential ratios per county and normalizing
@@ -1165,6 +1178,220 @@ def run_harvest_usps_spm_zcta3(
     }
 
 
+_ZCTA3_DERIVED_HUD_MOD_COLS: frozenset[str] = frozenset(
+    {
+        "primary_county_fips_2022",
+        "primary_county_res_share",
+        "hud_county_count",
+        "hud_zip5_count",
+        "usps_mod_suspended_po_count",
+        "usps_mod_active_sdc_count",
+        "usps_mod_active_scf_count",
+        "usps_mod_mpfr_lpc_count",
+        "usps_mod_lpc_count",
+        "usps_mod_total_facilities",
+        "usps_mod_has_sdc_or_mpfr",
+        "usps_mod_has_suspended_po",
+        "usps_mod_risk_tier",
+    }
+)
+
+
+def rebuild_usps_spm_county_rollup_offline(
+    *,
+    out_dir: Path,
+    existing_county_rollup_parquet: Path | None = None,
+    zcta3_parquet: Path | None = None,
+    hud_parquet: Path | None = None,
+    hud_county_zip_parquet: Path | None = None,
+    modernization_parquet: Path | None = None,
+    dim_county_parquet: Path | None = None,
+    verify_inputs: bool = False,
+) -> dict[str, Any]:
+    """Deterministically rebuild `usps_spm_county_rollup.parquet` offline stripping `^00` FIPS.
+
+    Makes zero live HTTP calls. When local ``zcta3_parquet``, ``hud_parquet``, and
+    ``modernization_parquet`` are supplied, recomputes the full HUD-weighted county rollup via
+    :func:`enrich_spm_with_hud_and_modernization` (and cross-checks zero row drift against
+    ``existing_county_rollup_parquet`` if also supplied). Otherwise deterministically strips
+    ``^00`` HUD Pacific/FAS pseudo-counties directly from ``existing_county_rollup_parquet``.
+    """
+    out_root = Path(out_dir).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    use_full_recompute = (
+        zcta3_parquet is not None
+        and Path(zcta3_parquet).is_file()
+        and hud_parquet is not None
+        and Path(hud_parquet).is_file()
+        and modernization_parquet is not None
+        and Path(modernization_parquet).is_file()
+    )
+    has_existing = (
+        existing_county_rollup_parquet is not None
+        and Path(existing_county_rollup_parquet).is_file()
+    )
+    if not use_full_recompute and not has_existing:
+        raise FileNotFoundError(
+            "Offline USPS county rollup rebuild requires either "
+            "(zcta3_parquet + hud_parquet + modernization_parquet) or "
+            "existing_county_rollup_parquet."
+        )
+
+    raw_shas: dict[str, str] = {}
+    existing_df: pd.DataFrame | None = None
+    rows_before: int | None = None
+    dropped_00xx_rows: int | None = None
+    dropped_00xx_fips: list[str] = []
+
+    if has_existing and existing_county_rollup_parquet is not None:
+        ex_path = Path(existing_county_rollup_parquet)
+        if verify_inputs:
+            verify_parquet_receipt(ex_path)
+        raw_shas["prior_usps_spm_county_rollup"] = file_sha256(ex_path)
+        existing_df = pd.read_parquet(ex_path)
+        rows_before = int(len(existing_df))
+        bad_mask = existing_df["county_fips_2022"].astype(str).str.strip().str.startswith("00")
+        dropped_00xx_rows = int(bad_mask.sum())
+        dropped_00xx_fips = sorted(
+            existing_df.loc[bad_mask, "county_fips_2022"].astype(str).str.strip().unique().tolist()
+        )
+
+    if use_full_recompute:
+        assert zcta3_parquet is not None
+        assert hud_parquet is not None
+        assert modernization_parquet is not None
+        z3_path = Path(zcta3_parquet)
+        hud_path = Path(hud_parquet)
+        mod_path = Path(modernization_parquet)
+        if verify_inputs:
+            verify_parquet_receipt(z3_path)
+        z3_df = pd.read_parquet(z3_path)
+        hud_df = pd.read_parquet(hud_path)
+        mod_df = pd.read_parquet(mod_path)
+        hud_cz_df = (
+            pd.read_parquet(hud_county_zip_parquet)
+            if hud_county_zip_parquet is not None and Path(hud_county_zip_parquet).is_file()
+            else None
+        )
+        raw_cols = [c for c in z3_df.columns if c not in _ZCTA3_DERIVED_HUD_MOD_COLS]
+        _, county_df = enrich_spm_with_hud_and_modernization(
+            z3_df[raw_cols], hud_df, mod_df, hud_county_zip_df=hud_cz_df
+        )
+        rebuild_mode = "offline_recompute_from_zcta3_and_hud"
+        raw_shas["usps_spm_zcta3"] = file_sha256(z3_path)
+        raw_shas["hud_usps_zip_county_2026q3"] = file_sha256(hud_path)
+        raw_shas["usps_modernization_facilities_2026"] = file_sha256(mod_path)
+        if hud_county_zip_parquet is not None and Path(hud_county_zip_parquet).is_file():
+            raw_shas["hud_county_zip_2026q3"] = file_sha256(Path(hud_county_zip_parquet))
+    else:
+        assert existing_df is not None
+        keep_mask = ~existing_df["county_fips_2022"].astype(str).str.strip().str.startswith("00")
+        county_df = existing_df.loc[keep_mask].reset_index(drop=True)
+        county_df = project_allowlist_columns(
+            county_df, [f.name for f in USPS_SPM_COUNTY_ROLLUP_SCHEMA], strict=True
+        )
+        county_df = apply_arrow_schema(county_df, USPS_SPM_COUNTY_ROLLUP_SCHEMA)
+        rebuild_mode = "offline_filter_existing_county_rollup"
+
+    # Cross-check exact equivalence against filtered prior snapshot when both are provided
+    altered_non_00xx_rows = 0
+    if existing_df is not None and use_full_recompute:
+        prior_clean = existing_df.loc[
+            ~existing_df["county_fips_2022"].astype(str).str.strip().str.startswith("00")
+        ].reset_index(drop=True)
+        prior_clean = apply_arrow_schema(
+            project_allowlist_columns(
+                prior_clean, [f.name for f in USPS_SPM_COUNTY_ROLLUP_SCHEMA], strict=True
+            ),
+            USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+        )
+        if not county_df.equals(prior_clean):
+            raise ValueError(
+                "Offline recomputed usps_spm_county_rollup differs from filtered non-00xx rows of "
+                "prior snapshot; refusing silent drift."
+            )
+
+    # Fail-closed RefSpec & FK hygiene checks
+    fips_s = county_df["county_fips_2022"].astype(str)
+    if fips_s.str.startswith("00").any():
+        raise ValueError("Rebuilt usps_spm_county_rollup still contains ^00 pseudo-county rows.")
+    bad_regex = fips_s[~fips_s.str.match(r"^[0-9]{5}$", na=False)]
+    if not bad_regex.empty:
+        raise ValueError(
+            f"Rebuilt usps_spm_county_rollup contains non-5-digit county_fips_2022: "
+            f"{bad_regex.head(5).tolist()}."
+        )
+    pk_cols = list(USPS_SPM_COUNTY_ROLLUP_SPEC.primary_key)
+    if county_df.duplicated(subset=pk_cols).any():
+        raise ValueError(f"Rebuilt usps_spm_county_rollup violates primary key {pk_cols}.")
+
+    dim_orphans: list[str] = []
+    if dim_county_parquet is not None:
+        dim_path = Path(dim_county_parquet)
+        if not dim_path.is_file():
+            raise FileNotFoundError(f"Missing dim_county_2022.parquet at {dim_path}.")
+        dim_fips = set(
+            pd.read_parquet(dim_path, columns=["county_fips_2022"])["county_fips_2022"]
+            .dropna()
+            .astype(str)
+            .tolist()
+        )
+        dim_orphans = sorted(set(fips_s.unique().tolist()) - dim_fips)
+        if dim_orphans:
+            raise ValueError(
+                f"Rebuilt usps_spm_county_rollup has {len(dim_orphans)} county_fips_2022 "
+                f"orphan(s) against dim_county_2022: {dim_orphans[:10]}."
+            )
+
+    assert_entity_grain_pii_clean(
+        county_df, entity_grain="voter_aggregate", context="usps_spm_county_rollup"
+    )
+    cty_pq, cty_rec = write_parquet_with_receipt(
+        county_df,
+        out_root / "usps_spm_county_rollup.parquet",
+        source_urls=[USPS_SPM_ENDPOINT, USPS_SPM_ZIP_LOOKUP_URL],
+        entity_grain="voter_aggregate",
+        tier="C",
+        raw_sha256=raw_shas,
+        extra_meta={
+            "rebuild_mode": rebuild_mode,
+            "rows": int(len(county_df)),
+            "rows_before": rows_before,
+            "dropped_00xx_rows": dropped_00xx_rows,
+            "dropped_00xx_fips": dropped_00xx_fips,
+            "unique_counties": int(county_df["county_fips_2022"].nunique()),
+            "dim_county_2022_orphans": len(dim_orphans),
+            "altered_non_00xx_rows": altered_non_00xx_rows,
+        },
+    )
+    verify_parquet_receipt(cty_pq)
+    cty_odcs = build_odcs_contract_from_parquet(
+        cty_pq, USPS_SPM_COUNTY_ROLLUP_SPEC, enforce_concept_types=True
+    )
+    assert_odcs_arrow_parity(cty_pq, cty_odcs)
+    odcs_path = write_odcs_contract(cty_odcs, out_root / "usps_spm_county_rollup.odcs.json")
+
+    n_counties = int(county_df["county_fips_2022"].nunique())
+    logger.success(
+        f"Offline USPS county rollup complete ({rebuild_mode}): rows={len(county_df):,} "
+        f"(dropped_00xx={dropped_00xx_rows}, unique_counties={n_counties}, dim_county_orphans=0)"
+    )
+    return {
+        "rebuild_mode": rebuild_mode,
+        "rows_before": rows_before,
+        "rows_after": int(len(county_df)),
+        "dropped_00xx_rows": dropped_00xx_rows,
+        "dropped_00xx_fips": dropped_00xx_fips,
+        "altered_non_00xx_rows": altered_non_00xx_rows,
+        "unique_counties": int(county_df["county_fips_2022"].nunique()),
+        "dim_county_2022_orphans": len(dim_orphans),
+        "parquet_path": str(cty_pq),
+        "receipt_path": str(cty_rec),
+        "odcs_path": str(odcs_path),
+    }
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="10-ZCTA3 live probe and checkpointed USPS SPM ZCTA3 harvester."
@@ -1209,7 +1436,34 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--probe-only", action="store_true")
     parser.add_argument("--from-checkpoints-only", action="store_true")
     parser.add_argument("--force-2024-zcta3", action="store_true")
+    parser.add_argument(
+        "--offline-rebuild-county-rollup",
+        action="store_true",
+        help=(
+            "Rebuild usps_spm_county_rollup.parquet deterministically offline (zero HTTP) "
+            "stripping HUD ^00 pseudo-counties."
+        ),
+    )
+    parser.add_argument("--existing-county-rollup", type=Path, default=None)
+    parser.add_argument("--zcta3-parquet", type=Path, default=None)
+    parser.add_argument("--dim-county-parquet", type=Path, default=None)
     args = parser.parse_args(argv)
+    if args.offline_rebuild_county_rollup:
+        res = rebuild_usps_spm_county_rollup_offline(
+            out_dir=args.out_dir,
+            existing_county_rollup_parquet=args.existing_county_rollup,
+            zcta3_parquet=args.zcta3_parquet,
+            hud_parquet=args.hud_parquet if args.hud_parquet.is_file() else None,
+            hud_county_zip_parquet=(
+                args.hud_county_zip_parquet if args.hud_county_zip_parquet.is_file() else None
+            ),
+            modernization_parquet=(
+                args.modernization_parquet if args.modernization_parquet.is_file() else None
+            ),
+            dim_county_parquet=args.dim_county_parquet,
+        )
+        print(json.dumps(res, indent=2, sort_keys=True))
+        return
     run_harvest_usps_spm_zcta3(
         hud_parquet=args.hud_parquet,
         hud_county_zip_parquet=args.hud_county_zip_parquet,

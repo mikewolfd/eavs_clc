@@ -1045,6 +1045,7 @@ def test_vendor_checkbooks_strips_pii_blocks_legistar_and_separates_bases(tmp_pa
         tmp_path,
         portals=(sf_portal, nyc_portal, king_portal),
         transport=httpx.MockTransport(handler),
+        min_free_gib=0.0,
     )
     assert res.row_count == 4
     assert res.basis_row_counts == {"cash_disbursement": 2, "contract_ceiling_award": 2}
@@ -1070,7 +1071,7 @@ def test_vendor_checkbooks_strips_pii_blocks_legistar_and_separates_bases(tmp_pa
 
     # Verify ODCS Arrow parity and vendor-contract-usd concept tag
     contract = build_odcs_contract_from_parquet(
-        res.parquet_path, vendor_checkbooks.DATASET_SPECS["election_vendor_checkbooks"]
+        res.parquet_path, vendor_checkbooks.RAW_V1_VENDOR_CHECKBOOKS_SPEC
     )
     assert_odcs_arrow_parity(res.parquet_path, contract)
     props = {p["name"]: p for p in contract["schema"][0]["properties"]}

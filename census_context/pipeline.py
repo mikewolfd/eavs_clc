@@ -1,4 +1,4 @@
-"""Public pipeline orchestrator running all three substate census_context connectors."""
+"""Public pipeline orchestrator running all three canonical census_context connectors."""
 
 from __future__ import annotations
 
@@ -8,12 +8,9 @@ from pathlib import Path
 
 import httpx
 from loguru import logger
-import pandas as pd
 
 from census_context.config import (
     CENSUS_CONTEXT_RAW_DIR,
-    CLEANED_DATA_DIR,
-    ENRICHED_DATA_DIR,
     EXTERNAL_DATA_DIR,
     MANIFEST_PATH,
     load_manifest,
@@ -22,26 +19,19 @@ from census_context.config import (
 from census_context.cvap_county import (
     DEFAULT_ACS5_END_YEAR,
     build_county_cvap_5yr,
-    join_county_cvap_to_eavs,
 )
 from census_context.openfema import (
     DEFAULT_PRE_ELECTION_DAYS,
     default_openfema_raw_path,
     fetch_pre_election_disasters,
-    join_openfema_to_eavs,
 )
 from census_context.sec203 import (
     DEFAULT_DETERMINATION_YEAR,
     build_sec203_table,
-    join_sec203_to_eavs,
 )
 from eavs.download import blocked_network_transport
-from eavs.geo_bridge import load_or_build_geo_bridge
-from eavs.io import write_parquet_atomic
-from eavs.sentinels import filter_sentinel_ledger_by_years, resolve_sentinel_ledger
 
 DEFAULT_YEAR: int = 2024
-DEFAULT_CENSUS_CONTEXT_OUT_DIR: Path = ENRICHED_DATA_DIR / "census_context"
 
 
 def ensure_cached_raw(
@@ -100,17 +90,13 @@ def run_census_context_pipeline(
     days_before: int = DEFAULT_PRE_ELECTION_DAYS,
     acs_end_year: int = DEFAULT_ACS5_END_YEAR,
     determination_year: int = DEFAULT_DETERMINATION_YEAR,
-    timeseries_parquet: Path = CLEANED_DATA_DIR / "timeseries.parquet",
-    geo_bridge_parquet: Path | None = None,
-    sentinels_path: Path | None = None,
     raw_dir: Path = CENSUS_CONTEXT_RAW_DIR,
     external_dir: Path = EXTERNAL_DATA_DIR,
-    out_dir: Path = DEFAULT_CENSUS_CONTEXT_OUT_DIR,
     manifest_path: Path = MANIFEST_PATH,
     refresh_openfema: bool = False,
     skip_downloads: bool = False,
 ) -> dict[str, Path]:
-    """Run ACS 5-yr County CVAP, VRA §203, and OpenFEMA v2 connectors + EAVS joins atomically."""
+    """Build canonical external ACS 5-yr County CVAP, VRA §203, and OpenFEMA v2 Parquets."""
     if skip_downloads and refresh_openfema:
         raise ValueError(
             "Conflicting flags: --skip-downloads cannot be combined with --refresh-openfema."
@@ -119,7 +105,6 @@ def run_census_context_pipeline(
     year_int = int(year)
     days_int = int(days_before)
     ext_root = Path(external_dir)
-    out_root = Path(out_dir)
     raw_root = Path(raw_dir)
 
     offline_transport: httpx.BaseTransport | None = None
@@ -134,24 +119,7 @@ def run_census_context_pipeline(
         )
         offline_transport = blocked_network_transport()
 
-    ts_path = Path(timeseries_parquet)
-    ts_df = pd.read_parquet(ts_path)
-    bridge_df = load_or_build_geo_bridge(
-        ts_df,
-        ts_path=ts_path,
-        geo_bridge_path=geo_bridge_parquet,
-    )
-    sentinels_df = resolve_sentinel_ledger(ts_path, sentinels_path)
-    sentinels_year = filter_sentinel_ledger_by_years(sentinels_df, [year_int])
-
-    ts_year = ts_df[pd.to_numeric(ts_df["Year"], errors="coerce") == year_int].copy()
-    bridge_year = (
-        bridge_df[pd.to_numeric(bridge_df["Year"], errors="coerce") == year_int].copy()
-        if "Year" in bridge_df.columns
-        else bridge_df.copy()
-    )
-
-    # 1. ACS 5-yr County CVAP (B29001) + county-rollup-first EAVS join
+    # 1. Canonical ACS 5-yr County CVAP (B29001)
     cvap_ext_path = ext_root / "county_cvap_5yr.parquet"
     cvap_df = build_county_cvap_5yr(
         acs_end_year=acs_end_year,
@@ -161,20 +129,8 @@ def run_census_context_pipeline(
         transport=offline_transport,
         offline=skip_downloads,
     )
-    cvap_joined = join_county_cvap_to_eavs(
-        cvap_df,
-        ts_year,
-        bridge_year,
-        year=year_int,
-        sentinels_df=sentinels_year,
-    )
-    cvap_out = write_parquet_atomic(
-        cvap_joined,
-        out_root / f"cvap_5yr_county_{year_int}.parquet",
-        single_row_group=True,
-    )
 
-    # 2. VRA Section 203 language coverage + 3-tier EAVS join
+    # 2. Canonical VRA Section 203 language coverage
     sec_ext_path = ext_root / "vra_sec203.parquet"
     sec_df = build_sec203_table(
         determination_year=determination_year,
@@ -184,14 +140,8 @@ def run_census_context_pipeline(
         transport=offline_transport,
         offline=skip_downloads,
     )
-    sec_joined = join_sec203_to_eavs(sec_df, ts_year, bridge_year)
-    sec_out = write_parquet_atomic(
-        sec_joined,
-        out_root / f"sec203_eavs_{year_int}.parquet",
-        single_row_group=True,
-    )
 
-    # 3. OpenFEMA v2 pre-election disaster declarations + bitemporal county_fips_2020 join
+    # 3. Canonical OpenFEMA v2 pre-election disaster declarations
     fema_ext_path = ext_root / "openfema_disasters.parquet"
     fema_raw_path = default_openfema_raw_path(year_int, days_int, raw_dir=raw_root)
     fema_df = fetch_pre_election_disasters(
@@ -204,32 +154,18 @@ def run_census_context_pipeline(
         manifest_path=manifest_path,
         transport=offline_transport,
     )
-    fema_joined = join_openfema_to_eavs(
-        fema_df,
-        bridge_year,
-        year=year_int,
-        days_before=days_int,
-    )
-    fema_out = write_parquet_atomic(
-        fema_joined,
-        out_root / f"openfema_pre_election_{year_int}.parquet",
-        single_row_group=True,
-    )
 
     outputs = {
         "county_cvap_external": cvap_ext_path,
         "sec203_external": sec_ext_path,
         "openfema_external": fema_ext_path,
         "openfema_raw": fema_raw_path,
-        "cvap_5yr_county": cvap_out,
-        "sec203_eavs": sec_out,
-        "openfema_pre_election": fema_out,
     }
     logger.success(
         f"census_context {year_int} complete: "
-        f"CVAP ({len(cvap_joined):,} counties) -> {cvap_out}; "
-        f"Sec203 ({len(sec_joined):,} rows) -> {sec_out}; "
-        f"OpenFEMA ({len(fema_joined):,} rows) -> {fema_out}."
+        f"CVAP ({len(cvap_df):,} counties) -> {cvap_ext_path}; "
+        f"Sec203 ({len(sec_df):,} rows) -> {sec_ext_path}; "
+        f"OpenFEMA ({len(fema_df):,} rows) -> {fema_ext_path}."
     )
     return outputs
 
@@ -237,15 +173,15 @@ def run_census_context_pipeline(
 def main(argv: Sequence[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description=(
-            "Run all three substate census_context connectors "
-            "(ACS 5-yr County CVAP, VRA §203, OpenFEMA v2) and write EAVS joins atomically."
+            "Run all three canonical substate census_context connectors "
+            "(ACS 5-yr County CVAP, VRA §203, OpenFEMA v2) into external Parquets."
         )
     )
     parser.add_argument(
         "--year",
         type=int,
         default=DEFAULT_YEAR,
-        help=f"Federal election year to join (default: {DEFAULT_YEAR}).",
+        help=f"Federal election year for OpenFEMA pre-election window (default: {DEFAULT_YEAR}).",
     )
     parser.add_argument(
         "--days-before",
@@ -268,32 +204,6 @@ def main(argv: Sequence[str] | None = None) -> None:
         help=f"VRA Section 203 determination year (default: {DEFAULT_DETERMINATION_YEAR}).",
     )
     parser.add_argument(
-        "--timeseries-parquet",
-        type=Path,
-        default=CLEANED_DATA_DIR / "timeseries.parquet",
-        help="Input cleaned EAVS timeseries Parquet path.",
-    )
-    parser.add_argument(
-        "--geo-bridge-parquet",
-        type=Path,
-        default=None,
-        help=(
-            "Optional pre-built eavs_geo_bridge.parquet path "
-            "(defaults to sibling eavs_geo_bridge.parquet next to --timeseries-parquet if "
-            "present, else auto-builds from the full timeseries)."
-        ),
-    )
-    parser.add_argument(
-        "--sentinels-path",
-        type=Path,
-        default=None,
-        help=(
-            "Optional sentinel ledger Parquet path "
-            "(defaults to sibling *_sentinels.parquet next to --timeseries-parquet if present; "
-            "fails closed if explicitly provided and missing)."
-        ),
-    )
-    parser.add_argument(
         "--raw-dir",
         type=Path,
         default=CENSUS_CONTEXT_RAW_DIR,
@@ -303,13 +213,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--external-dir",
         type=Path,
         default=EXTERNAL_DATA_DIR,
-        help="Directory for external reference Parquet outputs.",
-    )
-    parser.add_argument(
-        "--out-dir",
-        type=Path,
-        default=DEFAULT_CENSUS_CONTEXT_OUT_DIR,
-        help="Output directory for enriched EAVS join Parquet files.",
+        help="Directory for canonical external reference Parquet outputs.",
     )
     parser.add_argument(
         "--manifest",
@@ -336,12 +240,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         days_before=args.days_before,
         acs_end_year=args.acs_end_year,
         determination_year=args.determination_year,
-        timeseries_parquet=args.timeseries_parquet,
-        geo_bridge_parquet=args.geo_bridge_parquet,
-        sentinels_path=args.sentinels_path,
         raw_dir=args.raw_dir,
         external_dir=args.external_dir,
-        out_dir=args.out_dir,
         manifest_path=args.manifest,
         refresh_openfema=args.refresh_openfema,
         skip_downloads=args.skip_downloads,

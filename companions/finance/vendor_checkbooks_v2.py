@@ -492,67 +492,75 @@ MACOUPIN_ALLIANCE_GRANT_ALLOWLIST: tuple[str, ...] = tuple(
     name for name, _ in MACOUPIN_ALLIANCE_GRANT_SCHEMA
 )
 
-DATASET_SPECS: dict[str, DatasetSpec] = {
-    "vendor_checkbooks_expanded_v2": DatasetSpec(
-        dataset_id="finance_vendor_checkbooks_expanded_v2",
-        table_name="vendor_checkbooks_expanded_v2",
-        tier=CONNECTOR_TIER,
-        origin="publisher",
-        entity_grain=ENTITY_GRAIN,
-        pii_status="no_pii_aggregate",
-        primary_key=("record_uid",),
-        relationships=(
-            RelationshipSpec(
-                from_columns=("county_fips_2022",),
-                to_dataset="dim_county_2022",
-                to_columns=("county_fips_2022",),
-                relationship_type="foreignKey",
-                cardinality="many_to_one",
-                description=(
-                    "County foreign key to dim_county_2022 for county/municipal checkbooks "
-                    "(null for state-level CT, NJ, and DE checkbooks)."
-                ),
+# Deprecated split spec retained for internal v2 harvest validation; unified checkbook
+# rows are published via ``companions.finance.budget_harmonizer.DATASET_SPECS`` under
+# ``election_vendor_checkbooks``.
+LEGACY_VENDOR_CHECKBOOKS_V2_SPEC: DatasetSpec = DatasetSpec(
+    dataset_id="finance_vendor_checkbooks_expanded_v2",
+    table_name="vendor_checkbooks_expanded_v2",
+    tier=CONNECTOR_TIER,
+    origin="publisher",
+    entity_grain=ENTITY_GRAIN,
+    pii_status="no_pii_aggregate",
+    primary_key=("record_uid",),
+    relationships=(
+        RelationshipSpec(
+            from_columns=("county_fips_2022",),
+            to_dataset="dim_county_2022",
+            to_columns=("county_fips_2022",),
+            relationship_type="foreignKey",
+            cardinality="many_to_one",
+            description=(
+                "County foreign key to dim_county_2022 for county/municipal checkbooks "
+                "(null for state-level CT, NJ, and DE checkbooks)."
             ),
         ),
-        concept_tags={
-            "Year": "calendar-year",
-            "award_or_paid_usd": "vendor-contract-usd",
-        },
-        caveats=(
-            "Strictly separates two accounting bases in award_or_paid_basis: "
-            "'cash_disbursement' (vendor vouchers paid across 10 state, county, and municipal "
-            "checkbooks including Riverside County Registrar of Voters) and "
-            "'contract_ceiling_award' (Cook County IL multi-year contract ceilings); NEVER sum "
-            "across bases.",
-            "City of Chicago (jurisdiction_scope='chicago_boec', jurisdiction_fips='1714000000') "
-            "and Suburban Cook County (jurisdiction_scope='cook_county_awarded_contracts', "
-            "jurisdiction_fips='1703100000') share county_fips_2022='17031' but administer "
-            "disjoint voter rolls and must never be conflated.",
-            "State of Connecticut data.ct.gov views ajdm-rvz7 and avfh-2eg7 overlap across "
-            "FY2021-FY2026; records are strictly deduplicated by (payment_id, invoice_id, "
-            "invoice_line_number, invoice_line_distribution_number) to eliminate duplicate spend.",
-            "State of New Jersey ubnu-tqu7 populates end_date from fy_through_date. In FY2026, "
-            "NJ published two KNOWINK LLC rows (31-Dec-25 $2,347,500 and 30-Jun-26 $237,750); "
-            "because the later period is smaller than the earlier period, they represent additive "
-            "sub-period postings rather than cumulative YTD snapshots.",
-            "Dominion Voting Systems and post-October-2025 rebrand Liberty Vote USA Inc both "
-            "normalize to vendor_canonical='DOMINION' and vendor_parent_lineage='Dominion / "
-            "Liberty Vote'. rebrand_post_oct2025_flag=True indicates the upstream ERP vendor-"
-            "master string carries the LIBERTY VOTE corporate name (which ERPs such as Chicago "
-            "and Denver retroactively applied to historical payment rows), not necessarily a "
-            "payment date after October 2025.",
-            "Delaware 75y3-eci7 monthly zero-activity notices (no_activity=True / null spend) "
-            "are excluded prior to emission; explicit false-positive filtering excludes XTENEX, "
-            "ANTENEX, UNISYNC, OLD DOMINION, NEW DOMINION, DOMINION ENERGY, JOBPRO, and IMDBPRO.",
-        ),
-        description=(
-            "Expanded v2 election vendor checkbooks and contracts across 11 live Socrata state, "
-            "county, and municipal portals with Liberty Vote lineage tracking, Delaware "
-            "line-item pricing columns, and zero false-positive corporate vendors."
-        ),
-        physical_name="vendor_checkbooks_expanded_v2.parquet",
-        tags=("finance", "vendors", "checkbooks_v2", "socrata", "liberty_vote"),
     ),
+    concept_tags={
+        "Year": "calendar-year",
+        "award_or_paid_usd": "vendor-contract-usd",
+    },
+    caveats=(
+        "Strictly separates two accounting bases in award_or_paid_basis: "
+        "'cash_disbursement' (vendor vouchers paid across 10 state, county, and municipal "
+        "checkbooks including Riverside County Registrar of Voters) and "
+        "'contract_ceiling_award' (Cook County IL multi-year contract ceilings); NEVER sum "
+        "across bases.",
+        "City of Chicago (jurisdiction_scope='chicago_boec', jurisdiction_fips='1714000000') "
+        "and Suburban Cook County (jurisdiction_scope='cook_county_awarded_contracts', "
+        "jurisdiction_fips='1703100000') share county_fips_2022='17031' but administer "
+        "disjoint voter rolls and must never be conflated.",
+        "State of Connecticut data.ct.gov views ajdm-rvz7 and avfh-2eg7 overlap across "
+        "FY2021-FY2026; records are strictly deduplicated by (payment_id, invoice_id, "
+        "invoice_line_number, invoice_line_distribution_number) to eliminate duplicate spend.",
+        "State of New Jersey ubnu-tqu7 populates end_date from fy_through_date. In FY2026, "
+        "NJ published two KNOWINK LLC rows (31-Dec-25 $2,347,500 and 30-Jun-26 $237,750); "
+        "because the later period is smaller than the earlier period, they represent additive "
+        "sub-period postings rather than cumulative YTD snapshots.",
+        "Dominion Voting Systems and post-October-2025 rebrand Liberty Vote USA Inc both "
+        "normalize to vendor_canonical='DOMINION' and vendor_parent_lineage='Dominion / "
+        "Liberty Vote'. rebrand_post_oct2025_flag=True indicates the upstream ERP vendor-"
+        "master string carries the LIBERTY VOTE corporate name (which ERPs such as Chicago "
+        "and Denver retroactively applied to historical payment rows), not necessarily a "
+        "payment date after October 2025.",
+        "Delaware 75y3-eci7 monthly zero-activity notices (no_activity=True / null spend) "
+        "are excluded prior to emission; explicit false-positive filtering excludes XTENEX, "
+        "ANTENEX, UNISYNC, OLD DOMINION, NEW DOMINION, DOMINION ENERGY, JOBPRO, and IMDBPRO.",
+    ),
+    description=(
+        "Expanded v2 election vendor checkbooks and contracts across 11 live Socrata state, "
+        "county, and municipal portals with Liberty Vote lineage tracking, Delaware "
+        "line-item pricing columns, and zero false-positive corporate vendors."
+    ),
+    physical_name="vendor_checkbooks_expanded_v2.parquet",
+    tags=("finance", "vendors", "checkbooks_v2", "socrata", "liberty_vote"),
+)
+
+LEGACY_DATASET_SPECS: dict[str, DatasetSpec] = {
+    "vendor_checkbooks_expanded_v2": LEGACY_VENDOR_CHECKBOOKS_V2_SPEC,
+}
+
+DATASET_SPECS: dict[str, DatasetSpec] = {
     "macoupin_alliance_grant_items": DatasetSpec(
         dataset_id="finance_macoupin_alliance_grant_items",
         table_name="macoupin_alliance_grant_items",
@@ -769,7 +777,7 @@ def _validate_common_table_hygiene(
     spec_key: str,
     valid_county_fips: Collection[str] | None = None,
 ) -> None:
-    spec = DATASET_SPECS[spec_key]
+    spec = DATASET_SPECS.get(spec_key) or LEGACY_DATASET_SPECS[spec_key]
     pk_cols = list(spec.primary_key)
     missing_pk = [c for c in pk_cols if c not in df.columns]
     if missing_pk:
@@ -1215,12 +1223,13 @@ def build_vendor_checkbooks_v2(
     timeout: float = DEFAULT_TIMEOUT_SECONDS,
     offline: bool = False,
     shred_raw: bool = True,
+    min_free_gib: float = 21.5,
 ) -> VendorCheckbooksV2BuildResult:
     """Harvest all 11 expanded Socrata portals + Macoupin Alliance Grant into Parquet + ODCS."""
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=SUBDIR)
     eff_out_dir = Path(output_dir).resolve() if output_dir is not None else paths.external_dir
     eff_raw_dir = Path(raw_dir).resolve() if raw_dir is not None else paths.raw_dir
-    assert_disk_headroom(eff_out_dir, min_free_gib=21.5)
+    assert_disk_headroom(eff_out_dir, min_free_gib=min_free_gib)
 
     eff_transport = blocked_network_transport() if offline else transport
     frames: list[pd.DataFrame] = []
@@ -1309,7 +1318,7 @@ def build_vendor_checkbooks_v2(
     )
     verify_parquet_receipt(out_pq)
     out_odcs = write_odcs_contract(
-        build_odcs_contract_from_parquet(out_pq, DATASET_SPECS["vendor_checkbooks_expanded_v2"]),
+        build_odcs_contract_from_parquet(out_pq, LEGACY_VENDOR_CHECKBOOKS_V2_SPEC),
         out_pq.with_suffix(".odcs.json"),
     )
 
@@ -1413,6 +1422,8 @@ __all__ = [
     "DATASET_SPECS",
     "ENTITY_GRAIN",
     "FALSE_POSITIVE_VENDOR_RE",
+    "LEGACY_DATASET_SPECS",
+    "LEGACY_VENDOR_CHECKBOOKS_V2_SPEC",
     "MACOUPIN_ALLIANCE_GRANT_ALLOWLIST",
     "MACOUPIN_ALLIANCE_GRANT_SCHEMA",
     "MACOUPIN_ALLIANCE_GRANT_URL",

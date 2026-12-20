@@ -387,7 +387,7 @@ def _classify_rel_tier(rel: Path) -> ManifestTier:
     - ``tier_c``: local/manual/streaming companion trees containing ``companions_local`` in
       ``parts[:3]``.
     - ``tier_a``: all remaining zero-key connectors (existing ``usda_ers``, ``medsl``,
-      ``verified_voting``, ``census_context``, ``enr_eavs``, ``companions/**``, etc.).
+      ``verified_voting``, ``census_context``, ``companions/**``, etc.).
     """
     if _is_core_rel_path(rel):
         return "core"

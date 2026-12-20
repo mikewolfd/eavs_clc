@@ -10,13 +10,7 @@ from pathlib import Path
 import httpx
 
 from eavs.config import (
-    CLEANED_DATA_DIR as CLEANED_DATA_DIR,
-)
-from eavs.config import (
     DATA_DIR as _DATA_DIR,
-)
-from eavs.config import (
-    ENRICHED_DATA_DIR as ENRICHED_DATA_DIR,
 )
 from eavs.config import (
     EXTERNAL_DATA_DIR as EXTERNAL_DATA_DIR,
@@ -38,7 +32,6 @@ class CensusContextPaths:
 
     raw_dir: Path
     external_dir: Path
-    out_dir: Path
     county_cvap_parquet: Path
     sec203_parquet: Path
     openfema_parquet: Path
@@ -50,7 +43,6 @@ def paths_for(data_dir: Path) -> CensusContextPaths:
     return CensusContextPaths(
         raw_dir=layout.raw_dir / "census_context",
         external_dir=layout.external_dir,
-        out_dir=layout.enriched_dir / "census_context",
         county_cvap_parquet=layout.external_dir / "county_cvap_5yr.parquet",
         sec203_parquet=layout.external_dir / "vra_sec203.parquet",
         openfema_parquet=layout.external_dir / "openfema_disasters.parquet",

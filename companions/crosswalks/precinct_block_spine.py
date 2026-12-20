@@ -130,6 +130,97 @@ VALID_MANIFEST_STATE_STATUSES: frozenset[str] = frozenset(
     }
 )
 
+SPINE_WAVE_W6_CERTIFIED: str = "wave6_certified"
+SPINE_WAVE_W7B_EXPANSION: str = "wave7b_expansion"
+VALID_SPINE_WAVES: frozenset[str] = frozenset({SPINE_WAVE_W6_CERTIFIED, SPINE_WAVE_W7B_EXPANSION})
+VALID_QA_STATUSES: frozenset[str] = frozenset({"PASS", "WARN_DRIFT", "GATED"})
+GATED_CROSS_BOROUGH_STATES: frozenset[str] = frozenset({"AK"})
+CERTIFIED_COUNTY_DRIFT_GATE_PCT: float = 0.50
+STRICT_BLOCK_WEIGHT_TOL: float = 1e-12
+NON_GEO_REASON_UNASSIGNED_GIS_POLYGON: str = "unassigned_gis_polygon"
+
+VALID_UNIFIED_2024_GEOMETRY_VINTAGES: frozenset[str] = frozenset(
+    {
+        "2024_rdh_precinct",
+        "2024_rdh_tx_vtd",
+        "2024_official_state_gis",
+        "2020_vtd_reaggregated",
+        "ca_swdb_srprec_g24_v01",
+        "nc_sbe_20240723",
+        "nyt_2024_official_boundary",
+    }
+)
+
+# 20 non-FL Wave-6 certified jurisdictions (2-county Wave-6 FL is replaced by 67-county Wave-7B FL)
+UNIFIED_2024_W6_STATES: tuple[str, ...] = (
+    "AZ",
+    "CA",
+    "CO",
+    "CT",
+    "DC",
+    "DE",
+    "HI",
+    "LA",
+    "ME",
+    "MO",
+    "MT",
+    "NC",
+    "NM",
+    "NV",
+    "TN",
+    "VA",
+    "WA",
+    "WI",
+    "WV",
+    "WY",
+)
+
+# 31 Wave-7B expansion jurisdictions (including full 67-county PASS FL)
+UNIFIED_2024_W7B_STATES: tuple[str, ...] = (
+    "AK",
+    "AL",
+    "AR",
+    "FL",
+    "GA",
+    "IA",
+    "ID",
+    "IL",
+    "IN",
+    "KS",
+    "KY",
+    "MA",
+    "MD",
+    "MI",
+    "MN",
+    "MS",
+    "ND",
+    "NE",
+    "NH",
+    "NJ",
+    "NY",
+    "OH",
+    "OK",
+    "OR",
+    "PA",
+    "RI",
+    "SC",
+    "SD",
+    "TX",
+    "UT",
+    "VT",
+)
+
+UNIFIED_2024_ALL_STATES: tuple[str, ...] = tuple(
+    sorted((*UNIFIED_2024_W6_STATES, *UNIFIED_2024_W7B_STATES))
+)
+
+# W3C DCAT 3 DatasetSeries alignment metadata for Wave 2A catalog wiring
+PRECINCT_CROSSWALK_SERIES_ID: str = "precinct-crosswalk"
+PRECINCT_CROSSWALK_SERIES_MEMBERS: tuple[tuple[str, str, str], ...] = (
+    ("2024", "crosswalks_precinct_crosswalk_2024", "precinct_crosswalk_2024"),
+    ("2026", "crosswalks_precinct_2026_rdh", "precinct_2026_rdh"),
+)
+
 PRECINCT_CANONICAL_CROSSWALK_SCHEMA: pa.Schema = pa.schema(
     [
         ("election_year", pa.int64()),
@@ -234,12 +325,92 @@ PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
+PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA: pa.Schema = PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA
+
+PRECINCT_CROSSWALK_2024_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("election_year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("county_fips_2020", pa.string()),
+        ("county_fips_2022", pa.string()),
+        ("precinct_raw", pa.string()),
+        ("precinct_id_canonical", pa.string()),
+        ("sub_precinct_token", pa.string()),
+        ("is_geographic_precinct", pa.bool_()),
+        ("non_geo_bucket_reason", pa.string()),
+        ("canonicalizer_rule", pa.string()),
+        ("gis_match_status", pa.string()),
+        ("geometry_vintage", pa.string()),
+        ("gis_precinct_key", pa.string()),
+        ("spine_wave", pa.string()),
+        ("qa_status", pa.string()),
+        ("source_name", pa.string()),
+        ("source_dataset_id", pa.string()),
+        ("source_license", pa.string()),
+        ("votes_pres_dem", pa.float64()),
+        ("votes_pres_rep", pa.float64()),
+        ("votes_pres_other", pa.float64()),
+        ("votes_pres_total", pa.float64()),
+        ("votes_geographic_only", pa.float64()),
+        ("votes_non_geo_quarantined", pa.float64()),
+        ("votes_mode_reallocated", pa.float64()),
+        ("vap_2020_est", pa.float64()),
+        ("hvap_share_2020", pa.float64()),
+        ("bvap_share_2020", pa.float64()),
+        ("wvap_share_2020", pa.float64()),
+        ("avap_share_2020", pa.float64()),
+        ("racial_entropy_2020", pa.float64()),
+        ("das_vap_se", pa.float64()),
+        ("das_hisp_share_se", pa.float64()),
+        ("das_black_share_se", pa.float64()),
+        ("das_white_share_se", pa.float64()),
+        ("das_small_area_risk_flag", pa.bool_()),
+        ("race_taxonomy_vintage", pa.string()),
+        ("race_alone_or_in_comb_json", pa.string()),
+        ("weight_basis", pa.string()),
+        ("n_blocks_2020", pa.int64()),
+        ("block_weight_sum_max_err", pa.float64()),
+    ]
+)
+
+PRECINCT_CROSSWALK_2024_QA_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("election_year", pa.int64()),
+        ("State_Abbr", pa.string()),
+        ("state_fips", pa.string()),
+        ("spine_wave", pa.string()),
+        ("polygon_count", pa.int64()),
+        ("precinct_row_count", pa.int64()),
+        ("block_crosswalk_count", pa.int64()),
+        ("unassigned_gis_polygon_count", pa.int64()),
+        ("county_count_observed", pa.int64()),
+        ("county_count_reference", pa.int64()),
+        ("votes_pres_total_observed", pa.float64()),
+        ("votes_pres_total_reference", pa.float64()),
+        ("state_vote_drift_pct", pa.float64()),
+        ("max_county_drift_pct", pa.float64()),
+        ("median_county_drift_pct", pa.float64()),
+        ("max_block_weight_sum_err", pa.float64()),
+        ("max_precinct_weight_sum_err", pa.float64()),
+        ("benchmark_source", pa.string()),
+        ("geometry_vintage", pa.string()),
+        ("source_name", pa.string()),
+        ("source_dataset_id", pa.string()),
+        ("source_license", pa.string()),
+        ("qa_status", pa.string()),
+        ("qa_notes", pa.string()),
+    ]
+)
+
 PRECINCT_CANONICAL_CROSSWALK_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_CANONICAL_CROSSWALK_SCHEMA.names
 )
 PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA.names
 )
+PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS: tuple[str, ...] = PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS
+PRECINCT_CROSSWALK_2024_COLUMNS: tuple[str, ...] = tuple(PRECINCT_CROSSWALK_2024_SCHEMA.names)
+PRECINCT_CROSSWALK_2024_QA_COLUMNS: tuple[str, ...] = tuple(PRECINCT_CROSSWALK_2024_QA_SCHEMA.names)
 PRECINCT_MONOTONE_EI_DIAGNOSTICS_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA.names
 )
@@ -448,12 +619,206 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "omb-1997",
         ),
     ),
+    "precinct_crosswalk_2024": DatasetSpec(
+        dataset_id="crosswalks_precinct_crosswalk_2024",
+        table_name="precinct_crosswalk_2024",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        ddk_role="derived",
+        visibility="public",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("election_year", "State_Abbr", "county_fips_2022", "precinct_raw"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+                ),
+            ),
+        ),
+        concept_tags={
+            "election_year": "election-year",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+            "county_fips_2022": "county-fips-2022",
+            "precinct_id_canonical": "precinct-id-canonical",
+            "race_taxonomy_vintage": "race-taxonomy-vintage",
+            "weight_basis": "weight-basis",
+        },
+        caveats=(
+            "Unified 51-jurisdiction (50 states + DC) 2024 precinct spine combining the 20 "
+            "non-FL Wave-6 certified jurisdictions (spine_wave='wave6_certified') with all 31 "
+            "Wave-7B expansion jurisdictions (spine_wave='wave7b_expansion', including full "
+            "67-county PASS FL which replaces the 2-county Wave-6 FL canary).",
+            "Every row carries embedded qa_status ('PASS' for 45 states [20 Wave-6 + 25 Wave-7B "
+            "incl. 67-county FL], 'WARN_DRIFT' for IN/MI/NY/SD/UT, 'GATED' for AK) and "
+            "spine_wave so downstream joins and DuckDB consumers can filter qa_status == 'PASS' "
+            "across all 51 jurisdictions without dropping Wave-6 states.",
+            "votes_pres_dem, votes_pres_rep, votes_pres_other, and votes_pres_total are populated "
+            "for the 31 wave7b_expansion states and intentionally NULL for the 20 wave6_certified "
+            "states; use votes_geographic_only, votes_non_geo_quarantined, and "
+            "votes_mode_reallocated for complete 51-state turnout totals.",
+            "precinct_id_canonical is strictly bitemporal and must always be joined with "
+            "election_year; never assert owl:sameAs across election cycles.",
+            "Non-additive demographic grain on CA: CA preserves intentional M:1 "
+            "ca_svprec_strip_vbm_suffix pairs sharing one canonical polygon (while Wave-6 FL "
+            "M:1 collisions are eliminated by 67-county Wave-7B FL); deduplicate by "
+            "precinct_id_canonical before summing vap_2020_est.",
+            "GIS-only polygons present in precinct_block_weights_2024 without vote-return rows "
+            "(18 CA SWDB :NONE polygons covering 993 block rows / 9,167 raw block VAP / "
+            "1,278.53 weighted VAP and 1 NC Durham 2024:NC:37063:48 polygon covering 10 block "
+            "rows / 1,591 raw block VAP / 795.50 weighted VAP) are explicitly quarantined as "
+            "is_geographic_precinct=False with non_geo_bucket_reason='unassigned_gis_polygon' "
+            "and votes_geographic_only=0.0 so zero orphan precinct_id_canonical FKs exist and "
+            "100% of block VAP is conserved.",
+            "Alaska (AK, qa_status='GATED') reports election returns by 40 House Districts that "
+            "span multiple Census boroughs (29 precincts / 10,259 votes cross 2 boroughs); "
+            "county_fips_2022 on AK precinct rows is a single point_on_surface label only, so "
+            "borough rollups MUST disaggregate via precinct_block_weights_2024/state=AK.parquet.",
+            "For Connecticut (CT), rows use 2022 Planning Regions 09110-09190 with "
+            "county_fips_2020 strictly NULL.",
+            "2020 P.L. 94-171 demographics carry race_taxonomy_vintage='omb_1997' and "
+            "das_small_area_risk_flag=True for VAP < 250 or (VAP < 500 and entropy >= 1.0); "
+            "race_alone_or_in_comb_json is intentionally null under omb_1997.",
+        ),
+        description=(
+            "Unified 51-jurisdiction (50 states + DC) 2024 General Election bitemporal canonical "
+            "precinct crosswalk with embedded qa_status/spine_wave honesty gates, quarantined "
+            "non-geographic and unassigned-GIS polygons, Census 2020 P.L. 94-171 demographics, "
+            "and Ashmead et al. (2025) TopDown DAS uncertainty."
+        ),
+        physical_name="precinct_crosswalk_2024.parquet",
+        tags=(
+            "crosswalk",
+            "precinct",
+            "bitemporal",
+            "2024-general",
+            "das-uncertainty",
+            "omb-1997",
+            "precinct-crosswalk-series",
+        ),
+    ),
+    "precinct_block_weights_2024": DatasetSpec(
+        dataset_id="crosswalks_precinct_block_weights_2024",
+        table_name="precinct_block_weights_2024",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        ddk_role="derived",
+        visibility="public",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=(
+            "election_year",
+            "State_Abbr",
+            "county_fips_2022",
+            "precinct_id_canonical",
+            "block_geoid_2020",
+        ),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("election_year", "precinct_id_canonical"),
+                to_dataset="precinct_crosswalk_2024",
+                to_columns=("election_year", "precinct_id_canonical"),
+                cardinality="many_to_many",
+                description=(
+                    "Maps 2020 Census blocks onto the unified 51-state 2024 canonical precincts "
+                    "(many_to_many because CA SVPREC pairs share one canonical parent polygon; "
+                    "zero orphan precinct_id_canonical values across all 51 jurisdictions)."
+                ),
+            ),
+        ),
+        concept_tags={
+            "election_year": "election-year",
+            "State_Abbr": "state-abbr",
+            "county_fips_2020": "county-fips-2020",
+            "county_fips_2022": "county-fips-2022",
+            "precinct_id_canonical": "precinct-id-canonical",
+            "race_taxonomy_vintage": "race-taxonomy-vintage",
+            "weight_basis": "weight-basis",
+        },
+        caveats=(
+            "Unified 51-jurisdiction (50 states + DC) 2024 precinct-to-2020-Census-block "
+            "allocation weights combining the 20 non-FL Wave-6 certified jurisdictions with all "
+            "31 Wave-7B expansion jurisdictions (including full 67-county FL).",
+            "Straddling 2020 Census blocks use NLCD residential land-cover dasymetric weights "
+            "(Amos, McDonald & Watkins 2017) with documented AREALAND fallback when developed "
+            "pixel mass is zero; block_to_precinct_weight sums to 1.0 per block and "
+            "precinct_to_block_vap_weight sums to 1.0 per positive-VAP precinct within 1e-12.",
+            "Every precinct_id_canonical resolves to precinct_crosswalk_2024 with zero orphans "
+            "across all 51 jurisdictions while conserving 100% of block VAP (including CA's 993 "
+            ":NONE rows and NC's 10 2024:NC:37063:48 rows matched to quarantined "
+            "unassigned_gis_polygon rows in precinct_crosswalk_2024).",
+            "Uninhabited CT (72) and IL (64) ZZ/ZZZ water blocks (block_vap_2020 == 0) are "
+            "omitted from census_rdo_2027_bef_cd120_sld26.",
+            "Block VAP counts follow 2020 P.L. 94-171 (race_taxonomy_vintage='omb_1997') and "
+            "inherit identical precinct-level das_small_area_risk_flag semantics; "
+            "race_alone_or_in_comb_json is intentionally null under omb_1997.",
+        ),
+        description=(
+            "Unified 51-jurisdiction 2024 canonical precinct-to-2020-Census-block allocation "
+            "weights with NLCD dasymetric straddling-block splits and P.L. 94-171 block VAP."
+        ),
+        physical_name="precinct_block_weights_2024.parquet",
+        tags=(
+            "crosswalk",
+            "precinct",
+            "census-block-2020",
+            "2024-general",
+            "nlcd-dasymetric",
+            "omb-1997",
+        ),
+    ),
+    "precinct_crosswalk_2024_qa": DatasetSpec(
+        dataset_id="crosswalks_precinct_crosswalk_2024_qa",
+        table_name="precinct_crosswalk_2024_qa",
+        tier=CONNECTOR_TIER,
+        origin="rule",
+        ddk_role="evidence",
+        visibility="internal",
+        entity_grain=ENTITY_GRAIN,
+        primary_key=("election_year", "State_Abbr"),
+        concept_tags={
+            "election_year": "election-year",
+            "State_Abbr": "state-abbr",
+            "state_fips": "state-fips",
+        },
+        caveats=(
+            "Internal 51-jurisdiction (50 states + DC) scientific certification scorecard "
+            "spanning all 20 wave6_certified states (PASS) and all 31 wave7b_expansion states "
+            "(25 PASS incl. 67-county FL, 5 WARN_DRIFT [IN/MI/NY/SD/UT], 1 GATED [AK]).",
+            "Mirrors the row-level qa_status and spine_wave honesty gates embedded directly in "
+            "precinct_crosswalk_2024 so Mart 8 and downstream pipelines never drop Wave-6 states "
+            "when gating on qa_status == 'PASS'.",
+        ),
+        description=(
+            "Internal 51-jurisdiction scientific certification QA ledger for unified 2024 "
+            "precinct_crosswalk_2024 and precinct_block_weights_2024."
+        ),
+        physical_name="precinct_crosswalk_2024_qa.parquet",
+        tags=("crosswalk", "precinct", "qa", "certification", "2024-general"),
+    ),
 }
 
 _SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
     "precinct_canonical_crosswalk": PRECINCT_CANONICAL_CROSSWALK_SCHEMA,
     "precinct_block_weights_2020": PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
     "precinct_monotone_ei_diagnostics": PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA,
+    "precinct_crosswalk_2024": PRECINCT_CROSSWALK_2024_SCHEMA,
+    "precinct_block_weights_2024": PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+    "precinct_crosswalk_2024_qa": PRECINCT_CROSSWALK_2024_QA_SCHEMA,
 }
 
 
@@ -786,6 +1151,180 @@ def _validate_monotone_ei_invariants(df: pd.DataFrame, *, context: str) -> None:
     _validate_ct_planning_region_rule(df, context=context)
 
 
+def _assert_primary_key_unique(
+    df: pd.DataFrame,
+    pk_cols: Sequence[str],
+    *,
+    context: str,
+) -> None:
+    """Fail closed on any null or duplicate primary-key values."""
+    cols = list(pk_cols)
+    for col in cols:
+        if col not in df.columns:
+            raise ValueError(f"{context}: missing primary-key column {col!r}.")
+        if df[col].isna().any():
+            raise ValueError(f"{context}: null values in primary-key column {col!r}.")
+    dup_mask = df.duplicated(subset=cols, keep=False)
+    if dup_mask.any():
+        n_dup = int(dup_mask.sum())
+        sample = df.loc[dup_mask, cols].head(3).to_dict(orient="records")
+        raise ValueError(
+            f"{context}: {n_dup} duplicate row(s) on primary key {tuple(cols)}; sample={sample}."
+        )
+
+
+def _validate_precinct_crosswalk_2024_invariants(df: pd.DataFrame, *, context: str) -> None:
+    """Validate unified 51-state 2024 precinct crosswalk invariants fail-closed."""
+    _validate_crosswalk_invariants(df, context=context)
+    if df.empty:
+        return
+    for req_col in ("spine_wave", "qa_status", "source_name", "source_license"):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+
+    bad_wave = sorted(set(df["spine_wave"].astype(str).unique().tolist()) - VALID_SPINE_WAVES)
+    if bad_wave:
+        raise ValueError(
+            f"{context}: invalid spine_wave value(s) {bad_wave}; "
+            f"expected subset of {sorted(VALID_SPINE_WAVES)}."
+        )
+    bad_qa = sorted(set(df["qa_status"].astype(str).unique().tolist()) - VALID_QA_STATUSES)
+    if bad_qa:
+        raise ValueError(
+            f"{context}: invalid qa_status value(s) {bad_qa}; "
+            f"expected subset of {sorted(VALID_QA_STATUSES)}."
+        )
+
+    non_null_vint = df["geometry_vintage"].dropna().astype(str).unique().tolist()
+    bad_vint = sorted(set(non_null_vint) - VALID_UNIFIED_2024_GEOMETRY_VINTAGES)
+    if bad_vint:
+        raise ValueError(
+            f"{context}: invalid geometry_vintage value(s) {bad_vint}; "
+            f"expected subset of {sorted(VALID_UNIFIED_2024_GEOMETRY_VINTAGES)}."
+        )
+
+    w_err = pd.to_numeric(df["block_weight_sum_max_err"], errors="coerce")
+    if (w_err.dropna() > STRICT_BLOCK_WEIGHT_TOL).any():
+        raise ValueError(
+            f"{context}: block_weight_sum_max_err exceeds {STRICT_BLOCK_WEIGHT_TOL:.1e}."
+        )
+
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["precinct_crosswalk_2024"].primary_key, context=context
+    )
+
+
+def _validate_precinct_crosswalk_2024_qa_invariants(df: pd.DataFrame, *, context: str) -> None:
+    """Validate unified 51-state internal QA certification ledger invariants fail-closed."""
+    if df.empty:
+        return
+    for req_col in (
+        "election_year",
+        "State_Abbr",
+        "state_fips",
+        "spine_wave",
+        "geometry_vintage",
+        "source_name",
+        "source_license",
+        "qa_status",
+    ):
+        if df[req_col].isna().any():
+            raise ValueError(f"{context}: null values in required column {req_col!r}.")
+
+    _assert_primary_key_unique(
+        df, DATASET_SPECS["precinct_crosswalk_2024_qa"].primary_key, context=context
+    )
+
+    bad_wave = sorted(set(df["spine_wave"].astype(str).unique().tolist()) - VALID_SPINE_WAVES)
+    if bad_wave:
+        raise ValueError(f"{context}: invalid spine_wave value(s) {bad_wave}.")
+    bad_status = sorted(set(df["qa_status"].astype(str).unique().tolist()) - VALID_QA_STATUSES)
+    if bad_status:
+        raise ValueError(f"{context}: invalid qa_status value(s) {bad_status}.")
+
+    passed = df["qa_status"].astype(str) == "PASS"
+    if passed.any():
+        w7b_passed = passed & (df["spine_wave"].astype(str) == SPINE_WAVE_W7B_EXPANSION)
+        if w7b_passed.any():
+            drift7 = pd.to_numeric(df.loc[w7b_passed, "max_county_drift_pct"], errors="coerce")
+            if drift7.isna().any() or (drift7 > CERTIFIED_COUNTY_DRIFT_GATE_PCT + 1e-9).any():
+                raise ValueError(
+                    f"{context}: wave7b_expansion PASS row(s) exceed "
+                    f"{CERTIFIED_COUNTY_DRIFT_GATE_PCT:.2f}% certified county drift gate."
+                )
+        w6_passed = passed & (df["spine_wave"].astype(str) == SPINE_WAVE_W6_CERTIFIED)
+        if w6_passed.any():
+            drift6 = pd.to_numeric(
+                df.loc[w6_passed, "max_county_drift_pct"], errors="coerce"
+            ).dropna()
+            if (drift6 > CERTIFIED_COUNTY_DRIFT_GATE_PCT + 1e-9).any():
+                raise ValueError(
+                    f"{context}: wave6_certified PASS row(s) exceed "
+                    f"{CERTIFIED_COUNTY_DRIFT_GATE_PCT:.2f}% certified county drift gate."
+                )
+        for err_col in ("max_block_weight_sum_err", "max_precinct_weight_sum_err"):
+            w_err = pd.to_numeric(df.loc[passed, err_col], errors="coerce")
+            if w_err.isna().any() or (w_err > STRICT_BLOCK_WEIGHT_TOL).any():
+                raise ValueError(
+                    f"{context}: qa_status='PASS' row(s) exceed {err_col} tolerance "
+                    f"{STRICT_BLOCK_WEIGHT_TOL:.1e}."
+                )
+
+
+def _normalize_precinct_crosswalk_2024_frame(df: pd.DataFrame) -> pd.DataFrame:
+    projected = project_allowlist_columns(df, PRECINCT_CROSSWALK_2024_COLUMNS, strict=True)
+    out = projected.copy()
+    if not out.empty:
+        out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
+        out["county_fips_2022"] = normalize_county_fips(out["county_fips_2022"])
+        if out["county_fips_2020"].notna().any():
+            out["county_fips_2020"] = normalize_county_fips(out["county_fips_2020"])
+        for str_col in (
+            "precinct_raw",
+            "precinct_id_canonical",
+            "sub_precinct_token",
+            "non_geo_bucket_reason",
+            "canonicalizer_rule",
+            "gis_match_status",
+            "geometry_vintage",
+            "gis_precinct_key",
+            "spine_wave",
+            "qa_status",
+            "source_name",
+            "source_dataset_id",
+            "source_license",
+            "race_taxonomy_vintage",
+            "race_alone_or_in_comb_json",
+            "weight_basis",
+        ):
+            out[str_col] = clean_opt_str(out[str_col])
+    typed = apply_arrow_schema(out, PRECINCT_CROSSWALK_2024_SCHEMA)
+    _validate_precinct_crosswalk_2024_invariants(typed, context="precinct_crosswalk_2024")
+    return typed
+
+
+def _normalize_precinct_crosswalk_2024_qa_frame(df: pd.DataFrame) -> pd.DataFrame:
+    projected = project_allowlist_columns(df, PRECINCT_CROSSWALK_2024_QA_COLUMNS, strict=True)
+    out = projected.copy()
+    if not out.empty:
+        out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
+        for str_col in (
+            "state_fips",
+            "spine_wave",
+            "benchmark_source",
+            "geometry_vintage",
+            "source_name",
+            "source_dataset_id",
+            "source_license",
+            "qa_status",
+            "qa_notes",
+        ):
+            out[str_col] = clean_opt_str(out[str_col])
+    typed = apply_arrow_schema(out, PRECINCT_CROSSWALK_2024_QA_SCHEMA)
+    _validate_precinct_crosswalk_2024_qa_invariants(typed, context="precinct_crosswalk_2024_qa")
+    return typed
+
+
 def _normalize_crosswalk_frame(df: pd.DataFrame) -> pd.DataFrame:
     projected = project_allowlist_columns(df, PRECINCT_CANONICAL_CROSSWALK_COLUMNS, strict=True)
     out = projected.copy()
@@ -917,6 +1456,97 @@ def write_precinct_block_weights_2020(
     return pq_path, rec_path, odcs_out
 
 
+def write_precinct_crosswalk_2024(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, validate, and write `precinct_crosswalk_2024` Parquet + receipt + ODCS."""
+    clean_df = _normalize_precinct_crosswalk_2024_frame(df)
+    spec = DATASET_SPECS["precinct_crosswalk_2024"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(PRECINCT_CROSSWALK_2024_SCHEMA, spec, enforce_concept_types=True)
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
+def write_precinct_block_weights_2024(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, validate, and write `precinct_block_weights_2024` Parquet + receipt + ODCS."""
+    clean_df = _normalize_weights_frame(df)
+    spec = DATASET_SPECS["precinct_block_weights_2024"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(
+        PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA, spec, enforce_concept_types=True
+    )
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
+def write_precinct_crosswalk_2024_qa(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, validate, and write `precinct_crosswalk_2024_qa` Parquet + receipt + ODCS."""
+    clean_df = _normalize_precinct_crosswalk_2024_qa_frame(df)
+    spec = DATASET_SPECS["precinct_crosswalk_2024_qa"]
+    pq_path, rec_path = write_parquet_with_receipt(
+        clean_df,
+        Path(out_path),
+        source_urls=source_urls,
+        entity_grain=ENTITY_GRAIN,
+        tier=CONNECTOR_TIER,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+    )
+    contract = build_odcs_contract(
+        PRECINCT_CROSSWALK_2024_QA_SCHEMA, spec, enforce_concept_types=True
+    )
+    assert_odcs_arrow_parity(pq_path, contract)
+    odcs_out: Path | None = None
+    if write_odcs:
+        odcs_out = write_odcs_contract(contract, odcs_path_for(pq_path))
+    return pq_path, rec_path, odcs_out
+
+
 def write_precinct_monotone_ei_diagnostics(
     df: pd.DataFrame,
     out_path: Path,
@@ -973,6 +1603,8 @@ def assert_weights_canonical_ids_in_crosswalk(
     wt_df: pd.DataFrame,
     *,
     state_abbr: str,
+    weights_label: str = "precinct_block_weights_2020",
+    crosswalk_label: str = "precinct_canonical_crosswalk",
 ) -> None:
     """Fail closed if block-weight rows emit canonical precinct IDs absent from the crosswalk."""
     if wt_df.empty:
@@ -982,8 +1614,8 @@ def assert_weights_canonical_ids_in_crosswalk(
     orphans = sorted(wt_ids - xw_ids)
     if orphans:
         raise ValueError(
-            f"{state_abbr}: precinct_block_weights_2020 contains {len(orphans)} canonical "
-            f"precinct ID(s) absent from precinct_canonical_crosswalk (sample={orphans[:5]})."
+            f"{state_abbr}: {weights_label} contains {len(orphans)} canonical "
+            f"precinct ID(s) absent from {crosswalk_label} (sample={orphans[:5]})."
         )
 
 
@@ -1026,11 +1658,88 @@ def _load_spine_table(
     combined = apply_arrow_schema(combined, expected_schema)
     if spec_key == "precinct_canonical_crosswalk":
         _validate_crosswalk_invariants(combined, context=str(path_or_dir))
-    elif spec_key == "precinct_block_weights_2020":
+    elif spec_key == "precinct_crosswalk_2024":
+        _validate_precinct_crosswalk_2024_invariants(combined, context=str(path_or_dir))
+    elif spec_key in {"precinct_block_weights_2020", "precinct_block_weights_2024"}:
         _validate_weights_invariants(combined, context=str(path_or_dir))
+    elif spec_key == "precinct_crosswalk_2024_qa":
+        _validate_precinct_crosswalk_2024_qa_invariants(combined, context=str(path_or_dir))
     else:
         _validate_monotone_ei_invariants(combined, context=str(path_or_dir))
     return combined
+
+
+def load_precinct_crosswalk_2024(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+    allow_gated: bool = True,
+) -> pd.DataFrame:
+    """Load and verify unified 51-state `precinct_crosswalk_2024` Parquet(s) fail-closed.
+
+    When Alaska (``AK``, ``qa_status='GATED'``) is loaded, emits an explicit warning because
+    29 House-District precincts (10,259 votes) span multiple Census boroughs; pass
+    ``allow_gated=False`` to reject gated jurisdictions fail-closed.
+    """
+    df = _load_spine_table(
+        Path(path_or_dir),
+        spec_key="precinct_crosswalk_2024",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+    if not df.empty:
+        present_gated = sorted(
+            set(df["State_Abbr"].astype(str).str.upper().unique()) & GATED_CROSS_BOROUGH_STATES
+        )
+        if present_gated:
+            msg = (
+                f"Loaded GATED jurisdiction(s) {present_gated} from {path_or_dir}: "
+                "AK reports returns by 40 House Districts spanning multiple Census boroughs "
+                "(29 precincts / 10,259 votes cross 2 boroughs; county_fips_2022 is a single "
+                "point_on_surface label). Disaggregate borough rollups through "
+                "precinct_block_weights_2024/state=AK.parquet."
+            )
+            if not allow_gated:
+                raise ValueError(msg)
+            logger.warning(msg)
+    return df
+
+
+def load_precinct_block_weights_2024(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify unified 51-state `precinct_block_weights_2024` Parquet(s) fail-closed."""
+    return _load_spine_table(
+        Path(path_or_dir),
+        spec_key="precinct_block_weights_2024",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
+
+
+def load_precinct_crosswalk_2024_qa(
+    path: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify unified 51-state `precinct_crosswalk_2024_qa` Parquet fail-closed."""
+    return _load_spine_table(
+        Path(path),
+        spec_key="precinct_crosswalk_2024_qa",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
 
 
 def load_precinct_canonical_crosswalk(
@@ -1318,6 +2027,8 @@ def run_precinct_block_spine(
     for table_key, loader in (
         ("precinct_canonical_crosswalk", load_precinct_canonical_crosswalk),
         ("precinct_block_weights_2020", load_precinct_block_weights_2020),
+        ("precinct_crosswalk_2024", load_precinct_crosswalk_2024),
+        ("precinct_block_weights_2024", load_precinct_block_weights_2024),
     ):
         src_table = in_root / table_key
         if not src_table.exists():
@@ -1344,6 +2055,23 @@ def run_precinct_block_spine(
         logger.info(
             f"Verified Tier C {table_key}: {len(df):,} rows across "
             f"{summary['tables'][table_key]['states']}"
+        )
+
+    qa_src = in_root / "precinct_crosswalk_2024_qa.parquet"
+    if qa_src.is_file():
+        qa_df = load_precinct_crosswalk_2024_qa(qa_src, verify_receipt=True, verify_odcs=True)
+        if in_root.resolve() != cpaths.external_dir.resolve():
+            shutil.copy2(qa_src, cpaths.external_dir / qa_src.name)
+            for sib in (receipt_path_for(qa_src), odcs_path_for(qa_src)):
+                if sib.is_file():
+                    shutil.copy2(sib, cpaths.external_dir / sib.name)
+        summary["tables"]["precinct_crosswalk_2024_qa"] = {
+            "rows": int(len(qa_df)),
+            "states": sorted(qa_df["State_Abbr"].dropna().astype(str).unique().tolist()),
+        }
+        logger.info(
+            f"Verified Tier C precinct_crosswalk_2024_qa: {len(qa_df):,} rows across "
+            f"{len(summary['tables']['precinct_crosswalk_2024_qa']['states'])} states"
         )
 
     ei_src = in_root / "precinct_monotone_ei_diagnostics.parquet"

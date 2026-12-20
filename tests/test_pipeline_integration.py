@@ -1,4 +1,4 @@
-"""Multi-year end-to-end test: raw .xlsx -> clean -> aggregate -> tableau -> usda_ers."""
+"""Multi-year end-to-end test: raw .xlsx -> clean -> aggregate -> modules -> usda_ers."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ import sys
 
 import httpx
 import pandas as pd
-import pyarrow.parquet as pq
 import pytest
 
 import census_context.pipeline as census_context_pipeline
@@ -27,9 +26,6 @@ from eavs import (
 )
 from eavs import (
     download as eavs_download,
-)
-from eavs import (
-    export_tableau as eavs_export_tableau,
 )
 from eavs import (
     geo_bridge as eavs_geo_bridge,
@@ -50,11 +46,14 @@ from eavs.aggregate import aggregate_state_rates, load_cvap
 from eavs.clean_timeseries import clean_timeseries, load_column_mapping
 from eavs.config import DataLayout
 from eavs.cvap import STATE_CVAP_STATES, build_state_cvap
-from eavs.export_tableau import build_tableau_tables, export_tableau
 from eavs.geo_bridge import build_geo_bridge
 from eavs.io import write_parquet_atomic
 from eavs.modules import build_all_modules
 from eavs.policy_survey import POLICY_EXTRACT_COLUMNS, clean_policy_survey
+from eavs.state_topic_metrics import (
+    compute_confirmation_notice_metrics,
+    compute_confirmation_notice_state_ratios,
+)
 from medsl import clean as medsl_clean
 from medsl import config as medsl_config
 from medsl import download as medsl_download
@@ -314,7 +313,7 @@ def _write_mini_xlsx(path: Path) -> Path:
     return path
 
 
-def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
+def test_full_pipeline_clean_aggregate_and_ers(tmp_path: Path) -> None:
     ts_path = tmp_path / "timeseries.parquet"
     cleaned = clean_timeseries(raw_path=_write_mini_xlsx(tmp_path / "raw.xlsx"), out_path=ts_path)
     assert len(cleaned) == 15
@@ -381,96 +380,7 @@ def test_full_pipeline_clean_aggregate_tableau_and_ers(tmp_path: Path) -> None:
     assert pd.isna(rates.loc[("AS", 2024), "cvap_est"])
     assert pd.isna(rates.loc[("AS", 2024), "turnout_rate_cvap"])
 
-    # Tableau export: Parquet-only by default (1 row group), pairwise-matched, provenance flags.
-    tb_dir = tmp_path / "tableau"
-    out = export_tableau(timeseries_path=ts_path, out_dir=tb_dir, years=[2022, 2024])
-    assert set(out.keys()) == {
-        "totals_parquet",
-        "breakdowns_parquet",
-        "rates_parquet",
-        "channel_rates_parquet",
-        "mail_reasons_parquet",
-    }
-    assert list(tb_dir.glob("*.csv")) == []
-    for pq_path in out.values():
-        assert pq.ParquetFile(pq_path).metadata.num_row_groups == 1
-
-    tb_rates = pd.read_parquet(out["rates_parquet"])
-    tb_totals = pd.read_parquet(out["totals_parquet"])
-    tb_break = pd.read_parquet(out["breakdowns_parquet"])
-    assert (tb_rates["Numerator"].isna() == tb_rates["Denominator"].isna()).all()
-    assert not (tb_rates["Denominator"] == 0).fillna(False).any()
-
-    # AR 2024 Ashley County (-88 reconciled): Is_Zero_Reconciled=True, totals.Value stays <NA>.
-    ashley_rate = tb_rates.query(
-        "State_Abbr=='AR' and Jurisdiction_Name=='ASHLEY COUNTY' and Metric=='Applicants'"
-    ).iloc[0]
-    ashley_tot = tb_totals.query(
-        "State_Abbr=='AR' and Jurisdiction_Name=='ASHLEY COUNTY' "
-        "and Metric=='Registrations Rejected'"
-    ).iloc[0]
-    assert bool(ashley_rate["Is_Zero_Reconciled"])
-    assert pd.isna(ashley_tot["Value"])
-
-    # Exact parity between state_rates and tableau_rates on coverage and rates.
-    for tb_metric, sr_col in (
-        ("Applicants", "reg_rejection_rate"),
-        ("Applicants (New + Rejected)", "reg_rejection_rate_new_applicants"),
-        ("Applicants (Excl Updates)", "reg_rejection_rate_excl_updates"),
-        ("Mail Rejected", "mail_rejection_rate"),
-        ("Provisional Rejected", "provisional_rejection_rate"),
-        ("Purged (EAC)", "purge_rate"),
-    ):
-        for (st, yr), grp in tb_rates[tb_rates["Metric"] == tb_metric].groupby(
-            ["State_Abbr", "Year"]
-        ):
-            sr_cov = rates.loc[(st, yr), f"{sr_col}_coverage_share"]
-            tb_cov = grp["State_Coverage_Share"].iloc[0]
-            if pd.isna(sr_cov):
-                assert pd.isna(tb_cov)
-            else:
-                assert float(tb_cov) == pytest.approx(float(sr_cov), abs=1e-12)
-            if bool(grp["Meets_Coverage_Threshold"].iloc[0]) and grp["Denominator"].notna().any():
-                tb_r = float(grp["Numerator"].sum() / grp["Denominator"].sum())
-                assert tb_r == pytest.approx(float(rates.loc[(st, yr), sr_col]), abs=1e-12)
-            else:
-                assert pd.isna(rates.loc[(st, yr), sr_col])
-
-    # Wilson CIs present on valid binomial rows and strictly null on Purged (EAC).
-    eac_rows = tb_rates[tb_rates["Metric"] == "Purged (EAC)"]
-    assert eac_rows["Rate_CI_Low"].isna().all() and eac_rows["Rate_CI_High"].isna().all()
-    valid_binom = tb_rates[
-        (tb_rates["Metric"] != "Purged (EAC)")
-        & tb_rates["Denominator"].notna()
-        & (tb_rates["Numerator"] <= tb_rates["Denominator"])
-    ]
-    assert valid_binom["Rate_CI_Low"].notna().all()
-    obs_rate = valid_binom["Numerator"] / valid_binom["Denominator"]
-    assert (valid_binom["Rate_CI_Low"] <= obs_rate).all()
-    assert (obs_rate <= valid_binom["Rate_CI_High"]).all()
-
-    ut_app = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Applicants'")
-    assert ut_app["Numerator"].sum() / ut_app["Denominator"].sum() == pytest.approx(39 / 6_500)
-    assert not ut_app["Meets_Coverage_Threshold"].any()
-
-    ut_eac = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Purged (EAC)'")
-    ut_clc = tb_rates.query("State_Abbr=='UT' and Year==2024 and Metric=='Purged (CLC)'")
-    assert (ut_eac["Numerator"].sum() / ut_eac["Denominator"].sum()) > (
-        ut_clc["Numerator"].sum() / ut_clc["Denominator"].sum()
-    )
-
-    al_excl_all = tb_rates.query("State_Abbr=='AL' and Metric=='Applicants (Excl Updates)'")
-    assert al_excl_all["Numerator"].sum() / al_excl_all["Denominator"].sum() == pytest.approx(
-        70 / 15_000
-    )
-
-    al_avr = tb_break.query(
-        "State_Abbr=='AL' and Year==2024 and Metric=='Applicants' "
-        "and Category=='Automatic Registration'"
-    )["Value"].iloc[0]
-    assert al_avr == pytest.approx(5_000)
-
-    # ERS join: AL 9-digit FIPS, IL Danville->Vermilion & Chicago->Cook, CT->PR 09120, WI->NA.
+    # In-memory ERS join: AL 9-digit FIPS, IL Danville->Vermilion & Chicago->Cook, CT->09120.
     ers = pd.DataFrame(
         {
             "ers_fips_code": [1001.0, 17183.0, 17185.0, 17031.0, 9120.0],
@@ -581,7 +491,7 @@ def test_year_matched_state_cvap_pipeline_integration(tmp_path: Path) -> None:
 def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     tmp_path: Path,
 ) -> None:
-    """Offline core pipeline: clean -> geo_bridge -> policy -> aggregate -> tableau -> modules."""
+    """Offline core pipeline: clean -> geo_bridge -> policy -> aggregate -> modules."""
     data_dir = tmp_path / "data"
     raw_xlsx = data_dir / "raw" / "timeseries" / "2.0" / "EAVS_mini.xlsx"
     raw_xlsx.parent.mkdir(parents=True, exist_ok=True)
@@ -783,53 +693,19 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     state_rates_path = data_dir / "processed" / "state_rates.parquet"
     write_parquet_atomic(state_rates, state_rates_path, single_row_group=True)
 
-    # 5. Export Tableau: auto-attaches sibling eavs_geo_bridge + timeseries_sentinels Parquets.
-    tb_dir = data_dir / "processed" / "tableau"
-    tb_written = export_tableau(timeseries_path=ts_path, out_dir=tb_dir, years=[2022, 2024])
-
-    # 5a. Prove geo_bridge canonical_geo_id attachment preserves Year - 2 VBM across rename!
-    mail_reasons = pd.read_parquet(tb_written["mail_reasons_parquet"])
-    kq_2024_mail = mail_reasons.query(
-        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
-        "and Reason=='Late / Missed Deadline'"
-    ).iloc[0]
-    assert kq_2024_mail["Prior_Cycle_VBM_Share"] == pytest.approx(400 / 4_000)
-    assert kq_2024_mail["VBM_Share"] == pytest.approx(2_000 / 5_020)
-    assert kq_2024_mail["VBM_Expansion_Delta"] == pytest.approx((2_000 / 5_020) - 0.10)
-
-    # Contrast without geo_bridge: rename breaks Prior_Cycle_VBM_Share linkage!
-    no_bridge_mail = build_tableau_tables(
-        cleaned, sentinels=sentinels, geo_bridge=None, years=[2022, 2024]
-    )["mail_reasons"]
-    kq_no_bridge = no_bridge_mail.query(
-        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
-        "and Reason=='Late / Missed Deadline'"
-    ).iloc[0]
-    assert pd.isna(kq_no_bridge["Prior_Cycle_VBM_Share"])
-
-    # 5b. Prove end-to-end regtot_drives=0, regrej_drives=-99 exclusion via real sentinel ledger!
-    ch_rates = pd.read_parquet(tb_written["channel_rates_parquet"])
-    kq_drives = ch_rates.query(
-        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='KING AND QUEEN COUNTY' "
-        "and Channel_Stem=='drives'"
-    ).iloc[0]
-    henrico_drives = ch_rates.query(
-        "State_Abbr=='VA' and Year==2024 and Jurisdiction_Name=='HENRICO COUNTY' "
-        "and Channel_Stem=='drives'"
-    ).iloc[0]
-    assert not bool(kq_drives["Verified_Zero_Denom"])
-    assert bool(henrico_drives["Verified_Zero_Denom"])
-
-    # 6. Build all 10 domain modules + scorecards, then write scoped build_manifest.json.
+    # 5. Build the 3 surviving module Parquets, then write scoped build_manifest.json.
     mod_dir = data_dir / "processed" / "modules"
     manifest_path = data_dir / "processed" / "build_manifest.json"
     mod_written = build_all_modules(
         timeseries_path=ts_path,
         out_dir=mod_dir,
-        policy_survey_path=policy_path,
         years=(2022, 2024),
     )
-    assert len(mod_written) == 10  # 10 module/scorecard Parquets (eavs.provenance owns manifest)
+    assert set(mod_written.keys()) == {
+        "uocava_anomalies",
+        "transparency_scorecard_state",
+        "transparency_scorecard_jurisdiction",
+    }
     assert not manifest_path.exists()
     manifest_inputs, manifest_outputs = eavs_provenance.collect_manifest_files(
         data_dir,
@@ -845,8 +721,11 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
         with_connectors=False,
     )
 
-    # 6a. Verify confirmation_notice_reasons_state long table + Policy Survey ERIC join.
-    reasons_df = pd.read_parquet(mod_written["confirmation_notice_reasons_state"])
+    # 5a. Verify in-memory state_topic_metrics confirmation notices + Policy Survey ERIC join.
+    policy_df = pd.read_parquet(policy_path)
+    notices_df, reasons_df = compute_confirmation_notice_metrics(
+        cleaned, sentinels=sentinels, policy_survey=policy_df, years=(2022, 2024)
+    )
     assert len(reasons_df) == 24  # 12 reasons x 2 states (CO, VA) in 2024
     va_moved = reasons_df.query(
         "State_Abbr=='VA' and Year==2024 and reason_key=='confrsn_moved'"
@@ -855,17 +734,23 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
     assert va_moved["share_of_notices"] == pytest.approx(2_950 / 6_000)
     assert bool(va_moved["meets_coverage_threshold"])
 
-    notices_df = pd.read_parquet(mod_written["confirmation_notices_state"]).set_index(
-        ["State_Abbr", "Year"]
-    )
-    assert bool(notices_df.loc[("VA", 2022), "eric_member_election_day"]) is True
-    assert notices_df.loc[("VA", 2022), "eric_member_intercycle"] == "full_cycle_member"
-    assert bool(notices_df.loc[("VA", 2024), "eric_member_election_day"]) is False
-    assert notices_df.loc[("VA", 2024), "eric_member_intercycle"] == "exited_mid_cycle"
-    assert bool(notices_df.loc[("CO", 2024), "eric_member_election_day"]) is True
-    assert notices_df.loc[("CO", 2024), "eric_member_intercycle"] == "full_cycle_member"
+    notices_idx = notices_df.set_index(["State_Abbr", "Year"])
+    assert bool(notices_idx.loc[("VA", 2022), "eric_member_election_day"]) is True
+    assert notices_idx.loc[("VA", 2022), "eric_member_intercycle"] == "full_cycle_member"
+    assert bool(notices_idx.loc[("VA", 2024), "eric_member_election_day"]) is False
+    assert notices_idx.loc[("VA", 2024), "eric_member_intercycle"] == "exited_mid_cycle"
+    assert bool(notices_idx.loc[("CO", 2024), "eric_member_election_day"]) is True
+    assert notices_idx.loc[("CO", 2024), "eric_member_intercycle"] == "full_cycle_member"
 
-    # 6b. Verify complete build_manifest.json covers raw inputs, cleaned, tableau, and modules.
+    cn_ratios = compute_confirmation_notice_state_ratios(
+        cleaned, sentinels=sentinels, years=(2022, 2024)
+    )
+    assert cn_ratios.index.names == ["Year", "State_Abbr"]
+    assert cn_ratios.loc[(2024, "VA"), "confnotc_rate_of_registered"] == pytest.approx(
+        notices_idx.loc[("VA", 2024), "confnotc_rate_of_registered"]
+    )
+
+    # 5b. Verify complete build_manifest.json covers raw inputs, cleaned, state_rates, & 3 modules.
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert manifest["schema_version"] == "1.0"
     assert manifest["package_version"] == "0.3.0"
@@ -886,14 +771,14 @@ def test_end_to_end_core_pipeline_geo_bridge_sentinels_modules_and_manifest(
         "cleaned/eavs_geo_bridge.parquet",
         "cleaned/policy_survey.parquet",
         "processed/state_rates.parquet",
-        "processed/tableau/tableau_channel_rates.parquet",
-        "processed/tableau/tableau_mail_reasons.parquet",
-        "processed/modules/confirmation_notices_state.parquet",
-        "processed/modules/confirmation_notice_reasons_state.parquet",
+        "processed/modules/uocava_anomalies.parquet",
+        "processed/modules/transparency_scorecard_state.parquet",
+        "processed/modules/transparency_scorecard_jurisdiction.parquet",
     ):
         assert expected_out in output_by_name
         assert len(output_by_name[expected_out]["sha256"]) == 64
         assert output_by_name[expected_out]["row_count"] is not None
+    assert not any(name.startswith("processed/tableau/") for name in output_by_name)
 
 
 RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
@@ -906,7 +791,6 @@ RUNNABLE_CLI_TARGETS: tuple[str, ...] = (
     "eavs.policy_survey",
     "eavs.geo_bridge",
     "eavs.aggregate",
-    "eavs.export_tableau",
     "eavs.modules",
     "usda_ers.download",
     "usda_ers.clean",
@@ -993,7 +877,6 @@ def _install_pipeline_spies(
         ("geo_bridge", eavs_geo_bridge),
         ("policy_survey", eavs_policy_survey),
         ("aggregate", eavs_aggregate),
-        ("export_tableau", eavs_export_tableau),
         ("modules", eavs_modules),
         ("usda_ers.download", usda_ers_download),
         ("usda_ers.clean", usda_ers_clean),
@@ -1086,9 +969,9 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
     stale_conn_ext = data_dir / "external" / "county_cvap_5yr.parquet"
     stale_conn_ext.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame({"Year": [2024]}).to_parquet(stale_conn_ext, index=False)
-    stale_conn_enr = data_dir / "enriched" / "enr_eavs.parquet"
-    stale_conn_enr.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"Year": [2024]}).to_parquet(stale_conn_enr, index=False)
+    stale_conn_ers = data_dir / "external" / "usda_ers" / "processed" / "RUCC" / "2023.parquet"
+    stale_conn_ers.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"county_fips": ["01001"]}).to_parquet(stale_conn_ers, index=False)
 
     (
         calls,
@@ -1111,7 +994,6 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "geo_bridge",
         "policy_survey",
         "aggregate",
-        "export_tableau",
         "modules",
         "build_manifest",
     ]
@@ -1122,7 +1004,6 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "geo_bridge",
         "policy_survey",
         "aggregate",
-        "export_tableau",
         "modules",
         "usda_ers.download",
         "usda_ers.clean",
@@ -1135,7 +1016,7 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "build_manifest",
     ]
 
-    # 1. Core default pipeline: runs all 9 core stages with explicit DataLayout paths,
+    # 1. Core default pipeline: runs all 8 core stages with explicit DataLayout paths,
     # excludes stale connector files, and records executed_steps + with_connectors=False.
     executed = eavs_pipeline.run_pipeline()
     assert executed == expected_core
@@ -1162,9 +1043,6 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
             "--out-path",
             str(core.state_rates_parquet),
         ]
-    ]
-    assert argvs["export_tableau"] == [
-        ["--input", str(core.timeseries_parquet), "--out-dir", str(core.tableau_dir)]
     ]
     assert argvs["modules"] == [
         ["--input", str(core.timeseries_parquet), "--out-dir", str(core.modules_dir)]
@@ -1220,7 +1098,7 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
             str(core.policy_survey_parquet),
         ]
     ]
-    for stage in ("clean_timeseries", "geo_bridge", "aggregate", "export_tableau", "modules"):
+    for stage in ("clean_timeseries", "geo_bridge", "aggregate", "modules"):
         assert "--skip-downloads" not in (argvs[stage][0] or [])
     assert collect_calls[0]["include_connectors"] is False
     assert manifest_kwargs[0]["with_connectors"] is False
@@ -1260,7 +1138,7 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
     assert {
         "cleaned/timeseries.parquet",
         "external/county_cvap_5yr.parquet",
-        "enriched/enr_eavs.parquet",
+        "external/usda_ers/processed/RUCC/2023.parquet",
     } == {e["name"] for e in full_manifest["outputs"]}
 
     # 4. CLI main() with --with-connectors --skip-downloads passes "--skip-downloads" to all 6
@@ -1291,7 +1169,6 @@ def test_run_pipeline_wiring_monkeypatch_and_single_pass_manifest(
         "clean_timeseries",
         "geo_bridge",
         "aggregate",
-        "export_tableau",
         "modules",
         "usda_ers.clean",
         "medsl.clean",
@@ -1359,9 +1236,9 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     out_pq = data_dir / "cleaned" / "timeseries.parquet"
     out_pq.parent.mkdir(parents=True)
     pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(out_pq, index=False)
-    conn_pq = data_dir / "enriched" / "enr_eavs.parquet"
+    conn_pq = data_dir / "external" / "usda_ers" / "processed" / "RUCC" / "2023.parquet"
     conn_pq.parent.mkdir(parents=True)
-    pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"]}).to_parquet(conn_pq, index=False)
+    pd.DataFrame({"county_fips": ["51001"]}).to_parquet(conn_pq, index=False)
     manifest_path = data_dir / "processed" / "build_manifest.json"
 
     _, _, _, _, _, manifest_calls = _install_pipeline_spies(
@@ -1383,7 +1260,7 @@ def test_run_pipeline_build_manifest_records_git_dirty(
     assert {e["name"] for e in clean_manifest["inputs"]} == {"raw/timeseries/2.0/EAVS.xlsx"}
     assert {e["name"] for e in clean_manifest["outputs"]} == {
         "cleaned/timeseries.parquet",
-        "enriched/enr_eavs.parquet",
+        "external/usda_ers/processed/RUCC/2023.parquet",
     }
 
     # Dirty tracked file + core-only run -> git_dirty flips to True and connector output excluded.
@@ -1439,7 +1316,6 @@ def test_run_pipeline_custom_data_dir_isolates_paths_and_manifest(
         ("geo_bridge", eavs_geo_bridge),
         ("policy_survey", eavs_policy_survey),
         ("aggregate", eavs_aggregate),
-        ("export_tableau", eavs_export_tableau),
         ("modules", eavs_modules),
         ("usda_ers.download", usda_ers_download),
         ("usda_ers.clean", usda_ers_clean),
@@ -1486,7 +1362,6 @@ def test_run_pipeline_custom_data_dir_isolates_paths_and_manifest(
         "geo_bridge",
         "policy_survey",
         "aggregate",
-        "export_tableau",
         "modules",
         "usda_ers.download",
         "usda_ers.clean",
@@ -1509,6 +1384,12 @@ def test_run_pipeline_custom_data_dir_isolates_paths_and_manifest(
         "--raw-dir",
         str(ers_paths.raw_dir),
     ]
+    assert argvs["usda_ers.clean"][0] == [
+        "--raw-dir",
+        str(ers_paths.raw_dir),
+        "--proc-dir",
+        str(ers_paths.proc_dir),
+    ]
     assert str(medsl_paths.cleaned_parquet) in (argvs["medsl.clean"][0] or [])
     assert str(medsl_paths.enriched_parquet) in (argvs["medsl.clean"][0] or [])
     assert str(vv_paths.raw_zip(vv_download.DEFAULT_YEAR)) in (
@@ -1519,11 +1400,11 @@ def test_run_pipeline_custom_data_dir_isolates_paths_and_manifest(
     )
 
     assert len(census_kwargs) == 1
-    assert census_kwargs[0]["skip_downloads"] is True
-    assert census_kwargs[0]["timeseries_parquet"] == custom_dir / "cleaned" / "timeseries.parquet"
-    assert census_kwargs[0]["raw_dir"] == custom_dir / "raw" / "census_context"
-    assert census_kwargs[0]["external_dir"] == custom_dir / "external"
-    assert census_kwargs[0]["out_dir"] == custom_dir / "enriched" / "census_context"
+    assert census_kwargs[0] == {
+        "raw_dir": custom_dir / "raw" / "census_context",
+        "external_dir": custom_dir / "external",
+        "skip_downloads": True,
+    }
 
     custom_manifest = custom_dir / "processed" / "build_manifest.json"
     assert custom_manifest.is_file()
@@ -1756,13 +1637,8 @@ def test_run_pipeline_custom_data_dir_real_core_stages(
         monkeypatch.setattr(mod, "main", _assert_custom_only)
 
     def _census_noop(**kwargs: object) -> dict[str, Path]:
-        for key in (
-            "timeseries_parquet",
-            "geo_bridge_parquet",
-            "raw_dir",
-            "external_dir",
-            "out_dir",
-        ):
+        assert set(kwargs.keys()) == {"raw_dir", "external_dir", "skip_downloads"}
+        for key in ("raw_dir", "external_dir"):
             assert str(custom_dir) in str(kwargs[key])
             assert str(default_dir) not in str(kwargs[key])
         return {}
@@ -1786,15 +1662,19 @@ def test_run_pipeline_custom_data_dir_real_core_stages(
         "cleaned/policy_survey_sentinels.parquet",
         "external/state_cvap_1yr.parquet",
         "processed/state_rates.parquet",
-        "processed/tableau/tableau_rates.parquet",
-        "processed/modules/sdr_state.parquet",
-        "processed/modules/confirmation_notices_state.parquet",
-        "enriched/enr_eavs.parquet",
+        "processed/modules/uocava_anomalies.parquet",
+        "processed/modules/transparency_scorecard_state.parquet",
+        "processed/modules/transparency_scorecard_jurisdiction.parquet",
+        "external/usda_ers/processed/RUCC/2023.parquet",
+        "external/usda_ers/processed/UIC/2024.parquet",
+        "external/usda_ers/processed/ERSCT/2025.parquet",
         "processed/build_manifest.json",
     ):
         assert (custom_dir / expected_rel).is_file(), f"Missing {expected_rel} in isolated data_dir"
+    assert not (custom_dir / "processed" / "tableau").exists()
+    assert not (custom_dir / "enriched").exists()
 
-    # Verify real policy_survey, CVAP-backed state_rates, and real usda_ers outputs!
+    # Verify real policy_survey, CVAP-backed state_rates, and canonical usda_ers outputs!
     ps_out = pd.read_parquet(core.policy_survey_parquet)
     assert len(ps_out) == 4
     assert "eric_member_election_day" in ps_out.columns
@@ -1804,19 +1684,26 @@ def test_run_pipeline_custom_data_dir_real_core_stages(
         .notna()
         .all()
     )
-    enr_out = pd.read_parquet(ers_paths.enriched_parquet)
-    enr_24 = enr_out[enr_out["Year"] == 2024].set_index("Jurisdiction_Name")
-    assert int(enr_24.loc["AUTAUGA", "rural_urban_continuum_code_2023"]) == 2
-    assert int(enr_24.loc["BRIDGEPORT TOWN", "rural_urban_continuum_code_2023"]) == 1
-    assert int(enr_24.loc["BRIDGEPORT TOWN", "housing_stress_2025"]) == 1
+    rucc_out = pd.read_parquet(ers_paths.proc_dir / "RUCC" / "2023.parquet").set_index(
+        "county_fips"
+    )
+    ersct_out = pd.read_parquet(ers_paths.proc_dir / "ERSCT" / "2025.parquet").set_index(
+        "county_fips"
+    )
+    assert int(rucc_out.loc["01001", "rural_urban_continuum_code_2023"]) == 2
+    assert int(rucc_out.loc["09120", "rural_urban_continuum_code_2023"]) == 1
+    assert int(ersct_out.loc["09120", "housing_stress_2025"]) == 1
 
     manifest = json.loads(core.build_manifest_json.read_text(encoding="utf-8"))
     output_names = {entry["name"] for entry in manifest["outputs"]}
     assert "cleaned/policy_survey.parquet" in output_names
     assert "processed/state_rates.parquet" in output_names
-    assert "processed/tableau/tableau_rates.parquet" in output_names
-    assert "processed/modules/sdr_state.parquet" in output_names
-    assert "enriched/enr_eavs.parquet" in output_names
+    assert "processed/modules/uocava_anomalies.parquet" in output_names
+    assert "processed/modules/transparency_scorecard_state.parquet" in output_names
+    assert "processed/modules/transparency_scorecard_jurisdiction.parquet" in output_names
+    assert "external/usda_ers/processed/RUCC/2023.parquet" in output_names
+    assert "external/usda_ers/processed/UIC/2024.parquet" in output_names
+    assert "external/usda_ers/processed/ERSCT/2025.parquet" in output_names
 
 
 def test_justfile_connector_recipes_forward_args_to_downloaders_only() -> None:

@@ -707,7 +707,8 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
     assert manifest["relationship_count"] > 0
     assert manifest["definition_count"] > 0
     assert (odcs_out / "project.ddk.json").is_file()
-    assert (odcs_out / "product.odps.json").is_file()
+    assert not (odcs_out / "product.odps.json").exists()
+    assert list((odcs_out / "products").glob("*.odps.json"))
     assert list((odcs_out / "definitions").glob("*.json"))
 
     # Verify emitted project.ddk.json + contracts pass standalone topology check and --verify-only
@@ -890,10 +891,6 @@ def test_every_identifier_list_is_tested() -> None:
     ("table", "columns", "target", "target_columns"),
     [
         *(
-            (f"tableau_{name}", ("Year", "FIPSCode"), "timeseries", ("Year", "FIPSCode"))
-            for name in ("rates", "totals", "breakdowns", "channel_rates", "mail_reasons")
-        ),
-        *(
             (
                 f"mart_{name}",
                 ("Year", "State_Abbr"),
@@ -947,23 +944,14 @@ def test_every_identifier_list_is_tested() -> None:
             ("Year", "county_fips_2022", "mail_channel"),
         ),
         (
-            "precinct_block_weights_2020",
+            "precinct_block_weights_2024",
             ("election_year", "precinct_id_canonical"),
-            "precinct_canonical_crosswalk",
-            ("election_year", "precinct_id_canonical"),
-        ),
-        (
-            "precinct_2024_block_weights",
-            ("election_year", "precinct_id_canonical"),
-            "precinct_2024_expansion",
+            "precinct_crosswalk_2024",
             ("election_year", "precinct_id_canonical"),
         ),
         *(
             (table, key, target, key)
             for table, key, target in (
-                ("confirmation_notices_state", ("Year", "State_Abbr"), "policy_survey"),
-                ("uocava_anomalies", ("Year", "State_Abbr"), "uocava_state"),
-                ("cvap_5yr_county_2024", ("county_fips_2022",), "county_cvap_5yr"),
                 (
                     "verified_voting_dre_audit_2024_jurisdiction",
                     ("Year", "State_Abbr", "fips_10_digit"),
@@ -1024,10 +1012,6 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
 @pytest.mark.parametrize(
     ("table", "columns", "target", "condition"),
     [
-        *(
-            ("enr_eavs", ("county_fips",), target, ("ers_vintage_applicable", True))
-            for target in ("usda_ers_rucc_2023", "usda_ers_uic_2024", "usda_ers_ersct_2025")
-        ),
         (
             "mail_lifecycle_funnel_7state",
             ("Year", "county_fips_2022", "mail_channel"),
@@ -1104,12 +1088,6 @@ def test_relationship_descriptions_and_unique_alternate_key_cardinalities() -> N
     specs = {
         s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
     }
-    (ersct_rel,) = (
-        r for r in specs["enr_eavs"].relationships if r.to_dataset == "usda_ers_ersct_2025"
-    )
-    assert "none for Connecticut" not in ersct_rel.description
-    assert "09110-09190" in ersct_rel.description
-
     (ps_rel,) = (
         r
         for r in specs["mart_3_list_maintenance_policy"].relationships
@@ -1120,16 +1098,22 @@ def test_relationship_descriptions_and_unique_alternate_key_cardinalities() -> N
     for src_tbl, tgt_tbl, tgt_cols in (
         ("vra_sec203", "dim_state", ("state_fips",)),
         ("irs_990_election_grants_2021_2025", "irs_990_funder_filings_summary", ("object_id",)),
-        (
-            "precinct_2024_block_weights",
-            "precinct_2024_expansion",
-            ("election_year", "precinct_id_canonical"),
-        ),
     ):
         (rel,) = (r for r in specs[src_tbl].relationships if r.to_dataset == tgt_tbl)
         assert rel.cardinality == "many_to_one"
         assert rel.to_columns == tgt_cols
         assert tgt_cols in specs[tgt_tbl].unique_keys
+
+    # CA SVPREC M:1 preservation: precinct_crosswalk_2024 drops non-unique alternate key and
+    # precinct_block_weights_2024 links many_to_many.
+    assert specs["precinct_crosswalk_2024"].unique_keys == ()
+    (pbw_rel,) = (
+        r
+        for r in specs["precinct_block_weights_2024"].relationships
+        if r.to_dataset == "precinct_crosswalk_2024"
+    )
+    assert pbw_rel.cardinality == "many_to_many"
+    assert pbw_rel.to_columns == ("election_year", "precinct_id_canonical")
 
 
 @pytest.mark.parametrize(
@@ -1141,11 +1125,6 @@ def test_relationship_descriptions_and_unique_alternate_key_cardinalities() -> N
                 "timeseries",
                 "transparency_scorecard_jurisdiction",
                 "uocava_anomalies",
-                "tableau_rates",
-                "tableau_totals",
-                "tableau_breakdowns",
-                "tableau_channel_rates",
-                "tableau_mail_reasons",
             )
         ),
         ("irs_990_election_grants_2021_2025", "funder_ein", "ein"),
@@ -1212,8 +1191,9 @@ _PRECINCT = {
     "county_fips_2022": ["12001"],
     "precinct_raw": ["1"],
     "precinct_id_canonical": ["2024:FL:12001:1"],
+    "qa_status": ["PASS"],
 }
-_FOLDER = "external/companions_local/crosswalks/precinct_2024_expansion"
+_FOLDER = "external/companions_local/crosswalks/precinct_crosswalk_2024"
 
 
 def test_state_files_become_one_table(tmp_path: Path) -> None:
@@ -1226,7 +1206,7 @@ def test_state_files_become_one_table(tmp_path: Path) -> None:
     _emit_links(tmp_path, {paths[0]: _PRECINCT, paths[1]: ga_row})
     manifest = json.loads((tmp_path / "odcs" / "manifest.json").read_text(encoding="utf-8"))
     (entry,) = manifest["contracts"]
-    assert (entry["table_name"], entry["row_count"]) == ("precinct_2024_expansion", 2)
+    assert (entry["table_name"], entry["row_count"]) == ("precinct_crosswalk_2024", 2)
     assert entry["partitions"] == [
         {
             "parquet_rel_path": path,
@@ -1665,7 +1645,8 @@ def test_structural_gate_enforces_alternate_unique_keys_and_cross_partition_uniq
     null_errs = verify_parquet_structural_invariants(null_dim, dim_contract)
     assert any("Null unique key" in e and "state_fips" in e for e in null_errs)
 
-    # 2. Multi-column alternate unique key catches duplicates across state=FL and state=GA files.
+    # 2. precinct_crosswalk_2024 allows M:1 precinct_id_canonical (CA SVPREC guard), while an
+    #    explicit multi-column catalog.identities key catches cross-partition duplicates.
     part_root = tmp_path / "part_dup"
     _emit_links(
         part_root,
@@ -1674,6 +1655,27 @@ def test_structural_gate_enforces_alternate_unique_keys_and_cross_partition_uniq
             f"{_FOLDER}/state=GA.parquet": _PRECINCT | {"State_Abbr": ["GA"]},
         },
     )
+    assert verify_catalog_odcs_parity(part_root, odcs_dir=part_root / "odcs")["ok"] is True
+
+    proj_path = part_root / "odcs" / "project.ddk.json"
+    proj_doc = json.loads(proj_path.read_text(encoding="utf-8"))
+    proj_doc["catalog"]["identities"] = [
+        {
+            "dataset": "precinct-crosswalk-2024",
+            "kind": "key",
+            "scope": "dataset_version",
+            "fields": [
+                {"path": [{"field": "election_year"}], "virtual": False, "physicalType": "Int64"},
+                {
+                    "path": [{"field": "precinct_id_canonical"}],
+                    "virtual": False,
+                    "physicalType": "Utf8",
+                },
+            ],
+            "meaning": "Synthetic alternate unique key to test cross-partition enforcement.",
+        }
+    ]
+    proj_path.write_text(json.dumps(proj_doc, indent=2) + "\n", encoding="utf-8")
     rep_cross = verify_catalog_odcs_parity(part_root, odcs_dir=part_root / "odcs")
     assert rep_cross["ok"] is False
     assert any(
@@ -1880,13 +1882,17 @@ def test_when_validation_is_unified_and_strict() -> None:
 
 
 def test_blind_review_semantic_concept_and_scope_updates() -> None:
-    """Blind-review domain fixes: usps_spm opt-out, calendar-year tags, and honest scope caveats."""
+    """Blind-review domain fixes: restored usps_spm FK, calendar-year tags, and scope caveats."""
     specs = {
         s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
     }
-    assert specs["usps_spm_county_rollup"].relationships == ()
-    assert specs["usps_spm_county_rollup"].skip_auto_links == ("county_fips_2022",)
-    assert any("00060/00064/00068/00070" in c for c in specs["usps_spm_county_rollup"].caveats)
+    # After Wave 1D stripped synthetic 000xx USPS territory rows, usps_spm_county_rollup
+    # restores its dim_county_2022 FK and county-fips-2022 concept tag.
+    assert any(
+        r.to_dataset == "dim_county_2022" and r.from_columns == ("county_fips_2022",)
+        for r in specs["usps_spm_county_rollup"].relationships
+    )
+    assert specs["usps_spm_county_rollup"].skip_auto_links == ()
 
     for annual_tbl in (
         "eric_exit_multistate_panel_2009_2026",
@@ -1898,13 +1904,6 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
         "wi_md_or_az_mail_returns_2024_2026",
     ):
         assert specs[annual_tbl].concept_tags.get("Year") == "calendar-year", annual_tbl
-
-    (ersct_rel,) = (
-        r for r in specs["enr_eavs"].relationships if r.to_dataset == "usda_ers_ersct_2025"
-    )
-    for col in ("low_postsecondary_ed_2025", "low_employment_2025", "housing_stress_2025"):
-        assert col in ersct_rel.description
-    assert "190" in ersct_rel.description
 
     (cvap_rel,) = (
         r for r in specs["state_rates"].relationships if r.to_dataset == "state_cvap_1yr"
@@ -1935,7 +1934,7 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
     ):
         assert any("Alaska" in c and "territories" in c for c in specs[cty_mart].caveats), cty_mart
 
-    assert any("strip_ca_vbm_suffix=False" in c for c in specs["precinct_2024_expansion"].caveats)
+    assert any("ca_svprec_strip_vbm_suffix" in c for c in specs["precinct_crosswalk_2024"].caveats)
     assert any("02261" in c for c in specs["alfin_county_units"].caveats)
 
 
@@ -2137,7 +2136,7 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
     assert "customProperties" not in alfin_props["state_fips"]
 
     spm_spec = specs["usps_spm_county_rollup"]
-    assert spm_spec.concept_tags["county_fips_2022"] is None
+    assert spm_spec.concept_tags["county_fips_2022"] == "county-fips-2022"
 
     # 5. Standalone Voter Panel Partner Kit _CONCEPT_DEFS stays in lockstep with CONCEPT_REGISTRY.
     import ast

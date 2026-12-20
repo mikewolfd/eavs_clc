@@ -210,7 +210,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
         },

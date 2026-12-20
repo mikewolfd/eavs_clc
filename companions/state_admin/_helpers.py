@@ -231,8 +231,10 @@ def build_state_admin_spec(
     origin: ContractOrigin = "publisher",
     entity_grain: EntityGrain = "voter_aggregate",
     primary_key: tuple[str, ...] = (),
+    unique_keys: tuple[tuple[str, ...], ...] = (),
     relationships: tuple[RelationshipSpec, ...] = (),
     concept_tags: Mapping[str, str] | None = None,
+    skip_auto_links: tuple[str, ...] = (),
     caveats: tuple[str, ...] = (),
     description: str = "",
 ) -> DatasetSpec:
@@ -244,8 +246,10 @@ def build_state_admin_spec(
         origin=origin,
         entity_grain=entity_grain,
         primary_key=primary_key,
+        unique_keys=unique_keys,
         relationships=relationships,
         concept_tags=dict(concept_tags or {}),
+        skip_auto_links=skip_auto_links,
         caveats=caveats,
         description=description,
     )

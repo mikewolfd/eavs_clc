@@ -228,7 +228,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("election_label", "county_name", "name_race_category"),
         relationships=(_NULLABLE_COUNTY_REL,),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
         },
@@ -303,7 +303,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         relationships=(_NULLABLE_COUNTY_REL,),
         concept_tags={
-            "Year": "election-year",
+            "Year": "calendar-year",
             "State_Abbr": "state-abbr",
             "county_fips_2022": "county-fips-2022",
         },

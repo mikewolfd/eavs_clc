@@ -321,11 +321,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("object_id",),
                 to_dataset="irs_990_funder_filings_summary",
                 to_columns=("object_id",),
-                cardinality="many_to_many",
-                description="The IRS filing that reported this grant, by its IRS object ID.",
+                cardinality="many_to_one",
+                description="The IRS filing that reported this grant, by its unique IRS object ID.",
             ),
         ),
         concept_tags={
+            "funder_ein": "ein",
+            "recipient_ein": "ein",
             "tax_year": "calendar-year",
             "recipient_state": "state-abbr",
             "recipient_zip5": "zip5",
@@ -356,7 +358,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         pii_status="no_pii_aggregate",
         primary_key=("summary_uid",),
-        concept_tags={"tax_year": "calendar-year"},
+        unique_keys=(("object_id",),),
+        concept_tags={"funder_ein": "ein", "tax_year": "calendar-year"},
         caveats=(
             "Reconciles ProPublica Nonprofit Explorer API v2 summary financials with IRS "
             "index_2022..2026.csv OBJECT_ID manifests and TEOS batch availability status "
@@ -557,6 +560,21 @@ def _validate_table_contract(
     if not df.empty and df.duplicated(subset=pk_cols, keep=False).any():
         n_dup = int(df.duplicated(subset=pk_cols, keep=False).sum())
         raise ValueError(f"{spec_key}: {n_dup} duplicate primary key row(s) on {pk_cols}.")
+
+    for uk in spec.unique_keys:
+        uk_cols = list(uk)
+        missing_uk = [c for c in uk_cols if c not in df.columns]
+        if missing_uk:
+            raise ValueError(f"{spec_key}: missing unique key column(s): {missing_uk}")
+        for col in uk_cols:
+            if df[col].isna().any():
+                n_null = int(df[col].isna().sum())
+                raise ValueError(
+                    f"{spec_key}: unique key column {col!r} has {n_null} null value(s)."
+                )
+        if not df.empty and df.duplicated(subset=uk_cols, keep=False).any():
+            n_dup = int(df.duplicated(subset=uk_cols, keep=False).sum())
+            raise ValueError(f"{spec_key}: {n_dup} duplicate unique key row(s) on {uk_cols}.")
 
     # Reject literal 'nan'/'None'/'<NA>'/'null' tokens in any string/object column.
     for col in df.columns:

@@ -269,7 +269,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain=ENTITY_GRAIN,
         primary_key=("edge_uid",),
         relationships=(_STATE_DIM_REL,),
-        concept_tags={"Year": "calendar-year"},
+        concept_tags={
+            "Year": "calendar-year",
+            "cited_cluster_id": "courtlistener-cluster-id",
+            "citing_cluster_id": "courtlistener-cluster-id",
+        },
         caveats=(
             "CourtListener citation-map edges citing Purcell v. Gonzalez (549 U.S. 1) and "
             "landmark Supreme Court voting-rights precedents, enriched with citing court "

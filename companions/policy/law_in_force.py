@@ -317,21 +317,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="third_party",
         entity_grain=ENTITY_GRAIN,
         primary_key=("event_id",),
-        relationships=(
-            _STATE_DIM_REL,
-            RelationshipSpec(
-                from_columns=("supersedes_event_id",),
-                to_dataset="law_in_force_events",
-                to_columns=("event_id",),
-                description="The earlier law or order that this event replaced.",
-            ),
-        ),
+        relationships=(_STATE_DIM_REL,),
         caveats=(
             "Sourced from Times, Places and Manner (CC BY 4.0) across 51 jurisdictions (50 states "
             "+ DC, 2016-2026) with eyecite + citeurl statutory citation normalization.",
             "Temporal intervals use half-open semantics [effective_date, end_date): an event is "
             "in force on as_of_date iff effective_date <= as_of_date and (end_date is NULL or "
             "as_of_date < end_date).",
+            "supersedes_event_id records semicolon-delimited multi-parent event IDs when a single "
+            "ruling supersedes multiple prior events (e.g. ks-dpoc-2020-fish-affirmed), so it is "
+            "intentionally not declared as a scalar foreign key to event_id.",
         ),
         description=(
             "Date-stamped statutory, constitutional, administrative, executive, and judicial "
@@ -435,7 +430,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("State_Abbr", "election_date"),
                 to_dataset="law_in_force_elections",
                 to_columns=("State_Abbr", "election_date"),
-                description="The rules in force for that state's general election.",
+                when_equals=("has_tpm_election_row", True),
+                description=(
+                    "The rules in force for that state's general election "
+                    "(2016-2026 rows with TPM election coverage)."
+                ),
             ),
             RelationshipSpec(
                 from_columns=("State_Abbr",),

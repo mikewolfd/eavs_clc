@@ -331,7 +331,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 description=(
                     "Maps 2020 Census blocks onto the canonical precincts of the same election "
                     "(many_to_many because CA SVPREC pairs and FL decimal sub-precincts share "
-                    "a canonical parent polygon)."
+                    "a canonical parent polygon; current snapshot retains 1,092 rows across 26 "
+                    "unmatched GIS/unlabeled :NONE polygons in CA/FL/NC)."
                 ),
             ),
         ),
@@ -354,6 +355,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "inherit identical precinct-level das_small_area_risk_flag semantics "
             "(VAP < 250 or VAP < 500 with racial entropy >= 1.0); race_alone_or_in_comb_json "
             "is intentionally null under omb_1997 until omb_2024_spd15 ingestion activates.",
+            "Current snapshot retains 1,092 rows across 26 unmatched GIS/unlabeled :NONE "
+            "polygons (CA/FL/NC) absent from precinct_canonical_crosswalk and 72 uninhabited "
+            "CT ZZ/ZZZ water blocks (block_vap_2020 == 0, part of 109 total uninhabited water "
+            "blocks omitted from census_rdo_2027_bef_cd120_sld26).",
         ),
         description=(
             "Canonical precinct-to-2020-Census-block allocation weights with NLCD dasymetric "
@@ -961,6 +966,25 @@ def _resolve_parquet_files(path_or_dir: Path, *, state_abbr: str | None = None) 
     if not files:
         raise FileNotFoundError(f"No Parquet files found under {target}.")
     return files
+
+
+def assert_weights_canonical_ids_in_crosswalk(
+    xw: pd.DataFrame,
+    wt_df: pd.DataFrame,
+    *,
+    state_abbr: str,
+) -> None:
+    """Fail closed if block-weight rows emit canonical precinct IDs absent from the crosswalk."""
+    if wt_df.empty:
+        return
+    xw_ids = set(xw["precinct_id_canonical"].dropna().astype(str))
+    wt_ids = set(wt_df["precinct_id_canonical"].dropna().astype(str))
+    orphans = sorted(wt_ids - xw_ids)
+    if orphans:
+        raise ValueError(
+            f"{state_abbr}: precinct_block_weights_2020 contains {len(orphans)} canonical "
+            f"precinct ID(s) absent from precinct_canonical_crosswalk (sample={orphans[:5]})."
+        )
 
 
 def _load_spine_table(

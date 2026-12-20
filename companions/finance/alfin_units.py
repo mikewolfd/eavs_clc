@@ -255,6 +255,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={"Year": "calendar-year"},
+        skip_auto_links=("county_fips_2020",),
         caveats=(
             "Census Government Finance pools election administration inside Code 89 "
             "(General Government NEC / Other and Unallocable: E89, F89, G89); every row is "
@@ -274,6 +275,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "and excluded from population sums to avoid double-counting.",
             "Census Fin_GID/Fin_PID collapses all 5 New York City boroughs (36005, 36047, 36061, "
             "36081, 36085) into a single municipal row under New York County (36061).",
+            "2012-2016 rows retain 5 pre-2019 Valdez-Cordova Census Area (02261) records "
+            "dissolved prior to 2020 (so county_fips_2020 opts out of dim_county_2020 auto-link).",
         ),
         description=(
             "County-level U.S. Census ALFIN and Census of Governments general-purpose local "

@@ -615,3 +615,19 @@ def test_canonicalizer_bitemporal_state_rules_and_quarantine() -> None:
     assert small_est.das_small_area_risk_flag
     assert not large_est.das_small_area_risk_flag
     assert small_est.das_hisp_share_se > large_est.das_hisp_share_se
+
+
+def test_build_state_spine_fails_closed_on_orphan_weight_canonical_ids() -> None:
+    """Block weights emitting canonical precinct IDs absent from crosswalk fail closed."""
+    from companions.crosswalks.precinct_block_spine import (
+        assert_weights_canonical_ids_in_crosswalk,
+    )
+
+    xw = _sample_crosswalk_df("NC", "37183")
+    wt = _sample_weights_df("NC", "37183")
+    assert_weights_canonical_ids_in_crosswalk(xw, wt, state_abbr="NC")
+
+    orphan_wt = wt.copy()
+    orphan_wt.loc[0, "precinct_id_canonical"] = "2020:NC:37183:NONE"
+    with pytest.raises(ValueError, match="absent from precinct_canonical_crosswalk"):
+        assert_weights_canonical_ids_in_crosswalk(xw, orphan_wt, state_abbr="NC")

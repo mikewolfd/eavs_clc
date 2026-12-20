@@ -143,7 +143,7 @@ arguments to `ddk.publication` (`build_external_generation_bundle`, then
 `publish_and_verify_remote_publication`) with the `Boto3BridgeStorageAdapter` from spicy-regs, set to
 this bucket and the prefix `ddk-catalogs/eavs-clc`. It only adds files, and refuses to upload Parquet.
 
-Tables split by state (`state=FL.parquet`) are published as one table made of those files.
+Tables split by state (`state=FL.parquet`) are published as one table made of those files. Whenever a release removes or renames tables or catalog relationship IRIs (such as grouping per-state files into a single partitioned table), coordinate a reviewed SpicyGov federation rebuild (`ddk federation` / `publish_federation`) alongside the cutover; automated `ddk federation refresh` rejects removed join IRIs fail-closed until the reviewed federation lock updates. `ddk-descriptor` output is strictly local-only (it embeds absolute local contract paths) and requires a DDK release supporting external `inputPorts` and `identities` forwarding (`ddk >= 0.3.3`). Before making any HTTP calls, `ddk-descriptor` preflights local manifest, contract, lineage, Parquet SHA-256, row-count, and partition-label parity; HTTP checks send explicit `User-Agent` and `Accept-Encoding: identity` headers with bounded retries and verify multipart R2 ETags (`hex-N`) via `If-Match` streamed raw SHA-256 readback.
 
 ## Testing & Linting
 

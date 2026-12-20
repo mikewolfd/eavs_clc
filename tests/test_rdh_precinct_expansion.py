@@ -919,3 +919,22 @@ def test_w7b_owned_files_hygiene_no_dashes_or_host_paths() -> None:
         assert "\u2013" not in text, f"En-dash found in {path.name}"
         for pfx in host_prefixes:
             assert pfx not in text, f"Host path prefix {pfx!r} found in {path.name}"
+
+
+def test_precinct_2024_expansion_enforces_unique_canonical_key(tmp_path: Path) -> None:
+    """Duplicate or null alternate unique_keys (election_year, precinct_id_canonical) fail."""
+    df_dup = _sample_2024_expansion_df()
+    # Keep PK (election_year, State_Abbr, county_fips_2022, precinct_raw) distinct while colliding
+    # on alternate unique_key (election_year, precinct_id_canonical).
+    df_dup.loc[1, "precinct_id_canonical"] = df_dup.loc[0, "precinct_id_canonical"]
+    with pytest.raises(ValueError, match="unique_key=.*duplicate"):
+        write_precinct_2024_expansion(
+            df_dup, tmp_path / "dup_uk.parquet", source_urls=["https://example.org"]
+        )
+
+    df_null = _sample_2024_expansion_df()
+    df_null.loc[0, "precinct_id_canonical"] = None
+    with pytest.raises(ValueError, match="null values in required column 'precinct_id_canonical'"):
+        write_precinct_2024_expansion(
+            df_null, tmp_path / "null_uk.parquet", source_urls=["https://example.org"]
+        )

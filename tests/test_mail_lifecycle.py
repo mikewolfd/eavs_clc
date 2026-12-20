@@ -1347,3 +1347,23 @@ def test_owned_dream4_files_have_zero_em_en_dashes_and_zero_host_paths() -> None
         assert "\u2014" not in text, f"Em-dash found in {p.name}"
         assert "\u2013" not in text, f"En-dash found in {p.name}"
         assert home_str not in text, f"Host path leaked in {p.name}"
+
+
+def test_build_hud_county_to_zcta3_weights_excludes_00xxx_pseudo_counties() -> None:
+    """HUD 00060/00064/00068/00070 Pacific/FAS pseudo-counties are dropped from ZCTA3 weights."""
+    spm_mod = _load_script_module("fetch_usps_spm_zcta3.py")
+    hud_df = pd.DataFrame(
+        [
+            {"geoid": "00060", "zip5": "96799", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00064", "zip5": "96941", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00068", "zip5": "96960", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00070", "zip5": "96940", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "37183", "zip5": "27601", "res_ratio": 0.6, "tot_ratio": 0.5},
+            {"geoid": "37183", "zip5": "27602", "res_ratio": 0.4, "tot_ratio": 0.5},
+        ]
+    )
+    weights = spm_mod.build_hud_county_to_zcta3_weights(hud_df)
+    assert list(weights["county_fips_2022"].unique()) == ["37183"]
+    assert not weights["county_fips_2022"].str.startswith("00").any()
+    assert weights.loc[0, "zcta3"] == "276"
+    assert weights.loc[0, "county_zcta3_weight"] == pytest.approx(1.0)

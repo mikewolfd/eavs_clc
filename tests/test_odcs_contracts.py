@@ -367,6 +367,12 @@ def test_odcs_enforces_canonical_concept_types_sentinel_guard_and_utf8_normaliza
     bad_doc = json.loads(c_path.read_text(encoding="utf-8"))
     bad_doc["schema"][0]["properties"][2]["physicalType"] = "LargeUtf8"
     c_path.write_text(json.dumps(bad_doc, indent=2), encoding="utf-8")
+    m_path = res["out_dir"] / "manifest.json"
+    m_doc = json.loads(m_path.read_text(encoding="utf-8"))
+    m_doc["contracts"][0]["contract_sha256"] = file_sha256(c_path)
+    m_doc["contracts"][0]["parquet_sha256"] = file_sha256(out_pq)
+    m_doc["contracts"][0]["row_count"] = 1
+    m_path.write_text(json.dumps(m_doc, indent=2), encoding="utf-8")
     concept_only_report = verify_catalog_odcs_parity(data_dir, include_tiers=("core",))
     assert concept_only_report["ok"] is False
     assert concept_only_report["parity_errors"] == {}
@@ -793,7 +799,6 @@ def _ends(links: dict[str, dict]) -> set[tuple[str, str]]:
         ("cd-118", "dim_cd_118", "cd_geoid_118"),
         ("cd-119", "dim_cd_119", "cd_geoid_119"),
         ("census-block-2020", "census_rdo_2027_bef_cd120_sld26", "block_geoid_2020"),
-        ("zip5", "usps_fast_facility_routing_2026", "zip5"),
     ],
 )
 def test_each_shared_identifier_links_to_its_own_list(
@@ -813,11 +818,67 @@ def test_each_shared_identifier_links_to_its_own_list(
         target,
         (column,),
     )
-    # The list itself, and a link that the spec already declares, add nothing.
+    # The list itself, an explicit skip_auto_links entry, and an already-declared link add nothing.
     as_list = replace(spec, table_name=target)
     assert _with_identifier_links(as_list, ["an_odd_name"]).relationships == ()
+    skipped = replace(spec, skip_auto_links=("an_odd_name",))
+    assert _with_identifier_links(skipped, ["an_odd_name"]).relationships == ()
     declared = replace(spec, relationships=(link,))
     assert _with_identifier_links(declared, ["an_odd_name"]).relationships == (link,)
+
+
+def test_zip5_is_not_an_auto_linked_master_list() -> None:
+    assert "zip5" not in _IDENTIFIER_LISTS
+    spec = DatasetSpec(
+        dataset_id="t",
+        table_name="t",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        concept_tags={"zip5": "zip5", "recipient_zip5": "zip5"},
+    )
+    assert _with_identifier_links(spec, ["zip5", "recipient_zip5"]).relationships == ()
+
+
+def test_superset_domain_tables_opt_out_of_broken_auto_links() -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    alfin_state = _with_identifier_links(specs["alfin_state_benchmarks"], ["Year", "State_Abbr"])
+    assert not any(
+        r.from_columns == ("State_Abbr",) and r.to_dataset == "dim_state"
+        for r in alfin_state.relationships
+    )
+
+    alfin_county = _with_identifier_links(
+        specs["alfin_county_units"],
+        ["Year", "State_Abbr", "county_fips_2020", "county_fips_2022"],
+    )
+    assert not any(
+        r.from_columns == ("county_fips_2020",) and r.to_dataset == "dim_county_2020"
+        for r in alfin_county.relationships
+    )
+    assert any(
+        r.from_columns == ("county_fips_2022",) and r.to_dataset == "dim_county_2022"
+        for r in alfin_county.relationships
+    )
+
+    usps_fast = _with_identifier_links(
+        specs["usps_fast_facility_routing_2026"],
+        ["zip5", "state_abbr", "processing_facility_state", "primary_county_fips_2022"],
+    )
+    assert not any(
+        r.from_columns == ("state_abbr",) and r.to_dataset == "dim_state"
+        for r in usps_fast.relationships
+    )
+    assert any(
+        r.from_columns == ("processing_facility_state",) and r.to_dataset == "dim_state"
+        for r in usps_fast.relationships
+    )
+    assert any(
+        r.from_columns == ("primary_county_fips_2022",) and r.to_dataset == "dim_county_2022"
+        for r in usps_fast.relationships
+    )
 
 
 def test_every_identifier_list_is_tested() -> None:
@@ -860,7 +921,6 @@ def test_every_identifier_list_is_tested() -> None:
             "chen_2016_polling_buildings",
             ("polling_place_id",),
         ),
-        ("law_in_force_events", ("supersedes_event_id",), "law_in_force_events", ("event_id",)),
         (
             "scotus_shadow_docket_elections",
             ("term",),
@@ -952,37 +1012,124 @@ def test_links_that_a_tag_cannot_express_are_declared(
     }
 
 
+def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    ev_spec = specs["law_in_force_events"]
+    assert not any(r.from_columns == ("supersedes_event_id",) for r in ev_spec.relationships)
+    assert any("semicolon-delimited" in c for c in ev_spec.caveats)
+
+
 @pytest.mark.parametrize(
-    ("table", "column", "target", "condition"),
+    ("table", "columns", "target", "condition"),
     [
         *(
-            ("enr_eavs", "county_fips", target, ("ers_vintage_applicable", True))
+            ("enr_eavs", ("county_fips",), target, ("ers_vintage_applicable", True))
             for target in ("usda_ers_rucc_2023", "usda_ers_uic_2024", "usda_ers_ersct_2025")
         ),
         (
+            "mail_lifecycle_funnel_7state",
+            ("Year", "county_fips_2022", "mail_channel"),
+            "nc_mail_arrival_county_agg",
+            ("State_Abbr", "NC"),
+        ),
+        (
             "mart_4_polling_access_voter_exp",
-            "county_fips_2020",
+            ("Year", "State_Abbr", "county_fips_2022"),
+            "polling_wait_times_mrp_county",
+            ("Year", 2024),
+        ),
+        (
+            "mart_4_polling_access_voter_exp",
+            ("Year", "county_fips_2022"),
+            "county_polling_shock_features",
+            ("Year", 2024),
+        ),
+        (
+            "mart_4_polling_access_voter_exp",
+            ("county_fips_2020",),
             "chen_2016_county_wait_times",
             ("Year", 2016),
         ),
         (
             "law_in_force_master_panel",
-            "State_Abbr",
+            ("State_Abbr", "election_date"),
+            "law_in_force_elections",
+            ("has_tpm_election_row", True),
+        ),
+        (
+            "law_in_force_master_panel",
+            ("State_Abbr",),
             "verified_voting_audit_recount_laws",
             ("has_verified_voting_row", True),
         ),
-        ("mart_8_cd_rollups_cvr_forensics", "cd_geoid", "dim_cd_118", ("congress", 118)),
-        ("mart_8_cd_rollups_cvr_forensics", "cd_geoid", "dim_cd_119", ("congress", 119)),
+        (
+            "eavs_medsl_presidential",
+            ("Year", "medsl_join_fips"),
+            "medsl_countypres_clean",
+            ("medsl_matched", True),
+        ),
+        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_118", ("congress", 118)),
+        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_119", ("congress", 119)),
     ],
 )
 def test_links_that_hold_for_some_rows_state_which(
-    table: str, column: str, target: str, condition: tuple[str, str | int]
+    table: str,
+    columns: tuple[str, ...],
+    target: str,
+    condition: tuple[str, str | int | bool],
 ) -> None:
     specs = {
         s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
     }
     (link,) = (r for r in specs[table].relationships if r.to_dataset == target)
-    assert (link.from_columns, link.when_equals) == ((column,), condition)
+    assert (link.from_columns, link.when_equals) == (columns, condition)
+    odcs_rel = link.to_odcs_dict(from_table=table)
+    when_props = [
+        cp
+        for cp in odcs_rel["customProperties"]
+        if cp.get("vendor") == "ddk" and cp.get("property") == "when"
+    ]
+    assert when_props == [
+        {
+            "vendor": "ddk",
+            "property": "when",
+            "value": {"field": condition[0], "equals": condition[1]},
+        }
+    ]
+
+
+def test_relationship_descriptions_and_unique_alternate_key_cardinalities() -> None:
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    (ersct_rel,) = (
+        r for r in specs["enr_eavs"].relationships if r.to_dataset == "usda_ers_ersct_2025"
+    )
+    assert "none for Connecticut" not in ersct_rel.description
+    assert "09110-09190" in ersct_rel.description
+
+    (ps_rel,) = (
+        r
+        for r in specs["mart_3_list_maintenance_policy"].relationships
+        if r.to_dataset == "policy_survey"
+    )
+    assert "2008+" in ps_rel.description
+
+    for src_tbl, tgt_tbl, tgt_cols in (
+        ("vra_sec203", "dim_state", ("state_fips",)),
+        ("irs_990_election_grants_2021_2025", "irs_990_funder_filings_summary", ("object_id",)),
+        (
+            "precinct_2024_block_weights",
+            "precinct_2024_expansion",
+            ("election_year", "precinct_id_canonical"),
+        ),
+    ):
+        (rel,) = (r for r in specs[src_tbl].relationships if r.to_dataset == tgt_tbl)
+        assert rel.cardinality == "many_to_one"
+        assert rel.to_columns == tgt_cols
+        assert tgt_cols in specs[tgt_tbl].unique_keys
 
 
 @pytest.mark.parametrize(
@@ -1001,9 +1148,16 @@ def test_links_that_hold_for_some_rows_state_which(
                 "tableau_mail_reasons",
             )
         ),
+        ("irs_990_election_grants_2021_2025", "funder_ein", "ein"),
+        ("irs_990_election_grants_2021_2025", "recipient_ein", "ein"),
+        ("irs_990_funder_filings_summary", "funder_ein", "ein"),
         ("irs_990_election_grants_2021_2025", "recipient_state", "state-abbr"),
         ("irs_990_election_grants_2021_2025", "recipient_zip5", "zip5"),
+        ("courtlistener_purcell_citations", "cited_cluster_id", "courtlistener-cluster-id"),
+        ("courtlistener_purcell_citations", "citing_cluster_id", "courtlistener-cluster-id"),
+        ("usps_fast_facility_routing_2026", "primary_county_fips_2022", "county-fips-2022"),
         ("usps_fast_facility_routing_2026", "processing_facility_state", "state-abbr"),
+        ("usps_fast_facility_routing_2026", "processing_facility_zip5", "zip5"),
         ("usps_rto_county_exposure_2026", "primary_processing_facility_state", "state-abbr"),
     ],
 )
@@ -1064,7 +1218,12 @@ _FOLDER = "external/companions_local/crosswalks/precinct_2024_expansion"
 
 def test_state_files_become_one_table(tmp_path: Path) -> None:
     paths = [f"{_FOLDER}/state={state}.parquet" for state in ("FL", "GA")]
-    _emit_links(tmp_path, {paths[0]: _PRECINCT, paths[1]: _PRECINCT | {"State_Abbr": ["GA"]}})
+    ga_row = _PRECINCT | {
+        "State_Abbr": ["GA"],
+        "county_fips_2022": ["13001"],
+        "precinct_id_canonical": ["2024:GA:13001:1"],
+    }
+    _emit_links(tmp_path, {paths[0]: _PRECINCT, paths[1]: ga_row})
     manifest = json.loads((tmp_path / "odcs" / "manifest.json").read_text(encoding="utf-8"))
     (entry,) = manifest["contracts"]
     assert (entry["table_name"], entry["row_count"]) == ("precinct_2024_expansion", 2)
@@ -1137,15 +1296,198 @@ def test_a_key_without_the_partition_column_is_refused(tmp_path: Path) -> None:
         )
 
 
-def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
+def test_an_unkeyed_partitioned_table_is_refused(tmp_path: Path) -> None:
+    """Every partitioned table must declare a non-empty primaryKey containing the partition col."""
+    with pytest.raises(ValueError, match="lacks a declared primaryKey containing State_Abbr"):
+        _emit_links(
+            tmp_path,
+            {"external/companions_local/unkeyed_parts/state=FL.parquet": {"State_Abbr": ["FL"]}},
+        )
+
+
+def test_verify_catches_deleted_and_unlisted_partitions_and_does_not_short_circuit(
+    tmp_path: Path,
+) -> None:
+    paths = [f"{_FOLDER}/state={state}.parquet" for state in ("FL", "GA")]
+    _emit_links(tmp_path, {paths[0]: _PRECINCT, paths[1]: _PRECINCT | {"State_Abbr": ["GA"]}})
+
+    # 1. Deleting one partition fails verify_catalog_odcs_parity even though the folder remains.
+    ga_path = tmp_path / paths[1]
+    ga_bytes = ga_path.read_bytes()
+    ga_path.unlink()
+    rep_missing = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_missing["ok"] is False
+    assert any(
+        "Missing partition file" in e and "state=GA.parquet" in e
+        for e in rep_missing["parity_errors"][_FOLDER]
+    )
+
+    # Restore GA and drop an unlisted WY partition -> fails verify_catalog_odcs_parity.
+    ga_path.write_bytes(ga_bytes)
+    wy_path = tmp_path / f"{_FOLDER}/state=WY.parquet"
+    pq.write_table(pa.table(_PRECINCT | {"State_Abbr": ["WY"]}), wy_path)
+    rep_extra = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_extra["ok"] is False
+    assert any(
+        "Unlisted partition file" in e and "state=WY.parquet" in e
+        for e in rep_extra["parity_errors"][_FOLDER]
+    )
+    wy_path.unlink()
+
+    # 2. Both schema drift AND wrong partition label on the same file are reported together.
+    bad_ga = _PRECINCT | {"State_Abbr": ["FL"], "extra_col": [1]}
+    pq.write_table(pa.table(bad_ga), ga_path)
+    rep_both = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_both["ok"] is False
+    errs_joined = "\n".join(rep_both["parity_errors"][_FOLDER])
+    assert "extra_col" in errs_joined
+    assert "State_Abbr holds ['FL'], not only 'GA'" in errs_joined
+
+
+def test_verify_topology_validates_when_field_and_type() -> None:
+    contract_src = {
+        "schema": [
+            {
+                "name": "src",
+                "properties": [
+                    {"name": "id", "logicalType": "string", "primaryKey": True},
+                    {"name": "yr", "logicalType": "integer"},
+                    {"name": "flag", "logicalType": "boolean"},
+                ],
+            }
+        ]
+    }
+    contract_tgt = {
+        "schema": [
+            {
+                "name": "tgt",
+                "properties": [{"name": "id", "logicalType": "string", "primaryKey": True}],
+            }
+        ]
+    }
+    base_project = {
+        "artifacts": {
+            "src": {
+                "kind": "dataset",
+                "path": "src.odcs.json",
+                "role": "derived",
+                "origin": "rule",
+            },
+            "tgt": {
+                "kind": "dataset",
+                "path": "tgt.odcs.json",
+                "role": "derived",
+                "origin": "rule",
+            },
+        },
+        "catalog": {
+            "relationships": [
+                {
+                    "id": "rel-bad-field",
+                    "source": {
+                        "dataset": "src",
+                        "paths": [[{"field": "id"}]],
+                        "when": {"field": "missing_col", "equals": True},
+                    },
+                    "target": {"dataset": "tgt", "paths": [[{"field": "id"}]]},
+                    "cardinality": "many_to_one",
+                },
+                {
+                    "id": "rel-bad-type",
+                    "source": {
+                        "dataset": "src",
+                        "paths": [[{"field": "id"}]],
+                        "when": {"field": "yr", "equals": "2024"},
+                    },
+                    "target": {"dataset": "tgt", "paths": [[{"field": "id"}]]},
+                    "cardinality": "many_to_one",
+                },
+                {
+                    "id": "rel-bad-bool-as-int",
+                    "source": {
+                        "dataset": "src",
+                        "paths": [[{"field": "id"}]],
+                        "when": {"field": "flag", "equals": 1},
+                    },
+                    "target": {"dataset": "tgt", "paths": [[{"field": "id"}]]},
+                    "cardinality": "many_to_one",
+                },
+            ]
+        },
+    }
+    errors = verify_catalog_graph_topology(
+        {"src.odcs.json": contract_src, "tgt.odcs.json": contract_tgt},
+        base_project,
+    )
+    assert any("rel-bad-field" in e and "missing_col" in e for e in errors)
+    assert any("rel-bad-type" in e and "logicalType 'integer'" in e for e in errors)
+    assert any("rel-bad-bool-as-int" in e and "logicalType 'boolean'" in e for e in errors)
+
+
+def test_unique_alternate_keys_emit_identities_and_allow_many_to_one(tmp_path: Path) -> None:
     links = _emit_links(
         tmp_path,
         {
-            "external/companions_local/policy/law_in_force_events.parquet": {
-                "event_id": ["new", "old"],
-                "supersedes_event_id": ["old", None],
-                "State_Abbr": ["FL", "FL"],
+            "enriched/dim_state.parquet": {"State_Abbr": ["FL"], "state_fips": ["12"]},
+            "external/vra_sec203.parquet": {
+                "S203_GEOID": ["12001"],
+                "LANGUAGE": ["Spanish"],
+                "ST": ["12"],
             },
+        },
+    )
+    vra_link = links["vra-sec203-to-dim-state-st"]
+    assert vra_link["cardinality"] == "many_to_one"
+    assert vra_link["target"]["paths"] == [[{"field": "state_fips"}]]
+    project = json.loads((tmp_path / "odcs" / "project.ddk.json").read_text(encoding="utf-8"))
+    dim_ids = [
+        tuple(f["path"][0]["field"] for f in i["fields"])
+        for i in project["catalog"]["identities"]
+        if i["dataset"] == "dim-state"
+    ]
+    assert ("State_Abbr",) in dim_ids
+    assert ("state_fips",) in dim_ids
+    assert verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")["ok"] is True
+
+
+def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
+    # Self-FK infrastructure check (different source/target columns on same table)
+    self_contract = {
+        "schema": [
+            {
+                "name": "nodes",
+                "properties": [
+                    {"name": "node_id", "logicalType": "string", "primaryKey": True},
+                    {"name": "parent_id", "logicalType": "string"},
+                ],
+            }
+        ]
+    }
+    self_project = {
+        "artifacts": {
+            "nodes": {
+                "kind": "dataset",
+                "path": "nodes.odcs.json",
+                "role": "derived",
+                "origin": "rule",
+            }
+        },
+        "catalog": {
+            "relationships": [
+                {
+                    "id": "self-parent",
+                    "source": {"dataset": "nodes", "paths": [[{"field": "parent_id"}]]},
+                    "target": {"dataset": "nodes", "paths": [[{"field": "node_id"}]]},
+                    "cardinality": "many_to_one",
+                }
+            ]
+        },
+    }
+    assert verify_catalog_graph_topology({"nodes.odcs.json": self_contract}, self_project) == []
+
+    links = _emit_links(
+        tmp_path,
+        {
             "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
             "enriched/dim_cd_119.parquet": {"cd_geoid_119": ["1201"]},
             "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
@@ -1155,8 +1497,6 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
             },
         },
     )
-    law = links["law-in-force-events-to-law-in-force-events-supersedes-event-id"]
-    assert law["target"]["paths"] == [[{"field": "event_id"}]]
     mart = {k: r["source"]["when"] for k, r in links.items() if k.startswith("mart-8")}
     assert mart == {
         f"mart-8-cd-rollups-cvr-forensics-to-dim-cd-{n}-cd-geoid": {
@@ -1180,12 +1520,14 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
         ),
         pytest.param(
             {
-                "external/companions_local/policy/law_in_force_events.parquet": {
-                    "event_id": ["new"],
+                "external/companions_local/litigation/"
+                "scotus_shadow_docket_annual_summary.parquet": {"term": [2024]},
+                "external/companions_local/litigation/scotus_shadow_docket_elections.parquet": {
+                    "shadow_record_uid": ["s1"],
                     "State_Abbr": ["FL"],
                 },
             },
-            "supersedes_event_id",
+            "term",
             id="the source lost a linked column",
         ),
         pytest.param(
@@ -1219,3 +1561,379 @@ def test_a_link_to_an_absent_table_is_left_out_with_a_warning(tmp_path: Path) ->
         logger.remove(sink)
     assert links == {}
     assert any("target is absent: {'dim_state': 1}" in m for m in messages)
+
+
+def test_partitioned_table_catches_parquet_dir_rogue_file_and_corrupt_parquet(
+    tmp_path: Path,
+) -> None:
+    """Partition checks catch *.parquet dirs, untracked rogue files, and corrupt files."""
+    ga_row = _PRECINCT | {
+        "State_Abbr": ["GA"],
+        "county_fips_2022": ["13001"],
+        "precinct_id_canonical": ["2024:GA:13001:1"],
+    }
+    _emit_links(
+        tmp_path,
+        {
+            f"{_FOLDER}/state=FL.parquet": _PRECINCT,
+            f"{_FOLDER}/state=GA.parquet": ga_row,
+        },
+    )
+    folder = tmp_path / _FOLDER
+
+    # 1. A directory named *.parquet inside the partitioned folder reports a clean error.
+    bad_dir = folder / "state=NC.parquet"
+    bad_dir.mkdir()
+    rep_dir = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_dir["ok"] is False
+    assert any(
+        "unexpected directory ending in '.parquet'" in msg
+        for msg in rep_dir["parity_errors"].get(_FOLDER, [])
+    )
+    bad_dir.rmdir()
+
+    # 2. An untracked non-Hive *.parquet file dropped into the partitioned folder fails closed.
+    rogue = folder / "rogue_extra.parquet"
+    pq.write_table(pa.table({"x": [1]}), rogue)
+    rep_rogue = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_rogue["ok"] is False
+    assert any(
+        "unexpected non-Hive '.parquet'" in msg
+        for msg in rep_rogue["parity_errors"].get(_FOLDER, [])
+    )
+    rogue.unlink()
+
+    # 3. A 0-byte corrupt Parquet partition reports cleanly instead of crashing.
+    (folder / "state=GA.parquet").write_bytes(b"")
+    rep_corrupt = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep_corrupt["ok"] is False
+    assert any(
+        "unreadable Parquet" in msg or "ArrowInvalid" in msg or "Parquet" in msg
+        for msg in rep_corrupt["parity_errors"].get(_FOLDER, [])
+    )
+
+
+def test_reemit_prunes_stale_contracts_and_definitions(tmp_path: Path) -> None:
+    """Re-emitting a catalog removes stale unreferenced .odcs.json and definitions/*.json files."""
+    pq_path = tmp_path / "enriched" / "dim_state.parquet"
+    pq_path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.table({"State_Abbr": ["FL"], "state_fips": ["12"]}), pq_path)
+    out_dir = tmp_path / "odcs"
+    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir)
+
+    stale_contract = out_dir / "legacy" / "stale_table.odcs.json"
+    stale_contract.parent.mkdir(parents=True, exist_ok=True)
+    stale_contract.write_text("{}", encoding="utf-8")
+    stale_def = out_dir / "definitions" / "stale-concept.json"
+    stale_def.write_text("{}", encoding="utf-8")
+
+    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir)
+    assert not stale_contract.exists()
+    assert not stale_def.exists()
+    assert not stale_contract.parent.exists()
+
+
+def test_structural_gate_enforces_alternate_unique_keys_and_cross_partition_uniqueness(
+    tmp_path: Path,
+) -> None:
+    """Structural gate enforces unique: true properties and multi-column catalog.identities."""
+    from companions.odcs import verify_parquet_structural_invariants
+
+    # 1. Single-column alternate unique key (dim_state.state_fips) catches duplicates and nulls.
+    dim_path = tmp_path / "enriched" / "dim_state.parquet"
+    dim_path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table({"State_Abbr": ["FL", "GA"], "state_fips": ["12", "12"]}),
+        dim_path,
+    )
+    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs_single")
+    rep_dup = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs_single")
+    assert rep_dup["ok"] is False
+    assert any(
+        "Duplicate unique key" in e and "state_fips" in e
+        for e in rep_dup["structural_errors"].get("enriched/dim_state.parquet", [])
+    )
+
+    dim_contract = json.loads(
+        (tmp_path / "odcs_single" / "enriched" / "dim_state.odcs.json").read_text(encoding="utf-8")
+    )
+    null_dim = tmp_path / "null_dim.parquet"
+    pq.write_table(
+        pa.table({"State_Abbr": ["FL", "GA"], "state_fips": ["12", None]}),
+        null_dim,
+    )
+    null_errs = verify_parquet_structural_invariants(null_dim, dim_contract)
+    assert any("Null unique key" in e and "state_fips" in e for e in null_errs)
+
+    # 2. Multi-column alternate unique key catches duplicates across state=FL and state=GA files.
+    part_root = tmp_path / "part_dup"
+    _emit_links(
+        part_root,
+        {
+            f"{_FOLDER}/state=FL.parquet": _PRECINCT,
+            f"{_FOLDER}/state=GA.parquet": _PRECINCT | {"State_Abbr": ["GA"]},
+        },
+    )
+    rep_cross = verify_catalog_odcs_parity(part_root, odcs_dir=part_root / "odcs")
+    assert rep_cross["ok"] is False
+    assert any(
+        "Duplicate cross-partition unique key" in e and "precinct_id_canonical" in e
+        for e in rep_cross["structural_errors"].get(_FOLDER, [])
+    )
+
+
+def test_verify_catalog_parity_rejects_duplicate_manifest_entries_and_metadata_drift(
+    tmp_path: Path,
+) -> None:
+    """verify_catalog_odcs_parity fails closed on duplicate entries and manifest metadata drift."""
+    ga_row = _PRECINCT | {
+        "State_Abbr": ["GA"],
+        "county_fips_2022": ["13001"],
+        "precinct_id_canonical": ["2024:GA:13001:1"],
+    }
+    _emit_links(
+        tmp_path,
+        {
+            "enriched/dim_state.parquet": {"State_Abbr": ["FL", "GA"], "state_fips": ["12", "13"]},
+            f"{_FOLDER}/state=FL.parquet": _PRECINCT,
+            f"{_FOLDER}/state=GA.parquet": ga_row,
+        },
+    )
+    manifest_path = tmp_path / "odcs" / "manifest.json"
+    orig = manifest_path.read_text(encoding="utf-8")
+
+    # 1. Duplicate contract entry
+    doc = json.loads(orig)
+    doc["contracts"].append(dict(doc["contracts"][0]))
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    rep = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep["ok"] is False
+    assert any(
+        "Duplicate parquet_rel_path in manifest.json" in e
+        for errs in rep["parity_errors"].values()
+        for e in errs
+    )
+
+    # 2. Tampered contract_sha256
+    doc = json.loads(orig)
+    doc["contracts"][0]["contract_sha256"] = "0" * 64
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    rep = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep["ok"] is False
+    assert any(
+        "SHA-256 mismatch on contract" in e for errs in rep["parity_errors"].values() for e in errs
+    )
+
+    # 3. Wrong partition_values in manifest
+    doc = json.loads(orig)
+    for entry in doc["contracts"]:
+        if "partitions" in entry:
+            entry["partitions"][0]["partition_values"] = {"state": "ZZ"}
+            break
+    manifest_path.write_text(json.dumps(doc), encoding="utf-8")
+    rep = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs")
+    assert rep["ok"] is False
+    assert any("partition_values" in e for errs in rep["parity_errors"].values() for e in errs)
+
+
+def test_when_validation_is_unified_and_strict() -> None:
+    """build_odcs_contract and verify_catalog_graph_topology enforce strict when validation."""
+    schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=False),
+            pa.field("State_Abbr", pa.string(), nullable=False),
+            pa.field("flag", pa.bool_(), nullable=False),
+        ]
+    )
+
+    # 1. build_odcs_contract rejects type mismatch on when_equals.
+    bad_type_spec = DatasetSpec(
+        dataset_id="when_type_bad",
+        table_name="when_type_bad",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                when_equals=("Year", "2024"),
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="logicalType 'integer', expected 'string'"):
+        build_odcs_contract(schema, bad_type_spec)
+
+    # 2. build_odcs_contract rejects when_equals overlapping a unique source key (one_to_one),
+    # while permitting overlap on non-unique many_to_one source keys (like mart_4.Year == 2024).
+    bad_unique_overlap = DatasetSpec(
+        dataset_id="when_unique_overlap",
+        table_name="when_unique_overlap",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("Year", "State_Abbr"),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("Year", "State_Abbr"),
+                to_dataset="target_tbl",
+                to_columns=("Year", "State_Abbr"),
+                cardinality="one_to_one",
+                when_equals=("Year", 2024),
+            ),
+        ),
+    )
+    with pytest.raises(ValueError, match="overlaps unique source key columns"):
+        build_odcs_contract(schema, bad_unique_overlap)
+
+    ok_many_overlap = replace(
+        bad_unique_overlap,
+        relationships=(replace(bad_unique_overlap.relationships[0], cardinality="many_to_one"),),
+    )
+    assert (
+        build_odcs_contract(schema, ok_many_overlap)["schema"][0]["name"] == "when_unique_overlap"
+    )
+
+    # 3. verify_catalog_graph_topology rejects empty logicalType, unknown/mixed when keys,
+    # and unique target key overlap.
+    src_contract = {
+        "schema": [
+            {
+                "name": "src_tbl",
+                "properties": [
+                    {"name": "Year", "logicalType": ""},
+                    {"name": "State_Abbr", "logicalType": "string"},
+                ],
+            }
+        ]
+    }
+    tgt_contract = {
+        "schema": [
+            {
+                "name": "tgt_tbl",
+                "properties": [
+                    {
+                        "name": "State_Abbr",
+                        "logicalType": "string",
+                        "primaryKey": True,
+                        "primaryKeyPosition": 1,
+                    }
+                ],
+            }
+        ]
+    }
+    base_project = {
+        "artifacts": {
+            "src-tbl": {
+                "kind": "dataset",
+                "path": "src.odcs.json",
+                "role": "derived",
+                "origin": "rule",
+            },
+            "tgt-tbl": {
+                "kind": "dataset",
+                "path": "tgt.odcs.json",
+                "role": "derived",
+                "origin": "rule",
+            },
+        },
+        "catalog": {
+            "relationships": [
+                {
+                    "id": "r1",
+                    "source": {
+                        "dataset": "src-tbl",
+                        "paths": [[{"field": "State_Abbr"}]],
+                        "when": {"field": "Year", "equals": 2024},
+                    },
+                    "target": {
+                        "dataset": "tgt-tbl",
+                        "paths": [[{"field": "State_Abbr"}]],
+                        "when": {"field": "State_Abbr", "equals": "FL"},
+                    },
+                    "cardinality": "many_to_one",
+                },
+                {
+                    "id": "r2",
+                    "source": {
+                        "dataset": "src-tbl",
+                        "paths": [[{"field": "State_Abbr"}]],
+                        "when": {
+                            "all": [{"field": "State_Abbr", "equals": "FL", "extra": 1}],
+                            "field": "Year",
+                        },
+                    },
+                    "target": {"dataset": "tgt-tbl", "paths": [[{"field": "State_Abbr"}]]},
+                    "cardinality": "many_to_one",
+                },
+            ]
+        },
+    }
+    errs = verify_catalog_graph_topology(
+        {"src.odcs.json": src_contract, "tgt.odcs.json": tgt_contract}, base_project
+    )
+    assert any("r1" in e and "logicalType ''" in e for e in errs)
+    assert any("r1" in e and "overlaps unique target key path" in e for e in errs)
+    assert any("r2" in e and "cannot mix 'all'" in e for e in errs)
+
+
+def test_blind_review_semantic_concept_and_scope_updates() -> None:
+    """Blind-review domain fixes: usps_spm opt-out, calendar-year tags, and honest scope caveats."""
+    specs = {
+        s.table_name: s for s in discover_registered_dataset_specs_with_diagnostics()[0].values()
+    }
+    assert specs["usps_spm_county_rollup"].relationships == ()
+    assert specs["usps_spm_county_rollup"].skip_auto_links == ("county_fips_2022",)
+    assert any("00060/00064/00068/00070" in c for c in specs["usps_spm_county_rollup"].caveats)
+
+    for annual_tbl in (
+        "eric_exit_multistate_panel_2009_2026",
+        "mart_8_cd_rollups_cvr_forensics",
+        "mail_lifecycle_funnel_7state",
+        "nc_mail_arrival_county_agg",
+        "nc_mail_arrival_county_race_k11",
+        "wa_signature_late_rejections",
+        "wi_md_or_az_mail_returns_2024_2026",
+    ):
+        assert specs[annual_tbl].concept_tags.get("Year") == "calendar-year", annual_tbl
+
+    (ersct_rel,) = (
+        r for r in specs["enr_eavs"].relationships if r.to_dataset == "usda_ers_ersct_2025"
+    )
+    for col in ("low_postsecondary_ed_2025", "low_employment_2025", "housing_stress_2025"):
+        assert col in ersct_rel.description
+    assert "190" in ersct_rel.description
+
+    (cvap_rel,) = (
+        r for r in specs["state_rates"].relationships if r.to_dataset == "state_cvap_1yr"
+    )
+    assert "excludes AS, GU, MP, VI" in cvap_rel.description
+
+    (chen_rel,) = (
+        r
+        for r in specs["mart_4_polling_access_voter_exp"].relationships
+        if r.to_dataset == "chen_2016_county_wait_times"
+    )
+    assert "2,307 matched rows of 2,313" in chen_rel.description
+    assert "CT Planning Regions masked" in chen_rel.description
+
+    (m1_sr,) = (
+        r
+        for r in specs["mart_1_turnout_residual_votes"].relationships
+        if r.to_dataset == "state_rates"
+    )
+    assert "2020-2024" in m1_sr.description and "PR absent in 2022" in m1_sr.description
+
+    for cty_mart in (
+        "mart_2_mail_rejection_lost_votes",
+        "mart_3_list_maintenance_policy",
+        "mart_4_polling_access_voter_exp",
+        "mart_6_governance_finance_shocks",
+        "mart_7_equity_disability_tribal_litigation",
+    ):
+        assert any("Alaska" in c and "territories" in c for c in specs[cty_mart].caveats), cty_mart
+
+    assert any("strip_ca_vbm_suffix=False" in c for c in specs["precinct_2024_expansion"].caveats)
+    assert any("02261" in c for c in specs["alfin_county_units"].caveats)

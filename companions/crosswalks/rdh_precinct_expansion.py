@@ -340,7 +340,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         table_name="precinct_2024_block_weights",
         physical_name="precinct_2024_block_weights.parquet",
         description=(
-            "Wave 7-B 2024 precinct-to-2020-Census-block allocation weights for the precincts in "
+            "2024 precinct-to-2020-Census-block allocation weights for the precincts in "
             "precinct_2024_expansion, with P.L. 94-171 block VAP denominators."
         ),
         relationships=tuple(

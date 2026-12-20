@@ -125,9 +125,9 @@ just odcs-verify --strict-lineage                 # Check them against the Parqu
 just ddk-descriptor --out /tmp/eavs-catalog.json  # Check the public files and describe the release
 ```
 
-Then run the publisher from a DDK checkout. Start with `--dry-run`, compare the result with the live
-catalog, and replace it with `--publish` to go live. Use the `release_id` in the live `current.json` as
-the expected release, so a publish never overwrites someone else's.
+`ddk-descriptor` stops if a public file is not the one that the catalog describes. Its output names
+folders on your computer, so keep that file to yourself. Then rehearse from a DDK checkout, and compare
+`/tmp/eavs-release/catalog.ddk.json` with the live catalog:
 
 ```bash
 uv run ddk publish-external /tmp/eavs-catalog.json -o /tmp/eavs-release --dry-run \
@@ -136,6 +136,12 @@ uv run ddk publish-external /tmp/eavs-catalog.json -o /tmp/eavs-release --dry-ru
   --federation-url https://data.spicygov.ai/ddk-catalogs/federation/current.json \
   --expected-prior-release-id RELEASE_ID
 ```
+
+`RELEASE_ID` is the `release_id` in the live `current.json`, so a publish never replaces a release that
+you have not seen. The DDK command cannot sign uploads with S3 keys. To go live, pass the same
+arguments to `ddk.publication` (`build_external_generation_bundle`, then
+`publish_and_verify_remote_publication`) with the `Boto3BridgeStorageAdapter` from spicy-regs, set to
+this bucket and the prefix `ddk-catalogs/eavs-clc`. It only adds files, and refuses to upload Parquet.
 
 Tables split by state (`state=FL.parquet`) are published as one table made of those files.
 

@@ -2247,7 +2247,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_dataset="usda_ers_ersct_2025",
                 to_columns=("county_fips",),
                 when_equals=("ers_vintage_applicable", True),
-                description="The county's 2025 economic type.",
+                description="The county's 2025 economic type (none for Connecticut).",
             ),
         ),
         description="Core EAVS timeseries enriched with USDA ERS RUCC/UIC/ERSCT rural-urban codes.",
@@ -3403,6 +3403,8 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         is_external_source=False,
         model_method=None,
         derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_county_2022"),
             _local_ref("state_admin_mail_lifecycle_funnel_7state"),
             _local_ref("state_admin_usps_spm_county_rollup"),
@@ -3484,8 +3486,9 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         origin="rule",
         derived_from=(
             _local_ref("finance_alfin_county_units"),
-            _local_ref("finance_mi_wa_va_county_rollup"),
             _local_ref("finance_state_comptroller_elections"),
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_county_2022"),
             _ext_ref("Mohr et al. county election finance panels", "third_party"),
             _ext_ref("California State Controller county election spending", "publisher"),

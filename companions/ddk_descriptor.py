@@ -1,7 +1,8 @@
 """Write the descriptor that ``ddk publish-external`` turns into the public catalog.
 
-The Parquet files must already be public at ``<base-url>/data/<path>``. Each one is checked by size,
-and its ETag is recorded so that readers can tell when a file changed. Nothing is uploaded here.
+The Parquet files must already be public at ``<base-url>/data/<path>``. Each must be the very file
+that the emitted catalog describes: the local file must have the catalog's SHA-256, and the public
+file must have the local file's size and MD5 (its ETag in R2). Nothing is uploaded here.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -28,16 +30,27 @@ def _read(path: Path) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def _public_file(client: httpx.Client, key: str, local: Path) -> dict[str, Any]:
-    """Return the public file's size and ETag, after checking the size against the local file."""
+def _checked_file(client: httpx.Client, data_dir: Path, file: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a file's public address and identity, after proving that all three copies agree."""
+    key = KEY_PREFIX + file["parquet_rel_path"]
+    content = (data_dir / file["parquet_rel_path"]).read_bytes()
+    if hashlib.sha256(content).hexdigest() != file["parquet_sha256"]:
+        raise ValueError(f"{key} changed after the catalog was emitted. Emit it again.")
     response = client.head(f"/{key}")
     response.raise_for_status()
-    size, etag = int(response.headers["content-length"]), response.headers.get("etag", "")
-    if size != local.stat().st_size:
-        raise ValueError(f"{key} is {size} bytes in public but {local.stat().st_size} here.")
-    if not etag or etag.startswith("W/"):
-        raise ValueError(f"{key} has no strong ETag.")
-    return {"size": size, "etag": etag.strip('"')}
+    here = (str(len(content)), f'"{hashlib.md5(content, usedforsecurity=False).hexdigest()}"')
+    public = (response.headers.get("content-length"), response.headers.get("etag"))
+    if public != here:
+        raise ValueError(f"{key} has size and ETag {public} in public but {here} here.")
+    labels = {_PARTITION_COLUMNS[k]: v for k, v in file.get("partition_values", {}).items()}
+    return {
+        "remote_key": key,
+        "sha256": file["parquet_sha256"],
+        "size": len(content),
+        "etag": here[1].strip('"'),
+        "rows": file["row_count"],
+        **({"partition_values": labels} if labels else {}),
+    }
 
 
 def build_descriptor(
@@ -52,30 +65,18 @@ def build_descriptor(
     alias_by_id = {entries[v["path"]]["dataset_id"]: a for a, v in datasets.items()}
 
     files = [f for e in entries.values() for f in e.get("partitions", (e,))]
-    paths = [f["parquet_rel_path"] for f in files]
     with ThreadPoolExecutor(8) as pool:
-        public = dict(
-            zip(
-                paths,
-                pool.map(lambda p: _public_file(client, KEY_PREFIX + p, data_dir / p), paths),
-                strict=True,
+        checked = {
+            file["parquet_rel_path"]: member
+            for file, member in zip(
+                files, pool.map(lambda f: _checked_file(client, data_dir, f), files), strict=True
             )
-        )
-
-    def member(file: Mapping[str, Any]) -> dict[str, Any]:
-        labels = {_PARTITION_COLUMNS[k]: v for k, v in file.get("partition_values", {}).items()}
-        return {
-            "remote_key": KEY_PREFIX + file["parquet_rel_path"],
-            "sha256": file["parquet_sha256"],
-            "rows": file["row_count"],
-            **public[file["parquet_rel_path"]],
-            **({"partition_values": labels} if labels else {}),
         }
 
     tables = []
     for alias, dataset in sorted(datasets.items()):
         entry = entries[dataset["path"]]
-        members = [member(f) for f in entry.get("partitions", (entry,))]
+        members = [checked[f["parquet_rel_path"]] for f in entry.get("partitions", (entry,))]
         tables.append(
             {
                 "table_name": alias,

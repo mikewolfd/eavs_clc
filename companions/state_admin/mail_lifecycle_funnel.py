@@ -497,6 +497,43 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
     ),
 }
 
+# Clean Wave-2A-ready DatasetSpec for the rebuilt 51,664-row usps_spm_county_rollup Parquet
+# (after stripping the 64 HUD 00060/00064/00068/00070 pseudo-county rows). Wave 1 keeps
+# DATASET_SPECS["usps_spm_county_rollup"] backward-compatible with the prior 51,728-row live
+# snapshot; Wave 2A swaps DATASET_SPECS["usps_spm_county_rollup"] to
+# USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC upon publishing the rebuilt Parquet.
+USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC: DatasetSpec = DatasetSpec(
+    dataset_id="state_admin_usps_spm_county_rollup",
+    table_name="usps_spm_county_rollup",
+    tier="C",
+    origin="rule",
+    entity_grain="voter_aggregate",
+    visibility="public",
+    primary_key=("Year", "week", "mail_class", "county_fips_2022"),
+    relationships=(_DIM_COUNTY_2022_FK,),
+    concept_tags={
+        "Year": "election-year",
+        "county_fips_2022": "county-fips-2022",
+    },
+    skip_auto_links=(),
+    caveats=(
+        "County USPS SPM scores are weighted by HUD 2026 Q3 residential address share "
+        "P(zcta3 | county) with tot_ratio fallback when res_ratio sums to 0.",
+        "Check native_zcta3_weight_share to distinguish native 2026 ZCTA3 coverage from "
+        "2024 district-widened coverage; low_volume_weight_share is null for 2024 rows.",
+        "HUD ^00 Pacific/FAS pseudo-counties (00060/00064/00068/00070) outside Census "
+        "dim_county_2022 are stripped deterministically so 100% of county_fips_2022 values "
+        "satisfy RefSpec county-fips-2022 and link cleanly to dim_county_2022.",
+    ),
+    description=(
+        "HUD residential-weighted county-level USPS Service Performance Measurement (SPM) "
+        "Election Mail and Single-Piece First-Class weekly (W41-W44) delivery rollup with "
+        "USPS S&DC, MPFR/LPC, and suspended post office modernization counts."
+    ),
+    physical_name="usps_spm_county_rollup.parquet",
+    tags=("usps", "spm", "county_rollup", "mail_lifecycle", "dream4"),
+)
+
 
 def _safe_rate(num: int | None, den: int | None) -> float | None:
     if num is None or den is None or den <= 0:

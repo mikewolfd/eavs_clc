@@ -381,7 +381,10 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="sldu",
         urn="urn:ddk:geography:concept:sldu",
         kind="identifier",
-        description="Five-character Census 2026 upper or unicameral state legislative district GEOID (STATEFP + SLDUST).",
+        description=(
+            "Five-character Census 2026 upper or unicameral state legislative district GEOID "
+            "(STATEFP + SLDUST)."
+        ),
         logical_type="string",
         physical_type="Utf8",
         pattern=(
@@ -390,10 +393,11 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         ),
         multiplicity="once_per_entity",
         usage_note=(
-            "Canonical concept urn:ddk:geography:concept:sldu. Use the 2026 assignments in the Census "
-            "Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and vintage with the code. "
-            "ZZZ indicates an unassigned block and has no district key. DC and Nebraska use this field alone. "
-            "Preserve the letter codes in Alaska, Massachusetts and Vermont. SlduKey checks each state range."
+            "Canonical concept urn:ddk:geography:concept:sldu. Use the 2026 assignments in the "
+            "Census Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and "
+            "vintage with the code. ZZZ indicates an unassigned block and has no district key. "
+            "DC and Nebraska use this field alone. Preserve the letter codes in Alaska, "
+            "Massachusetts and Vermont. SlduKey checks each state range."
         ),
         examples=("01001", "0200A", "11001", "25D01", "31001", "50ADD"),
         canonical_urls=(
@@ -405,7 +409,9 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="sldl",
         urn="urn:ddk:geography:concept:sldl",
         kind="identifier",
-        description="Five-character Census 2026 lower state legislative district GEOID (STATEFP + SLDLST).",
+        description=(
+            "Five-character Census 2026 lower state legislative district GEOID (STATEFP + SLDLST)."
+        ),
         logical_type="string",
         physical_type="Utf8",
         pattern=(
@@ -415,11 +421,12 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         ),
         multiplicity="once_per_entity",
         usage_note=(
-            "Canonical concept urn:ddk:geography:concept:sldl. Use the 2026 assignments in the Census "
-            "Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and vintage with the code. "
-            "ZZZ indicates an unassigned block and has no district key. DC and Nebraska have no lower "
-            "chamber. Preserve split districts and Vermont hyphens. SldlKey checks each state range and "
-            "disallows the unsplit number for a split district."
+            "Canonical concept urn:ddk:geography:concept:sldl. Use the 2026 assignments in the "
+            "Census Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and "
+            "vintage with the code. ZZZ indicates an unassigned block and has no district key. "
+            "DC and Nebraska have no lower chamber. Preserve split districts and Vermont "
+            "hyphens. SldlKey checks each state range and disallows the unsplit number for a "
+            "split district."
         ),
         examples=("01001", "2401A", "2701B", "50A-1", "50YO2", "72001"),
         canonical_urls=(
@@ -4770,7 +4777,10 @@ def build_external_ddk_links() -> dict[str, Any]:
                 ),
                 {
                     **_companion_key(
-                        "courtlistener_opinions", "court_id", "source_identifier", "courtlistener-court-id"
+                        "courtlistener_opinions",
+                        "court_id",
+                        "source_identifier",
+                        "courtlistener-court-id",
                     ),
                     "external_table": "government_unit_codes",
                     "external_when_equals": {"source_system": "courtlistener_court"},

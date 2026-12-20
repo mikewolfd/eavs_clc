@@ -180,14 +180,14 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
     }
     entities = by_id["urn:spicyentities:catalog"]
     assert entities["federation_mode"] == "zero_copy_external_reference"
-    county, = entities["verified_anchor_join_keys"]
+    (county,) = entities["verified_anchor_join_keys"]
     assert county["local_column"] == "county_fips_2022"
     assert county["external_table"] == "government_unit_codes"
     assert county["external_when_equals"]["source_system"] == "census_county_fips"
     assert county["valid_on"] == "2022-12-31"
     assert county["target_column"] == "gov_unit_id"
     detail = entities["companion_detail_join_keys"]
-    court, = (link for link in detail if link["external_table"] == "government_unit_codes")
+    (court,) = (link for link in detail if link["external_table"] == "government_unit_codes")
     assert court["target_column"] == "gov_unit_id"
     assert court["external_when_equals"]["source_system"] == "courtlistener_court"
     assert court["when_in"] == {"court_jurisdiction": ["S", "SA", "ST", "TS", "TA", "TT"]}

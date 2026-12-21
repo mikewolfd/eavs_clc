@@ -768,6 +768,8 @@ def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
         )
         assert vis == "public", f"{sent_name} must emit visibility='public', got {vis!r}"
 
+    _validate_ddk_catalog(odcs_out, tmp_path)
+
 
 def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path: Path) -> None:
     """Single-owner structural ODCS gate rejects duplicate/null PKs and literal 'nan'/'None'."""
@@ -1361,20 +1363,26 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     assert any("lineage.json" in err for err in tampered["graph_topology_errors"])
 
 
-def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None:
-    """Validate staged 235-dataset ODCS catalog against DDK 0.1 schema and lineage invariants."""
-    import shutil
-
-    from companions.odcs import verify_lineage_sidecar
-
+@pytest.fixture
+def staged_catalog_dir() -> Path:
     env_stage = os.environ.get("DDK_STAGE_DIR", "").strip()
     stage_dir = (
         Path(env_stage)
         if env_stage
         else Path.home() / "Work" / "corpora" / "eavs_marts_and_odcs_2026_ddk_stage"
     )
-    if not (stage_dir / "project.ddk.json").is_file() or not (stage_dir / "lineage.json").is_file():
+    if not (stage_dir / "project.ddk.json").is_file():
         pytest.skip("Staged DDK catalog not present locally.")
+    return stage_dir
+
+
+def test_staged_catalog_ddk_schema_and_lineage_integrity(staged_catalog_dir: Path) -> None:
+    """Validate staged 235-dataset ODCS catalog against DDK 0.1 schema and lineage invariants."""
+    from companions.odcs import verify_lineage_sidecar
+
+    stage_dir = staged_catalog_dir
+    if not (stage_dir / "lineage.json").is_file():
+        pytest.skip("Staged DDK lineage not present locally.")
 
     proj_doc = json.loads((stage_dir / "project.ddk.json").read_text(encoding="utf-8"))
     prod_doc = json.loads((stage_dir / "product.odps.json").read_text(encoding="utf-8"))
@@ -1504,6 +1512,37 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
         if role in {"derived", "application", "evidence"}:
             assert cprops.get(("eavs", "derived_from")), f"{entry['dataset_id']} missing lineage"
 
+
+def _missing_ddk_catalog_checks(project: dict, checks: list[dict]) -> set[str]:
+    expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
+        f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
+        for rel in project["catalog"]["relationships"]
+    }
+    return expected - {check["id"] for check in checks if check["status"] == "passed"}
+
+
+def test_ddk_catalog_detects_missing_checks_at_same_total() -> None:
+    project = {"artifacts": {"votes": {}}, "catalog": {"relationships": [{"id": "by-county"}]}}
+    artifact = {"id": "core.documents/DDK-SYNTAX-002/votes", "status": "passed"}
+    relationship = {"id": "catalog.relationships/DDK-CATALOG-004/by-county", "status": "passed"}
+    assert not _missing_ddk_catalog_checks(project, [artifact, relationship])
+    for missing, other in ((artifact, relationship), (relationship, artifact)):
+        assert _missing_ddk_catalog_checks(project, [other, other]) == {missing["id"]}
+        failed = {**missing, "status": "failed"}
+        assert _missing_ddk_catalog_checks(project, [other, failed]) == {missing["id"]}
+
+
+def test_staged_catalog_ddk_checks(staged_catalog_dir: Path, tmp_path: Path) -> None:
+    _validate_ddk_catalog(staged_catalog_dir, tmp_path)
+
+
+def _validate_ddk_catalog(stage_dir: Path, tmp_path: Path) -> None:
+    import shutil
+
+    project = json.loads((stage_dir / "project.ddk.json").read_bytes())
+    manifest = json.loads((stage_dir / "manifest.json").read_bytes())
+    assert len(project["catalog"]["relationships"]) == manifest["relationship_count"] > 0
+
     ddk_candidates = [
         shutil.which("ddk"),
         str(Path.home() / "Work" / "data-design-kit" / ".venv" / "bin" / "ddk"),
@@ -1545,7 +1584,8 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(tmp_path: Path) -> None
             f"Unexpected ddk catalog operationalErrors: {cat_json.get('operationalErrors')!r}"
         )
         checks = cat_json.get("checks") or []
-        assert len(checks) >= 1000, f"Expected >= 1000 ddk catalog checks, got {len(checks)}"
+        missing = _missing_ddk_catalog_checks(project, checks)
+        assert not missing, f"Missing passing DDK catalog checks: {sorted(missing)}"
         non_passed = [
             {"id": c.get("id"), "status": c.get("status")}
             for c in checks

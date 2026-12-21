@@ -542,6 +542,64 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
             "https://www.census.gov/programs-surveys/geography/technical-documentation/complete-technical-documentation/tiger-geo-line.html",
         ),
     ),
+    "sldu": ConceptDef(
+        key="sldu",
+        urn="urn:ddk:geography:concept:sldu",
+        kind="identifier",
+        description=(
+            "Five-character Census 2026 upper or unicameral state legislative district GEOID "
+            "(STATEFP + SLDUST)."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=(
+            r"^(?:[0-9]{5}|0200[A-T]|25D(?:0[1-9]|[1-3][0-9]|40)"
+            r"|50(?:ADD|BEN|CAL|CH[CNS]|ESX|FRA|GRI|LAM|OR[AL]|RUT|WAS|WDH|WSR))$"
+        ),
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical concept urn:ddk:geography:concept:sldu. Use the 2026 assignments in the "
+            "Census Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and "
+            "vintage with the code. ZZZ indicates an unassigned block and has no district key. "
+            "DC and Nebraska use this field alone. Preserve the letter codes in Alaska, "
+            "Massachusetts and Vermont. SlduKey checks each state range."
+        ),
+        examples=("01001", "0200A", "11001", "25D01", "31001", "50ADD"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldu26.zip",
+        ),
+    ),
+    "sldl": ConceptDef(
+        key="sldl",
+        urn="urn:ddk:geography:concept:sldl",
+        kind="identifier",
+        description=(
+            "Five-character Census 2026 lower state legislative district GEOID (STATEFP + SLDLST)."
+        ),
+        logical_type="string",
+        physical_type="Utf8",
+        pattern=(
+            r"^(?:[0-9]{5}|(?:24|27|38|46)[0-9]{2}[AB]|24[0-9]{2}C"
+            r"|50(?:[AB]-[1-5R]|C-[1-9F]|C(?:1[0-9]|2[0-5])|CA[123EW]|E-[CO]|F-[1-8]"
+            r"|GIC|L-[123W]|O-[1-4L]|OR[123C]|OWA|R-[1-9BW]|R1[01]|W-[1-9]|WA[1-6CO]"
+            r"|WWB|Y-[1-6AW]|YO[12]))$"
+        ),
+        multiplicity="once_per_entity",
+        usage_note=(
+            "Canonical concept urn:ddk:geography:concept:sldl. Use the 2026 assignments in the "
+            "Census Redistricting Data Office 2027 Block Equivalency Files. Keep chamber and "
+            "vintage with the code. ZZZ indicates an unassigned block and has no district key. "
+            "DC and Nebraska have no lower chamber. Preserve split districts and Vermont "
+            "hyphens. SldlKey checks each state range and disallows the unsplit number for a "
+            "split district."
+        ),
+        examples=("01001", "2401A", "2701B", "50A-1", "50YO2", "72001"),
+        canonical_urls=(
+            "https://www.census.gov/programs-surveys/geography/guidance/geo-identifiers.html",
+            "https://www2.census.gov/programs-surveys/decennial/rdo/mapping-files/2027/2026-state-legislative-bef/sldl26.zip",
+        ),
+    ),
     "ocd-division-id": ConceptDef(
         key="ocd-division-id",
         urn="urn:ddk:geography:concept:ocd-division-id",
@@ -1158,6 +1216,8 @@ _DEFAULT_COLUMN_CONCEPTS: dict[str, str] = {
     "cd_geoid_119_census": "cd-119",
     "cd_geoid_120": "cd-120",
     "cd120_geoid": "cd-120",
+    "sldl26_geoid": "sldl",
+    "sldu26_geoid": "sldu",
     "ocd_division_id": "ocd-division-id",
     "ocd_id": "ocd-division-id",
     "block_geoid_2020": "census-block-2020",
@@ -2746,6 +2806,8 @@ STRUCTURAL_GEO_ID_COLUMNS: tuple[str, ...] = (
     "cd118_geoid",
     "cd119_geoid",
     "cd120_geoid",
+    "sldl26_geoid",
+    "sldu26_geoid",
     "block_geoid_2020",
 )
 
@@ -4822,6 +4884,79 @@ def build_external_ddk_links() -> dict[str, Any]:
             "concept_kind": cdef.kind,
         }
 
+    _federal_court_levels = [
+        "federal_district",
+        "federal_appellate",
+        "federal_special",
+        "federal_bankruptcy",
+        "scotus",
+    ]
+    _state_territorial_court_levels = [
+        "state_supreme",
+        "state_appellate",
+        "state_trial",
+        "state_special",
+        "state_ag",
+        "territorial",
+        "other",
+    ]
+    _federal_court_jurisdictions = ["F", "FD", "FB", "FBP", "FS"]
+    _state_territorial_court_jurisdictions = [
+        "S",
+        "SA",
+        "ST",
+        "SS",
+        "SAG",
+        "TS",
+        "TA",
+        "TT",
+    ]
+
+    def _entity_key(
+        table: str,
+        column: str,
+        concept: str,
+        system: str,
+        *,
+        when_in: Mapping[str, Sequence[str]] | None = None,
+    ) -> dict[str, Any]:
+        # A person can have several ICPSR or FEC codes. The identifier index carries them all.
+        key: dict[str, Any] = {
+            **_companion_key(table, column, "source_identifier", concept),
+            "external_table": "entity_identifiers",
+            "external_when_equals": {"source_system": system},
+            "target_column": "org_id" if system == "courtlistener_court" else "person_id",
+        }
+        if when_in is not None:
+            key["when_in"] = {k: list(v) for k, v in when_in.items()}
+        if system == "icpsr":
+            key["local_cast"] = "VARCHAR"
+        return key
+
+    def _court_gov_unit_key(
+        table: str,
+        *,
+        when_in: Mapping[str, Sequence[str]],
+        valid_on_column: str,
+        valid_on_cast: str | None = None,
+        valid_on_granularity: str | None = None,
+    ) -> dict[str, Any]:
+        # Isolate state/territorial courts into government_unit_codes with explicit temporal scope.
+        key: dict[str, Any] = {
+            **_companion_key(table, "court_id", "source_identifier", "courtlistener-court-id"),
+            "external_table": "government_unit_codes",
+            "external_when_equals": {"source_system": "courtlistener_court"},
+            "when_in": {k: list(v) for k, v in when_in.items()},
+            "target_column": "gov_unit_id",
+            "valid_on_column": valid_on_column,
+            "requires_external_table": True,
+        }
+        if valid_on_cast is not None:
+            key["valid_on_cast"] = valid_on_cast
+        if valid_on_granularity is not None:
+            key["valid_on_granularity"] = valid_on_granularity
+        return key
+
     catalogs: list[dict[str, Any]] = [
         {
             "catalog_id": "spicygov_fec",
@@ -4984,6 +5119,107 @@ def build_external_ddk_links() -> dict[str, Any]:
                 "notices, and CFR text are served by SpicyGov / GovInfo DDK catalogs. Mart 8 "
                 "joins by composite (congress, cd_geoid) across CD118/CD119/CD120; member and "
                 "regulatory document identifiers live on voteview_members and fedreg_documents."
+            ),
+        },
+        {
+            "catalog_id": "urn:spicyentities:catalog",
+            "public_catalog_id": "urn:spicyentities:catalog:public",
+            "owner": "SpicyEntities",
+            "catalog_url": "https://data.spicygov.ai/ddk-catalogs/spicyentities/current.json",
+            "publication_url": "https://data.spicygov.ai/spicyentities/publication.v1.json",
+            "federation_mode": "zero_copy_external_reference",
+            "public_projection_tables": [
+                "eavs_geo_bridge",
+                "courtlistener_purcell_citations",
+            ],
+            "local_only_companion_tables": [
+                "voteview_members",
+                "fec_congress_2022_candidates",
+                "courtlistener_opinions",
+                "courtlistener_court_state_year",
+            ],
+            "eavs_anchor_tables": ["eavs_geo_bridge"],
+            "verified_anchor_join_keys": [
+                {
+                    **_anchor_key("county_fips_2022", "source_identifier", "county-fips-2022"),
+                    "external_table": "government_unit_codes",
+                    "external_when_equals": {"source_system": "census_county_fips"},
+                    "target_column": "gov_unit_id",
+                    "valid_on": "2022-12-31",
+                    "requires_external_table": True,
+                },
+            ],
+            "companion_detail_join_keys": [
+                _entity_key("voteview_members", "bioguide_id", "bioguide-id", "bioguide"),
+                _entity_key("voteview_members", "icpsr", "icpsr-id", "icpsr"),
+                _entity_key(
+                    "fec_congress_2022_candidates",
+                    "fec_id",
+                    "fec-candidate-id",
+                    "fec_candidate",
+                ),
+                _entity_key(
+                    "courtlistener_purcell_citations",
+                    "court_id",
+                    "courtlistener-court-id",
+                    "courtlistener_court",
+                    when_in={"court_level": _federal_court_levels},
+                ),
+                _court_gov_unit_key(
+                    "courtlistener_purcell_citations",
+                    when_in={"court_level": _state_territorial_court_levels},
+                    valid_on_column="date_filed",
+                    valid_on_cast="DATE",
+                ),
+                _entity_key(
+                    "courtlistener_opinions",
+                    "court_id",
+                    "courtlistener-court-id",
+                    "courtlistener_court",
+                    when_in={"court_jurisdiction": _federal_court_jurisdictions},
+                ),
+                _court_gov_unit_key(
+                    "courtlistener_opinions",
+                    when_in={"court_jurisdiction": _state_territorial_court_jurisdictions},
+                    valid_on_column="date_filed",
+                    valid_on_cast="DATE",
+                ),
+                _entity_key(
+                    "courtlistener_court_state_year",
+                    "court_id",
+                    "courtlistener-court-id",
+                    "courtlistener_court",
+                    when_in={"court_level": _federal_court_levels},
+                ),
+                _court_gov_unit_key(
+                    "courtlistener_court_state_year",
+                    when_in={"court_level": _state_territorial_court_levels},
+                    valid_on_column="Year",
+                    valid_on_granularity="calendar_year",
+                ),
+            ],
+            "notes": (
+                "Public dad.spicygov.ai 88-table projection includes eavs_geo_bridge and "
+                "courtlistener_purcell_citations; voteview_members, fec_congress_2022_candidates, "
+                "courtlistener_opinions, and courtlistener_court_state_year are Tier A/B "
+                "local-only companion specs omitted from the 88-table public projection. Read "
+                "entity_identifiers, entity_resolution and projected_relationships from one "
+                "release. Match both source_system and source_identifier. Keep unmatched rows "
+                "and follow redirects through current_entity_id. Exclude Voteview placeholder "
+                "99999. A member can have multiple codes. No local FEC committee or recipient "
+                "UEI field is verified for these tables. Isolate federal court rings "
+                "(entity_identifiers.org_id under explicit federal court_level or "
+                "court_jurisdiction filters) from state/territorial court rings "
+                "(government_unit_codes.gov_unit_id; requires_external_table=True). In "
+                "courtlistener_purcell_citations, court_level='other' routes unmapped "
+                "territorial courts (such as virginislands and nmariana) to "
+                "government_unit_codes while unmatched null/non-government rows remain unmatched. "
+                "Cast ISO YYYY-MM-DD Utf8 date_filed to DATE (valid_on_cast='DATE') and check "
+                "both inclusive validity bounds (missing date_filed is unknown); for annual "
+                "courtlistener_court_state_year rows carrying integer Year "
+                "(valid_on_granularity='calendar_year'), require [YYYY-01-01, YYYY-12-31] overlap "
+                "to prevent cross-decade matches. Never assign a county or court-year total to "
+                "multiple successors or treat a state court as a federal organization."
             ),
         },
         {

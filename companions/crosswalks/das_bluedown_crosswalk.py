@@ -193,6 +193,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "State_Abbr": "state-abbr",
             "county_fips_2020": "county-fips-2020",
             "cd120_geoid": "cd-120",
+            "sldl26_geoid": "sldl",
+            "sldu26_geoid": "sldu",
             "bef_release_year": "calendar-year",
         },
         caveats=(

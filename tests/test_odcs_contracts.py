@@ -2009,6 +2009,37 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
             ("0102", "0200", "7298", "17ZZ"),
             ("902", "01", "17zz"),
         ),
+        "sldu": (
+            "urn:ddk:geography:concept:sldu",
+            (
+                r"^(?:[0-9]{5}|0200[A-T]|25D(?:0[1-9]|[1-3][0-9]|40)"
+                r"|50(?:ADD|BEN|CAL|CH[CNS]|ESX|FRA|GRI|LAM|OR[AL]|RUT|WAS|WDH|WSR))$"
+            ),
+            ("01001", "0200A", "0200T", "11001", "25D01", "25D40", "31001", "50ADD", "50WSR"),
+            ("1001", "0200a", "0200U", "25D00", "25D41", "50A-1", "11ZZZ", "31ZZZ"),
+        ),
+        "sldl": (
+            "urn:ddk:geography:concept:sldl",
+            (
+                r"^(?:[0-9]{5}|(?:24|27|38|46)[0-9]{2}[AB]|24[0-9]{2}C"
+                r"|50(?:[AB]-[1-5R]|C-[1-9F]|C(?:1[0-9]|2[0-5])|CA[123EW]|E-[CO]|F-[1-8]"
+                r"|GIC|L-[123W]|O-[1-4L]|OR[123C]|OWA|R-[1-9BW]|R1[01]|W-[1-9]|WA[1-6CO]"
+                r"|WWB|Y-[1-6AW]|YO[12]))$"
+            ),
+            ("01001", "2401A", "2401C", "2701B", "3801A", "4601B", "50A-1", "50C25", "50YO2"),
+            (
+                "1001",
+                "2401a",
+                "2701C",
+                "3801C",
+                "4601C",
+                "50ADD",
+                "0200A",
+                "25D01",
+                "11ZZZ",
+                "31ZZZ",
+            ),
+        ),
         "ocd-division-id": (
             "urn:ddk:geography:concept:ocd-division-id",
             r"^ocd-division/country:[a-z]{2}(?:/[a-z][a-z_-]*:[a-z0-9._~-]+)*$",
@@ -2166,3 +2197,53 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
         assert kdef["kind"] == rdef.kind
         assert kdef["pattern"] == rdef.pattern
         assert kdef["description"] == rdef.description
+
+    # 6. Census 2026 sldu vs sldl chamber/concept separation and structural/default tagging.
+    from companions.odcs import STRUCTURAL_GEO_ID_COLUMNS, infer_default_concept_tags
+
+    assert CONCEPT_REGISTRY["sldu"].urn != CONCEPT_REGISTRY["sldl"].urn
+    assert "sldl26_geoid" in STRUCTURAL_GEO_ID_COLUMNS
+    assert "sldu26_geoid" in STRUCTURAL_GEO_ID_COLUMNS
+    assert infer_default_concept_tags(["sldl26_geoid", "sldu26_geoid"]) == {
+        "sldl26_geoid": "sldl",
+        "sldu26_geoid": "sldu",
+    }
+    bef_spec = specs["census_rdo_2027_bef_cd120_sld26"]
+    assert bef_spec.concept_tags["sldl26_geoid"] == "sldl"
+    assert bef_spec.concept_tags["sldu26_geoid"] == "sldu"
+    assert any("Nebraska (NE) and DC" in c for c in bef_spec.caveats)
+
+
+@pytest.mark.parametrize(
+    ("key", "examples", "rejected"),
+    [
+        (
+            "sldu",
+            ("01001", "0200A", "11001", "25D01", "31001", "50ADD"),
+            ("1001", "0200a", "0200U", "25D41", "50A-1", "11ZZZ"),
+        ),
+        (
+            "sldl",
+            ("01001", "2401A", "2401C", "2701B", "3801A", "4601B", "50A-1", "50YO2"),
+            ("1001", "2401a", "2701C", "50ADD", "0200A", "25D01", "31ZZZ"),
+        ),
+    ],
+)
+def test_census_block_district_fields_keep_chamber_and_spelling(
+    key: str,
+    examples: tuple[str, ...],
+    rejected: tuple[str, ...],
+) -> None:
+    from companions.crosswalks.das_bluedown_crosswalk import build_das_bluedown_odcs_contracts
+
+    schema = build_das_bluedown_odcs_contracts()["census_rdo_2027_bef_cd120_sld26"]["schema"][0]
+    field = next(p for p in schema["properties"] if p["name"] == f"{key}26_geoid")
+    assert field["physicalType"] == "Utf8" and not field["required"]
+    assert {
+        "vendor": "ddk",
+        "property": "concept",
+        "value": f"urn:ddk:geography:concept:{key}",
+    } in field.get("customProperties", [])
+    pattern = re.compile(field["logicalTypeOptions"]["pattern"])
+    assert all(pattern.fullmatch(example) for example in examples)
+    assert not any(pattern.fullmatch(example) for example in rejected)

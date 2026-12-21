@@ -17,7 +17,7 @@ from companions.benchmarks import turnout_fec
 from companions.crosswalks import cd_sld_manski
 from companions.federal import fedreg
 from companions.governance import voteview
-from companions.litigation import courtlistener
+from companions.litigation import courtlistener, purcell_shadow_docket
 from companions.mart import (
     MART_1_SCHEMA,
     MART_2_SCHEMA,
@@ -31,6 +31,7 @@ from companions.mart import (
 from companions.odcs import (
     CONCEPT_REGISTRY,
     DDK_ARROW_EXACT_PROFILE,
+    DDK_LAYER_REGISTRY,
     ODCS_API_VERSION,
     DatasetSpec,
     assert_catalog_odcs_parity,
@@ -175,8 +176,125 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
         "spicygov_fec",
         "spicygov_courtlistener",
         "spicygov_govinfo_congressional_tech",
+        "urn:spicyentities:catalog",
         "civictechdc_voter_snapshots",
     }
+    entities = by_id["urn:spicyentities:catalog"]
+    assert entities["federation_mode"] == "zero_copy_external_reference"
+    assert entities["public_projection_tables"] == [
+        "eavs_geo_bridge",
+        "courtlistener_purcell_citations",
+    ]
+    assert entities["local_only_companion_tables"] == [
+        "voteview_members",
+        "fec_congress_2022_candidates",
+        "courtlistener_opinions",
+        "courtlistener_court_state_year",
+    ]
+    for pub_tbl in entities["public_projection_tables"]:
+        assert DDK_LAYER_REGISTRY[pub_tbl].visibility == "public"
+    for priv_tbl in entities["local_only_companion_tables"]:
+        assert priv_tbl not in DDK_LAYER_REGISTRY
+    assert "88-table" in entities["notes"]
+
+    (county,) = entities["verified_anchor_join_keys"]
+    assert county["local_column"] == "county_fips_2022"
+    assert county["external_table"] == "government_unit_codes"
+    assert county["external_when_equals"]["source_system"] == "census_county_fips"
+    assert county["valid_on"] == "2022-12-31"
+    assert county["target_column"] == "gov_unit_id"
+    assert county["requires_external_table"] is True
+
+    detail = entities["companion_detail_join_keys"]
+    gov_links = {
+        link["companion_table"]: link
+        for link in detail
+        if link["external_table"] == "government_unit_codes"
+    }
+    assert set(gov_links) == {
+        "courtlistener_purcell_citations",
+        "courtlistener_opinions",
+        "courtlistener_court_state_year",
+    }
+    for tbl, glink in gov_links.items():
+        assert glink["target_column"] == "gov_unit_id"
+        assert glink["external_when_equals"]["source_system"] == "courtlistener_court"
+        assert glink["requires_external_table"] is True
+        assert "valid_on_column" in glink
+
+    assert gov_links["courtlistener_opinions"]["when_in"] == {
+        "court_jurisdiction": ["S", "SA", "ST", "SS", "SAG", "TS", "TA", "TT"]
+    }
+    assert gov_links["courtlistener_opinions"]["valid_on_column"] == "date_filed"
+    assert gov_links["courtlistener_opinions"]["valid_on_cast"] == "DATE"
+
+    expected_state_levels = [
+        "state_supreme",
+        "state_appellate",
+        "state_trial",
+        "state_special",
+        "state_ag",
+        "territorial",
+        "other",
+    ]
+    assert gov_links["courtlistener_purcell_citations"]["when_in"] == {
+        "court_level": expected_state_levels
+    }
+    assert gov_links["courtlistener_purcell_citations"]["valid_on_column"] == "date_filed"
+    assert gov_links["courtlistener_purcell_citations"]["valid_on_cast"] == "DATE"
+
+    assert gov_links["courtlistener_court_state_year"]["when_in"] == {
+        "court_level": expected_state_levels
+    }
+    assert gov_links["courtlistener_court_state_year"]["valid_on_column"] == "Year"
+    assert gov_links["courtlistener_court_state_year"]["valid_on_granularity"] == "calendar_year"
+
+    ent_links = [link for link in detail if link["external_table"] == "entity_identifiers"]
+    assert len(ent_links) == 6
+    assert all(k["external_column"] == "source_identifier" for k in ent_links)
+    assert {
+        (
+            k["companion_table"],
+            k["local_column"],
+            k["external_when_equals"]["source_system"],
+            k["target_column"],
+        )
+        for k in ent_links
+    } == {
+        ("voteview_members", "icpsr", "icpsr", "person_id"),
+        ("voteview_members", "bioguide_id", "bioguide", "person_id"),
+        ("fec_congress_2022_candidates", "fec_id", "fec_candidate", "person_id"),
+        ("courtlistener_purcell_citations", "court_id", "courtlistener_court", "org_id"),
+        ("courtlistener_opinions", "court_id", "courtlistener_court", "org_id"),
+        ("courtlistener_court_state_year", "court_id", "courtlistener_court", "org_id"),
+    }
+    assert next(k for k in ent_links if k["local_column"] == "icpsr")["local_cast"] == "VARCHAR"
+
+    expected_fed_levels = [
+        "federal_district",
+        "federal_appellate",
+        "federal_special",
+        "federal_bankruptcy",
+        "scotus",
+    ]
+    fed_links = {
+        k["companion_table"]: k
+        for k in ent_links
+        if k["external_when_equals"]["source_system"] == "courtlistener_court"
+    }
+    assert fed_links["courtlistener_purcell_citations"]["when_in"] == {
+        "court_level": expected_fed_levels
+    }
+    assert fed_links["courtlistener_court_state_year"]["when_in"] == {
+        "court_level": expected_fed_levels
+    }
+    assert fed_links["courtlistener_opinions"]["when_in"] == {
+        "court_jurisdiction": ["F", "FD", "FB", "FBP", "FS"]
+    }
+    assert set(expected_fed_levels).isdisjoint(expected_state_levels)
+    assert set(fed_links["courtlistener_opinions"]["when_in"]["court_jurisdiction"]).isdisjoint(
+        gov_links["courtlistener_opinions"]["when_in"]["court_jurisdiction"]
+    )
     assert by_id["spicygov_fec"]["table_count"] == 65
     assert by_id["spicygov_courtlistener"]["table_count"] == 28
     assert by_id["civictechdc_voter_snapshots"]["pii_boundary"] == (
@@ -206,6 +324,9 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
     }
     companion_schemas: dict[str, set[str]] = {
         "fec_congress_2022_candidates": set(turnout_fec.FEC_CONGRESS_2022_CANDIDATES_SCHEMA.names),
+        "courtlistener_purcell_citations": {
+            name for name, _ in purcell_shadow_docket.CL_PURCELL_CITATIONS_SCHEMA
+        },
         "courtlistener_opinions": {name for name, _ in courtlistener._OPINION_SCHEMA},
         "courtlistener_court_state_year": {
             name for name, _ in courtlistener._COURT_STATE_YEAR_SCHEMA
@@ -253,6 +374,9 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
             assert cjk["concept_kind"] == cdef.kind
             ctbl = cjk["companion_table"]
             assert ctbl in companion_schemas
+            if "valid_on_column" in cjk:
+                assert cjk["valid_on_column"] in companion_schemas[ctbl]
+            assert set(cjk.get("when_in", {})) <= companion_schemas[ctbl]
             assert cjk["local_column"] in companion_schemas[ctbl], (
                 f"Companion join column {cjk['local_column']!r} missing from {ctbl!r}"
             )
@@ -751,8 +875,9 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
         lit_errs = verify_parquet_structural_invariants(lit_pq, pk_contract)
         assert any("Literal null string(s)" in e and "State_Abbr" in e for e in lit_errs)
 
-    # 4b. Expanded STRUCTURAL_GEO_ID_COLUMNS catches literal "nan" in FIPSCode & county_fips.
-    for extra_geo_col in ("FIPSCode", "county_fips"):
+    # 4b. Expanded STRUCTURAL_GEO_ID_COLUMNS catches literal "nan" in FIPSCode, county_fips,
+    # and Census 2026 state legislative district GEOIDs.
+    for extra_geo_col in ("FIPSCode", "county_fips", "sldl26_geoid", "sldu26_geoid"):
         extra_schema = pa.schema(
             [
                 pa.field("Year", pa.int64(), nullable=False),

@@ -23,14 +23,16 @@ from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from copy import deepcopy
 from datetime import UTC, datetime
 import hashlib
+import ipaddress
 import json
-from pathlib import Path
+import math
+from pathlib import Path, PurePosixPath
 import re
 import threading
 import time
 from types import MappingProxyType
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
 import httpx
 from loguru import logger
@@ -68,7 +70,7 @@ _MULTIPART_ETAG_RE = re.compile(r"^[0-9a-f]{32}-[1-9]\d*$")
 _DIGEST_SHA256_RE = re.compile(r"^[a-f0-9]{64}$")
 _CALENDAR_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _DOI_RE = re.compile(r"\b(?:doi:)?(10\.\d{4,9}/[-._;()/:A-Za-z0-9]+)", re.IGNORECASE)
-_YEAR4_RE = re.compile(r"(?:^|[^0-9])(1[789]\d{2}|20\d{2})(?:[^0-9]|$)")
+_YEAR4_RE = re.compile(r"(?<![0-9])((?:19|20)[0-9]{2})(?![0-9])")
 _URL_UNSAFE_RE = re.compile(r"[\s\\\x00-\x1f\x7f]")
 _VALID_VISIBILITIES: frozenset[str] = frozenset({"public", "internal"})
 
@@ -1062,38 +1064,102 @@ def _scrub_hidden_contract_relationships(
     if not hidden_table_names:
         return None
     schema_list = contract_doc.get("schema")
-    if not isinstance(schema_list, list) or not schema_list or not isinstance(schema_list[0], dict):
-        return None
-    rels = schema_list[0].get("relationships")
-    if not isinstance(rels, list) or not rels:
+    if not isinstance(schema_list, list) or not schema_list:
         return None
 
-    def _targets_hidden(rel: Any) -> bool:
-        if not isinstance(rel, Mapping):
-            return False
-        raw_to = rel.get("to")
-        refs = (
-            [raw_to]
-            if isinstance(raw_to, str)
-            else list(raw_to)
-            if isinstance(raw_to, list)
-            else []
-        )
+    def _endpoint_targets_hidden(
+        raw_ref: Any,
+        *,
+        allow_none: bool,
+        own_properties: frozenset[str],
+    ) -> bool:
+        if raw_ref is None:
+            return not allow_none
+        if isinstance(raw_ref, str):
+            refs: list[Any] = [raw_ref]
+        elif isinstance(raw_ref, list):
+            if not raw_ref:
+                return True
+            refs = raw_ref
+        else:
+            return True
+
         for ref in refs:
-            if isinstance(ref, str) and "." in ref:
-                target_table = ref.split(".", 1)[0].strip()
+            if not isinstance(ref, str):
+                return True
+            cleaned = ref.strip()
+            if not cleaned:
+                return True
+
+            if "#" in cleaned:
+                prefix, frag = cleaned.split("#", 1)
+                target_ref = frag.strip()
+                has_file_prefix = bool(prefix.strip())
+                if not target_ref:
+                    return True
+            else:
+                target_ref = cleaned
+                has_file_prefix = False
+
+            if "/" in target_ref:
+                segs = [seg.strip() for seg in target_ref.lstrip("/").split("/")]
+                if len(segs) < 2 or any(not seg for seg in segs):
+                    return True
+                if segs[0] == "schema":
+                    target_table = segs[1]
+                elif len(segs) == 2:
+                    target_table = segs[0]
+                else:
+                    return True
                 if target_table in hidden_table_names:
                     return True
+                continue
+
+            if "." in target_ref:
+                target_table = target_ref.split(".", 1)[0].strip()
+                if not target_table or target_table in hidden_table_names:
+                    return True
+                continue
+
+            if has_file_prefix:
+                return True
+            if target_ref in hidden_table_names and target_ref not in own_properties:
+                return True
         return False
 
-    kept = [r for r in rels if not _targets_hidden(r)]
-    if len(kept) == len(rels):
+    def _targets_hidden(rel: Any, *, own_properties: frozenset[str]) -> bool:
+        if not isinstance(rel, Mapping):
+            return True
+        return _endpoint_targets_hidden(
+            rel.get("to"), allow_none=False, own_properties=own_properties
+        ) or _endpoint_targets_hidden(
+            rel.get("from"), allow_none=True, own_properties=own_properties
+        )
+
+    kept_by_idx: dict[int, list[Any]] = {}
+    for idx, schema_obj in enumerate(schema_list):
+        if not isinstance(schema_obj, Mapping):
+            continue
+        rels = schema_obj.get("relationships")
+        if not isinstance(rels, list) or not rels:
+            continue
+        own_props = frozenset(
+            str(prop["name"])
+            for prop in (schema_obj.get("properties") or ())
+            if isinstance(prop, Mapping) and isinstance(prop.get("name"), str)
+        )
+        kept = [r for r in rels if not _targets_hidden(r, own_properties=own_props)]
+        if len(kept) != len(rels):
+            kept_by_idx[idx] = kept
+
+    if not kept_by_idx:
         return None
     scrubbed = deepcopy(dict(contract_doc))
-    if kept:
-        scrubbed["schema"][0]["relationships"] = kept
-    else:
-        scrubbed["schema"][0].pop("relationships", None)
+    for idx, kept in kept_by_idx.items():
+        if kept:
+            scrubbed["schema"][idx]["relationships"] = kept
+        else:
+            scrubbed["schema"][idx].pop("relationships", None)
     return scrubbed, _canonical_json_sha256(scrubbed)
 
 
@@ -1117,15 +1183,14 @@ def _extract_custom_prop(doc: Mapping[str, Any], vendor: str, prop: str) -> Any:
 
 def _extract_years_from_value(val: Any) -> list[int]:
     """Extract valid calendar years (1776-2100) from an int, float, date, or string scalar."""
-    if val is None:
+    if val is None or isinstance(val, bool):
         return []
-    if isinstance(val, bool):
-        return []
-    if isinstance(val, (int, float)):
-        try:
-            iv = int(val)
-        except (ValueError, OverflowError):
+    if isinstance(val, int):
+        return [val] if 1776 <= val <= 2100 else []
+    if isinstance(val, float):
+        if not math.isfinite(val) or not val.is_integer():
             return []
+        iv = int(val)
         return [iv] if 1776 <= iv <= 2100 else []
     if hasattr(val, "year") and isinstance(val.year, int):
         return [val.year] if 1776 <= val.year <= 2100 else []
@@ -1169,9 +1234,20 @@ def _observe_table_coverage(
         return None, frozenset(), frozenset()
 
     col_names = frozenset(schema.names)
-    year_col = next((c for c in _YEAR_COLUMNS if c in col_names), None)
-    date_cols = [c for c in _DATE_COLUMNS if c in col_names][:2] if year_col is None else []
-    state_col = next((c for c in _STATE_COLUMNS if c in col_names), None)
+    primitive_cols = frozenset(f.name for f in schema if not pa.types.is_nested(f.type))
+    year_col = next(
+        (c for c in _YEAR_COLUMNS if c in primitive_cols),
+        next((c for c in _YEAR_COLUMNS if c in col_names), None),
+    )
+    if year_col is None:
+        prim_dates = [c for c in _DATE_COLUMNS if c in primitive_cols][:2]
+        date_cols = prim_dates or [c for c in _DATE_COLUMNS if c in col_names][:2]
+    else:
+        date_cols = []
+    state_col = next(
+        (c for c in _STATE_COLUMNS if c in primitive_cols),
+        next((c for c in _STATE_COLUMNS if c in col_names), None),
+    )
 
     yr_min: int | None = None
     yr_max: int | None = None
@@ -1196,30 +1272,52 @@ def _observe_table_coverage(
 
     def _scan_col_min_max_years(p: Path, col: str) -> bool:
         """Read Parquet row-group min/max stats without decoding column buffers when numeric."""
-        pf = pq.ParquetFile(p)
-        md = pf.metadata
-        col_idx = pf.schema_arrow.get_field_index(col)
-        if col_idx < 0 or md.num_row_groups == 0:
+        try:
+            pf = pq.ParquetFile(p)
+        except (pa.lib.ArrowInvalid, OSError):
             return False
-        field_type = pf.schema_arrow.field(col_idx).type
-        if not (
+        md = pf.metadata
+        arrow_idx = pf.schema_arrow.get_field_index(col)
+        if arrow_idx < 0 or md is None or md.num_row_groups == 0:
+            return False
+        field_type = pf.schema_arrow.field(arrow_idx).type
+        if pa.types.is_nested(field_type) or not (
             pa.types.is_integer(field_type)
             or pa.types.is_floating(field_type)
             or pa.types.is_date(field_type)
             or pa.types.is_timestamp(field_type)
         ):
             return False
-        got_any = False
+        rg0 = md.row_group(0)
+        leaf_matches = [i for i in range(rg0.num_columns) if rg0.column(i).path_in_schema == col]
+        if len(leaf_matches) != 1:
+            return False
+        leaf_idx = leaf_matches[0]
+        local_years: list[int] = []
         for rg_i in range(md.num_row_groups):
-            stats = md.row_group(rg_i).column(col_idx).statistics
-            if stats is None or not stats.has_min_max:
+            rg_meta = md.row_group(rg_i)
+            if rg_meta.num_rows == 0:
+                continue
+            if leaf_idx >= rg_meta.num_columns:
+                return False
+            col_chunk = rg_meta.column(leaf_idx)
+            if col_chunk.path_in_schema != col:
+                return False
+            stats = col_chunk.statistics
+            if stats is None:
+                return False
+            if stats.has_null_count and stats.null_count == rg_meta.num_rows:
+                continue
+            if not stats.has_min_max:
                 return False
             lo_ys = _extract_years_from_value(stats.min)
             hi_ys = _extract_years_from_value(stats.max)
-            if lo_ys or hi_ys:
-                _update_years([*lo_ys, *hi_ys])
-                got_any = True
-        return got_any
+            if not lo_ys or not hi_ys:
+                return False
+            local_years.extend((*lo_ys, *hi_ys))
+        if local_years:
+            _update_years(local_years)
+        return True
 
     for m in raw_members:
         p = data_dir / str(m["parquet_rel_path"])
@@ -1237,13 +1335,16 @@ def _observe_table_coverage(
             continue
         try:
             tbl = pq.read_table(p, columns=cols_to_read)
-        except (pa.ArrowInvalid, OSError):
+        except (pa.lib.ArrowInvalid, pa.lib.ArrowNotImplementedError, OSError):
             continue
         for c in cols_to_read:
             col_arr = tbl.column(c).drop_null()
             if len(col_arr) == 0:
                 continue
-            uniq_vals = pc.unique(col_arr).to_pylist()
+            try:
+                uniq_vals = pc.unique(col_arr).to_pylist()
+            except (pa.lib.ArrowInvalid, pa.lib.ArrowNotImplementedError):
+                continue
             if c == year_col or c in date_cols:
                 for v in uniq_vals:
                     _update_years(_extract_years_from_value(v))
@@ -1328,9 +1429,11 @@ def _infer_coverage(
             alias_years = [int(y) for y in _YEAR4_RE.findall(table_name)]
         # Also catch YYYYMM stamps like usps-3d-base-service-standards-202611.
         if not alias_years:
-            m_ym = re.search(r"(?:^|[^0-9])(20\d{2})(?:0[1-9]|1[0-2])(?:[^0-9]|$)", alias)
-            if m_ym:
-                alias_years = [int(m_ym.group(1))]
+            ym_years = re.findall(r"(?<![0-9])(20\d{2})(?:0[1-9]|1[0-2])(?![0-9])", alias)
+            if not ym_years:
+                ym_years = re.findall(r"(?<![0-9])(20\d{2})(?:0[1-9]|1[0-2])(?![0-9])", table_name)
+            if ym_years:
+                alias_years = [int(y) for y in ym_years]
         if alias_years:
             yr_bounds = (min(alias_years), max(alias_years))
 
@@ -1668,6 +1771,132 @@ def _verify_multipart_remote_sha256(
             return
 
 
+def _validate_rel_path(
+    raw_path: Any,
+    *,
+    root_dir: Path | None = None,
+    label: str = "relative path",
+) -> str:
+    """Validate a clean POSIX relative path, rejecting traversals, absolutes, and escapes."""
+    if not isinstance(raw_path, str) or not raw_path:
+        raise ValueError(f"{label} must be a non-empty string, got {raw_path!r}.")
+    if _URL_UNSAFE_RE.search(raw_path):
+        raise ValueError(f"{label} contains unsafe characters: {raw_path!r}.")
+    if raw_path.startswith("/") or raw_path.endswith("/"):
+        raise ValueError(
+            f"{label} must be a clean relative path without leading/trailing '/': {raw_path!r}."
+        )
+    if "://" in raw_path or "?" in raw_path or "#" in raw_path:
+        raise ValueError(f"{label} must not contain URL scheme, query, or fragment: {raw_path!r}.")
+    parts = raw_path.split("/")
+    if not parts or any(part in {"", ".", ".."} for part in parts):
+        raise ValueError(
+            f"{label} contains disallowed path traversal or empty segment: {raw_path!r}."
+        )
+    if ":" in parts[0]:
+        raise ValueError(f"{label} must not contain drive or scheme prefix: {raw_path!r}.")
+    if PurePosixPath(raw_path).is_absolute():
+        raise ValueError(f"{label} must not be absolute: {raw_path!r}.")
+    if root_dir is not None:
+        resolved_root = root_dir.resolve()
+        candidate = (resolved_root / raw_path).resolve()
+        if not candidate.is_relative_to(resolved_root):
+            raise ValueError(f"{label} escapes root directory: {raw_path!r}.")
+    return raw_path
+
+
+def _validate_https_url(
+    url: Any,
+    *,
+    allow_insecure_http: bool = False,
+    label: str = "URL",
+) -> str:
+    """Validate an HTTPS object/base URL fail-closed (no query, fragment, credentials, or http://)."""
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError(f"{label} must be a non-empty string.")
+    if _URL_UNSAFE_RE.search(url):
+        raise ValueError(f"{label} contains unsafe characters: {url!r}.")
+    if "#" in url:
+        raise ValueError(f"{label} must not include a fragment: {url!r}.")
+    if "?" in url:
+        raise ValueError(f"{label} must not include a query string: {url!r}.")
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"{label} is malformed: {url!r}.") from exc
+    scheme = parsed.scheme.lower()
+    if scheme not in {"http", "https"} or not hostname:
+        raise ValueError(f"{label} must use https:// with a valid host: {url!r}.")
+    if "@" in parsed.netloc or parsed.username or parsed.password:
+        raise ValueError(f"{label} must not contain credentials.")
+    if parsed.fragment:
+        raise ValueError(f"{label} must not include a fragment: {url!r}.")
+    if parsed.query:
+        raise ValueError(f"{label} must not include a query string: {url!r}.")
+    host = hostname.lower()
+    is_loopback = host in {"localhost", "127.0.0.1", "::1"}
+    if not is_loopback:
+        try:
+            ip = ipaddress.ip_address(host)
+        except ValueError:
+            ip = None
+        if ip is not None:
+            if ip.is_loopback:
+                is_loopback = True
+            elif (
+                ip.is_link_local
+                or ip.is_multicast
+                or ip.is_unspecified
+                or ip.is_private
+                or ip.is_reserved
+            ):
+                raise ValueError(f"{label} host address is not permitted: {url!r}.")
+    if is_loopback and not allow_insecure_http:
+        raise ValueError(f"{label} loopback URL requires allow_insecure_http=True: {url!r}.")
+    if scheme == "http" and not allow_insecure_http:
+        raise ValueError(f"{label} must not use insecure http:// scheme: {url!r}.")
+    return url
+
+
+def _canonical_url_dedup_key(url: str) -> str:
+    parsed = urlsplit(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    port = parsed.port
+    default_port = 443 if scheme == "https" else 80
+    netloc = host if (port is None or port == default_port) else f"{host}:{port}"
+    return f"{scheme}://{netloc}{parsed.path}" + (f"?{parsed.query}" if parsed.query else "")
+
+
+def _record_unique_remote_target(
+    seen_keys: dict[str, str],
+    seen_urls: dict[str, str],
+    *,
+    rel_path: str,
+    remote_key: str,
+    target_url: str,
+    scope: str,
+) -> None:
+    """Fail closed if two catalog members resolve to the same remote_key or canonical URL."""
+    if remote_key in seen_keys:
+        raise ValueError(
+            f"Duplicate {scope} remote_key {remote_key!r} mapped by both "
+            f"{seen_keys[remote_key]!r} and {rel_path!r}."
+        )
+    norm_url = _canonical_url_dedup_key(target_url)
+    if norm_url in seen_urls:
+        raise ValueError(
+            f"Duplicate {scope} target URL {target_url!r} mapped by both "
+            f"{seen_urls[norm_url]!r} and {rel_path!r}."
+        )
+    seen_keys[remote_key] = rel_path
+    seen_urls[norm_url] = rel_path
+
+
 def _load_odps_products(
     odcs_dir: Path,
     manifest: Mapping[str, Any],
@@ -1679,19 +1908,48 @@ def _load_odps_products(
         for alias, art in sorted(project.get("artifacts", {}).items())
         if isinstance(art, Mapping) and art.get("kind") == "product"
     }
-    manifest_product_sha = {
-        str(item["alias"]): str(item["sha256"])
-        for item in (manifest.get("odps_products") or ())
-        if isinstance(item, Mapping) and item.get("alias") and item.get("sha256")
-    }
+    has_manifest_products = "odps_products" in manifest
+    manifest_product_sha: dict[str, str] = {}
+    if has_manifest_products:
+        raw_odps_products = manifest["odps_products"]
+        if not isinstance(raw_odps_products, list):
+            raise ValueError("manifest.json 'odps_products' must be a list of objects.")
+        for idx, item in enumerate(raw_odps_products):
+            if not isinstance(item, Mapping):
+                raise ValueError(f"manifest.json odps_products[{idx}] must be an object.")
+            raw_alias = item.get("alias")
+            if not isinstance(raw_alias, str) or not raw_alias.strip():
+                raise ValueError(
+                    f"manifest.json odps_products[{idx}] missing non-empty string 'alias'."
+                )
+            p_alias_s = raw_alias.strip()
+            if p_alias_s in manifest_product_sha:
+                raise ValueError(
+                    f"manifest.json odps_products contains duplicate alias {p_alias_s!r}."
+                )
+            expected_sha = item.get("sha256")
+            if not isinstance(expected_sha, str) or not _DIGEST_SHA256_RE.fullmatch(expected_sha):
+                raise ValueError(
+                    f"manifest.json odps_products[{p_alias_s!r}] missing valid 64-hex "
+                    "lowercase sha256."
+                )
+            manifest_product_sha[p_alias_s] = expected_sha
 
     if product_artifacts:
         loaded: dict[str, dict[str, Any]] = {}
         for p_alias, art in product_artifacts.items():
-            p_rel = str(art.get("path") or "")
+            p_rel = _validate_rel_path(
+                art.get("path"),
+                root_dir=odcs_dir,
+                label=f"ODPS product {p_alias!r} path",
+            )
             p_path = odcs_dir / p_rel
-            if not p_rel or not p_path.is_file():
+            if not p_path.is_file():
                 raise ValueError(f"ODPS product {p_alias!r} missing at {p_rel!r}.")
+            if has_manifest_products and p_alias not in manifest_product_sha:
+                raise ValueError(
+                    f"ODPS product {p_alias!r} missing from manifest.json odps_products."
+                )
             expected_sha = manifest_product_sha.get(p_alias)
             if expected_sha is not None and file_sha256(p_path) != expected_sha:
                 raise ValueError(
@@ -1960,51 +2218,80 @@ def _resolve_url_overrides(
     *,
     base_url: str,
     valid_rel_paths: frozenset[str],
+    allow_insecure_http: bool = False,
 ) -> dict[str, tuple[str, str, str | None]]:
     """Validate ``url_overrides`` fail-closed -> ``rel_path: (remote_key, req_target, url)``."""
     if url_overrides is None:
         return {}
     if not isinstance(url_overrides, Mapping):
         raise ValueError("url_overrides must be a mapping of parquet_rel_path -> key or URL.")
-    clean_base = base_url.rstrip("/")
+    clean_base = _validate_https_url(
+        base_url,
+        allow_insecure_http=allow_insecure_http,
+        label="base_url",
+    ).rstrip("/")
+    canonical_base = _canonical_url_dedup_key(clean_base).rstrip("/")
+    base_has_path = bool(urlsplit(clean_base).path.strip("/"))
+
     resolved: dict[str, tuple[str, str, str | None]] = {}
+    seen_remote_keys: dict[str, str] = {}
+    seen_urls: dict[str, str] = {}
     bad_keys: list[str] = []
     for raw_k, raw_v in url_overrides.items():
-        if not isinstance(raw_k, str) or not raw_k.strip():
-            raise ValueError(f"url_overrides contains invalid key: {raw_k!r}.")
-        if not isinstance(raw_v, str) or not raw_v.strip():
-            raise ValueError(f"url_overrides[{raw_k!r}] must be a non-empty string.")
-        if raw_k not in valid_rel_paths:
-            bad_keys.append(raw_k)
+        clean_k = _validate_rel_path(raw_k, label="url_overrides key")
+        if clean_k not in valid_rel_paths:
+            bad_keys.append(clean_k)
             continue
-        val = raw_v.strip()
-        if _URL_UNSAFE_RE.search(val):
-            raise ValueError(f"url_overrides[{raw_k!r}] contains unsafe characters: {val!r}.")
-        if val.startswith(("https://", "http://")):
-            parsed = urlparse(val)
-            if not parsed.netloc or not parsed.path or parsed.path == "/":
-                raise ValueError(f"url_overrides[{raw_k!r}] is not a valid object URL: {val!r}.")
-            if parsed.username or parsed.password:
-                raise ValueError(f"url_overrides[{raw_k!r}] must not contain credentials.")
-            if val.startswith(clean_base + "/"):
-                remote_key = val[len(clean_base) + 1 :].lstrip("/")
-                if not remote_key or ".." in remote_key.split("/"):
-                    raise ValueError(
-                        f"url_overrides[{raw_k!r}] resolves to invalid remote_key: {val!r}."
-                    )
-                resolved[raw_k] = (remote_key, f"/{remote_key}", None)
+        if not isinstance(raw_v, str) or not raw_v:
+            raise ValueError(f"url_overrides[{clean_k!r}] must be a non-empty string.")
+        if _URL_UNSAFE_RE.search(raw_v):
+            raise ValueError(f"url_overrides[{clean_k!r}] contains unsafe characters: {raw_v!r}.")
+
+        if raw_v.lower().startswith(("https://", "http://")):
+            clean_url = _validate_https_url(
+                raw_v,
+                allow_insecure_http=allow_insecure_http,
+                label=f"url_overrides[{clean_k!r}]",
+            )
+            parsed = urlsplit(clean_url)
+            if not parsed.path or parsed.path == "/":
+                raise ValueError(
+                    f"url_overrides[{clean_k!r}] is not a valid object URL: {raw_v!r}."
+                )
+            norm_clean_url = _canonical_url_dedup_key(clean_url)
+            if norm_clean_url.startswith(canonical_base + "/"):
+                remote_key = _validate_rel_path(
+                    norm_clean_url[len(canonical_base) + 1 :],
+                    label=f"url_overrides[{clean_k!r}]",
+                )
+                target_url = clean_url
+                req_target = clean_url if base_has_path else f"/{remote_key}"
+                explicit_url: str | None = None
             else:
-                remote_key = parsed.path.lstrip("/")
-                if not remote_key or ".." in remote_key.split("/"):
-                    raise ValueError(f"url_overrides[{raw_k!r}] has invalid URL path: {val!r}.")
-                resolved[raw_k] = (remote_key, val, val)
+                remote_key = _validate_rel_path(
+                    parsed.path.removeprefix("/"),
+                    label=f"url_overrides[{clean_k!r}]",
+                )
+                target_url = clean_url
+                req_target = clean_url
+                explicit_url = clean_url
         else:
-            if "://" in val:
-                raise ValueError(f"url_overrides[{raw_k!r}] uses unsupported scheme: {val!r}.")
-            remote_key = val.lstrip("/")
-            if not remote_key or ".." in remote_key.split("/"):
-                raise ValueError(f"url_overrides[{raw_k!r}] is an invalid relative key: {val!r}.")
-            resolved[raw_k] = (remote_key, f"/{remote_key}", None)
+            if "://" in raw_v:
+                raise ValueError(f"url_overrides[{clean_k!r}] uses unsupported scheme: {raw_v!r}.")
+            remote_key = _validate_rel_path(raw_v, label=f"url_overrides[{clean_k!r}]")
+            target_url = f"{clean_base}/{remote_key}"
+            req_target = target_url if base_has_path else f"/{remote_key}"
+            explicit_url = None
+
+        _record_unique_remote_target(
+            seen_remote_keys,
+            seen_urls,
+            rel_path=clean_k,
+            remote_key=remote_key,
+            target_url=target_url,
+            scope="url_overrides",
+        )
+        resolved[clean_k] = (remote_key, req_target, explicit_url)
     if bad_keys:
         bad_sorted = sorted(bad_keys)
         raise ValueError(
@@ -2078,8 +2365,14 @@ def build_descriptor(
     require_federation_anchors: bool = True,
     reviewed_on: str | None = None,
     url_overrides: Mapping[str, str] | None = None,
+    allow_insecure_http: bool = False,
 ) -> dict[str, Any]:
     """Describe selected tables of an emitted catalog with files, links, lineage, and discovery."""
+    clean_base = _validate_https_url(
+        base_url,
+        allow_insecure_http=allow_insecure_http,
+        label="base_url",
+    ).rstrip("/")
     pf = _preflight_local_catalog(
         data_dir,
         odcs_dir,
@@ -2100,8 +2393,32 @@ def build_descriptor(
 
     valid_rel_paths = frozenset(str(file["parquet_rel_path"]) for file, *_ in preflight_files)
     resolved_overrides = _resolve_url_overrides(
-        url_overrides, base_url=base_url, valid_rel_paths=valid_rel_paths
+        url_overrides,
+        base_url=clean_base,
+        valid_rel_paths=valid_rel_paths,
+        allow_insecure_http=allow_insecure_http,
     )
+
+    # Verify global uniqueness of remote_key and canonical URL across ALL files before HTTP I/O.
+    seen_global_keys: dict[str, str] = {}
+    seen_global_urls: dict[str, str] = {}
+    for file, *_ in preflight_files:
+        rel_path = str(file["parquet_rel_path"])
+        ov = resolved_overrides.get(rel_path)
+        if ov is not None:
+            remote_key, _req_target, explicit_url = ov
+            target_url = explicit_url or f"{clean_base}/{remote_key}"
+        else:
+            remote_key = KEY_PREFIX + rel_path
+            target_url = f"{clean_base}/{remote_key}"
+        _record_unique_remote_target(
+            seen_global_keys,
+            seen_global_urls,
+            rel_path=rel_path,
+            remote_key=remote_key,
+            target_url=target_url,
+            scope="resolved",
+        )
 
     multipart_semaphore = threading.Semaphore(2)
     checked: dict[str, dict[str, Any]] = {}
@@ -2129,11 +2446,35 @@ def build_descriptor(
     else:
         pool.shutdown(wait=True)
 
-    hidden_table_names = (
-        frozenset(str(entries[datasets[h]["path"]]["table_name"]) for h in hidden_aliases)
-        if public_only
-        else frozenset()
-    )
+    def _collect_contract_names(doc: Mapping[str, Any]) -> set[str]:
+        names: set[str] = set()
+        schema_list = doc.get("schema")
+        if isinstance(schema_list, list):
+            for schema_obj in schema_list:
+                if not isinstance(schema_obj, Mapping):
+                    continue
+                for k in ("id", "name", "physicalName"):
+                    v = schema_obj.get(k)
+                    if isinstance(v, str) and v.strip():
+                        names.add(v.strip())
+        return names
+
+    if public_only and hidden_aliases:
+        public_table_names: set[str] = set(selected_aliases)
+        for a in selected_aliases:
+            pub_entry = entries[datasets[a]["path"]]
+            public_table_names.add(str(pub_entry["table_name"]))
+            public_table_names.update(
+                _collect_contract_names(contracts_by_path[datasets[a]["path"]])
+            )
+        hidden_names_raw: set[str] = set(hidden_aliases)
+        for h in hidden_aliases:
+            hid_entry = entries[datasets[h]["path"]]
+            hidden_names_raw.add(str(hid_entry["table_name"]))
+            hidden_names_raw.update(_collect_contract_names(contracts_by_path[datasets[h]["path"]]))
+        hidden_table_names = frozenset(hidden_names_raw - public_table_names)
+    else:
+        hidden_table_names = frozenset()
 
     tables = []
     contracts_by_alias: dict[str, dict[str, Any]] = {}

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 import hashlib
 import json
 from pathlib import Path
+from typing import Any
 
 import httpx
 import pyarrow as pa
@@ -16,7 +18,12 @@ from companions.ddk_descriptor import (
     PUBLISHER_DISCOVERY_EXT,
     USER_AGENT,
     _assert_dag_tarjan,
+    _extract_years_from_value,
+    _infer_coverage,
+    _observe_table_coverage,
     _project_public_lineage,
+    _resolve_url_overrides,
+    _scrub_hidden_contract_relationships,
     build_descriptor,
     main,
 )
@@ -781,5 +788,496 @@ def test_url_overrides_verify_overridden_keys_and_reject_unknown_keys(
                 base_url="https://example.test",
                 client=client,
                 url_overrides={"nonexistent/stale_table.parquet": "data/objects/abc/stale.parquet"},
+            )
+    assert http_calls == 0
+
+
+def test_multi_year_coverage_lookaround_avoids_hyphen_truncation(tmp_path: Path) -> None:
+    """ss-ykq3 #1: hyphenated/range years emit full bounds rather than truncating to start year."""
+    assert _extract_years_from_value("2020-2024") == [2020, 2024]
+    assert _extract_years_from_value("2019-2023") == [2019, 2023]
+    assert _extract_years_from_value("2016-2020 / 2020/2024, 2018,2022") == [
+        2016,
+        2020,
+        2020,
+        2024,
+        2018,
+        2022,
+    ]
+    assert _extract_years_from_value("rucc-2023") == [2023]
+    assert _extract_years_from_value("20202024") == []
+    assert _extract_years_from_value("census-s1810") == []
+    assert _extract_years_from_value(float("nan")) == []
+    assert _extract_years_from_value(2020.5) == []
+
+    # Fallback alias coverage on hyphenated ranges + single-year + YYYYMM vintages.
+    cov_grants = _infer_coverage(
+        "irs-990-election-grants-2021-2025",
+        "irs_990_election_grants_2021_2025",
+        {},
+    )
+    assert cov_grants["period"] == {"start": "2021-01-01", "end": "2025-12-31"}
+
+    cov_rucc = _infer_coverage("rucc-2023", "rucc_2023", {})
+    assert cov_rucc["period"] == {"start": "2023-01-01", "end": "2023-12-31"}
+
+    cov_ym = _infer_coverage(
+        "usps-3d-base-service-standards-202611",
+        "usps_3d_base_service_standards_202611",
+        {},
+    )
+    assert cov_ym["period"] == {"start": "2026-01-01", "end": "2026-12-31"}
+
+    # Observed Parquet string vintage range emits full span in publisher discovery.
+    cvap_rel = "external/tribal_aiannh_cvap.parquet"
+    cvap_path = tmp_path / cvap_rel
+    cvap_path.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table(
+            {
+                "cvap_5yr_vintage": ["2019-2023", "2020-2024"],
+                "State_Abbr": ["FL", "FL"],
+            }
+        ),
+        cvap_path,
+    )
+    yr_bounds, states, _cols = _observe_table_coverage(tmp_path, [{"parquet_rel_path": cvap_rel}])
+    assert yr_bounds == (2019, 2024)
+    assert states == frozenset({"FL"})
+    cov_obs = _infer_coverage(
+        "tribal-aiannh-cvap",
+        "tribal_aiannh_cvap",
+        {},
+        observed=(yr_bounds, states, frozenset({"cvap_5yr_vintage", "State_Abbr"})),
+    )
+    assert cov_obs["period"] == {"start": "2019-01-01", "end": "2024-12-31"}
+
+    # End-to-end build_descriptor coverage emission for a hyphenated vintage table.
+    e2e_dir = tmp_path / "e2e_cov"
+    (e2e_dir / "enriched").mkdir(parents=True, exist_ok=True)
+    (e2e_dir / "external").mkdir(parents=True, exist_ok=True)
+    pq.write_table(
+        pa.table({"State_Abbr": ["FL"], "state_fips": ["12"]}),
+        e2e_dir / "enriched/dim_state.parquet",
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "S203_GEOID": ["12001", "12001"],
+                "LANGUAGE": ["Spanish", "Haitian"],
+                "ST": ["12", "12"],
+                "cvap_5yr_vintage": ["2019-2023", "2020-2024"],
+            }
+        ),
+        e2e_dir / "external/vra_sec203.parquet",
+    )
+    emit_catalog_odcs_contracts(e2e_dir, out_dir=e2e_dir / "odcs")
+    desc = _describe(e2e_dir)
+    disc_recs = {
+        r["target"]["datasetId"]: r for r in desc["extensions"][PUBLISHER_DISCOVERY_EXT]["records"]
+    }
+    assert disc_recs["urn:eavs-clc:dataset:vra-sec203"]["coverage"]["period"] == {
+        "start": "2019-01-01",
+        "end": "2024-12-31",
+    }
+
+
+def test_scrub_hidden_relationships_multischema_multiformat_and_bad_odps_sha(
+    data_dir: Path,
+) -> None:
+    """ss-ykq3 #2: scrub multi-object schemas & all FK formats; fail closed on bad odps_products."""
+    contract_doc: dict[str, Any] = {
+        "id": "urn:eavs-clc:odcs:pub_a",
+        "schema": [
+            {
+                "name": "pub_a",
+                "properties": [
+                    {"name": "id", "logicalType": "string"},
+                    {"name": "b_id", "logicalType": "string"},
+                    {"name": "h_id", "logicalType": "string"},
+                ],
+                "relationships": [
+                    {"type": "foreignKey", "from": "pub_a.b_id", "to": "pub_b.id"},
+                    {
+                        "type": "foreignKey",
+                        "from": "pub_a.b_id",
+                        "to": "schema/pub_b/properties/id",
+                    },
+                    {"type": "foreignKey", "from": "pub_a.b_id", "to": "pub_b/id"},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": "hid_t.id"},
+                    {
+                        "type": "foreignKey",
+                        "from": "pub_a.h_id",
+                        "to": "schema/hid_t/properties/id",
+                    },
+                    {
+                        "type": "foreignKey",
+                        "from": "pub_a.h_id",
+                        "to": "/schema/hid_t/properties/id",
+                    },
+                    {
+                        "type": "foreignKey",
+                        "from": "pub_a.h_id",
+                        "to": "contracts/hid_t.odcs.json#hid_t.id",
+                    },
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": "hid_t/id"},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": ["pub_b.id", "hid_t.id"]},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": {"table": "hid_t"}},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": ["pub_b.id", 123]},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": []},
+                    {"type": "foreignKey", "from": "pub_a.h_id", "to": None},
+                ],
+            },
+            {
+                "name": "pub_a_aux",
+                "properties": [{"name": "h_ref", "logicalType": "string"}],
+                "relationships": [
+                    {"type": "foreignKey", "from": "h_ref", "to": "schema/hid_t/properties/id"},
+                    {"type": "foreignKey", "from": "h_ref", "to": "hid_t/id"},
+                ],
+            },
+        ],
+    }
+    original = deepcopy(contract_doc)
+    res = _scrub_hidden_contract_relationships(contract_doc, frozenset({"hid_t"}))
+    assert contract_doc == original
+    assert res is not None
+    scrubbed, _sha = res
+    assert scrubbed["schema"][0]["relationships"] == [
+        {"type": "foreignKey", "from": "pub_a.b_id", "to": "pub_b.id"},
+        {"type": "foreignKey", "from": "pub_a.b_id", "to": "schema/pub_b/properties/id"},
+        {"type": "foreignKey", "from": "pub_a.b_id", "to": "pub_b/id"},
+    ]
+    assert "relationships" not in scrubbed["schema"][1]
+
+    # When only schema[1] (not schema[0]) carries a hidden link, scrubbing still triggers!
+    schema1_only = {
+        "id": "urn:eavs-clc:odcs:pub_s1",
+        "schema": [
+            {"name": "pub_s1", "properties": [{"name": "id", "logicalType": "string"}]},
+            {
+                "name": "pub_s1_extra",
+                "properties": [{"name": "h_ref", "logicalType": "string"}],
+                "relationships": [{"type": "foreignKey", "from": "h_ref", "to": "hid_t/id"}],
+            },
+        ],
+    }
+    res_s1 = _scrub_hidden_contract_relationships(schema1_only, frozenset({"hid_t"}))
+    assert res_s1 is not None
+    assert "relationships" not in res_s1[0]["schema"][1]
+
+    # End-to-end build_descriptor(public_only=True) scrubs schema[1] hidden FKs & rebinds SHA.
+    e2e_fk = data_dir / "e2e_fk"
+    for rel, cols in {
+        "enriched/dim_state.parquet": {"State_Abbr": ["FL"], "state_fips": ["12"]},
+        "enriched/dim_county_2022.parquet": {"county_fips_2022": ["12001"], "State_Abbr": ["FL"]},
+        "external/state_cvap_1yr.parquet": {
+            "Year": [2024],
+            "State_Abbr": ["FL"],
+            "cvap_est": [100],
+        },
+        "cleaned/timeseries.parquet": {
+            "eavs_row_id": ["row-1"],
+            "Year": [2024],
+            "FIPSCode": ["1200100000"],
+            "State_Abbr": ["FL"],
+        },
+        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"]},
+    }.items():
+        p = e2e_fk / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(pa.table(cols), p)
+    emit_catalog_odcs_contracts(e2e_fk, out_dir=e2e_fk / "odcs", strict_lineage=True)
+    dim_c_path = e2e_fk / "odcs" / "enriched" / "dim_county_2022.odcs.json"
+    dim_c_doc = json.loads(dim_c_path.read_text(encoding="utf-8"))
+    dim_c_doc["schema"].append(
+        {
+            "name": "dim_county_aux",
+            "properties": [{"name": "sr_ref", "logicalType": "string"}],
+            "relationships": [
+                {
+                    "type": "foreignKey",
+                    "from": "sr_ref",
+                    "to": "schema/state_rates/properties/State_Abbr",
+                },
+                {"type": "foreignKey", "from": "sr_ref", "to": "dim_state/State_Abbr"},
+            ],
+        }
+    )
+    dim_c_path.write_text(json.dumps(dim_c_doc, indent=2) + "\n", encoding="utf-8")
+    fk_manifest_path = e2e_fk / "odcs" / "manifest.json"
+    fk_manifest = json.loads(fk_manifest_path.read_text(encoding="utf-8"))
+    for entry in fk_manifest["contracts"]:
+        if entry["contract_rel_path"] == "enriched/dim_county_2022.odcs.json":
+            entry["contract_sha256"] = file_sha256(dim_c_path)
+    fk_manifest_path.write_text(json.dumps(fk_manifest, indent=2) + "\n", encoding="utf-8")
+
+    def respond_fk(request: httpx.Request) -> httpx.Response:
+        p = e2e_fk / request.url.path.removeprefix("/data/")
+        return httpx.Response(
+            200,
+            headers={"content-length": str(p.stat().st_size), "etag": f'"{_md5(p)}"'},
+        )
+
+    with httpx.Client(
+        base_url="https://example.test",
+        headers={"User-Agent": USER_AGENT},
+        transport=httpx.MockTransport(respond_fk),
+    ) as client:
+        fk_desc = build_descriptor(
+            e2e_fk,
+            e2e_fk / "odcs",
+            base_url="https://example.test",
+            client=client,
+            public_only=True,
+            require_federation_anchors=False,
+        )
+    dim_c_tbl = next(t for t in fk_desc["tables"] if t["table_name"] == "dim-county-2022")
+    assert dim_c_tbl["contract"]["schema"][1]["relationships"] == [
+        {"type": "foreignKey", "from": "sr_ref", "to": "dim_state/State_Abbr"}
+    ]
+    dim_c_rec = next(
+        r
+        for r in fk_desc["extensions"][PUBLISHER_DISCOVERY_EXT]["records"]
+        if r["target"]["datasetId"] == "urn:eavs-clc:dataset:dim-county-2022"
+    )
+    assert dim_c_rec["target"]["definition"]["sourceSha256"] != file_sha256(dim_c_path)
+
+    # Falsy / missing / malformed manifest["odps_products"] fails closed pre-HTTP!
+    manifest_path = data_dir / "odcs" / "manifest.json"
+    orig_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    prod_alias = orig_manifest["odps_products"][0]["alias"]
+    http_calls = 0
+
+    def fail_on_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    bad_odps_cases: list[Any] = [
+        [{"alias": prod_alias, "sha256": ""}],
+        [{"alias": prod_alias, "sha256": None}],
+        [{"alias": prod_alias}],
+        [{"alias": prod_alias, "sha256": "not-a-hex-sha256"}],
+        [{"alias": "", "sha256": "a" * 64}],
+        [
+            {"alias": prod_alias, "sha256": orig_manifest["odps_products"][0]["sha256"]},
+            {"alias": prod_alias, "sha256": orig_manifest["odps_products"][0]["sha256"]},
+        ],
+        [],
+        None,
+        "not-a-list",
+    ]
+    with httpx.Client(
+        base_url="https://example.test", transport=httpx.MockTransport(fail_on_http)
+    ) as client:
+        for bad_odps in bad_odps_cases:
+            tampered = deepcopy(orig_manifest)
+            tampered["odps_products"] = bad_odps
+            manifest_path.write_text(json.dumps(tampered), encoding="utf-8")
+            with pytest.raises(ValueError, match="odps_products"):
+                build_descriptor(
+                    data_dir,
+                    data_dir / "odcs",
+                    base_url="https://example.test",
+                    client=client,
+                )
+    assert http_calls == 0
+
+
+def test_observe_table_coverage_parquet_leaf_index_and_nested_pc_unique(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ss-ykq3 #3: resolve Parquet leaf index via path_in_schema and guard nested pc.unique."""
+    # 1. Preceding struct (2 leaves) + list<string> (1 leaf) shift Year from Arrow idx 2 -> leaf 3.
+    p_nested = tmp_path / "preceding_nested.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "meta": pa.array(
+                    [{"a": 1901, "b": "ZZ"}, {"a": 2099, "b": "YY"}],
+                    type=pa.struct([("a", pa.int64()), ("b", pa.string())]),
+                ),
+                "tags": pa.array([["t1", "t2"], ["t3"]], type=pa.list_(pa.string())),
+                "Year": pa.array([2016, 2024], type=pa.int64()),
+                "State_Abbr": pa.array(["CA", "CA"], type=pa.string()),
+            }
+        ),
+        p_nested,
+    )
+
+    orig_read_table = pq.read_table
+    read_cols: list[list[str]] = []
+
+    def spy_read_table(source: Any, *args: Any, **kwargs: Any) -> pa.Table:
+        read_cols.append(list(kwargs.get("columns") or ()))
+        return orig_read_table(source, *args, **kwargs)
+
+    monkeypatch.setattr(pq, "read_table", spy_read_table)
+    yr_bounds, states, _cols = _observe_table_coverage(
+        tmp_path,
+        [{"parquet_rel_path": "preceding_nested.parquet", "partition_values": {"state": "CA"}}],
+    )
+    assert yr_bounds == (2016, 2024)
+    assert states == frozenset({"CA"})
+    assert read_cols == []  # Year solved strictly from Parquet leaf row-group stats!
+
+    # 2. Sentinel 0 in numeric row-group min falls back to exact column scan.
+    p_sentinel = tmp_path / "sentinel.parquet"
+    pq.write_table(
+        pa.table({"Year": pa.array([0, 2020, 2024], type=pa.int64())}),
+        p_sentinel,
+    )
+    yr_sent, _st_sent, _ = _observe_table_coverage(
+        tmp_path, [{"parquet_rel_path": "sentinel.parquet"}]
+    )
+    assert yr_sent == (2020, 2024)
+
+    # 3. Nested struct "state" does not shadow primitive "state_abbr".
+    p_shadow = tmp_path / "shadow_state.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "state": pa.array([{"code": "XX"}], type=pa.struct([("code", pa.string())])),
+                "state_abbr": pa.array(["NY"], type=pa.string()),
+                "year": pa.array([2022], type=pa.int64()),
+            }
+        ),
+        p_shadow,
+    )
+    yr_sh, st_sh, _ = _observe_table_coverage(
+        tmp_path, [{"parquet_rel_path": "shadow_state.parquet"}]
+    )
+    assert yr_sh == (2022, 2022)
+    assert st_sh == frozenset({"NY"})
+
+    # 4. Map/struct-only candidate columns trigger ArrowNotImplementedError on pc.unique.
+    p_map = tmp_path / "map_only.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "state": pa.array([[("abbr", "TX")]], type=pa.map_(pa.string(), pa.string())),
+                "term": pa.array([{"label": "2024"}], type=pa.struct([("label", pa.string())])),
+            }
+        ),
+        p_map,
+    )
+    yr_map, st_map, _ = _observe_table_coverage(
+        tmp_path, [{"parquet_rel_path": "map_only.parquet"}]
+    )
+    assert yr_map is None
+    assert st_map == frozenset()
+
+
+def test_url_overrides_hardening_dedup_leading_slash_query_fragment_and_http(
+    data_dir: Path,
+) -> None:
+    """ss-ykq3 #4: fail-closed URL dedup, slash ambiguity, query/fragment, and http:// checks."""
+    known = frozenset({"a.parquet", "b.parquet", "c.parquet"})
+    base = "https://example.test"
+
+    # Valid https:// overrides (same-origin port normalized; cross-origin mirror preserved).
+    ok = _resolve_url_overrides(
+        {
+            "a.parquet": "data/objects/a.parquet",
+            "b.parquet": "https://EXAMPLE.TEST:443/data/objects/b.parquet",
+            "c.parquet": "https://mirror.example.org/objects/c.parquet",
+        },
+        base_url=base,
+        valid_rel_paths=known,
+    )
+    assert ok["a.parquet"] == ("data/objects/a.parquet", "/data/objects/a.parquet", None)
+    assert ok["b.parquet"] == ("data/objects/b.parquet", "/data/objects/b.parquet", None)
+    assert ok["c.parquet"] == (
+        "objects/c.parquet",
+        "https://mirror.example.org/objects/c.parquet",
+        "https://mirror.example.org/objects/c.parquet",
+    )
+
+    bad_overrides: list[dict[str, str]] = [
+        {"a.parquet": "http://example.test/data/a.parquet"},
+        {"a.parquet": "HTTP://example.test/data/a.parquet"},
+        {"a.parquet": "https://example.test/data/a.parquet?sig=1"},
+        {"a.parquet": "https://example.test/data/a.parquet#frag"},
+        {"a.parquet": "data/a.parquet?sig=1"},
+        {"a.parquet": "data/a.parquet#frag"},
+        {"a.parquet": "/data/a.parquet"},
+        {"a.parquet": "//data/a.parquet"},
+        {"a.parquet": "https://example.test///data/a.parquet"},
+        {"a.parquet": "https://mirror.example.org///objects/a.parquet"},
+        {"a.parquet": "data/./a.parquet"},
+        {"a.parquet": "data/../a.parquet"},
+        {"a.parquet": " data/a.parquet"},
+        {"a.parquet": "https://user:pass@example.test/data/a.parquet"},
+        {"a.parquet": "s3://bucket/data/a.parquet"},
+        {"a.parquet": "https://example.test/"},
+        # Collisions within url_overrides:
+        {"a.parquet": "data/dup.parquet", "b.parquet": "data/dup.parquet"},
+        {"a.parquet": "data/same.parquet", "b.parquet": "https://example.test/data/same.parquet"},
+        {
+            "a.parquet": "https://example.test/data/x.parquet",
+            "b.parquet": "https://EXAMPLE.TEST:443/data/x.parquet",
+        },
+        {
+            "a.parquet": "https://host1.example.com/objects/x.parquet",
+            "b.parquet": "https://host2.example.com/objects/x.parquet",
+        },
+        {
+            "a.parquet": "objects/x.parquet",
+            "b.parquet": "https://mirror.example.org/objects/x.parquet",
+        },
+    ]
+    for bad in bad_overrides:
+        with pytest.raises(ValueError):
+            _resolve_url_overrides(bad, base_url=base, valid_rel_paths=known)
+
+    # Global override-vs-default remote_key / URL collision fails closed BEFORE any HTTP I/O!
+    http_calls = 0
+
+    def fail_on_http(request: httpx.Request) -> httpx.Response:
+        nonlocal http_calls
+        http_calls += 1
+        raise AssertionError(f"Unexpected HTTP call: {request.url}")
+
+    with httpx.Client(base_url=base, transport=httpx.MockTransport(fail_on_http)) as client:
+        with pytest.raises(ValueError, match="Duplicate resolved remote_key"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url=base,
+                client=client,
+                url_overrides={"external/vra_sec203.parquet": "data/enriched/dim_state.parquet"},
+            )
+        with pytest.raises(ValueError, match="Duplicate resolved remote_key"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url=base,
+                client=client,
+                url_overrides={
+                    "external/vra_sec203.parquet": (
+                        "https://EXAMPLE.TEST:443/data/enriched/dim_state.parquet"
+                    )
+                },
+            )
+        with pytest.raises(ValueError, match="Duplicate resolved remote_key"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url=base,
+                client=client,
+                url_overrides={
+                    "external/vra_sec203.parquet": (
+                        "https://mirror.example.org/data/enriched/dim_state.parquet"
+                    )
+                },
+            )
+        with pytest.raises(ValueError, match="insecure http://"):
+            build_descriptor(
+                data_dir,
+                data_dir / "odcs",
+                base_url="http://example.test",
+                client=client,
             )
     assert http_calls == 0

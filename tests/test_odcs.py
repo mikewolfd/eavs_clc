@@ -2784,3 +2784,153 @@ def test_verify_lineage_sidecar_rejects_duplicates_and_internal_source_record() 
     ext_der["role_counts"] = {"derived": 2}
     ext_der["origin_counts"] = {"rule": 1, "third_party": 1}
     assert verify_lineage_sidecar(ext_der, require_complete_lineage=True) == []
+
+
+def test_odcs_round6_journalist_fixes() -> None:
+    """Verify M5, m1 (Year/FIPSCode/State_Abbr), m2 caveats, and m3/m4 unit scales."""
+    from typing import Any
+
+    from companions import mart
+    from companions.odcs import (
+        CORE_DATASET_SPECS,
+        _infer_property_description,
+        _infer_unit_scale,
+        build_odcs_contract,
+    )
+
+    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {p["name"]: p for p in contract["schema"][0]["properties"]}
+
+    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
+        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
+
+    # m1: Year, FIPSCode, State_Abbr precede _describe_eavs_ts_column on core tables.
+    for tbl in ("timeseries", "state_rates", "eavs_medsl_presidential"):
+        spec = CORE_DATASET_SPECS[tbl]
+        year_cdef = CONCEPT_REGISTRY["election-year"]
+        assert _infer_unit_scale("Year", {"logicalType": "integer"}, year_cdef, table_name=tbl) == (
+            "year"
+        )
+        assert _infer_unit_scale("Year", {"logicalType": "integer"}, None, table_name=tbl) == "year"
+        year_desc = _infer_property_description(
+            "Year", {"logicalType": "integer"}, spec, year_cdef, "year"
+        )
+        assert "Infrastructure reported count" not in year_desc
+        assert "election cycle year" in year_desc.lower()
+        assert (
+            _infer_unit_scale(
+                "FIPSCode",
+                {"logicalType": "string"},
+                CONCEPT_REGISTRY["eavs-fips-10"],
+                table_name=tbl,
+            )
+            == "FIPS/GEOID"
+        )
+        assert (
+            _infer_unit_scale(
+                "State_Abbr",
+                {"logicalType": "string"},
+                CONCEPT_REGISTRY["state-abbr"],
+                table_name=tbl,
+            )
+            == "identifier"
+        )
+
+    # m2: concise non-empty description.limitations on key non-mart specs.
+    expected_keywords = {
+        "timeseries": ("literal 0", "swap", "fractional"),
+        "policy_survey": ("policy_survey_sentinels", "categorical", "date string"),
+        "state_rates": ("exceed 1.0", "has_large_missing_jurisdiction_flag"),
+        "eavs_medsl_presidential": ("margin_pct", "_pct", "residual_vote_rate_clean"),
+        "openfema_disasters": ("2024", "openfema_bulk_2004_2026", "2020 county FIPS"),
+        "county_cvap_5yr": ("5-year", "MOE"),
+        "vra_sec203": ("2021", "SUMLVL", "LEPPCT"),
+        "bridge_county_2020_2022": ("pre-2020", "owl:sameAs"),
+    }
+    for key, keywords in expected_keywords.items():
+        spec = CORE_DATASET_SPECS[key]
+        schema = pa.schema(
+            [pa.field(col, pa.string()) for col in dict.fromkeys((*spec.primary_key, "dummy_col"))]
+        )
+        # Skip concept/constraint validation on dummy schema via empty minimal tags/constraints.
+        from dataclasses import replace
+
+        c = build_odcs_contract(
+            schema,
+            replace(
+                spec,
+                concept_tags={},
+                column_constraints={},
+                relationships=(),
+                quality=(),
+            ),
+            enforce_concept_types=False,
+        )
+        lim = c["description"].get("limitations", "")
+        assert lim, key
+        for kw in keywords:
+            assert kw.lower() in lim.lower(), (key, kw, lim)
+
+    # M5, m3, m4 across mart_1, mart_3, mart_7, mart_8, and policy_survey.
+    m1_p = _props(
+        build_odcs_contract(
+            mart.MART_1_SCHEMA,
+            mart.DATASET_SPECS["mart_1_turnout_residual_votes"],
+            enforce_concept_types=False,
+        )
+    )
+    assert _cp_map(m1_p["medsl_pres_residual_vote_rate"])["unit_scale"] == "signed proportion"
+    assert _cp_map(m1_p["medsl_pres_residual_vote_rate"])["is_additive"] is False
+
+    m3_p = _props(
+        build_odcs_contract(
+            mart.MART_3_SCHEMA,
+            mart.DATASET_SPECS["mart_3_list_maintenance_policy"],
+            enforce_concept_types=False,
+        )
+    )
+    for col in (
+        "expected_migration_outflow_count",
+        "expected_adult_deaths_count",
+        "expected_natural_churn_count",
+    ):
+        assert _cp_map(m3_p[col])["unit_scale"] == "count (may be fractional)", col
+
+    m7_p = _props(
+        build_odcs_contract(
+            mart.MART_7_SCHEMA,
+            mart.DATASET_SPECS["mart_7_equity_disability_tribal_litigation"],
+            enforce_concept_types=False,
+        )
+    )
+    assert "WA UWED excluded" in m7_p["is_self_reported_race_state"]["description"]
+    assert "AL, FL, LA, NC, SC" in m7_p["is_self_reported_race_state"]["description"]
+
+    m8_p = _props(
+        build_odcs_contract(
+            mart.MART_8_SCHEMA,
+            mart.DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"],
+            enforce_concept_types=False,
+        )
+    )
+    for col in (
+        "cvr_ballot_contest_evaluations",
+        "cvr_undervotes",
+        "cvr_overvotes",
+        "cvr_residual_votes",
+        "cvr_rcv_ballots_cast",
+        "cvr_rcv_exhausted_ballots",
+    ):
+        assert _cp_map(m8_p[col])["unit_scale"] == "count (may be fractional)", col
+    for col in (
+        "cd_metric_lower",
+        "cd_metric_weighted_est",
+        "cd_metric_upper",
+        "cd_metric_point_safe",
+    ):
+        assert "non-additive across metric_name" in _cp_map(m8_p[col])["unit_scale"]
+        assert _cp_map(m8_p[col])["is_additive"] is False
+
+    assert _infer_unit_scale("eric_membership_spell", {"logicalType": "integer"}, None) == (
+        "ordinal index"
+    )

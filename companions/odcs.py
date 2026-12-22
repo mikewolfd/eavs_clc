@@ -2751,19 +2751,19 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "cvr_ballot_contest_evaluations": (
         "Total Cast Vote Record contest-level ballot evaluations aggregated across contests "
-        "(count; NOT unique voter turnout; emitted once per canonical (Year, cd_geoid) on "
-        "metric_name='cvr_forensics_only').",
-        "count",
+        "(apportioned count; NOT unique voter turnout; emitted once per canonical (Year, cd_geoid) "
+        "on metric_name='cvr_forensics_only').",
+        "count (may be fractional)",
     ),
     "cvr_undervotes": (
-        "Cast Vote Record contest-level undervote evaluations (count; NULL when source "
+        "Cast Vote Record contest-level undervote evaluations (apportioned count; NULL when source "
         "reports inseparable combined residual votes such as NYC/Dominion).",
-        "count",
+        "count (may be fractional)",
     ),
     "cvr_overvotes": (
-        "Cast Vote Record contest-level overvote evaluations (count; NULL when source "
+        "Cast Vote Record contest-level overvote evaluations (apportioned count; NULL when source "
         "reports inseparable combined residual votes such as NYC/Dominion).",
-        "count",
+        "count (may be fractional)",
     ),
     "hall_vbm_adopted_flag": (
         "California Voter's Choice Act (VCA) all-mail adoption indicator (boolean; TRUE/FALSE "
@@ -3040,6 +3040,11 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     "medsl_pres_residual_votes": (
         "MEDSL statewide presidential residual votes (turnout minus presidential votes).",
         "count",
+    ),
+    "medsl_pres_residual_vote_rate": (
+        "MEDSL county-matched presidential residual vote rate (signed proportion; raw unbounded, "
+        "matching residual_vote_rate).",
+        "signed proportion",
     ),
     "medsl_senate_total_votes": ("MEDSL statewide general-election U.S. Senate votes.", "count"),
     "medsl_senate_residual_votes": (
@@ -3532,17 +3537,19 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "category/code",
     ),
     "expected_migration_outflow_count": (
-        "Expected 1-year annual adult domestic out-migration count for the county.",
-        "count",
+        "Expected 1-year annual adult domestic out-migration count for the county "
+        "(may be fractional).",
+        "count (may be fractional)",
     ),
     "expected_adult_deaths_count": (
-        "Expected 1-year annual adult mortality count for the county.",
-        "count",
+        "Expected 1-year annual adult mortality count for the county (may be fractional).",
+        "count (may be fractional)",
     ),
     "expected_natural_churn_count": (
         "1-year annual ceiling of expected natural demographic churn (migration + deaths; "
-        "EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds to 2x annual / ~1x 2-year EAVS cycle).",
-        "count",
+        "may be fractional; EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds to 2x annual / "
+        "~1x 2-year EAVS cycle).",
+        "count (may be fractional)",
     ),
     "expected_natural_churn_rate": (
         "1-year annual ceiling expected natural churn rate (NOT comparable directly to 2-year "
@@ -4275,6 +4282,41 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "negative for prior-year GAAP capital credit adjustments).",
         "USD (signed)",
     ),
+    "election_spend_debt_usd": (
+        "Harmonized county election administration debt-service expenditure in USD "
+        "(separate from operating and capital totals).",
+        "USD",
+    ),
+    "state_admin_mail_channel": (
+        "State administrative mail-ballot reporting channel/pipeline scope code.",
+        "category/code",
+    ),
+    "state_admin_mail_conservation_bad_flag": (
+        "True when state administrative mail-ballot funnel components violate conservation bounds.",
+        "boolean",
+    ),
+    "state_confnotc_reasons_accounted_share": (
+        "Share of statewide NVRA confirmation notices accounted for by reported reason categories.",
+        "proportion [0, 1]",
+    ),
+    "mohr_reporting_jurisdiction_count": (
+        "Count of reporting jurisdictions aggregated into this county-year Mohr et al. "
+        "finance row.",
+        "count",
+    ),
+    "mohr_is_partial_county": (
+        "True when Mohr et al. county-year expenditure covers only a partial subset of county "
+        "jurisdictions.",
+        "boolean",
+    ),
+    "county_cvap_5yr_vintage": (
+        "ACS 5-year county CVAP release vintage label attached to this row (e.g., 2020-2024).",
+        "text/code",
+    ),
+    "svi_vintage_year": (
+        "CDC/ATSDR Social Vulnerability Index (SVI) release vintage year attached to this row.",
+        "year",
+    ),
     "election_spend_total_usd": (
         "Harmonized county total election expenditure (operating + capital; USD).",
         "USD",
@@ -4338,7 +4380,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     # Mart 7: Equity, Disability, Tribal, Litigation
     "is_self_reported_race_state": (
-        "True for statutory self-reported voter-race states (AL, FL, LA, NC, SC, WA).",
+        "True for statutory self-reported voter-race states "
+        "(AL, FL, LA, NC, SC; modeled WA UWED excluded).",
         "boolean",
     ),
     "svra_black_share": (
@@ -4590,21 +4633,25 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "cd_metric_lower": (
-        "Sharp Manski worst-case lower bound for metric_name on this congressional district.",
-        "metric unit (rate/proportion or count)",
+        "Sharp Manski worst-case lower bound for metric_name on this congressional district "
+        "(units depend on metric_name; non-additive across mixed metric_name rows).",
+        "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
     "cd_metric_weighted_est": (
         "VAP/population-weighted point estimate for metric_name (masked to NULL whenever "
-        "cd_denom_weighted_est < 1.0).",
-        "metric unit (rate/proportion or count)",
+        "cd_denom_weighted_est < 1.0; units depend on metric_name and are non-additive across "
+        "mixed metric_name rows).",
+        "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
     "cd_metric_upper": (
-        "Sharp Manski worst-case upper bound for metric_name on this congressional district.",
-        "metric unit (rate/proportion or count)",
+        "Sharp Manski worst-case upper bound for metric_name on this congressional district "
+        "(units depend on metric_name; non-additive across mixed metric_name rows).",
+        "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
     "manski_bound_width": (
-        "Width of the Manski identification interval (cd_metric_upper - cd_metric_lower).",
-        "metric unit (rate/proportion or count)",
+        "Width of the Manski identification interval (cd_metric_upper - cd_metric_lower; "
+        "units depend on metric_name and are non-additive across mixed metric_name rows).",
+        "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
     "cd_denom_weighted_est": (
         "Estimated weighted denominator mass supporting cd_metric_weighted_est.",
@@ -4612,22 +4659,23 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "cd_metric_point_safe": (
         "Exact point estimate populated strictly when has_split_counties is False and all "
-        "crosswalk counties are observed (NULL in [0.50, 1.0) split band).",
-        "metric unit (rate/proportion or count)",
+        "crosswalk counties are observed (NULL in [0.50, 1.0) split band; units depend on "
+        "metric_name and are non-additive across mixed metric_name rows).",
+        "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
     "cvr_residual_votes": (
         "Exact Cast Vote Record residual votes across ALL contests (undervotes + overvotes; "
-        "preserved even when non-separable under/overvotes are NULL).",
-        "count",
+        "apportioned count; preserved even when non-separable under/overvotes are NULL).",
+        "count (may be fractional)",
     ),
     "cvr_rcv_ballots_cast": (
         "CVR ballot evaluations restricted strictly to multi-round ranked-choice contests "
-        "(is_rcv=True and rcv_rounds>1).",
-        "count",
+        "(is_rcv=True and rcv_rounds>1; apportioned count).",
+        "count (may be fractional)",
     ),
     "cvr_rcv_exhausted_ballots": (
-        "CVR exhausted ballots in multi-round ranked-choice contests.",
-        "count",
+        "CVR exhausted ballots in multi-round ranked-choice contests (apportioned count).",
+        "count (may be fractional)",
     ),
     "cvr_rcv_exhaustion_rate": (
         "Multi-round RCV exhausted ballots divided by cvr_rcv_ballots_cast.",
@@ -5290,7 +5338,10 @@ _NON_MART_COLUMN_DESCRIPTIONS: dict[str, tuple[str, str]] = {
         "Labeled voter ID requirement tier (photo_id, non_photo_id, none).",
         "category/code",
     ),
-    "eric_membership_spell": ("Ordinal ERIC membership spell index for the state (1+).", "count"),
+    "eric_membership_spell": (
+        "Ordinal ERIC membership spell index for the state (1+).",
+        "ordinal index",
+    ),
     "eric_join_date": ("ISO date when the state joined ERIC.", "date string"),
     "eric_exit_announced_date": (
         "ISO date when the state announced exit from ERIC.",
@@ -5624,30 +5675,32 @@ def _infer_unit_scale(
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][1]
     if field_name in _NON_MART_COLUMN_DESCRIPTIONS:
         return _NON_MART_COLUMN_DESCRIPTIONS[field_name][1]
+    low = field_name.lower()
+    ltype = str(prop.get("logicalType") or "")
+    if concept_def is not None:
+        if concept_def.key == "election-year":
+            return "year"
+        if concept_def.kind == "identifier":
+            if any(tok in concept_def.key for tok in ("fips", "cd-", "zcta", "geoid")):
+                return "FIPS/GEOID"
+            return "identifier"
+        if concept_def.key == "election-spend-capital-usd":
+            return "USD (signed)"
+        if concept_def.key.endswith("-usd"):
+            return "USD"
+    if low == "year":
+        return "year"
     if table_name == "state_rates":
         sr_hit = _describe_state_rate_column(field_name)
         if sr_hit is not None:
             return sr_hit[1]
     if table_name in {"timeseries", "state_rates", "eavs_medsl_presidential"}:
-        ts_hit = _describe_eavs_ts_column(field_name, str(prop.get("logicalType") or ""))
+        ts_hit = _describe_eavs_ts_column(field_name, ltype)
         if ts_hit is not None:
             return ts_hit[1]
-    low = field_name.lower()
-    ltype = str(prop.get("logicalType") or "")
-    if concept_def is not None:
-        if concept_def.kind == "identifier":
-            if any(tok in concept_def.key for tok in ("fips", "cd-", "zcta", "geoid")):
-                return "FIPS/GEOID"
-            return "identifier"
-        if concept_def.key == "election-year":
-            return "year"
-        if concept_def.key == "election-spend-capital-usd":
-            return "USD (signed)"
-        if concept_def.key.endswith("-usd"):
-            return "USD"
     if ltype == "boolean" or low.endswith("_flag") or low.startswith(("is_", "has_")):
         return "boolean"
-    if low in {"year", "election_year", "fiscal_year", "survey_year"} or low.endswith(
+    if low in {"election_year", "fiscal_year", "survey_year"} or low.endswith(
         ("_year", "_vintage")
     ):
         return "year" if "vintage" not in low or ltype == "integer" else "category/code"
@@ -5721,6 +5774,15 @@ def _infer_property_description(
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][0]
     if field_name in _NON_MART_COLUMN_DESCRIPTIONS:
         return _NON_MART_COLUMN_DESCRIPTIONS[field_name][0]
+    if (
+        concept_def is not None
+        and concept_def.description.strip()
+        and (concept_def.key == "election-year" or concept_def.kind == "identifier")
+    ):
+        base_desc = concept_def.description.strip().rstrip(".")
+        return f"{base_desc} (unit/scale: {unit_scale})."
+    if field_name.lower() == "year":
+        return f"Four-digit federal or state election cycle year (unit/scale: {unit_scale})."
     if spec.table_name == "state_rates":
         sr_hit = _describe_state_rate_column(field_name)
         if sr_hit is not None:
@@ -6442,6 +6504,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "bitemporal_relation_type='split_m2m_ct_towns' (and relation type non-null).",
             ),
         ),
+        caveats=(
+            "Connecticut Planning Region transitions are M:N splits (never owl:sameAs).",
+            "Incomplete CT town voter totals fall back uniformly to town_share_of_2020_county.",
+            "Includes pre-2020 historical county overrides (e.g., merged Bedford City VA and "
+            "renamed Shannon/Oglala Lakota SD).",
+        ),
         description=(
             "Explicit bitemporal bridge between Census 2020 counties and 2022+ counties / CT "
             "Planning Regions (never owl:sameAs across M:N splits; records relation type and "
@@ -6493,6 +6561,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"Year" IS NULL OR ("Year" % 2) <> 0',
                 "EAVS election cycle Year must be non-null and even.",
             ),
+        ),
+        caveats=(
+            "EAC EAVS v2.0 encodes some missing early-cycle counts (e.g., 2006 turnout/regist "
+            "in several states) as literal 0 rather than NULL.",
+            "Confirmed 2020 IL Section A swaps remain in upstream rows unless masked downstream.",
+            "Missingness sentinel codes (-66/-77/-88/-99) are stripped into timeseries_sentinels; "
+            "float-stored counts may reflect fractional or apportioned values on merged/split "
+            "jurisdictions.",
         ),
         description="Cleaned Core EAVS v2.0 jurisdiction-by-cycle timeseries Parquet.",
         physical_name="timeseries.parquet",
@@ -6553,6 +6629,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'AND "eric_member_election_day")',
                 "eric_member_election_day must be non-null and agree with intercycle status.",
             ),
+        ),
+        caveats=(
+            "EAC Policy Survey missingness sentinels (-66/-77/-88/-99) are stripped into "
+            "policy_survey_sentinels.",
+            "Integer policy items are non-additive categorical codes (e.g., 1=Yes, 2=No) and "
+            "deadline columns are date strings.",
+            "eric_member_election_day distinguishes Election Day status from "
+            "eric_member_intercycle.",
         ),
         description="Cleaned EAC Election Administration Policy Survey with ERIC membership.",
         physical_name="policy_survey.parquet",
@@ -6626,6 +6710,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "large_missing_jurisdiction_metrics must be populated iff "
                 "has_large_missing_jurisdiction_flag is True.",
             ),
+        ),
+        caveats=(
+            "registration_rate and active_registration_rate are ratios that may exceed 1.0 due "
+            "to inactive rolls or ACS CVAP estimation lag.",
+            "Metrics apply dual-coverage gating (95% CVAP / 80% EAVS) and set "
+            "has_large_missing_jurisdiction_flag when a single missing jurisdiction reaches >= 5% "
+            "of voter base.",
+            "ACS 1-year cvap_est covers 2020+ cycles for 50 states + DC + PR only (excludes AS, "
+            "GU, MP, VI).",
         ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
         physical_name="state_rates.parquet",
@@ -7195,6 +7288,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "residual_vote_count < 0 otherwise.",
             ),
         ),
+        caveats=(
+            "margin_pct uses [0, 1] proportion scale despite its _pct suffix (NOT [0, 100] "
+            "percentage points).",
+            "Raw residual_vote_rate is signed and unbounded; use residual_vote_rate_clean for the "
+            "[-0.05, 0.05] outlier-masked rate.",
+            "Unmatched counties such as Kalawao County, HI (15005) have medsl_matched=False and "
+            "NULL presidential return counts.",
+        ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
         physical_name="eavs_medsl_presidential.parquet",
         tags=("tier_a", "medsl", "residual-votes"),
@@ -7356,6 +7457,13 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             },
             ("county_fips_2022",),
         ),
+        caveats=(
+            "ACS 5-year CVAP (2020-2024 rolling pooled vintage) is not directly comparable to "
+            "single-year ACS 1-year CVAP estimates.",
+            "Published counts follow Census rounding grids; small counties can exhibit high "
+            "relative 90% MOE (cvap_5yr_rel_moe > 0.20).",
+            "Keyed on 2022 county FIPS vintage; use bridge_county_2020_2022 for 2020 legacy units.",
+        ),
         description="Census ACS 5-year (2020-2024) county Citizen Voting Age Population.",
         physical_name="county_cvap_5yr.parquet",
         tags=("geographic-reference", "turnout-benchmarks"),
@@ -7401,6 +7509,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "VACLEP and VACIT must co-occur with VACLEP <= VACIT.",
             ),
         ),
+        caveats=(
+            "Based on the 2021 Census VRA Section 203 determination vintage.",
+            "Mixes summary levels (040 State, 050 County, 060 MCD); filter by SUMLVL/LEVEL before "
+            "aggregating.",
+            "LEPPCT uses [0, 100] percentage-point scale (NOT [0, 1] proportion).",
+        ),
         description="Census 2021 VRA Section 203 minority-language assistance determinations.",
         physical_name="vra_sec203.parquet",
         tags=("geographic-reference", "election-laws-litigation"),
@@ -7438,6 +7552,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'AND "incident_begin_date" > "incident_end_date")',
                 "incident_begin_date must be non-null and <= incident_end_date when ended.",
             ),
+        ),
+        caveats=(
+            "Tier-A openfema_disasters covers pre-election declarations for the 2024 cycle window "
+            "only (use Tier-C openfema_bulk_2004_2026 for 2004-2026 multi-cycle panels).",
+            "Keyed on 2020 county FIPS vintage; bridge to 2022+ counties via "
+            "bridge_county_2020_2022.",
+            "Includes tribal non-county (000) declarations; exclude or separate them when "
+            "computing county-level disaster counts.",
         ),
         description="OpenFEMA pre-election major disaster declarations (uses 2020 county FIPS).",
         physical_name="openfema_disasters.parquet",

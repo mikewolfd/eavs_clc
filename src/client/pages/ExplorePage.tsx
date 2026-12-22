@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { ExploreResponse } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { ScatterPlot, StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
@@ -114,9 +115,9 @@ export function ExplorePage() {
             <button type="button" onClick={handleCopyLink} className="dd-btn dd-btn-secondary">
               {copied ? 'Link copied' : 'Copy link to this view'}
             </button>
-            <a href={exportUrl} download className="dd-btn dd-btn-primary">
+            <ApiLink to={exportUrl} className="dd-btn dd-btn-primary">
               Download CSV
-            </a>
+            </ApiLink>
           </div>
         </div>
 
@@ -415,9 +416,9 @@ export function ExplorePage() {
                   </div>
                 )}
                 <p className="font-mono-data text-[12px] text-[var(--ink-muted)] m-0 break-all">
-                  <a href={exportUrl.replace('/export.csv', '')} className="text-[var(--blue)] underline">
-                    GET {exportUrl.replace('/export.csv', '')}
-                  </a>
+                  <ApiLink to={exportUrl.replace('/export.csv', '')} className="text-[var(--blue)] underline">
+                    Get this table's data (JSON)
+                  </ApiLink>
                   {' · '}
                   <Link to="/how-we-know#measures" className="text-[var(--blue)] underline">
                     Measure definitions

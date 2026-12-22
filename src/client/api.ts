@@ -17,6 +17,7 @@ import type {
   TableDetailResponse,
   TopicDetailResponse,
 } from '../server/types';
+import { fetchJson } from './transport';
 
 export interface AllStatesSummaryResponse {
   year: number;
@@ -158,23 +159,6 @@ export interface ExploreQueryParams {
   sortDir?: 'asc' | 'desc';
   page?: number;
   pageSize?: number;
-}
-
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body?.error) message = body.error;
-    } catch {
-      // ignore non-JSON error bodies
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
 }
 
 export const api = {

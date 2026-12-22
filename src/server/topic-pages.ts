@@ -24,7 +24,7 @@ import {
   type CountyYearRecord,
 } from './core-store.js';
 import { tablesForTopic } from './data-library.js';
-import { loadParquetTable } from './ddk-client.js';
+import { loadParquetTable } from './sources.js';
 import { capitalize, countOf, joinWords, perHundred, yearSpan } from './narrative.js';
 import { buildPage, buildQuestionOverviews, nationalTotals, questionPageSpec, type Kpis, type PageConfig, type PageSpec } from './question-pages.js';
 import { ELECTION_RESULTS_TOPIC, SHOW_ELECTION_RESULTS, TOPIC_BY_SLUG, TOPICS } from './topics.js';
@@ -823,7 +823,7 @@ export async function buildTopicDetail(store: CoreStore, slug: string): Promise<
     name: meta.name,
     sources: meta.sources,
     // The laws page has no rate of its own, so its years come from the rules themselves.
-    yearSpan: page.measures.length > 0 ? page.yearSpan : yearSpan(store.availableYears),
+    yearSpan: page.measures.length > 0 ? page.yearSpan : yearSpan(ruleChanges(store).years),
     panels: panels.filter((p) => (p.bars?.length ?? 0) > 0 || (p.table?.rows.length ?? 0) > 0),
     narrower: buildQuestionOverviews(store).filter((q) => meta.narrower.includes(q.slug)),
     tables: tablesForTopic(store.catalog, slug),

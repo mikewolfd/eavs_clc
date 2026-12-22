@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { layerFromTags } from './ddk-client.js';
+import { layerFromTags } from './catalog.js';
 import {
   exportExploreCsv,
   exportFindingCsv,

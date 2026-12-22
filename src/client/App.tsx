@@ -1,6 +1,7 @@
 import React, { useEffect } from 'react';
 import { BrowserRouter, Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
 import { SiteLayout } from './components/Layout';
+import { WorkingNotice } from './components/WorkingNotice';
 import { HomePage } from './pages/HomePage';
 import { FindingsIndexPage } from './pages/FindingsIndexPage';
 import { FindingDetailPage } from './pages/FindingDetailPage';
@@ -60,6 +61,7 @@ export function App() {
   return (
     <BrowserRouter>
       <ScrollToTarget />
+      <WorkingNotice />
       <SiteLayout>
         <Routes>
           <Route path="/" element={<HomePage />} />

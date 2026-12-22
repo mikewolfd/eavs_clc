@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { CountyDetailResponse } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import {
   ErrorState,
   FindingCard,
@@ -132,7 +133,7 @@ export function CountyPage() {
           </h2>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
             {data.statewideEavsOnly
-              ? `${data.stateName} reports for the whole state, not for each area. Wait times for ${data.waitYear} are the one measure we have for ${data.countyName}.`
+              ? `${data.stateName} reports as a whole, not area by area. Wait times for ${data.waitYear} are the one measure we have for ${data.countyName}.`
               : `The shaded bar is where the middle half of similar counties fall. The line is the typical one. Similar here means ${data.peerGroupLabel}.`}
           </p>
 
@@ -179,7 +180,7 @@ export function CountyPage() {
           </h2>
           {data.history.length === 0 ? (
             <div className="dd-card p-5 text-[15px] text-[var(--ink-soft)]">
-              {data.stateName} reports for the whole state, not for each area.{' '}
+              {data.stateName} reports as a whole, not area by area.{' '}
               <Link
                 to={`/places/${data.stateAbbr.toLowerCase()}?year=${data.year}`}
                 className="font-semibold text-[var(--blue)] hover:underline"
@@ -245,9 +246,9 @@ export function CountyPage() {
             <a href="https://www.usa.gov/state-election-office" className="dd-btn dd-btn-secondary">
               Find your election office
             </a>
-            <a href={`/api/places/county/${data.fips}?year=${data.year}`} className="dd-btn dd-btn-secondary">
+            <ApiLink to={`/api/places/county/${data.fips}?year=${data.year}`} className="dd-btn dd-btn-secondary">
               Get this page's data (JSON)
-            </a>
+            </ApiLink>
           </div>
         </section>
       </div>

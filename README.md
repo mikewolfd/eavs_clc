@@ -115,6 +115,15 @@ Or run any connector independently after building the core timeseries and geo br
   - *Live-curated captures:* OpenFEMA v2 (95-day pre-election window) and Verified Voting Verifier query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes. In offline mode (`--skip-downloads`), Verified Voting verifies both the cached ZIP structure and its `.sha256.json` capture receipt fail-closed.
 - **Deferred CD119 District Allocation:** County-to-CD119 congressional district allocation is intentionally deferred until vintage-matched block-level 18+ VAP weights and MCD crosswalks exist (naive county-level total-population splits break on WI/CT/MA municipal boundaries and ignore VAP demographic skew).
 
+## Website
+
+The site at <https://vote.civictechdc.org> (`src/`, React with TypeScript) reads the published catalog. It can run in two ways, with the same code and the same numbers:
+
+- **With a server:** `bun install`, `npm run build`, `npm start`, then open <http://localhost:3000>.
+- **As plain files:** `npm run build:static` writes every page to `dist/site`, and `npm run serve:static` shows it on <http://localhost:4173>. Other years, Explore and downloads are worked out in the browser from saved tables.
+
+The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day, with the newest data and code. Browser tests are in `e2e/`.
+
 ## Publishing the Catalog
 
 The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a

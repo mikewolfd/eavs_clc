@@ -4,7 +4,7 @@
  */
 import { cleanNumeric } from './analytics.js';
 import { is50StateOrDc, str, type CoreStore } from './core-store.js';
-import { loadParquetTable } from './ddk-client.js';
+import { loadParquetTable } from './sources.js';
 import { SHOW_ELECTION_RESULTS } from './topics.js';
 import type { ElectionResultsResponse } from './types.js';
 

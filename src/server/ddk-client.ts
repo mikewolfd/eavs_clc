@@ -1,51 +1,12 @@
 import { parquetMetadata, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
+import { layerFromTags, tableKey, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
 
 // The full catalog, because the compact one leaves out column definitions.
 const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc';
 const CURRENT_POINTER_URL = 'https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json';
 const DAD_BASE_URL = 'https://dad.spicygov.ai/';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-
-/** Each layer is built from the one before it. The catalog says which one a table is in. */
-export const CATALOG_LAYERS = ['source', 'linked', 'answers'] as const;
-export type CatalogLayer = (typeof CATALOG_LAYERS)[number] | 'unlabeled';
-
-/** Reads the catalog's own `layer:...` tag. Never guesses from the table's name. */
-export function layerFromTags(tags: unknown): CatalogLayer {
-  const tag = Array.isArray(tags) ? tags.find((t) => String(t).startsWith('layer:')) : undefined;
-  const layer = String(tag ?? '').slice('layer:'.length);
-  return CATALOG_LAYERS.find((l) => l === layer) ?? 'unlabeled';
-}
-
-export interface CatalogDatasetMeta {
-  alias: string;
-  name: string;
-  layer: CatalogLayer;
-  description: string;
-  rows: number;
-  sizeBytes: number;
-  columns: string[];
-  columnDetails: Array<{ name: string; type: string; description: string }>;
-  /** What the publisher or the pipeline warns about, in the catalog's own words. */
-  limitations: string;
-  /** Who made the table: a publisher, a third party, a rule or a model. */
-  origin: string;
-  /** The catalog's subject tags. */
-  subjects: string[];
-  /** Most tables are one file. A few are split by state. */
-  files: Array<{ name: string; url: string; rows: number; sizeBytes: number }>;
-  url: string | null;
-}
-
-export interface DdkCatalogState {
-  fetchedAt: number;
-  catalogVersion: string;
-  activeReleaseId: string;
-  releaseManifestUrl: string;
-  datasets: CatalogDatasetMeta[];
-  tableMap: Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>;
-}
 
 type RawRow = Record<string, unknown>;
 
@@ -190,6 +151,11 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
   }
 }
 
+/** Every table read so far, by the name and columns it was asked for. The static build saves these. */
+export function loadedTables(): Array<{ key: string; rows: RawRow[] }> {
+  return Array.from(tableCache, ([key, { rows }]) => ({ key, rows }));
+}
+
 /**
  * Downloads and decodes a Parquet table from the active DDK release with optional
  * column projection and in-memory caching.
@@ -198,7 +164,7 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
   tableName: string,
   columns?: string[],
 ): Promise<T[]> {
-  const cacheKey = columns && columns.length > 0 ? `${tableName}::${columns.join(',')}` : tableName;
+  const cacheKey = tableKey(tableName, columns);
   const cached = tableCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return cached.rows as T[];

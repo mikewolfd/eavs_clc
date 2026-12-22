@@ -1,13 +1,9 @@
-import { loadCsvFile } from '../csv-data.js';
-import { FEED_REGISTRY } from '../poller.js';
-import { mockStore } from '../mock-storage.js';
 import {
   classifyVsPeers,
   cleanNumeric,
   computePeerBucket,
   computeQuantiles,
   erratumMatchesPlace,
-  expandSearchQuery,
   formatCourtDetail,
   formatMeasureValue,
   formatPolicyName,
@@ -19,7 +15,8 @@ import {
   toTitleCaseCounty,
   wilsonInterval,
 } from './analytics.js';
-import { CATALOG_LAYERS, getDdkCatalog, loadParquetTable, type DdkCatalogState } from './ddk-client.js';
+import { CATALOG_LAYERS, type DdkCatalogState } from './catalog.js';
+import { FEED_REGISTRY, getDdkCatalog, loadErrata, loadEricTimeline, loadParquetTable, mockStore } from './sources.js';
 import {
   buildDreAuditSummary,
   buildStateReportingSummary,
@@ -52,6 +49,7 @@ import { allDistricts, buildDistrictDetail, districtsInState } from './districts
 import { buildElectionResults } from './election-results.js';
 import { buildTopicCards, buildTopicDetail, plainLanguage, reportingBars } from './topic-pages.js';
 import { questionPath, topicOfQuestion } from './topics.js';
+import { searchIndex, type SearchIndex } from './search.js';
 import { buildStateTileMap, toCardSummary } from './views.js';
 import type {
   CountyDetailResponse,
@@ -647,7 +645,7 @@ export async function getCoreStore(): Promise<CoreStore> {
       if (yr && abbr) lawPanelByStateYear.set(`${yr}:${abbr}`, r);
     }
 
-    const errataRows = loadCsvFile('upstream_errata.csv');
+    const errataRows = loadErrata();
     const errataByState = new Map<string, Array<Record<string, string>>>();
     for (const e of errataRows) {
       const abbr = (e.state_abbr ?? '').trim().toUpperCase();
@@ -656,7 +654,7 @@ export async function getCoreStore(): Promise<CoreStore> {
       list.push(e);
       errataByState.set(abbr, list);
     }
-    const ericTimeline = loadCsvFile('eric_membership_timeline.csv');
+    const ericTimeline = loadEricTimeline();
 
     const availableYears = Array.from(countiesByYear.keys()).sort((a, b) => b - a);
     const latestYear = availableYears[0];
@@ -1123,7 +1121,7 @@ export async function getStateDetail(
       : '';
   const mailM = measures.find((m) => m.key === 'mail_rejection_rate');
   const summarySentence = isStatewideEavs
-    ? `${st.name} reports to the federal survey for the whole state, not for each of its ${stateCounties.length} boroughs and other areas. ${answered}${year === store.waitYear ? ' Wait times are the one measure we have for each area.' : ''}`.trim()
+    ? `${st.name} reports to the federal survey as a whole, not area by area. ${answered}${year === store.waitYear ? ' Wait times are the one measure we have for each area.' : ''}`.trim()
     : [
         mailM && mailM.value !== null
           ? `In ${year}, ${perHundred(mailM.value)} mail ballots sent back in ${st.name} were not counted.`
@@ -1207,6 +1205,24 @@ function localContextFor(store: CoreStore, rec: CountyYearRecord): CountyDetailR
   return facts.flatMap((f) => (f.value === null ? [] : [{ ...f, value: f.value }]));
 }
 
+const RECENT_STATES = 8;
+const recentStates = new WeakMap<CoreStore, Map<string, ReturnType<typeof getStateDetail>>>();
+
+/** A state's page takes a while to work out, and each of its county pages needs it. Keeps the last few. */
+function recentStateDetail(store: CoreStore, abbr: string, year: number): ReturnType<typeof getStateDetail> {
+  const recent = recentStates.get(store) ?? new Map<string, ReturnType<typeof getStateDetail>>();
+  recentStates.set(store, recent);
+  const key = `${year}:${abbr}`;
+  let detail = recent.get(key);
+  if (!detail) {
+    detail = getStateDetail(abbr, year);
+    detail.catch(() => recent.delete(key));
+    recent.set(key, detail);
+    if (recent.size > RECENT_STATES) recent.delete(recent.keys().next().value!);
+  }
+  return detail;
+}
+
 export async function getCountyDetail(fipsParam: string, yearParam?: number): Promise<CountyDetailResponse | null> {
   const store = await getCoreStore();
   const fips = normalizeFips(fipsParam);
@@ -1251,7 +1267,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     const plainSentence =
       mv.value === null
         ? statewideEavsOnly
-          ? `${st?.name ?? rec.stateAbbr} reports this for the whole state, not for each area.`
+          ? `${st?.name ?? rec.stateAbbr} reports this as a whole, not area by area.`
           : `Not reported for ${rec.year}.`
         : mk === 'wait_minutes' && waitEst
           ? `${describeMeasure(ms, mv.value, cmp, 'county')} ${waitEst.sourceLabel}.`
@@ -1289,7 +1305,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
       turnoutTotal: h.turnoutTot,
     }));
 
-  const stateDetail = await getStateDetail(rec.stateAbbr, rec.year);
+  const stateDetail = await recentStateDetail(store, rec.stateAbbr, rec.year);
   const matchingFeed = FEED_REGISTRY.feeds.find((f) => normalizeFips(f.county_fips_2022) === fips);
 
   // Scope county errata via erratumMatchesPlace so other counties' anomalies never leak here
@@ -1886,175 +1902,29 @@ export async function getMethodPayload() {
   };
 }
 
-export async function searchAll(rawQuery: string): Promise<SearchResponse> {
+export async function getSearchIndex(): Promise<SearchIndex> {
   const store = await getCoreStore();
-  const query = rawQuery.trim();
-  const { tokens, jargon } = expandSearchQuery(query);
-  const qLower = query.toLowerCase();
-
-  if (!query) {
-    return {
-      query: '',
-      jargonNote: null,
-      bestMatch: null,
-      groups: {
-        places: Array.from(store.statesByAbbr.values())
-          .filter((s) => !s.isTerritory)
-          .slice(0, 8)
-          .map((s) => ({
-            title: s.name,
-            subtitle: `State overview · ${s.abbr}`,
-            to: `/places/${s.abbr.toLowerCase()}`,
-            badge: 'State',
-          })),
-        findings: store.findings.slice(0, 4).map(toCardSummary),
-        questions: buildQuestionOverviews(store),
-        measures: Object.values(MEASURE_SPECS).slice(0, 6).map((m) => ({
-          key: m.key,
-          title: m.label,
-          subtitle: m.description,
-          to: `/explore?measure=${m.key}`,
-          officialCode: m.eavsItems,
-        })),
-        datasets: [],
-      },
-      totalCount: 0,
-    };
-  }
-
-  const matchesText = (haystack: string): boolean => {
-    const h = haystack.toLowerCase();
-    if (h.includes(qLower)) return true;
-    return tokens.length > 0 && tokens.every((t) => h.includes(t));
-  };
-
-  // Places: states first, then counties
-  const stateMatches = Array.from(store.statesByAbbr.values())
-    .filter((s) => !s.isTerritory && (s.abbr.toLowerCase() === qLower || matchesText(`${s.name} ${s.abbr}`)))
-    .map((s) => ({
-      title: s.name,
-      subtitle: `State overview · ${s.abbr}`,
-      to: `/places/${s.abbr.toLowerCase()}`,
-      badge: 'State',
-      exact: s.abbr.toLowerCase() === qLower || s.name.toLowerCase() === qLower,
-    }));
-
-  const countyMatches = Array.from(store.countiesByFips.values())
-    .filter((c) => matchesText(`${c.name} ${c.stateAbbr} ${c.fips}`))
-    .slice(0, 14)
-    .map((c) => ({
-      title: `${c.name}, ${c.stateAbbr}`,
-      subtitle: `County profile · FIPS ${c.fips}`,
-      to: `/places/${c.stateAbbr.toLowerCase()}/${c.fips}`,
-      badge: 'County',
-      exact: c.name.toLowerCase() === qLower,
-    }));
-
-  const places = [...stateMatches, ...countyMatches].slice(0, 16).map(({ exact: _e, ...rest }) => rest);
-
-  const findings = store.findings
-    .filter(
-      (f) =>
-        matchesText(`${f.title} ${f.subtitle} ${f.placeName} ${f.questionTitle}`) ||
-        (jargon && f.questionSlug === jargon.questionSlug),
-    )
-    .map(toCardSummary);
-
-  const questions = buildQuestionOverviews(store).filter(
-    (q) => matchesText(`${q.title} ${q.shortDesc} ${q.sourceLabel}`) || (jargon && q.slug === jargon.questionSlug),
-  );
-
-  const measures = Object.values(MEASURE_SPECS)
-    .filter(
-      (m) =>
-        matchesText(`${m.label} ${m.description} ${m.eavsItems} ${m.formula}`) ||
-        (jargon && m.topicSlug === topicOfQuestion(jargon.questionSlug).slug),
-    )
-    .map((m) => ({
-      key: m.key,
-      title: m.label,
-      subtitle: m.description,
-      to: `/explore?measure=${m.key}`,
-      officialCode: m.eavsItems,
-    }));
-
-  const datasets = store.catalog.datasets
-    .filter((d) => matchesText(`${d.alias} ${d.name} ${d.description}`))
-    .slice(0, 10)
-    .map((d) => ({
+  return {
+    yearSpan: yearSpan(store.availableYears),
+    states: Array.from(store.statesByAbbr.values())
+      .filter((st) => !st.isTerritory)
+      .map((st) => ({ name: st.name, abbr: st.abbr })),
+    counties: Array.from(store.countiesByFips.values()).map((c) => ({ name: c.name, stateAbbr: c.stateAbbr, fips: c.fips })),
+    findings: store.findings.map((f) => ({
+      card: toCardSummary(f),
+      text: `${f.title} ${f.subtitle} ${f.placeName} ${f.questionTitle}`,
+    })),
+    questions: buildQuestionOverviews(store),
+    datasets: store.catalog.datasets.map((d) => ({
       alias: d.alias,
-      title: d.name,
+      name: d.name,
       layer: d.layer,
       rows: d.rows,
-      description: d.description.slice(0, 180),
-    }));
-
-  // Choose Best Match: exact state -> exact county -> election jargon/acronym -> partial county -> finding -> place -> measure
-  const jargonQuestion = jargon ? questions.find((q) => q.slug === jargon.questionSlug) : undefined;
-  let bestMatch: SearchResponse['bestMatch'] = null;
-  if (stateMatches[0]?.exact) {
-    bestMatch = {
-      kind: 'State overview',
-      title: stateMatches[0].title,
-      subtitle: `See ${yearSpan(store.availableYears)} election records, county comparisons, and rules for ${stateMatches[0].title}.`,
-      to: stateMatches[0].to,
-      badge: 'State',
-    };
-  } else if (countyMatches[0]?.exact) {
-    bestMatch = {
-      kind: 'County profile',
-      title: countyMatches[0].title,
-      subtitle: `Compare ${countyMatches[0].title} against similar counties across mail ballots, removals, and wait times.`,
-      to: countyMatches[0].to,
-      badge: 'County',
-    };
-  } else if (jargonQuestion) {
-    bestMatch = {
-      kind: 'Big question',
-      title: jargonQuestion.title,
-      subtitle: jargonQuestion.shortDesc,
-      to: questionPath(jargonQuestion.slug),
-      badge: 'Question',
-    };
-  } else if (countyMatches[0]) {
-    bestMatch = {
-      kind: 'County profile',
-      title: countyMatches[0].title,
-      subtitle: `Compare ${countyMatches[0].title} against similar counties across mail ballots, removals, and wait times.`,
-      to: countyMatches[0].to,
-      badge: 'County',
-    };
-  } else if (findings[0]) {
-    bestMatch = {
-      kind: findings[0].kindLabel,
-      title: findings[0].title,
-      subtitle: findings[0].plainSentence,
-      to: `/findings/${findings[0].id}`,
-      badge: `${findings[0].checksAgree} of ${findings[0].checksTotal} checks agree`,
-    };
-  } else if (places[0]) {
-    bestMatch = {
-      kind: places[0].badge,
-      title: places[0].title,
-      subtitle: places[0].subtitle,
-      to: places[0].to,
-      badge: places[0].badge,
-    };
-  } else if (measures[0]) {
-    bestMatch = {
-      kind: 'Measure',
-      title: measures[0].title,
-      subtitle: measures[0].subtitle,
-      to: measures[0].to,
-      badge: measures[0].officialCode,
-    };
-  }
-
-  return {
-    query,
-    jargonNote: jargon?.note ?? null,
-    bestMatch,
-    groups: { places, findings, questions, measures, datasets },
-    totalCount: places.length + findings.length + questions.length + measures.length + datasets.length,
+      description: d.description,
+    })),
   };
+}
+
+export async function searchAll(rawQuery: string): Promise<SearchResponse> {
+  return searchIndex(await getSearchIndex(), rawQuery);
 }

@@ -671,8 +671,11 @@ def test_stream_clark_nv_excel_unquoting_turnout_shred_and_odcs(tmp_path: Path) 
     assert int(gov["ballots_cast"]) == 3
     assert int(gov["valid_ballots"]) == 2
     assert int(gov["none_of_these_votes"]) == 1
-    assert int(gov["undervotes"]) == 1
-    assert int(gov["overvotes"]) == 0
+    # Single-seat Governor has no observed marks > vote_for in this Dominion CSV,
+    # so undervotes/overvotes are non-separable and emit NULL while residual_votes is exact.
+    assert pd.isna(gov["undervotes"])
+    assert pd.isna(gov["overvotes"])
+    assert int(gov["residual_votes"]) == 1
     assert int(gov["precinct_method_ballots"]) == 3
 
     # Check CD1 in 3000.1 Mail: only 1 ballot had CD1 on it (overvoted!)
@@ -1379,3 +1382,33 @@ def test_stream_ga_b10_star_overvote_elections_day_and_bilingual_normalization(
     assert int(row["overvotes"]) == 1
     assert int(row["undervotes"]) == 1
     assert int(row["residual_votes"]) == 2
+
+
+def test_ga_non_separable_01_dominion_csv_emits_null_under_overvotes(tmp_path: Path) -> None:
+    """GA Dominion 0/1 CSV without overvote col/'*'/'marks>vote_for' emits NULL under/overvotes."""
+    csv_buf = io.StringIO()
+    w = csv.writer(csv_buf)
+    w.writerow(["Dominion Democracy Suite 5.5", "", "", ""])
+    w.writerow(["", "", "President (Vote For=1)", "President (Vote For=1)"])
+    w.writerow(["", "", "Alice", "Bob"])
+    w.writerow(["PrecinctPortion", "CountingGroup", "1", "2"])
+    # Ballot 1: valid mark; Ballot 2: unseparated blank/zeroed-overvote
+    w.writerow(["P01", "Election Day", "1", "0"])
+    w.writerow(["P01", "Election Day", "0", "0"])
+
+    zpath = tmp_path / "Bibb_2024_CVR.zip"
+    zpath.write_bytes(_make_zip_bytes({"Bibb.csv": csv_buf.getvalue().encode("utf-8")}))
+    df, stats = stream_ga.parse_ga_cvr_zip(
+        zpath, year=2024, county_lookup={("GA", "BIBB"): "13021"}
+    )
+    assert stats["rows_scanned"] == 2
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert int(row["ballots_cast"]) == 2
+    assert int(row["valid_ballots"]) == 1
+    assert int(row["residual_votes"]) == 1
+    assert pytest.approx(float(row["residual_vote_rate"])) == 0.5
+    assert pd.isna(row["undervotes"])
+    assert pd.isna(row["overvotes"])
+    assert pd.isna(row["undervote_rate"])
+    assert pd.isna(row["overvote_rate"])

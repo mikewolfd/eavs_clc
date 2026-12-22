@@ -190,8 +190,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Nevada statewide contests include statutory 'None of these candidates' as a valid "
             "marked choice (counted separately in none_of_these_votes, not as a blank undervote).",
             "Dominion 5.20.2.6 flat CSV exports emit only counted valid marks ('1') vs uncounted "
-            "('0'), zeroing both undervotes and overvotes on single-seat contests so "
-            "residual_votes captures combined undervotes + overvotes.",
+            "('0'), zeroing overvotes on single-seat contests unless marks > vote_for appear. "
+            "Contests without observed marks > vote_for emit NULL for undervotes, overvotes, "
+            "undervote_rate, and overvote_rate while residual_votes captures exact combined "
+            "undervotes + overvotes.",
             "Dominion Excel-formula strings (e.g. ='1', ='') are unquoted during streaming.",
             "Transient 67.8 MB ZIPs (expanding ~25x uncompressed) are streamed in memory and "
             "shredded immediately after receipt verification when shred_raw=True.",
@@ -345,6 +347,7 @@ def parse_clark_nv_cvr_zip(
         pm_turnout: dict[tuple[str, str], list[int]] = {}
         # pm_contests[(precinct, method)] -> dict[contest_idx, [ballots, valid, under, over, not]]
         pm_contests: dict[tuple[str, str], dict[int, list[int]]] = {}
+        separable_contests: set[int] = set()
         contest_meta_by_name: dict[str, int] = {}
         contest_list: list[_ClarkContestSlice] = []
 
@@ -479,6 +482,7 @@ def parse_clark_nv_cvr_zip(
                             if marks > vote_for:
                                 bucket[3] += 1
                                 residuals_on_ballot += 1
+                                separable_contests.add(c_idx)
                             elif marks == 0:
                                 bucket[2] += 1
                                 residuals_on_ballot += 1
@@ -525,6 +529,15 @@ def parse_clark_nv_cvr_zip(
                 continue
             b_cast, valid_b, under_b, over_b, not_b = bucket
             res_b = under_b + over_b
+            is_separable = sl.contest_idx in separable_contests
+            out_under: int | None = int(under_b) if is_separable else None
+            out_over: int | None = int(over_b) if is_separable else None
+            out_under_rate: float | None = (
+                (under_b / b_cast) if (is_separable and b_cast > 0) else None
+            )
+            out_over_rate: float | None = (
+                (over_b / b_cast) if (is_separable and b_cast > 0) else None
+            )
             forensics_rows.append(
                 {
                     "Year": int(year),
@@ -538,12 +551,12 @@ def parse_clark_nv_cvr_zip(
                     "vote_for": int(sl.vote_for),
                     "ballots_cast": int(b_cast),
                     "valid_ballots": int(valid_b),
-                    "undervotes": int(under_b),
-                    "overvotes": int(over_b),
+                    "undervotes": out_under,
+                    "overvotes": out_over,
                     "none_of_these_votes": int(not_b),
                     "residual_votes": int(res_b),
-                    "undervote_rate": (under_b / b_cast) if b_cast > 0 else None,
-                    "overvote_rate": (over_b / b_cast) if b_cast > 0 else None,
+                    "undervote_rate": out_under_rate,
+                    "overvote_rate": out_over_rate,
                     "residual_vote_rate": (res_b / b_cast) if b_cast > 0 else None,
                     "precinct_method_ballots": int(est_ballots),
                 }

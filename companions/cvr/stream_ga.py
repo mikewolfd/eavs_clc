@@ -161,9 +161,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "types (Election Day, Absentee by Mail, Advance Voting, Provisional), including "
             "fixing plural 'Elections Day' typos.",
             "Dominion Democracy Suite 4-row 0/1 tabulated CSVs zero all candidate columns on "
-            "overvoted contests unless an explicit Overvote column or '*' marker is present. "
-            "Consequently residual_votes (ballots_cast - valid_ballots) is exact, while "
-            "undervotes vs. overvotes decomposition is not separable without raw CvrExport.json.",
+            "overvoted contests unless an explicit Overvote column, '*'/'overvote' marker, or "
+            "marks > vote_for is present. Consequently residual_votes (ballots_cast - "
+            "valid_ballots) is exact, while non-separable contests emit NULL for undervotes, "
+            "overvotes, undervote_rate, and overvote_rate.",
             "Contest names collapse repeated whitespace and strip trailing VRA Section 203 "
             "Spanish bilingual translations (e.g. Gwinnett County) onto canonical English titles.",
         ),
@@ -363,6 +364,7 @@ def _accumulate_dominion_csv_stream(
     default_county: str,
     accumulators: dict[tuple[str, str, str, str], list[int]],
     contest_vote_for: dict[str, int],
+    separable_contests: set[str] | None = None,
 ) -> int:
     """Stream one Dominion CSV file line-by-line into `(county, precinct, contest, mode)` counts."""
     reader = csv.reader(text_stream)
@@ -376,6 +378,8 @@ def _accumulate_dominion_csv_stream(
     precinct_idx, group_idx, county_idx, spans = _parse_dominion_4row_header(r0, r1, r2, r3)
     for sp in spans:
         contest_vote_for[sp.name] = sp.vote_for
+        if separable_contests is not None and sp.overvote_col is not None:
+            separable_contests.add(sp.name)
 
     rows_read = 0
     for row in reader:
@@ -451,6 +455,8 @@ def _accumulate_dominion_csv_stream(
             bucket[0] += 1
             if explicit_over or marks > sp.vote_for:
                 bucket[3] += 1
+                if separable_contests is not None:
+                    separable_contests.add(sp.name)
             elif explicit_under or marks == 0:
                 bucket[2] += 1
             else:
@@ -473,6 +479,7 @@ def parse_ga_cvr_zip(
 
     accumulators: dict[tuple[str, str, str, str], list[int]] = {}
     contest_vote_for: dict[str, int] = {}
+    separable_contests: set[str] = set()
     csv_members_read = 0
     rows_scanned = 0
 
@@ -503,6 +510,7 @@ def parse_ga_cvr_zip(
                             default_county=member_county,
                             accumulators=accumulators,
                             contest_vote_for=contest_vote_for,
+                            separable_contests=separable_contests,
                         )
                         csv_members_read += 1
 
@@ -518,6 +526,7 @@ def parse_ga_cvr_zip(
         contest_vote_for=contest_vote_for,
         year=year,
         county_lookup=county_lookup or {},
+        separable_contests=separable_contests,
     )
     return df, {
         "csv_members_read": csv_members_read,
@@ -532,6 +541,7 @@ def _accumulators_to_dataframe(
     contest_vote_for: Mapping[str, int],
     year: int,
     county_lookup: Mapping[tuple[str, str], str],
+    separable_contests: set[str] | None = None,
 ) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for (county, precinct, contest, ballot_type), counts in sorted(accumulators.items()):
@@ -542,6 +552,15 @@ def _accumulators_to_dataframe(
             int(counts[3]),
         )
         residual = undervotes + overvotes
+        is_separable = separable_contests is None or contest in separable_contests
+        out_under: int | None = undervotes if is_separable else None
+        out_over: int | None = overvotes if is_separable else None
+        out_under_rate: float | None = (
+            (undervotes / ballots_cast) if (is_separable and ballots_cast > 0) else None
+        )
+        out_over_rate: float | None = (
+            (overvotes / ballots_cast) if (is_separable and ballots_cast > 0) else None
+        )
         norm_county = normalize_county_name(county, state_abbr="GA")
         fips = county_lookup.get(("GA", norm_county))
         rows.append(
@@ -556,11 +575,11 @@ def _accumulators_to_dataframe(
                 "vote_for": int(contest_vote_for.get(contest, 1)),
                 "ballots_cast": ballots_cast,
                 "valid_ballots": valid_ballots,
-                "undervotes": undervotes,
-                "overvotes": overvotes,
+                "undervotes": out_under,
+                "overvotes": out_over,
                 "residual_votes": residual,
-                "undervote_rate": (undervotes / ballots_cast) if ballots_cast > 0 else None,
-                "overvote_rate": (overvotes / ballots_cast) if ballots_cast > 0 else None,
+                "undervote_rate": out_under_rate,
+                "overvote_rate": out_over_rate,
                 "residual_vote_rate": (residual / ballots_cast) if ballots_cast > 0 else None,
             }
         )

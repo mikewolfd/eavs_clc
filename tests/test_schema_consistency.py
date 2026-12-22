@@ -725,3 +725,30 @@ def test_kill_list_methodology_notes_and_mart_dataset_specs_consistency() -> Non
         assert spec.relationships, f"Mart {key} missing declared relationships"
         assert spec.caveats, f"Mart {key} missing caveats"
         assert spec.physical_name == f"{key}.parquet"
+
+
+def test_wave3_upstream_errata_corrections_and_no_stale_modules_refs() -> None:
+    """Verify AL_2014 duplication description, 2006 zero-fill, IL 2020 swap, and clean refs."""
+    curated = load_upstream_errata().set_index("erratum_id")
+    assert "eavs/modules.py" not in curated.to_csv()
+
+    al14 = str(curated.loc["AL_2014_PRE2020_TURNOUT_OMISSION", "evidence_summary"])
+    assert "67/67" in al14
+    assert "duplicate regist_tot into turnout_tot" in al14
+    assert "2.51x" in al14
+
+    for err_id in (
+        "MD_2006_PRE2020_REPORTING_GAPS",
+        "NY_2006_PRE2020_REPORTING_GAPS",
+        "WI_2006_PRE2020_REPORTING_GAPS",
+        "NH_2006_PRE2020_REGIST_ZERO",
+    ):
+        assert err_id in curated.index
+        assert "literal 0" in str(curated.loc[err_id, "evidence_summary"])
+
+    assert "2020|IL|1716300000" in str(
+        curated.loc["IL_2020_ST_CLAIR_SECTION_A_SWAP", "evidence_summary"]
+    )
+    assert "2020|IL|1717500000" in str(
+        curated.loc["IL_2020_STARK_SECTION_A_SWAP", "evidence_summary"]
+    )

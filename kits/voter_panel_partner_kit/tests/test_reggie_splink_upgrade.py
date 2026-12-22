@@ -555,3 +555,270 @@ def test_splink_mode_graceful_missing_or_fallback(
     assert t1_fb["active_to_active"] == 20
     assert t1_fb["active_to_dropped_from_file"] == 0
     assert t1_fb["new_active"] == 0
+
+
+def test_splink_em_exception_narrowed_and_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """EM ValueError/ZeroDivisionError/SplinkException warns; unexpected errors propagate."""
+    import logging
+    import types
+
+    import duckdb
+
+    class _FakeSplinkException(Exception):
+        pass
+
+    class _FakePreds:
+        physical_name = "fake_splink_preds"
+
+    def _install_fake_splink(con: duckdb.DuckDBPyConnection, em_exc: Exception) -> None:
+        con.execute(
+            """
+            CREATE TEMP TABLE fake_splink_preds AS
+            SELECT 1::BIGINT AS row_uid_l, 1::BIGINT AS row_uid_r, 0.99::DOUBLE AS match_probability
+            """
+        )
+
+        class _FakeTraining:
+            def estimate_probability_two_random_records_match(self, *args: object, **kwargs: object) -> None:
+                _ = (args, kwargs)
+
+            def estimate_u_using_random_sampling(self, *args: object, **kwargs: object) -> None:
+                _ = (args, kwargs)
+
+            def estimate_parameters_using_expectation_maximisation(self, *args: object) -> None:
+                _ = args
+                raise em_exc
+
+        class _FakeInference:
+            def predict(self, *, threshold_match_probability: float) -> _FakePreds:
+                _ = threshold_match_probability
+                return _FakePreds()
+
+        class _FakeLinker:
+            def __init__(self, *args: object, **kwargs: object) -> None:
+                _ = (args, kwargs)
+                self.training = _FakeTraining()
+                self.inference = _FakeInference()
+
+        class _FakeComparisonLibrary:
+            @staticmethod
+            def JaroWinklerAtThresholds(col: str, thresholds: list[float]) -> tuple[str, list[float]]:
+                return (col, thresholds)
+
+            @staticmethod
+            def ExactMatch(col: str) -> str:
+                return col
+
+        fake_splink = types.SimpleNamespace(
+            DuckDBAPI=lambda *, connection: connection,
+            Linker=_FakeLinker,
+            SettingsCreator=lambda **kwargs: kwargs,
+            block_on=lambda *cols: cols,
+        )
+        fake_cl = _FakeComparisonLibrary()
+        fake_exc = types.SimpleNamespace(SplinkException=_FakeSplinkException)
+
+        def _fake_import(name: str) -> object:
+            if name == "splink":
+                return fake_splink
+            if name == "splink.comparison_library":
+                return fake_cl
+            if name == "splink.exceptions":
+                return fake_exc
+            raise ImportError(name)
+
+        monkeypatch.setattr(splink_linkage.importlib, "import_module", _fake_import)
+
+    for expected_exc in (
+        ValueError("insufficient EM pairs"),
+        ZeroDivisionError("division by zero"),
+        _FakeSplinkException("EM did not converge"),
+    ):
+        con = duckdb.connect(":memory:")
+        try:
+            con.execute(
+                "CREATE TEMP TABLE prob_candidate_pairs (t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
+            )
+            _install_fake_splink(con, expected_exc)
+            caplog.clear()
+            with caplog.at_level(logging.WARNING, logger="splink_linkage"):
+                cnt = splink_linkage._run_splink_duckdb_backend(con, match_threshold=0.90)
+            assert cnt == 1
+            assert any(
+                "Splink EM parameter estimation skipped" in rec.message
+                and type(expected_exc).__name__ in rec.message
+                for rec in caplog.records
+            )
+        finally:
+            con.close()
+
+    # Unexpected operational/programming failures must NOT be swallowed.
+    con = duckdb.connect(":memory:")
+    try:
+        con.execute(
+            "CREATE TEMP TABLE prob_candidate_pairs (t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
+        )
+        _install_fake_splink(con, RuntimeError("unexpected DuckDB engine crash"))
+        with pytest.raises(RuntimeError, match="unexpected DuckDB engine crash"):
+            splink_linkage._run_splink_duckdb_backend(con, match_threshold=0.90)
+    finally:
+        con.close()
+
+
+def test_splink_cleanup_failure_fails_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Failures dropping __splink__* PII temp objects must raise instead of hiding silently."""
+    import logging
+
+    import duckdb
+
+    class _FailingDropCon:
+        def __init__(self, inner: duckdb.DuckDBPyConnection) -> None:
+            self._inner = inner
+
+        def execute(self, sql: str, *args: object, **kwargs: object) -> object:
+            if 'DROP TABLE IF EXISTS "__splink__pii_stage"' in sql:
+                raise duckdb.InvalidInputException("simulated locked PII temp table")
+            return self._inner.execute(sql, *args, **kwargs)
+
+        def executemany(self, sql: str, params: object) -> object:
+            return self._inner.executemany(sql, params)
+
+    for raise_primary in (False, True):
+        inner = duckdb.connect(":memory:")
+        try:
+            inner.execute(
+                """
+                CREATE TEMP TABLE norm_t0 AS
+                SELECT 1::BIGINT AS row_uid, 'A1' AS voter_key, '39049' AS county_fips_2022,
+                       'MARIA' AS first_name_norm, 'GARCIA' AS last_name_norm,
+                       1980 AS birth_year_int, '43215' AS zip5_norm
+                """
+            )
+            inner.execute(
+                """
+                CREATE TEMP TABLE norm_t1 AS
+                SELECT 1::BIGINT AS row_uid, 'B1' AS voter_key, '39049' AS county_fips_2022,
+                       'MARIA' AS first_name_norm, 'GARCIA' AS last_name_norm,
+                       1980 AS birth_year_int, '43215' AS zip5_norm
+                """
+            )
+
+            def _fake_backend(conn: _FailingDropCon, *, match_threshold: float) -> int:
+                _ = match_threshold
+                conn.execute("CREATE TEMP TABLE __splink__pii_stage AS SELECT 'SECRET' AS name")
+                conn.execute("CREATE TEMP VIEW __splink__pii_view AS SELECT 1 AS x")
+                conn.execute("INSERT INTO prob_candidate_pairs VALUES (1, 1, 0.99)")
+                if raise_primary:
+                    raise ValueError("primary linkage failure")
+                return 1
+
+            monkeypatch.setattr(splink_linkage, "is_splink_available", lambda: True)
+            monkeypatch.setattr(splink_linkage, "_run_splink_duckdb_backend", _fake_backend)
+
+            wrapped = _FailingDropCon(inner)
+            caplog.clear()
+            with caplog.at_level(logging.ERROR, logger="splink_linkage"):
+                with pytest.raises(RuntimeError, match="Failed to drop __splink__\\* PII temp object") as exc_info:
+                    splink_linkage.build_probabilistic_link_table(
+                        wrapped,  # type: ignore[arg-type]
+                        linkage_engine="splink",
+                        match_threshold=0.90,
+                    )
+            if raise_primary:
+                assert isinstance(exc_info.value.__cause__, ValueError)
+                assert "primary linkage failure" in str(exc_info.value.__cause__)
+
+            assert any("__splink__pii_stage" in rec.message for rec in caplog.records)
+            # Sibling staging tables and __splink__ views MUST still have been cleaned up.
+            remaining_tbls = {
+                r[0] for r in inner.execute("SELECT table_name FROM duckdb_tables()").fetchall()
+            }
+            remaining_views = {
+                r[0] for r in inner.execute("SELECT view_name FROM duckdb_views()").fetchall()
+            }
+            assert "link_unmatched_t0" not in remaining_tbls
+            assert "link_unmatched_t1" not in remaining_tbls
+            assert "prob_candidate_pairs" not in remaining_tbls
+            assert "__splink__pii_view" not in remaining_views
+        finally:
+            inner.close()
+
+
+def test_all_unknown_self_reported_race_omits_race_table_and_preserves_suppression_role(
+    tmp_path: Path,
+) -> None:
+    """All-UNKNOWN race columns must not emit county_race_transitions; mixed keeps conservation."""
+    fields = [
+        "Voter_ID",
+        "County_Code",
+        "Voter_Status",
+        "Birth_Date",
+        "Party_Affiliation",
+        "Race",
+        "Public_Records_Exemption_Flag",
+    ]
+    unknown_codes = ["9", "", "U", "UNKNOWN", "N/A"]
+    unk_rows = [
+        {
+            "Voter_ID": f"FL{i:06d}",
+            "County_Code": "DAD",
+            "Voter_Status": "ACT",
+            "Birth_Date": "1975-03-12",
+            "Party_Affiliation": "DEM",
+            "Race": unknown_codes[i % len(unknown_codes)],
+            "Public_Records_Exemption_Flag": "N",
+        }
+        for i in range(40)
+    ]
+    p0_unk = _write_csv(tmp_path / "fl_unk_t0.csv", fields, unk_rows)
+    p1_unk = _write_csv(tmp_path / "fl_unk_t1.csv", fields, unk_rows)
+
+    out_unk = tmp_path / "out_fl_unk"
+    res_unk = kit.export_partner_churn(
+        p0_unk,
+        p1_unk,
+        out_unk,
+        state_abbr="FL",
+        t0_date="2024-11-05",
+        t1_date="2026-11-03",
+        preset="reggie_fl",
+        allow_self_reported_race=True,
+    )
+    assert res_unk.race_table_emitted is False
+    assert "county_race_transitions" not in res_unk.parquets
+    assert not (out_unk / "county_race_transitions.parquet").exists()
+
+    # When at least one known race exists, emit table WITH UNKNOWN retained for conservation,
+    # and verify suppression_role stays strictly {"none", "suppressed"} matching is_suppressed.
+    mixed_rows = [
+        {
+            **r,
+            "Race": "4" if i < 20 else ("5" if i < 36 else "9"),
+        }
+        for i, r in enumerate(unk_rows)
+    ]
+    p0_mix = _write_csv(tmp_path / "fl_mix_t0.csv", fields, mixed_rows)
+    p1_mix = _write_csv(tmp_path / "fl_mix_t1.csv", fields, mixed_rows)
+    res_mix = kit.export_partner_churn(
+        p0_mix,
+        p1_mix,
+        tmp_path / "out_fl_mix",
+        state_abbr="FL",
+        t0_date="2024-11-05",
+        t1_date="2026-11-03",
+        preset="reggie_fl",
+        allow_self_reported_race=True,
+    )
+    assert res_mix.race_table_emitted is True
+    race_rows = pq.read_table(res_mix.parquets["county_race_transitions"]).to_pylist()
+    assert {r["self_reported_race"] for r in race_rows} == {"HISPANIC", "WHITE", "UNKNOWN"}
+    for name, pq_path in res_mix.parquets.items():
+        for row in pq.read_table(pq_path).to_pylist():
+            expected_role = "suppressed" if row["is_suppressed"] else "none"
+            assert row["suppression_role"] == expected_role, name

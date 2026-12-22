@@ -1784,14 +1784,15 @@ def export_partner_churn(
                 or _resolve_optional_col(cols_t1, col_map.race) is not None
             )
         )
-        race_non_null = (
+        race_known_count = (
             con.execute(
-                "SELECT COUNT(*) FROM panel_transitions WHERE self_reported_race IS NOT NULL"
+                "SELECT COUNT(*) FROM panel_transitions "
+                "WHERE self_reported_race IS NOT NULL AND self_reported_race <> 'UNKNOWN'"
             ).fetchone()[0]
             if race_eligible
             else 0
         )
-        emit_race = bool(race_eligible and race_non_null > 0)
+        emit_race = bool(race_eligible and race_known_count > 0)
         race_counts: dict[tuple[str, str, str, str], int] = {}
         if emit_race:
             race_rows = con.execute(

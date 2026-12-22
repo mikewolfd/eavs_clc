@@ -23,9 +23,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import importlib
+import logging
 from typing import Any
 
 import duckdb
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -94,13 +97,27 @@ def _run_splink_duckdb_backend(
         recall=0.7,
     )
     linker.training.estimate_u_using_random_sampling(max_pairs=50_000)
+    em_exc_types: list[type[BaseException]] = [ValueError, ZeroDivisionError]
+    try:
+        splink_exc_mod = importlib.import_module("splink.exceptions")
+        splink_exc = getattr(splink_exc_mod, "SplinkException", None)
+        if isinstance(splink_exc, type) and issubclass(splink_exc, Exception):
+            em_exc_types.append(splink_exc)
+    except ImportError:
+        pass
+
     try:
         linker.training.estimate_parameters_using_expectation_maximisation(
             block_on("county_fips_2022", "birth_year_int")
         )
-    except Exception:
-        # Small/synthetic snapshots may lack enough EM degrees of freedom; keep initialized m/u.
-        pass
+    except tuple(em_exc_types) as exc:
+        # Small/synthetic snapshots may lack enough EM degrees of freedom; log and keep init m/u.
+        logger.warning(
+            "Splink EM parameter estimation skipped; continuing with initialized m/u "
+            "parameters (%s: %s).",
+            type(exc).__name__,
+            exc,
+        )
 
     preds = linker.inference.predict(threshold_match_probability=match_threshold)
     pred_name = preds.physical_name
@@ -296,6 +313,7 @@ def build_probabilistic_link_table(
     n_u0 = int(con.execute("SELECT COUNT(*) FROM link_unmatched_t0").fetchone()[0])
     n_u1 = int(con.execute("SELECT COUNT(*) FROM link_unmatched_t1").fetchone()[0])
     effective_backend = linkage_engine
+    primary_error: BaseException | None = None
 
     try:
         if n_u0 > 0 and n_u1 > 0:
@@ -342,27 +360,49 @@ def build_probabilistic_link_table(
                 "INSERT INTO resolved_links (t0_uid, t1_uid) VALUES (?, ?)",
                 accepted,
             )
+    except BaseException as exc:
+        primary_error = exc
+        raise
     finally:
         # Immediately destroy all name/DOB/ZIP staging tables AND any __splink__* temp objects
         # so direct callers keeping `con` open never retain intermediate PII or Splink internals.
         con.execute("DROP TABLE IF EXISTS prob_candidate_pairs")
         con.execute("DROP TABLE IF EXISTS link_unmatched_t0")
         con.execute("DROP TABLE IF EXISTS link_unmatched_t1")
+        cleanup_errors: list[str] = []
         try:
             splink_tbls = con.execute(
                 "SELECT table_name FROM duckdb_tables() WHERE table_name LIKE '__splink__%'"
             ).fetchall()
-            for (tname,) in splink_tbls:
-                safe_id = '"' + str(tname).replace('"', '""') + '"'
+        except Exception as exc:
+            cleanup_errors.append(f"list __splink__* tables: {type(exc).__name__}: {exc}")
+            splink_tbls = []
+        for (tname,) in splink_tbls:
+            safe_id = '"' + str(tname).replace('"', '""') + '"'
+            try:
                 con.execute(f"DROP TABLE IF EXISTS {safe_id}")
+            except Exception as exc:
+                cleanup_errors.append(f"DROP TABLE {safe_id}: {type(exc).__name__}: {exc}")
+        try:
             splink_views = con.execute(
                 "SELECT view_name FROM duckdb_views() WHERE view_name LIKE '__splink__%'"
             ).fetchall()
-            for (vname,) in splink_views:
-                safe_id = '"' + str(vname).replace('"', '""') + '"'
+        except Exception as exc:
+            cleanup_errors.append(f"list __splink__* views: {type(exc).__name__}: {exc}")
+            splink_views = []
+        for (vname,) in splink_views:
+            safe_id = '"' + str(vname).replace('"', '""') + '"'
+            try:
                 con.execute(f"DROP VIEW IF EXISTS {safe_id}")
-        except Exception:
-            pass
+            except Exception as exc:
+                cleanup_errors.append(f"DROP VIEW {safe_id}: {type(exc).__name__}: {exc}")
+        if cleanup_errors:
+            detail = "; ".join(cleanup_errors)
+            logger.error("Failed to drop __splink__* PII temp object(s): %s", detail)
+            msg = f"Failed to drop __splink__* PII temp object(s): {detail}"
+            if primary_error is not None:
+                raise RuntimeError(msg) from primary_error
+            raise RuntimeError(msg)
 
     prob_n = len(accepted) if (n_u0 > 0 and n_u1 > 0) else 0
     return ProbabilisticLinkageSummary(

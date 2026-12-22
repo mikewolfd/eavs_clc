@@ -12208,3 +12208,136 @@ def test_round6_mart6_b1_b2_b3_m4_ferrer_mohr_and_debt(tmp_path: Path) -> None:
     assert pd.isna(va24["mohr_capital_total"])
     # M4: debt USD propagated from harmonized budgets
     assert float(al24["election_spend_debt_usd"]) == pytest.approx(25_000.0)
+
+
+def test_round6_mart7_vintage_columns_and_svra_caveat(tmp_path: Path) -> None:
+    """mart_7 attaches svi_vintage_year (gated >=2020) and county_cvap_5yr_vintage + caveats."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    # Add 2018 AL row to confirm svi_vintage_year stays NULL before 2020
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    al18 = ts_df.loc[(ts_df["Year"] == 2024) & (ts_df["county_fips"] == "01001")].iloc[[0]].copy()
+    al18["eavs_row_id"] = "2018:AL:0100100000"
+    al18["Year"] = 2018
+    pd.concat([ts_df, al18], ignore_index=True).to_parquet(ts_p, index=False)
+    br_p = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
+    br_df = pd.read_parquet(br_p)
+    br18 = br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    br18["eavs_row_id"] = "2018:AL:0100100000"
+    br18["Year"] = 2018
+    pd.concat([br_df, br18], ignore_index=True).to_parquet(br_p, index=False)
+
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "01001",
+                    "svi_year": 2022,
+                    "rpl_themes": 0.45,
+                    "rpl_theme1": 0.40,
+                    "rpl_theme3": 0.50,
+                    "ep_disabl": 14.0,
+                    "ep_limeng": 1.2,
+                    "ep_noint": 8.0,
+                }
+            ]
+        ),
+        data_dir / "external" / "companions_local" / "equity" / "cdc_svi_2022_county.parquet",
+        source_urls=["https://example.test/svi"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "01001",
+                    "state_fips": "01",
+                    "cvap_5yr_est": 45_000.0,
+                    "cvap_5yr_moe": 500.0,
+                    "cvap_5yr_vintage": "2020-2024",
+                    "race_schema_vintage": "spd15_1997",
+                    "cvap_rounding_grid": 5,
+                }
+            ]
+        ),
+        data_dir / "external" / "county_cvap_5yr.parquet",
+        source_urls=["https://example.test/cvap"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m7.loc[(2018, "01001"), "svi_vintage_year"])
+    assert int(m7.loc[(2024, "01001"), "svi_vintage_year"]) == 2022
+    assert str(m7.loc[(2024, "01001"), "county_cvap_5yr_vintage"]) == "2020-2024"
+    caveat_txt = " ".join(DATASET_SPECS["mart_7_equity_disability_tribal_litigation"].caveats)
+    assert "WA UWED" not in caveat_txt
+    assert "AL 2020/2024" in caveat_txt
+    assert "county_cvap_5yr_vintage" in caveat_txt
+
+
+def test_round6_mart8_kuriwaki_2020_never_spills_onto_cd120(tmp_path: Path) -> None:
+    """mart_8: Year=2020 kuriwaki_2020 CVRs must NEVER route onto redrawn congress=120."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ext = data_dir / "external" / "companions_local"
+    # CA has CD118/CD119 (0607 -> 06067 only) AND redrawn CD120 (0606 -> 06113, which has CVR!).
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 118,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06067",
+                    "cd_geoid": "0607",
+                    "afact_county_to_cd": 1.0,
+                },
+                {
+                    "congress": 119,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06067",
+                    "cd_geoid": "0607",
+                    "afact_county_to_cd": 1.0,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06113",
+                    "cd_geoid": "0606",
+                    "afact_county_to_cd": 1.0,
+                },
+            ]
+        ),
+        ext / "crosswalks" / "mcdc_geocorr2022_county_to_cd.parquet",
+        source_urls=["https://example.test/gc"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "CA",
+                    "county_fips_2020": "06113",
+                    "county_name": "YOLO",
+                    "ballots_cast": 100_000.0,
+                    "undervotes": 1_000.0,
+                    "overvotes": 100.0,
+                    "residual_votes": 1_100.0,
+                }
+            ]
+        ),
+        ext / "cvr" / "kuriwaki_2020_cvr_county.parquet",
+        source_urls=["https://example.test/kur"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+    )
+    bad = m8.loc[(m8["Year"] <= 2020) & (m8["congress"] == 120) & m8["has_cvr_forensics"]]
+    assert bad.empty

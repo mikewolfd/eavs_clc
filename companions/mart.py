@@ -1101,6 +1101,7 @@ MART_7_SCHEMA: pa.Schema = pa.schema(
         ("svi_ep_disabl", pa.float64()),
         ("svi_ep_limeng", pa.float64()),
         ("svi_ep_noint", pa.float64()),
+        ("svi_vintage_year", pa.int64()),
         ("acs_b18101_adult_disability_rate", pa.float64()),
         ("acs_b18101_senior_65plus_disability_rate", pa.float64()),
         ("acs_s1810_adult_disability_share", pa.float64()),
@@ -1151,6 +1152,7 @@ MART_7_SCHEMA: pa.Schema = pa.schema(
         ("county_cvap_5yr_moe", pa.float64()),
         ("county_cvap_high_moe_flag", pa.bool_()),
         ("county_cvap_suppression_reason", pa.string()),
+        ("county_cvap_5yr_vintage", pa.string()),
         ("race_schema_vintage", pa.string()),
     ]
 )
@@ -2451,10 +2453,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Exact alias & guard notes: acs_b18101_adult_disability_rate equals "
             "acs_s1810_adult_disability_share identically when both ACS tables share the same "
             "adult disability definition; is_self_reported_race_state covers statutory "
-            "self-reported voter-registration race states (AL, FL, LA, NC, SC) and excludes "
-            "modeled WA UWED estimates; ecological_fallacy_guard_flag is True whenever no "
-            "cycle-matched statutory SVRA anchor is attached (including post-2024 NC voter-roll "
-            "snapshots, which are never back-projected onto 2024).",
+            "self-reported voter-registration race states (AL, FL, LA, NC, SC), while actual "
+            "attached svra_source currently covers AL 2020/2024 (al_race_pdf) only (FL/LA/SC "
+            "have no attached SVRA file, and post-2024 NC voter-roll snapshots are excluded from "
+            "2024). ecological_fallacy_guard_flag is True whenever no cycle-matched statutory "
+            "SVRA anchor is attached. Vintage/look-ahead note: county_cvap_5yr_vintage attaches "
+            "the closest 5-year ACS window within CVAP_VINTAGE_GAP_WARN_YEARS (e.g., 2020-2024 "
+            "attached to Year=2022 introduces look-ahead into 2023-2024), and svi_vintage_year "
+            "(2022) similarly repeats across Year >= 2020.",
             "Raw EAVS counts remain unmasked on has_upstream_errata_flag=True rows; consumers "
             "summing raw counts should filter WHERE NOT has_upstream_errata_flag.",
             _COUNTY_GRAIN_CAVEAT,
@@ -2553,6 +2559,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             _sql_zero_rule(
                 "mart7-modern-snapshot-vintage-gate",
                 '"Year" < 2020 AND ("svi_rpl_themes" IS NOT NULL OR '
+                '"svi_vintage_year" IS NOT NULL OR '
                 '"acs_b18101_adult_disability_rate" IS NOT NULL OR '
                 '"acs_s1810_adult_disability_share" IS NOT NULL OR '
                 '"acs_mobility_rate_1yr" IS NOT NULL OR '
@@ -5040,6 +5047,8 @@ def _attach_county_cvap_to_mart_7(
         cv_v = cv.loc[acs_end == end_yr].drop_duplicates(subset=["county_fips_2022"], keep="last")
         if cv_v.empty:
             continue
+        vint_vals = clean_opt_str(cv_v["cvap_5yr_vintage"]).dropna()
+        vint_label = str(vint_vals.iloc[0]) if not vint_vals.empty else pd.NA
         joined_cv = join_county_cvap_to_eavs(
             cv_v,
             valid_ts,
@@ -5067,6 +5076,9 @@ def _attach_county_cvap_to_mart_7(
                     "county_cvap_high_moe_flag": matched["cvap_high_moe_flag"].astype("boolean"),
                     "county_cvap_suppression_reason": clean_opt_str(
                         matched["county_rate_suppressed_reason"]
+                    ),
+                    "county_cvap_5yr_vintage": pd.Series(
+                        vint_label, index=matched.index, dtype="string"
                     ),
                 }
             )
@@ -10665,6 +10677,7 @@ def build_mart_7_equity_disability_tribal_litigation(
                 "svi_ep_disabl": _num_series(svi, "ep_disabl"),
                 "svi_ep_limeng": _num_series(svi, "ep_limeng"),
                 "svi_ep_noint": _num_series(svi, "ep_noint"),
+                "svi_vintage_year": _safe_year_col(svi, ("svi_year", "Year")),
             }
         )
         df = _left_merge_unique(df, sv, on=("county_fips_2022",))
@@ -10922,6 +10935,7 @@ def build_mart_7_equity_disability_tribal_litigation(
             "svi_ep_disabl",
             "svi_ep_limeng",
             "svi_ep_noint",
+            "svi_vintage_year",
             "acs_b18101_adult_disability_rate",
             "acs_b18101_senior_65plus_disability_rate",
             "acs_s1810_adult_disability_share",
@@ -12330,6 +12344,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
 
     rollup_frames: list[pd.DataFrame] = []
     cvr_candidate_frames: list[pd.DataFrame] = []
+    state_congresses: dict[str, set[int]] = {}
     for congress, cw_df, spine_df, cw_county_col, cw_cd_col, cw_share_col, cw_basis in crosswalks:
         if (
             spine_df.empty
@@ -12351,6 +12366,15 @@ def build_mart_8_cd_rollups_cvr_forensics(
 
         # Identify single-CD at-large states (e.g. AK -> 0200, DE -> 1000) and valid CDs.
         valid_cds = set(cw_clean[r_cd].astype("string").str.strip().str.zfill(4).dropna().tolist())
+        cw_st_vals = (
+            _safe_state_col(cw_clean)
+            if "State_Abbr" in cw_clean.columns
+            else cw_clean[r_cd].astype("string").str.strip().str.zfill(4).str.slice(0, 2).map(
+                STATE_FIPS_TO_ABBR
+            )
+        )
+        for st_val in cw_st_vals.dropna().astype(str).unique().tolist():
+            state_congresses.setdefault(st_val, set()).add(int(congress))
         at_large_cd_by_st: dict[str, str] = {}
         if "State_Abbr" in cw_clean.columns and r_cd in cw_clean.columns:
             cw_st_cd = cw_clean.loc[:, ["State_Abbr", r_cd]].dropna().copy()
@@ -12815,6 +12839,38 @@ def build_mart_8_cd_rollups_cvr_forensics(
         cvr_all = pd.concat(cvr_candidate_frames, ignore_index=True)
         cvr_all["_yr_int"] = pd.to_numeric(cvr_all["Year"], errors="coerce").astype("Int64")
         cvr_all["_cong_int"] = pd.to_numeric(cvr_all["congress"], errors="coerce").astype("Int64")
+        cvr_all["_st_up"] = (
+            clean_opt_str(cvr_all["State_Abbr"]).str.upper()
+            if "State_Abbr" in cvr_all.columns
+            else cvr_all["cd_geoid"].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+        )
+        # Gate CVR rows strictly to each (Year, State_Abbr)'s canonical Congress across all
+        # available crosswalks so Year <= 2020 CVRs (e.g., kuriwaki_2020) NEVER spill onto
+        # redrawn CD120 boundaries when a district's county overlap exists only in CD120!
+        target_cong_by_ys: dict[tuple[int, str], int] = {}
+        for (yr_k, st_k), grp_ys in cvr_all.groupby(["_yr_int", "_st_up"], sort=False):
+            st_avail = state_congresses.get(str(st_k), set())
+            avail_c = (
+                sorted(st_avail)
+                if st_avail
+                else grp_ys["_cong_int"].dropna().astype(int).tolist()
+            )
+            target_cong_by_ys[(int(yr_k), str(st_k))] = _canonical_cvr_congress(int(yr_k), avail_c)
+        keep_ys_cong = [
+            (
+                pd.notna(y_v)
+                and pd.notna(s_v)
+                and pd.notna(c_v)
+                and int(c_v) == target_cong_by_ys.get((int(y_v), str(s_v)))
+            )
+            for y_v, s_v, c_v in zip(
+                cvr_all["_yr_int"].tolist(),
+                cvr_all["_st_up"].tolist(),
+                cvr_all["_cong_int"].tolist(),
+                strict=True,
+            )
+        ]
+        cvr_all = cvr_all.loc[keep_ys_cong].copy()
         # Keep strictly ONE canonical Congress row per (Year, cd_geoid) so summing CVR counts
         # across mart_8 never double-counts across Congress boundaries!
         chosen_indices: list[int] = []
@@ -12827,7 +12883,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
             )
         cvr_canonical = (
             cvr_all.loc[sorted(chosen_indices)]
-            .drop(columns=["_yr_int", "_cong_int"], errors="ignore")
+            .drop(columns=["_yr_int", "_cong_int", "_st_up"], errors="ignore")
             .reset_index(drop=True)
         )
         rollup_frames.append(cvr_canonical)

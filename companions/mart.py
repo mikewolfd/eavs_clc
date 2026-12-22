@@ -1682,7 +1682,8 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "eavs_a12e_nonvoting_removal_rate, eavs_confnotc_rate_of_registered, "
             "eavs_active_share_of_registered, and all six sentinel_* columns "
             "(voter_churn_rate, sentinel_expected_churn_rate, sentinel_eb_posterior_churn_rate, "
-            "sentinel_churn_anomaly_z, sentinel_nmf_residual, sentinel_churn_anomaly_flag) to NULL.",
+            "sentinel_churn_anomaly_z, sentinel_nmf_residual, sentinel_churn_anomaly_flag) "
+            "to NULL.",
             "Churn-rate horizon alignment: expected_natural_churn_rate (r) and "
             "expected_natural_churn_count (c) remain 1-year annual benchmarks, while "
             "purge_vs_expected_churn_ratio, excess_removals_above_churn, and "
@@ -1822,7 +1823,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 'ABS("excess_removals_above_churn" - '
                 '("eavs_remov_tot" - '
                 '("expected_natural_churn_count" * (2.0 - "expected_natural_churn_rate")))) '
-                '> 1e-6)) OR '
+                "> 1e-6)) OR "
                 '(COALESCE("churn_components_complete", FALSE) AND '
                 '"expected_natural_churn_count" IS NOT NULL AND "expected_natural_churn_count" > 0 '
                 'AND "expected_natural_churn_rate" IS NOT NULL '
@@ -12369,9 +12370,12 @@ def build_mart_8_cd_rollups_cvr_forensics(
         cw_st_vals = (
             _safe_state_col(cw_clean)
             if "State_Abbr" in cw_clean.columns
-            else cw_clean[r_cd].astype("string").str.strip().str.zfill(4).str.slice(0, 2).map(
-                STATE_FIPS_TO_ABBR
-            )
+            else cw_clean[r_cd]
+            .astype("string")
+            .str.strip()
+            .str.zfill(4)
+            .str.slice(0, 2)
+            .map(STATE_FIPS_TO_ABBR)
         )
         for st_val in cw_st_vals.dropna().astype(str).unique().tolist():
             state_congresses.setdefault(st_val, set()).add(int(congress))
@@ -12851,9 +12855,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
         for (yr_k, st_k), grp_ys in cvr_all.groupby(["_yr_int", "_st_up"], sort=False):
             st_avail = state_congresses.get(str(st_k), set())
             avail_c = (
-                sorted(st_avail)
-                if st_avail
-                else grp_ys["_cong_int"].dropna().astype(int).tolist()
+                sorted(st_avail) if st_avail else grp_ys["_cong_int"].dropna().astype(int).tolist()
             )
             target_cong_by_ys[(int(yr_k), str(st_k))] = _canonical_cvr_congress(int(yr_k), avail_c)
         keep_ys_cong = [

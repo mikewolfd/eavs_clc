@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from typing import Any
 
 import pandas as pd
 import pyarrow as pa
@@ -5932,6 +5933,10 @@ def test_w3a_mart4_ct_ces_bridge_shocks_telemetry_and_mrp_kill_gate(tmp_path: Pa
             {"Year": 2024, "State_Abbr": "FL", "county_fips_2022": "12011"},
         ],
     )
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    ts_df["turnout_ed"] = 5_000.0
+    ts_df.to_parquet(ts_p, index=False)
     ext = data_dir / "external" / "companions_local"
     (ext / "benchmarks" / "ces_stream").mkdir(parents=True, exist_ok=True)
     (ext / "shocks_polls" / "wait_times").mkdir(parents=True, exist_ok=True)
@@ -11460,8 +11465,9 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_accepted"]) == pytest.approx(950.0)
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_cured"]) == pytest.approx(50.0)
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_rejected"]) == pytest.approx(50.0)
-    # VT 2024 cured overlap preserved
-    assert float(m2.loc[(2024, "50001"), "eavs_mail_return_rate"]) == pytest.approx(102.0 / 200.0)
+    # Strict EAVS Section C conservation: no eavs_mail_cure_count bypass when mcnt + rej > ret.
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_return_rate"])
+    assert pd.isna(m2.loc[(2024, "50001"), "estimated_unreturned_plus_rejected_mail"])
     # OH 2024 ret > sent masked AND empty state_admin_mail_source masked
     assert pd.isna(m2.loc[(2024, "39001"), "eavs_mail_return_rate"])
     assert pd.isna(m2.loc[(2024, "39001"), "eavs_unreturned_mail_rate"])
@@ -11921,14 +11927,14 @@ def test_round6_mart3_m8_top_confnotc_reason_suppressed_below_50pct(tmp_path: Pa
     m3 = pd.read_parquet(
         build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
-    assert float(m3.loc[(2024, "01001"), "state_confnotc_reasons_accounted_share"]) == pytest.approx(
-        0.0067
-    )
+    assert float(
+        m3.loc[(2024, "01001"), "state_confnotc_reasons_accounted_share"]
+    ) == pytest.approx(0.0067)
     assert pd.isna(m3.loc[(2024, "01001"), "state_confnotc_top_reason_key"])
     assert pd.isna(m3.loc[(2024, "01001"), "state_confnotc_top_reason_share"])
-    assert float(m3.loc[(2024, "51059"), "state_confnotc_reasons_accounted_share"]) == pytest.approx(
-        0.80
-    )
+    assert float(
+        m3.loc[(2024, "51059"), "state_confnotc_reasons_accounted_share"]
+    ) == pytest.approx(0.80)
     assert m3.loc[(2024, "51059"), "state_confnotc_top_reason_key"] == "confrsn_moved"
 
 
@@ -12062,7 +12068,9 @@ def test_round6_mart6_b1_b2_b3_m4_ferrer_mohr_and_debt(tmp_path: Path) -> None:
     pd.concat([ts_df, al20], ignore_index=True).to_parquet(ts_p, index=False)
     br_p = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
     br_df = pd.read_parquet(br_p)
-    br20 = br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    br20 = (
+        br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    )
     br20["eavs_row_id"] = "2020:AL:0100100000"
     br20["Year"] = 2020
     pd.concat([br_df, br20], ignore_index=True).to_parquet(br_p, index=False)
@@ -12223,7 +12231,9 @@ def test_round6_mart7_vintage_columns_and_svra_caveat(tmp_path: Path) -> None:
     pd.concat([ts_df, al18], ignore_index=True).to_parquet(ts_p, index=False)
     br_p = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
     br_df = pd.read_parquet(br_p)
-    br18 = br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    br18 = (
+        br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    )
     br18["eavs_row_id"] = "2018:AL:0100100000"
     br18["Year"] = 2018
     pd.concat([br_df, br18], ignore_index=True).to_parquet(br_p, index=False)

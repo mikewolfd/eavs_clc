@@ -4,7 +4,7 @@
  */
 import { cleanNumeric, computeQuantiles, formatMeasureValue } from './analytics.js';
 import { boolVal, is50StateOrDc, MEASURE_SPECS, str, type CoreStore } from './core-store.js';
-import { loadParquetTable } from './ddk-client.js';
+import { loadParquetTable } from './sources.js';
 import { capitalize } from './narrative.js';
 import type { DistrictDetailResponse, DistrictMeasure, DistrictSummary, MeasureUnit, PeerStatus } from './types.js';
 

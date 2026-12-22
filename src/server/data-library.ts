@@ -1,5 +1,5 @@
 /** The data library: every table in the live catalog, grouped by layer and topic. */
-import { CATALOG_LAYERS, type CatalogDatasetMeta, type DdkCatalogState } from './ddk-client.js';
+import { CATALOG_LAYERS, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
 import { LAYER_LABELS, PLACE_TABLES, TOPIC_BY_SLUG, TOPICS, topicsOfTable } from './topics.js';
 import type { DataLibraryResponse, TableDetailResponse, TableSummary } from './types.js';
 

@@ -4,6 +4,7 @@ import { api } from '../api';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import type { CheckVerdict, FindingDetail } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import {
   ChecksAgree,
   ErrorState,
@@ -308,9 +309,9 @@ export function FindingDetailPage() {
             Want the numbers?
           </h2>
           <div className="flex flex-wrap gap-3">
-            <a href={csvUrl} download className="dd-btn dd-btn-secondary">
+            <ApiLink to={csvUrl} className="dd-btn dd-btn-secondary">
               Download CSV
-            </a>
+            </ApiLink>
             {finding.measureKey !== 'paperless_dre_share' && (
               <Link to={exploreUrl} className="dd-btn dd-btn-secondary">
                 Chart and compare
@@ -321,9 +322,9 @@ export function FindingDetailPage() {
             </Link>
           </div>
           <p className="font-mono-data text-[13px] text-[var(--ink-muted)] mt-3 mb-0 break-all">
-            <a href={`/api/findings/${finding.id}`} className="text-[var(--blue)] underline">
-              GET /api/findings/{finding.id}
-            </a>
+            <ApiLink to={`/api/findings/${finding.id}`} className="text-[var(--blue)] underline">
+              Get this finding's data (JSON)
+            </ApiLink>
           </p>
         </section>
 

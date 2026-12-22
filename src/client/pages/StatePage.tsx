@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { StateDetailResponse } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import {
   ErrorState,
   FindingCard,
@@ -359,13 +360,12 @@ export function StatePage() {
             <Link to={`/places/compare?p=${data.stateAbbr}&year=${data.year}`} className="dd-btn dd-btn-secondary">
               Compare {data.stateName} with other places
             </Link>
-            <a
-              href={`/api/explore/export.csv?measure=${data.measureKey}&level=county&state=${data.stateAbbr}&year=${data.year}`}
-              download
+            <ApiLink
+              to={`/api/explore/export.csv?measure=${data.measureKey}&level=county&state=${data.stateAbbr}&year=${data.year}`}
               className="dd-btn dd-btn-secondary"
             >
               Download {data.stateName}'s counties (CSV)
-            </a>
+            </ApiLink>
           </div>
         </section>
       </div>

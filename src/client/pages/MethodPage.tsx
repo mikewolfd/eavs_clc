@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { ApiLink } from '../components/ApiLink';
+import { IS_STATIC } from '../transport';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
@@ -212,15 +214,23 @@ export function MethodPage() {
         <section id="api" aria-labelledby="api-heading">
           <h2 id="api-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">Want to use the data in code?</h2>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4">
-            These addresses return the same numbers you see on the site. No key is needed.
+            {IS_STATIC
+              ? 'Each download holds the same numbers you see on the site. For the full tables, use the data library.'
+              : 'These addresses return the same numbers you see on the site. No key is needed.'}
           </p>
           <ul className="dd-card list-none m-0 p-0 divide-y divide-[var(--line)]">
             {apiExamples.map((e) => (
               <li key={e.path} className="p-4">
                 <p className="text-[15px] m-0 mb-1">{e.what}</p>
-                <a href={e.path} className="font-mono-data text-[13px] text-[var(--blue)] underline break-all">
-                  GET {e.path}
-                </a>
+                {IS_STATIC ? (
+                  <ApiLink to={e.path} className="text-[15px] text-[var(--blue)] underline">
+                    Download it
+                  </ApiLink>
+                ) : (
+                  <a href={e.path} className="font-mono-data text-[13px] text-[var(--blue)] underline break-all">
+                    GET {e.path}
+                  </a>
+                )}
               </li>
             ))}
           </ul>

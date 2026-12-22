@@ -18,28 +18,8 @@ import {
   parseTenexDashboardHtml,
 } from './normalize.js';
 import { FEED_REGISTRY, runPollTick, timingSafeEqualStrings } from './poller.js';
-import {
-  exportExploreCsv,
-  exportFindingCsv,
-  getAllStatesSummary,
-  getCountyDetail,
-  getExploreData,
-  getDataLibrary,
-  getDistrictDetail,
-  getDistricts,
-  getElectionResults,
-  getFindingById,
-  getFindingsList,
-  getHomeSummary,
-  getMethodPayload,
-  getQuestionDetail,
-  getStateDetail,
-  getTableDetail,
-  getTopicDetail,
-  getWaitTimesPayload,
-  searchAll,
-  warmCoreData,
-} from './server/data-service.js';
+import { handleApi } from './server/api-routes.js';
+import { warmCoreData } from './server/data-service.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT_DIR = path.resolve(__dirname, '..');
@@ -69,16 +49,6 @@ function getConfiguredCanarySecret(): string | null {
   return typeof secret === 'string' && secret.trim().length > 0 ? secret.trim() : null;
 }
 
-function parseIntQuery(val: unknown): number | undefined {
-  if (typeof val !== 'string' || !val.trim()) return undefined;
-  const n = Number.parseInt(val, 10);
-  return Number.isFinite(n) ? n : undefined;
-}
-
-function parseBoolQuery(val: unknown): boolean {
-  return val === '1' || val === 'true' || val === 'yes';
-}
-
 export async function createApp(options?: { attachFrontend?: boolean }) {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
@@ -87,247 +57,25 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
   // Data and Democracy Live DDK Parquet API Routes
   // =========================================================================
 
-  app.get('/api/ddk/summary', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      const payload = await getHomeSummary();
-      res.json(payload);
-    } catch (err) {
-      next(err);
+  app.use(async (req: Request, res: Response, next: NextFunction) => {
+    if ((req.method !== 'GET' && req.method !== 'HEAD') || !req.path.startsWith('/api/')) {
+      next();
+      return;
     }
-  });
-
-  app.get('/api/findings', async (req: Request, res: Response, next: NextFunction) => {
     try {
-      const question = typeof req.query.question === 'string' ? req.query.question.trim() : undefined;
-      const topic = typeof req.query.topic === 'string' ? req.query.topic.trim() : undefined;
-      const list = await getFindingsList({ question, topic });
-      res.json({ findings: list });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/findings/:id/export.csv', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const id = String(req.params.id ?? '');
-      const exported = await exportFindingCsv(id);
-      if (!exported) {
-        res.status(404).json({ error: 'Finding not found' });
-        return;
+      const query = new URL(req.originalUrl, 'http://localhost').searchParams;
+      const result = await handleApi(req.path.replace(/\/+$/, ''), query);
+      if (!result) {
+        next();
+      } else if ('csv' in result) {
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="${result.filename}"`);
+        res.send(result.csv);
+      } else if ('error' in result) {
+        res.status(result.status).json({ error: result.error });
+      } else {
+        res.json(result.json);
       }
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
-      res.send(exported.csv);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/findings/:id', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const id = String(req.params.id ?? '');
-      const detail = await getFindingById(id);
-      if (!detail) {
-        res.status(404).json({ error: 'Finding not found' });
-        return;
-      }
-      res.json(detail);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/questions/:slug', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const slug = String(req.params.slug ?? '').toLowerCase();
-      const detail = await getQuestionDetail(slug);
-      if (!detail) {
-        res.status(404).json({ error: 'Question not found' });
-        return;
-      }
-      res.json(detail);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/topics/:slug', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const detail = await getTopicDetail(String(req.params.slug ?? '').toLowerCase());
-      if (!detail) {
-        res.status(404).json({ error: 'Topic not found' });
-        return;
-      }
-      res.json(detail);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/data', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      res.json(await getDataLibrary());
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/data/:alias', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const detail = await getTableDetail(String(req.params.alias ?? ''));
-      if (!detail) {
-        res.status(404).json({ error: 'Table not found' });
-        return;
-      }
-      res.json(detail);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/background/president', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const state = typeof req.query.state === 'string' ? req.query.state : undefined;
-      const results = await getElectionResults(parseIntQuery(req.query.year), state);
-      if (!results) {
-        res.status(404).json({ error: 'Results not found' });
-        return;
-      }
-      res.json(results);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/places/districts', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      res.json({ districts: await getDistricts() });
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/places/district/:state/:code', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { state, code } = req.params;
-      const detail = await getDistrictDetail(String(state ?? ''), String(code ?? ''), parseIntQuery(req.query.year));
-      if (!detail) {
-        res.status(404).json({ error: 'District not found' });
-        return;
-      }
-      res.json(detail);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/places/states', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const year = parseIntQuery(req.query.year);
-      const measure = typeof req.query.measure === 'string' ? req.query.measure.trim() : undefined;
-      const data = await getAllStatesSummary(year, measure);
-      res.json(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/places/state/:abbr', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const abbr = String(req.params.abbr ?? '');
-      const year = parseIntQuery(req.query.year);
-      const measure = typeof req.query.measure === 'string' ? req.query.measure.trim() : undefined;
-      const data = await getStateDetail(abbr, year, measure);
-      if (!data) {
-        res.status(404).json({ error: 'State not found' });
-        return;
-      }
-      res.json(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/places/county/:fips', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const fips = String(req.params.fips ?? '');
-      const year = parseIntQuery(req.query.year);
-      const data = await getCountyDetail(fips, year);
-      if (!data) {
-        res.status(404).json({ error: 'County not found' });
-        return;
-      }
-      res.json(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/explore', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const data = await getExploreData({
-        measure: typeof req.query.measure === 'string' ? req.query.measure : undefined,
-        compareWith: typeof req.query.compareWith === 'string' ? req.query.compareWith : undefined,
-        level: req.query.level === 'state' ? 'state' : 'county',
-        year: parseIntQuery(req.query.year),
-        state: typeof req.query.state === 'string' ? req.query.state : undefined,
-        hideErrata: parseBoolQuery(req.query.hideErrata),
-        minCoverage80: parseBoolQuery(req.query.minCoverage80),
-        sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
-        sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
-        page: parseIntQuery(req.query.page),
-        pageSize: parseIntQuery(req.query.pageSize),
-      });
-      res.json(data);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/explore/export.csv', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const { filename, csv } = await exportExploreCsv({
-        measure: typeof req.query.measure === 'string' ? req.query.measure : undefined,
-        compareWith: typeof req.query.compareWith === 'string' ? req.query.compareWith : undefined,
-        level: req.query.level === 'state' ? 'state' : 'county',
-        year: parseIntQuery(req.query.year),
-        state: typeof req.query.state === 'string' ? req.query.state : undefined,
-        hideErrata: parseBoolQuery(req.query.hideErrata),
-        minCoverage80: parseBoolQuery(req.query.minCoverage80),
-        sortBy: typeof req.query.sortBy === 'string' ? req.query.sortBy : undefined,
-        sortDir: req.query.sortDir === 'asc' ? 'asc' : 'desc',
-      });
-      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
-      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
-      res.send(csv);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/wait-times', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      const payload = await getWaitTimesPayload();
-      res.json(payload);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/method', async (_req: Request, res: Response, next: NextFunction) => {
-    try {
-      const payload = await getMethodPayload();
-      res.json(payload);
-    } catch (err) {
-      next(err);
-    }
-  });
-
-  app.get('/api/search', async (req: Request, res: Response, next: NextFunction) => {
-    try {
-      const q = typeof req.query.q === 'string' ? req.query.q : '';
-      const payload = await searchAll(q);
-      res.json(payload);
     } catch (err) {
       next(err);
     }

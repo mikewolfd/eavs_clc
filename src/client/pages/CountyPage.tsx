@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { CountyDetailResponse } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import {
   ErrorState,
   FindingCard,
@@ -245,9 +246,9 @@ export function CountyPage() {
             <a href="https://www.usa.gov/state-election-office" className="dd-btn dd-btn-secondary">
               Find your election office
             </a>
-            <a href={`/api/places/county/${data.fips}?year=${data.year}`} className="dd-btn dd-btn-secondary">
+            <ApiLink to={`/api/places/county/${data.fips}?year=${data.year}`} className="dd-btn dd-btn-secondary">
               Get this page's data (JSON)
-            </a>
+            </ApiLink>
           </div>
         </section>
       </div>

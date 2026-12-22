@@ -53,7 +53,7 @@ export function WaitTimesPage() {
             />
             {data.activeElection
               ? `Election today · ${data.activeWindow?.notes || data.activeWindow?.election_id}`
-              : 'No election today'}
+              : 'We are not following an election right now'}
           </p>
           <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">
             How long are the lines right now?
@@ -71,7 +71,7 @@ export function WaitTimesPage() {
             <h2 id="now-heading" className="font-serif text-[24px] font-semibold m-0 mb-2">
               {data.activeElection
                 ? 'Check the times your county posts.'
-                : "There's no election running right now."}
+                : 'Voting today? Check with your county.'}
             </h2>
             <p className="text-[16px] text-[var(--ink-soft)] m-0">
               {data.activeElection

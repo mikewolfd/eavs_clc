@@ -3,7 +3,7 @@ import {
   computeQuantiles,
   resolveWaitTimeEstimate,
 } from './analytics.js';
-import type { DdkCatalogState } from './ddk-client.js';
+import type { DdkCatalogState } from './catalog.js';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from './thresholds.js';
 import type { FindingDetail, MeasureOption, MeasureUnit } from './types.js';
 

@@ -561,6 +561,7 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
         "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet": {
             "Year": [2024],
             "State_Abbr": ["FL"],
+            "has_state_rates": [True],
         },
     }
     for rel, cols in tables.items():

@@ -8216,3 +8216,138 @@ def test_mart6_harmonized_budgets_fail_closed_when_zero_preferred_rows(tmp_path:
         build_mart_6_governance_finance_shocks(data_dir)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
     assert pd.isna(m6.loc[(2024, "26163"), "election_spend_total_usd"])
+
+
+def test_mart_1_3_5_has_state_rates_and_has_policy_survey_flags(tmp_path: Path) -> None:
+    """Builders emit non-null has_state_rates / has_policy_survey matching real joins."""
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024:VA:5101300000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "State_Full": "Virginia",
+                "FIPSCode": "5101300000",
+                "county_fips": "51013",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+                "Jurisdiction_Name": "Arlington County",
+                "turnout_tot": 100.0,
+                "regist_tot": 120.0,
+                "regist_actv": 110.0,
+            },
+            {
+                "eavs_row_id": "2018:VA:5101300000",
+                "Year": 2018,
+                "State_Abbr": "VA",
+                "State_Full": "Virginia",
+                "FIPSCode": "5101300000",
+                "county_fips": "51013",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+                "Jurisdiction_Name": "Arlington County",
+                "turnout_tot": 90.0,
+                "regist_tot": 110.0,
+                "regist_actv": 100.0,
+            },
+            {
+                "eavs_row_id": "2022:PR:7200100000",
+                "Year": 2022,
+                "State_Abbr": "PR",
+                "State_Full": "Puerto Rico",
+                "FIPSCode": "7200100000",
+                "county_fips": "72001",
+                "county_fips_2022": "72001",
+                "county_fips_2020": "72001",
+                "Jurisdiction_Name": "Adjuntas",
+                "turnout_tot": 50.0,
+                "regist_tot": 80.0,
+                "regist_actv": 75.0,
+            },
+            {
+                "eavs_row_id": "2006:VA:5101300000",
+                "Year": 2006,
+                "State_Abbr": "VA",
+                "State_Full": "Virginia",
+                "FIPSCode": "5101300000",
+                "county_fips": "51013",
+                "county_fips_2022": "51013",
+                "county_fips_2020": "51013",
+                "Jurisdiction_Name": "Arlington County",
+                "turnout_tot": 70.0,
+                "regist_tot": 100.0,
+                "regist_actv": 90.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "has_cvap": True,
+                    "cvap_est": 6_000_000,
+                    "turnout_rate": 0.70,
+                    "turnout_rate_cvap": 0.65,
+                    "active_registration_rate": 0.80,
+                }
+            ]
+        ),
+        data_dir / "processed" / "state_rates.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "eric_member_election_day": True,
+                    "eric_member_intercycle": "full_cycle_member",
+                },
+                {
+                    "Year": 2018,
+                    "State_Abbr": "VA",
+                    "eric_member_election_day": True,
+                    "eric_member_intercycle": "full_cycle_member",
+                },
+            ]
+        ),
+        data_dir / "cleaned" / "policy_survey.parquet",
+    )
+
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    m5 = pd.read_parquet(
+        build_mart_5_tech_audits_certification(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr", "county_fips_2022"])
+
+    assert not m1["has_state_rates"].isna().any()
+    assert not m5["has_state_rates"].isna().any()
+    assert not m3["has_policy_survey"].isna().any()
+    assert bool(m1.loc[(2024, "VA"), "has_state_rates"]) is True
+    assert bool(m1.loc[(2018, "VA"), "has_state_rates"]) is False
+    assert bool(m1.loc[(2022, "PR"), "has_state_rates"]) is False
+    assert bool(m5.loc[(2024, "VA"), "has_state_rates"]) is True
+    assert bool(m5.loc[(2018, "VA"), "has_state_rates"]) is False
+    assert bool(m5.loc[(2022, "PR"), "has_state_rates"]) is False
+    assert bool(m3.loc[(2024, "VA", "51013"), "has_policy_survey"]) is True
+    assert bool(m3.loc[(2018, "VA", "51013"), "has_policy_survey"]) is True
+    assert bool(m3.loc[(2006, "VA", "51013"), "has_policy_survey"]) is False
+    assert bool(m3.loc[(2022, "PR", "72001"), "has_policy_survey"]) is False
+
+    # When state_rates.parquet / policy_survey.parquet are absent, flags stay non-null False.
+    (data_dir / "processed" / "state_rates.parquet").unlink()
+    (data_dir / "cleaned" / "policy_survey.parquet").unlink()
+    m1_no = pd.read_parquet(build_mart_1_turnout_residual_votes(data_dir)["parquet_path"])
+    m5_no = pd.read_parquet(build_mart_5_tech_audits_certification(data_dir)["parquet_path"])
+    m3_no = pd.read_parquet(build_mart_3_list_maintenance_policy(data_dir)["parquet_path"])
+    assert (m1_no["has_state_rates"] == False).all()  # noqa: E712
+    assert (m5_no["has_state_rates"] == False).all()  # noqa: E712
+    assert (m3_no["has_policy_survey"] == False).all()  # noqa: E712

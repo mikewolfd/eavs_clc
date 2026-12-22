@@ -1326,7 +1326,10 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
             }
         ),
     )
-    _w("enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet", base_df)
+    _w(
+        "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet",
+        base_df.assign(has_state_rates=pd.Series([True], dtype="bool")),
+    )
     _w(
         "external/companions_local/crosswalks/das_bluedown/bluedown_2020_blocks.parquet",
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
@@ -1749,7 +1752,10 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
             }
         ),
     )
-    _w("enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet", base_df)
+    _w(
+        "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet",
+        base_df.assign(has_state_rates=pd.Series([True], dtype="bool")),
+    )
 
     res = emit_catalog_odcs_contracts(
         data_dir, out_dir=out_dir, strict_lineage=True, strict_quality_columns=False

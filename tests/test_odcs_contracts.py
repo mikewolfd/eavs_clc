@@ -1087,6 +1087,24 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
         ),
         ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_118", ("congress", 118)),
         ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_119", ("congress", 119)),
+        (
+            "mart_1_turnout_residual_votes",
+            ("Year", "State_Abbr"),
+            "state_rates",
+            ("has_state_rates", True),
+        ),
+        (
+            "mart_3_list_maintenance_policy",
+            ("Year", "State_Abbr"),
+            "policy_survey",
+            ("has_policy_survey", True),
+        ),
+        (
+            "mart_5_tech_audits_certification",
+            ("Year", "State_Abbr"),
+            "state_rates",
+            ("has_state_rates", True),
+        ),
     ],
 )
 def test_links_that_hold_for_some_rows_state_which(

@@ -78,6 +78,10 @@ WEIGHT_BASIS_POP_2020_GEOCORR: str = "pop_2020_geocorr"
 WEIGHT_BASIS_AREALAND_2020_FALLBACK: str = "arealand_2020_fallback"
 WEIGHT_BASIS_STATEWIDE_AT_LARGE: str = "statewide_at_large"
 
+VALID_MANSKI_AGGREGATION_MODES: frozenset[str] = frozenset(
+    {"rate_from_counts", "bounded_rate", "count"}
+)
+
 _SHARE_COL_PRIORITY: tuple[tuple[str, str, str], ...] = (
     ("precinct_block_vap_share_in_cd", "vap20", WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020),
     ("county_vap_share_in_cd", "vap20", WEIGHT_BASIS_BLOCK_VAP_2020),
@@ -1650,6 +1654,7 @@ __all__ = [
     "ENTITY_GRAIN",
     "MANSKI_AGG_SCHEMA",
     "REL2020_URLS",
+    "VALID_MANSKI_AGGREGATION_MODES",
     "WEIGHT_BASIS_AREALAND_2020_FALLBACK",
     "WEIGHT_BASIS_BLOCK_VAP_2020",
     "WEIGHT_BASIS_POP_2020_GEOCORR",

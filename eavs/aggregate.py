@@ -872,13 +872,19 @@ def _backfill_cvap_columns(df: pd.DataFrame) -> pd.DataFrame:
         df["race_schema_vintage"] = df["race_schema_vintage"].astype("string")
     else:
         df["race_schema_vintage"] = pd.Series(pd.NA, index=df.index, dtype="string")
+    if "has_cvap" in df.columns:
+        df["has_cvap"] = df["has_cvap"].fillna(False).astype("bool")
+    else:
+        df["has_cvap"] = pd.Series(False, index=df.index, dtype="bool")
     return df
 
 
 def _merge_cvap(state_df: pd.DataFrame, cvap_df: pd.DataFrame) -> pd.DataFrame:
     """Left-merge year-matched state CVAP onto state-year aggregates."""
     if cvap_df.empty:
-        return _backfill_cvap_columns(state_df.copy())
+        out = state_df.copy()
+        out["has_cvap"] = False
+        return _backfill_cvap_columns(out)
 
     left = state_df.copy()
     right = cvap_df.copy()
@@ -914,13 +920,17 @@ def _merge_cvap(state_df: pd.DataFrame, cvap_df: pd.DataFrame) -> pd.DataFrame:
     if right.duplicated(subset=key_cols).any():
         raise ValueError(f"Duplicate {key_desc} keys in CVAP table.")
 
-    excluded = {"Year", "State_Abbr", "State_Full", "state_join", *key_cols}
+    excluded = {"Year", "State_Abbr", "State_Full", "state_join", "has_cvap", *key_cols}
     value_cols = [c for c in right.columns if c not in excluded]
-    merged = left.merge(right[[*key_cols, *value_cols]], on=key_cols, how="left").drop(
-        columns=key_cols
-    )
+    merged = left.merge(
+        right[[*key_cols, *value_cols]],
+        on=key_cols,
+        how="left",
+        indicator="_cvap_match",
+    ).drop(columns=key_cols)
     if len(merged) != len(state_df):
         raise RuntimeError(f"CVAP merge changed row count: {len(state_df)} -> {len(merged)}")
+    merged["has_cvap"] = merged.pop("_cvap_match").eq("both").astype("bool")
     return _backfill_cvap_columns(merged)
 
 

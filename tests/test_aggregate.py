@@ -1023,8 +1023,21 @@ def test_year_matched_cvap_dual_turnout_active_reg_and_territories() -> None:
         "cvap_moe",
         "cvap_vintage",
         "race_schema_vintage",
+        "has_cvap",
     ):
         assert col in out.columns
+    assert out["has_cvap"].dtype == bool
+    assert not out["has_cvap"].isna().any()
+    matched_keys = (
+        ("ND", 2020),
+        ("ND", 2022),
+        ("ND", 2024),
+        ("DC", 2024),
+        ("UT", 2024),
+        ("AR", 2024),
+    )
+    for matched_key in matched_keys:
+        assert bool(out.loc[matched_key, "has_cvap"]) is True
 
     # Prior-year mapping: 2020->2019, 2022->2021, 2024->2023.
     assert out.loc[("ND", 2020), "cvap_vintage"] == 2019
@@ -1064,9 +1077,10 @@ def test_year_matched_cvap_dual_turnout_active_reg_and_territories() -> None:
     assert ar["turnout_rate_regist_actv"] == pytest.approx(1_200_000 / 1_800_000)
     assert pd.isna(ar["active_registration_rate"])
 
-    # Territories AS/GU/MP/VI cleanly NA.
+    # Territories AS/GU/MP/VI cleanly NA with has_cvap=False.
     for terr in ("AS", "GU", "MP", "VI"):
         row = out.loc[(terr, 2024)]
+        assert bool(row["has_cvap"]) is False
         assert pd.isna(row["cvap_est"])
         assert pd.isna(row["cvap_moe"])
         assert pd.isna(row["cvap_vintage"])
@@ -2292,12 +2306,21 @@ def test_state_rates_emits_canonical_int64_counts_and_odcs_parity_with_sentinels
     )
     for label, cvap_in in (("with_cvap", cvap), ("no_cvap", None)):
         sr = aggregate_state_rates(ts, cvap=cvap_in, years=[2024])
+        assert sr["has_cvap"].dtype == bool
+        assert not sr["has_cvap"].isna().any()
+        if cvap_in is None:
+            assert (sr["has_cvap"] == False).all()  # noqa: E712
+        else:
+            sr_idx = sr.set_index("State_Abbr")
+            assert bool(sr_idx.loc["CO", "has_cvap"]) is True
+            assert bool(sr_idx.loc["VA", "has_cvap"]) is False
         pq_path = write_parquet_atomic(sr, tmp_path / f"state_rates_{label}.parquet")
         schema = pq.read_schema(pq_path)
         for col in ("cvap_est", "cvap_moe", "mail_rej_tot", "remov_novote", "turnout_tot"):
             assert schema.field(col).type == pa.int64(), (
                 f"{label}.{col} was {schema.field(col).type}"
             )
+        assert schema.field("has_cvap").type == pa.bool_()
         assert schema.field("State_Abbr").type == pa.string()
         contract = build_odcs_contract_from_parquet(pq_path, CORE_DATASET_SPECS["state_rates"])
         assert_odcs_arrow_parity(pq_path, contract)

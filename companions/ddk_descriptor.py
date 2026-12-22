@@ -2369,7 +2369,7 @@ def build_descriptor(
     run_quality_gates: bool = False,
     quality_report_path: Path | None = None,
     quality_engine: str = "auto",
-    include_join_metrics: bool = False,
+    include_join_metrics: bool = True,
 ) -> dict[str, Any]:
     """Describe selected tables of an emitted catalog with files, links, lineage, and discovery."""
     clean_base = _validate_https_url(
@@ -2713,8 +2713,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     )
     parser.add_argument(
         "--include-join-metrics",
-        action="store_true",
-        help="Also run compiled relationship join-metrics orphan checks when quality gates run.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Run compiled relationship join-metrics orphan checks when quality gates run "
+            "(default: True)."
+        ),
     )
     parser.add_argument(
         "--quality-engine",

@@ -608,25 +608,65 @@ def test_join_metrics_compilation_and_orphan_detection(tmp_path: Path) -> None:
     rewritten = _rewrite_right_anti_join_for_duckdb(compiled_joins["queries"][0]["sql"])
     assert "ANTI JOIN" in rewritten and "RIGHT ANTI JOIN" not in rewritten
 
-    clean_rep = evaluate_catalog_quality(
-        odcs_dir, data_dir=data_dir, engine=engine, include_join_metrics=True
-    )
+    clean_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
     assert clean_rep["decision"] == "passed", clean_rep
     assert any(
         j["status"] == "passed" and j["unmatched_rows"] == 0 for j in clean_rep["join_metrics"]
     )
 
-    # Corrupt state_po to create an orphan FK -> must fail closed!
+    # Corrupt state_po to create an orphan FK -> default evaluate_catalog_quality must fail closed!
     orphan_df = pd.read_parquet(data_dir / "external/medsl/medsl_countypres_clean.parquet")
     orphan_df.loc[0, "state_po"] = "ZZ"
     write_parquet_atomic(orphan_df, data_dir / "external/medsl/medsl_countypres_clean.parquet")
     emit_catalog_odcs_contracts(data_dir, out_dir=odcs_dir)
 
-    bad_rep = evaluate_catalog_quality(
-        odcs_dir, data_dir=data_dir, engine=engine, include_join_metrics=True
-    )
+    bad_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
     assert bad_rep["decision"] == "failed"
     assert any(v["kind"] == "join_orphan" and v["observed"] == 1 for v in bad_rep["violations"])
+
+    # CLI disables join checks cleanly when --no-include-join-metrics is passed (fails by default).
+    cli_fail = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.ddk_quality",
+            "--odcs-dir",
+            str(odcs_dir),
+            "--data-dir",
+            str(data_dir),
+            "--engine",
+            engine,
+        ],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_fail.returncode == 1
+    assert any(v["kind"] == "join_orphan" for v in json.loads(cli_fail.stdout)["violations"])
+
+    cli_skip_joins = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "companions.ddk_quality",
+            "--odcs-dir",
+            str(odcs_dir),
+            "--data-dir",
+            str(data_dir),
+            "--engine",
+            engine,
+            "--no-include-join-metrics",
+        ],
+        cwd=str(Path(__file__).resolve().parents[1]),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_skip_joins.returncode == 0, cli_skip_joins.stderr
+    skipped_rep = json.loads(cli_skip_joins.stdout)
+    assert skipped_rep["decision"] == "passed"
+    assert skipped_rep["join_metrics"] == []
 
 
 def test_build_descriptor_run_quality_gates_and_cli(tmp_path: Path) -> None:
@@ -1857,3 +1897,102 @@ def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
     assert _captured["run_quality_gates"] is True
     assert _captured["include_join_metrics"] is True
     assert _captured["quality_engine"] == "duckdb-cli"
+
+
+def test_state_rates_to_cvap_scoped_join_metrics(tmp_path: Path) -> None:
+    """state_rates -> state_cvap_1yr scopes via has_cvap=True cleanly."""
+    engine = _require_ddk_and_duckdb()
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["VA", "AS", "GU", "MP", "VI"], dtype="string"),
+                "state_fips": pd.Series(["51", "60", "66", "69", "78"], dtype="string"),
+                "state_full": pd.Series(
+                    [
+                        "Virginia",
+                        "American Samoa",
+                        "Guam",
+                        "Northern Mariana Islands",
+                        "U.S. Virgin Islands",
+                    ],
+                    dtype="string",
+                ),
+                "ocd_id": pd.Series(
+                    [
+                        "ocd-division/country:us/state:va",
+                        "ocd-division/country:us/territory:as",
+                        "ocd-division/country:us/territory:gu",
+                        "ocd-division/country:us/territory:mp",
+                        "ocd-division/country:us/territory:vi",
+                    ],
+                    dtype="string",
+                ),
+                "is_territory": pd.Series([False, True, True, True, True], dtype="bool"),
+            }
+        ),
+        data_dir / "enriched/companions/dimensions/dim_state.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024], dtype="int64"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "state_join": pd.Series(["Virginia"], dtype="string"),
+                "cvap_est": pd.Series([6_000_000], dtype="int64"),
+                "cvap_moe": pd.Series([15_000], dtype="int64"),
+                "cvap_vintage": pd.Series([2023], dtype="int64"),
+                "race_schema_vintage": pd.Series(["spd15_1997"], dtype="string"),
+            }
+        ),
+        data_dir / "external/state_cvap_1yr.parquet",
+    )
+    sr_clean = pd.DataFrame(
+        {
+            "Year": pd.Series([2024, 2024, 2024, 2024, 2024], dtype="int64"),
+            "State_Abbr": pd.Series(["VA", "AS", "GU", "MP", "VI"], dtype="string"),
+            "has_cvap": pd.Series([True, False, False, False, False], dtype="bool"),
+            "cvap_est": pd.Series([6_000_000, pd.NA, pd.NA, pd.NA, pd.NA], dtype="Int64"),
+        }
+    )
+    write_parquet_atomic(sr_clean, data_dir / "processed/state_rates.parquet")
+    emit_catalog_odcs_contracts(
+        data_dir, out_dir=odcs_dir, include_tiers=("core",), strict_quality_columns=False
+    )
+
+    clean_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert clean_rep["decision"] == "passed", clean_rep
+    cvap_join = next(
+        j
+        for j in clean_rep["join_metrics"]
+        if j.get("source") == "state-rates" and j.get("target") == "state-cvap-1yr"
+    )
+    assert cvap_join["status"] == "passed"
+    assert cvap_join["eligible_source_rows"] == 1
+    assert cvap_join["unmatched_rows"] == 0
+
+    # Inject an orphan key with has_cvap=True (e.g., missing (2022, VA) in state_cvap_1yr).
+    sr_orphan = pd.DataFrame(
+        {
+            "Year": pd.Series([2024, 2022, 2024], dtype="int64"),
+            "State_Abbr": pd.Series(["VA", "VA", "AS"], dtype="string"),
+            "has_cvap": pd.Series([True, True, False], dtype="bool"),
+            "cvap_est": pd.Series([6_000_000, 5_900_000, pd.NA], dtype="Int64"),
+        }
+    )
+    write_parquet_atomic(sr_orphan, data_dir / "processed/state_rates.parquet")
+    emit_catalog_odcs_contracts(
+        data_dir, out_dir=odcs_dir, include_tiers=("core",), strict_quality_columns=False
+    )
+
+    orphan_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert orphan_rep["decision"] == "failed"
+    assert any(
+        v["kind"] == "join_orphan"
+        and v.get("source") == "state-rates"
+        and v.get("target") == "state-cvap-1yr"
+        and v["observed"] == 1
+        for v in orphan_rep["violations"]
+    )

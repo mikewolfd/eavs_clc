@@ -342,6 +342,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "AL",
+                "has_cvap": True,
                 "cvap_est": 50_000,
                 "turnout_rate": 0.70,
                 "turnout_rate_cvap": 0.56,
@@ -350,6 +351,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "VA",
+                "has_cvap": True,
                 "cvap_est": 750_000,
                 "turnout_rate": 500_000.0 / 700_000.0,
                 "turnout_rate_cvap": 500_000.0 / 750_000.0,
@@ -358,6 +360,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "NV",
+                "has_cvap": True,
                 "cvap_est": 1_400_000,
                 "turnout_rate": 900_000.0 / 1_300_000.0,
                 "turnout_rate_cvap": 900_000.0 / 1_400_000.0,
@@ -366,6 +369,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "CO",
+                "has_cvap": True,
                 "cvap_est": 480_000,
                 "turnout_rate": 350_000.0 / 450_000.0,
                 "turnout_rate_cvap": 350_000.0 / 480_000.0,
@@ -374,6 +378,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "AK",
+                "has_cvap": True,
                 "cvap_est": 220_000,
                 "turnout_rate": 120_000.0 / 200_000.0,
                 "turnout_rate_cvap": 120_000.0 / 220_000.0,
@@ -382,6 +387,7 @@ def _stage_core_eavs(data_dir: Path) -> None:
             {
                 "Year": 2024,
                 "State_Abbr": "TX",
+                "has_cvap": True,
                 "cvap_est": 950_000,
                 "turnout_rate": 600_000.0 / 900_000.0,
                 "turnout_rate_cvap": 600_000.0 / 950_000.0,

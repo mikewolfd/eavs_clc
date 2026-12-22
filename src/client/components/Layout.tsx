@@ -26,6 +26,15 @@ const NAV_ITEMS = [
   { label: 'How we know', to: '/how-we-know', match: /^\/how-we-know/ },
 ];
 
+const FOOTER_LINKS = [
+  { label: 'How we know', to: '/how-we-know' },
+  { label: 'Live wait times', to: '/wait-times' },
+  { label: 'Download data', to: '/explore' },
+  { label: 'API', to: '/how-we-know#api' },
+  { label: 'Cite this site', to: '/how-we-know#cite' },
+  { label: 'About us', to: '/how-we-know#about' },
+];
+
 export function SiteLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -116,14 +125,14 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
             <div className="dd-container">
               <form onSubmit={handleHeaderSearch} role="search" className="flex flex-wrap sm:flex-nowrap gap-2 max-w-2xl">
                 <label htmlFor="header-search-input" className="sr-only">
-                  Search for a county, state, finding, or election term
+                  Search a county, state or topic
                 </label>
                 <input
                   id="header-search-input"
                   type="search"
                   value={searchText}
                   onChange={(e) => setSearchText(e.target.value)}
-                  placeholder="Try a county, state, or term like Maricopa, ERIC, ballot cure, or DRE..."
+                  placeholder="Search a county, state or topic"
                   className="dd-input flex-1 min-w-[200px]"
                   autoFocus
                 />
@@ -184,39 +193,29 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <p className="text-[14px] text-[var(--ink-soft)] m-0">
-                Main source: the Election Administration and Voting Survey, 2004 to 2024, from the
-                U.S. Election Assistance Commission, plus census, court and voting equipment records.{' '}
-                <Link to="/how-we-know#errata" className="text-[var(--blue)] underline font-medium">
+                Main source: the Election Administration and Voting Survey from the U.S. Election
+                Assistance Commission, plus census, court and voting equipment records.{' '}
+                <Link to="/how-we-know#mistakes" className="text-[var(--blue)] underline font-medium">
                   Found a mistake? Tell us.
                 </Link>
               </p>
             </div>
 
             <nav aria-label="Footer navigation" className="flex flex-wrap gap-x-5 gap-y-1">
-              <Link to="/findings" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                Findings
-              </Link>
-              <Link to="/questions" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                Questions
-              </Link>
-              <Link to="/places" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                Places
-              </Link>
-              <Link to="/explore" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                Explore the data
-              </Link>
-              <Link to="/wait-times" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                Live wait times
-              </Link>
-              <Link to="/how-we-know" className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline">
-                How we know
-              </Link>
+              {FOOTER_LINKS.map((l) => (
+                <Link
+                  key={l.to}
+                  to={l.to}
+                  className="inline-flex items-center min-h-[44px] text-[14px] text-[var(--ink-soft)] hover:text-[var(--ink)] underline-offset-4 hover:underline"
+                >
+                  {l.label}
+                </Link>
+              ))}
             </nav>
           </div>
 
           <div className="border-t border-[var(--line)] pt-4 flex flex-wrap items-center justify-between gap-2 text-[12px] font-mono-data text-[var(--ink-muted)]">
-            <span>Public records served live from the EAVS-CLC Data Catalog. Blank is never zero.</span>
-            <span>Plain-language election data · WCAG 2.1 AA</span>
+            <span>We never count a blank as zero.</span>
           </div>
         </div>
       </footer>

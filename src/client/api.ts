@@ -4,6 +4,7 @@ import type {
   FindingCardSummary,
   FindingDetail,
   HomeSummaryResponse,
+  MeasureOption,
   QuestionDetailResponse,
   SearchResponse,
   StateDetailResponse,
@@ -14,8 +15,13 @@ export interface AllStatesSummaryResponse {
   year: number;
   availableYears: number[];
   measureKey: string;
+  measureOptions: MeasureOption[];
+  yearSpan: string;
+  countyCount: number;
   tileMap: {
+    measureKey: string;
     measureLabel: string;
+    year: number;
     unit: string;
     legend: Array<{ level: number; label: string }>;
     states: StateTileDatum[];
@@ -52,7 +58,6 @@ export interface WaitTimesPayload {
     stateName: string;
     countyFips: string;
     adapter: string;
-    tier: number;
     pollSchedule: string;
     mrpWaitMeanMinutes: number | null;
     mrpOver30Prob: number | null;
@@ -63,6 +68,8 @@ export interface WaitTimesPayload {
     lastSuccessUtc: string | null;
   }>;
   mrpSummary: {
+    year: number;
+    minResponses: number;
     countiesEstimated: number;
     directSpaeCounties: number;
     countyMrpSuppressed: boolean;
@@ -93,7 +100,6 @@ export interface MethodPayload {
     name: string;
     layer: string;
     description: string;
-    license: string;
     rows: number;
     sizeKb: number;
     columnCount: number;
@@ -109,9 +115,23 @@ export interface MethodPayload {
     eavsItems: string;
     formula: string;
     questionSlug: string;
-    higherIsWorse: boolean;
-    stateOnly?: boolean;
+    description: string;
+    levelSupport: 'both' | 'state';
   }>;
+  yearSpan: string;
+  latestYear: number;
+  equipmentYear: number;
+  waitYear: number;
+  rules: {
+    historyElections: number;
+    minYearCoverage: number;
+    minPatternChecks: number;
+    placeMinimums: { mailBallots: number; registeredVoters: number; votesCast: number };
+    lowReportingPct: number;
+    minWaitResponses: number;
+    placesNow: number;
+    patternsNow: number;
+  };
 }
 
 export interface ExploreQueryParams {

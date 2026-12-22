@@ -1,17 +1,28 @@
 import { parquetMetadata, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
 
-const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1';
+// The full catalog, because the compact one leaves out column definitions.
+const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc';
 const CURRENT_POINTER_URL = 'https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json';
 const DAD_BASE_URL = 'https://dad.spicygov.ai/';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+/** Each layer is built from the one before it. The catalog says which one a table is in. */
+export const CATALOG_LAYERS = ['source', 'linked', 'answers'] as const;
+export type CatalogLayer = (typeof CATALOG_LAYERS)[number] | 'unlabeled';
+
+/** Reads the catalog's own `layer:...` tag. Never guesses from the table's name. */
+export function layerFromTags(tags: unknown): CatalogLayer {
+  const tag = Array.isArray(tags) ? tags.find((t) => String(t).startsWith('layer:')) : undefined;
+  const layer = String(tag ?? '').slice('layer:'.length);
+  return CATALOG_LAYERS.find((l) => l === layer) ?? 'unlabeled';
+}
+
 export interface CatalogDatasetMeta {
   alias: string;
   name: string;
-  layer: string;
+  layer: CatalogLayer;
   description: string;
-  license: string;
   rows: number;
   sizeBytes: number;
   columns: string[];
@@ -73,7 +84,7 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
   if (catalogPromise) return catalogPromise;
 
   catalogPromise = (async () => {
-    const [compact, currentPtr] = await Promise.all([
+    const [catalog, currentPtr] = await Promise.all([
       fetchJson<Record<string, any>>(CATALOG_URL),
       fetchJson<Record<string, any>>(CURRENT_POINTER_URL),
     ]);
@@ -103,71 +114,27 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
       tableMap.set(name, { url: firstUrl, rows: totalRows, sizeBytes: totalBytes, sha256 });
     }
 
-    const assembly = compact?.catalog?.extensions?.['urn:ddk:catalog:assembly'] ?? {};
-    const defsObj: Record<string, any> = assembly?.datasetDefinitions ?? {};
-    const catalogDatasets: Array<Record<string, any>> = Array.isArray(compact?.catalog?.datasets)
-      ? compact.catalog.datasets
-      : [];
-
-    const metaByAlias = new Map<string, Record<string, any>>();
-    for (const ds of catalogDatasets) {
-      const alias = String(ds.alias ?? ds.name ?? ds.id ?? '');
-      if (alias) metaByAlias.set(alias, ds);
-    }
+    const defs: Record<string, any> =
+      catalog?.catalog?.extensions?.['urn:ddk:catalog:assembly']?.datasetDefinitions ?? {};
+    const metaByAlias = new Map<string, Record<string, any>>(
+      (catalog?.catalog?.datasets ?? []).map((ds: Record<string, any>) => [String(ds.alias), ds]),
+    );
 
     const datasets: CatalogDatasetMeta[] = [];
-    const seen = new Set<string>();
-    for (const [alias, def] of Object.entries(defsObj)) {
-      seen.add(alias);
-      const entry = tableMap.get(alias);
-      const dsMeta = metaByAlias.get(alias);
-      const props = Array.isArray(def?.properties)
-        ? def.properties
-        : Object.values(def?.properties ?? {});
-      const columns = props
-        .map((p: any) => String(p?.name ?? ''))
-        .filter((c: string) => c.length > 0);
-      const layer = String(
-        dsMeta?.category ??
-          dsMeta?.layer ??
-          (alias.startsWith('mart-')
-            ? 'application'
-            : alias.startsWith('dim-') || alias.startsWith('bridge-')
-              ? 'dimension'
-              : 'derived'),
-      );
-      const description = String(
-        dsMeta?.description ??
-          def?.description ??
-          `Public election administration table (${alias}) in the EAVS-CLC release.`,
-      );
-      const license = String(dsMeta?.license ?? 'Public / Open Research');
-      datasets.push({
-        alias,
-        name: String(dsMeta?.title ?? def?.name ?? alias),
-        layer,
-        description,
-        license,
-        rows: entry?.rows ?? 0,
-        sizeBytes: entry?.sizeBytes ?? 0,
-        columns,
-        url: entry?.url ?? null,
-      });
-    }
-
-    // Ensure any logical_tables not in defsObj are still listed
     for (const [alias, entry] of tableMap.entries()) {
-      if (seen.has(alias)) continue;
+      const meta = metaByAlias.get(alias);
+      const props = defs[alias]?.properties;
       datasets.push({
         alias,
-        name: alias,
-        layer: alias.startsWith('mart-') ? 'application' : 'derived',
-        description: `Public Parquet dataset (${alias}).`,
-        license: 'Public / Open Research',
+        name: String(meta?.title ?? alias),
+        layer: layerFromTags(meta?.tags),
+        description: String(meta?.description ?? ''),
         rows: entry.rows,
         sizeBytes: entry.sizeBytes,
-        columns: [],
-        url: entry.url,
+        columns: (Array.isArray(props) ? props : Object.values(props ?? {}))
+          .map((p: any) => String(p?.name ?? ''))
+          .filter(Boolean),
+        url: entry.url || null,
       });
     }
 
@@ -175,8 +142,8 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
 
     const state: DdkCatalogState = {
       fetchedAt: Date.now(),
-      catalogVersion: String(compact?.catalogVersion ?? compact?.version ?? '0.3.2'),
-      activeReleaseId: String(compact?.activeReleaseId ?? manifest?.release_id ?? 'live'),
+      catalogVersion: String(catalog?.catalogVersion ?? 'unknown'),
+      activeReleaseId: String(catalog?.activeReleaseId ?? manifest?.release_id ?? 'unknown'),
       releaseManifestUrl,
       datasets,
       tableMap,

@@ -301,3 +301,8 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+/* Keeps a linked section clear of the sticky header. */
+[id] {
+  scroll-margin-top: 84px;
+}

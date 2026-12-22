@@ -1,28 +1,23 @@
 import React, { useEffect, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { StateTileMap } from '../components/Charts';
-
-const MAP_MEASURES = [
-  { key: 'reporting_score', label: 'Reporting score (2020–2024)' },
-  { key: 'turnout_rate', label: 'Voter turnout rate' },
-  { key: 'mail_rejection_rate', label: 'Mail ballots rejected' },
-  { key: 'purge_rate', label: 'Voters removed from rolls' },
-  { key: 'provisional_rejection_per_1k', label: 'Provisional rejected / 1,000' },
-  { key: 'uocava_rejection_rate', label: 'Overseas & military rejected' },
-  { key: 'wait_minutes', label: 'Estimated wait time (2024 only)' },
-];
+import { YearNotice } from '../components/PlaceSections';
+import { usePageTitle } from '../site';
 
 export function PlacesIndexPage() {
   const [searchParams, setSearchParams] = useSearchParams();
-  const year = Number(searchParams.get('year')) || 2024;
+  const year = Number(searchParams.get('year')) || undefined;
   const measureParam = searchParams.get('measure') || '';
   const [filter, setFilter] = useState('');
+  const [county, setCounty] = useState('');
+  const navigate = useNavigate();
+  usePageTitle('Places');
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getAllStates>> | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const load = (yr: number, ms?: string) => {
+  const load = (yr?: number, ms?: string) => {
     setError(null);
     api
       .getAllStates(yr, ms || undefined)
@@ -35,7 +30,7 @@ export function PlacesIndexPage() {
   }, [year, measureParam]);
 
   if (error) return <ErrorState message={error} onRetry={() => load(year, measureParam)} />;
-  if (!data) return <LoadingState message="Loading 50 states and D.C..." />;
+  if (!data) return <LoadingState message="Loading every state..." />;
 
   const updateParams = (updates: { year?: number; measure?: string }) => {
     const sp = new URLSearchParams(searchParams);
@@ -54,20 +49,21 @@ export function PlacesIndexPage() {
       )
     : data.states;
 
-  const isMapYearMismatch =
-    (data.measureKey === 'wait_minutes' && data.year !== 2024) ||
-    (data.measureKey === 'reporting_score' && data.year < 2020);
+  const findCounty = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (county.trim()) navigate(`/search?q=${encodeURIComponent(county.trim())}`);
+  };
 
   return (
     <div className="py-10 sm:py-12">
       <div className="dd-container space-y-8">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="eyebrow m-0 mb-2">50 states, D.C. &amp; 3,200+ counties</p>
-            <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">Places</h1>
+            <p className="eyebrow m-0 mb-2">50 states, D.C. and {data.countyCount.toLocaleString('en-US')} counties · {data.yearSpan}</p>
+            <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">What happened where you live?</h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Select any state on the national map or table below to see its county grid, reporting
-              completeness score, and voting rules — or drill into any county.
+              Find your county by name, or pick a state to see its counties, its voting rules and
+              what stands out.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -89,15 +85,34 @@ export function PlacesIndexPage() {
           </div>
         </div>
 
+        <form onSubmit={findCounty} role="search" className="dd-card p-5" aria-label="Find your county">
+          <label htmlFor="county-search" className="block font-serif text-[20px] font-semibold mb-2">
+            Find your county
+          </label>
+          <div className="flex flex-wrap sm:flex-nowrap gap-2.5 max-w-xl">
+            <input
+              id="county-search"
+              type="search"
+              value={county}
+              onChange={(e) => setCounty(e.target.value)}
+              placeholder="County name"
+              className="dd-input flex-1 min-w-[200px]"
+            />
+            <button type="submit" className="dd-btn dd-btn-primary">
+              Find county
+            </button>
+          </div>
+        </form>
+
         {/* National tile map with measure switcher */}
         <section aria-labelledby="places-map-heading" className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 id="places-map-heading" className="font-serif text-[24px] font-semibold m-0">
-              National view ({data.year})
+              How do states compare in {data.year}?
             </h2>
             <div className="flex flex-wrap items-center gap-2">
               <label htmlFor="places-map-measure" className="text-[14px] font-medium text-[var(--ink-soft)]">
-                Map measure
+                Measure
               </label>
               <select
                 id="places-map-measure"
@@ -105,7 +120,7 @@ export function PlacesIndexPage() {
                 onChange={(e) => updateParams({ measure: e.target.value })}
                 className="dd-select"
               >
-                {MAP_MEASURES.map((opt) => (
+                {data.measureOptions.map((opt) => (
                   <option key={opt.key} value={opt.key}>
                     {opt.label}
                   </option>
@@ -114,22 +129,12 @@ export function PlacesIndexPage() {
             </div>
           </div>
 
-          {isMapYearMismatch && (
-            <div className="bg-[var(--paper-sunk)] border border-[var(--line-strong)] rounded-[6px] p-3.5 flex flex-wrap items-center justify-between gap-3 text-[14px] text-[var(--ink-soft)]">
-              <span>
-                {data.measureKey === 'wait_minutes'
-                  ? 'Estimated wait times are only available for the 2024 election.'
-                  : 'Reporting completeness scores are available for 2020, 2022, and 2024.'}
-              </span>
-              <button
-                type="button"
-                onClick={() => updateParams({ year: 2024 })}
-                className="dd-btn dd-btn-secondary !py-1.5"
-              >
-                Switch to 2024
-              </button>
-            </div>
-          )}
+          <YearNotice
+            options={data.measureOptions}
+            measureKey={data.measureKey}
+            year={data.year}
+            onSwitch={(yr) => updateParams({ year: yr })}
+          />
 
           <StateTileMap
             states={data.tileMap.states}
@@ -139,10 +144,10 @@ export function PlacesIndexPage() {
         </section>
 
         {/* Searchable state table */}
-        <section aria-labelledby="places-table-heading" className="space-y-4">
+        <section id="states" aria-labelledby="places-table-heading" className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <h2 id="places-table-heading" className="font-serif text-[24px] font-semibold m-0">
-              All 50 states and D.C. ({visible.length})
+              Which state are you looking for?
             </h2>
             <div className="w-full sm:w-80">
               <label htmlFor="places-filter" className="sr-only">
@@ -153,7 +158,7 @@ export function PlacesIndexPage() {
                 type="search"
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="Filter states (e.g. Georgia, AZ, Wisconsin)..."
+                placeholder="State name"
                 className="dd-input w-full"
               />
             </div>
@@ -165,9 +170,9 @@ export function PlacesIndexPage() {
                 <tr>
                   <th scope="col">State</th>
                   <th scope="col">Counties</th>
-                  <th scope="col">Turnout</th>
-                  <th scope="col">Mail rejected</th>
-                  <th scope="col">List removals</th>
+                  <th scope="col">Turnout of eligible voters</th>
+                  <th scope="col">Mail ballots rejected</th>
+                  <th scope="col">Taken off the voter list</th>
                   <th scope="col">Reporting score</th>
                 </tr>
               </thead>
@@ -193,7 +198,7 @@ export function PlacesIndexPage() {
                       {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
                     </td>
                     <td className="font-mono-data font-semibold">
-                      {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : '—'}
+                      {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : 'Not scored'}
                     </td>
                   </tr>
                 ))}

@@ -7,20 +7,19 @@ import {
   FindingCard,
   LoadingState,
   ShowNumbersToggle,
-  StatusChip,
 } from '../components/UiPrimitives';
-import { MeasureRangeBar } from '../components/Charts';
-import { formatWilsonCI } from '../../server/analytics';
+import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
+import { usePageTitle } from '../site';
 
 export function CountyPage() {
   const { fips = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
-  const yearParam = Number(searchParams.get('year')) || 2024;
+  const yearParam = Number(searchParams.get('year')) || undefined;
 
   const [data, setData] = useState<CountyDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showNumbers, setShowNumbers] = useState(false);
-  const [showAllChanges, setShowAllChanges] = useState(false);
+  usePageTitle(data ? `${data.countyName}, ${data.stateAbbr}` : null);
 
   const load = () => {
     setError(null);
@@ -35,7 +34,7 @@ export function CountyPage() {
   }, [fips, yearParam]);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!data) return <LoadingState message="Loading county profile and peer group..." />;
+  if (!data || data.fips !== fips.padStart(5, '0')) return <LoadingState message="Loading this county..." />;
 
   return (
     <div>
@@ -57,8 +56,8 @@ export function CountyPage() {
             <div>
               <p className="eyebrow m-0 mb-2">
                 {data.statewideEavsOnly
-                  ? `Borough / county area · FIPS ${data.fips} · EAVS reported statewide by ${data.stateName}`
-                  : `County profile · FIPS ${data.fips} · Compared with ${data.peerCount} similar ${data.peerGroupLabel}`}
+                  ? `Borough or county area · ${data.stateName}`
+                  : `County · ${data.stateName} · compared with ${data.peerCount.toLocaleString('en-US')} similar counties`}
               </p>
               <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">
                 {data.countyName}, {data.stateAbbr}
@@ -66,6 +65,11 @@ export function CountyPage() {
               <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[66ch]">
                 {data.summarySentence}
               </p>
+              {data.missingYear !== null && (
+                <p className="text-[15px] text-[var(--ink-soft)] mt-3 mb-0" role="status">
+                  We have no data for {data.countyName} in {data.missingYear}. This is {data.year}.
+                </p>
+              )}
             </div>
 
             <div className="flex flex-wrap items-center gap-3">
@@ -87,7 +91,7 @@ export function CountyPage() {
               <ShowNumbersToggle open={showNumbers} onToggle={() => setShowNumbers((v) => !v)} />
               {data.hasLiveWaitFeed && (
                 <Link to="/wait-times" className="dd-btn dd-btn-primary">
-                  Live wait feed →
+                  See live wait times
                 </Link>
               )}
             </div>
@@ -113,7 +117,7 @@ export function CountyPage() {
               </div>
             </div>
             <div className="dd-card p-4">
-              <div className="eyebrow">Rural share (Census)</div>
+              <div className="eyebrow">People in rural areas</div>
               <div className="font-serif text-[26px] font-semibold mt-1">
                 {data.formattedRuralPct}
               </div>
@@ -125,59 +129,21 @@ export function CountyPage() {
       <div className="dd-container py-10 space-y-12">
         <section aria-labelledby="county-compare-heading">
           <h2 id="county-compare-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
-            {data.statewideEavsOnly
-              ? `Local measures & statewide reporting (${data.countyName})`
-              : `How ${data.countyName} compares with similar ${data.peerGroupLabel}`}
+            How does {data.countyName} compare in {data.year}?
           </h2>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
             {data.statewideEavsOnly
-              ? `${data.stateName} files EAVS election administration counts statewide rather than by borough. Where borough-level survey or baseline data exists (such as 2024 wait times), it appears below.`
-              : `Shaded bar marks the middle half of ${data.peerCount} peer counties with similar voter base and rural population share.`}
+              ? `${data.stateName} reports for the whole state, not for each area. Wait times for ${data.waitYear} are the one measure we have for ${data.countyName}.`
+              : `The shaded bar is where the middle half of similar counties fall. The line is the typical one. Similar here means ${data.peerGroupLabel}.`}
           </p>
 
-          <div className="dd-card divide-y divide-[var(--line)]">
-            {data.measures.map((m) => (
-              <div
-                key={m.key}
-                className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-[1.4fr_1fr_auto] gap-4 items-center"
-              >
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <span className="font-semibold text-[15px] text-[var(--ink)]">{m.label}</span>
-                    <StatusChip status={m.status} label={m.statusLabel} />
-                  </div>
-                  <p className="text-[14px] text-[var(--ink-soft)] m-0">{m.plainSentence}</p>
-                  {showNumbers && (
-                    <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-1 mb-0">
-                      Peer median: {m.formattedPeerMedian}
-                      {m.wilsonCI
-                        ? ` · 95% CI: ${formatWilsonCI(m.wilsonCI, m.unit)}`
-                        : ''}
-                      {m.numerator !== null && m.denominator !== null
-                        ? ` · ${m.numerator.toLocaleString('en-US')} / ${m.denominator.toLocaleString('en-US')}`
-                        : ''}
-                    </p>
-                  )}
-                </div>
-                <MeasureRangeBar
-                  value={m.value}
-                  peerMedian={m.peerMedian}
-                  peerP25={m.peerP25}
-                  peerP75={m.peerP75}
-                  status={m.status}
-                />
-                <div className="font-mono-data text-[18px] font-semibold text-[var(--ink)] md:text-right min-w-[92px]">
-                  {m.formattedValue}
-                </div>
-              </div>
-            ))}
-          </div>
+          <MeasureList measures={data.measures} showNumbers={showNumbers} typicalLabel="Typical similar county" />
         </section>
 
         {data.findings.length > 0 && (
           <section aria-labelledby="county-findings-heading">
             <h2 id="county-findings-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
-              Standout findings for {data.countyName}
+              What stands out in {data.countyName}?
             </h2>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
               {data.findings.map((f) => (
@@ -190,29 +156,28 @@ export function CountyPage() {
         {/* Historical cycles table */}
         <section aria-labelledby="county-history-heading">
           <h2 id="county-history-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
-            Past election cycles ({data.countyName})
+            How has {data.countyName} changed over time?
           </h2>
           {data.history.length === 0 ? (
             <div className="dd-card p-5 text-[15px] text-[var(--ink-soft)]">
-              {data.stateName} reports EAVS administration totals at the statewide level rather than
-              for individual boroughs or counties.{' '}
+              {data.stateName} reports for the whole state, not for each area.{' '}
               <Link
                 to={`/places/${data.stateAbbr.toLowerCase()}?year=${data.year}`}
                 className="font-semibold text-[var(--blue)] hover:underline"
               >
-                View {data.stateName} statewide election history →
+                See {data.stateName}
               </Link>
             </div>
           ) : (
-            <div className="table-scroll" tabIndex={0} role="region" aria-label="County historical table">
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Past elections">
               <table className="dd-table">
                 <thead>
                   <tr>
                     <th scope="col">Year</th>
                     <th scope="col">Ballots cast</th>
-                    <th scope="col">Mail rejected</th>
-                    <th scope="col">Mail returned</th>
-                    <th scope="col">List removals</th>
+                    <th scope="col">Mail ballots rejected</th>
+                    <th scope="col">Mail ballots sent back</th>
+                    <th scope="col">Taken off the voter list</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -239,80 +204,30 @@ export function CountyPage() {
           )}
         </section>
 
-        {/* State rules & Recent rule / court log */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <section aria-labelledby="county-rules-heading" className="dd-card p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h2 id="county-rules-heading" className="font-serif text-[24px] font-semibold m-0">
-                {data.stateName} voting rules applying here
-              </h2>
-              <Link to={`/places/${data.stateAbbr.toLowerCase()}`} className="text-[14px] font-semibold text-[var(--blue)] hover:underline">
-                Full {data.stateName} overview →
-              </Link>
-            </div>
-            <dl className="divide-y divide-[var(--line)] m-0">
-              {data.rules.map((r, idx) => (
-                <div key={idx} className="py-3 flex flex-col sm:flex-row sm:justify-between gap-1">
-                  <dt className="text-[14px] font-medium text-[var(--ink-soft)]">{r.label}</dt>
-                  <dd className="m-0 font-mono-data text-[13px] text-[var(--ink)] sm:text-right">{r.value}</dd>
-                </div>
-              ))}
-            </dl>
-          </section>
-
-          <section aria-labelledby="county-changes-heading" className="dd-card p-6">
-            <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
-              <h2 id="county-changes-heading" className="font-serif text-[24px] font-semibold m-0">
-                Recent rule &amp; court log ({data.changeLog.length})
-              </h2>
-              {data.changeLog.length > 6 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllChanges((v) => !v)}
-                  aria-expanded={showAllChanges}
-                  className="dd-btn dd-btn-secondary !py-1.5 text-[13px]"
-                >
-                  {showAllChanges ? 'Show fewer' : `Show all ${data.changeLog.length}`}
-                </button>
-              )}
-            </div>
-            {data.changeLog.length === 0 ? (
-              <p className="text-[14px] text-[var(--ink-muted)] m-0">
-                No recent rule changes logged in the Law-in-Force registry for {data.stateName}.
-              </p>
-            ) : (
-              <ol className="list-none p-0 m-0 divide-y divide-[var(--line)]">
-                {(showAllChanges ? data.changeLog : data.changeLog.slice(0, 6)).map((ev, idx) => (
-                  <li key={idx} className="py-3">
-                    <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                      {ev.date} · {ev.category.toUpperCase()}
-                    </div>
-                    <div className="font-medium text-[15px] text-[var(--ink)]">{ev.title}</div>
-                    <div className="text-[13px] text-[var(--ink-soft)]">{ev.detail}</div>
-                  </li>
-                ))}
-              </ol>
-            )}
-          </section>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
+          <RulesCard stateName={data.stateName} rules={data.rules} rulesYear={data.rulesYear} />
+          <ChangesCard stateName={data.stateName} changes={data.changeLog} />
         </div>
 
-        {data.errata.length > 0 && (
-          <section
-            aria-labelledby="county-errata-heading"
-            className="bg-[var(--paper-sunk)] border-l-4 border-[var(--orange)] p-5 rounded-r-[6px]"
-          >
-            <h2 id="county-errata-heading" className="font-serif text-[20px] font-semibold m-0 mb-2">
-              Known EAVS reporting notes for {data.countyName}
-            </h2>
-            <ul className="m-0 pl-5 space-y-1 text-[14px] text-[var(--ink-soft)]">
-              {data.errata.map((e, i) => (
-                <li key={i}>
-                  <span className="font-mono-data text-[12px]">[{e.year} · {e.item}]</span> {e.issue}
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        <KnownErrors place={data.countyName} errata={data.errata} />
+
+        <section aria-labelledby="county-next-heading" className="border-t border-[var(--line)] pt-8">
+          <h2 id="county-next-heading" className="font-serif text-[24px] font-semibold m-0 mb-4">Where next?</h2>
+          <div className="flex flex-wrap gap-3">
+            <Link
+              to={`/places/${data.stateAbbr.toLowerCase()}?year=${data.year}`}
+              className="dd-btn dd-btn-secondary"
+            >
+              See every county in {data.stateName}
+            </Link>
+            <a href="https://www.usa.gov/state-election-office" className="dd-btn dd-btn-secondary">
+              Find your election office
+            </a>
+            <a href={`/api/places/county/${data.fips}?year=${data.year}`} className="dd-btn dd-btn-secondary">
+              Get this page's data (JSON)
+            </a>
+          </div>
+        </section>
       </div>
     </div>
   );

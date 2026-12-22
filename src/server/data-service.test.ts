@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { layerFromTags } from './ddk-client.js';
 import {
   exportExploreCsv,
   exportFindingCsv,
@@ -8,6 +9,7 @@ import {
   getExploreData,
   getFindingById,
   getHomeSummary,
+  getMethodPayload,
   getQuestionDetail,
   getStateDetail,
   getWaitTimesPayload,
@@ -17,7 +19,7 @@ import {
 test('mail question counts ballot-curing states accurately (30 states, not 0)', async () => {
   const mail = await getQuestionDetail('mail');
   assert.ok(mail);
-  const cureKpi = mail.kpis.find((k) => k.label === 'States with ballot curing');
+  const cureKpi = mail.kpis.find((k) => k.label === 'States that let voters fix a problem');
   assert.ok(cureKpi);
   assert.equal(cureKpi.value, '30 states');
 });
@@ -43,7 +45,7 @@ test('paperless DRE finding has complete 2016-2024 trend, accurate chart labels,
     const pt = finding.series.find((s) => s.year === yr);
     assert.ok(pt && pt.value !== null, `expected non-null value for ${yr}`);
   }
-  const trendCheck = finding.checks.find((c) => c.id === 'trend');
+  const trendCheck = finding.context.find((c) => c.id === 'trend');
   assert.ok(trendCheck);
   assert.equal(trendCheck.plainSummary.includes('Not reported'), false);
   // Root cause #1 & #2: chart must label the national series accurately & export equipment data
@@ -78,7 +80,7 @@ test('provisional question KPI uses paired numerator/denominator matching the qu
   const [home, prov] = await Promise.all([getHomeSummary(), getQuestionDetail('provisional')]);
   assert.ok(prov);
   const provOverview = home.questions.find((q) => q.slug === 'provisional');
-  const rateKpi = prov.kpis.find((k) => k.label === 'National rate per 1,000 votes');
+  const rateKpi = prov.kpis.find((k) => k.label === 'Rejected per 1,000 votes');
   assert.ok(provOverview && rateKpi);
   assert.ok(
     provOverview.headlineStat.startsWith(rateKpi.value),
@@ -105,7 +107,7 @@ test('missing data question & finding exclude territories consistently (50 state
 test('equipment question RLA count aligns with authorized-or-required statute panel and excludes territories from breakdown', async () => {
   const equip = await getQuestionDetail('equipment');
   assert.ok(equip);
-  const rlaKpi = equip.kpis.find((k) => k.label === 'Risk-limiting audit states');
+  const rlaKpi = equip.kpis.find((k) => k.label === 'States that allow or require the strongest audits');
   assert.ok(rlaKpi);
   assert.equal(rlaKpi.value, '19 states');
   assert.ok(equip.equipmentBreakdown);
@@ -265,7 +267,7 @@ test('Pattern findings expose per-state small multiples including counter-exampl
   assert.ok(exited.length >= 8, `expected >=8 exited states, got ${exited.length}`);
   assert.ok(stayed.length >= 15, `expected >=15 continuing ERIC states, got ${stayed.length}`);
   assert.ok(
-    exited.some((i) => i.tag === 'FELL AFTER EXIT'),
+    exited.some((i) => i.tag === 'FELL AFTER LEAVING'),
     'ERIC stateMultiples must honestly show exited states where removals fell',
   );
   const ericAbbrs = eric.stateMultiples.items.map((i) => i.stateAbbr);
@@ -302,3 +304,52 @@ test('County historical cycles include pre-2008 rows when present in Parquet', a
 });
 
 
+
+test('Finding checks can disagree, the counts match them, and background notes are never counted', async () => {
+  const home = await getHomeSummary();
+  assert.ok(home.findings.length > 0);
+  for (const card of home.findings) {
+    const f = await getFindingById(card.id);
+    assert.ok(f);
+    assert.equal(f.checksTotal, f.checks.length, `${f.id}: total must equal the checks listed`);
+    assert.equal(f.checksAgree, f.checks.filter((c) => c.verdict === 'agrees').length, `${f.id}: agree count`);
+    for (const c of f.checks) assert.equal(c.agrees, c.verdict === 'agrees', `${f.id}/${c.id}: verdict`);
+    const checkIds = new Set(f.checks.map((c) => c.id));
+    assert.equal(f.context.some((n) => checkIds.has(n.id)), false, `${f.id}: context must not repeat a check`);
+    assert.ok(f.action.heading && f.action.body, `${f.id}: must say what a reader can do`);
+  }
+});
+
+test('Finding titles and sentences are plain and end links stay inside known pages', async () => {
+  const home = await getHomeSummary();
+  for (const card of home.findings) {
+    assert.doesNotMatch(`${card.title} ${card.plainSentence}`, /\b(peers?|EAVS|DRE|SPAE|MRP|NaN|undefined|null)\b/, card.id);
+    const f = await getFindingById(card.id);
+    assert.ok(f);
+    for (const l of [...f.nextLinks.map((n) => n.to), ...f.action.links.map((a) => a.href)]) {
+      assert.match(l, /^(\/(findings|questions|places|explore|how-we-know|wait-times)|https:\/\/)/, `${f.id}: ${l}`);
+    }
+  }
+});
+
+test('Measure pickers list only years the data covers', async () => {
+  const states = await getAllStatesSummary();
+  const wait = states.measureOptions.find((o) => o.key === 'wait_minutes');
+  const mail = states.measureOptions.find((o) => o.key === 'mail_rejection_rate');
+  assert.ok(wait && mail);
+  assert.ok(wait.years.length < mail.years.length);
+  assert.ok(mail.years.every((y) => states.availableYears.includes(y)));
+});
+
+test('Data list takes layers, descriptions and columns from the catalog, never from table names', async () => {
+  assert.equal(layerFromTags(['mail', 'layer:answers']), 'answers');
+  assert.equal(layerFromTags(['mail']), 'unlabeled');
+  assert.equal(layerFromTags(undefined), 'unlabeled');
+
+  const method = await getMethodPayload();
+  assert.deepEqual(method.layerCounts.map((l) => l.layer), ['source', 'linked', 'answers']);
+  for (const d of method.datasets) {
+    assert.ok(d.description.length > 20, `${d.alias}: description`);
+    assert.ok(d.columnCount > 0, `${d.alias}: columns`);
+  }
+});

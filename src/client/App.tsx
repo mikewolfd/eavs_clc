@@ -12,20 +12,41 @@ import { CountyPage } from './pages/CountyPage';
 import { ExplorePage } from './pages/ExplorePage';
 import { WaitTimesPage } from './pages/WaitTimesPage';
 import { MethodPage } from './pages/MethodPage';
+import { NotFoundPage } from './pages/NotFoundPage';
 import { SearchPage } from './pages/SearchPage';
 
-function ScrollToTop() {
-  const { pathname } = useLocation();
+/** Goes to the top of a new page, or to the section a #link names once the page has loaded it. */
+function ScrollToTarget() {
+  const { pathname, hash } = useLocation();
   useEffect(() => {
-    window.scrollTo(0, 0);
-  }, [pathname]);
+    if (!hash) {
+      window.scrollTo(0, 0);
+      return;
+    }
+    const id = decodeURIComponent(hash.slice(1));
+    const jump = () => {
+      const el = document.getElementById(id);
+      el?.scrollIntoView();
+      return el !== null;
+    };
+    if (jump()) return;
+    const observer = new MutationObserver(() => {
+      if (jump()) observer.disconnect();
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    const timer = window.setTimeout(() => observer.disconnect(), 15_000);
+    return () => {
+      observer.disconnect();
+      window.clearTimeout(timer);
+    };
+  }, [pathname, hash]);
   return null;
 }
 
 export function App() {
   return (
     <BrowserRouter>
-      <ScrollToTop />
+      <ScrollToTarget />
       <SiteLayout>
         <Routes>
           <Route path="/" element={<HomePage />} />
@@ -40,7 +61,7 @@ export function App() {
           <Route path="/wait-times" element={<WaitTimesPage />} />
           <Route path="/how-we-know" element={<MethodPage />} />
           <Route path="/search" element={<SearchPage />} />
-          <Route path="*" element={<HomePage />} />
+          <Route path="*" element={<NotFoundPage />} />
         </Routes>
       </SiteLayout>
     </BrowserRouter>

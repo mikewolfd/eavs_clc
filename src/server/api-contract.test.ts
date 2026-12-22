@@ -67,7 +67,7 @@ test('Findings HTTP routes return filtered lists, detail, CSV attachment, and 40
   const csvRes = await fetch(`${baseUrl}/api/findings/pattern-paperless-dre-audit-2024/export.csv`);
   assert.equal(csvRes.status, 200);
   assert.match(csvRes.headers.get('content-type') ?? '', /text\/csv/);
-  assert.match(csvRes.headers.get('content-disposition') ?? '', /attachment; filename=".*paperless-dre-audit_2024\.csv"/);
+  assert.match(csvRes.headers.get('content-disposition') ?? '', /attachment; filename=".*paperless-dre-audit-2024\.csv"/);
   const csvText = await csvRes.text();
   assert.match(csvText, /eavs_only_paperless_dre,verifier_only_paperless_dre/);
 

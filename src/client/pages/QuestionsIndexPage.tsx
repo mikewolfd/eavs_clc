@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import type { HomeSummaryResponse } from '../../server/types';
-import { ErrorState, LoadingState } from '../components/UiPrimitives';
+import { ErrorState, LoadingState, QuestionCard } from '../components/UiPrimitives';
+import { usePageTitle } from '../site';
 
 export function QuestionsIndexPage() {
   const [data, setData] = useState<HomeSummaryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  usePageTitle('Questions');
 
   const load = () => {
     setError(null);
@@ -21,50 +23,30 @@ export function QuestionsIndexPage() {
   }, []);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!data) return <LoadingState message="Loading the six big questions..." />;
+  if (!data) return <LoadingState message="Loading the big questions..." />;
 
   return (
     <div className="py-10 sm:py-12">
       <div className="dd-container">
-        <p className="eyebrow m-0 mb-2">Six core investigations · {data.yearSpan}</p>
+        <p className="eyebrow m-0 mb-2">Big questions · {data.yearSpan}</p>
         <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0 mb-3">
-          Questions
+          What do you want to know?
         </h1>
-        <p className="text-[17px] text-[var(--ink-soft)] m-0 mb-8 max-w-[64ch]">
-          Every question brings together multi-year federal EAVS counts, state-by-state tile maps,
-          enacted laws, court cases, and known data gaps.
+        <p className="text-[17px] text-[var(--ink-soft)] m-0 mb-8 max-w-[66ch]">
+          Pick a question. We show what the records say about it, the places that stand out, and what
+          the records can't tell you.
         </p>
 
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
           {data.questions.map((q) => (
-            <Link
-              key={q.slug}
-              to={`/questions/${q.slug}`}
-              className="dd-card p-6 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
-            >
-              <div>
-                <div className="flex items-center justify-between gap-2 mb-3">
-                  <span className="eyebrow">{q.yearSpan}</span>
-                  <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                    {q.sourceLabel}
-                  </span>
-                </div>
-                <h2 className="font-serif text-[24px] font-semibold text-[var(--ink)] m-0 mb-2">
-                  {q.title}
-                </h2>
-                <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5 leading-relaxed">
-                  {q.shortDesc}
-                </p>
-              </div>
-              <div className="pt-4 border-t border-[var(--line)] flex items-center justify-between gap-2">
-                <span className="font-mono-data text-[13px] font-semibold text-[var(--orange-deep)]">
-                  {q.headlineStat}
-                </span>
-                <span className="text-[14px] font-semibold text-[var(--blue)]">Open →</span>
-              </div>
-            </Link>
+            <QuestionCard key={q.slug} question={q} as="h2" />
           ))}
         </div>
+        <p className="mt-8 mb-0 text-[16px]">
+          <Link to="/wait-times" className="font-semibold text-[var(--blue)] underline">
+            How long are the lines right now?
+          </Link>
+        </p>
       </div>
     </div>
   );

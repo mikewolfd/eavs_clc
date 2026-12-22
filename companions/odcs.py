@@ -7453,16 +7453,23 @@ STRUCTURAL_GEO_ID_COLUMNS: tuple[str, ...] = (
 )
 
 
-def discover_registered_dataset_specs_with_diagnostics() -> tuple[
-    dict[str, DatasetSpec], list[dict[str, str]]
-]:
-    """Collect registered :class:`DatasetSpec` entries and any skipped modules with reasons."""
+def discover_registered_dataset_specs_with_diagnostics(
+    *,
+    allowed_skipped_modules: Collection[str] = (),
+) -> tuple[dict[str, DatasetSpec], list[dict[str, str]]]:
+    """Collect registered :class:`DatasetSpec` entries and any skipped modules with reasons.
+
+    Fails closed with :class:`RuntimeError` if any companion module import fails unless that
+    module name is explicitly listed in ``allowed_skipped_modules``.
+    """
     from companions import COMPANION_REGISTRY
 
     # Match both local DatasetSpec and canonical companions.odcs.DatasetSpec so invoking
     # ``python -m companions.odcs`` (where __name__ == "__main__") never misses registered specs.
     by_key: dict[str, DatasetSpec] = {}
     skipped_modules: list[dict[str, str]] = []
+    allowed = frozenset(allowed_skipped_modules)
+    unallowed_failures: list[tuple[str, Exception]] = []
 
     def _register(spec: DatasetSpec) -> None:
         if spec.physical_name:
@@ -7486,8 +7493,11 @@ def discover_registered_dataset_specs_with_diagnostics() -> tuple[
         try:
             mod = importlib.import_module(entry.module)
         except Exception as exc:  # pragma: no cover - defensive against optional import errors
-            logger.warning(f"Skipping DatasetSpec scan for {entry.module}: {exc}")
-            skipped_modules.append({"module": entry.module, "error": str(exc)})
+            if entry.module in allowed:
+                logger.warning(f"Skipping allowlisted DatasetSpec scan for {entry.module}: {exc}")
+                skipped_modules.append({"module": entry.module, "error": str(exc)})
+                continue
+            unallowed_failures.append((entry.module, exc))
             continue
         specs_map = getattr(mod, "DATASET_SPECS", None)
         if isinstance(specs_map, Mapping):
@@ -7502,12 +7512,23 @@ def discover_registered_dataset_specs_with_diagnostics() -> tuple[
         if _is_dataset_spec(single):
             _register(single)
 
+    if unallowed_failures:
+        summary = "; ".join(f"{mod_name}: {exc}" for mod_name, exc in unallowed_failures)
+        raise RuntimeError(
+            f"Failed to import registered companion module(s) for DatasetSpec discovery: {summary}"
+        ) from unallowed_failures[0][1]
+
     return by_key, skipped_modules
 
 
-def discover_registered_dataset_specs() -> dict[str, DatasetSpec]:
+def discover_registered_dataset_specs(
+    *,
+    allowed_skipped_modules: Collection[str] = (),
+) -> dict[str, DatasetSpec]:
     """Collect declared :class:`DatasetSpec` entries from core and registered companion modules."""
-    by_key, _skipped = discover_registered_dataset_specs_with_diagnostics()
+    by_key, _skipped = discover_registered_dataset_specs_with_diagnostics(
+        allowed_skipped_modules=allowed_skipped_modules
+    )
     return by_key
 
 
@@ -11374,6 +11395,7 @@ def emit_catalog_odcs_contracts(
     include_tiers: Collection[str] = ("core", "tier_a", "tier_b", "tier_c"),
     strict_lineage: bool = False,
     strict_quality_columns: bool = True,
+    allowed_skipped_modules: Collection[str] = (),
 ) -> dict[str, Any]:
     """Emit deterministic ODCS v3.2.0 contracts, `definitions/*.json`, `project.ddk.json`,
     `external_ddk_links.json`, `lineage.json`, and `manifest.json` for all catalog Parquets.
@@ -11390,7 +11412,9 @@ def emit_catalog_odcs_contracts(
         )
 
     active_tiers = _normalize_manifest_tiers(include_tiers)
-    registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics()
+    registered, skipped_modules = discover_registered_dataset_specs_with_diagnostics(
+        allowed_skipped_modules=allowed_skipped_modules
+    )
     discovered = _discover_catalog_parquets(base, active_tiers=active_tiers)
     known_table_paths = [pq_path for pq_path, _rel, _tier in discovered]
 
@@ -11932,11 +11956,18 @@ def verify_catalog_structural_invariants(
         proj_uks_by_contract: dict[str, tuple[tuple[str, ...], ...]] = {}
         ddk_rel = manifest.get("ddk_project_rel_path")
         if ddk_rel and (target_odcs / str(ddk_rel)).is_file():
+            ddk_path = target_odcs / str(ddk_rel)
             try:
-                proj_doc = json.loads((target_odcs / str(ddk_rel)).read_text(encoding="utf-8"))
-                proj_uks_by_contract = _extract_project_unique_keys_by_contract_rel(proj_doc)
-            except ValueError:
-                pass
+                proj_doc = json.loads(ddk_path.read_text(encoding="utf-8"))
+            except ValueError as exc:
+                return {str(ddk_rel): [f"Malformed {ddk_rel} ({exc})"]}
+            if not isinstance(proj_doc, Mapping):
+                return {
+                    str(ddk_rel): [
+                        f"Malformed {ddk_rel}: expected object, got {type(proj_doc).__name__}"
+                    ]
+                }
+            proj_uks_by_contract = _extract_project_unique_keys_by_contract_rel(proj_doc)
         loaded_contracts: dict[str, Mapping[str, Any]] = {}
         for entry in manifest.get("contracts", []):
             rel_str = str(entry.get("parquet_rel_path") or "")
@@ -12128,7 +12159,10 @@ def verify_catalog_odcs_parity(
             t
             for t in (contract.get("tags") or ())
             if isinstance(t, str)
-            and any(t.startswith(p) for p in ("role:", "origin:", "tier:", "grain:", "visibility:"))
+            and any(
+                t.startswith(p)
+                for p in ("role:", "origin:", "tier:", "grain:", "visibility:", "layer:")
+            )
         ]
         if bad_machine_tags:
             errs.append(f"ODCS contract tags contain forbidden machine tags: {bad_machine_tags!r}.")

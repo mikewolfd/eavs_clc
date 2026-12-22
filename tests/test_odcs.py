@@ -2455,3 +2455,100 @@ def test_wave5_odcs_non_mart_descriptions_sentinels_and_units() -> None:
     )
     assert _cp_map(m8_p["cvr_contest_scope"])["unit_scale"] == "category/code"
     assert "cvr_contest_scope" in m8_p["cvr_residual_vote_rate"]["description"]
+
+
+def test_odcs_phase_a_fail_closed_guards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reject layer: machine tags, skipped companion imports, and corrupt project.ddk.json."""
+    import companions
+    from companions.odcs import (
+        discover_registered_dataset_specs,
+        discover_registered_dataset_specs_with_diagnostics,
+        emit_catalog_odcs_contracts,
+        verify_catalog_odcs_parity,
+        verify_catalog_structural_invariants,
+    )
+    from eavs.io import file_sha256
+
+    # 1. Skipped companion module import fails closed unless explicitly allowlisted.
+    bad_entry = companions.CompanionModuleEntry(
+        module="companions._definitely_missing_probe_mod",
+        pillar="dimensions",
+        tier="C",
+        subdir="probe",
+        description="Broken probe entry for fail-closed import test.",
+    )
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "odcs"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ["2024|AL|0100100000|AUTAUGA COUNTY|1"],
+                "Year": [2024],
+                "State_Abbr": ["AL"],
+                "FIPSCode": ["0100100000"],
+                "Jurisdiction_Name": ["AUTAUGA COUNTY"],
+                "regist_tot": [1000.0],
+            }
+        ),
+        data_dir / "cleaned" / "timeseries.parquet",
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(companions, "COMPANION_REGISTRY", (*companions.COMPANION_REGISTRY, bad_entry))
+        with pytest.raises(RuntimeError, match=r"companions\._definitely_missing_probe_mod"):
+            discover_registered_dataset_specs_with_diagnostics()
+        with pytest.raises(RuntimeError, match=r"companions\._definitely_missing_probe_mod"):
+            discover_registered_dataset_specs()
+        with pytest.raises(RuntimeError, match=r"companions\._definitely_missing_probe_mod"):
+            emit_catalog_odcs_contracts(data_dir, out_dir=out_dir, strict_quality_columns=False)
+
+        # Explicit allowlist permits the skipped import and records diagnostics.
+        res = emit_catalog_odcs_contracts(
+            data_dir,
+            out_dir=out_dir,
+            strict_quality_columns=False,
+            allowed_skipped_modules=("companions._definitely_missing_probe_mod",),
+        )
+        assert res["manifest"]["skipped_modules"][0]["module"] == (
+            "companions._definitely_missing_probe_mod"
+        )
+        # verify_catalog_odcs_parity also fails closed on unallowlisted broken imports.
+        with pytest.raises(RuntimeError, match=r"companions\._definitely_missing_probe_mod"):
+            verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+
+    assert verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)["ok"] is True
+
+    # 2. Forbidden "layer:" machine tag fails verify_catalog_odcs_parity() even with valid sha256.
+    manifest_path = out_dir / "manifest.json"
+    orig_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    ts_entry = orig_manifest["contracts"][0]
+    ts_contract_path = out_dir / ts_entry["contract_rel_path"]
+    orig_contract_text = ts_contract_path.read_text(encoding="utf-8")
+    tampered_contract = json.loads(orig_contract_text)
+    tampered_contract["tags"] = [*tampered_contract.get("tags", []), "layer:source"]
+    ts_contract_path.write_text(json.dumps(tampered_contract, indent=2) + "\n", encoding="utf-8")
+    tampered_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    tampered_manifest["contracts"][0]["contract_sha256"] = file_sha256(ts_contract_path)
+    manifest_path.write_text(json.dumps(tampered_manifest, indent=2) + "\n", encoding="utf-8")
+    rep_tag = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
+    assert rep_tag["ok"] is False
+    assert any(
+        "forbidden machine tags" in err and "layer:source" in err
+        for errs in rep_tag["parity_errors"].values()
+        for err in errs
+    )
+
+    # Restore contract & manifest before testing corrupt project.ddk.json.
+    ts_contract_path.write_text(orig_contract_text, encoding="utf-8")
+    manifest_path.write_text(json.dumps(orig_manifest, indent=2) + "\n", encoding="utf-8")
+
+    # 3. Corrupt or non-object project.ddk.json fails closed in structural verifier.
+    proj_path = out_dir / "project.ddk.json"
+    proj_path.write_text("{corrupt json", encoding="utf-8")
+    bad_json_errs = verify_catalog_structural_invariants(data_dir, odcs_dir=out_dir)
+    assert "project.ddk.json" in bad_json_errs
+    assert any("Malformed project.ddk.json" in e for e in bad_json_errs["project.ddk.json"])
+
+    proj_path.write_text("[]", encoding="utf-8")
+    bad_type_errs = verify_catalog_structural_invariants(data_dir, odcs_dir=out_dir)
+    assert "project.ddk.json" in bad_type_errs
+    assert any("expected object" in e for e in bad_type_errs["project.ddk.json"])

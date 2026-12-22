@@ -1005,3 +1005,59 @@ def test_ferrer_missing_metadata_tab_and_voteview_malformed_state_fail_closed(
             tmp_path / "bad_vv",
             transport=httpx.MockTransport(lambda _r: httpx.Response(200, text=bad_vv)),
         )
+
+
+def test_bpc_workforce_state_year_excludes_zero_and_outlier_salaries() -> None:
+    """BPC state-year salary mean/median exclude $0 placeholders, duplicates, and >$500k typos."""
+    from companions.governance.bpc import build_bpc_workforce_state_year
+
+    jobs = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "TX",
+                "classification_experimental": "election_official",
+                "salary_mean": 50_000.0,
+                "is_duplicate_job": False,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "TX",
+                "classification_experimental": "election_official",
+                "salary_mean": 70_000.0,
+                "is_duplicate_job": False,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "TX",
+                "classification_experimental": "election_official",
+                "salary_mean": 20_819_999.2,
+                "is_duplicate_job": False,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "TX",
+                "classification_experimental": "election_official",
+                "salary_mean": 90_000.0,
+                "is_duplicate_job": True,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "IL",
+                "classification_experimental": "top_election_official",
+                "salary_mean": 0.0,
+                "is_duplicate_job": False,
+            },
+        ]
+    )
+    out = build_bpc_workforce_state_year(jobs).set_index(["Year", "State_Abbr"])
+    tx24 = out.loc[(2024, "TX")]
+    assert int(tx24["job_posting_count"]) == 3
+    assert int(tx24["salary_reported_count"]) == 2
+    assert pytest.approx(float(tx24["mean_salary_mean"])) == 60_000.0
+    assert pytest.approx(float(tx24["median_salary_mean"])) == 60_000.0
+
+    il20 = out.loc[(2020, "IL")]
+    assert int(il20["salary_reported_count"]) == 0
+    assert pd.isna(il20["mean_salary_mean"])
+    assert pd.isna(il20["median_salary_mean"])

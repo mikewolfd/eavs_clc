@@ -364,7 +364,7 @@ def _accumulate_dominion_csv_stream(
     default_county: str,
     accumulators: dict[tuple[str, str, str, str], list[int]],
     contest_vote_for: dict[str, int],
-    separable_contests: set[str] | None = None,
+    separable_contests: set[tuple[str, str]] | None = None,
 ) -> int:
     """Stream one Dominion CSV file line-by-line into `(county, precinct, contest, mode)` counts."""
     reader = csv.reader(text_stream)
@@ -376,10 +376,11 @@ def _accumulate_dominion_csv_stream(
         raise ValueError("Truncated Georgia Dominion CVR CSV (fewer than 4 header rows).")
 
     precinct_idx, group_idx, county_idx, spans = _parse_dominion_4row_header(r0, r1, r2, r3)
+    header_separable: set[str] = set()
     for sp in spans:
         contest_vote_for[sp.name] = sp.vote_for
         if separable_contests is not None and sp.overvote_col is not None:
-            separable_contests.add(sp.name)
+            header_separable.add(sp.name)
 
     rows_read = 0
     for row in reader:
@@ -452,11 +453,13 @@ def _accumulate_dominion_csv_stream(
                 bucket = [0, 0, 0, 0]  # [ballots_cast, valid_ballots, undervotes, overvotes]
                 accumulators[key] = bucket
 
+            if separable_contests is not None and sp.name in header_separable:
+                separable_contests.add((county, sp.name))
             bucket[0] += 1
             if explicit_over or marks > sp.vote_for:
                 bucket[3] += 1
                 if separable_contests is not None:
-                    separable_contests.add(sp.name)
+                    separable_contests.add((county, sp.name))
             elif explicit_under or marks == 0:
                 bucket[2] += 1
             else:
@@ -479,7 +482,7 @@ def parse_ga_cvr_zip(
 
     accumulators: dict[tuple[str, str, str, str], list[int]] = {}
     contest_vote_for: dict[str, int] = {}
-    separable_contests: set[str] = set()
+    separable_contests: set[tuple[str, str]] = set()
     csv_members_read = 0
     rows_scanned = 0
 
@@ -541,7 +544,7 @@ def _accumulators_to_dataframe(
     contest_vote_for: Mapping[str, int],
     year: int,
     county_lookup: Mapping[tuple[str, str], str],
-    separable_contests: set[str] | None = None,
+    separable_contests: set[tuple[str, str]] | None = None,
 ) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for (county, precinct, contest, ballot_type), counts in sorted(accumulators.items()):
@@ -552,7 +555,7 @@ def _accumulators_to_dataframe(
             int(counts[3]),
         )
         residual = undervotes + overvotes
-        is_separable = separable_contests is None or contest in separable_contests
+        is_separable = separable_contests is None or (county, contest) in separable_contests
         out_under: int | None = undervotes if is_separable else None
         out_over: int | None = overvotes if is_separable else None
         out_under_rate: float | None = (

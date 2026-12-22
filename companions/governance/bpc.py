@@ -112,6 +112,7 @@ _PHONE_RE = re.compile(
 
 EMAIL_REDACTED_TOKEN: str = "[REDACTED_EMAIL]"
 PHONE_REDACTED_TOKEN: str = "[REDACTED_PHONE]"
+MAX_PLAUSIBLE_BPC_ANNUAL_SALARY: float = 500_000.0
 
 _STALE_EAVS_V1_RE = re.compile(r"eavs.*v1|2024_eavs_for_public_release", re.IGNORECASE)
 _UNJOINABLE_EQUIP_AGES_RE = re.compile(r"equipment_ages", re.IGNORECASE)
@@ -769,7 +770,10 @@ def build_bpc_workforce_state_year(jobs_df: pd.DataFrame) -> pd.DataFrame:
     rows: list[dict[str, Any]] = []
     for (year_v, state_v), grp in valid.groupby(["Year", "State_Abbr"], sort=True):
         cls = grp["classification_experimental"].fillna("").astype(str).str.lower()
-        sal = pd.to_numeric(grp["salary_mean"], errors="coerce").dropna()
+        sal_raw = pd.to_numeric(grp["salary_mean"], errors="coerce").dropna()
+        # Exclude $0 ('not specified') placeholders and hourly-multiplier typos (e.g. TX 2024
+        # $20k * 2,080 = $41.6M) so state-year mean/median salaries remain realistic.
+        sal = sal_raw.loc[(sal_raw > 0.0) & (sal_raw <= MAX_PLAUSIBLE_BPC_ANNUAL_SALARY)]
         rows.append(
             {
                 "Year": int(year_v),

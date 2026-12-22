@@ -1412,3 +1412,52 @@ def test_ga_non_separable_01_dominion_csv_emits_null_under_overvotes(tmp_path: P
     assert pd.isna(row["overvotes"])
     assert pd.isna(row["undervote_rate"])
     assert pd.isna(row["overvote_rate"])
+
+
+def test_ga_nested_zip_separable_contests_scoped_per_county(tmp_path: Path) -> None:
+    """County A having an Overvote column must never mark County B's 0/1 contest separable."""
+    buf_a = io.StringIO()
+    wa = csv.writer(buf_a)
+    wa.writerow(["Dominion Democracy Suite 5.5", "", "", "", ""])
+    wa.writerow(
+        [
+            "",
+            "",
+            "President (Vote For=1)",
+            "President (Vote For=1)",
+            "President (Vote For=1)",
+        ]
+    )
+    wa.writerow(["", "", "Alice", "Bob", "Overvote"])
+    wa.writerow(["PrecinctPortion", "CountingGroup", "1", "2", "3"])
+    wa.writerow(["P01", "Election Day", "1", "0", "0"])
+    wa.writerow(["P01", "Election Day", "0", "0", "1"])
+
+    buf_b = io.StringIO()
+    wb = csv.writer(buf_b)
+    wb.writerow(["Dominion Democracy Suite 5.5", "", "", ""])
+    wb.writerow(["", "", "President (Vote For=1)", "President (Vote For=1)"])
+    wb.writerow(["", "", "Alice", "Bob"])
+    wb.writerow(["PrecinctPortion", "CountingGroup", "1", "2"])
+    wb.writerow(["P01", "Election Day", "1", "0"])
+    wb.writerow(["P01", "Election Day", "0", "0"])
+
+    nested_a = _make_zip_bytes({"Appling.csv": buf_a.getvalue().encode("utf-8")})
+    nested_b = _make_zip_bytes({"Bibb.csv": buf_b.getvalue().encode("utf-8")})
+    outer_zip = tmp_path / "GA_nested_2024.zip"
+    outer_zip.write_bytes(_make_zip_bytes({"Appling.zip": nested_a, "Bibb.zip": nested_b}))
+
+    df, stats = stream_ga.parse_ga_cvr_zip(
+        outer_zip,
+        year=2024,
+        county_lookup={("GA", "APPLING"): "13001", ("GA", "BIBB"): "13021"},
+    )
+    assert stats["csv_members_read"] == 2
+    by_fips = df.set_index("county_fips_2022")
+    assert int(by_fips.loc["13001", "overvotes"]) == 1
+    assert int(by_fips.loc["13001", "undervotes"]) == 0
+    assert int(by_fips.loc["13021", "residual_votes"]) == 1
+    assert pd.isna(by_fips.loc["13021", "undervotes"])
+    assert pd.isna(by_fips.loc["13021", "overvotes"])
+    assert pd.isna(by_fips.loc["13021", "undervote_rate"])
+    assert pd.isna(by_fips.loc["13021", "overvote_rate"])

@@ -654,6 +654,8 @@ MART_2_SCHEMA: pa.Schema = pa.schema(
         ("state_admin_mail_rejection_rate", pa.float64()),
         ("state_admin_mail_cure_success_rate", pa.float64()),
         ("state_admin_mail_source", pa.string()),
+        ("state_admin_mail_channel", pa.string()),
+        ("state_admin_mail_conservation_bad_flag", pa.bool_()),
         ("has_state_admin_mail_detail", pa.bool_()),
         ("usps_spm_on_time_pct", pa.float64()),
         ("usps_spm_on_time_plus1_pct", pa.float64()),
@@ -1413,6 +1415,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "county rollup vs. late-risk table. usps_mod_has_sdc_or_mpfr uses Kleene three-valued "
             "OR (True if either SDC or MPFR flag is True; False only when both are False; NULL "
             "when one is NULL and the other is False/NULL).",
+            "Strict EAVS Section C mail conservation enforces eavs_mail_count + eavs_mail_rej_tot "
+            "<= eavs_mail_ret with no eavs_mail_cure_count bypass (cured ballots belong inside "
+            "C1b/C8 totals; e.g., 2022|KS|20143, 2022|IL|17043, 2024|UT|49029, and 2024|VT|50007 "
+            "are masked to NULL). state_admin_mail_channel distinguishes heterogeneous sources: "
+            "ut_master uses counted_mail_dropbox (Grand County UT 49019 is absent in the staged "
+            "ut_master extract), nj_periodic_pdf uses vbm_historical_chart / pl2023_c131_periodic "
+            "(2020 accepted exceeds EAVS mail_ret by +104,836), nc_absentee MAIL includes UOCAVA "
+            "(not domestic-only), and wa_sos all-mail reconciliation rows with accepted + rejected "
+            "> returned (including 2010|WA|53053) set state_admin_mail_conservation_bad_flag=True "
+            "and mask both state_admin_mail_rejection_rate and state_admin_mail_cure_success_rate.",
             _COUNTY_GRAIN_CAVEAT,
         ),
         description=(
@@ -1510,11 +1522,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"eavs_mail_ret" IS NULL OR '
                 '"eavs_mail_ret" > "eavs_mail_trans_tot" OR '
                 '"eavs_mail_rej_tot" > "eavs_mail_ret" OR '
+                '("eavs_mail_count" IS NOT NULL AND ('
+                '"eavs_mail_count" > "eavs_mail_ret" OR '
+                '("eavs_mail_count" + "eavs_mail_rej_tot") > "eavs_mail_ret")) OR '
                 'ABS("estimated_unreturned_plus_rejected_mail" - '
                 '(("eavs_mail_trans_tot" - "eavs_mail_ret") + "eavs_mail_rej_tot")) > 1e-6)',
                 "estimated_unreturned_plus_rejected_mail requires non-null eavs_mail_rej_tot, "
-                "eavs_mail_ret <= eavs_mail_trans_tot, eavs_mail_rej_tot <= eavs_mail_ret, and "
-                "exact conservation (trans - ret) + rej.",
+                "eavs_mail_ret <= eavs_mail_trans_tot, eavs_mail_rej_tot <= eavs_mail_ret, "
+                "strict (eavs_mail_count + eavs_mail_rej_tot) <= eavs_mail_ret, and exact "
+                "conservation (trans - ret) + rej.",
             ),
             _sql_zero_rule(
                 "mart2-state-admin-mail-conservation",
@@ -1522,11 +1538,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"state_admin_mail_rejected" IS NOT NULL AND '
                 '"state_admin_mail_returned" IS NOT NULL AND '
                 '("state_admin_mail_accepted" + "state_admin_mail_rejected" > '
-                '"state_admin_mail_returned") AND '
-                '"state_admin_mail_rejection_rate" IS NOT NULL',
-                "state_admin_mail_rejection_rate must be NULL whenever "
-                "state_admin_mail_accepted + state_admin_mail_rejected > "
-                "state_admin_mail_returned.",
+                '"state_admin_mail_returned") AND ('
+                '"state_admin_mail_rejection_rate" IS NOT NULL OR '
+                '"state_admin_mail_cure_success_rate" IS NOT NULL OR '
+                'COALESCE("state_admin_mail_conservation_bad_flag", FALSE) = FALSE)',
+                "When state_admin_mail_accepted + state_admin_mail_rejected > "
+                "state_admin_mail_returned, state_admin_mail_conservation_bad_flag must be True "
+                "and both rejection and cure success rates must be NULL.",
             ),
             _sql_zero_rule(
                 "mart2-mail-funnel-rates-masked-on-acc-gt-ret",
@@ -5303,6 +5321,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
         df: pd.DataFrame | None,
         *,
         source: str,
+        channel: str,
         sent_col: str | None = None,
         ret_col: str | None = None,
         acc_col: str | None = None,
@@ -5332,6 +5351,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
             state_admin_mail_cured=("cured", _sum_min1),
         )
         agg["state_admin_mail_source"] = source
+        agg["state_admin_mail_channel"] = channel
         frames.append(agg)
 
     # CA VoteCal rejections / historical VBM (General election only when Primary & General coexist)
@@ -5344,6 +5364,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
     _agg_std(
         ca_rej,
         source="ca_votecal",
+        channel="ca_votecal_vbm",
         sent_col="vbm_issued",
         ret_col="vbm_returned",
         acc_col="vbm_accepted",
@@ -5356,6 +5377,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
     _agg_std(
         pa_dos,
         source="pa_dos_mail",
+        channel="pa_dos_mail",
         sent_col="total_ballots",
         ret_col="returned_ballots",
         acc_col="recorded_ballots",
@@ -5365,6 +5387,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
         _agg_std(
             pa_sure,
             source="pa_sure_mail",
+            channel="pa_sure_mail",
             sent_col="total_requests",
             ret_col="total_returned",
         )
@@ -5373,6 +5396,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
     _agg_std(
         nv_cure,
         source="nv_vivid",
+        channel="nv_vivid_mail_cure",
         sent_col="sent_total",
         ret_col="received_total",
         acc_col="accepted_total",
@@ -5397,13 +5421,19 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
         _agg_std(
             ut_gen,
             source="ut_master",
+            channel="counted_mail_dropbox",
             acc_col="counted_mail_dropbox",
             rej_col="_ut_rej",
             cured_col="_ut_cured",
         )
     # OR Multnomah return sources
     or_mult = tracker.load_first("or_multnomah_returns", ("or_multnomah_return_sources*.parquet",))
-    _agg_std(or_mult, source="or_multnomah", ret_col="ballots_returned")
+    _agg_std(
+        or_mult,
+        source="or_multnomah",
+        channel="or_multnomah_returns",
+        ret_col="ballots_returned",
+    )
     # NC absentee agg (strictly general-election MAIL requests; exclude non-returned statuses)
     nc_abs = tracker.load_first("nc_absentee_agg", ("nc_absentee_agg*.parquet",))
     if nc_abs is not None and not nc_abs.empty:
@@ -5440,6 +5470,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
             _agg_std(
                 nc,
                 source="nc_absentee",
+                channel="mail_incl_uocava",
                 sent_col="_sent",
                 ret_col="_ret",
                 acc_col="_acc",
@@ -5455,7 +5486,14 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
         ga["_sent"] = cnt
         ga["_acc"] = np.where(st_s.str.contains("ACCEPT|^A$", na=False), cnt, 0.0)
         ga["_rej"] = np.where(st_s.str.contains("REJECT|^R$", na=False), cnt, 0.0)
-        _agg_std(ga, source="ga_absentee", sent_col="_sent", acc_col="_acc", rej_col="_rej")
+        _agg_std(
+            ga,
+            source="ga_absentee",
+            channel="ga_absentee_summary",
+            sent_col="_sent",
+            acc_col="_acc",
+            rej_col="_rej",
+        )
     # OH absentee summary (preserve NULL when ballot_sent / ballot_returned is unobserved)
     oh_abs = tracker.load_first("oh_absentee_summary", ("oh_absentee_summary*.parquet",))
     if oh_abs is not None and not oh_abs.empty:
@@ -5467,7 +5505,13 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
             sent_b.notna() & cnt.notna(), np.nan
         )
         oh["_ret"] = cnt.where(ret_b.fillna(False), 0.0).where(ret_b.notna() & cnt.notna(), np.nan)
-        _agg_std(oh, source="oh_absentee", sent_col="_sent", ret_col="_ret")
+        _agg_std(
+            oh,
+            source="oh_absentee",
+            channel="oh_absentee_summary",
+            sent_col="_sent",
+            ret_col="_ret",
+        )
     # WI absentee county (exclude statewide total; keep latest as_of_date snapshot per county-year)
     wi_abs = tracker.load_concat("wi_absentee_county", ("wi_absentee_*county*.parquet",))
     if wi_abs is not None and not wi_abs.empty:
@@ -5492,7 +5536,13 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
             wi = wi.sort_values(["_yr", "_co", "_asof"], kind="mergesort").drop_duplicates(
                 subset=["_yr", "_co"], keep="last"
             )
-        _agg_std(wi, source="wi_absentee", sent_col="ballots_sent", ret_col="ballots_returned")
+        _agg_std(
+            wi,
+            source="wi_absentee",
+            channel="wi_absentee_county",
+            sent_col="ballots_sent",
+            ret_col="ballots_returned",
+        )
     # ME absentee summary
     me_abs = tracker.load_first("me_absentee_summary", ("me_absentee_summary*.parquet",))
     if me_abs is not None and not me_abs.empty:
@@ -5502,7 +5552,14 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
         me["_sent"] = cnt
         me["_acc"] = np.where(st_s.str.contains("ACC", na=False), cnt, 0.0)
         me["_rej"] = np.where(st_s.str.contains("REJ", na=False), cnt, 0.0)
-        _agg_std(me, source="me_absentee", sent_col="_sent", acc_col="_acc", rej_col="_rej")
+        _agg_std(
+            me,
+            source="me_absentee",
+            channel="me_absentee_summary",
+            sent_col="_sent",
+            acc_col="_acc",
+            rej_col="_rej",
+        )
     # WA SOS reconciliation (General election only)
     wa_rec = tracker.load_first("wa_sos_reconciliation", ("wa_sos_reconciliation*.parquet",))
     if wa_rec is not None and not wa_rec.empty:
@@ -5510,6 +5567,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
     _agg_std(
         wa_rec,
         source="wa_sos",
+        channel="wa_sos_all_mail_reconciliation",
         ret_col="ballots_received_total",
         acc_col="ballots_counted_total",
         rej_col="ballots_rejected_total",
@@ -5521,6 +5579,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
     nj_pdf = tracker.load_first("nj_periodic_mail", ("nj_periodic_nvra_county*.parquet",))
     if nj_pdf is not None and not nj_pdf.empty:
         nj_gen = _filter_general_election(nj_pdf).copy()
+        nj_channel = pd.Series("nj_periodic_pdf", index=nj_gen.index, dtype="string")
         if "report_type" in nj_gen.columns:
             rt_low = nj_gen["report_type"].astype("string").str.strip().str.lower()
             nj_gen = nj_gen.loc[
@@ -5532,6 +5591,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
             }
             nj_gen["_prio"] = rt_low.loc[nj_gen.index].map(prio_map).fillna(9)
             nj_gen = nj_gen.sort_values("_prio", kind="mergesort")
+            nj_channel = rt_low.loc[nj_gen.index].astype("string")
         nj_w = pd.DataFrame(
             {
                 "Year": _safe_year_col(nj_gen),
@@ -5544,6 +5604,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
                     if "vbm_ballots_rejected" in nj_gen.columns
                     else np.nan
                 ),
+                "channel": nj_channel,
             }
         ).dropna(subset=["Year", "county_fips_2022"])
         if not nj_w.empty:
@@ -5554,6 +5615,7 @@ def _collect_state_admin_mail_detail(tracker: _SourceTracker) -> pd.DataFrame:
                 state_admin_mail_returned=("ret", "first"),
                 state_admin_mail_accepted=("acc", "first"),
                 state_admin_mail_rejected=("rej", "first"),
+                state_admin_mail_channel=("channel", "first"),
             )
             nj_agg["state_admin_mail_cured"] = np.nan
             nj_agg["state_admin_mail_source"] = "nj_periodic_pdf"
@@ -5852,12 +5914,18 @@ def _bridge_usps_spm_to_county(tracker: _SourceTracker) -> pd.DataFrame:
     z = zcta.copy()
     z["zcta3"] = z.get("zcta3", pd.Series(pd.NA, index=z.index)).astype("string").str.strip()
     z["county_fips_2022"] = _safe_county_col(z)
-    z["_w"] = _num_series(z, "res_ratio").fillna(_num_series(z, "tot_ratio")).fillna(1.0)
     z = z.dropna(subset=["zcta3", "county_fips_2022"])
-    z = z.loc[z["_w"] > 0.0]
     if "year" in z.columns and "quarter" in z.columns:
         z = z.sort_values(["year", "quarter"], kind="mergesort")
     z = z.drop_duplicates(subset=["zcta3", "county_fips_2022"], keep="last")
+    if z.empty:
+        return pd.DataFrame()
+    res_r = _num_series(z, "res_ratio")
+    tot_r = _num_series(z, "tot_ratio")
+    res_sum = res_r.fillna(0.0).clip(lower=0.0).groupby(z["county_fips_2022"]).transform("sum")
+    z["_w"] = res_r.where(res_sum > 0.0, tot_r)
+    z["_w"] = z["_w"].where(z["_w"].notna() & (z["_w"] > 0.0), np.nan)
+    z = z.dropna(subset=["_w"])
     if z.empty:
         return pd.DataFrame()
 
@@ -6156,13 +6224,12 @@ def build_mart_2_mail_rejection_lost_votes(
         state_year_keys=err_idx_m2.mail_swap_state_years,
     )
     unret_raw = (sent - ret).where(sent.notna() & ret.notna() & (sent >= ret), np.nan)
-    cure_cnt = _num_series(df, "eavs_mail_cure_count")
     mail_conservation_bad = (
         mail_errata_mask
         | (ret > sent).fillna(False)
         | (rej > ret).fillna(False)
         | (ret < mcnt).fillna(False)
-        | ((mcnt + rej) > (ret + cure_cnt.fillna(0.0))).fillna(False)
+        | ((mcnt + rej) > ret).fillna(False)
         | ((unret_raw + rej) > sent).fillna(False)
         | ((sent == 0.0).fillna(False) & (ret == 0.0).fillna(False) & (tmail > 0.0).fillna(False))
     )
@@ -6199,7 +6266,7 @@ def build_mart_2_mail_rejection_lost_votes(
     df["state_admin_mail_cure_success_rate"] = safe_rate(
         sa_cured.where((sa_cured >= 0) & (sa_rej >= 0) & (sa_cured <= sa_cure_den), np.nan),
         sa_cure_den,
-    )
+    ).mask(sa_cons_bad, np.nan)
     has_sa_metric = pd.Series(False, index=df.index, dtype="bool")
     for _sa_col in (
         "state_admin_mail_sent",
@@ -6213,6 +6280,11 @@ def build_mart_2_mail_rejection_lost_votes(
             has_sa_metric = has_sa_metric | df[_sa_col].notna().to_numpy(dtype="bool")
     if "state_admin_mail_source" in df.columns:
         df["state_admin_mail_source"] = df["state_admin_mail_source"].mask(~has_sa_metric, pd.NA)
+    if "state_admin_mail_channel" in df.columns:
+        df["state_admin_mail_channel"] = df["state_admin_mail_channel"].mask(~has_sa_metric, pd.NA)
+    sa_bad_flag = pd.Series(pd.NA, index=df.index, dtype="boolean")
+    sa_bad_flag.loc[has_sa_metric] = sa_cons_bad.loc[has_sa_metric].to_numpy(dtype="bool")
+    df["state_admin_mail_conservation_bad_flag"] = sa_bad_flag
     has_sa_src = (
         df["state_admin_mail_source"].notna().to_numpy(dtype="bool")
         if "state_admin_mail_source" in df.columns

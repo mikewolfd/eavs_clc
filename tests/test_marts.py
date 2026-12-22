@@ -11701,3 +11701,122 @@ def test_wave0_m8_mart6_budget_share_fails_closed_on_null_authority_tier(
         build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
     assert pd.isna(m6.loc[(2024, "51059"), "election_share_of_county_budget"])
+
+
+def test_round6_mart2_f1_strict_mail_conservation_no_cure_bypass(tmp_path: Path) -> None:
+    """F1: eavs_mail_cure_count must NEVER bypass (mcnt + rej) <= ret conservation."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    # 2024|AL|0100100000 mimics 2022|KS|20143 (mail_count == mail_ret, rej > 0, cure_count == ret)
+    mask = (ts_df["Year"] == 2024) & (ts_df["county_fips"] == "01001")
+    ts_df.loc[mask, "mail_trans_tot"] = 177.0
+    ts_df.loc[mask, "mail_ret"] = 159.0
+    ts_df.loc[mask, "mail_count"] = 159.0
+    ts_df.loc[mask, "mail_rej_tot"] = 2
+    ts_df.loc[mask, "mail_cure_count"] = 159.0
+    ts_df.to_parquet(ts_p, index=False)
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    row = m2.loc[(2024, "01001")]
+    assert pd.isna(row["eavs_mail_return_rate"])
+    assert pd.isna(row["eavs_mail_rejection_rate"])
+    assert pd.isna(row["eavs_unreturned_mail_count"])
+    assert pd.isna(row["estimated_unreturned_plus_rejected_mail"])
+
+
+def test_round6_mart2_f6_usps_zcta3_tot_ratio_fallback_and_drop_zero_weights(
+    tmp_path: Path,
+) -> None:
+    """F6: USPS ZCTA3 bridge falls back to tot_ratio when res_ratio sums to 0, drops NA/<=0."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ext = data_dir / "external" / "companions_local" / "usps"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "zcta3": "220",
+                    "mail_class": "election_mail",
+                    "on_time_pct": 0.90,
+                    "on_time_plus1_pct": 0.95,
+                    "avg_days_to_deliver": 2.0,
+                },
+                {
+                    "Year": 2024,
+                    "zcta3": "221",
+                    "mail_class": "election_mail",
+                    "on_time_pct": 0.70,
+                    "on_time_plus1_pct": 0.80,
+                    "avg_days_to_deliver": 4.0,
+                },
+            ]
+        ),
+        ext / "usps_spm_election_mail_2024.parquet",
+        source_urls=["https://example.test/spm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # 51059: res_ratio sums to 0 -> must use tot_ratio (0.75 vs 0.25 -> 0.85 on-time!)
+                {"zcta3": "220", "county_fips_2022": "51059", "res_ratio": 0.0, "tot_ratio": 0.75},
+                {"zcta3": "221", "county_fips_2022": "51059", "res_ratio": 0.0, "tot_ratio": 0.25},
+                # 01001: both res_ratio & tot_ratio NA/0 -> must be dropped, never filled with 1.0!
+                {"zcta3": "220", "county_fips_2022": "01001", "res_ratio": None, "tot_ratio": 0.0},
+            ]
+        ),
+        ext / "zcta3_to_county.parquet",
+        source_urls=["https://example.test/zcta3"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m2.loc[(2024, "51059"), "usps_spm_on_time_pct"]) == pytest.approx(0.85)
+    assert bool(m2.loc[(2024, "01001"), "usps_spm_bridged_flag"]) is False
+    assert pd.isna(m2.loc[(2024, "01001"), "usps_spm_on_time_pct"])
+
+
+def test_round6_mart2_m6_state_admin_mail_channel_and_cure_masked_on_bad_cons(
+    tmp_path: Path,
+) -> None:
+    """M6: state_admin_mail_channel populated and cure success masked when acc + rej > ret."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ext = data_dir / "external" / "companions_local" / "state_admin"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "election_type": "General",
+                    "county_fips_2022": "32003",
+                    "sent_total": 1000.0,
+                    "received_total": 800.0,
+                    "accepted_total": 750.0,
+                    "rejected_total": 100.0,  # 750 + 100 > 800 -> bad conservation!
+                    "successfully_cured_total": 50.0,
+                }
+            ]
+        ),
+        ext / "nv_vivid_mail_cure.parquet",
+        source_urls=["https://example.test/nv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    nv = m2.loc[(2024, "32003")]
+    assert nv["state_admin_mail_channel"] == "nv_vivid_mail_cure"
+    assert bool(nv["state_admin_mail_conservation_bad_flag"]) is True
+    assert pd.isna(nv["state_admin_mail_rejection_rate"])
+    assert pd.isna(nv["state_admin_mail_cure_success_rate"])
+    assert pd.isna(m2.loc[(2024, "01001"), "state_admin_mail_conservation_bad_flag"])

@@ -439,8 +439,15 @@ def _portable_rel_path(
     repo_root: Path,
     *,
     fallback_root: Path | None = None,
+    data_dir: Path | None = None,
 ) -> str:
     resolved = Path(path).resolve()
+    if data_dir is not None:
+        try:
+            rel_data = resolved.relative_to(Path(data_dir).resolve()).as_posix()
+            return f"data/{rel_data}" if rel_data and rel_data != "." else "data"
+        except ValueError:
+            pass
     try:
         return resolved.relative_to(Path(repo_root).resolve()).as_posix()
     except ValueError:
@@ -532,6 +539,11 @@ def write_build_manifest(
     """Write deterministic atomic build_manifest.json with SHA-256, git status, and Parquet meta."""
     root = Path(repo_root).resolve() if repo_root is not None else PROJ_ROOT.resolve()
     target_path = Path(out_path)
+    resolved_data_dir: Path | None = Path(data_dir).resolve() if data_dir is not None else None
+    if resolved_data_dir is None:
+        resolved_out = target_path.resolve()
+        if resolved_out.parent.name == "processed":
+            resolved_data_dir = resolved_out.parent.parent
     fallback_root = _default_fallback_root(target_path, data_dir)
 
     def _entry(name: str, raw_path: Path, *, include_shape: bool) -> dict[str, object]:
@@ -542,7 +554,9 @@ def write_build_manifest(
             )
         rec: dict[str, object] = {
             "name": name,
-            "path": _portable_rel_path(path, root, fallback_root=fallback_root),
+            "path": _portable_rel_path(
+                path, root, fallback_root=fallback_root, data_dir=resolved_data_dir
+            ),
             "sha256": file_sha256(path),
             "size_bytes": path.stat().st_size,
         }

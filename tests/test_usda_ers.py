@@ -224,6 +224,9 @@ def test_usda_ers_clean_writes_canonical_measure_parquets_only(tmp_path: Path) -
     assert ersct.loc["01001", "metro_2023"] == 1
     assert ersct.loc["17183", "industry_dependence_2025"] == 3
     assert pd.isna(ersct.loc["09110", "industry_dependence_2025"])
+    assert str(ersct.loc["09001", "geo_vintage"]) == "2020_legacy"
+    assert str(ersct.loc["09110", "geo_vintage"]) == "2022_modern"
+    assert str(ersct.loc["01001", "geo_vintage"]) == "2022_modern"
 
 
 def test_merge_ers_to_eavs_handles_both_county_fips_and_ers_fips_code() -> None:

@@ -704,6 +704,7 @@ def build_cd_dimension(
     search_roots = [base, *(Path(r).resolve() for r in extra_roots if Path(r).is_dir())]
 
     records: dict[str, dict[str, Any]] = _seed_statutory_cd_records(col_key)
+    seeded_keys: frozenset[str] = frozenset(records.keys())
     enriched_names: set[str] = set()
 
     def _ingest_frame(df: pd.DataFrame, cd_col: str, name_col: str | None) -> None:
@@ -716,25 +717,17 @@ def build_cd_dimension(
         )
         for raw_cd, cname in zip(df[cd_col].tolist(), names, strict=True):
             canon = _canonical_census_cd_geoid(str(raw_cd) if not pd.isna(raw_cd) else "")
-            if canon is None:
+            if canon is None or canon.endswith("ZZ") or canon not in seeded_keys:
                 continue
             st_fips = canon[:2]
             if st_fips not in STATE_FIPS_TO_ABBR:
                 continue
-            rec = records.get(canon)
+            rec = records[canon]
             clean_name = str(cname).strip() if cname and not pd.isna(cname) else None
-            if rec is None:
-                records[canon] = {
-                    col_key: canon,
-                    "State_Abbr": STATE_FIPS_TO_ABBR[st_fips],
-                    "state_fips": st_fips,
-                    "cd_code": canon[2:],
-                    "cd_name": clean_name,
-                    "hud_cd_geoid": _hud_cd_alias(canon),
-                }
-                if clean_name:
-                    enriched_names.add(canon)
-            elif clean_name and canon not in enriched_names:
+            if clean_name and canon not in enriched_names:
+                state_full = _STATE_FULL_NAMES[STATE_FIPS_TO_ABBR[st_fips]]
+                if state_full.lower() not in clean_name.lower():
+                    clean_name = f"{clean_name}, {state_full}"
                 rec["cd_name"] = clean_name
                 enriched_names.add(canon)
 

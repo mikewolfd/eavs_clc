@@ -546,8 +546,26 @@ def test_provenance_scoping_raw_filename_wheel_fallback_metadata_and_cli(tmp_pat
     assert "with_connectors" not in no_datadir_manifest
     for entry in (*no_datadir_manifest["inputs"], *no_datadir_manifest["outputs"]):
         rel_str = str(entry["path"])
+        assert rel_str.startswith("data/")
         assert not rel_str.startswith("/")
         assert "tmp" not in rel_str
+
+    # Custom non-'data' folder basenames (e.g. --data-dir .../eavs_verify_tier_a) still
+    # canonicalize strictly to data/... with zero folder-basename leakage.
+    custom_dir = tmp_path / "eavs_verify_tier_a"
+    custom_ts = custom_dir / "cleaned" / "timeseries.parquet"
+    custom_ts.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame({"a": [1]}).to_parquet(custom_ts, index=False)
+    custom_manifest_path = custom_dir / "processed" / "build_manifest.json"
+    custom_manifest = write_build_manifest(
+        inputs={},
+        outputs={"cleaned/timeseries.parquet": custom_ts},
+        out_path=custom_manifest_path,
+        repo_root=site_packages,
+        data_dir=custom_dir,
+        generated_at="2026-12-18T00:00:00+00:00",
+    )
+    assert custom_manifest["outputs"][0]["path"] == "data/cleaned/timeseries.parquet"
 
     # Standalone CLI supports --help, --data-dir, --out-path, and --core-only.
     with pytest.raises(SystemExit) as exc_info:

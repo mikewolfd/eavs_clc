@@ -1306,6 +1306,8 @@ def test_openfema_paginated_fetch_ct_legacy_vintage_territories_and_strict_guard
     assert set(seen_orderbys) == {"id asc"}
     assert "incidentBeginDate lt '2024-11-06T00:00:00.000Z'" in seen_filters[0]
     assert len(fema_df) == 9
+    assert "election_year" in fema_df.columns
+    assert set(fema_df["election_year"].dropna().astype(int).tolist()) == {2024}
 
     # R1-1 MAJOR #5: MT tribal 000 row is tribal/non-county (NOT statewide); WA "Statewide" IS!
     mt_row = fema_df[fema_df["state_abbr"] == "MT"].iloc[0]

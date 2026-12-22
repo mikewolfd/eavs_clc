@@ -2203,18 +2203,22 @@ def build_county_election_budgets_harmonized(
         combined["alfin_survey_kind"] = None
 
     # Compute election_share_of_county_budget ONLY for clean county-government-grain election_only
-    # rows; strictly NULL on MI county_plus_muni_twp_total (county+municipal numerator must NEVER
-    # divide county-only ALFIN denominator) and guard impossible shares >= 1.0.
+    # rows with complete non-stub Census ALFIN general-government denominators (Code 89 > 0 AND
+    # total direct expenditure > 0); strictly NULL on MI county_plus_muni_twp_total and guard
+    # impossible shares >= 1.0.
     tier_low = (
         combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
         if not combined.empty
         else pd.Series(dtype="string")
     )
     county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
+    alfin_c89 = _to_float_series(combined["alfin_code89_general_gov_usd"])
+    alfin_non_stub_ok = alfin_c89.notna() & (alfin_c89 > 0.0)
     elec_only = (
         (combined["coa_scope_grade"] == "election_only")
         & combined["data_quality_flag"].isna()
         & county_gov_tier_ok
+        & alfin_non_stub_ok
     )
     alfin_tot = _to_float_series(combined["alfin_total_direct_exp_usd"]).where(
         lambda s: s > 0.0, np.nan

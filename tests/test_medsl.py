@@ -592,7 +592,7 @@ def test_active_constituent_rejection_completeness_gate_knox_il_and_inactive_me(
     assert pd.isna(knox["total_ballots_rejected"])
     assert knox["known_ballots_rejected"] == pytest.approx(7.0)
     assert pd.isna(knox["rejection_to_margin_ratio"])
-    assert bool(knox["material_rejection_flag"]) is False
+    assert pd.isna(knox["material_rejection_flag"])
 
     # Hancock ME (23009): inactive -88 township (turnout_tot=NA) does NOT suppress mail_rej_tot.
     hancock = joined.loc["23009"]
@@ -1028,7 +1028,7 @@ def test_join_medsl_to_eavs_geo_rollups_wi_statewide_materiality_and_guards(tmp_
 
     # Exact tie (AL 01001, margin == 0) & zero turnout/sentinel (ME 23009) clean null guards.
     assert pd.isna(by_fips.loc["01001", "rejection_to_margin_ratio"])
-    assert bool(by_fips.loc["01001", "material_rejection_flag"]) is False
+    assert pd.isna(by_fips.loc["01001", "material_rejection_flag"])
     me = by_fips.loc["23009"]
     assert pd.isna(me["residual_vote_rate"])
     assert pd.isna(me["prov_rej"])
@@ -1123,8 +1123,8 @@ def test_turnout_completeness_gate_and_residual_vote_outlier_flag(tmp_path: Path
     assert pd.isna(cook["turnout_tot"])
     assert pd.isna(cook["residual_vote_count"])
     assert pd.isna(cook["residual_vote_rate"])
-    assert bool(cook["negative_residual_flag"]) is False
-    assert bool(cook["residual_vote_outlier_flag"]) is False
+    assert pd.isna(cook["negative_residual_flag"])
+    assert pd.isna(cook["residual_vote_outlier_flag"])
 
     # Aroostook ME (23003): inactive -88 consolidated township does NOT null county turnout.
     aroostook = by_fips.loc["23003"]
@@ -1140,6 +1140,47 @@ def test_turnout_completeness_gate_and_residual_vote_outlier_flag(tmp_path: Path
     assert bool(by_fips.loc["46107", "negative_residual_flag"]) is True
     assert by_fips.loc["51003", "residual_vote_rate"] == pytest.approx(0.05)
     assert bool(by_fips.loc["51003", "residual_vote_outlier_flag"]) is False
+
+    # Wave 2 regression: partial rejection where known_ballots_rejected >= margin -> True,
+    # partial rejection where known < margin -> NA, and turnout_tot == 0 with pres > 0 -> outlier.
+    partial_medsl = clean_medsl_countypres(
+        _write_tsv(
+            tmp_path / "partial_wave2.tab",
+            [
+                _r("KS", "DECATUR", 2020, "20039", "DONALD J TRUMP", "REPUBLICAN", 1200, 1500),
+                _r("KS", "DECATUR", 2020, "20039", "JOSEPH R BIDEN JR", "DEMOCRAT", 300, 1500),
+                _r("MI", "CLOSE", 2020, "26001", "DONALD J TRUMP", "REPUBLICAN", 5050, 10000),
+                _r("MI", "CLOSE", 2020, "26001", "JOSEPH R BIDEN JR", "DEMOCRAT", 4950, 10000),
+                _r("MI", "WIDE", 2020, "26003", "DONALD J TRUMP", "REPUBLICAN", 7000, 10000),
+                _r("MI", "WIDE", 2020, "26003", "JOSEPH R BIDEN JR", "DEMOCRAT", 3000, 10000),
+            ],
+        ),
+        years=(2020,),
+    )
+    partial_ts = pd.DataFrame(
+        {
+            "Year": [2020, 2020, 2020],
+            "State_Abbr": ["KS", "MI", "MI"],
+            "FIPSCode": ["2003900000", "2600100000", "2600300000"],
+            "Jurisdiction_Name": ["DECATUR", "CLOSE COUNTY", "WIDE COUNTY"],
+            "turnout_tot": [0, 10200, 10200],
+            "regist_tot": [2000, 15000, 15000],
+            "mail_ret": [500, 3000, 3000],
+            "mail_rej_tot": [5, 250, 50],
+            "prov_rej": [0, -99, -99],
+            "prov_tot": [0, -99, -99],
+        }
+    )
+    pj = join_medsl_to_eavs(partial_medsl, partial_ts, years=(2020,)).set_index("medsl_join_fips")
+    # KS 20039 Decatur pattern: turnout_tot=0 & total_pres_votes=1500 -> outlier=True, clean=NA
+    assert bool(pj.loc["20039", "residual_vote_outlier_flag"]) is True
+    assert pd.isna(pj.loc["20039", "residual_vote_rate_clean"])
+    # MI 26001: partial rejection (prov_rej NA), known_ballots_rejected=250 >= margin=100 -> True!
+    assert bool(pj.loc["26001", "both_rejection_modes_reported"]) is False
+    assert bool(pj.loc["26001", "material_rejection_flag"]) is True
+    # MI 26003: partial rejection (prov_rej NA), known_ballots_rejected=50 < margin=4000 -> NA!
+    assert bool(pj.loc["26003", "both_rejection_modes_reported"]) is False
+    assert pd.isna(pj.loc["26003", "material_rejection_flag"])
 
     # Canonical Int64 enforcement on all _EAVS_SUM_COLS + ODCS contract parity + fractional guard.
     import pyarrow.parquet as pq

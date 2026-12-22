@@ -8448,7 +8448,8 @@ def test_dim_cd_118_119_statutory_441_offline_and_crosswalk_enrichment(tmp_path:
         for cd, hud in zip(dim[cd_col].tolist(), dim["hud_cd_geoid"].tolist(), strict=True):
             assert hud == _hud_cd_alias(cd)
 
-    # Enrich with crosswalk names + special ZZ rows when county_to_cd_vap_weights is present.
+    # Enrich with crosswalk names while excluding non-statutory ZZ water slivers and preserving
+    # state disambiguators so every cd_name remains globally unique across all 441 districts.
     cw_path = (
         data_dir
         / "external"
@@ -8467,6 +8468,12 @@ def test_dim_cd_118_119_statutory_441_offline_and_crosswalk_enrichment(tmp_path:
                 },
                 {
                     "congress": 119,
+                    "cd_geoid": "0101",
+                    "State_Abbr": "AL",
+                    "cd_name": "Congressional District 1",
+                },
+                {
+                    "congress": 119,
                     "cd_geoid": "17ZZ",
                     "State_Abbr": "IL",
                     "cd_name": "Congressional Districts Not Defined",
@@ -8476,10 +8483,12 @@ def test_dim_cd_118_119_statutory_441_offline_and_crosswalk_enrichment(tmp_path:
         cw_path,
     )
     enriched = build_cd_dimension(119, data_dir).set_index("cd_geoid_119")
-    assert len(enriched) == 442
+    assert len(enriched) == 441
     assert str(enriched.loc["5108", "cd_name"]) == "Congressional District 8 (Virginia)"
-    assert "17ZZ" in enriched.index
-    assert str(enriched.loc["17ZZ", "hud_cd_geoid"]) == "17ZZ"
+    assert str(enriched.loc["0101", "cd_name"]) == "Congressional District 1, Alabama"
+    assert enriched["cd_name"].is_unique
+    assert "17ZZ" not in enriched.index
+    assert not enriched["cd_code"].eq("ZZ").any()
 
 
 def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: Path) -> None:

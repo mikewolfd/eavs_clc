@@ -88,6 +88,7 @@ _ISO_DATETIME_PREFIX_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[T ]")
 
 _OPENFEMA_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("disaster_number", pa.int64()),
+    ("election_year", pa.int64()),
     ("fema_declaration_string", pa.string()),
     ("state_abbr", pa.string()),
     ("fips_state_code", pa.string()),
@@ -330,7 +331,11 @@ def _build_odata_filter(
     )
 
 
-def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.DataFrame:
+def _normalize_openfema_records(
+    records: Sequence[dict[str, object]],
+    *,
+    election_year: int | None = None,
+) -> pd.DataFrame:
     if not records:
         return apply_arrow_schema(pd.DataFrame(), _OPENFEMA_SCHEMA)
 
@@ -373,9 +378,22 @@ def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.Data
         decl_type = decl_type.upper() if decl_type else None
         decl_str = _synthesize_declaration_string(rec)
 
+        incident_begin = _opt_iso_date_str(rec.get("incidentBeginDate"))
+        declaration_dt = _opt_iso_date_str(rec.get("declarationDate"))
+        row_election_year: int | None
+        if election_year is not None:
+            row_election_year = int(election_year)
+        elif incident_begin is not None and incident_begin[:4].isdigit():
+            row_election_year = int(incident_begin[:4])
+        elif declaration_dt is not None and declaration_dt[:4].isdigit():
+            row_election_year = int(declaration_dt[:4])
+        else:
+            row_election_year = None
+
         rows.append(
             {
                 "disaster_number": disaster_num,
+                "election_year": row_election_year,
                 "fema_declaration_string": decl_str,
                 "state_abbr": state_abbr,
                 "fips_state_code": fips_state,
@@ -385,9 +403,9 @@ def _normalize_openfema_records(records: Sequence[dict[str, object]]) -> pd.Data
                 "is_tribal_noncounty_declaration": is_tribal_noncounty,
                 "declaration_type": decl_type,
                 "incident_type": clean_opt_str_scalar(rec.get("incidentType")),
-                "incident_begin_date": _opt_iso_date_str(rec.get("incidentBeginDate")),
+                "incident_begin_date": incident_begin,
                 "incident_end_date": _opt_iso_date_str(rec.get("incidentEndDate")),
-                "declaration_date": _opt_iso_date_str(rec.get("declarationDate")),
+                "declaration_date": declaration_dt,
                 "designated_area": designated_area,
             }
         )
@@ -406,6 +424,7 @@ def fetch_openfema_disasters(
     start_date: date | datetime | str,
     end_date: date | datetime | str,
     declaration_types: Sequence[str] = ("DR",),
+    election_year: int | None = None,
     endpoint: str | None = None,
     page_size: int = DEFAULT_PAGE_SIZE,
     max_pages: int = 500,
@@ -460,7 +479,7 @@ def fetch_openfema_disasters(
             end_dt=end_dt,
             declaration_types=declaration_types,
         )
-        return _normalize_openfema_records(cached_records)
+        return _normalize_openfema_records(cached_records, election_year=election_year)
 
     if raw_cache_path is not None and Path(raw_cache_path).exists() and not refresh:
         cached_records = _load_raw_openfema_cache(
@@ -469,7 +488,7 @@ def fetch_openfema_disasters(
             end_dt=end_dt,
             declaration_types=declaration_types,
         )
-        return _normalize_openfema_records(cached_records)
+        return _normalize_openfema_records(cached_records, election_year=election_year)
 
     url = endpoint
     if url is None:
@@ -523,7 +542,7 @@ def fetch_openfema_disasters(
         f"Fetched {len(all_records):,} OpenFEMA declaration row(s) "
         f"for {start_dt.isoformat()}..{end_dt.isoformat()}."
     )
-    return _normalize_openfema_records(all_records)
+    return _normalize_openfema_records(all_records, election_year=election_year)
 
 
 def fetch_pre_election_disasters(
@@ -544,6 +563,7 @@ def fetch_pre_election_disasters(
         start_date=start_dt,
         end_date=end_dt,
         declaration_types=declaration_types,
+        election_year=int(year),
         manifest_path=manifest_path,
         raw_cache_path=raw_cache_path,
         refresh=refresh,
@@ -712,6 +732,7 @@ def _normalize_openfema_bulk_parquet_file(
                     {
                         "Year": yr,
                         "disaster_number": disaster_num,
+                        "election_year": yr,
                         "fema_declaration_string": decl_str,
                         "state_abbr": state_abbr,
                         "fips_state_code": fips_state,

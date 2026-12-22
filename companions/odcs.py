@@ -2962,20 +2962,34 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_118",),
+        unique_keys=(("cd_name",),),
         column_constraints=_with_not_null_rules(
             {
-                "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^([0-9]{2}|ZZ)$"},
+                "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^[0-9]{2}$"},
                 "hud_cd_geoid": {
                     "minLength": 4,
                     "maxLength": 4,
-                    "pattern": r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+                    "pattern": r"^[0-9]{4}$",
                 },
             },
-            ("cd_geoid_118",),
+            ("cd_geoid_118", "cd_code", "cd_name"),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "dim-cd-118-statutory-no-zz",
+                "\"cd_code\" = 'ZZ' OR \"cd_geoid_118\" LIKE '%ZZ'",
+                "dim_cd_118 must exclude non-statutory Census ZZ water-sliver codes.",
+            ),
+            _sql_zero_rule(
+                "dim-cd-118-unique-cd-name",
+                '"cd_name" IS NULL OR "cd_name" IN ('
+                'SELECT "cd_name" FROM ${object} GROUP BY "cd_name" HAVING COUNT(*) > 1)',
+                "Every statutory 118th Congress district must have a non-null unique cd_name.",
+            ),
         ),
         description=(
-            "Single-PK dimension anchor for 118th U.S. Congressional Districts "
-            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
+            "Single-PK dimension anchor for the 441 statutory 118th U.S. Congressional Districts "
+            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias, excluding ZZ)."
         ),
         physical_name="dim_cd_118.parquet",
         tags=("dimension", "anchor", "eavs", "cd118"),
@@ -2987,20 +3001,34 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_119",),
+        unique_keys=(("cd_name",),),
         column_constraints=_with_not_null_rules(
             {
-                "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^([0-9]{2}|ZZ)$"},
+                "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^[0-9]{2}$"},
                 "hud_cd_geoid": {
                     "minLength": 4,
                     "maxLength": 4,
-                    "pattern": r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+                    "pattern": r"^[0-9]{4}$",
                 },
             },
-            ("cd_geoid_119",),
+            ("cd_geoid_119", "cd_code", "cd_name"),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "dim-cd-119-statutory-no-zz",
+                "\"cd_code\" = 'ZZ' OR \"cd_geoid_119\" LIKE '%ZZ'",
+                "dim_cd_119 must exclude non-statutory Census ZZ water-sliver codes.",
+            ),
+            _sql_zero_rule(
+                "dim-cd-119-unique-cd-name",
+                '"cd_name" IS NULL OR "cd_name" IN ('
+                'SELECT "cd_name" FROM ${object} GROUP BY "cd_name" HAVING COUNT(*) > 1)',
+                "Every statutory 119th Congress district must have a non-null unique cd_name.",
+            ),
         ),
         description=(
-            "Single-PK dimension anchor for 119th U.S. Congressional Districts "
-            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
+            "Single-PK dimension anchor for the 441 statutory 119th U.S. Congressional Districts "
+            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias, excluding ZZ)."
         ),
         physical_name="dim_cd_119.parquet",
         tags=("dimension", "anchor", "eavs", "cd119"),
@@ -3209,6 +3237,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'AND "has_large_missing_jurisdiction_flag")',
                 "has_large_missing_jurisdiction_flag must be non-null and True iff "
                 "max_missing_jurisdiction_voter_share >= 0.05.",
+            ),
+            _sql_zero_rule(
+                "state-rates-large-missing-metrics-consistent",
+                '("has_large_missing_jurisdiction_flag" AND '
+                '"large_missing_jurisdiction_metrics" IS NULL) OR '
+                '(NOT "has_large_missing_jurisdiction_flag" AND '
+                '"large_missing_jurisdiction_metrics" IS NOT NULL)',
+                "large_missing_jurisdiction_metrics must be populated iff "
+                "has_large_missing_jurisdiction_flag is True.",
             ),
         ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
@@ -3574,12 +3611,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "housing_stress_2025": {"minimum": 0, "maximum": 1},
                 "retirement_destination_2025": {"minimum": 0, "maximum": 1},
                 "persistent_poverty_1721": {"minimum": 0, "maximum": 1},
+                "geo_vintage": {"enum": ("2020_legacy", "2022_modern")},
             },
-            ("county_fips",),
+            ("county_fips", "geo_vintage"),
         ),
         caveats=(
-            "USDA ERS 2025 County Typology Codes preserve dual CT coding (legacy 09001-09015 and "
-            "2022 Planning Regions 09110-09190) in county_fips; join via eavs_geo_bridge.",
+            "USDA ERS 2025 County Typology Codes preserve dual CT coding (legacy 09001-09015 "
+            "tagged geo_vintage='2020_legacy' and 2022 Planning Regions 09110-09190 tagged "
+            "geo_vintage='2022_modern') in county_fips; filter by geo_vintage before aggregating "
+            "Connecticut rows directly or join via eavs_geo_bridge.",
         ),
         description="USDA ERS 2025 County Economic & Policy Typology Codes (ERSCT).",
         physical_name="ERSCT/2025.parquet",
@@ -3731,16 +3771,47 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "both_rejection_modes_reported must be non-null; total populated iff TRUE.",
             ),
             _sql_zero_rule(
-                "residual-vote-rate-clean-consistent",
-                '"residual_vote_outlier_flag" IS NULL '
-                'OR ("residual_vote_outlier_flag" AND "residual_vote_rate_clean" IS NOT NULL) '
-                'OR (NOT "residual_vote_outlier_flag" AND ('
-                '("residual_vote_rate" IS NULL AND "residual_vote_rate_clean" IS NOT NULL) '
-                'OR ("residual_vote_rate" IS NOT NULL AND ('
-                '"residual_vote_rate_clean" IS NULL '
-                'OR ABS("residual_vote_rate_clean" - "residual_vote_rate") > 1e-12))))',
-                "residual_vote_rate_clean must mask outlier rows to NULL and equal "
-                "residual_vote_rate otherwise.",
+                "medsl-residual-rate-clean-masks-outliers",
+                '("residual_vote_outlier_flag" IS TRUE AND "residual_vote_rate_clean" IS NOT NULL) '
+                'OR ("residual_vote_outlier_flag" IS FALSE AND ('
+                '"residual_vote_rate" IS NULL '
+                'OR ABS("residual_vote_rate") > 0.05 + 1e-12 '
+                'OR "residual_vote_rate_clean" IS NULL '
+                'OR ABS("residual_vote_rate_clean" - "residual_vote_rate") > 1e-12)) '
+                'OR ("residual_vote_outlier_flag" IS NULL AND ('
+                '"residual_vote_rate" IS NOT NULL '
+                'OR "residual_vote_rate_clean" IS NOT NULL '
+                'OR ("turnout_tot" = 0 AND "total_pres_votes" > 0)))',
+                "residual_vote_outlier_flag must be NULL on missing inputs, True when "
+                "|residual_vote_rate| > 0.05 or turnout_tot=0 with pres votes > 0, and "
+                "residual_vote_rate_clean must mask outlier rows to NULL.",
+            ),
+            _sql_zero_rule(
+                "medsl-material-rejection-lower-bound",
+                '(COALESCE("margin_votes" > 0 AND ('
+                'COALESCE("total_ballots_rejected" >= "margin_votes", FALSE) OR '
+                'COALESCE("known_ballots_rejected" >= "margin_votes", FALSE)), FALSE) AND '
+                'NOT COALESCE("material_rejection_flag", FALSE)) OR '
+                '(COALESCE("both_rejection_modes_reported" AND "margin_votes" > 0 AND '
+                '"total_ballots_rejected" < "margin_votes", FALSE) AND '
+                '("material_rejection_flag" IS NULL OR "material_rejection_flag")) OR '
+                '(NOT COALESCE("margin_votes" > 0 AND ('
+                'COALESCE("total_ballots_rejected" >= "margin_votes", FALSE) OR '
+                'COALESCE("known_ballots_rejected" >= "margin_votes", FALSE)), FALSE) AND '
+                'NOT COALESCE("both_rejection_modes_reported" AND "margin_votes" > 0 AND '
+                '"total_ballots_rejected" < "margin_votes", FALSE) AND '
+                '"material_rejection_flag" IS NOT NULL)',
+                "material_rejection_flag must be True when total or known rejections >= margin, "
+                "False only when both modes are reported and total < margin, and NULL otherwise.",
+            ),
+            _sql_zero_rule(
+                "medsl-negative-residual-flag-null-honest",
+                '("residual_vote_count" IS NULL) <> ("negative_residual_flag" IS NULL) OR '
+                '("residual_vote_count" IS NOT NULL AND ('
+                '("residual_vote_count" < 0 AND NOT "negative_residual_flag") OR '
+                '("residual_vote_count" >= 0 AND "negative_residual_flag")))',
+                "negative_residual_flag must be NULL when residual_vote_count is NULL and match "
+                "residual_vote_count < 0 otherwise.",
             ),
         ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
@@ -3796,6 +3867,21 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "verifier_join_method": {"enum": VERIFIER_JOIN_METHODS},
             },
             ("eavs_row_id",),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "vv-dre-hybrid-only-null-honest",
+                '(("verifier_has_paperless_dre" IS NULL OR '
+                '"verifier_has_standalone_paperless_dre" IS NULL) AND '
+                '"hybrid_only_paperless_dre" IS NOT NULL) OR '
+                '("verifier_has_paperless_dre" IS NOT NULL AND '
+                '"verifier_has_standalone_paperless_dre" IS NOT NULL AND ('
+                '"hybrid_only_paperless_dre" IS NULL OR '
+                '"hybrid_only_paperless_dre" <> ("verifier_has_paperless_dre" AND '
+                'NOT "verifier_has_standalone_paperless_dre")))',
+                "hybrid_only_paperless_dre must be NULL when Verifier equipment flags are NULL "
+                "and match (verifier_has_paperless_dre AND NOT standalone) otherwise.",
+            ),
         ),
         description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
         physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",

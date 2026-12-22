@@ -934,12 +934,22 @@ def compute_uocava_metrics(
 
     # Non-destructive QA flag: preserve raw UOCAVA rates while flagging any individual
     # unit-interval rate > 1.0 OR partition sum > 1.0 (e.g., AR 2020, UT 2022, AZ 2022).
-    state_df["uocava_rate_exceeds_one_flag"] = (
+    # Keep pd.NA when ALL UOCAVA rates are NULL (e.g., structurally quarantined AL 2024).
+    uocava_raw_flag = (
         _any_rate_exceeds_one(state_df, _UOCAVA_UNIT_INTERVAL_RATES)
         | _partition_sum_exceeds_one(state_df, ("uocava_count_rate", "uocava_rejection_rate"))
         | _partition_sum_exceeds_one(
             state_df, ("uocava_late_rejection_share", "uocava_signature_rejection_share")
         )
+    )
+    uocava_present = [c for c in _UOCAVA_UNIT_INTERVAL_RATES if c in state_df.columns]
+    uocava_any_obs = (
+        state_df[uocava_present].notna().any(axis=1)
+        if uocava_present
+        else pd.Series(False, index=state_df.index, dtype="bool")
+    )
+    state_df["uocava_rate_exceeds_one_flag"] = uocava_raw_flag.astype("boolean").where(
+        uocava_any_obs, pd.NA
     )
 
     anom_cols = ("uocava_cross_item_anomaly_count", "uocava_cross_item_anomaly_jurisdictions")
@@ -1525,9 +1535,17 @@ def compute_sdr_metrics(
     # Non-destructive QA flag: preserve raw SDR shares while flagging either any individual
     # share > 1.0 (e.g., VT 2024 sdr_election_day_share=1.0002) OR partition sum
     # (sdr_election_day_share + sdr_non_election_day_share) > 1.0 (e.g., IL 2024 1.0609).
-    out["sdr_rate_exceeds_one_flag"] = _any_rate_exceeds_one(
+    # Keep pd.NA when ALL SDR rates are NULL.
+    sdr_raw_flag = _any_rate_exceeds_one(
         out, _SDR_UNIT_INTERVAL_RATES
     ) | _partition_sum_exceeds_one(out, ("sdr_election_day_share", "sdr_non_election_day_share"))
+    sdr_present = [c for c in _SDR_UNIT_INTERVAL_RATES if c in out.columns]
+    sdr_any_obs = (
+        out[sdr_present].notna().any(axis=1)
+        if sdr_present
+        else pd.Series(False, index=out.index, dtype="bool")
+    )
+    out["sdr_rate_exceeds_one_flag"] = sdr_raw_flag.astype("boolean").where(sdr_any_obs, pd.NA)
     return out
 
 

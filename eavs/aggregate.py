@@ -1302,13 +1302,36 @@ def aggregate_state_rates(
     # Non-breaking large-jurisdiction omission telemetry across published dual-coverage rates.
     present_miss_cols = [c for c in missing_jur_cols if c in merged.columns]
     if present_miss_cols:
-        max_miss = merged[present_miss_cols].max(axis=1, skipna=True).astype("float64")
+        miss_frame = merged[present_miss_cols]
+        max_miss = miss_frame.max(axis=1, skipna=True).astype("float64")
+        col_to_metric = {
+            c: c.removeprefix("__").removesuffix("_max_missing_jur_share")
+            for c in present_miss_cols
+        }
+        sorted_cols = sorted(present_miss_cols, key=lambda c: col_to_metric[c])
+        metric_lists: list[str | None] = []
+        arr_by_col = [
+            pd.to_numeric(miss_frame[c], errors="coerce").to_numpy(dtype="float64", na_value=np.nan)
+            for c in sorted_cols
+        ]
+        names_sorted = [col_to_metric[c] for c in sorted_cols]
+        for row_idx in range(len(merged)):
+            flagged_names = [
+                names_sorted[j]
+                for j, arr in enumerate(arr_by_col)
+                if np.isfinite(arr[row_idx]) and arr[row_idx] >= 0.05
+            ]
+            metric_lists.append(";".join(flagged_names) if flagged_names else None)
         merged = merged.drop(columns=present_miss_cols)
     else:
         max_miss = pd.Series(np.nan, index=merged.index, dtype="float64")
+        metric_lists = [None] * len(merged)
     merged["max_missing_jurisdiction_voter_share"] = max_miss.clip(lower=0.0, upper=1.0)
     merged["has_large_missing_jurisdiction_flag"] = (
         (merged["max_missing_jurisdiction_voter_share"] >= 0.05).fillna(False).astype("bool")
+    )
+    merged["large_missing_jurisdiction_metrics"] = pd.Series(
+        metric_lists, index=merged.index, dtype=pd.ArrowDtype(pa.string())
     )
 
     # Mandatory Dual Turnout Contract (Nyhan et al. 2017): always expose all three turnout

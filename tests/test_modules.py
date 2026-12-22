@@ -1852,7 +1852,7 @@ def test_uocava_and_sdr_rate_exceeds_one_flags_are_non_destructive() -> None:
     assert bool(u_sy.loc[("CO", 2024), "uocava_rate_exceeds_one_flag"]) is False
     assert u_sy.loc[("CO", 2024), "uocava_return_rate"] == pytest.approx(1.0)
     assert bool(u_sy.loc[("AL", 2024), "uocava_structural_quarantine_flag"]) is True
-    assert bool(u_sy.loc[("AL", 2024), "uocava_rate_exceeds_one_flag"]) is False
+    assert pd.isna(u_sy.loc[("AL", 2024), "uocava_rate_exceeds_one_flag"])
 
     sdr_ts = pd.DataFrame(
         [
@@ -1906,7 +1906,7 @@ def test_uocava_and_sdr_rate_exceeds_one_flags_are_non_destructive() -> None:
     assert sdr_df.loc[("VT", 2024), "sdr_election_day_share"] == pytest.approx(5_532.0 / 5_531.0)
     assert bool(sdr_df.loc[("MN", 2024), "sdr_rate_exceeds_one_flag"]) is False
     assert sdr_df.loc[("MN", 2024), "sdr_election_day_share"] == pytest.approx(1.0)
-    assert bool(sdr_df.loc[("TX", 2024), "sdr_rate_exceeds_one_flag"]) is False
+    assert pd.isna(sdr_df.loc[("TX", 2024), "sdr_rate_exceeds_one_flag"])
 
 
 def test_module_rate_integrity_fixes_mail_cure_sdr_inperson_recruit_and_null_jkey() -> None:

@@ -2397,12 +2397,17 @@ def test_state_rates_large_missing_jurisdiction_telemetry_non_breaking() -> None
     assert float(sr.loc["NY", "mail_rejection_rate"]) == pytest.approx(1_500 / 100_000)
     assert float(sr.loc["NY", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.088)
     assert bool(sr.loc["NY", "has_large_missing_jurisdiction_flag"]) is True
+    assert "mail_rejection_rate" in str(sr.loc["NY", "large_missing_jurisdiction_metrics"]).split(
+        ";"
+    )
 
-    # VA: 2% missing single county < 5% threshold -> flag False.
+    # VA: 2% missing single county < 5% threshold -> flag False, metrics NULL.
     assert float(sr.loc["VA", "mail_rejection_rate"]) == pytest.approx(1_000 / 100_000)
     assert float(sr.loc["VA", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.02)
     assert bool(sr.loc["VA", "has_large_missing_jurisdiction_flag"]) is False
+    assert pd.isna(sr.loc["VA", "large_missing_jurisdiction_metrics"])
 
-    # CO: complete reporting -> 0.0 missing share, flag False.
+    # CO: complete reporting -> 0.0 missing share, flag False, metrics NULL.
     assert float(sr.loc["CO", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.0)
     assert bool(sr.loc["CO", "has_large_missing_jurisdiction_flag"]) is False
+    assert pd.isna(sr.loc["CO", "large_missing_jurisdiction_metrics"])

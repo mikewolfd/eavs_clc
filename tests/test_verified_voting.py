@@ -1458,9 +1458,7 @@ def test_audit_paperless_dre_covers_all_six_statuses_and_missing_column(tmp_path
     assert bool(by_j.loc["ACADIA PARISH", "verifier_has_standalone_paperless_dre"]) is True
     assert bool(by_j.loc["ACADIA PARISH", "hybrid_only_paperless_dre"]) is False
     assert bool(by_j.loc["ANDERSON COUNTY", "hybrid_only_paperless_dre"]) is False
-    assert (
-        bool(by_j.loc["VILLAGE OF GREENLEAF - BROWN COUNTY", "hybrid_only_paperless_dre"]) is False
-    )
+    assert pd.isna(by_j.loc["VILLAGE OF GREENLEAF - BROWN COUNTY", "hybrid_only_paperless_dre"])
 
     s_by_state = s_summary.set_index("State_Abbr")
     assert s_by_state["eavs_paperless_dre_count"].dtype == pd.ArrowDtype(pa.int64())

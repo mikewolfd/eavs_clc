@@ -114,17 +114,24 @@ def audit_paperless_dre(joined_df: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataF
             else:
                 statuses.append("eavs_only_paperless_dre")
 
-    v_standalone_bool = (
-        working["verifier_has_standalone_paperless_dre"].astype("boolean").fillna(False)
-    )
+    v_standalone_bool = working["verifier_has_standalone_paperless_dre"].astype("boolean")
     if "verifier_has_paperless_dre" in working.columns:
-        v_any_bool = working["verifier_has_paperless_dre"].astype("boolean").fillna(False)
-        hybrid_only = v_any_bool & ~v_standalone_bool
+        v_any_bool = working["verifier_has_paperless_dre"].astype("boolean")
+        obs = v_any_bool.notna() & v_standalone_bool.notna()
+        hybrid_only = pd.Series(pd.NA, index=working.index, dtype="boolean")
+        hybrid_only.loc[obs] = v_any_bool.loc[obs].astype("bool") & (
+            ~v_standalone_bool.loc[obs].astype("bool")
+        )
     elif "verifier_has_hybrid_paperless_dre" in working.columns:
-        v_hybrid_bool = working["verifier_has_hybrid_paperless_dre"].astype("boolean").fillna(False)
-        hybrid_only = v_hybrid_bool & ~v_standalone_bool
+        v_hybrid_bool = working["verifier_has_hybrid_paperless_dre"].astype("boolean")
+        obs = v_hybrid_bool.notna() & v_standalone_bool.notna()
+        hybrid_only = pd.Series(pd.NA, index=working.index, dtype="boolean")
+        hybrid_only.loc[obs] = v_hybrid_bool.loc[obs].astype("bool") & (
+            ~v_standalone_bool.loc[obs].astype("bool")
+        )
     else:
-        hybrid_only = pd.Series(False, index=working.index, dtype="boolean")
+        hybrid_only = pd.Series(pd.NA, index=working.index, dtype="boolean")
+        hybrid_only.loc[v_standalone_bool.notna()] = False
 
     keep_cols = [
         c

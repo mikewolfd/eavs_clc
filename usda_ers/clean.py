@@ -266,6 +266,17 @@ def clean_ersct_2025(
         df["persistent_poverty_1721"] = df["persistent_poverty_1721"].mask(
             df["persistent_poverty_1721"] == ERSCT_2025_NOT_DETERMINED, pd.NA
         )
+    # Explicitly tag dual-vintage Connecticut county rows (09001-09015 vs 09110-09190) so
+    # direct table consumers can filter by geo_vintage without double-counting CT.
+    legacy_ct = frozenset({"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"})
+    df["geo_vintage"] = pd.Series(
+        [
+            "2020_legacy" if str(f) in legacy_ct else "2022_modern"
+            for f in df["county_fips"].astype("string").fillna("").tolist()
+        ],
+        index=df.index,
+        dtype=pd.ArrowDtype(pa.string()),
+    )
     return df
 
 

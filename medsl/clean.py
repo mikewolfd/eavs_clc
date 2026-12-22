@@ -469,27 +469,37 @@ def join_medsl_to_eavs(
             both_rej & (~np.isnan(margin)) & (margin > 0.0), total_rej / margin, np.nan
         )
 
-    outlier_flag = np.where(
-        ~np.isnan(resid_rate),
-        np.abs(resid_rate) > RESIDUAL_VOTE_OUTLIER_THRESHOLD,
-        False,
-    ).astype(bool)
-    resid_rate_clean = np.where(outlier_flag, np.nan, resid_rate)
+    zero_turnout_outlier = resid_ok & (turnout == 0.0) & (pres_tot > 0.0)
+    finite_rate = ~np.isnan(resid_rate)
+    outlier_flag = pd.Series(pd.NA, index=joined.index, dtype="boolean")
+    outlier_flag.loc[finite_rate] = (
+        np.abs(resid_rate[finite_rate]) > RESIDUAL_VOTE_OUTLIER_THRESHOLD
+    )
+    outlier_flag.loc[zero_turnout_outlier] = True
+    resid_rate_clean = np.where((outlier_flag == True).fillna(False), np.nan, resid_rate)  # noqa: E712
+
+    neg_resid_flag = pd.Series(pd.NA, index=joined.index, dtype="boolean")
+    neg_resid_flag.loc[resid_ok] = resid_cnt[resid_ok] < 0.0
+
+    pos_margin = (~np.isnan(margin)) & (margin > 0.0)
+    mat_true = pos_margin & ((both_rej & (total_rej >= margin)) | (any_rej & (known_rej >= margin)))
+    mat_false = both_rej & pos_margin & (total_rej < margin)
+    mat_rej_flag = pd.Series(pd.NA, index=joined.index, dtype="boolean")
+    mat_rej_flag.loc[mat_false] = False
+    mat_rej_flag.loc[mat_true] = True
 
     joined = (
         joined.assign(
             residual_vote_count=resid_cnt,
             residual_vote_rate=resid_rate,
             residual_vote_rate_clean=resid_rate_clean,
-            negative_residual_flag=np.where(resid_ok, resid_cnt < 0.0, False).astype(bool),
+            negative_residual_flag=neg_resid_flag,
             residual_vote_outlier_flag=outlier_flag,
             total_ballots_rejected=total_rej,
             known_ballots_rejected=known_rej,
             both_rejection_modes_reported=both_rej,
             rejection_to_margin_ratio=rej_ratio,
-            material_rejection_flag=np.where(~np.isnan(rej_ratio), rej_ratio >= 1.0, False).astype(
-                bool
-            ),
+            material_rejection_flag=mat_rej_flag,
         )
         .sort_values(join_keys, kind="mergesort", na_position="last")
         .reset_index(drop=True)

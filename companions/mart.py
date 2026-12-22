@@ -33,7 +33,7 @@ Builds all 8 analytical marts under ``data/enriched/{companions|companions_local
 from __future__ import annotations
 
 import argparse
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 import fnmatch
 import json
@@ -57,6 +57,7 @@ from companions.common import (
 )
 from companions.crosswalks.cd_sld_manski import (
     MANSKI_AGG_SCHEMA,
+    VALID_MANSKI_AGGREGATION_MODES,
     WEIGHT_BASIS_AREALAND_2020_FALLBACK,
     WEIGHT_BASIS_BLOCK_VAP_2020,
     WEIGHT_BASIS_POP_2020_GEOCORR,
@@ -66,20 +67,47 @@ from companions.crosswalks.cd_sld_manski import (
     build_county_cd_vap_from_precinct_weights,
     resolve_cd_crosswalk_weights,
 )
+from companions.crosswalks.precinct_block_spine import VALID_QA_STATUSES
 from companions.dimensions import build_all_dimensions, build_county_dimensions_and_bridge
-from companions.finance.budget_harmonizer import prepare_alfin_county_denominator
+from companions.finance.budget_harmonizer import (
+    VALID_AUTHORITY_COVERAGE_TIERS,
+    VALID_COA_SCOPE_GRADES,
+    VALID_SPEND_BASES,
+    prepare_alfin_county_denominator,
+)
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
+    _sql_zero_rule,
+    _with_not_null_rules,
     assert_odcs_arrow_parity,
     build_odcs_contract_from_parquet,
 )
 from companions.shocks_polls.wait_times_ingest import summarize_telemetry_by_county
+from companions.shocks_polls.wait_times_mrp_ingest import (
+    VALID_CONSOLIDATION_SHOCK_SOURCES,
+    VALID_TELEMETRY_MEASUREMENT_TYPES,
+)
+from companions.state_admin.eric_exit_panel import (
+    VALID_ERIC_STATUSES as ERIC_EXIT_VALID_STATUSES,
+)
+from companions.state_admin.mail_late_risk_ingest import (
+    CT_PLANNING_REGION_FIPS,
+    VALID_RISK_TIERS,
+    VALID_STORM_TIERS,
+)
+from companions.state_admin.sentinel_churn_ingest import (
+    ALLOWED_DATA_LICENSES,
+    ALLOWED_DATA_SOURCE_TIERS,
+)
+from companions.state_admin.sentinel_churn_ingest import (
+    ALLOWED_ERIC_STATUSES as SENTINEL_ALLOWED_ERIC_STATUSES,
+)
 from eavs.config import resolve_data_dir
 from eavs.cvap import race_schema_vintage_for_acs_year
 from eavs.fips import STATE_ABBR_TO_FIPS, STATE_FIPS_TO_ABBR, load_historical_overrides
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, safe_rate
-from eavs.policy_survey import derive_eric_cycle_membership
+from eavs.policy_survey import ERIC_INTERCYCLE_STATUSES, derive_eric_cycle_membership
 from eavs.provenance import (
     A12E_NONVOTING_REMOVALS_NOTE,
     CONGRESSIONAL_MANSKI_BOUNDS_NOTE,
@@ -155,8 +183,148 @@ _DIM_STATE_REL = RelationshipSpec(
 _CT_LEGACY_FIPS: frozenset[str] = frozenset(
     {"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"}
 )
-_CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
-    {"09110", "09120", "09130", "09140", "09150", "09160", "09170", "09180", "09190"}
+_CT_PLANNING_REGION_FIPS: frozenset[str] = CT_PLANNING_REGION_FIPS
+_EVIC_SIZE_TIERS: tuple[str, ...] = ("0_5k", "5k_25k", "25k_100k", "over_100k")
+_STATE_RLA_SOURCES: tuple[str, ...] = (
+    "co_rla",
+    "ga_rla",
+    "nc_sample_audit",
+    "nm_audit_pdf",
+    "ri_rla",
+)
+_SENTINEL_RACE_DISPARITY_SOURCES: tuple[str, ...] = (
+    "self_reported",
+    "birdie_validated",
+    "suppressed_kill_gate",
+)
+_WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED: str = "direct_cd_city_scoped"
+_MART8_ALL_METRIC_NAMES: tuple[str, ...] = (
+    "mail_rejection_rate",
+    "provisional_rejection_rate",
+    "purge_rate",
+    "turnout_rate_registered",
+    "cvr_forensics_only",
+    "cvr_state_summary",
+)
+_MART8_AGGREGATION_MODES: tuple[str, ...] = (
+    *sorted(VALID_MANSKI_AGGREGATION_MODES),
+    "statewide_at_large",
+    "cvr_only",
+    "state_fallback",
+)
+_MART8_WEIGHT_BASES: tuple[str, ...] = (
+    WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
+    WEIGHT_BASIS_BLOCK_VAP_2020,
+    WEIGHT_BASIS_POP_2020_GEOCORR,
+    WEIGHT_BASIS_AREALAND_2020_FALLBACK,
+    WEIGHT_BASIS_STATEWIDE_AT_LARGE,
+    _WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED,
+    "state_fallback",
+)
+_MART8_PRECINCT_SPINE_JOIN_LEVELS: tuple[str, ...] = (
+    "block_to_cd_direct",
+    "county_exact_cd_only",
+    "county_split_masked",
+    "qa_warn_drift_masked",
+    "qa_gated_masked",
+)
+
+_STATE_ABBR_CONSTRAINT: dict[str, Any] = {
+    "minLength": 2,
+    "maxLength": 2,
+    "pattern": r"^[A-Z]{2}$",
+}
+_FIPS5_CONSTRAINT: dict[str, Any] = {
+    "minLength": 5,
+    "maxLength": 5,
+    "pattern": r"^[0-9]{5}$",
+}
+
+
+def _sql_in_list(values: Iterable[str]) -> str:
+    return ", ".join(f"'{v}'" for v in sorted(values))
+
+
+def _build_mart_constraints(
+    *,
+    base: Mapping[str, Mapping[str, Any]],
+    nonneg_cols: Sequence[str] = (),
+    unit_cols: Sequence[str] = (),
+    enums: Mapping[str, Iterable[str]] | None = None,
+    extra: Mapping[str, Mapping[str, Any]] | None = None,
+    not_null_cols: Sequence[str] = (),
+) -> dict[str, dict[str, Any]]:
+    """Build validated ODCS property constraints without duplicating common column bounds."""
+    out: dict[str, dict[str, Any]] = {k: dict(v) for k, v in base.items()}
+    for col in nonneg_cols:
+        out[col] = {"minimum": 0}
+    for col in unit_cols:
+        out[col] = {"minimum": 0.0, "maximum": 1.0}
+    if enums:
+        for col, allowed in enums.items():
+            out[col] = {"enum": sorted(set(allowed))}
+    if extra:
+        for col, spec_opts in extra.items():
+            out[col] = dict(spec_opts)
+    return _with_not_null_rules(out, not_null_cols)
+
+
+def _county_mart_constraints(
+    *,
+    nonneg_cols: Sequence[str] = (),
+    unit_cols: Sequence[str] = (),
+    enums: Mapping[str, Iterable[str]] | None = None,
+    extra: Mapping[str, Mapping[str, Any]] | None = None,
+    not_null_extra: Sequence[str] = (),
+) -> dict[str, dict[str, Any]]:
+    base: dict[str, dict[str, Any]] = {
+        "Year": {"minimum": 2004},
+        "State_Abbr": _STATE_ABBR_CONSTRAINT,
+        "county_fips_2022": _FIPS5_CONSTRAINT,
+        "county_fips_2020": _FIPS5_CONSTRAINT,
+        "eavs_jurisdiction_count": {"minimum": 1},
+        "dropped_muni_voter_share": {"minimum": 0.0, "maximum": 1.0},
+    }
+    return _build_mart_constraints(
+        base=base,
+        nonneg_cols=nonneg_cols,
+        unit_cols=unit_cols,
+        enums=enums,
+        extra=extra,
+        not_null_cols=(
+            "Year",
+            "State_Abbr",
+            "county_fips_2022",
+            "eavs_jurisdiction_count",
+            "is_partial_county_reporting",
+            "dropped_muni_voter_share",
+            *not_null_extra,
+        ),
+    )
+
+
+def _county_mart_base_quality(mart_prefix: str) -> tuple[dict[str, Any], ...]:
+    return (
+        _sql_zero_rule(
+            f"{mart_prefix}-year-even",
+            '"Year" IS NULL OR ("Year" % 2) <> 0',
+            "EAVS county mart Year must be a non-null even federal cycle.",
+        ),
+        _sql_zero_rule(
+            f"{mart_prefix}-ct-pr-2020-fips-null",
+            f'"county_fips_2022" IN ({_CT_PR_SQL}) AND "county_fips_2020" IS NOT NULL',
+            "Connecticut 2022+ Planning Regions (09110-09190) must keep county_fips_2020 NULL.",
+        ),
+    )
+
+
+_SELF_REPORTED_RACE_SQL = _sql_in_list(SELF_REPORTED_RACE_STATES)
+_CT_PR_SQL = _sql_in_list(_CT_PLANNING_REGION_FIPS)
+_NONCONT_TELEMETRY_SQL = _sql_in_list(VALID_TELEMETRY_MEASUREMENT_TYPES - {"continuous"})
+_MART8_RETRO_SQL = (
+    '(("congress" = 118 AND "Year" < 2022) OR '
+    '("congress" = 119 AND "Year" < 2024) OR '
+    '("congress" = 120 AND "Year" < 2026))'
 )
 
 # ---------------------------------------------------------------------------
@@ -790,6 +958,100 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_1_turnout_residual_votes.parquet",
         tags=("mart", "mart1", "turnout", "residual-votes"),
+        column_constraints=_build_mart_constraints(
+            base={
+                "Year": {"minimum": 2004},
+                "State_Abbr": _STATE_ABBR_CONSTRAINT,
+                "eavs_jurisdiction_count": {"minimum": 1},
+            },
+            nonneg_cols=(
+                "eavs_county_count",
+                "eavs_turnout_tot",
+                "eavs_regist_tot",
+                "eavs_regist_actv",
+                "eavs_cvap_est",
+                "eavs_turnout_rate_registered",
+                "eavs_turnout_rate_cvap",
+                "eavs_active_registration_rate",
+                "uf_vep",
+                "uf_vap",
+                "uf_total_ballots_counted",
+                "uf_highest_office_votes",
+                "uf_vep_turnout_rate",
+                "uf_vap_turnout_rate",
+                "uf_ineligible_felons_total",
+                "eavs_vs_uf_ballots_ratio",
+                "fec_pres_total_votes",
+                "fec_senate_total_votes",
+                "fec_house_total_votes",
+                "fec_highest_office_votes",
+                "eavs_vs_fec_highest_office_ratio",
+                "medsl_pres_total_votes",
+                "medsl_senate_total_votes",
+                "medsl_county_matched_jurisdictions",
+                "medsl_county_pres_total_votes",
+                "eavs_vs_medsl_county_ratio",
+                "felony_disenfranchised_total",
+                "felony_disenfranchised_pct_vep",
+                "felony_disenfranchised_black",
+                "felony_disenfranchised_latino",
+                "fvap_pevs_national_uocava_records",
+                "fvap_pevs_series_count",
+                "fvap_pevs_state_leo_jurisdictions",
+                "eavs_uocava_trans_tot",
+                "eavs_uocava_retrn_tot",
+                "eavs_uocava_count_tot",
+                "eavs_uocava_rej_tot",
+                "eavs_uocava_return_rate",
+                "eavs_uocava_count_rate",
+                "eavs_uocava_rejection_rate",
+                "eavs_uocava_late_rejection_share",
+                "eavs_uocava_signature_rejection_share",
+                "eavs_fpca_rejection_rate",
+                "eavs_uocava_cross_item_anomaly_count",
+                "eavs_sdr_tot",
+                "eavs_sdr_share_of_turnout",
+                "eavs_sdr_election_day_share",
+                "eavs_sdr_non_election_day_share",
+                "sources_attached_count",
+            ),
+            not_null_cols=(
+                "Year",
+                "State_Abbr",
+                "eavs_jurisdiction_count",
+                "eavs_county_count",
+                "eavs_active_registration_rate_exceeds_one_flag",
+                "sources_attached_count",
+            ),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "mart1-year-even",
+                '"Year" IS NULL OR ("Year" % 2) <> 0',
+                "Mart 1 Year must be a non-null even EAVS cycle.",
+            ),
+            _sql_zero_rule(
+                "mart1-active-rate-flag-consistency",
+                '"eavs_active_registration_rate_exceeds_one_flag" IS NULL OR '
+                '("eavs_active_registration_rate" IS NOT NULL AND '
+                '"eavs_active_registration_rate" > 1.0 AND '
+                'NOT "eavs_active_registration_rate_exceeds_one_flag") OR '
+                '(("eavs_active_registration_rate" IS NULL OR '
+                '"eavs_active_registration_rate" <= 1.0) AND '
+                '"eavs_active_registration_rate_exceeds_one_flag")',
+                "eavs_active_registration_rate_exceeds_one_flag must match > 1.0.",
+            ),
+            _sql_zero_rule(
+                "mart1-cvap-vep-gap-identity",
+                '(("eavs_turnout_rate_cvap" IS NULL OR "uf_vep_turnout_rate" IS NULL) '
+                'AND "eavs_cvap_vs_uf_vep_turnout_gap" IS NOT NULL) OR '
+                '("eavs_turnout_rate_cvap" IS NOT NULL AND "uf_vep_turnout_rate" IS NOT NULL '
+                'AND ("eavs_cvap_vs_uf_vep_turnout_gap" IS NULL OR '
+                'ABS("eavs_cvap_vs_uf_vep_turnout_gap" - '
+                '("eavs_turnout_rate_cvap" - "uf_vep_turnout_rate")) > 1e-9))',
+                "eavs_cvap_vs_uf_vep_turnout_gap must equal CVAP turnout minus UF VEP turnout.",
+            ),
+        ),
     ),
     "mart_2_mail_rejection_lost_votes": DatasetSpec(
         dataset_id="mart_2_mail_rejection_lost_votes",
@@ -834,6 +1096,85 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_2_mail_rejection_lost_votes.parquet",
         tags=("mart", "mart2", "mail", "curing", "usps", "mail-lifecycle"),
+        column_constraints=_county_mart_constraints(
+            nonneg_cols=(
+                "eavs_mail_trans_tot",
+                "eavs_mail_ret",
+                "eavs_mail_count",
+                "eavs_mail_rej_tot",
+                "eavs_mail_rej_late",
+                "eavs_mail_rej_novotersign",
+                "eavs_mail_rej_nomatchsign",
+                "eavs_mail_cure_tot",
+                "eavs_mail_cure_count",
+                "eavs_mail_cure_rej",
+                "eavs_mail_cure_rate",
+                "eavs_unreturned_mail_count",
+                "estimated_unreturned_plus_rejected_mail",
+                "state_admin_mail_sent",
+                "state_admin_mail_returned",
+                "state_admin_mail_accepted",
+                "state_admin_mail_rejected",
+                "state_admin_mail_cured",
+                "state_admin_mail_rejection_rate",
+                "state_admin_mail_cure_success_rate",
+                "usps_spm_zcta3_count",
+                "mail_funnel_requested_count",
+                "mail_funnel_sent_count",
+                "mail_funnel_returned_count",
+                "mail_funnel_accepted_count",
+                "mail_funnel_rejected_late_count",
+                "mail_funnel_cured_count",
+                "usps_suspended_po_count",
+                "usps_rto_mean_hub_distance_miles",
+            ),
+            unit_cols=(
+                "eavs_mail_return_rate",
+                "eavs_mail_rejection_rate",
+                "eavs_mail_cure_success_rate",
+                "eavs_mail_cure_rejection_rate",
+                "eavs_cured_share_of_returned_mail",
+                "eavs_unreturned_mail_rate",
+                "usps_rto_gt50mi_share",
+            ),
+            enums={
+                "postal_delay_risk_tier": VALID_RISK_TIERS,
+                "noaa_ev_storm_exposure_tier": VALID_STORM_TIERS,
+            },
+            not_null_extra=(
+                "has_state_admin_mail_detail",
+                "usps_spm_bridged_flag",
+                "lost_votes_understate_caveat_flag",
+            ),
+        ),
+        quality=(
+            *_county_mart_base_quality("mart2"),
+            _sql_zero_rule(
+                "mart2-mail-late-risk-kill-gate",
+                '(NOT COALESCE("mail_late_risk_kill_gate_passed", FALSE)) '
+                'AND "mail_predicted_late_rate" IS NOT NULL',
+                "mail_predicted_late_rate must remain NULL unless mail_late_risk_kill_gate_passed.",
+            ),
+            _sql_zero_rule(
+                "mart2-usps-rto-temporal-gate",
+                '"Year" < 2026 AND ("usps_rto_gt50mi_share" IS NOT NULL '
+                'OR "usps_rto_majority_gt50mi_flag" IS NOT NULL '
+                'OR "usps_rto_mean_hub_distance_miles" IS NOT NULL '
+                'OR "usps_rto_imb_probe_stratum" IS NOT NULL)',
+                "USPS post-RTO 2026 metrics must remain NULL on Year < 2026.",
+            ),
+            _sql_zero_rule(
+                "mart2-lost-votes-understate-flag",
+                '"lost_votes_understate_caveat_flag" IS NULL OR '
+                '((COALESCE("eavs_mail_trans_tot", 0) > 0 OR COALESCE("eavs_mail_ret", 0) > 0 '
+                'OR COALESCE("eavs_mail_rej_tot", 0) > 0) '
+                'AND NOT "lost_votes_understate_caveat_flag") OR '
+                '((COALESCE("eavs_mail_trans_tot", 0) <= 0 AND COALESCE("eavs_mail_ret", 0) <= 0 '
+                'AND COALESCE("eavs_mail_rej_tot", 0) <= 0) '
+                'AND "lost_votes_understate_caveat_flag")',
+                "lost_votes_understate_caveat_flag must reflect positive EAVS mail activity.",
+            ),
+        ),
     ),
     "mart_3_list_maintenance_policy": DatasetSpec(
         dataset_id="mart_3_list_maintenance_policy",
@@ -901,6 +1242,94 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_3_list_maintenance_policy.parquet",
         tags=("mart", "mart3", "list-maintenance", "nvra", "expected-churn", "sentinel-churn"),
+        column_constraints=_county_mart_constraints(
+            nonneg_cols=(
+                "eavs_regist_tot",
+                "eavs_regist_actv",
+                "eavs_regist_inctv",
+                "eavs_remov_tot",
+                "eavs_remov_moved",
+                "eavs_remov_death",
+                "eavs_remov_convic_a12d",
+                "eavs_remov_novote_a12e",
+                "eavs_confnotc_tot",
+                "eavs_confnotc_udeliv",
+                "eavs_confnotc_unret",
+                "eavs_confnotc_nochange",
+                "eavs_confnotc_update",
+                "expected_migration_outflow_count",
+                "expected_adult_deaths_count",
+                "expected_natural_churn_count",
+                "expected_natural_churn_rate",
+                "purge_vs_expected_churn_ratio",
+                "sentinel_interval_days",
+                "eric_panel_active_registered",
+                "eric_panel_removed_total",
+            ),
+            unit_cols=(
+                "eavs_confnotc_unreturned_share",
+                "eavs_confnotc_undeliverable_share",
+                "eavs_confnotc_update_share",
+                "eavs_confnotc_nochange_share",
+                "eavs_active_share_of_registered",
+            ),
+            enums={
+                "eric_member_intercycle": ERIC_INTERCYCLE_STATUSES,
+                "sentinel_data_source_tier": ALLOWED_DATA_SOURCE_TIERS,
+                "sentinel_eric_status": SENTINEL_ALLOWED_ERIC_STATUSES,
+                "sentinel_race_disparity_source": _SENTINEL_RACE_DISPARITY_SOURCES,
+                "sentinel_source_license": ALLOWED_DATA_LICENSES,
+                "eric_panel_eric_membership_status": ERIC_EXIT_VALID_STATUSES,
+            },
+            not_null_extra=(
+                "eavs_a12e_verified_not_a12d",
+                "churn_components_complete",
+                "excess_purge_anomaly_flag",
+            ),
+        ),
+        quality=(
+            *_county_mart_base_quality("mart3"),
+            _sql_zero_rule(
+                "mart3-a12e-verified-flag",
+                '"eavs_a12e_verified_not_a12d" IS NULL OR NOT "eavs_a12e_verified_not_a12d"',
+                "eavs_a12e_verified_not_a12d must always confirm A12e != A12d.",
+            ),
+            _sql_zero_rule(
+                "mart3-eric-membership-consistency",
+                '("eric_member_intercycle" IS NULL) <> ("eric_member_election_day" IS NULL) OR '
+                '("eric_member_intercycle" IN '
+                "('full_cycle_member', 'joined_mid_cycle', 'rejoined_mid_cycle') "
+                'AND NOT "eric_member_election_day") OR '
+                "(\"eric_member_intercycle\" IN ('non_member', 'exited_mid_cycle') "
+                'AND "eric_member_election_day")',
+                "ERIC Election Day membership must match eric_member_intercycle when populated.",
+            ),
+            _sql_zero_rule(
+                "mart3-excess-purge-flag-consistency",
+                '"excess_purge_anomaly_flag" IS NULL OR '
+                '("purge_vs_expected_churn_ratio" IS NOT NULL AND '
+                f'"purge_vs_expected_churn_ratio" > {EXCESS_PURGE_RATIO_THRESHOLD} AND '
+                'NOT "excess_purge_anomaly_flag") OR '
+                '(("purge_vs_expected_churn_ratio" IS NULL OR '
+                f'"purge_vs_expected_churn_ratio" <= {EXCESS_PURGE_RATIO_THRESHOLD}) AND '
+                '"excess_purge_anomaly_flag")',
+                f"excess_purge_anomaly_flag must match ratio > {EXCESS_PURGE_RATIO_THRESHOLD}.",
+            ),
+            _sql_zero_rule(
+                "mart3-churn-conservation",
+                '("excess_removals_above_churn" IS NOT NULL AND '
+                '(NOT COALESCE("churn_components_complete", FALSE) OR '
+                '"expected_natural_churn_count" IS NULL OR "expected_natural_churn_count" <= 0 OR '
+                '"eavs_remov_tot" IS NULL OR "eavs_remov_tot" < 0 OR '
+                'ABS("excess_removals_above_churn" - '
+                '("eavs_remov_tot" - "expected_natural_churn_count")) > 1e-6)) OR '
+                '(COALESCE("churn_components_complete", FALSE) AND '
+                '"expected_natural_churn_count" IS NOT NULL AND "expected_natural_churn_count" > 0 '
+                'AND "eavs_remov_tot" IS NOT NULL AND "eavs_remov_tot" >= 0 '
+                'AND "excess_removals_above_churn" IS NULL)',
+                "excess_removals_above_churn must match EAVS removals minus expected churn.",
+            ),
+        ),
     ),
     "mart_4_polling_access_voter_exp": DatasetSpec(
         dataset_id="mart_4_polling_access_voter_exp",
@@ -982,6 +1411,79 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_4_polling_access_voter_exp.parquet",
         tags=("mart", "mart4", "polling-places", "spae", "ces", "wait-times"),
+        column_constraints=_county_mart_constraints(
+            nonneg_cols=(
+                "eavs_turnout_tot",
+                "eavs_turnout_ed",
+                "eavs_turnout_ev",
+                "eavs_turnout_mail",
+                "eavs_regist_actv",
+                "eavs_dropbox_tot",
+                "eavs_mail_ret_dropbox_tot",
+                "eavs_pworker_tot",
+                "eavs_pworker_new",
+                "eavs_voters_per_pollworker",
+                "publici_state_site_count",
+                "publici_state_precinct_count",
+                "registry_polling_site_count",
+                "registry_dropbox_count",
+                "registry_early_vote_site_count",
+                "pdf_dropbox_site_count",
+                "pdf_ev_site_count",
+                "spae_county_unweighted_n",
+                "ces_county_unweighted_n",
+                "ghcn_ed_station_count",
+                "ghcn_ed_prcp_mean_mm",
+                "ghcn_ed_snow_mean_mm",
+                "ghcn_ev_prcp_mean_daily_mm",
+                "lodes_rac_total_jobs",
+                "lodes_wac_total_jobs",
+                "polling_wait_minutes_live_mean",
+                "polling_wait_minutes_live_p90",
+                "polling_wait_live_site_count",
+                "mrp_wait_minutes_mean",
+                "chen_2016_wait_min_ebayes",
+                "chen_2016_wait_n",
+                "tenex_ed_checkins_total",
+                "nc_polling_site_count",
+            ),
+            unit_cols=("eavs_new_pollworker_share",),
+            enums={
+                "consolidation_shock_source": VALID_CONSOLIDATION_SHOCK_SOURCES,
+                "polling_wait_telemetry_scale_type": VALID_TELEMETRY_MEASUREMENT_TYPES | {"mixed"},
+            },
+            not_null_extra=("tenex_hourly_telemetry_available_flag",),
+        ),
+        quality=(
+            *_county_mart_base_quality("mart4"),
+            _sql_zero_rule(
+                "mart4-mrp-kill-gate",
+                '(NOT COALESCE("mrp_kill_gate_passed", FALSE)) '
+                'AND "mrp_wait_minutes_mean" IS NOT NULL',
+                "mrp_wait_minutes_mean must remain NULL unless mrp_kill_gate_passed.",
+            ),
+            _sql_zero_rule(
+                "mart4-chen-2016-scope-gate",
+                f'("Year" <> 2016 OR "county_fips_2022" IN ({_CT_PR_SQL})) AND '
+                '("chen_2016_wait_min_ebayes" IS NOT NULL '
+                'OR "chen_2016_wait_racial_gap_ebayes" IS NOT NULL '
+                'OR "chen_2016_wait_n" IS NOT NULL)',
+                "Chen 2016 wait times must remain NULL outside Year=2016 or in CT PRs.",
+            ),
+            _sql_zero_rule(
+                "mart4-tenex-cycle-gate",
+                '"Year" NOT IN (2024, 2026) AND ("tenex_hourly_telemetry_available_flag" '
+                'OR "tenex_ed_checkins_total" IS NOT NULL)',
+                "Tenex ElectionLink telemetry is gated strictly to 2024 and 2026 cycles.",
+            ),
+            _sql_zero_rule(
+                "mart4-noncontinuous-telemetry-no-continuous-minutes",
+                f'"polling_wait_telemetry_scale_type" IN ({_NONCONT_TELEMETRY_SQL}) AND '
+                '("polling_wait_minutes_live_mean" IS NOT NULL OR '
+                '"polling_wait_minutes_live_p90" IS NOT NULL)',
+                "Non-continuous wait telemetry must not populate continuous live-minute stats.",
+            ),
+        ),
     ),
     "mart_5_tech_audits_certification": DatasetSpec(
         dataset_id="mart_5_tech_audits_certification",
@@ -1010,6 +1512,78 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_5_tech_audits_certification.parquet",
         tags=("mart", "mart5", "voting-tech", "audits", "rla"),
+        column_constraints=_build_mart_constraints(
+            base={
+                "Year": {"minimum": 2004},
+                "State_Abbr": _STATE_ABBR_CONSTRAINT,
+                "eavs_jurisdiction_count": {"minimum": 1},
+            },
+            nonneg_cols=(
+                "eavs_turnout_tot",
+                "eavs_in_person_turnout",
+                "eavs_pworker_tot",
+                "eavs_pworker_new",
+                "eavs_in_person_voters_per_pollworker",
+                "eavs_new_pollworker_share",
+                "eavs_paperless_dre_jurisdictions",
+                "eavs_paperless_dre_voter_share",
+                "eavs_epb_jurisdictions",
+                "eavs_epb_voter_share",
+                "vv_jurisdiction_count",
+                "vv_paperless_dre_count",
+                "vv_standalone_paperless_dre_count",
+                "vv_hybrid_paperless_dre_count",
+                "vv_all_mail_count",
+                "eac_certified_systems_total",
+                "eac_vvsg_2_0_systems_total",
+                "eac_accredited_vstls_total",
+                "eac_state_vstls_count",
+                "fedreg_eac_notice_count",
+                "state_rla_contests_audited",
+                "state_rla_batches_or_precincts_audited",
+                "state_rla_total_abs_variance",
+            ),
+            enums={"state_rla_source": _STATE_RLA_SOURCES},
+            not_null_cols=(
+                "Year",
+                "State_Abbr",
+                "eavs_jurisdiction_count",
+                "eavs_paperless_dre_jurisdictions",
+                "eavs_epb_jurisdictions",
+                "has_state_rla_audit_data",
+            ),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "mart5-year-even",
+                '"Year" IS NULL OR ("Year" % 2) <> 0',
+                "Mart 5 Year must be a non-null even EAVS cycle.",
+            ),
+            _sql_zero_rule(
+                "mart5-eavs-dre-epb-le-jurisdictions",
+                '"eavs_paperless_dre_jurisdictions" > "eavs_jurisdiction_count" '
+                'OR "eavs_epb_jurisdictions" > "eavs_jurisdiction_count"',
+                "EAVS DRE and EPB jurisdiction counts cannot exceed eavs_jurisdiction_count.",
+            ),
+            _sql_zero_rule(
+                "mart5-vv-dre-bounds",
+                '"vv_jurisdiction_count" IS NOT NULL AND ('
+                '"vv_paperless_dre_count" > "vv_jurisdiction_count" OR '
+                '"vv_standalone_paperless_dre_count" > "vv_paperless_dre_count" OR '
+                '"vv_hybrid_paperless_dre_count" > "vv_paperless_dre_count" OR '
+                '"vv_paperless_dre_count" > '
+                '("vv_standalone_paperless_dre_count" + "vv_hybrid_paperless_dre_count") OR '
+                '"vv_all_mail_count" > "vv_jurisdiction_count")',
+                "Verified Voting paperless DRE union and all-mail counts must respect bounds.",
+            ),
+            _sql_zero_rule(
+                "mart5-rla-flag-consistency",
+                '"has_state_rla_audit_data" IS NULL OR '
+                '("has_state_rla_audit_data" AND "state_rla_source" IS NULL) OR '
+                '(NOT "has_state_rla_audit_data" AND "state_rla_source" IS NOT NULL)',
+                "has_state_rla_audit_data must be true iff state_rla_source is populated.",
+            ),
+        ),
     ),
     "mart_6_governance_finance_shocks": DatasetSpec(
         dataset_id="mart_6_governance_finance_shocks",
@@ -1077,6 +1651,50 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_6_governance_finance_shocks.parquet",
         tags=("mart", "mart6", "finance", "coa-harmonization", "governance", "shocks"),
+        column_constraints=_county_mart_constraints(
+            nonneg_cols=(
+                "eavs_turnout_tot",
+                "eavs_regist_tot",
+                "eavs_mail_ret",
+                "eavs_mail_rej_tot",
+                "hava_state_award_count",
+                "fema_disaster_count",
+                "noaa_storm_event_count",
+                "noaa_election_day_event_count",
+                "noaa_severe_storm_event_count",
+                "state_cf_txn_count",
+                "state_cf_small_txn_count_le200",
+                "vendor_canonical_count",
+                "irs990_election_grants_count",
+            ),
+            enums={
+                "coa_scope_grade": VALID_COA_SCOPE_GRADES,
+                "spend_basis": VALID_SPEND_BASES,
+                "coa_authority_tier": VALID_AUTHORITY_COVERAGE_TIERS,
+                "evic_jurisdiction_size_tier": _EVIC_SIZE_TIERS,
+            },
+            extra={
+                "election_share_of_county_budget": {
+                    "minimum": 0.0,
+                    "exclusiveMaximum": 1.0,
+                }
+            },
+            not_null_extra=("liberty_vote_rebrand_flag",),
+        ),
+        quality=(
+            *_county_mart_base_quality("mart6"),
+            _sql_zero_rule(
+                "mart6-mi-muni-budget-share-null",
+                "\"coa_authority_tier\" = 'county_plus_muni_twp_total' "
+                'AND "election_share_of_county_budget" IS NOT NULL',
+                "MI county+muni/twp rows must leave election_share_of_county_budget NULL.",
+            ),
+            _sql_zero_rule(
+                "mart6-liberty-vote-temporal-gate",
+                '"Year" < 2025 AND "liberty_vote_rebrand_flag"',
+                "liberty_vote_rebrand_flag must stay False on Year < 2025.",
+            ),
+        ),
     ),
     "mart_7_equity_disability_tribal_litigation": DatasetSpec(
         dataset_id="mart_7_equity_disability_tribal_litigation",
@@ -1118,6 +1736,52 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="mart_7_equity_disability_tribal_litigation.parquet",
         tags=("mart", "mart7", "equity", "disability", "tribal", "litigation"),
+        column_constraints=_county_mart_constraints(
+            nonneg_cols=(
+                "eavs_turnout_tot",
+                "eavs_regist_tot",
+                "eavs_regist_actv",
+                "eavs_mail_rej_tot",
+                "eavs_prov_rej",
+                "eavs_remov_tot",
+                "tribal_total_cvap_est",
+                "bls_labor_force_count",
+                "vra_case_count",
+                "vra_plaintiff_success_count",
+                "vra_violation_found_count",
+                "courtlistener_opinion_count",
+                "courtlistener_published_opinion_count",
+                "urban_ed_n_leas",
+                "urban_ed_number_of_schools",
+                "urban_ed_ccd_total_enrollment",
+                "state_felony_disenfranchised_black",
+                "state_felony_disenfranchised_latino",
+            ),
+            not_null_extra=(
+                "is_self_reported_race_state",
+                "ecological_fallacy_guard_flag",
+            ),
+        ),
+        quality=(
+            *_county_mart_base_quality("mart7"),
+            _sql_zero_rule(
+                "mart7-ecological-fallacy-guard",
+                '"is_self_reported_race_state" IS NULL OR '
+                '"ecological_fallacy_guard_flag" IS NULL OR '
+                f'("State_Abbr" IN ({_SELF_REPORTED_RACE_SQL}) AND '
+                '(NOT "is_self_reported_race_state" OR "ecological_fallacy_guard_flag")) OR '
+                f'("State_Abbr" NOT IN ({_SELF_REPORTED_RACE_SQL}) AND '
+                '("is_self_reported_race_state" OR NOT "ecological_fallacy_guard_flag"))',
+                "Self-reported race & ecological fallacy guard flags must complement each other.",
+            ),
+            _sql_zero_rule(
+                "mart7-vra-outcome-le-cases",
+                '"vra_case_count" IS NOT NULL AND ('
+                '"vra_plaintiff_success_count" > "vra_case_count" OR '
+                '"vra_violation_found_count" > "vra_case_count")',
+                "VRA plaintiff-success and violation counts cannot exceed vra_case_count.",
+            ),
+        ),
     ),
     "mart_8_cd_rollups_cvr_forensics": DatasetSpec(
         dataset_id="mart_8_cd_rollups_cvr_forensics",
@@ -1196,6 +1860,106 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "block-vap",
             "precinct-spine",
             "cvr",
+        ),
+        column_constraints=_build_mart_constraints(
+            base={
+                "Year": {"minimum": 2000},
+                "congress": {"minimum": 1},
+                "cd_geoid": {
+                    "minLength": 4,
+                    "maxLength": 4,
+                    "pattern": r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+                },
+                "State_Abbr": _STATE_ABBR_CONSTRAINT,
+            },
+            nonneg_cols=(
+                "n_counties_total",
+                "n_unsplit_counties",
+                "n_split_counties",
+                "manski_bound_width",
+                "cd_denom_weighted_est",
+                "cvr_ballots_cast",
+                "cvr_undervotes",
+                "cvr_overvotes",
+                "cvr_residual_votes",
+                "cvr_rcv_ballots_cast",
+                "cvr_rcv_exhausted_ballots",
+                "precinct_spine_canonical_count",
+                "precinct_spine_geographic_votes",
+                "precinct_spine_block_vap_2020",
+            ),
+            unit_cols=("exact_share",),
+            enums={
+                "metric_name": _MART8_ALL_METRIC_NAMES,
+                "aggregation_mode": _MART8_AGGREGATION_MODES,
+                "weight_basis": _MART8_WEIGHT_BASES,
+                "precinct_spine_join_level": _MART8_PRECINCT_SPINE_JOIN_LEVELS,
+                "precinct_spine_weight_basis": _MART8_WEIGHT_BASES,
+                "precinct_spine_qa_status": VALID_QA_STATUSES,
+            },
+            not_null_cols=(
+                "Year",
+                "congress",
+                "cd_geoid",
+                "State_Abbr",
+                "metric_name",
+                "aggregation_mode",
+                "weight_basis",
+                "has_split_counties",
+                "requires_manski_bounds",
+                "has_cvr_forensics",
+                "is_retrojected_boundary",
+            ),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "mart8-manski-county-count-conservation",
+                '("n_counties_total" IS NOT NULL OR "n_unsplit_counties" IS NOT NULL '
+                'OR "n_split_counties" IS NOT NULL) AND ('
+                '"n_counties_total" IS NULL OR "n_unsplit_counties" IS NULL OR '
+                '"n_split_counties" IS NULL OR '
+                '"n_counties_total" IS DISTINCT FROM ("n_unsplit_counties" + "n_split_counties"))',
+                "n_counties_total must equal n_unsplit_counties + n_split_counties.",
+            ),
+            _sql_zero_rule(
+                "mart8-manski-bounds-ordering",
+                '("cd_metric_lower" IS NOT NULL OR "cd_metric_weighted_est" IS NOT NULL '
+                'OR "cd_metric_upper" IS NOT NULL) AND ('
+                '"cd_metric_lower" IS NULL OR "cd_metric_weighted_est" IS NULL OR '
+                '"cd_metric_upper" IS NULL OR '
+                '"cd_metric_lower" > "cd_metric_weighted_est" + 1e-12 OR '
+                '"cd_metric_weighted_est" > "cd_metric_upper" + 1e-12)',
+                "Manski bounds must satisfy lower <= weighted_est <= upper.",
+            ),
+            _sql_zero_rule(
+                "mart8-manski-width-conservation",
+                '"cd_metric_lower" IS NOT NULL AND "cd_metric_upper" IS NOT NULL AND ('
+                '"manski_bound_width" IS NULL OR '
+                'ABS("manski_bound_width" - ("cd_metric_upper" - "cd_metric_lower")) > 1e-9)',
+                "manski_bound_width must equal cd_metric_upper - cd_metric_lower.",
+            ),
+            _sql_zero_rule(
+                "mart8-point-safe-split-mask",
+                '"has_split_counties" AND "cd_metric_point_safe" IS NOT NULL',
+                "cd_metric_point_safe must remain NULL whenever has_split_counties is True.",
+            ),
+            _sql_zero_rule(
+                "mart8-precinct-spine-qa-masking",
+                "\"precinct_spine_qa_status\" IN ('WARN_DRIFT', 'GATED') AND ("
+                '"precinct_spine_canonical_count" IS NOT NULL OR '
+                '"precinct_spine_geographic_votes" IS NOT NULL OR '
+                '"precinct_spine_nongeo_vote_share" IS NOT NULL OR '
+                '"precinct_spine_block_vap_2020" IS NOT NULL OR '
+                '"precinct_spine_das_small_area_share" IS NOT NULL)',
+                "WARN_DRIFT and GATED precinct spines must mask numeric diagnostics to NULL.",
+            ),
+            _sql_zero_rule(
+                "mart8-retrojected-boundary-consistency",
+                '"is_retrojected_boundary" IS NULL OR '
+                f'({_MART8_RETRO_SQL} AND NOT "is_retrojected_boundary") OR '
+                f'(NOT {_MART8_RETRO_SQL} AND "is_retrojected_boundary")',
+                "is_retrojected_boundary must reflect (congress, Year) enactment cutoffs.",
+            ),
         ),
     ),
 }
@@ -1680,12 +2444,13 @@ def _summarize_fvap_pevs_uocava(
 
 def _classify_evic_size_tier(reg_series: pd.Series) -> pd.Series:
     """Map county registered voters onto EVIC's 4 official jurisdiction size tiers."""
+    t_0_5k, t_5k_25k, t_25k_100k, t_over_100k = _EVIC_SIZE_TIERS
     reg = pd.to_numeric(reg_series, errors="coerce")
     out = pd.Series(pd.NA, index=reg.index, dtype="string")
-    out = out.mask((reg >= 0.0) & (reg <= 5_000.0), "0_5k")
-    out = out.mask((reg > 5_000.0) & (reg <= 25_000.0), "5k_25k")
-    out = out.mask((reg > 25_000.0) & (reg <= 100_000.0), "25k_100k")
-    out = out.mask(reg > 100_000.0, "over_100k")
+    out = out.mask((reg >= 0.0) & (reg <= 5_000.0), t_0_5k)
+    out = out.mask((reg > 5_000.0) & (reg <= 25_000.0), t_5k_25k)
+    out = out.mask((reg > 25_000.0) & (reg <= 100_000.0), t_25k_100k)
+    out = out.mask(reg > 100_000.0, t_over_100k)
     return out
 
 
@@ -7251,7 +8016,6 @@ def _merge_source_tokens(series: pd.Series) -> str:
 
 
 _MINNEAPOLIS_DIRECT_CD_GEOID: str = "2705"
-_WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED: str = "direct_cd_city_scoped"
 
 
 def _collect_open_cvr_summaries(

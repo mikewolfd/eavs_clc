@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import shutil
@@ -38,7 +39,7 @@ from companions.odcs import (
     emit_catalog_odcs_contracts,
 )
 from eavs.config import resolve_data_dir
-from eavs.io import write_parquet_atomic
+from eavs.io import apply_arrow_schema, write_parquet_atomic
 
 
 def _require_ddk_quality_env() -> bool:
@@ -1995,4 +1996,804 @@ def test_state_rates_to_cvap_scoped_join_metrics(tmp_path: Path) -> None:
         and v.get("target") == "state-cvap-1yr"
         and v["observed"] == 1
         for v in orphan_rep["violations"]
+    )
+
+
+_CORE_SQL_CASES: dict[str, dict[str, object]] = {
+    "dim_county_2020": {
+        "schema": pa.schema(
+            [
+                ("county_fips_2020", pa.string()),
+                ("is_ct_legacy_county", pa.bool_()),
+            ]
+        ),
+        "clean": {"county_fips_2020": "09001", "is_ct_legacy_county": True},
+        "mutations": {
+            "ct-legacy-county-flag": {"county_fips_2020": "01001"},
+        },
+    },
+    "dim_county_2022": {
+        "schema": pa.schema(
+            [
+                ("county_fips_2022", pa.string()),
+                ("is_ct_planning_region", pa.bool_()),
+            ]
+        ),
+        "clean": {"county_fips_2022": "09110", "is_ct_planning_region": True},
+        "mutations": {
+            "ct-planning-region-flag": {"county_fips_2022": "01001"},
+        },
+    },
+    "bridge_county_2020_2022": {
+        "schema": pa.schema(
+            [
+                ("county_fips_2020", pa.string()),
+                ("county_fips_2022", pa.string()),
+                ("bitemporal_relation_type", pa.string()),
+                ("ct_town_count", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "county_fips_2020": "09001",
+            "county_fips_2022": "09110",
+            "bitemporal_relation_type": "split_m2m_ct_towns",
+            "ct_town_count": 5,
+        },
+        "mutations": {
+            "ct-town-count-scope": {"bitemporal_relation_type": "unchanged"},
+        },
+    },
+    "timeseries": {
+        "schema": pa.schema([("eavs_row_id", pa.string()), ("Year", pa.int64())]),
+        "clean": {"eavs_row_id": "2024:VA:5101300000", "Year": 2024},
+        "mutations": {"year-even": {"Year": 2023}},
+    },
+    "eavs_geo_bridge": {
+        "schema": pa.schema([("eavs_row_id", pa.string()), ("Year", pa.int64())]),
+        "clean": {"eavs_row_id": "2024:VA:5101300000", "Year": 2024},
+        "mutations": {"year-even": {"Year": 2023}},
+    },
+    "policy_survey": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("State_Abbr", pa.string()),
+                ("eric_member_intercycle", pa.string()),
+                ("eric_member_election_day", pa.bool_()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "eric_member_intercycle": "full_cycle_member",
+            "eric_member_election_day": True,
+        },
+        "mutations": {
+            "year-even": {"Year": 2023},
+            "eric-membership-consistency": {"eric_member_election_day": False},
+        },
+    },
+    "state_rates": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("State_Abbr", pa.string()),
+                ("has_cvap", pa.bool_()),
+                ("cvap_est", pa.int64()),
+                ("active_registration_rate", pa.float64()),
+                ("registration_rate", pa.float64()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "has_cvap": True,
+            "cvap_est": 6_000_000,
+            "active_registration_rate": 0.72,
+            "registration_rate": 0.80,
+        },
+        "mutations": {
+            "year-even": {"Year": 2023},
+            "active-le-total-registration-rate": {"active_registration_rate": 0.90},
+            "has-cvap-matches-cvap-est": {"has_cvap": False},
+        },
+    },
+    "timeseries_sentinels": {
+        "schema": pa.schema([("eavs_row_id", pa.string()), ("Year", pa.int64())]),
+        "clean": {"eavs_row_id": "2024:VA:5101300000", "Year": 2024},
+        "mutations": {"year-even": {"Year": 2023}},
+    },
+    "timeseries_missingness": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("State_Abbr", pa.string()),
+                ("variable", pa.string()),
+                ("total_jurisdictions", pa.int64()),
+                ("reported", pa.int64()),
+                ("not_available", pa.int64()),
+                ("not_applicable", pa.int64()),
+                ("valid_skip", pa.int64()),
+                ("not_asked", pa.int64()),
+                ("negative_anomaly", pa.int64()),
+                ("blank", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "variable": "turnout_tot",
+            "total_jurisdictions": 10,
+            "reported": 4,
+            "not_available": 1,
+            "not_applicable": 1,
+            "valid_skip": 1,
+            "not_asked": 1,
+            "negative_anomaly": 1,
+            "blank": 1,
+        },
+        "mutations": {"missingness-conservation": {"reported": 5}},
+    },
+    "transparency_scorecard_state": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("State_Abbr", pa.string()),
+                ("variables_evaluated", pa.int64()),
+                ("jurisdictions", pa.int64()),
+                ("total_cells", pa.int64()),
+                ("asked_cells", pa.int64()),
+                ("applicable_cells", pa.int64()),
+                ("reported", pa.int64()),
+                ("not_available", pa.int64()),
+                ("not_applicable", pa.int64()),
+                ("valid_skip", pa.int64()),
+                ("not_asked", pa.int64()),
+                ("negative_anomaly", pa.int64()),
+                ("blank", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "variables_evaluated": 5,
+            "jurisdictions": 2,
+            "total_cells": 10,
+            "asked_cells": 9,
+            "applicable_cells": 7,
+            "reported": 4,
+            "not_available": 1,
+            "not_applicable": 1,
+            "valid_skip": 1,
+            "not_asked": 1,
+            "negative_anomaly": 1,
+            "blank": 1,
+        },
+        "mutations": {
+            "scorecard-state-total-cells": {"total_cells": 11},
+            "scorecard-state-asked-cells": {"asked_cells": 8},
+            "scorecard-state-applicable-cells": {"applicable_cells": 6},
+            "scorecard-state-cell-conservation": {"reported": 5},
+        },
+    },
+    "transparency_scorecard_jurisdiction": {
+        "schema": pa.schema(
+            [
+                ("eavs_row_id", pa.string()),
+                ("Year", pa.int64()),
+                ("n_asked", pa.int64()),
+                ("n_applicable", pa.int64()),
+                ("n_reported", pa.int64()),
+                ("n_not_available", pa.int64()),
+                ("n_not_applicable", pa.int64()),
+                ("n_valid_skip", pa.int64()),
+                ("n_blank", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "eavs_row_id": "2024:VA:5101300000",
+            "Year": 2024,
+            "n_asked": 8,
+            "n_applicable": 6,
+            "n_reported": 4,
+            "n_not_available": 1,
+            "n_not_applicable": 1,
+            "n_valid_skip": 1,
+            "n_blank": 1,
+        },
+        "mutations": {
+            "scorecard-jur-asked-conservation": {"n_reported": 5},
+            "scorecard-jur-applicable-conservation": {"n_applicable": 5},
+        },
+    },
+    "uocava_anomalies": {
+        "schema": pa.schema(
+            [
+                ("eavs_row_id", pa.string()),
+                ("anomaly_type", pa.string()),
+                ("subitem_value", pa.float64()),
+                ("total_value", pa.float64()),
+            ]
+        ),
+        "clean": {
+            "eavs_row_id": "2024:VA:5101300000",
+            "anomaly_type": "rej_late_gt_rej_tot",
+            "subitem_value": 12.0,
+            "total_value": 10.0,
+        },
+        "mutations": {"subitem-gt-total": {"subitem_value": 8.0}},
+    },
+    "medsl_countypres_clean": {
+        "schema": pa.schema(
+            [
+                ("year", pa.int64()),
+                ("medsl_join_fips", pa.string()),
+                ("dem_votes", pa.float64()),
+                ("rep_votes", pa.float64()),
+                ("other_votes", pa.float64()),
+                ("total_pres_votes", pa.float64()),
+                ("top_candidate_votes", pa.float64()),
+                ("runner_up_votes", pa.float64()),
+                ("margin_votes", pa.float64()),
+                ("margin_pct", pa.float64()),
+            ]
+        ),
+        "clean": {
+            "year": 2024,
+            "medsl_join_fips": "51013",
+            "dem_votes": 55.0,
+            "rep_votes": 40.0,
+            "other_votes": 5.0,
+            "total_pres_votes": 100.0,
+            "top_candidate_votes": 55.0,
+            "runner_up_votes": 40.0,
+            "margin_votes": 15.0,
+            "margin_pct": 0.15,
+        },
+        "mutations": {
+            "medsl-vote-total-conservation": {"other_votes": 6.0},
+            "medsl-top-ge-runner": {"top_candidate_votes": 30.0},
+            "medsl-margin-conservation": {"margin_votes": 20.0},
+            "medsl-margin-pct-conservation": {"margin_pct": 0.50},
+        },
+    },
+    "eavs_medsl_presidential": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("medsl_join_fips", pa.string()),
+                ("medsl_matched", pa.bool_()),
+                ("total_pres_votes", pa.float64()),
+                ("top_candidate_votes", pa.float64()),
+                ("runner_up_votes", pa.float64()),
+                ("both_rejection_modes_reported", pa.bool_()),
+                ("total_ballots_rejected", pa.float64()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "medsl_join_fips": "51013",
+            "medsl_matched": True,
+            "total_pres_votes": 100.0,
+            "top_candidate_votes": 55.0,
+            "runner_up_votes": 40.0,
+            "both_rejection_modes_reported": True,
+            "total_ballots_rejected": 10.0,
+        },
+        "mutations": {
+            "medsl-matched-consistency": {"medsl_matched": False},
+            "medsl-top-ge-runner": {"top_candidate_votes": 30.0},
+            "both-rej-modes-consistency": {"both_rejection_modes_reported": False},
+        },
+    },
+    "verified_voting_dre_audit_2024_state": {
+        "schema": pa.schema(
+            [
+                ("Year", pa.int64()),
+                ("State_Abbr", pa.string()),
+                ("eavs_jurisdictions", pa.int64()),
+                ("matched_jurisdictions", pa.int64()),
+                ("verifier_unmatched", pa.int64()),
+                ("comparable_jurisdictions", pa.int64()),
+                ("eavs_missing", pa.int64()),
+                ("agree_paperless_dre", pa.int64()),
+                ("agree_no_paperless_dre", pa.int64()),
+                ("verifier_only_paperless_dre", pa.int64()),
+                ("eavs_only_paperless_dre", pa.int64()),
+                ("discrepancy_count", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "eavs_jurisdictions": 10,
+            "matched_jurisdictions": 8,
+            "verifier_unmatched": 2,
+            "comparable_jurisdictions": 7,
+            "eavs_missing": 1,
+            "agree_paperless_dre": 1,
+            "agree_no_paperless_dre": 4,
+            "verifier_only_paperless_dre": 1,
+            "eavs_only_paperless_dre": 1,
+            "discrepancy_count": 2,
+        },
+        "mutations": {
+            "dre-audit-match-conservation": {"verifier_unmatched": 3},
+            "dre-audit-comp-conservation": {"eavs_missing": 2},
+            "dre-audit-status-conservation": {"agree_no_paperless_dre": 5},
+            "dre-audit-discrepancy-conservation": {"discrepancy_count": 3},
+        },
+    },
+    "vra_sec203": {
+        "schema": pa.schema(
+            [
+                ("S203_GEOID", pa.string()),
+                ("LANGUAGE", pa.string()),
+                ("VACLEP", pa.int64()),
+                ("VACIT", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "S203_GEOID": "05000US51013",
+            "LANGUAGE": "Spanish",
+            "VACLEP": 100,
+            "VACIT": 1000,
+        },
+        "mutations": {"vaclep-le-vacit": {"VACLEP": 1200}},
+    },
+    "openfema_disasters": {
+        "schema": pa.schema(
+            [
+                ("disaster_number", pa.int64()),
+                ("fips_state_code", pa.string()),
+                ("fips_county_code", pa.string()),
+                ("designated_area", pa.string()),
+                ("incident_begin_date", pa.string()),
+                ("incident_end_date", pa.string()),
+            ]
+        ),
+        "clean": {
+            "disaster_number": 4800,
+            "fips_state_code": "51",
+            "fips_county_code": "013",
+            "designated_area": "Arlington County",
+            "incident_begin_date": "2024-10-01",
+            "incident_end_date": "2024-10-05",
+        },
+        "mutations": {"incident-begin-le-end": {"incident_begin_date": "2024-10-10"}},
+    },
+}
+
+_MART_SQL_CASES: dict[str, dict[str, object]] = {
+    "mart_1_turnout_residual_votes": {
+        "schema_attr": "MART_1_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "eavs_jurisdiction_count": 10,
+            "eavs_county_count": 10,
+            "eavs_active_registration_rate": 0.85,
+            "eavs_active_registration_rate_exceeds_one_flag": False,
+            "eavs_turnout_rate_cvap": 0.65,
+            "uf_vep_turnout_rate": 0.60,
+            "eavs_cvap_vs_uf_vep_turnout_gap": 0.05,
+            "sources_attached_count": 5,
+        },
+        "mutations": {
+            "mart1-year-even": {"Year": 2023},
+            "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
+            "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
+        },
+    },
+    "mart_2_mail_rejection_lost_votes": {
+        "schema_attr": "MART_2_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "county_fips_2022": "51013",
+            "county_fips_2020": "51013",
+            "eavs_jurisdiction_count": 1,
+            "is_partial_county_reporting": False,
+            "dropped_muni_voter_share": 0.0,
+            "eavs_mail_trans_tot": 100.0,
+            "eavs_mail_ret": 80.0,
+            "eavs_mail_rej_tot": 5,
+            "has_state_admin_mail_detail": False,
+            "usps_spm_bridged_flag": False,
+            "lost_votes_understate_caveat_flag": True,
+            "mail_late_risk_kill_gate_passed": True,
+            "mail_predicted_late_rate": 0.05,
+        },
+        "mutations": {
+            "mart2-year-even": {"Year": 2023},
+            "mart2-ct-pr-2020-fips-null": {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            },
+            "mart2-mail-late-risk-kill-gate": {"mail_late_risk_kill_gate_passed": False},
+            "mart2-usps-rto-temporal-gate": {"usps_rto_gt50mi_share": 0.45},
+            "mart2-lost-votes-understate-flag": {"lost_votes_understate_caveat_flag": False},
+        },
+    },
+    "mart_3_list_maintenance_policy": {
+        "schema_attr": "MART_3_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "county_fips_2022": "51013",
+            "county_fips_2020": "51013",
+            "eavs_jurisdiction_count": 1,
+            "is_partial_county_reporting": False,
+            "dropped_muni_voter_share": 0.0,
+            "eavs_remov_tot": 120.0,
+            "eavs_a12e_verified_not_a12d": True,
+            "eric_member_election_day": True,
+            "eric_member_intercycle": "full_cycle_member",
+            "expected_natural_churn_count": 100.0,
+            "churn_components_complete": True,
+            "purge_vs_expected_churn_ratio": 1.2,
+            "excess_removals_above_churn": 20.0,
+            "excess_purge_anomaly_flag": False,
+        },
+        "mutations": {
+            "mart3-year-even": {"Year": 2023},
+            "mart3-ct-pr-2020-fips-null": {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            },
+            "mart3-a12e-verified-flag": {"eavs_a12e_verified_not_a12d": False},
+            "mart3-eric-membership-consistency": {"eric_member_election_day": False},
+            "mart3-excess-purge-flag-consistency": {"purge_vs_expected_churn_ratio": 3.5},
+            "mart3-churn-conservation": {"excess_removals_above_churn": 99.0},
+        },
+    },
+    "mart_4_polling_access_voter_exp": {
+        "schema_attr": "MART_4_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "county_fips_2022": "51013",
+            "county_fips_2020": "51013",
+            "eavs_jurisdiction_count": 1,
+            "is_partial_county_reporting": False,
+            "dropped_muni_voter_share": 0.0,
+            "polling_wait_telemetry_scale_type": "continuous",
+            "polling_wait_minutes_live_mean": 12.0,
+            "mrp_kill_gate_passed": True,
+            "mrp_wait_minutes_mean": 14.0,
+            "tenex_hourly_telemetry_available_flag": False,
+        },
+        "mutations": {
+            "mart4-year-even": {"Year": 2023},
+            "mart4-ct-pr-2020-fips-null": {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            },
+            "mart4-mrp-kill-gate": {"mrp_kill_gate_passed": False},
+            "mart4-chen-2016-scope-gate": {"chen_2016_wait_min_ebayes": 12.5},
+            "mart4-tenex-cycle-gate": {
+                "Year": 2022,
+                "tenex_hourly_telemetry_available_flag": True,
+                "tenex_ed_checkins_total": 500,
+            },
+            "mart4-noncontinuous-telemetry-no-continuous-minutes": {
+                "polling_wait_telemetry_scale_type": "coded_interval_right_censored",
+            },
+        },
+    },
+    "mart_5_tech_audits_certification": {
+        "schema_attr": "MART_5_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "eavs_jurisdiction_count": 10,
+            "eavs_paperless_dre_jurisdictions": 2,
+            "eavs_epb_jurisdictions": 5,
+            "vv_jurisdiction_count": 10,
+            "vv_paperless_dre_count": 2,
+            "vv_standalone_paperless_dre_count": 1,
+            "vv_hybrid_paperless_dre_count": 1,
+            "vv_all_mail_count": 0,
+            "state_rla_source": "co_rla",
+            "has_state_rla_audit_data": True,
+        },
+        "mutations": {
+            "mart5-year-even": {"Year": 2023},
+            "mart5-eavs-dre-epb-le-jurisdictions": {"eavs_paperless_dre_jurisdictions": 12},
+            "mart5-vv-dre-bounds": {"vv_standalone_paperless_dre_count": 3},
+            "mart5-rla-flag-consistency": {"has_state_rla_audit_data": False},
+        },
+    },
+    "mart_6_governance_finance_shocks": {
+        "schema_attr": "MART_6_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "county_fips_2022": "51013",
+            "county_fips_2020": "51013",
+            "eavs_jurisdiction_count": 1,
+            "is_partial_county_reporting": False,
+            "dropped_muni_voter_share": 0.0,
+            "coa_scope_grade": "election_only",
+            "spend_basis": "actual_expenditure",
+            "coa_authority_tier": "county_gov_full_authority",
+            "election_share_of_county_budget": 0.02,
+            "liberty_vote_rebrand_flag": False,
+        },
+        "mutations": {
+            "mart6-year-even": {"Year": 2023},
+            "mart6-ct-pr-2020-fips-null": {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            },
+            "mart6-mi-muni-budget-share-null": {
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "coa_authority_tier": "county_plus_muni_twp_total",
+            },
+            "mart6-liberty-vote-temporal-gate": {"liberty_vote_rebrand_flag": True},
+        },
+    },
+    "mart_7_equity_disability_tribal_litigation": {
+        "schema_attr": "MART_7_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "VA",
+            "county_fips_2022": "51013",
+            "county_fips_2020": "51013",
+            "eavs_jurisdiction_count": 1,
+            "is_partial_county_reporting": False,
+            "dropped_muni_voter_share": 0.0,
+            "is_self_reported_race_state": False,
+            "ecological_fallacy_guard_flag": True,
+            "vra_case_count": 3,
+            "vra_plaintiff_success_count": 1,
+            "vra_violation_found_count": 1,
+        },
+        "mutations": {
+            "mart7-year-even": {"Year": 2023},
+            "mart7-ct-pr-2020-fips-null": {
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+            },
+            "mart7-ecological-fallacy-guard": {"is_self_reported_race_state": True},
+            "mart7-vra-outcome-le-cases": {"vra_plaintiff_success_count": 5},
+        },
+    },
+    "mart_8_cd_rollups_cvr_forensics": {
+        "schema_attr": "MART_8_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "congress": 119,
+            "cd_geoid": "5108",
+            "State_Abbr": "VA",
+            "metric_name": "mail_rejection_rate",
+            "aggregation_mode": "rate_from_counts",
+            "weight_basis": "block_vap_2020",
+            "n_counties_total": 4,
+            "n_unsplit_counties": 2,
+            "n_split_counties": 2,
+            "exact_share": 0.60,
+            "has_split_counties": True,
+            "requires_manski_bounds": False,
+            "cd_metric_lower": 0.01,
+            "cd_metric_weighted_est": 0.02,
+            "cd_metric_upper": 0.04,
+            "manski_bound_width": 0.03,
+            "cd_metric_point_safe": None,
+            "has_cvr_forensics": False,
+            "is_retrojected_boundary": False,
+            "precinct_spine_qa_status": "PASS",
+            "precinct_spine_canonical_count": 50,
+        },
+        "mutations": {
+            "mart8-manski-county-count-conservation": {"n_counties_total": 5},
+            "mart8-manski-bounds-ordering": {"cd_metric_lower": 0.05},
+            "mart8-manski-width-conservation": {"manski_bound_width": 0.25},
+            "mart8-point-safe-split-mask": {"cd_metric_point_safe": 0.02},
+            "mart8-precinct-spine-qa-masking": {"precinct_spine_qa_status": "WARN_DRIFT"},
+            "mart8-retrojected-boundary-consistency": {"is_retrojected_boundary": True},
+        },
+    },
+}
+
+
+def _assert_non_null_patch(table_name: str, rule_id: str, patch: dict[str, object]) -> None:
+    assert patch, f"{table_name}:{rule_id} must define at least one mutated value."
+    for col, val in patch.items():
+        assert val is not None, f"{table_name}:{rule_id} mutated {col!r} to None."
+        assert not (isinstance(val, float) and math.isnan(val)), (
+            f"{table_name}:{rule_id} mutated {col!r} to NaN."
+        )
+
+
+def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
+    """Every CORE_DATASET_SPECS SQL rule passes clean rows and fails non-null bad rows."""
+    engine = _require_ddk_and_duckdb()
+
+    expected_rules = {
+        (name, rule["id"])
+        for name, spec in CORE_DATASET_SPECS.items()
+        for rule in spec.quality
+        if rule.get("type") == "sql"
+    }
+    registered_rules = {
+        (name, rule_id)
+        for name, case in _CORE_SQL_CASES.items()
+        for rule_id in case["mutations"]  # type: ignore[attr-defined]
+    }
+    assert registered_rules == expected_rules
+    assert len(expected_rules) == 32
+
+    for table_name, case in _CORE_SQL_CASES.items():
+        schema = case["schema"]
+        assert isinstance(schema, pa.Schema)
+        spec = _subset_spec(table_name, schema)
+        spec_sql_ids = {r["id"] for r in spec.quality if r.get("type") == "sql"}
+        full_sql_ids = {
+            r["id"] for r in CORE_DATASET_SPECS[table_name].quality if r.get("type") == "sql"
+        }
+        assert spec_sql_ids == full_sql_ids
+
+        clean_row = dict(case["clean"])  # type: ignore[arg-type]
+        clean_pq = tmp_path / f"{table_name}__clean.parquet"
+        pq.write_table(pa.Table.from_pylist([clean_row], schema=schema), clean_pq)
+        clean_contract = build_odcs_contract_from_parquet(clean_pq, spec)
+        clean_rep = evaluate_parquet_quality(clean_pq, clean_contract, engine=engine)
+        assert clean_rep["decision"] == "passed", f"{table_name} clean failed: {clean_rep}"
+        assert clean_rep["violations"] == []
+
+        mutations: dict[str, dict[str, object]] = case["mutations"]  # type: ignore[assignment]
+        for rule_id, patch in mutations.items():
+            _assert_non_null_patch(table_name, rule_id, patch)
+            bad_row = {**clean_row, **patch}
+            bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
+            pq.write_table(pa.Table.from_pylist([bad_row], schema=schema), bad_pq)
+            bad_rep = evaluate_parquet_quality(bad_pq, clean_contract, engine=engine)
+            assert bad_rep["decision"] == "failed", f"{table_name}:{rule_id} did not fail"
+            violations_by_id = {v["rule_id"]: v for v in bad_rep["violations"]}
+            assert rule_id in violations_by_id, (
+                f"{table_name}:{rule_id} missing from violations: {bad_rep['violations']}"
+            )
+            assert violations_by_id[rule_id]["observed"] >= 1
+
+
+def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
+    """Every mart_1..mart_8 SQL rule passes clean rows, fails non-null mutations, and compiles."""
+    from companions import mart
+
+    engine = _require_ddk_and_duckdb()
+
+    expected_rules = {
+        (name, rule["id"])
+        for name, spec in mart.DATASET_SPECS.items()
+        for rule in spec.quality
+        if rule.get("type") == "sql"
+    }
+    registered_rules = {
+        (name, rule_id)
+        for name, case in _MART_SQL_CASES.items()
+        for rule_id in case["mutations"]  # type: ignore[attr-defined]
+    }
+    assert registered_rules == expected_rules
+    assert len(expected_rules) == 38
+
+    for table_name, case in _MART_SQL_CASES.items():
+        spec = mart.DATASET_SPECS[table_name]
+        schema = getattr(mart, str(case["schema_attr"]))
+        clean_row = dict(case["clean"])  # type: ignore[arg-type]
+
+        clean_df = apply_arrow_schema(pd.DataFrame([clean_row]), schema)
+        clean_pq = tmp_path / f"{table_name}__clean.parquet"
+        write_parquet_atomic(clean_df, clean_pq)
+
+        contract = build_odcs_contract_from_parquet(clean_pq, spec)
+        assert_odcs_arrow_parity(clean_pq, contract)
+        compiled = compile_contract_quality_counters(contract)
+        assert compiled["unmapped"] == []
+
+        clean_rep = evaluate_parquet_quality(clean_pq, contract, engine=engine)
+        assert clean_rep["decision"] == "passed", f"{table_name} clean failed: {clean_rep}"
+        assert clean_rep["violations"] == []
+
+        mutations: dict[str, dict[str, object]] = case["mutations"]  # type: ignore[assignment]
+        for rule_id, patch in mutations.items():
+            _assert_non_null_patch(table_name, rule_id, patch)
+            bad_row = {**clean_row, **patch}
+            bad_df = apply_arrow_schema(pd.DataFrame([bad_row]), schema)
+            bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
+            write_parquet_atomic(bad_df, bad_pq)
+
+            bad_rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+            assert bad_rep["decision"] == "failed", f"{table_name}:{rule_id} did not fail"
+            violations_by_id = {v["rule_id"]: v for v in bad_rep["violations"]}
+            assert rule_id in violations_by_id, (
+                f"{table_name}:{rule_id} missing from violations: {bad_rep['violations']}"
+            )
+            assert violations_by_id[rule_id]["observed"] >= 1
+
+
+def test_mart_odcs_contracts_emit_and_evaluate_catalog(
+    tmp_path: Path,
+) -> None:
+    """emit_catalog_odcs_contracts emits all mart_1..mart_8 rules and catalog gate runs them."""
+    from companions import mart
+    from companions.common import paths_for
+    from companions.odcs import discover_registered_dataset_specs
+
+    engine = _require_ddk_and_duckdb()
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    marts_dir = paths_for(data_dir, tier="C", subdir=mart.MART_SUBDIR).enriched_dir
+
+    for mart_key, case in _MART_SQL_CASES.items():
+        schema = getattr(mart, str(case["schema_attr"]))
+        clean_df = apply_arrow_schema(pd.DataFrame([dict(case["clean"])]), schema)  # type: ignore[arg-type]
+        write_parquet_atomic(clean_df, marts_dir / f"{mart_key}.parquet")
+
+    emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=odcs_dir,
+        include_tiers=("tier_c",),
+        strict_quality_columns=True,
+    )
+
+    rep = evaluate_catalog_quality(
+        odcs_dir,
+        data_dir=data_dir,
+        include_join_metrics=False,
+        engine=engine,
+    )
+    assert rep["decision"] == "passed"
+    assert rep["tables_checked"] == 8
+    assert rep["unmapped_count"] == 0
+
+    manifest = json.loads((odcs_dir / "manifest.json").read_text(encoding="utf-8"))
+    by_table = {e["table_name"]: e for e in manifest["contracts"]}
+    assert set(by_table) == set(mart.DATASET_SPECS)
+
+    registered = discover_registered_dataset_specs()
+    for mart_key, spec in mart.DATASET_SPECS.items():
+        assert mart_key in registered
+        contract_path = odcs_dir / by_table[mart_key]["contract_rel_path"]
+        assert contract_path.is_file()
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        schema_obj = contract["schema"][0]
+        emitted_props = {p["name"]: p for p in schema_obj.get("properties") or ()}
+        for col, cfg in spec.column_constraints.items():
+            assert col in emitted_props
+            expected_pq_ids = {str(r["id"]) for r in cfg.get("quality") or ()}
+            emitted_pq_ids = {str(r["id"]) for r in emitted_props[col].get("quality") or ()}
+            assert expected_pq_ids.issubset(emitted_pq_ids)
+        emitted_sql_ids = {
+            r["id"] for r in (schema_obj.get("quality") or ()) if r.get("type") == "sql"
+        }
+        expected_sql_ids = {r["id"] for r in spec.quality if r.get("type") == "sql"}
+        assert emitted_sql_ids == expected_sql_ids
+
+    # Inject a non-null violation on mart_8 and confirm catalog evaluation catches it.
+    m8_bad = dict(_MART_SQL_CASES["mart_8_cd_rollups_cvr_forensics"]["clean"])  # type: ignore[arg-type]
+    m8_bad["is_retrojected_boundary"] = True
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame([m8_bad]), mart.MART_8_SCHEMA),
+        marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet",
+    )
+    bad_rep = evaluate_catalog_quality(
+        odcs_dir,
+        data_dir=data_dir,
+        include_join_metrics=False,
+        engine=engine,
+    )
+    assert bad_rep["decision"] == "failed"
+    assert any(
+        v["table_name"] == "mart_8_cd_rollups_cvr_forensics"
+        and v["rule_id"] == "mart8-retrojected-boundary-consistency"
+        and v["observed"] == 1
+        for v in bad_rep["violations"]
     )

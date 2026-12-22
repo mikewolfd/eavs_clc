@@ -967,18 +967,24 @@ def test_build_rdh_2024_quarantines_null_county_to_state_sentinel() -> None:
                 "precinct_raw": "ADAMS 01",
                 "votes_pres_total": 500.0,
                 "geometry": "POLY_ADAMS",
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
             },
             {
                 "county_fips_2022": None,
                 "precinct_raw": "STATEWIDE ABSENTEE",
                 "votes_pres_total": 125.0,
                 "geometry": "POLY_BAD",
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
             },
             {
                 "county_fips_2022": None,
                 "precinct_raw": "EMPTY ADMIN",
                 "votes_pres_total": 0.0,
                 "geometry": None,
+                "is_geographic_precinct": False,
+                "non_geo_bucket_reason": "empty",
             },
         ]
     )
@@ -987,6 +993,9 @@ def test_build_rdh_2024_quarantines_null_county_to_state_sentinel() -> None:
     assert out["county_fips_2022"].tolist() == ["42001", "42000"]
     assert out.loc[0, "geometry"] == "POLY_ADAMS"
     assert pd.isna(out.loc[1, "geometry"])
+    assert bool(out.loc[0, "is_geographic_precinct"]) is True
+    assert bool(out.loc[1, "is_geographic_precinct"]) is False
+    assert str(out.loc[1, "non_geo_bucket_reason"]) == "unassigned_county_quarantined"
     assert out.loc[1, "precinct_raw"] == "UNASSIGNED_COUNTY__STATEWIDE ABSENTEE"
     assert float(out.loc[0, "votes_pres_total"]) == 500.0
     assert float(out.loc[1, "votes_pres_total"]) == 125.0
@@ -1004,3 +1013,205 @@ def test_build_rdh_2024_quarantines_null_county_to_state_sentinel() -> None:
     )
     with pytest.raises(ValueError, match="Planning Regions 09110-09190"):
         quarantine_fn(ct_df, state_abbr="CT", state_fips="09")
+
+
+def test_sentinel_000_county_quarantine_contract_and_ddk_quality(tmp_path: Path) -> None:
+    """Quarantined *000 sentinels pass scoped FK and precinct-sentinel-county-non-geo-only."""
+    from companions.common import write_parquet_with_receipt
+    from companions.crosswalks._precinct_2024_unify import unify_precinct_2024_spine
+    from companions.crosswalks.rdh_precinct_expansion import (
+        PRECINCT_2024_EXPANSION_SCHEMA,
+        PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+        write_precinct_2024_expansion_qa,
+    )
+    from companions.ddk_quality import evaluate_catalog_quality
+    from companions.dimensions import build_dim_state
+    from companions.odcs import emit_catalog_odcs_contracts
+    from eavs.io import apply_arrow_schema, write_parquet_atomic
+
+    w6_dir = tmp_path / "w6"
+    w7_dir = tmp_path / "w7"
+    out_dir = tmp_path / "unified"
+    odcs_dir = tmp_path / "odcs"
+    w6_dir.mkdir(parents=True)
+    (w7_dir / "precinct_2024_expansion").mkdir(parents=True)
+    (w7_dir / "precinct_2024_block_weights").mkdir(parents=True)
+
+    # Geo precinct + quarantined 42000 sentinel row (county_fips_2020=NULL, non-geo)
+    xw = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "PA",
+                    "county_fips_2020": "42001",
+                    "county_fips_2022": "42001",
+                    "precinct_raw": "ADAMS 01",
+                    "precinct_id_canonical": "2024:PA:42001:ADAMS01",
+                    "is_geographic_precinct": True,
+                    "non_geo_bucket_reason": None,
+                    "gis_match_status": "matched_polygon",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61181",
+                    "source_license": "RDH",
+                    "votes_pres_dem": 200.0,
+                    "votes_pres_rep": 300.0,
+                    "votes_pres_other": 0.0,
+                    "votes_pres_total": 500.0,
+                    "votes_geographic_only": 500.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "votes_mode_reallocated": 0.0,
+                    "vap_2020_est": 1000.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                    "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                    "n_blocks_2020": 1,
+                    "block_weight_sum_max_err": 0.0,
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "PA",
+                    "county_fips_2020": None,
+                    "county_fips_2022": "42000",
+                    "precinct_raw": "UNASSIGNED_COUNTY__ADMIN",
+                    "precinct_id_canonical": "2024:PA:42000:UNASSIGNED",
+                    "is_geographic_precinct": False,
+                    "non_geo_bucket_reason": "unassigned_county_quarantined",
+                    "gis_match_status": "unassigned_non_geo_quarantined",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61181",
+                    "source_license": "RDH",
+                    "votes_pres_dem": 50.0,
+                    "votes_pres_rep": 75.0,
+                    "votes_pres_other": 0.0,
+                    "votes_pres_total": 125.0,
+                    "votes_geographic_only": 0.0,
+                    "votes_non_geo_quarantined": 125.0,
+                    "votes_mode_reallocated": 0.0,
+                    "vap_2020_est": 0.0,
+                    "das_small_area_risk_flag": True,
+                    "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                    "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                    "n_blocks_2020": 0,
+                    "block_weight_sum_max_err": 0.0,
+                },
+            ]
+        ),
+        PRECINCT_2024_EXPANSION_SCHEMA,
+    )
+    write_parquet_with_receipt(
+        xw,
+        w7_dir / "precinct_2024_expansion" / "state=PA.parquet",
+        source_urls=["https://example.org/"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    bw = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "PA",
+                    "county_fips_2020": "42001",
+                    "county_fips_2022": "42001",
+                    "precinct_id_canonical": "2024:PA:42001:ADAMS01",
+                    "block_geoid_2020": "420010301011000",
+                    "block_to_precinct_weight": 1.0,
+                    "precinct_to_block_vap_weight": 1.0,
+                    "is_straddling_block": False,
+                    "allocation_method": "exact_containment",
+                    "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                    "block_vap_2020": 1000.0,
+                    "block_hu_2020": 400.0,
+                    "precinct_vap_2020_total": 1000.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                }
+            ]
+        ),
+        PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+    )
+    write_parquet_with_receipt(
+        bw,
+        w7_dir / "precinct_2024_block_weights" / "state=PA.parquet",
+        source_urls=["https://example.org/"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_precinct_2024_expansion_qa(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "PA",
+                    "state_fips": "42",
+                    "polygon_count": 1,
+                    "precinct_row_count": 2,
+                    "block_crosswalk_count": 1,
+                    "county_count_observed": 1,
+                    "county_count_reference": 1,
+                    "votes_pres_total_observed": 625.0,
+                    "votes_pres_total_reference": 625.0,
+                    "state_vote_drift_pct": 0.0,
+                    "max_county_drift_pct": 0.0,
+                    "median_county_drift_pct": 0.0,
+                    "max_block_weight_sum_err": 0.0,
+                    "max_precinct_weight_sum_err": 0.0,
+                    "benchmark_source": "medsl",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61181",
+                    "source_license": "RDH",
+                    "qa_status": "PASS",
+                    "qa_notes": "",
+                }
+            ]
+        ),
+        w7_dir / "precinct_2024_expansion_qa.parquet",
+        source_urls=["https://example.org/"],
+    )
+    dim_pq = out_dir / "enriched" / "dim_county_2022.parquet"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "PA",
+                    "state_fips": "42",
+                    "county_fips_2022": "42001",
+                    "county_name": "Adams County",
+                    "is_ct_planning_region": False,
+                }
+            ]
+        ),
+        dim_pq,
+    )
+    write_parquet_atomic(
+        build_dim_state(),
+        out_dir / "enriched" / "dim_state.parquet",
+    )
+    spine_dir = out_dir / "external" / "companions_local" / "crosswalks"
+    unify_precinct_2024_spine(
+        w6_dir=w6_dir,
+        w7b_dir=w7_dir,
+        out_dir=spine_dir,
+        dim_county_parquet=dim_pq,
+        states=["PA"],
+        verify_inputs=True,
+        write_odcs=True,
+    )
+    emit_catalog_odcs_contracts(
+        out_dir,
+        out_dir=odcs_dir,
+        include_tiers=("tier_a", "tier_c"),
+        strict_quality_columns=True,
+    )
+    rep = evaluate_catalog_quality(
+        odcs_dir,
+        data_dir=out_dir,
+        include_join_metrics=True,
+        engine="duckdb-cli",
+    )
+    assert rep["decision"] == "passed", rep
+    assert rep.get("summary", {}).get("orphan_violations", 0) == 0

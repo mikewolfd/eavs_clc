@@ -53,6 +53,7 @@ def data_dir(tmp_path: Path) -> Path:
                 "State_Abbr": [state],
                 "county_fips_2022": ["12001" if state == "FL" else "13001"],
                 "precinct_raw": ["1"],
+                "is_geographic_precinct": [True],
                 "qa_status": ["PASS"],
             }
             for state in ("FL", "GA")

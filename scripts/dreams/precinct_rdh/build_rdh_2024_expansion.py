@@ -918,6 +918,10 @@ def _quarantine_unresolvable_county_rows(
         )
         out.loc[pos_null, "county_fips_2022"] = sentinel_fips
         out.loc[pos_null, "geometry"] = None
+        if "is_geographic_precinct" in out.columns:
+            out.loc[pos_null, "is_geographic_precinct"] = False
+        if "non_geo_bucket_reason" in out.columns:
+            out.loc[pos_null, "non_geo_bucket_reason"] = "unassigned_county_quarantined"
         if "precinct_raw" in out.columns:
             out.loc[pos_null, "precinct_raw"] = "UNASSIGNED_COUNTY__" + out.loc[
                 pos_null, "precinct_raw"
@@ -1121,14 +1125,19 @@ def build_single_state_rdh_2024(
 
         prec_demo = aggregate_precinct_demographics_from_weights(wt_df)
 
-        # Build expansion table (guard CT Planning Region rule: county_fips_2020=NULL)
+        # Build expansion table (guard CT Planning Region and {state_fips}000 sentinel rules:
+        # county_fips_2020=NULL).
+        is_sentinel_cnty = rdh_gdf["county_fips_2022"].astype(str).str.endswith("000")
+        co_2020_vals = (
+            pd.Series([None] * len(rdh_gdf), index=rdh_gdf.index, dtype="object")
+            if st == "CT"
+            else rdh_gdf["county_fips_2022"].astype("string").where(~is_sentinel_cnty, None)
+        )
         xw = pd.DataFrame(
             {
                 "election_year": 2024,
                 "State_Abbr": st,
-                "county_fips_2020": (
-                    None if st == "CT" else rdh_gdf["county_fips_2022"].astype(str)
-                ),
+                "county_fips_2020": co_2020_vals,
                 "county_fips_2022": rdh_gdf["county_fips_2022"].astype(str),
                 "precinct_raw": rdh_gdf["precinct_raw"].astype(str),
                 "precinct_id_canonical": rdh_gdf["precinct_id_canonical"].astype(str),

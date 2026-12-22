@@ -868,13 +868,34 @@ def unify_precinct_2024_spine(
             crosswalk_label="precinct_crosswalk_2024",
         )
         if valid_county_fips is not None:
-            bad_xw_fips = sorted(
-                set(xw["county_fips_2022"].dropna().astype(str).tolist()) - valid_county_fips
-            )
+            st_sentinel = f"{STATE_ABBR_TO_FIPS[st]}000"
+            co_22 = xw["county_fips_2022"].dropna().astype(str)
+            bad_xw_fips = sorted(set(co_22.tolist()) - valid_county_fips - {st_sentinel})
             if bad_xw_fips:
                 raise ValueError(
                     f"precinct_crosswalk_2024[{st}]: county_fips_2022 absent from "
                     f"dim_county_2022: {bad_xw_fips[:10]}."
+                )
+            sent_rows = xw.loc[xw["county_fips_2022"].astype(str) == st_sentinel]
+            if not sent_rows.empty:
+                bad_geo = sent_rows["is_geographic_precinct"].astype(bool).any()
+                bad_c20 = (
+                    sent_rows["county_fips_2020"].notna().any()
+                    if "county_fips_2020" in sent_rows.columns
+                    else False
+                )
+                if bad_geo or bad_c20:
+                    raise ValueError(
+                        f"precinct_crosswalk_2024[{st}]: sentinel {st_sentinel} requires "
+                        "is_geographic_precinct=False and county_fips_2020=NULL."
+                    )
+            wt_bad_fips = sorted(
+                set(wt_df["county_fips_2022"].dropna().astype(str).tolist()) - valid_county_fips
+            )
+            if wt_bad_fips:
+                raise ValueError(
+                    f"precinct_block_weights_2024[{st}]: county_fips_2022 absent from "
+                    f"dim_county_2022: {wt_bad_fips[:10]}."
                 )
 
         # Cross-table DAS small-area risk flag parity (every polygon present in block weights)

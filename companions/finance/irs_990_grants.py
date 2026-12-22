@@ -136,13 +136,153 @@ _NON_DIM_COUNTY_2022_FIPS: frozenset[str] = (
 _LITERAL_NULL_TOKENS: frozenset[str] = frozenset({"nan", "none", "<na>", "null", "nat"})
 _FIVE_DIGIT_FIPS_RE = re.compile(r"^\d{5}$")
 _UTF8_BOM: bytes = b"\xef\xbb\xbf"
+IRS990_NONPROFIT_IRC_RE = re.compile(
+    r"501\s*\(\s*C\s*\)\s*\(\s*[3456]\s*\)|^PC$",
+    re.IGNORECASE,
+)
+IRS990_WATCHDOG_NONPROFIT_NAME_RE = re.compile(
+    r"\b(?:PROJECT ON GOVERNMENT OVERSIGHT|POGO|GOVERNMENT ACCOUNTABILITY PROJECT|"
+    r"FUND FOR CONSTITUTIONAL GOVERNMENT|FUND FOR THE CITY OF NEW YORK|"
+    r"ASSOCIATION OF THE BAR|CLERKS ASSOCIATION|INSTITUTE FOR RESPONSIVE GOVERNMENT)\b",
+    re.IGNORECASE,
+)
 _GOV_GRANTEE_RE = re.compile(
     r"\b(?:COUNTY|CITY\s+OF|TOWN\s+OF|TOWNSHIP|VILLAGE\s+OF|BOROUGH|PARISH|"
     r"BOARD\s+OF\s+ELECTIONS|ELECTION\s+(?:COMMISSION|BOARD|OFFICE|DEPT|DEPARTMENT)|"
     r"REGISTRAR\s+OF\s+VOTERS|SECRETARY\s+OF\s+STATE|SUPERVISOR\s+OF\s+ELECTIONS|"
-    r"COUNTY\s+CLERK|MUNICIPALITY|STATE\s+OF|COMMONWEALTH\s+OF|GOVERNMENT)\b",
+    r"COUNTY\s+CLERK|MUNICIPALITY|STATE\s+OF|COMMONWEALTH\s+OF|"
+    r"(?:COUNTY|LOCAL|MUNICIPAL|CITY|TOWN|STATE)\s+GOVERNMENT)\b",
     re.IGNORECASE,
 )
+_COUNTY_SUFFIX_STRIP_RE = re.compile(
+    r"\s+(?:COUNTY|PARISH|BOROUGH|CENSUS\s+AREA|MUNICIPALITY|CITY\s+AND\s+BOROUGH|"
+    r"PLANNING\s+REGION)$",
+    re.IGNORECASE,
+)
+_COUNTY_OF_NAME_RE = re.compile(
+    r"\b(?:COUNTY|PARISH|BOROUGH)\s+OF\s+([A-Z][A-Z\.\-\'\s]{1,35}?)"
+    r"(?:\s+(?:BOARD|ELECTIONS|CLERK|TREASURER|COMMISSION(?:ERS)?|REGISTRAR|VOTER|"
+    r"FISCAL|AUDITOR|SUPERVISOR|GOVERNMENT)|,|$)",
+    re.IGNORECASE,
+)
+_COUNTY_SUFFIX_NAME_RE = re.compile(
+    r"\b([A-Z][A-Z\.\-\'\s]{1,35}?)\s+(?:COUNTY|PARISH|BOROUGH)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_irs990_government_grantee(
+    recipient_name: str | None,
+    irc_section: str | None,
+) -> bool:
+    """Return True strictly for governmental grantees (excluding 501(c)/watchdog NGOs)."""
+    name_s = clean_opt_str_scalar(recipient_name) or ""
+    irc_s = clean_opt_str_scalar(irc_section) or ""
+    if IRS990_NONPROFIT_IRC_RE.search(irc_s) or IRS990_WATCHDOG_NONPROFIT_NAME_RE.search(name_s):
+        return False
+    return bool(
+        _GOV_GRANTEE_RE.search(name_s)
+        or (irc_s and "GOV" in irc_s.upper())
+        or (irc_s and "170(C)(1)" in irc_s.upper())
+    )
+
+
+def build_county_name_lookup(dim_county_2022_df: pd.DataFrame) -> dict[str, dict[str, str]]:
+    """Build per-state county-only name->FIPS lookup, excluding independent cities."""
+    lookup: dict[str, dict[str, str]] = {}
+    ambiguous: dict[str, set[str]] = {}
+    if dim_county_2022_df.empty:
+        return lookup
+    for row in dim_county_2022_df.itertuples(index=False):
+        st = clean_opt_str_scalar(getattr(row, "State_Abbr", None))
+        nm = clean_opt_str_scalar(getattr(row, "county_name", None))
+        fips = clean_opt_str_scalar(getattr(row, "county_fips_2022", None))
+        if not st or not nm or not fips or not _FIVE_DIGIT_FIPS_RE.match(fips):
+            continue
+        st_up = st.upper()
+        nm_up = re.sub(r"\s+", " ", nm.upper().strip())
+        # Strictly exclude independent cities (e.g. Baltimore City 24510, Williamsburg City 51830)
+        # while retaining consolidated / county-named units (e.g. James City County 51095).
+        if nm_up.endswith(" CITY") and "COUNTY" not in nm_up:
+            continue
+        st_map = lookup.setdefault(st_up, {})
+        st_amb = ambiguous.setdefault(st_up, set())
+        base = _COUNTY_SUFFIX_STRIP_RE.sub("", nm_up).strip()
+        keys = {nm_up, base}
+        for k in list(keys):
+            if re.match(r"^ST\.?\s+", k):
+                keys.add(re.sub(r"^ST\.?\s+", "ST. ", k))
+                keys.add(re.sub(r"^ST\.?\s+", "ST ", k))
+                keys.add(re.sub(r"^ST\.?\s+", "SAINT ", k))
+            elif k.startswith("SAINT "):
+                keys.add(re.sub(r"^SAINT\s+", "ST. ", k))
+                keys.add(re.sub(r"^SAINT\s+", "ST ", k))
+        for k in keys:
+            if not k or k in st_amb:
+                continue
+            prev = st_map.get(k)
+            if prev is not None and prev != fips:
+                del st_map[k]
+                st_amb.add(k)
+            else:
+                st_map[k] = fips
+    return lookup
+
+
+def _extract_county_fips_from_grantee_name(
+    recipient_name: str | None,
+    recipient_state: str | None,
+    county_lookup: Mapping[str, Mapping[str, str]] | None,
+) -> str | None:
+    """Resolve explicit ``<County> County`` / ``County of <X>`` phrases via ``county_lookup``."""
+    if not recipient_name or not recipient_state or not county_lookup:
+        return None
+    st_up = recipient_state.strip().upper()
+    cmap = county_lookup.get(st_up)
+    if not cmap:
+        return None
+    matches = list(_COUNTY_OF_NAME_RE.finditer(recipient_name)) + list(
+        _COUNTY_SUFFIX_NAME_RE.finditer(recipient_name)
+    )
+    for m in matches:
+        raw = re.sub(r"[^A-Z\s\.\-\']", " ", m.group(1).upper()).strip()
+        raw = re.sub(r"\s+", " ", raw)
+        parts = raw.split()
+        for start in range(len(parts)):
+            sub = " ".join(parts[start:])
+            if sub in cmap:
+                return cmap[sub]
+    return None
+
+
+def resolve_irs990_county_fips(
+    recipient_name: str | None,
+    recipient_state: str | None,
+    recipient_zip5: str | None,
+    *,
+    zip_to_county: Mapping[str, str] | None = None,
+    county_lookup: Mapping[str, Mapping[str, str]] | None = None,
+    existing_county_fips: str | None = None,
+    existing_match_method: str | None = None,
+) -> tuple[str | None, str | None]:
+    """Resolve grantee county FIPS, prioritizing explicit county name over mailing ZIP."""
+    st_up = clean_opt_str_scalar(recipient_state)
+    st_up = st_up.upper() if st_up and len(st_up) == 2 else None
+    name_fips = _extract_county_fips_from_grantee_name(recipient_name, st_up, county_lookup)
+    if name_fips is not None:
+        return name_fips, "exact_county_gov_name"
+
+    if recipient_zip5 and zip_to_county and recipient_zip5 in zip_to_county:
+        cand = zip_to_county[recipient_zip5]
+        if st_up is None or STATE_FIPS_TO_ABBR.get(cand[:2]) == st_up:
+            return cand, "unique_zip_res_ratio_ge90"
+
+    cur = clean_opt_str_scalar(existing_county_fips)
+    if cur and _FIVE_DIGIT_FIPS_RE.match(cur):
+        if st_up is None or STATE_FIPS_TO_ABBR.get(cur[:2]) == st_up:
+            return cur, clean_opt_str_scalar(existing_match_method) or "unique_zip_res_ratio_ge90"
+    return None, None
+
 
 IRS_990_GRANTS_SCHEMA: tuple[tuple[str, pa.DataType], ...] = (
     ("grant_uid", pa.string()),
@@ -691,6 +831,7 @@ def parse_irs_990_xml_grants(
     xml_batch_id: str | None = None,
     xml_source_url: str = "",
     zip_to_county: Mapping[str, str] | None = None,
+    county_lookup: Mapping[str, Mapping[str, str]] | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Parse Schedule I & 990-PF Part XV institutional/governmental grants from one IRS 990 XML."""
     root = _safe_parse_xml(xml_bytes)
@@ -799,20 +940,14 @@ def parse_irs_990_xml_grants(
             total_amt = cash_amt
             purpose = fields.get("GrantOrContributionPurposeTxt") or fields.get("PurposeOfGrant")
 
-        county_fips: str | None = None
-        match_method: str | None = None
-        if zip5 and zip_to_county and zip5 in zip_to_county:
-            cand = zip_to_county[zip5]
-            # Confirm state agrees when state is present to guard against ZIP typos.
-            if state is None or STATE_FIPS_TO_ABBR.get(cand[:2]) == state:
-                county_fips = cand
-                match_method = "unique_zip_res_ratio_ge90"
-
-        is_gov = bool(
-            _GOV_GRANTEE_RE.search(recip_name)
-            or (irc_sec and "GOV" in irc_sec.upper())
-            or (irc_sec and "170(C)(1)" in irc_sec.upper())
+        county_fips, match_method = resolve_irs990_county_fips(
+            recip_name,
+            state,
+            zip5,
+            zip_to_county=zip_to_county,
+            county_lookup=county_lookup,
         )
+        is_gov = classify_irs990_government_grantee(recip_name, irc_sec)
 
         base_key = "|".join(
             [

@@ -541,6 +541,7 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
         "dim_county_2022",
         "dim_cd_118",
         "dim_cd_119",
+        "dim_cd_120",
         "bridge_county_2020_2022",
         "mart_1_turnout_residual_votes",
         "mart_8_cd_rollups_cvr_forensics",
@@ -670,6 +671,7 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
         "dim_county_2022",
         "dim_cd_118",
         "dim_cd_119",
+        "dim_cd_120",
         "bridge_county_2020_2022",
     }
     assert dim_res["dim_state"]["row_count"] == 56
@@ -832,6 +834,7 @@ def _ends(links: dict[str, dict]) -> set[tuple[str, str]]:
         ("county-fips-2022", "dim_county_2022", "county_fips_2022"),
         ("cd-118", "dim_cd_118", "cd_geoid_118"),
         ("cd-119", "dim_cd_119", "cd_geoid_119"),
+        ("cd-120", "dim_cd_120", "cd_geoid_120"),
         ("census-block-2020", "census_rdo_2027_bef_cd120_sld26", "block_geoid_2020"),
     ],
 )
@@ -1107,6 +1110,7 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
         ),
         ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_118", ("congress", 118)),
         ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_119", ("congress", 119)),
+        ("mart_8_cd_rollups_cvr_forensics", ("cd_geoid",), "dim_cd_120", ("congress", 120)),
         (
             "mart_1_turnout_residual_votes",
             ("Year", "State_Abbr"),
@@ -1260,6 +1264,7 @@ _PRECINCT = {
     "county_fips_2022": ["12001"],
     "precinct_raw": ["1"],
     "precinct_id_canonical": ["2024:FL:12001:1"],
+    "is_geographic_precinct": [True],
     "qa_status": ["PASS"],
 }
 _FOLDER = "external/companions_local/crosswalks/precinct_crosswalk_2024"
@@ -1539,6 +1544,7 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
         {
             "enriched/dim_cd_118.parquet": {"cd_geoid_118": ["1201"]},
             "enriched/dim_cd_119.parquet": {"cd_geoid_119": ["1201"]},
+            "enriched/dim_cd_120.parquet": {"cd_geoid_120": ["1201"]},
             "processed/marts/mart_8_cd_rollups_cvr_forensics.parquet": {
                 "congress": [118, 119, 120],
                 "cd_geoid": ["1201"] * 3,
@@ -1552,7 +1558,7 @@ def test_links_within_a_table_and_links_for_some_rows(tmp_path: Path) -> None:
             "field": "congress",
             "equals": n,
         }
-        for n in (118, 119)
+        for n in (118, 119, 120)
     }
 
 

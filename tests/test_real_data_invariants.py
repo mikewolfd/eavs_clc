@@ -1525,3 +1525,58 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
             assert nv3204["cvr_undervotes"].isna().all()
             assert nv3204["cvr_overvotes"].isna().all()
         assert (m8["has_cvr_forensics"] == m8["cvr_contest_scope"].notna()).all()
+        if "cd_denom_weighted_est" in m8.columns and "cd_metric_weighted_est" in m8.columns:
+            assert (
+                int(
+                    (
+                        (m8["cd_denom_weighted_est"] < 10.0) & m8["cd_metric_weighted_est"].notna()
+                    ).sum()
+                )
+                == 0
+            )
+
+    # Wave 8 real-data invariants:
+    # - mart_4: 0 rows with eavs_voters_per_pollworker < 1.0 (2012 TX & <2% in-person masked)
+    assert int((m4["eavs_voters_per_pollworker"] < 1.0).sum()) == 0
+    tx12_m4 = m4[(m4["Year"] == 2012) & (m4["State_Abbr"] == "TX")]
+    if not tx12_m4.empty:
+        assert tx12_m4["eavs_voters_per_pollworker"].isna().all()
+
+    # - mart_3: zero sign flips between purge_vs_expected_churn_ratio > 1.0 and excess > 0.0
+    m3_both = (
+        m3["purge_vs_expected_churn_ratio"].notna() & m3["excess_removals_above_churn"].notna()
+    )
+    ratio_s = m3["purge_vs_expected_churn_ratio"]
+    excess_s = m3["excess_removals_above_churn"]
+    sign_flips = m3_both & (
+        ((ratio_s > 1.0 + 1e-9) & (excess_s <= 0.0)) | ((ratio_s < 1.0 - 1e-9) & (excess_s >= 0.0))
+    )
+    assert int(sign_flips.sum()) == 0
+
+    # - mart_1: 2014 AL turnout erratum masked & has_upstream_errata_flag = True
+    m1_path = marts_dir / "mart_1_turnout_residual_votes.parquet"
+    if m1_path.is_file():
+        m1 = pd.read_parquet(m1_path)
+        al14 = m1[(m1["Year"] == 2014) & (m1["State_Abbr"] == "AL")]
+        if not al14.empty:
+            assert al14["has_upstream_errata_flag"].all()
+            assert al14["eavs_turnout_rate_registered"].isna().all()
+            assert al14["eavs_vs_uf_ballots_ratio"].isna().all()
+
+    # - mart_2: 2022 OR retain >= 34 valid mail_rejection_rate counties
+    or22 = m2[(m2["Year"] == 2022) & (m2["State_Abbr"] == "OR")]
+    if not or22.empty:
+        assert int(or22["eavs_mail_rejection_rate"].notna().sum()) >= 34
+
+    # - mart_7: state_vra_* & state_courtlistener_* prefixes enforced
+    assert "state_vra_case_count" in m7.columns
+    assert "state_courtlistener_opinion_count" in m7.columns
+    assert "vra_case_count" not in m7.columns
+    assert "courtlistener_opinion_count" not in m7.columns
+
+    # - dim_cd_120: 441 statutory rows, zero ZZ
+    dim_cd120_path = real_data_dir / "enriched" / "companions" / "dimensions" / "dim_cd_120.parquet"
+    if dim_cd120_path.is_file():
+        cd120 = pd.read_parquet(dim_cd120_path)
+        assert len(cd120) == 441
+        assert not cd120["cd_code"].eq("ZZ").any()

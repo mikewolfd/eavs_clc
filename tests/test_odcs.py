@@ -1642,15 +1642,15 @@ def test_precinct_tables_are_derived_by_rule() -> None:
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.id == PRECINCT_CROSSWALK_SERIES_ID
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.edition == "2026"
 
-    # Consolidated registry: 107 tables = 88 public (8 answers, 26 linked, 54 source) + 19 internal.
-    assert len(DDK_LAYER_REGISTRY) == 107
+    # Consolidated registry: 108 tables = 89 public (8 answers, 27 linked, 54 source) + 19 internal.
+    assert len(DDK_LAYER_REGISTRY) == 108
     assert len(ODPS_DOMAIN_PRODUCTS) == 9
     pub_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "public"]
     int_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "internal"]
-    assert len(pub_entries) == 88
+    assert len(pub_entries) == 89
     assert len(int_entries) == 19
     assert sum(1 for e in pub_entries if e.layer == "answers") == 8
-    assert sum(1 for e in pub_entries if e.layer == "linked") == 26
+    assert sum(1 for e in pub_entries if e.layer == "linked") == 27
     assert sum(1 for e in pub_entries if e.layer == "source") == 54
     assert _lookup_ddk_layer_entry("state_rates").role == "derived"
     assert _lookup_ddk_layer_entry("state_rates").visibility == "internal"

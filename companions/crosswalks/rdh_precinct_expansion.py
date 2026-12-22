@@ -301,9 +301,11 @@ _COUNTY_FK_REL = (
         to_columns=("county_fips_2022",),
         relationship_type="foreignKey",
         cardinality="many_to_one",
+        when_equals=("is_geographic_precinct", True),
         nulls="skip",
         description=(
-            "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+            "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions) "
+            "scoped to geographic precincts so {state_fips}000 quarantine buckets stay exempt."
         ),
     ),
 )
@@ -348,6 +350,24 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         description=(
             "Wave 7-B 50-state 2024 General Election precinct-to-2020-block expansion from "
             "authenticated RDH precinct shapefiles and verified official state GIS."
+        ),
+        quality=(
+            {
+                "id": "precinct-sentinel-county-non-geo-only",
+                "type": "sql",
+                "severity": "error",
+                "query": (
+                    "SELECT COUNT(*) AS violations FROM ${object} WHERE "
+                    "\"county_fips_2022\" LIKE '%000' AND ("
+                    'COALESCE("is_geographic_precinct", TRUE) OR '
+                    '"county_fips_2020" IS NOT NULL)'
+                ),
+                "mustBe": 0,
+                "description": (
+                    "{state_fips}000 quarantine sentinels must have "
+                    "is_geographic_precinct=False and county_fips_2020 IS NULL."
+                ),
+            },
         ),
         physical_name="precinct_2024_expansion.parquet",
         tags=("crosswalk", "precinct", "rdh", "2024-general", "omb-1997"),

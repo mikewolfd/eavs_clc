@@ -2480,7 +2480,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "Movement Advancement Project overall voting-policy score normalized to [-1, 1] "
         "(signed normalized score [-1, 1]; historical '_pct' suffix is NOT 0-100 percentage "
         "points and may be negative, e.g. MS 2024 = -0.02055). Forward-looking "
-        "map_score_year=2026 snapshot applied to Year >= 2024.",
+        "map_score_year=2026 snapshot applied to Year >= 2024; filter map_score_year <= Year for "
+        "strict pre-election causal modeling.",
         "signed normalized score [-1, 1]",
     ),
     "map_overall_score": (
@@ -2559,9 +2560,10 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "USD",
     ),
     "irs990_election_grants_usd": (
-        "Verified local/county government election-office grant total from IRS 990 filings "
-        "in USD. WARNING: 875/882 overlapping 2020 counties share identical grant dollars "
-        "with ctcl_grant_amount_usd - do NOT sum both columns together.",
+        "Verified local/county government election-office grant total from IRS 990 filings in "
+        "USD (county-name-first resolution overriding mailing/fiscal-agent ZIPs; excludes "
+        "501(c)/watchdog nonprofits). WARNING: 2020 IRS 990 CTCL grants overlap with "
+        "ctcl_grant_amount_usd - do NOT sum both columns together.",
         "USD",
     ),
     "eavs_turnout_all_zero_flag": (
@@ -2802,9 +2804,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "excess_purge_anomaly_flag": (
-        "Nullable indicator that observed 2-year voter removals exceed 2.0x biennial compounded "
-        "expected natural demographic churn c * (2 - r) (boolean; NULL when expected natural "
-        "churn is unmeasured).",
+        "Nullable indicator that observed 2-year EAVS purge rate exceeds 2.0x biennial "
+        "compounded expected natural churn rate r * (2 - r) (boolean; NULL when inputs are "
+        "unavailable).",
         "boolean",
     ),
     "cps_hur_achen_raked_flag": (
@@ -3039,7 +3041,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "medsl_pres_total_votes": ("MEDSL statewide general-election presidential votes.", "count"),
     "medsl_pres_residual_votes": (
-        "MEDSL statewide presidential residual votes (turnout minus presidential votes).",
+        "MEDSL statewide presidential residual votes (turnout minus presidential votes; sparse "
+        "before 2016, populated only where state MEDSL returns include total ballots cast).",
         "count",
     ),
     "medsl_pres_residual_vote_rate": (
@@ -3547,9 +3550,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "count (may be fractional)",
     ),
     "expected_natural_churn_count": (
-        "1-year annual ceiling of expected natural demographic churn (migration + deaths; "
-        "may be fractional; biennial mart_3 purge ratios compare 2-year removals against "
-        "2-year compounded expected churn c * (2 - r) at EXCESS_PURGE_RATIO_THRESHOLD = 2.0).",
+        "1-year annual Census-CVAP expected natural demographic churn benchmark (migration + "
+        "deaths; may be fractional; biennial mart_3 purge comparisons scale r * (2 - r) onto "
+        "matched EAVS registered voters).",
         "count (may be fractional)",
     ),
     "expected_natural_churn_rate": (
@@ -3562,13 +3565,15 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "purge_vs_expected_churn_ratio": (
-        "Observed 2-year EAVS removals divided by 2-year compounded expected churn "
-        "c * (2 - r) (requires remov_tot <= regist_tot; masked on IL errata).",
+        "Observed 2-year EAVS purge rate (eavs_purge_rate_tot) divided by 2-year compounded "
+        "expected churn rate r * (2 - r) on matched registered-voter denominators (masked on "
+        "documented Section A-E errata).",
         "ratio",
     ),
     "excess_removals_above_churn": (
-        "Signed difference: eavs_remov_tot minus 2-year compounded expected churn c * (2 - r) "
-        "(requires remov_tot <= regist_tot; masked on IL errata).",
+        "Signed difference on matched registered-voter denominators: matched_remov_tot minus "
+        "matched_regist_tot * r * (2 - r) (sign-consistent with purge_vs_expected_churn_ratio > "
+        "1.0; masked on documented Section A-E errata).",
         "count (signed)",
     ),
     "sentinel_expected_churn_rate": (
@@ -3711,8 +3716,10 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     "eavs_voters_per_pollworker": (
         "In-person ballots (turnout_ed + turnout_ev, requiring explicit -88/-77 sentinel when "
         "either sibling mode is NULL and strictly positive total > 0, never falling back to "
-        "all-mail turnout_tot) divided by poll workers; masks pworker_tot < 1.0, Section D/F "
-        "errata rows (IL 2020, RI 2020, OH 2008), and outliers > 5,000 when pworker_tot <= 5.",
+        "all-mail turnout_tot) divided by poll workers; masks pworker_tot < 1.0, TX 2012 "
+        "pollplace-into-turnout swaps, statewide pworker_tot literal-zero cycles, all-mail/low "
+        "in-person regimes (< 2% in-person share), Section D/F errata rows, and outliers > 5,000 "
+        "when pworker_tot <= 5.",
         "voters/pollworker",
     ),
     "publici_state_site_count": (
@@ -4518,24 +4525,29 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "BLS LAUS county civilian labor force count (preferring annual average M13).",
         "count",
     ),
-    "vra_case_count": (
-        "UMich VRA Section 2 litigation case count in state-year.",
+    "state_vra_case_count": (
+        "UMich VRA Section 2 litigation case count in state-year (state-level context repeated on "
+        "county rows; non-summable across counties).",
         "count",
     ),
-    "vra_plaintiff_success_count": (
-        "UMich VRA Section 2 cases with plaintiff success in state-year.",
+    "state_vra_plaintiff_success_count": (
+        "UMich VRA Section 2 cases with plaintiff success in state-year (state-level context "
+        "repeated on county rows; non-summable across counties).",
         "count",
     ),
-    "vra_violation_found_count": (
-        "UMich VRA Section 2 cases with judicial violation finding in state-year.",
+    "state_vra_violation_found_count": (
+        "UMich VRA Section 2 cases with judicial violation finding in state-year (state-level "
+        "context repeated on county rows; non-summable across counties).",
         "count",
     ),
-    "courtlistener_opinion_count": (
-        "Count of CourtListener v4 election-law opinions in state-year.",
+    "state_courtlistener_opinion_count": (
+        "Count of CourtListener v4 election-law opinions in state-year (state-level context "
+        "repeated on county rows; non-summable across counties).",
         "count",
     ),
-    "courtlistener_published_opinion_count": (
-        "Count of published CourtListener v4 election-law opinions in state-year.",
+    "state_courtlistener_published_opinion_count": (
+        "Count of published CourtListener v4 election-law opinions in state-year (state-level "
+        "context repeated on county rows; non-summable across counties).",
         "count",
     ),
     "tx_ssvr_share": (
@@ -4662,7 +4674,7 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "cd_metric_weighted_est": (
         "VAP/population-weighted point estimate for metric_name (masked to NULL whenever "
-        "cd_denom_weighted_est < 1.0; units depend on metric_name and are non-additive across "
+        "cd_denom_weighted_est < 10.0; units depend on metric_name and are non-additive across "
         "mixed metric_name rows).",
         "metric unit (rate/proportion or apportioned count; non-additive across metric_name)",
     ),
@@ -4795,10 +4807,17 @@ _TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
         "ctcl_grant_amount_usd (> 0) and irs990_election_grants_usd - do NOT sum both columns.",
         "USD",
     ),
+    ("mart_3_list_maintenance_policy", "voter_churn_rate"): (
+        "Biennial county removal rate alias mirroring eavs_purge_rate_tot on EAVS National "
+        "a12 baseline rows (or observed voter-roll panel transition rate when Tier-C k >= 11 "
+        "voter-roll panels attach).",
+        "proportion [0, 1]",
+    ),
     ("mart_6_governance_finance_shocks", "irs990_election_grants_usd"): (
-        "Verified local/county government election-office grant total from IRS 990 filings "
-        "in USD. WARNING: overlaps with positive legacy ctcl_grant_amount_usd (> 0) in 2020 "
-        "- do NOT sum both columns together.",
+        "Verified local/county government election-office grant total from IRS 990 filings in "
+        "USD (county-name-first resolution overriding mailing/fiscal-agent ZIPs; excludes "
+        "501(c)/watchdog nonprofits). WARNING: overlaps with positive ctcl_grant_amount_usd in "
+        "2020 - do NOT sum both columns together.",
         "USD",
     ),
     ("mart_7_equity_disability_tribal_litigation", "ecological_fallacy_guard_flag"): (
@@ -5677,11 +5696,8 @@ def _county_mart_repeated_source_grain(table_name: str, field_name: str) -> str 
             "dropped_muni_voter_share",
             "is_self_reported_race_state",
             "cps_hur_achen_raked_flag",
-            "vra_case_count",
-            "vra_plaintiff_success_count",
-            "vra_violation_found_count",
         } or field_name.startswith(
-            ("cps_raked_", "courtlistener_", "state_felony_disenfranchised_")
+            ("cps_raked_", "state_vra_", "state_courtlistener_", "state_felony_disenfranchised_")
         ):
             return "state_year"
         return None
@@ -6299,6 +6315,12 @@ _IDENTIFIER_LISTS: dict[str, RelationshipSpec] = {
         to_columns=("cd_geoid_119",),
         description="Foreign key to single-PK dim_cd_119.",
     ),
+    "cd-120": RelationshipSpec(
+        from_columns=("cd_geoid_120",),
+        to_dataset="dim_cd_120",
+        to_columns=("cd_geoid_120",),
+        description="Foreign key to single-PK dim_cd_120.",
+    ),
     "census-block-2020": RelationshipSpec(
         from_columns=("block_geoid_2020",),
         to_dataset="census_rdo_2027_bef_cd120_sld26",
@@ -6502,6 +6524,45 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="dim_cd_119.parquet",
         tags=("dimension", "anchor", "eavs", "cd119"),
+    ),
+    "dim_cd_120": DatasetSpec(
+        dataset_id="eavs_dim_cd_120",
+        table_name="dim_cd_120",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("cd_geoid_120",),
+        unique_keys=(("cd_name",),),
+        column_constraints=_with_not_null_rules(
+            {
+                "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^[0-9]{2}$"},
+                "hud_cd_geoid": {
+                    "minLength": 4,
+                    "maxLength": 4,
+                    "pattern": r"^[0-9]{4}$",
+                },
+            },
+            ("cd_geoid_120", "cd_code", "cd_name"),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "dim-cd-120-statutory-no-zz",
+                "\"cd_code\" = 'ZZ' OR \"cd_geoid_120\" LIKE '%ZZ'",
+                "dim_cd_120 must exclude non-statutory Census ZZ water-sliver codes.",
+            ),
+            _sql_zero_rule(
+                "dim-cd-120-unique-cd-name",
+                '"cd_name" IS NULL OR "cd_name" IN ('
+                'SELECT "cd_name" FROM ${object} GROUP BY "cd_name" HAVING COUNT(*) > 1)',
+                "Every statutory 120th Congress district must have a non-null unique cd_name.",
+            ),
+        ),
+        description=(
+            "Single-PK dimension anchor for the 441 statutory 120th U.S. Congressional Districts "
+            "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias, excluding ZZ)."
+        ),
+        physical_name="dim_cd_120.parquet",
+        tags=("dimension", "anchor", "eavs", "cd120"),
     ),
     "bridge_county_2020_2022": DatasetSpec(
         dataset_id="eavs_bridge_county_2020_2022",
@@ -8292,11 +8353,17 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_bridge_county_2020_2022"),
             _local_ref("eavs_dim_cd_118"),
             _local_ref("eavs_dim_cd_119"),
+            _local_ref("eavs_dim_cd_120"),
             _local_ref("eavs_dim_state"),
             _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26", optional=True),
             _local_ref("crosswalks_precinct_crosswalk_2024", optional=True),
             _local_ref("crosswalks_precinct_block_weights_2024", optional=True),
             _local_ref("crosswalks_precinct_crosswalk_2024_qa", optional=True),
+            _local_ref("crosswalks_precinct_2024_expansion", optional=True),
+            _local_ref("crosswalks_precinct_2024_block_weights", optional=True),
+            _local_ref("crosswalks_precinct_2024_expansion_qa", optional=True),
+            _local_ref("crosswalks_precinct_canonical_crosswalk", optional=True),
+            _local_ref("crosswalks_precinct_block_weights_2020", optional=True),
             _ext_ref("MCDC Geocorr CD Crosswalk & Block-VAP Weights", "third_party"),
             _ext_ref(
                 "Cast Vote Record (CVR) Archives (AK/NV/GA/MN/NYC/WI/Kuriwaki)", "third_party"
@@ -8304,7 +8371,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         ),
     ),
     # =========================================================================
-    # Tier B — L3 linked (26 Public: 7 dims/bridges + 4 scorecards + 15 panels)
+    # Tier B — L3 linked (27 Public: 7 dims/bridges + 4 scorecards + 16 panels)
     # =========================================================================
     "dim_state": DDKLayerEntry(
         role="derived",
@@ -8358,6 +8425,19 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("crosswalks_rel2020_cd119_county_2022", optional=True),
             _local_ref("crosswalks_rel2020_cd119_county_2020", optional=True),
             _ext_ref("U.S. Census Bureau 119th Congressional District Reference", "publisher"),
+        ),
+    ),
+    "dim_cd_120": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        layer="linked",
+        product_alias="eavs-geographic-reference",
+        topics=("geographic-reference", "precincts-redistricting"),
+        visibility="public",
+        derived_from=(
+            _local_ref("eavs_dim_state"),
+            _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26", optional=True),
+            _ext_ref("U.S. Census Bureau 120th Congressional District Reference", "publisher"),
         ),
     ),
     "bridge_county_2020_2022": DDKLayerEntry(

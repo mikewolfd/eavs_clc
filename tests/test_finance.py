@@ -958,3 +958,55 @@ def test_optional_local_finance_harvest_odcs_parity() -> None:
         spec = spec_by_filename[pq_path.name]
         verify_parquet_receipt(pq_path)
         assert_odcs_arrow_parity(pq_path, build_odcs_contract_from_parquet(pq_path, spec))
+
+
+def test_irs990_government_grantee_filter_and_county_name_first_resolution() -> None:
+    """Exclude 501(c)/watchdog NGOs and resolve county names before mailing/fiscal-agent ZIPs."""
+    from companions.finance.irs_990_grants import (
+        build_county_name_lookup,
+        classify_irs990_government_grantee,
+        resolve_irs990_county_fips,
+    )
+
+    assert classify_irs990_government_grantee("The Project on Government Oversight Inc", "N/A") is (
+        False
+    )
+    assert classify_irs990_government_grantee("Government Accountability Project Inc", "No") is (
+        False
+    )
+    assert classify_irs990_government_grantee("Citizens Oversight Inc", "501(c)(3)") is False
+    assert classify_irs990_government_grantee("WEBB COUNTY", "Gov") is True
+    assert classify_irs990_government_grantee("DALLAS COUNTY ELECTIONS", "N/A") is True
+
+    dim22 = pd.DataFrame(
+        [
+            {"State_Abbr": "TX", "county_fips_2022": "48297", "county_name": "Live Oak County"},
+            {"State_Abbr": "TX", "county_fips_2022": "48479", "county_name": "Webb County"},
+            {"State_Abbr": "TX", "county_fips_2022": "48113", "county_name": "Dallas County"},
+            {"State_Abbr": "MD", "county_fips_2022": "24005", "county_name": "Baltimore County"},
+            {"State_Abbr": "MD", "county_fips_2022": "24510", "county_name": "Baltimore city"},
+        ]
+    )
+    lk = build_county_name_lookup(dim22)
+    # Webb County misassigned to Live Oak 48297 by ZIP must override to 48479
+    assert resolve_irs990_county_fips(
+        "WEBB COUNTY",
+        "TX",
+        "78022",
+        county_lookup=lk,
+        existing_county_fips="48297",
+    ) == ("48479", "exact_county_gov_name")
+    # NULL-ZIP Dallas County Elections recovers 48113
+    assert resolve_irs990_county_fips(
+        "DALLAS COUNTY ELECTIONS",
+        "TX",
+        None,
+        county_lookup=lk,
+    ) == ("48113", "exact_county_gov_name")
+    # Independent Baltimore city excluded from lookup so Baltimore County stays unambiguous (24005)
+    assert resolve_irs990_county_fips(
+        "Baltimore County Government",
+        "MD",
+        "21204",
+        county_lookup=lk,
+    ) == ("24005", "exact_county_gov_name")

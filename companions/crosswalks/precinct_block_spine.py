@@ -54,6 +54,7 @@ from companions.odcs import (
     build_odcs_contract,
     write_odcs_contract,
 )
+from eavs.fips import STATE_ABBR_TO_FIPS
 from eavs.io import apply_arrow_schema, clean_opt_str
 
 CONNECTOR_NAME: str = "crosswalks_precinct_block_spine"
@@ -458,8 +459,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_columns=("county_fips_2022",),
                 relationship_type="foreignKey",
                 cardinality="many_to_one",
+                when_equals=("is_geographic_precinct", True),
+                nulls="skip",
                 description=(
-                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning "
+                    "Regions), scoped to geographic precincts so {state_fips}000 quarantine "
+                    "buckets stay exempt."
                 ),
             ),
         ),
@@ -676,8 +681,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_columns=("county_fips_2022",),
                 relationship_type="foreignKey",
                 cardinality="many_to_one",
+                when_equals=("is_geographic_precinct", True),
+                nulls="skip",
                 description=(
-                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning Regions)."
+                    "Foreign key to single-PK dim_county_2022 (Census 2022+ / CT Planning "
+                    "Regions), scoped to geographic precincts so {state_fips}000 quarantine "
+                    "buckets stay exempt."
                 ),
             ),
         ),
@@ -731,6 +740,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "precinct crosswalk with embedded qa_status/spine_wave honesty gates, quarantined "
             "non-geographic and unassigned-GIS polygons, Census 2020 P.L. 94-171 demographics, "
             "and Ashmead et al. (2025) TopDown DAS uncertainty."
+        ),
+        quality=(
+            _sql_zero_rule(
+                "precinct-sentinel-county-non-geo-only",
+                "\"county_fips_2022\" LIKE '%000' AND ("
+                'COALESCE("is_geographic_precinct", TRUE) OR "county_fips_2020" IS NOT NULL)',
+                "{state_fips}000 quarantine sentinels must have is_geographic_precinct=False "
+                "and county_fips_2020 IS NULL.",
+            ),
         ),
         physical_name="precinct_crosswalk_2024.parquet",
         tags=(
@@ -1989,13 +2007,39 @@ def validate_state_spine_invariants(
             f"das_small_area_risk_flag cross-table disagreements: {das_disagreements} precinct(s)"
         )
 
-    # FK validity against dim_county_2022 when supplied
+    # FK validity against dim_county_2022 when supplied (exempt {state_fips}000 sentinels
+    # strictly on non-geographic crosswalk buckets with county_fips_2020 IS NULL).
     invalid_fips: list[str] = []
     if valid_county_fips_2022 is not None:
-        obs_fips = set(crosswalk_df["county_fips_2022"].dropna().astype(str).unique().tolist())
-        if not weights_df.empty:
-            obs_fips |= set(weights_df["county_fips_2022"].dropna().astype(str).unique().tolist())
-        invalid_fips = sorted(obs_fips - set(valid_county_fips_2022))
+        valid_set = set(valid_county_fips_2022)
+        sent_by_st = {
+            f"{STATE_ABBR_TO_FIPS[str(st).strip().upper()]}000"
+            for st in crosswalk_df["State_Abbr"].dropna().unique().tolist()
+            if str(st).strip().upper() in STATE_ABBR_TO_FIPS
+        }
+        is_geo = crosswalk_df["is_geographic_precinct"].astype(bool)
+        co_22 = crosswalk_df["county_fips_2022"].dropna().astype(str)
+        geo_mask = is_geo.reindex(co_22.index, fill_value=True)
+        bad_geo_fips = set(co_22.loc[geo_mask].unique()) - valid_set
+        non_geo_fips = set(co_22.loc[~is_geo.reindex(co_22.index, fill_value=False)].unique())
+        bad_non_geo = non_geo_fips - valid_set - sent_by_st
+        # Also validate matching state prefix and null county_fips_2020 on sentinel rows.
+        for _, row in crosswalk_df.loc[
+            crosswalk_df["county_fips_2022"].astype(str).isin(sent_by_st)
+        ].iterrows():
+            st_u = str(row["State_Abbr"]).strip().upper()
+            expected_sent = f"{STATE_ABBR_TO_FIPS.get(st_u, 'XX')}000"
+            c22 = str(row["county_fips_2022"])
+            c20 = row["county_fips_2020"] if "county_fips_2020" in row else None
+            if bool(row["is_geographic_precinct"]) or c22 != expected_sent or pd.notna(c20):
+                bad_non_geo.add(c22)
+        obs_wt_fips = (
+            set(weights_df["county_fips_2022"].dropna().astype(str).unique().tolist())
+            if not weights_df.empty
+            else set()
+        )
+        bad_wt = obs_wt_fips - valid_set
+        invalid_fips = sorted(bad_geo_fips | bad_non_geo | bad_wt)
         if invalid_fips:
             errors.append(f"invalid county_fips_2022 not in dim_county_2022: {invalid_fips[:10]}")
 

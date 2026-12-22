@@ -1,6 +1,6 @@
 """Single-column-PK dimension anchors and bitemporal county bridge (`L2` KG spine).
 
-Materializes six compact, offline-reproducible dimension/bridge Parquet tables under
+Materializes seven compact, offline-reproducible dimension/bridge Parquet tables under
 ``data/enriched/companions/dimensions/`` so every Core EAVS table, Companion table, and
 Analytical Mart links via clean ``many_to_one`` foreign keys (never M:N joins against
 ``eavs_geo_bridge``) and activates DDK ``candidate_links()`` / cross-catalog federation:
@@ -12,7 +12,8 @@ Analytical Mart links via clean ``many_to_one`` foreign keys (never M:N joins ag
    Regions (``09110-09190``).
 4. ``dim_cd_118.parquet`` (PK: ``cd_geoid_118``) — 118th Congress districts (Census-canonical).
 5. ``dim_cd_119.parquet`` (PK: ``cd_geoid_119``) — 119th Congress districts (Census-canonical).
-6. ``bridge_county_2020_2022.parquet`` (PK: ``county_fips_2020, county_fips_2022``) — explicit
+6. ``dim_cd_120.parquet`` (PK: ``cd_geoid_120``) — 120th Congress districts (Census-canonical).
+7. ``bridge_county_2020_2022.parquet`` (PK: ``county_fips_2020, county_fips_2022``) — explicit
    bitemporal succession bridge (``unchanged``, ``renamed_1to1``, ``split_m2m_ct_towns``,
    ``merged_bedford``).
 """
@@ -260,6 +261,17 @@ DIM_CD_119_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
+DIM_CD_120_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("cd_geoid_120", pa.string()),
+        ("State_Abbr", pa.string()),
+        ("state_fips", pa.string()),
+        ("cd_code", pa.string()),
+        ("cd_name", pa.string()),
+        ("hud_cd_geoid", pa.string()),
+    ]
+)
+
 BRIDGE_COUNTY_2020_2022_SCHEMA: pa.Schema = pa.schema(
     [
         ("county_fips_2020", pa.string()),
@@ -280,6 +292,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         "dim_county_2022",
         "dim_cd_118",
         "dim_cd_119",
+        "dim_cd_120",
         "bridge_county_2020_2022",
     )
 }
@@ -695,11 +708,12 @@ def build_cd_dimension(
     *,
     extra_roots: Sequence[Path] = (),
 ) -> pd.DataFrame:
-    """Build single-PK ``dim_cd_118`` or ``dim_cd_119`` from statutory 441 CDs + crosswalks."""
-    if congress not in (118, 119):
+    """Build single-PK ``dim_cd_118``, ``dim_cd_119``, or ``dim_cd_120`` from statutory 441 CDs."""
+    if congress not in (118, 119, 120):
         raise ValueError(f"Unsupported congress for CD dimension: {congress!r}")
     col_key = f"cd_geoid_{congress}"
-    schema = DIM_CD_118_SCHEMA if congress == 118 else DIM_CD_119_SCHEMA
+    schema_map = {118: DIM_CD_118_SCHEMA, 119: DIM_CD_119_SCHEMA, 120: DIM_CD_120_SCHEMA}
+    schema = schema_map[congress]
     base = Path(data_dir).resolve()
     search_roots = [base, *(Path(r).resolve() for r in extra_roots if Path(r).is_dir())]
 
@@ -742,7 +756,11 @@ def build_cd_dimension(
     rel_patterns = (
         ("rel2020_cd118_county_2020.parquet",)
         if congress == 118
-        else ("rel2020_cd119_county_2022.parquet", "rel2020_cd119_county_2020.parquet")
+        else (
+            ("rel2020_cd120_county_2022.parquet", "rel2020_cd120_county_2020.parquet")
+            if congress == 120
+            else ("rel2020_cd119_county_2022.parquet", "rel2020_cd119_county_2020.parquet")
+        )
     )
     for pat in rel_patterns:
         rpath = _discover_first(search_roots, (pat,))
@@ -766,7 +784,7 @@ def build_all_dimensions(
     out_dir: Path | None = None,
     verify_odcs: bool = True,
 ) -> dict[str, dict[str, Any]]:
-    """Build all 6 L2 dimension & bitemporal bridge anchor Parquets with receipts & ODCS checks."""
+    """Build all 7 L2 dimension & bitemporal bridge anchor Parquets with receipts & ODCS checks."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     target_dir = default_dimensions_dir(base) if out_dir is None else Path(out_dir).resolve()
     target_dir.mkdir(parents=True, exist_ok=True)
@@ -777,6 +795,7 @@ def build_all_dimensions(
     )
     dim_cd118 = build_cd_dimension(118, base, extra_roots=extra_roots)
     dim_cd119 = build_cd_dimension(119, base, extra_roots=extra_roots)
+    dim_cd120 = build_cd_dimension(120, base, extra_roots=extra_roots)
 
     frames: tuple[tuple[str, pd.DataFrame], ...] = (
         ("dim_state", dim_state),
@@ -784,6 +803,7 @@ def build_all_dimensions(
         ("dim_county_2022", dim_2022),
         ("dim_cd_118", dim_cd118),
         ("dim_cd_119", dim_cd119),
+        ("dim_cd_120", dim_cd120),
         ("bridge_county_2020_2022", bridge_df),
     )
 
@@ -808,7 +828,7 @@ def build_all_dimensions(
         }
         logger.info(f"Built {key}: {pq_path} ({len(df):,} rows, {len(df.columns)} cols)")
 
-    logger.success(f"Built 6 L2 dimension/bridge anchor table(s) -> {target_dir}")
+    logger.success(f"Built 7 L2 dimension/bridge anchor table(s) -> {target_dir}")
     return results
 
 

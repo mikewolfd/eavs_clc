@@ -2046,6 +2046,29 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "dim-cd-119-unique-cd-name": {"cd_name": "Congressional District 1, Alabama"},
         },
     },
+    "dim_cd_120": {
+        "schema": pa.schema(
+            [
+                ("cd_geoid_120", pa.string()),
+                ("cd_code", pa.string()),
+                ("cd_name", pa.string()),
+            ]
+        ),
+        "clean": {
+            "cd_geoid_120": "5108",
+            "cd_code": "08",
+            "cd_name": "Congressional District 8, Virginia",
+        },
+        "extra_clean": {
+            "cd_geoid_120": "0101",
+            "cd_code": "01",
+            "cd_name": "Congressional District 1, Alabama",
+        },
+        "mutations": {
+            "dim-cd-120-statutory-no-zz": {"cd_geoid_120": "17ZZ", "cd_code": "ZZ"},
+            "dim-cd-120-unique-cd-name": {"cd_name": "Congressional District 1, Alabama"},
+        },
+    },
     "dim_county_2020": {
         "schema": pa.schema(
             [
@@ -2477,6 +2500,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_is_pre2020_ungated_sum": False,
             "eavs_turnout_all_zero_flag": False,
             "eavs_regist_all_zero_flag": False,
+            "has_upstream_errata_flag": False,
             "eavs_active_registration_rate": 0.85,
             "eavs_active_registration_rate_exceeds_one_flag": False,
             "eavs_turnout_rate_cvap": 0.65,
@@ -2503,6 +2527,18 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
             "mart1-uocava-sdr-flags-null-honest": {"eavs_uocava_rate_exceeds_one_flag": False},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
+            "mart1-turnout-errata-ratios-masked": {"eavs_vs_uf_ballots_ratio": 2.5},
+        },
+        "base_overrides": {
+            "mart1-turnout-errata-ratios-masked": {
+                "Year": 2014,
+                "State_Abbr": "AL",
+                "eavs_is_pre2020_ungated_sum": True,
+                "has_upstream_errata_flag": True,
+                "has_state_rates": False,
+                "eavs_turnout_rate_cvap": None,
+                "eavs_cvap_vs_uf_vep_turnout_gap": None,
+            },
         },
     },
     "mart_2_mail_rejection_lost_votes": {
@@ -2573,7 +2609,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "eavs_regist_tot": 1_000.0,
             "eavs_remov_tot": 120.0,
+            "eavs_purge_rate_tot": 0.12,
+            "eavs_a12e_nonvoting_removal_rate": 0.01,
             "eavs_remov_convic_a12d": 2.0,
             "eavs_remov_novote_a12e": 10,
             "eavs_a12e_verified_not_a12d": True,
@@ -2584,7 +2623,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "expected_natural_churn_count": 100.0,
             "expected_natural_churn_rate": 0.1,
             "churn_components_complete": True,
-            "purge_vs_expected_churn_ratio": 120.0 / 190.0,
+            "purge_vs_expected_churn_ratio": 0.12 / 0.19,
             "excess_removals_above_churn": -70.0,
             "excess_purge_anomaly_flag": False,
             "has_policy_survey": True,
@@ -2653,6 +2692,12 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart4-chen-2016-scope-gate": {"chen_2016_wait_min_ebayes": 12.5},
             "mart4-has-chen-2016-cycle-gate": {"has_chen_2016_wait_times": True},
             "mart4-voters-per-pollworker-positive": {"eavs_voters_per_pollworker": 0.0},
+            "mart4-voters-per-pollworker-in-person-regime": {
+                "eavs_turnout_tot": 10_000.0,
+                "eavs_turnout_ed": 50.0,
+                "eavs_turnout_ev": 0.0,
+                "eavs_voters_per_pollworker": 15.0,
+            },
             "mart4-tenex-cycle-gate": {
                 "Year": 2022,
                 "tenex_hourly_telemetry_available_flag": True,
@@ -2785,9 +2830,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "county_rollup_completeness_tier": "complete",
             "is_self_reported_race_state": False,
             "ecological_fallacy_guard_flag": True,
-            "vra_case_count": 3,
-            "vra_plaintiff_success_count": 1,
-            "vra_violation_found_count": 1,
+            "state_vra_case_count": 3,
+            "state_vra_plaintiff_success_count": 1,
+            "state_vra_violation_found_count": 1,
             "vra_sec203_covered": True,
             "vra_sec203_language_count": 2,
             "vra_sec203_determination_year": 2021,
@@ -2812,7 +2857,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart7-cps-raked-flag-null-honest": {"cps_hur_achen_raked_flag": True},
             "mart7-modern-snapshot-vintage-gate": {"Year": 2018, "svi_rpl_themes": 0.42},
             "mart7-tribal-cvap-vintage-gate": {"Year": 2020, "tribal_total_cvap_est": 5_000},
-            "mart7-vra-outcome-le-cases": {"vra_plaintiff_success_count": 5},
+            "mart7-vra-outcome-le-cases": {"state_vra_plaintiff_success_count": 5},
         },
     },
     "mart_8_cd_rollups_cvr_forensics": {
@@ -2844,6 +2889,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "precinct_spine_canonical_count": 50,
         },
         "mutations": {
+            "mart8-congress-valid": {"congress": 117},
             "mart8-manski-county-count-conservation": {"n_counties_total": 5},
             "mart8-manski-bounds-ordering": {"cd_metric_lower": 0.05},
             "mart8-manski-width-conservation": {"manski_bound_width": 0.25},
@@ -2915,7 +2961,7 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 42
+    assert len(expected_rules) == 44
 
     for table_name, case in _CORE_SQL_CASES.items():
         schema = case["schema"]
@@ -3134,7 +3180,13 @@ def test_ct_pr_2020_fips_one_to_one_and_multi_county_rules(tmp_path: Path) -> No
 
         # 2024|CT|09110 and 2024|CT|09120 are registered Section-A errata masked in mart_3.
         errata_m3_patch = (
-            {"excess_removals_above_churn": None}
+            {
+                "purge_vs_expected_churn_ratio": None,
+                "excess_removals_above_churn": None,
+                "excess_purge_anomaly_flag": None,
+                "eavs_purge_rate_tot": None,
+                "eavs_a12e_nonvoting_removal_rate": None,
+            }
             if mart_key == "mart_3_list_maintenance_policy"
             else {}
         )
@@ -3465,6 +3517,44 @@ _SPINE_SQL_CASES: dict[str, dict[str, object]] = {
             },
         },
     },
+    "precinct_crosswalk_2024": {
+        "schema_attr": "PRECINCT_CROSSWALK_2024_SCHEMA",
+        "clean": {
+            "election_year": 2024,
+            "State_Abbr": "PA",
+            "county_fips_2020": "42001",
+            "county_fips_2022": "42001",
+            "precinct_raw": "ADAMS 01",
+            "precinct_id_canonical": "2024:PA:42001:ADAMS01",
+            "is_geographic_precinct": True,
+            "non_geo_bucket_reason": None,
+            "gis_match_status": "matched_polygon",
+            "gis_source_vintage": "2024_rdh",
+            "geometry_vintage": "2024_rdh_precinct",
+            "source_name": "rdh_2024_gen_prec",
+            "source_dataset_id": "61181",
+            "source_license": "RDH",
+            "spine_wave": "wave7b_expansion",
+            "qa_status": "PASS",
+            "das_small_area_risk_flag": False,
+            "race_taxonomy_vintage": "omb_1997",
+            "weight_basis": "block_vap_2020_exact_contain",
+        },
+        "extra_clean": {
+            "county_fips_2020": None,
+            "county_fips_2022": "42000",
+            "precinct_raw": "UNASSIGNED_COUNTY__ADMIN",
+            "precinct_id_canonical": "2024:PA:42000:UNASSIGNED",
+            "is_geographic_precinct": False,
+            "non_geo_bucket_reason": "unassigned_county_quarantined",
+        },
+        "mutations": {
+            "precinct-sentinel-county-non-geo-only": {
+                "county_fips_2022": "42000",
+                "is_geographic_precinct": True,
+            },
+        },
+    },
 }
 
 
@@ -3486,7 +3576,7 @@ def test_exhaustive_spine_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 1
+    assert len(expected_rules) == 2
 
     for table_name, case in _SPINE_SQL_CASES.items():
         spec = pbs.DATASET_SPECS[table_name]
@@ -3559,7 +3649,7 @@ def test_mart3_eavs_public_domain_license_and_null_subcount_guards(tmp_path: Pat
         **dict(
             _MART_SQL_CASES["mart_7_equity_disability_tribal_litigation"]["clean"]  # type: ignore[arg-type]
         ),
-        "vra_violation_found_count": None,
+        "state_vra_violation_found_count": None,
     }
     m7_pq = tmp_path / "mart7_null_subcount.parquet"
     write_parquet_atomic(apply_arrow_schema(pd.DataFrame([m7_bad]), mart.MART_7_SCHEMA), m7_pq)
@@ -3859,11 +3949,38 @@ _COMPANION_SQL_CASES: dict[str, dict[str, object]] = {
             "usps-spm-no-00xxx-pseudo-county": {"county_fips_2022": "00060"},
         },
     },
+    "precinct_2024_expansion": {
+        "clean": {
+            "election_year": 2024,
+            "State_Abbr": "PA",
+            "county_fips_2020": "42001",
+            "county_fips_2022": "42001",
+            "precinct_raw": "ADAMS 01",
+            "precinct_id_canonical": "2024:PA:42001:ADAMS01",
+            "is_geographic_precinct": True,
+            "non_geo_bucket_reason": None,
+            "gis_match_status": "matched_polygon",
+            "geometry_vintage": "2024_rdh_precinct",
+            "source_name": "rdh_2024_gen_prec",
+            "source_dataset_id": "61181",
+            "source_license": "RDH",
+            "das_small_area_risk_flag": False,
+            "race_taxonomy_vintage": "omb_1997",
+            "weight_basis": "block_vap_2020_exact_contain",
+        },
+        "mutations": {
+            "precinct-sentinel-county-non-geo-only": {
+                "county_fips_2022": "42000",
+                "is_geographic_precinct": True,
+            },
+        },
+    },
 }
 
 
 def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) -> None:
     """Assert 100% of catalog SQL rules have non-null clean + mutation tests and execute them."""
+    from companions.crosswalks import rdh_precinct_expansion as rdh_exp
     from companions.odcs import discover_registered_dataset_specs
     from companions.state_admin.mail_lifecycle_funnel import (
         USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC,
@@ -3896,15 +4013,25 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     assert len(all_registered_sql) >= 132
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
+    companion_targets = {
+        "usps_spm_county_rollup": (
+            USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+            USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC,
+        ),
+        "precinct_2024_expansion": (
+            rdh_exp.PRECINCT_2024_EXPANSION_SCHEMA,
+            rdh_exp.DATASET_SPECS["precinct_2024_expansion"],
+        ),
+    }
     for table_name, cfg in _COMPANION_SQL_CASES.items():
-        assert table_name == "usps_spm_county_rollup"
+        schema_c, spec_c = companion_targets[table_name]
         clean_row = dict(cfg["clean"])  # type: ignore[arg-type]
         clean_pq = tmp_path / f"{table_name}__clean.parquet"
         write_parquet_atomic(
-            apply_arrow_schema(pd.DataFrame([clean_row]), USPS_SPM_COUNTY_ROLLUP_SCHEMA),
+            apply_arrow_schema(pd.DataFrame([clean_row]), schema_c),
             clean_pq,
         )
-        contract = build_odcs_contract_from_parquet(clean_pq, USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC)
+        contract = build_odcs_contract_from_parquet(clean_pq, spec_c)
         clean_rep = evaluate_parquet_quality(clean_pq, contract, engine=engine)
         assert clean_rep["decision"] == "passed", clean_rep
 
@@ -3913,7 +4040,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
             write_parquet_atomic(
                 apply_arrow_schema(
                     pd.DataFrame([{**clean_row, **patch}]),
-                    USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+                    schema_c,
                 ),
                 bad_pq,
             )

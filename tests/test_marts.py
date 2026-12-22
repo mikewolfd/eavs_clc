@@ -1286,10 +1286,10 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
     assert float(al3["eavs_remov_convic_a12d"]) == pytest.approx(150.0)
     assert bool(al3["eavs_a12e_verified_not_a12d"]) is True
     assert float(al3["purge_vs_expected_churn_ratio"]) == pytest.approx(
-        3_000.0 / (1_000.0 * (2.0 - 0.025))
+        (3_000.0 / 40_000.0) / (0.025 * (2.0 - 0.025))
     )
     assert float(al3["excess_removals_above_churn"]) == pytest.approx(
-        3_000.0 - (1_000.0 * (2.0 - 0.025))
+        3_000.0 - (40_000.0 * (0.025 * (2.0 - 0.025)))
     )
     assert bool(al3["excess_purge_anomaly_flag"]) is False
     assert int(al3["jloffredo_ncsl_bill_count"]) == 12
@@ -1298,7 +1298,7 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
 
     va3 = m3.loc[(2024, "51059")]
     assert float(va3["purge_vs_expected_churn_ratio"]) == pytest.approx(
-        10_000.0 / (8_000.0 * (2.0 - 0.011))
+        (10_000.0 / 700_000.0) / (0.011 * (2.0 - 0.011))
     )
     assert bool(va3["excess_purge_anomaly_flag"]) is False
     # Incomplete churn components -> ratio & excess stay NaN
@@ -5374,7 +5374,7 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
     assert float(sd3["expected_natural_churn_count"]) == pytest.approx(300.0)
     assert bool(sd3["churn_components_complete"]) is True
     assert float(sd3["purge_vs_expected_churn_ratio"]) == pytest.approx(
-        900.0 / (300.0 * (2.0 - 0.0375))
+        (900.0 / 8_000.0) / (0.0375 * (2.0 - 0.0375))
     )
     assert bool(sd3["excess_purge_anomaly_flag"]) is False
 
@@ -8454,19 +8454,23 @@ def test_build_mart_8_cvr_only_dc_fallback_uses_delegate_1198(tmp_path: Path) ->
     m8 = pd.read_parquet(
         build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
     ).set_index(["Year", "State_Abbr"])
+    assert int(m8.loc[(2020, "DC"), "congress"]) == 0
+    assert bool(m8.loc[(2020, "DC"), "is_retrojected_boundary"]) is False
     assert str(m8.loc[(2020, "DC"), "cd_geoid"]) == "1198"
     assert str(m8.loc[(2020, "DC"), "metric_name"]) == "cvr_state_summary"
+    assert int(m8.loc[(2020, "VA"), "congress"]) == 0
+    assert bool(m8.loc[(2020, "VA"), "is_retrojected_boundary"]) is False
     assert str(m8.loc[(2020, "VA"), "cd_geoid"]) == "5100"
 
 
-def test_dim_cd_118_119_statutory_441_offline_and_crosswalk_enrichment(tmp_path: Path) -> None:
-    """dim_cd_118/119 always seed 441 statutory CDs offline and enrich when crosswalks exist."""
+def test_dim_cd_118_119_120_statutory_441_offline_and_crosswalk_enrichment(tmp_path: Path) -> None:
+    """dim_cd_118/119/120 always seed 441 statutory CDs offline and enrich when crosswalks exist."""
     from companions.dimensions import _hud_cd_alias, build_cd_dimension
 
     data_dir = tmp_path / "data"
     (data_dir / "cleaned").mkdir(parents=True)
 
-    for cong in (118, 119):
+    for cong in (118, 119, 120):
         cd_col = f"cd_geoid_{cong}"
         dim = build_cd_dimension(cong, data_dir)
         assert len(dim) == 441
@@ -11465,8 +11469,10 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_accepted"]) == pytest.approx(950.0)
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_cured"]) == pytest.approx(50.0)
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_rejected"]) == pytest.approx(50.0)
-    # Strict EAVS Section C conservation: no eavs_mail_cure_count bypass when mcnt + rej > ret.
-    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_return_rate"])
+    # Sub-1% cure overlap with mcnt < ret keeps mail_return_rate/mail_rejection_rate
+    # while masking estimated_unreturned_plus_rejected_mail.
+    assert float(m2.loc[(2024, "50001"), "eavs_mail_return_rate"]) == pytest.approx(102.0 / 200.0)
+    assert float(m2.loc[(2024, "50001"), "eavs_mail_rejection_rate"]) == pytest.approx(5.0 / 102.0)
     assert pd.isna(m2.loc[(2024, "50001"), "estimated_unreturned_plus_rejected_mail"])
     # OH 2024 ret > sent masked AND empty state_admin_mail_source masked
     assert pd.isna(m2.loc[(2024, "39001"), "eavs_mail_return_rate"])
@@ -11851,7 +11857,7 @@ def test_round6_mart3_m3_biennial_churn_horizon_alignment(tmp_path: Path) -> Non
                     "migration_outflow_count": 700.0,
                     "adult_deaths_count": 300.0,
                     "expected_natural_churn_count": 1_000.0,
-                    "expected_natural_churn_rate": 0.10,  # 2yr factor = 1.90 -> 1,900
+                    "expected_natural_churn_rate": 0.03,  # 2yr factor = 1.97 -> r2 = 0.0591
                     "churn_components_complete": True,
                 },
                 {
@@ -11875,9 +11881,11 @@ def test_round6_mart3_m3_biennial_churn_horizon_alignment(tmp_path: Path) -> Non
         build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
     al = m3.loc[(2024, "01001")]
-    # 3000 / 1900 = 1.5789 <= 2.0 (would falsely trigger >2.0 under 1-yr annual baseline!)
-    assert float(al["purge_vs_expected_churn_ratio"]) == pytest.approx(3_000.0 / 1_900.0)
-    assert float(al["excess_removals_above_churn"]) == pytest.approx(1_100.0)
+    # Registered-voter base: purge_rate = 0.075 vs 2yr compounded churn 0.03 * 1.97 = 0.0591
+    # (1.269x <= 2.0, avoiding >2.0x 1yr false positive) and positive excess +636.0.
+    r2_al = 0.03 * (2.0 - 0.03)
+    assert float(al["purge_vs_expected_churn_ratio"]) == pytest.approx((3_000.0 / 40_000.0) / r2_al)
+    assert float(al["excess_removals_above_churn"]) == pytest.approx(3_000.0 - 40_000.0 * r2_al)
     assert bool(al["excess_purge_anomaly_flag"]) is False
     assert pd.isna(m3.loc[(2024, "51059"), "purge_vs_expected_churn_ratio"])
 
@@ -12771,3 +12779,300 @@ def test_wave7_round7_integrity_convergence_fixes(tmp_path: Path) -> None:
     assert float(wa07["cvr_observed_vap_share"]) == pytest.approx(1.0)
     assert float(wa07["cvr_ballot_contest_evaluations"]) == pytest.approx(50.0)
     assert pd.isna(wa07["cvr_residual_vote_rate"])
+
+
+def test_wave8_integrity_regressions_offline(tmp_path: Path) -> None:
+    """Wave 8 regressions across mart_1, mart_3, mart_4, mart_6, mart_7, and mart_8."""
+    from companions.mart import (
+        build_mart_1_turnout_residual_votes,
+        build_mart_3_list_maintenance_policy,
+        build_mart_4_polling_access_voter_exp,
+        build_mart_6_governance_finance_shocks,
+        build_mart_7_equity_disability_tribal_litigation,
+        build_mart_8_cd_rollups_cvr_forensics,
+    )
+
+    data_dir = tmp_path / "data"
+    ext = data_dir / "external" / "companions_local"
+    ts_df = pd.DataFrame(
+        [
+            # 2014 AL turnout == regist erratum -> mart_1 ratios masked
+            {
+                "eavs_row_id": "2014:AL:0100100000",
+                "Year": 2014,
+                "State_Abbr": "AL",
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "regist_tot": 40_000.0,
+                "turnout_tot": 40_000.0,
+            },
+            # 2012 TX pollplace swap -> mart_4 voters_per_pollworker masked
+            {
+                "eavs_row_id": "2012:TX:4802900000",
+                "Year": 2012,
+                "State_Abbr": "TX",
+                "FIPSCode": "4802900000",
+                "Jurisdiction_Name": "BEXAR",
+                "regist_tot": 900_000.0,
+                "turnout_tot": 500_000.0,
+                "turnout_ed": 300.0,
+                "turnout_ev": 40.0,
+                "pollplace_ed_tot": 300.0,
+                "pworker_tot": 2_000.0,
+            },
+            # 2024 OR <2% in-person share -> mart_4 voters_per_pollworker masked
+            {
+                "eavs_row_id": "2024:OR:4105100000",
+                "Year": 2024,
+                "State_Abbr": "OR",
+                "FIPSCode": "4105100000",
+                "Jurisdiction_Name": "MULTNOMAH",
+                "regist_tot": 550_000.0,
+                "turnout_tot": 400_000.0,
+                "turnout_ed": 100.0,
+                "turnout_ev": 0.0,
+                "pworker_tot": 500.0,
+            },
+            # Partial TX 48297 / 48479 & NV multi-source CVR test
+            {
+                "eavs_row_id": "2020:TX:4847900000",
+                "Year": 2020,
+                "State_Abbr": "TX",
+                "FIPSCode": "4847900000",
+                "Jurisdiction_Name": "WEBB",
+                "regist_tot": 140_000.0,
+                "remov_tot": 14_000.0,
+                "turnout_tot": 70_000.0,
+                "turnout_ed": 40_000.0,
+                "turnout_ev": 20_000.0,
+                "pworker_tot": 300.0,
+            },
+            {
+                "eavs_row_id": "2020:TX:4829700000",
+                "Year": 2020,
+                "State_Abbr": "TX",
+                "FIPSCode": "4829700000",
+                "Jurisdiction_Name": "LIVE OAK",
+                "regist_tot": 8_000.0,
+                "remov_tot": 400.0,
+                "turnout_tot": 5_000.0,
+                "turnout_ed": 4_000.0,
+                "turnout_ev": 500.0,
+                "pworker_tot": 25.0,
+            },
+            # Multi-jurisdiction partial county (sub-unit 1 valid, sub-unit 2 N>D dropped but <20%)
+            {
+                "eavs_row_id": "2024:MI:2616300001",
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300001",
+                "Jurisdiction_Name": "WAYNE UNIT 1",
+                "regist_tot": 90_000.0,
+                "remov_tot": 9_000.0,
+                "turnout_tot": 60_000.0,
+            },
+            {
+                "eavs_row_id": "2024:MI:2616300002",
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300002",
+                "Jurisdiction_Name": "WAYNE UNIT 2",
+                "regist_tot": 1_000.0,
+                "remov_tot": 2_000.0,
+                "turnout_tot": 500.0,
+            },
+        ]
+    )
+    ts_df["county_fips"] = ts_df["FIPSCode"].str.slice(0, 5)
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "Jurisdiction_Name": ts_df["Jurisdiction_Name"],
+                "canonical_geo_id": ts_df["FIPSCode"],
+                "county_fips_2020": ts_df["county_fips"],
+                "county_fips_2022": ts_df["county_fips"],
+                "geo_resolution": "county",
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # mart_1: 2014 AL ratios masked + has_upstream_errata_flag=True
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert bool(m1.loc[(2014, "AL"), "has_upstream_errata_flag"]) is True
+    assert pd.isna(m1.loc[(2014, "AL"), "eavs_turnout_rate_registered"])
+
+    # mart_3: partial Wayne 26163 signs match between ratio > 1.0 and excess > 0.0
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "migration_outflow_count": 5_000.0,
+                    "adult_deaths_count": 2_000.0,
+                    "expected_natural_churn_count": 7_000.0,
+                    "expected_natural_churn_rate": 0.04,  # r2 = 0.0784 < 0.10 purge rate
+                    "churn_components_complete": True,
+                }
+            ]
+        ),
+        ext / "equity_public" / "expected_churn" / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    mi24 = m3.loc[(2024, "26163")]
+    assert bool(mi24["is_partial_county_reporting"]) is True
+    assert float(mi24["purge_vs_expected_churn_ratio"]) > 1.0
+    assert float(mi24["excess_removals_above_churn"]) > 0.0
+
+    # mart_4: 2012 TX & <2% OR masked, 2020 TX Webb (in-person) kept
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2012, "48029"), "eavs_voters_per_pollworker"])
+    assert pd.isna(m4.loc[(2024, "41051"), "eavs_voters_per_pollworker"])
+    assert float(m4.loc[(2020, "48479"), "eavs_voters_per_pollworker"]) == pytest.approx(200.0)
+
+    # mart_6: IRS 990 excludes POGO & overrides Webb 48297->48479
+    from companions.dimensions import default_dimensions_dir
+
+    dim_pq = default_dimensions_dir(data_dir) / "dim_county_2022.parquet"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "TX",
+                    "county_fips_2022": "48479",
+                    "county_name": "Webb County",
+                },
+                {
+                    "State_Abbr": "TX",
+                    "county_fips_2022": "48297",
+                    "county_name": "Live Oak County",
+                },
+            ]
+        ),
+        dim_pq,
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "tax_year": 2019,
+                    "recipient_name": "WEBB COUNTY",
+                    "recipient_state": "TX",
+                    "recipient_zip5": "78022",
+                    "recipient_irc_section": "Gov",
+                    "county_fips_2022": "48297",
+                    "county_match_method": "unique_zip_res_ratio_ge90",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 2_435_169.0,
+                },
+                {
+                    "tax_year": 2020,
+                    "recipient_name": "The Project on Government Oversight Inc",
+                    "recipient_state": "TX",
+                    "recipient_zip5": "78022",
+                    "recipient_irc_section": "N/A",
+                    "county_fips_2022": "48297",
+                    "county_match_method": "unique_zip_res_ratio_ge90",
+                    "is_government_grantee": True,
+                    "total_grant_usd": 800_000.0,
+                },
+            ]
+        ),
+        ext / "finance" / "irs_990_election_grants_2021_2025.parquet",
+        source_urls=["https://example.test/irs990"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m6.loc[(2020, "48479"), "irs990_election_grants_usd"]) == pytest.approx(
+        2_435_169.0
+    )
+    assert pd.isna(m6.loc[(2020, "48297"), "irs990_election_grants_usd"])
+
+    # mart_7: state_vra_* & state_courtlistener_* column names
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "TX",
+                    "vra_case_count": 3,
+                    "vra_plaintiff_success_count": 1,
+                    "vra_violation_found_count": 1,
+                }
+            ]
+        ),
+        ext / "litigation" / "umich_vra_state_year.parquet",
+        source_urls=["https://example.test/vra"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert int(m7.loc[(2020, "48479"), "state_vra_case_count"]) == 3
+    assert "vra_case_count" not in m7.columns
+    assert "courtlistener_opinion_count" not in m7.columns
+
+    # mart_8: state_fallback combines multiple sources + residual==0 with positive undervotes masked
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "TX",
+                    "county_fips_2022": "48479",
+                    "ballots_cast": 1_000.0,
+                    "undervotes": 10.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 0.0,
+                }
+            ]
+        ),
+        ext / "cvr" / "ga_cvr_forensics.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "TX",
+                    "county_fips_2020": pd.NA,
+                    "county_name": "STATEWIDE",
+                    "ballots_cast": 500.0,
+                    "undervotes": 0.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 0.0,
+                }
+            ]
+        ),
+        ext / "cvr" / "kuriwaki_2020_cvr_county.parquet",
+    )
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    tx_fb = m8.loc[(2020, "TX")]
+    assert int(tx_fb["congress"]) == 0
+    assert float(tx_fb["cvr_ballot_contest_evaluations"]) == pytest.approx(1_500.0)
+    assert "ga_cvr" in str(tx_fb["cvr_sources"])
+    assert "kuriwaki_2020" in str(tx_fb["cvr_sources"])
+    assert pd.isna(tx_fb["cvr_undervotes"])
+    assert pd.isna(tx_fb["cvr_overvotes"])

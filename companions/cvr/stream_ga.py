@@ -61,6 +61,7 @@ from companions.state_admin._helpers import (
     build_state_admin_spec,
     load_eavs_county_lookup,
     normalize_county_name,
+    safe_shred_raw_file,
 )
 from eavs.download import DEFAULT_USER_AGENT, build_http_client
 from eavs.io import apply_arrow_schema, apply_default_file_mode, file_sha256
@@ -787,12 +788,12 @@ def stream_ga_cvr(
                         )
                         _merge_zip(downloaded, url, raw_sha)
                         if shred_downloaded_raw and len(urls) > 1:
-                            downloaded.unlink(missing_ok=True)
+                            safe_shred_raw_file(downloaded, allowed_root=paths.raw_dir)
                         elif shred_downloaded_raw:
                             managed_to_shred.append(downloaded)
                     except BaseException:
                         if shred_downloaded_raw:
-                            zip_dest.unlink(missing_ok=True)
+                            safe_shred_raw_file(zip_dest, allowed_root=paths.raw_dir)
                         raise
 
     effective_separable = separable_contests - non_separable_contests
@@ -819,7 +820,7 @@ def stream_ga_cvr(
     )
     verify_parquet_receipt(target)
     for path in managed_to_shred:
-        path.unlink(missing_ok=True)
+        safe_shred_raw_file(path, allowed_root=paths.raw_dir)
     logger.success(f"Saved {len(df):,} GA CVR county/precinct/contest rows to {target}.")
     return df, target, rec
 

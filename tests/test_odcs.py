@@ -2651,3 +2651,136 @@ def test_odcs_round6_unit_scales_and_non_additive_flags() -> None:
             elif "source_grain" not in cp:
                 assert "is_additive" not in cp, (sk, prop["name"], cp["unit_scale"])
     assert non_additive_flagged >= 250
+
+
+def test_verify_lineage_sidecar_rejects_duplicates_and_internal_source_record() -> None:
+    """F8: reject duplicate derived_from/edges and source_record with is_external_source=False."""
+    from companions.odcs import verify_lineage_sidecar
+
+    def _base_doc() -> dict[str, object]:
+        return {
+            "dataset_count": 2,
+            "model_dataset_count": 0,
+            "datasets_requiring_lineage_count": 1,
+            "datasets_with_lineage_count": 1,
+            "role_counts": {"derived": 1, "source_record": 1},
+            "origin_counts": {"publisher": 1, "rule": 1},
+            "dangling_local_refs": [],
+            "omitted_optional_local_refs": [],
+            "edges": [
+                {
+                    "from_id": "src_ds",
+                    "from_kind": "local_dataset",
+                    "to_dataset_id": "der_ds",
+                    "to_origin": "rule",
+                    "to_role": "derived",
+                },
+                {
+                    "from_id": "upstream_pub",
+                    "from_kind": "external_upstream",
+                    "from_origin": "publisher",
+                    "to_dataset_id": "der_ds",
+                    "to_origin": "rule",
+                    "to_role": "derived",
+                },
+            ],
+            "datasets": [
+                {
+                    "dataset_id": "src_ds",
+                    "alias": "src-ds",
+                    "role": "source_record",
+                    "origin": "publisher",
+                    "is_external_source": True,
+                    "derived_from": [],
+                },
+                {
+                    "dataset_id": "der_ds",
+                    "alias": "der-ds",
+                    "role": "derived",
+                    "origin": "rule",
+                    "is_external_source": False,
+                    "derived_from": [
+                        {"kind": "local_dataset", "dataset_id": "src_ds"},
+                        {
+                            "kind": "external_upstream",
+                            "source": "upstream_pub",
+                            "upstream_origin": "publisher",
+                        },
+                    ],
+                },
+            ],
+        }
+
+    # Baseline clean document passes with odps_products=None.
+    clean = _base_doc()
+    clean["edges"] = sorted(
+        clean["edges"],  # type: ignore[arg-type]
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"])),
+    )
+    assert verify_lineage_sidecar(clean, require_complete_lineage=True) == []
+
+    # Tamper 1: duplicate local_dataset + external_upstream entries mirrored in edges.
+    dup_doc = _base_doc()
+    dup_doc["datasets"][1]["derived_from"].extend(  # type: ignore[index]
+        [
+            {"kind": "local_dataset", "dataset_id": "src_ds"},
+            {
+                "kind": "external_upstream",
+                "source": "upstream_pub",
+                "upstream_origin": "publisher",
+            },
+        ]
+    )
+    dup_doc["edges"] = sorted(
+        [*dup_doc["edges"], *dup_doc["edges"]],  # type: ignore[operator]
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"])),
+    )
+    dup_errs = verify_lineage_sidecar(dup_doc, require_complete_lineage=True)
+    assert any("duplicate derived_from entry ('local_dataset', 'src_ds')" in e for e in dup_errs)
+    assert any(
+        "duplicate derived_from entry ('external_upstream', 'upstream_pub')" in e for e in dup_errs
+    )
+    assert any("duplicate edge entry" in e for e in dup_errs)
+
+    # Tamper 2: role='source_record' with is_external_source=False fails without odps_products.
+    bad_src = _base_doc()
+    bad_src["edges"] = sorted(
+        bad_src["edges"],  # type: ignore[arg-type]
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"])),
+    )
+    bad_src["datasets"][0]["is_external_source"] = False  # type: ignore[index]
+    src_errs = verify_lineage_sidecar(bad_src, require_complete_lineage=True)
+    assert any("role='source_record' requires is_external_source=True" in e for e in src_errs), (
+        src_errs
+    )
+
+    # Sanity: derived + third_party + is_external_source=True remains valid.
+    ext_der = _base_doc()
+    ext_der["edges"] = sorted(
+        ext_der["edges"],  # type: ignore[arg-type]
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"])),
+    )
+    ext_der["datasets"][0]["role"] = "derived"  # type: ignore[index]
+    ext_der["datasets"][0]["origin"] = "third_party"  # type: ignore[index]
+    ext_der["datasets"][0]["derived_from"] = [  # type: ignore[index]
+        {"kind": "external_upstream", "source": "third_party_src", "upstream_origin": "third_party"}
+    ]
+    ext_der["edges"].append(  # type: ignore[attr-defined]
+        {
+            "from_id": "third_party_src",
+            "from_kind": "external_upstream",
+            "from_origin": "third_party",
+            "to_dataset_id": "src_ds",
+            "to_origin": "third_party",
+            "to_role": "derived",
+        }
+    )
+    ext_der["edges"] = sorted(
+        ext_der["edges"],  # type: ignore[arg-type]
+        key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"])),
+    )
+    ext_der["datasets_requiring_lineage_count"] = 2
+    ext_der["datasets_with_lineage_count"] = 2
+    ext_der["role_counts"] = {"derived": 2}
+    ext_der["origin_counts"] = {"rule": 1, "third_party": 1}
+    assert verify_lineage_sidecar(ext_der, require_complete_lineage=True) == []

@@ -10669,6 +10669,10 @@ def verify_lineage_sidecar(
         errors.extend(_validate_ddk_artifact_metadata(entry, context=f"lineage {ds_id}"))
         if not isinstance(entry.get("is_external_source"), bool):
             errors.append(f"lineage {ds_id}: is_external_source must be a boolean.")
+        elif entry.get("role") == "source_record" and entry.get("is_external_source") is not True:
+            errors.append(
+                f"lineage {ds_id}: role='source_record' requires is_external_source=True."
+            )
         if entry.get("origin") == "model":
             recomputed_models += 1
 
@@ -10818,6 +10822,7 @@ def verify_lineage_sidecar(
         df = entry.get("derived_from")
         if not isinstance(df, list):
             continue
+        seen_refs: set[tuple[str, str]] = set()
         for ref in df:
             if not isinstance(ref, Mapping):
                 errors.append(f"lineage {ds_id}: derived_from entry must be an object.")
@@ -10833,6 +10838,13 @@ def verify_lineage_sidecar(
                         f"lineage {ds_id}: local_dataset optional flag for {up_id!r} must be bool."
                     )
                     continue
+                ref_key = (kind, up_id)
+                if ref_key in seen_refs:
+                    errors.append(
+                        f"lineage {ds_id}: duplicate derived_from entry ({kind!r}, {up_id!r})."
+                    )
+                    continue
+                seen_refs.add(ref_key)
                 is_optional = ref.get("optional") is True
                 if is_optional and (ds_id, up_id) not in known_optional_pairs:
                     errors.append(
@@ -10887,6 +10899,13 @@ def verify_lineage_sidecar(
                         f"lineage {ds_id}: external_upstream invalid upstream_origin {up_orig!r}."
                     )
                     continue
+                ref_key = (kind, up_src)
+                if ref_key in seen_refs:
+                    errors.append(
+                        f"lineage {ds_id}: duplicate derived_from entry ({kind!r}, {up_src!r})."
+                    )
+                    continue
+                seen_refs.add(ref_key)
                 recomputed_edges.append(
                     {
                         "from_id": up_src,
@@ -10928,7 +10947,21 @@ def verify_lineage_sidecar(
         errors.append(
             f"lineage.json has {len(recomputed_dangling)} dangling local ref(s): {sample}"
         )
-    if lineage_doc.get("edges") != recomputed_edges:
+    recorded_edges = lineage_doc.get("edges")
+    if isinstance(recorded_edges, list):
+        seen_edge_keys: set[tuple[str, str, str]] = set()
+        for edge in recorded_edges:
+            if not isinstance(edge, Mapping):
+                continue
+            ekey = (
+                str(edge.get("to_dataset_id") or ""),
+                str(edge.get("from_kind") or ""),
+                str(edge.get("from_id") or ""),
+            )
+            if ekey in seen_edge_keys:
+                errors.append(f"lineage.json duplicate edge entry {ekey!r}.")
+            seen_edge_keys.add(ekey)
+    if recorded_edges != recomputed_edges:
         errors.append("lineage.json edges do not match recomputed datasets[*].derived_from.")
 
     for src in dep_adj:

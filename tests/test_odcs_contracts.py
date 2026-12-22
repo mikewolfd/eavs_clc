@@ -633,8 +633,22 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
             "county_fips_2022": "09150",
         }
     )
-    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
-    write_parquet_atomic(pd.DataFrame(gb_rows), data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    ts_df = pd.DataFrame(ts_rows).assign(
+        regist_actv=0,
+        reg_tot=0,
+        reg_rej=0,
+        confnotc_tot=0,
+        remov_tot=0,
+        remov_novote=0,
+        mail_ret=0,
+        mail_rej_tot=0,
+        prov_tot=0,
+        prov_rej=0,
+        turnout_tot=0,
+    )
+    gb_df = pd.DataFrame(gb_rows).assign(geo_resolution="county")
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(gb_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
 
     dim_res = build_all_dimensions(data_dir)
     assert set(dim_res) == {
@@ -778,7 +792,7 @@ def _emit_links(data_dir: Path, tables: dict[str, dict[str, list[object]]]) -> d
         path = data_dir / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(columns), path)
-    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
+    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs", strict_quality_columns=False)
     project = json.loads((data_dir / "odcs" / "project.ddk.json").read_text(encoding="utf-8"))
     return {r["id"].rsplit(":", 1)[-1]: r for r in project["catalog"]["relationships"]}
 
@@ -1599,7 +1613,7 @@ def test_reemit_prunes_stale_contracts_and_definitions(tmp_path: Path) -> None:
     pq_path.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(pa.table({"State_Abbr": ["FL"], "state_fips": ["12"]}), pq_path)
     out_dir = tmp_path / "odcs"
-    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir)
+    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir, strict_quality_columns=False)
 
     stale_contract = out_dir / "legacy" / "stale_table.odcs.json"
     stale_contract.parent.mkdir(parents=True, exist_ok=True)
@@ -1607,7 +1621,7 @@ def test_reemit_prunes_stale_contracts_and_definitions(tmp_path: Path) -> None:
     stale_def = out_dir / "definitions" / "stale-concept.json"
     stale_def.write_text("{}", encoding="utf-8")
 
-    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir)
+    emit_catalog_odcs_contracts(tmp_path, out_dir=out_dir, strict_quality_columns=False)
     assert not stale_contract.exists()
     assert not stale_def.exists()
     assert not stale_contract.parent.exists()
@@ -1626,7 +1640,9 @@ def test_structural_gate_enforces_alternate_unique_keys_and_cross_partition_uniq
         pa.table({"State_Abbr": ["FL", "GA"], "state_fips": ["12", "12"]}),
         dim_path,
     )
-    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs_single")
+    emit_catalog_odcs_contracts(
+        tmp_path, out_dir=tmp_path / "odcs_single", strict_quality_columns=False
+    )
     rep_dup = verify_catalog_odcs_parity(tmp_path, odcs_dir=tmp_path / "odcs_single")
     assert rep_dup["ok"] is False
     assert any(

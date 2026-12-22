@@ -30,6 +30,7 @@ from loguru import logger
 from eavs.config import resolve_data_dir
 from eavs.io import write_text_atomic
 
+_DEFAULT_CLI_TIMEOUT_SECONDS: float = 120.0
 _DUCKDB_COMPAT_MACROS: tuple[str, ...] = (
     "CREATE OR REPLACE TEMP MACRO regexp_like(s, p) AS regexp_matches(s, p);",
     "CREATE OR REPLACE TEMP MACRO array_distinct(a) AS list_distinct(a);",
@@ -250,6 +251,17 @@ def _read_parquet_sql_expr(paths: Sequence[Path]) -> str:
     return f"read_parquet([{items}], union_by_name=false)"
 
 
+def _resolve_docspec_binary() -> str | None:
+    """Return configured executable docspec binary path, or None if absent/non-executable."""
+    binary = os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN")
+    if not binary:
+        return None
+    bin_path = Path(binary)
+    if bin_path.is_file() and os.access(bin_path, os.X_OK):
+        return str(bin_path)
+    return None
+
+
 def _resolve_engine(engine: str) -> str:
     if engine not in _SUPPORTED_ENGINES:
         raise ValueError(f"Unsupported engine {engine!r} (valid: {sorted(_SUPPORTED_ENGINES)}).")
@@ -277,11 +289,10 @@ def _resolve_engine(engine: str) -> str:
                 "Requested engine='duckdb', but neither duckdb Python package nor CLI is available."
             )
     if engine == "docspec":
-        binary = os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN")
-        if not binary or not Path(binary).is_file():
+        if _resolve_docspec_binary() is None:
             raise RuntimeError(
                 "Requested engine='docspec', but DDK_DOCSPEC_BINARY / DDK_DOCSPEC_BIN is not set "
-                "to an existing binary."
+                "to an existing executable binary."
             )
         return "docspec"
 
@@ -294,8 +305,7 @@ def _resolve_engine(engine: str) -> str:
         pass
     if shutil.which("duckdb"):
         return "duckdb-cli"
-    binary = os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN")
-    if binary and Path(binary).is_file():
+    if _resolve_docspec_binary() is not None:
         return "docspec"
     raise RuntimeError(
         "No SQL quality engine available. Install Python 'duckdb', add 'duckdb' CLI to PATH, "
@@ -303,24 +313,31 @@ def _resolve_engine(engine: str) -> str:
     )
 
 
-def _duckdb_cli_run_script(script: str, duckdb_bin: str) -> list[dict[str, Any]]:
-    """Run SQL script via DuckDB CLI stdin with zero shell invocation and JSON output."""
-    base_cmd = [duckdb_bin, "-dark-mode", "-json"]
-    proc = subprocess.run(
-        base_cmd,
-        input=script,
-        capture_output=True,
-        text=True,
-        check=False,
+def _duckdb_cli_run_script(
+    script: str,
+    duckdb_bin: str,
+    *,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Run SQL script via DuckDB CLI stdin with init disabled, timeout, and JSON output."""
+    flag_sets = (
+        ["-no-init", "-dark-mode", "-json"],
+        ["-no-init", "-json"],
+        ["-json"],
     )
-    if proc.returncode != 0 and "unrecognized option" in (proc.stderr or "").lower():
+    proc: subprocess.CompletedProcess[str] | None = None
+    for flags in flag_sets:
         proc = subprocess.run(
-            [duckdb_bin, "-json"],
+            [duckdb_bin, *flags],
             input=script,
             capture_output=True,
             text=True,
+            timeout=timeout,
             check=False,
         )
+        if proc.returncode == 0 or "unrecognized option" not in (proc.stderr or "").lower():
+            break
+    assert proc is not None
     if proc.returncode != 0:
         raise RuntimeError(
             f"DuckDB CLI query failed (exit {proc.returncode}): {proc.stderr.strip()}"
@@ -341,6 +358,7 @@ def _execute_queries_on_views(
     engine_name: str,
     duckdb_conn: Any = None,
     is_join_metrics: bool = False,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
 ) -> dict[str, list[dict[str, Any]]]:
     """Execute compiled SQL queries against named temp views on the selected engine."""
     if not queries:
@@ -387,7 +405,7 @@ def _execute_queries_on_views(
         for q in queries:
             q_sql = _rewrite_right_anti_join_for_duckdb(q["sql"]) if is_join_metrics else q["sql"]
             script = f"{preamble}\n{q_sql.rstrip(';')};\n"
-            results[q["name"]] = _duckdb_cli_run_script(script, duckdb_bin)
+            results[q["name"]] = _duckdb_cli_run_script(script, duckdb_bin, timeout=timeout)
         return results
 
     if engine_name == "docspec":
@@ -396,9 +414,11 @@ def _execute_queries_on_views(
         docspec_adapter_cls = docspec_mod.DocSpecAdapter
         default_limits = gate_mod.DEFAULT_DOCSPEC_GATE_LIMITS
 
-        binary = os.environ.get("DDK_DOCSPEC_BINARY") or os.environ.get("DDK_DOCSPEC_BIN")
-        if not binary or not Path(binary).is_file():
-            raise RuntimeError("DDK_DOCSPEC_BINARY / DDK_DOCSPEC_BIN is not set to a valid binary.")
+        binary = _resolve_docspec_binary()
+        if binary is None:
+            raise RuntimeError(
+                "DDK_DOCSPEC_BINARY / DDK_DOCSPEC_BIN is not set to an executable binary."
+            )
         inputs = []
         for vname, paths in views.items():
             if len(paths) != 1:
@@ -408,7 +428,7 @@ def _execute_queries_on_views(
                 )
             inputs.append({"kind": "parquet", "name": vname, "path": str(paths[0])})
         with tempfile.TemporaryDirectory(prefix="eavs-ddk-quality-") as tmp:
-            tmp_path = Path(tmp)
+            tmp_path = Path(tmp).resolve()
             adapter = docspec_adapter_cls(
                 binary,
                 dict(default_limits),
@@ -443,6 +463,7 @@ def _evaluate_compiled_dataset(
     engine_name: str,
     alias: str | None = None,
     duckdb_conn: Any = None,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Execute one dataset's compiled counters and classify every rule fail-closed."""
     unmapped = [
@@ -455,6 +476,7 @@ def _evaluate_compiled_dataset(
         queries,
         engine_name=engine_name,
         duckdb_conn=duckdb_conn,
+        timeout=timeout,
     )
 
     results: list[dict[str, Any]] = []
@@ -565,6 +587,7 @@ def evaluate_parquet_quality(
     engine: str = "auto",
     table_name: str | None = None,
     table_schema: str | None = None,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Compile and execute ODCS quality counters against one Parquet file or partition set."""
     paths = _normalize_parquet_paths(parquet_path)
@@ -581,6 +604,7 @@ def evaluate_parquet_quality(
         display_files=[p.name for p in paths],
         compiled=compiled,
         engine_name=engine_name,
+        timeout=timeout,
     )
     unmapped_count = len(ds_report["unmapped"])
     decision = "passed" if ds_report["rules_failed"] == 0 and unmapped_count == 0 else "failed"
@@ -605,6 +629,7 @@ def evaluate_catalog_quality(
     engine: str = "auto",
     include_join_metrics: bool = False,
     selected_aliases: Collection[str] | None = None,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
 ) -> dict[str, Any]:
     """Evaluate compiled DDK ODCS quality counters across an emitted catalog directory."""
     odcs_root = Path(stage_dir).resolve()
@@ -656,6 +681,11 @@ def evaluate_catalog_quality(
             raw_members = entry["partitions"] if "partitions" in entry else (entry,)
             rel_files = [str(m["parquet_rel_path"]) for m in raw_members]
             abs_files = _normalize_parquet_paths([data_root / rf for rf in rel_files])
+            if table_name in views_for_joins:
+                raise ValueError(
+                    f"Duplicate table_name {table_name!r} across catalog aliases "
+                    f"(collides on alias {alias!r}); cannot register unambiguous SQL views."
+                )
             views_for_joins[table_name] = abs_files
             dataset_tables[alias] = table_name
 
@@ -672,6 +702,7 @@ def evaluate_catalog_quality(
                 engine_name=engine_name,
                 alias=alias,
                 duckdb_conn=duckdb_conn,
+                timeout=timeout,
             )
             dataset_reports.append(ds_report)
             violations.extend(ds_violations)
@@ -714,6 +745,7 @@ def evaluate_catalog_quality(
                 engine_name=engine_name,
                 duckdb_conn=duckdb_conn,
                 is_join_metrics=True,
+                timeout=timeout,
             )
             for rel in compiled_joins.get("relationships") or ():
                 rel_id = rel["relationshipId"]

@@ -2397,6 +2397,41 @@ def build_descriptor(
 
     if run_quality_gates:
         from companions.ddk_quality import evaluate_catalog_quality
+        from companions.odcs import CORE_DATASET_SPECS
+
+        for alias in sorted(selected_aliases):
+            contract_rel = datasets[alias]["path"]
+            entry = entries[contract_rel]
+            tname = str(entry["table_name"])
+            spec = CORE_DATASET_SPECS.get(tname)
+            if spec is None:
+                continue
+            schema_obj = contracts_by_path[contract_rel]["schema"][0]
+            emitted_props = {p["name"]: p for p in schema_obj.get("properties") or ()}
+            missing_cc = sorted(c for c in spec.column_constraints if c not in emitted_props)
+            missing_prop_q: list[str] = []
+            for col, cfg in spec.column_constraints.items():
+                if col not in emitted_props or not cfg.get("quality"):
+                    continue
+                emitted_pq_ids = {
+                    str(r.get("id")) for r in emitted_props[col].get("quality") or () if r.get("id")
+                }
+                for r in cfg["quality"]:
+                    rid = str(r.get("id") or "")
+                    if rid and rid not in emitted_pq_ids:
+                        missing_prop_q.append(f"{col}:{rid}")
+            emitted_q_ids = {
+                str(q.get("id")) for q in schema_obj.get("quality") or () if q.get("id")
+            }
+            expected_q_ids = {str(q.get("id")) for q in spec.quality if q.get("id")}
+            missing_q_ids = sorted(expected_q_ids - emitted_q_ids)
+            if missing_cc or missing_q_ids or missing_prop_q:
+                raise ValueError(
+                    f"Catalog contract for {tname!r} omitted required quality declarations "
+                    f"(missing_column_constraints={missing_cc}, "
+                    f"missing_property_quality_ids={sorted(missing_prop_q)}, "
+                    f"missing_quality_ids={missing_q_ids})."
+                )
 
         quality_report = evaluate_catalog_quality(
             odcs_dir,

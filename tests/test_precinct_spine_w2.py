@@ -293,6 +293,7 @@ def test_monotone_ei_odcs_spec_fk_topology_and_hygiene(tmp_path: Path) -> None:
             pa.field("county_fips_2022", pa.string(), nullable=False),
             pa.field("state_fips", pa.string(), nullable=False),
             pa.field("State_Abbr", pa.string(), nullable=False),
+            pa.field("is_ct_planning_region", pa.bool_(), nullable=False),
         ]
     )
     dim_pq = tmp_path / "dim_county_2022.parquet"
@@ -302,6 +303,7 @@ def test_monotone_ei_odcs_spec_fk_topology_and_hygiene(tmp_path: Path) -> None:
                 pa.array(["09110"], type=pa.string()),
                 pa.array(["09"], type=pa.string()),
                 pa.array(["CT"], type=pa.string()),
+                pa.array([True], type=pa.bool_()),
             ],
             schema=dim_schema,
         ),

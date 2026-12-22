@@ -1421,7 +1421,7 @@ def test_emit_and_verify_catalog_odcs_contracts_skips_raw_and_checks_tiers(tmp_p
         data_dir / "cleaned" / "timeseries_sentinels.parquet",
     )
 
-    emitted = emit_catalog_odcs_contracts(data_dir)
+    emitted = emit_catalog_odcs_contracts(data_dir, strict_quality_columns=False)
     manifest = emitted["manifest"]
     manifest_path: Path = emitted["manifest_path"]
     assert manifest["apiVersion"] == ODCS_API_VERSION
@@ -1453,7 +1453,10 @@ def test_emit_and_verify_catalog_odcs_contracts_skips_raw_and_checks_tiers(tmp_p
     # Tier-scoped emission (core + tier_a only) excludes tier_b and tier_c
     scoped_dir = tmp_path / "odcs_core_a"
     scoped = emit_catalog_odcs_contracts(
-        data_dir, out_dir=scoped_dir, include_tiers=("core", "tier_a")
+        data_dir,
+        out_dir=scoped_dir,
+        include_tiers=("core", "tier_a"),
+        strict_quality_columns=False,
     )
     scoped_tiers = {e["manifest_tier"] for e in scoped["manifest"]["contracts"]}
     assert scoped_tiers == {"core", "tier_a"}
@@ -1625,6 +1628,11 @@ def test_pipeline_extended_cli_flags_and_end_to_end_mart_odcs_wiring(
     ):
         monkeypatch.setattr(mod, "main", lambda argv=None: None)
     monkeypatch.setattr(eavs_pipeline, "PROJ_ROOT", tmp_path)
+    orig_emit = emit_catalog_odcs_contracts
+    monkeypatch.setattr(
+        "companions.odcs.emit_catalog_odcs_contracts",
+        lambda *args, **kwargs: orig_emit(*args, strict_quality_columns=False, **kwargs),
+    )
 
     executed = eavs_pipeline.run_pipeline(
         with_connectors=False,
@@ -2568,13 +2576,21 @@ def test_r4_p1_3_ky_statewide_nvra_no_county_broadcast(tmp_path: Path) -> None:
         assert str(m3.loc[(2024, fips), "state_nvra_geo_level"]) == "state"
 
 
-def test_r4_p2_1_odcs_verify_only_honors_manifest_include_tiers(tmp_path: Path) -> None:
+def test_r4_p2_1_odcs_verify_only_honors_manifest_include_tiers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """P2-1: `companions.odcs --verify-only` honors manifest['include_tiers'] when --tiers unset."""
     data_dir = tmp_path / "data"
     extra_root = tmp_path / "extra"
     _stage_core_eavs(data_dir)
     _stage_synthetic_companions(data_dir, extra_root)
     odcs_dir = tmp_path / "odcs_core_a"
+    orig_emit = emit_catalog_odcs_contracts
+    monkeypatch.setattr(
+        "companions.odcs.emit_catalog_odcs_contracts",
+        lambda *args, **kwargs: orig_emit(*args, strict_quality_columns=False, **kwargs),
+    )
 
     # Emit ONLY core + tier_a while tier_b and tier_c Parquets exist on disk
     odcs_main(

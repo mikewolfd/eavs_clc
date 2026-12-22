@@ -18,6 +18,8 @@ import pytest
 
 from companions.ddk_descriptor import build_descriptor
 from companions.ddk_quality import (
+    _duckdb_cli_run_script,
+    _resolve_docspec_binary,
     _rewrite_right_anti_join_for_duckdb,
     compile_catalog_join_metrics,
     compile_contract_quality_counters,
@@ -27,6 +29,7 @@ from companions.ddk_quality import (
 from companions.odcs import (
     CORE_DATASET_SPECS,
     DatasetSpec,
+    _quality_rule_referenced_columns,
     assert_odcs_arrow_parity,
     build_odcs_contract,
     build_odcs_contract_from_parquet,
@@ -445,7 +448,21 @@ def test_join_metrics_compilation_and_orphan_detection(tmp_path: Path) -> None:
     odcs_dir = tmp_path / "odcs"
 
     write_parquet_atomic(
-        pd.DataFrame({"State_Abbr": pd.Series(["VA", "CT"], dtype="string")}),
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["VA", "CT"], dtype="string"),
+                "state_fips": pd.Series(["51", "09"], dtype="string"),
+                "state_full": pd.Series(["Virginia", "Connecticut"], dtype="string"),
+                "ocd_id": pd.Series(
+                    [
+                        "ocd-division/country:us/state:va",
+                        "ocd-division/country:us/state:ct",
+                    ],
+                    dtype="string",
+                ),
+                "is_territory": pd.Series([False, False], dtype="bool"),
+            }
+        ),
         data_dir / "enriched/companions/dimensions/dim_state.parquet",
     )
     write_parquet_atomic(
@@ -698,3 +715,402 @@ def test_real_data_all_parquets_pass_ddk_quality_gates(tmp_path: Path) -> None:
     assert report["decision"] == "passed"
     assert report["tables_checked"] == manifest["contract_count"]
     assert report["rules_checked"] > 0
+
+
+def test_p1_1_null_injection_fails_closed_on_nullable_schemas(tmp_path: Path) -> None:
+    """NULLs in SQL-ruled columns fail closed even when Arrow Parquet fields are nullable=True."""
+    engine = _require_ddk_and_duckdb()
+
+    cases: list[tuple[str, pa.Schema, list[dict], tuple[str, str]]] = [
+        (
+            "timeseries",
+            pa.schema(
+                [
+                    pa.field("eavs_row_id", pa.string(), nullable=True),
+                    pa.field("Year", pa.int64(), nullable=True),
+                    pa.field("regist_tot", pa.int64(), nullable=True),
+                ]
+            ),
+            [{"eavs_row_id": "2024|VA|5101300000|A|1", "Year": None, "regist_tot": 100}],
+            ("Year-not-null", "year-even"),
+        ),
+        (
+            "dim_county_2020",
+            pa.schema(
+                [
+                    pa.field("county_fips_2020", pa.string(), nullable=True),
+                    pa.field("state_fips", pa.string(), nullable=True),
+                    pa.field("is_ct_legacy_county", pa.bool_(), nullable=True),
+                ]
+            ),
+            [{"county_fips_2020": "09001", "state_fips": "09", "is_ct_legacy_county": None}],
+            ("is_ct_legacy_county-not-null", "ct-legacy-county-flag"),
+        ),
+        (
+            "bridge_county_2020_2022",
+            pa.schema(
+                [
+                    pa.field("county_fips_2020", pa.string(), nullable=True),
+                    pa.field("county_fips_2022", pa.string(), nullable=True),
+                    pa.field("bitemporal_relation_type", pa.string(), nullable=True),
+                    pa.field("ct_town_count", pa.int64(), nullable=True),
+                    pa.field("town_share_of_2020_county", pa.float64(), nullable=True),
+                    pa.field("voter_share_of_2020_county", pa.float64(), nullable=True),
+                ]
+            ),
+            [
+                {
+                    "county_fips_2020": "51013",
+                    "county_fips_2022": "51013",
+                    "bitemporal_relation_type": None,
+                    "ct_town_count": None,
+                    "town_share_of_2020_county": 1.0,
+                    "voter_share_of_2020_county": 1.0,
+                }
+            ],
+            ("bitemporal_relation_type-not-null", "ct-town-count-scope"),
+        ),
+        (
+            "medsl_countypres_clean",
+            pa.schema(
+                [
+                    pa.field("year", pa.int64(), nullable=True),
+                    pa.field("medsl_join_fips", pa.string(), nullable=True),
+                    pa.field("medsl_unit_count", pa.int64(), nullable=True),
+                    pa.field("dem_votes", pa.float64(), nullable=True),
+                    pa.field("rep_votes", pa.float64(), nullable=True),
+                    pa.field("other_votes", pa.float64(), nullable=True),
+                    pa.field("total_pres_votes", pa.float64(), nullable=True),
+                    pa.field("top_candidate_votes", pa.float64(), nullable=True),
+                    pa.field("runner_up_votes", pa.float64(), nullable=True),
+                    pa.field("margin_votes", pa.float64(), nullable=True),
+                    pa.field("margin_pct", pa.float64(), nullable=True),
+                ]
+            ),
+            [
+                {
+                    "year": 2024,
+                    "medsl_join_fips": "51013",
+                    "medsl_unit_count": 1,
+                    "dem_votes": None,
+                    "rep_votes": 10.0,
+                    "other_votes": 0.0,
+                    "total_pres_votes": 999999.0,
+                    "top_candidate_votes": 10.0,
+                    "runner_up_votes": 0.0,
+                    "margin_votes": 10.0,
+                    "margin_pct": 10.0 / 999999.0,
+                }
+            ],
+            ("dem_votes-not-null", "medsl-vote-total-conservation"),
+        ),
+        (
+            "policy_survey",
+            pa.schema(
+                [
+                    pa.field("Year", pa.int64(), nullable=True),
+                    pa.field("State_Abbr", pa.string(), nullable=True),
+                    pa.field("eric_member_election_day", pa.bool_(), nullable=True),
+                    pa.field("eric_member_intercycle", pa.string(), nullable=True),
+                ]
+            ),
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "eric_member_election_day": None,
+                    "eric_member_intercycle": "full_cycle_member",
+                }
+            ],
+            ("eric_member_election_day-not-null", "eric-membership-consistency"),
+        ),
+        (
+            "uocava_anomalies",
+            pa.schema(
+                [
+                    pa.field("eavs_row_id", pa.string(), nullable=True),
+                    pa.field("anomaly_type", pa.string(), nullable=True),
+                    pa.field("Year", pa.int64(), nullable=True),
+                    pa.field("subitem_value", pa.float64(), nullable=True),
+                    pa.field("total_value", pa.float64(), nullable=True),
+                ]
+            ),
+            [
+                {
+                    "eavs_row_id": "2024|VA|5101300000|A|1",
+                    "anomaly_type": "fpca_rej_gt_fpca_tot",
+                    "Year": 2024,
+                    "subitem_value": None,
+                    "total_value": 5.0,
+                }
+            ],
+            ("subitem_value-not-null", "subitem-gt-total"),
+        ),
+    ]
+
+    for spec_name, schema, rows, expected_failed_ids in cases:
+        base_spec = CORE_DATASET_SPECS[spec_name]
+        cols = set(schema.names)
+        spec = DatasetSpec(
+            dataset_id=base_spec.dataset_id,
+            table_name=base_spec.table_name,
+            tier=base_spec.tier,
+            origin=base_spec.origin,
+            entity_grain=base_spec.entity_grain,
+            primary_key=base_spec.primary_key,
+            column_constraints={k: v for k, v in base_spec.column_constraints.items() if k in cols},
+            quality=base_spec.quality,
+        )
+        contract = build_odcs_contract(schema, spec)
+        pq_path = tmp_path / f"{spec_name}_null.parquet"
+        pq.write_table(pa.Table.from_pylist(rows, schema=schema), pq_path)
+        rep = evaluate_parquet_quality(pq_path, contract, engine=engine)
+        assert rep["decision"] == "failed", (spec_name, rep)
+        failed_ids = {v["rule_id"] for v in rep["violations"]}
+        for eid in expected_failed_ids:
+            assert eid in failed_ids, (spec_name, eid, failed_ids)
+
+
+def test_p1_2_strict_quality_columns_and_duplicate_values_validation(tmp_path: Path) -> None:
+    """Renamed/missing quality columns fail closed in emit and build_descriptor."""
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "fips2020": pd.Series(["09001"], dtype="string"),
+                "state_fips": pd.Series(["09"], dtype="string"),
+                "State_Abbr": pd.Series(["CT"], dtype="string"),
+                "county_name": pd.Series(["Fairfield"], dtype="string"),
+                "is_ct_legacy_county": pd.Series([True], dtype="bool"),
+            }
+        ),
+        data_dir / "enriched/companions/dimensions/dim_county_2020.parquet",
+    )
+    with pytest.raises(ValueError, match="omits required quality columns.*county_fips_2020"):
+        emit_catalog_odcs_contracts(data_dir, out_dir=odcs_dir)
+
+    # Non-strict emission allows minimal fixture, but build_descriptor(run_quality_gates=True)
+    # still refuses the stripped contract before HTTP I/O (stage dim_state so lineage passes).
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["CT"], dtype="string"),
+                "state_fips": pd.Series(["09"], dtype="string"),
+                "state_full": pd.Series(["Connecticut"], dtype="string"),
+                "ocd_id": pd.Series(["ocd-division/country:us/state:ct"], dtype="string"),
+                "is_territory": pd.Series([False], dtype="bool"),
+            }
+        ),
+        data_dir / "enriched/companions/dimensions/dim_state.parquet",
+    )
+    emit_catalog_odcs_contracts(data_dir, out_dir=odcs_dir, strict_quality_columns=False)
+    with httpx.Client(base_url="https://example.test") as client:
+        with pytest.raises(ValueError, match="omitted required quality declarations"):
+            build_descriptor(
+                data_dir,
+                odcs_dir,
+                base_url="https://example.test",
+                client=client,
+                run_quality_gates=True,
+            )
+
+    # duplicateValues arguments.properties validation (list/tuple + missing columns).
+    schema = pa.schema([pa.field("a", pa.string()), pa.field("b", pa.string())])
+    base = dict(
+        dataset_id="dup_val_test",
+        table_name="dup_val_test",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+    )
+    assert _quality_rule_referenced_columns(
+        {"metric": "duplicateValues", "arguments": {"properties": ("a", "b")}, "mustBe": 0}
+    ) == {"a", "b"}
+    with pytest.raises(ValueError, match="non-empty list/tuple"):
+        build_odcs_contract(
+            schema,
+            DatasetSpec(
+                **base,
+                quality=(
+                    {
+                        "id": "bad-dup",
+                        "metric": "duplicateValues",
+                        "arguments": {"properties": "a"},
+                        "mustBe": 0,
+                    },
+                ),
+            ),
+        )
+    with pytest.raises(ValueError, match="missing columns"):
+        build_odcs_contract(
+            schema,
+            DatasetSpec(
+                **base,
+                quality=(
+                    {
+                        "id": "miss-dup",
+                        "metric": "duplicateValues",
+                        "arguments": {"properties": ("a", "missing_col")},
+                        "mustBe": 0,
+                    },
+                ),
+            ),
+        )
+
+
+def test_p2_1_medsl_margin_pct_division_guarded_with_nullif(tmp_path: Path) -> None:
+    """medsl-margin-pct-conservation uses NULLIF and passes safely when total_pres_votes == 0."""
+    engine = _require_ddk_and_duckdb()
+    spec = CORE_DATASET_SPECS["medsl_countypres_clean"]
+    rule = next(q for q in spec.quality if q["id"] == "medsl-margin-pct-conservation")
+    assert 'NULLIF("total_pres_votes", 0)' in rule["query"]
+
+    schema = pa.schema(
+        [
+            pa.field("year", pa.int64(), nullable=True),
+            pa.field("medsl_join_fips", pa.string(), nullable=True),
+            pa.field("medsl_unit_count", pa.int64(), nullable=True),
+            pa.field("dem_votes", pa.float64(), nullable=True),
+            pa.field("rep_votes", pa.float64(), nullable=True),
+            pa.field("other_votes", pa.float64(), nullable=True),
+            pa.field("total_pres_votes", pa.float64(), nullable=True),
+            pa.field("top_candidate_votes", pa.float64(), nullable=True),
+            pa.field("runner_up_votes", pa.float64(), nullable=True),
+            pa.field("margin_votes", pa.float64(), nullable=True),
+            pa.field("margin_pct", pa.float64(), nullable=True),
+        ]
+    )
+    sub_spec = DatasetSpec(
+        dataset_id=spec.dataset_id,
+        table_name=spec.table_name,
+        tier=spec.tier,
+        origin=spec.origin,
+        entity_grain=spec.entity_grain,
+        primary_key=spec.primary_key,
+        column_constraints={k: v for k, v in spec.column_constraints.items() if k in schema.names},
+        quality=spec.quality,
+    )
+    contract = build_odcs_contract(schema, sub_spec)
+    pq_path = tmp_path / "medsl_zero.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "year": 2024,
+                    "medsl_join_fips": "51013",
+                    "medsl_unit_count": 1,
+                    "dem_votes": 0.0,
+                    "rep_votes": 0.0,
+                    "other_votes": 0.0,
+                    "total_pres_votes": 0.0,
+                    "top_candidate_votes": 0.0,
+                    "runner_up_votes": 0.0,
+                    "margin_votes": 0.0,
+                    "margin_pct": 0.0,
+                }
+            ],
+            schema=schema,
+        ),
+        pq_path,
+    )
+    rep = evaluate_parquet_quality(pq_path, contract, engine=engine)
+    assert rep["decision"] == "passed", rep
+
+
+def test_p2_2_rejects_date_range_constraints() -> None:
+    """Date/timestamp/time range bounds fail closed because DDK compiles only numeric ranges."""
+    for pa_type in (pa.date32(), pa.timestamp("us"), pa.time64("us")):
+        schema = pa.schema([pa.field("dt", pa_type, nullable=True)])
+        spec = DatasetSpec(
+            dataset_id="date_range_bad",
+            table_name="date_range_bad",
+            tier="A",
+            origin="rule",
+            entity_grain="voter_aggregate",
+            column_constraints={"dt": {"minimum": "2020-01-01"}},
+        )
+        with pytest.raises(ValueError, match="only compiles numeric range bounds"):
+            build_odcs_contract(schema, spec)
+
+
+def test_p2_3_duckdb_cli_no_init_timeout_dup_views_and_docspec_exec(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CLI uses -no-init + timeout; dup table_name fails closed; docspec requires +x bit."""
+    seen_calls: list[tuple[list[str], float | None]] = []
+
+    def _fake_run(cmd: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+        seen_calls.append((list(cmd), _kwargs.get("timeout")))  # type: ignore[arg-type]
+        return subprocess.CompletedProcess(cmd, 0, stdout='[{"ok": 1}]', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    rows = _duckdb_cli_run_script("SELECT 1 AS ok;\n", "/usr/bin/duckdb", timeout=42.5)
+    assert rows == [{"ok": 1}]
+    assert "-no-init" in seen_calls[0][0]
+    assert seen_calls[0][1] == 42.5
+
+    # docspec binary check requires executable bit.
+    fake_bin = tmp_path / "docspec"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_bin.chmod(0o644)
+    monkeypatch.setenv("DDK_DOCSPEC_BINARY", str(fake_bin))
+    assert _resolve_docspec_binary() is None
+    fake_bin.chmod(0o755)
+    assert _resolve_docspec_binary() == str(fake_bin)
+
+    # Duplicate table_name across two catalog aliases fails closed.
+    data_dir = tmp_path / "dup_data"
+    odcs_dir = tmp_path / "dup_odcs"
+    data_dir.mkdir()
+    odcs_dir.mkdir()
+    pq_a = data_dir / "a.parquet"
+    pq_b = data_dir / "b.parquet"
+    pq.write_table(pa.table({"x": [1]}), pq_a)
+    pq.write_table(pa.table({"x": [2]}), pq_b)
+    c_doc = build_odcs_contract(
+        pa.schema([pa.field("x", pa.int64())]),
+        DatasetSpec(
+            dataset_id="dup_tbl",
+            table_name="dup_tbl",
+            tier="A",
+            origin="rule",
+            entity_grain="voter_aggregate",
+        ),
+    )
+    (odcs_dir / "a.odcs.json").write_text(json.dumps(c_doc), encoding="utf-8")
+    (odcs_dir / "b.odcs.json").write_text(json.dumps(c_doc), encoding="utf-8")
+    (odcs_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "contracts": [
+                    {
+                        "contract_rel_path": "a.odcs.json",
+                        "parquet_rel_path": "a.parquet",
+                        "table_name": "dup_tbl",
+                    },
+                    {
+                        "contract_rel_path": "b.odcs.json",
+                        "parquet_rel_path": "b.parquet",
+                        "table_name": "dup_tbl",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    (odcs_dir / "project.ddk.json").write_text(
+        json.dumps(
+            {
+                "artifacts": {
+                    "alias-a": {"kind": "dataset", "path": "a.odcs.json", "object": "dup_tbl"},
+                    "alias-b": {"kind": "dataset", "path": "b.odcs.json", "object": "dup_tbl"},
+                },
+                "catalog": {"relationships": []},
+            }
+        ),
+        encoding="utf-8",
+    )
+    if _has_ddk_counters():
+        with pytest.raises(ValueError, match="Duplicate table_name"):
+            evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine="duckdb-cli")

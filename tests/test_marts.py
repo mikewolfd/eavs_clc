@@ -10868,3 +10868,648 @@ def test_wave4_structural_mart_integrity_fixes(tmp_path: Path) -> None:
     assert pd.isna(nv3204["cvr_undervotes"])
     assert pd.isna(nv3204["cvr_overvotes"])
     assert float(nv3204["cvr_residual_votes"]) == pytest.approx(100.0)
+
+    assert str(nv3204["cvr_contest_scope"]) == "all_contests"
+
+
+def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Wave 5 end-to-end synthetic regression checks across errata and marts 2/3/4/6/7/8."""
+    import json
+
+    import numpy as np
+
+    from companions import mart
+    from companions.finance.budget_harmonizer import harmonize_mohr_mit_opcap
+
+    # 1. Errata index: fail closed on scope=jurisdiction without FIPS10; no multi_juris escalation;
+    #    CT town FIPS map onto CT PRs 09110/09120.
+    bad_err = pd.DataFrame(
+        [
+            {
+                "erratum_id": "BAD_JURIS",
+                "state_abbr": "TX",
+                "years": "2024",
+                "scope": "jurisdiction",
+                "affected_columns": "mail_ret",
+                "severity": "high",
+                "pipeline_handling": "mask",
+                "evidence_summary": "No canonical token here",
+                "source_reference": "EAVS",
+            }
+        ]
+    )
+    monkeypatch.setattr(mart, "load_upstream_errata", lambda: bad_err)
+    with pytest.raises(ValueError, match="YYYY\\|ST\\|FIPS10"):
+        mart._load_errata_index()
+    monkeypatch.undo()
+
+    err_idx = mart._load_errata_index()
+    assert (2024, "CT", "09110") in err_idx.mart3_mask_counties
+    assert (2024, "CT", "09120") in err_idx.mart3_mask_counties
+    assert (2024, "CT") not in err_idx.all_state_year_keys
+    assert (2020, "AL", "01095") in err_idx.mart3_mask_counties
+    assert (2020, "IL", "17053") in err_idx.mart3_mask_counties
+    assert "WA" not in mart.SELF_REPORTED_RACE_STATES
+
+    # 2. budget_harmonizer CA signed negative capital credit (-3,836) preserved.
+    mohr_ca = pd.DataFrame(
+        [
+            {
+                "Year": 2016,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06081",
+                "county_fips_2020": "06081",
+                "county": "San Mateo",
+                "operating_total": 2_522_907.0,
+                "capital_total": -3_836.0,
+                "elect_tot_expnd": 2_519_071.0,
+            }
+        ]
+    )
+    ca_out = harmonize_mohr_mit_opcap(mohr_ca)
+    assert len(ca_out) == 1
+    assert str(ca_out["cost_class"].iloc[0]) == "split_op_cap"
+    assert float(ca_out["election_spend_capital_usd"].iloc[0]) == pytest.approx(-3_836.0)
+    assert float(ca_out["election_spend_operating_usd"].iloc[0]) == pytest.approx(2_522_907.0)
+
+    # 3. Synthetic end-to-end Tier-C build covering Marts 2, 3, 4, 6, 7, 8.
+    data_dir = tmp_path / "data"
+    out_dir = tmp_path / "marts"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "NC", "county_fips_2022": "37183"},
+            {"State_Abbr": "WA", "county_fips_2022": "53033"},
+            {"State_Abbr": "VT", "county_fips_2022": "50001"},
+            {"State_Abbr": "CA", "county_fips_2022": "06063"},
+            {"State_Abbr": "CA", "county_fips_2022": "06065"},
+            {"State_Abbr": "OH", "county_fips_2022": "39001"},
+            {"State_Abbr": "AL", "county_fips_2022": "01095"},
+            {"State_Abbr": "TX", "county_fips_2022": "48021"},
+            {"State_Abbr": "KS", "county_fips_2022": "20065"},
+        ],
+    )
+    ts_rows = [
+        # VT 2024 legitimate cured overlap: count(100) + rej(5) > ret(102) <= ret(102) + cure(6)
+        {
+            "eavs_row_id": "2024|VT|5000100000",
+            "Year": 2024,
+            "State_Abbr": "VT",
+            "FIPSCode": "5000100000",
+            "Jurisdiction_Name": "ADDISON",
+            "regist_tot": 1000,
+            "regist_actv": 950,
+            "turnout_tot": 600,
+            "mail_trans_tot": 200,
+            "mail_ret": 102,
+            "mail_count": 100,
+            "mail_rej_tot": 5,
+            "mail_cure_count": 6,
+            "turnout_mail": 100,
+            "turnout_ed": 400,
+            "turnout_ev": 100,
+            "pworker_tot": 10,
+            "pollplace_ed_tot": 5,
+            "remov_tot": 50,
+            "remov_novote": 10,
+        },
+        # NC 2024 baseline + ret > sent case checked via OH 2024
+        {
+            "eavs_row_id": "2024|NC|3718300000",
+            "Year": 2024,
+            "State_Abbr": "NC",
+            "FIPSCode": "3718300000",
+            "Jurisdiction_Name": "WAKE",
+            "regist_tot": 10000,
+            "regist_actv": 9000,
+            "turnout_tot": 7000,
+            "mail_trans_tot": 500,
+            "mail_ret": 400,
+            "mail_count": 390,
+            "mail_rej_tot": 10,
+            "turnout_ed": 3000,
+            "turnout_ev": 3000,
+            "pworker_tot": 50,
+            "pollplace_ed_tot": 10,
+            "remov_tot": 200,
+            "remov_novote": 50,
+        },
+        # OH 2024 ret > sent AND empty state_admin_mail_source
+        {
+            "eavs_row_id": "2024|OH|3900100000",
+            "Year": 2024,
+            "State_Abbr": "OH",
+            "FIPSCode": "3900100000",
+            "Jurisdiction_Name": "ADAMS",
+            "regist_tot": 1000,
+            "regist_actv": 900,
+            "turnout_tot": 500,
+            "mail_trans_tot": 100,
+            "mail_ret": 120,
+            "mail_count": 110,
+            "mail_rej_tot": 10,
+            "turnout_ed": 400,
+            "turnout_ev": 0,
+            "pworker_tot": 4,
+            "pollplace_ed_tot": 5,
+            "remov_tot": 50,
+            "remov_novote": 10,
+        },
+        # KS 2022 a12e > remov_tot
+        {
+            "eavs_row_id": "2022|KS|2006500000",
+            "Year": 2022,
+            "State_Abbr": "KS",
+            "FIPSCode": "2006500000",
+            "Jurisdiction_Name": "GRAHAM",
+            "regist_tot": 1000,
+            "regist_actv": 900,
+            "turnout_tot": 500,
+            "remov_tot": 100,
+            "remov_novote": 250,
+            "turnout_ed": 400,
+            "turnout_ev": 0,
+            "pworker_tot": 5,
+        },
+        # CA 2024 06063: turnout_ed=NULL (no -88 sentinel), turnout_ev=0 -> spurious 0.0 vpp masked
+        {
+            "eavs_row_id": "2024|CA|0606300000",
+            "Year": 2024,
+            "State_Abbr": "CA",
+            "FIPSCode": "0606300000",
+            "Jurisdiction_Name": "PLUMAS",
+            "regist_tot": 1000,
+            "regist_actv": 900,
+            "turnout_tot": 500,
+            "turnout_ed": np.nan,
+            "turnout_ev": 0,
+            "pworker_tot": 6,
+        },
+        # CA 2024 06065: turnout_ed=NULL WITH -88 sentinel, turnout_ev=0 -> 0.0 vpp preserved
+        {
+            "eavs_row_id": "2024|CA|0606500000",
+            "Year": 2024,
+            "State_Abbr": "CA",
+            "FIPSCode": "0606500000",
+            "Jurisdiction_Name": "RIVERSIDE",
+            "regist_tot": 1000,
+            "regist_actv": 900,
+            "turnout_tot": 500,
+            "turnout_ed": np.nan,
+            "turnout_ev": 0,
+            "pworker_tot": 6,
+        },
+        # WA 2024 (uwed excluded)
+        {
+            "eavs_row_id": "2024|WA|5303300000",
+            "Year": 2024,
+            "State_Abbr": "WA",
+            "FIPSCode": "5303300000",
+            "Jurisdiction_Name": "KING",
+            "regist_tot": 10000,
+            "regist_actv": 9000,
+            "turnout_tot": 7000,
+            "turnout_ed": 2000,
+            "turnout_ev": 0,
+            "pworker_tot": 50,
+        },
+        # AL 2020 Marshall (corrupt endpoint) + 2024 (site_load_spike_pct masked)
+        {
+            "eavs_row_id": "2020|AL|0109500000",
+            "Year": 2020,
+            "State_Abbr": "AL",
+            "FIPSCode": "0109500000",
+            "Jurisdiction_Name": "MARSHALL",
+            "regist_tot": 64249,
+            "regist_actv": 2537,
+            "turnout_tot": 39751,
+            "pollplace_ed_tot": 28,
+            "remov_tot": 2744,
+        },
+        {
+            "eavs_row_id": "2024|AL|0109500000",
+            "Year": 2024,
+            "State_Abbr": "AL",
+            "FIPSCode": "0109500000",
+            "Jurisdiction_Name": "MARSHALL",
+            "regist_tot": 65000,
+            "regist_actv": 62938,
+            "turnout_tot": 40499,
+            "pollplace_ed_tot": 30,
+        },
+        # TX 2020/2024 clean endpoints, flat site count -> gt100pct forced False
+        {
+            "eavs_row_id": "2020|TX|4802100000",
+            "Year": 2020,
+            "State_Abbr": "TX",
+            "FIPSCode": "4802100000",
+            "Jurisdiction_Name": "BASTROP",
+            "regist_tot": 50000,
+            "regist_actv": 45000,
+            "turnout_tot": 30000,
+            "pollplace_ed_tot": 10,
+            "turnout_ed": 20000,
+            "turnout_ev": 10000,
+            "pworker_tot": 5,
+        },
+        {
+            "eavs_row_id": "2024|TX|4802100000",
+            "Year": 2024,
+            "State_Abbr": "TX",
+            "FIPSCode": "4802100000",
+            "Jurisdiction_Name": "BASTROP",
+            "regist_tot": 55000,
+            "regist_actv": 50000,
+            "turnout_tot": 35000,
+            "pollplace_ed_tot": 10,
+            "turnout_ed": 20000,
+            "turnout_ev": 10000,
+            "pworker_tot": 5,
+        },
+    ]
+    ts_df = pd.DataFrame(ts_rows)
+    ts_df["county_fips"] = ts_df["FIPSCode"].str.slice(0, 5)
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "Jurisdiction_Name": ts_df["Jurisdiction_Name"],
+                "canonical_geo_id": ts_df["FIPSCode"],
+                "county_fips_2020": ts_df["county_fips"],
+                "county_fips_2022": ts_df["county_fips"],
+                "geo_resolution": "county",
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024|CA|0606500000",
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "FIPSCode": "0606500000",
+                    "turnout_ed": -88,
+                    "turnout_ev": 0,
+                }
+            ]
+        ),
+        data_dir / "cleaned" / "timeseries_sentinels.parquet",
+    )
+
+    extra = tmp_path / "extra"
+    # NC absentee B1: MAIL + EARLY VOTING + non-returned + ACCEPTED - CURED + rejected
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "EARLY VOTING",
+                    "ballot_rtn_status": "ACCEPTED",
+                    "ballot_count": 50_000,
+                },
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": "UNKNOWN",
+                    "ballot_count": 200,
+                },
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": "SPOILED-EV",
+                    "ballot_count": 100,
+                },
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": "ACCEPTED",
+                    "ballot_count": 900,
+                },
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": "ACCEPTED - CURED",
+                    "ballot_count": 50,
+                },
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": "WITNESS INFO INCOMPLETE",
+                    "ballot_count": 50,
+                },
+            ]
+        ),
+        extra / "nc_absentee_agg.parquet",
+        source_urls=["https://example.test/nc_abs"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # OH absentee with NULL metrics -> state_admin_mail_source must be masked to NULL
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "39001",
+                    "record_count": np.nan,
+                    "ballot_sent": None,
+                    "ballot_returned": None,
+                }
+            ]
+        ),
+        extra / "oh_absentee_summary.parquet",
+        source_urls=["https://example.test/oh_abs"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # WA UWED B4 (must NOT attach to svra_* or clear ecological_fallacy_guard_flag)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "election_type": "General",
+                    "county_fips_2022": "53033",
+                    "total_voters": 1000,
+                    "white_voters": 700,
+                    "black_voters": 100,
+                    "hispanic_voters": 100,
+                    "asian_voters": 100,
+                }
+            ]
+        ),
+        extra / "wa_uwed_voter_county.parquet",
+        source_urls=["https://example.test/wa_uwed"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # NC voter roll B3 with post-2024 sidecar (Dec 2026) -> must NOT leak onto 2024|NC!
+    nc_roll_pq = extra / "nc_voter_roll_county_demo_agg.parquet"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "37183",
+                    "status_cd": "A",
+                    "race_code": "B",
+                    "ethnic_code": "NL",
+                    "voter_count": 200,
+                },
+                {
+                    "county_fips_2022": "37183",
+                    "status_cd": "I",
+                    "race_code": "W",
+                    "ethnic_code": "HL",
+                    "voter_count": 100,
+                },
+            ]
+        ),
+        nc_roll_pq,
+        source_urls=["https://example.test/nc_roll"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    sc_path = Path(f"{nc_roll_pq}.sha256.json")
+    sc_data = json.loads(sc_path.read_text(encoding="utf-8"))
+    sc_data["extra_meta"] = {"raw_last_modified": "Mon, 14 Dec 2026 01:14:56 GMT"}
+    sc_path.write_text(json.dumps(sc_data), encoding="utf-8")
+    # Shocks: AL 01095 corrupt endpoint + TX 48021 flat site count
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01095",
+                    "site_load_spike_pct": 2215.4,
+                    "consolidation_load_spike_gt100pct": True,
+                    "consolidation_shock_source": "eavs_2020_2024",
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48021",
+                    "site_load_spike_pct": 120.0,
+                    "consolidation_load_spike_gt100pct": True,
+                    "consolidation_shock_source": "eavs_2020_2024",
+                },
+            ]
+        ),
+        extra / "county_polling_shock_features.parquet",
+        source_urls=["https://example.test/shocks"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # CES n < 10 suppression
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48021",
+                    "unweighted_n": 5,
+                    "vv_turnout_rate": 0.60,
+                    "self_turnout_rate": 0.95,
+                }
+            ]
+        ),
+        extra / "ces_county_year.parquet",
+        source_urls=["https://example.test/ces"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # BPC n=2 suppression + Ferrer all-NaN has_inc
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "job_posting_count": 2,
+                    "mean_salary_mean": 13_000.0,
+                }
+            ]
+        ),
+        extra / "bpc_workforce_state_year.parquet",
+        source_urls=["https://example.test/bpc"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "policy_year": 2024,
+                    "county_fips_2022": "48021",
+                    "clerk_turnover": np.nan,
+                    "has_inc": np.nan,
+                }
+            ]
+        ),
+        extra / "ferrer_clerk_turnover.parquet",
+        source_urls=["https://example.test/ferrer"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # CVR scope: mixed (kuriwaki_2020 + ga_cvr on 48021 -> 4810)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "4810",
+                    "State_Abbr": "TX",
+                    "county_fips_2022": "48021",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid_119": "3702",
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37183",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        extra / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/cd119"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "county_fips_2020": "48021",
+                    "ballots_cast": 100.0,
+                    "undervotes": 1.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 1.0,
+                }
+            ]
+        ),
+        extra / "kuriwaki_2020_cvr_county.parquet",
+        source_urls=["https://example.test/kur"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "county_fips_2022": "48021",
+                    "ballots_cast": 200.0,
+                    "residual_votes": 4.0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NC",
+                    "county_fips_2022": "37183",
+                    "ballots_cast": 300.0,
+                    "residual_votes": 6.0,
+                },
+            ]
+        ),
+        extra / "ga_cvr_forensics.parquet",
+        source_urls=["https://example.test/ga"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # B1 NC mail
+    assert float(m2.loc[(2024, "37183"), "state_admin_mail_sent"]) == pytest.approx(1_300.0)
+    assert float(m2.loc[(2024, "37183"), "state_admin_mail_returned"]) == pytest.approx(1_000.0)
+    assert float(m2.loc[(2024, "37183"), "state_admin_mail_accepted"]) == pytest.approx(950.0)
+    assert float(m2.loc[(2024, "37183"), "state_admin_mail_cured"]) == pytest.approx(50.0)
+    assert float(m2.loc[(2024, "37183"), "state_admin_mail_rejected"]) == pytest.approx(50.0)
+    # VT 2024 cured overlap preserved
+    assert float(m2.loc[(2024, "50001"), "eavs_mail_return_rate"]) == pytest.approx(102.0 / 200.0)
+    # OH 2024 ret > sent masked AND empty state_admin_mail_source masked
+    assert pd.isna(m2.loc[(2024, "39001"), "eavs_mail_return_rate"])
+    assert pd.isna(m2.loc[(2024, "39001"), "eavs_unreturned_mail_rate"])
+    assert pd.isna(m2.loc[(2024, "39001"), "state_admin_mail_source"])
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m3.loc[(2022, "20065"), "eavs_a12e_nonvoting_removal_rate"])
+    assert float(m3.loc[(2022, "20065"), "eavs_purge_rate_tot"]) == pytest.approx(0.10)
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2024, "06063"), "eavs_voters_per_pollworker"])
+    assert float(m4.loc[(2024, "06065"), "eavs_voters_per_pollworker"]) == pytest.approx(0.0)
+    assert pd.isna(m4.loc[(2024, "48021"), "eavs_voters_per_pollworker"])  # 30000/5=6000 > 5000
+    assert pd.isna(m4.loc[(2024, "01095"), "site_load_spike_pct"])
+    assert pd.isna(m4.loc[(2024, "01095"), "consolidation_load_spike_gt100pct"])
+    assert bool(m4.loc[(2024, "48021"), "consolidation_load_spike_gt100pct"]) is False
+    assert int(m4.loc[(2024, "48021"), "ces_county_unweighted_n"]) == 5
+    assert pd.isna(m4.loc[(2024, "48021"), "ces_county_vv_turnout_rate"])
+    assert pd.isna(m4.loc[(2024, "48021"), "ces_county_self_turnout_rate"])
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert int(m6.loc[(2024, "48021"), "bpc_state_job_posting_count"]) == 2
+    assert pd.isna(m6.loc[(2024, "48021"), "bpc_state_mean_salary"])
+    assert pd.isna(m6.loc[(2024, "48021"), "ferrer_has_incumbent"])
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m7.loc[(2024, "53033"), "is_self_reported_race_state"]) is False
+    assert bool(m7.loc[(2024, "53033"), "ecological_fallacy_guard_flag"]) is True
+    assert bool(m7.loc[(2024, "37183"), "is_self_reported_race_state"]) is True
+    assert bool(m7.loc[(2024, "37183"), "ecological_fallacy_guard_flag"]) is True
+    assert pd.isna(m7.loc[(2024, "37183"), "svra_hispanic_share"])
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    )
+    tx_cvr = m8.loc[(m8["cd_geoid"] == "4810") & m8["has_cvr_forensics"]].iloc[0]
+    nc_cvr = m8.loc[(m8["cd_geoid"] == "3702") & m8["has_cvr_forensics"]].iloc[0]
+    non_cvr = m8.loc[~m8["has_cvr_forensics"]]
+    assert str(tx_cvr["cvr_contest_scope"]) == "mixed"
+    assert str(nc_cvr["cvr_contest_scope"]) == "all_contests"
+    assert non_cvr["cvr_contest_scope"].isna().all()

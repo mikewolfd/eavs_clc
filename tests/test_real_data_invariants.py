@@ -1307,30 +1307,31 @@ def test_connector_medsl_turnout_match_ratios(real_data_dir: Path) -> None:
 
 
 def test_odcs_truthfulness_against_real_data(real_data_dir: Path) -> None:
-    """Data-driven ODCS gate: no integer proportion[0,1], in-range reals, no boilerplate."""
+    """Data-driven ODCS gate across all built contracts: 0 boilerplate, honest units & ranges."""
     from companions import mart
-    from companions.odcs import build_odcs_contract
+    from companions.odcs import build_odcs_contract, discover_registered_dataset_specs
 
+    specs = discover_registered_dataset_specs()
+    by_table = {s.table_name: s for s in specs.values()}
+
+    odcs_dir = real_data_dir / "enriched" / "companions" / "odcs"
+    checked: list[tuple[str, pa.Schema, Path | None]] = []
+    if odcs_dir.is_dir():
+        for fp in sorted(odcs_dir.rglob("*.odcs.json")):
+            rel = fp.relative_to(odcs_dir)
+            pq_path = real_data_dir / rel.with_name(rel.name.replace(".odcs.json", ".parquet"))
+            tbl = pq_path.stem
+            if tbl in by_table and pq_path.is_file():
+                schema = (
+                    mart.MART_8_SCHEMA
+                    if tbl == "mart_8_cd_rollups_cvr_forensics"
+                    else pq.read_schema(pq_path)
+                )
+                checked.append((tbl, schema, pq_path))
+
+    # Always cover all 8 marts even when odcs/ directory was not pre-emitted.
+    seen_tables = {t for t, _, _ in checked}
     marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
-    sr_path = real_data_dir / "processed" / "state_rates.parquet"
-    if sr_path.is_file():
-        from companions.odcs import discover_registered_dataset_specs
-
-        sr_spec = discover_registered_dataset_specs()["state_rates"]
-        sr_c = build_odcs_contract(pq.read_schema(sr_path), sr_spec, enforce_concept_types=False)
-        for prop in sr_c["schema"][0]["properties"]:
-            us = next(
-                (
-                    cp["value"]
-                    for cp in prop.get("customProperties", [])
-                    if cp["property"] == "unit_scale"
-                ),
-                None,
-            )
-            assert not (prop["logicalType"] == "integer" and us == "proportion [0, 1]"), (
-                f"state_rates.{prop['name']} is integer with proportion [0, 1]"
-            )
-
     for sk, sc_name in (
         ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
         ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
@@ -1341,16 +1342,17 @@ def test_odcs_truthfulness_against_real_data(real_data_dir: Path) -> None:
         ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
         ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
     ):
-        contract = build_odcs_contract(
-            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
-        )
-        mpq = marts_dir / f"{sk}.parquet"
-        df = pd.read_parquet(mpq) if mpq.is_file() else None
+        if sk not in seen_tables:
+            mpq = marts_dir / f"{sk}.parquet"
+            checked.append((sk, getattr(mart, sc_name), mpq if mpq.is_file() else None))
+
+    assert len(checked) >= 8
+    for tbl, schema, pq_path in checked:
+        contract = build_odcs_contract(schema, by_table[tbl], enforce_concept_types=False)
+        df = pd.read_parquet(pq_path) if pq_path is not None and pq_path.is_file() else None
         for prop in contract["schema"][0]["properties"]:
             desc = prop.get("description", "")
-            assert not re.search(r"mart_.* column '", desc), (
-                f"Placeholder desc: {sk}.{prop['name']}"
-            )
+            assert " column '" not in desc, f"Boilerplate desc: {tbl}.{prop['name']}: {desc}"
             us = next(
                 (
                     cp["value"]
@@ -1360,26 +1362,59 @@ def test_odcs_truthfulness_against_real_data(real_data_dir: Path) -> None:
                 None,
             )
             assert not (prop["logicalType"] == "integer" and us == "proportion [0, 1]"), (
-                f"{sk}.{prop['name']} is integer with proportion [0, 1]"
+                f"{tbl}.{prop['name']} is integer with proportion [0, 1]"
             )
-            if us == "proportion [0, 1]" and df is not None and prop["name"] in df.columns:
-                vals = pd.to_numeric(df[prop["name"]], errors="coerce").dropna()
-                if not vals.empty:
-                    assert float(vals.min()) >= -1e-9 and float(vals.max()) <= 1.0 + 1e-9, (
-                        f"{sk}.{prop['name']} out of [0, 1]: [{vals.min()}, {vals.max()}]"
-                    )
+            if df is not None and prop["name"] in df.columns:
+                if us == "proportion [0, 1]":
+                    vals = pd.to_numeric(df[prop["name"]], errors="coerce").dropna()
+                    if not vals.empty:
+                        assert float(vals.min()) >= -1e-9 and float(vals.max()) <= 1.0 + 1e-9, (
+                            f"{tbl}.{prop['name']} out of [0, 1]: [{vals.min()}, {vals.max()}]"
+                        )
+                elif us == "count":
+                    vals = pd.to_numeric(df[prop["name"]], errors="coerce").dropna()
+                    if not vals.empty:
+                        assert float(vals.min()) >= 0.0, (
+                            f"{tbl}.{prop['name']} negative count min={vals.min()}"
+                        )
 
 
 def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     """Every Python path cited in upstream_errata.csv exists; real marts mask known defects."""
+    from companions.mart import _ERRATA_FIPS10_RE, _load_errata_index
+
     repo_root = Path(__file__).resolve().parents[1]
     errata_df = load_upstream_errata()
     for row in errata_df.itertuples(index=False):
+        if str(row.scope).lower() == "jurisdiction":
+            assert _ERRATA_FIPS10_RE.findall(str(row.evidence_summary)), (
+                f"scope=jurisdiction row missing YYYY|ST|FIPS10 token: {row.erratum_id}"
+            )
         for text in (str(row.pipeline_handling), str(row.source_reference)):
             for match in re.findall(r"[a-zA-Z0-9_./-]+\.py", text):
                 assert (repo_root / match).is_file(), (
                     f"Missing .py cited by {row.erratum_id}: {match}"
                 )
+
+    err_idx = _load_errata_index()
+    assert {
+        (2006, "KY", "21013"),
+        (2006, "WA", "53077"),
+        (2008, "TX", "48229"),
+        (2014, "TX", "48303"),
+        (2020, "AL", "01095"),
+        (2020, "IL", "17053"),
+        (2020, "IL", "17093"),
+        (2020, "IL", "17163"),
+        (2020, "IL", "17169"),
+        (2020, "IL", "17175"),
+        (2022, "IL", "17145"),
+        (2024, "CT", "09110"),
+        (2024, "CT", "09120"),
+        (2024, "IL", "17081"),
+    } <= err_idx.mart3_mask_counties
+    assert (2020, "KS", "20091") in err_idx.mail_swap_counties
+    assert (2022, "UT", "49053") in err_idx.mail_swap_counties
 
     marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
     if not (marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet").is_file():
@@ -1390,6 +1425,36 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     assert not wi08.empty
     assert wi08["has_upstream_errata_flag"].all()
     assert wi08["estimated_unreturned_plus_rejected_mail"].isna().all()
+    assert wi08["eavs_mail_return_rate"].isna().all()
+    assert wi08["eavs_unreturned_mail_rate"].isna().all()
+    sa_cols = [
+        "state_admin_mail_sent",
+        "state_admin_mail_returned",
+        "state_admin_mail_accepted",
+        "state_admin_mail_rejected",
+        "state_admin_mail_cured",
+        "state_admin_mail_rejection_rate",
+    ]
+    empty_sa = m2["state_admin_mail_source"].notna() & m2[sa_cols].isna().all(axis=1)
+    assert int(empty_sa.sum()) == 0
+    nc24_sa = m2[
+        (m2["Year"] == 2024)
+        & (m2["State_Abbr"] == "NC")
+        & (m2["state_admin_mail_source"] == "nc_absentee")
+    ]
+    if not nc24_sa.empty:
+        assert float(nc24_sa["state_admin_mail_returned"].sum()) < 400_000.0
+        assert (
+            nc24_sa["state_admin_mail_accepted"] + nc24_sa["state_admin_mail_rejected"]
+            == nc24_sa["state_admin_mail_returned"]
+        ).all()
+    nj24_sa = m2[
+        (m2["Year"] == 2024)
+        & (m2["State_Abbr"] == "NJ")
+        & (m2["state_admin_mail_source"] == "nj_periodic_pdf")
+    ]
+    if not nj24_sa.empty:
+        assert nj24_sa["state_admin_mail_rejected"].isna().all()
     oh24 = m2[(m2["Year"] == 2024) & (m2["State_Abbr"] == "OH")]
     if not oh24.empty:
         assert not oh24["has_state_admin_mail_detail"].fillna(False).any()
@@ -1408,6 +1473,11 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     il24_j = m3[(m3["Year"] == 2024) & (m3["county_fips_2022"] == "17081")]
     assert il24_j["purge_vs_expected_churn_ratio"].isna().all()
     assert (
+        m3["eavs_a12e_nonvoting_removal_rate"].notna()
+        & m3["eavs_purge_rate_tot"].notna()
+        & (m3["eavs_a12e_nonvoting_removal_rate"] > m3["eavs_purge_rate_tot"] + 1e-9)
+    ).sum() == 0
+    assert (
         m3["sentinel_churn_anomaly_z"].isna() & m3["sentinel_churn_anomaly_flag"].notna()
     ).sum() == 0
 
@@ -1416,6 +1486,12 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     assert ri20["eavs_voters_per_pollworker"].isna().all()
     oh08_k = m4[(m4["Year"] == 2008) & (m4["county_fips_2022"] == "39083")]
     assert oh08_k["eavs_voters_per_pollworker"].isna().all()
+    ca20_pl = m4[(m4["Year"] == 2020) & (m4["county_fips_2022"] == "06063")]
+    assert ca20_pl["eavs_voters_per_pollworker"].isna().all()
+    corrupt_shocks = m4[
+        (m4["Year"] == 2024) & (m4["county_fips_2022"].isin(["01095", "17053", "17093", "17169"]))
+    ]
+    assert corrupt_shocks["site_load_spike_pct"].isna().all()
 
     m6 = pd.read_parquet(marts_dir / "mart_6_governance_finance_shocks.parquet")
     tx24_sal = m6[(m6["Year"] == 2024) & (m6["State_Abbr"] == "TX")][
@@ -1423,10 +1499,22 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     ].dropna()
     if not tx24_sal.empty:
         assert (tx24_sal <= 500_000.0).all()
+    ny20_sal = m6[(m6["Year"] == 2020) & (m6["State_Abbr"] == "NY")]["bpc_state_mean_salary"]
+    assert ny20_sal.isna().all()
+    ca16_sm = m6[(m6["Year"] == 2016) & (m6["county_fips_2022"] == "06081")]
+    if not ca16_sm.empty and ca16_sm["finance_harmonized_source"].eq("mohr_mit_opcap").any():
+        assert float(ca16_sm["election_spend_capital_usd"].iloc[0]) == pytest.approx(-3836.0)
     assert int((m6["ferrer_clerk_turnover"] == 1.0).sum()) >= 100
+
+    m7 = pd.read_parquet(marts_dir / "mart_7_equity_disability_tribal_litigation.parquet")
+    wa_m7 = m7[m7["State_Abbr"] == "WA"]
+    assert wa_m7["ecological_fallacy_guard_flag"].all()
+    nc24_m7 = m7[(m7["Year"] == 2024) & (m7["State_Abbr"] == "NC")]
+    assert not (nc24_m7["svra_hispanic_share"] == 0.0).any()
 
     m8 = pd.read_parquet(marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet")
     nv3204 = m8[(m8["Year"] == 2026) & (m8["cd_geoid"] == "3204")]
     if not nv3204.empty:
         assert nv3204["cvr_undervotes"].isna().all()
         assert nv3204["cvr_overvotes"].isna().all()
+    assert (m8["has_cvr_forensics"] == m8["cvr_contest_scope"].notna()).all()

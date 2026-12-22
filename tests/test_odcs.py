@@ -2303,3 +2303,155 @@ def test_odcs_integer_jurisdictions_unit_scale_and_mart_nonadditive_metadata() -
                 cp["value"] for cp in prop["customProperties"] if cp["property"] == "unit_scale"
             )
             assert us != "numeric", (sk, prop["name"])
+
+
+def test_wave5_odcs_non_mart_descriptions_sentinels_and_units() -> None:
+    """Verify sentinel/policy/timeseries/signed unit scales & zero non-mart boilerplate."""
+    from dataclasses import replace
+    from typing import Any
+
+    from companions import mart
+    from companions.odcs import build_odcs_contract, discover_registered_dataset_specs
+
+    specs = discover_registered_dataset_specs()
+
+    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {p["name"]: p for p in contract["schema"][0]["properties"]}
+
+    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
+        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
+
+    def _minimal_spec(spec: Any) -> Any:
+        return replace(
+            spec,
+            primary_key=(),
+            unique_keys=(),
+            concept_tags={},
+            column_constraints={},
+            relationships=(),
+        )
+
+    # timeseries_sentinels: category/code, is_additive=False, EAC sentinel description.
+    ts_sent_schema = pa.schema(
+        [
+            pa.field("eavs_row_id", pa.string()),
+            pa.field("Year", pa.int64()),
+            pa.field("State_Abbr", pa.string()),
+            pa.field("FIPSCode", pa.string()),
+            pa.field("Jurisdiction_Name", pa.string()),
+            pa.field("regist_tot", pa.int8()),
+            pa.field("mail_rej_tot", pa.int8()),
+        ]
+    )
+    ts_sent_p = _props(
+        build_odcs_contract(
+            ts_sent_schema, specs["timeseries_sentinels"], enforce_concept_types=False
+        )
+    )
+    for col in ("regist_tot", "mail_rej_tot"):
+        cp = _cp_map(ts_sent_p[col])
+        assert cp["unit_scale"] == "category/code"
+        assert cp["is_additive"] is False
+        assert (
+            "-66 not asked / -77 valid skip / -88 not applicable / -99"
+            in ts_sent_p[col]["description"]
+        )
+        assert " column '" not in ts_sent_p[col]["description"]
+
+    # policy_survey: categorical integer items vs date strings.
+    ps_schema = pa.schema(
+        [
+            pa.field("Year", pa.int64()),
+            pa.field("State_Abbr", pa.string()),
+            pa.field("autoreg_use", pa.int64()),
+            pa.field("reg_database", pa.int64()),
+            pa.field("maildeadline_notpostmark", pa.int64()),
+            pa.field("maildeadline_postmark", pa.string()),
+            pa.field("cure_deadline", pa.string()),
+            pa.field("dropbox_quant", pa.int64()),
+        ]
+    )
+    ps_p = _props(
+        build_odcs_contract(
+            ps_schema, _minimal_spec(specs["policy_survey"]), enforce_concept_types=False
+        )
+    )
+    for col in ("autoreg_use", "reg_database", "maildeadline_notpostmark", "dropbox_quant"):
+        cp = _cp_map(ps_p[col])
+        assert cp["unit_scale"] == "category/code"
+        assert cp["is_additive"] is False
+        assert " column '" not in ps_p[col]["description"]
+    for col in ("maildeadline_postmark", "cure_deadline"):
+        assert _cp_map(ps_p[col])["unit_scale"] == "date string"
+
+    # timeseries: EAC section-grounded description (zero boilerplate).
+    ts_schema = pa.schema(
+        [
+            pa.field("regist_tot", pa.int64()),
+            pa.field("mail_rej_tot", pa.int64()),
+            pa.field("drenovvpat_use", pa.int64()),
+            pa.field("generalcomments_com", pa.string()),
+        ]
+    )
+    ts_p = _props(
+        build_odcs_contract(
+            ts_schema, _minimal_spec(specs["timeseries"]), enforce_concept_types=False
+        )
+    )
+    for col, prop in ts_p.items():
+        assert " column '" not in prop["description"], col
+    assert _cp_map(ts_p["drenovvpat_use"])["unit_scale"] == "category/code"
+    assert _cp_map(ts_p["drenovvpat_use"])["is_additive"] is False
+
+    # Signed counts/minutes & updated mart descriptions.
+    medsl_schema = pa.schema([pa.field("residual_vote_count", pa.float64())])
+    medsl_p = _props(
+        build_odcs_contract(
+            medsl_schema,
+            _minimal_spec(specs["eavs_medsl_presidential"]),
+            enforce_concept_types=False,
+        )
+    )
+    assert _cp_map(medsl_p["residual_vote_count"])["unit_scale"] == "signed count"
+
+    m1_p = _props(
+        build_odcs_contract(
+            mart.MART_1_SCHEMA,
+            mart.DATASET_SPECS["mart_1_turnout_residual_votes"],
+            enforce_concept_types=False,
+        )
+    )
+    assert "2006|ND" in m1_p["eavs_regist_all_zero_flag"]["description"]
+
+    m3_p = _props(
+        build_odcs_contract(
+            mart.MART_3_SCHEMA,
+            mart.DATASET_SPECS["mart_3_list_maintenance_policy"],
+            enforce_concept_types=False,
+        )
+    )
+    assert (
+        "eavs_remov_novote_a12e IS NOT NULL OR eavs_remov_convic_a12d IS NOT NULL"
+        in (m3_p["eavs_a12e_verified_not_a12d"]["description"])
+    )
+
+    m4_p = _props(
+        build_odcs_contract(
+            mart.MART_4_SCHEMA,
+            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
+            enforce_concept_types=False,
+        )
+    )
+    assert _cp_map(m4_p["chen_2016_wait_racial_gap_ebayes"])["unit_scale"] == (
+        "signed minutes (Black minus White)"
+    )
+
+    m8_p = _props(
+        build_odcs_contract(
+            mart.MART_8_SCHEMA,
+            mart.DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"],
+            enforce_concept_types=False,
+        )
+    )
+    assert _cp_map(m8_p["cvr_contest_scope"])["unit_scale"] == "category/code"
+    assert "cvr_contest_scope" in m8_p["cvr_residual_vote_rate"]["description"]

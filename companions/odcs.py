@@ -29,6 +29,7 @@ from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 import hashlib
 import importlib
 import json
@@ -1109,7 +1110,8 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         description=(
             "Share of ballot-contest evaluations across ALL contests (including down-ballot races) "
             "recorded as undervotes, overvotes, or non-valid - NOT comparable to single "
-            "benchmark-contest residual vote rates."
+            "benchmark-contest residual vote rates. Filter by cvr_contest_scope "
+            "(top_federal_only vs. all_contests vs. mixed) before comparing across districts."
         ),
         logical_type="number",
         logical_format="f64",
@@ -2945,7 +2947,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "eavs_regist_all_zero_flag": (
         "True when eavs_regist_tot == 0 despite eavs_jurisdiction_count > 0 (catches EAC v2.0 "
-        "literal-zero missing registration in NY/NH 2006 even when coverage_share == 1.0).",
+        "literal-zero missing registration in NY/NH 2006 even when coverage_share == 1.0; note "
+        "2006|ND has no statutory voter registration, distinct from literal-zero missingness).",
         "boolean",
     ),
     "eavs_turnout_rate_registered": (
@@ -3367,7 +3370,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     # Mart 3: List Maintenance, Policy & Churn Detectors
     "eavs_a12e_verified_not_a12d": (
-        "True when A12e non-voting or A12d felony removal counts are separately populated.",
+        "True iff eavs_remov_novote_a12e IS NOT NULL OR eavs_remov_convic_a12d IS NOT NULL "
+        "(tracks separate reporting of A12e non-voting or A12d felony removals).",
         "boolean",
     ),
     "eavs_confnotc_tot": ("Total NVRA confirmation notices sent (EAVS A9a).", "count"),
@@ -3937,9 +3941,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "category/code",
     ),
     "chen_2016_wait_racial_gap_ebayes": (
-        "Chen et al. (2016) empirical-Bayes Black-White smartphone wait-time gap in minutes "
+        "Chen et al. (2016) empirical-Bayes Black minus White smartphone wait-time gap in minutes "
         "(Year == 2016 only; masked on CT Planning Regions).",
-        "minutes",
+        "signed minutes (Black minus White)",
     ),
     "chen_2016_wait_n": (
         "Chen et al. (2016) smartphone-ping sample size in county (Year == 2016 only).",
@@ -4621,9 +4625,23 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "Multi-round RCV exhausted ballots divided by cvr_rcv_ballots_cast.",
         "proportion [0, 1]",
     ),
+    "cvr_residual_vote_rate": (
+        "CVR residual votes divided by cvr_ballot_contest_evaluations (across ALL contests for "
+        "all-contest sources, or top federal contests only for kuriwaki_2020; NOT comparable to "
+        "single benchmark-contest residual vote rates). Filter by cvr_contest_scope "
+        "(top_federal_only vs. all_contests vs. mixed) before comparing across districts or "
+        "jurisdictions.",
+        "proportion [0, 1]",
+    ),
     "cvr_sources": (
         "Semicolon-delimited sorted CVR source stream tokens contributing to this row.",
         "text/code",
+    ),
+    "cvr_contest_scope": (
+        "Contest coverage scope of attached CVR records: 'top_federal_only' (kuriwaki_2020), "
+        "'all_contests' (ak_cvr, ga_cvr, clark_nv_cvr, nv_2026g_cvr, nyc_*, wi_dane_*, "
+        "minneapolis_*), 'mixed' if combined, or NULL on non-CVR rows.",
+        "category/code",
     ),
     "has_cvr_forensics": (
         "True on the single canonical row per (Year, cd_geoid) carrying CVR forensics.",
@@ -4703,7 +4721,807 @@ _TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
         "absent on this row and demographic comparisons rely on ecological covariates (boolean).",
         "boolean",
     ),
+    ("eavs_medsl_presidential", "residual_vote_count"): (
+        "EAVS total ballots cast minus MEDSL presidential candidate votes (signed count; may be "
+        "negative when MEDSL votes exceed reported EAVS turnout).",
+        "signed count",
+    ),
+    ("eavs_medsl_presidential", "dem_votes"): (
+        "MIT MEDSL county Democratic presidential candidate vote total.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "rep_votes"): (
+        "MIT MEDSL county Republican presidential candidate vote total.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "other_votes"): (
+        "MIT MEDSL county third-party and write-in presidential vote total.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "total_pres_votes"): (
+        "MIT MEDSL county total presidential votes cast.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "top_candidate_votes"): (
+        "MIT MEDSL vote count for the leading presidential candidate in the county.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "runner_up_votes"): (
+        "MIT MEDSL vote count for the second-place presidential candidate in the county.",
+        "count",
+    ),
+    ("eavs_medsl_presidential", "margin_votes"): (
+        "MIT MEDSL vote margin between top and runner-up presidential candidates.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "dem_votes"): (
+        "MIT MEDSL county Democratic presidential candidate vote total.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "rep_votes"): (
+        "MIT MEDSL county Republican presidential candidate vote total.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "other_votes"): (
+        "MIT MEDSL county third-party and write-in presidential vote total.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "total_pres_votes"): (
+        "MIT MEDSL county total presidential votes cast.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "top_candidate_votes"): (
+        "MIT MEDSL vote count for the leading presidential candidate in the county.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "runner_up_votes"): (
+        "MIT MEDSL vote count for the second-place presidential candidate in the county.",
+        "count",
+    ),
+    ("medsl_countypres_clean", "margin_votes"): (
+        "MIT MEDSL vote margin between top and runner-up presidential candidates.",
+        "count",
+    ),
+    ("verified_voting_dre_audit_2024_jurisdiction", "drenovvpat_use"): (
+        "EAC EAVS 2024 indicator code for paperless DRE voting equipment without VVPAT "
+        "(0=No, 1=Yes; missingness sentinels moved to timeseries_sentinels).",
+        "category/code",
+    ),
+    ("policy_survey_sentinels", "sentinel_code"): (
+        "EAC Policy Survey integer missingness sentinel code (-66 not asked / -77 valid skip / "
+        "-88 not applicable / -99 data not available).",
+        "category/code",
+    ),
+    ("policy_survey_sentinels", "variable"): (
+        "EAC Policy Survey column name carrying the missingness sentinel code.",
+        "text/code",
+    ),
+    ("policy_survey_sentinels", "sentinel_label"): (
+        "Human-readable label corresponding to EAC Policy Survey sentinel_code.",
+        "category/code",
+    ),
+    ("timeseries_negative_anomalies", "raw_value"): (
+        "Original negative numeric value retained before masking in cleaned timeseries.",
+        "signed numeric",
+    ),
+    ("timeseries_negative_anomalies", "column"): (
+        "EAVS timeseries column name containing the negative anomaly value.",
+        "text/code",
+    ),
+    ("uocava_anomalies", "subitem_value"): (
+        "Reported UOCAVA sub-item count exceeding the parent item total.",
+        "count",
+    ),
+    ("uocava_anomalies", "total_value"): (
+        "Reported parent UOCAVA total against which subitem_value was compared.",
+        "count",
+    ),
+    ("uocava_anomalies", "anomaly_type"): (
+        "UOCAVA cross-item consistency anomaly code (e.g., retrn_gt_trans_tot, "
+        "rej_subitems_sum_gt_rej_tot).",
+        "category/code",
+    ),
 }
+
+_NON_MART_COLUMN_DESCRIPTIONS: dict[str, tuple[str, str]] = {
+    # Shared core / dimension / geographic fields
+    "State_Full": ("Full U.S. state, District of Columbia, or territory name.", "text/code"),
+    "state_full": ("Full U.S. state, District of Columbia, or territory name.", "text/code"),
+    "is_territory": ("True for U.S. territories (AS, GU, MP, PR, VI).", "boolean"),
+    "Jurisdiction_Name": ("EAC EAVS reporting jurisdiction name.", "text/code"),
+    "jurisdiction_name": ("County or county-equivalent jurisdiction name.", "text/code"),
+    "county_name": ("County, parish, borough, or Planning Region name.", "text/code"),
+    "county_fips": ("5-digit zero-padded county FIPS code.", "FIPS/GEOID"),
+    "geo_resolution": (
+        "Geographic mapping resolution tier assigned by eavs_geo_bridge.",
+        "category/code",
+    ),
+    "regist_tot_jump_flag": (
+        "True when jurisdiction regist_tot exhibits a large inter-cycle discontinuity flag.",
+        "boolean",
+    ),
+    "bitemporal_relation_type": (
+        "Bitemporal county succession relation type (e.g., unchanged, ct_town_split, rename).",
+        "category/code",
+    ),
+    "ct_town_count": (
+        "Number of Connecticut towns mapped between legacy 2020 county and 2022 Planning Region.",
+        "count",
+    ),
+    "town_share_of_2020_county": (
+        "Share of legacy 2020 Connecticut county towns allocated to the 2022 Planning Region.",
+        "proportion [0, 1]",
+    ),
+    "voter_share_of_2020_county": (
+        "Share of legacy 2020 Connecticut county registered voters allocated to the 2022 "
+        "Planning Region.",
+        "proportion [0, 1]",
+    ),
+    "cd_code": (
+        "2-character congressional district code (e.g., '00' at-large, '01').",
+        "FIPS/GEOID",
+    ),
+    "cd_name": ("Human-readable congressional district label.", "text/code"),
+    "hud_cd_geoid": ("HUD USPS crosswalk 4-character congressional district alias.", "FIPS/GEOID"),
+    "is_ct_legacy_county": (
+        "True for retired pre-2022 Connecticut legacy counties (09001-09015).",
+        "boolean",
+    ),
+    "is_historical_override": (
+        "True for counties carrying a historical FIPS succession override.",
+        "boolean",
+    ),
+    "is_ct_planning_region": (
+        "True for 2022+ Connecticut Planning Regions (09110-09190).",
+        "boolean",
+    ),
+    # Core CVAP / MEDSL / transparency / missingness
+    "cvap_5yr_moe": ("ACS 5-year county CVAP 90% margin of error (adult citizens).", "count"),
+    "cvap_5yr_vintage": ("ACS 5-year CVAP release vintage label (e.g., 2019-2023).", "text/code"),
+    "cvap_rounding_grid": ("Census CVAP rounding increment applied to published counts.", "count"),
+    "cvap_5yr_rel_moe": (
+        "Relative 90% margin of error for ACS 5-year county CVAP (cvap_5yr_moe / cvap_5yr_est).",
+        "ratio",
+    ),
+    "state_join": (
+        "Normalized uppercase state name/abbreviation join key for ACS CVAP.",
+        "text/code",
+    ),
+    "cvap_moe": ("ACS 1-year state CVAP 90% margin of error (adult citizens).", "count"),
+    "has_cvap": ("True when ACS 1-year state CVAP denominator is attached.", "boolean"),
+    "medsl_join_fips": (
+        "5-digit normalized county/state FIPS join key used for MEDSL.",
+        "FIPS/GEOID",
+    ),
+    "medsl_unit_count": ("Number of MEDSL reporting rows aggregated to this county-year.", "count"),
+    "medsl_matched": (
+        "True when EAVS county row matched MIT MEDSL presidential returns.",
+        "boolean",
+    ),
+    "total_ballots_rejected": (
+        "Sum of EAVS mail and provisional ballots rejected when both modes are reported.",
+        "count",
+    ),
+    "known_ballots_rejected": (
+        "Sum of non-null EAVS mail and provisional ballots rejected (partial-mode lower bound).",
+        "count",
+    ),
+    "both_rejection_modes_reported": (
+        "True when both mail_rej_tot and prov_rej are non-null on the county-year row.",
+        "boolean",
+    ),
+    "rejection_to_margin_ratio": (
+        "Known rejected ballots divided by presidential margin_votes.",
+        "ratio",
+    ),
+    "variable": ("EAVS survey column name evaluated in this diagnostic ledger row.", "text/code"),
+    "total_jurisdictions": ("Total EAVS jurisdictions in the state-year cohort.", "count"),
+    "jurisdictions": ("Total EAVS jurisdictions evaluated in the state-year scorecard.", "count"),
+    "variables_evaluated": ("Number of EAVS survey variables scored.", "count"),
+    "total_cells": ("Total jurisdiction-by-variable cells evaluated.", "count"),
+    "asked_cells": ("Cells where the EAVS survey item was asked in that cycle.", "count"),
+    "applicable_cells": (
+        "Asked cells excluding valid skips (-77) and not applicable (-88).",
+        "count",
+    ),
+    "n_asked": ("Number of EAVS items asked for this jurisdiction-year.", "count"),
+    "n_applicable": ("Number of applicable EAVS items for this jurisdiction-year.", "count"),
+    "n_reported": ("Number of EAVS items with valid reported non-negative values.", "count"),
+    "n_not_available": ("Number of EAVS items coded -99 (Data not available).", "count"),
+    "n_not_applicable": ("Number of EAVS items coded -88 (Not applicable).", "count"),
+    "n_valid_skip": ("Number of EAVS items coded -77 (Valid skip).", "count"),
+    "n_not_asked": ("Number of EAVS items coded -66 (Not asked in cycle).", "count"),
+    "n_blank": ("Number of EAVS items left blank or uncoded missing.", "count"),
+    "reported": ("Count of cells with valid reported non-negative values.", "count"),
+    "not_available": ("Count of cells coded -99 (Data not available).", "count"),
+    "not_applicable": ("Count of cells coded -88 (Not applicable).", "count"),
+    "valid_skip": ("Count of cells coded -77 (Valid skip).", "count"),
+    "not_asked": ("Count of cells coded -66 (Not asked in cycle).", "count"),
+    "negative_anomaly": (
+        "Count of cells with unexpected negative values outside sentinels.",
+        "count",
+    ),
+    "blank": ("Count of cells left blank or null in the source workbook.", "count"),
+    "reported_share": ("Share of total evaluated cells with reported values.", "proportion [0, 1]"),
+    "not_available_share": ("Share of total evaluated cells coded -99.", "proportion [0, 1]"),
+    "not_applicable_share": ("Share of total evaluated cells coded -88.", "proportion [0, 1]"),
+    "valid_skip_share": ("Share of total evaluated cells coded -77.", "proportion [0, 1]"),
+    "blank_and_anomaly_share": (
+        "Share of total evaluated cells that are blank or negative anomalies.",
+        "proportion [0, 1]",
+    ),
+    "reported_of_applicable_share": (
+        "Share of applicable cells with valid reported values.",
+        "proportion [0, 1]",
+    ),
+    "not_available_of_applicable_share": (
+        "Share of applicable cells coded -99 (Data not available).",
+        "proportion [0, 1]",
+    ),
+    "blank_and_anomaly_of_applicable_share": (
+        "Share of applicable cells that are blank or negative anomalies.",
+        "proportion [0, 1]",
+    ),
+    "completeness_tier": (
+        "Transparency completeness band assigned from reported_of_applicable_share.",
+        "category/code",
+    ),
+    # Verified Voting 2024 & DRE audit
+    "verifier_state": ("State name/abbreviation as published by Verified Voting.", "text/code"),
+    "verifier_jurisdiction": (
+        "Jurisdiction name as published in Verified Voting Verifier 2024.",
+        "text/code",
+    ),
+    "verifier_join_method": (
+        "Join strategy linking EAVS jurisdiction to Verified Voting (e.g., exact_fips, name).",
+        "category/code",
+    ),
+    "verifier_has_standalone_paperless_dre": (
+        "True if Verified Voting lists standalone paperless DREs without VVPAT.",
+        "boolean",
+    ),
+    "verifier_has_hybrid_paperless_dre": (
+        "True if Verified Voting lists hybrid/BMD-DRE paperless equipment without VVPAT.",
+        "boolean",
+    ),
+    "verifier_dre_models": ("Semicolon/comma-joined paperless DRE model names.", "text/code"),
+    "verifier_manufacturers": ("Equipment manufacturers listed by Verified Voting.", "text/code"),
+    "verifier_primary_manufacturer": ("Primary voting equipment manufacturer.", "text/code"),
+    "equipment_types": ("Verified Voting equipment type summary string.", "text/code"),
+    "verifier_machine_rows": ("Number of Verified Voting equipment rows aggregated.", "count"),
+    "verifier_all_mail_ballot": ("Verified Voting all-mail ballot indicator text.", "text/code"),
+    "verifier_ed_marking_method": ("Election-Day ballot marking method summary.", "text/code"),
+    "verifier_ed_tabulation": ("Election-Day ballot tabulation method summary.", "text/code"),
+    "verifier_snapshot_header": (
+        "Source snapshot date/header from Verified Voting export.",
+        "text/code",
+    ),
+    "dre_agreement_status": (
+        "Cross-audit agreement status between EAVS drenovvpat_use and Verified Voting.",
+        "category/code",
+    ),
+    "eavs_jurisdictions": (
+        "Total EAVS jurisdictions in the state for the 2024 DRE audit.",
+        "count",
+    ),
+    "matched_jurisdictions": ("Jurisdictions matched to Verified Voting records.", "count"),
+    "comparable_jurisdictions": (
+        "Matched jurisdictions where both EAVS and Verified Voting observe paperless DRE status.",
+        "count",
+    ),
+    "eavs_paperless_dre_count": ("Jurisdictions reporting paperless DRE use in EAVS.", "count"),
+    "verifier_standalone_paperless_dre_count": (
+        "Jurisdictions with standalone paperless DREs in Verified Voting.",
+        "count",
+    ),
+    "verifier_hybrid_paperless_dre_count": (
+        "Jurisdictions with hybrid paperless DREs in Verified Voting.",
+        "count",
+    ),
+    "agree_paperless_dre": (
+        "Comparable jurisdictions where both sources report paperless DRE.",
+        "count",
+    ),
+    "agree_no_paperless_dre": (
+        "Comparable jurisdictions where neither source reports paperless DRE.",
+        "count",
+    ),
+    "verifier_only_paperless_dre": (
+        "Comparable jurisdictions flagged paperless DRE by Verified Voting only.",
+        "count",
+    ),
+    "eavs_only_paperless_dre": (
+        "Comparable jurisdictions flagged paperless DRE by EAVS only.",
+        "count",
+    ),
+    "eavs_missing": ("Matched jurisdictions where EAVS drenovvpat_use is missing.", "count"),
+    "verifier_unmatched": ("EAVS jurisdictions unmatched in Verified Voting.", "count"),
+    "discrepancy_count": ("Sum of verifier_only_paperless_dre + eavs_only_paperless_dre.", "count"),
+    "overall_agreement_rate": (
+        "Share of comparable jurisdictions where EAVS and Verified Voting agree on paperless DRE.",
+        "proportion [0, 1]",
+    ),
+    "eavs_positive_agreement_rate": (
+        "Share of Verified Voting paperless-DRE jurisdictions also flagged by EAVS.",
+        "proportion [0, 1]",
+    ),
+    # OpenFEMA disasters
+    "disaster_number": ("FEMA disaster declaration integer identifier.", "category/code"),
+    "fema_declaration_string": ("FEMA declaration string (e.g., DR-4827-NC).", "identifier"),
+    "fips_state_code": ("2-digit FEMA/FIPS state code.", "FIPS/GEOID"),
+    "fips_county_code": (
+        "3-digit FEMA/FIPS county code ('000' for statewide/tribal).",
+        "FIPS/GEOID",
+    ),
+    "is_statewide_declaration": ("True when FEMA declaration covers the entire state.", "boolean"),
+    "is_tribal_noncounty_declaration": (
+        "True for tribal non-county FEMA declarations (fips_county_code='000').",
+        "boolean",
+    ),
+    "declaration_type": ("FEMA declaration type code (DR, EM, FM).", "category/code"),
+    "incident_type": ("FEMA incident category (e.g., Hurricane, Severe Storm).", "category/code"),
+    "incident_begin_date": ("ISO date when the disaster incident began.", "date string"),
+    "incident_end_date": ("ISO date when the disaster incident ended (if closed).", "date string"),
+    "declaration_date": ("ISO date when FEMA issued the declaration.", "date string"),
+    "designated_area": ("FEMA designated county, parish, or tribal area name.", "text/code"),
+    # VRA Section 203
+    "SUMLVL": (
+        "Census VRA Section 203 summary level code (e.g., 040 state, 050 county).",
+        "category/code",
+    ),
+    "LEVEL": ("Census VRA Section 203 geographic level label.", "category/code"),
+    "S203_GEOID": ("Census VRA Section 203 geographic identifier.", "FIPS/GEOID"),
+    "ST": ("2-digit Census state FIPS code in VRA Section 203 table.", "FIPS/GEOID"),
+    "CNTY": ("3-digit Census county FIPS code in VRA Section 203 table.", "FIPS/GEOID"),
+    "MCD": (
+        "5-digit Census MCD FIPS code in VRA Section 203 table (where applicable).",
+        "FIPS/GEOID",
+    ),
+    "NAMELSAD": ("Census legal/statistical area name for the covered jurisdiction.", "text/code"),
+    "LANGUAGE": ("Covered minority language group name under VRA Section 203.", "text/code"),
+    "VACIT": ("Estimated voting-age citizen population in the language group.", "count"),
+    "VACLEP": ("Estimated limited-English-proficient voting-age citizen population.", "count"),
+    "FLAG_COV": ("Census VRA Section 203 coverage flag indicator code.", "category/code"),
+    "determination_year": ("Federal Register VRA Section 203 determination year.", "year"),
+    # USDA ERS (RUCC, UIC, ERSCT 2025)
+    "ers_fips_code": ("5-digit county FIPS code published by USDA ERS.", "FIPS/GEOID"),
+    "rural_urban_continuum_code_2023": (
+        "USDA ERS 2023 Rural-Urban Continuum Code (1=most metro to 9=most rural).",
+        "category/code",
+    ),
+    "rural_urban_continuum_desc_2023": (
+        "USDA ERS 2023 Rural-Urban Continuum Code label.",
+        "text/code",
+    ),
+    "is_in_metro_2023": ("True for metropolitan counties (RUCC 2023 codes 1-3).", "boolean"),
+    "urban_influence_code_2024": (
+        "USDA ERS 2024 Urban Influence Code (1 to 12).",
+        "category/code",
+    ),
+    "urban_influence_desc_2024": ("USDA ERS 2024 Urban Influence Code label.", "text/code"),
+    "metro_2023": ("USDA ERS 2023 metro indicator code (0=non-metro, 1=metro).", "category/code"),
+    "high_farming_2025": ("USDA ERS 2025 farming-dependent typology code (0/1).", "category/code"),
+    "high_mining_2025": ("USDA ERS 2025 mining-dependent typology code (0/1).", "category/code"),
+    "high_manufacturing_2025": (
+        "USDA ERS 2025 manufacturing-dependent typology code (0/1).",
+        "category/code",
+    ),
+    "high_government_2025": (
+        "USDA ERS 2025 government-dependent typology code (0/1).",
+        "category/code",
+    ),
+    "high_recreation_2025": (
+        "USDA ERS 2025 recreation-dependent typology code (0/1).",
+        "category/code",
+    ),
+    "nonspecialized_2025": (
+        "USDA ERS 2025 nonspecialized economy typology code (0/1).",
+        "category/code",
+    ),
+    "industry_dependence_2025": (
+        "USDA ERS 2025 primary industry-dependence typology code (0=nonspecialized to 5).",
+        "category/code",
+    ),
+    "low_postsecondary_ed_2025": (
+        "USDA ERS 2025 low-postsecondary-education indicator code (0/1).",
+        "category/code",
+    ),
+    "low_employment_2025": ("USDA ERS 2025 low-employment indicator code (0/1).", "category/code"),
+    "population_loss_2025": (
+        "USDA ERS 2025 population-loss indicator code (0/1).",
+        "category/code",
+    ),
+    "housing_stress_2025": ("USDA ERS 2025 housing-stress indicator code (0/1).", "category/code"),
+    "retirement_destination_2025": (
+        "USDA ERS 2025 retirement-destination indicator code (0/1).",
+        "category/code",
+    ),
+    "persistent_poverty_1721": (
+        "USDA ERS persistent poverty indicator code across 2017-2021 ACS (0/1).",
+        "category/code",
+    ),
+    # EAC Policy Survey (categorical codes, date strings, derived flags)
+    "autoreg_use": ("EAC Policy Survey AVR adoption code (0/1/2).", "category/code"),
+    "autoreg_optoutinter": (
+        "EAC Policy Survey AVR opt-out at interaction code (0/1).",
+        "category/code",
+    ),
+    "autoreg_optinout": ("EAC Policy Survey AVR opt-in/out choice code (0/1).", "category/code"),
+    "autoreg_optoutmail": ("EAC Policy Survey AVR opt-out by mail code (0/1).", "category/code"),
+    "autoreg_automatic": ("EAC Policy Survey fully automatic AVR code (0/1).", "category/code"),
+    "autoreg_oth": ("EAC Policy Survey other AVR design code (0/1).", "category/code"),
+    "autoreg_notavailable": (
+        "EAC Policy Survey AVR unavailable/not reported code (0/1).",
+        "category/code",
+    ),
+    "autoreg_oth_str": (
+        "EAC Policy Survey free-text description of other AVR design.",
+        "text/code",
+    ),
+    "cure_use": ("EAC Policy Survey ballot-curing offered code (1=Yes, 2=No).", "category/code"),
+    "cureerr_nomatchsign": (
+        "EAC Policy Survey curable mismatched-signature code (0/1).",
+        "category/code",
+    ),
+    "cureerr_misssign": (
+        "EAC Policy Survey curable missing-signature code (0/1).",
+        "category/code",
+    ),
+    "cureerr_misswitsign": (
+        "EAC Policy Survey curable missing witness-signature code (0/1).",
+        "category/code",
+    ),
+    "cureerr_missdoc": (
+        "EAC Policy Survey curable missing-document/ID code (0/1).",
+        "category/code",
+    ),
+    "cureerr_oth": ("EAC Policy Survey other curable defect code (0/1).", "category/code"),
+    "cure_deadline": (
+        "EAC Policy Survey ballot-cure submission deadline date string.",
+        "date string",
+    ),
+    "curenotif_mail": ("EAC Policy Survey mail cure-notification code (0/1).", "category/code"),
+    "curenotif_email": ("EAC Policy Survey email cure-notification code (0/1).", "category/code"),
+    "curenotif_phone": ("EAC Policy Survey phone cure-notification code (0/1).", "category/code"),
+    "curenotif_online": (
+        "EAC Policy Survey online portal cure-notification code (0/1).",
+        "category/code",
+    ),
+    "curenotif_oth": (
+        "EAC Policy Survey other cure-notification channel code (0/1).",
+        "category/code",
+    ),
+    "maildeadline_postmark": (
+        "EAC Policy Survey mail-ballot postmark deadline date string.",
+        "date string",
+    ),
+    "maildeadline_notpostmark": (
+        "EAC Policy Survey indicator code that no postmark deadline applies (0/1).",
+        "category/code",
+    ),
+    "maildeadline_receipt": (
+        "EAC Policy Survey mail-ballot receipt deadline date string.",
+        "date string",
+    ),
+    "maildeadline_com": (
+        "EAC Policy Survey free-text comments on mail-ballot deadlines.",
+        "text/code",
+    ),
+    "sdr_use": (
+        "EAC Policy Survey Same-Day Registration offered code (1=Yes, 2=No).",
+        "category/code",
+    ),
+    "sdr_when_ed": ("EAC Policy Survey SDR available on Election Day code (0/1).", "category/code"),
+    "sdr_when_ev": (
+        "EAC Policy Survey SDR available during early voting code (0/1).",
+        "category/code",
+    ),
+    "sdr_when_overlap": (
+        "EAC Policy Survey SDR during reg/EV overlap window code (0/1).",
+        "category/code",
+    ),
+    "sdr_when_oth": ("EAC Policy Survey other SDR timing code (0/1).", "category/code"),
+    "sdr_loc_eo": ("EAC Policy Survey SDR at election office code (0/1).", "category/code"),
+    "sdr_loc_allpolls": (
+        "EAC Policy Survey SDR at all polling places code (0/1).",
+        "category/code",
+    ),
+    "sdr_loc_somepolls": (
+        "EAC Policy Survey SDR at select polling places code (0/1).",
+        "category/code",
+    ),
+    "sdr_loc_oth": ("EAC Policy Survey SDR at other locations code (0/1).", "category/code"),
+    "dropbox_use": (
+        "EAC Policy Survey ballot drop-box authorization code (1=Yes, 2=No).",
+        "category/code",
+    ),
+    "dropbox_quant": (
+        "EAC Policy Survey drop-box availability tier code (1-4 categorical scale).",
+        "category/code",
+    ),
+    "reg_database": (
+        "EAC Policy Survey statewide voter registration database architecture code "
+        "(1=top-down, 2=bottom-up, 3=hybrid).",
+        "category/code",
+    ),
+    "allmail_use": (
+        "EAC Policy Survey statewide all-mail election code (1=Yes, 2=No).",
+        "category/code",
+    ),
+    "allmail_statejuris": (
+        "EAC Policy Survey all-mail scope code (1=statewide, 2=select jurisdictions).",
+        "category/code",
+    ),
+    "idreq_use": ("EAC Policy Survey voter ID requirement code (1=Yes, 2=No).", "category/code"),
+    "idreq_photo": (
+        "EAC Policy Survey photo vs non-photo ID code (1=photo, 2=non-photo).",
+        "category/code",
+    ),
+    "ineligsource_eric": (
+        "EAC Policy Survey state uses ERIC for ineligibility checks code (0/1).",
+        "category/code",
+    ),
+    "eac_selfreported_autoreg_tier": (
+        "Harmonized categorical tier of state-reported AVR policy (none, optin, optout_avr, etc.).",
+        "category/code",
+    ),
+    "has_ballot_curing": ("True when Policy Survey reports ballot-curing offered.", "boolean"),
+    "has_sdr": ("True when Policy Survey reports Same-Day Registration offered.", "boolean"),
+    "has_dropbox": ("True when Policy Survey reports ballot drop boxes permitted.", "boolean"),
+    "has_allmail": ("True when Policy Survey reports all-mail voting offered.", "boolean"),
+    "has_voter_id": ("True when Policy Survey reports voter ID required.", "boolean"),
+    "reg_database_type": (
+        "Labeled voter registration database architecture (top_down, bottom_up, hybrid).",
+        "category/code",
+    ),
+    "is_statewide_allmail": (
+        "True when state conducts universal statewide all-mail elections.",
+        "boolean",
+    ),
+    "voter_id_policy": (
+        "Labeled voter ID requirement tier (photo_id, non_photo_id, none).",
+        "category/code",
+    ),
+    "eric_membership_spell": ("Ordinal ERIC membership spell index for the state (1+).", "count"),
+    "eric_join_date": ("ISO date when the state joined ERIC.", "date string"),
+    "eric_exit_announced_date": (
+        "ISO date when the state announced exit from ERIC.",
+        "date string",
+    ),
+    "eric_exit_effective_date": ("ISO date when ERIC withdrawal took legal effect.", "date string"),
+    "eric_exit_operational_date": (
+        "ISO date when state ceased operational ERIC data exchange.",
+        "date string",
+    ),
+    # state_rates summary columns
+    "turnout_rate": (
+        "Coverage-gated statewide turnout divided by registered voters (matched jurisdictions).",
+        "proportion [0, 1]",
+    ),
+    "turnout_rate_cvap": (
+        "Coverage-gated statewide turnout divided by ACS 1-year CVAP (95% coverage floor).",
+        "proportion [0, 1]",
+    ),
+    "registration_rate_coverage_share": (
+        "Voter-base coverage share supporting registration_rate.",
+        "proportion [0, 1]",
+    ),
+    "active_registration_rate_coverage_share": (
+        "Voter-base coverage share supporting active_registration_rate.",
+        "proportion [0, 1]",
+    ),
+    "turnout_rate_cvap_coverage_share": (
+        "Voter-base coverage share supporting turnout_rate_cvap.",
+        "proportion [0, 1]",
+    ),
+    "reg_rejection_rate": (
+        "Coverage-gated statewide registration applications rejected divided by total received.",
+        "proportion [0, 1]",
+    ),
+    "reg_rejection_rate_new_applicants": (
+        "Coverage-gated registration rejections divided by new valid+rejected applications.",
+        "proportion [0, 1]",
+    ),
+    "reg_rejection_rate_excl_updates": (
+        "Coverage-gated registration rejections excluding address/party updates.",
+        "proportion [0, 1]",
+    ),
+    "purge_rate": (
+        "Coverage-gated statewide voter-roll removals divided by registered voters.",
+        "proportion [0, 1]",
+    ),
+    "mail_rejection_rate": (
+        "Coverage-gated statewide rejected mail ballots divided by returned mail ballots.",
+        "proportion [0, 1]",
+    ),
+    "provisional_rejection_rate": (
+        "Coverage-gated statewide rejected provisional ballots divided by dispositions.",
+        "proportion [0, 1]",
+    ),
+    "turnout_rate_regist_actv": (
+        "Coverage-gated statewide turnout divided by active registered voters.",
+        "proportion [0, 1]",
+    ),
+    "uses_regist_tot_fallback": (
+        "True when active registration is unavailable and regist_tot serves as voter base.",
+        "boolean",
+    ),
+    "max_missing_jurisdiction_voter_share": (
+        "Largest single missing jurisdiction's share of state voter base for gated metrics.",
+        "proportion [0, 1]",
+    ),
+    "has_large_missing_jurisdiction_flag": (
+        "True when a single missing jurisdiction exceeds the large-gap threshold.",
+        "boolean",
+    ),
+}
+
+_EAVS_TS_PREFIX_SECTIONS: dict[str, str] = {
+    "turnout": "Section F (Turnout)",
+    "regist": "Section A (Voter registration totals)",
+    "reg": "Section A (Registration applications)",
+    "regtot": "Section A (Registration applications total by channel)",
+    "regnew": "Section A (New valid registrations by channel)",
+    "regdup": "Section A (Duplicate registrations by channel)",
+    "regupd": "Section A (Registration updates by channel)",
+    "regrej": "Section A (Rejected registrations by channel)",
+    "regoth": "Section A (Other registration applications by channel)",
+    "regmerged": "Section A (Merged registration records)",
+    "regsource": "Section A (Registration data source)",
+    "sdr": "Section A (Same-Day Registration)",
+    "confnotc": "Section A (NVRA confirmation notices)",
+    "confrsn": "Section A (NVRA confirmation notice reasons)",
+    "remov": "Section A (Voter-roll removals)",
+    "uocv": "Section B (UOCAVA registered voters)",
+    "fpca": "Section B (UOCAVA Federal Post Card Applications)",
+    "trans": "Section B (UOCAVA ballots transmitted)",
+    "retrn": "Section B (UOCAVA ballots returned)",
+    "count": "Section B (UOCAVA ballots counted)",
+    "rej": "Section B (UOCAVA ballots rejected)",
+    "fwab": "Section B (UOCAVA Federal Write-In Absentee Ballots)",
+    "mail": "Section C (Domestic mail/absentee ballots)",
+    "dropbox": "Section C (Ballot drop boxes)",
+    "pollplace": "Section D (Polling places)",
+    "precinct": "Section D (Precincts)",
+    "pworker": "Section D (Poll workers)",
+    "prov": "Section E (Provisional ballots)",
+    "provrsn": "Section E (Provisional ballot reasons)",
+    "drevvpat": "Section F (DRE voting equipment with VVPAT)",
+    "drenovvpat": "Section F (Paperless DRE voting equipment without VVPAT)",
+    "bmd": "Section F (Ballot marking devices)",
+    "scanner": "Section F (Optical/digital ballot scanners)",
+    "handcount": "Section F (Hand-counted paper ballots)",
+    "lever": "Section F (Mechanical lever voting machines)",
+    "punchcard": "Section F (Punch-card voting systems)",
+    "epb": "Section F (Electronic poll books)",
+    "pb": "Section F (Paper poll books)",
+    "pbepb": "Section F (Poll books comments)",
+    "vrs": "Section F (Voter registration systems)",
+    "votetally": "Section F (Vote tallying locations/methods)",
+    "votingtech": "Section F (Voting technology comments)",
+    "source": "Section F (Administrative data sources)",
+    "generalcomments": "General survey comments",
+}
+
+_EAVS_TS_CODE_PREFIXES: frozenset[str] = frozenset(
+    {
+        "source",
+        "epb",
+        "pb",
+        "drevvpat",
+        "drenovvpat",
+        "bmd",
+        "scanner",
+        "handcount",
+        "lever",
+        "punchcard",
+        "votetally",
+    }
+)
+
+
+@lru_cache(maxsize=1)
+def _load_timeseries_yaml_sections() -> dict[str, str]:
+    """Load EAC section headers from ``eavs/assets/column_mappings/timeseries.yaml``."""
+    yaml_path = (
+        Path(__file__).resolve().parents[1]
+        / "eavs"
+        / "assets"
+        / "column_mappings"
+        / "timeseries.yaml"
+    )
+    sections: dict[str, str] = {}
+    if not yaml_path.is_file():
+        return sections
+    cur_sec = "Infrastructure"
+    for line in yaml_path.read_text(encoding="utf-8").splitlines():
+        m_sec = re.match(r"\s*#\s*---\s*(.+?)\s*---\s*$", line)
+        if m_sec:
+            cur_sec = m_sec.group(1).strip()
+            continue
+        m_col = re.match(r"\s*-\s*raw_name:\s*(\S+)", line)
+        if m_col:
+            sections[m_col.group(1).strip()] = cur_sec
+    return sections
+
+
+def _describe_eavs_ts_column(field_name: str, ltype: str) -> tuple[str, str] | None:
+    """Return EAC section-grounded ``(description, unit_scale)`` for a timeseries stem."""
+    yaml_secs = _load_timeseries_yaml_sections()
+    prefix = field_name.split("_", 1)[0].lower()
+    sec = yaml_secs.get(field_name) or _EAVS_TS_PREFIX_SECTIONS.get(prefix)
+    if sec is None:
+        return None
+    low = field_name.lower()
+    human = field_name.replace("_", " ").strip()
+    if low.endswith("_com"):
+        unit = "text"
+        desc = f"EAC EAVS {sec} free-text respondent comment ({field_name})."
+    elif low.endswith("_str"):
+        unit = "text"
+        desc = f"EAC EAVS {sec} free-text description/model label ({field_name})."
+    elif ltype == "string":
+        unit = "text/code"
+        desc = f"EAC EAVS {sec} text item ({human})."
+    elif low.endswith("_use") or (
+        prefix in _EAVS_TS_CODE_PREFIXES
+        and not any(tok in low for tok in ("_count", "_tot", "_total"))
+    ):
+        unit = "category/code"
+        desc = f"EAC EAVS {sec} usage/indicator code ({human}; 0=No, 1=Yes where binary)."
+    elif re.search(r"_mod[123]$", low):
+        unit = "category/code"
+        desc = f"EAC EAVS {sec} equipment/system model code ({human})."
+    else:
+        unit = "count"
+        desc = f"EAC EAVS {sec} reported count ({human})."
+    return desc, unit
+
+
+def _describe_state_rate_column(field_name: str) -> tuple[str, str] | None:
+    """Return grounded ``(description, unit_scale)`` for derived state_rates columns."""
+    suffix_specs: tuple[tuple[str, str, str], ...] = (
+        (
+            "_metric_coverage_share",
+            "Metric-weight matched-jurisdiction coverage share for {base}.",
+            "proportion [0, 1]",
+        ),
+        (
+            "_voter_base_coverage_share",
+            "Voter-base (regist_tot/turnout_tot) coverage share for {base}.",
+            "proportion [0, 1]",
+        ),
+        (
+            "_coverage_share",
+            "Effective dual-coverage share (min of metric and voter-base) supporting {base}.",
+            "proportion [0, 1]",
+        ),
+        (
+            "_reporting_jurisdictions",
+            "Count of matched reporting jurisdictions supporting {base}.",
+            "count",
+        ),
+        (
+            "_not_available_share",
+            "Share of jurisdictions coded -99 (Data not available) for {base}.",
+            "proportion [0, 1]",
+        ),
+        (
+            "_not_applicable_share",
+            "Share of jurisdictions coded -88 (Not applicable) for {base}.",
+            "proportion [0, 1]",
+        ),
+    )
+    for sfx, tmpl, unit in suffix_specs:
+        if field_name.endswith(sfx):
+            base = field_name[: -len(sfx)]
+            return tmpl.format(base=base), unit
+    return None
+
+
+_SENTINEL_KEY_COLUMNS: frozenset[str] = frozenset(
+    {"eavs_row_id", "Year", "State_Abbr", "FIPSCode", "Jurisdiction_Name"}
+)
 
 
 def _county_mart_repeated_source_grain(table_name: str, field_name: str) -> str | None:
@@ -4792,8 +5610,20 @@ def _infer_unit_scale(
     """Return a concise machine-readable unit/scale label for an ODCS property."""
     if table_name is not None and (table_name, field_name) in _TABLE_COLUMN_DESCRIPTION_AND_UNIT:
         return _TABLE_COLUMN_DESCRIPTION_AND_UNIT[(table_name, field_name)][1]
+    if table_name == "timeseries_sentinels" and field_name not in _SENTINEL_KEY_COLUMNS:
+        return "category/code"
     if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][1]
+    if field_name in _NON_MART_COLUMN_DESCRIPTIONS:
+        return _NON_MART_COLUMN_DESCRIPTIONS[field_name][1]
+    if table_name == "state_rates":
+        sr_hit = _describe_state_rate_column(field_name)
+        if sr_hit is not None:
+            return sr_hit[1]
+    if table_name in {"timeseries", "state_rates", "eavs_medsl_presidential"}:
+        ts_hit = _describe_eavs_ts_column(field_name, str(prop.get("logicalType") or ""))
+        if ts_hit is not None:
+            return ts_hit[1]
     low = field_name.lower()
     ltype = str(prop.get("logicalType") or "")
     if concept_def is not None:
@@ -4870,8 +5700,25 @@ def _infer_property_description(
     tbl_key = (spec.table_name, field_name)
     if tbl_key in _TABLE_COLUMN_DESCRIPTION_AND_UNIT:
         return _TABLE_COLUMN_DESCRIPTION_AND_UNIT[tbl_key][0]
+    if spec.table_name == "timeseries_sentinels" and field_name not in _SENTINEL_KEY_COLUMNS:
+        ts_hit = _describe_eavs_ts_column(field_name, "number")
+        base_desc = ts_hit[0] if ts_hit is not None else f"EAVS item '{field_name}'."
+        return (
+            "EAC missingness sentinel code (-66 not asked / -77 valid skip / -88 not applicable / "
+            f"-99 data not available) for: {base_desc}"
+        )
     if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][0]
+    if field_name in _NON_MART_COLUMN_DESCRIPTIONS:
+        return _NON_MART_COLUMN_DESCRIPTIONS[field_name][0]
+    if spec.table_name == "state_rates":
+        sr_hit = _describe_state_rate_column(field_name)
+        if sr_hit is not None:
+            return sr_hit[0]
+    if spec.table_name in {"timeseries", "state_rates", "eavs_medsl_presidential"}:
+        ts_hit = _describe_eavs_ts_column(field_name, str(prop.get("logicalType") or ""))
+        if ts_hit is not None:
+            return ts_hit[0]
     if concept_def is not None and concept_def.description.strip():
         base_desc = concept_def.description.strip().rstrip(".")
         return f"{base_desc} (unit/scale: {unit_scale})."
@@ -5026,6 +5873,21 @@ def build_odcs_contract(
         if repeated_grain is not None:
             cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
             cprops.append({"vendor": "ddk", "property": "source_grain", "value": repeated_grain})
+        elif unit_scale == "category/code" and (
+            spec.table_name
+            in {
+                "timeseries",
+                "timeseries_sentinels",
+                "policy_survey",
+                "policy_survey_sentinels",
+                "usda_ers_ersct_2025",
+            }
+            or (
+                spec.table_name == "verified_voting_dre_audit_2024_jurisdiction"
+                and fld.name == "drenovvpat_use"
+            )
+        ):
+            cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
         prop["customProperties"] = cprops
         if fld.name in spec.column_constraints:
             _apply_column_constraints(

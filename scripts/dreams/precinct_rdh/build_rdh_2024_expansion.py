@@ -890,6 +890,45 @@ def _overlay_with_sliver_fallback(
     return combined, overlay_diag
 
 
+def _quarantine_unresolvable_county_rows(
+    rdh_gdf: pd.DataFrame,
+    *,
+    state_abbr: str,
+    state_fips: str,
+) -> pd.DataFrame:
+    """Drop zero-vote null-county rows and quarantine positive-vote ones into {st_fips}000."""
+    null_cnty = rdh_gdf["county_fips_2022"].isna()
+    if not null_cnty.any():
+        return rdh_gdf
+
+    out = rdh_gdf.copy()
+    st = state_abbr.strip().upper()
+    pos_null = null_cnty & (out["votes_pres_total"].astype(float) > 0.0)
+    if pos_null.any():
+        if st == "CT":
+            raise ValueError(
+                f"2024 CT has {int(pos_null.sum())} positive-vote row(s) with null "
+                "county_fips_2022; CT requires Planning Regions 09110-09190."
+            )
+        q_votes = float(out.loc[pos_null, "votes_pres_total"].sum())
+        sentinel_fips = f"{state_fips}000"
+        logger.warning(
+            f"{st}: quarantining {int(pos_null.sum())} positive-vote row(s) "
+            f"({q_votes:,.0f} votes) with null county_fips_2022 into {sentinel_fips}"
+        )
+        out.loc[pos_null, "county_fips_2022"] = sentinel_fips
+        out.loc[pos_null, "geometry"] = None
+        if "precinct_raw" in out.columns:
+            out.loc[pos_null, "precinct_raw"] = "UNASSIGNED_COUNTY__" + out.loc[
+                pos_null, "precinct_raw"
+            ].astype(str)
+
+    zero_null = out["county_fips_2022"].isna()
+    if zero_null.any():
+        out = out.loc[~zero_null].copy().reset_index(drop=True)
+    return out
+
+
 def build_single_state_rdh_2024(
     state_abbr: str,
     target_info: dict[str, Any],
@@ -955,23 +994,9 @@ def build_single_state_rdh_2024(
             exact_name_map=exact_nm,
             loose_name_map=loose_nm,
         )
-        # Drop zero-vote rows lacking county; quarantine any positive-vote unresolvable row
-        null_cnty = rdh_gdf["county_fips_2022"].isna()
-        if null_cnty.any():
-            null_votes = float(rdh_gdf.loc[null_cnty, "votes_pres_total"].sum())
-            if null_votes > 0:
-                # Assign fallback state dummy county only if genuinely unlocated non-geo votes
-                first_fips = sorted(valid_fips)[0]
-                logger.warning(
-                    f"{st}: {int(null_cnty.sum())} non-geo row(s) with {null_votes:.0f} votes "
-                    f"lacked county_fips; tagging first county {first_fips} as quarantined bucket"
-                )
-                rdh_gdf.loc[null_cnty, "county_fips_2022"] = first_fips
-                rdh_gdf.loc[null_cnty, "geometry"] = None
-            else:
-                rdh_gdf = rdh_gdf.loc[~null_cnty].copy().reset_index(drop=True)
-
         rdh_gdf["precinct_raw"] = _extract_precinct_raw_labels(rdh_gdf)
+        # Drop zero-vote rows lacking county; quarantine positive-vote rows into {st_fips}000
+        rdh_gdf = _quarantine_unresolvable_county_rows(rdh_gdf, state_abbr=st, state_fips=st_fips)
         # Disambiguate any duplicate (county_fips_2022, precinct_raw) labels cleanly
         dup_mask = rdh_gdf.duplicated(subset=["county_fips_2022", "precinct_raw"], keep=False)
         if dup_mask.any():

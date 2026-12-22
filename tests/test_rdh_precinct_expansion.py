@@ -938,3 +938,69 @@ def test_precinct_2024_expansion_enforces_unique_canonical_key(tmp_path: Path) -
         write_precinct_2024_expansion(
             df_null, tmp_path / "null_uk.parquet", source_urls=["https://example.org"]
         )
+
+
+def test_build_rdh_2024_quarantines_null_county_to_state_sentinel() -> None:
+    """Positive-vote null-county rows quarantine to {st_fips}000, never sorted(valid_fips)[0]."""
+    import ast
+
+    script_path = REPO_ROOT / "scripts/dreams/precinct_rdh/build_rdh_2024_expansion.py"
+    src = script_path.read_text(encoding="utf-8")
+    assert "sorted(valid_fips)[0]" not in src
+
+    tree = ast.parse(src, filename=str(script_path))
+    fn_node = next(
+        node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == "_quarantine_unresolvable_county_rows"
+    )
+    mod = ast.Module(body=[fn_node], type_ignores=[])
+    ns: dict[str, object] = {"pd": pd, "logger": logger}
+    exec(compile(mod, str(script_path), "exec"), ns)
+    quarantine_fn = ns["_quarantine_unresolvable_county_rows"]
+    assert callable(quarantine_fn)
+
+    df = pd.DataFrame(
+        [
+            {
+                "county_fips_2022": "42001",
+                "precinct_raw": "ADAMS 01",
+                "votes_pres_total": 500.0,
+                "geometry": "POLY_ADAMS",
+            },
+            {
+                "county_fips_2022": None,
+                "precinct_raw": "STATEWIDE ABSENTEE",
+                "votes_pres_total": 125.0,
+                "geometry": "POLY_BAD",
+            },
+            {
+                "county_fips_2022": None,
+                "precinct_raw": "EMPTY ADMIN",
+                "votes_pres_total": 0.0,
+                "geometry": None,
+            },
+        ]
+    )
+    out = quarantine_fn(df, state_abbr="PA", state_fips="42")
+    assert len(out) == 2
+    assert out["county_fips_2022"].tolist() == ["42001", "42000"]
+    assert out.loc[0, "geometry"] == "POLY_ADAMS"
+    assert pd.isna(out.loc[1, "geometry"])
+    assert out.loc[1, "precinct_raw"] == "UNASSIGNED_COUNTY__STATEWIDE ABSENTEE"
+    assert float(out.loc[0, "votes_pres_total"]) == 500.0
+    assert float(out.loc[1, "votes_pres_total"]) == 125.0
+
+    # CT must fail closed instead of assigning 09000.
+    ct_df = pd.DataFrame(
+        [
+            {
+                "county_fips_2022": None,
+                "precinct_raw": "UNMAPPED",
+                "votes_pres_total": 10.0,
+                "geometry": None,
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="Planning Regions 09110-09190"):
+        quarantine_fn(ct_df, state_abbr="CT", state_fips="09")

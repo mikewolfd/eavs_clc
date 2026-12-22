@@ -19,6 +19,8 @@ import pytest
 from companions.ddk_descriptor import build_descriptor
 from companions.ddk_quality import (
     _duckdb_cli_run_script,
+    _duckdb_cli_run_tagged_batch,
+    _parse_duckdb_cli_json_stream,
     _resolve_docspec_binary,
     _rewrite_right_anti_join_for_duckdb,
     compile_catalog_join_metrics,
@@ -1258,12 +1260,9 @@ def test_p2_3_duckdb_cli_no_init_timeout_dup_views_and_docspec_exec(
         ),
         encoding="utf-8",
     )
-    has_ddk = _has_ddk_counters()
-    if not has_ddk and _require_ddk_quality_env():
-        pytest.fail("EAVS_REQUIRE_DDK_QUALITY=1 requires ddk.odcs_sql_counters.")
-    if has_ddk:
-        with pytest.raises(ValueError, match="Duplicate table_name"):
-            evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine="duckdb-cli")
+    engine = _require_ddk_and_duckdb()
+    with pytest.raises(ValueError, match="Duplicate table_name"):
+        evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
 
 
 def _subset_spec(spec_name: str, schema: pa.Schema) -> DatasetSpec:
@@ -1589,18 +1588,10 @@ def test_p1_3_hive_partitioning_disabled(tmp_path: Path) -> None:
 def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """DuckDB CLI applies bounded pragmas, batches dataset queries, and scopes join views."""
-    if not _has_ddk_counters():
-        msg = "ddk.odcs_sql_counters not installed / not on PYTHONPATH"
-        if _require_ddk_quality_env():
-            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
-        pytest.skip(msg)
-    if not shutil.which("duckdb"):
-        msg = "duckdb CLI not available"
-        if _require_ddk_quality_env():
-            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
-        pytest.skip(msg)
+    """Bounded DuckDB pragmas, batched CLI parsing, and scoped join views pass with or w/o CLI."""
+    import re
 
+    active_engine = _require_ddk_and_duckdb()
     schema, contract = _synthetic_contract_and_schema()
     pq_path = tmp_path / "batched.parquet"
     pq.write_table(
@@ -1622,39 +1613,17 @@ def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
         pq_path,
     )
 
-    orig_run = subprocess.run
-    scripts: list[str] = []
-
-    def _spy_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
-        if Path(cmd[0]).name == "duckdb":
-            scripts.append(str(kwargs.get("input") or ""))
-        return orig_run(cmd, **kwargs)  # type: ignore[arg-type]
-
-    monkeypatch.setattr(subprocess, "run", _spy_run)
-    rep = evaluate_parquet_quality(
+    # 1. Live bounded-pragma execution on active engine (duckdb-python in CI, CLI/py locally).
+    live_rep = evaluate_parquet_quality(
         pq_path,
         contract,
-        engine="duckdb-cli",
+        engine=active_engine,
         memory_limit="256MB",
         threads=1,
         max_temp_directory_size="512MB",
     )
-    assert rep["decision"] == "passed", rep
-    assert len(scripts) == 1, f"Expected 1 batched duckdb CLI subprocess, got {len(scripts)}"
-    sql_script = scripts[0]
-    for expected_snippet in (
-        "SET memory_limit = '256MB';",
-        "SET threads = 1;",
-        "SET preserve_insertion_order = false;",
-        "SET temp_directory = ",
-        "SET max_temp_directory_size = '512MB';",
-        "SET autoload_known_extensions = false;",
-        "SET autoinstall_known_extensions = false;",
-        "hive_partitioning=false",
-    ):
-        assert expected_snippet in sql_script, f"Missing {expected_snippet!r} in DuckDB script"
+    assert live_rep["decision"] == "passed", live_rep
 
-    # Verify join-metrics scopes view bindings to {src_table, tgt_table} per relationship.
     cat_data = tmp_path / "join_scope_data"
     cat_odcs = tmp_path / "join_scope_odcs"
     write_parquet_atomic(
@@ -1701,17 +1670,165 @@ def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
         cat_data / "external/medsl/medsl_countypres_clean.parquet",
     )
     emit_catalog_odcs_contracts(cat_data, out_dir=cat_odcs)
-    scripts.clear()
-    cat_rep = evaluate_catalog_quality(
-        cat_odcs, data_dir=cat_data, engine="duckdb-cli", include_join_metrics=True
+    live_cat_rep = evaluate_catalog_quality(
+        cat_odcs, data_dir=cat_data, engine=active_engine, include_join_metrics=True
     )
-    assert cat_rep["decision"] == "passed", cat_rep
-    # 3 dataset batches + 1 batched join-metrics call = 4 subprocesses total.
-    assert len(scripts) == 4, f"Expected 4 duckdb CLI subprocesses, got {len(scripts)}"
-    join_script = scripts[-1]
-    assert "DROP VIEW IF EXISTS" in join_script
-    for block in join_script.split("DROP VIEW IF EXISTS")[:-1]:
-        assert block.count("CREATE OR REPLACE TEMP VIEW ") <= 2
+    assert live_cat_rep["decision"] == "passed", live_cat_rep
+
+    expected_snippets = (
+        "SET memory_limit = '256MB';",
+        "SET threads = 1;",
+        "SET preserve_insertion_order = false;",
+        "SET temp_directory = ",
+        "SET max_temp_directory_size = '512MB';",
+        "SET autoload_known_extensions = false;",
+        "SET autoinstall_known_extensions = false;",
+        "hive_partitioning=false",
+    )
+
+    # 2. Live duckdb-cli check when duckdb binary is present on PATH.
+    if shutil.which("duckdb"):
+        orig_run = subprocess.run
+        live_scripts: list[str] = []
+
+        def _spy_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            if Path(cmd[0]).name == "duckdb":
+                live_scripts.append(str(kwargs.get("input") or ""))
+            return orig_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+        with monkeypatch.context() as mp:
+            mp.setattr(subprocess, "run", _spy_run)
+            cli_rep = evaluate_parquet_quality(
+                pq_path,
+                contract,
+                engine="duckdb-cli",
+                memory_limit="256MB",
+                threads=1,
+                max_temp_directory_size="512MB",
+            )
+            assert cli_rep["decision"] == "passed", cli_rep
+            assert len(live_scripts) == 1, len(live_scripts)
+            for snippet in expected_snippets:
+                assert snippet in live_scripts[0], snippet
+
+            live_scripts.clear()
+            cli_cat_rep = evaluate_catalog_quality(
+                cat_odcs, data_dir=cat_data, engine="duckdb-cli", include_join_metrics=True
+            )
+            assert cli_cat_rep["decision"] == "passed", cli_cat_rep
+            # 3 dataset batches + 1 batched join-metrics call = 4 subprocesses total.
+            assert len(live_scripts) == 4, len(live_scripts)
+            join_script = live_scripts[-1]
+            assert "DROP VIEW IF EXISTS" in join_script
+            for block in join_script.split("DROP VIEW IF EXISTS")[:-1]:
+                assert block.count("CREATE OR REPLACE TEMP VIEW ") <= 2
+
+    # 3. Mocked duckdb-cli batching + JSON stream parser checks (run in CI even without CLI bin).
+    tag_re = re.compile(r"SELECT '(__eavs_q_[0-9a-f]+_\d+__)' AS __eavs_tag;")
+    assert _parse_duckdb_cli_json_stream('[{"a": 1}]\n[]\n[{"b": 2}]') == [
+        [{"a": 1}],
+        [],
+        [{"b": 2}],
+    ]
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "which", lambda cmd: "/fake/duckdb" if cmd == "duckdb" else None)
+
+        # 3a. 0-row [] block succeeds.
+        def _zero_row_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            tags = tag_re.findall(str(kwargs.get("input") or ""))
+            out = "\n".join(
+                f'[{{"__eavs_tag": "{t}"}}]\n' + ("[]" if i == 0 else '[{"n": 0}]')
+                for i, t in enumerate(tags)
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+        mp.setattr(subprocess, "run", _zero_row_run)
+        batch = _duckdb_cli_run_tagged_batch(
+            ["SET threads = 1;"],
+            [("empty_q", (), "SELECT 1 WHERE FALSE", ()), ("cnt_q", (), "SELECT 0 AS n", ())],
+            "/fake/duckdb",
+        )
+        assert batch == {"empty_q": [], "cnt_q": [{"n": 0}]}
+
+        # 3b. Block-count mismatch fails closed.
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **_kw: subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr=""),
+        )
+        with pytest.raises(RuntimeError, match="returned 1 JSON block"):
+            _duckdb_cli_run_tagged_batch((), [("q0", (), "SELECT 0", ())], "/fake/duckdb")
+
+        # 3c. Tag mismatch fails closed.
+        mp.setattr(
+            subprocess,
+            "run",
+            lambda cmd, **_kw: subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout='[{"__eavs_tag": "wrong"}]\n[{"n": 0}]\n',
+                stderr="",
+            ),
+        )
+        with pytest.raises(RuntimeError, match="batch tag mismatch"):
+            _duckdb_cli_run_tagged_batch((), [("q0", (), "SELECT 0 AS n", ())], "/fake/duckdb")
+
+        # 3d. Verify emitted CLI scripts carry all 7 pragmas, hive_partitioning=false,
+        #     batching (4 calls), and scoped <= 2 views + DROP VIEW per join relationship.
+        mock_scripts: list[str] = []
+        manifest = json.loads((cat_odcs / "manifest.json").read_text(encoding="utf-8"))
+        project = json.loads((cat_odcs / "project.ddk.json").read_text(encoding="utf-8"))
+        ds_entries = {e["contract_rel_path"]: e for e in manifest["contracts"]}
+        expected_rows_per_call: list[list[dict[str, int]]] = []
+        for alias in sorted(project["artifacts"]):
+            art = project["artifacts"][alias]
+            if art.get("kind") != "dataset":
+                continue
+            cdoc = json.loads((cat_odcs / art["path"]).read_text(encoding="utf-8"))
+            tname = str(art.get("object") or ds_entries[art["path"]]["table_name"])
+            comp = compile_contract_quality_counters(cdoc, table_name=tname)
+            row_map: dict[str, dict[str, int]] = {q["name"]: {} for q in comp["queries"]}
+            for r in comp["rules"]:
+                col = r.get("column") or r["id"]
+                row_map[r["query"]][col] = int(r.get("mustBe", 0))
+            expected_rows_per_call.append([row_map[q["name"]] for q in comp["queries"]])
+
+        def _catalog_mock_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            script = str(kwargs.get("input") or "")
+            call_idx = len(mock_scripts)
+            mock_scripts.append(script)
+            tags = tag_re.findall(script)
+            if call_idx < len(expected_rows_per_call):
+                payloads = expected_rows_per_call[call_idx]
+            else:
+                payloads = [{"unmatched_rows": 0} for _ in tags]
+            assert len(tags) == len(payloads)
+            out = "\n".join(
+                f'[{{"__eavs_tag": "{t}"}}]\n{json.dumps([p])}'
+                for t, p in zip(tags, payloads, strict=True)
+            )
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+        mp.setattr(subprocess, "run", _catalog_mock_run)
+        mock_cat_rep = evaluate_catalog_quality(
+            cat_odcs,
+            data_dir=cat_data,
+            engine="duckdb-cli",
+            include_join_metrics=True,
+            memory_limit="256MB",
+            threads=1,
+            max_temp_directory_size="512MB",
+        )
+        assert mock_cat_rep["decision"] == "passed", mock_cat_rep
+        assert len(mock_scripts) == 4, len(mock_scripts)
+        for sc in mock_scripts:
+            for snippet in expected_snippets:
+                assert snippet in sc, snippet
+        mock_join_script = mock_scripts[-1]
+        assert "DROP VIEW IF EXISTS" in mock_join_script
+        for block in mock_join_script.split("DROP VIEW IF EXISTS")[:-1]:
+            assert block.count("CREATE OR REPLACE TEMP VIEW ") <= 2
 
     # P2-2: ddk_descriptor.py checks discover_registered_dataset_specs() and exposes CLI flags.
     from companions import ddk_descriptor

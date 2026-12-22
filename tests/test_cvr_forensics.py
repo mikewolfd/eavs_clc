@@ -415,7 +415,7 @@ def test_stream_ga_local_nested_zip_cf403_and_odcs(tmp_path: Path) -> None:
         local_paths=[outer_zip_path],
         data_dir=tmp_path,
         bridge_df=bridge,
-        shred_raw=True,
+        shred_local_raw=False,
         min_free_gib=0.01,
     )
     assert pq_path.is_file() and rec_path.is_file()
@@ -477,6 +477,114 @@ def test_stream_ga_local_nested_zip_cf403_and_odcs(tmp_path: Path) -> None:
     # Compact two-word GA SoS CVR filenames (benhill.csv, jeffdavis.csv) resolve to EAVS names
     assert stream_ga.infer_ga_county_name("2024-11-05-general/benhill.csv") == "BEN HILL"
     assert stream_ga.infer_ga_county_name("2024-11-05-general/jeffdavis.csv") == "JEFF DAVIS"
+
+
+def _build_synthetic_ga_non_separable_csv_bytes(*, include_overvote: bool = False) -> bytes:
+    buf = io.StringIO()
+    w = csv.writer(buf)
+    w.writerow(["2024 General Election", "5.17.18.1", "", "", "", ""])
+    w.writerow(
+        [
+            "",
+            "",
+            "",
+            "",
+            "President of the United States (Vote For=1)",
+            "President of the United States (Vote For=1)",
+        ]
+    )
+    w.writerow(["", "", "", "", "Cand A", "Cand B"])
+    w.writerow(["CvrNumber", "CountingGroup", "PrecinctPortion", "BallotType", "DEM", "REP"])
+    w.writerow(['="1"', "Election Day", "01A", "1", "1", "0"])
+    w.writerow(['="2"', "Election Day", "01A", "1", "0", "0"])
+    if include_overvote:
+        w.writerow(['="3"', "Election Day", "01A", "1", "1", "1"])
+    return buf.getvalue().encode("utf-8")
+
+
+def test_stream_ga_non_separable_prestaged_no_shred_and_mixed_merge(tmp_path: Path) -> None:
+    """Non-separable ZIPs merge without pd.NA crash, retain local ZIPs, and shred downloads."""
+    raw_dir = tmp_path / "raw" / "companions_local" / "cvr" / "ga"
+    raw_dir.mkdir(parents=True, exist_ok=True)
+    staged_zip = raw_dir / "Fulton_County_CVR.zip"
+    staged_zip.write_bytes(
+        _make_zip_bytes({"Fulton_County_CVR.csv": _build_synthetic_ga_non_separable_csv_bytes()})
+    )
+    bridge = pd.DataFrame(
+        {
+            "Year": [2024],
+            "State_Abbr": ["GA"],
+            "Jurisdiction_Name": ["Fulton County"],
+            "county_fips_2022": ["13121"],
+        }
+    )
+
+    # Pre-staged inside managed raw_dir: default shred_local_raw=False keeps the ZIP on disk!
+    df, pq_path, _ = stream_ga.stream_ga_cvr(
+        year=2024,
+        data_dir=tmp_path,
+        bridge_df=bridge,
+        min_free_gib=0.01,
+    )
+    assert staged_zip.is_file()
+    assert len(df) == 1
+    row = df.iloc[0]
+    assert int(row["ballots_cast"]) == 2
+    assert int(row["valid_ballots"]) == 1
+    assert int(row["residual_votes"]) == 1
+    assert pytest.approx(float(row["residual_vote_rate"])) == 0.5
+    assert pd.isna(row["undervotes"])
+    assert pd.isna(row["overvotes"])
+    assert pd.isna(row["undervote_rate"])
+    assert pd.isna(row["overvote_rate"])
+    _verify_odcs_for_module(pq_path, stream_ga, "ga_cvr_forensics")
+
+    # Mixing a separable ZIP and a non-separable ZIP for the same contest preserves exact
+    # residual_votes while keeping undervotes/overvotes NULL (never silently dropping residuals).
+    sep_zip = tmp_path / "sep" / "Fulton_Sep.zip"
+    sep_zip.parent.mkdir(parents=True, exist_ok=True)
+    sep_zip.write_bytes(
+        _make_zip_bytes(
+            {
+                "Fulton_County_CVR.csv": _build_synthetic_ga_non_separable_csv_bytes(
+                    include_overvote=True
+                )
+            }
+        )
+    )
+    mixed_df, _, _ = stream_ga.stream_ga_cvr(
+        year=2024,
+        local_paths=[staged_zip, sep_zip],
+        data_dir=tmp_path,
+        bridge_df=bridge,
+        min_free_gib=0.01,
+    )
+    assert staged_zip.is_file() and sep_zip.is_file()
+    mrow = mixed_df.iloc[0]
+    assert int(mrow["ballots_cast"]) == 5
+    assert int(mrow["valid_ballots"]) == 2
+    assert int(mrow["residual_votes"]) == 3
+    assert pytest.approx(float(mrow["residual_vote_rate"])) == 0.6
+    assert pd.isna(mrow["undervotes"])
+    assert pd.isna(mrow["overvotes"])
+
+    # Downloaded ZIP path shreds transient downloads by default (shred_downloaded_raw=True).
+    dl_dir = tmp_path / "dl"
+    dl_bytes = staged_zip.read_bytes()
+
+    def _dl_ok(req: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=dl_bytes, headers={"content-type": "application/zip"})
+
+    dl_df, _, _ = stream_ga.stream_ga_cvr(
+        year=2024,
+        urls=["https://example.invalid/Fulton_County_CVR.zip"],
+        data_dir=dl_dir,
+        bridge_df=bridge,
+        min_free_gib=0.01,
+        transport=httpx.MockTransport(_dl_ok),
+    )
+    assert int(dl_df.iloc[0]["residual_votes"]) == 1
+    assert list((dl_dir / "raw" / "companions_local" / "cvr" / "ga").glob("*.zip")) == []
 
 
 # ---------------------------------------------------------------------------

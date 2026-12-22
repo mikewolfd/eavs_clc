@@ -19,7 +19,8 @@ Operational & security guardrails:
    ``zipfile.ZipFile.open()`` (never unpacking multi-GB CSVs to disk), writes atomic ZSTD-3 Parquet
    + ``.sha256.json`` receipt (``raw_sha256``), verifies the receipt via
    :func:`companions.common.verify_parquet_receipt`, and immediately shreds transient managed raw
-   downloads when ``shred_raw=True``.
+   downloads when ``shred_downloaded_raw=True`` (pre-staged local ZIPs default to
+   ``shred_local_raw=False``).
 4. **Zero PII (`voter_aggregate`):** Drops all Dominion ballot/image/session identifiers
    (``CvrNumber``, ``RecordId``, ``ImprintedId``, ``ImagePath``, ``UniqueVotingIdentifier``,
    ``VotingSessionIdentifier``) during streaming aggregation.
@@ -450,7 +451,8 @@ def _accumulate_dominion_csv_stream(
             key = (county, precinct, sp.name, ballot_type)
             bucket = accumulators.get(key)
             if bucket is None:
-                bucket = [0, 0, 0, 0]  # [ballots_cast, valid_ballots, undervotes, overvotes]
+                # [ballots_cast, valid_ballots, undervotes, overvotes, residual_votes]
+                bucket = [0, 0, 0, 0, 0]
                 accumulators[key] = bucket
 
             if separable_contests is not None and sp.name in header_separable:
@@ -458,10 +460,12 @@ def _accumulate_dominion_csv_stream(
             bucket[0] += 1
             if explicit_over or marks > sp.vote_for:
                 bucket[3] += 1
+                bucket[4] += 1
                 if separable_contests is not None:
                     separable_contests.add((county, sp.name))
             elif explicit_under or marks == 0:
                 bucket[2] += 1
+                bucket[4] += 1
             else:
                 bucket[1] += 1
 
@@ -554,7 +558,7 @@ def _accumulators_to_dataframe(
             int(counts[2]),
             int(counts[3]),
         )
-        residual = undervotes + overvotes
+        residual = int(counts[4]) if len(counts) >= 5 else (undervotes + overvotes)
         is_separable = separable_contests is None or (county, contest) in separable_contests
         out_under: int | None = undervotes if is_separable else None
         out_over: int | None = overvotes if is_separable else None
@@ -662,7 +666,8 @@ def stream_ga_cvr(
     urls: Sequence[str] | None = None,
     data_dir: Path | None = None,
     bridge_df: pd.DataFrame | None = None,
-    shred_raw: bool = True,
+    shred_local_raw: bool = False,
+    shred_downloaded_raw: bool = True,
     offline: bool = False,
     min_free_gib: float = MIN_FREE_DISK_GIB,
     transport: httpx.BaseTransport | None = None,
@@ -673,11 +678,13 @@ def stream_ga_cvr(
     - In ``offline=True`` mode with no ``local_paths``, verifies and returns the existing
       receipt-backed Parquet via :func:`companions.common.verify_parquet_receipt` (zero HTTP).
     - When ``local_paths`` is provided (e.g., browser-harvested county ZIPs or a directory of
-      ZIPs), streams one ZIP at a time with zero HTTP requests (never deletes caller files outside
-      managed ``raw_dir``).
+      ZIPs), streams one ZIP at a time with zero HTTP requests (retaining local ZIPs by default
+      when ``shred_local_raw=False``, and never deleting caller files outside managed ``raw_dir``).
+    - When pre-staged ZIPs exist under managed ``raw_dir`` (no ``local_paths``/``urls``), retains
+      them by default unless ``shred_local_raw=True``.
     - When ``urls`` is provided (and ``offline=False``), streams one ZIP at a time, fails closed
       immediately on Cloudflare ``403`` (never bypasses WAF), and shreds transient downloads when
-      ``shred_raw=True``.
+      ``shred_downloaded_raw=True``.
     """
     paths = paths_for(data_dir, tier=CONNECTOR_TIER, subdir=CONNECTOR_SUBDIR)
     out_pq = paths.external_dir / GA_CVR_PARQUET_NAME
@@ -703,6 +710,8 @@ def stream_ga_cvr(
 
     accumulators: dict[tuple[str, str, str, str], list[int]] = {}
     contest_vote_for: dict[str, int] = {}
+    separable_contests: set[tuple[str, str]] = set()
+    non_separable_contests: set[tuple[str, str]] = set()
     raw_sha_map: dict[str, str] = {}
     source_urls: list[str] = []
     stats = {"archives_processed": 0, "csv_members_read": 0, "rows_scanned": 0}
@@ -720,27 +729,35 @@ def stream_ga_cvr(
         stats["csv_members_read"] += part_stats["csv_members_read"]
         stats["rows_scanned"] += part_stats["rows_scanned"]
         for row in df_part.itertuples(index=False):
+            county_s = str(row.county_name)
+            contest_s = str(row.contest_name)
             key = (
-                str(row.county_name),
+                county_s,
                 str(row.precinct_name),
-                str(row.contest_name),
+                contest_s,
                 str(row.ballot_type),
             )
-            contest_vote_for[str(row.contest_name)] = int(row.vote_for)
+            contest_vote_for[contest_s] = int(row.vote_for)
             bucket = accumulators.get(key)
             if bucket is None:
-                bucket = [0, 0, 0, 0]
+                # [ballots_cast, valid_ballots, undervotes, overvotes, residual_votes]
+                bucket = [0, 0, 0, 0, 0]
                 accumulators[key] = bucket
             bucket[0] += int(row.ballots_cast)
             bucket[1] += int(row.valid_ballots)
-            bucket[2] += int(row.undervotes)
-            bucket[3] += int(row.overvotes)
+            bucket[4] += int(row.residual_votes)
+            if pd.notna(row.undervotes) and pd.notna(row.overvotes):
+                bucket[2] += int(row.undervotes)
+                bucket[3] += int(row.overvotes)
+                separable_contests.add((county_s, contest_s))
+            else:
+                non_separable_contests.add((county_s, contest_s))
 
     if resolved_local:
         for zpath in resolved_local:
             _merge_zip(zpath, f"local://{zpath.name}", file_sha256(zpath))
-            # Only shred if the file lives inside managed raw_dir and shred_raw=True
-            if shred_raw and zpath.resolve().is_relative_to(paths.raw_dir.resolve()):
+            # Only shred if the file lives inside managed raw_dir and shred_local_raw=True
+            if shred_local_raw and zpath.resolve().is_relative_to(paths.raw_dir.resolve()):
                 managed_to_shred.append(zpath)
     else:
         if not urls:
@@ -754,7 +771,7 @@ def stream_ga_cvr(
                 )
             for zpath in staged:
                 _merge_zip(zpath, f"local://{zpath.name}", file_sha256(zpath))
-                if shred_raw:
+                if shred_local_raw and zpath.resolve().is_relative_to(paths.raw_dir.resolve()):
                     managed_to_shred.append(zpath)
         else:
             with build_http_client(transport=transport) as client:
@@ -769,20 +786,22 @@ def stream_ga_cvr(
                             timeout=timeout,
                         )
                         _merge_zip(downloaded, url, raw_sha)
-                        if shred_raw and len(urls) > 1:
+                        if shred_downloaded_raw and len(urls) > 1:
                             downloaded.unlink(missing_ok=True)
-                        elif shred_raw:
+                        elif shred_downloaded_raw:
                             managed_to_shred.append(downloaded)
                     except BaseException:
-                        if shred_raw:
+                        if shred_downloaded_raw:
                             zip_dest.unlink(missing_ok=True)
                         raise
 
+    effective_separable = separable_contests - non_separable_contests
     df = _accumulators_to_dataframe(
         accumulators,
         contest_vote_for=contest_vote_for,
         year=year,
         county_lookup=county_lookup,
+        separable_contests=effective_separable,
     )
     target, rec = write_parquet_with_receipt(
         df,
@@ -791,12 +810,16 @@ def stream_ga_cvr(
         entity_grain=ENTITY_GRAIN,
         tier=CONNECTOR_TIER,
         raw_sha256=raw_sha_map,
-        extra_meta={"year": int(year), "shred_raw": bool(shred_raw), **stats},
+        extra_meta={
+            "year": int(year),
+            "shred_local_raw": bool(shred_local_raw),
+            "shred_downloaded_raw": bool(shred_downloaded_raw),
+            **stats,
+        },
     )
     verify_parquet_receipt(target)
-    if shred_raw:
-        for path in managed_to_shred:
-            path.unlink(missing_ok=True)
+    for path in managed_to_shred:
+        path.unlink(missing_ok=True)
     logger.success(f"Saved {len(df):,} GA CVR county/precinct/contest rows to {target}.")
     return df, target, rec
 
@@ -822,7 +845,12 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument(
         "--keep-raw",
         action="store_true",
-        help="Retain managed raw ZIPs instead of shredding after receipt verification.",
+        help="Retain transient downloaded ZIPs instead of shredding after receipt verification.",
+    )
+    parser.add_argument(
+        "--shred-local-raw",
+        action="store_true",
+        help="Also shred pre-staged local ZIPs inside managed raw_dir after receipt verification.",
     )
     parser.add_argument(
         "--skip-downloads",
@@ -834,7 +862,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         year=args.year,
         local_paths=args.local_paths,
         data_dir=args.data_dir,
-        shred_raw=not args.keep_raw,
+        shred_local_raw=args.shred_local_raw,
+        shred_downloaded_raw=not args.keep_raw,
         offline=args.skip_downloads,
     )
 

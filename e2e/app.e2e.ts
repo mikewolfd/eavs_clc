@@ -270,3 +270,35 @@ test('E2E 10: Old question addresses lead to topics, and districts, comparisons 
     assert.equal(await page.locator('#results-body tbody tr').count(), 51);
   });
 });
+
+test('E2E 11: The header credits the makers and hands an AI assistant a prompt with the catalog address', async () => {
+  await withCleanPage(async (page) => {
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+    const credits = page.locator('section[aria-label="Credits and data catalog"]');
+    await credits.waitFor({ timeout: 15_000 });
+    assert.equal(await credits.locator('a[href="https://www.civictechdc.org/"]', { hasText: 'Civic Tech DC' }).count(), 1);
+    assert.equal(await credits.locator('a[href="https://tealwolf.consulting/"]', { hasText: 'TealWolf Consulting' }).count(), 1);
+    assert.equal(await credits.locator('a[href="https://ddk.spicygov.ai/?catalog=eavs-clc"]', { hasText: 'DDK data catalog' }).count(), 1);
+    const loaded = await credits
+      .locator('img')
+      .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
+    assert.deepEqual(loaded, [true, true], 'Both logos must load');
+
+    await page.getByRole('button', { name: 'Use with AI' }).click();
+    const [prompt] = await page
+      .locator('#ai-prompt')
+      .evaluateAll((boxes) => boxes.map((b) => (b as HTMLTextAreaElement).value));
+    assert.ok(prompt.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+
+    // A browser may refuse the clipboard. Either way the reader is told what happened.
+    await page.getByRole('button', { name: 'Copy the prompt' }).click();
+    await credits.locator('[role="status"]', { hasText: /^Copied$|so you can copy it yourself/ }).waitFor({ timeout: 5_000 });
+
+    await page.setViewportSize({ width: 320, height: 700 });
+    // The page clips anything too wide, so measure the header's own links and buttons.
+    const cutOff = await page
+      .locator('header a, header button, section[aria-label="Credits and data catalog"] :is(a, button, textarea)')
+      .evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > window.innerWidth).map((e) => e.textContent));
+    assert.deepEqual(cutOff, [], 'Nothing in the header may be cut off on a small phone');
+  });
+});

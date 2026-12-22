@@ -21,7 +21,7 @@ const OUT = path.resolve('dist/site');
 const SITE_NAME = 'Data and Democracy';
 const SITE_URL = (process.env.SITE_URL ?? '').replace(/\/+$/, '');
 
-async function write(file: string, body: string): Promise<void> {
+async function write(file: string, body: string | Buffer): Promise<void> {
   const target = path.join(OUT, file);
   await fs.mkdir(path.dirname(target), { recursive: true });
   await fs.writeFile(target, body);
@@ -191,7 +191,7 @@ async function keepLastScripts(current: string[]): Promise<void> {
     for (const name of last.assets ?? []) {
       if (current.includes(name) || !/^[\w.-]+$/.test(name)) continue;
       const res = await fetch(`${SITE_URL}/assets/${name}`);
-      if (res.ok) await write(`/assets/${name}`, await res.text());
+      if (res.ok) await write(`/assets/${name}`, Buffer.from(await res.arrayBuffer()));
     }
   } catch {
     console.log('No earlier build to keep scripts from');

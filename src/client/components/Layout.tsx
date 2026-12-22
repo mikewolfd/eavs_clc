@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { SiteCredits } from './SiteCredits';
 
 function BrandMark() {
   return (
@@ -56,6 +57,8 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
         Skip to main content
       </a>
 
+      <SiteCredits />
+
       <header className="bg-[var(--paper)] border-b border-[var(--line)] sticky top-0 z-40">
         <div className="dd-container flex items-center justify-between gap-4 min-h-[68px]">
           <Link
@@ -97,7 +100,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                 <circle cx="9" cy="9" r="6.5" stroke="currentColor" strokeWidth="1.8" />
                 <path d="M14 14L18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
               </svg>
-              <span>Search</span>
+              <span className="max-[419px]:sr-only">Search</span>
             </button>
 
             <button
@@ -115,7 +118,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                   <path d="M3 5H17M3 10H17M3 15H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
                 )}
               </svg>
-              <span className="text-[14px]">Menu</span>
+              <span className="text-[14px] max-[419px]:sr-only">Menu</span>
             </button>
           </div>
         </div>

@@ -990,6 +990,8 @@ MART_6_SCHEMA: pa.Schema = pa.schema(
         ("eavs_mail_ret", pa.float64()),
         ("eavs_mail_rej_tot", pa.int64()),
         ("mohr_total_expenditure", pa.float64()),
+        ("mohr_reporting_jurisdiction_count", pa.int64()),
+        ("mohr_is_partial_county", pa.bool_()),
         ("mohr_cost_per_registered_voter", pa.float64()),
         ("mohr_cost_per_ballot", pa.float64()),
         ("mohr_operating_total", pa.float64()),
@@ -1043,6 +1045,7 @@ MART_6_SCHEMA: pa.Schema = pa.schema(
         ("state_cf_source", pa.string()),
         ("election_spend_operating_usd", pa.float64()),
         ("election_spend_capital_usd", pa.float64()),
+        ("election_spend_debt_usd", pa.float64()),
         ("election_spend_total_usd", pa.float64()),
         ("election_spend_per_reg_voter_usd", pa.float64()),
         ("cycle4_operating_spend_per_active_voter", pa.float64()),
@@ -2271,8 +2274,9 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "ferrer_clerk_turnover aggregates clerk transitions across each 2-year inter-election "
             "window {Y-1, Y} mapped onto EAVS cycle Y using ((yr + 1) // 2) * 2 (capturing "
             "odd-year policy_year turnovers alongside even-year records via nullable any()). "
-            "Ferrer et al. clerk-turnover observation ends after 2020 (2021-2024 carry panel "
-            "metadata with zero post-2020 turnover updates).",
+            "Ferrer et al. clerk-turnover observation ends after 2020; ferrer_clerk_turnover, "
+            "ferrer_clerk_party, and ferrer_has_incumbent are strictly masked to NULL for "
+            "Year > 2020.",
             "bpc_state_mean_salary is suppressed to NULL whenever bpc_state_job_posting_count < 3 "
             "(preserving bpc_state_job_posting_count for sample-size audits) to suppress n=1/2 "
             "salary noise.",
@@ -2280,10 +2284,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "remain unmasked on has_upstream_errata_flag=True rows; consumers summing raw counts "
             "should filter WHERE NOT has_upstream_errata_flag.",
             "mohr_capital_total is signed USD and may be negative where counties booked "
-            "prior-year capital credit adjustments (e.g., 2016|CA|06081 -$3,836); "
-            "mohr_cost_per_ballot masks values <= 0 or > $500/ballot. is_headline_comparable is "
-            "forced False when election_spend_total_usd < $500 or "
-            "election_spend_per_reg_voter_usd < $0.25.",
+            "prior-year capital credit adjustments (e.g., 2016|CA|06081 -$3,836). "
+            "mohr_cost_per_ballot and mohr_cost_per_registered_voter use matched ratio-of-sums "
+            "(SUM(exp) / SUM(matched_denom)) gated on >= 80% coverage vs EAVS turnout/registration "
+            "(flagging partial counties via mohr_is_partial_county=True and nulling unit costs "
+            "when partial; mohr_cost_per_ballot also masks values <= 0 or > $500/ballot). "
+            "Raw Mohr NY elect_tot_expnd includes election_serv_charges_revenue ($377.96M across "
+            "Year >= 2004; $485.6M all years), shifting NY subcolumns, and FL/NE/NV exhibit raw "
+            "op+cap vs elect_tot_expnd divergence (NY 1,257/1,269, FL 311/311, NE 726/727, "
+            "NV 73/73); mohr_operating_total and mohr_capital_total are masked to NULL whenever "
+            "|op + cap - tot| > max($1, 0.01 * |tot|). is_headline_comparable is forced False "
+            "when election_spend_total_usd < $500 or election_spend_per_reg_voter_usd < $0.25.",
             _COUNTY_GRAIN_CAVEAT,
         ),
         description=(
@@ -2299,6 +2310,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "eavs_regist_tot",
                 "eavs_mail_ret",
                 "eavs_mail_rej_tot",
+                "mohr_reporting_jurisdiction_count",
                 "hava_state_award_count",
                 "fema_disaster_count",
                 "noaa_storm_event_count",
@@ -2394,6 +2406,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"bpc_state_job_posting_count" < 3 AND '
                 '"bpc_state_mean_salary" IS NOT NULL',
                 "bpc_state_mean_salary must remain NULL when bpc_state_job_posting_count < 3.",
+            ),
+            _sql_zero_rule(
+                "mart6-ferrer-post2020-null",
+                '"Year" > 2020 AND ('
+                '"ferrer_clerk_turnover" IS NOT NULL OR '
+                '"ferrer_clerk_party" IS NOT NULL OR '
+                '"ferrer_has_incumbent" IS NOT NULL)',
+                "Ferrer et al. observation ends after 2020; all ferrer_* columns must be NULL "
+                "for Year > 2020.",
             ),
         ),
     ),
@@ -9298,6 +9319,11 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                     "county_fips_2022": h["county_fips_2022"],
                     "election_spend_operating_usd": _num_series(h, "election_spend_operating_usd"),
                     "election_spend_capital_usd": _num_series(h, "election_spend_capital_usd"),
+                    "election_spend_debt_usd": (
+                        _num_series(h, "election_spend_debt_usd")
+                        if "election_spend_debt_usd" in h.columns
+                        else np.nan
+                    ),
                     "election_spend_total_usd": _num_series(h, "election_spend_total_usd"),
                     "cycle4_operating_spend_per_active_voter": _num_series(
                         h, "cycle4_operating_spend_per_active_voter"
@@ -9624,23 +9650,89 @@ def build_mart_6_governance_finance_shocks(
     # 1. Mohr election finance (general + MIT opcap)
     mohr_g = tracker.load_first("mohr_general_finance", ("mohr_general_finance*.parquet",))
     if mohr_g is not None and not mohr_g.empty:
+        has_b_col = "ballots_cast" in mohr_g.columns
+        has_r_col = "registered_voters" in mohr_g.columns
+        exp_s = _num_series(mohr_g, "total_expenditure")
+        bal_s = (
+            _num_series(mohr_g, "ballots_cast")
+            if has_b_col
+            else pd.Series(np.nan, index=mohr_g.index, dtype="float64")
+        )
+        reg_s = (
+            _num_series(mohr_g, "registered_voters")
+            if has_r_col
+            else pd.Series(np.nan, index=mohr_g.index, dtype="float64")
+        )
+        ok_b = exp_s.notna() & bal_s.notna() & (bal_s > 0.0)
+        ok_r = exp_s.notna() & reg_s.notna() & (reg_s > 0.0)
         mg = pd.DataFrame(
             {
                 "Year": _safe_year_col(mohr_g),
                 "county_fips_2022": _safe_county_col(mohr_g),
-                "exp": _num_series(mohr_g, "total_expenditure"),
-                "cpr": _num_series(mohr_g, "cost_per_registered_voter"),
-                "cpb": _num_series(mohr_g, "cost_per_ballot"),
+                "exp": exp_s,
+                "exp_b": exp_s.where(ok_b, np.nan),
+                "bal_m": bal_s.where(ok_b, np.nan),
+                "exp_r": exp_s.where(ok_r, np.nan),
+                "reg_m": reg_s.where(ok_r, np.nan),
+                "cpr_fb": _num_series(mohr_g, "cost_per_registered_voter"),
+                "cpb_fb": _num_series(mohr_g, "cost_per_ballot"),
             }
         ).dropna(subset=["Year", "county_fips_2022"])
         if not mg.empty:
-            mg["cpb"] = mg["cpb"].where((mg["cpb"] > 0.0) & (mg["cpb"] <= 500.0), np.nan)
             mg_agg = mg.groupby(["Year", "county_fips_2022"], as_index=False).agg(
                 mohr_total_expenditure=("exp", _sum_min1),
-                mohr_cost_per_registered_voter=("cpr", "mean"),
-                mohr_cost_per_ballot=("cpb", "mean"),
+                mohr_reporting_jurisdiction_count=("exp", "size"),
+                _mohr_exp_b=("exp_b", _sum_min1),
+                _mohr_bal_m=("bal_m", _sum_min1),
+                _mohr_exp_r=("exp_r", _sum_min1),
+                _mohr_reg_m=("reg_m", _sum_min1),
+                _mohr_cpr_fb=("cpr_fb", "first"),
+                _mohr_cpb_fb=("cpb_fb", "first"),
             )
-            df = _left_merge_unique(df, mg_agg, on=("Year", "county_fips_2022"))
+            single_j = mg_agg["mohr_reporting_jurisdiction_count"] == 1
+            if has_b_col:
+                raw_cpb = safe_rate(mg_agg["_mohr_exp_b"], mg_agg["_mohr_bal_m"])
+            else:
+                raw_cpb = mg_agg["_mohr_cpb_fb"].where(single_j, np.nan)
+            if has_r_col:
+                raw_cpr = safe_rate(mg_agg["_mohr_exp_r"], mg_agg["_mohr_reg_m"])
+            else:
+                raw_cpr = mg_agg["_mohr_cpr_fb"].where(single_j, np.nan)
+            mg_agg["mohr_cost_per_ballot"] = raw_cpb.where(
+                (raw_cpb > 0.0) & (raw_cpb <= 500.0), np.nan
+            )
+            mg_agg["mohr_cost_per_registered_voter"] = raw_cpr.where(raw_cpr >= 0.0, np.nan)
+            df = _left_merge_unique(
+                df,
+                mg_agg.drop(columns=["_mohr_cpr_fb", "_mohr_cpb_fb"]),
+                on=("Year", "county_fips_2022"),
+            )
+            eavs_t = _num_series(df, "eavs_turnout_tot")
+            eavs_r = _num_series(df, "eavs_regist_tot")
+            bal_m_s = _num_series(df, "_mohr_bal_m")
+            reg_m_s = _num_series(df, "_mohr_reg_m")
+            b_cov = safe_rate(bal_m_s, eavs_t.where(eavs_t > 0.0, np.nan))
+            r_cov = safe_rate(reg_m_s, eavs_r.where(eavs_r > 0.0, np.nan))
+            partial_b = pd.Series(pd.NA, index=df.index, dtype="boolean")
+            partial_b.loc[b_cov.notna()] = (b_cov.loc[b_cov.notna()] < 0.80).to_numpy()
+            partial_r = pd.Series(pd.NA, index=df.index, dtype="boolean")
+            partial_r.loc[r_cov.notna()] = (r_cov.loc[r_cov.notna()] < 0.80).to_numpy()
+            is_partial = (partial_b.fillna(False) | partial_r.fillna(False)).where(
+                partial_b.notna() | partial_r.notna(), pd.NA
+            )
+            df["mohr_is_partial_county"] = is_partial
+            partial_mask = is_partial.eq(True).fillna(False)
+            if partial_mask.any():
+                df["mohr_cost_per_ballot"] = _num_series(df, "mohr_cost_per_ballot").mask(
+                    partial_mask, np.nan
+                )
+                df["mohr_cost_per_registered_voter"] = _num_series(
+                    df, "mohr_cost_per_registered_voter"
+                ).mask(partial_mask, np.nan)
+            df = df.drop(
+                columns=["_mohr_exp_b", "_mohr_bal_m", "_mohr_exp_r", "_mohr_reg_m"],
+                errors="ignore",
+            )
 
     mohr_oc = tracker.load_first("mohr_mit_opcap", ("mohr_mit_opcap_finance*.parquet",))
     if mohr_oc is not None and not mohr_oc.empty:
@@ -9658,6 +9750,23 @@ def build_mart_6_governance_finance_shocks(
                 mohr_capital_total=("cap", _sum_min1),
             )
             df = _left_merge_unique(df, mo_agg, on=("Year", "county_fips_2022"))
+            if "mohr_total_expenditure" in df.columns:
+                op_m = _num_series(df, "mohr_operating_total")
+                cap_m = _num_series(df, "mohr_capital_total")
+                tot_m = _num_series(df, "mohr_total_expenditure")
+                tol_m = pd.Series(
+                    np.maximum(1.0, 0.01 * tot_m.abs().fillna(0.0).to_numpy()),
+                    index=df.index,
+                    dtype="float64",
+                )
+                opcap_bad = (
+                    (op_m.notna() | cap_m.notna())
+                    & tot_m.notna()
+                    & ((op_m.fillna(0.0) + cap_m.fillna(0.0) - tot_m).abs() > tol_m)
+                )
+                if opcap_bad.any():
+                    df["mohr_operating_total"] = op_m.mask(opcap_bad, np.nan)
+                    df["mohr_capital_total"] = cap_m.mask(opcap_bad, np.nan)
 
     # 2. CTCL 2020 grants (strictly Year == 2020; Harvard Dataverse panel repeats 2020 amounts
     #    across 1992-2020 as time-invariant covariates — NEVER broadcast onto pre-2020 cycles!)
@@ -9730,6 +9839,8 @@ def build_mart_6_governance_finance_shocks(
                 "inc": _num_series(ferrer, "has_inc"),
             }
         ).dropna(subset=["Year", "county_fips_2022"])
+        # Ferrer et al. observation ends after 2020; never emit stale post-2020 turnover/metadata.
+        fr = fr.loc[(fr["Year"] <= 2020).fillna(False)].copy()
         if not fr.empty:
 
             def _nullable_any_float(s: pd.Series) -> float:

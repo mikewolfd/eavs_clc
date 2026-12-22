@@ -10855,7 +10855,7 @@ def test_wave4_structural_mart_integrity_fixes(tmp_path: Path) -> None:
         )["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
     assert float(m6.loc[(2024, "48021"), "bpc_state_mean_salary"]) == pytest.approx(60_000.0)
-    assert float(m6.loc[(2024, "48021"), "ferrer_clerk_turnover"]) == pytest.approx(1.0)
+    assert pd.isna(m6.loc[(2024, "48021"), "ferrer_clerk_turnover"])
     assert pd.isna(m6.loc[(2024, "48021"), "mohr_cost_per_ballot"])
     assert bool(m6.loc[(2024, "48021"), "is_headline_comparable"]) is False
 
@@ -12047,3 +12047,164 @@ def test_round6_mart4_m7_m8_load_spike_ed_gate_and_ces_caveat(tmp_path: Path) ->
     caveat_txt = " ".join(DATASET_SPECS["mart_4_polling_access_voter_exp"].caveats)
     assert "99.7%" not in caveat_txt
     assert "55.4%" not in caveat_txt
+
+
+def test_round6_mart6_b1_b2_b3_m4_ferrer_mohr_and_debt(tmp_path: Path) -> None:
+    """B1/B2/B3/M4: mask post-2020 Ferrer, Mohr ratio-of-sums + >=0.80 gate, op+cap, debt."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    # Add 2020 rows for AL 01001 so we verify 2019+2020 Ferrer rolls up while 2021-2024 stay NULL
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    al20 = ts_df.loc[(ts_df["Year"] == 2024) & (ts_df["county_fips"] == "01001")].iloc[[0]].copy()
+    al20["eavs_row_id"] = "2020:AL:0100100000"
+    al20["Year"] = 2020
+    pd.concat([ts_df, al20], ignore_index=True).to_parquet(ts_p, index=False)
+    br_p = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
+    br_df = pd.read_parquet(br_p)
+    br20 = br_df.loc[(br_df["Year"] == 2024) & (br_df["county_fips_2022"] == "01001")].iloc[[0]].copy()
+    br20["eavs_row_id"] = "2020:AL:0100100000"
+    br20["Year"] = 2020
+    pd.concat([br_df, br20], ignore_index=True).to_parquet(br_p, index=False)
+
+    ext = data_dir / "external" / "companions_local"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2019,
+                    "policy_year": 2019,
+                    "county_fips_2022": "01001",
+                    "clerk_turnover": 1,
+                    "party": "D",
+                    "has_inc": 1,
+                },
+                {
+                    "Year": 2022,
+                    "policy_year": 2022,
+                    "county_fips_2022": "01001",
+                    "clerk_turnover": 0,
+                    "party": "R",
+                    "has_inc": 1,
+                },
+                {
+                    "Year": 2024,
+                    "policy_year": 2024,
+                    "county_fips_2022": "01001",
+                    "clerk_turnover": 0,
+                    "party": "R",
+                    "has_inc": 1,
+                },
+            ]
+        ),
+        ext / "governance" / "ferrer_elec_did.parquet",
+        source_urls=["https://example.test/ferrer"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # AL 01001 (turnout=28000): 2 sub-units, matched ballots = 27000 (96% >= 80%)
+                # ratio-of-sums = (100+400)/(10000+17000) = 500/27000 (NOT mean(0.01, 0.0235)!)
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01001",
+                    "total_expenditure": 100_000.0,
+                    "ballots_cast": 10_000.0,
+                    "registered_voters": 20_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01001",
+                    "total_expenditure": 400_000.0,
+                    "ballots_cast": 17_000.0,
+                    "registered_voters": 18_000.0,
+                },
+                # VA 51059 (turnout=500000): partial county (100000/500000 = 20% < 80%)!
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51059",
+                    "total_expenditure": 900_000.0,
+                    "ballots_cast": 100_000.0,
+                    "registered_voters": 150_000.0,
+                },
+            ]
+        ),
+        ext / "finance" / "mohr_general_finance.parquet",
+        source_urls=["https://example.test/mohr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # AL 01001: op + cap matches tot (500k)
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01001",
+                    "operating_total": 450_000.0,
+                    "capital_total": 50_000.0,
+                },
+                # VA 51059: shifted subcolumns (op+cap = 400k != 900k tot) -> must mask!
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51059",
+                    "operating_total": 300_000.0,
+                    "capital_total": 100_000.0,
+                },
+            ]
+        ),
+        ext / "finance" / "mohr_mit_opcap_finance.parquet",
+        source_urls=["https://example.test/opcap"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "source_system": "mohr_mit_opcap",
+                    "authority_coverage_tier": "county_gov_full_authority",
+                    "election_spend_total_usd": 525_000.0,
+                    "election_spend_operating_usd": 450_000.0,
+                    "election_spend_capital_usd": 50_000.0,
+                    "election_spend_debt_usd": 25_000.0,
+                    "is_preferred_source": True,
+                }
+            ]
+        ),
+        ext / "finance" / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # B1: 2020 kept, 2024 strictly masked NULL
+    assert float(m6.loc[(2020, "01001"), "ferrer_clerk_turnover"]) == pytest.approx(1.0)
+    assert str(m6.loc[(2020, "01001"), "ferrer_clerk_party"]) == "D"
+    assert bool(m6.loc[(2020, "01001"), "ferrer_has_incumbent"]) is True
+    assert pd.isna(m6.loc[(2024, "01001"), "ferrer_clerk_turnover"])
+    assert pd.isna(m6.loc[(2024, "01001"), "ferrer_clerk_party"])
+    assert pd.isna(m6.loc[(2024, "01001"), "ferrer_has_incumbent"])
+    # B2: ratio-of-sums on complete AL; partial VA masked NULL + flagged
+    al24 = m6.loc[(2024, "01001")]
+    assert int(al24["mohr_reporting_jurisdiction_count"]) == 2
+    assert bool(al24["mohr_is_partial_county"]) is False
+    assert float(al24["mohr_cost_per_ballot"]) == pytest.approx(500_000.0 / 27_000.0)
+    assert float(al24["mohr_cost_per_registered_voter"]) == pytest.approx(500_000.0 / 38_000.0)
+    va24 = m6.loc[(2024, "51059")]
+    assert bool(va24["mohr_is_partial_county"]) is True
+    assert pd.isna(va24["mohr_cost_per_ballot"])
+    assert pd.isna(va24["mohr_cost_per_registered_voter"])
+    # B3: reconciled AL kept, shifted VA op/cap masked NULL
+    assert float(al24["mohr_operating_total"]) == pytest.approx(450_000.0)
+    assert pd.isna(va24["mohr_operating_total"])
+    assert pd.isna(va24["mohr_capital_total"])
+    # M4: debt USD propagated from harmonized budgets
+    assert float(al24["election_spend_debt_usd"]) == pytest.approx(25_000.0)

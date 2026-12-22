@@ -334,9 +334,17 @@ def _load_errata_index() -> _ErrataIndex:
         years = [int(t.strip()) for t in str(row.years).split(";") if t.strip()]
         fips_matches = _ERRATA_FIPS10_RE.findall(str(row.evidence_summary))
 
-        if scope == "jurisdiction" and not fips_matches:
+        is_m3_err = err_id.endswith("_SECTION_A_SWAP") or (
+            "regist_tot" in cols and "remov_tot" in cols
+        )
+        is_mail_err = err_id in mail_swap_ids
+        is_pw_err = "pworker_tot" in cols
+
+        if (scope == "jurisdiction" or (scope == "multi_jurisdiction" and is_m3_err)) and (
+            not fips_matches
+        ):
             raise ValueError(
-                f"Erratum {err_id!r} has scope='jurisdiction' but no canonical "
+                f"Erratum {err_id!r} has scope={scope!r} but no canonical "
                 "YYYY|ST|FIPS10 token in evidence_summary."
             )
 
@@ -345,12 +353,6 @@ def _load_errata_index() -> _ErrataIndex:
                 all_sy.add((yr, st))
                 if err_id == "WI_2008_MAIL_RET_REJ_COLUMN_SWAP":
                     mail_sy.add((yr, st))
-
-        is_m3_err = err_id.endswith("_SECTION_A_SWAP") or (
-            "regist_tot" in cols and "remov_tot" in cols
-        )
-        is_mail_err = err_id in mail_swap_ids
-        is_pw_err = "pworker_tot" in cols
 
         for yr_str, m_st, fips10 in fips_matches:
             yr_i = int(yr_str)
@@ -382,6 +384,39 @@ def _mart3_churn_errata_sql() -> str:
         for yr, st, co in sorted(idx.mart3_mask_counties)
     ]
     return "(" + " OR ".join(clauses) + ")" if clauses else "FALSE"
+
+
+def _statewide_literal_zero_state_years(
+    ts_df: pd.DataFrame,
+    num_col: str,
+    den_col: str,
+    *,
+    min_reporting_units: int = 2,
+    zero_share_threshold: float = 0.95,
+) -> frozenset[tuple[int, str]]:
+    """Identify ``(Year, State_Abbr)`` keys where ``num_col`` is >=95% literal 0 while den > 0."""
+    if ts_df.empty or num_col not in ts_df.columns or den_col not in ts_df.columns:
+        return frozenset()
+    w = pd.DataFrame(
+        {
+            "_yr": pd.to_numeric(ts_df["Year"], errors="coerce"),
+            "_st": ts_df["State_Abbr"].astype("string").str.upper(),
+            "_num": _num_series(ts_df, num_col),
+            "_den": _num_series(ts_df, den_col),
+        }
+    ).dropna(subset=["_yr", "_st"])
+    if w.empty:
+        return frozenset()
+    bad: set[tuple[int, str]] = set()
+    for (y_v, s_v), grp in w.groupby(["_yr", "_st"], sort=False):
+        n_nn = grp["_num"].dropna()
+        if len(n_nn) < min_reporting_units:
+            continue
+        if not (grp["_den"].dropna() > 0.0).any():
+            continue
+        if float((n_nn == 0.0).mean()) >= zero_share_threshold:
+            bad.add((int(y_v), str(s_v)))
+    return frozenset(bad)
 
 
 def _row_key_mask(
@@ -733,6 +768,7 @@ MART_3_SCHEMA: pa.Schema = pa.schema(
         ("state_confnotc_update_share", pa.float64()),
         ("state_confnotc_nochange_share", pa.float64()),
         ("state_confnotc_share_sum_exceeds_one_flag", pa.bool_()),
+        ("state_confnotc_reasons_accounted_share", pa.float64()),
         ("state_confnotc_top_reason_key", pa.string()),
         ("state_confnotc_top_reason_share", pa.float64()),
         ("eavs_purge_rate_tot", pa.float64()),
@@ -776,7 +812,7 @@ MART_3_SCHEMA: pa.Schema = pa.schema(
         ("sentinel_churn_anomaly_flag", pa.bool_()),
         ("sentinel_data_source_tier", pa.string()),
         ("sentinel_eric_status", pa.string()),
-        ("sentinel_interval_days", pa.int32()),
+        ("sentinel_interval_days", pa.float64()),
         ("sentinel_snapshot_t0_date", pa.string()),
         ("sentinel_snapshot_t1_date", pa.string()),
         ("sentinel_black_vs_white_removal_gap_pp", pa.float64()),
@@ -1634,20 +1670,26 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "NULL before 2024.",
             "Confirmed Section A/A-E swap and registration/removal errata "
             "(upstream_errata.csv: 2020|IL|17053/17093/17163/17169/17175, 2022|IL|17145, "
-            "2024|IL|17081, 2020|AL|01095, 2024|CT|09110/09120, and KY/WA/TX non-IL "
-            "remov_tot > regist_tot rows): raw retained L1 counts remain preserved, while mart_3 "
-            "masks purge_vs_expected_churn_ratio, excess_removals_above_churn, "
-            "excess_purge_anomaly_flag, eavs_purge_rate_tot, eavs_a12e_nonvoting_removal_rate, "
-            "eavs_confnotc_rate_of_registered, eavs_active_share_of_registered, and all six "
-            "sentinel_* columns (voter_churn_rate, sentinel_expected_churn_rate, "
-            "sentinel_eb_posterior_churn_rate, sentinel_churn_anomaly_z, sentinel_nmf_residual, "
-            "sentinel_churn_anomaly_flag) to NULL.",
-            "Churn-rate horizon warning: expected_natural_churn_rate and "
-            "expected_natural_churn_count represent a 1-year annual ceiling (so "
-            "EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds to 2x annual / ~1x 2-year churn), "
-            "whereas sentinel_expected_churn_rate is a 2-year (730.5-day) compounded EAVS-cycle "
-            "rate 1 - (1 - r)^2 (~1.92x the annual rate). Do not compare raw levels across the "
-            "two detectors without horizon alignment.",
+            "2024|IL|17081, 2020|AL|01095, 2024|CT|09110/09120, 2006|VA|51001, 2008|NE|31119, "
+            "and KY/WA/TX non-IL remov_tot > regist_tot rows): raw retained L1 counts remain "
+            "preserved, while mart_3 masks purge_vs_expected_churn_ratio, "
+            "excess_removals_above_churn, excess_purge_anomaly_flag, eavs_purge_rate_tot, "
+            "eavs_a12e_nonvoting_removal_rate, eavs_confnotc_rate_of_registered, "
+            "eavs_active_share_of_registered, and all six sentinel_* columns "
+            "(voter_churn_rate, sentinel_expected_churn_rate, sentinel_eb_posterior_churn_rate, "
+            "sentinel_churn_anomaly_z, sentinel_nmf_residual, sentinel_churn_anomaly_flag) to NULL.",
+            "Churn-rate horizon alignment: expected_natural_churn_rate (r) and "
+            "expected_natural_churn_count (c) remain 1-year annual benchmarks, while "
+            "purge_vs_expected_churn_ratio, excess_removals_above_churn, and "
+            "excess_purge_anomaly_flag align 2-year eavs_remov_tot against 2-year compounded "
+            "expected churn c * (2 - r) — matching sentinel_expected_churn_rate = 1 - (1 - r)^2 — "
+            "so EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds strictly to > 2x biennial "
+            "expected churn.",
+            "Statewide literal-zero missingness (>=95% of >=2 reporting units literally 0 while "
+            "the paired denominator is positive) masks affected county rates to NULL across "
+            "mart_2 (mail_rej_tot), mart_3 (remov_tot, confnotc_tot), and mart_4 (pworker_tot). "
+            "state_confnotc_top_reason_key and state_confnotc_top_reason_share are suppressed to "
+            "NULL when state_confnotc_reasons_accounted_share < 0.50 (e.g., 2024|AL at 0.0067).",
             _COUNTY_GRAIN_CAVEAT,
         ),
         description=(
@@ -1676,6 +1718,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "expected_adult_deaths_count",
                 "expected_natural_churn_count",
                 "expected_natural_churn_rate",
+                "state_confnotc_reasons_accounted_share",
                 "purge_vs_expected_churn_ratio",
                 "sentinel_interval_days",
                 "eric_panel_active_registered",
@@ -1766,20 +1809,27 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '("excess_removals_above_churn" IS NOT NULL AND '
                 '(NOT COALESCE("churn_components_complete", FALSE) OR '
                 '"expected_natural_churn_count" IS NULL OR "expected_natural_churn_count" <= 0 OR '
+                '"expected_natural_churn_rate" IS NULL OR "expected_natural_churn_rate" <= 0 OR '
+                '"expected_natural_churn_rate" > 1 OR '
                 '"eavs_remov_tot" IS NULL OR "eavs_remov_tot" < 0 OR '
                 '("eavs_regist_tot" IS NOT NULL AND "eavs_remov_tot" > "eavs_regist_tot") OR '
                 f"{_mart3_churn_errata_sql()} OR "
                 'ABS("excess_removals_above_churn" - '
-                '("eavs_remov_tot" - "expected_natural_churn_count")) > 1e-6)) OR '
+                '("eavs_remov_tot" - '
+                '("expected_natural_churn_count" * (2.0 - "expected_natural_churn_rate")))) '
+                '> 1e-6)) OR '
                 '(COALESCE("churn_components_complete", FALSE) AND '
                 '"expected_natural_churn_count" IS NOT NULL AND "expected_natural_churn_count" > 0 '
+                'AND "expected_natural_churn_rate" IS NOT NULL '
+                'AND "expected_natural_churn_rate" > 0 '
+                'AND "expected_natural_churn_rate" <= 1 '
                 'AND "eavs_remov_tot" IS NOT NULL AND "eavs_remov_tot" >= 0 '
                 'AND ("eavs_regist_tot" IS NULL OR "eavs_remov_tot" <= "eavs_regist_tot") '
                 f"AND NOT {_mart3_churn_errata_sql()} "
                 'AND "excess_removals_above_churn" IS NULL)',
-                "excess_removals_above_churn must match EAVS removals minus expected churn "
-                "(requiring remov_tot <= regist_tot and excluding errata-masked rows from "
-                "upstream_errata.csv).",
+                "excess_removals_above_churn must match EAVS 2-year removals minus 2-year "
+                "compounded expected churn c * (2 - r) (requiring remov_tot <= regist_tot and "
+                "excluding errata-masked rows from upstream_errata.csv).",
             ),
             _sql_zero_rule(
                 "mart3-sentinel-anomaly-flag-null-honest",
@@ -6233,11 +6283,13 @@ def build_mart_2_mail_rejection_lost_votes(
         | ((unret_raw + rej) > sent).fillna(False)
         | ((sent == 0.0).fillna(False) & (ret == 0.0).fillna(False) & (tmail > 0.0).fillna(False))
     )
+    mail_rej_zero_sy = _statewide_literal_zero_state_years(valid_ts, "mail_rej_tot", "mail_ret")
+    mail_rej_zero_mask = _row_key_mask(df, state_year_keys=mail_rej_zero_sy)
     df["eavs_mail_return_rate"] = _num_series(df, "eavs_mail_return_rate").mask(
         mail_conservation_bad, np.nan
     )
     df["eavs_mail_rejection_rate"] = _num_series(df, "eavs_mail_rejection_rate").mask(
-        mail_conservation_bad, np.nan
+        mail_conservation_bad | mail_rej_zero_mask, np.nan
     )
     unret = unret_raw.mask(mail_conservation_bad, np.nan)
     df["eavs_unreturned_mail_count"] = unret
@@ -6980,7 +7032,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                         if eric_col
                         else pd.Series(pd.NA, index=a.index, dtype="string")
                     ),
-                    "sentinel_interval_days": a["_win_days"].round(),
+                    "sentinel_interval_days": a["_win_days"],
                     "sentinel_snapshot_t0_date": (
                         clean_opt_str(a["snapshot_t0_date"])
                         if "snapshot_t0_date" in a.columns
@@ -7021,7 +7073,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                 )
                 res["sentinel_interval_days"] = res["sentinel_interval_days"].where(
                     (~is_panel_row) | res["sentinel_interval_days"].notna(),
-                    res["_k11_interval_days"].round(),
+                    res["_k11_interval_days"],
                 )
                 res["sentinel_snapshot_t0_date"] = (
                     res["sentinel_snapshot_t0_date"]
@@ -7093,7 +7145,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                 "Year": k11_meta["Year"],
                 "county_fips_2022": k11_meta["county_fips_2022"],
                 "voter_churn_rate": k11_meta["_k11_voter_churn_rate"],
-                "sentinel_interval_days": k11_meta["_k11_interval_days"].round(),
+                "sentinel_interval_days": k11_meta["_k11_interval_days"],
                 "sentinel_snapshot_t0_date": k11_meta["sentinel_snapshot_t0_date"],
                 "sentinel_snapshot_t1_date": k11_meta["sentinel_snapshot_t1_date"],
                 "sentinel_data_source_tier": "sentinel_roll_panel",
@@ -7286,6 +7338,19 @@ def build_mart_3_list_maintenance_policy(
     df["eavs_a12e_nonvoting_removal_rate"] = _num_series(
         df, "eavs_a12e_nonvoting_removal_rate"
     ).mask(a12e_bad, np.nan)
+    remov_zero_sy = _statewide_literal_zero_state_years(valid_ts, "remov_tot", "regist_tot")
+    confnotc_zero_sy = _statewide_literal_zero_state_years(valid_ts, "confnotc_tot", "regist_tot")
+    if remov_zero_sy:
+        rz_mask = _row_key_mask(df, state_year_keys=remov_zero_sy)
+        df["eavs_purge_rate_tot"] = _num_series(df, "eavs_purge_rate_tot").mask(rz_mask, np.nan)
+        df["eavs_a12e_nonvoting_removal_rate"] = _num_series(
+            df, "eavs_a12e_nonvoting_removal_rate"
+        ).mask(rz_mask, np.nan)
+    if confnotc_zero_sy:
+        cz_mask = _row_key_mask(df, state_year_keys=confnotc_zero_sy)
+        df["eavs_confnotc_rate_of_registered"] = _num_series(
+            df, "eavs_confnotc_rate_of_registered"
+        ).mask(cz_mask, np.nan)
 
     # Coverage-gated state-year confirmation notice benchmarks & 2024 top reason summary
     ts_raw, sent_raw, topic_paths = _load_eavs_ts_and_sentinels(
@@ -7343,6 +7408,11 @@ def build_mart_3_list_maintenance_policy(
             if not cnr_ok.empty:
                 cnr_ok["_share"] = _num_series(cnr_ok, "share_of_notices")
                 cnr_ok["reason_key"] = clean_opt_str(cnr_ok["reason_key"])
+                cnr_acct = (
+                    cnr_ok.groupby(["Year", "State_Abbr"], as_index=False)["_share"]
+                    .sum()
+                    .rename(columns={"_share": "state_confnotc_reasons_accounted_share"})
+                )
                 cnr_top = (
                     cnr_ok.sort_values(
                         ["Year", "State_Abbr", "_share", "reason_key"],
@@ -7358,14 +7428,27 @@ def build_mart_3_list_maintenance_policy(
                         }
                     )
                 )
-                df = _left_merge_unique(df, cnr_top, on=("Year", "State_Abbr"))
+                cnr_summary = cnr_acct.merge(cnr_top, on=["Year", "State_Abbr"], how="left")
+                insufficient_acct = (
+                    _num_series(cnr_summary, "state_confnotc_reasons_accounted_share") < 0.50
+                ).fillna(True)
+                if insufficient_acct.any():
+                    cnr_summary["state_confnotc_top_reason_key"] = cnr_summary[
+                        "state_confnotc_top_reason_key"
+                    ].mask(insufficient_acct, pd.NA)
+                    cnr_summary["state_confnotc_top_reason_share"] = cnr_summary[
+                        "state_confnotc_top_reason_share"
+                    ].mask(insufficient_acct, np.nan)
+                df = _left_merge_unique(df, cnr_summary, on=("Year", "State_Abbr"))
 
     # 1. ERIC membership timeline (prefer cleaned policy_survey.parquet, else curated asset)
     ps_path = base / "cleaned" / "policy_survey.parquet"
     df["has_policy_survey"] = False
     if ps_path.is_file():
         core_paths.append(ps_path)
-        ps = pd.read_parquet(ps_path)
+        ps_want = ("Year", "State_Abbr", "eric_member_election_day", "eric_member_intercycle")
+        ps_avail = set(pq.read_schema(ps_path).names)
+        ps = pd.read_parquet(ps_path, columns=[c for c in ps_want if c in ps_avail])
         if {"Year", "State_Abbr", "eric_member_election_day", "eric_member_intercycle"}.issubset(
             ps.columns
         ):
@@ -7535,20 +7618,29 @@ def build_mart_3_list_maintenance_policy(
     complete = _bool_series(df, "churn_components_complete")
     df["churn_components_complete"] = complete
     exp_cnt = _num_series(df, "expected_natural_churn_count")
+    exp_rate = _num_series(df, "expected_natural_churn_rate")
     rem_tot = _num_series(df, "eavs_remov_tot")
     reg_tot = _num_series(df, "eavs_regist_tot")
     valid_churn = (
         complete
         & exp_cnt.notna()
         & (exp_cnt > 0.0)
+        & exp_rate.notna()
+        & (exp_rate > 0.0)
+        & (exp_rate <= 1.0)
         & rem_tot.notna()
         & (rem_tot >= 0.0)
         & (reg_tot.isna() | (rem_tot <= reg_tot))
     )
+    if remov_zero_sy:
+        valid_churn = valid_churn & (~_row_key_mask(df, state_year_keys=remov_zero_sy))
+    # Align 2-year EAVS removals against 2-year compounded churn:
+    # c * (1 - (1 - r)^2) / r == c * (2 - r), matching sentinel_expected_churn_rate.
+    exp_cnt_2yr = exp_cnt * (2.0 - exp_rate)
     ratio = pd.Series(np.nan, index=df.index, dtype="float64")
-    ratio.loc[valid_churn] = rem_tot.loc[valid_churn] / exp_cnt.loc[valid_churn]
+    ratio.loc[valid_churn] = rem_tot.loc[valid_churn] / exp_cnt_2yr.loc[valid_churn]
     excess = pd.Series(np.nan, index=df.index, dtype="float64")
-    excess.loc[valid_churn] = rem_tot.loc[valid_churn] - exp_cnt.loc[valid_churn]
+    excess.loc[valid_churn] = rem_tot.loc[valid_churn] - exp_cnt_2yr.loc[valid_churn]
     df["purge_vs_expected_churn_ratio"] = ratio
     df["excess_removals_above_churn"] = excess
     ex_purge = pd.Series(pd.NA, index=df.index, dtype="boolean")
@@ -8025,8 +8117,10 @@ def build_mart_4_polling_access_voter_exp(
         & (turn_tot_m4 > 0.0).fillna(False)
         & ~((ed_turn.isna() & ed_is_n88) | (ev_turn.isna() & ev_is_n88))
     )
+    pw_zero_sy = _statewide_literal_zero_state_years(valid_ts, "pworker_tot", "turnout_tot")
+    pw_zero_mask = _row_key_mask(df, state_year_keys=pw_zero_sy)
     df["eavs_voters_per_pollworker"] = vpp.mask(
-        pw_errata_mask | pw_extreme_outlier | spurious_zero_vpp, np.nan
+        pw_errata_mask | pw_extreme_outlier | spurious_zero_vpp | pw_zero_mask, np.nan
     )
     group_keys = ["Year", "State_Abbr", "county_fips_2022"]
     excl_frames_m4: list[pd.DataFrame] = []

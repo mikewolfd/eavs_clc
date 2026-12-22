@@ -1284,15 +1284,21 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
     assert float(al3["eavs_remov_novote_a12e"]) == pytest.approx(600.0)
     assert float(al3["eavs_remov_convic_a12d"]) == pytest.approx(150.0)
     assert bool(al3["eavs_a12e_verified_not_a12d"]) is True
-    assert float(al3["purge_vs_expected_churn_ratio"]) == pytest.approx(3.0)
-    assert float(al3["excess_removals_above_churn"]) == pytest.approx(2_000.0)
-    assert bool(al3["excess_purge_anomaly_flag"]) is True
+    assert float(al3["purge_vs_expected_churn_ratio"]) == pytest.approx(
+        3_000.0 / (1_000.0 * (2.0 - 0.025))
+    )
+    assert float(al3["excess_removals_above_churn"]) == pytest.approx(
+        3_000.0 - (1_000.0 * (2.0 - 0.025))
+    )
+    assert bool(al3["excess_purge_anomaly_flag"]) is False
     assert int(al3["jloffredo_ncsl_bill_count"]) == 12
     assert int(al3["legiscan_election_bills_count"]) == 25
     assert int(al3["openstates_election_bill_count"]) == 2
 
     va3 = m3.loc[(2024, "51059")]
-    assert float(va3["purge_vs_expected_churn_ratio"]) == pytest.approx(1.25)
+    assert float(va3["purge_vs_expected_churn_ratio"]) == pytest.approx(
+        10_000.0 / (8_000.0 * (2.0 - 0.011))
+    )
     assert bool(va3["excess_purge_anomaly_flag"]) is False
     # Incomplete churn components -> ratio & excess stay NaN
     assert pd.isna(m3.loc[(2024, "32003"), "purge_vs_expected_churn_ratio"])
@@ -5366,8 +5372,10 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
     assert float(sd3["expected_adult_deaths_count"]) == pytest.approx(100.0)
     assert float(sd3["expected_natural_churn_count"]) == pytest.approx(300.0)
     assert bool(sd3["churn_components_complete"]) is True
-    assert float(sd3["purge_vs_expected_churn_ratio"]) == pytest.approx(3.0)
-    assert bool(sd3["excess_purge_anomaly_flag"]) is True
+    assert float(sd3["purge_vs_expected_churn_ratio"]) == pytest.approx(
+        900.0 / (300.0 * (2.0 - 0.0375))
+    )
+    assert bool(sd3["excess_purge_anomaly_flag"]) is False
 
     # 4. Mart 7: CT 09180 has_aiannh_overlap stays NULL (never False!) + race_schema_vintage
     m7 = pd.read_parquet(
@@ -11820,3 +11828,177 @@ def test_round6_mart2_m6_state_admin_mail_channel_and_cure_masked_on_bad_cons(
     assert pd.isna(nv["state_admin_mail_rejection_rate"])
     assert pd.isna(nv["state_admin_mail_cure_success_rate"])
     assert pd.isna(m2.loc[(2024, "01001"), "state_admin_mail_conservation_bad_flag"])
+
+
+def test_round6_mart3_m3_biennial_churn_horizon_alignment(tmp_path: Path) -> None:
+    """M3: purge_vs_expected_churn_ratio compares 2-yr removals against c*(2-r) compounded churn."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ext = data_dir / "external" / "companions_local" / "equity_public" / "expected_churn"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "migration_outflow_count": 700.0,
+                    "adult_deaths_count": 300.0,
+                    "expected_natural_churn_count": 1_000.0,
+                    "expected_natural_churn_rate": 0.10,  # 2yr factor = 1.90 -> 1,900
+                    "churn_components_complete": True,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "county_fips_2022": "51059",
+                    "migration_outflow_count": 6_000.0,
+                    "adult_deaths_count": 2_000.0,
+                    "expected_natural_churn_count": 8_000.0,
+                    "expected_natural_churn_rate": float("nan"),  # missing rate -> fail closed!
+                    "churn_components_complete": True,
+                },
+            ]
+        ),
+        ext / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    al = m3.loc[(2024, "01001")]
+    # 3000 / 1900 = 1.5789 <= 2.0 (would falsely trigger >2.0 under 1-yr annual baseline!)
+    assert float(al["purge_vs_expected_churn_ratio"]) == pytest.approx(3_000.0 / 1_900.0)
+    assert float(al["excess_removals_above_churn"]) == pytest.approx(1_100.0)
+    assert bool(al["excess_purge_anomaly_flag"]) is False
+    assert pd.isna(m3.loc[(2024, "51059"), "purge_vs_expected_churn_ratio"])
+
+
+def test_round6_mart3_m8_top_confnotc_reason_suppressed_below_50pct(tmp_path: Path) -> None:
+    """M8: suppress state_confnotc_top_reason_* when accounted reason share < 0.50."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    rsn_cols = [
+        "confrsn_undeliv",
+        "confrsn_moved",
+        "confrsn_novote",
+        "confrsn_convic",
+        "confrsn_voterreq",
+        "confrsn_incomp",
+        "confrsn_death",
+        "confrsn_license",
+        "confrsn_nocontct",
+        "confrsn_routine",
+        "confrsn_duplicate",
+        "confrsn_oth1",
+        "confrsn_oth2",
+        "confrsn_oth3",
+    ]
+    for rc in rsn_cols:
+        ts_df[rc] = 0.0
+    # AL 2024 mimics 0.67% accounted share (must suppress top reason!)
+    al_m = (ts_df["Year"] == 2024) & (ts_df["State_Abbr"] == "AL")
+    ts_df.loc[al_m, "confnotc_tot"] = 10_000.0
+    ts_df.loc[al_m, "confrsn_duplicate"] = 67.0
+    # VA 2024 has 80% accounted share (must keep top reason!)
+    va_m = (ts_df["Year"] == 2024) & (ts_df["State_Abbr"] == "VA")
+    ts_df.loc[va_m, "confnotc_tot"] = 10_000.0
+    ts_df.loc[va_m, "confrsn_moved"] = 5_500.0
+    ts_df.loc[va_m, "confrsn_novote"] = 2_500.0
+    ts_df.to_parquet(ts_p, index=False)
+
+    sent_p = data_dir / "cleaned" / "timeseries_sentinels.parquet"
+    if sent_p.is_file():
+        s_df = pd.read_parquet(sent_p)
+        for rc in rsn_cols:
+            s_df[rc] = 0.0
+        s_df.to_parquet(sent_p, index=False)
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m3.loc[(2024, "01001"), "state_confnotc_reasons_accounted_share"]) == pytest.approx(
+        0.0067
+    )
+    assert pd.isna(m3.loc[(2024, "01001"), "state_confnotc_top_reason_key"])
+    assert pd.isna(m3.loc[(2024, "01001"), "state_confnotc_top_reason_share"])
+    assert float(m3.loc[(2024, "51059"), "state_confnotc_reasons_accounted_share"]) == pytest.approx(
+        0.80
+    )
+    assert m3.loc[(2024, "51059"), "state_confnotc_top_reason_key"] == "confrsn_moved"
+
+
+def test_round6_mart3_f5_errata_va_ne_ct_and_multi_juris_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """F5: verify CT/VA/NE errata registry & fail-closed multi_jurisdiction without FIPS10."""
+    import companions.mart as mart_mod
+
+    idx = mart_mod._load_errata_index()
+    assert (2024, "CT", "09110") in idx.mart3_mask_counties
+    assert (2024, "CT", "09120") in idx.mart3_mask_counties
+    assert (2006, "VA", "51001") in idx.mart3_mask_counties
+    assert (2008, "NE", "31119") in idx.mart3_mask_counties
+    assert (2006, "SC") in idx.all_state_year_keys
+    assert (2020, "WI") in idx.all_state_year_keys
+
+    bad_errata = pd.DataFrame(
+        [
+            {
+                "erratum_id": "FAKE_MULTI_JURIS_NO_FIPS10",
+                "state_abbr": "TX",
+                "years": "2024",
+                "scope": "multi_jurisdiction",
+                "affected_columns": "regist_tot;remov_tot",
+                "severity": "high",
+                "pipeline_handling": "test",
+                "evidence_summary": "No canonical token here!",
+                "source_reference": "test",
+            }
+        ]
+    )
+    monkeypatch.setattr(mart_mod, "load_upstream_errata", lambda: bad_errata)
+    with pytest.raises(ValueError, match="no canonical"):
+        mart_mod._load_errata_index()
+
+
+def test_round6_mart3_m1_statewide_literal_zero_detector_masks_rates(tmp_path: Path) -> None:
+    """M1: statewide >=95% literal-zero numerators mask county rates without clobbering 1-unit."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    extra_va = ts_df.loc[(ts_df["Year"] == 2024) & (ts_df["State_Abbr"] == "VA")].iloc[[0]].copy()
+    extra_va["eavs_row_id"] = "2024:VA:5101300000"
+    extra_va["FIPSCode"] = "5101300000"
+    extra_va["county_fips"] = "51013"
+    extra_va["Jurisdiction_Name"] = "ARLINGTON"
+    ts_df = pd.concat([ts_df, extra_va], ignore_index=True)
+    # VA now has 2 units with regist_tot > 0 and both literal 0 remov_tot & confnotc_tot!
+    va_m = (ts_df["Year"] == 2024) & (ts_df["State_Abbr"] == "VA")
+    ts_df.loc[va_m, "remov_tot"] = 0.0
+    ts_df.loc[va_m, "confnotc_tot"] = 0.0
+    # AL has 1 unit with literal 0 remov_tot -> must NOT be clobbered by >=2-unit detector!
+    al_m = (ts_df["Year"] == 2024) & (ts_df["State_Abbr"] == "AL")
+    ts_df.loc[al_m, "remov_tot"] = 0.0
+    ts_df.to_parquet(ts_p, index=False)
+    br_p = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
+    br_df = pd.read_parquet(br_p)
+    extra_br = br_df.loc[(br_df["Year"] == 2024) & (br_df["State_Abbr"] == "VA")].iloc[[0]].copy()
+    extra_br["eavs_row_id"] = "2024:VA:5101300000"
+    extra_br["FIPSCode"] = "5101300000"
+    extra_br["county_fips_2022"] = "51013"
+    extra_br["county_fips_2020"] = "51013"
+    extra_br["canonical_geo_id"] = "51013"
+    pd.concat([br_df, extra_br], ignore_index=True).to_parquet(br_p, index=False)
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m3.loc[(2024, "51059"), "eavs_purge_rate_tot"])
+    assert pd.isna(m3.loc[(2024, "51059"), "eavs_confnotc_rate_of_registered"])
+    assert float(m3.loc[(2024, "01001"), "eavs_purge_rate_tot"]) == pytest.approx(0.0)

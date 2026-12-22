@@ -2377,10 +2377,12 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_turnout_rate_cvap": 0.65,
             "uf_vep_turnout_rate": 0.60,
             "eavs_cvap_vs_uf_vep_turnout_gap": 0.05,
+            "has_state_rates": True,
             "sources_attached_count": 5,
         },
         "mutations": {
             "mart1-year-even": {"Year": 2023},
+            "mart1-has-state-rates-cycle-gate": {"Year": 2018},
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
         },
@@ -2435,9 +2437,11 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "purge_vs_expected_churn_ratio": 1.2,
             "excess_removals_above_churn": 20.0,
             "excess_purge_anomaly_flag": False,
+            "has_policy_survey": True,
         },
         "mutations": {
             "mart3-year-even": {"Year": 2023},
+            "mart3-has-policy-survey-cycle-gate": {"Year": 2006},
             "mart3-ct-pr-2020-fips-null": {
                 "State_Abbr": "CT",
                 "county_fips_2022": "09110",
@@ -2499,9 +2503,11 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "vv_all_mail_count": 0,
             "state_rla_source": "co_rla",
             "has_state_rla_audit_data": True,
+            "has_state_rates": True,
         },
         "mutations": {
             "mart5-year-even": {"Year": 2023},
+            "mart5-has-state-rates-cycle-gate": {"Year": 2018},
             "mart5-eavs-dre-epb-le-jurisdictions": {"eavs_paperless_dre_jurisdictions": 12},
             "mart5-vv-dre-bounds": {"vv_standalone_paperless_dre_count": 3},
             "mart5-rla-flag-consistency": {"has_state_rla_audit_data": False},
@@ -2682,7 +2688,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 38
+    assert len(expected_rules) == 41
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -2797,3 +2803,279 @@ def test_mart_odcs_contracts_emit_and_evaluate_catalog(
         and v["observed"] == 1
         for v in bad_rep["violations"]
     )
+
+
+def test_ct_pr_2020_fips_one_to_one_and_multi_county_rules(tmp_path: Path) -> None:
+    """1:1 CT PRs (09120, 09170) keep legacy FIPS; multi-county PRs keep NULL."""
+    from companions import mart
+    from eavs.fips import load_ct_planning_region_map
+
+    engine = _require_ddk_and_duckdb()
+
+    by_pr: dict[str, set[str]] = {}
+    for cousub_fips, pr_fips in load_ct_planning_region_map().items():
+        if len(cousub_fips) >= 5:
+            by_pr.setdefault(pr_fips, set()).add(cousub_fips[:5])
+    expected_multi = frozenset(pr for pr, cos in by_pr.items() if len(cos) > 1)
+    assert expected_multi == frozenset(
+        {"09110", "09130", "09140", "09150", "09160", "09180", "09190"}
+    )
+    assert mart._CT_MULTI_COUNTY_PR_FIPS == expected_multi
+
+    county_marts = (
+        ("mart_2_mail_rejection_lost_votes", "mart2"),
+        ("mart_3_list_maintenance_policy", "mart3"),
+        ("mart_4_polling_access_voter_exp", "mart4"),
+        ("mart_6_governance_finance_shocks", "mart6"),
+        ("mart_7_equity_disability_tribal_litigation", "mart7"),
+    )
+    for mart_key, prefix in county_marts:
+        case = _MART_SQL_CASES[mart_key]
+        spec = mart.DATASET_SPECS[mart_key]
+        schema = getattr(mart, str(case["schema_attr"]))
+        base = dict(case["clean"])  # type: ignore[arg-type]
+
+        ok_rows = [
+            {**base, "State_Abbr": "CT", "county_fips_2022": "09120", "county_fips_2020": "09001"},
+            {**base, "State_Abbr": "CT", "county_fips_2022": "09170", "county_fips_2020": "09009"},
+            {**base, "State_Abbr": "CT", "county_fips_2022": "09110", "county_fips_2020": None},
+        ]
+        ok_pq = tmp_path / f"{mart_key}__ct_ok.parquet"
+        write_parquet_atomic(apply_arrow_schema(pd.DataFrame(ok_rows), schema), ok_pq)
+        contract = build_odcs_contract_from_parquet(ok_pq, spec)
+        ok_rep = evaluate_parquet_quality(ok_pq, contract, engine=engine)
+        assert ok_rep["decision"] == "passed", (mart_key, ok_rep)
+
+        bad_cases = (
+            (
+                "multi",
+                {"State_Abbr": "CT", "county_fips_2022": "09110", "county_fips_2020": "09003"},
+            ),
+            (
+                "self",
+                {"State_Abbr": "CT", "county_fips_2022": "09120", "county_fips_2020": "09120"},
+            ),
+        )
+        for label, bad_patch in bad_cases:
+            bad_pq = tmp_path / f"{mart_key}__ct_bad_{label}.parquet"
+            write_parquet_atomic(
+                apply_arrow_schema(pd.DataFrame([{**base, **bad_patch}]), schema), bad_pq
+            )
+            bad_rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+            assert bad_rep["decision"] == "failed", (mart_key, label)
+            assert any(
+                v["rule_id"] == f"{prefix}-ct-pr-2020-fips-null" and v["observed"] == 1
+                for v in bad_rep["violations"]
+            ), (mart_key, label, bad_rep["violations"])
+
+
+def test_mart6_liberty_vote_rebrand_nullable_passes_and_pre2025_true_fails(
+    tmp_path: Path,
+) -> None:
+    """mart_6 permits NULL liberty_vote_rebrand_flag while failing True when Year < 2025."""
+    from companions import mart
+
+    engine = _require_ddk_and_duckdb()
+    spec = mart.DATASET_SPECS["mart_6_governance_finance_shocks"]
+    base = dict(_MART_SQL_CASES["mart_6_governance_finance_shocks"]["clean"])  # type: ignore[arg-type]
+
+    clean_rows = [
+        {**base, "Year": 2024, "county_fips_2022": "51013", "liberty_vote_rebrand_flag": None},
+        {**base, "Year": 2024, "county_fips_2022": "51015", "liberty_vote_rebrand_flag": False},
+        {**base, "Year": 2026, "county_fips_2022": "51013", "liberty_vote_rebrand_flag": True},
+    ]
+    clean_pq = tmp_path / "mart6_rebrand_ok.parquet"
+    write_parquet_atomic(apply_arrow_schema(pd.DataFrame(clean_rows), mart.MART_6_SCHEMA), clean_pq)
+    contract = build_odcs_contract_from_parquet(clean_pq, spec)
+    rep = evaluate_parquet_quality(clean_pq, contract, engine=engine)
+    assert rep["decision"] == "passed", rep
+
+    bad_pq = tmp_path / "mart6_rebrand_bad.parquet"
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame([{**base, "Year": 2024, "liberty_vote_rebrand_flag": True}]),
+            mart.MART_6_SCHEMA,
+        ),
+        bad_pq,
+    )
+    bad_rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+    assert bad_rep["decision"] == "failed"
+    assert any(
+        v["rule_id"] == "mart6-liberty-vote-temporal-gate" and v["observed"] == 1
+        for v in bad_rep["violations"]
+    )
+
+
+def test_mart_partial_relationships_scoped_join_metrics(tmp_path: Path) -> None:
+    """mart_1/5 -> state_rates and mart_3 -> policy_survey scope via has_* booleans."""
+    from companions import mart
+    from companions.common import paths_for
+
+    engine = _require_ddk_and_duckdb()
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    marts_dir = paths_for(data_dir, tier="C", subdir=mart.MART_SUBDIR).enriched_dir
+
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024, 2020], dtype="int64"),
+                "State_Abbr": pd.Series(["VA", "VA"], dtype="string"),
+                "has_cvap": pd.Series([True, True], dtype="bool"),
+                "cvap_est": pd.Series([6_000_000, 5_800_000], dtype="int64"),
+            }
+        ),
+        data_dir / "processed/state_rates.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": pd.Series([2024, 2008], dtype="int64"),
+                "State_Abbr": pd.Series(["VA", "VA"], dtype="string"),
+                "eric_member_intercycle": pd.Series(
+                    ["full_cycle_member", "non_member"], dtype="string"
+                ),
+                "eric_member_election_day": pd.Series([True, False], dtype="bool"),
+            }
+        ),
+        data_dir / "cleaned/policy_survey.parquet",
+    )
+
+    m1_base = dict(_MART_SQL_CASES["mart_1_turnout_residual_votes"]["clean"])  # type: ignore[arg-type]
+    m1_rows = [
+        {**m1_base, "Year": 2024, "State_Abbr": "VA", "has_state_rates": True},
+        {**m1_base, "Year": 2018, "State_Abbr": "VA", "has_state_rates": False},
+        {**m1_base, "Year": 2022, "State_Abbr": "PR", "has_state_rates": False},
+        {**m1_base, "Year": 2006, "State_Abbr": "VA", "has_state_rates": False},
+        {**m1_base, "Year": 2024, "State_Abbr": "AS", "has_state_rates": False},
+    ]
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(m1_rows), mart.MART_1_SCHEMA),
+        marts_dir / "mart_1_turnout_residual_votes.parquet",
+    )
+
+    m5_base = dict(_MART_SQL_CASES["mart_5_tech_audits_certification"]["clean"])  # type: ignore[arg-type]
+    m5_rows = [
+        {**m5_base, "Year": 2024, "State_Abbr": "VA", "has_state_rates": True},
+        {**m5_base, "Year": 2018, "State_Abbr": "VA", "has_state_rates": False},
+        {**m5_base, "Year": 2022, "State_Abbr": "PR", "has_state_rates": False},
+    ]
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(m5_rows), mart.MART_5_SCHEMA),
+        marts_dir / "mart_5_tech_audits_certification.parquet",
+    )
+
+    m3_base = dict(_MART_SQL_CASES["mart_3_list_maintenance_policy"]["clean"])  # type: ignore[arg-type]
+    m3_rows = [
+        {**m3_base, "Year": 2024, "State_Abbr": "VA", "has_policy_survey": True},
+        {
+            **m3_base,
+            "Year": 2006,
+            "State_Abbr": "VA",
+            "eric_member_intercycle": None,
+            "eric_member_election_day": None,
+            "has_policy_survey": False,
+        },
+        {
+            **m3_base,
+            "Year": 2024,
+            "State_Abbr": "AS",
+            "county_fips_2022": "60010",
+            "county_fips_2020": "60010",
+            "eric_member_intercycle": None,
+            "eric_member_election_day": None,
+            "has_policy_survey": False,
+        },
+    ]
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(m3_rows), mart.MART_3_SCHEMA),
+        marts_dir / "mart_3_list_maintenance_policy.parquet",
+    )
+
+    emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=odcs_dir,
+        include_tiers=("core", "tier_c"),
+        strict_quality_columns=False,
+    )
+    clean_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert clean_rep["decision"] == "passed", clean_rep
+
+    for src, tgt in (
+        ("mart-1-turnout-residual-votes", "state-rates"),
+        ("mart-5-tech-audits-certification", "state-rates"),
+        ("mart-3-list-maintenance-policy", "policy-survey"),
+    ):
+        rel = next(
+            j
+            for j in clean_rep["join_metrics"]
+            if j.get("source") == src and j.get("target") == tgt
+        )
+        assert rel["status"] == "passed"
+        assert rel["eligible_source_rows"] == 1
+        assert rel["unmatched_rows"] == 0
+
+    # Inject scoped orphan rows (has_state_rates=True / has_policy_survey=True with absent targets).
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *m1_rows,
+                    {**m1_base, "Year": 2024, "State_Abbr": "WY", "has_state_rates": True},
+                ]
+            ),
+            mart.MART_1_SCHEMA,
+        ),
+        marts_dir / "mart_1_turnout_residual_votes.parquet",
+    )
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *m5_rows,
+                    {**m5_base, "Year": 2024, "State_Abbr": "WY", "has_state_rates": True},
+                ]
+            ),
+            mart.MART_5_SCHEMA,
+        ),
+        marts_dir / "mart_5_tech_audits_certification.parquet",
+    )
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *m3_rows,
+                    {
+                        **m3_base,
+                        "Year": 2024,
+                        "State_Abbr": "WY",
+                        "county_fips_2022": "56021",
+                        "county_fips_2020": "56021",
+                        "has_policy_survey": True,
+                    },
+                ]
+            ),
+            mart.MART_3_SCHEMA,
+        ),
+        marts_dir / "mart_3_list_maintenance_policy.parquet",
+    )
+    emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=odcs_dir,
+        include_tiers=("core", "tier_c"),
+        strict_quality_columns=False,
+    )
+    orphan_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert orphan_rep["decision"] == "failed"
+    for src, tgt in (
+        ("mart-1-turnout-residual-votes", "state-rates"),
+        ("mart-5-tech-audits-certification", "state-rates"),
+        ("mart-3-list-maintenance-policy", "policy-survey"),
+    ):
+        assert any(
+            v["kind"] == "join_orphan"
+            and v.get("source") == src
+            and v.get("target") == tgt
+            and v["observed"] == 1
+            for v in orphan_rep["violations"]
+        ), (src, tgt, orphan_rep["violations"])

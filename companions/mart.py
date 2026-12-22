@@ -105,7 +105,12 @@ from companions.state_admin.sentinel_churn_ingest import (
 )
 from eavs.config import resolve_data_dir
 from eavs.cvap import race_schema_vintage_for_acs_year
-from eavs.fips import STATE_ABBR_TO_FIPS, STATE_FIPS_TO_ABBR, load_historical_overrides
+from eavs.fips import (
+    STATE_ABBR_TO_FIPS,
+    STATE_FIPS_TO_ABBR,
+    load_ct_planning_region_map,
+    load_historical_overrides,
+)
 from eavs.io import apply_arrow_schema, clean_opt_str, file_sha256, safe_rate
 from eavs.policy_survey import ERIC_INTERCYCLE_STATUSES, derive_eric_cycle_membership
 from eavs.provenance import (
@@ -159,6 +164,7 @@ _STATE_RATES_REL = RelationshipSpec(
     from_columns=("Year", "State_Abbr"),
     to_dataset="state_rates",
     to_columns=("Year", "State_Abbr"),
+    when_equals=("has_state_rates", True),
     relationship_type="foreignKey",
     cardinality="many_to_one",
     description=(
@@ -184,6 +190,18 @@ _CT_LEGACY_FIPS: frozenset[str] = frozenset(
     {"09001", "09003", "09005", "09007", "09009", "09011", "09013", "09015"}
 )
 _CT_PLANNING_REGION_FIPS: frozenset[str] = CT_PLANNING_REGION_FIPS
+
+
+def _derive_ct_multi_county_pr_fips() -> frozenset[str]:
+    """Return 2022+ CT Planning Regions spanning >1 legacy 2020 county."""
+    counties_by_pr: dict[str, set[str]] = {}
+    for cousub_fips, pr_fips in load_ct_planning_region_map().items():
+        if len(cousub_fips) >= 5:
+            counties_by_pr.setdefault(pr_fips, set()).add(cousub_fips[:5])
+    return frozenset(pr for pr, legacy_cos in counties_by_pr.items() if len(legacy_cos) > 1)
+
+
+_CT_MULTI_COUNTY_PR_FIPS: frozenset[str] = _derive_ct_multi_county_pr_fips()
 _EVIC_SIZE_TIERS: tuple[str, ...] = ("0_5k", "5k_25k", "25k_100k", "over_100k")
 _STATE_RLA_SOURCES: tuple[str, ...] = (
     "co_rla",
@@ -312,14 +330,18 @@ def _county_mart_base_quality(mart_prefix: str) -> tuple[dict[str, Any], ...]:
         ),
         _sql_zero_rule(
             f"{mart_prefix}-ct-pr-2020-fips-null",
-            f'"county_fips_2022" IN ({_CT_PR_SQL}) AND "county_fips_2020" IS NOT NULL',
-            "Connecticut 2022+ Planning Regions (09110-09190) must keep county_fips_2020 NULL.",
+            f'("county_fips_2020" IN ({_CT_PR_SQL})) OR '
+            f'("county_fips_2022" IN ({_CT_MULTI_COUNTY_PR_SQL}) AND '
+            '"county_fips_2020" IS NOT NULL)',
+            "Multi-legacy-county CT Planning Regions must keep county_fips_2020 NULL, "
+            "and no row may place a 091xx Planning Region code into county_fips_2020.",
         ),
     )
 
 
 _SELF_REPORTED_RACE_SQL = _sql_in_list(SELF_REPORTED_RACE_STATES)
 _CT_PR_SQL = _sql_in_list(_CT_PLANNING_REGION_FIPS)
+_CT_MULTI_COUNTY_PR_SQL = _sql_in_list(_CT_MULTI_COUNTY_PR_FIPS)
 _NONCONT_TELEMETRY_SQL = _sql_in_list(VALID_TELEMETRY_MEASUREMENT_TYPES - {"continuous"})
 _MART8_RETRO_SQL = (
     '(("congress" = 118 AND "Year" < 2022) OR '
@@ -399,6 +421,7 @@ MART_1_SCHEMA: pa.Schema = pa.schema(
         ("eavs_sdr_election_day_share", pa.float64()),
         ("eavs_sdr_non_election_day_share", pa.float64()),
         ("eavs_sdr_rate_exceeds_one_flag", pa.bool_()),
+        ("has_state_rates", pa.bool_()),
         ("sources_attached_count", pa.int64()),
     ]
 )
@@ -575,6 +598,7 @@ MART_3_SCHEMA: pa.Schema = pa.schema(
         ("eric_panel_active_registered", pa.float64()),
         ("eric_panel_removed_total", pa.float64()),
         ("eric_panel_eric_membership_status", pa.string()),
+        ("has_policy_survey", pa.bool_()),
     ]
 )
 
@@ -708,6 +732,7 @@ MART_5_SCHEMA: pa.Schema = pa.schema(
         ("state_rla_total_abs_variance", pa.float64()),
         ("state_rla_source", pa.string()),
         ("has_state_rla_audit_data", pa.bool_()),
+        ("has_state_rates", pa.bool_()),
     ]
 )
 
@@ -1021,6 +1046,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "eavs_jurisdiction_count",
                 "eavs_county_count",
                 "eavs_active_registration_rate_exceeds_one_flag",
+                "has_state_rates",
                 "sources_attached_count",
             ),
         ),
@@ -1029,6 +1055,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "mart1-year-even",
                 '"Year" IS NULL OR ("Year" % 2) <> 0',
                 "Mart 1 Year must be a non-null even EAVS cycle.",
+            ),
+            _sql_zero_rule(
+                "mart1-has-state-rates-cycle-gate",
+                '"has_state_rates" IS NULL OR ("has_state_rates" AND "Year" < 2020)',
+                "has_state_rates must be non-null and False for Year < 2020 cycles.",
             ),
             _sql_zero_rule(
                 "mart1-active-rate-flag-consistency",
@@ -1192,6 +1223,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("Year", "State_Abbr"),
                 to_dataset="policy_survey",
                 to_columns=("Year", "State_Abbr"),
+                when_equals=("has_policy_survey", True),
                 description=(
                     "The state's EAVS Policy Survey answers for that year "
                     "(2008+ cycles only; no Policy Survey exists for 2004 or 2006)."
@@ -1285,10 +1317,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "eavs_a12e_verified_not_a12d",
                 "churn_components_complete",
                 "excess_purge_anomaly_flag",
+                "has_policy_survey",
             ),
         ),
         quality=(
             *_county_mart_base_quality("mart3"),
+            _sql_zero_rule(
+                "mart3-has-policy-survey-cycle-gate",
+                '"has_policy_survey" IS NULL OR ("has_policy_survey" AND "Year" < 2008)',
+                "has_policy_survey must be non-null and False for Year < 2008 cycles.",
+            ),
             _sql_zero_rule(
                 "mart3-a12e-verified-flag",
                 '"eavs_a12e_verified_not_a12d" IS NULL OR NOT "eavs_a12e_verified_not_a12d"',
@@ -1551,6 +1589,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "eavs_paperless_dre_jurisdictions",
                 "eavs_epb_jurisdictions",
                 "has_state_rla_audit_data",
+                "has_state_rates",
             ),
         ),
         quality=(
@@ -1558,6 +1597,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "mart5-year-even",
                 '"Year" IS NULL OR ("Year" % 2) <> 0',
                 "Mart 5 Year must be a non-null even EAVS cycle.",
+            ),
+            _sql_zero_rule(
+                "mart5-has-state-rates-cycle-gate",
+                '"has_state_rates" IS NULL OR ("has_state_rates" AND "Year" < 2020)',
+                "has_state_rates must be non-null and False for Year < 2020 cycles.",
             ),
             _sql_zero_rule(
                 "mart5-eavs-dre-epb-le-jurisdictions",
@@ -1679,7 +1723,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                     "exclusiveMaximum": 1.0,
                 }
             },
-            not_null_extra=("liberty_vote_rebrand_flag",),
         ),
         quality=(
             *_county_mart_base_quality("mart6"),
@@ -3059,6 +3102,7 @@ def _build_eavs_state_spine(data_dir: Path) -> tuple[pd.DataFrame, list[Path]]:
                 "eavs_regist_actv",
                 "eavs_paperless_dre_jurisdictions",
                 "eavs_epb_jurisdictions",
+                "has_state_rates",
             ]
         )
 
@@ -3078,7 +3122,20 @@ def _build_eavs_state_spine(data_dir: Path) -> tuple[pd.DataFrame, list[Path]]:
                 "eavs_active_registration_rate": _num_series(sr, "active_registration_rate"),
             }
         ).drop_duplicates(subset=["Year", "State_Abbr"], keep="last")
-        spine = spine.merge(sr_keep, on=["Year", "State_Abbr"], how="left")
+        if spine.empty:
+            for col in (
+                "eavs_cvap_est",
+                "eavs_turnout_rate_registered",
+                "eavs_turnout_rate_cvap",
+                "eavs_active_registration_rate",
+            ):
+                spine[col] = pd.Series(dtype="float64")
+            spine["has_state_rates"] = pd.Series(dtype="bool")
+        else:
+            spine = spine.merge(
+                sr_keep, on=["Year", "State_Abbr"], how="left", indicator="_sr_match"
+            )
+            spine["has_state_rates"] = spine.pop("_sr_match").eq("both").astype("bool")
     else:
         spine["eavs_cvap_est"] = np.nan
         spine["eavs_turnout_rate_registered"] = safe_rate(
@@ -3086,6 +3143,7 @@ def _build_eavs_state_spine(data_dir: Path) -> tuple[pd.DataFrame, list[Path]]:
         )
         spine["eavs_turnout_rate_cvap"] = np.nan
         spine["eavs_active_registration_rate"] = np.nan
+        spine["has_state_rates"] = False
 
     if not spine.empty:
         spine = spine.sort_values(["Year", "State_Abbr"], kind="mergesort").reset_index(drop=True)
@@ -3097,6 +3155,7 @@ def _left_merge_unique(
     right: pd.DataFrame,
     *,
     on: Sequence[str],
+    indicator: str | None = None,
 ) -> pd.DataFrame:
     if left.empty or right.empty:
         return left
@@ -3112,7 +3171,12 @@ def _left_merge_unique(
         else:
             out_l[col] = out_l[col].astype("string")
             clean_r[col] = clean_r[col].astype("string")
-    return out_l.merge(clean_r, on=key_cols, how="left")
+    return out_l.merge(
+        clean_r,
+        on=key_cols,
+        how="left",
+        indicator=indicator if indicator is not None else False,
+    )
 
 
 def _inner_merge_bridge(
@@ -5228,6 +5292,7 @@ def build_mart_3_list_maintenance_policy(
 
     # 1. ERIC membership timeline (prefer cleaned policy_survey.parquet, else curated asset)
     ps_path = base / "cleaned" / "policy_survey.parquet"
+    df["has_policy_survey"] = False
     if ps_path.is_file():
         core_paths.append(ps_path)
         ps = pd.read_parquet(ps_path)
@@ -5239,7 +5304,9 @@ def build_mart_3_list_maintenance_policy(
             ].copy()
             eric_sub["Year"] = _safe_year_col(eric_sub)
             eric_sub["State_Abbr"] = _safe_state_col(eric_sub)
-            df = _left_merge_unique(df, eric_sub, on=("Year", "State_Abbr"))
+            df = _left_merge_unique(df, eric_sub, on=("Year", "State_Abbr"), indicator="_ps_match")
+            if "_ps_match" in df.columns:
+                df["has_policy_survey"] = df.pop("_ps_match").eq("both").astype("bool")
     if "eric_member_election_day" not in df.columns and not df.empty:
         even_years = sorted({int(y) for y in df["Year"].dropna().tolist() if int(y) % 2 == 0})
         states_present = sorted({str(s) for s in df["State_Abbr"].dropna().tolist()})
@@ -6370,6 +6437,7 @@ def build_mart_5_tech_audits_certification(
             "eavs_turnout_tot",
             "eavs_paperless_dre_jurisdictions",
             "eavs_epb_jurisdictions",
+            "has_state_rates",
         ],
     ].copy()
 

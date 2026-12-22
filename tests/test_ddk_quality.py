@@ -2475,6 +2475,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_regist_jurisdiction_coverage_share": 1.0,
             "eavs_turnout_jurisdiction_coverage_share": 1.0,
             "eavs_is_pre2020_ungated_sum": False,
+            "eavs_turnout_all_zero_flag": False,
             "eavs_active_registration_rate": 0.85,
             "eavs_active_registration_rate_exceeds_one_flag": False,
             "eavs_turnout_rate_cvap": 0.65,
@@ -2490,6 +2491,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "eavs_is_pre2020_ungated_sum": True,
             },
             "mart1-pre2020-ungated-flag": {"eavs_is_pre2020_ungated_sum": True},
+            "mart1-turnout-all-zero-flag-consistency": {
+                "eavs_turnout_tot": 0.0,
+                "eavs_turnout_all_zero_flag": False,
+            },
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
             "mart1-uocava-sdr-flags-null-honest": {"eavs_uocava_rate_exceeds_one_flag": False},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
@@ -2512,6 +2517,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "has_state_admin_mail_detail": False,
             "usps_spm_bridged_flag": False,
             "lost_votes_understate_caveat_flag": True,
+            "mail_funnel_returned_count": 80.0,
+            "mail_funnel_accepted_count": 70.0,
+            "mail_funnel_accepted_gt_returned_flag": False,
             "mail_late_risk_kill_gate_passed": True,
             "mail_predicted_late_rate": 0.05,
         },
@@ -2528,6 +2536,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart2-mail-late-risk-kill-gate": {"mail_late_risk_kill_gate_passed": False},
             "mart2-usps-rto-temporal-gate": {"usps_rto_gt50mi_share": 0.45},
             "mart2-lost-votes-understate-flag": {"lost_votes_understate_caveat_flag": False},
+            "mart2-mail-funnel-accepted-gt-returned-consistent": {
+                "mail_funnel_accepted_count": 90.0,
+                "mail_funnel_accepted_gt_returned_flag": False,
+            },
         },
     },
     "mart_3_list_maintenance_policy": {
@@ -2876,7 +2888,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 68
+    assert len(expected_rules) == 70
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -3749,7 +3761,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) == 112
+    assert len(all_registered_sql) == 114
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():
@@ -3855,7 +3867,19 @@ def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> No
     expected_scales = {
         "fec_pres_margin_pct": "proportion [0, 1]",
         "medsl_pres_margin_pct": "proportion [0, 1]",
-        "map_overall_score_pct": "proportion [0, 1]",
+        "map_overall_score_pct": "signed normalized score [-1, 1]",
+        "eavs_purge_rate_tot": "proportion [0, 1]",
+        "mohr_operating_total": "USD",
+        "mohr_capital_total": "USD",
+        "eavs_registration_rate": "ratio (may exceed 1.0)",
+        "eavs_active_registration_rate": "ratio (may exceed 1.0)",
+        "eavs_uocava_return_rate": "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+        "eavs_uocava_count_rate": "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+        "eavs_sdr_election_day_share": "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+        "implied_eavs_fec_residual_rate": "signed rate (unbounded)",
+        "state_confnotc_rate_of_registered": "ratio (may exceed 1.0; multi-notice cumulative)",
+        "ctcl_grant_amount_usd": "USD",
+        "irs990_election_grants_usd": "USD",
         "election_share_of_county_budget": "proportion [0, 1]",
         "svi_rpl_themes": "proportion [0, 1]",
         "felony_disenfranchised_pct_vep": "percentage points [0, 100]",
@@ -3877,6 +3901,50 @@ def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> No
     }
     for col, expected_unit in expected_scales.items():
         assert unit_by_col.get(col) == expected_unit, (col, unit_by_col.get(col), expected_unit)
+
+    from companions.odcs import _infer_unit_scale
+
+    assert (
+        _infer_unit_scale(
+            "residual_vote_rate",
+            {"logicalType": "number"},
+            None,
+            table_name="eavs_medsl_presidential",
+        )
+        == "signed rate (raw unbounded; see residual_vote_rate_clean)"
+    )
+    assert (
+        _infer_unit_scale("residual_vote_rate_clean", {"logicalType": "number"}, None)
+        == "signed proportion [-0.05, 0.05]"
+    )
+    assert (
+        _infer_unit_scale(
+            "registration_rate", {"logicalType": "number"}, None, table_name="state_rates"
+        )
+        == "ratio (may exceed 1.0)"
+    )
+    assert (
+        _infer_unit_scale(
+            "active_registration_rate",
+            {"logicalType": "number"},
+            None,
+            table_name="state_rates",
+        )
+        == "ratio (may exceed 1.0)"
+    )
+    assert (
+        _infer_unit_scale("LEPPCT", {"logicalType": "number"}, None, table_name="vra_sec203")
+        == "percentage points [0, 100]"
+    )
+    for code_col in (
+        "rural_urban_continuum_code_2023",
+        "urban_influence_code_2024",
+        "epb_encodebmd",
+        "sentinel_code",
+    ):
+        assert _infer_unit_scale(code_col, {"logicalType": "integer"}, None) == "category/code", (
+            code_col
+        )
 
 
 def test_verify_catalog_odcs_parity_rejects_lineage_counter_tampering(tmp_path: Path) -> None:

@@ -465,7 +465,7 @@ def test_python_m_companions_odcs_preserves_registered_dataset_specs(tmp_path: P
         for cp in props["cvr_residual_vote_rate"].get("customProperties", [])
         if cp["vendor"] == "ddk" and cp["property"] == "concept"
     ]
-    assert rv_concepts == ["urn:ddk:eavs:concept:residual-vote-rate"]
+    assert rv_concepts == ["urn:ddk:eavs:concept:all-contest-cvr-residual-vote-rate"]
 
     wb_concepts = [
         cp["value"]
@@ -2118,3 +2118,115 @@ def test_optional_upstream_lineage_omits_registered_higher_tier_but_fails_on_typ
             strict_lineage=True,
             strict_quality_columns=False,
         )
+
+
+def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() -> None:
+    """Forged optional=True on required registry edge and non-bool optional fail closed."""
+    from companions.odcs import (
+        _normalize_derived_from,
+        verify_lineage_sidecar,
+    )
+
+    with pytest.raises(ValueError, match="must be bool"):
+        _normalize_derived_from(
+            [{"kind": "local_dataset", "dataset_id": "eavs_cleaned_timeseries", "optional": "yes"}]
+        )
+    with pytest.raises(ValueError, match="must be bool"):
+        _normalize_derived_from(
+            [{"kind": "local_dataset", "dataset_id": "eavs_cleaned_timeseries", "optional": 1}]
+        )
+
+    forged = {
+        "dataset_count": 1,
+        "datasets_requiring_lineage_count": 1,
+        "datasets_with_lineage_count": 1,
+        "model_count": 0,
+        "role_counts": {"application": 1},
+        "origin_counts": {"rule": 1},
+        "dangling_local_refs": [],
+        "omitted_optional_local_refs": [
+            {
+                "dataset_id": "mart_1_turnout_residual_votes",
+                "missing_upstream_dataset_id": "eavs_cleaned_timeseries",
+            }
+        ],
+        "edges": [
+            {
+                "from_id": "eavs_cleaned_timeseries",
+                "from_kind": "local_dataset",
+                "to_dataset_id": "mart_1_turnout_residual_votes",
+                "to_origin": "rule",
+                "to_role": "application",
+            }
+        ],
+        "datasets": [
+            {
+                "dataset_id": "mart_1_turnout_residual_votes",
+                "alias": "mart-1-turnout-residual-votes",
+                "role": "application",
+                "origin": "rule",
+                "is_external_source": False,
+                "derived_from": [
+                    {
+                        "kind": "local_dataset",
+                        "dataset_id": "eavs_cleaned_timeseries",
+                        "optional": True,
+                    }
+                ],
+            }
+        ],
+    }
+    errs = verify_lineage_sidecar(forged, require_complete_lineage=True)
+    assert any("not registered as optional" in e for e in errs), errs
+
+
+def test_odcs_mart_descriptions_lint_and_wave3_overrides() -> None:
+    """ODCS descriptions on mart_1..mart_8 cite no nonexistent backticked cols and stay honest."""
+    import re
+
+    from companions import mart
+    from companions.odcs import CONCEPT_REGISTRY, _infer_property_description, _infer_unit_scale
+
+    backtick_re = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*)`")
+    for spec_key, schema_name in (
+        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
+        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
+        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
+        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
+        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
+        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
+        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
+        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    ):
+        spec = mart.DATASET_SPECS[spec_key]
+        schema = getattr(mart, schema_name)
+        col_set = set(schema.names)
+        for field in schema:
+            c_key = spec.concept_tags.get(field.name)
+            cdef = CONCEPT_REGISTRY.get(c_key) if c_key else None
+            prop = {"logicalType": "number"}
+            unit = _infer_unit_scale(field.name, prop, cdef, table_name=spec.table_name)
+            desc = _infer_property_description(field.name, prop, spec, cdef, unit)
+            for token in backtick_re.findall(desc):
+                assert token in col_set, f"{spec_key}.{field.name} cites unknown `{token}`: {desc}"
+            if (
+                spec_key == "mart_6_governance_finance_shocks"
+                and field.name == "vendor_contract_usd"
+            ):
+                assert "usd_basis" not in desc
+                assert "fiscal_year" not in desc
+                assert "cash disbursements" in desc.lower()
+            if (
+                spec_key == "mart_8_cd_rollups_cvr_forensics"
+                and field.name == "cvr_residual_vote_rate"
+            ):
+                assert "ALL contests" in desc
+                assert "NOT comparable" in desc
+            if spec_key == "mart_3_list_maintenance_policy" and field.name.startswith("map_"):
+                assert "2026" in desc
+            if spec_key == "mart_4_polling_access_voter_exp" and field.name.startswith("lodes_"):
+                assert "lodes_od_year > Year" in desc
+            if spec_key == "mart_7_equity_disability_tribal_litigation" and field.name.startswith(
+                "urban_ed_"
+            ):
+                assert "urban_ed_data_year > Year" in desc

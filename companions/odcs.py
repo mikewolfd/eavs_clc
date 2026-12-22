@@ -1102,6 +1102,19 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         logical_format="f64",
         physical_type="Float64",
     ),
+    "all-contest-cvr-residual-vote-rate": ConceptDef(
+        key="all-contest-cvr-residual-vote-rate",
+        urn="urn:ddk:eavs:concept:all-contest-cvr-residual-vote-rate",
+        kind="attribute",
+        description=(
+            "Share of ballot-contest evaluations across ALL contests (including down-ballot races) "
+            "recorded as undervotes, overvotes, or non-valid - NOT comparable to single "
+            "benchmark-contest residual vote rates."
+        ),
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
     "polling-place-site": ConceptDef(
         key="polling-place-site",
         urn="urn:ddk:eavs:concept:polling-place-site",
@@ -1149,6 +1162,18 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
             "Election vendor contract ceiling award or annual cash disbursement in USD "
             "(separate ceiling awards from annual cash disbursements via usd_basis and "
             "fiscal_year)."
+        ),
+        logical_type="number",
+        logical_format="f64",
+        physical_type="Float64",
+    ),
+    "vendor-cash-disbursement-usd": ConceptDef(
+        key="vendor-cash-disbursement-usd",
+        urn="urn:ddk:eavs:concept:vendor-cash-disbursement-usd",
+        kind="attribute",
+        description=(
+            "County annual election-vendor cash disbursements in USD "
+            "(excludes contract ceiling awards and unallocated statewide payments)."
         ),
         logical_type="number",
         logical_format="f64",
@@ -2016,6 +2041,10 @@ def _normalize_derived_from(
             for k, v in item.items():
                 key = str(k)
                 if key == "optional":
+                    if not isinstance(v, bool):
+                        raise ValueError(
+                            f"derived_from local_dataset optional flag must be bool, got {v!r}."
+                        )
                     if v is True:
                         entry[key] = True
                     continue
@@ -2443,8 +2472,113 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "proportion [0, 1]",
     ),
     "map_overall_score_pct": (
-        "Movement Advancement Project overall voting-policy score share (proportion [0, 1]).",
+        "Movement Advancement Project overall voting-policy score normalized to [-1, 1] "
+        "(signed normalized score [-1, 1]; historical '_pct' suffix is NOT 0-100 percentage "
+        "points and may be negative, e.g. MS 2024 = -0.02055). Forward-looking "
+        "map_score_year=2026 snapshot applied to Year >= 2024.",
+        "signed normalized score [-1, 1]",
+    ),
+    "map_overall_score": (
+        "Movement Advancement Project raw overall voting-policy score. Forward-looking "
+        "map_score_year=2026 snapshot applied to Year >= 2024 (NULL before 2024).",
+        "signed score",
+    ),
+    "map_score_year": (
+        "Snapshot year of Movement Advancement Project policy scores (2026 forward-looking "
+        "snapshot applied to Year >= 2024; NULL before 2024).",
+        "year",
+    ),
+    "eavs_purge_rate_tot": (
+        "County-year strict-binomial voter removal rate (remov_tot / regist_tot; "
+        "proportion [0, 1]; masked to NULL on confirmed 2020 IL Section A swap rows).",
         "proportion [0, 1]",
+    ),
+    "mohr_operating_total": (
+        "County annual election administration operating expenditure from Mohr et al. (USD).",
+        "USD",
+    ),
+    "mohr_capital_total": (
+        "County annual election administration capital expenditure from Mohr et al. (USD).",
+        "USD",
+    ),
+    "eavs_registration_rate": (
+        "Statewide registered voters divided by citizen voting-age population "
+        "(ratio; may exceed 1.0 due to inactive rolls or CVAP estimation differences).",
+        "ratio (may exceed 1.0)",
+    ),
+    "eavs_active_registration_rate": (
+        "Statewide active registered voters divided by citizen voting-age population "
+        "(ratio; may exceed 1.0; check eavs_active_registration_rate_exceeds_one_flag).",
+        "ratio (may exceed 1.0)",
+    ),
+    "eavs_uocava_return_rate": (
+        "Statewide matched UOCAVA ballots returned divided by transmitted "
+        "(ratio, raw; may exceed 1.0 - see eavs_uocava_rate_exceeds_one_flag).",
+        "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+    ),
+    "eavs_uocava_count_rate": (
+        "Statewide matched UOCAVA ballots counted divided by returned "
+        "(ratio, raw; may exceed 1.0 - see eavs_uocava_rate_exceeds_one_flag).",
+        "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+    ),
+    "eavs_sdr_election_day_share": (
+        "Statewide matched Election-Day SDR registrations divided by total SDR "
+        "(ratio, raw; may exceed 1.0 - see eavs_sdr_rate_exceeds_one_flag).",
+        "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
+    ),
+    "implied_eavs_fec_residual_rate": (
+        "Implied residual vote rate comparing EAVS total ballots to FEC highest-office votes "
+        "(signed rate, unbounded; negative when FEC exceeds EAVS turnout).",
+        "signed rate (unbounded)",
+    ),
+    "residual_vote_rate_clean": (
+        "Outlier-masked presidential residual vote rate (signed proportion [-0.05, 0.05]).",
+        "signed proportion [-0.05, 0.05]",
+    ),
+    "LEPPCT": (
+        "VRA Section 203 limited-English-proficient voting-age citizen percentage "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "state_confnotc_rate_of_registered": (
+        "Statewide matched cumulative 2-year NVRA confirmation notices divided by registered "
+        "voters (ratio; may exceed 1.0; multi-notice cumulative - see "
+        "state_confnotc_rate_exceeds_one_flag).",
+        "ratio (may exceed 1.0; multi-notice cumulative)",
+    ),
+    "ctcl_grant_amount_usd": (
+        "Legacy 2020 CTCL COVID-19 Response Grant amount in USD (Year=2020 only). "
+        "WARNING: 875/882 overlapping 2020 counties share identical grant dollars with "
+        "irs990_election_grants_usd - do NOT sum both columns together.",
+        "USD",
+    ),
+    "irs990_election_grants_usd": (
+        "Verified local/county government election-office grant total from IRS 990 filings "
+        "in USD. WARNING: 875/882 overlapping 2020 counties share identical grant dollars "
+        "with ctcl_grant_amount_usd - do NOT sum both columns together.",
+        "USD",
+    ),
+    "eavs_turnout_all_zero_flag": (
+        "True when eavs_turnout_tot == 0 despite eavs_jurisdiction_count > 0 (catches EAC "
+        "v2.0 literal-zero missingness in MD/NY/WI 2006 even when coverage_share == 1.0).",
+        "boolean",
+    ),
+    "mail_funnel_accepted_gt_returned_flag": (
+        "True when both mail_funnel_accepted_count and mail_funnel_returned_count are "
+        "non-null and accepted > returned (upstream EAVS mail_count > mail_ret, e.g. FL "
+        "2024 Broward/Lake); False when accepted <= returned; NULL otherwise.",
+        "boolean",
+    ),
+    "lodes_od_year": (
+        "Latest-vintage Census LODES 8 OD/WAC/RAC data year applied as a static "
+        "cross-sectional county covariate (look-ahead when lodes_od_year > Year).",
+        "year",
+    ),
+    "urban_ed_data_year": (
+        "Latest-vintage Urban Institute CCD/SAIPE education data year applied as a static "
+        "cross-sectional county covariate (look-ahead when urban_ed_data_year > Year on "
+        "2020/2022 cycles).",
+        "year",
     ),
     "felony_disenfranchised_pct_vep": (
         "Sentencing Project share of voting-eligible population disenfranchised due to "
@@ -2705,12 +2839,35 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
 }
 
 
+_TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
+    ("state_rates", "registration_rate"): (
+        "Statewide registered voters divided by citizen voting-age population "
+        "(ratio; may exceed 1.0 due to inactive rolls or CVAP estimation differences).",
+        "ratio (may exceed 1.0)",
+    ),
+    ("state_rates", "active_registration_rate"): (
+        "Statewide active registered voters divided by citizen voting-age population "
+        "(ratio; may exceed 1.0).",
+        "ratio (may exceed 1.0)",
+    ),
+    ("eavs_medsl_presidential", "residual_vote_rate"): (
+        "Raw presidential residual vote rate comparing EAVS ballots to MEDSL candidate votes "
+        "(signed rate, raw unbounded; see residual_vote_rate_clean for [-0.05, 0.05] clean rate).",
+        "signed rate (raw unbounded; see residual_vote_rate_clean)",
+    ),
+}
+
+
 def _infer_unit_scale(
     field_name: str,
     prop: Mapping[str, Any],
     concept_def: ConceptDef | None,
+    *,
+    table_name: str | None = None,
 ) -> str:
     """Return a concise machine-readable unit/scale label for an ODCS property."""
+    if table_name is not None and (table_name, field_name) in _TABLE_COLUMN_DESCRIPTION_AND_UNIT:
+        return _TABLE_COLUMN_DESCRIPTION_AND_UNIT[(table_name, field_name)][1]
     if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][1]
     low = field_name.lower()
@@ -2742,7 +2899,12 @@ def _infer_unit_scale(
         return "mm"
     if low.endswith(("_pct", "_percent")) or low.startswith("pct_"):
         return "percentage points [0, 100]"
-    if low.endswith(("_share", "_rate", "_prob", "_weight")) or low.startswith(("rpl_", "ep_")):
+    if (
+        low.endswith(("_share", "_rate", "_prob", "_weight"))
+        or "_rate_" in low
+        or "_share_" in low
+        or low.startswith(("rpl_", "ep_"))
+    ):
         if low.startswith("ep_"):
             return "percentage points [0, 100]"
         return "proportion [0, 1]"
@@ -2750,6 +2912,16 @@ def _infer_unit_scale(
         return "ratio"
     if low.endswith(("_fips", "_geoid", "fipscode", "fips_10_digit", "cd_geoid")):
         return "FIPS/GEOID"
+    if (
+        low == "code"
+        or low.endswith("_code")
+        or "_code_" in low
+        or "rucc" in low
+        or "uic" in low
+        or "sentinel_code" in low
+        or "epb_encodebmd" in low
+    ) and ltype in {"integer", "string"}:
+        return "category/code"
     if ltype == "integer" or low.endswith(
         ("_count", "_tot", "_total", "_votes", "_jurisdictions", "_num", "_den", "_n")
     ):
@@ -2771,13 +2943,31 @@ def _infer_property_description(
     unit_scale: str,
 ) -> str:
     """Return a non-empty, informative description including explicit unit/scale."""
+    tbl_key = (spec.table_name, field_name)
+    if tbl_key in _TABLE_COLUMN_DESCRIPTION_AND_UNIT:
+        return _TABLE_COLUMN_DESCRIPTION_AND_UNIT[tbl_key][0]
     if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
         return _COLUMN_DESCRIPTION_AND_UNIT[field_name][0]
     if concept_def is not None and concept_def.description.strip():
         base_desc = concept_def.description.strip().rstrip(".")
         return f"{base_desc} (unit/scale: {unit_scale})."
     human = field_name.replace("_", " ").strip()
-    return f"{spec.table_name} column '{field_name}' ({human}; unit/scale: {unit_scale})."
+    desc = f"{spec.table_name} column '{field_name}' ({human}; unit/scale: {unit_scale})."
+    if spec.table_name == "mart_4_polling_access_voter_exp" and field_name.startswith("lodes_"):
+        desc += (
+            " Static latest-vintage cross-sectional covariate (look-ahead when "
+            "lodes_od_year > Year)."
+        )
+    elif spec.table_name == "mart_7_equity_disability_tribal_litigation" and field_name.startswith(
+        "urban_ed_"
+    ):
+        desc += (
+            " Static latest-vintage cross-sectional covariate (look-ahead when "
+            "urban_ed_data_year > Year on 2020/2022 cycles)."
+        )
+    elif spec.table_name == "mart_3_list_maintenance_policy" and field_name.startswith("map_"):
+        desc += " Forward-looking map_score_year=2026 snapshot applied to Year >= 2024."
+    return desc
 
 
 def build_odcs_contract(
@@ -2904,7 +3094,7 @@ def build_odcs_contract(
                         "value": list(cdef.close_match),
                     }
                 )
-        unit_scale = _infer_unit_scale(fld.name, prop, cdef)
+        unit_scale = _infer_unit_scale(fld.name, prop, cdef, table_name=spec.table_name)
         prop["description"] = _infer_property_description(fld.name, prop, spec, cdef, unit_scale)
         cprops.append({"vendor": "ddk", "property": "unit_scale", "value": unit_scale})
         cprops.append({"vendor": "ddk", "property": "required_tier", "value": spec.tier})
@@ -7530,6 +7720,45 @@ def _registered_dataset_ids(
     return frozenset(ids)
 
 
+def _registered_optional_local_pairs(
+    registered: Mapping[str, DatasetSpec] | None = None,
+) -> frozenset[tuple[str, str]]:
+    """Return authoritative ``(dataset_id, upstream_dataset_id)`` pairs marked optional."""
+    reg = registered if registered is not None else discover_registered_dataset_specs()
+    pairs: set[tuple[str, str]] = set()
+    for key, entry in DDK_LAYER_REGISTRY.items():
+        spec = reg.get(key)
+        effective_df = (
+            spec.derived_from if (spec is not None and spec.derived_from) else entry.derived_from
+        )
+        ds_ids: set[str] = {key}
+        if entry.dataset_id_override:
+            ds_ids.add(entry.dataset_id_override)
+        if spec is not None:
+            ds_ids.add(spec.dataset_id)
+        for ref in effective_df:
+            if (
+                isinstance(ref, Mapping)
+                and ref.get("kind") == "local_dataset"
+                and ref.get("optional") is True
+            ):
+                up_id = ref.get("dataset_id")
+                if isinstance(up_id, str) and up_id.strip():
+                    for ds_id in ds_ids:
+                        pairs.add((ds_id, up_id))
+    for spec in reg.values():
+        for ref in spec.derived_from:
+            if (
+                isinstance(ref, Mapping)
+                and ref.get("kind") == "local_dataset"
+                and ref.get("optional") is True
+            ):
+                up_id = ref.get("dataset_id")
+                if isinstance(up_id, str) and up_id.strip():
+                    pairs.add((spec.dataset_id, up_id))
+    return frozenset(pairs)
+
+
 def verify_lineage_sidecar(
     lineage_doc: Mapping[str, Any],
     *,
@@ -7538,6 +7767,7 @@ def verify_lineage_sidecar(
     odps_products: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]] | None = None,
     require_complete_lineage: bool = True,
     registered_dataset_ids: Collection[str] | None = None,
+    allowed_optional_pairs: Collection[tuple[str, str]] | None = None,
 ) -> list[str]:
     """Verify ``lineage.json`` DAG, layer/port direction, metadata parity, and coverage.
 
@@ -7721,6 +7951,11 @@ def verify_lineage_sidecar(
         if registered_dataset_ids is not None
         else _registered_dataset_ids()
     )
+    known_optional_pairs: frozenset[tuple[str, str]] | None = (
+        frozenset(allowed_optional_pairs)
+        if allowed_optional_pairs is not None
+        else (_registered_optional_local_pairs() if registered_dataset_ids is None else None)
+    )
     recomputed_dangling: list[dict[str, str]] = []
     recomputed_omitted_optional: list[dict[str, str]] = []
     recomputed_edges: list[dict[str, Any]] = []
@@ -7749,6 +7984,17 @@ def verify_lineage_sidecar(
                     )
                     continue
                 is_optional = ref.get("optional") is True
+                if (
+                    is_optional
+                    and known_optional_pairs is not None
+                    and ds_id in known_registered_ids
+                    and (ds_id, up_id) not in known_optional_pairs
+                ):
+                    errors.append(
+                        f"lineage {ds_id}: optional=True for {up_id!r} is not registered as "
+                        "optional in the authoritative registry."
+                    )
+                    continue
                 if up_id not in ds_by_id:
                     if is_optional and up_id in known_registered_ids:
                         recomputed_omitted_optional.append(
@@ -8421,6 +8667,7 @@ def emit_catalog_odcs_contracts(
 
     assert_concept_type_consistency(emitted_contracts)
     known_registered_ids = _registered_dataset_ids(registered)
+    known_optional_pairs = _registered_optional_local_pairs(registered)
     ddk_project, odps_products = build_ddk_project(staged, used_concept_keys)
     lineage_doc = build_lineage_sidecar(
         staged, ddk_project, registered_dataset_ids=known_registered_ids
@@ -8433,6 +8680,7 @@ def emit_catalog_odcs_contracts(
             odps_products=odps_products,
             require_complete_lineage=strict_lineage,
             registered_dataset_ids=known_registered_ids,
+            allowed_optional_pairs=known_optional_pairs,
         )
     )
     if graph_errors:
@@ -9316,6 +9564,7 @@ def verify_catalog_odcs_parity(
                             odps_product=odps_product_doc,
                             odps_products=odps_products_docs,
                             require_complete_lineage=strict_lineage or manifest_complete,
+                            allowed_optional_pairs=_registered_optional_local_pairs(),
                         )
                     )
                     # Reconcile manifest.json lineage summary counters against lineage.json.

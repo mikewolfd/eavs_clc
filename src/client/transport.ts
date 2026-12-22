@@ -109,5 +109,5 @@ export async function saveDownload(address: string): Promise<void> {
   a.href = href;
   a.download = name;
   a.click();
-  setTimeout(() => URL.revokeObjectURL(href), 10_000);
+  setTimeout(() => URL.revokeObjectURL(href), 60_000);
 }

@@ -1121,7 +1121,7 @@ export async function getStateDetail(
       : '';
   const mailM = measures.find((m) => m.key === 'mail_rejection_rate');
   const summarySentence = isStatewideEavs
-    ? `${st.name} reports to the federal survey for the whole state, not for each of its ${stateCounties.length} boroughs and other areas. ${answered}${year === store.waitYear ? ' Wait times are the one measure we have for each area.' : ''}`.trim()
+    ? `${st.name} reports to the federal survey as a whole, not area by area. ${answered}${year === store.waitYear ? ' Wait times are the one measure we have for each area.' : ''}`.trim()
     : [
         mailM && mailM.value !== null
           ? `In ${year}, ${perHundred(mailM.value)} mail ballots sent back in ${st.name} were not counted.`
@@ -1267,7 +1267,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     const plainSentence =
       mv.value === null
         ? statewideEavsOnly
-          ? `${st?.name ?? rec.stateAbbr} reports this for the whole state, not for each area.`
+          ? `${st?.name ?? rec.stateAbbr} reports this as a whole, not area by area.`
           : `Not reported for ${rec.year}.`
         : mk === 'wait_minutes' && waitEst
           ? `${describeMeasure(ms, mv.value, cmp, 'county')} ${waitEst.sourceLabel}.`

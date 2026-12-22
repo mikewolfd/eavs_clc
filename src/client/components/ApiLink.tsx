@@ -21,6 +21,7 @@ export function ApiLink({ to, className = '', children }: ApiLinkProps) {
   }
 
   const save = () => {
+    if (state === 'working') return;
     setState('working');
     saveDownload(to).then(
       () => setState('ready'),
@@ -29,11 +30,13 @@ export function ApiLink({ to, className = '', children }: ApiLinkProps) {
   };
 
   return (
-    <button type="button" onClick={save} disabled={state === 'working'} className={`cursor-pointer text-left ${className}`}>
-      {children}
-      <span role="status">
-        {state === 'working' ? ' (making the file...)' : state === 'failed' ? ' (it did not work, try again)' : ''}
+    <>
+      <button type="button" onClick={save} aria-disabled={state === 'working'} className={`cursor-pointer text-left ${className}`}>
+        {children}
+      </button>
+      <span role="status" className="self-center text-[14px] text-[var(--ink-soft)]">
+        {state === 'working' ? 'Making the file...' : state === 'failed' ? 'That did not work. Try again.' : ''}
       </span>
-    </button>
+    </>
   );
 }

@@ -416,9 +416,9 @@ export function ExplorePage() {
                   </div>
                 )}
                 <p className="font-mono-data text-[12px] text-[var(--ink-muted)] m-0 break-all">
-                  <a href={exportUrl.replace('/export.csv', '')} className="text-[var(--blue)] underline">
-                    GET {exportUrl.replace('/export.csv', '')}
-                  </a>
+                  <ApiLink to={exportUrl.replace('/export.csv', '')} className="text-[var(--blue)] underline">
+                    Get this table's data (JSON)
+                  </ApiLink>
                   {' · '}
                   <Link to="/how-we-know#measures" className="text-[var(--blue)] underline">
                     Measure definitions

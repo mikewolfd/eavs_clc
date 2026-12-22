@@ -19,6 +19,7 @@ const file = (address: string) => {
 test('Addresses that mean the same thing share one saved answer', () => {
   const plain = file('/api/explore?measure=purge_rate')!.file;
   assert.equal(file('/api/explore?measure=purge_rate&level=county&sortBy=value&sortDir=desc&page=1&pageSize=50')!.file, plain);
+  assert.equal(file('/api/places/county/1001')!.file, file('/api/places/county/01001')!.file);
   assert.equal(file('/api/places/state/TX')!.file, file('/api/places/state/tx')!.file);
   assert.equal(file('/api/background/president?state=tx&year=2020')!.file, file('/api/background/president?year=2020&state=TX')!.file);
 });
@@ -40,6 +41,10 @@ test('Every place, topic, finding and table has a page and an answer', () => {
   for (const t of read('/api/data.json').tables) [`/data/${t.alias}.html`, `/api/data/${t.alias}.json`].forEach(has);
   const states = read('/api/places/states.json').states;
   assert.equal(states.length, 51);
+  // Search reaches the territories too, which the map leaves out.
+  for (const c of read('/api/search-index.json').counties) {
+    [`/places/${c.stateAbbr.toLowerCase()}/${c.fips}.html`, `/places/${c.stateAbbr.toLowerCase()}/index.html`, `/api/places/county/${c.fips}.json`].forEach(has);
+  }
   let counties = 0;
   for (const s of states) {
     const abbr = s.stateAbbr.toLowerCase();

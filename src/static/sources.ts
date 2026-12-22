@@ -7,7 +7,10 @@ import feeds from '../data/feeds.json';
 import { parseCsv } from '../csv-parse';
 import type { FeedRegistry } from '../normalize';
 import { tableKey, type DdkCatalogState } from '../server/catalog';
-import { CATALOG_FILE, tableFile, type SavedTable } from './files';
+import { catalogFile, tableFile, type SavedTable } from './files';
+import { loadNewVersion } from './new-version';
+
+declare const __BUILD_ID__: string;
 
 export { mockStore } from '../mock-storage';
 export const FEED_REGISTRY = feeds as unknown as FeedRegistry;
@@ -18,6 +21,8 @@ type Row = Record<string, unknown>;
 
 async function getJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
+  // A newer build replaced these tables while the page was open.
+  if (res.status === 404) loadNewVersion();
   if (!res.ok) throw new Error(`Could not load the data (${res.status})`);
   return (await res.json()) as T;
 }
@@ -35,8 +40,9 @@ function once<T>(key: string, load: () => Promise<T>): Promise<T> {
 }
 
 export function getDdkCatalog(): Promise<DdkCatalogState> {
-  return once(CATALOG_FILE, async () => {
-    const saved = await getJson<Omit<DdkCatalogState, 'tableMap'>>(CATALOG_FILE);
+  const file = catalogFile(__BUILD_ID__);
+  return once(file, async () => {
+    const saved = await getJson<Omit<DdkCatalogState, 'tableMap'>>(file);
     // Table names are enough here. The tables themselves come from saved files.
     const tableMap = new Map(
       saved.datasets.map((d) => [d.alias, { url: d.url ?? '', rows: d.rows, sizeBytes: d.sizeBytes, sha256: null }]),
@@ -46,7 +52,7 @@ export function getDdkCatalog(): Promise<DdkCatalogState> {
 }
 
 export function loadParquetTable<T extends Row = Row>(tableName: string, columns?: string[]): Promise<T[]> {
-  const file = tableFile(tableKey(tableName, columns));
+  const file = tableFile(__BUILD_ID__, tableKey(tableName, columns));
   return once(file, async () => {
     const saved = await getJson<SavedTable>(file);
     const cols = Object.entries(saved.columns);

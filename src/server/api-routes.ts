@@ -102,11 +102,16 @@ const ROUTES: Array<[pattern: string, handler: Handler]> = [
 /** The parts of an address that a pattern leaves open, or null when it doesn't fit. */
 function matchPath(pattern: string, path: string): string[] | null {
   const want = pattern.split('/');
-  const have = path.split('/');
+  let have: string[];
+  try {
+    have = path.split('/').map(decodeURIComponent);
+  } catch {
+    return null; // Not a well-formed address.
+  }
   if (want.length !== have.length) return null;
   const args: string[] = [];
   for (const [i, part] of want.entries()) {
-    if (part.startsWith(':')) args.push(decodeURIComponent(have[i]!));
+    if (part.startsWith(':')) args.push(have[i]!);
     else if (part !== have[i]) return null;
   }
   return args;

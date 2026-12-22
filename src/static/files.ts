@@ -39,7 +39,9 @@ export function savedAnswer(path: string, query: URLSearchParams): SavedAnswer |
   const inName = settings.filter(([k]) => saved.includes(k));
   const rest = settings.filter(([k]) => !saved.includes(k));
   if (rest.some(([k]) => k !== 'year' && k !== 'measure')) return null;
-  const name = [path.toLowerCase(), ...inName.map(([k, v]) => `${k}=${v}`)].join('~');
+  // County codes work with or without their first zero, as on the server.
+  const place = path.toLowerCase().replace(/^(\/api\/places\/county\/)(\d{4})$/, (_, start, code) => `${start}0${code}`);
+  const name = [place, ...inName.map(([k, v]) => `${k}=${v}`)].join('~');
   return { file: `${name}.json`, mustMatch: Object.fromEntries(rest) };
 }
 
@@ -55,10 +57,10 @@ export interface SavedTable {
   columns: Record<string, unknown[]>;
 }
 
-export const CATALOG_FILE = '/engine/catalog.json';
+export const catalogFile = (buildId: string) => `/engine/${buildId}/catalog.json`;
 
-export function tableFile(key: string): string {
+export function tableFile(buildId: string, key: string): string {
   let hash = 5381;
   for (const ch of key) hash = ((hash * 33) ^ ch.charCodeAt(0)) >>> 0;
-  return `/engine/${key.split('::')[0]}-${hash.toString(36)}.json`;
+  return `/engine/${buildId}/${key.split('::')[0]}-${hash.toString(36)}.json`;
 }

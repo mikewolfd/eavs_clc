@@ -15,6 +15,8 @@ const PAGES = [
   '/places',
   '/places/ga',
   '/places/tx/48201',
+  '/places/pr',
+  '/places/pr/72001',
   '/places/ca/districts/1',
   '/places/compare?p=PA,06037',
   '/data',

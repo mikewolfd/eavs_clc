@@ -7,13 +7,15 @@
  *
  * Run with `npm run build:static`. The result is in dist/site.
  */
+import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { build } from 'vite';
 import { handleApi } from '../server/api-routes.js';
 import type { HomeSummaryResponse, StateDetailResponse, DataLibraryResponse, DistrictSummary } from '../server/types.js';
 import { getDdkCatalog, loadedTables } from '../server/ddk-client.js';
-import { CATALOG_FILE, savedAnswer, tableFile, type SavedTable } from './files.js';
+import type { SearchIndex } from '../server/search.js';
+import { catalogFile, savedAnswer, tableFile, type SavedTable } from './files.js';
 
 const OUT = path.resolve('dist/site');
 const SITE_NAME = 'Data and Democracy';
@@ -66,7 +68,6 @@ async function saveAnswers(): Promise<Page[]> {
   await save('/api/findings');
   await save('/api/method');
   await save('/api/wait-times');
-  await save('/api/search-index');
   await save('/api/background/president');
   pages.push(
     { path: '/', title: '' },
@@ -129,7 +130,10 @@ async function saveAnswers(): Promise<Page[]> {
     await save(`/api/places/district/${place}`);
     pages.push({ path: `/places/${place.replace('/', '/districts/')}`, title: d.name });
   }
-  for (const { stateAbbr } of map.states) {
+  // The map shows the 50 states and D.C. Search also finds places in the territories, so they need pages too.
+  const index = await save<SearchIndex>('/api/search-index');
+  const allStates = [...new Set([...map.states.map((s) => s.stateAbbr), ...index.counties.map((c) => c.stateAbbr)])];
+  for (const stateAbbr of allStates) {
     const abbr = stateAbbr.toLowerCase();
     const state = await save<StateDetailResponse>(`/api/places/state/${abbr}`);
     pages.push({ path: `/places/${abbr}`, title: state.stateName, description: state.summarySentence });
@@ -141,16 +145,16 @@ async function saveAnswers(): Promise<Page[]> {
   return pages;
 }
 
-async function saveTables(): Promise<void> {
+async function saveTables(buildId: string): Promise<void> {
   for (const { key, rows } of loadedTables()) {
     const names = Object.keys(rows[0] ?? {});
     const table: SavedTable = { rowCount: rows.length, columns: Object.fromEntries(names.map((c) => [c, rows.map((r) => r[c] ?? null)])) };
-    await write(tableFile(key), JSON.stringify(table));
+    await write(tableFile(buildId, key), JSON.stringify(table));
   }
   // Pages about single tables are already saved, so the browser needs no column descriptions or download links.
   const { tableMap: _, ...catalog } = await getDdkCatalog();
   await write(
-    CATALOG_FILE,
+    catalogFile(buildId),
     JSON.stringify({ ...catalog, datasets: catalog.datasets.map((d) => ({ ...d, columnDetails: [], files: [] })) }),
   );
 }
@@ -176,14 +180,43 @@ async function savePages(pages: Page[]): Promise<void> {
   }
 }
 
+/**
+ * A browser may hold a page from the last build for a few minutes, and that page asks for the last
+ * build's scripts. This keeps them in place for one more build.
+ */
+async function keepLastScripts(current: string[]): Promise<void> {
+  if (!SITE_URL) return;
+  try {
+    const last = (await (await fetch(`${SITE_URL}/version.json`)).json()) as { assets?: string[] };
+    for (const name of last.assets ?? []) {
+      if (current.includes(name) || !/^[\w.-]+$/.test(name)) continue;
+      const res = await fetch(`${SITE_URL}/assets/${name}`);
+      if (res.ok) await write(`/assets/${name}`, await res.text());
+    }
+  } catch {
+    console.log('No earlier build to keep scripts from');
+  }
+}
+
 const started = Date.now();
-await build({ mode: 'static', logLevel: 'warn', build: { outDir: OUT, emptyOutDir: true } });
-const pages = await saveAnswers();
-await saveTables();
-await savePages(pages);
 const { catalogVersion, activeReleaseId } = await getDdkCatalog();
+const source = process.env.SOURCE_COMMIT ?? null;
+// Tables from different builds must never mix, so each build's tables have their own folder.
+const buildId = createHash('sha256').update(`${activeReleaseId} ${source ?? started}`).digest('hex').slice(0, 12);
+await build({
+  mode: 'static',
+  logLevel: 'warn',
+  publicDir: false,
+  define: { __BUILD_ID__: JSON.stringify(buildId) },
+  build: { outDir: OUT, emptyOutDir: true },
+});
+const assets = await fs.readdir(path.join(OUT, 'assets'));
+await keepLastScripts(assets);
+const pages = await saveAnswers();
+await saveTables(buildId);
+await savePages(pages);
 await write(
   '/version.json',
-  JSON.stringify({ release: activeReleaseId, catalogVersion, source: process.env.SOURCE_COMMIT ?? null, builtUtc: new Date().toISOString() }),
+  JSON.stringify({ release: activeReleaseId, catalogVersion, source, builtUtc: new Date().toISOString(), assets }),
 );
 console.log(`Saved ${pages.length} pages to ${OUT} in ${Math.round((Date.now() - started) / 1000)} seconds`);

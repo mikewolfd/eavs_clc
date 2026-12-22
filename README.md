@@ -122,7 +122,7 @@ The site at <https://vote.civictechdc.org> (`src/`, React with TypeScript) reads
 - **With a server:** `bun install`, `npm run build`, `npm start`, then open <http://localhost:3000>.
 - **As plain files:** `npm run build:static` writes every page to `dist/site`, and `npm run serve:static` shows it on <http://localhost:4173>. Other years, Explore and downloads are worked out in the browser from saved tables.
 
-The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day that there is new data or code. Browser tests are in `e2e/`.
+The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day, with the newest data and code. Browser tests are in `e2e/`.
 
 ## Publishing the Catalog
 

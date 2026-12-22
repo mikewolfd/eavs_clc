@@ -23,7 +23,13 @@ const isFile = (f: string) => fs.statSync(f, { throwIfNoEntry: false })?.isFile(
 http
   .createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://localhost');
-    const target = path.join(ROOT, path.normalize(decodeURIComponent(url.pathname)));
+    let target: string;
+    try {
+      target = path.join(ROOT, path.normalize(decodeURIComponent(url.pathname)));
+    } catch {
+      res.writeHead(400).end();
+      return;
+    }
     const send = (file: string, status = 200) => {
       res.writeHead(status, { 'Content-Type': TYPES[path.extname(file)] ?? 'application/octet-stream' });
       fs.createReadStream(file).pipe(res);

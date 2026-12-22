@@ -864,13 +864,29 @@ def test_utah_mn2_birdie_kill_bad_license_tampered_receipt_and_pii_blocked(tmp_p
         "data_license": "CC-BY-NC-4.0",
     }
 
-    for tok in ("voters_removed_at_risk", "voters_removed_private", "voters_removed_withheld"):
+    for tok in (
+        "voters_removed_at_risk",
+        "voters_removed_private",
+        "voters_removed_withheld",
+        "safe at home",
+        "confidential_voter",
+        "protected_voter",
+        "domestic_violence",
+    ):
         mn2_df = apply_arrow_schema(
             pd.DataFrame([{**base, "status_transition": tok}]),
             sci.SENTINEL_VOTER_CHURN_K11_SCHEMA,
         )
         with pytest.raises(ValueError, match="Utah MN2"):
             sci.assert_sentinel_k11_clean(mn2_df)
+
+    assert len(sci.FORBIDDEN_PROTECTED_TOKENS) == 12
+    null_flag_df = apply_arrow_schema(
+        pd.DataFrame([{**base, "is_suppressed": None}]),
+        sci.SENTINEL_VOTER_CHURN_K11_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="is_suppressed must not contain nulls"):
+        sci.assert_sentinel_k11_clean(null_flag_df)
 
     for bad_vintage in ("bisg_2020_5cat", "birdie_em_2024", "modeled_race"):
         birdie_df = apply_arrow_schema(

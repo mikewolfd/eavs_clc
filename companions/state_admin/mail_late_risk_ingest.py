@@ -49,7 +49,14 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
-from companions.state_admin._helpers import build_state_admin_spec
+from companions.state_admin._helpers import (
+    FORBIDDEN_PROTECTED_TOKENS as FORBIDDEN_PROTECTED_TOKENS,
+)
+from companions.state_admin._helpers import (
+    assert_no_forbidden_protected_tokens,
+    build_state_admin_spec,
+    validate_k11_suppression,
+)
 from eavs.io import apply_arrow_schema, file_sha256
 
 CONNECTOR_NAME: str = "state_admin_mail_late_risk_ingest"
@@ -456,6 +463,11 @@ def validate_late_risk_frame(
     bad_storms = set(typed["noaa_ev_storm_exposure_tier"].dropna().astype(str)) - VALID_STORM_TIERS
     if bad_storms:
         raise ValueError(f"Unexpected noaa_ev_storm_exposure_tier values: {sorted(bad_storms)}")
+    assert_no_forbidden_protected_tokens(
+        typed,
+        table_name="mail_lifecycle_late_risk",
+        skip_cols=frozenset({"State_Abbr", "county_fips_2022", "county_fips_2020"}),
+    )
 
     # Enforce CT bitemporal guardrail: never claim 1:1 county_fips_2020 on CT Planning Regions.
     ct_rows = typed["State_Abbr"].astype(str) == "CT"
@@ -532,7 +544,13 @@ def audit_k11_disparities_suppression(
             "unvalidated_birdie_race_free_rows": 0,
         }
 
-    sup = df["is_k11_suppressed"].astype("boolean").fillna(False).to_numpy(dtype=bool)
+    sup = validate_k11_suppression(
+        df,
+        flag_col="is_k11_suppressed",
+        k_min=k_min,
+        table_name="mail_lifecycle_birdie_disparities_k11",
+    )
+    work = df.assign(_k11_sup=sup)
     denom = pd.to_numeric(df["denominator_n"], errors="coerce").to_numpy(
         dtype=float, na_value=np.nan
     )
@@ -585,16 +603,14 @@ def audit_k11_disparities_suppression(
     ]
     within_leaks = 0
     white_disp_leaks = 0
-    for _, grp in df.groupby(stratum_cols, sort=False, dropna=False):
-        g_sup = grp["is_k11_suppressed"].astype("boolean").fillna(False)
+    for _, grp in work.groupby(stratum_cols, sort=False, dropna=False):
+        g_sup = grp["_k11_sup"]
         n_sup = int(g_sup.sum())
         if len(grp) >= 2 and n_sup == 1:
             within_leaks += 1
         white_rows = grp[grp["race_group"].astype(str) == "white_nh"]
         if not white_rows.empty:
-            white_sup = bool(
-                white_rows["is_k11_suppressed"].astype("boolean").fillna(False).iloc[0]
-            )
+            white_sup = bool(white_rows["_k11_sup"].iloc[0])
             if white_sup:
                 for disp_col in (
                     "disparity_vs_white_pp",
@@ -605,7 +621,7 @@ def audit_k11_disparities_suppression(
 
     # 2. Cross-county check across ALL state x metric x race county slices (pub OR sup!)
     cross_county_leaks = 0
-    county_df = df[df["geo_level"].astype(str) == "county"]
+    county_df = work[work["geo_level"].astype(str) == "county"]
     if not county_df.empty:
         c_cols = [
             "Year",
@@ -616,13 +632,13 @@ def audit_k11_disparities_suppression(
             "estimator_method",
         ]
         for _, grp in county_df.groupby(c_cols, sort=False, dropna=False):
-            n_sup = int(grp["is_k11_suppressed"].astype("boolean").fillna(False).sum())
+            n_sup = int(grp["_k11_sup"].sum())
             if len(grp) >= 2 and n_sup == 1:
                 cross_county_leaks += 1
 
     # 3. Cross-metric shared-denominator rejection breakdown check
     cross_metric_leaks = 0
-    rej_df = df[df["outcome_metric"].astype(str).isin(SHARED_REJECTION_BREAKDOWN_METRICS)]
+    rej_df = work[work["outcome_metric"].astype(str).isin(SHARED_REJECTION_BREAKDOWN_METRICS)]
     if not rej_df.empty:
         m_cols = [
             "Year",
@@ -634,7 +650,7 @@ def audit_k11_disparities_suppression(
             "estimator_method",
         ]
         for _, grp in rej_df.groupby(m_cols, sort=False, dropna=False):
-            n_sup = int(grp["is_k11_suppressed"].astype("boolean").fillna(False).sum())
+            n_sup = int(grp["_k11_sup"].sum())
             if len(grp) >= 2 and n_sup == 1:
                 cross_metric_leaks += 1
 
@@ -753,6 +769,11 @@ def validate_birdie_disparities_frame(
         raise ValueError("lost_votes_understatement_flag must be True on all disparity rows.")
     if typed["birdie_race_free_states_status"].isna().any():
         raise ValueError("birdie_race_free_states_status must be populated on all rows.")
+    assert_no_forbidden_protected_tokens(
+        typed,
+        table_name="mail_lifecycle_birdie_disparities_k11",
+        skip_cols=frozenset({"State_Abbr", "county_fips_2022"}),
+    )
 
     audit = audit_k11_disparities_suppression(typed, k_min=k_min)
     violation_keys = (

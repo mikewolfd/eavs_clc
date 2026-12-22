@@ -42,7 +42,14 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
-from companions.state_admin._helpers import build_state_admin_spec
+from companions.state_admin._helpers import (
+    FORBIDDEN_PROTECTED_TOKENS as FORBIDDEN_PROTECTED_TOKENS,
+)
+from companions.state_admin._helpers import (
+    assert_no_forbidden_protected_tokens,
+    build_state_admin_spec,
+    validate_k11_suppression,
+)
 from eavs.io import apply_arrow_schema, file_sha256
 
 CONNECTOR_NAME: str = "state_admin_mail_rejections_multistate"
@@ -348,7 +355,12 @@ def audit_tx_sb1_k11_suppression(
             "small_published_totals": 0,
             "non_opaque_reasons": 0,
         }
-    sup = df["is_k11_suppressed"].astype("boolean").fillna(False).to_numpy(dtype=bool)
+    sup = validate_k11_suppression(
+        df,
+        flag_col="is_k11_suppressed",
+        k_min=k_min,
+        table_name="tx_sb1_mail_rejections_county",
+    )
     cnt = pd.to_numeric(df["record_count"], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
     tot = pd.to_numeric(df["county_stage_total"], errors="coerce").to_numpy(
         dtype=float, na_value=np.nan
@@ -363,11 +375,12 @@ def audit_tx_sb1_k11_suppression(
     )
     non_opaque = int(np.sum((~sup) & (rsn != "none")) + np.sum(sup & (rsn != "k11_suppressed")))
 
+    work = df.assign(_k11_sup=sup)
     single_leaks = 0
-    for _, grp in df.groupby(["county_fips_2022", "election_label", "record_stage"], sort=False):
+    for _, grp in work.groupby(["county_fips_2022", "election_label", "record_stage"], sort=False):
         if grp["county_stage_total"].isna().all():
             continue
-        n_s = int(grp["is_k11_suppressed"].astype("boolean").fillna(False).sum())
+        n_s = int(grp["_k11_sup"].sum())
         if len(grp) >= 2 and n_s == 1:
             single_leaks += 1
 
@@ -419,6 +432,7 @@ def validate_ucs_7county_frame(df: pd.DataFrame) -> pd.DataFrame:
     bad_lic = set(typed["data_license"].dropna().astype(str)) - ALLOWED_DATA_LICENSES
     if bad_lic:
         raise ValueError(f"Invalid data_license values in UCS table: {sorted(bad_lic)}")
+    assert_no_forbidden_protected_tokens(typed, table_name="ucs_7county_precinct_rejections")
     return typed
 
 
@@ -442,6 +456,7 @@ def validate_wa_rejections_frame(df: pd.DataFrame) -> pd.DataFrame:
         vals = typed[col].dropna()
         if not vals.empty and (vals < 0).any():
             raise ValueError(f"Negative count detected in WA {col!r}.")
+    assert_no_forbidden_protected_tokens(typed, table_name="wa_signature_late_rejections")
     return typed
 
 
@@ -458,6 +473,7 @@ def validate_street_50state_frame(df: pd.DataFrame) -> pd.DataFrame:
         vals = typed[col].dropna().astype(float)
         if not vals.empty and (vals < 0.0).any():
             raise ValueError(f"Negative count in street_50state_sigrej_2010_2022.{col}.")
+    assert_no_forbidden_protected_tokens(typed, table_name="street_50state_sigrej_2010_2022")
     return typed
 
 
@@ -490,6 +506,7 @@ def validate_tx_sb1_frame(
     }
     if bad:
         raise ValueError(f"TX SB 1 k>={k_min} disclosure audit failed: {bad}")
+    assert_no_forbidden_protected_tokens(typed, table_name="tx_sb1_mail_rejections_county")
     return typed
 
 
@@ -516,6 +533,11 @@ def validate_live_mail_returns_frame(df: pd.DataFrame) -> pd.DataFrame:
         vals = typed[col].dropna()
         if not vals.empty and (vals < 0).any():
             raise ValueError(f"Negative count in wi_md_or_az_mail_returns_2024_2026.{col}.")
+    assert_no_forbidden_protected_tokens(
+        typed,
+        table_name="wi_md_or_az_mail_returns_2024_2026",
+        skip_cols=frozenset({"State_Abbr", "county_fips_2022", "report_date"}),
+    )
     return typed
 
 

@@ -24,7 +24,6 @@ import re
 from typing import Any
 
 from loguru import logger
-import numpy as np
 import pandas as pd
 import pyarrow as pa
 
@@ -46,7 +45,14 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
-from companions.state_admin._helpers import build_state_admin_spec
+from companions.state_admin._helpers import (
+    FORBIDDEN_PROTECTED_TOKENS as FORBIDDEN_PROTECTED_TOKENS,
+)
+from companions.state_admin._helpers import (
+    assert_no_forbidden_protected_tokens,
+    build_state_admin_spec,
+    validate_k11_suppression,
+)
 from eavs.io import apply_arrow_schema, file_sha256
 
 CONNECTOR_NAME: str = "state_admin_eric_exit_panel"
@@ -365,10 +371,14 @@ def validate_eric_exit_panel_frame(df: pd.DataFrame) -> pd.DataFrame:
         if not vals.empty and (vals < 0).any():
             raise ValueError(f"Negative count in eric_exit_panel.{col}.")
 
-    # Enforce unique PK across (State_Abbr, geo_level, county_fips_2022, Year, Month, granularity)
-    for req_col in ("State_Abbr", "geo_level", "Year", "period_granularity"):
+    # Enforce declared ODCS primary key (non-null + unique) plus FIPS/Month/granularity uniqueness.
+    pk_cols = list(DATASET_SPECS["eric_exit_multistate_panel_2009_2026"].primary_key)
+    for req_col in (*pk_cols, "period_granularity"):
         if typed[req_col].isna().any():
             raise ValueError(f"Primary key column {req_col!r} contains nulls in eric_exit_panel.")
+    if typed.duplicated(subset=pk_cols).any():
+        n_dup = int(typed.duplicated(subset=pk_cols).sum())
+        raise ValueError(f"Duplicate PK rows ({n_dup}) in eric_exit_multistate_panel_2009_2026.")
     pk_proxy = pd.DataFrame(
         {
             "State_Abbr": typed["State_Abbr"].astype(str),
@@ -382,6 +392,20 @@ def validate_eric_exit_panel_frame(df: pd.DataFrame) -> pd.DataFrame:
     if pk_proxy.duplicated().any():
         n_dup = int(pk_proxy.duplicated().sum())
         raise ValueError(f"Duplicate PK rows ({n_dup}) in eric_exit_multistate_panel_2009_2026.")
+
+    assert_no_forbidden_protected_tokens(
+        typed,
+        table_name="eric_exit_multistate_panel_2009_2026",
+        skip_cols=frozenset(
+            {
+                "State_Abbr",
+                "county_fips_2022",
+                "period_start_date",
+                "period_end_date",
+                "eric_exit_date",
+            }
+        ),
+    )
 
     # Guard against column-shift inversions (e.g. MD wrapped PDF rows): inactive <= active
     both_reg = typed[typed["active_registered"].notna() & typed["inactive_registered"].notna()]
@@ -434,6 +458,7 @@ def validate_jansa_dori_frame(df: pd.DataFrame) -> pd.DataFrame:
             raise ValueError(f"Primary key column {col!r} contains nulls in jansa_dori_2004_2024.")
     if typed.duplicated(subset=["State_Abbr", "Year"]).any():
         raise ValueError("Duplicate (State_Abbr, Year) keys in jansa_dori_2004_2024.")
+    assert_no_forbidden_protected_tokens(typed, table_name="jansa_dori_2004_2024")
     return typed
 
 
@@ -453,7 +478,7 @@ def validate_mcdonald_rct_frame(
             raise ValueError(f"Primary key column {col!r} contains nulls in mcdonald_rct.")
     if typed.duplicated(subset=pk_cols).any():
         raise ValueError("Duplicate PK rows in mcdonald_eric_ebu_rct_summary.")
-    sup = typed["is_k11_suppressed"].astype("boolean").fillna(False).to_numpy(dtype=bool)
+    assert_no_forbidden_protected_tokens(typed, table_name="mcdonald_eric_ebu_rct_summary")
     count_cols = (
         "eligible_n",
         "registered_n",
@@ -464,16 +489,13 @@ def validate_mcdonald_rct_frame(
         "rep_registered_n",
         "other_registered_n",
     )
-    for ccol in count_cols:
-        vals = pd.to_numeric(typed[ccol], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
-        if np.any(np.isfinite(vals) & (vals < 0.0)):
-            raise ValueError(f"Negative count in mcdonald_eric_ebu_rct_summary.{ccol}.")
-        if np.any((~sup) & np.isfinite(vals) & (vals > 0.0) & (vals < k_min)):
-            raise ValueError(f"Unsuppressed {ccol} < {k_min} in mcdonald_eric_ebu_rct_summary.")
-        if np.any(sup & np.isfinite(vals)):
-            raise ValueError(
-                f"Suppressed row leaks non-null {ccol} in mcdonald_eric_ebu_rct_summary."
-            )
+    validate_k11_suppression(
+        typed,
+        flag_col="is_k11_suppressed",
+        k_min=k_min,
+        count_cols=count_cols,
+        table_name="mcdonald_eric_ebu_rct_summary",
+    )
     for rcol in (
         "registration_rate",
         "turnout_rate_all",

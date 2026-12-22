@@ -61,6 +61,13 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
+from companions.state_admin._helpers import (
+    FORBIDDEN_PROTECTED_TOKENS as FORBIDDEN_PROTECTED_TOKENS,
+)
+from companions.state_admin._helpers import (
+    assert_no_forbidden_protected_tokens,
+    validate_k11_suppression,
+)
 from eavs.io import apply_arrow_schema
 
 CONNECTOR_NAME: str = "state_admin_sentinel_churn"
@@ -80,22 +87,6 @@ ALLOWED_SELF_REPORTED_RACE_VINTAGES: frozenset[str] = frozenset(
     {"state_voter_file_legacy", "omb_1997", "omb_2024_spd15"}
 )
 FORBIDDEN_RACE_VINTAGE_TOKENS: tuple[str, ...] = ("bisg", "birdie", "modeled", "imputed")
-
-# Utah MN2 protected privacy-tier tokens that MUST NEVER appear in public churn outputs.
-FORBIDDEN_PROTECTED_TOKENS: tuple[str, ...] = (
-    "voters_removed_at_risk",
-    "voters_removed_private",
-    "voters_removed_withheld",
-    "at_risk",
-    "at-risk",
-    "safe_at_home",
-    "safe at home",
-    "address_confidentiality",
-    "address confidentiality",
-    "confidential_voter",
-    "protected_voter",
-    "domestic_violence",
-)
 
 # Extra voter-ID / HMAC / commercial-file key tokens (mirrors hardened Partner Kit PII guard).
 _EXTRA_VOTER_KEY_COLS: frozenset[str] = frozenset(
@@ -273,33 +264,6 @@ class SentinelChurnIngestResult:
     min_unsuppressed_cell: int | None
 
 
-def _assert_no_mn2_protected_tokens(
-    df: pd.DataFrame,
-    *,
-    table_name: str,
-    skip_cols: frozenset[str] = frozenset(
-        {"State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"}
-    ),
-) -> None:
-    """Fail closed if any string column contains Utah MN2 or protected-voter tokens."""
-    for col in df.columns:
-        if col in skip_cols:
-            continue
-        is_str = pd.api.types.is_string_dtype(df[col]) or (
-            isinstance(df[col].dtype, pd.ArrowDtype)
-            and pa.types.is_string(df[col].dtype.pyarrow_dtype)
-        )
-        if not is_str:
-            continue
-        vals = df[col].dropna().astype(str).str.lower()
-        for tok in FORBIDDEN_PROTECTED_TOKENS:
-            if vals.str.contains(tok, regex=False).any():
-                raise ValueError(
-                    f"{table_name}.{col}: Utah MN2 / protected-voter guardrail blocked "
-                    f"forbidden token {tok!r}."
-                )
-
-
 def assert_sentinel_k11_clean(
     df: pd.DataFrame,
     *,
@@ -382,12 +346,22 @@ def assert_sentinel_k11_clean(
         )
 
     # 3. Utah MN2 protected-voter guardrail across string columns.
-    _assert_no_mn2_protected_tokens(df, table_name=table_name)
+    assert_no_forbidden_protected_tokens(
+        df,
+        table_name=table_name,
+        skip_cols=frozenset(
+            {"State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"}
+        ),
+    )
 
     # 4. Primary k >= 11 suppression & NULL consistency checks.
-    if df["is_suppressed"].isna().any():
-        raise ValueError(f"{table_name}: is_suppressed column must not contain nulls.")
-    supp_mask = df["is_suppressed"].astype(bool)
+    supp_arr = validate_k11_suppression(
+        df,
+        flag_col="is_suppressed",
+        k_min=min_cell_k,
+        table_name=table_name,
+    )
+    supp_mask = pd.Series(supp_arr, index=df.index)
     unsupp_mask = ~supp_mask
 
     if df.loc[supp_mask, "voter_count"].notna().any():
@@ -593,7 +567,7 @@ def assert_anomaly_scores_clean(
     if df["is_churn_anomaly_flag"].isna().any():
         raise ValueError(f"{table_name}: is_churn_anomaly_flag must not contain nulls.")
 
-    _assert_no_mn2_protected_tokens(
+    assert_no_forbidden_protected_tokens(
         df,
         table_name=table_name,
         skip_cols=frozenset({"State_Abbr", "county_fips_2022"}),

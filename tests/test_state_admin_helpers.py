@@ -203,3 +203,152 @@ def test_forbidden_protected_tokens_and_validate_k11_suppression_fail_closed() -
             allowed_suppressed_reasons=frozenset({"suppressed"}),
             table_name="t",
         )
+
+
+def test_eric_mail_late_risk_and_mail_rejections_fail_closed_on_null_k11_and_pk() -> None:
+    from companions.state_admin import eric_exit_panel as eric_mod
+    from companions.state_admin import mail_late_risk_ingest as late_mod
+    from companions.state_admin import mail_rejections_multistate as rej_mod
+
+    assert eric_mod.FORBIDDEN_PROTECTED_TOKENS == FORBIDDEN_PROTECTED_TOKENS
+    assert late_mod.FORBIDDEN_PROTECTED_TOKENS == FORBIDDEN_PROTECTED_TOKENS
+    assert rej_mod.FORBIDDEN_PROTECTED_TOKENS == FORBIDDEN_PROTECTED_TOKENS
+
+    # 1. eric_exit_panel enforces declared ODCS PK (period_start_date & geo_name).
+    eric_row = {
+        "State_Abbr": "FL",
+        "geo_level": "county",
+        "county_fips_2022": "12086",
+        "geo_name": "MIAMI-DADE",
+        "Year": 2024,
+        "Month": 1,
+        "period_granularity": "monthly",
+        "period_start_date": "2024-01-01",
+        "period_end_date": "2024-01-31",
+        "eric_treatment_group": "eric_exit_2023",
+        "eric_membership_status": "ex_eric",
+        "eric_exit_date": "2023-03-06",
+        "post_eric_exit_flag": True,
+        "active_registered": 1000,
+        "inactive_registered": 100,
+        "total_registered": 1100,
+        "new_registrations": 20,
+        "eric_report_new_registrations": None,
+        "avr_registrations": None,
+        "address_changes": None,
+        "removed_active": 10,
+        "removed_inactive": 5,
+        "removed_total": 15,
+        "removed_deceased": None,
+        "removed_felony": None,
+        "removed_mental": None,
+        "removed_noncitizen": None,
+        "removed_moved_oos": None,
+        "removed_nvra_mail_verif": None,
+        "removed_duplicate": None,
+        "removed_voter_request": None,
+        "removed_other": None,
+        "marked_inactive": None,
+        "source_artifact": "fl_2024.xlsx",
+    }
+    dup_odcs_pk = pd.DataFrame([eric_row, {**eric_row, "Month": 2}])
+    with pytest.raises(ValueError, match="Duplicate PK"):
+        eric_mod.validate_eric_exit_panel_frame(dup_odcs_pk)
+    with pytest.raises(ValueError, match="period_start_date"):
+        eric_mod.validate_eric_exit_panel_frame(
+            pd.DataFrame([{**eric_row, "period_start_date": None}])
+        )
+
+    # 2. eric_exit_panel fails closed on null is_k11_suppressed.
+    rct_null = pd.DataFrame(
+        [
+            {
+                "State_Abbr": "NV",
+                "stratum_name": "statewide",
+                "treatment_arm": "control",
+                "eligible_n": 1000,
+                "registered_n": 100,
+                "registration_rate": 0.1,
+                "turnout_n": 50,
+                "turnout_rate_all": 0.05,
+                "turnout_among_registered_denom_n": 100,
+                "turnout_among_registered_n": 50,
+                "turnout_among_registered_rate": 0.5,
+                "dem_registered_n": 40,
+                "rep_registered_n": 40,
+                "other_registered_n": 20,
+                "rep_two_party_reg_share": 0.5,
+                "is_k11_suppressed": None,
+                "data_license": "CC0-1.0",
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="is_k11_suppressed must not contain nulls"):
+        eric_mod.validate_mcdonald_rct_frame(rct_null)
+
+    # 3. mail_late_risk_ingest fails closed on null is_k11_suppressed.
+    late_null = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "election_type": "general",
+                "State_Abbr": "NC",
+                "geo_level": "state",
+                "geo_id": "NC",
+                "county_fips_2022": None,
+                "return_channel_scope": "mail_only_excl_dropbox_uocava",
+                "outcome_metric": "rej_postal_late_rate",
+                "race_group": "white_nh",
+                "race_taxonomy_vintage": "state_voter_file_legacy",
+                "estimator_method": "self_reported_exact",
+                "control_for_first_time_vbm": False,
+                "denominator_n": 100,
+                "numerator_n": 20.0,
+                "rate_est": 0.2,
+                "rate_se_dual_bootstrap": 0.04,
+                "rate_ci95_lo": 0.12,
+                "rate_ci95_hi": 0.28,
+                "disparity_vs_white_pp": 0.0,
+                "disparity_ci95_lo_pp": 0.0,
+                "disparity_ci95_hi_pp": 0.0,
+                "is_k11_suppressed": None,
+                "suppression_reason": "none",
+                "birdie_validation_mae_pp": None,
+                "birdie_race_free_states_status": "gated_on_tract_bg_priors",
+                "lost_votes_understatement_flag": True,
+                "source_dataset_id": "nc_test",
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="is_k11_suppressed must not contain nulls"):
+        late_mod.validate_birdie_disparities_frame(late_null)
+
+    # 4. mail_rejections_multistate fails closed on null is_k11_suppressed and MN2 tokens.
+    tx_null = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "TX",
+                "county_fips_2022": "48201",
+                "county_name": "HARRIS",
+                "election_label": "2022 PRIMARY",
+                "record_stage": "ballot_rejected",
+                "reject_category": "Received Late",
+                "reject_reason": "LATE",
+                "record_count": 5,
+                "county_stage_total": 100,
+                "share_of_stage_total": 0.05,
+                "is_k11_suppressed": None,
+                "suppression_reason": "none",
+                "data_license": "CC0-1.0",
+            }
+        ]
+    )
+    with pytest.raises(ValueError, match="is_k11_suppressed must not contain nulls"):
+        rej_mod.validate_tx_sb1_frame(tx_null)
+    tx_mn2 = tx_null.copy()
+    tx_mn2["is_k11_suppressed"] = False
+    tx_mn2["record_count"] = 20
+    tx_mn2["reject_reason"] = "domestic_violence"
+    with pytest.raises(ValueError, match="Utah MN2"):
+        rej_mod.validate_tx_sb1_frame(tx_mn2)

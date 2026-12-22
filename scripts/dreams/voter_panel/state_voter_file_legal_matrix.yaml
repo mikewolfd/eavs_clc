@@ -1,0 +1,1164 @@
+# State Voter-File Legal Eligibility, Fee, Privacy, and Licensing Matrix (50 States + DC)
+# Grounded in homefield_state_voter_file_costs.parquet (38 states verified),
+# eavs/assets/eric_membership_timeline.csv, and statutory review of state election codes.
+#
+# Governance Policy:
+# - Code in eavs_clc is MIT-licensed; voter-file-derived aggregate datasets are governed
+#   independently under derived_data_license (CC0-1.0 vs CC-BY-NC-4.0) so non-commercial
+#   statutory restrictions never contaminate MIT code or open unrestricted datasets.
+# - ZERO paid voter-file fees (> $0) may be spent without explicit owner approval.
+# - ZERO WAF/403 bypasses are permitted; reuse upstream civictechdc/voter-snapshots for OH.
+# - Raw voter files are NEVER committed or retained in eavs_clc; public outputs must pass
+#   strict k >= 11 primary + complementary cell suppression.
+
+schema_version: "1.0.0"
+updated_on: "2026-12-19"
+jurisdiction_count: 51
+
+sources:
+  homefield_costs_dataset: "homefield_state_voter_file_costs.parquet"
+  homefield_state_count: 38
+  eric_timeline_asset: "eavs/assets/eric_membership_timeline.csv"
+  upstream_collector_repo: "https://github.com/civictechdc/voter-snapshots"
+
+licensing_boundary:
+  code_license: "MIT"
+  separation_rule: >-
+    Keep eavs_clc Python code and Partner Kit scripts under MIT, while isolating derived
+    aggregate Parquet outputs and ODCS v3.2.0 contracts under an explicit per-state
+    derived_data_license (CC0-1.0 for unrestricted public-record extracts; CC-BY-NC-4.0 for
+    extracts governed by statutory commercial-use bans or redistribution restrictions).
+  allowed_derived_data_licenses:
+    - "CC0-1.0"
+    - "CC-BY-NC-4.0"
+
+guardrails:
+  zero_raw_pii_retention:
+    rule: >-
+      Never retain raw voter files in git, R2, or public data directories. Ephemeral linkage
+      benchmarks must run inside chmod 700 temp directories and zero-overwrite/unlink raw files
+      immediately upon exit.
+  no_waf_bypass:
+    rule: >-
+      Never bypass HTTP 403/WAF/CAPTCHA gates. Consume Ohio snapshots exclusively through
+      upstream civictechdc/voter-snapshots (opt-in Tier C HF_TOKEN).
+  owner_fee_approval:
+    rule: >-
+      Any state with fee_usd_min > 0 (including Tier 1 CO at $50) requires explicit owner fee
+      approval before order submission.
+  k11_disclosure_control:
+    min_unsuppressed_cell: 11
+    rule: >-
+      Emit independent 1D/2D aggregate Parquets with primary suppression (1 <= count < 11) and
+      complementary within-stratum suppression so subtraction from county totals or published
+      marginals cannot recover or tightly bound (< 11) any suppressed cell. Keep zero (0)
+      distinct from suppressed NULL + is_suppressed=True.
+  utah_privacy_tier_mn2:
+    code: "MN2"
+    state_abbr: "UT"
+    statutes:
+      - "Utah Code 20A-2-104"
+      - "Utah Code 20A-2-108"
+      - "Utah Code 20A-2-607"
+      - "Utah SB 153"
+    protected_categories:
+      - "voters_removed_at_risk"
+      - "voters_removed_private"
+      - "voters_removed_withheld"
+    mandatory_rule: >-
+      Utah monthly NVRA CSV categories (voters_removed_public, voters_removed_private,
+      voters_removed_withheld, voters_removed_at_risk) encode voter privacy-protection tiers,
+      NOT NVRA Section 8 removal causes. In particular, voters_removed_at_risk covers protected
+      domestic-violence, stalking, and Safe at Home voters: NEVER map voters_removed_at_risk
+      onto NVRA Section 8 causes (EAVS A12a-A12g) and ALWAYS exclude/suppress it from public
+      aggregates.
+
+status_definitions:
+  TIER_1_CLEARED: >-
+    Cleared for Wave 2 sentinel acquisition (zero statutory ambiguity on eligibility;
+    subject to owner_fee_approval if fee_usd_min > 0 and scope_restriction where noted).
+  TIER_2_PENDING_LEGAL_SIGN_OFF: >-
+    Potentially accessible via public/FOIA/affirmation request, but blocked on written legal
+    review of statutory use bans, internet-sharing clauses, derived-data licensing, or variable
+    fees before any direct acquisition.
+  DROP_LEGAL_RESTRICTED: >-
+    Dropped from direct acquisition due to statutory residency, party-only, FOIA-exemption,
+    non-public-record, or criminal redistribution bans. Cover strictly via in-state or
+    licensed partners running the offline Partner DuckDB Kit inside their own firewall.
+  DEFERRED_HIGH_COST_OR_RESTRICTED: >-
+    High direct statewide fee (>= $225) and/or restrictive commercial/internet-posting bans;
+    do not purchase directly without funded project brief and counsel sign-off; prefer
+    Partner DuckDB Kit.
+
+jurisdictions:
+  AK:
+    state_name: "Alaska"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 20
+    fee_summary: "Fee set by Director of Elections (~$20 reproduction estimate under AS 15.07.127; confirm current electronic schedule)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "AS 15.07.127"
+    use_restrictions:
+      - "Non-commercial statutory limits; verify electronic fee and aggregate publication scope."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.akleg.gov/basis/statutes.asp?media=print&secStart=15.07.127&secEnd=15.07.127"
+    notes: "Confirm exact Division of Elections electronic fee and non-commercial derived aggregate terms before requesting."
+
+  AL:
+    state_name: "Alabama"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 1000
+    fee_summary: "$0.01 per voter record (Ala. Code 17-4-38; $1,000 cap under 2026 HB 67)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Ala. Code 17-4-38"
+      - "2026 HB 67"
+    use_restrictions:
+      - "Non-commercial use restrictions."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.alabama.gov/sites/default/files/voter-pdfs/VoterListRequestForm.pdf"
+    notes: "Ex-ERIC state with self-reported race, but high direct acquisition cost; prioritize Partner Kit."
+
+  AR:
+    state_name: "Arkansas"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_public_request"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 no cost for electronic data request via Secretary of State form."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "Ark. Code Ann. 7-5-109"
+    use_restrictions:
+      - "No statutory commercial-use ban on public data request."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://www.sos.arkansas.gov/uploads/elections/Data_Request_Form_05-2022_revised.pdf"
+    notes: "Tier 1 non-ERIC benchmark state; $0 electronic Dropbox delivery via official SOS form."
+
+  AZ:
+    state_name: "Arizona"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 328
+    fee_summary: "$328.13+ sliding scale by record count under A.R.S. 16-168."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "A.R.S. 16-168"
+    use_restrictions:
+      - "Non-commercial use only; commercial resale/solicitation prohibited."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://azsos.gov/about/public-information"
+    notes: "Absent from homefield_state_voter_file_costs.parquet; sliding-scale fees make Partner Kit preferred."
+
+  CA:
+    state_name: "California"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 100
+    fee_summary: "$15 per 1,000 records capped at $100, restricted to approved election/scholarly/journalistic/political applicants."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Cal. Elec. Code 2188"
+      - "Cal. Elec. Code 2194"
+      - "2 CCR 19001-19013"
+    use_restrictions:
+      - "Strict application approval required under Sec. 2188; voter registration info confidential and barred from general redistribution."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.ca.gov/elections/voter-registration/voter-registration-information-file-request"
+    notes: "Absent from Homefield; strict Sec. 2188 vetting and confidentiality rules require approved partner execution via Partner Kit."
+
+  CO:
+    state_name: "Colorado"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_public_request_fee_gated"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 50
+    fee_summary: "$50.00 per Public Elections Data Request report (EX-003 disc) or $1,000.00 election-cycle download subscription."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "C.R.S. 1-2-227"
+      - "C.R.S. 24-72-204"
+    use_restrictions:
+      - "Public open-records access for non-confidential fields; owner fee approval mandatory before $50 order."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://www.sos.state.co.us/pubs/elections/forms/dataRequests.pdf"
+    notes: "Tier 1 ERIC founding member; DO NOT submit $50 order without explicit owner fee approval."
+
+  CT:
+    state_name: "Connecticut"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 300
+    fee_summary: "$300 statewide centralized voter registration file (C.G.S. 9-50d; year of birth only)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "C.G.S. 9-50d"
+    use_restrictions:
+      - "Confirm privacy-program redactions, $300 fee authorization, and derived aggregate licensing."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://portal.ct.gov/sots/election-services/election-services/centralized-voter-registration-information---voter-privacy-program"
+    notes: "Absent from homefield_state_voter_file_costs.parquet; 169 towns map to 9 Planning Regions (county_fips_2022 09110-09190)."
+
+  DC:
+    state_name: "District of Columbia"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_public_request"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 (No Charge) via DC BOE Data Request Form (secure link or email)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "D.C. Code 1-1001.07"
+    use_restrictions:
+      - "Standard public records access; exclude confidential/protected voter flags."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://www.dcboe.org/open-government,-reports,-foia"
+    notes: "Tier 1 ERIC member; $0 electronic request covering consolidated county_fips_2022 11001."
+
+  DE:
+    state_name: "Delaware"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 25
+    fee_summary: "Exempt from Delaware FOIA; restricted purchase/distribution ($25 where eligible / $0 recognized parties)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "15 Del. C. 305"
+      - "15 Del. C. 1305"
+    use_restrictions:
+      - "Voter registration records are statutorily exempt from Delaware FOIA and restricted to statutorily eligible parties/candidates/uses."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://elections.delaware.gov/candidates/purchasereports.html"
+    notes: "MANDATORY DROP from direct acquisition (15 Del. C. 305 / 1305 FOIA exemption; absent from Homefield). Cover strictly via Partner Kit."
+
+  FL:
+    state_name: "Florida"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_public_request"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 for monthly statewide Voter Registration Extract request (late pick-up admin fees apply; Fla. Stat. 97.0585)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "Fla. Stat. 97.0585"
+      - "Fla. Stat. 119.07"
+    use_restrictions:
+      - "Public record under Florida Sunshine Law; protected/exempt voter records excluded at source; monthly extract omits already-purged voters so longitudinal diff requires multi-month snapshots."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://dos.fl.gov/elections/data-statistics/voter-registration-statistics/voter-extract-request/"
+    notes: "Tier 1 ex-ERIC anchor state with self-reported race across 67 counties; requires multi-snapshot diffs to observe removals."
+
+  GA:
+    state_name: "Georgia"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 485
+    fee_summary: "$485 whole-state voter list ($70 county); Voter History files are $0."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "O.C.G.A. 21-2-225"
+    use_restrictions:
+      - "Commercial use prohibited under O.C.G.A. 21-2-225(c)."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.ga.gov/page/order-voter-registration-lists-and-files"
+    notes: "Self-reported race across 159 counties; $485 per statewide snapshot makes Partner Kit preferred unless funded."
+
+  HI:
+    state_name: "Hawaii"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 100
+    fee_summary: "County-gated (Maui $100, Honolulu up to $4,000); election or government purpose only."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "HRS 11-97"
+      - "HAR 3-177-160"
+    use_restrictions:
+      - "Restricted strictly to election or government purposes; commercial and general public redistribution barred."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://elections.hawaii.gov/"
+    notes: "County-gated under HRS 11-97; cover via Partner Kit only."
+
+  IA:
+    state_name: "Iowa"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "ex_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 1000
+    fee_summary: "$10 minimum + $0.50 per 1,000 records (~$1,000-$1,500 statewide)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Iowa Code 48A.38"
+    use_restrictions:
+      - "Commercial use prohibited; non-commercial political/bona fide research only."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.iowa.gov/voters/voter-registration"
+    notes: "Absent from Homefield; ~$1,000+ statewide fee defers to Partner Kit."
+
+  ID:
+    state_name: "Idaho"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 20
+    fee_summary: "Actual reproduction cost (~$20 statewide under Idaho Code 34-437 / 34-437A)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Idaho Code 34-437"
+      - "Idaho Code 34-437A"
+    use_restrictions:
+      - "Commercial use and telephone solicitation prohibited (Idaho Code 34-437B)."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://legislature.idaho.gov/statutesrules/idstat/Title34/T34CH4/SECT34-437/"
+    notes: "Low reproduction cost via JustFOIA portal; requires legal sign-off on commercial ban and owner fee approval."
+
+  IL:
+    state_name: "Illinois"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 500
+    fee_summary: "~$500 statewide; restricted strictly to state/county political committees and governmental entities."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "10 ILCS 5/1A-25"
+    use_restrictions:
+      - "Closed to general public; restricted to political committees and government agencies; commercial use prohibited."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.elections.il.gov/"
+    notes: "Absent from Homefield; 10 ILCS 5/1A-25 restricts direct acquisition to political committees -> Partner Kit only."
+
+  IN:
+    state_name: "Indiana"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 5000
+    fee_summary: "$5,000/yr statewide subscription (restricted IEC-3 without history $0 to eligible statutory recipients)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Ind. Code 3-7-26.4-6"
+      - "Ind. Code 3-7-27-6"
+    use_restrictions:
+      - "Statutory eligibility gating and commercial-use restrictions."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.in.gov/sos/elections/files/2026-Voter-Registration-Guidebook-Revised-Apr-2026.FINAL.pdf"
+    notes: "$5,000/yr fee and IC 3-7-26.4 eligibility gates -> Partner Kit only."
+
+  KS:
+    state_name: "Kansas"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 300
+    fee_summary: "$300 statewide CD-ROM ($100 county/district)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "K.S.A. 25-2320"
+      - "K.S.A. 45-230"
+    use_restrictions:
+      - "Commercial use and resale prohibited under K.S.A. 45-230."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.ks.gov/forms/elections/CVR.pdf"
+    notes: "Deferred due to $300 fee and commercial-use restriction; cover via Partner Kit."
+
+  KY:
+    state_name: "Kentucky"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 4000
+    fee_summary: "$4,000 statewide (Form SBE-84; $40 minimum + precinct schedule)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "KRS 117.025"
+    use_restrictions:
+      - "Gated to candidates, committees, and authorized requesters; commercial use prohibited."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://elect.ky.gov/Candidates/Pages/Request-Voter-Registration-Data.aspx"
+    notes: "$4,000 fee and KRS 117.025 gating -> Partner Kit only."
+
+  LA:
+    state_name: "Louisiana"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 5000
+    fee_summary: "$0.01 per name ($20 min, $5,000 cap) + $5 state order fee (La. R.S. 18:31)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "La. R.S. 18:31"
+    use_restrictions:
+      - "Commercial use restrictions; $5,000 statewide cost."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.la.gov/media/lyqhymkj/voter-list-charges-and-info.pdf"
+    notes: "Ex-ERIC state with self-reported race across 64 parishes, but $5,000 statewide fee -> Partner Kit."
+
+  MA:
+    state_name: "Massachusetts"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "Central Registry of Voters is NOT a public record (M.G.L. c. 51 s. 47C); free only to qualifying candidates/parties in district."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "M.G.L. c. 51 s. 47C"
+      - "M.G.L. c. 51 s. 55"
+    use_restrictions:
+      - "Statewide voter registry exempt from Public Records Law; restricted to eligible candidates and political committees."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://malegislature.gov/Laws/GeneralLaws/PartI/TitleVIII/Chapter51/Section47C"
+    notes: "Not a public record under M.G.L. c. 51 s. 47C -> Partner Kit only."
+
+  MD:
+    state_name: "Maryland"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 125
+    fee_summary: "$125 statewide; restricted strictly to Maryland registered voters (Md. Elec. Law 3-506)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Md. Elec. Law 3-506"
+    use_restrictions:
+      - "Applicant must be a registered Maryland voter signing under penalty of perjury; barred from commercial solicitation."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://elections.maryland.gov/voter_registration/documents/VR_List_Request_Form.pdf"
+    notes: "Absent from Homefield; MD-voter-only statutory gate -> Partner Kit only."
+
+  ME:
+    state_name: "Maine"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 2200
+    fee_summary: "Tiered fee $11 to $2,200 (900,001+ records); statutorily gated under 21-A M.R.S. 196-A."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "21-A M.R.S. 196-A"
+    use_restrictions:
+      - "Restricted strictly to political parties, candidates, campaigns, and qualified GOTV/election organizations; internet posting prohibited."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.maine.gov/sos/elections-voting/voter-data"
+    notes: "Statutorily gated under 21-A M.R.S. 196-A and $2,200 statewide fee -> Partner Kit only."
+
+  MI:
+    state_name: "Michigan"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "No fixed statewide fee; Michigan Bureau of Elections issues FOIA fee quotes under MCL 15.234 (not guaranteed $0)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "MCL 15.234"
+      - "MCL 168.509o"
+    use_restrictions:
+      - "FOIA processing quote required; confirm current MDOS fee quote and derived aggregate license before requesting."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.michigan.gov/sos/resources/transparency/mdos-freedom-of-information-act-procedures-and-guidelines"
+    notes: "Tier 2 pending FOIA fee quote and written legal sign-off; direct portal returned HTTP 403 WAF to automated probes."
+
+  MN:
+    state_name: "Minnesota"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 46
+    fee_summary: "$46 statewide; restricted strictly to Minnesota registered voters (Minn. Stat. 201.091; felony penalty)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Minn. Stat. 201.091"
+    use_restrictions:
+      - "Must be a Minnesota registered voter; use restricted strictly to elections, political activities, or law enforcement with criminal penalties."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.mn.gov/media/2641/registered-voter-list-request-form.pdf"
+    notes: "Absent from Homefield; MN-voter-only statutory restriction -> Partner Kit only."
+
+  MO:
+    state_name: "Missouri"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "Sunshine Law staff-time / IT reproduction quote ($25/hr clerical, $40/hr IT under RSMo 115.157 & 610.026)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "RSMo 115.157"
+      - "RSMo 115.158"
+      - "RSMo 610.026"
+    use_restrictions:
+      - "Commercial use is a Class B misdemeanor under RSMo 115.158."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://revisor.mo.gov/main/OneSection.aspx?section=115.157"
+    notes: "Ex-ERIC state; requires legal sign-off on RSMo 115.158 commercial ban and Sunshine fee quote approval."
+
+  MS:
+    state_name: "Mississippi"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 1100
+    fee_summary: "~$1,100 custom statewide list schedule ($100 setup + $125-$2,000 tiers) OR $0 weekly ShareFile signup; strips DOB/age."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Miss. Code Ann. 23-15-165"
+      - "1 Miss. Code R. 10-7.2"
+    use_restrictions:
+      - "Confirm ShareFile distribution terms vs paid custom schedule; statewide list strips DOB/age (cannot compute age_band_5yr directly)."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: false
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.ms.gov/sites/default/files/elections/2025%20Voter%20File%20Weekly%20Distribution%20Program.pdf"
+    notes: "Tier 2 pending legal sign-off: full custom statewide extract is ~$1,100 (NOT guaranteed $0) and omits DOB/age."
+
+  MT:
+    state_name: "Montana"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 1000
+    fee_summary: "$1,000 statewide voter file ($200 single county; $5,000/yr subscription)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "MCA 13-2-122"
+      - "ARM 44.3.1101"
+    use_restrictions:
+      - "Commercial use prohibited under MCA 13-2-122."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sosmt.gov/elections/voter-file/"
+    notes: "$1,000 fee and non-commercial restriction -> Partner Kit only."
+
+  NC:
+    state_name: "North Carolina"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_s3_public"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 direct public S3 ZIP downloads (dl.ncsbe.gov) including current county/statewide rolls and historical VR_Snapshot archives."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "N.C.G.S. 163-82.10"
+      - "N.C.G.S. 132-1"
+    use_restrictions:
+      - "Unrestricted public record for non-confidential fields; records flagged confidential_ind='Y' or masked with '#' must be excluded from public aggregates."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://www.ncsbe.gov/results-data/voter-registration-data"
+    notes: "Tier 1 anchor non-ERIC state (100 counties, persistent ncid, self-reported race/ethnicity, zero-WAF S3)."
+
+  ND:
+    state_name: "North Dakota"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 40
+    fee_summary: "No voter registration (EAVS -88); Central Voter File closed to general public ($40/county for candidates/parties/committees only)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "N.D.C.C. 16.1-02-15"
+    use_restrictions:
+      - "Closed to general public; North Dakota has no voter registration."
+    self_reported_race: false
+    persistent_voter_id: false
+    dob_or_age_available: false
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.nd.gov/sites/www/files/documents/elections/camp-help-pract.pdf"
+    notes: "No voter registration and N.D.C.C. 16.1-02-15 public restriction -> dropped from direct acquisition."
+
+  NE:
+    state_name: "Nebraska"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 500
+    fee_summary: "$500/yr flat statewide fee including monthly refreshes (Neb. Rev. Stat. 32-330)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Neb. Rev. Stat. 32-330"
+      - "Neb. Rev. Stat. 32-331"
+    use_restrictions:
+      - "Non-commercial use only; internet posting banned."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.nebraska.gov/elections/voter-file-requests"
+    notes: "Absent from Homefield; $500 fee and internet-posting ban -> Partner Kit only."
+
+  NH:
+    state_name: "New Hampshire"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 25
+    fee_summary: "Statewide database confidential/exempt from RSA 91-A (RSA 654:45 VI); statewide checklist gated to parties/candidates ($25 + $0.50/1k + local fees)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "N.H. RSA 654:45"
+      - "N.H. RSA 654:31"
+    use_restrictions:
+      - "Statewide voter database exempt from right-to-know; restricted to qualifying political committees and candidates."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: false
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://gc.nh.gov/rsa/html/LXIII/654/654-31.htm"
+    notes: "NVRA-exempt state with confidential statewide database -> Partner Kit only."
+
+  NJ:
+    state_name: "New Jersey"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "OPRA electronic reproduction cost (N.J.S.A. 47:1A-5(b)) vs 21 county commissioner schedules up to $375/county under N.J.S.A. 19:31-18.1."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "N.J.S.A. 19:31-18.1"
+      - "N.J.S.A. 47:1A-5"
+    use_restrictions:
+      - "Commercial and charitable solicitation strictly prohibited under N.J.S.A. 19:31-18.1; verify SVRS statewide vs 21-county NJ voter eligibility."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.nj.gov/state/elections/vote-county-election-officials.shtml"
+    notes: "Tier 2 pending legal sign-off on N.J.S.A. 19:31-18.1 solicitation bans and 21-county vs OPRA access."
+
+  NM:
+    state_name: "New Mexico"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 600
+    fee_summary: "$15 setup + $3-$4 per 1,000 records ($600 statewide cap via SERVIS)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "NMSA 1-4-5.5"
+      - "NMSA 1-5-14"
+      - "1.10.35.10 NMAC"
+    use_restrictions:
+      - "Note 10th Cir. Nov 2025 Voter Reference Foundation v. Torrez NVRA preemption ruling; $600 fee still requires funded authorization."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.nm.gov/voting-and-elections/data-and-maps/voter-data-information/"
+    notes: "Deferred due to $600 statewide fee; Partner Kit preferred."
+
+  NV:
+    state_name: "Nevada"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "direct_county_logs_clark_washoe"
+    scope_restriction: "clark_and_washoe_county_logs_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 for Clark County district files & Washoe County daily/district logs (statewide NRS 293.440 custom lists cost $0.01/name; NevVoter Form EL-B39-25 requires qualifying election use)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "NRS 293.440"
+      - "NRS 293.557"
+    use_restrictions:
+      - "Commercial sale/resale barred (up to $20,000 civil penalty under NRS 293.440); keep derived county aggregates under CC-BY-NC-4.0 and scope Tier 1 strictly to $0 Clark & Washoe public county files."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.clarkcountynv.gov/government/departments/elections/reports_data_maps/voter-list-data-files"
+    notes: "Tier 1 ERIC founding member scoped strictly to $0 Clark & Washoe County public logs (~1.6M voters, >85% of NV)."
+
+  NY:
+    state_name: "New York"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "GovQA FOIL request (no fixed electronic statewide price; county boards set separate fees; not guaranteed $0)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "N.Y. Elec. Law 3-103(5)"
+    use_restrictions:
+      - "Non-election commercial use is a criminal offense under N.Y. Elec. Law 3-103(5); automated FOIL portal returned HTTP 403 WAF."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://elections.ny.gov/freedom-information-law-foil-requests"
+    notes: "Joined ERIC Jul 2026 (28th member); Tier 2 pending written legal sign-off on Sec. 3-103(5) and FOIL fee confirmation."
+
+  OH:
+    state_name: "Ohio"
+    status: "TIER_1_CLEARED"
+    acquisition_channel: "upstream_civictechdc_voter_snapshots_hf"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 public extracts; consume via upstream civictechdc/voter-snapshots weekly pipeline (opt-in Tier C HF_TOKEN)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "Ohio Rev. Code 3503.13"
+      - "Ohio Rev. Code 149.43"
+    use_restrictions:
+      - "Public record under Ohio law; direct VOTERFTP portal enforces WAF 403 against bare clients -> NEVER bypass; reuse upstream civictechdc/voter-snapshots."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://www6.ohiosos.gov/ords/f?p=VOTERFTP:HOME"
+    notes: "Tier 1 ex-ERIC anchor state (~8.0M voters). Consume strictly via upstream civictechdc/voter-snapshots (zero duplicate OH collector)."
+
+  OK:
+    state_name: "Oklahoma"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 EDW portal, but legally restricted strictly to bona fide Oklahoma resident U.S. citizens, candidates, and recognized parties."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "26 O.S. 7-103.2"
+      - "OK SB 1086"
+    use_restrictions:
+      - "Bona fide Oklahoma residency and statutory eligibility required under 26 O.S. 7-103.2; commercial use prohibited."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://oklahoma.gov/content/dam/ok/en/elections/ok-election-data-warehouse/edw-form-vrlist.pdf"
+    notes: "MANDATORY DROP from direct acquisition (26 O.S. 7-103.2 resident-only gate). Cover strictly via Oklahoma-eligible partners running the Partner Kit."
+
+  OR:
+    state_name: "Oregon"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 500
+    fee_summary: "$500 flat electronic fee statewide (Form SEL 510; $25 + $0.025/100 sub-state)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "ORS 247.945"
+      - "ORS 247.955"
+      - "OAR 165-002-0020"
+    use_restrictions:
+      - "Commercial use strictly prohibited under ORS 247.955."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.oregon.gov/elections/Pages/request-for-voter-list.aspx"
+    notes: "$500 fee and ORS 247.955 commercial ban -> Partner Kit preferred."
+
+  PA:
+    state_name: "Pennsylvania"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 20
+    fee_summary: "$20.00 Full Voter Export (confirm statewide vs county scope; excludes cancelled & protected voters)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "25 Pa. C.S. 1404(b)(1)"
+      - "25 Pa. C.S. 1404(c)(2)"
+      - "4 Pa. Code 183.14"
+      - "18 Pa. C.S. 4904"
+    use_restrictions:
+      - "Requires written affirmation under penalty of 18 Pa. C.S. 4904 (non-commercial, political/election/governmental purposes only) and legal review of Internet-sharing ban for k >= 11 derived county aggregates."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.pavoterservices.pa.gov/Pages/PurchasePAFullVoterExport.aspx?Langcode=en-US"
+    notes: "Tier 2 pending legal sign-off on 25 Pa. C.S. 1404(c)(2) affirmation, Internet-sharing scope for k >= 11 aggregates, and $20 fee approval."
+
+  RI:
+    state_name: "Rhode Island"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 25
+    fee_summary: "$25 electronic including up to 3 updates; restricted strictly to political/campaign use."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "R.I. Gen. Laws 17-6-5"
+    use_restrictions:
+      - "Restricted to political and campaign purposes under R.I. Gen. Laws 17-6-5."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://vote.sos.ri.gov/"
+    notes: "Absent from Homefield; R.I. Gen. Laws 17-6-5 political-only gate -> Partner Kit only."
+
+  SC:
+    state_name: "South Carolina"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 2500
+    fee_summary: "$25-$2,500 statewide cap; restricted strictly to registered South Carolina voters (S.C. Code 7-3-20(D)(13))."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "S.C. Code 7-3-20(D)(13)"
+    use_restrictions:
+      - "Purchaser must be a registered South Carolina elector; non-commercial restrictions apply."
+    self_reported_race: true
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://scvotes.gov/resources/sale-of-voter-registration-lists/"
+    notes: "SC-elector-only gate and $2,500 fee -> Partner Kit only."
+
+  SD:
+    state_name: "South Dakota"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 225
+    fee_summary: "Up to $225 electronic whole-state list (SDCL 12-4-39 / ARSD 5:04:06:07); strict criminal internet-posting ban."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "SDCL 12-4-37"
+      - "SDCL 12-4-39"
+      - "SDCL 12-4-41"
+    use_restrictions:
+      - "SDCL 12-4-41 prohibits internet posting (Class 1 misdemeanor + $2,000/violation) and commercial use."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sdlegislature.gov/Statutes/12-4-37"
+    notes: "Criminal internet-posting ban and $225 fee -> Partner Kit only."
+
+  TN:
+    state_name: "Tennessee"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 2500
+    fee_summary: "~$2,500 statewide gated strictly to political purposes (T.C.A. 2-2-138; Class B misdemeanor)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "T.C.A. 2-2-138"
+    use_restrictions:
+      - "Restricted strictly to political purposes (Class B misdemeanor for unauthorized/commercial use)."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.tn.gov/elections"
+    notes: "Political-only criminal restriction and ~$2,500 fee -> Partner Kit only."
+
+  TX:
+    state_name: "Texas"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 328
+    fee_summary: "Form 24-1 sliding scale ($328.13 + $0.0000625/voter for 1M+, ~$1,500+ statewide; $12,000 subscription); notarized commercial-ban affidavit required."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Tex. Elec. Code 18.010"
+      - "Tex. Elec. Code 18.066"
+      - "Tex. Elec. Code 18.067"
+    use_restrictions:
+      - "Notarized affidavit under Tex. Elec. Code 18.066; commercial use is a Class A misdemeanor under Sec. 18.067."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.sos.texas.gov/elections/forms/pol-sub/24-1f.pdf"
+    notes: "Ex-ERIC state; high statewide fee and notarized Sec. 18.066 gate defer direct statewide roll to Partner Kit."
+
+  UT:
+    state_name: "Utah"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 1050
+    fee_summary: "$1,050 one-time whole-state voter database (Utah Code 63G-2-203(10); county clerk quotes vary); criminal internet-posting ban up to $2,500 fine."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Utah Code 20A-2-104"
+      - "Utah Code 20A-2-108"
+      - "Utah Code 20A-2-607"
+      - "Utah Code 63G-2-203(10)"
+      - "Utah SB 153"
+    use_restrictions:
+      - "Criminal internet-posting ban up to $2,500 fine (Utah Code 20A-2-104/607); strict privacy-tier redactions under SB 153."
+    privacy_tier_guardrail:
+      code: "MN2"
+      excluded_categories:
+        - "voters_removed_at_risk"
+      rule: >-
+        Utah monthly NVRA files classify removals by voter privacy tier (voters_removed_public,
+        voters_removed_private, voters_removed_withheld, voters_removed_at_risk), NOT NVRA
+        Section 8 causes. voters_removed_at_risk covers protected domestic-violence / Safe at Home
+        voters and MUST NEVER be mapped onto NVRA Section 8 removal causes and MUST ALWAYS be
+        excluded/suppressed from public aggregates.
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://vote.utah.gov/obtain-voter-registration-or-election-data/"
+    notes: "$1,050 fee + internet-posting ban -> Partner Kit only; enforce MN2 guardrail on all UT NVRA monthly CSVs."
+
+  VA:
+    state_name: "Virginia"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 600
+    fee_summary: "$33 minimum (<=10k) to ~$600+ statewide under Va. Code 24.2-405/406; restricted to statutory eligible organizations."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Va. Code 24.2-405"
+      - "Va. Code 24.2-406"
+    use_restrictions:
+      - "Statutory eligible-recipient certification (board officer signature required); non-commercial election/research purposes only."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://www.elections.virginia.gov/candidatepac-info/client-services/"
+    notes: "Rejoined ERIC Apr 30, 2026 (spell 2); absent from Homefield; pending board officer signature & fee approval."
+
+  VT:
+    state_name: "Vermont"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_usd_min: 0
+    fee_summary: "$0 electronic statewide file from SOS with signed non-commercial / non-foreign affidavit (17 V.S.A. 2154)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "17 V.S.A. 2154"
+    use_restrictions:
+      - "Signed affidavit required barring commercial use and foreign-entity transfer under 17 V.S.A. 2154."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.vermont.gov/elections/voters/registration/vermont-voter-registration-data"
+    notes: "Absent from Homefield; $0 electronic file pending legal sign-off on 17 V.S.A. 2154 affidavit terms."
+
+  WA:
+    state_name: "Washington"
+    status: "TIER_2_PENDING_LEGAL_SIGN_OFF"
+    acquisition_channel: "pending_legal_review_or_partner_kit"
+    eric_status: "active_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 0
+    fee_summary: "$0 electronic VRDB request (statute allows actual reproduction cost under RCW 29A.08.720)."
+    requires_owner_fee_approval: false
+    statutory_citations:
+      - "RCW 29A.08.720"
+      - "RCW 29A.08.740"
+    use_restrictions:
+      - "Political purposes only; commercial use is a Class C felony plus $5/item civil damages under RCW 29A.08.740."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://app.leg.wa.gov/RCW/default.aspx?cite=29A.08.720"
+    notes: "Tier 2 pending legal sign-off on RCW 29A.08.720/740 political-purpose scope and CC-BY-NC-4.0 separation from MIT code."
+
+  WI:
+    state_name: "Wisconsin"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "active_eric"
+    in_homefield_dataset: false
+    fee_summary: "$25 base + $5 per 1,000 records capped at $12,500 via Badger Voters."
+    fee_usd_min: 12500
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "Wis. Stat. 6.36"
+    use_restrictions:
+      - "Prohibitive $12,500 statewide Badger Voters fee; ~1,851 MCD reporting units."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: false
+    derived_data_license: "CC0-1.0"
+    official_source_url: "https://badgervoters.wi.gov/"
+    notes: "Absent from Homefield; $12,500 Badger Voters fee -> Partner Kit only."
+
+  WV:
+    state_name: "West Virginia"
+    status: "DEFERRED_HIGH_COST_OR_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "ex_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 500
+    fee_summary: "$500 whole-state registration list ($500 master history; $1,000 cycle sub; $0.01/name county clerks)."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "W. Va. Code 3-2-30"
+      - "W. Va. Code 59-1-2b"
+    use_restrictions:
+      - "Non-commercial use only under W. Va. Code 3-2-30."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.wv.gov/elections"
+    notes: "Ex-ERIC state; $500 statewide fee and non-commercial restriction -> Partner Kit only."
+
+  WY:
+    state_name: "Wyoming"
+    status: "DROP_LEGAL_RESTRICTED"
+    acquisition_channel: "partner_kit_only"
+    eric_status: "never_eric"
+    in_homefield_dataset: true
+    fee_usd_min: 125
+    fee_summary: "$125 whole-state list ($35 county, $50 party, $25 legislative district); restricted under oath to political purposes only."
+    requires_owner_fee_approval: true
+    statutory_citations:
+      - "W.S. 22-2-113"
+    use_restrictions:
+      - "Restricted strictly under oath to political purposes only (W.S. 22-2-113)."
+    self_reported_race: false
+    persistent_voter_id: true
+    dob_or_age_available: true
+    derived_data_license: "CC-BY-NC-4.0"
+    official_source_url: "https://sos.wyo.gov/Forms/Elections/General/VoterProductOrderForm.pdf"
+    notes: "Oath-gated political-purpose-only statute -> Partner Kit only."

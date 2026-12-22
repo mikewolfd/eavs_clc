@@ -70,11 +70,16 @@ from companions.crosswalks.cd_sld_manski import (
     resolve_cd_crosswalk_weights,
 )
 from companions.crosswalks.precinct_block_spine import VALID_QA_STATUSES
-from companions.dimensions import build_all_dimensions, build_county_dimensions_and_bridge
+from companions.dimensions import (
+    build_all_dimensions,
+    build_county_dimensions_and_bridge,
+    default_dimensions_dir,
+)
 from companions.finance.budget_harmonizer import (
     VALID_AUTHORITY_COVERAGE_TIERS,
     VALID_COA_SCOPE_GRADES,
     VALID_SPEND_BASES,
+    _default_authority_coverage_tier,
     prepare_alfin_county_denominator,
 )
 from companions.odcs import (
@@ -365,6 +370,7 @@ def _county_mart_base_quality(mart_prefix: str) -> tuple[dict[str, Any], ...]:
             '"county_rollup_completeness_tier" IS NULL OR '
             '"dropped_muni_voter_share" IS NULL OR '
             '"is_partial_county_reporting" IS NULL OR '
+            '("dropped_muni_voter_share" > 0.0 AND NOT "is_partial_county_reporting") OR '
             '("dropped_muni_voter_share" >= 0.05 AND '
             "\"county_rollup_completeness_tier\" <> 'partial_dropped_mcds_material') OR "
             '("dropped_muni_voter_share" > 0.0 AND "dropped_muni_voter_share" < 0.05 AND '
@@ -387,6 +393,11 @@ _MART8_RETRO_SQL = (
     '(("congress" = 118 AND "Year" < 2022) OR '
     '("congress" = 119 AND "Year" < 2024) OR '
     '("congress" = 120 AND "Year" < 2026))'
+)
+_MART8_ACTIVE_SQL = (
+    '(("congress" = 118 AND "Year" >= 2022 AND "Year" < 2024) OR '
+    '("congress" = 119 AND "Year" >= 2024 AND "Year" < 2026) OR '
+    '("congress" = 120 AND "Year" >= 2026 AND "Year" < 2028))'
 )
 
 # ---------------------------------------------------------------------------
@@ -868,6 +879,7 @@ MART_6_SCHEMA: pa.Schema = pa.schema(
         ("is_headline_comparable", pa.bool_()),
         ("finance_harmonized_source", pa.string()),
         ("alfin_code89_general_gov_usd", pa.float64()),
+        ("alfin_total_direct_exp_usd", pa.float64()),
         ("alfin_survey_kind", pa.string()),
         ("election_share_of_county_budget", pa.float64()),
         ("vendor_contract_usd", pa.float64()),
@@ -987,7 +999,7 @@ MART_8_SCHEMA: pa.Schema = pa.schema(
         ("manski_bound_width", pa.float64()),
         ("cd_denom_weighted_est", pa.float64()),
         ("cd_metric_point_safe", pa.float64()),
-        ("cvr_ballots_cast", pa.float64()),
+        ("cvr_ballot_contest_evaluations", pa.float64()),
         ("cvr_undervotes", pa.float64()),
         ("cvr_overvotes", pa.float64()),
         ("cvr_residual_votes", pa.float64()),
@@ -998,6 +1010,7 @@ MART_8_SCHEMA: pa.Schema = pa.schema(
         ("cvr_sources", pa.string()),
         ("has_cvr_forensics", pa.bool_()),
         ("is_retrojected_boundary", pa.bool_()),
+        ("is_active_congress_boundary", pa.bool_()),
         ("precinct_spine_join_level", pa.string()),
         ("precinct_spine_weight_basis", pa.string()),
         ("precinct_spine_canonical_count", pa.int32()),
@@ -1121,7 +1134,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "eavs_regist_jurisdiction_coverage_share",
                 "eavs_turnout_jurisdiction_coverage_share",
                 "eavs_is_pre2020_ungated_sum",
-                "eavs_active_registration_rate_exceeds_one_flag",
                 "has_state_rates",
                 "sources_attached_count",
             ),
@@ -1146,14 +1158,27 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "mart1-active-rate-flag-consistency",
-                '"eavs_active_registration_rate_exceeds_one_flag" IS NULL OR '
-                '("eavs_active_registration_rate" IS NOT NULL AND '
-                '"eavs_active_registration_rate" > 1.0 AND '
+                '("eavs_active_registration_rate" IS NULL) <> '
+                '("eavs_active_registration_rate_exceeds_one_flag" IS NULL) OR '
+                '("eavs_active_registration_rate" IS NOT NULL AND ('
+                '("eavs_active_registration_rate" > 1.0 AND '
                 'NOT "eavs_active_registration_rate_exceeds_one_flag") OR '
-                '(("eavs_active_registration_rate" IS NULL OR '
-                '"eavs_active_registration_rate" <= 1.0) AND '
-                '"eavs_active_registration_rate_exceeds_one_flag")',
-                "eavs_active_registration_rate_exceeds_one_flag must match > 1.0.",
+                '("eavs_active_registration_rate" <= 1.0 AND '
+                '"eavs_active_registration_rate_exceeds_one_flag")))',
+                "eavs_active_registration_rate_exceeds_one_flag must match > 1.0 with null parity.",
+            ),
+            _sql_zero_rule(
+                "mart1-uocava-sdr-flags-null-honest",
+                '(("eavs_uocava_return_rate" IS NULL AND "eavs_uocava_count_rate" IS NULL AND '
+                '"eavs_uocava_rejection_rate" IS NULL AND '
+                '"eavs_uocava_late_rejection_share" IS NULL AND '
+                '"eavs_uocava_signature_rejection_share" IS NULL AND '
+                '"eavs_fpca_rejection_rate" IS NULL) AND '
+                '"eavs_uocava_rate_exceeds_one_flag" IS NOT NULL) OR '
+                '(("eavs_sdr_share_of_turnout" IS NULL AND "eavs_sdr_election_day_share" IS NULL '
+                'AND "eavs_sdr_non_election_day_share" IS NULL) AND '
+                '"eavs_sdr_rate_exceeds_one_flag" IS NOT NULL)',
+                "UOCAVA and SDR exceeds-one flags must stay NULL when component rates are NULL.",
             ),
             _sql_zero_rule(
                 "mart1-cvap-vep-gap-identity",
@@ -1399,7 +1424,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             not_null_extra=(
                 "eavs_a12e_verified_not_a12d",
                 "churn_components_complete",
-                "excess_purge_anomaly_flag",
                 "has_policy_survey",
                 "has_jansa_dori",
             ),
@@ -1446,14 +1470,21 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "mart3-excess-purge-flag-consistency",
-                '"excess_purge_anomaly_flag" IS NULL OR '
-                '("purge_vs_expected_churn_ratio" IS NOT NULL AND '
-                f'"purge_vs_expected_churn_ratio" > {EXCESS_PURGE_RATIO_THRESHOLD} AND '
+                '("purge_vs_expected_churn_ratio" IS NULL) <> '
+                '("excess_purge_anomaly_flag" IS NULL) OR '
+                '("purge_vs_expected_churn_ratio" IS NOT NULL AND ('
+                f'("purge_vs_expected_churn_ratio" > {EXCESS_PURGE_RATIO_THRESHOLD} AND '
                 'NOT "excess_purge_anomaly_flag") OR '
-                '(("purge_vs_expected_churn_ratio" IS NULL OR '
-                f'"purge_vs_expected_churn_ratio" <= {EXCESS_PURGE_RATIO_THRESHOLD}) AND '
-                '"excess_purge_anomaly_flag")',
-                f"excess_purge_anomaly_flag must match ratio > {EXCESS_PURGE_RATIO_THRESHOLD}.",
+                f'("purge_vs_expected_churn_ratio" <= {EXCESS_PURGE_RATIO_THRESHOLD} AND '
+                '"excess_purge_anomaly_flag")))',
+                f"excess_purge_anomaly_flag must match ratio > {EXCESS_PURGE_RATIO_THRESHOLD} "
+                "with null parity.",
+            ),
+            _sql_zero_rule(
+                "mart3-map-snapshot-vintage-gate",
+                '"Year" < 2024 AND ("map_overall_score" IS NOT NULL OR '
+                '"map_overall_score_pct" IS NOT NULL OR "map_score_year" IS NOT NULL)',
+                "MAP Democracy Maps snapshot columns must remain NULL before Year=2024.",
             ),
             _sql_zero_rule(
                 "mart3-churn-conservation",
@@ -1645,6 +1676,16 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"polling_wait_minutes_live_p90" IS NOT NULL)',
                 "Non-continuous wait telemetry must not populate continuous live-minute stats.",
             ),
+            _sql_zero_rule(
+                "mart4-snapshot-vintage-gates",
+                '("Year" < 2020 AND ("lodes_rac_total_jobs" IS NOT NULL OR '
+                '"lodes_wac_total_jobs" IS NOT NULL OR "lodes_od_year" IS NOT NULL)) OR '
+                '("Year" < 2024 AND ("registry_polling_site_count" IS NOT NULL OR '
+                '"registry_dropbox_count" IS NOT NULL OR '
+                '"registry_early_vote_site_count" IS NOT NULL))',
+                "LODES 8 covariates require Year >= 2020 and 2024 polling registry requires "
+                "Year >= 2024.",
+            ),
         ),
     ),
     "mart_5_tech_audits_certification": DatasetSpec(
@@ -1759,6 +1800,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '(NOT "has_state_rla_audit_data" AND "state_rla_source" IS NOT NULL)',
                 "has_state_rla_audit_data must be true iff state_rla_source is populated.",
             ),
+            _sql_zero_rule(
+                "mart5-vvsg-2-0-post-2021-only",
+                '"Year" < 2022 AND "eac_vvsg_2_0_systems_total" > 0',
+                "VVSG 2.0 was adopted in 2021; eac_vvsg_2_0_systems_total must be 0 or NULL "
+                "before 2022.",
+            ),
         ),
     ),
     "mart_6_governance_finance_shocks": DatasetSpec(
@@ -1841,6 +1888,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "state_cf_small_txn_count_le200",
                 "vendor_canonical_count",
                 "irs990_election_grants_count",
+                "alfin_total_direct_exp_usd",
             ),
             enums={
                 "coa_scope_grade": VALID_COA_SCOPE_GRADES,
@@ -1885,6 +1933,40 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "mart6-liberty-vote-temporal-gate",
                 '"Year" < 2025 AND "liberty_vote_rebrand_flag"',
                 "liberty_vote_rebrand_flag must stay False on Year < 2025.",
+            ),
+            _sql_zero_rule(
+                "mart6-ctcl-grants-2020-only",
+                '"Year" <> 2020 AND ("ctcl_grant_amount_usd" IS NOT NULL OR '
+                '"ctcl_received_grant" IS NOT NULL)',
+                "CTCL 2020 COVID grant amounts and receipt flags must populate strictly on "
+                "Year=2020.",
+            ),
+            _sql_zero_rule(
+                "mart6-hall-vbm-scope-honesty",
+                '("State_Abbr" <> \'CA\' AND ("hall_vbm_adopted_flag" IS NOT NULL OR '
+                '"hall_vca_first_year" IS NOT NULL)) OR '
+                '("hall_vca_first_year" IS NOT NULL AND ('
+                '"hall_vbm_adopted_flag" IS NULL OR '
+                '("Year" >= "hall_vca_first_year" AND NOT "hall_vbm_adopted_flag") OR '
+                '("Year" < "hall_vca_first_year" AND "hall_vbm_adopted_flag")))',
+                "Hall CA Voter's Choice Act columns must stay NULL outside CA and agree with "
+                "Year >= hall_vca_first_year when populated.",
+            ),
+            _sql_zero_rule(
+                "mart6-budget-share-requires-complete-alfin",
+                '"election_share_of_county_budget" IS NOT NULL AND ('
+                '"alfin_code89_general_gov_usd" IS NULL OR '
+                '"alfin_code89_general_gov_usd" <= 0 OR '
+                '"alfin_total_direct_exp_usd" IS NULL OR '
+                '"alfin_total_direct_exp_usd" <= 0)',
+                "election_share_of_county_budget requires complete positive ALFIN Code 89 and "
+                "total direct expenditure denominators.",
+            ),
+            _sql_zero_rule(
+                "mart6-alarm-cd2020-vintage-gate",
+                '"Year" < 2020 AND ("alarm_cd2020_n_districts" IS NOT NULL OR '
+                '"alarm_cd2020_enacted_e_dem" IS NOT NULL)',
+                "ALARM 2020 enacted-map benchmarks must stay NULL before Year=2020.",
             ),
         ),
     ),
@@ -1992,10 +2074,36 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"is_self_reported_race_state" IS NULL OR '
                 '"ecological_fallacy_guard_flag" IS NULL OR '
                 f'("State_Abbr" IN ({_SELF_REPORTED_RACE_SQL}) AND '
-                '(NOT "is_self_reported_race_state" OR "ecological_fallacy_guard_flag")) OR '
+                'NOT "is_self_reported_race_state") OR '
                 f'("State_Abbr" NOT IN ({_SELF_REPORTED_RACE_SQL}) AND '
-                '("is_self_reported_race_state" OR NOT "ecological_fallacy_guard_flag"))',
-                "Self-reported race & ecological fallacy guard flags must complement each other.",
+                '"is_self_reported_race_state") OR '
+                '("svra_black_share" IS NOT NULL AND "ecological_fallacy_guard_flag") OR '
+                '("svra_black_share" IS NULL AND NOT "ecological_fallacy_guard_flag")',
+                "is_self_reported_race_state reflects statutory state scope while "
+                "ecological_fallacy_guard_flag is False iff actual SVRA data is attached.",
+            ),
+            _sql_zero_rule(
+                "mart7-cps-raked-flag-null-honest",
+                '(("cps_raked_turnout_rate" IS NOT NULL OR '
+                '"cps_raked_disability_turnout_rate" IS NOT NULL) AND '
+                'NOT COALESCE("cps_hur_achen_raked_flag", FALSE)) OR '
+                '("cps_raked_turnout_rate" IS NULL AND '
+                '"cps_raked_disability_turnout_rate" IS NULL AND '
+                'COALESCE("cps_hur_achen_raked_flag", FALSE))',
+                "cps_hur_achen_raked_flag must stay NULL or False when raked CPS rates are "
+                "absent and True when raked CPS turnout rates are populated.",
+            ),
+            _sql_zero_rule(
+                "mart7-modern-snapshot-vintage-gate",
+                '"Year" < 2020 AND ("svi_rpl_themes" IS NOT NULL OR '
+                '"acs_b18101_adult_disability_rate" IS NOT NULL OR '
+                '"acs_s1810_adult_disability_share" IS NOT NULL OR '
+                '"acs_mobility_rate_1yr" IS NOT NULL OR '
+                '"pdb_self_response_rate_cen_2020" IS NOT NULL OR '
+                '"urban_ed_n_leas" IS NOT NULL OR '
+                '"has_aiannh_overlap" IS NOT NULL)',
+                "Modern 2020+ cross-sectional equity snapshots (SVI/ACS/PDB/Urban/Tribal) "
+                "must stay NULL before Year=2020.",
             ),
             _sql_zero_rule(
                 "mart7-vra-outcome-le-cases",
@@ -2051,11 +2159,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "Open CVR forensics reflect available ballot-level disclosures (AK, Clark NV, NV "
             "statewide, NYC ED & RCV, Kuriwaki 2020 incl. at-large DE, GA, Dane WI, Minneapolis "
             "RCV routed directly to MN-05) and are not a nationally representative sample.",
-            "cvr_ballots_cast sums ballot-contest evaluations across available contests, whereas "
-            "cvr_rcv_ballots_cast scopes strictly to multi-round RCV contests (is_rcv=True and "
-            "rcv_rounds>1, or dedicated RCV exhaustion files) as the sole denominator for "
-            "cvr_rcv_exhaustion_rate. In overlapping NYC borough-years, nyc_ed supplies general-"
-            "election residual votes while nyc_rcv supplies only RCV exhaustion.",
+            "cvr_ballot_contest_evaluations sums ballot-contest evaluations across available "
+            "contests (not unique voter turnout) and is attached strictly on dedicated "
+            "metric_name='cvr_forensics_only' rows for the single active Congress per cycle so "
+            "summing across rows never double-counts. cvr_rcv_ballots_cast scopes strictly to "
+            "multi-round RCV contests (is_rcv=True and rcv_rounds>1, or dedicated RCV exhaustion "
+            "files) as the sole denominator for cvr_rcv_exhaustion_rate. In overlapping NYC "
+            "borough-years, nyc_ed supplies general-election residual votes while nyc_rcv "
+            "supplies only RCV exhaustion.",
             "Dominion Democracy Suite 4-row 0/1 tabular CSV exports (GA and 15 NV Dominion "
             "counties) fold overvotes into residual_votes (ballots_cast - valid_ballots); "
             "residual_votes is exact, while undervotes vs. overvotes decomposition is not "
@@ -2106,7 +2217,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "n_split_counties",
                 "manski_bound_width",
                 "cd_denom_weighted_est",
-                "cvr_ballots_cast",
+                "cvr_ballot_contest_evaluations",
                 "cvr_undervotes",
                 "cvr_overvotes",
                 "cvr_residual_votes",
@@ -2137,6 +2248,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "requires_manski_bounds",
                 "has_cvr_forensics",
                 "is_retrojected_boundary",
+                "is_active_congress_boundary",
             ),
         ),
         quality=(
@@ -2187,6 +2299,31 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 f'({_MART8_RETRO_SQL} AND NOT "is_retrojected_boundary") OR '
                 f'(NOT {_MART8_RETRO_SQL} AND "is_retrojected_boundary")',
                 "is_retrojected_boundary must reflect (congress, Year) enactment cutoffs.",
+            ),
+            _sql_zero_rule(
+                "mart8-active-congress-boundary-consistency",
+                '"is_active_congress_boundary" IS NULL OR '
+                f'({_MART8_ACTIVE_SQL} AND NOT "is_active_congress_boundary") OR '
+                f'(NOT {_MART8_ACTIVE_SQL} AND "is_active_congress_boundary")',
+                "is_active_congress_boundary must reflect both start and end bounds of each "
+                "Congress cycle.",
+            ),
+            _sql_zero_rule(
+                "mart8-cvr-single-canonical-row",
+                "(\"metric_name\" NOT IN ('cvr_forensics_only', 'cvr_state_summary') AND "
+                '("has_cvr_forensics" OR "cvr_ballot_contest_evaluations" IS NOT NULL OR '
+                '"cvr_residual_votes" IS NOT NULL)) OR '
+                '("has_cvr_forensics" AND ("Year", "cd_geoid") IN ('
+                'SELECT "Year", "cd_geoid" FROM ${object} WHERE "has_cvr_forensics" '
+                'GROUP BY "Year", "cd_geoid" HAVING COUNT(*) > 1))',
+                "CVR counts must attach strictly to one canonical cvr_forensics_only row per "
+                "(Year, cd_geoid) with zero duplication across Manski metrics or Congresses.",
+            ),
+            _sql_zero_rule(
+                "mart8-cvr-inseparable-under-over-null",
+                '"cvr_undervotes" = 0 AND "cvr_overvotes" = 0 AND "cvr_residual_votes" > 0',
+                "Inseparable CVR residual votes must emit NULL rather than 0 for undervotes "
+                "and overvotes.",
             ),
         ),
     ),
@@ -2503,6 +2640,51 @@ def _nullable_bool_series(df: pd.DataFrame, col: str) -> pd.Series:
     return out
 
 
+_PAIRWISE_ANOMALOUS_SUPPRESS_SHARE: float = 0.20
+
+
+def _county_row_weights(valid_ts: pd.DataFrame) -> np.ndarray:
+    """Compute per-jurisdiction voter weights for county-rollup exclusion shares."""
+    if "regist_tot" in valid_ts.columns:
+        reg = _num_series(valid_ts, "regist_tot").fillna(0.0).clip(lower=0.0)
+        if float(reg.sum()) > 0.0:
+            return reg.to_numpy(dtype="float64")
+    if "turnout_tot" in valid_ts.columns:
+        turn = _num_series(valid_ts, "turnout_tot").fillna(0.0).clip(lower=0.0)
+        if float(turn.sum()) > 0.0:
+            return turn.to_numpy(dtype="float64")
+    return np.ones(len(valid_ts), dtype="float64")
+
+
+def _apply_pairwise_exclusion_flags(
+    df: pd.DataFrame,
+    group_keys: list[str],
+    excl_keys: pd.DataFrame,
+) -> pd.DataFrame:
+    """Propagate multi-jurisdiction pairwise exclusions into completeness flags & tier."""
+    if df.empty or excl_keys.empty:
+        return df
+    uniq = excl_keys.loc[:, group_keys].drop_duplicates().assign(_pw_excl=True)
+    merged = df.merge(uniq, on=group_keys, how="left")
+    flag = merged.pop("_pw_excl").eq(True).to_numpy(dtype="bool")
+    if not flag.any():
+        return df
+    out = df.copy()
+    cur_partial = (
+        out["is_partial_county_reporting"].fillna(False).to_numpy(dtype="bool")
+        if "is_partial_county_reporting" in out.columns
+        else np.zeros(len(out), dtype="bool")
+    )
+    out["is_partial_county_reporting"] = cur_partial | flag
+    if "county_rollup_completeness_tier" in out.columns:
+        tier_s = out["county_rollup_completeness_tier"].astype("string")
+        out["county_rollup_completeness_tier"] = tier_s.where(
+            ~(flag & (tier_s == "complete").fillna(False)),
+            "partial_intra_county",
+        )
+    return out
+
+
 def _pairwise_binomial_rate(
     valid_ts: pd.DataFrame,
     group_keys: list[str],
@@ -2510,21 +2692,71 @@ def _pairwise_binomial_rate(
     den_col: str,
     *,
     out_col: str,
-) -> pd.DataFrame:
-    """Compute county binomial rate ``sum(N)/sum(D)`` strictly on pairwise ``0 <= N <= D`` rows."""
+    return_exclusions: bool = False,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
+    """Compute county binomial rate ``sum(N)/sum(D)`` strictly on pairwise ``0 <= N <= D`` rows.
+
+    When ``return_exclusions=True``, also returns the DataFrame of multi-jurisdiction county keys
+    where any constituent was excluded due to an anomalous ``N > D`` violation or asymmetric NULL
+    numerator/denominator, and suppresses the county rate to ``NaN`` whenever anomalous ``N > D``
+    exclusions drop ``>= 20%`` of the county's voters (matching the state 80% coverage discipline).
+    """
+    empty_rate = pd.DataFrame(columns=[*group_keys, out_col])
+    empty_excl = pd.DataFrame(columns=group_keys)
     if valid_ts.empty or num_col not in valid_ts.columns or den_col not in valid_ts.columns:
-        return pd.DataFrame(columns=[*group_keys, out_col])
+        return (empty_rate, empty_excl) if return_exclusions else empty_rate
     num = _num_series(valid_ts, num_col)
     den = _num_series(valid_ts, den_col)
     ok = num.notna() & den.notna() & (den > 0.0) & (num >= 0.0) & (num <= den)
+    anomalous_gt = (num.notna() & den.notna() & (den > 0.0) & (num > den)) | (
+        num.notna() & den.notna() & (den == 0.0) & (num > 0.0)
+    )
+    asym_null = num.notna() ^ den.notna()
+
+    # Track per-county anomalous exclusions & excluded voter share across multi-jurisdiction rows.
+    work = valid_ts.loc[:, group_keys].copy()
+    wt = _county_row_weights(valid_ts)
+    work["_ok"] = ok.to_numpy(dtype="bool")
+    work["_anom"] = anomalous_gt.to_numpy(dtype="bool")
+    work["_asym"] = asym_null.to_numpy(dtype="bool")
+    work["_wt"] = wt
+    work["_anom_wt"] = np.where(work["_anom"], wt, 0.0)
+    work["_tot_n"] = 1
+    diag = work.groupby(group_keys, as_index=False, sort=True).agg(
+        _n_rows=("_tot_n", "sum"),
+        _n_ok=("_ok", "sum"),
+        _has_anom=("_anom", "any"),
+        _has_asym=("_asym", "any"),
+        _wt_sum=("_wt", "sum"),
+        _anom_wt_sum=("_anom_wt", "sum"),
+    )
+    anom_share = np.where(
+        diag["_wt_sum"] > 0.0,
+        diag["_anom_wt_sum"] / np.maximum(diag["_wt_sum"], 1e-12),
+        0.0,
+    )
+    diag["_anom_share"] = anom_share
+    # Flag multi-jurisdiction counties where any constituent was dropped anomalously (N > D)
+    # or asymmetrically while at least one sibling was used.
+    multi_excl_mask = (diag["_n_rows"] > 1) & (
+        diag["_has_anom"] | (diag["_has_asym"] & (diag["_n_ok"] > 0))
+    )
+    excl_df = diag.loc[multi_excl_mask, group_keys].reset_index(drop=True)
+
     if not ok.any():
-        return pd.DataFrame(columns=[*group_keys, out_col])
+        return (empty_rate, excl_df) if return_exclusions else empty_rate
     sub = valid_ts.loc[ok, group_keys].copy()
     sub["_n"] = num.loc[ok].to_numpy(dtype="float64")
     sub["_d"] = den.loc[ok].to_numpy(dtype="float64")
     agg = sub.groupby(group_keys, as_index=False, sort=True)[["_n", "_d"]].sum()
     agg[out_col] = safe_rate(agg["_n"], agg["_d"])
-    return agg.loc[:, [*group_keys, out_col]]
+    agg = agg.merge(diag[[*group_keys, "_n_rows", "_anom_share"]], on=group_keys, how="left")
+    suppress_mask = (agg["_n_rows"] > 1) & (
+        agg["_anom_share"] >= _PAIRWISE_ANOMALOUS_SUPPRESS_SHARE
+    )
+    agg[out_col] = agg[out_col].where(~suppress_mask, np.nan)
+    rate_out = agg.loc[:, [*group_keys, out_col]]
+    return (rate_out, excl_df) if return_exclusions else rate_out
 
 
 def _pivot_sentencing_project(sp_df: pd.DataFrame) -> pd.DataFrame:
@@ -3135,33 +3367,121 @@ def _read_parquet_projected(
     return pd.read_parquet(path, columns=use_cols)
 
 
-def _load_eavs_timeseries_with_bridge(
-    data_dir: Path,
-    *,
-    columns: Collection[str] | None = None,
-) -> tuple[pd.DataFrame, list[Path]]:
-    base = Path(data_dir).resolve()
-    ts_path = base / "cleaned" / "timeseries.parquet"
-    if not ts_path.is_file():
-        raise FileNotFoundError(f"Required Core EAVS timeseries Parquet not found: {ts_path}")
-    core_paths: list[Path] = [ts_path]
-    ts_proj = (*_EAVS_TS_BRIDGE_KEY_COLS, *columns) if columns is not None else None
-    ts = _read_parquet_projected(ts_path, ts_proj)
+@dataclass(frozen=True)
+class _PreloadedCoreInputs:
+    """Single-read Core EAVS inputs shared across ``build_all_marts()`` builders."""
+
+    ts_with_bridge: pd.DataFrame
+    ts_bridge_paths: tuple[Path, ...]
+    ts_raw: pd.DataFrame
+    ts_path: Path
+    sent_raw: pd.DataFrame | None
+    sent_path: Path | None
+    geo_bridge: pd.DataFrame | None
+    geo_bridge_path: Path | None
+    county_bridge_df: pd.DataFrame | None = None
+
+
+_ALL_MARTS_TS_UNION_COLS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            *_EAVS_TS_BRIDGE_KEY_COLS,
+            *_EAVS_TOPIC_TS_KEY_COLS,
+            *_STATE_SPINE_TS_COLS,
+            *_MART1_TOPIC_TS_COLS,
+            *_MART2_TOPIC_TS_COLS,
+            *_MART3_TOPIC_TS_COLS,
+            *_MART4_TOPIC_TS_COLS,
+            *_MART5_TOPIC_TS_COLS,
+            # County spine & Mart 2/3/4/6/7/8 numeric & extra columns
+            "mail_trans_tot",
+            "mail_ret",
+            "mail_count",
+            "mail_rej_tot",
+            "mail_rej_late",
+            "mail_rej_novotersign",
+            "mail_rej_nomatchsign",
+            "mail_cure_tot",
+            "mail_cure_count",
+            "mail_cure_rej",
+            "regist_inctv",
+            "remov_tot",
+            "remov_moved",
+            "remov_death",
+            "remov_convic",
+            "remov_novote",
+            "confnotc_tot",
+            "confnotc_udeliv",
+            "confnotc_unret",
+            "confnotc_nochange",
+            "confnotc_update",
+            "turnout_ed",
+            "turnout_ev",
+            "turnout_mail",
+            "dropbox_tot",
+            "mail_ret_dropbox_tot",
+            "pworker_tot",
+            "pworker_new",
+            "prov_tot",
+            "prov_rej",
+            "canonical_geo_id",
+            "geo_resolution",
+        )
+    )
+)
+_ALL_MARTS_SENT_UNION_COLS: tuple[str, ...] = tuple(
+    dict.fromkeys(
+        (
+            *_EAVS_SENT_KEY_COLS,
+            *_MART1_TOPIC_SENT_COLS,
+            *_MART2_TOPIC_SENT_COLS,
+            *_MART3_TOPIC_SENT_COLS,
+            *_MART4_TOPIC_SENT_COLS,
+            *_MART5_TOPIC_SENT_COLS,
+            "regist_tot",
+            "regist_actv",
+            "turnout_tot",
+        )
+    )
+)
+_ALL_MARTS_BRIDGE_UNION_COLS: tuple[str, ...] = (
+    "eavs_row_id",
+    "Year",
+    "State_Abbr",
+    "FIPSCode",
+    "Jurisdiction_Name",
+    "canonical_geo_id",
+    "county_fips_2020",
+    "county_fips_2022",
+    "geo_resolution",
+)
+
+
+def _merge_ts_with_bridge(
+    ts_in: pd.DataFrame,
+    bridge: pd.DataFrame | None,
+) -> pd.DataFrame:
+    """Attach canonical ``county_fips_2022`` / ``county_fips_2020`` from geo bridge onto ``ts``."""
+    ts = ts_in.copy()
     ts["Year"] = pd.to_numeric(ts["Year"], errors="coerce").astype("Int64")
     ts["State_Abbr"] = normalize_state_abbr(ts["State_Abbr"])
 
-    bridge_path = base / "cleaned" / "eavs_geo_bridge.parquet"
-    if bridge_path.is_file():
-        core_paths.append(bridge_path)
-        bridge = _read_parquet_projected(bridge_path, _EAVS_BRIDGE_PROJ_COLS)
+    if bridge is not None and not bridge.empty:
         if "eavs_row_id" in ts.columns and "eavs_row_id" in bridge.columns:
             b_cols = [
                 c
-                for c in ("eavs_row_id", "county_fips_2022", "county_fips_2020")
-                if c in bridge.columns
+                for c in (
+                    "eavs_row_id",
+                    "county_fips_2022",
+                    "county_fips_2020",
+                    "canonical_geo_id",
+                    "geo_resolution",
+                )
+                if c in bridge.columns and (c == "eavs_row_id" or c not in ts.columns)
             ]
-            b_sub = bridge.loc[:, b_cols].drop_duplicates(subset=["eavs_row_id"], keep="last")
-            ts = ts.merge(b_sub, on="eavs_row_id", how="left")
+            if len(b_cols) > 1:
+                b_sub = bridge.loc[:, b_cols].drop_duplicates(subset=["eavs_row_id"], keep="last")
+                ts = ts.merge(b_sub, on="eavs_row_id", how="left")
         elif {"Year", "State_Abbr", "FIPSCode"}.issubset(ts.columns) and {
             "Year",
             "State_Abbr",
@@ -3177,11 +3497,13 @@ def _load_eavs_timeseries_with_bridge(
                     "county_fips_2020",
                 )
                 if c in bridge.columns
+                and (c in {"Year", "State_Abbr", "FIPSCode"} or c not in ts.columns)
             ]
-            b_sub = bridge.loc[:, b_cols].drop_duplicates(
-                subset=["Year", "State_Abbr", "FIPSCode"], keep="last"
-            )
-            ts = ts.merge(b_sub, on=["Year", "State_Abbr", "FIPSCode"], how="left")
+            if len(b_cols) > 3:
+                b_sub = bridge.loc[:, b_cols].drop_duplicates(
+                    subset=["Year", "State_Abbr", "FIPSCode"], keep="last"
+                )
+                ts = ts.merge(b_sub, on=["Year", "State_Abbr", "FIPSCode"], how="left")
 
     if "county_fips_2022" not in ts.columns:
         ts["county_fips_2022"] = (
@@ -3198,6 +3520,92 @@ def _load_eavs_timeseries_with_bridge(
         ts["county_fips_2020"] = _safe_county_col(
             ts, ("county_fips_2020", "county_fips_2022", "county_fips")
         )
+    return ts
+
+
+def _preload_core_inputs(data_dir: Path) -> _PreloadedCoreInputs | None:
+    """Read Core EAVS ``timeseries``, ``eavs_geo_bridge``, and ``timeseries_sentinels`` ONCE."""
+    base = Path(data_dir).resolve()
+    ts_path = base / "cleaned" / "timeseries.parquet"
+    if not ts_path.is_file():
+        return None
+    ts_raw = _read_parquet_projected(ts_path, _ALL_MARTS_TS_UNION_COLS)
+    bridge_path = base / "cleaned" / "eavs_geo_bridge.parquet"
+    geo_bridge: pd.DataFrame | None = None
+    ts_bridge_paths: list[Path] = [ts_path]
+    if bridge_path.is_file():
+        ts_bridge_paths.append(bridge_path)
+        geo_bridge = _read_parquet_projected(bridge_path, _ALL_MARTS_BRIDGE_UNION_COLS)
+    ts_with_bridge = _merge_ts_with_bridge(ts_raw, geo_bridge)
+
+    sent_path = base / "cleaned" / "timeseries_sentinels.parquet"
+    sent_raw: pd.DataFrame | None = None
+    sent_used: Path | None = None
+    if sent_path.is_file():
+        sent_used = sent_path
+        sent_raw = _read_parquet_projected(sent_path, _ALL_MARTS_SENT_UNION_COLS)
+
+    county_bridge_df: pd.DataFrame | None = None
+    b_pq = default_dimensions_dir(base) / "bridge_county_2020_2022.parquet"
+    if b_pq.is_file():
+        try:
+            county_bridge_df = pd.read_parquet(b_pq)
+        except Exception:
+            county_bridge_df = None
+
+    return _PreloadedCoreInputs(
+        ts_with_bridge=ts_with_bridge,
+        ts_bridge_paths=tuple(ts_bridge_paths),
+        ts_raw=ts_raw,
+        ts_path=ts_path,
+        sent_raw=sent_raw,
+        sent_path=sent_used,
+        geo_bridge=geo_bridge,
+        geo_bridge_path=bridge_path if bridge_path.is_file() else None,
+        county_bridge_df=county_bridge_df,
+    )
+
+
+def _load_or_build_county_bridge(
+    data_dir: Path,
+    *,
+    preloaded: _PreloadedCoreInputs | None = None,
+) -> pd.DataFrame:
+    """Read materialized ``bridge_county_2020_2022.parquet`` directly; fall back only if absent."""
+    if preloaded is not None and preloaded.county_bridge_df is not None:
+        return preloaded.county_bridge_df
+    bridge_pq = default_dimensions_dir(Path(data_dir).resolve()) / "bridge_county_2020_2022.parquet"
+    if bridge_pq.is_file():
+        try:
+            return pd.read_parquet(bridge_pq)
+        except Exception:
+            pass
+    try:
+        _, _, bridge_df = build_county_dimensions_and_bridge(data_dir)
+        return bridge_df
+    except Exception:
+        return pd.DataFrame()
+
+
+def _load_eavs_timeseries_with_bridge(
+    data_dir: Path,
+    *,
+    columns: Collection[str] | None = None,
+) -> tuple[pd.DataFrame, list[Path]]:
+    base = Path(data_dir).resolve()
+    ts_path = base / "cleaned" / "timeseries.parquet"
+    if not ts_path.is_file():
+        raise FileNotFoundError(f"Required Core EAVS timeseries Parquet not found: {ts_path}")
+    core_paths: list[Path] = [ts_path]
+    ts_proj = (*_EAVS_TS_BRIDGE_KEY_COLS, *columns) if columns is not None else None
+    ts_raw = _read_parquet_projected(ts_path, ts_proj)
+
+    bridge_path = base / "cleaned" / "eavs_geo_bridge.parquet"
+    bridge: pd.DataFrame | None = None
+    if bridge_path.is_file():
+        core_paths.append(bridge_path)
+        bridge = _read_parquet_projected(bridge_path, _EAVS_BRIDGE_PROJ_COLS)
+    ts = _merge_ts_with_bridge(ts_raw, bridge)
     return ts, core_paths
 
 
@@ -3206,13 +3614,19 @@ def _load_eavs_ts_and_sentinels(
     *,
     ts_columns: Collection[str] | None = None,
     sent_columns: Collection[str] | None = None,
+    preloaded: _PreloadedCoreInputs | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame | None, list[Path]]:
     """Load raw Core EAVS ``timeseries.parquet`` and optional ``timeseries_sentinels.parquet``."""
+    if preloaded is not None:
+        paths = [preloaded.ts_path]
+        if preloaded.sent_path is not None:
+            paths.append(preloaded.sent_path)
+        return preloaded.ts_raw, preloaded.sent_raw, paths
     base = Path(data_dir).resolve()
     ts_path = base / "cleaned" / "timeseries.parquet"
     if not ts_path.is_file():
         return pd.DataFrame(), None, []
-    paths: list[Path] = [ts_path]
+    paths = [ts_path]
     ts_proj = (*_EAVS_TOPIC_TS_KEY_COLS, *ts_columns) if ts_columns is not None else None
     ts = _read_parquet_projected(ts_path, ts_proj)
     sent_path = base / "cleaned" / "timeseries_sentinels.parquet"
@@ -3246,21 +3660,39 @@ def _pairwise_ratio_rate(
     *,
     out_col: str,
     scale: float = 1.0,
-) -> pd.DataFrame:
+    return_exclusions: bool = False,
+) -> pd.DataFrame | tuple[pd.DataFrame, pd.DataFrame]:
     """Compute county ratio ``scale * sum(N)/sum(D)`` on pairwise non-null ``N >= 0, D > 0``."""
+    empty_rate = pd.DataFrame(columns=[*group_keys, out_col])
+    empty_excl = pd.DataFrame(columns=group_keys)
     if valid_ts.empty or num_col not in valid_ts.columns or den_col not in valid_ts.columns:
-        return pd.DataFrame(columns=[*group_keys, out_col])
+        return (empty_rate, empty_excl) if return_exclusions else empty_rate
     num = _num_series(valid_ts, num_col)
     den = _num_series(valid_ts, den_col)
     ok = num.notna() & den.notna() & (den > 0.0) & (num >= 0.0)
+    asym_null = num.notna() ^ den.notna()
+    zero_den_pos = num.notna() & den.notna() & (den == 0.0) & (num > 0.0)
+    work = valid_ts.loc[:, group_keys].copy()
+    work["_ok"] = ok.to_numpy(dtype="bool")
+    work["_excl"] = (asym_null | zero_den_pos).to_numpy(dtype="bool")
+    work["_n"] = 1
+    diag = work.groupby(group_keys, as_index=False, sort=True).agg(
+        _n_rows=("_n", "sum"),
+        _n_ok=("_ok", "sum"),
+        _has_excl=("_excl", "any"),
+    )
+    excl_df = diag.loc[
+        (diag["_n_rows"] > 1) & diag["_has_excl"] & (diag["_n_ok"] > 0), group_keys
+    ].reset_index(drop=True)
     if not ok.any():
-        return pd.DataFrame(columns=[*group_keys, out_col])
+        return (empty_rate, excl_df) if return_exclusions else empty_rate
     sub = valid_ts.loc[ok, group_keys].copy()
     sub["_n"] = num.loc[ok].to_numpy(dtype="float64")
     sub["_d"] = den.loc[ok].to_numpy(dtype="float64")
     agg = sub.groupby(group_keys, as_index=False, sort=True)[["_n", "_d"]].sum()
     agg[out_col] = scale * safe_rate(agg["_n"], agg["_d"])
-    return agg.loc[:, [*group_keys, out_col]]
+    rate_out = agg.loc[:, [*group_keys, out_col]]
+    return (rate_out, excl_df) if return_exclusions else rate_out
 
 
 def _sum_min1(series: pd.Series) -> float:
@@ -3530,9 +3962,16 @@ def _build_county_2020_to_2022_bridge(data_dir: Path) -> pd.DataFrame:
     return _county_2020_to_2022_bridge_from_ts(ts)
 
 
-def _build_eavs_state_spine(data_dir: Path) -> tuple[pd.DataFrame, list[Path]]:
+def _build_eavs_state_spine(
+    data_dir: Path,
+    *,
+    preloaded: _PreloadedCoreInputs | None = None,
+) -> tuple[pd.DataFrame, list[Path]]:
     """Build Core EAVS ``(Year, State_Abbr)`` spine from ``timeseries`` + ``state_rates``."""
-    ts, core_paths = _load_eavs_timeseries_with_bridge(data_dir, columns=_STATE_SPINE_TS_COLS)
+    if preloaded is not None:
+        ts, core_paths = preloaded.ts_with_bridge, list(preloaded.ts_bridge_paths)
+    else:
+        ts, core_paths = _load_eavs_timeseries_with_bridge(data_dir, columns=_STATE_SPINE_TS_COLS)
     base = Path(data_dir).resolve()
     valid = ts.loc[ts["Year"].notna() & ts["State_Abbr"].notna()].copy()
 
@@ -3815,7 +4254,6 @@ def _load_geo_bridge_for_context(base: Path) -> pd.DataFrame | None:
 def _attach_vra_sec203_to_mart_7(
     df: pd.DataFrame,
     valid_ts: pd.DataFrame,
-    base: Path,
     tracker: _SourceTracker,
     *,
     geo_bridge: pd.DataFrame | None,
@@ -3909,6 +4347,8 @@ def _attach_county_cvap_to_mart_7(
     tracker: _SourceTracker,
     *,
     geo_bridge: pd.DataFrame | None,
+    core_paths: list[Path] | None = None,
+    preloaded: _PreloadedCoreInputs | None = None,
 ) -> pd.DataFrame:
     """Attach ACS 5-year county CVAP preserving vintage alignment and WI/VT/partial suppression."""
     cvap_co = tracker.load_first("county_cvap_5yr", ("county_cvap_5yr*.parquet",))
@@ -3947,7 +4387,15 @@ def _attach_county_cvap_to_mart_7(
 
     sent_path = base / "cleaned" / "timeseries_sentinels.parquet"
     sent_df: pd.DataFrame | None = None
-    if sent_path.is_file():
+    if preloaded is not None and preloaded.sent_raw is not None:
+        sent_df = preloaded.sent_raw
+        if (
+            core_paths is not None
+            and preloaded.sent_path is not None
+            and preloaded.sent_path not in core_paths
+        ):
+            core_paths.append(preloaded.sent_path)
+    elif sent_path.is_file():
         want_s = (
             "eavs_row_id",
             "Year",
@@ -3962,6 +4410,8 @@ def _attach_county_cvap_to_mart_7(
         use_s = [c for c in want_s if c in avail_s]
         if use_s:
             sent_df = pd.read_parquet(sent_path, columns=use_s)
+            if core_paths is not None and sent_path not in core_paths:
+                core_paths.append(sent_path)
 
     eff_bridge = geo_bridge
     if eff_bridge is None and "county_fips_2022" in valid_ts.columns:
@@ -4035,11 +4485,12 @@ def build_mart_1_turnout_residual_votes(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 1: EAVS turnout + UF VEP + MIT EPI + FEC + MEDSL Pres/Senate residual votes."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     tracker = _SourceTracker.discover(base, extra_roots, allowed_tiers=allowed_tiers)
-    df, core_paths = _build_eavs_state_spine(base)
+    df, core_paths = _build_eavs_state_spine(base, preloaded=_preloaded)
 
     # 1. UF Election Lab VEP Turnout
     uf = tracker.load_first("uf_vep", ("uf_vep_turnout*.parquet",))
@@ -4193,6 +4644,7 @@ def build_mart_1_turnout_residual_votes(
         base,
         ts_columns=_MART1_TOPIC_TS_COLS,
         sent_columns=_MART1_TOPIC_SENT_COLS,
+        preloaded=_preloaded,
     )
     for p in topic_paths:
         if p not in core_paths:
@@ -4251,10 +4703,13 @@ def build_mart_1_turnout_residual_votes(
             )
             df = _left_merge_unique(df, sdr_sub, on=("Year", "State_Abbr"))
 
-    # Derived diagnostic ratios (safe division)
-    df["eavs_active_registration_rate_exceeds_one_flag"] = (
-        _num_series(df, "eavs_active_registration_rate") > 1.0
-    ).fillna(False)
+    # Derived diagnostic ratios (safe division; nullable boolean preserves NA when rate is NULL)
+    act_reg_rate = _num_series(df, "eavs_active_registration_rate")
+    act_reg_gt1 = pd.Series(pd.NA, index=df.index, dtype="boolean")
+    act_reg_gt1.loc[act_reg_rate.notna()] = (
+        act_reg_rate.loc[act_reg_rate.notna()] > 1.0
+    ).to_numpy()
+    df["eavs_active_registration_rate_exceeds_one_flag"] = act_reg_gt1
     df["eavs_vs_uf_ballots_ratio"] = safe_rate(
         _num_series(df, "eavs_turnout_tot"), _num_series(df, "uf_total_ballots_counted")
     )
@@ -5001,6 +5456,7 @@ def build_mart_2_mail_rejection_lost_votes(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 2: EAVS mail + state mail/cure sources + USPS SPM + lost-votes caveat."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
@@ -5017,11 +5473,20 @@ def build_mart_2_mail_rejection_lost_votes(
         "mail_cure_count",
         "mail_cure_rej",
     )
-    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(base, mail_cols)
+    preloaded_pair = (
+        (_preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths))
+        if _preloaded is not None
+        else None
+    )
+    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(
+        base, mail_cols, preloaded=preloaded_pair
+    )
 
     # Compute binomial mail rates strictly on pairwise-matched (0 <= N <= D) jurisdiction rows
-    # so partial-MCD reporting or upstream N>D anomalies never leak >1.0 rates into Mart 2.
+    # so partial-MCD reporting or upstream N>D anomalies never leak >1.0 rates into Mart 2,
+    # and propagate multi-jurisdiction N>D/asymmetric exclusions into completeness flags & tier.
     group_keys = ["Year", "State_Abbr", "county_fips_2022"]
+    excl_frames: list[pd.DataFrame] = []
     for num_c, den_c, rate_col, min_yr in (
         ("mail_ret", "mail_trans_tot", "eavs_mail_return_rate", None),
         ("mail_rej_tot", "mail_ret", "eavs_mail_rejection_rate", None),
@@ -5029,13 +5494,24 @@ def build_mart_2_mail_rejection_lost_votes(
         ("mail_cure_rej", "mail_cure_tot", "eavs_mail_cure_rejection_rate", 2024),
         ("mail_cure_count", "mail_ret", "eavs_cured_share_of_returned_mail", 2022),
     ):
-        rate_df = _pairwise_binomial_rate(valid_ts, group_keys, num_c, den_c, out_col=rate_col)
+        rate_df, excl_df = _pairwise_binomial_rate(
+            valid_ts, group_keys, num_c, den_c, out_col=rate_col, return_exclusions=True
+        )
+        if not excl_df.empty:
+            if min_yr is not None:
+                excl_df = excl_df.loc[(excl_df["Year"] >= min_yr).fillna(False)]
+            if not excl_df.empty:
+                excl_frames.append(excl_df)
         if not rate_df.empty:
             df = _left_merge_unique(df, rate_df, on=group_keys)
         else:
             df[rate_col] = np.nan
         if min_yr is not None and rate_col in df.columns:
             df[rate_col] = df[rate_col].where((df["Year"] >= min_yr).fillna(False), np.nan)
+    if excl_frames:
+        df = _apply_pairwise_exclusion_flags(
+            df, group_keys, pd.concat(excl_frames, ignore_index=True)
+        )
 
     cure_rate_df = _compute_eavs_mail_cure_rate(valid_ts, group_keys)
     if not cure_rate_df.empty:
@@ -5048,6 +5524,7 @@ def build_mart_2_mail_rejection_lost_votes(
         base,
         ts_columns=_MART2_TOPIC_TS_COLS,
         sent_columns=_MART2_TOPIC_SENT_COLS,
+        preloaded=_preloaded,
     )
     for p in topic_paths:
         if p not in core_paths:
@@ -5414,10 +5891,7 @@ def _reconcile_expected_churn_bitemporal(
             non_ct_leg["adult_deaths_count"].isna()
         )
         if ct_pr_missing.any():
-            try:
-                _, _, bridge_df = build_county_dimensions_and_bridge(data_dir)
-            except Exception:
-                bridge_df = pd.DataFrame()
+            bridge_df = _load_or_build_county_bridge(data_dir)
             share_col = (
                 "voter_share_of_2020_county"
                 if "voter_share_of_2020_county" in bridge_df.columns
@@ -5994,6 +6468,7 @@ def build_mart_3_list_maintenance_policy(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 3: EAVS A12e removals + ERIC/COVI/SDI/MAP/Leg + Expected-Churn detector."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
@@ -6013,7 +6488,14 @@ def build_mart_3_list_maintenance_policy(
         "confnotc_nochange",
         "confnotc_update",
     )
-    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(base, lm_cols)
+    preloaded_pair = (
+        (_preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths))
+        if _preloaded is not None
+        else None
+    )
+    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(
+        base, lm_cols, preloaded=preloaded_pair
+    )
     # Gate confnotc_update to Year >= 2024 (introduced in EAVS 2024).
     if "eavs_confnotc_update" in df.columns:
         df["eavs_confnotc_update"] = df["eavs_confnotc_update"].where(
@@ -6031,6 +6513,7 @@ def build_mart_3_list_maintenance_policy(
     ).astype("bool")
     # Pairwise strict-binomial rates (0 <= N <= D) prevent MCD/upstream >1.0 purge/notice leaks.
     group_keys = ["Year", "State_Abbr", "county_fips_2022"]
+    excl_frames_m3: list[pd.DataFrame] = []
     for num_c, den_c, rate_col, min_yr in (
         ("remov_tot", "regist_tot", "eavs_purge_rate_tot", None),
         ("remov_novote", "regist_tot", "eavs_a12e_nonvoting_removal_rate", None),
@@ -6041,19 +6524,31 @@ def build_mart_3_list_maintenance_policy(
         ("confnotc_nochange", "confnotc_tot", "eavs_confnotc_nochange_share", None),
         ("regist_actv", "regist_tot", "eavs_active_share_of_registered", None),
     ):
-        rate_df = _pairwise_binomial_rate(valid_ts, group_keys, num_c, den_c, out_col=rate_col)
+        rate_df, excl_df = _pairwise_binomial_rate(
+            valid_ts, group_keys, num_c, den_c, out_col=rate_col, return_exclusions=True
+        )
+        if not excl_df.empty:
+            if min_yr is not None:
+                excl_df = excl_df.loc[(excl_df["Year"] >= min_yr).fillna(False)]
+            if not excl_df.empty:
+                excl_frames_m3.append(excl_df)
         if not rate_df.empty:
             df = _left_merge_unique(df, rate_df, on=group_keys)
         else:
             df[rate_col] = np.nan
         if min_yr is not None and rate_col in df.columns:
             df[rate_col] = df[rate_col].where((df["Year"] >= min_yr).fillna(False), np.nan)
+    if excl_frames_m3:
+        df = _apply_pairwise_exclusion_flags(
+            df, group_keys, pd.concat(excl_frames_m3, ignore_index=True)
+        )
 
     # Coverage-gated state-year confirmation notice benchmarks & 2024 top reason summary
     ts_raw, sent_raw, topic_paths = _load_eavs_ts_and_sentinels(
         base,
         ts_columns=_MART3_TOPIC_TS_COLS,
         sent_columns=_MART3_TOPIC_SENT_COLS,
+        preloaded=_preloaded,
     )
     for p in topic_paths:
         if p not in core_paths:
@@ -6178,7 +6673,7 @@ def build_mart_3_list_maintenance_policy(
         )
         df = _left_merge_unique(df, sdi_sub, on=("Year", "State_Abbr"))
 
-    # 4. MAP Democracy Maps scores (snapshot joined on State_Abbr, preserving map_score_year)
+    # 4. MAP Democracy Maps scores (2026 snapshot gated strictly to Year >= 2024)
     map_df = tracker.load_first("map_scores", ("map_scores_2*.parquet",))
     if map_df is not None and not map_df.empty:
         map_sub = pd.DataFrame(
@@ -6190,6 +6685,10 @@ def build_mart_3_list_maintenance_policy(
             }
         )
         df = _left_merge_unique(df, map_sub, on=("State_Abbr",))
+        yr_ge_2024 = (pd.to_numeric(df["Year"], errors="coerce") >= 2024).fillna(False)
+        for col in ("map_overall_score", "map_overall_score_pct", "map_score_year"):
+            if col in df.columns:
+                df[col] = df[col].where(yr_ge_2024, pd.NA)
 
     # 5. jloffredo NCSL/VRL state-year legislation summary
     jlo = tracker.load_first("jloffredo", ("jloffredo_state_year_summary*.parquet",))
@@ -6300,7 +6799,11 @@ def build_mart_3_list_maintenance_policy(
     excess.loc[valid_churn] = rem_tot.loc[valid_churn] - exp_cnt.loc[valid_churn]
     df["purge_vs_expected_churn_ratio"] = ratio
     df["excess_removals_above_churn"] = excess
-    df["excess_purge_anomaly_flag"] = (ratio > EXCESS_PURGE_RATIO_THRESHOLD).fillna(False)
+    ex_purge = pd.Series(pd.NA, index=df.index, dtype="boolean")
+    ex_purge.loc[ratio.notna()] = (
+        ratio.loc[ratio.notna()] > EXCESS_PURGE_RATIO_THRESHOLD
+    ).to_numpy()
+    df["excess_purge_anomaly_flag"] = ex_purge
 
     # 10. Wave 2 Sentinel Voter-Roll Churn & Neutral Anomaly Scores (k >= 11, self-reported gated)
     sentinel_df = _collect_sentinel_churn_and_anomalies(tracker)
@@ -6419,10 +6922,7 @@ def _bridge_ces_ct_to_planning_regions(
     if ct_leg.empty:
         return non_ct
 
-    try:
-        _, _, bridge_df = build_county_dimensions_and_bridge(data_dir)
-    except Exception:
-        return non_ct
+    bridge_df = _load_or_build_county_bridge(data_dir)
     share_col = (
         "voter_share_of_2020_county"
         if "voter_share_of_2020_county" in bridge_df.columns
@@ -6619,6 +7119,7 @@ def build_mart_4_polling_access_voter_exp(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 4: PublicI + 50-feed Registry + FL/MD PDF + MIT SPAE + Cumulative CES."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
@@ -6636,30 +7137,49 @@ def build_mart_4_polling_access_voter_exp(
         "pworker_tot",
         "pworker_new",
     )
-    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(base, poll_cols)
+    preloaded_pair = (
+        (_preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths))
+        if _preloaded is not None
+        else None
+    )
+    df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(
+        base, poll_cols, preloaded=preloaded_pair
+    )
     df["eavs_voters_per_pollworker"] = safe_rate(
         _num_series(df, "eavs_turnout_ed").fillna(_num_series(df, "eavs_turnout_tot")),
         _num_series(df, "eavs_pworker_tot"),
     )
     group_keys = ["Year", "State_Abbr", "county_fips_2022"]
+    excl_frames_m4: list[pd.DataFrame] = []
     for num_c, den_c, rate_col in (
         ("mail_ret_dropbox_tot", "mail_ret", "eavs_dropbox_mail_return_share"),
         ("pworker_new", "pworker_tot", "eavs_new_pollworker_share"),
     ):
-        rate_df = _pairwise_binomial_rate(valid_ts, group_keys, num_c, den_c, out_col=rate_col)
+        rate_df, excl_df = _pairwise_binomial_rate(
+            valid_ts, group_keys, num_c, den_c, out_col=rate_col, return_exclusions=True
+        )
+        if not excl_df.empty:
+            excl_df = excl_df.loc[(excl_df["Year"] >= 2022).fillna(False)]
+            if not excl_df.empty:
+                excl_frames_m4.append(excl_df)
         if not rate_df.empty:
             df = _left_merge_unique(df, rate_df, on=group_keys)
         else:
             df[rate_col] = np.nan
         df[rate_col] = df[rate_col].where((df["Year"] >= 2022).fillna(False), np.nan)
-    db_per_100k = _pairwise_ratio_rate(
+    db_per_100k, db_excl = _pairwise_ratio_rate(
         valid_ts,
         group_keys,
         "dropbox_tot",
         "regist_tot",
         out_col="eavs_dropboxes_per_100k_registered",
         scale=100_000.0,
+        return_exclusions=True,
     )
+    if not db_excl.empty:
+        db_excl = db_excl.loc[(db_excl["Year"] >= 2022).fillna(False)]
+        if not db_excl.empty:
+            excl_frames_m4.append(db_excl)
     if not db_per_100k.empty:
         df = _left_merge_unique(df, db_per_100k, on=group_keys)
     else:
@@ -6667,11 +7187,16 @@ def build_mart_4_polling_access_voter_exp(
     df["eavs_dropboxes_per_100k_registered"] = df["eavs_dropboxes_per_100k_registered"].where(
         (df["Year"] >= 2022).fillna(False), np.nan
     )
+    if excl_frames_m4:
+        df = _apply_pairwise_exclusion_flags(
+            df, group_keys, pd.concat(excl_frames_m4, ignore_index=True)
+        )
     # Coverage-gated state-year drop-box benchmarks (explicit state_* grain prefix; 2022+)
     ts_raw, sent_raw, topic_paths = _load_eavs_ts_and_sentinels(
         base,
         ts_columns=_MART4_TOPIC_TS_COLS,
         sent_columns=_MART4_TOPIC_SENT_COLS,
+        preloaded=_preloaded,
     )
     for p in topic_paths:
         if p not in core_paths:
@@ -6738,6 +7263,15 @@ def build_mart_4_polling_access_voter_exp(
                 registry_ada_accessible_share=("ada", "mean"),
             )
             df = _left_merge_unique(df, r_agg, on=("county_fips_2022",))
+            yr_ge_2024 = (pd.to_numeric(df["Year"], errors="coerce") >= 2024).fillna(False)
+            for col in (
+                "registry_polling_site_count",
+                "registry_dropbox_count",
+                "registry_early_vote_site_count",
+                "registry_ada_accessible_share",
+            ):
+                if col in df.columns:
+                    df[col] = df[col].where(yr_ge_2024, pd.NA)
 
     # 3. FL & MD PDF drop-box / early-voting locations (General election only)
     pdf_frames: list[pd.DataFrame] = []
@@ -6899,6 +7433,18 @@ def build_mart_4_polling_access_voter_exp(
             }
         )
         df = _left_merge_unique(df, lw, on=("county_fips_2022",))
+        yr_ge_2020 = (pd.to_numeric(df["Year"], errors="coerce") >= 2020).fillna(False)
+        for col in (
+            "lodes_rac_total_jobs",
+            "lodes_wac_total_jobs",
+            "lodes_jobs_to_resident_workers_ratio",
+            "lodes_res_cross_county_commute_share",
+            "lodes_res_out_of_state_commute_share",
+            "lodes_work_cross_county_inflow_share",
+            "lodes_od_year",
+        ):
+            if col in df.columns:
+                df[col] = df[col].where(yr_ge_2020, pd.NA)
 
     # 8. Wave 1/2 Polling Consolidation Shocks, Scale-Separated Live Telemetry & MRP (KILL-gated)
     shocks = tracker.load_first(
@@ -7276,11 +7822,12 @@ def build_mart_5_tech_audits_certification(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 5: Verified Voting equipment & Audit Laws + EAC VVSG/VSTL + FedReg + RLA."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     tracker = _SourceTracker.discover(base, extra_roots, allowed_tiers=allowed_tiers)
-    spine, core_paths = _build_eavs_state_spine(base)
+    spine, core_paths = _build_eavs_state_spine(base, preloaded=_preloaded)
     df = spine.loc[
         :,
         [
@@ -7344,7 +7891,8 @@ def build_mart_5_tech_audits_certification(
         )
         df = _left_merge_unique(df, al, on=("Year", "State_Abbr"))
 
-    # 3. EAC VVSG voting systems & accredited VSTLs (exclude decertified/withdrawn/rescinded!)
+    # 3. EAC VVSG voting systems & accredited VSTLs (strictly require certification_date and
+    #    exclude decertified/withdrawn/rescinded as well as in-testing/pending applications!)
     eac_sys = tracker.load_first("eac_voting_systems", ("eac_voting_systems*.parquet",))
     if eac_sys is not None and not eac_sys.empty:
         cert_yr = pd.to_numeric(
@@ -7357,6 +7905,10 @@ def build_mart_5_tech_audits_certification(
             eac_sys.get("certification_status", pd.Series("", index=eac_sys.index))
             .astype("string")
             .str.lower()
+        )
+        pending_status = status_low.str.contains(
+            r"in\s*testing|testing|pending|application|under\s*review|submitted|denied|reject",
+            na=False,
         )
         inactive_status = status_low.str.contains(
             r"decert|rescind|withdraw|terminat|revok|inactive|obsolete", na=False
@@ -7381,10 +7933,10 @@ def build_mart_5_tech_audits_certification(
         is_vvsg2 = std.str.contains("2\\.0|2_0|VVSG 2", na=False)
 
         def _active_in_year(year_val: int) -> pd.Series:
-            started = cert_yr.isna() | (cert_yr <= year_val)
+            started = cert_yr.notna() & (cert_yr <= year_val)
             ended = end_yrs.notna() & (end_yrs <= year_val)
-            # Exclude rows explicitly marked decertified/rescinded/withdrawn without future end yr.
-            status_excluded = inactive_status & end_yrs.isna()
+            # Exclude in-testing/pending/unapproved rows and decertified rows without future end yr.
+            status_excluded = pending_status | (inactive_status & end_yrs.isna())
             return started & (~ended) & (~status_excluded)
 
         df["eac_certified_systems_total"] = [
@@ -7404,11 +7956,49 @@ def build_mart_5_tech_audits_certification(
             .str.contains("accred|active", na=True)
         )
         acc_labs = eac_labs.loc[acc_mask].copy()
-        df["eac_accredited_vstls_total"] = int(len(acc_labs))
-        lab_st = _safe_state_col(acc_labs).value_counts().to_dict()
-        df["eac_state_vstls_count"] = [
-            int(lab_st.get(str(st), 0)) for st in df["State_Abbr"].tolist()
-        ]
+        acc_date_col = _first_present_col(
+            acc_labs,
+            (
+                "initial_accreditation_date",
+                "accreditation_date",
+                "accredited_date",
+                "date_accredited",
+            ),
+        )
+        acc_yrs = (
+            pd.to_numeric(acc_labs[acc_date_col].astype("string").str.slice(0, 4), errors="coerce")
+            if acc_date_col is not None
+            else pd.Series(np.nan, index=acc_labs.index, dtype="float64")
+        )
+        if acc_yrs.notna().any():
+            acc_st = _safe_state_col(acc_labs)
+            vstl_totals: list[object] = []
+            vstl_state_counts: list[object] = []
+            for y_val, st_val in zip(df["Year"].tolist(), df["State_Abbr"].tolist(), strict=True):
+                if pd.isna(y_val):
+                    vstl_totals.append(pd.NA)
+                    vstl_state_counts.append(pd.NA)
+                    continue
+                active_l = acc_yrs.notna() & (acc_yrs <= int(y_val))
+                vstl_totals.append(int(active_l.sum()))
+                vstl_state_counts.append(int((active_l & (acc_st == str(st_val))).sum()))
+            df["eac_accredited_vstls_total"] = pd.Series(vstl_totals, index=df.index, dtype="Int64")
+            df["eac_state_vstls_count"] = pd.Series(
+                vstl_state_counts, index=df.index, dtype="Int64"
+            )
+        else:
+            # Snapshot-only VSTL registry without historical accreditation dates: gate strictly
+            # to Year >= 2024 so current VSTL counts are never broadcast back to 2004-2022.
+            lab_st = _safe_state_col(acc_labs).value_counts().to_dict()
+            yr_ge_2024 = (pd.to_numeric(df["Year"], errors="coerce") >= 2024).fillna(False)
+            df["eac_accredited_vstls_total"] = pd.Series(
+                int(len(acc_labs)), index=df.index, dtype="Int64"
+            ).where(yr_ge_2024, pd.NA)
+            df["eac_state_vstls_count"] = pd.Series(
+                [int(lab_st.get(str(st), 0)) for st in df["State_Abbr"].tolist()],
+                index=df.index,
+                dtype="Int64",
+            ).where(yr_ge_2024, pd.NA)
 
     # 4. Federal Register EAC notices (by publication_year -> Year)
     fedreg = tracker.load_first("fedreg_documents", ("fedreg_documents*.parquet",))
@@ -7430,6 +8020,7 @@ def build_mart_5_tech_audits_certification(
         base,
         ts_columns=_MART5_TOPIC_TS_COLS,
         sent_columns=_MART5_TOPIC_SENT_COLS,
+        preloaded=_preloaded,
     )
     for p in topic_paths:
         if p not in core_paths:
@@ -7585,11 +8176,46 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                 if "authority_coverage_tier" in h.columns
                 else pd.Series(pd.NA, index=h.index, dtype="string")
             )
+            if auth_tier.isna().any():
+                st_fb = (
+                    _safe_state_col(h)
+                    if "State_Abbr" in h.columns
+                    else normalize_state_abbr(
+                        h["county_fips_2022"]
+                        .astype("string")
+                        .str.slice(0, 2)
+                        .map(STATE_FIPS_TO_ABBR)
+                    )
+                )
+                derived_tiers: list[object] = []
+                for cur_t, s_val, c_val, st_val in zip(
+                    auth_tier.tolist(),
+                    src_s.tolist(),
+                    coa_s.tolist(),
+                    st_fb.tolist(),
+                    strict=True,
+                ):
+                    if pd.notna(cur_t) and str(cur_t).strip():
+                        derived_tiers.append(str(cur_t).strip())
+                    else:
+                        derived_tiers.append(
+                            _default_authority_coverage_tier(
+                                str(s_val) if pd.notna(s_val) else "",
+                                str(c_val) if pd.notna(c_val) else "",
+                                str(st_val) if pd.notna(st_val) else None,
+                            )
+                        )
+                auth_tier = pd.Series(derived_tiers, index=h.index, dtype="string")
+            alfin_c89_h = _num_series(h, "alfin_code89_general_gov_usd")
+            alfin_c89_h = alfin_c89_h.where(alfin_c89_h > 0.0, np.nan)
+            alfin_dir_h = _num_series(h, "alfin_total_direct_exp_usd")
+            alfin_dir_h = alfin_dir_h.where(alfin_dir_h > 0.0, np.nan)
             budget_share = _num_series(h, "election_share_of_county_budget")
-            # Preserve NULL election_share_of_county_budget on MI county+muni/twp rows to prevent
-            # government-tier mismatch against county-government-only ALFIN denominators.
+            # Preserve NULL election_share_of_county_budget on MI county+muni/twp rows and on
+            # incomplete ALFIN stub denominators (requiring Code 89 > 0 AND direct exp > 0).
             is_mi_total_tier = (auth_tier.str.lower() == "county_plus_muni_twp_total").fillna(False)
-            budget_share = budget_share.where(~is_mi_total_tier, np.nan)
+            alfin_complete_h = alfin_c89_h.notna() & alfin_dir_h.notna()
+            budget_share = budget_share.where((~is_mi_total_tier) & alfin_complete_h, np.nan)
             budget_df = pd.DataFrame(
                 {
                     "Year": h["Year"],
@@ -7620,10 +8246,8 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                         if "source_system" in h.columns
                         else pd.Series("budget_harmonizer", index=h.index, dtype="string")
                     ),
-                    "alfin_code89_general_gov_usd": _num_series(h, "alfin_code89_general_gov_usd"),
-                    "_alfin_total_direct_exp_usd": _num_series(
-                        h, "alfin_total_direct_exp_usd"
-                    ).where(_num_series(h, "alfin_total_direct_exp_usd") > 0.0, np.nan),
+                    "alfin_code89_general_gov_usd": alfin_c89_h,
+                    "alfin_total_direct_exp_usd": alfin_dir_h,
                     "alfin_survey_kind": (
                         clean_opt_str(h["alfin_survey_kind"])
                         if "alfin_survey_kind" in h.columns
@@ -7709,7 +8333,7 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                     budget_df = al.rename(
                         columns={
                             "_alfin_c89": "alfin_code89_general_gov_usd",
-                            "_alfin_direct": "_alfin_total_direct_exp_usd",
+                            "_alfin_direct": "alfin_total_direct_exp_usd",
                             "_alfin_kind": "alfin_survey_kind",
                         }
                     )
@@ -7723,12 +8347,12 @@ def _collect_harmonized_election_budgets(tracker: _SourceTracker) -> pd.DataFram
                         budget_df["alfin_code89_general_gov_usd"] = c89_cur.fillna(
                             budget_df["_alfin_c89"]
                         )
-                    if "_alfin_total_direct_exp_usd" not in budget_df.columns:
-                        budget_df["_alfin_total_direct_exp_usd"] = budget_df["_alfin_direct"]
+                    if "alfin_total_direct_exp_usd" not in budget_df.columns:
+                        budget_df["alfin_total_direct_exp_usd"] = budget_df["_alfin_direct"]
                     else:
-                        dir_cur = _num_series(budget_df, "_alfin_total_direct_exp_usd")
+                        dir_cur = _num_series(budget_df, "alfin_total_direct_exp_usd")
                         dir_cur = dir_cur.where(dir_cur > 0.0, np.nan)
-                        budget_df["_alfin_total_direct_exp_usd"] = dir_cur.fillna(
+                        budget_df["alfin_total_direct_exp_usd"] = dir_cur.fillna(
                             budget_df["_alfin_direct"]
                         )
                     if "alfin_survey_kind" not in budget_df.columns:
@@ -7904,12 +8528,20 @@ def build_mart_6_governance_finance_shocks(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 6: Mohr/CTCL/HAVA/CA SCO + Ferrer/LDE/BPC/Hall/Voteview + OpenFEMA/NOAA."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     tracker = _SourceTracker.discover(base, extra_roots, allowed_tiers=allowed_tiers)
+    preloaded_pair = (
+        (_preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths))
+        if _preloaded is not None
+        else None
+    )
     df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(
-        base, ("turnout_tot", "regist_tot", "mail_ret", "mail_rej_tot")
+        base,
+        ("turnout_tot", "regist_tot", "mail_ret", "mail_rej_tot"),
+        preloaded=preloaded_pair,
     )
     geo_20_to_22 = _county_2020_to_2022_bridge_from_ts(valid_ts)
 
@@ -7950,25 +8582,29 @@ def build_mart_6_governance_finance_shocks(
             )
             df = _left_merge_unique(df, mo_agg, on=("Year", "county_fips_2022"))
 
-    # 2. CTCL 2020 grants
+    # 2. CTCL 2020 grants (strictly Year == 2020; Harvard Dataverse panel repeats 2020 amounts
+    #    across 1992-2020 as time-invariant covariates — NEVER broadcast onto pre-2020 cycles!)
     ctcl = tracker.load_first(
         "ctcl_grants", ("ctcl_grants_with_small_counties*.parquet", "ctcl_grants_panel*.parquet")
     )
     if ctcl is not None and not ctcl.empty:
+        grant_amt = _num_series(ctcl, "grant_amount_usd")
         ct = pd.DataFrame(
             {
                 "Year": _safe_year_col(ctcl),
                 "county_fips_2022": _safe_county_col(ctcl),
-                "ctcl_grant_amount_usd": _num_series(ctcl, "grant_amount_usd"),
+                "ctcl_grant_amount_usd": grant_amt,
                 "ctcl_grant_per_capita": _num_series(ctcl, "grant_amount_per_capita"),
                 "ctcl_received_grant": (
-                    _bool_series(ctcl, "received_ctcl_grant")
+                    _nullable_bool_series(ctcl, "received_ctcl_grant")
                     if "received_ctcl_grant" in ctcl.columns
-                    else (_num_series(ctcl, "grant_amount_usd") > 0).fillna(False)
+                    else (grant_amt > 0).where(grant_amt.notna(), pd.NA).astype("boolean")
                 ),
             }
         )
-        df = _left_merge_unique(df, ct, on=("Year", "county_fips_2022"))
+        ct = ct.loc[(ct["Year"] == 2020).fillna(False)].copy()
+        if not ct.empty:
+            df = _left_merge_unique(df, ct, on=("Year", "county_fips_2022"))
 
     # 3. USAspending HAVA state-year
     hava = tracker.load_first("hava_usaspending", ("hava_usaspending_state_year*.parquet",))
@@ -8054,7 +8690,8 @@ def build_mart_6_governance_finance_shocks(
         )
         df = _left_merge_unique(df, bp, on=("Year", "State_Abbr"))
 
-    # 8. Hall peer-reviewed VBM adoption
+    # 8. Hall peer-reviewed CA Voter's Choice Act (VCA) adoption (strictly scoped to covered
+    #    states in the loaded hall table, e.g. CA; NEVER fillna(False) on out-of-study states!)
     hall = tracker.load_first(
         "hall_vbm", ("hall_ca_vbm_adoption*.parquet", "hall_vbm_panel*.parquet")
     )
@@ -8064,12 +8701,28 @@ def build_mart_6_governance_finance_shocks(
                 "county_fips_2022": _safe_county_col(hall),
                 "hall_vca_first_year": _num_series(hall, "vca_first_year"),
             }
-        )
-        df = _left_merge_unique(df, hl, on=("county_fips_2022",))
-        first_yr = _num_series(df, "hall_vca_first_year")
-        df["hall_vbm_adopted_flag"] = (
-            first_yr.notna() & (_num_series(df, "Year") >= first_yr)
-        ).fillna(False)
+        ).dropna(subset=["county_fips_2022"])
+        if not hl.empty:
+            hall_states = set(
+                normalize_state_abbr(
+                    hl["county_fips_2022"].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+                )
+                .dropna()
+                .tolist()
+            )
+            df = _left_merge_unique(df, hl, on=("county_fips_2022",))
+            in_hall_scope = df["State_Abbr"].isin(hall_states)
+            first_yr = _num_series(df, "hall_vca_first_year")
+            adopted = pd.Series(pd.NA, index=df.index, dtype="boolean")
+            adopted.loc[in_hall_scope] = (
+                (
+                    first_yr.loc[in_hall_scope].notna()
+                    & (_num_series(df, "Year").loc[in_hall_scope] >= first_yr.loc[in_hall_scope])
+                )
+                .fillna(False)
+                .to_numpy()
+            )
+            df["hall_vbm_adopted_flag"] = adopted
 
     # 9. Voteview state delegation ideology
     vv_del = tracker.load_first("voteview_delegation", ("voteview_state_delegation*.parquet",))
@@ -8096,11 +8749,18 @@ def build_mart_6_governance_finance_shocks(
     )
     if fema is not None and not fema.empty:
         fm = fema.copy()
-        if "Year" not in fm.columns and "declaration_date" in fm.columns:
-            fm["Year"] = pd.to_numeric(
+        fm_yr = _safe_year_col(fm, ("Year", "election_year", "year"))
+        if fm_yr.isna().any() and "incident_begin_date" in fm.columns:
+            inc_yr = pd.to_numeric(
+                fm["incident_begin_date"].astype("string").str.slice(0, 4), errors="coerce"
+            ).astype("Int64")
+            fm_yr = fm_yr.where(fm_yr.notna(), inc_yr)
+        if fm_yr.isna().any() and "declaration_date" in fm.columns:
+            decl_yr = pd.to_numeric(
                 fm["declaration_date"].astype("string").str.slice(0, 4), errors="coerce"
-            )
-        fm["Year"] = _safe_year_col(fm, ("Year", "election_year", "year"))
+            ).astype("Int64")
+            fm_yr = fm_yr.where(fm_yr.notna(), decl_yr)
+        fm["Year"] = fm_yr
         fm["State_Abbr"] = _safe_state_col(fm)
         covered_fema_years = {int(y) for y in fm["Year"].dropna().tolist()}
         is_tribal_row = _bool_series(fm, "is_tribal_noncounty_declaration")
@@ -8223,6 +8883,20 @@ def build_mart_6_governance_finance_shocks(
             }
         )
         df = _left_merge_unique(df, al, on=("State_Abbr",))
+        yr_ge_2020 = (pd.to_numeric(df["Year"], errors="coerce") >= 2020).fillna(False)
+        for col in (
+            "alarm_cd2020_n_districts",
+            "alarm_cd2020_enacted_e_dem",
+            "alarm_cd2020_sim_e_dem_mean",
+            "alarm_cd2020_enacted_egap",
+            "alarm_cd2020_sim_egap_mean",
+            "alarm_cd2020_enacted_pbias",
+            "alarm_cd2020_sim_pbias_mean",
+            "alarm_cd2020_enacted_county_splits",
+            "alarm_cd2020_sim_county_splits_mean",
+        ):
+            if col in df.columns:
+                df[col] = df[col].where(yr_ge_2020, pd.NA)
 
     # 14. State-year campaign finance activity summaries (CO TRACER + NY Socrata, 1:1 State-Year)
     cf_frames: list[pd.DataFrame] = []
@@ -8301,23 +8975,28 @@ def build_mart_6_governance_finance_shocks(
     harm_budgets = _collect_harmonized_election_budgets(tracker)
     if not harm_budgets.empty:
         df = _left_merge_unique(df, harm_budgets, on=("Year", "county_fips_2022"))
-        if "_alfin_total_direct_exp_usd" in df.columns:
-            cur_share = _num_series(df, "election_share_of_county_budget")
-            direct_den = _num_series(df, "_alfin_total_direct_exp_usd")
-            tier_low = (
-                clean_opt_str(df["coa_authority_tier"]).str.lower()
-                if "coa_authority_tier" in df.columns
-                else pd.Series(pd.NA, index=df.index, dtype="string")
-            )
-            county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
-            raw_share = safe_rate(
-                _num_series(df, "election_spend_total_usd"),
-                direct_den.where(direct_den > 0.0, np.nan),
-            )
-            computed_share = raw_share.where((raw_share >= 0.0) & (raw_share < 1.0), np.nan)
-            share_fill = cur_share.isna() & county_gov_tier_ok & computed_share.notna()
-            df["election_share_of_county_budget"] = cur_share.where(~share_fill, computed_share)
-            df = df.drop(columns=["_alfin_total_direct_exp_usd"], errors="ignore")
+        cur_share = _num_series(df, "election_share_of_county_budget")
+        c89_den = _num_series(df, "alfin_code89_general_gov_usd")
+        direct_den = _num_series(df, "alfin_total_direct_exp_usd")
+        tier_low = (
+            clean_opt_str(df["coa_authority_tier"]).str.lower()
+            if "coa_authority_tier" in df.columns
+            else pd.Series(pd.NA, index=df.index, dtype="string")
+        )
+        county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
+        # Require non-stub ALFIN general-government completeness (Code 89 > 0 AND direct exp > 0)
+        # before emitting or preserving election_share_of_county_budget.
+        alfin_complete_ok = (c89_den > 0.0).fillna(False) & (direct_den > 0.0).fillna(False)
+        cur_share = cur_share.where(county_gov_tier_ok & alfin_complete_ok, np.nan)
+        raw_share = safe_rate(
+            _num_series(df, "election_spend_total_usd"),
+            direct_den.where(alfin_complete_ok, np.nan),
+        )
+        computed_share = raw_share.where((raw_share >= 0.0) & (raw_share < 1.0), np.nan)
+        share_fill = (
+            cur_share.isna() & county_gov_tier_ok & alfin_complete_ok & computed_share.notna()
+        )
+        df["election_share_of_county_budget"] = cur_share.where(~share_fill, computed_share)
 
     df["election_spend_per_reg_voter_usd"] = safe_rate(
         _num_series(df, "election_spend_total_usd"), _num_series(df, "eavs_regist_tot")
@@ -8599,24 +9278,37 @@ def build_mart_7_equity_disability_tribal_litigation(
     allowed_tiers: Collection[ConnectorTier] | None = None,
     out_dir: Path | None = None,
     verify_odcs: bool = True,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 7: SVRA race anchors + SVI + Disability + Tribal + PDB + BLS + VRA + CL + TX."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     tracker = _SourceTracker.discover(base, extra_roots, allowed_tiers=allowed_tiers)
+    preloaded_pair = (
+        (_preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths))
+        if _preloaded is not None
+        else None
+    )
     df, valid_ts, core_paths = _build_eavs_county_spine_with_rows(
         base,
         ("turnout_tot", "regist_tot", "regist_actv", "mail_rej_tot", "prov_rej", "remov_tot"),
         extra_cols=("Jurisdiction_Name", "canonical_geo_id", "geo_resolution"),
+        preloaded=preloaded_pair,
     )
 
     df["is_self_reported_race_state"] = df["State_Abbr"].isin(SELF_REPORTED_RACE_STATES)
-    # Kuriwaki & McCartan (2026) ecological fallacy guard on non-self-reported race states.
-    df["ecological_fallacy_guard_flag"] = ~df["is_self_reported_race_state"]
 
     # 1. Self-reported race / SVRA anchors (AL/FL/LA/NC/SC/WA)
     svra = _collect_svra_race_anchors(tracker)
     if not svra.empty:
         df = _left_merge_unique(df, svra, on=("Year", "county_fips_2022"))
+    # Kuriwaki & McCartan (2026) ecological fallacy guard reflects ACTUAL attached SVRA presence
+    # (True whenever svra_black_share is absent, including Tier-A builds & uncovered cycles).
+    has_svra_anchor = (
+        _num_series(df, "svra_black_share").notna()
+        if "svra_black_share" in df.columns
+        else pd.Series(False, index=df.index, dtype="bool")
+    )
+    df["ecological_fallacy_guard_flag"] = (~has_svra_anchor).astype("bool")
 
     # 2. CDC SVI 2022 county
     svi = tracker.load_first("cdc_svi", ("cdc_svi_*county*.parquet",))
@@ -8679,29 +9371,34 @@ def build_mart_7_equity_disability_tribal_litigation(
         )
         df = _left_merge_unique(df, m_sub, on=("county_fips_2022",))
 
-    # 6. Hur-Achen Raked CPS Disability (state-year, Tier B)
+    # 6. Hur-Achen Raked CPS Disability (state-year, Tier B; nullable flag stays NA when unmatched)
     cps = tracker.load_first("cps_disability_state", ("cps_voting_disability_state*.parquet",))
     if cps is not None and not cps.empty:
         raked_turn = _num_series(cps, "raked_turnout_rate")
+        raked_dis = _num_series(cps, "raked_disability_turnout_rate")
         c_sub = pd.DataFrame(
             {
                 "Year": _safe_year_col(cps),
                 "State_Abbr": _safe_state_col(cps),
                 "cps_raked_turnout_rate": raked_turn,
-                "cps_raked_disability_turnout_rate": _num_series(
-                    cps, "raked_disability_turnout_rate"
-                ),
+                "cps_raked_disability_turnout_rate": raked_dis,
                 "cps_raked_nondisability_turnout_rate": _num_series(
                     cps, "raked_nondisability_turnout_rate"
                 ),
                 "cps_raked_disability_turnout_gap": _num_series(
                     cps, "raked_disability_turnout_gap"
                 ),
-                "cps_hur_achen_raked_flag": raked_turn.notna(),
+                "cps_hur_achen_raked_flag": (raked_turn.notna() | raked_dis.notna()).astype(
+                    "boolean"
+                ),
             }
         )
-        df = _left_merge_unique(df, c_sub, on=("Year", "State_Abbr"))
-    df["cps_hur_achen_raked_flag"] = _bool_series(df, "cps_hur_achen_raked_flag")
+        df = _left_merge_unique(df, c_sub, on=("Year", "State_Abbr"), indicator="_cps_match")
+        cps_matched = df.pop("_cps_match").eq("both") if "_cps_match" in df.columns else False
+        cps_flag = _nullable_bool_series(df, "cps_hur_achen_raked_flag")
+        df["cps_hur_achen_raked_flag"] = cps_flag.where(cps_matched, pd.NA)
+    else:
+        df["cps_hur_achen_raked_flag"] = pd.Series(pd.NA, index=df.index, dtype="boolean")
 
     # 7. Tribal AIANNH & CVAP county (preserve nullable has_aiannh_overlap; never coerce CT 09180!)
     tribal = tracker.load_first("tribal_aiannh", ("tribal_aiannh_county*.parquet",))
@@ -8870,10 +9567,63 @@ def build_mart_7_equity_disability_tribal_litigation(
             )
             df = _left_merge_unique(df, sp_eq, on=("Year", "State_Abbr"))
 
+    # Gate modern 2020+ cross-sectional equity snapshots (SVI 2022, ACS B18101/S1810/Mobility/
+    # Broadband/LEP, Tribal AIANNH 2020+, PDB 2020/2026, Urban Education CCD/SAIPE) strictly to
+    # Year >= 2020 so 2004-2018 historical cycles never carry 2022-2026 look-ahead values.
+    if not df.empty:
+        yr_ge_2020 = (pd.to_numeric(df["Year"], errors="coerce") >= 2020).fillna(False)
+        for col in (
+            "svi_rpl_themes",
+            "svi_rpl_theme1_ses",
+            "svi_rpl_theme3_minority",
+            "svi_ep_disabl",
+            "svi_ep_limeng",
+            "svi_ep_noint",
+            "acs_b18101_adult_disability_rate",
+            "acs_b18101_senior_65plus_disability_rate",
+            "acs_s1810_adult_disability_share",
+            "acs_s1810_ambulatory_18plus_share",
+            "acs_s1810_vision_18plus_share",
+            "acs_mobility_rate_1yr",
+            "acs_broadband_any_share",
+            "acs_no_internet_share",
+            "acs_adult_18plus_lep_share",
+            "has_aiannh_overlap",
+            "aiannh_land_area_share",
+            "aian_cvap_share",
+            "aiannh_tract_cvap_share",
+            "tribal_total_cvap_est",
+            "pdb_low_response_score_pop_wtd",
+            "pdb_self_response_rate_cen_2020",
+            "pdb_pct_rural_pop_cen_2020",
+            "pdb_med_hhd_inc",
+            "urban_ed_n_leas",
+            "urban_ed_number_of_schools",
+            "urban_ed_ccd_total_enrollment",
+            "urban_ed_saipe_child_poverty_rate",
+            "urban_ed_locale_rural_share",
+            "urban_ed_locale_city_share",
+            "urban_ed_data_year",
+        ):
+            if col in df.columns:
+                df[col] = df[col].where(yr_ge_2020, pd.NA)
+
     # 15. VRA Section 203 language coverage & ACS 5-year county CVAP (Tier-A census_context)
-    geo_bridge_ctx = _load_geo_bridge_for_context(base)
-    df = _attach_vra_sec203_to_mart_7(df, valid_ts, base, tracker, geo_bridge=geo_bridge_ctx)
-    df = _attach_county_cvap_to_mart_7(df, valid_ts, base, tracker, geo_bridge=geo_bridge_ctx)
+    geo_bridge_ctx = (
+        _preloaded.geo_bridge
+        if (_preloaded is not None and _preloaded.geo_bridge is not None)
+        else _load_geo_bridge_for_context(base)
+    )
+    df = _attach_vra_sec203_to_mart_7(df, valid_ts, tracker, geo_bridge=geo_bridge_ctx)
+    df = _attach_county_cvap_to_mart_7(
+        df,
+        valid_ts,
+        base,
+        tracker,
+        geo_bridge=geo_bridge_ctx,
+        core_paths=core_paths,
+        preloaded=_preloaded,
+    )
 
     # Propagate OMB SPD 15 race_schema_vintage cleanly for every county-year row
     if not df.empty:
@@ -9022,6 +9772,17 @@ def _collect_open_cvr_summaries(
         else:
             has_uo = under_s.notna() | over_s.notna()
             resid_s = (under_s.fillna(0.0) + over_s.fillna(0.0)).where(has_uo, np.nan)
+        # Inseparable Dominion / NYC CVR exports fold under+over into residual_votes while emitting
+        # 0 for undervotes & overvotes; mask those 0 placeholders to NaN so under+over != residual
+        # never misleads downstream analysts.
+        inseparable_uo = (
+            (under_s == 0.0).fillna(False)
+            & (over_s == 0.0).fillna(False)
+            & (resid_s > 0.0).fillna(False)
+        )
+        if inseparable_uo.any():
+            under_s = under_s.mask(inseparable_uo, np.nan)
+            over_s = over_s.mask(inseparable_uo, np.nan)
 
         # Scope cvr_rcv_ballots_cast & cvr_rcv_exhausted_ballots strictly to multi-round RCV
         # contests (is_rcv == True & rcv_rounds > 1 when present, else rows with non-null exh).
@@ -9070,7 +9831,7 @@ def _collect_open_cvr_summaries(
             if w.empty:
                 return None
             agg = w.groupby(["Year", "State_Abbr", "cd_geoid"], as_index=False).agg(
-                cvr_ballots_cast=("ballots", _sum_min1),
+                cvr_ballot_contest_evaluations=("ballots", _sum_min1),
                 cvr_undervotes=("under", _sum_min1),
                 cvr_overvotes=("over", _sum_min1),
                 cvr_residual_votes=("resid", _sum_min1),
@@ -9117,7 +9878,7 @@ def _collect_open_cvr_summaries(
             if w.empty:
                 return None
             agg = w.groupby(["Year", "State_Abbr", "county_fips"], as_index=False).agg(
-                cvr_ballots_cast=("ballots", _sum_min1),
+                cvr_ballot_contest_evaluations=("ballots", _sum_min1),
                 cvr_undervotes=("under", _sum_min1),
                 cvr_overvotes=("over", _sum_min1),
                 cvr_residual_votes=("resid", _sum_min1),
@@ -9131,7 +9892,7 @@ def _collect_open_cvr_summaries(
         if w.empty:
             return None
         agg = w.groupby(["Year", "State_Abbr"], as_index=False).agg(
-            cvr_ballots_cast=("ballots", _sum_min1),
+            cvr_ballot_contest_evaluations=("ballots", _sum_min1),
             cvr_undervotes=("under", _sum_min1),
             cvr_overvotes=("over", _sum_min1),
             cvr_residual_votes=("resid", _sum_min1),
@@ -9281,7 +10042,7 @@ def _collect_open_cvr_summaries(
         pd.concat(county_rows, ignore_index=True)
         .groupby(["Year", "State_Abbr", "county_fips"], as_index=False)
         .agg(
-            cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+            cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
             cvr_undervotes=("cvr_undervotes", _sum_min1),
             cvr_overvotes=("cvr_overvotes", _sum_min1),
             cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -9296,7 +10057,7 @@ def _collect_open_cvr_summaries(
         pd.concat(state_rows, ignore_index=True)
         .groupby(["Year", "State_Abbr"], as_index=False)
         .agg(
-            cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+            cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
             cvr_undervotes=("cvr_undervotes", _sum_min1),
             cvr_overvotes=("cvr_overvotes", _sum_min1),
             cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -9311,7 +10072,7 @@ def _collect_open_cvr_summaries(
         pd.concat(direct_cd_rows, ignore_index=True)
         .groupby(["Year", "State_Abbr", "cd_geoid"], as_index=False)
         .agg(
-            cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+            cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
             cvr_undervotes=("cvr_undervotes", _sum_min1),
             cvr_overvotes=("cvr_overvotes", _sum_min1),
             cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -9397,7 +10158,7 @@ def _bridge_cvr_to_cd(
     if merged.empty:
         return pd.DataFrame()
     for col in (
-        "cvr_ballots_cast",
+        "cvr_ballot_contest_evaluations",
         "cvr_undervotes",
         "cvr_overvotes",
         "cvr_residual_votes",
@@ -9408,7 +10169,7 @@ def _bridge_cvr_to_cd(
     merged["_obs_n"] = 1
     merged["_obs_unsplit_w"] = np.where(~merged["_is_split"], merged["_base_w"], 0.0)
     agg = merged.groupby(["Year", "_cd"], as_index=False).agg(
-        cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+        cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
         cvr_undervotes=("cvr_undervotes", _sum_min1),
         cvr_overvotes=("cvr_overvotes", _sum_min1),
         cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -9998,6 +10759,28 @@ def _collect_certified_precinct_spine_summaries(
     )
 
 
+def _canonical_cvr_congress(year: int, available_congresses: Collection[int]) -> int:
+    """Select the single canonical Congress for a CVR year to guarantee zero cross-Congress dup."""
+    avail = sorted({int(c) for c in available_congresses})
+    if not avail:
+        return 119
+    yr = int(year)
+    if yr >= 2026:
+        for pref in (120, 119, 118):
+            if pref in avail:
+                return pref
+        return avail[-1]
+    if yr >= 2024:
+        for pref in (119, 118, 120):
+            if pref in avail:
+                return pref
+        return avail[0]
+    for pref in (118, 119, 120):
+        if pref in avail:
+            return pref
+    return avail[0]
+
+
 def build_mart_8_cd_rollups_cvr_forensics(
     data_dir: Path | None = None,
     *,
@@ -10007,6 +10790,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
     out_dir: Path | None = None,
     verify_odcs: bool = True,
     skip_if_empty: bool = False,
+    _preloaded: _PreloadedCoreInputs | None = None,
 ) -> dict[str, Any]:
     """Build Mart 8: CD118/CD119/CD120 Block-VAP/Geocorr Manski rollups + Open CVR forensics."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
@@ -10020,7 +10804,10 @@ def build_mart_8_cd_rollups_cvr_forensics(
         "prov_rej",
         "remov_tot",
     )
-    ts_raw, core_paths = _load_eavs_timeseries_with_bridge(base, columns=mart8_num_cols)
+    if _preloaded is not None:
+        ts_raw, core_paths = _preloaded.ts_with_bridge, list(_preloaded.ts_bridge_paths)
+    else:
+        ts_raw, core_paths = _load_eavs_timeseries_with_bridge(base, columns=mart8_num_cols)
     eavs_co_22, _ = _build_eavs_county_spine(base, mart8_num_cols, preloaded=(ts_raw, core_paths))
     eavs_co_20, _ = _build_eavs_county_2020_spine(
         base, mart8_num_cols, preloaded=(ts_raw, core_paths)
@@ -10158,6 +10945,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
     )
 
     rollup_frames: list[pd.DataFrame] = []
+    cvr_candidate_frames: list[pd.DataFrame] = []
     for congress, cw_df, spine_df, cw_county_col, cw_cd_col, cw_share_col, cw_basis in crosswalks:
         if (
             spine_df.empty
@@ -10197,40 +10985,9 @@ def build_mart_8_cd_rollups_cvr_forensics(
             county_share_col=r_share,
             weight_basis=r_basis,
         )
-        cvr_value_cols = [
-            "cvr_ballots_cast",
-            "cvr_undervotes",
-            "cvr_overvotes",
-            "cvr_residual_votes",
-            "cvr_rcv_ballots_cast",
-            "cvr_rcv_exhausted_ballots",
-            "cvr_sources",
-        ]
         direct_cd_in_cong = (
             direct_cd_cvr.loc[direct_cd_cvr["cd_geoid"].isin(valid_cds)].copy()
             if not direct_cd_cvr.empty
-            else pd.DataFrame()
-        )
-        # Combine county-bridged CD CVRs with direct city-scoped CD CVRs (e.g. Minneapolis -> 2705)
-        # cleanly for EAVS-year joins (sum counts & merge source tokens without double-count).
-        cd_cvr_parts: list[pd.DataFrame] = []
-        if not cd_cvr_full.empty:
-            cd_cvr_parts.append(cd_cvr_full[["Year", "cd_geoid", *cvr_value_cols]])
-        if not direct_cd_in_cong.empty:
-            cd_cvr_parts.append(direct_cd_in_cong[["Year", "cd_geoid", *cvr_value_cols]])
-        cd_cvr_for_eavs = (
-            pd.concat(cd_cvr_parts, ignore_index=True)
-            .groupby(["Year", "cd_geoid"], as_index=False)
-            .agg(
-                cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
-                cvr_undervotes=("cvr_undervotes", _sum_min1),
-                cvr_overvotes=("cvr_overvotes", _sum_min1),
-                cvr_residual_votes=("cvr_residual_votes", _sum_min1),
-                cvr_rcv_ballots_cast=("cvr_rcv_ballots_cast", _sum_min1),
-                cvr_rcv_exhausted_ballots=("cvr_rcv_exhausted_ballots", _sum_min1),
-                cvr_sources=("cvr_sources", _merge_source_tokens),
-            )
-            if cd_cvr_parts
             else pd.DataFrame()
         )
 
@@ -10437,39 +11194,6 @@ def build_mart_8_cd_rollups_cvr_forensics(
                 manski["Year"] = int(yr)
                 manski["congress"] = int(congress)
                 manski["metric_name"] = metric_label
-                # Attach county/direct-CD CVR first, then at-large state CVR (AK, DE) as fallback.
-                if not cd_cvr_for_eavs.empty:
-                    manski = _left_merge_unique(manski, cd_cvr_for_eavs, on=("Year", "cd_geoid"))
-                if not st_cvr_at_large.empty:
-                    st_ren = st_cvr_at_large.drop(columns=["State_Abbr"], errors="ignore").rename(
-                        columns={
-                            "cvr_ballots_cast": "_st_b",
-                            "cvr_undervotes": "_st_u",
-                            "cvr_overvotes": "_st_o",
-                            "cvr_residual_votes": "_st_r",
-                            "cvr_rcv_ballots_cast": "_st_rb",
-                            "cvr_rcv_exhausted_ballots": "_st_e",
-                            "cvr_sources": "_st_s",
-                        }
-                    )
-                    manski = _left_merge_unique(manski, st_ren, on=("Year", "cd_geoid"))
-                    for dst, src in (
-                        ("cvr_ballots_cast", "_st_b"),
-                        ("cvr_undervotes", "_st_u"),
-                        ("cvr_overvotes", "_st_o"),
-                        ("cvr_residual_votes", "_st_r"),
-                        ("cvr_rcv_ballots_cast", "_st_rb"),
-                        ("cvr_rcv_exhausted_ballots", "_st_e"),
-                        ("cvr_sources", "_st_s"),
-                    ):
-                        if dst not in manski.columns:
-                            manski[dst] = manski[src]
-                        else:
-                            manski[dst] = manski[dst].combine_first(manski[src])
-                    manski = manski.drop(
-                        columns=["_st_b", "_st_u", "_st_o", "_st_r", "_st_rb", "_st_e", "_st_s"],
-                        errors="ignore",
-                    )
 
                 # Attach precinct-block spine diagnostics: coalesce Case A (direct block-to-CD)
                 # over Case B (county-to-CD with split-CD ecological-fallacy masking) by cd_geoid.
@@ -10593,74 +11317,130 @@ def build_mart_8_cd_rollups_cvr_forensics(
                 manski["precinct_spine_qa_status"] = qa_status_s
                 rollup_frames.append(manski)
 
-        # Emit clean CVR-only rows for non-EAVS years (e.g. 2026G CVRs & Minneapolis odd years)
-        # with harmonized crosswalk metadata across county-bridged, direct-CD, and at-large streams.
-        eavs_year_set = set(all_years)
-        extra_cvr_parts: list[pd.DataFrame] = []
+        # Emit dedicated CVR-forensics rows (metric_name == 'cvr_forensics_only') for ALL CVR
+        # years (both EAVS and non-EAVS cycles), then deduplicate across Congresses below so
+        # every (Year, cd_geoid) carries CVR counts on strictly ONE canonical row (zero 4x/12x dup).
+        cong_cvr_parts: list[pd.DataFrame] = []
         if not cd_cvr_full.empty:
-            cd_extra = cd_cvr_full.loc[~cd_cvr_full["Year"].astype(int).isin(eavs_year_set)].copy()
-            if not cd_extra.empty:
-                cd_extra["State_Abbr"] = normalize_state_abbr(
-                    cd_extra["cd_geoid"].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
-                )
-                cd_extra["congress"] = int(congress)
-                cd_extra["metric_name"] = "cvr_forensics_only"
-                cd_extra["aggregation_mode"] = "cvr_only"
-                cd_extra["weight_basis"] = r_basis
-                cd_extra["n_counties_total"] = cd_extra["_cvr_n_total"]
-                cd_extra["n_unsplit_counties"] = cd_extra["_cvr_n_unsplit"]
-                cd_extra["n_split_counties"] = cd_extra["_cvr_n_split"]
-                cd_extra["exact_share"] = cd_extra["_cvr_exact_share"]
-                cd_extra["has_split_counties"] = cd_extra["_cvr_has_split"]
-                cd_extra["requires_manski_bounds"] = cd_extra["_cvr_requires_manski"]
-                cd_extra = cd_extra.drop(
-                    columns=[
-                        "_cvr_n_total",
-                        "_cvr_n_unsplit",
-                        "_cvr_n_split",
-                        "_cvr_exact_share",
-                        "_cvr_has_split",
-                        "_cvr_requires_manski",
-                    ]
-                )
-                extra_cvr_parts.append(cd_extra)
-        if not direct_cd_in_cong.empty:
-            dir_extra = direct_cd_in_cong.loc[
-                ~direct_cd_in_cong["Year"].astype(int).isin(eavs_year_set)
-            ].copy()
-            if not dir_extra.empty:
-                dir_extra["congress"] = int(congress)
-                dir_extra["metric_name"] = "cvr_forensics_only"
-                dir_extra["aggregation_mode"] = "cvr_only"
-                dir_extra["weight_basis"] = _WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED
-                dir_extra["n_counties_total"] = 1
-                dir_extra["n_unsplit_counties"] = 1
-                dir_extra["n_split_counties"] = 0
-                dir_extra["exact_share"] = 1.0
-                dir_extra["has_split_counties"] = False
-                dir_extra["requires_manski_bounds"] = False
-                extra_cvr_parts.append(dir_extra)
-        if not st_cvr_at_large.empty:
-            st_extra = st_cvr_at_large.loc[
-                ~st_cvr_at_large["Year"].astype(int).isin(eavs_year_set)
-            ].copy()
-            if not st_extra.empty:
-                st_extra["congress"] = int(congress)
-                st_extra["metric_name"] = "cvr_forensics_only"
-                st_extra["aggregation_mode"] = "cvr_only"
-                st_extra["weight_basis"] = WEIGHT_BASIS_STATEWIDE_AT_LARGE
-                st_extra["n_counties_total"] = 1
-                st_extra["n_unsplit_counties"] = 1
-                st_extra["n_split_counties"] = 0
-                st_extra["exact_share"] = 1.0
-                st_extra["has_split_counties"] = False
-                st_extra["requires_manski_bounds"] = False
-                extra_cvr_parts.append(st_extra)
-        if extra_cvr_parts:
-            extra_cvr = pd.concat(extra_cvr_parts, ignore_index=True).drop_duplicates(
-                subset=["Year", "congress", "cd_geoid", "metric_name"], keep="first"
+            cd_part = cd_cvr_full.copy()
+            cd_part["State_Abbr"] = normalize_state_abbr(
+                cd_part["cd_geoid"].astype("string").str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
             )
-            rollup_frames.append(extra_cvr)
+            cd_part["congress"] = int(congress)
+            cd_part["metric_name"] = "cvr_forensics_only"
+            cd_part["aggregation_mode"] = "cvr_only"
+            cd_part["weight_basis"] = r_basis
+            cd_part["n_counties_total"] = cd_part["_cvr_n_total"]
+            cd_part["n_unsplit_counties"] = cd_part["_cvr_n_unsplit"]
+            cd_part["n_split_counties"] = cd_part["_cvr_n_split"]
+            cd_part["exact_share"] = cd_part["_cvr_exact_share"]
+            cd_part["has_split_counties"] = cd_part["_cvr_has_split"]
+            cd_part["requires_manski_bounds"] = cd_part["_cvr_requires_manski"]
+            cd_part = cd_part.drop(
+                columns=[
+                    "_cvr_n_total",
+                    "_cvr_n_unsplit",
+                    "_cvr_n_split",
+                    "_cvr_exact_share",
+                    "_cvr_has_split",
+                    "_cvr_requires_manski",
+                ]
+            )
+            cong_cvr_parts.append(cd_part)
+        if not direct_cd_in_cong.empty:
+            dir_part = direct_cd_in_cong.copy()
+            dir_part["congress"] = int(congress)
+            dir_part["metric_name"] = "cvr_forensics_only"
+            dir_part["aggregation_mode"] = "cvr_only"
+            dir_part["weight_basis"] = _WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED
+            dir_part["n_counties_total"] = 1
+            dir_part["n_unsplit_counties"] = 1
+            dir_part["n_split_counties"] = 0
+            dir_part["exact_share"] = 1.0
+            dir_part["has_split_counties"] = False
+            dir_part["requires_manski_bounds"] = False
+            cong_cvr_parts.append(dir_part)
+        if cong_cvr_parts:
+            combined_cd_cvr = pd.concat(cong_cvr_parts, ignore_index=True)
+            if combined_cd_cvr.duplicated(subset=["Year", "cd_geoid"]).any():
+                # Sum overlapping county-bridged + direct-CD counts (e.g., MN-05) cleanly.
+                combined_cd_cvr = combined_cd_cvr.groupby(
+                    ["Year", "congress", "cd_geoid", "metric_name"], as_index=False
+                ).agg(
+                    State_Abbr=("State_Abbr", "first"),
+                    aggregation_mode=("aggregation_mode", "first"),
+                    weight_basis=("weight_basis", "first"),
+                    n_counties_total=("n_counties_total", "first"),
+                    n_unsplit_counties=("n_unsplit_counties", "first"),
+                    n_split_counties=("n_split_counties", "first"),
+                    exact_share=("exact_share", "first"),
+                    has_split_counties=("has_split_counties", "first"),
+                    requires_manski_bounds=("requires_manski_bounds", "first"),
+                    cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
+                    cvr_undervotes=("cvr_undervotes", _sum_min1),
+                    cvr_overvotes=("cvr_overvotes", _sum_min1),
+                    cvr_residual_votes=("cvr_residual_votes", _sum_min1),
+                    cvr_rcv_ballots_cast=("cvr_rcv_ballots_cast", _sum_min1),
+                    cvr_rcv_exhausted_ballots=("cvr_rcv_exhausted_ballots", _sum_min1),
+                    cvr_sources=("cvr_sources", _merge_source_tokens),
+                )
+            cvr_candidate_frames.append(combined_cd_cvr)
+        if not st_cvr_at_large.empty:
+            existing_keys = (
+                set(
+                    zip(
+                        combined_cd_cvr["Year"].astype(int).tolist(),
+                        combined_cd_cvr["cd_geoid"].astype(str).tolist(),
+                        strict=True,
+                    )
+                )
+                if cong_cvr_parts
+                else set()
+            )
+            st_part = st_cvr_at_large.copy()
+            if existing_keys:
+                keep_st = [
+                    (int(y), str(c)) not in existing_keys
+                    for y, c in zip(
+                        st_part["Year"].astype(int).tolist(),
+                        st_part["cd_geoid"].astype(str).tolist(),
+                        strict=True,
+                    )
+                ]
+                st_part = st_part.loc[keep_st].copy()
+            if not st_part.empty:
+                st_part["congress"] = int(congress)
+                st_part["metric_name"] = "cvr_forensics_only"
+                st_part["aggregation_mode"] = "cvr_only"
+                st_part["weight_basis"] = WEIGHT_BASIS_STATEWIDE_AT_LARGE
+                st_part["n_counties_total"] = 1
+                st_part["n_unsplit_counties"] = 1
+                st_part["n_split_counties"] = 0
+                st_part["exact_share"] = 1.0
+                st_part["has_split_counties"] = False
+                st_part["requires_manski_bounds"] = False
+                cvr_candidate_frames.append(st_part)
+
+    if cvr_candidate_frames:
+        cvr_all = pd.concat(cvr_candidate_frames, ignore_index=True)
+        cvr_all["_yr_int"] = pd.to_numeric(cvr_all["Year"], errors="coerce").astype("Int64")
+        cvr_all["_cong_int"] = pd.to_numeric(cvr_all["congress"], errors="coerce").astype("Int64")
+        # Keep strictly ONE canonical Congress row per (Year, cd_geoid) so summing CVR counts
+        # across mart_8 never double-counts across Congress boundaries!
+        chosen_indices: list[int] = []
+        for (yr_k, _cd_k), grp in cvr_all.groupby(["_yr_int", "cd_geoid"], sort=True):
+            avail_c = grp["_cong_int"].dropna().astype(int).tolist()
+            target_c = _canonical_cvr_congress(int(yr_k), avail_c)
+            match_rows = grp.loc[grp["_cong_int"] == target_c]
+            chosen_indices.append(
+                int(match_rows.index[0]) if not match_rows.empty else int(grp.index[0])
+            )
+        cvr_canonical = (
+            cvr_all.loc[sorted(chosen_indices)]
+            .drop(columns=["_yr_int", "_cong_int"], errors="ignore")
+            .reset_index(drop=True)
+        )
+        rollup_frames.append(cvr_canonical)
 
     if rollup_frames:
         df = pd.concat(rollup_frames, ignore_index=True)
@@ -10671,7 +11451,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
             fb_frames.append(st_cvr)
         if not co_cvr.empty:
             co_to_st = co_cvr.groupby(["Year", "State_Abbr"], as_index=False).agg(
-                cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+                cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
                 cvr_undervotes=("cvr_undervotes", _sum_min1),
                 cvr_overvotes=("cvr_overvotes", _sum_min1),
                 cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -10682,7 +11462,7 @@ def build_mart_8_cd_rollups_cvr_forensics(
             fb_frames.append(co_to_st)
         if not direct_cd_cvr.empty:
             dir_to_st = direct_cd_cvr.groupby(["Year", "State_Abbr"], as_index=False).agg(
-                cvr_ballots_cast=("cvr_ballots_cast", _sum_min1),
+                cvr_ballot_contest_evaluations=("cvr_ballot_contest_evaluations", _sum_min1),
                 cvr_undervotes=("cvr_undervotes", _sum_min1),
                 cvr_overvotes=("cvr_overvotes", _sum_min1),
                 cvr_residual_votes=("cvr_residual_votes", _sum_min1),
@@ -10724,8 +11504,25 @@ def build_mart_8_cd_rollups_cvr_forensics(
             | ((cong_num == 119) & (yr_num < 2024))
             | ((cong_num == 120) & (yr_num < 2026))
         ).fillna(False)
+        df["is_active_congress_boundary"] = (
+            ((cong_num == 118) & (yr_num >= 2022) & (yr_num < 2024))
+            | ((cong_num == 119) & (yr_num >= 2024) & (yr_num < 2026))
+            | ((cong_num == 120) & (yr_num >= 2026) & (yr_num < 2028))
+        ).fillna(False)
+        # Final guard: mask zero-filled inseparable under/overvotes when residual_votes > 0.
+        if {"cvr_undervotes", "cvr_overvotes", "cvr_residual_votes"}.issubset(df.columns):
+            u_s = _num_series(df, "cvr_undervotes")
+            o_s = _num_series(df, "cvr_overvotes")
+            r_s = _num_series(df, "cvr_residual_votes")
+            insep = (
+                (u_s == 0.0).fillna(False) & (o_s == 0.0).fillna(False) & (r_s > 0.0).fillna(False)
+            )
+            if insep.any():
+                df["cvr_undervotes"] = u_s.mask(insep, np.nan)
+                df["cvr_overvotes"] = o_s.mask(insep, np.nan)
         df["cvr_residual_vote_rate"] = safe_rate(
-            _num_series(df, "cvr_residual_votes"), _num_series(df, "cvr_ballots_cast")
+            _num_series(df, "cvr_residual_votes"),
+            _num_series(df, "cvr_ballot_contest_evaluations"),
         )
         df["cvr_rcv_exhaustion_rate"] = safe_rate(
             _num_series(df, "cvr_rcv_exhausted_ballots"), _num_series(df, "cvr_rcv_ballots_cast")
@@ -10805,6 +11602,7 @@ def build_all_marts(
             verify_odcs=verify_odcs,
         )
 
+    preloaded_core = _preload_core_inputs(base)
     results: dict[str, dict[str, Any]] = {}
     for key, fn in MART_BUILDERS:
         if selected is not None and key not in selected:
@@ -10815,6 +11613,7 @@ def build_all_marts(
             "allowed_tiers": allowed_tiers,
             "out_dir": out_dir,
             "verify_odcs": verify_odcs,
+            "_preloaded": preloaded_core,
         }
         if key == "mart_8_cd_rollups_cvr_forensics":
             kwargs["skip_if_empty"] = skip_empty_marts

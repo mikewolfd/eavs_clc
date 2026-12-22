@@ -4708,6 +4708,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         visibility="public",
         derived_from=(
             _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_timeseries_sentinels"),
             _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),

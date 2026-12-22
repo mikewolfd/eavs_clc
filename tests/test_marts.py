@@ -1373,14 +1373,16 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
     # CD118 also populated for AL-02
     assert (2024, 118, "0102", "mail_rejection_rate") in m8.index
 
-    # AK-00 carries AK CVR residual & RCV exhaustion forensics loaded from extra_root!
-    ak00 = m8.loc[(2024, 119, "0200", "mail_rejection_rate")]
+    # Manski rows stay strictly CVR-free (zero 4x/12x duplication); CVR forensics live on
+    # single-canonical-row metric_name='cvr_forensics_only' rows!
+    assert bool(m8.loc[(2024, 119, "0200", "mail_rejection_rate"), "has_cvr_forensics"]) is False
+    ak00 = m8.loc[(2024, 119, "0200", "cvr_forensics_only")]
     assert bool(ak00["has_cvr_forensics"]) is True
     assert float(ak00["cvr_residual_vote_rate"]) == pytest.approx(0.02)
     assert float(ak00["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.04)
 
     # NV-01 carries Clark NV county-bridged CVR forensics (50% land share allocation -> same rate)
-    nv01 = m8.loc[(2024, 119, "3201", "mail_rejection_rate")]
+    nv01 = m8.loc[(2024, 119, "3201", "cvr_forensics_only")]
     assert bool(nv01["has_cvr_forensics"]) is True
     assert float(nv01["cvr_residual_vote_rate"]) == pytest.approx(0.02)
 
@@ -2126,10 +2128,10 @@ def test_r4_p0_3_real_wave_filenames_and_columns(tmp_path: Path) -> None:
     m8 = pd.read_parquet(build_mart_8_cd_rollups_cvr_forensics(data_dir)["parquet_path"]).set_index(
         ["Year", "congress", "cd_geoid", "metric_name"]
     )
-    ny12 = m8.loc[(2024, 119, "3612", "mail_rejection_rate")]
+    ny12 = m8.loc[(2024, 119, "3612", "cvr_forensics_only")]
     assert float(ny12["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.075)
     assert float(ny12["cvr_residual_vote_rate"]) == pytest.approx(0.015)
-    ny09 = m8.loc[(2024, 119, "3609", "mail_rejection_rate")]
+    ny09 = m8.loc[(2024, 119, "3609", "cvr_forensics_only")]
     assert int(ny09["cvr_undervotes"]) == 3_000
     assert int(ny09["cvr_overvotes"]) == 1_000
     assert float(ny09["cvr_residual_vote_rate"]) == pytest.approx(0.020)
@@ -3004,7 +3006,8 @@ def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: 
     ak00 = m8.loc[(2024, 119, "0200", "mail_rejection_rate")]
     assert str(ak00["aggregation_mode"]) == "statewide_at_large"
     assert float(ak00["cd_metric_point_safe"]) == pytest.approx(1_000.0 / 50_000.0)
-    assert float(ak00["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.03)
+    ak00_cvr = m8.loc[(2024, 119, "0200", "cvr_forensics_only")]
+    assert float(ak00_cvr["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.03)
 
 
 def test_mart_7_latest_snapshot_prefers_month_12_over_month_9(tmp_path: Path) -> None:
@@ -3734,11 +3737,11 @@ def test_mart_8_wave5_cvrs_and_clark_nv_deduplication(tmp_path: Path) -> None:
     nv01 = m8.loc[(2026, 119, "3201", "cvr_forensics_only")]
     nv02 = m8.loc[(2026, 119, "3202", "cvr_forensics_only")]
     nv04 = m8.loc[(2026, 119, "3204", "cvr_forensics_only")]
-    assert float(nv01["cvr_ballots_cast"]) == pytest.approx(60_000.0)
+    assert float(nv01["cvr_ballot_contest_evaluations"]) == pytest.approx(60_000.0)
     assert str(nv01["cvr_sources"]) == "clark_nv_cvr"
-    assert float(nv02["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    assert float(nv02["cvr_ballot_contest_evaluations"]) == pytest.approx(50_000.0)
     assert str(nv02["cvr_sources"]) == "nv_2026g_cvr"
-    assert float(nv04["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    assert float(nv04["cvr_ballot_contest_evaluations"]) == pytest.approx(50_000.0)
     assert str(nv04["cvr_sources"]) == "clark_nv_cvr;nv_2026g_cvr"
 
     # Dane WI 2026G
@@ -3746,18 +3749,18 @@ def test_mart_8_wave5_cvrs_and_clark_nv_deduplication(tmp_path: Path) -> None:
     assert float(wi02["cvr_residual_vote_rate"]) == pytest.approx(2_100.0 / 200_000.0)
     assert str(wi02["cvr_sources"]) == "wi_dane_2026g_cvr"
 
-    # Minneapolis RCV: 2020 attaches on EAVS row + 2025 on cvr_forensics_only; exhaustion stays NA!
-    mn05_20 = m8.loc[(2020, 119, "2705", "turnout_rate_registered")]
-    assert float(mn05_20["cvr_ballots_cast"]) == pytest.approx(8_000.0)
+    # Minneapolis RCV: 2020 & 2025 emit strictly on cvr_forensics_only; exhaustion stays NA!
+    mn05_20 = m8.loc[(2020, 119, "2705", "cvr_forensics_only")]
+    assert float(mn05_20["cvr_ballot_contest_evaluations"]) == pytest.approx(8_000.0)
     assert float(mn05_20["cvr_residual_vote_rate"]) == pytest.approx(320.0 / 8_000.0)
     assert pd.isna(mn05_20["cvr_rcv_exhausted_ballots"])
     mn05_25 = m8.loc[(2025, 119, "2705", "cvr_forensics_only")]
     assert float(mn05_25["cvr_residual_vote_rate"]) == pytest.approx(5_000.0 / 100_000.0)
     assert str(mn05_25["cvr_sources"]) == "minneapolis_rcv_cvr"
 
-    # Kuriwaki 2020 resolved cleanly via (AZ, MARICOPA) -> 04013 -> AZ-03
-    az03_20 = m8.loc[(2020, 119, "0403", "turnout_rate_registered")]
-    assert float(az03_20["cvr_ballots_cast"]) == pytest.approx(500_000.0)
+    # Kuriwaki 2020 resolved cleanly via (AZ, MARICOPA) -> 04013 -> AZ-03 on cvr_forensics_only
+    az03_20 = m8.loc[(2020, 119, "0403", "cvr_forensics_only")]
+    assert float(az03_20["cvr_ballot_contest_evaluations"]) == pytest.approx(500_000.0)
     assert str(az03_20["cvr_sources"]) == "kuriwaki_2020"
 
 
@@ -4960,7 +4963,7 @@ def test_reviewer_b_nyc_overlap_ak_rcv_denom_noaa_mask_fvap_de_and_mpls(tmp_path
     )
     # BLOCKER-3: NY-12 (50% of Manhattan) keeps 2.1M general ballots & 10k RCV ballots separately!
     ny12_26 = m8.loc[(2026, 119, "3612", "cvr_forensics_only")]
-    assert float(ny12_26["cvr_ballots_cast"]) == pytest.approx(2_100_000.0)
+    assert float(ny12_26["cvr_ballot_contest_evaluations"]) == pytest.approx(2_100_000.0)
     assert float(ny12_26["cvr_residual_votes"]) == pytest.approx(200_000.0)
     assert float(ny12_26["cvr_residual_vote_rate"]) == pytest.approx(400_000.0 / 4_200_000.0)
     assert float(ny12_26["cvr_rcv_ballots_cast"]) == pytest.approx(10_000.0)
@@ -4969,22 +4972,22 @@ def test_reviewer_b_nyc_overlap_ak_rcv_denom_noaa_mask_fvap_de_and_mpls(tmp_path
     assert str(ny12_26["cvr_sources"]) == "nyc_ed_cvr;nyc_rcv_cvr"
 
     # MAJOR-2: AK 2024 exhaustion rate = 20k / 400k = 5.0% (NOT diluted by 4.6M non-RCV/1-round!)
-    ak24 = m8.loc[(2024, 119, "0200", "turnout_rate_registered")]
-    assert float(ak24["cvr_ballots_cast"]) == pytest.approx(5_000_000.0)
+    ak24 = m8.loc[(2024, 119, "0200", "cvr_forensics_only")]
+    assert float(ak24["cvr_ballot_contest_evaluations"]) == pytest.approx(5_000_000.0)
     assert float(ak24["cvr_rcv_ballots_cast"]) == pytest.approx(400_000.0)
     assert float(ak24["cvr_rcv_exhausted_ballots"]) == pytest.approx(20_000.0)
     assert float(ak24["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.05)
 
     # MINOR-3: Kuriwaki 2020 DE STATEWIDE retained on 1000; RI multi-CD NOT attached!
-    de20 = m8.loc[(2020, 119, "1000", "turnout_rate_registered")]
-    assert float(de20["cvr_ballots_cast"]) == pytest.approx(1_500_000.0)
+    de20 = m8.loc[(2020, 119, "1000", "cvr_forensics_only")]
+    assert float(de20["cvr_ballot_contest_evaluations"]) == pytest.approx(1_500_000.0)
     assert str(de20["cvr_sources"]) == "kuriwaki_2020"
     assert (2020, 119, "4401", "cvr_forensics_only") not in m8.index
     assert (2020, 119, "4402", "cvr_forensics_only") not in m8.index
 
     # MINOR-6: Minneapolis 2025 routed strictly to MN-05 (2705) with ZERO smear into MN-03 (2703)!
     mn05_25 = m8.loc[(2025, 119, "2705", "cvr_forensics_only")]
-    assert float(mn05_25["cvr_ballots_cast"]) == pytest.approx(700_000.0)
+    assert float(mn05_25["cvr_ballot_contest_evaluations"]) == pytest.approx(700_000.0)
     assert str(mn05_25["weight_basis"]) == "direct_cd_city_scoped"
     assert float(mn05_25["exact_share"]) == pytest.approx(1.0)
     assert bool(mn05_25["requires_manski_bounds"]) is False
@@ -5324,8 +5327,11 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
     ct2 = m2.loc[(2024, "09180")]
     assert pd.isna(ct2["county_fips_2020"]), "Multi-legacy-county CT PR must NOT use lossy .first()"
     assert bool(ct2["is_partial_county_reporting"]) is True
+    assert str(ct2["county_rollup_completeness_tier"]) == "partial_intra_county"
     assert float(ct2["eavs_mail_return_rate"]) == pytest.approx(0.50)  # Town 1 only (100/200)
-    assert float(ct2["eavs_mail_rejection_rate"]) == pytest.approx(0.10)  # Town 1 only (10/100)
+    # Town 2 has N>D anomaly (mail_rej_tot > mail_ret) and represents >= 20% of county voters,
+    # so eavs_mail_rejection_rate is honestly suppressed to NA (Cook County 2014 guardrail)!
+    assert pd.isna(ct2["eavs_mail_rejection_rate"])
     assert (m2["eavs_mail_return_rate"].dropna() <= 1.0).all()
     assert (m2["eavs_mail_rejection_rate"].dropna() <= 1.0).all()
     wi2 = m2.loc[(2024, "55025")]
@@ -5337,8 +5343,12 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
         ["Year", "county_fips_2022"]
     )
     ct3 = m3.loc[(2024, "09180")]
-    assert float(ct3["eavs_purge_rate_tot"]) == pytest.approx(1_000.0 / 20_000.0)
-    assert float(ct3["eavs_a12e_nonvoting_removal_rate"]) == pytest.approx(200.0 / 20_000.0)
+    # Town 2 has N>D anomalies (remov_tot & remov_novote > regist_tot) representing >= 20% of
+    # county voters, so both rates are honestly suppressed to NA and flagged partial_intra_county!
+    assert pd.isna(ct3["eavs_purge_rate_tot"])
+    assert pd.isna(ct3["eavs_a12e_nonvoting_removal_rate"])
+    assert bool(ct3["is_partial_county_reporting"]) is True
+    assert str(ct3["county_rollup_completeness_tier"]) == "partial_intra_county"
     sd3 = m3.loc[(2024, "46102")]
     assert float(sd3["expected_adult_deaths_count"]) == pytest.approx(100.0)
     assert float(sd3["expected_natural_churn_count"]) == pytest.approx(300.0)
@@ -5361,12 +5371,15 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
     ca24 = m8.loc[(2024, 119, "0623", "mail_rejection_rate")]
     assert str(ca24["weight_basis"]) == "block_vap_2020"
     assert bool(ca24["is_retrojected_boundary"]) is False
+    assert bool(ca24["is_active_congress_boundary"]) is True
     # Weighted denominator = 0.05 * 3_100_000 = 155_000 (NOT 0.90 * 3_100_000 = 2_790_000!)
     assert float(ca24["cd_denom_weighted_est"]) == pytest.approx(155_000.0)
-    # CVR ballots allocated via 0.05 block VAP = 50_000 (NOT 900_000!)
-    assert float(ca24["cvr_ballots_cast"]) == pytest.approx(50_000.0)
+    # CVR ballots allocated via 0.05 block VAP = 50_000 on dedicated cvr_forensics_only row!
+    ca24_cvr = m8.loc[(2024, 119, "0623", "cvr_forensics_only")]
+    assert float(ca24_cvr["cvr_ballot_contest_evaluations"]) == pytest.approx(50_000.0)
     ca20 = m8.loc[(2020, 119, "0623", "mail_rejection_rate")]
     assert bool(ca20["is_retrojected_boundary"]) is True
+    assert bool(ca20["is_active_congress_boundary"]) is False
 
 
 def test_reconcile_expected_churn_bedford_va_coalescing_and_suppressed_fail_closed(
@@ -9144,6 +9157,16 @@ def test_parquet_column_projection_reduces_decoded_columns_with_exact_value_pari
         "State_Abbr": ts_data["State_Abbr"],
         "FIPSCode": ts_data["FIPSCode"],
         "Jurisdiction_Name": ts_data["Jurisdiction_Name"],
+        "regist_tot": pd.Series([0] * n, dtype="Int8"),
+        "regist_actv": pd.Series([0] * n, dtype="Int8"),
+        "turnout_tot": pd.Series([0] * n, dtype="Int8"),
+        "mail_ret": pd.Series([0] * n, dtype="Int8"),
+        "mail_cure_tot": pd.Series([0] * n, dtype="Int8"),
+        "confnotc_tot": pd.Series([0] * n, dtype="Int8"),
+        "dropbox_tot": pd.Series([0] * n, dtype="Int8"),
+        "pworker_tot": pd.Series([0] * n, dtype="Int8"),
+        "trans_tot": pd.Series([0] * n, dtype="Int8"),
+        "sdr_tot": pd.Series([0] * n, dtype="Int8"),
     }
     for k in range(150):
         sent_data[f"unused_eavs_col_{k:03d}"] = pd.Series([pd.NA] * n, dtype="Int8")
@@ -9167,15 +9190,18 @@ def test_parquet_column_projection_reduces_decoded_columns_with_exact_value_pari
 
     real_read = pd.read_parquet
     proj_cols_decoded: list[int] = []
+    proj_reads_by_name: dict[str, int] = {}
 
     def _counting_read(path, *args, **kwargs):
         df = real_read(path, *args, **kwargs)
-        if Path(path).name in {
+        fname = Path(path).name
+        if fname in {
             "timeseries.parquet",
             "timeseries_sentinels.parquet",
             "eavs_geo_bridge.parquet",
         }:
             proj_cols_decoded.append(len(df.columns))
+            proj_reads_by_name[fname] = proj_reads_by_name.get(fname, 0) + 1
         return df
 
     monkeypatch.setattr(pd, "read_parquet", _counting_read)
@@ -9183,6 +9209,11 @@ def test_parquet_column_projection_reduces_decoded_columns_with_exact_value_pari
         data_dir, out_dir=tmp_path / "marts_proj", skip_empty_marts=True, verify_odcs=False
     )
     proj_total = sum(proj_cols_decoded)
+    assert proj_reads_by_name == {
+        "timeseries.parquet": 1,
+        "timeseries_sentinels.parquet": 1,
+        "eavs_geo_bridge.parquet": 1,
+    }
 
     # Compare against unprojected full-table reads (bypassing _read_parquet_projected).
     full_cols_decoded: list[int] = []
@@ -9212,3 +9243,520 @@ def test_parquet_column_projection_reduces_decoded_columns_with_exact_value_pari
             pd.testing.assert_frame_equal(
                 real_read(p1), real_read(p2), check_exact=False, rtol=1e-12, atol=1e-12
             )
+
+
+def test_wave2_mart_integrity_blockers_majors_vintage_gates_and_cook_2014(
+    tmp_path: Path,
+) -> None:
+    """Wave 2 RCA regressions: CTCL 2020-only, Hall CA-only, EAC VVSG 2.0/VSTL gating, OpenFEMA
+    incident_begin_date, ALFIN stub masking + coa_authority_tier fallback, Cook 2014 N>D
+    suppression, Mart 8 single-row CVR + inseparable under/overvotes, and vintage gates."""
+    from companions.common import receipt_path_for
+
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "companions_c"
+
+    # Multi-year EAVS spine spanning 2014, 2018, 2020, 2024 across:
+    # - IL Cook (17031): 2014 Chicago (50.4% voters) reports mail_rej_tot > mail_ret (N>D!)
+    # - CA Alameda (06001) & OR Multnomah (41051): Hall CA-only VBM scope + CTCL 2020-only
+    # - MO St. Louis (29189): OpenFEMA 2024 incident_begin_date with 2025 declaration_date!
+    # - FL Miami-Dade (12086): self-reported race state WITHOUT attached SVRA -> guard True!
+    ts_rows = [
+        # 2014 Cook County IL: Chicago (50.4% voters, N>D!) + Suburban Cook (49.6% voters, clean)
+        {
+            "eavs_row_id": "2014:IL:1714000000",
+            "Year": 2014,
+            "State_Full": "ILLINOIS",
+            "State_Abbr": "IL",
+            "FIPSCode": "1714000000",
+            "county_fips": "17031",
+            "Jurisdiction_Name": "CHICAGO CITY",
+            "turnout_tot": 700_000.0,
+            "regist_tot": 1_512_000.0,
+            "regist_actv": 1_400_000.0,
+            "mail_trans_tot": 60_000.0,
+            "mail_ret": 40_000.0,
+            "mail_rej_tot": 45_000.0,  # N > D anomaly!
+            "remov_tot": 10_000.0,
+        },
+        {
+            "eavs_row_id": "2014:IL:1703100000",
+            "Year": 2014,
+            "State_Full": "ILLINOIS",
+            "State_Abbr": "IL",
+            "FIPSCode": "1703100000",
+            "county_fips": "17031",
+            "Jurisdiction_Name": "COOK COUNTY",
+            "turnout_tot": 680_000.0,
+            "regist_tot": 1_488_000.0,
+            "regist_actv": 1_380_000.0,
+            "mail_trans_tot": 50_000.0,
+            "mail_ret": 40_000.0,
+            "mail_rej_tot": 400.0,
+            "remov_tot": 9_000.0,
+        },
+        # 2018 + 2020 + 2024 CA Alameda (06001) and OR Multnomah (41051)
+        *[
+            {
+                "eavs_row_id": f"{yr}:CA:0600100000",
+                "Year": yr,
+                "State_Full": "CALIFORNIA",
+                "State_Abbr": "CA",
+                "FIPSCode": "0600100000",
+                "county_fips": "06001",
+                "Jurisdiction_Name": "ALAMEDA COUNTY",
+                "turnout_tot": 500_000.0,
+                "regist_tot": 800_000.0,
+                "regist_actv": 750_000.0,
+                "mail_trans_tot": 600_000.0,
+                "mail_ret": 450_000.0,
+                "mail_rej_tot": 4_500.0,
+                "remov_tot": 20_000.0,
+            }
+            for yr in (2018, 2020, 2024)
+        ],
+        *[
+            {
+                "eavs_row_id": f"{yr}:OR:4105100000",
+                "Year": yr,
+                "State_Full": "OREGON",
+                "State_Abbr": "OR",
+                "FIPSCode": "4105100000",
+                "county_fips": "41051",
+                "Jurisdiction_Name": "MULTNOMAH COUNTY",
+                "turnout_tot": 400_000.0,
+                "regist_tot": 550_000.0,
+                "regist_actv": 520_000.0,
+                "mail_trans_tot": 500_000.0,
+                "mail_ret": 400_000.0,
+                "mail_rej_tot": 2_000.0,
+                "remov_tot": 10_000.0,
+            }
+            for yr in (2018, 2020, 2024)
+        ],
+        # 2024 MO St. Louis County (29189) & FL Miami-Dade (12086)
+        {
+            "eavs_row_id": "2024:MO:2918900000",
+            "Year": 2024,
+            "State_Full": "MISSOURI",
+            "State_Abbr": "MO",
+            "FIPSCode": "2918900000",
+            "county_fips": "29189",
+            "Jurisdiction_Name": "ST LOUIS COUNTY",
+            "turnout_tot": 450_000.0,
+            "regist_tot": 700_000.0,
+            "regist_actv": 650_000.0,
+            "mail_trans_tot": 100_000.0,
+            "mail_ret": 90_000.0,
+            "mail_rej_tot": 900.0,
+            "remov_tot": 15_000.0,
+        },
+        {
+            "eavs_row_id": "2024:FL:1208600000",
+            "Year": 2024,
+            "State_Full": "FLORIDA",
+            "State_Abbr": "FL",
+            "FIPSCode": "1208600000",
+            "county_fips": "12086",
+            "Jurisdiction_Name": "MIAMI-DADE COUNTY",
+            "turnout_tot": 1_000_000.0,
+            "regist_tot": 1_500_000.0,
+            "regist_actv": 1_400_000.0,
+            "mail_trans_tot": 400_000.0,
+            "mail_ret": 350_000.0,
+            "mail_rej_tot": 3_500.0,
+            "remov_tot": 30_000.0,
+        },
+    ]
+    ts_df = pd.DataFrame(ts_rows)
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "Jurisdiction_Name": ts_df["Jurisdiction_Name"],
+                "regist_tot": pd.Series([0] * len(ts_df), dtype="Int8"),
+                "regist_actv": pd.Series([0] * len(ts_df), dtype="Int8"),
+                "turnout_tot": pd.Series([0] * len(ts_df), dtype="Int8"),
+            }
+        ),
+        data_dir / "cleaned" / "timeseries_sentinels.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_df["eavs_row_id"],
+                "Year": ts_df["Year"],
+                "State_Abbr": ts_df["State_Abbr"],
+                "FIPSCode": ts_df["FIPSCode"],
+                "Jurisdiction_Name": ts_df["Jurisdiction_Name"],
+                "canonical_geo_id": [f"{r['State_Abbr']}:{r['county_fips']}" for r in ts_rows],
+                "county_fips_2020": ts_df["county_fips"],
+                "county_fips_2022": ts_df["county_fips"],
+                "geo_resolution": "county",
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # Tier-A county_cvap_5yr (triggers timeseries_sentinels read in mart_7 -> receipt check!)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "12086",
+                    "county_fips_2020": "12086",
+                    "State_Abbr": "FL",
+                    "cvap_5yr_vintage": "2020-2024",
+                    "cvap_5yr_est": 1_800_000.0,
+                    "cvap_5yr_moe": 5_000.0,
+                }
+            ]
+        ),
+        data_dir / "external" / "county_cvap_5yr.parquet",
+    )
+
+    # [MAJOR-1] Real _OPENFEMA_SCHEMA without Year column: incident in 2024, declared in 2025!
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "disaster_number": 4862,
+                    "fema_declaration_string": "DR-4862-MO",
+                    "state_abbr": "MO",
+                    "fips_state_code": "29",
+                    "fips_county_code": "189",
+                    "county_fips_2020": "29189",
+                    "is_statewide_declaration": False,
+                    "is_tribal_noncounty_declaration": False,
+                    "declaration_type": "DR",
+                    "incident_type": "Severe Storm",
+                    "incident_begin_date": "2024-11-02",
+                    "incident_end_date": "2024-11-06",
+                    "declaration_date": "2025-03-18",
+                    "designated_area": "St. Louis (County)",
+                }
+            ]
+        ),
+        data_dir / "external" / "openfema_disasters.parquet",
+    )
+
+    # [BLOCKER-1] CTCL panel repeating 2020 grant amounts across 2018 & 2020
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2018,
+                    "county_fips_2022": "06001",
+                    "grant_amount_usd": 1_200_000.0,
+                    "grant_amount_per_capita": 0.72,
+                    "received_ctcl_grant": True,
+                },
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "06001",
+                    "grant_amount_usd": 1_200_000.0,
+                    "grant_amount_per_capita": 0.72,
+                    "received_ctcl_grant": True,
+                },
+            ]
+        ),
+        extra / "finance" / "ctcl_grants_panel.parquet",
+        source_urls=["https://example.test/ctcl"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # [BLOCKER-2] Hall CA VCA adoption (CA only -> OR must remain NULL, NOT False!)
+    write_parquet_with_receipt(
+        pd.DataFrame([{"county_fips_2022": "06001", "vca_first_year": 2022}]),
+        extra / "governance" / "hall_ca_vbm_adoption.parquet",
+        source_urls=["https://example.test/hall"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # [BLOCKER-3] EAC voting systems (undated VVSG 2.0 "In Testing" + dated 2024 VVSG 2.0) & VSTLs
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "certification_date": None,
+                    "certification_status": "In Testing",
+                    "testing_standard": "VVSG 2.0",
+                },
+                {
+                    "certification_date": "2024-06-01",
+                    "certification_status": "Certified",
+                    "testing_standard": "VVSG 2.0",
+                },
+                {
+                    "certification_date": "2016-04-01",
+                    "certification_status": "Certified",
+                    "testing_standard": "VVSG 1.0",
+                },
+            ]
+        ),
+        extra / "tech" / "eac_voting_systems.parquet",
+        source_urls=["https://example.test/eac_sys"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {"State_Abbr": "AL", "accreditation_status": "Accredited"},
+                {"State_Abbr": "CO", "accreditation_status": "Accredited"},
+            ]
+        ),
+        extra / "tech" / "eac_testing_labs.parquet",
+        source_urls=["https://example.test/eac_labs"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # [MAJOR-3 & MINOR-4] Pre-built Tier-C harmonized budget with STUB ALFIN (Code 89 = 0/NA)
+    # and missing authority_coverage_tier (must derive fallback + mask stub share to NA!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06001",
+                    "is_preferred_source": True,
+                    "coa_scope_grade": "election_only",
+                    "spend_basis": "actual_expenditure",
+                    "source_system": "ca_sco",
+                    "election_spend_total_usd": 10_000_000.0,
+                    "alfin_code89_general_gov_usd": float("nan"),  # stub ALFIN!
+                    "alfin_total_direct_exp_usd": 15_000_000.0,  # would inflate to 66.7%!
+                    "election_share_of_county_budget": 10_000_000.0 / 15_000_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "OR",
+                    "county_fips_2022": "41051",
+                    "is_preferred_source": True,
+                    "coa_scope_grade": "election_only",
+                    "spend_basis": "actual_expenditure",
+                    "source_system": "state_comptroller",
+                    "election_spend_total_usd": 5_000_000.0,
+                    "alfin_code89_general_gov_usd": 50_000_000.0,  # complete ALFIN!
+                    "alfin_total_direct_exp_usd": 500_000_000.0,
+                    "election_share_of_county_budget": 0.01,
+                },
+            ]
+        ),
+        extra / "finance" / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # [MAJOR-8] Static Tier-C snapshots that must be vintage-gated (NULL in 2018, active >=2020/24)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [{"State_Abbr": "CA", "overall_score": 45.0, "overall_score_pct": 80.0, "Year": 2026}]
+        ),
+        extra / "policy" / "map_scores_2026.parquet",
+        source_urls=["https://example.test/map"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "06001",
+                    "rac_total_jobs": 800_000.0,
+                    "wac_total_jobs": 750_000.0,
+                    "od_year": 2022,
+                }
+            ]
+        ),
+        extra / "polls" / "census_lodes8_county_commuting.parquet",
+        source_urls=["https://example.test/lodes"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [{"county_fips_2022": "06001", "site_type": "polling_place", "ada_accessible": 1.0}]
+        ),
+        extra / "polls" / "polling_places_national_registry.parquet",
+        source_urls=["https://example.test/reg"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame([{"State_Abbr": "CA", "n_districts": 52, "enacted_e_dem": 42.0}]),
+        extra / "gov" / "alarm_50states_cd2020_sim_benchmarks.parquet",
+        source_urls=["https://example.test/alarm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame([{"county_fips_2022": "06001", "rpl_themes": 0.42}]),
+        extra / "equity" / "cdc_svi_2022_county.parquet",
+        source_urls=["https://example.test/svi"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # [MAJOR-6] Mart 8 crosswalks (118 & 119) + CVR with inseparable 0/0 under/overvotes!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": cong,
+                    "county_fips_2022": "06001",
+                    "cd_geoid": "0612",
+                    "State_Abbr": "CA",
+                    "county_vap_share_in_cd": 1.0,
+                    "vap20": 600_000.0,
+                    "is_split_county": False,
+                }
+                for cong in (118, 119)
+            ]
+        ),
+        extra / "cw" / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/cw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06001",
+                    "ballots_cast": 500_000.0,
+                    "undervotes": 0.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 7_500.0,  # inseparable 0/0 -> MUST emit NULL under/over!
+                },
+                {
+                    "Year": 2026,
+                    "State_Abbr": "CA",
+                    "county_fips_2022": "06001",
+                    "ballots_cast": 400_000.0,
+                    "undervotes": 3_000.0,
+                    "overvotes": 1_000.0,
+                    "residual_votes": 4_000.0,
+                },
+            ]
+        ),
+        extra / "cvr" / "ga_cvr_forensics.parquet",
+        source_urls=["https://example.test/cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    res = build_all_marts(data_dir, extra_roots=(extra,), tier="C")
+
+    # Mart 1: nullable eavs_active_registration_rate_exceeds_one_flag (NA when state_rates absent)
+    m1 = pd.read_parquet(res["mart_1_turnout_residual_votes"]["parquet_path"]).set_index(
+        ["Year", "State_Abbr"]
+    )
+    assert pd.isna(m1.loc[(2018, "CA"), "eavs_active_registration_rate_exceeds_one_flag"])
+
+    # Mart 2: 2014 Cook County IL N>D 50.4% voter share -> partial_intra_county & suppressed rate!
+    m2 = pd.read_parquet(res["mart_2_mail_rejection_lost_votes"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    cook14 = m2.loc[(2014, "17031")]
+    assert bool(cook14["is_partial_county_reporting"]) is True
+    assert str(cook14["county_rollup_completeness_tier"]) == "partial_intra_county"
+    assert pd.isna(cook14["eavs_mail_rejection_rate"])
+    # Return rate (40k/60k + 40k/50k = 80k/110k) had zero N>D anomaly and still publishes!
+    assert float(cook14["eavs_mail_return_rate"]) == pytest.approx(80_000.0 / 110_000.0)
+
+    # Mart 3: excess_purge_anomaly_flag is NA when churn absent; MAP gated >= 2024
+    m3 = pd.read_parquet(res["mart_3_list_maintenance_policy"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert pd.isna(m3.loc[(2018, "06001"), "excess_purge_anomaly_flag"])
+    assert pd.isna(m3.loc[(2018, "06001"), "map_overall_score"])
+    assert pd.isna(m3.loc[(2020, "06001"), "map_overall_score"])
+    assert float(m3.loc[(2024, "06001"), "map_overall_score"]) == pytest.approx(45.0)
+
+    # Mart 4: LODES gated >= 2020; polling registry gated >= 2024
+    m4 = pd.read_parquet(res["mart_4_polling_access_voter_exp"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert pd.isna(m4.loc[(2018, "06001"), "lodes_rac_total_jobs"])
+    assert float(m4.loc[(2020, "06001"), "lodes_rac_total_jobs"]) == pytest.approx(800_000.0)
+    assert pd.isna(m4.loc[(2020, "06001"), "registry_polling_site_count"])
+    assert int(m4.loc[(2024, "06001"), "registry_polling_site_count"]) == 1
+
+    # Mart 5: undated "In Testing" VVSG 2.0 excluded; VVSG 2.0 == 0 pre-2022 & 1 in 2024;
+    # snapshot VSTL count NULL in 2018/2020 and 2 in 2024!
+    m5 = pd.read_parquet(res["mart_5_tech_audits_certification"]["parquet_path"]).set_index(
+        ["Year", "State_Abbr"]
+    )
+    assert int(m5.loc[(2018, "CA"), "eac_vvsg_2_0_systems_total"]) == 0
+    assert int(m5.loc[(2020, "CA"), "eac_vvsg_2_0_systems_total"]) == 0
+    assert int(m5.loc[(2024, "CA"), "eac_vvsg_2_0_systems_total"]) == 1
+    assert pd.isna(m5.loc[(2018, "CA"), "eac_accredited_vstls_total"])
+    assert pd.isna(m5.loc[(2020, "CA"), "eac_accredited_vstls_total"])
+    assert int(m5.loc[(2024, "CA"), "eac_accredited_vstls_total"]) == 2
+
+    # Mart 6: CTCL 2020-only; Hall CA-only (OR is NULL!); OpenFEMA incident_begin_date=2024;
+    # ALFIN stub masked on CA 06001 while complete OR 41051 preserved; coa_authority_tier derived;
+    # ALARM gated >= 2020!
+    m6 = pd.read_parquet(res["mart_6_governance_finance_shocks"]["parquet_path"]).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert pd.isna(m6.loc[(2018, "06001"), "ctcl_grant_amount_usd"])
+    assert pd.isna(m6.loc[(2018, "06001"), "ctcl_received_grant"])
+    assert float(m6.loc[(2020, "06001"), "ctcl_grant_amount_usd"]) == pytest.approx(1_200_000.0)
+    assert bool(m6.loc[(2020, "06001"), "ctcl_received_grant"]) is True
+    assert bool(m6.loc[(2020, "06001"), "hall_vbm_adopted_flag"]) is False
+    assert bool(m6.loc[(2024, "06001"), "hall_vbm_adopted_flag"]) is True
+    assert pd.isna(m6.loc[(2024, "41051"), "hall_vbm_adopted_flag"])  # OR is NOT False!
+    assert int(m6.loc[(2024, "29189"), "fema_disaster_count"]) == 1
+    assert bool(m6.loc[(2024, "29189"), "fema_has_pre_election_dr"]) is True
+    assert pd.isna(m6.loc[(2024, "06001"), "election_share_of_county_budget"])  # ALFIN stub masked!
+    assert float(m6.loc[(2024, "06001"), "alfin_total_direct_exp_usd"]) == pytest.approx(
+        15_000_000.0
+    )
+    assert pd.notna(m6.loc[(2024, "06001"), "coa_authority_tier"])
+    assert float(m6.loc[(2024, "41051"), "election_share_of_county_budget"]) == pytest.approx(0.01)
+    assert pd.isna(m6.loc[(2018, "06001"), "alarm_cd2020_n_districts"])
+    assert int(m6.loc[(2020, "06001"), "alarm_cd2020_n_districts"]) == 52
+
+    # Mart 7: ecological_fallacy_guard_flag=True on FL when SVRA absent; cps flag=NA;
+    # SVI gated >= 2020; timeseries_sentinels.parquet recorded in receipt!
+    m7_path = res["mart_7_equity_disability_tribal_litigation"]["parquet_path"]
+    m7 = pd.read_parquet(m7_path).set_index(["Year", "county_fips_2022"])
+    assert bool(m7.loc[(2024, "12086"), "is_self_reported_race_state"]) is True
+    assert bool(m7.loc[(2024, "12086"), "ecological_fallacy_guard_flag"]) is True
+    assert pd.isna(m7.loc[(2024, "12086"), "cps_hur_achen_raked_flag"])
+    assert pd.isna(m7.loc[(2018, "06001"), "svi_rpl_themes"])
+    assert float(m7.loc[(2020, "06001"), "svi_rpl_themes"]) == pytest.approx(0.42)
+    m7_receipt = json.loads(receipt_path_for(m7_path).read_text(encoding="utf-8"))
+    assert any(
+        "timeseries_sentinels.parquet" in str(k) for k in m7_receipt.get("raw_sha256", {}).keys()
+    )
+
+    # Mart 8: ZERO CVR duplication across metric_name & congress; NYC/Dominion 0/0 under/over -> NA;
+    # Year=2026 on congress=119 has is_active_congress_boundary=False!
+    m8 = pd.read_parquet(res["mart_8_cd_rollups_cvr_forensics"]["parquet_path"])
+    cvr_rows = m8.loc[m8["has_cvr_forensics"]]
+    assert len(cvr_rows) == 2  # strictly ONE row for 2024 and ONE row for 2026!
+    assert set(cvr_rows["metric_name"].tolist()) == {"cvr_forensics_only"}
+    assert float(m8["cvr_ballot_contest_evaluations"].sum()) == pytest.approx(900_000.0)
+    m8_idx = m8.set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    r24 = m8_idx.loc[(2024, 119, "0612", "cvr_forensics_only")]
+    assert pd.isna(r24["cvr_undervotes"])
+    assert pd.isna(r24["cvr_overvotes"])
+    assert float(r24["cvr_residual_votes"]) == pytest.approx(7_500.0)
+    assert bool(r24["is_active_congress_boundary"]) is True
+    r26 = m8_idx.loc[(2026, 119, "0612", "cvr_forensics_only")]
+    assert bool(r26["is_active_congress_boundary"]) is False
+    assert bool(r26["is_retrojected_boundary"]) is False

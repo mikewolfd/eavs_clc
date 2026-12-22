@@ -278,6 +278,7 @@ test('E2E 11: The header credits the makers and hands an AI assistant a prompt w
     await credits.waitFor({ timeout: 15_000 });
     assert.equal(await credits.locator('a[href="https://www.civictechdc.org/"]', { hasText: 'Civic Tech DC' }).count(), 1);
     assert.equal(await credits.locator('a[href="https://tealwolf.consulting/"]', { hasText: 'TealWolf Consulting' }).count(), 1);
+    assert.equal(await credits.locator('a[href="https://ddk.spicygov.ai/?catalog=eavs-clc"]', { hasText: 'DDK data catalog' }).count(), 1);
     const loaded = await credits
       .locator('img')
       .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
@@ -288,6 +289,10 @@ test('E2E 11: The header credits the makers and hands an AI assistant a prompt w
       .locator('#ai-prompt')
       .evaluateAll((boxes) => boxes.map((b) => (b as HTMLTextAreaElement).value));
     assert.ok(prompt.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+
+    // A browser may refuse the clipboard. Either way the reader is told what happened.
+    await page.getByRole('button', { name: 'Copy the prompt' }).click();
+    await credits.locator('[role="status"]', { hasText: /^Copied$|so you can copy it yourself/ }).waitFor({ timeout: 5_000 });
 
     await page.setViewportSize({ width: 320, height: 700 });
     // The page clips anything too wide, so measure the header's own links and buttons.

@@ -95,7 +95,7 @@ export function SiteCredits() {
               <button type="button" onClick={copyPrompt} className="dd-btn dd-btn-primary">
                 Copy the prompt
               </button>
-              <span role="status" className="text-[14px] text-[var(--ink-soft)] empty:hidden">
+              <span role="status" className="text-[14px] text-[var(--ink-soft)]">
                 {copyResult === 'copied' && 'Copied'}
                 {copyResult === 'failed' && 'Your browser blocked copying. The prompt is selected, so you can copy it yourself.'}
               </span>

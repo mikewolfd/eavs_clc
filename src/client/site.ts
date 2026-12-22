@@ -23,7 +23,7 @@ ${CATALOG_JSON_URL}
 
 It is a large JSON file, so download it and read it with code if you can.
 - catalog.datasets describes each table. Read contract.description.limitations first, where a table has it.
-- catalog.representations has the address of each table's Parquet file in "location". The table's alias is part of the "id".
+- catalog.representations has the address of each table's Parquet file in "location". The table's alias is part of the "id". A few give no file, and those can't be downloaded.
 - For column definitions, open the same address without ?compact=1.
 - Start with the tables whose alias begins with "mart-". If a download is refused, try again with curl.
 

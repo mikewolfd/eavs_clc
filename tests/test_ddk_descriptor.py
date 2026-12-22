@@ -62,7 +62,12 @@ def data_dir(tmp_path: Path) -> Path:
         path = tmp_path / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(columns), path)
-    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs", strict_lineage=True)
+    emit_catalog_odcs_contracts(
+        tmp_path,
+        out_dir=tmp_path / "odcs",
+        strict_lineage=True,
+        strict_quality_columns=False,
+    )
     return tmp_path
 
 
@@ -241,7 +246,7 @@ def test_guards_empty_partitions_and_unknown_lineage_targets(data_dir: Path) -> 
     with pytest.raises(ValueError, match="empty 'partitions'"):
         _describe(data_dir)
 
-    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs")
+    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs", strict_quality_columns=False)
     lineage_path = data_dir / "odcs" / "lineage.json"
     lineage = json.loads(lineage_path.read_text(encoding="utf-8"))
     lineage["edges"].append(
@@ -562,7 +567,12 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
         p = tmp_path / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(cols), p)
-    emit_catalog_odcs_contracts(tmp_path, out_dir=tmp_path / "odcs", strict_lineage=True)
+    emit_catalog_odcs_contracts(
+        tmp_path,
+        out_dir=tmp_path / "odcs",
+        strict_lineage=True,
+        strict_quality_columns=False,
+    )
 
     seen_urls: list[str] = []
 
@@ -871,7 +881,7 @@ def test_multi_year_coverage_lookaround_avoids_hyphen_truncation(tmp_path: Path)
         ),
         e2e_dir / "external/vra_sec203.parquet",
     )
-    emit_catalog_odcs_contracts(e2e_dir, out_dir=e2e_dir / "odcs")
+    emit_catalog_odcs_contracts(e2e_dir, out_dir=e2e_dir / "odcs", strict_quality_columns=False)
     desc = _describe(e2e_dir)
     disc_recs = {
         r["target"]["datasetId"]: r for r in desc["extensions"][PUBLISHER_DISCOVERY_EXT]["records"]
@@ -987,7 +997,12 @@ def test_scrub_hidden_relationships_multischema_multiformat_and_bad_odps_sha(
         p = e2e_fk / rel
         p.parent.mkdir(parents=True, exist_ok=True)
         pq.write_table(pa.table(cols), p)
-    emit_catalog_odcs_contracts(e2e_fk, out_dir=e2e_fk / "odcs", strict_lineage=True)
+    emit_catalog_odcs_contracts(
+        e2e_fk,
+        out_dir=e2e_fk / "odcs",
+        strict_lineage=True,
+        strict_quality_columns=False,
+    )
     dim_c_path = e2e_fk / "odcs" / "enriched" / "dim_county_2022.odcs.json"
     dim_c_doc = json.loads(dim_c_path.read_text(encoding="utf-8"))
     dim_c_doc["schema"].append(

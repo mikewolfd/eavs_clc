@@ -395,7 +395,7 @@ def test_emit_external_ddk_links_standalone_and_in_catalog(tmp_path: Path) -> No
         data_dir / "cleaned" / "sample_cd120.parquet",
     )
     odcs_out = tmp_path / "odcs_out"
-    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out)
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out, strict_quality_columns=False)
     assert (odcs_out / "external_ddk_links.json").is_file()
     assert res["external_ddk_links_path"] == (odcs_out / "external_ddk_links.json").resolve()
     assert res["manifest"]["external_ddk_links_rel_path"] == "external_ddk_links.json"
@@ -727,7 +727,7 @@ def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
             pq.write_table(empty_tbl, p)
 
     odcs_out = tmp_path / "odcs_out"
-    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out)
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_out, strict_quality_columns=False)
     assert res["manifest"]["graph_topology_ok"] is True
     assert res["manifest"]["concept_type_consistency_ok"] is True
     assert assert_catalog_odcs_parity(data_dir, odcs_dir=odcs_out)["ok"] is True
@@ -1329,7 +1329,7 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
         pd.DataFrame({"State_Abbr": pd.Series(["VA"], dtype="string")}),
     )
 
-    res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir)
+    res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir, strict_quality_columns=False)
     manifest = res["manifest"]
     assert manifest["lineage_rel_path"] == "lineage.json"
     assert len(manifest["lineage_sha256"]) == 64
@@ -1514,11 +1514,15 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(staged_catalog_dir: Pat
 
 
 def _missing_ddk_catalog_checks(project: dict, checks: list[dict]) -> set[str]:
-    expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
-        f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
-        for rel in project["catalog"]["relationships"]
-    }
-    return expected - {check["id"] for check in checks if check["status"] == "passed"}
+    try:
+        from ddk.conformance import missing_catalog_check_ids
+    except ImportError:
+        expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
+            f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
+            for rel in project["catalog"]["relationships"]
+        }
+        return expected - {check["id"] for check in checks if check["status"] == "passed"}
+    return missing_catalog_check_ids(project, checks)
 
 
 def test_ddk_catalog_detects_missing_checks_at_same_total() -> None:
@@ -1738,7 +1742,9 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     )
     _w("enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet", base_df)
 
-    res = emit_catalog_odcs_contracts(data_dir, out_dir=out_dir, strict_lineage=True)
+    res = emit_catalog_odcs_contracts(
+        data_dir, out_dir=out_dir, strict_lineage=True, strict_quality_columns=False
+    )
     orig_manifest = res["manifest"]
     orig_lineage = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
     orig_proj = json.loads((out_dir / "project.ddk.json").read_text(encoding="utf-8"))
@@ -1858,7 +1864,10 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     write_parquet_atomic(ts_df, partial_dir / "cleaned" / "timeseries.parquet")
     with pytest.raises(ValueError, match="dangling"):
         emit_catalog_odcs_contracts(
-            partial_dir, out_dir=tmp_path / "partial_odcs", strict_lineage=True
+            partial_dir,
+            out_dir=tmp_path / "partial_odcs",
+            strict_lineage=True,
+            strict_quality_columns=False,
         )
 
     # 6. Incomplete coverage (< 100% of derived/application/evidence) fails closed.

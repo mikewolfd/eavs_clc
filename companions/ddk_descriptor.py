@@ -2366,6 +2366,10 @@ def build_descriptor(
     reviewed_on: str | None = None,
     url_overrides: Mapping[str, str] | None = None,
     allow_insecure_http: bool = False,
+    run_quality_gates: bool = False,
+    quality_report_path: Path | None = None,
+    quality_engine: str = "auto",
+    include_join_metrics: bool = False,
 ) -> dict[str, Any]:
     """Describe selected tables of an emitted catalog with files, links, lineage, and discovery."""
     clean_base = _validate_https_url(
@@ -2390,6 +2394,80 @@ def build_descriptor(
     preflight_files: list[tuple[Mapping[str, Any], int, str, str]] = pf["preflight_files"]
     derivations: list[dict[str, str]] = pf["derivations"]
     propagated_ext: dict[str, list[tuple[str, str, str]]] = pf["propagated_ext"]
+
+    if run_quality_gates:
+        from companions.ddk_quality import evaluate_catalog_quality
+        from companions.odcs import _VINTAGE_SUFFIX_RE, discover_registered_dataset_specs
+
+        registered_specs = discover_registered_dataset_specs()
+        for alias in sorted(selected_aliases):
+            contract_rel = datasets[alias]["path"]
+            entry = entries[contract_rel]
+            tname = str(entry["table_name"])
+            spec = registered_specs.get(tname.lower())
+            if spec is None:
+                rel_pq = entry.get("parquet_rel_path") or (
+                    entry["partitions"][0]["parquet_rel_path"] if entry.get("partitions") else None
+                )
+                if rel_pq:
+                    pq_name = Path(str(rel_pq)).name.lower()
+                    pq_stem = Path(pq_name).stem
+                    spec = registered_specs.get(pq_name) or registered_specs.get(pq_stem)
+                    if spec is None:
+                        stripped = _VINTAGE_SUFFIX_RE.sub("", pq_stem)
+                        if stripped and stripped != pq_stem:
+                            spec = registered_specs.get(stripped) or registered_specs.get(
+                                f"__vintage__:{stripped}"
+                            )
+            if spec is None:
+                continue
+            schema_obj = contracts_by_path[contract_rel]["schema"][0]
+            emitted_props = {p["name"]: p for p in schema_obj.get("properties") or ()}
+            missing_cc = sorted(c for c in spec.column_constraints if c not in emitted_props)
+            missing_prop_q: list[str] = []
+            for col, cfg in spec.column_constraints.items():
+                if col not in emitted_props or not cfg.get("quality"):
+                    continue
+                emitted_pq_ids = {
+                    str(r.get("id")) for r in emitted_props[col].get("quality") or () if r.get("id")
+                }
+                for r in cfg["quality"]:
+                    rid = str(r.get("id") or "")
+                    if rid and rid not in emitted_pq_ids:
+                        missing_prop_q.append(f"{col}:{rid}")
+            emitted_q_ids = {
+                str(q.get("id")) for q in schema_obj.get("quality") or () if q.get("id")
+            }
+            expected_q_ids = {str(q.get("id")) for q in spec.quality if q.get("id")}
+            missing_q_ids = sorted(expected_q_ids - emitted_q_ids)
+            if missing_cc or missing_q_ids or missing_prop_q:
+                raise ValueError(
+                    f"Catalog contract for {tname!r} omitted required quality declarations "
+                    f"(missing_column_constraints={missing_cc}, "
+                    f"missing_property_quality_ids={sorted(missing_prop_q)}, "
+                    f"missing_quality_ids={missing_q_ids})."
+                )
+
+        quality_report = evaluate_catalog_quality(
+            odcs_dir,
+            data_dir=data_dir,
+            engine=quality_engine,
+            include_join_metrics=include_join_metrics,
+            selected_aliases=selected_aliases,
+        )
+        if quality_report_path is not None:
+            write_text_atomic(
+                json.dumps(quality_report, indent=2, sort_keys=True) + "\n",
+                quality_report_path,
+                encoding="utf-8",
+            )
+        if quality_report["decision"] != "passed":
+            raise ValueError(
+                "DDK ODCS quality gate failed before descriptor publish: "
+                f"{quality_report['rules_failed']} failed rule(s), "
+                f"{quality_report['unmapped_count']} unmapped, "
+                f"{len(quality_report['violations'])} violation(s)."
+            )
 
     valid_rel_paths = frozenset(str(file["parquet_rel_path"]) for file, *_ in preflight_files)
     resolved_overrides = _resolve_url_overrides(
@@ -2624,7 +2702,31 @@ def main(argv: Sequence[str] | None = None) -> None:
             "(e.g. data/objects/<sha256>/<file>) or full https:// URL."
         ),
     )
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--run-quality-gates",
+        action="store_true",
+        help=(
+            "Evaluate compiled DDK ODCS SQL quality counters against local Parquet files "
+            "before publishing/writing the descriptor (writes ddk_quality_report.json beside "
+            "--out)."
+        ),
+    )
+    parser.add_argument(
+        "--include-join-metrics",
+        action="store_true",
+        help="Also run compiled relationship join-metrics orphan checks when quality gates run.",
+    )
+    parser.add_argument(
+        "--quality-engine",
+        default="auto",
+        choices=("auto", "docspec", "duckdb", "duckdb-cli", "duckdb-python"),
+        help="SQL engine for --run-quality-gates (default: auto).",
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+    )
     args = parser.parse_args(argv)
     data_dir = (args.data_dir or resolve_data_dir()).resolve()
     odcs_dir = (args.odcs_dir or default_odcs_dir(data_dir)).resolve()
@@ -2634,6 +2736,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if not isinstance(raw_overrides, dict):
             raise ValueError("--url-overrides JSON must be an object mapping rel_path -> key/URL.")
         overrides = raw_overrides
+    quality_report_path = (
+        args.out.resolve().parent / "ddk_quality_report.json" if args.run_quality_gates else None
+    )
     with httpx.Client(
         base_url=args.base_url,
         headers=dict(DEFAULT_HEADERS),
@@ -2646,6 +2751,10 @@ def main(argv: Sequence[str] | None = None) -> None:
             client=client,
             public_only=args.public_only,
             url_overrides=overrides,
+            run_quality_gates=args.run_quality_gates,
+            quality_report_path=quality_report_path,
+            quality_engine=args.quality_engine,
+            include_join_metrics=args.include_join_metrics,
         )
     write_text_atomic(json.dumps(descriptor, indent=2) + "\n", args.out, encoding="utf-8")
     logger.success(

@@ -9943,6 +9943,41 @@ def build_mart_6_governance_finance_shocks(
             cur_share.isna() & county_gov_tier_ok & alfin_complete_ok & computed_share.notna()
         )
         df["election_share_of_county_budget"] = cur_share.where(~share_fill, computed_share)
+        # Reconcile retained pre-Wave-5 budget_harmonizer caches that dropped signed GAAP
+        # prior-year capital credit adjustments (e.g., 2016|CA|06081 op=2,522,907 + cap=-3,836
+        # == tot=2,519,071), matching harmonize_mohr_mit_opcap().
+        if {
+            "finance_harmonized_source",
+            "election_spend_operating_usd",
+            "election_spend_capital_usd",
+            "election_spend_total_usd",
+            "mohr_operating_total",
+            "mohr_capital_total",
+        }.issubset(df.columns):
+            src_s = df["finance_harmonized_source"].astype("string")
+            op_h = _num_series(df, "election_spend_operating_usd")
+            cap_h = _num_series(df, "election_spend_capital_usd")
+            tot_h = _num_series(df, "election_spend_total_usd")
+            op_m = _num_series(df, "mohr_operating_total")
+            cap_m = _num_series(df, "mohr_capital_total")
+            tol = pd.Series(
+                np.maximum(1.0, 0.01 * tot_h.abs().fillna(0.0).to_numpy()),
+                index=df.index,
+                dtype="float64",
+            )
+            backfill_mask = (
+                src_s.eq("mohr_mit_opcap").fillna(False)
+                & op_h.isna()
+                & cap_h.isna()
+                & tot_h.notna()
+                & op_m.notna()
+                & (op_m >= 0.0)
+                & cap_m.notna()
+                & (((op_m + cap_m) - tot_h).abs() <= tol)
+            )
+            if backfill_mask.any():
+                df["election_spend_operating_usd"] = op_h.mask(backfill_mask, op_m)
+                df["election_spend_capital_usd"] = cap_h.mask(backfill_mask, cap_m)
 
     df["election_spend_per_reg_voter_usd"] = safe_rate(
         _num_series(df, "election_spend_total_usd"), _num_series(df, "eavs_regist_tot")

@@ -2802,8 +2802,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "excess_purge_anomaly_flag": (
-        "Nullable indicator that observed voter removals exceed 2.5x expected natural "
-        "demographic churn (boolean; NULL when expected natural churn is unmeasured).",
+        "Nullable indicator that observed 2-year voter removals exceed 2.0x biennial compounded "
+        "expected natural demographic churn c * (2 - r) (boolean; NULL when expected natural "
+        "churn is unmeasured).",
         "boolean",
     ),
     "cps_hur_achen_raked_flag": (
@@ -3547,8 +3548,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "expected_natural_churn_count": (
         "1-year annual ceiling of expected natural demographic churn (migration + deaths; "
-        "may be fractional; EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds to 2x annual / "
-        "~1x 2-year EAVS cycle).",
+        "may be fractional; biennial mart_3 purge ratios compare 2-year removals against "
+        "2-year compounded expected churn c * (2 - r) at EXCESS_PURGE_RATIO_THRESHOLD = 2.0).",
         "count (may be fractional)",
     ),
     "expected_natural_churn_rate": (
@@ -3561,12 +3562,12 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "purge_vs_expected_churn_ratio": (
-        "Observed 2-year EAVS removals divided by 1-year expected_natural_churn_count "
-        "(requires remov_tot <= regist_tot; masked on IL errata).",
+        "Observed 2-year EAVS removals divided by 2-year compounded expected churn "
+        "c * (2 - r) (requires remov_tot <= regist_tot; masked on IL errata).",
         "ratio",
     ),
     "excess_removals_above_churn": (
-        "Signed difference: eavs_remov_tot minus 1-year expected_natural_churn_count "
+        "Signed difference: eavs_remov_tot minus 2-year compounded expected churn c * (2 - r) "
         "(requires remov_tot <= regist_tot; masked on IL errata).",
         "count (signed)",
     ),
@@ -3603,7 +3604,10 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "category/code",
     ),
     "sentinel_interval_days": (
-        "Elapsed days between sentinel_snapshot_t0_date and sentinel_snapshot_t1_date.",
+        "Sentinel observation window in days: exact elapsed days between "
+        "sentinel_snapshot_t0_date and sentinel_snapshot_t1_date on sentinel_roll_panel rows, "
+        "or the imputed 730.5-day biennial cycle window on eavs_a12_national rows where "
+        "snapshot dates are NULL.",
         "days",
     ),
     "sentinel_snapshot_t0_date": (
@@ -3705,9 +3709,10 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "proportion [0, 1]",
     ),
     "eavs_voters_per_pollworker": (
-        "In-person ballots (turnout_ed + turnout_ev, never falling back to all-mail turnout_tot) "
-        "divided by poll workers; masks pworker_tot < 1.0, Section D/F errata rows (IL 2020, "
-        "RI 2020, OH 2008), and outliers > 5,000 when pworker_tot <= 2.",
+        "In-person ballots (turnout_ed + turnout_ev, requiring explicit -88/-77 sentinel when "
+        "either sibling mode is NULL and strictly positive total > 0, never falling back to "
+        "all-mail turnout_tot) divided by poll workers; masks pworker_tot < 1.0, Section D/F "
+        "errata rows (IL 2020, RI 2020, OH 2008), and outliers > 5,000 when pworker_tot <= 5.",
         "voters/pollworker",
     ),
     "publici_state_site_count": (
@@ -3950,13 +3955,20 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "or telemetry_only).",
         "category/code",
     ),
+    "chen_2016_wait_min_ebayes": (
+        "Chen et al. (2016) empirical-Bayes mean Election-Day smartphone wait time in minutes "
+        "(Year == 2016, non-CT-PR only; masked to NULL when chen_2016_wait_n < 30).",
+        "polling-wait-minutes",
+    ),
     "chen_2016_wait_racial_gap_ebayes": (
         "Chen et al. (2016) empirical-Bayes Black minus White smartphone wait-time gap in minutes "
-        "(Year == 2016 only; masked on CT Planning Regions).",
+        "(Year == 2016, non-CT-PR only; masked to NULL when chen_2016_wait_n < 30; exercise "
+        "caution for small minority subgroup samples).",
         "signed minutes (Black minus White)",
     ),
     "chen_2016_wait_n": (
-        "Chen et al. (2016) smartphone-ping sample size in county (Year == 2016 only).",
+        "Chen et al. (2016) smartphone-ping sample size in county (Year == 2016, non-CT-PR only; "
+        "preserved even when EB wait metrics are masked on chen_2016_wait_n < 30).",
         "count",
     ),
     "tenex_hourly_telemetry_available_flag": (
@@ -3977,7 +3989,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "proportion [0, 1]",
     ),
     "has_chen_2016_wait_times": (
-        "True when Chen et al. (2016) smartphone wait times attach (Year == 2016, non-CT-PR).",
+        "True when Chen et al. (2016) smartphone wait times attach (Year == 2016, non-CT-PR; "
+        "chen_2016_wait_min_ebayes and chen_2016_wait_racial_gap_ebayes remain NULL when "
+        "chen_2016_wait_n < 30).",
         "boolean",
     ),
     # Mart 5: Tech, Audits, EAC VVSG/VSTL, RLA
@@ -4102,8 +4116,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "USD/voter",
     ),
     "mohr_cost_per_ballot": (
-        "Mohr et al. election expenditure per ballot cast (USD/ballot; masks values <= 0 or "
-        "> $500/ballot).",
+        "Mohr et al. election expenditure per ballot cast (USD/ballot; masks partial counties "
+        "< 80% coverage, registered EAVS turnout errata rows such as 2014 AL and 2006 NJ, "
+        "values <= 0, or > $500/ballot).",
         "USD/ballot",
     ),
     "ctcl_grant_per_capita": (
@@ -4301,8 +4316,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "ratio >= 0 (may exceed 1.0)",
     ),
     "mohr_reporting_jurisdiction_count": (
-        "Count of reporting jurisdictions aggregated into this county-year Mohr et al. "
-        "finance row.",
+        "Count of reporting jurisdictions with non-null total_expenditure aggregated into this "
+        "county-year Mohr et al. finance row (NULL when mohr_total_expenditure is NULL).",
         "count",
     ),
     "mohr_is_partial_county": (
@@ -4477,12 +4492,19 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "proportion [0, 1]",
     ),
     "aian_cvap_share": (
-        "Share of county CVAP identifying as American Indian/Alaska Native (2020+).",
+        "Share of county CVAP identifying as American Indian/Alaska Native (2020-2024 CVAP "
+        "Special Tabulation; gated to Year >= 2022 to avoid 4-year look-ahead on Year=2020).",
         "proportion [0, 1]",
     ),
     "aiannh_tract_cvap_share": (
-        "Share of county CVAP residing in tracts overlapping AIANNH areas (2020+).",
+        "Share of county CVAP residing in tracts overlapping AIANNH areas (2020-2024 CVAP "
+        "Special Tabulation; gated to Year >= 2022 to avoid 4-year look-ahead on Year=2020).",
         "proportion [0, 1]",
+    ),
+    "tribal_total_cvap_est": (
+        "Total county CVAP count from the 2020-2024 Tribal AIANNH CVAP Special Tabulation "
+        "(gated to Year >= 2022 to avoid 4-year look-ahead on Year=2020).",
+        "count",
     ),
     "pdb_low_response_score_pop_wtd": (
         "Census Planning Database population-weighted Low Response Score (0-100 index; 2020+).",
@@ -4682,10 +4704,16 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "Multi-round RCV exhausted ballots divided by cvr_rcv_ballots_cast.",
         "proportion [0, 1]",
     ),
+    "cvr_observed_vap_share": (
+        "Share of congressional-district VAP/population/land crosswalk weight covered by "
+        "observed CVR-reporting counties in [0, 1] (NULL on non-CVR Manski rows).",
+        "proportion [0, 1]",
+    ),
     "cvr_residual_vote_rate": (
         "CVR residual votes divided by cvr_ballot_contest_evaluations (across ALL contests for "
-        "all-contest sources, or top federal contests only for kuriwaki_2020; NOT comparable to "
-        "single benchmark-contest residual vote rates). Filter by cvr_contest_scope "
+        "all-contest sources, or top federal contests only for kuriwaki_2020; masked to NULL "
+        "when cvr_observed_vap_share < 0.50 or cvr_ballot_contest_evaluations < 100; NOT "
+        "comparable to single benchmark-contest residual vote rates). Filter by cvr_contest_scope "
         "(top_federal_only vs. all_contests vs. mixed) before comparing across districts or "
         "jurisdictions.",
         "proportion [0, 1]",
@@ -7246,8 +7274,9 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             _sql_zero_rule(
                 "medsl-residual-rate-clean-masks-outliers",
                 '("residual_vote_outlier_flag" IS TRUE AND ("residual_vote_rate_clean" IS NOT NULL '
-                'OR NOT (("residual_vote_rate" IS NULL AND "turnout_tot" = 0 '
-                'AND "total_pres_votes" > 0) OR ABS("residual_vote_rate") > 0.05 - 1e-12))) '
+                'OR NOT (COALESCE("residual_vote_rate" IS NULL AND "turnout_tot" = 0 '
+                'AND "total_pres_votes" > 0, FALSE) OR '
+                'COALESCE(ABS("residual_vote_rate") > 0.05 - 1e-12, FALSE)))) '
                 'OR ("residual_vote_outlier_flag" IS FALSE AND ('
                 '"residual_vote_rate" IS NULL '
                 'OR ABS("residual_vote_rate") > 0.05 + 1e-12 '
@@ -7256,7 +7285,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR ("residual_vote_outlier_flag" IS NULL AND ('
                 '"residual_vote_rate" IS NOT NULL '
                 'OR "residual_vote_rate_clean" IS NOT NULL '
-                'OR ("turnout_tot" = 0 AND "total_pres_votes" > 0)))',
+                'OR COALESCE("turnout_tot" = 0 AND "total_pres_votes" > 0, FALSE)))',
                 "residual_vote_outlier_flag must be NULL on missing inputs, True iff "
                 "|residual_vote_rate| > 0.05 or turnout_tot=0 with pres votes > 0, and "
                 "residual_vote_rate_clean must mask outlier rows to NULL.",

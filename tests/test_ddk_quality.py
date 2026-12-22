@@ -2652,6 +2652,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart4-mrp-kill-gate": {"mrp_kill_gate_passed": False},
             "mart4-chen-2016-scope-gate": {"chen_2016_wait_min_ebayes": 12.5},
             "mart4-has-chen-2016-cycle-gate": {"has_chen_2016_wait_times": True},
+            "mart4-voters-per-pollworker-positive": {"eavs_voters_per_pollworker": 0.0},
             "mart4-tenex-cycle-gate": {
                 "Year": 2022,
                 "tenex_hourly_telemetry_available_flag": True,
@@ -2756,6 +2757,19 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "Year": 2022,
                 "ferrer_clerk_turnover": 0.0,
             },
+            "mart6-mohr-juris-count-matches-exp": {
+                "mohr_reporting_jurisdiction_count": 1,
+            },
+            "mart6-alfin-survey-kind-requires-dollars": {
+                "alfin_survey_kind": "census_5yr",
+            },
+        },
+        "base_overrides": {
+            "mart6-alfin-survey-kind-requires-dollars": {
+                "alfin_code89_general_gov_usd": None,
+                "alfin_total_direct_exp_usd": None,
+                "election_share_of_county_budget": None,
+            },
         },
     },
     "mart_7_equity_disability_tribal_litigation": {
@@ -2797,6 +2811,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart7-ecological-fallacy-guard": {"is_self_reported_race_state": True},
             "mart7-cps-raked-flag-null-honest": {"cps_hur_achen_raked_flag": True},
             "mart7-modern-snapshot-vintage-gate": {"Year": 2018, "svi_rpl_themes": 0.42},
+            "mart7-tribal-cvap-vintage-gate": {"Year": 2020, "tribal_total_cvap_est": 5_000},
             "mart7-vra-outcome-le-cases": {"vra_plaintiff_success_count": 5},
         },
     },
@@ -2852,6 +2867,23 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart8-cvr-contest-scope-consistency": {
                 "has_cvr_forensics": False,
                 "cvr_contest_scope": "top_federal_only",
+            },
+            "mart8-cvr-pre2026-no-cd120": {
+                "Year": 2020,
+                "congress": 120,
+                "metric_name": "cvr_forensics_only",
+                "has_cvr_forensics": True,
+                "cvr_contest_scope": "all_contests",
+                "is_retrojected_boundary": True,
+                "is_active_congress_boundary": False,
+            },
+            "mart8-cvr-rate-coverage-gate": {
+                "metric_name": "cvr_forensics_only",
+                "has_cvr_forensics": True,
+                "cvr_contest_scope": "all_contests",
+                "cvr_observed_vap_share": 0.15,
+                "cvr_ballot_contest_evaluations": 1_000.0,
+                "cvr_residual_vote_rate": 0.02,
             },
         },
     },
@@ -2941,7 +2973,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) >= 82
+    assert len(expected_rules) >= 88
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -2961,10 +2993,22 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         assert clean_rep["decision"] == "passed", f"{table_name} clean failed: {clean_rep}"
         assert clean_rep["violations"] == []
 
+        base_overrides: dict[str, dict[str, object]] = case.get("base_overrides", {})  # type: ignore[assignment]
         mutations: dict[str, dict[str, object]] = case["mutations"]  # type: ignore[assignment]
         for rule_id, patch in mutations.items():
             _assert_non_null_patch(table_name, rule_id, patch)
-            bad_row = {**clean_row, **patch}
+            row_base = (
+                {**clean_row, **base_overrides[rule_id]} if rule_id in base_overrides else clean_row
+            )
+            if rule_id in base_overrides:
+                var_df = apply_arrow_schema(pd.DataFrame([row_base]), schema)
+                var_pq = tmp_path / f"{table_name}__{rule_id}__clean.parquet"
+                write_parquet_atomic(var_df, var_pq)
+                var_rep = evaluate_parquet_quality(var_pq, contract, engine=engine)
+                assert var_rep["decision"] == "passed", (
+                    f"{table_name}:{rule_id} clean variant failed: {var_rep}"
+                )
+            bad_row = {**row_base, **patch}
             bad_df = apply_arrow_schema(pd.DataFrame([bad_row]), schema)
             bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
             write_parquet_atomic(bad_df, bad_pq)
@@ -3849,7 +3893,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) >= 126
+    assert len(all_registered_sql) >= 132
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():
@@ -4091,3 +4135,99 @@ def test_verify_catalog_odcs_parity_rejects_lineage_counter_tampering(tmp_path: 
     assert any(
         "dangling_local_lineage_ref_count" in err for err in rep_dangling["graph_topology_errors"]
     ), rep_dangling["graph_topology_errors"]
+
+
+def test_wave7_3vl_and_mart_sql_regression_probes(tmp_path: Path) -> None:
+    """Verify NULL-safe 3VL SQL rules in DuckDB: MEDSL outlier NULL rate, CT PR Chen, CVR evals."""
+    from companions import mart
+
+    engine = _require_ddk_and_duckdb()
+
+    # 1. MEDSL 3VL null-rate guard: outlier=True with residual_vote_rate=NULL & turnout_tot>0 fails.
+    medsl_case = _CORE_SQL_CASES["eavs_medsl_presidential"]
+    medsl_schema = medsl_case["schema"]
+    assert isinstance(medsl_schema, pa.Schema)
+    medsl_spec = _subset_spec("eavs_medsl_presidential", medsl_schema)
+    medsl_pq = tmp_path / "medsl_3vl.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    **dict(medsl_case["clean"]),  # type: ignore[arg-type]
+                    "turnout_tot": 10.0,
+                    "total_pres_votes": 5.0,
+                    "residual_vote_rate": None,
+                    "residual_vote_rate_clean": None,
+                    "residual_vote_outlier_flag": True,
+                }
+            ],
+            schema=medsl_schema,
+        ),
+        medsl_pq,
+    )
+    medsl_contract = build_odcs_contract_from_parquet(medsl_pq, medsl_spec)
+    medsl_rep = evaluate_parquet_quality(medsl_pq, medsl_contract, engine=engine)
+    assert medsl_rep["decision"] == "failed"
+    assert any(
+        v["rule_id"] == "medsl-residual-rate-clean-masks-outliers" for v in medsl_rep["violations"]
+    )
+
+    # 2. Mart 4 CT Planning Region Chen 2016 flag fails even in Year == 2016.
+    m4_clean = dict(_MART_SQL_CASES["mart_4_polling_access_voter_exp"]["clean"])  # type: ignore[arg-type]
+    m4_pq = tmp_path / "m4_ct_chen.parquet"
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    {
+                        **m4_clean,
+                        "Year": 2016,
+                        "State_Abbr": "CT",
+                        "county_fips_2022": "09110",
+                        "county_fips_2020": None,
+                        "ers_rucc_2023": None,
+                        "ers_uic_2024": None,
+                        "ers_rural_flag": None,
+                        "has_chen_2016_wait_times": True,
+                    }
+                ]
+            ),
+            mart.MART_4_SCHEMA,
+        ),
+        m4_pq,
+    )
+    m4_contract = build_odcs_contract_from_parquet(
+        m4_pq, mart.DATASET_SPECS["mart_4_polling_access_voter_exp"]
+    )
+    m4_rep = evaluate_parquet_quality(m4_pq, m4_contract, engine=engine)
+    assert m4_rep["decision"] == "failed"
+    assert any(v["rule_id"] == "mart4-has-chen-2016-cycle-gate" for v in m4_rep["violations"])
+
+    # 3. Mart 8 small evaluation count (< 100) with high VAP share fails rate coverage gate.
+    m8_clean = dict(_MART_SQL_CASES["mart_8_cd_rollups_cvr_forensics"]["clean"])  # type: ignore[arg-type]
+    m8_pq = tmp_path / "m8_small_evals.parquet"
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    {
+                        **m8_clean,
+                        "metric_name": "cvr_forensics_only",
+                        "has_cvr_forensics": True,
+                        "cvr_contest_scope": "all_contests",
+                        "cvr_observed_vap_share": 1.0,
+                        "cvr_ballot_contest_evaluations": 50.0,
+                        "cvr_residual_vote_rate": 0.02,
+                    }
+                ]
+            ),
+            mart.MART_8_SCHEMA,
+        ),
+        m8_pq,
+    )
+    m8_contract = build_odcs_contract_from_parquet(
+        m8_pq, mart.DATASET_SPECS["mart_8_cd_rollups_cvr_forensics"]
+    )
+    m8_rep = evaluate_parquet_quality(m8_pq, m8_contract, engine=engine)
+    assert m8_rep["decision"] == "failed"
+    assert any(v["rule_id"] == "mart8-cvr-rate-coverage-gate" for v in m8_rep["violations"])

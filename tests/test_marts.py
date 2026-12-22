@@ -7645,7 +7645,7 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     assert bool(m4.loc[(2024, "51013"), "has_chen_2016_wait_times"]) is False
     assert pd.isna(m4.loc[(2024, "51013"), "chen_2016_wait_min_ebayes"])
     assert pd.isna(m4.loc[(2016, "09120"), "chen_2016_wait_min_ebayes"])
-    assert bool(m4.loc[(2016, "09120"), "has_chen_2016_wait_times"]) is True
+    assert bool(m4.loc[(2016, "09120"), "has_chen_2016_wait_times"]) is False
     # Tenex 2024: FL 12115 ED sum=1500 (excluding early_voting=9000), AZ 04019 flag=True & ED=NULL
     assert bool(m4.loc[(2024, "12115"), "tenex_hourly_telemetry_available_flag"]) is True
     assert int(m4.loc[(2024, "12115"), "tenex_ed_checkins_total"]) == 1500
@@ -11487,7 +11487,7 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
         )["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
     assert pd.isna(m4.loc[(2024, "06063"), "eavs_voters_per_pollworker"])
-    assert float(m4.loc[(2024, "06065"), "eavs_voters_per_pollworker"]) == pytest.approx(0.0)
+    assert pd.isna(m4.loc[(2024, "06065"), "eavs_voters_per_pollworker"])  # 0.0 in-person masked
     assert pd.isna(m4.loc[(2024, "48021"), "eavs_voters_per_pollworker"])  # 30000/5=6000 > 5000
     assert pd.isna(m4.loc[(2024, "01095"), "site_load_spike_pct"])
     assert pd.isna(m4.loc[(2024, "01095"), "consolidation_load_spike_gt100pct"])
@@ -12351,3 +12351,423 @@ def test_round6_mart8_kuriwaki_2020_never_spills_onto_cd120(tmp_path: Path) -> N
     )
     bad = m8.loc[(m8["Year"] <= 2020) & (m8["congress"] == 120) & m8["has_cvr_forensics"]]
     assert bad.empty
+
+
+def test_wave7_round7_integrity_convergence_fixes(tmp_path: Path) -> None:
+    """Verify Wave 7 integrity fixes across errata, mail, mart_4, mart_6, mart_7, and mart_8."""
+    from companions.finance.budget_harmonizer import prepare_alfin_county_denominator
+    from companions.mart import _canonical_cvr_congress, _load_errata_index
+    from eavs.provenance import ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE
+
+    assert "WA" not in ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE
+    assert _canonical_cvr_congress(2020, [120]) is None
+    assert _canonical_cvr_congress(2026, [120]) == 120
+
+    err_idx = _load_errata_index()
+    assert (2018, "IL", "17083") in err_idx.mart3_mask_counties
+    assert (2006, "NJ", "34025") in err_idx.turnout_errata_counties
+    assert (2014, "AL") in err_idx.turnout_errata_state_years
+
+    # prepare_alfin_county_denominator drops survey_kind on $0/NULL dollar rows
+    alfin_prep = prepare_alfin_county_denominator(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2014,
+                    "county_fips_2022": "01001",
+                    "has_county_gov": False,
+                    "alfin_survey_kind": "annual_sample",
+                    "code_89_total_usd": 0.0,
+                    "total_general_expenditure_usd": 0.0,
+                }
+            ]
+        )
+    )
+    assert pd.isna(alfin_prep["alfin_survey_kind"].iloc[0])
+
+    data_dir = tmp_path / "data"
+    t_a = data_dir / "external" / "companions"
+    t_c = data_dir / "external" / "companions_local"
+
+    ts = pd.DataFrame(
+        [
+            # 2024 VA missing turnout_ed WITHOUT -88 sentinel -> voters/pollworker masked NULL
+            {
+                "eavs_row_id": "2024|VA|5101300000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5101300000",
+                "Jurisdiction_Name": "ARLINGTON",
+                "county_fips": "51013",
+                "regist_tot": 100_000,
+                "turnout_tot": 60_000,
+                "turnout_ed": float("nan"),
+                "turnout_ev": 20_000,
+                "pworker_tot": 100,
+            },
+            # 2024 WA missing turnout_ed WITH -88 sentinel & positive turnout_ev -> preserved
+            {
+                "eavs_row_id": "2024|WA|5303300000",
+                "Year": 2024,
+                "State_Abbr": "WA",
+                "FIPSCode": "5303300000",
+                "Jurisdiction_Name": "KING",
+                "county_fips": "53033",
+                "regist_tot": 200_000,
+                "turnout_tot": 120_000,
+                "turnout_ed": float("nan"),
+                "turnout_ev": 30_000,
+                "pworker_tot": 100,
+            },
+            # 2024 NC mail statuses & CVR
+            {
+                "eavs_row_id": "2024|NC|3718300000",
+                "Year": 2024,
+                "State_Abbr": "NC",
+                "FIPSCode": "3718300000",
+                "Jurisdiction_Name": "WAKE",
+                "county_fips": "37183",
+                "regist_tot": 100_000,
+                "turnout_tot": 70_000,
+                "turnout_ed": 40_000,
+                "turnout_ev": 20_000,
+                "pworker_tot": 200,
+            },
+            # 2014 AL turnout duplication errata + 2006 NJ missing turnout_ed errata
+            {
+                "eavs_row_id": "2014|AL|0100100000",
+                "Year": 2014,
+                "State_Abbr": "AL",
+                "FIPSCode": "0100100000",
+                "Jurisdiction_Name": "AUTAUGA",
+                "county_fips": "01001",
+                "regist_tot": 33_806,
+                "turnout_tot": 33_806,
+            },
+            {
+                "eavs_row_id": "2006|NJ|3402500000",
+                "Year": 2006,
+                "State_Abbr": "NJ",
+                "FIPSCode": "3402500000",
+                "Jurisdiction_Name": "MONMOUTH",
+                "county_fips": "34025",
+                "regist_tot": 403_276,
+                "turnout_tot": 9_877,
+            },
+            # 2018 IL Jersey anomaly
+            {
+                "eavs_row_id": "2018|IL|1708300000",
+                "Year": 2018,
+                "State_Abbr": "IL",
+                "FIPSCode": "1708300000",
+                "Jurisdiction_Name": "JERSEY",
+                "county_fips": "17083",
+                "regist_tot": 16_341,
+                "remov_tot": 14_179,
+                "turnout_tot": 8_955,
+            },
+            # 2020 AK for tribal CVAP Year>=2022 look-ahead gate & Year=2020 CD120-only CVR test
+            {
+                "eavs_row_id": "2020|AK|0202000000",
+                "Year": 2020,
+                "State_Abbr": "AK",
+                "FIPSCode": "0202000000",
+                "Jurisdiction_Name": "ANCHORAGE",
+                "county_fips": "02020",
+                "regist_tot": 100_000,
+                "turnout_tot": 70_000,
+            },
+        ]
+    )
+    write_parquet_atomic(ts, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts["eavs_row_id"],
+                "Year": ts["Year"],
+                "State_Abbr": ts["State_Abbr"],
+                "FIPSCode": ts["FIPSCode"],
+                "Jurisdiction_Name": ts["Jurisdiction_Name"],
+                "canonical_geo_id": ts["FIPSCode"],
+                "county_fips_2020": ts["county_fips"],
+                "county_fips_2022": ts["county_fips"],
+                "geo_resolution": "county",
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024|WA|5303300000",
+                    "Year": 2024,
+                    "State_Abbr": "WA",
+                    "FIPSCode": "5303300000",
+                    "turnout_ed": -88,
+                }
+            ]
+        ),
+        data_dir / "cleaned" / "timeseries_sentinels.parquet",
+    )
+    # NC absentee extended non_ret tokens
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "election_date": "11/05/2024",
+                    "county_fips_2022": "37183",
+                    "ballot_req_type": "MAIL",
+                    "ballot_rtn_status": st,
+                    "ballot_count": 10,
+                }
+                for st in (
+                    "PENDING",
+                    "NOT RETURNED",
+                    "SPOILED - EV",
+                    "UNDELIVERABLE",
+                    "NOT VOTED",
+                    "DUPLICATE",
+                    "ACCEPTED",
+                )
+            ]
+        ),
+        t_c / "state_admin" / "nc_absentee_agg.parquet",
+        source_urls=["https://example.test/nc_abs"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Expected churn for 2018 IL 17083 errata mask check
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2018,
+                    "county_fips_2022": "17083",
+                    "expected_natural_churn_count": 1_000.0,
+                    "expected_natural_churn_rate": 0.08,
+                    "churn_components_complete": True,
+                }
+            ]
+        ),
+        t_c / "equity" / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mohr finance: one NULL-exp row + one valid row on 2024 NC; 2014 AL + 2006 NJ unit costs
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "37183",
+                    "total_expenditure": 50_000.0,
+                    "ballots_cast": 65_000.0,
+                    "registered_voters": 95_000.0,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "37183",
+                    "total_expenditure": float("nan"),
+                    "ballots_cast": 1_000.0,
+                    "registered_voters": 1_000.0,
+                },
+                {
+                    "Year": 2014,
+                    "county_fips_2022": "01001",
+                    "total_expenditure": 100_000.0,
+                    "ballots_cast": 33_806.0,
+                    "registered_voters": 33_806.0,
+                },
+                {
+                    "Year": 2006,
+                    "county_fips_2022": "34025",
+                    "total_expenditure": 3_117_900.73,
+                    "ballots_cast": 9_877.0,
+                    "registered_voters": 403_276.0,
+                },
+            ]
+        ),
+        t_c / "finance" / "mohr_general_finance.parquet",
+        source_urls=["https://example.test/mohr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Pre-cached harmonized budgets carrying stale alfin_survey_kind with NULL dollars
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2014,
+                    "State_Abbr": "AL",
+                    "county_fips_2022": "01001",
+                    "source_system": "mohr_general",
+                    "election_spend_total_usd": 100_000.0,
+                    "alfin_code89_general_gov_usd": float("nan"),
+                    "alfin_total_direct_exp_usd": float("nan"),
+                    "alfin_survey_kind": "annual_sample",
+                }
+            ]
+        ),
+        t_c / "finance" / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Tribal AIANNH (Year=2020 keeps overlap, masks CVAP until Year>=2022)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "02020",
+                    "has_aiannh_overlap": True,
+                    "aiannh_land_area_share": 0.18,
+                    "aian_cvap_share": 0.09,
+                    "aiannh_tract_cvap_share": 0.15,
+                    "total_cvap_est": 210_000,
+                }
+            ]
+        ),
+        t_c / "equity" / "tribal_aiannh_county_2024.parquet",
+        source_urls=["https://example.test/tribal"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Mart 8: CD119 split VA + partial CVR (< 0.50 VAP share and < 100 evals) vs AK CD120-only
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "State_Abbr": "VA",
+                    "cd_geoid": "5108",
+                    "county_fips_2022": "51013",
+                    "county_vap_share_in_cd": 0.50,
+                    "vap20": 1_000,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "State_Abbr": "VA",
+                    "cd_geoid": "5108",
+                    "county_fips_2022": "51999",
+                    "county_vap_share_in_cd": 0.25,
+                    "vap20": 9_000,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "State_Abbr": "WA",
+                    "cd_geoid": "5307",
+                    "county_fips_2022": "53033",
+                    "county_vap_share_in_cd": 1.0,
+                    "vap20": 500_000,
+                    "is_split_county": False,
+                },
+                {
+                    "congress": 120,
+                    "State_Abbr": "AK",
+                    "cd_geoid": "0200",
+                    "county_fips_2022": "02020",
+                    "county_vap_share_in_cd": 1.0,
+                    "vap20": 500_000,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        t_a / "crosswalks" / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/vap"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # VA 51013 -> 5108 has only 10% VAP share (< 0.50): rate must mask NULL
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "county_fips_2022": "51013",
+                    "ballots_cast": 5_000.0,
+                    "undervotes": 100.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 100.0,
+                },
+                # WA 53033 -> 5307 has 100% VAP share but only 50 evals (< 100): rate must mask NULL
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WA",
+                    "county_fips_2022": "53033",
+                    "ballots_cast": 50.0,
+                    "undervotes": 2.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 2.0,
+                },
+                # AK 02020 has ONLY CD120 crosswalk in Year=2020 -> must NOT emit on CD120
+                {
+                    "Year": 2020,
+                    "State_Abbr": "AK",
+                    "county_fips_2022": "02020",
+                    "ballots_cast": 100_000.0,
+                    "undervotes": 1_000.0,
+                    "overvotes": 100.0,
+                    "residual_votes": 1_100.0,
+                },
+            ]
+        ),
+        t_c / "cvr" / "ga_cvr_forensics.parquet",
+        source_urls=["https://example.test/cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    nc24 = m2.loc[(2024, "37183")]
+    assert float(nc24["state_admin_mail_sent"]) == pytest.approx(70.0)
+    assert float(nc24["state_admin_mail_returned"]) == pytest.approx(10.0)
+    assert float(nc24["state_admin_mail_accepted"]) == pytest.approx(10.0)
+    assert float(nc24["state_admin_mail_rejected"]) == pytest.approx(0.0)
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m3.loc[(2018, "17083"), "purge_vs_expected_churn_ratio"])
+    assert pd.isna(m3.loc[(2018, "17083"), "eavs_purge_rate_tot"])
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2024, "51013"), "eavs_voters_per_pollworker"])
+    assert float(m4.loc[(2024, "53033"), "eavs_voters_per_pollworker"]) == pytest.approx(300.0)
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert int(m6.loc[(2024, "37183"), "mohr_reporting_jurisdiction_count"]) == 1
+    assert pd.isna(m6.loc[(2014, "01001"), "mohr_cost_per_ballot"])
+    assert pd.isna(m6.loc[(2014, "01001"), "alfin_survey_kind"])
+    assert pd.isna(m6.loc[(2006, "34025"), "mohr_cost_per_ballot"])
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m7.loc[(2020, "02020"), "has_aiannh_overlap"]) is True
+    assert pd.isna(m7.loc[(2020, "02020"), "tribal_total_cvap_est"])
+    assert pd.isna(m7.loc[(2020, "02020"), "aian_cvap_share"])
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    assert (2020, 120, "0200", "cvr_forensics_only") not in m8.index
+    va08 = m8.loc[(2024, 119, "5108", "cvr_forensics_only")]
+    assert float(va08["cvr_observed_vap_share"]) == pytest.approx(0.10)
+    assert float(va08["cvr_ballot_contest_evaluations"]) == pytest.approx(2_500.0)
+    assert pd.isna(va08["cvr_residual_vote_rate"])
+    wa07 = m8.loc[(2024, 119, "5307", "cvr_forensics_only")]
+    assert float(wa07["cvr_observed_vap_share"]) == pytest.approx(1.0)
+    assert float(wa07["cvr_ballot_contest_evaluations"]) == pytest.approx(50.0)
+    assert pd.isna(wa07["cvr_residual_vote_rate"])

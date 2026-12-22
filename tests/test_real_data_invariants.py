@@ -1417,8 +1417,12 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     assert (2022, "UT", "49053") in err_idx.mail_swap_counties
 
     marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
-    if not (marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet").is_file():
-        pytest.skip("Built real Tier-C marts not present in data_dir")
+    if not (marts_dir / "mart_2_mail_rejection_lost_votes.parquet").is_file():
+        tier_a_marts = real_data_dir / "enriched" / "companions" / "marts"
+        if (tier_a_marts / "mart_2_mail_rejection_lost_votes.parquet").is_file():
+            marts_dir = tier_a_marts
+        else:
+            pytest.skip("Built real marts not present in data_dir")
 
     m2 = pd.read_parquet(marts_dir / "mart_2_mail_rejection_lost_votes.parquet")
     wi08 = m2[(m2["Year"] == 2008) & (m2["State_Abbr"] == "WI")]
@@ -1512,9 +1516,11 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
     nc24_m7 = m7[(m7["Year"] == 2024) & (m7["State_Abbr"] == "NC")]
     assert not (nc24_m7["svra_hispanic_share"] == 0.0).any()
 
-    m8 = pd.read_parquet(marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet")
-    nv3204 = m8[(m8["Year"] == 2026) & (m8["cd_geoid"] == "3204")]
-    if not nv3204.empty:
-        assert nv3204["cvr_undervotes"].isna().all()
-        assert nv3204["cvr_overvotes"].isna().all()
-    assert (m8["has_cvr_forensics"] == m8["cvr_contest_scope"].notna()).all()
+    m8_path = marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet"
+    if m8_path.is_file():
+        m8 = pd.read_parquet(m8_path)
+        nv3204 = m8[(m8["Year"] == 2026) & (m8["cd_geoid"] == "3204")]
+        if not nv3204.empty:
+            assert nv3204["cvr_undervotes"].isna().all()
+            assert nv3204["cvr_overvotes"].isna().all()
+        assert (m8["has_cvr_forensics"] == m8["cvr_contest_scope"].notna()).all()

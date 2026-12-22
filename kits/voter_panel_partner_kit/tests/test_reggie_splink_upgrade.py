@@ -582,7 +582,9 @@ def test_splink_em_exception_narrowed_and_logged(
         )
 
         class _FakeTraining:
-            def estimate_probability_two_random_records_match(self, *args: object, **kwargs: object) -> None:
+            def estimate_probability_two_random_records_match(
+                self, *args: object, **kwargs: object
+            ) -> None:
                 _ = (args, kwargs)
 
             def estimate_u_using_random_sampling(self, *args: object, **kwargs: object) -> None:
@@ -605,7 +607,9 @@ def test_splink_em_exception_narrowed_and_logged(
 
         class _FakeComparisonLibrary:
             @staticmethod
-            def JaroWinklerAtThresholds(col: str, thresholds: list[float]) -> tuple[str, list[float]]:
+            def JaroWinklerAtThresholds(
+                col: str, thresholds: list[float]
+            ) -> tuple[str, list[float]]:
                 return (col, thresholds)
 
             @staticmethod
@@ -640,7 +644,8 @@ def test_splink_em_exception_narrowed_and_logged(
         con = duckdb.connect(":memory:")
         try:
             con.execute(
-                "CREATE TEMP TABLE prob_candidate_pairs (t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
+                "CREATE TEMP TABLE prob_candidate_pairs "
+                "(t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
             )
             _install_fake_splink(con, expected_exc)
             caplog.clear()
@@ -659,7 +664,8 @@ def test_splink_em_exception_narrowed_and_logged(
     con = duckdb.connect(":memory:")
     try:
         con.execute(
-            "CREATE TEMP TABLE prob_candidate_pairs (t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
+            "CREATE TEMP TABLE prob_candidate_pairs "
+            "(t0_uid BIGINT, t1_uid BIGINT, match_prob DOUBLE)"
         )
         _install_fake_splink(con, RuntimeError("unexpected DuckDB engine crash"))
         with pytest.raises(RuntimeError, match="unexpected DuckDB engine crash"):
@@ -724,7 +730,9 @@ def test_splink_cleanup_failure_fails_closed(
             wrapped = _FailingDropCon(inner)
             caplog.clear()
             with caplog.at_level(logging.ERROR, logger="splink_linkage"):
-                with pytest.raises(RuntimeError, match="Failed to drop __splink__\\* PII temp object") as exc_info:
+                with pytest.raises(
+                    RuntimeError, match="Failed to drop __splink__\\* PII temp object"
+                ) as exc_info:
                     splink_linkage.build_probabilistic_link_table(
                         wrapped,  # type: ignore[arg-type]
                         linkage_engine="splink",

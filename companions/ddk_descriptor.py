@@ -46,6 +46,7 @@ from companions.odcs import (
     PARTITION_COLUMNS,
     default_odcs_dir,
     partition_values_for_path,
+    verify_lineage_sidecar,
 )
 from eavs.config import resolve_data_dir
 from eavs.io import file_sha256, write_text_atomic
@@ -781,7 +782,7 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                 (
                     "County demographic correlations cannot substitute for individual-level "
                     "disparities (Kuriwaki & McCartan 2026); anchor against self-reported race "
-                    "states (AL, FL, LA, NC, SC, WA). CPS turnout metrics use Hur & Achen (2013) "
+                    "states (AL, FL, LA, NC, SC). CPS turnout metrics use Hur & Achen (2013) "
                     "VEP post-stratification raking."
                 ),
             ),
@@ -2088,6 +2089,28 @@ def _preflight_local_catalog(
         selected_aliases = frozenset(datasets)
 
     alias_by_id = {entries[v["path"]]["dataset_id"]: a for a, v in datasets.items()}
+    for edge in lineage_doc.get("edges") or ():
+        to_id = edge.get("to_dataset_id")
+        if to_id not in alias_by_id:
+            raise ValueError(
+                f"lineage.json edge {edge.get('from_id')!r} -> {to_id!r} targets unknown "
+                "dataset_id."
+            )
+        if edge.get("from_kind") == "local_dataset" and edge.get("from_id") not in alias_by_id:
+            raise ValueError(
+                f"lineage.json local edge has unknown from_id {edge.get('from_id')!r}."
+            )
+    lineage_errs = verify_lineage_sidecar(
+        lineage_doc,
+        ddk_project=project,
+        odps_product=legacy_product,
+        odps_products=products_map,
+        require_complete_lineage=True,
+    )
+    if lineage_errs:
+        raise ValueError(
+            "lineage.json failed fail-closed sidecar verification: " + "; ".join(lineage_errs[:5])
+        )
     if public_only:
         derivations, propagated_ext = _project_public_lineage(
             lineage_doc, alias_by_id, public_aliases, hidden_aliases
@@ -2096,16 +2119,9 @@ def _preflight_local_catalog(
         lineage_pairs: set[tuple[str, str]] = set()
         for edge in lineage_doc.get("edges") or ():
             to_id = edge.get("to_dataset_id")
-            if to_id not in alias_by_id:
-                raise ValueError(
-                    f"lineage.json edge {edge.get('from_id')!r} -> {to_id!r} "
-                    "targets unknown dataset_id."
-                )
             kind = edge.get("from_kind")
             from_id = edge.get("from_id")
             if kind == "local_dataset":
-                if from_id not in alias_by_id:
-                    raise ValueError(f"lineage.json local edge has unknown from_id {from_id!r}.")
                 lineage_pairs.add((alias_by_id[from_id], alias_by_id[to_id]))
             elif from_id in alias_by_id:
                 lineage_pairs.add((alias_by_id[from_id], alias_by_id[to_id]))
@@ -2421,7 +2437,10 @@ def build_descriptor(
                                 f"__vintage__:{stripped}"
                             )
             if spec is None:
-                continue
+                raise ValueError(
+                    f"Catalog table {tname!r} has no registered DatasetSpec for "
+                    "run_quality_gates=True."
+                )
             schema_obj = contracts_by_path[contract_rel]["schema"][0]
             emitted_props = {p["name"]: p for p in schema_obj.get("properties") or ()}
             missing_cc = sorted(c for c in spec.column_constraints if c not in emitted_props)

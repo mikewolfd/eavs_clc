@@ -267,6 +267,19 @@ def test_guards_empty_partitions_and_unknown_lineage_targets(data_dir: Path) -> 
     with pytest.raises(ValueError, match="unknown dataset_id"):
         _describe(data_dir)
 
+    # Wave 7 fail-closed guard: clearing lineage edges while leaving derived_from & updating
+    # manifest lineage_sha256 must STILL fail preflight via verify_lineage_sidecar!
+    emit_catalog_odcs_contracts(data_dir, out_dir=data_dir / "odcs", strict_quality_columns=False)
+    lineage = json.loads(lineage_path.read_text(encoding="utf-8"))
+    assert lineage["edges"], "Fixture must produce non-empty edges"
+    lineage["edges"] = []
+    lineage_path.write_text(json.dumps(lineage), encoding="utf-8")
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["lineage_sha256"] = file_sha256(lineage_path)
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="sidecar verification"):
+        _describe(data_dir)
+
 
 def test_cli_main_sends_explicit_user_agent(
     data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

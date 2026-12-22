@@ -47,7 +47,7 @@ CPS_HUR_ACHEN_RAKING_NOTE: str = (
 ECOLOGICAL_FALLACY_KURIWAKI_MCCARTAN_NOTE: str = (
     "County-level racial and demographic correlations cannot substitute for individual-level "
     "racial disparities (Kuriwaki & McCartan 2026); ecological patterns must be anchored "
-    "against self-reported race states (AL, FL, LA, NC, SC, WA)."
+    "against self-reported race states (AL, FL, LA, NC, SC)."
 )
 MAIL_REJECTION_LOST_VOTES_MEREDITH_NOTE: str = (
     "EAVS mail ballot rejection totals (mail_rej_tot) strictly understate total lost votes "

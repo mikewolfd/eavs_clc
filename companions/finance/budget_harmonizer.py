@@ -974,6 +974,10 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
     # Strictly positive (> 0.0) so $0.00 Code 89 non-reports become NaN.
     c89 = c89.where(c89 > 0.0, np.nan)
     tot = tot.where(tot > 0.0, np.nan)
+    has_any_alfin_dollars = c89.notna() | tot.notna()
+    survey_kind = pd.Series(survey_kind, index=df.index, dtype="object").where(
+        has_any_alfin_dollars, None
+    )
 
     out = pd.DataFrame(
         {

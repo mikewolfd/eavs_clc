@@ -1214,7 +1214,9 @@ def harmonize_mohr_mit_opcap(
                 if pd.isna(tot):
                     tot = op_c + cap_c
                 tol = max(1.0, 0.01 * abs(tot))
-                if op_c >= 0.0 and cap_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
+                # Allow signed GAAP prior-year capital credit adjustments (e.g., 2016|CA|06081
+                # operating=2,522,907 + capital=-3,836 == total=2,519,071).
+                if op_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
                     op, cap = op_c, cap_c
                     cost_class = "split_op_cap"
                     sum_ok = True

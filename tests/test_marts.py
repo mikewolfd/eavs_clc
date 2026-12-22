@@ -1936,7 +1936,15 @@ def test_r4_p0_2_ut_nvra_filter_and_nj_routing_to_mart_2(tmp_path: Path) -> None
                     "vbm_received_svrs": 4_000,
                     "vbm_ballots_tallied": 3_850,
                     "ballots_rejected": 150,
-                }
+                    "report_type": "pl2023_c131_periodic",
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "34013",
+                    "election_type": "General",
+                    "ballots_rejected": 150,
+                    "report_type": "official_turnout_rejected",
+                },
             ]
         ),
         t_c / "pdf_ingest" / "nj_periodic_nvra_county.parquet",
@@ -1959,7 +1967,9 @@ def test_r4_p0_2_ut_nvra_filter_and_nj_routing_to_mart_2(tmp_path: Path) -> None
     assert float(m2.loc[(2024, "34013"), "state_admin_mail_sent"]) == pytest.approx(5_000.0)
     assert float(m2.loc[(2024, "34013"), "state_admin_mail_returned"]) == pytest.approx(4_000.0)
     assert float(m2.loc[(2024, "34013"), "state_admin_mail_accepted"]) == pytest.approx(3_850.0)
-    assert float(m2.loc[(2024, "34013"), "state_admin_mail_rejected"]) == pytest.approx(150.0)
+    # official_turnout_rejected pools VBM + provisional rejections; must remain NULL on Mart 2!
+    assert pd.isna(m2.loc[(2024, "34013"), "state_admin_mail_rejected"])
+    assert pd.isna(m2.loc[(2024, "34013"), "state_admin_mail_rejection_rate"])
     assert str(m2.loc[(2024, "34013"), "state_admin_mail_source"]) == "nj_periodic_pdf"
 
 
@@ -2985,9 +2995,10 @@ def test_r4_live_smoke_hardening_string_bool_dot_root_and_at_large_ak(tmp_path: 
     m2 = pd.read_parquet(
         build_mart_2_mail_rejection_lost_votes(data_dir)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
-    # NJ tallied prefers pl2023_c131_periodic (39500) without summing vbm_historical_chart (39400)!
+    # NJ tallied prefers pl2023_c131_periodic (39500) without summing vbm_historical_chart (39400),
+    # and excludes official_turnout_rejected (all-mode VBM + provisional rejections)!
     assert float(m2.loc[(2024, "34013"), "state_admin_mail_accepted"]) == pytest.approx(39_500.0)
-    assert float(m2.loc[(2024, "34013"), "state_admin_mail_rejected"]) == pytest.approx(500.0)
+    assert pd.isna(m2.loc[(2024, "34013"), "state_admin_mail_rejected"])
 
     m3 = pd.read_parquet(
         build_mart_3_list_maintenance_policy(data_dir, extra_roots=(dot_extra,))["parquet_path"]
@@ -5329,9 +5340,10 @@ def test_marts_p0_p1_invariants_block_vap_nullable_tribal_pairwise_rates_and_dim
     assert pd.isna(ct2["county_fips_2020"]), "Multi-legacy-county CT PR must NOT use lossy .first()"
     assert bool(ct2["is_partial_county_reporting"]) is True
     assert str(ct2["county_rollup_completeness_tier"]) == "partial_intra_county"
-    assert float(ct2["eavs_mail_return_rate"]) == pytest.approx(0.50)  # Town 1 only (100/200)
-    # Town 2 has N>D anomaly (mail_rej_tot > mail_ret) and represents >= 20% of county voters,
-    # so eavs_mail_rejection_rate is honestly suppressed to NA (Cook County 2014 guardrail)!
+    # Town 2 has N>D anomaly (mail_rej_tot > mail_ret), causing county mail_conservation_bad:
+    # both mail_return_rate, mail_rejection_rate, and unreturned_mail_rate are masked to NA!
+    assert pd.isna(ct2["eavs_mail_return_rate"])
+    assert pd.isna(ct2["eavs_unreturned_mail_rate"])
     assert pd.isna(ct2["eavs_mail_rejection_rate"])
     assert (m2["eavs_mail_return_rate"].dropna() <= 1.0).all()
     assert (m2["eavs_mail_rejection_rate"].dropna() <= 1.0).all()
@@ -10635,7 +10647,7 @@ def test_wave4_structural_mart_integrity_fixes(tmp_path: Path) -> None:
                 {
                     "Year": 2024,
                     "State_Abbr": "TX",
-                    "job_posting_count": 2,
+                    "job_posting_count": 3,
                     "mean_salary_mean": 10_439_999.6,
                 }
             ]

@@ -2545,6 +2545,12 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart2-est-lost-votes-conservation": {
                 "estimated_unreturned_plus_rejected_mail": 150.0,
             },
+            "mart2-state-admin-mail-conservation": {
+                "state_admin_mail_returned": 100.0,
+                "state_admin_mail_accepted": 80.0,
+                "state_admin_mail_rejected": 30.0,
+                "state_admin_mail_rejection_rate": 0.30,
+            },
             "mart2-mail-funnel-rates-masked-on-acc-gt-ret": {
                 "mail_funnel_accepted_count": 90.0,
                 "mail_funnel_accepted_gt_returned_flag": True,
@@ -2604,6 +2610,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart3-churn-conservation": {"excess_removals_above_churn": 99.0},
             "mart3-sentinel-anomaly-flag-null-honest": {"sentinel_churn_anomaly_flag": False},
             "mart3-map-snapshot-vintage-gate": {"Year": 2022, "map_overall_score": 25.0},
+            "mart3-a12e-rate-le-purge-rate": {
+                "eavs_purge_rate_tot": 0.05,
+                "eavs_a12e_nonvoting_removal_rate": 0.08,
+            },
         },
     },
     "mart_4_polling_access_voter_exp": {
@@ -2656,6 +2666,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart4-spae-county-min-n": {
                 "spae_county_unweighted_n": 5,
                 "spae_county_wait_mean_minutes": 18.0,
+            },
+            "mart4-ces-county-min-n": {
+                "ces_county_unweighted_n": 5,
+                "ces_county_vv_turnout_rate": 0.55,
             },
         },
     },
@@ -2733,6 +2747,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart6-hall-vbm-scope-honesty": {"hall_vbm_adopted_flag": False},
             "mart6-budget-share-requires-complete-alfin": {"alfin_code89_general_gov_usd": 0.0},
             "mart6-alarm-cd2020-vintage-gate": {"Year": 2018, "alarm_cd2020_n_districts": 11},
+            "mart6-bpc-min-postings": {
+                "bpc_state_job_posting_count": 2,
+                "bpc_state_mean_salary": 55_000.0,
+            },
         },
     },
     "mart_7_equity_disability_tribal_litigation": {
@@ -2813,13 +2831,22 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart8-precinct-spine-qa-masking": {"precinct_spine_qa_status": "WARN_DRIFT"},
             "mart8-retrojected-boundary-consistency": {"is_retrojected_boundary": True},
             "mart8-active-congress-boundary-consistency": {"is_active_congress_boundary": False},
-            "mart8-cvr-single-canonical-row": {"has_cvr_forensics": True},
+            "mart8-cvr-single-canonical-row": {
+                "has_cvr_forensics": True,
+                "cvr_contest_scope": "all_contests",
+            },
             "mart8-cvr-inseparable-under-over-null": {
                 "metric_name": "cvr_forensics_only",
                 "has_cvr_forensics": True,
-                "cvr_undervotes": 0.0,
-                "cvr_overvotes": 0.0,
+                "cvr_sources": "ga_cvr;other_cvr",
+                "cvr_contest_scope": "all_contests",
+                "cvr_undervotes": 10.0,
+                "cvr_overvotes": 15.0,
                 "cvr_residual_votes": 25.0,
+            },
+            "mart8-cvr-contest-scope-consistency": {
+                "has_cvr_forensics": False,
+                "cvr_contest_scope": "top_federal_only",
             },
         },
     },
@@ -2909,7 +2936,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 76
+    assert len(expected_rules) == 81
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -3056,10 +3083,33 @@ def test_ct_pr_2020_fips_one_to_one_and_multi_county_rules(tmp_path: Path) -> No
         schema = getattr(mart, str(case["schema_attr"]))
         base = dict(case["clean"])  # type: ignore[arg-type]
 
+        # 2024|CT|09110 and 2024|CT|09120 are registered Section-A errata masked in mart_3.
+        errata_m3_patch = (
+            {"excess_removals_above_churn": None}
+            if mart_key == "mart_3_list_maintenance_policy"
+            else {}
+        )
         ok_rows = [
-            {**base, "State_Abbr": "CT", "county_fips_2022": "09120", "county_fips_2020": "09001"},
-            {**base, "State_Abbr": "CT", "county_fips_2022": "09170", "county_fips_2020": "09009"},
-            {**base, "State_Abbr": "CT", "county_fips_2022": "09110", "county_fips_2020": None},
+            {
+                **base,
+                **errata_m3_patch,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09120",
+                "county_fips_2020": "09001",
+            },
+            {
+                **base,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09170",
+                "county_fips_2020": "09009",
+            },
+            {
+                **base,
+                **errata_m3_patch,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": None,
+            },
         ]
         ok_pq = tmp_path / f"{mart_key}__ct_ok.parquet"
         write_parquet_atomic(apply_arrow_schema(pd.DataFrame(ok_rows), schema), ok_pq)
@@ -3794,7 +3844,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) == 120
+    assert len(all_registered_sql) == 125
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():

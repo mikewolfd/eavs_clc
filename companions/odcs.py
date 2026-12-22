@@ -1151,7 +1151,10 @@ CONCEPT_REGISTRY: dict[str, ConceptDef] = {
         key="election-spend-capital-usd",
         urn="urn:ddk:eavs:concept:election-spend-capital-usd",
         kind="attribute",
-        description="Jurisdiction election administration capital expenditure in USD.",
+        description=(
+            "Jurisdiction election administration capital expenditure in USD (signed; may be "
+            "negative for prior-year GAAP capital credit adjustments)."
+        ),
         logical_type="number",
         logical_format="f64",
         physical_type="Float64",
@@ -2500,8 +2503,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "USD",
     ),
     "mohr_capital_total": (
-        "County annual election administration capital expenditure from Mohr et al. (USD).",
-        "USD",
+        "County annual election administration capital expenditure from Mohr et al. (signed USD; "
+        "may be negative for prior-year GAAP capital credit adjustments).",
+        "USD (signed)",
     ),
     "eavs_registration_rate": (
         "Statewide registered voters divided by citizen voting-age population "
@@ -2633,18 +2637,17 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "site_load_spike_pct": (
         "Percent change in assigned voters or precincts per polling site across cycles "
-        "(percent change [percentage points], unbounded above 100).",
-        "percent change [percentage points]",
+        "(percent change (%, signed), unbounded above 100).",
+        "percent change (%, signed)",
     ),
     "site_load_change_pct": (
         "Percent change in assigned voters per polling site between cycles "
-        "(percent change [percentage points], unbounded above 100).",
-        "percent change [percentage points]",
+        "(percent change (%, signed), unbounded above 100).",
+        "percent change (%, signed)",
     ),
     "eavs_site_load_pct_change_2020_2024": (
-        "Percent change in EAVS polling-site load from 2020 to 2024 "
-        "(percent change [percentage points]).",
-        "percent change [percentage points]",
+        "Percent change in EAVS polling-site load from 2020 to 2024 (percent change (%, signed)).",
+        "percent change (%, signed)",
     ),
     "publici_max_site_drop_pct": (
         "Maximum inter-cycle polling-site count reduction in Center for Public Integrity "
@@ -2653,8 +2656,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "publici_max_precincts_per_site_spike_pct": (
         "Maximum inter-cycle spike in precincts per polling site in Center for Public Integrity "
-        "records (percent change [percentage points]).",
-        "percent change [percentage points]",
+        "records (percent change (%, signed)).",
+        "percent change (%, signed)",
     ),
     "evic_natl_tier_retire_elig_pct": (
         "EVIC national jurisdiction-size-tier share of local election officials eligible "
@@ -4127,7 +4130,7 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     "ferrer_clerk_turnover": (
         "Nullable indicator (0 or 1) that an elected county clerk turned over during the 2-year "
         "inter-election window {Y-1, Y} mapped onto EAVS cycle Y via ((yr + 1) // 2) * 2.",
-        "proportion [0, 1]",
+        "binary indicator (0/1)",
     ),
     "ferrer_clerk_party": (
         "Party affiliation of county clerk from Ferrer local election officials panel.",
@@ -4217,11 +4220,11 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "alarm_cd2020_enacted_e_dem": (
         "Expected Democratic seats under 2020 enacted congressional map (ALARM).",
-        "count",
+        "expected seats (continuous)",
     ),
     "alarm_cd2020_sim_e_dem_mean": (
         "Mean expected Democratic seats across ALARM simulated redistricting ensemble.",
-        "count",
+        "expected seats (continuous)",
     ),
     "alarm_cd2020_enacted_egap": (
         "Efficiency gap of 2020 enacted congressional map (ALARM signed proportion).",
@@ -4245,7 +4248,7 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "alarm_cd2020_sim_county_splits_mean": (
         "Mean count of split counties across ALARM simulated redistricting ensemble.",
-        "count",
+        "mean count (continuous)",
     ),
     "state_cf_txn_count": (
         "State-year campaign-finance contribution transaction count (CO TRACER / NY Socrata).",
@@ -4266,6 +4269,11 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     "state_cf_source": (
         "State campaign-finance disclosure portal (co_tracer or ny_socrata).",
         "category/code",
+    ),
+    "election_spend_capital_usd": (
+        "Harmonized county election administration capital expenditure (signed USD; may be "
+        "negative for prior-year GAAP capital credit adjustments).",
+        "USD (signed)",
     ),
     "election_spend_total_usd": (
         "Harmonized county total election expenditure (operating + capital; USD).",
@@ -4702,7 +4710,7 @@ _TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
     ("mart_6_governance_finance_shocks", "mohr_capital_total"): (
         "County annual election administration capital expenditure from Mohr et al. (signed USD; "
         "may be negative for prior-year credit adjustments, e.g. 2016|CA|06081 -$3,836).",
-        "USD",
+        "USD (signed)",
     ),
     ("mart_6_governance_finance_shocks", "ctcl_grant_amount_usd"): (
         "Legacy 2020 CTCL COVID-19 Response Grant amount in USD (Year=2020 only). "
@@ -5633,6 +5641,8 @@ def _infer_unit_scale(
             return "identifier"
         if concept_def.key == "election-year":
             return "year"
+        if concept_def.key == "election-spend-capital-usd":
+            return "USD (signed)"
         if concept_def.key.endswith("-usd"):
             return "USD"
     if ltype == "boolean" or low.endswith("_flag") or low.startswith(("is_", "has_")):
@@ -5739,6 +5749,46 @@ def _infer_property_description(
     elif spec.table_name == "mart_3_list_maintenance_policy" and field_name.startswith("map_"):
         desc += " Forward-looking map_score_year=2026 snapshot applied to Year >= 2024."
     return desc
+
+
+_NON_ADDITIVE_UNIT_SUBSTRINGS: tuple[str, ...] = (
+    "proportion",
+    "ratio",
+    "percent",
+    "percentage",
+    "per 100k",
+    "usd/voter",
+    "usd/capita",
+    "usd/ballot",
+    "voters/",
+    "index",
+    "z-score",
+    "minutes",
+    "degrees celsius",
+    "score",
+    "date string",
+    "identifier",
+    "fips/geoid",
+    "boolean",
+    "text",
+    "category/code",
+    "binary indicator",
+    "mean count",
+    "expected seats",
+    "metric unit",
+    "weighted denominator",
+)
+_NON_ADDITIVE_UNIT_TOKEN_RE = re.compile(
+    r"\b(?:rate|rank|days|miles|mm|year|date|timestamp|time)\b"
+)
+
+
+def _is_non_additive_unit_scale(unit_scale: str) -> bool:
+    """Return True when ``unit_scale`` denotes an intensive, categorical, or non-summable value."""
+    low = unit_scale.strip().lower()
+    if any(tok in low for tok in _NON_ADDITIVE_UNIT_SUBSTRINGS):
+        return True
+    return bool(_NON_ADDITIVE_UNIT_TOKEN_RE.search(low))
 
 
 def build_odcs_contract(
@@ -5873,20 +5923,7 @@ def build_odcs_contract(
         if repeated_grain is not None:
             cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
             cprops.append({"vendor": "ddk", "property": "source_grain", "value": repeated_grain})
-        elif unit_scale == "category/code" and (
-            spec.table_name
-            in {
-                "timeseries",
-                "timeseries_sentinels",
-                "policy_survey",
-                "policy_survey_sentinels",
-                "usda_ers_ersct_2025",
-            }
-            or (
-                spec.table_name == "verified_voting_dre_audit_2024_jurisdiction"
-                and fld.name == "drenovvpat_use"
-            )
-        ):
+        elif _is_non_additive_unit_scale(unit_scale):
             cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
         prop["customProperties"] = cprops
         if fld.name in spec.column_constraints:

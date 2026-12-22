@@ -2552,3 +2552,102 @@ def test_odcs_phase_a_fail_closed_guards(tmp_path: Path, monkeypatch: pytest.Mon
     bad_type_errs = verify_catalog_structural_invariants(data_dir, odcs_dir=out_dir)
     assert "project.ddk.json" in bad_type_errs
     assert any("expected object" in e for e in bad_type_errs["project.ddk.json"])
+
+
+def test_odcs_round6_unit_scales_and_non_additive_flags() -> None:
+    """Verify F2/F3/F4 unit scales and F7 non-additive flags across marts 1..8."""
+    from typing import Any
+
+    from companions import mart
+    from companions.odcs import _is_non_additive_unit_scale, build_odcs_contract
+
+    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {p["name"]: p for p in contract["schema"][0]["properties"]}
+
+    def _cp_map(prop: dict[str, Any]) -> dict[str, Any]:
+        return {cp["property"]: cp["value"] for cp in prop.get("customProperties", [])}
+
+    # F3 concept description.
+    assert "signed" in CONCEPT_REGISTRY["election-spend-capital-usd"].description.lower()
+    assert "GAAP" in CONCEPT_REGISTRY["election-spend-capital-usd"].description
+
+    m4_p = _props(
+        build_odcs_contract(
+            mart.MART_4_SCHEMA,
+            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
+            enforce_concept_types=False,
+        )
+    )
+    m6_p = _props(
+        build_odcs_contract(
+            mart.MART_6_SCHEMA,
+            mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
+            enforce_concept_types=False,
+        )
+    )
+
+    # F2: percent change (%, signed), never percentage points.
+    assert _cp_map(m4_p["site_load_spike_pct"])["unit_scale"] == "percent change (%, signed)"
+    assert _cp_map(m4_p["site_load_spike_pct"])["is_additive"] is False
+    assert "percentage points" not in m4_p["site_load_spike_pct"]["description"]
+    for col in (
+        "site_load_change_pct",
+        "eavs_site_load_pct_change_2020_2024",
+        "publici_max_precincts_per_site_spike_pct",
+    ):
+        from companions.odcs import _infer_property_description, _infer_unit_scale
+
+        unit = _infer_unit_scale(col, {"logicalType": "number"}, None)
+        assert unit == "percent change (%, signed)", col
+        desc = _infer_property_description(
+            col,
+            {"logicalType": "number"},
+            mart.DATASET_SPECS["mart_4_polling_access_voter_exp"],
+            None,
+            unit,
+        )
+        assert "percent change (%, signed)" in desc, col
+        assert "percentage points" not in desc, col
+
+    # F3: signed USD capital expenditure columns.
+    assert _cp_map(m6_p["mohr_capital_total"])["unit_scale"] == "USD (signed)"
+    assert _cp_map(m6_p["election_spend_capital_usd"])["unit_scale"] == "USD (signed)"
+    assert "GAAP" in m6_p["election_spend_capital_usd"]["description"]
+
+    # F4: continuous expected seats / mean counts and binary indicator.
+    assert _cp_map(m6_p["alarm_cd2020_enacted_e_dem"])["unit_scale"] == (
+        "expected seats (continuous)"
+    )
+    assert _cp_map(m6_p["alarm_cd2020_sim_e_dem_mean"])["unit_scale"] == (
+        "expected seats (continuous)"
+    )
+    assert _cp_map(m6_p["alarm_cd2020_sim_county_splits_mean"])["unit_scale"] == (
+        "mean count (continuous)"
+    )
+    assert _cp_map(m6_p["ferrer_clerk_turnover"])["unit_scale"] == "binary indicator (0/1)"
+    assert _cp_map(m6_p["ferrer_clerk_turnover"])["is_additive"] is False
+
+    # F7: every non-additive unit_scale across all 8 marts emits is_additive=False;
+    # extensive additive units (count, USD, USD (signed), signed count) stay unset.
+    non_additive_flagged = 0
+    for sk, sc_name in (
+        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
+        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
+        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
+        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
+        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
+        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
+        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
+        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    ):
+        contract = build_odcs_contract(
+            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
+        )
+        for prop in contract["schema"][0]["properties"]:
+            cp = _cp_map(prop)
+            if _is_non_additive_unit_scale(cp["unit_scale"]):
+                assert cp.get("is_additive") is False, (sk, prop["name"], cp["unit_scale"])
+                non_additive_flagged += 1
+            elif "source_grain" not in cp:
+                assert "is_additive" not in cp, (sk, prop["name"], cp["unit_scale"])
+    assert non_additive_flagged >= 250

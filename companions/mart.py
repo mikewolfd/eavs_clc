@@ -324,6 +324,7 @@ def _load_errata_index() -> _ErrataIndex:
         "KS_2020_JOHNSON_MAIL_RET_ZERO",
     }
 
+    ct_pr_map = load_ct_planning_region_map()
     for row in errata_df.itertuples(index=False):
         err_id = str(row.erratum_id)
         st = str(row.state_abbr).upper()
@@ -332,25 +333,27 @@ def _load_errata_index() -> _ErrataIndex:
         years = [int(t.strip()) for t in str(row.years).split(";") if t.strip()]
         fips_matches = _ERRATA_FIPS10_RE.findall(str(row.evidence_summary))
 
-        if (
-            scope == "statewide"
-            or err_id == "VT_S_TOWN_FIPS_SHIFT"
-            or (scope == "multi_jurisdiction" and not fips_matches)
-        ):
+        if scope == "jurisdiction" and not fips_matches:
+            raise ValueError(
+                f"Erratum {err_id!r} has scope='jurisdiction' but no canonical "
+                "YYYY|ST|FIPS10 token in evidence_summary."
+            )
+
+        if scope == "statewide" or err_id == "VT_S_TOWN_FIPS_SHIFT":
             for yr in years:
                 all_sy.add((yr, st))
                 if err_id == "WI_2008_MAIL_RET_REJ_COLUMN_SWAP":
                     mail_sy.add((yr, st))
 
         is_m3_err = err_id.endswith("_SECTION_A_SWAP") or (
-            st == "IL" and "regist_tot" in cols and "remov_tot" in cols
+            "regist_tot" in cols and "remov_tot" in cols
         )
         is_mail_err = err_id in mail_swap_ids
         is_pw_err = "pworker_tot" in cols
 
         for yr_str, m_st, fips10 in fips_matches:
             yr_i = int(yr_str)
-            co5 = fips10[:5]
+            co5 = ct_pr_map.get(fips10, fips10[:5]) if m_st == "CT" else fips10[:5]
             all_fips10.add((yr_i, m_st, fips10))
             all_county.add((yr_i, m_st, co5))
             if is_m3_err:

@@ -585,12 +585,15 @@ def compute_matched_coverage(
     rt = col_nonneg(ts, "regist_tot").astype("float64")
     tt = col_nonneg(ts, "turnout_tot").astype("float64")
 
-    rt_tot_row = (
-        ts[gcols].assign(_rt=rt).groupby(gcols)["_rt"].transform(lambda s: s.sum(min_count=1))
+    vb_agg = (
+        ts[gcols]
+        .assign(rt_tot=rt, tt_tot=tt)
+        .groupby(gcols, as_index=False)[["rt_tot", "tt_tot"]]
+        .sum(min_count=1)
     )
-    tt_tot_row = (
-        ts[gcols].assign(_tt=tt).groupby(gcols)["_tt"].transform(lambda s: s.sum(min_count=1))
-    )
+    vb_row = ts[gcols].reset_index(drop=True).merge(vb_agg, on=gcols, how="left")
+    rt_tot_row = pd.Series(vb_row["rt_tot"].to_numpy(dtype="float64"), index=ts.index)
+    tt_tot_row = pd.Series(vb_row["tt_tot"].to_numpy(dtype="float64"), index=ts.index)
     rt_share = safe_rate(rt, rt_tot_row).astype("float64")
     tt_share = safe_rate(tt, tt_tot_row).astype("float64")
     row_vb_share = rt_share.where(rt_share.notna(), tt_share).clip(lower=0.0, upper=1.0)
@@ -602,13 +605,11 @@ def compute_matched_coverage(
         mat_d=d.where(both_ok),
         mat_n=n.where(both_ok),
         n_ok=both_ok.astype(np.int64),
-        rt_tot=rt,
         rt_cov=rt.where(vb_covered),
-        tt_tot=tt,
         tt_cov=tt.where(vb_covered),
         miss_vb_share=miss_vb_share,
     )
-    sum_cols = ["tot_w", "mat_w", "mat_d", "mat_n", "n_ok", "rt_tot", "rt_cov", "tt_tot", "tt_cov"]
+    sum_cols = ["tot_w", "mat_w", "mat_d", "mat_n", "n_ok", "rt_cov", "tt_cov"]
     if numer_sentinel is not None:
         sent_num = pd.to_numeric(numer_sentinel, errors="coerce").astype("float64")
         missing_numer = w_ok & ~both_ok & ~verified_zero
@@ -619,6 +620,7 @@ def compute_matched_coverage(
         sum_cols.extend(["w_99", "w_88"])
 
     agg = tmp.groupby(gcols, as_index=False)[sum_cols].sum(min_count=1)
+    agg = agg.merge(vb_agg, on=gcols, how="left")
     miss_max_agg = (
         tmp.groupby(gcols, as_index=False)["miss_vb_share"]
         .max()

@@ -1,0 +1,47 @@
+<!-- @dsCard height=288 -->
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Data and Democracy</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,700&family=Inter:wght@400&display=swap">
+<style>
+  html, body { margin:0; height:100%; }
+  body { background:var(--paper); color:var(--ink); font-family:var(--font-sans); overflow:hidden; }
+  .cover { position:relative; height:288px; overflow:hidden; }
+  .art { position:absolute; top:0; left:480px; width:480px; height:288px; overflow:hidden; }
+  .art svg { display:block; width:480px; height:288px; }
+  .ink { fill:var(--ink); } .blue { fill:var(--blue); } .orange { fill:var(--orange); } .sunk { fill:var(--paper-sunk); }
+  .bar { rx:var(--radius-xs); }
+  .rule { stroke:var(--line); stroke-width:1; }
+  .words { position:absolute; left:var(--space-6); bottom:var(--space-6); max-width:440px; }
+  .name { margin:0; font-family:var(--font-serif); font-size:84px; line-height:.95; font-weight:700; letter-spacing:-.01em; color:var(--ink); }
+  .tag { font-family:Inter, system-ui, sans-serif; margin:var(--space-2) 0 0 2px; font-size:14px; line-height:20px; color:var(--ink-muted); }
+</style>
+</head>
+<body>
+<div class="cover">
+<div class="art" aria-hidden="true">
+<svg viewBox="0 0 480 288" width="480" height="288">
+<!--
+  blocks      the logo's three rising bars as the figure: ink 96×112 · blue 96×176 · orange 96×272 bled off the top (the signal colour, largest) · paper-sunk 136×144 bleeding off the right as relief — about 30% of 960×288
+  arrangement a strip of unequal bars on one baseline space-6 above the edge, space-4 gutters, rising left to right like the mark
+  pattern     three hairline baseline rules in --line crossing the bars, from "Source Serif headings, borders not shadows": an editorial chart grid
+  scales      widths space-8+space-6 (96); gutters space-4 (16); baseline space-6 (32) up; rules every space-6; corners radius-xs (chart bars)
+-->
+<line class="rule" x1="0" y1="192" x2="480" y2="192"/>
+<line class="rule" x1="0" y1="224" x2="480" y2="224"/>
+<rect class="sunk bar" x="360" y="112" width="136" height="144" rx="2"/>
+<rect class="ink bar" x="24" y="144" width="96" height="112" rx="2"/>
+<rect class="blue bar" x="136" y="80" width="96" height="176" rx="2"/>
+<rect class="orange bar" x="248" y="-16" width="96" height="272" rx="2"/>
+<line class="rule" x1="0" y1="256" x2="480" y2="256"/>
+</svg>
+</div>
+<div class="words">
+<h1 class="name">Data and<br>Democracy</h1>
+<p class="tag">Plain enough for anyone. Careful enough for critics.</p>
+</div>
+</div>
+</body>
+</html>

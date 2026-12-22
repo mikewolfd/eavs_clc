@@ -1,0 +1,303 @@
+@import "tailwindcss";
+
+:root {
+  --paper: #f6f4ee;
+  --paper-sunk: #ece9e0;
+  --surface: #ffffff;
+  --line: #d9d5ca;
+  --line-strong: #b9b4a6;
+  --ink: #16181d;
+  --ink-soft: #3a3d45;
+  --ink-muted: #5b5f68;
+
+  --night: #16181d;
+  --night-raised: #22252c;
+  --night-line: #393d47;
+  --on-night: #f6f4ee;
+  --on-night-muted: #c9ccd3;
+
+  --blue: #1d4ed8;
+  --blue-deep: #1e3a8a;
+  --blue-soft: #dbeafe;
+  --orange: #c2410c;
+  --orange-deep: #9a3412;
+  --orange-soft: #ffedd5;
+  --orange-bright: #fb923c;
+  --orange-on-night: #fdba74;
+
+  --neutral-tag: #e7e5de;
+  --live: #16a34a;
+  --live-ink: #14532d;
+  --live-soft: #dcfce7;
+
+  --font-serif: "Source Serif 4", Georgia, "Times New Roman", serif;
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+}
+
+@layer base {
+  html {
+    background-color: var(--paper);
+    color: var(--ink);
+    font-family: var(--font-sans);
+    font-size: 16px;
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: clip;
+  }
+
+  body {
+    margin: 0;
+    background-color: var(--paper);
+    color: var(--ink);
+    min-height: 100vh;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, .font-serif {
+    font-family: var(--font-serif);
+    letter-spacing: -0.015em;
+  }
+
+  main p {
+    max-width: 75ch;
+  }
+
+  :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--paper), 0 0 0 4px var(--blue);
+    border-radius: 3px;
+  }
+
+  .night-band :focus-visible {
+    outline: none;
+    box-shadow: 0 0 0 2px var(--night), 0 0 0 4px var(--orange-on-night);
+    border-radius: 3px;
+  }
+}
+
+@layer components {
+.font-mono-data {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.skip-link {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  z-index: 100;
+  background: var(--ink);
+  color: var(--paper);
+  padding: 12px 18px;
+  font-weight: 600;
+  text-decoration: none;
+}
+.skip-link:focus {
+  left: 12px;
+  top: 12px;
+}
+
+.dd-container {
+  width: 100%;
+  max-width: 1200px;
+  margin-left: auto;
+  margin-right: auto;
+  padding-left: clamp(16px, 3vw, 32px);
+  padding-right: clamp(16px, 3vw, 32px);
+}
+
+.night-band {
+  background-color: var(--night);
+  color: var(--on-night);
+}
+
+.paper-sunk {
+  background-color: var(--paper-sunk);
+}
+
+.eyebrow {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink-muted);
+}
+
+.night-band .eyebrow {
+  color: var(--on-night-muted);
+}
+
+.dd-card {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+}
+
+.night-band .dd-card-dark {
+  background: var(--night-raised);
+  border: 1px solid var(--night-line);
+  border-radius: var(--radius-md);
+}
+
+.dd-input,
+.dd-select {
+  min-height: 44px;
+  background: var(--surface);
+  color: var(--ink);
+  border: 1.5px solid var(--ink-muted);
+  border-radius: var(--radius-sm);
+  padding: 8px 12px;
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.dd-input:hover,
+.dd-select:hover {
+  border-color: var(--ink);
+}
+
+.dd-checkbox {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--blue);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dd-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: var(--radius-sm);
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+
+.dd-btn-primary {
+  background: var(--ink);
+  color: var(--paper);
+  border: 1.5px solid var(--ink);
+}
+.dd-btn-primary:hover {
+  background: var(--blue-deep);
+  border-color: var(--blue-deep);
+}
+
+.dd-btn-secondary {
+  background: var(--surface);
+  color: var(--ink);
+  border: 1.5px solid var(--ink-muted);
+}
+.dd-btn-secondary:hover {
+  background: var(--paper-sunk);
+  border-color: var(--ink);
+}
+
+.dd-btn-dark-outline {
+  background: transparent;
+  color: var(--on-night);
+  border: 1.5px solid var(--night-line);
+}
+.dd-btn-dark-outline:hover {
+  background: var(--night-raised);
+  border-color: var(--on-night-muted);
+}
+
+.dd-nav-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 10px;
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--ink-soft);
+  text-decoration: none;
+  border-bottom: 2px solid transparent;
+}
+.dd-nav-link:hover {
+  color: var(--ink);
+}
+.dd-nav-link[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  border-bottom-color: var(--orange);
+}
+
+.table-scroll {
+  width: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+}
+
+.dd-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  text-align: left;
+}
+.dd-table th {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--ink-soft);
+  background: var(--paper-sunk);
+  padding: 10px 12px;
+  border-bottom: 1.5px solid var(--line-strong);
+  white-space: nowrap;
+}
+.dd-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+.dd-table tbody tr:hover {
+  background: #faf9f5;
+}
+
+.tile-grid-responsive {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr));
+  gap: 16px;
+}
+
+.tile-grid-compact {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(170px, 100%), 1fr));
+  gap: 10px;
+}
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}

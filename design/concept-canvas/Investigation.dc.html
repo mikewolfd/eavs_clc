@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Investigation: did mail ballots count?</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,700&amp;family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F6F4EE}
+:focus-visible{outline:2px solid transparent;outline-offset:2px;box-shadow:0 0 0 2px #F6F4EE,0 0 0 4px #1D4ED8 !important}
+main p{max-width:75ch}
+footer nav a{display:inline-block;padding:12px 0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+.mono{font-family:'IBM Plex Mono',monospace}
+</style>
+</helmet>
+<div style="font-family:Inter,system-ui,sans-serif;color:#16181D;background:#F6F4EE;min-height:100vh">
+<header style="border-bottom:1px solid #D9D5CA;background:#F6F4EE">
+<div style="max-width:1240px;margin:0 auto;padding:12px 32px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;color:#16181D;text-decoration:none"><svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true"><rect x="3" y="14" width="5" height="11" fill="#16181D"></rect><rect x="11.5" y="8" width="5" height="17" fill="#1D4ED8"></rect><rect x="20" y="3" width="5" height="22" fill="#C2410C"></rect></svg><span style="font-family:'Source Serif 4',serif;font-weight:700;font-size:20px">Data and Democracy</span></a>
+<nav aria-label="Main" style="flex:1 1 auto;display:flex;flex-wrap:wrap;gap:4px 22px;font-size:15px;font-weight:500">
+<a href="Main.dc.html#insights" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Findings</a>
+<a href="Investigation.dc.html" aria-current="page" style="color:#16181D;text-decoration:none;padding:11px 0;border-bottom:2px solid #C2410C">Questions</a>
+<a href="Place.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Places</a>
+<a href="Explore.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Explore the data</a>
+<a href="Method.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">How we know</a>
+</nav>
+<div style="display:flex;align-items:center;gap:10px">
+<a href="Search.dc.html" aria-label="Search" style="width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #D9D5CA;border-radius:10px;background:#FFFFFF"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="#16181D" stroke-width="2"></circle><path d="M13 13l5 5" stroke="#16181D" stroke-width="2"></path></svg></a>
+
+</div>
+</div>
+</header>
+<main>
+
+<section style="background:#16181D;color:#F6F4EE">
+<div style="max-width:1240px;margin:0 auto;padding:48px 32px 40px">
+<nav aria-label="Breadcrumb" style="font-size:14px;color:#C9CCD3;margin-bottom:18px"><a href="Main.dc.html" style="color:#FDBA74">Questions</a> / Mail ballots</nav>
+<h1 style="font-family:'Source Serif 4',serif;font-weight:700;font-size:clamp(38px,4.6vw,58px);line-height:1.05;margin:0 0 16px">Did mail ballots count?</h1>
+<p style="margin:0 0 28px;max-width:760px;font-size:19px;line-height:1.55;color:#D9D5CA">In 2024, about [N] in every 100 mail ballots sent back were not counted. That national number hides big differences: some counties rejected [X] times as many as similar counties.</p>
+<div style="display:flex;flex-wrap:wrap;gap:12px">
+<sc-for list="{{kpis}}" as="k" hint-placeholder-count="4">
+<div style="flex:1 1 200px;border:1px solid #393D47;border-radius:12px;padding:16px 18px">
+<div class="mono" style="font-size:24px;color:#FFFFFF">{{k.v}}</div>
+<div style="font-size:13px;color:#C9CCD3;margin-top:4px">{{k.l}}</div>
+</div>
+</sc-for>
+</div>
+</div>
+</section>
+
+<div style="position:sticky;top:0;background:#F6F4EE;border-bottom:1px solid #D9D5CA;z-index:2">
+<div role="tablist" aria-label="Investigation sections" style="max-width:1240px;margin:0 auto;padding:0 32px;display:flex;flex-wrap:wrap;gap:4px">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+<button type="button" role="tab" id="{{t.id}}" aria-controls="q-panel" tabindex="{{t.tabindex}}" aria-selected="{{t.on}}" onClick="{{t.pick}}" onKeyDown="{{t.key}}" style="min-height:52px;padding:0 18px;border:0;border-bottom:3px solid {{t.line}};background:transparent;font:600 15px Inter,sans-serif;color:{{t.fg}};cursor:pointer">{{t.label}}</button>
+</sc-for>
+</div>
+</div>
+
+<div style="max-width:1240px;margin:0 auto;padding:40px 32px 72px">
+<div role="tabpanel" id="q-panel" aria-labelledby="{{panelLabel}}">
+<sc-if value="{{showLeads}}" hint-placeholder-val="{{true}}">
+<div style="display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start">
+<section style="flex:999 1 560px;min-width:0">
+<div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:28px;margin:0">What stands out?</h2>
+<span style="font-size:14px;color:#5B5F68">Ranked by how many separate records agree</span>
+</div>
+<ol style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:12px">
+<sc-for list="{{leads}}" as="l" hint-placeholder-count="5">
+<li>
+<a href="{{l.href}}" style="display:flex;gap:18px;align-items:flex-start;background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:18px 20px;color:#16181D;text-decoration:none">
+<span class="mono" style="font-size:22px;color:#5B5F68;flex:0 0 32px">{{l.rank}}</span>
+<span style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px">
+<span class="mono" style="font-size:12px;letter-spacing:.06em;color:{{l.kc}}">{{l.kind}}</span>
+<span style="font-family:'Source Serif 4',serif;font-size:20px;font-weight:700;line-height:1.3">{{l.title}}</span>
+<span style="display:flex;align-items:center;gap:8px;font-size:13px;color:#5B5F68"><span style="display:flex;gap:3px" aria-hidden="true"><sc-for list="{{l.dots}}" as="d" hint-placeholder-count="5"><span style="width:14px;height:6px;border-radius:2px;background:{{d.c}}"></span></sc-for></span>{{l.agree}}</span>
+</span>
+</a>
+</li>
+</sc-for>
+</ol>
+</section>
+<aside style="flex:1 1 340px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:20px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 4px">Where are they?</h2>
+<p style="margin:0 0 14px;font-size:13px;color:#5B5F68">Darker states have more places that stand out. Select a state to see its page, or show the same data as a list.</p>
+<sc-if value="{{mapView}}" hint-placeholder-val="{{true}}">
+<div role="group" aria-label="States, darker where more places stand out" style="display:grid;grid-template-columns:repeat(11,minmax(0,1fr));gap:3px">
+<sc-for list="{{tiles}}" as="tile" hint-placeholder-count="88"><sc-if value="{{tile.has}}" hint-placeholder-val="{{true}}"><a href="State.dc.html" aria-label="{{tile.label}}" title="{{tile.label}}" style="display:block;height:28px;border-radius:3px;background:{{tile.bg}};color:{{tile.fg}};box-shadow:{{tile.ring}};font:500 12px/28px 'IBM Plex Mono',monospace;text-align:center;text-decoration:none">{{tile.s}}</a></sc-if><sc-if value="{{tile.blank}}" hint-placeholder-val="{{false}}"><span aria-hidden="true"></span></sc-if></sc-for>
+</div>
+<div aria-hidden="true" style="display:flex;align-items:center;gap:6px;margin-top:12px;font-size:12px;color:#5B5F68">None<span style="width:18px;height:10px;background:#ECE9E0"></span><span style="width:18px;height:10px;background:#FB923C"></span><span style="width:18px;height:10px;background:#C2410C"></span><span style="width:18px;height:10px;background:#7C2D12;box-shadow:inset 0 0 0 2px #16181D"></span>Many (outlined)</div>
+</sc-if>
+<sc-if value="{{listView}}" hint-placeholder-val="{{false}}">
+<ol style="list-style:none;margin:0;padding:0;font-size:14px">
+<sc-for list="{{stateList}}" as="st" hint-placeholder-count="12"><li style="display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-top:1px solid #ECE9E0"><a href="State.dc.html">{{st.name}}</a><span style="color:#3A3D45">{{st.level}}</span></li></sc-for>
+</ol>
+<p style="margin:10px 0 0;font-size:13px;color:#5B5F68">No places stand out in the other states.</p>
+</sc-if>
+<button type="button" onClick="{{toggleView}}" aria-pressed="{{listView}}" style="margin-top:14px;min-height:44px;padding:0 16px;border:1px solid #16181D;border-radius:999px;background:#FFFFFF;color:#16181D;font:600 14px Inter,sans-serif;cursor:pointer">Show as a list</button>
+</div>
+<div style="background:#ECE9E0;border-radius:12px;padding:20px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 10px">Ask a narrower question</h2>
+<div style="display:flex;flex-wrap:wrap;gap:8px">
+<a href="Search.dc.html" style="padding:10px 12px;border-radius:999px;background:#FFFFFF;border:1px solid #D9D5CA;font-size:13px;color:#16181D;text-decoration:none">Rejected for signatures</a>
+<a href="Search.dc.html" style="padding:10px 12px;border-radius:999px;background:#FFFFFF;border:1px solid #D9D5CA;font-size:13px;color:#16181D;text-decoration:none">Arrived late</a>
+<a href="Search.dc.html" style="padding:10px 12px;border-radius:999px;background:#FFFFFF;border:1px solid #D9D5CA;font-size:13px;color:#16181D;text-decoration:none">Voters could fix it</a>
+<a href="Search.dc.html" style="padding:10px 12px;border-radius:999px;background:#FFFFFF;border:1px solid #D9D5CA;font-size:13px;color:#16181D;text-decoration:none">Rural vs urban</a>
+</div>
+<p style="margin:12px 0 0;font-size:13px"><a href="Explore.dc.html">Or compare these in Explore the data</a></p>
+</div>
+</aside>
+</div>
+</sc-if>
+
+<sc-if value="{{showMeasures}}" hint-placeholder-val="{{false}}">
+<section>
+<h2 style="font-family:'Source Serif 4',serif;font-size:28px;margin:0 0 16px">What do we measure?</h2>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:12px">
+<sc-for list="{{measures}}" as="m" hint-placeholder-count="4">
+<a href="Explore.dc.html" style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:18px;color:#16181D;text-decoration:none;display:flex;flex-direction:column;gap:6px">
+<span style="font-weight:600;font-size:16px">{{m.n}}</span>
+<span style="font-size:14px;color:#3A3D45">{{m.d}}</span>
+<span class="mono" style="font-size:12px;color:#5B5F68">{{m.c}}</span>
+</a>
+</sc-for>
+</div>
+</section>
+</sc-if>
+
+<sc-if value="{{showPolicy}}" hint-placeholder-val="{{false}}">
+<section>
+<h2 style="font-family:'Source Serif 4',serif;font-size:28px;margin:0 0 16px">Which laws and court cases matter?</h2>
+<ol style="list-style:none;margin:0;padding:0;border-left:2px solid #D9D5CA">
+<sc-for list="{{policy}}" as="p" hint-placeholder-count="4">
+<li style="position:relative;padding:0 0 22px 24px"><span style="position:absolute;left:-7px;top:4px;width:12px;height:12px;border-radius:50%;background:#C2410C"></span><span class="mono" style="font-size:13px;color:#C2410C">{{p.y}}</span><div style="font-weight:600;margin-top:4px">{{p.t}}</div><div style="font-size:14px;color:#5B5F68;margin-top:2px">{{p.d}}</div></li>
+</sc-for>
+</ol>
+<a href="Courts.dc.html" style="display:inline-block;margin-top:8px;font-weight:600">See every law and court case, with what the records show afterward</a>
+</section>
+</sc-if>
+
+<sc-if value="{{showAbout}}" hint-placeholder-val="{{false}}">
+<section style="max-width:760px;font-size:17px;line-height:1.6;color:#3A3D45">
+<h2 style="font-family:'Source Serif 4',serif;font-size:28px;margin:0 0 12px">Why does this matter?</h2>
+<p style="margin:0 0 12px">A rejected mail ballot is a vote that was cast and not counted. Rejection rates depend on state rules, how strictly signatures are checked, postal timing, and whether voters are told in time to fix a problem.</p>
+<p style="margin:0">Use this page to see where rates are unusual for places like them, and which explanations the data can and can't rule out.</p>
+</section>
+</sc-if>
+</div>
+</div>
+</main>
+<footer style="background:#ECE9E0;border-top:1px solid #D9D5CA">
+<div style="max-width:1240px;margin:0 auto;padding:32px;display:flex;flex-wrap:wrap;gap:16px 40px;justify-content:space-between;font-size:14px;line-height:1.5;color:#3A3D45">
+<p style="margin:0;max-width:620px">Main source: the Election Administration and Voting Survey, 2004 to 2024, from the U.S. Election Assistance Commission, plus census, court and voting equipment records. Found a mistake? <a href="#">Tell us</a>.</p>
+<nav aria-label="Footer" style="display:flex;flex-wrap:wrap;gap:8px 20px"><a href="Method.dc.html">How we know</a><a href="Explore.dc.html">Download data</a><a href="Explore.dc.html">API</a><a href="#">Cite this site</a><a href="#">About us</a></nav>
+</div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1420}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { tab: 'leads' }; }
+  renderVals() {
+    const tab = this.state.tab;
+    const dots = (n) => [0,1,2,3,4].map(i => ({ c: i < n ? '#C2410C' : '#E7E5DE' }));
+    const tiles = [];
+    const grid = ['AK','','','','','','','','','','ME','','','','','','WI','','','','VT','NH','WA','ID','MT','ND','MN','IL','MI','','NY','MA','RI','OR','NV','WY','SD','IA','IN','OH','PA','NJ','CT','CA','UT','CO','NE','MO','KY','WV','VA','MD','DE','','AZ','NM','KS','AR','TN','NC','SC','DC','','','','','OK','LA','MS','AL','GA','','','HI','','','TX','','','','','FL','',''];
+    const hot = { AZ: 3, GA: 2, PA: 3, NV: 2, TX: 1, NC: 2, WI: 1, MI: 1, OH: 1, FL: 1, CA: 2, NY: 1 };
+    const shade = ['#ECE9E0', '#FB923C', '#C2410C', '#7C2D12'];
+    const NAMES = {"AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California", "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "DC": "District of Columbia", "FL": "Florida", "GA": "Georgia", "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas", "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts", "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana", "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico", "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma", "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina", "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont", "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming"};
+    const LEVEL = ['No places stand out', 'A few places stand out', 'Several places stand out', 'Many places stand out'];
+    grid.forEach(s => { const h = hot[s] || 0; tiles.push({ s, has: !!s, blank: !s, label: s ? NAMES[s] + ': ' + LEVEL[h].toLowerCase() : '', bg: s ? shade[h] : 'transparent', fg: h >= 2 ? '#FFFFFF' : '#16181D', ring: h === 3 ? 'inset 0 0 0 2px #16181D' : 'none' }); });
+    const stateList = Object.keys(hot).sort((a, b) => hot[b] - hot[a] || NAMES[a].localeCompare(NAMES[b])).map(k => ({ name: NAMES[k], level: LEVEL[hot[k]] }));
+    const listView = !!this.state.list;
+    return {
+      tiles, stateList, listView, mapView: !listView, toggleView: () => this.setState({ list: !listView }), panelLabel: 'tab-' + tab, showLeads: tab === 'leads', showMeasures: tab === 'measures', showPolicy: tab === 'policy', showAbout: tab === 'about',
+      tabs: [['leads','What stands out'],['measures','Measures'],['policy','Laws and court cases'],['about','About this question']].map(([id, label], i, all) => ({ label, id: 'tab-' + id, tabindex: id === tab ? '0' : '-1', key: (e) => { const n = all.length; const to = { ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 }[e.key]; if (to === undefined) return; e.preventDefault(); const nid = all[to][0]; this.setState({ tab: nid }); setTimeout(() => { const el = document.getElementById('tab-' + nid); if (el) el.focus(); }, 0); }, on: id === tab, fg: id === tab ? '#16181D' : '#5B5F68', line: id === tab ? '#C2410C' : 'transparent', pick: () => this.setState({ tab: id }) })),
+      kpis: [{ v: '[N]%', l: 'Rejected nationally, 2024' }, { v: '[X]×', l: 'Highest county compared with a typical one' }, { v: '[K]', l: 'Places that stand out, with 3 or more checks agreeing' }, { v: '[C]%', l: 'Counties that answered this question' }],
+      leads: [
+        { rank: '01', kind: 'ONE PLACE · [COUNTY], [ST]', kc: '#C2410C', title: 'Rejected about [X] times as many ballots as similar counties', dots: dots(4), agree: '4 of 5 checks agree', href: 'Insight.dc.html' },
+        { rank: '02', kind: 'ACROSS [K] STATES', kc: '#1D4ED8', title: 'After states let voters fix ballot mistakes, fewer ballots were rejected', dots: dots(4), agree: '4 of 5 checks agree', href: 'Pattern.dc.html' },
+        { rank: '03', kind: 'ONE PLACE · [COUNTY], [ST]', kc: '#C2410C', title: 'More ballots arrived too late in a year when local mail was slower', dots: dots(3), agree: '3 of 5 checks agree', href: 'Insight.dc.html' },
+        { rank: '04', kind: 'ACROSS RURAL COUNTIES', kc: '#1D4ED8', title: 'Rural counties rejected more ballots for a missing witness signature', dots: dots(3), agree: '3 of 5 checks agree', href: 'Pattern.dc.html' },
+        { rank: '05', kind: 'ONE PLACE · [STATE]', kc: '#C2410C', title: 'Fewer ballots were rejected after the state added ballot tracking', dots: dots(2), agree: '2 of 5 checks agree', href: 'Insight.dc.html' }
+      ],
+      measures: [
+        { n: 'Mail ballot rejection rate', d: 'Of the mail ballots sent back, the share not counted', c: '2010–2024 · county and state' },
+        { n: 'Rejected for a signature problem', d: 'Of the rejected ballots, the share with a missing signature or one that didn’t match', c: '2016–2024 · county' },
+        { n: 'Rejected for arriving late', d: 'Of the rejected ballots, the share that arrived after the deadline', c: '2016–2024 · county' },
+        { n: 'Fixed by the voter (cure rate)', d: 'Of the ballots with a problem, the share that voters were able to fix', c: '2022–2024 · county' }
+      ],
+      policy: [
+        { y: '[YEAR]', t: '[STATE] requires notice and a chance to fix', d: 'Law on fixing signature problems takes effect' },
+        { y: '[YEAR]', t: 'Federal court ruling on signature matching', d: '[CASE NAME]' },
+        { y: '[YEAR]', t: 'Postmark deadline changes in [K] states', d: 'Ballots counted if mailed by Election Day' },
+        { y: '[YEAR]', t: 'Ballot tracking adopted statewide in [STATE]', d: 'Voters notified of status by text or email' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

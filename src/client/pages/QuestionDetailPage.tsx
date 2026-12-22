@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { api } from '../lib/api';
+import { api } from '../api';
 import type { QuestionDetailResponse } from '../../server/types';
 import {
   AccessibleTabs,

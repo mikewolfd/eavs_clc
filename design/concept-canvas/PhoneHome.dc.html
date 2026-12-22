@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone: home</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,700&amp;family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+:focus-visible{outline:2px solid transparent;outline-offset:2px;box-shadow:0 0 0 2px #F6F4EE,0 0 0 4px #1D4ED8 !important}
+main p{max-width:75ch}
+footer nav a{display:inline-block;padding:12px 0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+</style>
+</helmet>
+<div style="width:390px;background:#F6F4EE;font-family:Inter,system-ui,sans-serif;color:#16181D">
+<header style="display:flex;align-items:center;justify-content:space-between;padding:10px 16px;border-bottom:1px solid #D9D5CA">
+<a href="PhoneHome.dc.html" style="display:flex;align-items:center;gap:8px;color:#16181D;text-decoration:none"><svg width="22" height="22" viewBox="0 0 28 28" aria-hidden="true"><rect x="3" y="14" width="5" height="11" fill="#16181D"></rect><rect x="11.5" y="8" width="5" height="17" fill="#1D4ED8"></rect><rect x="20" y="3" width="5" height="22" fill="#C2410C"></rect></svg><span style="font-family:'Source Serif 4',serif;font-weight:700;font-size:17px">Data and Democracy</span></a>
+<button type="button" aria-label="Open menu" style="width:44px;height:44px;border:1px solid #D9D5CA;border-radius:10px;background:#FFFFFF;display:flex;align-items:center;justify-content:center"><svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true"><path d="M0 1h18M0 7h18M0 13h18" stroke="#16181D" stroke-width="2"></path></svg></button>
+</header>
+<main>
+
+<section style="padding:28px 16px 24px">
+<h1 style="font-family:'Source Serif 4',serif;font-size:34px;line-height:1.08;margin:0 0 12px">What happened in your local elections?</h1>
+<p style="margin:0 0 18px;font-size:16px;line-height:1.5;color:#3A3D45">Not who won, but how it was run: whether ballots were counted, lists kept, and polls staffed.</p>
+<form role="search" style="display:flex;flex-direction:column;gap:8px">
+<label for="pq" style="font-size:14px;font-weight:600">Search a county, state or question</label>
+<input id="pq" type="search" placeholder="Your county or state" style="height:52px;padding:0 14px;font:400 16px Inter,sans-serif;border:2px solid #16181D;border-radius:10px;background:#FFFFFF">
+<a href="#" style="display:flex;align-items:center;gap:8px;min-height:44px;font-size:15px;font-weight:600;color:#1D4ED8;text-decoration:none"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="7" r="3" fill="none" stroke="#1D4ED8" stroke-width="2"></circle><path d="M8 1v2M8 11v4M1 7h2M13 7h2" stroke="#1D4ED8" stroke-width="2"></path></svg>Use my location</a>
+</form>
+</section>
+
+<section style="padding:0 16px 28px">
+<h2 style="font-size:15px;margin:0 0 10px">Or start with what you came for</h2>
+<div style="display:flex;flex-direction:column;gap:8px">
+<a href="PhoneCounty.dc.html" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;padding:0 16px;border-radius:10px;background:#FFFFFF;border:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-weight:600;font-size:16px">Check my county<span aria-hidden="true" style="color:#C2410C">→</span></a>
+<a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;padding:0 16px;border-radius:10px;background:#FFFFFF;border:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-weight:600;font-size:16px">Will my mail ballot count?<span aria-hidden="true" style="color:#C2410C">→</span></a>
+<a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;padding:0 16px;border-radius:10px;background:#FFFFFF;border:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-weight:600;font-size:16px">What stands out in my state<span aria-hidden="true" style="color:#C2410C">→</span></a>
+</div>
+</section>
+
+<section style="background:#16181D;color:#F6F4EE;padding:28px 16px">
+<p style="margin:0 0 6px;font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.08em;color:#FDBA74">WHERE THE RECORDS AGREE</p>
+<h2 style="font-family:'Source Serif 4',serif;font-size:26px;margin:0 0 16px">What stands out this year?</h2>
+<div style="display:flex;flex-direction:column;gap:12px">
+<a href="PhoneFinding.dc.html" style="display:flex;flex-direction:column;gap:8px;background:#22252C;border:1px solid #393D47;border-radius:12px;padding:16px;color:#F6F4EE;text-decoration:none">
+<span style="font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.06em;color:#FDBA74">STANDS OUT · [COUNTY], [ST]</span>
+<span style="font-family:'Source Serif 4',serif;font-size:19px;font-weight:700;line-height:1.25">Mail ballots were rejected about [X] times as often as in similar counties</span>
+<span style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="display:flex;gap:3px" aria-hidden="true"><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#393D47;border-radius:2px"></span></span>4 of 5 checks agree</span>
+</a>
+<a href="PhonePattern.dc.html" style="display:flex;flex-direction:column;gap:8px;background:#22252C;border:1px solid #393D47;border-radius:12px;padding:16px;color:#F6F4EE;text-decoration:none">
+<span style="font:500 12px 'IBM Plex Mono',monospace;letter-spacing:.06em;color:#FDBA74">ACROSS [K] STATES</span>
+<span style="font-family:'Source Serif 4',serif;font-size:19px;font-weight:700;line-height:1.25">After states let voters fix ballot mistakes, fewer mail ballots were rejected</span>
+<span style="display:flex;align-items:center;gap:8px;font-size:13px"><span style="display:flex;gap:3px" aria-hidden="true"><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#FB923C;border-radius:2px"></span><span style="width:14px;height:6px;background:#393D47;border-radius:2px"></span></span>4 of 5 checks agree</span>
+</a>
+</div>
+<a href="#" style="display:inline-flex;align-items:center;min-height:44px;margin-top:8px;color:#FDBA74;font-weight:600;font-size:15px">See all findings</a>
+</section>
+
+<section style="padding:28px 16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:24px;margin:0 0 12px">What do you want to know?</h2>
+<ul style="list-style:none;margin:0;padding:0;border-top:1px solid #D9D5CA">
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">Did mail ballots count?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">Who gets taken off the voter list?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">Did provisional ballots count?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">Could military and overseas voters vote?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">Were there enough poll workers and machines?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">What did election offices leave out?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+<li><a href="PhoneWaitTimes.dc.html" style="display:flex;justify-content:space-between;align-items:center;min-height:56px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:16px;font-weight:500">How long are the lines right now?<span aria-hidden="true" style="color:#5B5F68">›</span></a></li>
+</ul>
+</section>
+
+</main>
+<footer style="background:#ECE9E0;padding:20px 16px;font-size:13px;line-height:1.5;color:#3A3D45">Main source: U.S. Election Assistance Commission survey, 2004 to 2024. <a href="#">How we know</a> · <a href="#">Data</a></footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":1770}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

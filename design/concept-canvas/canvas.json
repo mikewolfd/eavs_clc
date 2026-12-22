@@ -1,0 +1,232 @@
+{
+  "v": 3,
+  "createdOnFiles": {
+    "v": 1,
+    "at": "2026-12-19T21:40:00Z"
+  },
+  "title": "Election data site concept",
+  "launch": {
+    "view": "canvas"
+  },
+  "pages": [],
+  "boards": {
+    "Main.dc.html": {
+      "x": 0,
+      "y": 0,
+      "w": 1440,
+      "h": 2470,
+      "title": "Home: search + surfaced insights",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Insight.dc.html": {
+      "x": 1520,
+      "y": 0,
+      "w": 1440,
+      "h": 1900,
+      "title": "Insight page: one convergent finding",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Place.dc.html": {
+      "x": 3040,
+      "y": 0,
+      "w": 1440,
+      "h": 1300,
+      "title": "Place page: your county",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Method.dc.html": {
+      "x": 4560,
+      "y": 0,
+      "w": 1440,
+      "h": 1650,
+      "title": "How insights are found",
+      "expand": "fill"
+    },
+    "Sitemap.dc.html": {
+      "x": 0,
+      "y": 2880,
+      "w": 1440,
+      "h": 1330,
+      "title": "Site map and paths"
+    },
+    "Investigation.dc.html": {
+      "x": 1520,
+      "y": 2880,
+      "w": 1440,
+      "h": 1420,
+      "title": "Investigation page: one question",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Pattern.dc.html": {
+      "x": 3040,
+      "y": 2880,
+      "w": 1440,
+      "h": 1560,
+      "title": "National pattern finding",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Explore.dc.html": {
+      "x": 4560,
+      "y": 2880,
+      "w": 1440,
+      "h": 1120,
+      "title": "Explore workspace (analysts)",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Voice.dc.html": {
+      "x": 6080,
+      "y": 2880,
+      "w": 1440,
+      "h": 1350,
+      "title": "Words and voice"
+    },
+    "PhoneHome.dc.html": {
+      "x": 0,
+      "y": 4720,
+      "w": 390,
+      "h": 1770,
+      "title": "Phone: home"
+    },
+    "PhoneCounty.dc.html": {
+      "x": 470,
+      "y": 4720,
+      "w": 390,
+      "h": 1500,
+      "title": "Phone: county page"
+    },
+    "PhoneFinding.dc.html": {
+      "x": 940,
+      "y": 4720,
+      "w": 390,
+      "h": 2340,
+      "title": "Phone: finding page",
+      "is_interactive": true
+    },
+    "PhonePattern.dc.html": {
+      "x": 1410,
+      "y": 4720,
+      "w": 390,
+      "h": 2190,
+      "title": "Phone: national pattern",
+      "is_interactive": true
+    },
+    "PhoneWaitTimes.dc.html": {
+      "x": 1880,
+      "y": 4720,
+      "w": 390,
+      "h": 1420,
+      "title": "Phone: live wait times",
+      "is_interactive": true
+    },
+    "State.dc.html": {
+      "x": 0,
+      "y": 7700,
+      "w": 1440,
+      "h": 2180,
+      "title": "Place page: a state",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Search.dc.html": {
+      "x": 1520,
+      "y": 7700,
+      "w": 1440,
+      "h": 1830,
+      "title": "Search results",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Courts.dc.html": {
+      "x": 3040,
+      "y": 7700,
+      "w": 1440,
+      "h": 2040,
+      "title": "Laws and court cases: mail ballots",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "Equipment.dc.html": {
+      "x": 4560,
+      "y": 7700,
+      "w": 1440,
+      "h": 1760,
+      "title": "Question: poll workers and machines",
+      "expand": "fill",
+      "is_interactive": true
+    },
+    "WaitTimes.dc.html": {
+      "x": 6080,
+      "y": 7700,
+      "w": 1440,
+      "h": 1350,
+      "title": "Live wait times (election day; preview switch is design-only)",
+      "expand": "fill",
+      "is_interactive": true
+    }
+  },
+  "order": [
+    "Main.dc.html",
+    "Insight.dc.html",
+    "Place.dc.html",
+    "Method.dc.html",
+    "Sitemap.dc.html",
+    "Investigation.dc.html",
+    "Pattern.dc.html",
+    "Explore.dc.html",
+    "Voice.dc.html",
+    "PhoneHome.dc.html",
+    "PhoneCounty.dc.html",
+    "PhoneFinding.dc.html",
+    "PhonePattern.dc.html",
+    "PhoneWaitTimes.dc.html",
+    "State.dc.html",
+    "Search.dc.html",
+    "Courts.dc.html",
+    "Equipment.dc.html",
+    "WaitTimes.dc.html"
+  ],
+  "notes": {
+    "t1": {
+      "x": 0,
+      "y": -320,
+      "text": "Round 1: core pages",
+      "kind": "title1",
+      "maxW": 5960
+    },
+    "s1": {
+      "x": 0,
+      "y": -200,
+      "w": 560,
+      "text": "All figures are placeholders like [RATE]. Real values come from the eavs_clc pipeline outputs (state_rates, tableau_rates, modules, marts) once it is built.",
+      "fill": "orange"
+    },
+    "t2": {
+      "x": 0,
+      "y": 2550,
+      "text": "Round 2: structure, investigations, national patterns, analyst workspace",
+      "kind": "title1",
+      "maxW": 7520
+    },
+    "t3": {
+      "x": 0,
+      "y": 4390,
+      "text": "Round 3: phone",
+      "kind": "title1",
+      "maxW": 3240
+    },
+    "t4": {
+      "x": 0,
+      "y": 7370,
+      "text": "Round 4: state, search, laws and court cases, equipment, live wait times",
+      "kind": "title1",
+      "maxW": 7520
+    }
+  },
+  "designSystems": []
+}

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Explore workspace</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,700&amp;family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F6F4EE}
+:focus-visible{outline:2px solid transparent;outline-offset:2px;box-shadow:0 0 0 2px #F6F4EE,0 0 0 4px #1D4ED8 !important}
+main p{max-width:75ch}
+footer nav a{display:inline-block;padding:12px 0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+.mono{font-family:'IBM Plex Mono',monospace}
+.t{border-collapse:separate;border-spacing:0;overflow:clip;border:1px solid #D9D5CA;border-radius:12px}
+.t thead th{border-bottom:1px solid #D9D5CA}
+.t tbody tr:last-child td,.t tbody tr:last-child th{border-bottom:0}
+</style>
+</helmet>
+<div style="font-family:Inter,system-ui,sans-serif;color:#16181D;background:#F6F4EE;min-height:100vh">
+<header style="border-bottom:1px solid #D9D5CA;background:#F6F4EE">
+<div style="max-width:1240px;margin:0 auto;padding:12px 32px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;color:#16181D;text-decoration:none"><svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true"><rect x="3" y="14" width="5" height="11" fill="#16181D"></rect><rect x="11.5" y="8" width="5" height="17" fill="#1D4ED8"></rect><rect x="20" y="3" width="5" height="22" fill="#C2410C"></rect></svg><span style="font-family:'Source Serif 4',serif;font-weight:700;font-size:20px">Data and Democracy</span></a>
+<nav aria-label="Main" style="flex:1 1 auto;display:flex;flex-wrap:wrap;gap:4px 22px;font-size:15px;font-weight:500">
+<a href="Main.dc.html#insights" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Findings</a>
+<a href="Investigation.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Questions</a>
+<a href="Place.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Places</a>
+<a href="Explore.dc.html" aria-current="page" style="color:#16181D;text-decoration:none;padding:11px 0;border-bottom:2px solid #C2410C">Explore the data</a>
+<a href="Method.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">How we know</a>
+</nav>
+<div style="display:flex;align-items:center;gap:10px">
+<a href="Search.dc.html" aria-label="Search" style="width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #D9D5CA;border-radius:10px;background:#FFFFFF"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="#16181D" stroke-width="2"></circle><path d="M13 13l5 5" stroke="#16181D" stroke-width="2"></path></svg></a>
+
+</div>
+</div>
+</header>
+
+<div style="max-width:1360px;margin:0 auto;padding:24px 32px 56px;display:flex;flex-wrap:wrap;gap:24px;align-items:flex-start">
+<form aria-label="Filters" style="flex:1 1 240px;min-width:0;max-width:320px;display:flex;flex-direction:column;gap:18px;background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:20px">
+<label style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600">Measure
+<select style="height:44px;border:1px solid #5B5F68;border-radius:8px;padding:0 10px;font:400 15px Inter,sans-serif;background:#FFFFFF"><option>Mail ballot rejection rate</option><option>Ballots fixed (cure rate)</option><option>Provisional rejection rate</option></select></label>
+<label style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600">Compare with (optional)
+<select style="height:44px;border:1px solid #5B5F68;border-radius:8px;padding:0 10px;font:400 15px Inter,sans-serif;background:#FFFFFF"><option>Ballots fixed (cure rate)</option><option>None</option></select></label>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:6px">Level</legend>
+<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="radio" name="lvl">States</label>
+<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="radio" name="lvl" checked>Counties</label>
+</fieldset>
+<label style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600">Compare against
+<select style="height:44px;border:1px solid #5B5F68;border-radius:8px;padding:0 10px;font:400 15px Inter,sans-serif;background:#FFFFFF"><option>Same rural–urban code and size</option><option>Same state</option><option>Custom list</option></select></label>
+<div style="display:flex;flex-direction:column;gap:6px;font-size:13px;font-weight:600">Years
+<div style="display:flex;gap:8px"><input aria-label="From year" value="2016" style="width:0;flex:1;height:40px;border:1px solid #5B5F68;border-radius:8px;padding:0 10px;font:500 14px 'IBM Plex Mono',monospace"><input aria-label="To year" value="2024" style="width:0;flex:1;height:40px;border:1px solid #5B5F68;border-radius:8px;padding:0 10px;font:500 14px 'IBM Plex Mono',monospace"></div></div>
+<fieldset style="border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:8px">
+<legend style="font-size:13px;font-weight:600;margin-bottom:6px">Data quality</legend>
+<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" style="width:18px;height:18px;accent-color:#16181D" checked>Hide known reporting errors</label>
+<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" style="width:18px;height:18px;accent-color:#16181D" checked>Show margin of error</label>
+<label style="display:flex;gap:8px;align-items:center;font-size:14px"><input type="checkbox" style="width:18px;height:18px;accent-color:#16181D">Only places with 80%+ answered</label>
+</fieldset>
+</form>
+
+<main style="flex:999 1 640px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px">
+<div>
+<h1 style="font-family:'Source Serif 4',serif;font-size:28px;margin:0">Mail ballot rejection rate vs ballots fixed</h1>
+<p style="margin:4px 0 0;font-size:14px;color:#5B5F68">[J] counties · 2016–2024 · similar counties by rural–urban code and size</p>
+</div>
+<div style="display:flex;gap:8px;flex-wrap:wrap">
+<a href="#" style="padding:10px 14px;border-radius:8px;border:1px solid #16181D;color:#16181D;text-decoration:none;font-size:14px;font-weight:600">Copy link to this view</a>
+<a href="#" style="padding:10px 14px;border-radius:8px;background:#16181D;color:#FFFFFF;text-decoration:none;font-size:14px;font-weight:600">Export</a>
+</div>
+<div role="group" aria-label="View" style="display:flex;border:1px solid #16181D;border-radius:10px;padding:3px">
+<sc-for list="{{views}}" as="v" hint-placeholder-count="3">
+<button type="button" aria-pressed="{{v.on}}" onClick="{{v.pick}}" style="min-width:76px;height:40px;border:0;border-radius:7px;font:600 14px Inter,sans-serif;cursor:pointer;background:{{v.bg}};color:{{v.fg}}">{{v.l}}</button>
+</sc-for>
+</div>
+</div>
+
+<sc-if value="{{showChart}}" hint-placeholder-val="{{true}}">
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:20px">
+<svg viewBox="0 0 760 320" width="100%" role="img" aria-label="Scatter plot: counties with higher cure rates tend to have lower rejection rates; a few highlighted counties sit far above the trend">
+<g stroke="#ECE9E0"><line x1="50" y1="30" x2="740" y2="30"></line><line x1="50" y1="140" x2="740" y2="140"></line><line x1="50" y1="250" x2="740" y2="250"></line></g>
+<line x1="50" y1="270" x2="740" y2="270" stroke="#5B5F68"></line><line x1="50" y1="20" x2="50" y2="270" stroke="#5B5F68"></line>
+<sc-for list="{{pts}}" as="p" hint-placeholder-count="60"><circle cx="{{p.x}}" cy="{{p.y}}" r="{{p.r}}" fill="{{p.c}}" fill-opacity="{{p.o}}"></circle></sc-for>
+<line x1="60" y1="90" x2="730" y2="230" stroke="#1D4ED8" stroke-width="2" stroke-dasharray="6 5"></line>
+<text x="150" y="44" font-family="Inter" font-size="13" font-weight="600" fill="#9A3412">[COUNTY], [ST]</text>
+<g font-family="IBM Plex Mono" font-size="12" fill="#5B5F68"><text x="330" y="300">Ballots fixed →</text><text x="12" y="150" transform="rotate(-90 12 150)">Rejection rate →</text></g>
+</svg>
+</div>
+</sc-if>
+<sc-if value="{{showMap}}" hint-placeholder-val="{{false}}">
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:20px;min-height:320px;display:flex;align-items:center;justify-content:center;color:#5B5F68;font-size:15px">County map, colored by how far each county sits from similar counties</div>
+</sc-if>
+
+<div tabindex="0" role="region" aria-label="Results table" style="overflow-x:auto;max-width:100%"><table class="t" style="width:100%;background:#FFFFFF;font-size:14px">
+<thead><tr>
+<th scope="col" style="width:24%;text-align:left;padding:12px 14px;font-weight:600;background:#ECE9E0">County</th>
+<th scope="col" style="width:12%;text-align:right;padding:12px 14px;font-weight:600;background:#ECE9E0">Rejected</th>
+<th scope="col" style="width:22%;text-align:right;padding:12px 14px;font-weight:600;background:#ECE9E0">Rate (95% CI)</th>
+<th scope="col" style="width:14%;text-align:right;padding:12px 14px;font-weight:600;background:#ECE9E0">Vs similar counties</th>
+<th scope="col" style="width:12%;text-align:right;padding:12px 14px;font-weight:600;background:#ECE9E0">Answered</th>
+<th scope="col" style="width:16%;text-align:left;padding:12px 14px;font-weight:600;background:#ECE9E0">Notes</th>
+</tr></thead>
+<tbody>
+<tr><th scope="row" style="text-align:left;padding:12px 14px;border-bottom:1px solid #ECE9E0;font-weight:600"><a href="Place.dc.html">[COUNTY A], [ST]</a></th><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[R] / [T]</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;white-space:nowrap">[RATE] ([LO]–[HI])</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;color:#9A3412">+[Z] sd</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[C]%</td><td style="padding:12px 14px;border-bottom:1px solid #ECE9E0"><a href="Insight.dc.html">In a finding</a></td></tr>
+<tr><th scope="row" style="text-align:left;padding:12px 14px;border-bottom:1px solid #ECE9E0;font-weight:600"><a href="Place.dc.html">[COUNTY B], [ST]</a></th><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[R] / [T]</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;white-space:nowrap">[RATE] ([LO]–[HI])</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;color:#9A3412">+[Z] sd</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[C]%</td><td style="padding:12px 14px;border-bottom:1px solid #ECE9E0;color:#5B5F68">Small county</td></tr>
+<tr><th scope="row" style="text-align:left;padding:12px 14px;border-bottom:1px solid #ECE9E0;font-weight:600"><a href="Place.dc.html">[COUNTY C], [ST]</a></th><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[R] / [T]</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;white-space:nowrap">[RATE] ([LO]–[HI])</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">+[Z] sd</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[C]%</td><td style="padding:12px 14px;border-bottom:1px solid #ECE9E0;color:#5B5F68">Reporting error, 2022</td></tr>
+<tr><th scope="row" style="text-align:left;padding:12px 14px;border-bottom:1px solid #ECE9E0;font-weight:600"><a href="Place.dc.html">[COUNTY D], [ST]</a></th><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[R] / [T]</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0;white-space:nowrap">[RATE] ([LO]–[HI])</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">−[Z] sd</td><td class="mono" style="text-align:right;padding:12px 14px;border-bottom:1px solid #ECE9E0">[C]%</td><td style="padding:12px 14px;border-bottom:1px solid #ECE9E0"><br></td></tr>
+</tbody>
+</table></div>
+
+<div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center;background:#ECE9E0;border-radius:12px;padding:14px 16px">
+<span class="mono" style="font-size:12px;color:#3A3D45">API</span>
+<code class="mono" style="flex:1 1 360px;min-width:0;font-size:12px;color:#16181D;overflow-wrap:anywhere">/api/v1/rates?measure=mail_rejection_rate&amp;vs=mail_cure_share&amp;level=county&amp;peers=rucc_size&amp;years=2016-2024</code>
+<a href="Method.dc.html" style="font-size:14px">Measure definitions</a>
+</div>
+</main>
+</div>
+<footer style="background:#ECE9E0;border-top:1px solid #D9D5CA">
+<div style="max-width:1240px;margin:0 auto;padding:32px;display:flex;flex-wrap:wrap;gap:16px 40px;justify-content:space-between;font-size:14px;line-height:1.5;color:#3A3D45">
+<p style="margin:0;max-width:620px">Main source: the Election Administration and Voting Survey, 2004 to 2024, from the U.S. Election Assistance Commission, plus census, court and voting equipment records. Found a mistake? <a href="#">Tell us</a>.</p>
+<nav aria-label="Footer" style="display:flex;flex-wrap:wrap;gap:8px 20px"><a href="Method.dc.html">How we know</a><a href="Explore.dc.html">Download data</a><a href="Explore.dc.html">API</a><a href="#">Cite this site</a><a href="#">About us</a></nav>
+</div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":1120}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { view: 'chart' }; }
+  renderVals() {
+    const v = this.state.view;
+    let s = 7; const rnd = () => { s = (s * 9301 + 49297) % 233280; return s / 233280; };
+    const pts = [];
+    for (let i = 0; i < 70; i++) { const x = 60 + rnd() * 670; const y = 90 + (x - 60) * 0.21 + (rnd() - 0.5) * 90; pts.push({ x: Math.round(x), y: Math.round(Math.min(262, Math.max(40, y))), r: 4 + Math.round(rnd() * 4), c: '#1D4ED8', o: 0.35 }); }
+    pts.push({ x: 140, y: 56, r: 7, c: '#C2410C', o: 1 }, { x: 300, y: 70, r: 6, c: '#C2410C', o: 1 }, { x: 420, y: 96, r: 6, c: '#C2410C', o: 1 });
+    return {
+      showChart: v === 'chart', showMap: v === 'map', pts,
+      views: [['chart', 'Chart'], ['map', 'Map'], ['table', 'Table']].map(([id, l]) => ({ l, on: id === v, bg: id === v ? '#16181D' : 'transparent', fg: id === v ? '#FFFFFF' : '#16181D', pick: () => this.setState({ view: id }) }))
+    };
+  }
+}
+</script>
+</body>
+</html>

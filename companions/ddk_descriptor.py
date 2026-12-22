@@ -2397,13 +2397,28 @@ def build_descriptor(
 
     if run_quality_gates:
         from companions.ddk_quality import evaluate_catalog_quality
-        from companions.odcs import CORE_DATASET_SPECS
+        from companions.odcs import _VINTAGE_SUFFIX_RE, discover_registered_dataset_specs
 
+        registered_specs = discover_registered_dataset_specs()
         for alias in sorted(selected_aliases):
             contract_rel = datasets[alias]["path"]
             entry = entries[contract_rel]
             tname = str(entry["table_name"])
-            spec = CORE_DATASET_SPECS.get(tname)
+            spec = registered_specs.get(tname.lower())
+            if spec is None:
+                rel_pq = entry.get("parquet_rel_path") or (
+                    entry["partitions"][0]["parquet_rel_path"] if entry.get("partitions") else None
+                )
+                if rel_pq:
+                    pq_name = Path(str(rel_pq)).name.lower()
+                    pq_stem = Path(pq_name).stem
+                    spec = registered_specs.get(pq_name) or registered_specs.get(pq_stem)
+                    if spec is None:
+                        stripped = _VINTAGE_SUFFIX_RE.sub("", pq_stem)
+                        if stripped and stripped != pq_stem:
+                            spec = registered_specs.get(stripped) or registered_specs.get(
+                                f"__vintage__:{stripped}"
+                            )
             if spec is None:
                 continue
             schema_obj = contracts_by_path[contract_rel]["schema"][0]
@@ -2697,6 +2712,17 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--include-join-metrics",
+        action="store_true",
+        help="Also run compiled relationship join-metrics orphan checks when quality gates run.",
+    )
+    parser.add_argument(
+        "--quality-engine",
+        default="auto",
+        choices=("auto", "docspec", "duckdb", "duckdb-cli", "duckdb-python"),
+        help="SQL engine for --run-quality-gates (default: auto).",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         required=True,
@@ -2727,6 +2753,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             url_overrides=overrides,
             run_quality_gates=args.run_quality_gates,
             quality_report_path=quality_report_path,
+            quality_engine=args.quality_engine,
+            include_join_metrics=args.include_join_metrics,
         )
     write_text_atomic(json.dumps(descriptor, indent=2) + "\n", args.out, encoding="utf-8")
     logger.success(

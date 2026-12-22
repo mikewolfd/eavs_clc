@@ -57,6 +57,14 @@ POLICY_MANIFEST_PATH: Path = Path(__file__).parent / "assets" / "policy_survey_m
 ERIC_TIMELINE_PATH: Path = Path(__file__).parent / "assets" / "eric_membership_timeline.csv"
 POLICY_PARQUET_PATH: Path = CLEANED_DATA_DIR / "policy_survey.parquet"
 
+ERIC_INTERCYCLE_STATUSES: tuple[str, ...] = (
+    "exited_mid_cycle",
+    "full_cycle_member",
+    "joined_mid_cycle",
+    "non_member",
+    "rejoined_mid_cycle",
+)
+
 # Exact Policy Survey numeric and text sentinels (EAVS Time Series User Guide v2.1).
 POLICY_SENTINELS: dict[int, str] = {
     -100: "refused",

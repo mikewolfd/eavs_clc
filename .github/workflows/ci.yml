@@ -58,6 +58,7 @@ jobs:
           import companions.crosswalks.das_bluedown_crosswalk
           import companions.crosswalks.precinct_block_spine
           import companions.crosswalks.rdh_precinct_expansion
+          import companions.ddk_quality
           import companions.finance.alfin_state_api
           import companions.finance.alfin_units
           import companions.finance.budget_harmonizer
@@ -111,6 +112,7 @@ jobs:
               companions,
               companions.common,
               companions.odcs,
+              companions.ddk_quality,
               companions.mart,
               companions.crosswalks.cd_sld_manski,
               companions.crosswalks.das_bluedown_crosswalk,
@@ -214,6 +216,7 @@ jobs:
               [sys.executable, "-W", "error", "-P", "-m", "eavs.provenance", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "companions.mart", "--help"],
               [sys.executable, "-W", "error", "-P", "-m", "companions.odcs", "--help"],
+              [sys.executable, "-W", "error", "-P", "-m", "companions.ddk_quality", "--help"],
           )
           env = {**os.environ, "PYTHONWARNINGS": "error"}
           for cmd in cli_checks:
@@ -286,3 +289,26 @@ jobs:
 
       - name: Run pytest regression suite
         run: uv run pytest -v
+
+  ddk-quality-gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install project and pinned DDK + DuckDB quality runtime
+        run: |
+          uv sync --locked --group tests
+          uv pip install "duckdb>=1.2" "git+https://github.com/mikewolfd/data-design-kit.git@571b324d3cb92dd2bd006da382af7dd84070a076"
+
+      - name: Run DDK ODCS SQL quality gate tests (fail-closed)
+        env:
+          EAVS_REQUIRE_DDK_QUALITY: "1"
+        run: |
+          uv run --no-sync pytest -v tests/test_ddk_quality.py -m "not real_data" -rs

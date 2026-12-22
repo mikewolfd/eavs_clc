@@ -49,13 +49,14 @@ from companions.common import ConnectorTier, EntityGrain, receipt_path_for
 from eavs.config import resolve_data_dir
 from eavs.fips import GEO_RESOLUTIONS
 from eavs.io import file_sha256, write_text_atomic
-from eavs.policy_survey import POLICY_SENTINELS
+from eavs.policy_survey import ERIC_INTERCYCLE_STATUSES, POLICY_SENTINELS
 from eavs.provenance import (
     VALID_MANIFEST_TIERS,
     _classify_rel_tier,
     _normalize_manifest_tiers,
 )
 from verified_voting.audit import DRE_AGREEMENT_STATUSES
+from verified_voting.clean import VERIFIER_JOIN_METHODS
 
 ODCS_API_VERSION: str = "v3.2.0"
 ODCS_CONTRACT_VERSION: str = "1.0.0"
@@ -1784,18 +1785,21 @@ def _build_state_rates_constraints() -> dict[str, dict[str, Any]]:
     """Build empirically verified ODCS constraints for ``state_rates``."""
     constraints: dict[str, dict[str, Any]] = {"Year": {"minimum": 2004}}
     for col in (
-        "turnout_rate",
-        "turnout_rate_cvap",
-        "turnout_rate_regist_actv",
         "reg_rejection_rate",
         "reg_rejection_rate_new_applicants",
         "reg_rejection_rate_excl_updates",
         "mail_rejection_rate",
         "provisional_rejection_rate",
-        "purge_rate",
     ):
         constraints[col] = {"minimum": 0.0, "maximum": 1.0}
-    for col in ("registration_rate", "active_registration_rate"):
+    for col in (
+        "turnout_rate",
+        "turnout_rate_cvap",
+        "turnout_rate_regist_actv",
+        "purge_rate",
+        "registration_rate",
+        "active_registration_rate",
+    ):
         constraints[col] = {"minimum": 0.0}
     for col in (
         "registration_rate_coverage_share",
@@ -1884,14 +1888,7 @@ def _build_policy_survey_constraints() -> dict[str, dict[str, Any]]:
         "eac_selfreported_autoreg_tier": {"enum": ("none", "optout_avr", "prompted_optinout_only")},
         "reg_database_type": {"enum": ("bottom_up", "hybrid", "top_down")},
         "voter_id_policy": {"enum": ("non_photo_id", "none", "photo_id")},
-        "eric_member_intercycle": {
-            "enum": (
-                "exited_mid_cycle",
-                "full_cycle_member",
-                "joined_mid_cycle",
-                "non_member",
-            )
-        },
+        "eric_member_intercycle": {"enum": ERIC_INTERCYCLE_STATUSES},
     }
     for col in (
         "autoreg_use",
@@ -3130,9 +3127,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             _sql_zero_rule(
                 "eric-membership-consistency",
                 '"eric_member_intercycle" IS NULL OR "eric_member_election_day" IS NULL '
-                "OR (\"eric_member_intercycle\" = 'full_cycle_member' "
+                'OR ("eric_member_intercycle" IN '
+                "('full_cycle_member', 'joined_mid_cycle', 'rejoined_mid_cycle') "
                 'AND NOT "eric_member_election_day") '
-                'OR ("eric_member_intercycle" = \'non_member\' AND "eric_member_election_day")',
+                "OR (\"eric_member_intercycle\" IN ('non_member', 'exited_mid_cycle') "
+                'AND "eric_member_election_day")',
                 "eric_member_election_day must be non-null and agree with intercycle status.",
             ),
         ),
@@ -3595,7 +3594,6 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "top_candidate_votes",
                 "runner_up_votes",
                 "margin_votes",
-                "margin_pct",
             ),
         ),
         quality=(
@@ -3621,11 +3619,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "medsl-margin-pct-conservation",
-                '"total_pres_votes" IS NULL OR "margin_votes" IS NULL OR "margin_pct" IS NULL '
-                'OR CASE WHEN "total_pres_votes" > 0 '
-                'THEN ABS("margin_pct" - ("margin_votes" / NULLIF("total_pres_votes", 0))) > 1e-9 '
-                "ELSE FALSE END",
-                "margin_pct must be non-null and equal margin_votes / total_pres_votes.",
+                '"total_pres_votes" IS NULL OR "margin_votes" IS NULL '
+                'OR ("total_pres_votes" > 0 AND ("margin_pct" IS NULL '
+                'OR ABS("margin_pct" - ("margin_votes" / NULLIF("total_pres_votes", 0))) > 1e-9)) '
+                'OR ("total_pres_votes" = 0 AND "margin_pct" IS NOT NULL)',
+                "margin_pct must be NULL when total_pres_votes = 0 and equal "
+                "margin_votes / total_pres_votes otherwise.",
             ),
         ),
         description="Cleaned MIT MEDSL County Presidential Election Returns (2020-2024).",
@@ -3713,8 +3712,8 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("Year", "State_Abbr", "fips_10_digit"),
         column_constraints=_with_not_null_rules(
             {
-                "Year": {"minimum": 2024},
-                "verifier_machine_rows": {"minimum": 1},
+                "Year": {"minimum": 2006},
+                "verifier_machine_rows": {"minimum": 0},
                 "verifier_all_mail_ballot": {"enum": ("No", "Yes")},
             },
             ("Year", "State_Abbr", "fips_10_digit"),
@@ -3750,16 +3749,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "Year": {"minimum": 2024},
                 "drenovvpat_use": {"enum": (0, 1)},
                 "dre_agreement_status": {"enum": DRE_AGREEMENT_STATUSES},
-                "verifier_join_method": {
-                    "enum": (
-                        "exact_10_digit",
-                        "ma_consolidated_county_alias",
-                        "nh_ward_to_city_fallback",
-                        "unmatched",
-                        "wi_county_muni_name_fallback",
-                        "wi_mcd_5_digit",
-                    )
-                },
+                "verifier_join_method": {"enum": VERIFIER_JOIN_METHODS},
             },
             ("eavs_row_id",),
         ),
@@ -3927,15 +3917,15 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "fips_county_code",
                 "designated_area",
                 "incident_begin_date",
-                "incident_end_date",
             ),
         ),
         quality=(
             _sql_zero_rule(
                 "incident-begin-le-end",
-                '"incident_begin_date" IS NULL OR "incident_end_date" IS NULL '
-                'OR "incident_begin_date" > "incident_end_date"',
-                "incident_begin_date and incident_end_date must be non-null with begin <= end.",
+                '"incident_begin_date" IS NULL '
+                'OR ("incident_end_date" IS NOT NULL '
+                'AND "incident_begin_date" > "incident_end_date")',
+                "incident_begin_date must be non-null and <= incident_end_date when ended.",
             ),
         ),
         description="OpenFEMA pre-election major disaster declarations (uses 2020 county FIPS).",

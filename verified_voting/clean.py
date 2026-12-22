@@ -54,6 +54,15 @@ from verified_voting.download import (
 )
 
 DRE_EQUIPMENT_RE: re.Pattern[str] = re.compile(r"\bDRE\b", re.IGNORECASE)
+VERIFIER_JOIN_METHODS: tuple[str, ...] = (
+    "exact_10_digit",
+    "ma_consolidated_county_alias",
+    "municipal_board_place_fips",
+    "nh_ward_to_city_fallback",
+    "unmatched",
+    "wi_county_muni_name_fallback",
+    "wi_mcd_5_digit",
+)
 _NON_VOTING_EQUIP_TYPES: frozenset[str] = frozenset(
     {
         "Paper Poll Book",

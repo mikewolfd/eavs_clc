@@ -39,6 +39,27 @@ from eavs.config import resolve_data_dir
 from eavs.io import write_parquet_atomic
 
 
+def _require_ddk_quality_env() -> bool:
+    return os.environ.get("EAVS_REQUIRE_DDK_QUALITY", "").strip() == "1"
+
+
+def _missing_ddk_catalog_checks(project: dict, report_or_checks: dict | list[dict]) -> set[str]:
+    checks = (
+        report_or_checks.get("checks") or ()
+        if isinstance(report_or_checks, dict)
+        else report_or_checks
+    )
+    try:
+        from ddk.conformance import missing_catalog_check_ids
+    except ImportError:
+        expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
+            f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
+            for rel in project["catalog"]["relationships"]
+        }
+        return expected - {check["id"] for check in checks if check["status"] == "passed"}
+    return missing_catalog_check_ids(project, checks)
+
+
 def _has_ddk_counters() -> bool:
     try:
         return (
@@ -60,10 +81,16 @@ def _available_duckdb_engines() -> list[str]:
 
 def _require_ddk_and_duckdb() -> str:
     if not _has_ddk_counters():
-        pytest.skip("ddk.odcs_sql_counters not installed / not on PYTHONPATH")
+        msg = "ddk.odcs_sql_counters not installed / not on PYTHONPATH"
+        if _require_ddk_quality_env():
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
     engines = _available_duckdb_engines()
     if not engines:
-        pytest.skip("Neither duckdb Python package nor duckdb CLI is available")
+        msg = "Neither duckdb Python package nor duckdb CLI is available"
+        if _require_ddk_quality_env():
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
     return engines[0]
 
 
@@ -81,7 +108,10 @@ def _run_ddk_validate(project_path: Path, tmp_path: Path) -> dict:
         ]
         py_bin = next((c for c in candidates if c.is_file()), None)
         if py_bin is None:
-            pytest.skip("DDK CLI / blake3 dependency unavailable in active environment")
+            msg = "DDK CLI / blake3 dependency unavailable in active environment"
+            if _require_ddk_quality_env():
+                pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+            pytest.skip(msg)
         cmd_prefix = [str(py_bin), "-m", "ddk"]
 
     chk = subprocess.run(
@@ -104,10 +134,8 @@ def _run_ddk_validate(project_path: Path, tmp_path: Path) -> dict:
     assert report.get("decision") == "passed", report
     assert report.get("operationalErrors") == [], report
 
-    from ddk.conformance import missing_catalog_check_ids
-
     project = json.loads(project_path.read_text(encoding="utf-8"))
-    missing = missing_catalog_check_ids(project, report)
+    missing = _missing_ddk_catalog_checks(project, report)
     assert not missing, f"Missing passing catalog checks: {sorted(missing)}"
     non_passed = [
         {"id": c.get("id"), "status": c.get("status")}
@@ -255,7 +283,7 @@ def test_dataset_spec_quality_validation_fails_closed() -> None:
         )
 
 
-def test_enum_emits_rfc0033_objects_and_validates_with_ddk() -> None:
+def test_enum_emits_rfc0033_objects_and_validates_with_ddk(tmp_path: Path) -> None:
     schema, contract = _synthetic_contract_and_schema()
     props = {p["name"]: p for p in contract["schema"][0]["properties"]}
     assert props["status"]["enum"] == [{"value": "ok"}, {"value": "warn"}, {"value": "gated"}]
@@ -265,6 +293,91 @@ def test_enum_emits_rfc0033_objects_and_validates_with_ddk() -> None:
     assert props["State_Abbr"]["logicalTypeOptions"]["pattern"] == r"^[A-Z]{2}$"
     assert len(contract["schema"][0]["quality"]) == 2
     assert_odcs_arrow_parity(schema, contract)
+
+    if _require_ddk_quality_env() and not _has_ddk_counters():
+        pytest.fail("EAVS_REQUIRE_DDK_QUALITY=1 requires ddk.odcs_sql_counters.")
+    if _has_ddk_counters():
+        compiled = compile_contract_quality_counters(contract)
+        assert compiled["unmapped"] == [], compiled["unmapped"]
+        rule_ids = {r["id"] for r in compiled["rules"]}
+        assert {"status:enum", "rate:minimum", "rate:maximum", "State_Abbr:pattern"}.issubset(
+            rule_ids
+        )
+        contract_path = tmp_path / "synthetic.odcs.json"
+        contract_path.write_text(json.dumps(contract), encoding="utf-8")
+        product_path = tmp_path / "synthetic.odps.json"
+        product_path.write_text(
+            json.dumps(
+                {
+                    "apiVersion": "v1.1.0",
+                    "kind": "DataProduct",
+                    "id": "urn:eavs-clc:test:rfc0033-enum:product",
+                    "version": "1.0.0",
+                    "name": "Synthetic RFC 0033 Enum Test",
+                    "status": "active",
+                    "description": {"purpose": "Validate RFC 0033 enum objects in DDK."},
+                    "team": {
+                        "name": "eavs_clc maintainers",
+                        "members": [{"username": "eavs-clc-maintainers", "role": "owner"}],
+                    },
+                    "outputPorts": [
+                        {
+                            "name": "synthetic",
+                            "version": "1.0.0",
+                            "contractId": contract["id"],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        project_path = tmp_path / "project.ddk.json"
+        project_path.write_text(
+            json.dumps(
+                {
+                    "specVersion": "0.1",
+                    "kind": "project",
+                    "id": "urn:eavs-clc:test:rfc0033-enum",
+                    "version": "1.0.0",
+                    "imports": {},
+                    "requiredChecks": [
+                        "core.documents",
+                        "core.references",
+                        "core.datasets",
+                        "core.policies",
+                    ],
+                    "catalog": {
+                        "id": "urn:eavs-clc:test:rfc0033-enum:catalog",
+                        "ports": [
+                            {
+                                "product": "synthetic-product",
+                                "port": "synthetic",
+                                "direction": "output",
+                                "version": "1.0.0",
+                                "dataset": "synthetic",
+                            }
+                        ],
+                        "relationships": [],
+                    },
+                    "artifacts": {
+                        "synthetic": {
+                            "kind": "dataset",
+                            "catalogId": "urn:eavs-clc:test:rfc0033-enum:dataset",
+                            "path": contract_path.name,
+                            "object": contract["schema"][0]["name"],
+                            "role": "derived",
+                            "origin": "rule",
+                        },
+                        "synthetic-product": {
+                            "kind": "product",
+                            "path": product_path.name,
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+        _run_ddk_validate(project_path, tmp_path)
 
 
 def test_compiled_counters_catch_every_violation_kind(tmp_path: Path) -> None:
@@ -646,7 +759,10 @@ def test_missing_ddk_and_missing_engine_raise_clear_errors(
         compile_contract_quality_counters(contract)
 
     monkeypatch.undo()
-    if _has_ddk_counters():
+    has_ddk = _has_ddk_counters()
+    if not has_ddk and _require_ddk_quality_env():
+        pytest.fail("EAVS_REQUIRE_DDK_QUALITY=1 requires ddk.odcs_sql_counters.")
+    if has_ddk:
         monkeypatch.setitem(sys.modules, "duckdb", None)
         monkeypatch.setattr(shutil, "which", lambda _cmd: None)
         monkeypatch.delenv("DDK_DOCSPEC_BINARY", raising=False)
@@ -657,7 +773,10 @@ def test_missing_ddk_and_missing_engine_raise_clear_errors(
 
 def test_staged_catalog_contracts_compile_with_zero_unmapped() -> None:
     if not _has_ddk_counters():
-        pytest.skip("ddk.odcs_sql_counters not installed / not on PYTHONPATH")
+        msg = "ddk.odcs_sql_counters not installed / not on PYTHONPATH"
+        if _require_ddk_quality_env():
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
     env_stage = os.environ.get("DDK_STAGE_DIR", "").strip()
     stage_dir = (
         Path(env_stage)
@@ -683,7 +802,8 @@ def test_real_data_all_parquets_pass_ddk_quality_gates(tmp_path: Path) -> None:
     odcs_dir = tmp_path / "real_odcs"
     emitted = emit_catalog_odcs_contracts(data_dir, out_dir=odcs_dir)
     manifest = emitted["manifest"]
-    assert manifest["contract_count"] >= 45
+    assert manifest["contract_count"] >= len(CORE_DATASET_SPECS)
+    assert set(CORE_DATASET_SPECS).issubset({e["table_name"] for e in manifest["contracts"]})
 
     # Every CORE_DATASET_SPECS table must retain 100% of its declared quality rules on real data!
     for entry in manifest["contracts"]:
@@ -993,29 +1113,56 @@ def test_p2_1_medsl_margin_pct_division_guarded_with_nullif(tmp_path: Path) -> N
     )
     contract = build_odcs_contract(schema, sub_spec)
     pq_path = tmp_path / "medsl_zero.parquet"
+    base_row = {
+        "year": 2024,
+        "medsl_join_fips": "51013",
+        "medsl_unit_count": 1,
+        "dem_votes": 0.0,
+        "rep_votes": 0.0,
+        "other_votes": 0.0,
+        "total_pres_votes": 0.0,
+        "top_candidate_votes": 0.0,
+        "runner_up_votes": 0.0,
+        "margin_votes": 0.0,
+        "margin_pct": None,
+    }
+    pq.write_table(pa.Table.from_pylist([base_row], schema=schema), pq_path)
+    rep = evaluate_parquet_quality(pq_path, contract, engine=engine)
+    assert rep["decision"] == "passed", rep
+
+    # Non-null margin_pct when total_pres_votes == 0 must fail closed.
+    bad_zero_pq = tmp_path / "medsl_zero_nonnull_pct.parquet"
+    pq.write_table(
+        pa.Table.from_pylist([{**base_row, "margin_pct": 0.0}], schema=schema),
+        bad_zero_pq,
+    )
+    bad_zero_rep = evaluate_parquet_quality(bad_zero_pq, contract, engine=engine)
+    assert bad_zero_rep["decision"] == "failed"
+    assert "medsl-margin-pct-conservation" in {v["rule_id"] for v in bad_zero_rep["violations"]}
+
+    # Null margin_pct when total_pres_votes > 0 must fail closed.
+    bad_pos_pq = tmp_path / "medsl_pos_null_pct.parquet"
     pq.write_table(
         pa.Table.from_pylist(
             [
                 {
-                    "year": 2024,
-                    "medsl_join_fips": "51013",
-                    "medsl_unit_count": 1,
-                    "dem_votes": 0.0,
-                    "rep_votes": 0.0,
-                    "other_votes": 0.0,
-                    "total_pres_votes": 0.0,
-                    "top_candidate_votes": 0.0,
-                    "runner_up_votes": 0.0,
-                    "margin_votes": 0.0,
-                    "margin_pct": 0.0,
+                    **base_row,
+                    "dem_votes": 60.0,
+                    "rep_votes": 40.0,
+                    "total_pres_votes": 100.0,
+                    "top_candidate_votes": 60.0,
+                    "runner_up_votes": 40.0,
+                    "margin_votes": 20.0,
+                    "margin_pct": None,
                 }
             ],
             schema=schema,
         ),
-        pq_path,
+        bad_pos_pq,
     )
-    rep = evaluate_parquet_quality(pq_path, contract, engine=engine)
-    assert rep["decision"] == "passed", rep
+    bad_pos_rep = evaluate_parquet_quality(bad_pos_pq, contract, engine=engine)
+    assert bad_pos_rep["decision"] == "failed"
+    assert "medsl-margin-pct-conservation" in {v["rule_id"] for v in bad_pos_rep["violations"]}
 
 
 def test_p2_2_rejects_date_range_constraints() -> None:
@@ -1111,6 +1258,485 @@ def test_p2_3_duckdb_cli_no_init_timeout_dup_views_and_docspec_exec(
         ),
         encoding="utf-8",
     )
-    if _has_ddk_counters():
+    has_ddk = _has_ddk_counters()
+    if not has_ddk and _require_ddk_quality_env():
+        pytest.fail("EAVS_REQUIRE_DDK_QUALITY=1 requires ddk.odcs_sql_counters.")
+    if has_ddk:
         with pytest.raises(ValueError, match="Duplicate table_name"):
             evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine="duckdb-cli")
+
+
+def _subset_spec(spec_name: str, schema: pa.Schema) -> DatasetSpec:
+    base = CORE_DATASET_SPECS[spec_name]
+    cols = set(schema.names)
+    return DatasetSpec(
+        dataset_id=base.dataset_id,
+        table_name=base.table_name,
+        tier=base.tier,
+        origin=base.origin,
+        entity_grain=base.entity_grain,
+        primary_key=tuple(c for c in base.primary_key if c in cols),
+        column_constraints={k: v for k, v in base.column_constraints.items() if k in cols},
+        quality=tuple(
+            q for q in base.quality if _quality_rule_referenced_columns(q).issubset(cols)
+        ),
+    )
+
+
+def test_p1_1_producer_edge_cases_pass_and_real_violations_fail(tmp_path: Path) -> None:
+    """Producer-valid edge cases pass while real violations still fail closed."""
+    engine = _require_ddk_and_duckdb()
+
+    # 1. OpenFEMA ongoing declaration (incident_end_date=None) passes;
+    #    begin > end or null begin fail.
+    fema_schema = pa.schema(
+        [
+            pa.field("disaster_number", pa.int64(), nullable=True),
+            pa.field("fips_state_code", pa.string(), nullable=True),
+            pa.field("fips_county_code", pa.string(), nullable=True),
+            pa.field("designated_area", pa.string(), nullable=True),
+            pa.field("incident_begin_date", pa.string(), nullable=True),
+            pa.field("incident_end_date", pa.string(), nullable=True),
+        ]
+    )
+    fema_contract = build_odcs_contract(
+        fema_schema, _subset_spec("openfema_disasters", fema_schema)
+    )
+    fema_ok = tmp_path / "fema_ok.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "disaster_number": 4859,
+                    "fips_state_code": "02",
+                    "fips_county_code": "188",
+                    "designated_area": "Northwest Arctic Borough",
+                    "incident_begin_date": "2024-10-20",
+                    "incident_end_date": None,
+                }
+            ],
+            schema=fema_schema,
+        ),
+        fema_ok,
+    )
+    assert evaluate_parquet_quality(fema_ok, fema_contract, engine=engine)["decision"] == "passed"
+
+    fema_bad = tmp_path / "fema_bad.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "disaster_number": 4859,
+                    "fips_state_code": "02",
+                    "fips_county_code": "188",
+                    "designated_area": "Northwest Arctic Borough",
+                    "incident_begin_date": "2024-10-25",
+                    "incident_end_date": "2024-10-20",
+                }
+            ],
+            schema=fema_schema,
+        ),
+        fema_bad,
+    )
+    fema_bad_rep = evaluate_parquet_quality(fema_bad, fema_contract, engine=engine)
+    assert fema_bad_rep["decision"] == "failed"
+    assert "incident-begin-le-end" in {v["rule_id"] for v in fema_bad_rep["violations"]}
+
+    fema_null_begin = tmp_path / "fema_null_begin.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "disaster_number": 4859,
+                    "fips_state_code": "02",
+                    "fips_county_code": "188",
+                    "designated_area": "Northwest Arctic Borough",
+                    "incident_begin_date": None,
+                    "incident_end_date": "2024-10-20",
+                }
+            ],
+            schema=fema_schema,
+        ),
+        fema_null_begin,
+    )
+    fema_nb_rep = evaluate_parquet_quality(fema_null_begin, fema_contract, engine=engine)
+    assert fema_nb_rep["decision"] == "failed"
+    assert "incident-begin-le-end" in {v["rule_id"] for v in fema_nb_rep["violations"]}
+
+    # 2. policy_survey rejoined_mid_cycle + strict intercycle/election-day agreement.
+    ps_schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=True),
+            pa.field("State_Abbr", pa.string(), nullable=True),
+            pa.field("eric_member_election_day", pa.bool_(), nullable=True),
+            pa.field("eric_member_intercycle", pa.string(), nullable=True),
+        ]
+    )
+    ps_contract = build_odcs_contract(ps_schema, _subset_spec("policy_survey", ps_schema))
+    ps_ok = tmp_path / "ps_ok.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "VA",
+                    "eric_member_election_day": True,
+                    "eric_member_intercycle": "rejoined_mid_cycle",
+                }
+            ],
+            schema=ps_schema,
+        ),
+        ps_ok,
+    )
+    assert evaluate_parquet_quality(ps_ok, ps_contract, engine=engine)["decision"] == "passed"
+
+    for idx, (ed_flag, status) in enumerate(
+        (
+            (False, "rejoined_mid_cycle"),
+            (False, "joined_mid_cycle"),
+            (True, "exited_mid_cycle"),
+        )
+    ):
+        ps_bad = tmp_path / f"ps_bad_{idx}.parquet"
+        pq.write_table(
+            pa.Table.from_pylist(
+                [
+                    {
+                        "Year": 2026,
+                        "State_Abbr": "VA",
+                        "eric_member_election_day": ed_flag,
+                        "eric_member_intercycle": status,
+                    }
+                ],
+                schema=ps_schema,
+            ),
+            ps_bad,
+        )
+        rep = evaluate_parquet_quality(ps_bad, ps_contract, engine=engine)
+        assert rep["decision"] == "failed", (ed_flag, status, rep)
+        assert "eric-membership-consistency" in {v["rule_id"] for v in rep["violations"]}
+
+    # 3. verified_voting_dre_audit_2024_jurisdiction accepts municipal_board_place_fips.
+    vv_audit_schema = pa.schema(
+        [
+            pa.field("eavs_row_id", pa.string(), nullable=True),
+            pa.field("Year", pa.int64(), nullable=True),
+            pa.field("verifier_join_method", pa.string(), nullable=True),
+        ]
+    )
+    vv_audit_contract = build_odcs_contract(
+        vv_audit_schema,
+        _subset_spec("verified_voting_dre_audit_2024_jurisdiction", vv_audit_schema),
+    )
+    vv_audit_ok = tmp_path / "vv_audit_ok.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "eavs_row_id": "2024|VA|5159000000|A|1",
+                    "Year": 2024,
+                    "verifier_join_method": "municipal_board_place_fips",
+                }
+            ],
+            schema=vv_audit_schema,
+        ),
+        vv_audit_ok,
+    )
+    assert (
+        evaluate_parquet_quality(vv_audit_ok, vv_audit_contract, engine=engine)["decision"]
+        == "passed"
+    )
+    vv_audit_bad = tmp_path / "vv_audit_bad.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "eavs_row_id": "2024|VA|5159000000|A|1",
+                    "Year": 2024,
+                    "verifier_join_method": "bogus_method",
+                }
+            ],
+            schema=vv_audit_schema,
+        ),
+        vv_audit_bad,
+    )
+    vv_audit_bad_rep = evaluate_parquet_quality(vv_audit_bad, vv_audit_contract, engine=engine)
+    assert vv_audit_bad_rep["decision"] == "failed"
+    assert "verifier_join_method:enum" in {v["rule_id"] for v in vv_audit_bad_rep["violations"]}
+
+    # 4. verified_voting_2024 allows Year >= 2006 and verifier_machine_rows == 0.
+    vv_schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=True),
+            pa.field("State_Abbr", pa.string(), nullable=True),
+            pa.field("fips_10_digit", pa.string(), nullable=True),
+            pa.field("verifier_machine_rows", pa.int64(), nullable=True),
+        ]
+    )
+    vv_contract = build_odcs_contract(vv_schema, _subset_spec("verified_voting_2024", vv_schema))
+    vv_ok = tmp_path / "vv_ok.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2006,
+                    "State_Abbr": "VA",
+                    "fips_10_digit": "5101300000",
+                    "verifier_machine_rows": 0,
+                }
+            ],
+            schema=vv_schema,
+        ),
+        vv_ok,
+    )
+    assert evaluate_parquet_quality(vv_ok, vv_contract, engine=engine)["decision"] == "passed"
+    vv_bad = tmp_path / "vv_bad.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2004,
+                    "State_Abbr": "VA",
+                    "fips_10_digit": "5101300000",
+                    "verifier_machine_rows": -1,
+                }
+            ],
+            schema=vv_schema,
+        ),
+        vv_bad,
+    )
+    vv_bad_rep = evaluate_parquet_quality(vv_bad, vv_contract, engine=engine)
+    assert vv_bad_rep["decision"] == "failed"
+    assert {"Year:minimum", "verifier_machine_rows:minimum"}.issubset(
+        {v["rule_id"] for v in vv_bad_rep["violations"]}
+    )
+
+    # 5. state_rates non-binomial rates allow > 1.0 but reject negative values.
+    sr_schema = pa.schema(
+        [
+            pa.field("Year", pa.int64(), nullable=True),
+            pa.field("State_Abbr", pa.string(), nullable=True),
+            pa.field("turnout_rate", pa.float64(), nullable=True),
+            pa.field("turnout_rate_cvap", pa.float64(), nullable=True),
+            pa.field("turnout_rate_regist_actv", pa.float64(), nullable=True),
+            pa.field("purge_rate", pa.float64(), nullable=True),
+        ]
+    )
+    sr_contract = build_odcs_contract(sr_schema, _subset_spec("state_rates", sr_schema))
+    sr_ok = tmp_path / "sr_ok.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "turnout_rate": 1.05,
+                    "turnout_rate_cvap": 1.02,
+                    "turnout_rate_regist_actv": 1.10,
+                    "purge_rate": 1.03,
+                }
+            ],
+            schema=sr_schema,
+        ),
+        sr_ok,
+    )
+    assert evaluate_parquet_quality(sr_ok, sr_contract, engine=engine)["decision"] == "passed"
+    sr_bad = tmp_path / "sr_bad.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "turnout_rate": -0.01,
+                    "turnout_rate_cvap": 0.5,
+                    "turnout_rate_regist_actv": 0.5,
+                    "purge_rate": 0.1,
+                }
+            ],
+            schema=sr_schema,
+        ),
+        sr_bad,
+    )
+    sr_bad_rep = evaluate_parquet_quality(sr_bad, sr_contract, engine=engine)
+    assert sr_bad_rep["decision"] == "failed"
+    assert "turnout_rate:minimum" in {v["rule_id"] for v in sr_bad_rep["violations"]}
+
+
+def test_p1_3_hive_partitioning_disabled(tmp_path: Path) -> None:
+    """Parquet inside state=CA/ reads column 'state' ('California'), not Hive label 'CA'."""
+    engine = _require_ddk_and_duckdb()
+    schema = pa.schema([pa.field("state", pa.string(), nullable=True)])
+    contract = build_odcs_contract(
+        schema,
+        DatasetSpec(
+            dataset_id="hive_off_test",
+            table_name="hive_off_test",
+            tier="A",
+            origin="rule",
+            entity_grain="voter_aggregate",
+            column_constraints={"state": {"pattern": r"^[A-Z]{2}$"}},
+        ),
+    )
+    part_pq = tmp_path / "state=CA" / "part.parquet"
+    part_pq.parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(pa.Table.from_pylist([{"state": "California"}], schema=schema), part_pq)
+    rep = evaluate_parquet_quality(part_pq, contract, engine=engine)
+    assert rep["decision"] == "failed", rep
+    assert "state:pattern" in {v["rule_id"] for v in rep["violations"]}
+
+
+def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DuckDB CLI applies bounded pragmas, batches dataset queries, and scopes join views."""
+    if not _has_ddk_counters():
+        msg = "ddk.odcs_sql_counters not installed / not on PYTHONPATH"
+        if _require_ddk_quality_env():
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
+    if not shutil.which("duckdb"):
+        msg = "duckdb CLI not available"
+        if _require_ddk_quality_env():
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
+
+    schema, contract = _synthetic_contract_and_schema()
+    pq_path = tmp_path / "batched.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51013",
+                    "State_Abbr": "VA",
+                    "invoice_code": "INV-1",
+                    "status": "ok",
+                    "rate": 0.5,
+                    "margin_ratio": 0.25,
+                    "tags": ["a"],
+                }
+            ],
+            schema=schema,
+        ),
+        pq_path,
+    )
+
+    orig_run = subprocess.run
+    scripts: list[str] = []
+
+    def _spy_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        if Path(cmd[0]).name == "duckdb":
+            scripts.append(str(kwargs.get("input") or ""))
+        return orig_run(cmd, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(subprocess, "run", _spy_run)
+    rep = evaluate_parquet_quality(
+        pq_path,
+        contract,
+        engine="duckdb-cli",
+        memory_limit="256MB",
+        threads=1,
+        max_temp_directory_size="512MB",
+    )
+    assert rep["decision"] == "passed", rep
+    assert len(scripts) == 1, f"Expected 1 batched duckdb CLI subprocess, got {len(scripts)}"
+    sql_script = scripts[0]
+    for expected_snippet in (
+        "SET memory_limit = '256MB';",
+        "SET threads = 1;",
+        "SET preserve_insertion_order = false;",
+        "SET temp_directory = ",
+        "SET max_temp_directory_size = '512MB';",
+        "SET autoload_known_extensions = false;",
+        "SET autoinstall_known_extensions = false;",
+        "hive_partitioning=false",
+    ):
+        assert expected_snippet in sql_script, f"Missing {expected_snippet!r} in DuckDB script"
+
+    # Verify join-metrics scopes view bindings to {src_table, tgt_table} per relationship.
+    cat_data = tmp_path / "join_scope_data"
+    cat_odcs = tmp_path / "join_scope_odcs"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "state_fips": pd.Series(["51"], dtype="string"),
+                "state_full": pd.Series(["Virginia"], dtype="string"),
+                "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
+                "is_territory": pd.Series([False], dtype="bool"),
+            }
+        ),
+        cat_data / "enriched/companions/dimensions/dim_state.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "county_fips_2020": pd.Series(["51013"], dtype="string"),
+                "state_fips": pd.Series(["51"], dtype="string"),
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "county_name": pd.Series(["Arlington"], dtype="string"),
+                "is_ct_legacy_county": pd.Series([False], dtype="bool"),
+            }
+        ),
+        cat_data / "enriched/companions/dimensions/dim_county_2020.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "year": pd.Series([2024], dtype="int64"),
+                "state_po": pd.Series(["VA"], dtype="string"),
+                "medsl_join_fips": pd.Series(["51013"], dtype="string"),
+                "medsl_unit_count": pd.Series([1], dtype="int64"),
+                "dem_votes": pd.Series([60.0], dtype="float64"),
+                "rep_votes": pd.Series([40.0], dtype="float64"),
+                "other_votes": pd.Series([0.0], dtype="float64"),
+                "total_pres_votes": pd.Series([100.0], dtype="float64"),
+                "top_candidate_votes": pd.Series([60.0], dtype="float64"),
+                "runner_up_votes": pd.Series([40.0], dtype="float64"),
+                "margin_votes": pd.Series([20.0], dtype="float64"),
+                "margin_pct": pd.Series([0.2], dtype="float64"),
+            }
+        ),
+        cat_data / "external/medsl/medsl_countypres_clean.parquet",
+    )
+    emit_catalog_odcs_contracts(cat_data, out_dir=cat_odcs)
+    scripts.clear()
+    cat_rep = evaluate_catalog_quality(
+        cat_odcs, data_dir=cat_data, engine="duckdb-cli", include_join_metrics=True
+    )
+    assert cat_rep["decision"] == "passed", cat_rep
+    # 3 dataset batches + 1 batched join-metrics call = 4 subprocesses total.
+    assert len(scripts) == 4, f"Expected 4 duckdb CLI subprocesses, got {len(scripts)}"
+    join_script = scripts[-1]
+    assert "DROP VIEW IF EXISTS" in join_script
+    for block in join_script.split("DROP VIEW IF EXISTS")[:-1]:
+        assert block.count("CREATE OR REPLACE TEMP VIEW ") <= 2
+
+    # P2-2: ddk_descriptor.py checks discover_registered_dataset_specs() and exposes CLI flags.
+    from companions import ddk_descriptor
+
+    monkeypatch.setattr(
+        ddk_descriptor,
+        "build_descriptor",
+        lambda *_a, **_kw: (_captured.update(_kw) or {"tables": [], "relationships": []}),
+    )
+    _captured: dict[str, object] = {}
+    out_desc = tmp_path / "desc.json"
+    ddk_descriptor.main(
+        [
+            "--data-dir",
+            str(tmp_path),
+            "--odcs-dir",
+            str(tmp_path),
+            "--out",
+            str(out_desc),
+            "--run-quality-gates",
+            "--include-join-metrics",
+            "--quality-engine",
+            "duckdb-cli",
+        ]
+    )
+    assert _captured["run_quality_gates"] is True
+    assert _captured["include_join_metrics"] is True
+    assert _captured["quality_engine"] == "duckdb-cli"

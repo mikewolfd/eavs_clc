@@ -16,10 +16,12 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import ExitStack
 import importlib
 import json
 import os
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import tempfile
@@ -31,6 +33,9 @@ from eavs.config import resolve_data_dir
 from eavs.io import write_text_atomic
 
 _DEFAULT_CLI_TIMEOUT_SECONDS: float = 120.0
+_DEFAULT_MEMORY_LIMIT: str = "512MB"
+_DEFAULT_THREADS: int = 2
+_DEFAULT_MAX_TEMP_DIRECTORY_SIZE: str = "1GB"
 _DUCKDB_COMPAT_MACROS: tuple[str, ...] = (
     "CREATE OR REPLACE TEMP MACRO regexp_like(s, p) AS regexp_matches(s, p);",
     "CREATE OR REPLACE TEMP MACRO array_distinct(a) AS list_distinct(a);",
@@ -38,6 +43,33 @@ _DUCKDB_COMPAT_MACROS: tuple[str, ...] = (
 _SUPPORTED_ENGINES: frozenset[str] = frozenset(
     {"auto", "duckdb", "duckdb-python", "duckdb-cli", "docspec"}
 )
+
+
+def _duckdb_session_pragmas(
+    temp_dir: Path,
+    *,
+    memory_limit: str = _DEFAULT_MEMORY_LIMIT,
+    threads: int = _DEFAULT_THREADS,
+    max_temp_directory_size: str = _DEFAULT_MAX_TEMP_DIRECTORY_SIZE,
+) -> tuple[str, ...]:
+    """Return bounded DuckDB session pragmas (memory, spill, threads, no extension autoload)."""
+    if not isinstance(memory_limit, str) or not memory_limit.strip():
+        raise ValueError(f"memory_limit must be a non-empty string, got {memory_limit!r}.")
+    if isinstance(threads, bool) or not isinstance(threads, int) or threads < 1:
+        raise ValueError(f"threads must be a positive integer, got {threads!r}.")
+    if not isinstance(max_temp_directory_size, str) or not max_temp_directory_size.strip():
+        raise ValueError(
+            f"max_temp_directory_size must be a non-empty string, got {max_temp_directory_size!r}."
+        )
+    return (
+        f"SET memory_limit = {_quote_sql_string(memory_limit.strip())};",
+        f"SET threads = {threads};",
+        "SET preserve_insertion_order = false;",
+        f"SET temp_directory = {_quote_sql_string(str(temp_dir.resolve()))};",
+        f"SET max_temp_directory_size = {_quote_sql_string(max_temp_directory_size.strip())};",
+        "SET autoload_known_extensions = false;",
+        "SET autoinstall_known_extensions = false;",
+    )
 
 
 def _quote_sql_ident(name: str) -> str:
@@ -246,9 +278,9 @@ def _normalize_parquet_paths(parquet_path: Path | str | Sequence[Path | str]) ->
 
 def _read_parquet_sql_expr(paths: Sequence[Path]) -> str:
     if len(paths) == 1:
-        return f"read_parquet({_quote_sql_string(str(paths[0]))})"
+        return f"read_parquet({_quote_sql_string(str(paths[0]))}, hive_partitioning=false)"
     items = ", ".join(_quote_sql_string(str(p)) for p in paths)
-    return f"read_parquet([{items}], union_by_name=false)"
+    return f"read_parquet([{items}], union_by_name=false, hive_partitioning=false)"
 
 
 def _resolve_docspec_binary() -> str | None:
@@ -313,12 +345,12 @@ def _resolve_engine(engine: str) -> str:
     )
 
 
-def _duckdb_cli_run_script(
+def _duckdb_cli_run_raw(
     script: str,
     duckdb_bin: str,
     *,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
-) -> list[dict[str, Any]]:
+) -> str:
     """Run SQL script via DuckDB CLI stdin with init disabled, timeout, and JSON output."""
     flag_sets = (
         ["-no-init", "-dark-mode", "-json"],
@@ -342,7 +374,17 @@ def _duckdb_cli_run_script(
         raise RuntimeError(
             f"DuckDB CLI query failed (exit {proc.returncode}): {proc.stderr.strip()}"
         )
-    raw = proc.stdout.strip()
+    return proc.stdout.strip()
+
+
+def _duckdb_cli_run_script(
+    script: str,
+    duckdb_bin: str,
+    *,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+) -> list[dict[str, Any]]:
+    """Run a single-result SQL script via DuckDB CLI and return parsed JSON rows."""
+    raw = _duckdb_cli_run_raw(script, duckdb_bin, timeout=timeout)
     if not raw:
         return []
     parsed = json.loads(raw)
@@ -351,14 +393,80 @@ def _duckdb_cli_run_script(
     return parsed
 
 
+def _parse_duckdb_cli_json_stream(raw: str) -> list[Any]:
+    """Parse sequential top-level JSON arrays emitted by DuckDB CLI ``-json`` mode."""
+    decoder = json.JSONDecoder()
+    items: list[Any] = []
+    idx = 0
+    length = len(raw)
+    while idx < length:
+        while idx < length and raw[idx].isspace():
+            idx += 1
+        if idx >= length:
+            break
+        obj, end_idx = decoder.raw_decode(raw, idx)
+        if not isinstance(obj, list):
+            raise RuntimeError(f"Unexpected DuckDB CLI JSON block type: {type(obj).__name__}")
+        items.append(obj)
+        idx = end_idx
+    return items
+
+
+def _duckdb_cli_run_tagged_batch(
+    preamble_lines: Sequence[str],
+    query_blocks: Sequence[tuple[str, Sequence[str], str, Sequence[str]]],
+    duckdb_bin: str,
+    *,
+    timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+) -> dict[str, list[dict[str, Any]]]:
+    """Execute multiple SQL queries in one DuckDB CLI process using tagged JSON blocks.
+
+    Each entry in ``query_blocks`` is ``(query_name, setup_lines, query_sql, teardown_lines)``.
+    """
+    if not query_blocks:
+        return {}
+    nonce = secrets.token_hex(6)
+    script_lines = list(preamble_lines)
+    expected_tags: list[tuple[str, str]] = []
+    for idx, (q_name, setup_lines, q_sql, teardown_lines) in enumerate(query_blocks):
+        tag = f"__eavs_q_{nonce}_{idx}__"
+        expected_tags.append((q_name, tag))
+        script_lines.extend(setup_lines)
+        script_lines.append(f"SELECT {_quote_sql_string(tag)} AS __eavs_tag;")
+        script_lines.append(f"{q_sql.rstrip().rstrip(';')}\n;")
+        script_lines.extend(teardown_lines)
+    raw = _duckdb_cli_run_raw("\n".join(script_lines) + "\n", duckdb_bin, timeout=timeout)
+    blocks = _parse_duckdb_cli_json_stream(raw)
+    if len(blocks) != 2 * len(expected_tags):
+        raise RuntimeError(
+            f"DuckDB CLI batch returned {len(blocks)} JSON block(s); "
+            f"expected {2 * len(expected_tags)} for {len(expected_tags)} query block(s)."
+        )
+    results: dict[str, list[dict[str, Any]]] = {}
+    for idx, (q_name, tag) in enumerate(expected_tags):
+        tag_block = blocks[2 * idx]
+        data_block = blocks[2 * idx + 1]
+        if tag_block != [{"__eavs_tag": tag}]:
+            raise RuntimeError(
+                f"DuckDB CLI batch tag mismatch for {q_name!r}: "
+                f"expected {tag!r}, got {tag_block!r}."
+            )
+        results[q_name] = data_block
+    return results
+
+
 def _execute_queries_on_views(
     views: Mapping[str, Sequence[Path]],
     queries: Sequence[Mapping[str, Any]],
     *,
     engine_name: str,
     duckdb_conn: Any = None,
+    duckdb_temp_dir: Path | None = None,
     is_join_metrics: bool = False,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+    memory_limit: str = _DEFAULT_MEMORY_LIMIT,
+    threads: int = _DEFAULT_THREADS,
+    max_temp_directory_size: str = _DEFAULT_MAX_TEMP_DIRECTORY_SIZE,
 ) -> dict[str, list[dict[str, Any]]]:
     """Execute compiled SQL queries against named temp views on the selected engine."""
     if not queries:
@@ -368,45 +476,91 @@ def _execute_queries_on_views(
         duckdb = importlib.import_module("duckdb")
 
         owns_conn = duckdb_conn is None
-        conn = duckdb_conn if duckdb_conn is not None else duckdb.connect(":memory:")
-        try:
-            for macro_sql in _DUCKDB_COMPAT_MACROS:
-                conn.execute(macro_sql)
+        with ExitStack() as stack:
+            temp_dir = (
+                duckdb_temp_dir
+                if duckdb_temp_dir is not None
+                else Path(
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix="eavs_ddk_duckdb_"))
+                )
+            )
+            conn = duckdb_conn if duckdb_conn is not None else duckdb.connect(":memory:")
+            if owns_conn:
+                stack.callback(conn.close)
+                for pragma in _duckdb_session_pragmas(
+                    temp_dir,
+                    memory_limit=memory_limit,
+                    threads=threads,
+                    max_temp_directory_size=max_temp_directory_size,
+                ):
+                    conn.execute(pragma)
+                for macro_sql in _DUCKDB_COMPAT_MACROS:
+                    conn.execute(macro_sql)
+            elif not is_join_metrics:
+                for macro_sql in _DUCKDB_COMPAT_MACROS:
+                    conn.execute(macro_sql)
             for vname, paths in views.items():
                 conn.execute(
                     f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
                     f"AS SELECT * FROM {_read_parquet_sql_expr(paths)};"
                 )
-            results: dict[str, list[dict[str, Any]]] = {}
-            for q in queries:
-                q_sql = (
-                    _rewrite_right_anti_join_for_duckdb(q["sql"]) if is_join_metrics else q["sql"]
-                )
-                cur = conn.execute(q_sql)
-                cols = [desc[0] for desc in (cur.description or ())]
-                results[q["name"]] = [dict(zip(cols, row)) for row in cur.fetchall()]
-            return results
-        finally:
-            if owns_conn:
-                conn.close()
+            try:
+                results: dict[str, list[dict[str, Any]]] = {}
+                for q in queries:
+                    q_sql = (
+                        _rewrite_right_anti_join_for_duckdb(q["sql"])
+                        if is_join_metrics
+                        else q["sql"]
+                    )
+                    cur = conn.execute(q_sql)
+                    cols = [desc[0] for desc in (cur.description or ())]
+                    results[q["name"]] = [dict(zip(cols, row)) for row in cur.fetchall()]
+                return results
+            finally:
+                for vname in views:
+                    conn.execute(f"DROP VIEW IF EXISTS {_quote_sql_ident(vname)};")
 
     if engine_name == "duckdb-cli":
         duckdb_bin = shutil.which("duckdb")
         if not duckdb_bin:
             raise RuntimeError("'duckdb' CLI not found on PATH.")
-        preamble_lines = list(_DUCKDB_COMPAT_MACROS)
-        for vname, paths in views.items():
-            preamble_lines.append(
-                f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
-                f"AS SELECT * FROM {_read_parquet_sql_expr(paths)};"
+        with ExitStack() as stack:
+            temp_dir = (
+                duckdb_temp_dir
+                if duckdb_temp_dir is not None
+                else Path(
+                    stack.enter_context(tempfile.TemporaryDirectory(prefix="eavs_ddk_duckdb_"))
+                )
             )
-        preamble = "\n".join(preamble_lines)
-        results = {}
-        for q in queries:
-            q_sql = _rewrite_right_anti_join_for_duckdb(q["sql"]) if is_join_metrics else q["sql"]
-            script = f"{preamble}\n{q_sql.rstrip(';')};\n"
-            results[q["name"]] = _duckdb_cli_run_script(script, duckdb_bin, timeout=timeout)
-        return results
+            preamble_lines = [
+                *_duckdb_session_pragmas(
+                    temp_dir,
+                    memory_limit=memory_limit,
+                    threads=threads,
+                    max_temp_directory_size=max_temp_directory_size,
+                ),
+                *_DUCKDB_COMPAT_MACROS,
+            ]
+            for vname, paths in views.items():
+                preamble_lines.append(
+                    f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
+                    f"AS SELECT * FROM {_read_parquet_sql_expr(paths)};"
+                )
+            query_blocks = [
+                (
+                    str(q["name"]),
+                    (),
+                    _rewrite_right_anti_join_for_duckdb(q["sql"]) if is_join_metrics else q["sql"],
+                    (),
+                )
+                for q in queries
+            ]
+            return _duckdb_cli_run_tagged_batch(
+                preamble_lines,
+                query_blocks,
+                duckdb_bin,
+                timeout=timeout,
+            )
 
     if engine_name == "docspec":
         docspec_mod = importlib.import_module("ddk.adapters.docspec")
@@ -463,7 +617,11 @@ def _evaluate_compiled_dataset(
     engine_name: str,
     alias: str | None = None,
     duckdb_conn: Any = None,
+    duckdb_temp_dir: Path | None = None,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+    memory_limit: str = _DEFAULT_MEMORY_LIMIT,
+    threads: int = _DEFAULT_THREADS,
+    max_temp_directory_size: str = _DEFAULT_MAX_TEMP_DIRECTORY_SIZE,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Execute one dataset's compiled counters and classify every rule fail-closed."""
     unmapped = [
@@ -476,7 +634,11 @@ def _evaluate_compiled_dataset(
         queries,
         engine_name=engine_name,
         duckdb_conn=duckdb_conn,
+        duckdb_temp_dir=duckdb_temp_dir,
         timeout=timeout,
+        memory_limit=memory_limit,
+        threads=threads,
+        max_temp_directory_size=max_temp_directory_size,
     )
 
     results: list[dict[str, Any]] = []
@@ -588,6 +750,9 @@ def evaluate_parquet_quality(
     table_name: str | None = None,
     table_schema: str | None = None,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+    memory_limit: str = _DEFAULT_MEMORY_LIMIT,
+    threads: int = _DEFAULT_THREADS,
+    max_temp_directory_size: str = _DEFAULT_MAX_TEMP_DIRECTORY_SIZE,
 ) -> dict[str, Any]:
     """Compile and execute ODCS quality counters against one Parquet file or partition set."""
     paths = _normalize_parquet_paths(parquet_path)
@@ -605,6 +770,9 @@ def evaluate_parquet_quality(
         compiled=compiled,
         engine_name=engine_name,
         timeout=timeout,
+        memory_limit=memory_limit,
+        threads=threads,
+        max_temp_directory_size=max_temp_directory_size,
     )
     unmapped_count = len(ds_report["unmapped"])
     decision = "passed" if ds_report["rules_failed"] == 0 and unmapped_count == 0 else "failed"
@@ -630,6 +798,9 @@ def evaluate_catalog_quality(
     include_join_metrics: bool = False,
     selected_aliases: Collection[str] | None = None,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
+    memory_limit: str = _DEFAULT_MEMORY_LIMIT,
+    threads: int = _DEFAULT_THREADS,
+    max_temp_directory_size: str = _DEFAULT_MAX_TEMP_DIRECTORY_SIZE,
 ) -> dict[str, Any]:
     """Evaluate compiled DDK ODCS quality counters across an emitted catalog directory."""
     odcs_root = Path(stage_dir).resolve()
@@ -655,12 +826,6 @@ def evaluate_catalog_quality(
         active_aliases = sorted(project_datasets)
 
     engine_name = _resolve_engine(engine)
-    duckdb_conn: Any = None
-    if engine_name == "duckdb-python":
-        duckdb = importlib.import_module("duckdb")
-
-        duckdb_conn = duckdb.connect(":memory:")
-
     dataset_reports: list[dict[str, Any]] = []
     violations: list[dict[str, Any]] = []
     views_for_joins: dict[str, list[Path]] = {}
@@ -670,7 +835,28 @@ def evaluate_catalog_quality(
     total_failed = 0
     total_unmapped = 0
 
-    try:
+    with ExitStack() as stack:
+        duckdb_temp_dir: Path | None = None
+        duckdb_conn: Any = None
+        if engine_name in {"duckdb-python", "duckdb-cli"}:
+            duckdb_temp_dir = Path(
+                stack.enter_context(tempfile.TemporaryDirectory(prefix="eavs_ddk_duckdb_"))
+            )
+        if engine_name == "duckdb-python":
+            duckdb = importlib.import_module("duckdb")
+            duckdb_conn = duckdb.connect(":memory:")
+            stack.callback(duckdb_conn.close)
+            assert duckdb_temp_dir is not None
+            for pragma in _duckdb_session_pragmas(
+                duckdb_temp_dir,
+                memory_limit=memory_limit,
+                threads=threads,
+                max_temp_directory_size=max_temp_directory_size,
+            ):
+                duckdb_conn.execute(pragma)
+            for macro_sql in _DUCKDB_COMPAT_MACROS:
+                duckdb_conn.execute(macro_sql)
+
         for alias in active_aliases:
             ds_art = project_datasets[alias]
             contract_rel = str(ds_art["path"])
@@ -702,7 +888,11 @@ def evaluate_catalog_quality(
                 engine_name=engine_name,
                 alias=alias,
                 duckdb_conn=duckdb_conn,
+                duckdb_temp_dir=duckdb_temp_dir,
                 timeout=timeout,
+                memory_limit=memory_limit,
+                threads=threads,
+                max_temp_directory_size=max_temp_directory_size,
             )
             dataset_reports.append(ds_report)
             violations.extend(ds_violations)
@@ -739,15 +929,78 @@ def evaluate_catalog_quality(
                         "reason": skipped["reason"],
                     }
                 )
-            join_rows = _execute_queries_on_views(
-                views_for_joins,
-                compiled_joins.get("queries") or (),
-                engine_name=engine_name,
-                duckdb_conn=duckdb_conn,
-                is_join_metrics=True,
-                timeout=timeout,
-            )
-            for rel in compiled_joins.get("relationships") or ():
+            join_rows: dict[str, list[dict[str, Any]]] = {}
+            join_queries_by_name = {
+                str(q["name"]): q for q in (compiled_joins.get("queries") or ())
+            }
+            compiled_rels = list(compiled_joins.get("relationships") or ())
+            if engine_name == "duckdb-cli" and compiled_rels:
+                duckdb_bin = shutil.which("duckdb")
+                if not duckdb_bin:
+                    raise RuntimeError("'duckdb' CLI not found on PATH.")
+                assert duckdb_temp_dir is not None
+                preamble_lines = [
+                    *_duckdb_session_pragmas(
+                        duckdb_temp_dir,
+                        memory_limit=memory_limit,
+                        threads=threads,
+                        max_temp_directory_size=max_temp_directory_size,
+                    ),
+                    *_DUCKDB_COMPAT_MACROS,
+                ]
+                query_blocks: list[tuple[str, Sequence[str], str, Sequence[str]]] = []
+                for rel in compiled_rels:
+                    src_tbl = dataset_tables[rel["source"]]
+                    tgt_tbl = dataset_tables[rel["target"]]
+                    rel_views = {src_tbl: views_for_joins[src_tbl]}
+                    if tgt_tbl != src_tbl:
+                        rel_views[tgt_tbl] = views_for_joins[tgt_tbl]
+                    setup_lines = [
+                        f"CREATE OR REPLACE TEMP VIEW {_quote_sql_ident(vname)} "
+                        f"AS SELECT * FROM {_read_parquet_sql_expr(vpaths)};"
+                        for vname, vpaths in rel_views.items()
+                    ]
+                    teardown_lines = [
+                        f"DROP VIEW IF EXISTS {_quote_sql_ident(vname)};" for vname in rel_views
+                    ]
+                    q_entry = join_queries_by_name[str(rel["query"])]
+                    query_blocks.append(
+                        (
+                            str(q_entry["name"]),
+                            setup_lines,
+                            _rewrite_right_anti_join_for_duckdb(q_entry["sql"]),
+                            teardown_lines,
+                        )
+                    )
+                join_rows = _duckdb_cli_run_tagged_batch(
+                    preamble_lines,
+                    query_blocks,
+                    duckdb_bin,
+                    timeout=timeout,
+                )
+            else:
+                for rel in compiled_rels:
+                    src_tbl = dataset_tables[rel["source"]]
+                    tgt_tbl = dataset_tables[rel["target"]]
+                    rel_views = {src_tbl: views_for_joins[src_tbl]}
+                    if tgt_tbl != src_tbl:
+                        rel_views[tgt_tbl] = views_for_joins[tgt_tbl]
+                    q_entry = join_queries_by_name[str(rel["query"])]
+                    join_rows.update(
+                        _execute_queries_on_views(
+                            rel_views,
+                            [q_entry],
+                            engine_name=engine_name,
+                            duckdb_conn=duckdb_conn,
+                            duckdb_temp_dir=duckdb_temp_dir,
+                            is_join_metrics=True,
+                            timeout=timeout,
+                            memory_limit=memory_limit,
+                            threads=threads,
+                            max_temp_directory_size=max_temp_directory_size,
+                        )
+                    )
+            for rel in compiled_rels:
                 rel_id = rel["relationshipId"]
                 rows = join_rows.get(rel["query"])
                 if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], Mapping):
@@ -806,9 +1059,6 @@ def evaluate_catalog_quality(
                             "reason": reason,
                         }
                     )
-    finally:
-        if duckdb_conn is not None:
-            duckdb_conn.close()
 
     decision = "passed" if not violations and total_unmapped == 0 else "failed"
     return {

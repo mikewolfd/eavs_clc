@@ -1,24 +1,37 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
-import type { QuestionDetailResponse } from '../../server/types';
-import { QUESTIONS } from '../../server/questions';
+import type { QuestionDetailResponse, TopicDetailResponse } from '../../server/types';
+import { TOPICS, topicOfQuestion } from '../../server/topics';
+import { DataPanels, TableCards } from '../components/DataPanels';
+import { ElectionResultsBox } from '../components/ElectionResultsBox';
 import { isFutureDate } from '../components/PlaceSections';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import {
   AccessibleTabs,
   ErrorState,
   FindingCard,
   LoadingState,
+  QuestionCard,
   ShowNumbersToggle,
   UnknownsBox,
 } from '../components/UiPrimitives';
-import { StateTileMap } from '../components/Charts';
+import { ReportingBarsChart, StateTileMap } from '../components/Charts';
 
-export function QuestionDetailPage() {
-  const { slug = 'mail' } = useParams();
-  const [data, setData] = useState<QuestionDetailResponse | null>(null);
+const REPORTING_LOW_PCT = Math.round(LOW_REPORTING_THRESHOLD * 100);
+const REPORTING_HIGH_PCT = Math.round(HIGH_REPORTING_THRESHOLD * 100);
+
+/**
+ * One topic, or one of the narrower questions inside a topic. Both have the same parts. A topic
+ * adds its data panels, its narrower questions and the tables behind it.
+ */
+export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
+  const slug = (useParams().slug ?? '').toLowerCase();
+  const [data, setData] = useState<QuestionDetailResponse | TopicDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [activeTab, setActiveTab] = useState('stands-out');
   const [showNumbers, setShowNumbers] = useState(false);
   const [lawSearch, setLawSearch] = useState('');
@@ -29,10 +42,7 @@ export function QuestionDetailPage() {
   const load = () => {
     setError(null);
     setData(null);
-    api
-      .getQuestion(slug)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest((kind === 'topic' ? api.getTopic(slug) : api.getQuestion(slug)), setData, setError);
   };
 
   useEffect(() => {
@@ -40,10 +50,10 @@ export function QuestionDetailPage() {
     setLawSearch('');
     setLawFilter('all');
     load();
-  }, [slug]);
+  }, [slug, kind]);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!data) return <LoadingState message="Loading this question..." />;
+  if (!data) return <LoadingState message={kind === 'topic' ? 'Loading this topic...' : 'Loading this question...'} />;
 
   const lawQ = lawSearch.trim().toLowerCase();
   const filteredLawEvents = data.lawsAndCourts.lawEvents.filter((ev) => {
@@ -72,18 +82,20 @@ export function QuestionDetailPage() {
     return true;
   });
 
-  const exploreHref = `/explore?measure=${data.tileMap.measureKey}&year=${data.tileMap.year}`;
+  const topic = 'panels' in data ? data : null;
+  const topicSlug = topic ? slug : topicOfQuestion(slug).slug;
   const hasLaws = data.lawsAndCourts.lawEvents.length > 0;
 
   const tabs = [
     { id: 'stands-out', label: 'What stands out', count: data.findings.length },
-    { id: 'measures', label: 'Measures', count: data.measures.length },
+    ...(data.measures.length > 0 ? [{ id: 'measures', label: 'Measures', count: data.measures.length }] : []),
     {
       id: 'laws',
       label: 'Laws and court cases',
-      count: data.lawsAndCourts.lawEvents.length + data.lawsAndCourts.courtCases.length,
+      count: data.lawsAndCourts.lawEventTotal + data.lawsAndCourts.courtCaseTotal,
     },
-    { id: 'about', label: 'About this question' },
+    ...(topic ? [{ id: 'data', label: 'Data', count: topic.tables.length }] : []),
+    { id: 'about', label: kind === 'topic' ? 'About this topic' : 'About this question' },
   ];
 
   return (
@@ -91,21 +103,21 @@ export function QuestionDetailPage() {
       {/* Night hero */}
       <section className="night-band py-10 sm:py-12">
         <div className="dd-container">
-          <nav aria-label="Switch question" className="flex flex-wrap gap-2 mb-6">
-            {QUESTIONS.map((q) => {
-              const current = q.slug === slug;
+          <nav aria-label="Switch topic" className="flex flex-wrap gap-2 mb-6">
+            {TOPICS.map((t) => {
+              const current = t.slug === topicSlug;
               return (
                 <Link
-                  key={q.slug}
-                  to={`/questions/${q.slug}`}
-                  aria-current={current ? 'page' : undefined}
+                  key={t.slug}
+                  to={`/topics/${t.slug}`}
+                  aria-current={current ? (kind === 'topic' ? 'page' : 'true') : undefined}
                   className={`inline-flex items-center min-h-[44px] px-3.5 rounded-[4px] text-[14px] font-medium no-underline transition-colors ${
                     current
                       ? 'bg-[var(--orange)] text-white font-semibold'
                       : 'bg-[var(--night-raised)] text-[var(--on-night-muted)] border border-[var(--night-line)] hover:text-white'
                   }`}
                 >
-                  {q.topic}
+                  {t.name}
                 </Link>
               );
             })}
@@ -116,6 +128,7 @@ export function QuestionDetailPage() {
               <p className="eyebrow m-0 mb-2">
                 {data.topic} · {data.yearSpan}
               </p>
+              {topic && <p className="text-[14px] text-[var(--on-night-muted)] m-0 mb-2">From {topic.sources}</p>}
               <h1 className="font-serif text-[clamp(32px,4.5vw,46px)] font-semibold m-0 mb-3">
                 {data.title}
               </h1>
@@ -172,8 +185,8 @@ export function QuestionDetailPage() {
             </h2>
             {data.findings.length === 0 ? (
               <p className="dd-card p-6 text-[15px] text-[var(--ink-soft)] m-0">
-                Nothing here has enough checks behind it to call a finding. The map below still shows
-                every state.
+                Nothing here has enough separate records behind it to call a finding. What we do know
+                is below.
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -184,21 +197,46 @@ export function QuestionDetailPage() {
             )}
           </section>
 
-          <section aria-labelledby="question-where-heading" className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 id="question-where-heading" className="font-serif text-[26px] font-semibold m-0">
-                How do states compare?
+          {topic && topic.reportingBars.length > 0 && (
+            <section aria-labelledby="reporting-heading">
+              <h2 id="reporting-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
+                What's missing from the record?
               </h2>
-              <Link to={exploreHref} className="dd-btn dd-btn-secondary">
-                Explore this measure
-              </Link>
-            </div>
-            <StateTileMap
-              states={data.tileMap.states}
-              legend={data.tileMap.legend}
-              measureLabel={`${data.tileMap.measureLabel} (${data.tileMap.year})`}
-            />
-          </section>
+              <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5 max-w-[70ch]">
+                Every state gets a score for how many survey questions it answered. We never fill in
+                a blank with a guess.
+              </p>
+              <ReportingBarsChart
+                bars={topic.reportingBars}
+                lowPct={REPORTING_LOW_PCT}
+                highPct={REPORTING_HIGH_PCT}
+                showTable={showNumbers}
+              />
+            </section>
+          )}
+
+          {data.tileMap && (
+            <section aria-labelledby="question-where-heading" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 id="question-where-heading" className="font-serif text-[26px] font-semibold m-0">
+                  How do states compare?
+                </h2>
+                <Link
+                  to={`/explore?measure=${data.tileMap.measureKey}&year=${data.tileMap.year}`}
+                  className="dd-btn dd-btn-secondary"
+                >
+                  Chart and compare
+                </Link>
+              </div>
+              <StateTileMap
+                states={data.tileMap.states}
+                legend={data.tileMap.legend}
+                measureLabel={`${data.tileMap.measureLabel} (${data.tileMap.year})`}
+              />
+            </section>
+          )}
+
+          {topic && <DataPanels panels={topic.panels} />}
 
           {data.equipmentBreakdown && (
             <section aria-labelledby="equip-share-heading" className="space-y-6">
@@ -337,6 +375,21 @@ export function QuestionDetailPage() {
               )}
             </section>
           )}
+
+          {topic && topic.narrower.length > 0 && (
+            <section aria-labelledby="narrower-heading">
+              <h2 id="narrower-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
+                Looking for something narrower?
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {topic.narrower.map((q) => (
+                  <QuestionCard key={q.slug} question={q} />
+                ))}
+              </div>
+            </section>
+          )}
+
+          {topic?.showElectionResults && <ElectionResultsBox />}
         </div>
 
         {/* Tab 2: Measures */}
@@ -372,7 +425,7 @@ export function QuestionDetailPage() {
                   to={`/explore?measure=${m.exploreKey}`}
                   className="dd-btn dd-btn-secondary shrink-0"
                 >
-                  Open in Explore
+                  Chart and compare
                 </Link>
               )}
             </div>
@@ -532,7 +585,29 @@ export function QuestionDetailPage() {
           )}
         </div>
 
-        {/* Tab 4: About */}
+        {topic && (
+          <div
+            id="panel-data"
+            role="tabpanel"
+            aria-labelledby="tab-data"
+            hidden={activeTab !== 'data'}
+            className="py-8 space-y-6"
+          >
+            <div>
+              <h2 className="font-serif text-[26px] font-semibold m-0 mb-2">Which tables are behind this?</h2>
+              <p className="text-[15px] text-[var(--ink-soft)] m-0">
+                Every table we have on this topic, from ready-made to raw. This page does not use all
+                of them.{' '}
+                <Link to="/data" className="text-[var(--blue)] underline">
+                  Open the data library
+                </Link>
+              </p>
+            </div>
+            <TableCards tables={topic.tables} />
+          </div>
+        )}
+
+        {/* About */}
         <div
           id="panel-about"
           role="tabpanel"

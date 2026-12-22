@@ -17,6 +17,7 @@ import {
   formatWilsonCI,
   hasBallotCuring,
   hasSameDayRegistration,
+  resolveWaitTimeEstimate,
   wilsonInterval,
 } from './analytics.js';
 import {
@@ -44,6 +45,7 @@ import {
   yearSpan,
 } from './narrative.js';
 import { QUESTION_BY_SLUG } from './questions.js';
+import { questionPath, TOPIC_BY_SLUG, topicOfQuestion, type TopicMeta } from './topics.js';
 import type {
   CheckItem,
   ContextNote,
@@ -88,6 +90,8 @@ export const PLACE_LIMITS = {
   purge_rate: { minBase: 25_000, minEvents: 1500, minBaseForPeers: 5000, maxPlausible: 0.45, minGap: 0.02 },
   /** Counts are votes cast. The rate is per 1,000 votes. */
   provisional_rejection_per_1k: { minBase: 20_000, minEvents: 100, minBaseForPeers: 5000, maxPlausible: 150, minGap: 1.5 },
+  /** Counts are Election Day polling places. Events are people who voted at them that day. */
+  voters_per_polling_place: { minBase: 10, minEvents: 20_000, minBaseForPeers: 3, maxPlausible: 10_000, minGap: 200 },
 } as const;
 
 export const KIND_LABEL = { place: 'One place stands out', pattern: 'Seen across states' } as const;
@@ -97,7 +101,16 @@ const ELECTION_OFFICE_LINK = {
   href: 'https://www.usa.gov/state-election-office',
 };
 
-type Metric = 'mail_rejection_rate' | 'purge_rate' | 'provisional_rejection_per_1k';
+/** The page a finding belongs to: one of the older question pages, or a topic. */
+function pageOf(slug: string): { slug: string; title: string; shortDesc: string; path: string; topic: TopicMeta } {
+  const question = QUESTION_BY_SLUG[slug];
+  if (question) return { ...question, path: questionPath(slug), topic: topicOfQuestion(slug) };
+  const topic = TOPIC_BY_SLUG[slug];
+  if (!topic) throw new Error(`No page called "${slug}"`);
+  return { slug, title: topic.title, shortDesc: topic.shortDesc, path: `/topics/${slug}`, topic };
+}
+
+type Metric = keyof typeof PLACE_LIMITS;
 
 const valueOf = (c: CountyYearRecord, key: string): number | null => getMetricFromCounty(c, key).value;
 const bucketOf = (c: CountyYearRecord) => computePeerBucket(c.registTot, c.ruralPct);
@@ -140,8 +153,8 @@ interface PlaceRule {
   title: (p: PlaceContext) => string;
   sentence: (p: PlaceContext) => string;
   detail: (p: PlaceContext) => string;
-  /** The measure said in a check, e.g. "Mail ballots were rejected". */
-  verb: string;
+  /** Opens the first check, e.g. "Mail ballots were rejected more often than". */
+  higherThan: string;
   extraChecks: (p: PlaceContext) => CheckItem[];
   context: (p: PlaceContext) => ContextNote[];
   unknowns: string[];
@@ -151,9 +164,14 @@ interface PlaceRule {
 
 /** Says a value of the measure in words, for a sentence that compares two of them. */
 function sayRate(value: number, key: Metric): string {
-  return key === 'provisional_rejection_per_1k'
-    ? `${value.toFixed(1)} in every 1,000 votes`
-    : perHundredShort(value);
+  switch (key) {
+    case 'provisional_rejection_per_1k':
+      return `${value.toFixed(1)} in every 1,000 votes`;
+    case 'voters_per_polling_place':
+      return `${Math.round(value).toLocaleString('en-US')} voters for each polling place`;
+    default:
+      return perHundredShort(value);
+  }
 }
 
 /** Checks every place finding gets: similar counties, the same state, and its own past. */
@@ -183,7 +201,7 @@ function commonChecks(store: CoreStore, rule: PlaceRule, p: PlaceContext): Check
       cmp.status === 'higher',
       cmp.peerMedian === null
         ? 'Too few similar counties answered to compare.'
-        : `${rule.verb} more often than in similar counties. The typical one had ${sayRate(cmp.peerMedian, rule.measure)}.`,
+        : `${rule.higherThan} in similar counties. The typical one had ${sayRate(cmp.peerMedian, rule.measure)}.`,
       `${fmt(value)} vs median ${fmt(cmp.peerMedian)} (middle half ${fmt(cmp.peerP25)}–${fmt(cmp.peerP75)}, n=${cmp.peerCount}, z=${cmp.zScore?.toFixed(2) ?? 'n/a'}).`,
     ),
     makeCheck(
@@ -247,7 +265,7 @@ function mailRule(store: CoreStore): PlaceRule {
     idPrefix: 'mail',
     measure: 'mail_rejection_rate',
     ...PLACE_LIMITS.mail_rejection_rate,
-    verb: 'Mail ballots were rejected',
+    higherThan: 'Mail ballots were rejected more often than',
     title: (p) => `${p.c.countyName} rejected mail ballots ${timesAsOften(p.value, p.cmp.peerMedian)} similar counties`,
     sentence: (p) =>
       `In ${p.c.year}, ${perHundred(p.value)} mail ballots returned in ${p.c.countyName}, ${p.stateName} were not counted.` +
@@ -365,7 +383,7 @@ function removalsRule(store: CoreStore): PlaceRule {
     idPrefix: 'removals',
     measure: 'purge_rate',
     ...PLACE_LIMITS.purge_rate,
-    verb: 'Voters were taken off the list',
+    higherThan: 'Voters were taken off the list more often than',
     title: (p) => `${p.c.countyName} took voters off its list ${timesAsOften(p.value, p.cmp.peerMedian)} similar counties`,
     sentence: (p) =>
       `In the two years before the ${p.c.year} election, ${p.c.countyName}, ${p.stateName} took ${perHundred(p.value)} registered voters off its list.` +
@@ -433,7 +451,7 @@ function provisionalRule(store: CoreStore): PlaceRule {
     idPrefix: 'provisional',
     measure: 'provisional_rejection_per_1k',
     ...PLACE_LIMITS.provisional_rejection_per_1k,
-    verb: 'Provisional ballots were rejected',
+    higherThan: 'Provisional ballots were rejected more often than',
     title: (p) => `${p.c.countyName} rejected provisional ballots ${timesAsOften(p.value, p.cmp.peerMedian)} similar counties`,
     sentence: (p) =>
       `In ${p.c.year}, ${p.c.countyName}, ${p.stateName} rejected about ${Math.max(1, Math.round(p.value))} provisional ballots for every 1,000 votes cast.` +
@@ -496,10 +514,99 @@ function provisionalRule(store: CoreStore): PlaceRule {
   };
 }
 
+function pollingRule(store: CoreStore): PlaceRule {
+  const typicalWait = median((store.countiesByYear.get(store.waitYear) ?? []).map((c) => c.waitMinutes));
+  return {
+    questionSlug: 'polling-places',
+    idPrefix: 'polling',
+    measure: 'voters_per_polling_place',
+    ...PLACE_LIMITS.voters_per_polling_place,
+    higherThan: 'Each polling place served more voters than',
+    title: (p) => {
+      const ratio = p.cmp.peerMedian ? p.value / p.cmp.peerMedian : null;
+      const times = ratio !== null && ratio >= 1.75 ? `about ${Number(ratio.toFixed(1))} times as many voters as` : 'more voters than';
+      return `Each polling place in ${p.c.countyName} served ${times} in similar counties`;
+    },
+    sentence: (p) =>
+      `On Election Day ${p.c.year}, ${p.c.countyName}, ${p.stateName} had ${sayRate(p.value, 'voters_per_polling_place')}.` +
+      (p.cmp.peerMedian !== null ? ` In similar counties, it was about ${Math.round(p.cmp.peerMedian).toLocaleString('en-US')}.` : ''),
+    detail: ({ c }) => (c.voteCenters ? 'Voters here could go to any polling place in the county.' : ''),
+    extraChecks: (p) => {
+      const { c } = p;
+      const before = (store.countyHistoryByFips.get(c.fips) ?? [])
+        .filter((h) => h.year < c.year && h.pollingPlaces !== null)
+        .sort((a, b) => b.year - a.year)[0];
+      const now = c.pollingPlaces;
+      // One or two fewer is ordinary. A tenth fewer is a real cut.
+      const cut = !before || before.pollingPlaces === null || now === null ? null : now <= before.pollingPlaces * 0.9;
+      const workers = computeQuantiles(p.peersNow.map((o) => o.votersPerPollworker));
+      const stretched = c.votersPerPollworker === null || !workers ? null : c.votersPerPollworker > workers.p75;
+      const row = c.year === store.waitYear ? store.waitMrpByFips.get(c.fips) : undefined;
+      const wait = row ? resolveWaitTimeEstimate(row) : null;
+      // The state's estimate says nothing about this county, so only a county's own answers count.
+      const ownWait = wait && wait.source === 'spae_direct' ? wait.minutes : null;
+      const slow = ownWait === null || typicalWait === null ? null : ownWait > typicalWait;
+      return [
+        makeCheck(
+          'fewer-places',
+          'Federal election survey, number of polling places',
+          cut,
+          cut === null || !before
+            ? 'The county did not report how many polling places it had before.'
+            : `The county had ${countOf(now ?? 0, 'polling place')}, ${now! < before.pollingPlaces! ? 'down from' : now === before.pollingPlaces ? 'the same as' : 'up from'} ${before.pollingPlaces!.toLocaleString('en-US')} in ${before.year}.`,
+          `eavs_pollplace_ed: ${before ? `${before.pollingPlaces} (${before.year})` : 'n/a'}, ${now ?? 'n/a'} (${c.year}).`,
+        ),
+        makeCheck(
+          'poll-workers',
+          'Federal election survey, poll workers',
+          stretched,
+          c.votersPerPollworker === null || !workers
+            ? 'The county did not report how many poll workers it had.'
+            : `${stretched ? 'Poll workers were stretched too' : 'Poll workers were not unusually stretched'}: one for every ${Math.round(c.votersPerPollworker)} voters, compared with ${Math.round(workers.median)} in the typical similar county.`,
+          `eavs_voters_per_pollworker=${c.votersPerPollworker?.toFixed(1) ?? 'n/a'}; similar-county 75th percentile ${workers?.p75.toFixed(1) ?? 'n/a'}.`,
+        ),
+        makeCheck(
+          'waits',
+          'National voter survey, wait times',
+          slow,
+          ownWait === null || typicalWait === null
+            ? 'Too few voters here answered the national survey to say how long they waited.'
+            : `Voters here said they waited about ${Math.round(ownWait)} minutes. The typical county: ${Math.round(typicalWait)}.`,
+          `SPAE county mean ${ownWait?.toFixed(1) ?? 'n/a'} min; county median ${typicalWait?.toFixed(1) ?? 'n/a'} min.`,
+        ),
+      ];
+    },
+    context: ({ c }) =>
+      c.voteCenters
+        ? [
+            {
+              id: 'vote-centers',
+              source: 'Vote centers',
+              plainSummary: 'This county appears to use vote centers. Those are larger, and each one is meant to serve more people.',
+              technicalDetail: 'vote_center_indicator=true (many precincts for each polling place).',
+            },
+          ]
+        : [],
+    unknowns: [
+      'Polling places come in different sizes. A large one with many check-in tables can serve more voters without a line.',
+      'We do not know how voters spread out over the day or between polling places.',
+      'Where there is little early or mail voting, more people have to vote on Election Day itself.',
+    ],
+    advice: (p) => ({
+      heading: 'What can I do?',
+      body: 'Polling places can change between elections. Check yours before you go, and ask the election office how places are chosen.',
+      links: [ELECTION_OFFICE_LINK, { label: `See other counties in ${p.stateName}`, href: `/places/${p.c.stateAbbr.toLowerCase()}?measure=voters_per_polling_place` }],
+    }),
+    glossary: [
+      { term: 'Vote center', plain: 'A polling place that any voter in the county can use, instead of one tied to a home address.' },
+    ],
+  };
+}
+
 function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] {
   const year = store.latestYear;
   const spec = MEASURE_SPECS[rule.measure]!;
-  const question = QUESTION_BY_SLUG[rule.questionSlug]!;
+  const question = pageOf(rule.questionSlug);
   const counties = (store.countiesByYear.get(year) ?? []).filter((c) => is50StateOrDc(store, c.stateAbbr));
   const priorYear = store.availableYears.find((y) => y < year) ?? null;
 
@@ -567,7 +674,9 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
     const id = `${rule.idPrefix}-${c.fips}-${year}`;
     const abbr = c.stateAbbr.toLowerCase();
     const bucketKey = bucketOf(c).bucketKey;
-    const wilson = wilsonInterval(m.numerator, m.denominator);
+    // A margin of error fits a share of ballots, not a count of voters for each building.
+    const isShare = spec.unit === 'percent' || spec.unit === 'per1k';
+    const wilson = isShare ? wilsonInterval(m.numerator, m.denominator) : null;
     const series: TimeSeriesPoint[] = years.map((yr) => {
       const own = store.countyYearMap.get(`${yr}:${c.fips}`);
       const ownMetric = own ? getMetricFromCounty(own, rule.measure) : null;
@@ -595,6 +704,8 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
       kindLabel: KIND_LABEL.place,
       questionSlug: question.slug,
       questionTitle: question.title,
+      topicSlug: question.topic.slug,
+      topicName: question.topic.name,
       title: rule.title(p),
       subtitle: detail ? `${sentence} ${detail}` : sentence,
       plainSentence: sentence,
@@ -607,7 +718,9 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
       status: cmp.status,
       statusLabel: cmp.label,
       headlineNumber: formatMeasureValue(p.value, spec.unit),
-      technicalStat: `${(m.numerator ?? 0).toLocaleString('en-US')} of ${(m.denominator ?? 0).toLocaleString('en-US')} ${spec.nounPlural} (${formatMeasureValue(p.value, spec.unit)}, 95% CI ${formatWilsonCI(wilson, spec.unit) ?? 'n/a'})`,
+      technicalStat: !isShare
+        ? `${(m.numerator ?? 0).toLocaleString('en-US')} ${spec.nounPlural} ÷ ${(m.denominator ?? 0).toLocaleString('en-US')} ${spec.per ?? 'place'}s = ${formatMeasureValue(p.value, spec.unit)}`
+        : `${(m.numerator ?? 0).toLocaleString('en-US')} of ${(m.denominator ?? 0).toLocaleString('en-US')} ${spec.nounPlural} (${formatMeasureValue(p.value, spec.unit)}, 95% CI ${formatWilsonCI(wilson, spec.unit) ?? 'n/a'})`,
       measureKey: rule.measure,
       measureLabel: spec.label,
       measureUnit: spec.unit,
@@ -649,7 +762,7 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
           description: `See the same measure for every county in ${p.stateName}.`,
           to: `/places/${abbr}?measure=${rule.measure}`,
         },
-        { label: question.title, description: question.shortDesc, to: `/questions/${question.slug}` },
+        { label: question.title, description: question.shortDesc, to: question.path },
         {
           label: 'How we rank findings',
           description: 'What a check is, and what it takes to be listed here.',
@@ -692,7 +805,7 @@ function mostCommon(years: number[]): number {
 
 function buildEricFinding(store: CoreStore): FindingDetail | null {
   const year = store.latestYear;
-  const question = QUESTION_BY_SLUG.removals!;
+  const question = pageOf('removals');
   const spec = MEASURE_SPECS.purge_rate!;
   const { exitYearByState, left, stayed } = ericGroups(store);
   if (left.length < 3 || stayed.length < 3) return null;
@@ -841,6 +954,8 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
     kindLabel: KIND_LABEL.pattern,
     questionSlug: question.slug,
     questionTitle: question.title,
+    topicSlug: question.topic.slug,
+    topicName: question.topic.name,
     title,
     subtitle: `${sentence} ${gapSentence}`,
     plainSentence: sentence,
@@ -911,7 +1026,7 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
       heading: 'What does this mean for policy?',
       body: `This shows what happened after states left. It does not prove that leaving changed how many people were removed. ${gapSentence}`,
       links: [
-        { label: 'Compare these states in Explore the data', href: `/explore?measure=purge_rate&level=state&year=${year}` },
+        { label: 'Compare these states', href: `/explore?measure=purge_rate&level=state&year=${year}` },
       ],
     },
     glossary: [
@@ -927,8 +1042,8 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
       { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
     ],
     nextLinks: [
-      { label: question.title, description: question.shortDesc, to: `/questions/${question.slug}` },
-      { label: 'Explore the data', description: 'Compare every state or county on voter list removals.', to: `/explore?measure=purge_rate&year=${year}` },
+      { label: question.title, description: question.shortDesc, to: question.path },
+      { label: 'Chart and compare', description: 'Compare every state or county on voter list removals.', to: `/explore?measure=purge_rate&year=${year}` },
       { label: 'How we rank findings', description: 'What a check is, and what it takes to be listed here.', to: '/how-we-know' },
     ],
   };
@@ -940,7 +1055,7 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
 
 function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
   const year = store.equipmentYear;
-  const question = QUESTION_BY_SLUG.equipment!;
+  const question = pageOf('equipment');
   const dre = buildDreAuditSummary(store);
   if (dre.standaloneTotal === 0) return null;
 
@@ -1032,6 +1147,8 @@ function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
     kindLabel: KIND_LABEL.pattern,
     questionSlug: question.slug,
     questionTitle: question.title,
+    topicSlug: question.topic.slug,
+    topicName: question.topic.name,
     title: `${countOf(dre.standaloneTotal, 'place')} in ${joinWithLimit(names, 3)} used voting machines that keep no paper record`,
     subtitle: `In ${year}, voters in ${joinWords(namedPlaces)} cast ballots on machines that store votes without printing them. If a count is questioned, there is no paper to check it against.`,
     plainSentence: `In ${year}, some voters in ${joinWithLimit(names, 3)} used machines that store votes without printing them.`,
@@ -1104,7 +1221,7 @@ function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
     action: {
       heading: 'What does this mean for policy?',
       body: `Most of the remaining places are in ${names[0]}. A paper record lets officials check the machine count by hand after an election.`,
-      links: [{ label: 'See what people vote on', href: `/questions/${question.slug}` }],
+      links: [{ label: 'See what people vote on', href: question.path }],
     },
     glossary: [
       {
@@ -1115,7 +1232,7 @@ function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
       { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
     ],
     nextLinks: [
-      { label: question.title, description: question.shortDesc, to: `/questions/${question.slug}` },
+      { label: question.title, description: question.shortDesc, to: question.path },
       ...states.slice(0, 2).map((s) => ({
         label: `Everything about ${s.stateName}`,
         description: 'Counties, rules and reporting score.',
@@ -1138,7 +1255,7 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
   const years = scoreYears(store);
   const year = store.latestYear;
   if (!years.includes(year)) return null;
-  const question = QUESTION_BY_SLUG.missing!;
+  const question = pageOf('missing');
   const spec = MEASURE_SPECS.reporting_score!;
   const rep = buildStateReportingSummary(store, year);
   const low = rep.below80;
@@ -1212,6 +1329,8 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
     kindLabel: KIND_LABEL.pattern,
     questionSlug: question.slug,
     questionTitle: question.title,
+    topicSlug: question.topic.slug,
+    topicName: question.topic.name,
     title: `${countOf(low.length, 'state')} left more than ${fractionWords(1 - LOW_REPORTING_THRESHOLD)} of the federal election survey unanswered in ${year}`,
     subtitle: `${sentence} Where answers are missing, nobody can tell from this survey how those elections ran.`,
     plainSentence: sentence,
@@ -1292,7 +1411,7 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
       { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
     ],
     nextLinks: [
-      { label: question.title, description: question.shortDesc, to: `/questions/${question.slug}` },
+      { label: question.title, description: question.shortDesc, to: question.path },
       {
         label: 'Known reporting errors',
         description: `The ${store.errataRows.length} problems we know about, and what we do with each.`,
@@ -1305,7 +1424,7 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
 /** Every finding, ordered by how many checks agree, then by the share that agree. */
 export function buildFindings(store: CoreStore): FindingDetail[] {
   const findings = [
-    ...[mailRule(store), removalsRule(store), provisionalRule(store)].flatMap((rule) => buildPlaceFindings(store, rule)),
+    ...[mailRule(store), removalsRule(store), provisionalRule(store), pollingRule(store)].flatMap((rule) => buildPlaceFindings(store, rule)),
     buildEricFinding(store),
     buildPaperlessFinding(store),
     buildMissingFinding(store),

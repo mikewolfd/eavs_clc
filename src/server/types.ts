@@ -1,3 +1,14 @@
+/** How a measure's value is written. `points` is a gap between two shares. */
+export type MeasureUnit =
+  | 'percent'
+  | 'per1k'
+  | 'per100k'
+  | 'minutes'
+  | 'ratio'
+  | 'score'
+  | 'dollars'
+  | 'points';
+
 export type PeerStatus = 'higher' | 'lower' | 'typical' | 'not_reported';
 
 export interface QuantileSummary {
@@ -74,6 +85,8 @@ export interface FindingCardSummary {
   kindLabel: string;
   questionSlug: string;
   questionTitle: string;
+  topicSlug: string;
+  topicName: string;
   title: string;
   plainSentence: string;
   placeName: string;
@@ -106,7 +119,7 @@ export interface StateMultiplesSection {
   /** Word before the year on the dashed line, e.g. "Left". */
   eventWord?: string;
   description: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   initialVisibleCount: number;
   items: StateMultipleItem[];
 }
@@ -115,7 +128,7 @@ export interface FindingDetail extends FindingCardSummary {
   subtitle: string;
   measureKey: string;
   measureLabel: string;
-  measureUnit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  measureUnit: MeasureUnit;
   value: number | null;
   peerMedian: number | null;
   peerP25: number | null;
@@ -158,8 +171,8 @@ export interface FindingDetail extends FindingCardSummary {
 export interface MeasureOption {
   key: string;
   label: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
-  questionSlug: string;
+  unit: MeasureUnit;
+  topicSlug: string;
   levelSupport: 'both' | 'state';
   years: number[];
 }
@@ -194,6 +207,10 @@ export interface HomeSummaryResponse {
   jurisdictionCount: number;
   stateCount: number;
   findings: FindingCardSummary[];
+  /** Tables that hold one publisher's records, before anything is combined. */
+  sourceCount: number;
+  topics: TopicCardData[];
+  dataLayers: DataLibraryResponse['layers'];
   questions: QuestionOverview[];
   reportingBars: StateReportingBar[];
   reportingSummary: {
@@ -227,6 +244,128 @@ export interface StateTileDatum {
   reportingPct?: number | null;
 }
 
+export interface StateTileMapData {
+  measureKey: string;
+  measureLabel: string;
+  year: number;
+  unit: string;
+  legend: Array<{ level: number; label: string }>;
+  states: StateTileDatum[];
+}
+
+/** One extra look at a topic: a short text with bars, a table, or both. */
+export interface DataPanel {
+  id: string;
+  /** Who published the numbers, and for when. */
+  eyebrow: string;
+  heading: string;
+  text: string;
+  bars?: Array<{ label: string; value: number; formatted: string; to?: string }>;
+  table?: { columns: string[]; rows: Array<Array<{ text: string; to?: string }>> };
+  /** What the numbers leave out. */
+  note?: string;
+  link?: { label: string; to: string };
+}
+
+export interface TopicCardData {
+  slug: string;
+  name: string;
+  title: string;
+  shortDesc: string;
+  sources: string;
+  findingCount: number;
+  /** What is waiting on the topic's page, e.g. "3 places stand out". */
+  leadsLine: string;
+}
+
+export interface TableSummary {
+  alias: string;
+  name: string;
+  layer: string;
+  layerName: string;
+  description: string;
+  topics: Array<{ slug: string; name: string }>;
+  rows: number;
+  sizeBytes: number;
+  columnCount: number;
+}
+
+export interface DataLibraryResponse {
+  releaseId: string;
+  layers: Array<{ layer: string; name: string; plain: string; count: number; examples: string[] }>;
+  topics: Array<{ slug: string; name: string; count: number }>;
+  tables: TableSummary[];
+}
+
+export interface TableDetailResponse extends TableSummary {
+  releaseId: string;
+  limitations: string;
+  origin: string;
+  columns: Array<{ name: string; type: string; description: string }>;
+  /** True when a column in the table states the license of each row. */
+  hasLicenseColumn: boolean;
+  files: Array<{ name: string; url: string; rows: number; sizeBytes: number }>;
+}
+
+export interface TopicDetailResponse extends QuestionDetailResponse {
+  name: string;
+  sources: string;
+  panels: DataPanel[];
+  narrower: QuestionOverview[];
+  tables: TableSummary[];
+  reportingBars: StateReportingBar[];
+  showElectionResults: boolean;
+}
+
+export interface DistrictSummary {
+  geoid: string;
+  stateAbbr: string;
+  stateName: string;
+  name: string;
+  /** The part of the address after /districts/. */
+  code: string;
+}
+
+export interface DistrictMeasure {
+  key: string;
+  topicSlug: string;
+  label: string;
+  /** The estimate, or null when only a range can be given. */
+  formattedValue: string | null;
+  formattedRange: string | null;
+  isExact: boolean;
+  status: PeerStatus;
+  statusLabel: string;
+  formattedMedian: string;
+  value: number | null;
+  low: number | null;
+  high: number | null;
+  median: number | null;
+  p25: number | null;
+  p75: number | null;
+  plainSentence: string;
+}
+
+export interface DistrictDetailResponse extends DistrictSummary {
+  congress: number;
+  year: number;
+  availableYears: number[];
+  /** True when the election was held under older district lines. */
+  usesLaterLines: boolean;
+  countyCount: number | null;
+  splitCountyCount: number | null;
+  measures: DistrictMeasure[];
+  neighbors: DistrictSummary[];
+}
+
+export interface ElectionResultsResponse {
+  years: number[];
+  year: number;
+  state: { abbr: string; name: string } | null;
+  rows: Array<{ name: string; to: string | null; democrat: number; republican: number; other: number; total: number }>;
+  states: Array<{ abbr: string; name: string }>;
+}
+
 export interface QuestionDetailResponse {
   slug: string;
   title: string;
@@ -242,14 +381,8 @@ export interface QuestionDetailResponse {
     technical: string;
   }>;
   findings: FindingCardSummary[];
-  tileMap: {
-    measureKey: string;
-    measureLabel: string;
-    year: number;
-    unit: string;
-    legend: Array<{ level: number; label: string }>;
-    states: StateTileDatum[];
-  };
+  /** Null where no single rate sums up the page. */
+  tileMap: StateTileMapData | null;
   measures: Array<{
     key: string;
     plainName: string;
@@ -321,8 +454,9 @@ export interface QuestionDetailResponse {
 
 export interface StateMeasureCompare {
   key: string;
+  topicSlug: string;
   label: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   value: number | null;
   formattedValue: string;
   peerMedian: number | null;
@@ -372,6 +506,7 @@ export interface StateDetailResponse {
     reportingPct: number | null;
     reportingTier: string;
   };
+  districts: DistrictSummary[];
   measures: StateMeasureCompare[];
   findings: FindingCardSummary[];
   countyGrid: CountyGridTile[];
@@ -414,6 +549,8 @@ export interface CountyDetailResponse {
   hasLiveWaitFeed: boolean;
   liveWaitFeedId: string | null;
   summarySentence: string;
+  /** Facts about the place, shown as background and never ranked. */
+  localContext: Array<{ label: string; value: string; detail: string }>;
   measures: StateMeasureCompare[];
   history: Array<{
     year: number;
@@ -465,10 +602,10 @@ export interface ExploreRow {
 export interface ExploreResponse {
   measureKey: string;
   measureLabel: string;
-  measureUnit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  measureUnit: MeasureUnit;
   compareWithKey: string | null;
   compareWithLabel: string | null;
-  compareWithUnit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score' | null;
+  compareWithUnit: MeasureUnit | null;
   level: 'county' | 'state';
   year: number;
   availableYears: number[];

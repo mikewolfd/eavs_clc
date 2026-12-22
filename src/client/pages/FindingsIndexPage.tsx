@@ -1,8 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
-import { QUESTIONS } from '../../server/questions';
+import { TOPICS } from '../../server/topics';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import type { FindingCardSummary } from '../../server/types';
 import {
   ErrorState,
@@ -11,32 +12,30 @@ import {
   ShowNumbersToggle,
 } from '../components/UiPrimitives';
 
-const QUESTION_FILTERS = [
-  { slug: '', label: 'All questions' },
-  ...QUESTIONS.map((q) => ({ slug: q.slug, label: q.topic })),
+const TOPIC_FILTERS = [
+  { slug: '', label: 'All topics' },
+  ...TOPICS.map((t) => ({ slug: t.slug, label: t.name })),
 ];
 
 export function FindingsIndexPage() {
   const [findings, setFindings] = useState<FindingCardSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selectedQuestion, setSelectedQuestion] = useState('');
+  const latest = useLatest();
+  const [selectedTopic, setSelectedTopic] = useState('');
   const [showNumbers, setShowNumbers] = useState(false);
 
   usePageTitle('Findings');
 
   const load = (q: string) => {
     setError(null);
-    api
-      .getFindings(q || undefined)
-      .then((res) => setFindings(res.findings))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getFindings(q || undefined), (res) => setFindings(res.findings), setError);
   };
 
   useEffect(() => {
-    load(selectedQuestion);
-  }, [selectedQuestion]);
+    load(selectedTopic);
+  }, [selectedTopic]);
 
-  if (error) return <ErrorState message={error} onRetry={() => load(selectedQuestion)} />;
+  if (error) return <ErrorState message={error} onRetry={() => load(selectedTopic)} />;
   if (!findings) return <LoadingState message="Loading findings..." />;
 
   return (
@@ -56,15 +55,15 @@ export function FindingsIndexPage() {
           <ShowNumbersToggle open={showNumbers} onToggle={() => setShowNumbers((v) => !v)} />
         </div>
 
-        <div className="flex flex-wrap gap-2 mb-8" role="group" aria-label="Filter findings by question">
-          {QUESTION_FILTERS.map((f) => {
-            const active = selectedQuestion === f.slug;
+        <div className="flex flex-wrap gap-2 mb-8" role="group" aria-label="Filter findings by topic">
+          {TOPIC_FILTERS.map((f) => {
+            const active = selectedTopic === f.slug;
             return (
               <button
                 key={f.slug || 'all'}
                 type="button"
                 aria-pressed={active}
-                onClick={() => setSelectedQuestion(f.slug)}
+                onClick={() => setSelectedTopic(f.slug)}
                 className={`dd-btn ${active ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
               >
                 {f.label}
@@ -76,11 +75,11 @@ export function FindingsIndexPage() {
         {findings.length === 0 ? (
           <div className="dd-card p-8">
             <p className="m-0 text-[var(--ink-soft)]">
-              Nothing stands out on this question right now.{' '}
-              <Link to="/explore" className="text-[var(--blue)] underline">
-                Explore the data
-              </Link>{' '}
-              to compare every county and state yourself.
+              Nothing on this topic has enough separate records behind it to call a finding.{' '}
+              <Link to={`/topics/${selectedTopic}`} className="text-[var(--blue)] underline">
+                See what we do know
+              </Link>
+              .
             </p>
           </div>
         ) : (

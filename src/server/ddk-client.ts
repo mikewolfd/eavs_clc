@@ -26,6 +26,15 @@ export interface CatalogDatasetMeta {
   rows: number;
   sizeBytes: number;
   columns: string[];
+  columnDetails: Array<{ name: string; type: string; description: string }>;
+  /** What the publisher or the pipeline warns about, in the catalog's own words. */
+  limitations: string;
+  /** Who made the table: a publisher, a third party, a rule or a model. */
+  origin: string;
+  /** The catalog's subject tags. */
+  subjects: string[];
+  /** Most tables are one file. A few are split by state. */
+  files: Array<{ name: string; url: string; rows: number; sizeBytes: number }>;
   url: string | null;
 }
 
@@ -99,6 +108,7 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
     const manifest = await fetchJson<Record<string, any>>(releaseManifestUrl);
 
     const tableMap = new Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>();
+    const filesByTable = new Map<string, CatalogDatasetMeta['files']>();
     const logicalTables: Array<Record<string, any>> = Array.isArray(manifest?.logical_tables)
       ? manifest.logical_tables
       : [];
@@ -111,6 +121,17 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
       const totalRows = members.reduce((sum, m) => sum + Number(m.row_count ?? m.rows ?? 0), 0);
       const totalBytes = members.reduce((sum, m) => sum + Number(m.size_bytes ?? m.size ?? 0), 0);
       const sha256 = members[0]?.sha256 ? String(members[0].sha256) : null;
+      filesByTable.set(
+        name,
+        members
+          .filter((m) => m.url)
+          .map((m) => ({
+            name: decodeURIComponent(String(m.url).split('/').pop() ?? ''),
+            url: String(m.url),
+            rows: Number(m.row_count ?? m.rows ?? 0),
+            sizeBytes: Number(m.size_bytes ?? m.size ?? 0),
+          })),
+      );
       tableMap.set(name, { url: firstUrl, rows: totalRows, sizeBytes: totalBytes, sha256 });
     }
 
@@ -123,7 +144,14 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
     const datasets: CatalogDatasetMeta[] = [];
     for (const [alias, entry] of tableMap.entries()) {
       const meta = metaByAlias.get(alias);
-      const props = defs[alias]?.properties;
+      const rawProps = defs[alias]?.properties;
+      const columnDetails = (Array.isArray(rawProps) ? rawProps : Object.values(rawProps ?? {}))
+        .map((p: any) => ({
+          name: String(p?.name ?? ''),
+          type: String(p?.logicalType ?? ''),
+          description: String(p?.description ?? ''),
+        }))
+        .filter((p) => p.name);
       datasets.push({
         alias,
         name: String(meta?.title ?? alias),
@@ -131,9 +159,12 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
         description: String(meta?.description ?? ''),
         rows: entry.rows,
         sizeBytes: entry.sizeBytes,
-        columns: (Array.isArray(props) ? props : Object.values(props ?? {}))
-          .map((p: any) => String(p?.name ?? ''))
-          .filter(Boolean),
+        columns: columnDetails.map((c) => c.name),
+        columnDetails,
+        limitations: String(meta?.contract?.description?.limitations ?? ''),
+        origin: String(meta?.origin ?? ''),
+        subjects: Array.isArray(meta?.contract?.tags) ? meta.contract.tags.map(String) : [],
+        files: filesByTable.get(alias) ?? [],
         url: entry.url || null,
       });
     }

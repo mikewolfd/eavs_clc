@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import type { CheckVerdict, FindingDetail } from '../../server/types';
 import {
   ChecksAgree,
@@ -23,6 +24,7 @@ export function FindingDetailPage() {
   const { id = '' } = useParams();
   const [finding, setFinding] = useState<FindingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [showNumbers, setShowNumbers] = useState(false);
 
   usePageTitle(finding?.title ?? null);
@@ -30,10 +32,7 @@ export function FindingDetailPage() {
   const load = () => {
     setError(null);
     setFinding(null);
-    api
-      .getFinding(id)
-      .then(setFinding)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getFinding(id), setFinding, setError);
   };
 
   useEffect(() => {
@@ -60,8 +59,8 @@ export function FindingDetailPage() {
               Findings
             </Link>
             <span aria-hidden="true">/</span>
-            <Link to={`/questions/${finding.questionSlug}`} className="text-[var(--blue)] hover:underline">
-              {finding.questionTitle}
+            <Link to={`/topics/${finding.topicSlug}`} className="text-[var(--blue)] hover:underline">
+              {finding.topicName}
             </Link>
             <span aria-hidden="true">/</span>
             <span>{finding.placeName}</span>
@@ -314,7 +313,7 @@ export function FindingDetailPage() {
             </a>
             {finding.measureKey !== 'paperless_dre_share' && (
               <Link to={exploreUrl} className="dd-btn dd-btn-secondary">
-                Open in Explore
+                Chart and compare
               </Link>
             )}
             <Link to="/how-we-know#cite" className="dd-btn dd-btn-secondary">

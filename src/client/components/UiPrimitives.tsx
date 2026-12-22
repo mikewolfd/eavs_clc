@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import type { FindingCardSummary, PeerStatus, QuestionOverview } from '../../server/types';
+import type { FindingCardSummary, PeerStatus, QuestionOverview, TopicCardData } from '../../server/types';
+import { questionPath } from '../../server/topics';
 
 export function ShowNumbersToggle({
   open,
@@ -222,11 +223,32 @@ export function FindingCard({
   );
 }
 
+export function TopicCard({ topic, as: Heading = 'h3' }: { topic: TopicCardData; as?: 'h2' | 'h3' }) {
+  return (
+    <Link
+      to={`/topics/${topic.slug}`}
+      className="dd-card p-5 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
+    >
+      <div>
+        <p className="font-mono-data text-[13px] text-[var(--ink-muted)] m-0 mb-2">{topic.name}</p>
+        <Heading className="font-serif text-[22px] leading-snug font-semibold text-[var(--ink)] m-0 mb-2">
+          {topic.title}
+        </Heading>
+        <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-3 leading-relaxed">{topic.shortDesc}</p>
+        <p className="text-[14px] text-[var(--ink-muted)] m-0 mb-4">From {topic.sources}</p>
+      </div>
+      <p className="pt-3 border-t border-[var(--line)] m-0 font-mono-data text-[13px] font-semibold text-[var(--orange-deep)]">
+        {topic.leadsLine}
+      </p>
+    </Link>
+  );
+}
+
 export function QuestionCard({ question, as: Heading = 'h3' }: { question: QuestionOverview; as?: 'h2' | 'h3' }) {
   const n = question.findingCount;
   return (
     <Link
-      to={`/questions/${question.slug}`}
+      to={questionPath(question.slug)}
       className="dd-card p-5 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
     >
       <div>
@@ -330,7 +352,7 @@ export function AccessibleTabs({
             <span>{tab.label}</span>
             {tab.count !== undefined && (
               <span className="font-mono-data text-[12px] px-1.5 py-0.5 rounded bg-[var(--paper-sunk)] text-[var(--ink-muted)]">
-                {tab.count}
+                {tab.count.toLocaleString('en-US')}
               </span>
             )}
           </button>

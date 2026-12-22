@@ -46,6 +46,9 @@ test('GET /api/ddk/summary returns valid 51-state, 3,144-county home payload', a
   assert.equal(body.reportingSummary.statesBelow80, 17);
   assert.ok(Array.isArray(body.findings) && body.findings.length >= 6);
   assert.equal(body.questions.length, 6);
+  assert.equal(body.topics.length, 9);
+  assert.equal(body.dataLayers.reduce((n: number, l: any) => n + l.count, 0), body.datasetCount);
+  assert.equal(body.sourceCount, body.dataLayers.find((l: any) => l.layer === 'source').count);
 });
 
 test('Findings HTTP routes return filtered lists, detail, CSV attachment, and 404 for unknown ids', async () => {
@@ -77,6 +80,101 @@ test('Findings HTTP routes return filtered lists, detail, CSV attachment, and 40
 
   const missingCsv = await getJson('/api/findings/does-not-exist/export.csv');
   assert.equal(missingCsv.status, 404);
+});
+
+test('Topic routes return all nine topics, their findings and tables, and 404 for unknown ones', async () => {
+  const home = (await getJson('/api/ddk/summary')).body;
+  const pages = await Promise.all(home.topics.map((t: any) => getJson(`/api/topics/${t.slug}`)));
+  const listed: string[] = [];
+  for (const [i, { status, body }] of pages.entries()) {
+    const topic = home.topics[i];
+    assert.equal(status, 200, topic.slug);
+    assert.equal(body.title, topic.title);
+    assert.equal(body.findings.length, topic.findingCount);
+    assert.ok(body.tables.length > 0, `${topic.slug} has tables`);
+    assert.ok(!/NaN|undefined|null|No years/.test(JSON.stringify([body.plainIntro, body.kpis, body.panels, body.yearSpan])), topic.slug);
+    listed.push(...body.findings.map((f: any) => f.id));
+  }
+  // Every finding sits in exactly one topic.
+  assert.deepEqual(listed.sort(), home.findings.map((f: any) => f.id).sort());
+
+  const some = await getJson('/api/findings?topic=mail-voting');
+  assert.ok(some.body.findings.every((f: any) => f.topicSlug === 'mail-voting'));
+
+  const withResults = pages.filter((p) => p.body.showElectionResults).map((p) => p.body.slug);
+  assert.deepEqual(withResults, ['votes'], 'election results are background in one topic only');
+  assert.equal((await getJson('/api/topics/no-such-topic')).status, 404);
+});
+
+test('The way people voted adds up to all ballots, with all-mail places counted as mail', async () => {
+  const { body } = await getJson('/api/topics/votes');
+  const bars = body.panels.find((p: any) => p.id === 'how-people-voted').bars;
+  const total = bars.reduce((n: number, b: any) => n + b.value, 0);
+  assert.ok(Math.abs(total - 1) < 0.001, `shares add up to ${total}`);
+  assert.ok(bars.find((b: any) => b.label === 'By mail').value > 0.25);
+});
+
+test('Rules already in force when the law table starts are not counted as changes', async () => {
+  const { body } = await getJson('/api/topics/laws');
+  assert.ok(body.lawsAndCourts.lawEventTotal > 0);
+  assert.ok(body.lawsAndCourts.lawEvents.every((e: any) => !String(e.id ?? '').includes('baseline')));
+  const onRecord = Number(body.kpis[0].value.replace(/,/g, ''));
+  assert.ok(onRecord <= body.lawsAndCourts.lawEventTotal && onRecord < 1000, `${onRecord} changes`);
+});
+
+test('A county whose row is a reporting mistake is not listed among the biggest drops', async () => {
+  const { body } = await getJson('/api/topics/polling-places');
+  const rows = body.panels[0].table.rows.map((r: any) => r[0].text);
+  assert.ok(rows.length > 0);
+  assert.ok(!rows.includes('Stark County, IL'), 'its 2020 row has 117 polling places for 2,882 ballots');
+});
+
+test('No district is shown a range too wide to mean anything', async () => {
+  const { body } = await getJson('/api/places/district/il/7');
+  for (const m of body.measures) if (m.low !== null) assert.ok(m.high - m.low <= 0.3, m.label);
+});
+
+test('The data library lists every catalog table, each with a page and a download', async () => {
+  const { body: library } = await getJson('/api/data');
+  const { body: home } = await getJson('/api/ddk/summary');
+  assert.equal(library.tables.length, home.datasetCount);
+  assert.ok(library.tables.every((t: any) => t.topics.length > 0 && t.description));
+
+  const details = await Promise.all(library.tables.map((t: any) => getJson(`/api/data/${t.alias}`)));
+  for (const { status, body } of details) {
+    assert.equal(status, 200);
+    assert.ok(body.files.length > 0 && body.files.every((f: any) => f.url.startsWith('https://')), body.alias);
+    assert.equal(body.columns.length, body.columnCount);
+  }
+  assert.equal((await getJson('/api/data/no-such-table')).status, 404);
+});
+
+test('District routes show an estimate with its range, and never a number the records cannot support', async () => {
+  const { body } = await getJson('/api/places/districts');
+  assert.equal(body.districts.length, 436, '435 seats and D.C.');
+
+  const ca1 = await getJson('/api/places/district/ca/1');
+  assert.equal(ca1.status, 200);
+  const mail = ca1.body.measures.find((m: any) => m.key === 'mail_rejection_rate');
+  assert.ok(mail.low <= mail.value && mail.value <= mail.high);
+  assert.equal(mail.isExact, false);
+
+  // Texas 7 is one part of a few big counties, so its numbers can't be told apart from theirs.
+  const tx7 = await getJson('/api/places/district/TX/7');
+  assert.ok(tx7.body.measures.every((m: any) => m.value === null || m.isExact));
+  assert.equal((await getJson('/api/places/district/ak/at-large')).status, 200);
+  assert.equal((await getJson('/api/places/district/ca/99')).status, 404);
+});
+
+test('Presidential results list every state, and a state\'s counties, in alphabetical order', async () => {
+  const all = await getJson('/api/background/president');
+  assert.equal(all.body.rows.length, 51);
+  for (const r of all.body.rows) assert.equal(r.democrat + r.republican + r.other, r.total, r.name);
+  const names = all.body.rows.map((r: any) => r.name);
+  assert.deepEqual(names, [...names].sort((a: string, b: string) => a.localeCompare(b)));
+  const nc = await getJson('/api/background/president?state=nc&year=2020');
+  assert.equal(nc.body.rows.length, 100);
+  assert.equal((await getJson('/api/background/president?state=zz')).status, 404);
 });
 
 test('Questions, Places, State, and County HTTP routes validate params and return 404 for invalid places', async () => {

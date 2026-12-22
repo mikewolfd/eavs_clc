@@ -10,8 +10,9 @@ import {
   StatusChip,
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard, YearNotice } from '../components/PlaceSections';
-import { QUESTION_BY_SLUG } from '../../server/questions';
+import { TOPIC_BY_SLUG } from '../../server/topics';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function StatePage() {
   const { state = '' } = useParams();
@@ -21,15 +22,13 @@ export function StatePage() {
 
   const [data, setData] = useState<StateDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [showNumbers, setShowNumbers] = useState(false);
   usePageTitle(data?.stateName ?? null);
 
   const load = () => {
     setError(null);
-    api
-      .getStateDetail(state, yearParam, measureParam)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getStateDetail(state, yearParam, measureParam), setData, setError);
   };
 
   useEffect(() => {
@@ -39,7 +38,7 @@ export function StatePage() {
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!data || data.stateAbbr.toLowerCase() !== state.toLowerCase()) return <LoadingState message={'Loading this state...'} />;
 
-  const gridQuestion = data.measureOptions.find((o) => o.key === data.measureKey)?.questionSlug ?? 'mail';
+  const gridTopic = TOPIC_BY_SLUG[data.measureOptions.find((o) => o.key === data.measureKey)?.topicSlug ?? ''];
 
   const updateQuery = (next: { year?: number; measure?: string }) => {
     const sp = new URLSearchParams(searchParams);
@@ -302,12 +301,42 @@ export function StatePage() {
                   to={`/explore?measure=${data.measureKey}&level=county&state=${data.stateAbbr}&year=${data.year}`}
                   className="text-[var(--blue)] underline"
                 >
-                  See every county in Explore
+                  Chart and compare every county
                 </Link>
               </p>
             </div>
           )}
         </section>
+
+        {data.districts.length > 0 && (
+          <section aria-labelledby="state-districts-heading">
+            <h2 id="state-districts-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
+              Which congressional district are you in?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[70ch]">
+              Offices report by county, so most district numbers are estimates. Not sure which is yours?{' '}
+              <a
+                href="https://www.house.gov/representatives/find-your-representative"
+                className="text-[var(--blue)] underline"
+              >
+                Look it up by ZIP code
+              </a>
+              .
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {data.districts.map((d) => (
+                <Link
+                  key={d.geoid}
+                  to={`/places/${data.stateAbbr.toLowerCase()}/districts/${d.code}`}
+                  aria-label={d.code === 'at-large' ? undefined : d.name}
+                  className="dd-btn dd-btn-secondary !px-3 min-w-[48px]"
+                >
+                  {d.code === 'at-large' ? 'The whole state is one district' : d.code}
+                </Link>
+              ))}
+            </div>
+          </section>
+        )}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <RulesCard stateName={data.stateName} rules={data.rules} rulesYear={data.rulesYear} />
@@ -322,8 +351,13 @@ export function StatePage() {
             <Link to="/wait-times" className="dd-btn dd-btn-secondary">
               See live wait times
             </Link>
-            <Link to={`/questions/${gridQuestion}`} className="dd-btn dd-btn-secondary">
-              {QUESTION_BY_SLUG[gridQuestion]?.title}
+            {gridTopic && (
+              <Link to={`/topics/${gridTopic.slug}`} className="dd-btn dd-btn-secondary">
+                {gridTopic.title}
+              </Link>
+            )}
+            <Link to={`/places/compare?p=${data.stateAbbr}&year=${data.year}`} className="dd-btn dd-btn-secondary">
+              Compare {data.stateName} with other places
             </Link>
             <a
               href={`/api/explore/export.csv?measure=${data.measureKey}&level=county&state=${data.stateAbbr}&year=${data.year}`}

@@ -1156,7 +1156,7 @@ def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path
     hook_calls: list[dict[str, Any]] = []
     res = mail_ut.build_ut_mail(
         data_dir,
-        shred_raw=True,
+        shred_downloaded_raw=True,
         row_hook=lambda _raw, meta: hook_calls.append(meta),
         transport=httpx.MockTransport(handler),
     )
@@ -1188,12 +1188,43 @@ def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path
     assert rec["extra_meta"]["shredded_raw_files"] is True
     assert len(rec["raw_sha256"]) == 2
 
-    # Verify local CSV shredding directly too
-    local_pii = tmp_path / "voters_removed_public_Oct2026.csv"
+    # Verify local CSV shredding directly with explicit allowed_root containment
+    raw_allowed = tmp_path / "raw_allowed"
+    raw_allowed.mkdir()
+    local_pii = raw_allowed / "voters_removed_public_Oct2026.csv"
     local_pii.write_text(nvra_removed_csv, encoding="utf-8")
-    _, local_sha = mail_ut.stream_aggregate_ut_nvra_csv(local_pii, shred_after_read=True)
+    _, local_sha = mail_ut.stream_aggregate_ut_nvra_csv(
+        local_pii, shred_after_read=True, allowed_root=raw_allowed
+    )
     assert len(local_sha) == 64
-    assert not local_pii.exists(), "Local raw PII CSV must be immediately shredded!"
+    assert not local_pii.exists(), "Local raw PII CSV inside allowed_root must be shredded!"
+
+    # Adversarial: caller-supplied CSV outside raw_dir is preserved by default and refused on shred
+    caller_csv = tmp_path / "voters_removed_public_Sep2026.csv"
+    caller_csv.write_text(nvra_removed_csv, encoding="utf-8")
+    _, keep_sha = mail_ut.stream_aggregate_ut_nvra_csv(caller_csv)
+    assert len(keep_sha) == 64 and caller_csv.exists()
+    with pytest.raises(ValueError, match="allowed_root is required"):
+        mail_ut.stream_aggregate_ut_nvra_csv(caller_csv, shred_after_read=True)
+    assert caller_csv.exists()
+    with pytest.raises(ValueError, match="outside allowed_root"):
+        mail_ut.stream_aggregate_ut_nvra_csv(
+            caller_csv, shred_after_read=True, allowed_root=raw_allowed
+        )
+    assert caller_csv.exists()
+    res_local_keep = mail_ut.build_ut_mail(
+        data_dir / "local_keep", include_master=False, nvra_local_csvs=[caller_csv]
+    )
+    assert res_local_keep.shredded_raw_files == ()
+    assert caller_csv.exists(), "Caller-supplied CSV outside raw_dir must NOT be deleted!"
+    with pytest.raises(ValueError, match="outside allowed_root"):
+        mail_ut.build_ut_mail(
+            data_dir / "local_refuse",
+            include_master=False,
+            nvra_local_csvs=[caller_csv],
+            shred_local_raw=True,
+        )
+    assert caller_csv.exists(), "Out-of-root caller CSV must survive refused shred_local_raw=True!"
 
     # Offline reload MUST verify & reuse receipt-backed Tier C Parquet even after raw PII shred!
     res_offline = mail_ut.build_ut_mail(data_dir, offline=True)

@@ -67,6 +67,7 @@ from companions.state_admin._helpers import (
     normalize_county_name,
     parse_int_or_redacted,
     read_excel_calamine,
+    safe_shred_raw_file,
 )
 from eavs.download import DEFAULT_USER_AGENT, blocked_network_transport
 from eavs.io import (
@@ -512,37 +513,27 @@ def _classify_ut_nvra_filename(filename: str) -> tuple[str, int, int]:
     return category, 2026, 1
 
 
-def shred_file_securely(path: Path) -> None:
-    """Overwrite a transient raw PII file with zero bytes and unlink it immediately."""
-    target = Path(path)
-    if not target.is_file():
-        return
-    try:
-        size = target.stat().st_size
-        if size > 0:
-            with target.open("r+b") as fh:
-                remaining = size
-                zero_buf = b"\x00" * min(size, 65_536)
-                while remaining > 0:
-                    chunk = zero_buf if remaining >= len(zero_buf) else b"\x00" * remaining
-                    fh.write(chunk)
-                    remaining -= len(chunk)
-                fh.flush()
-    finally:
-        target.unlink(missing_ok=True)
+def shred_file_securely(path: Path, *, allowed_root: Path) -> bool:
+    """Zero-overwrite and unlink a transient raw PII file strictly inside ``allowed_root``."""
+    return safe_shred_raw_file(path, allowed_root=allowed_root, overwrite=True)
 
 
 def stream_aggregate_ut_nvra_csv(
     csv_path: Path,
     *,
     source_filename: str | None = None,
-    shred_after_read: bool = True,
+    shred_after_read: bool = False,
+    allowed_root: Path | None = None,
     row_hook: Callable[[Mapping[str, str], dict[str, Any]], None] | None = None,
 ) -> tuple[pd.DataFrame, str]:
-    """Stream-aggregate one UT NVRA PII CSV to county x month x removal_reason & shred raw PII.
+    """Stream-aggregate one UT NVRA PII CSV to county x month x removal_reason.
 
     Strictly drops individual voter names, street addresses, cities, ZIPs, IDs, and DOBs in-flight.
+    Caller-supplied local CSVs are preserved by default (``shred_after_read=False``); setting
+    ``shred_after_read=True`` requires ``allowed_root`` and refuses paths outside it.
     """
+    if shred_after_read and allowed_root is None:
+        raise ValueError("allowed_root is required when shred_after_read=True.")
     target = Path(csv_path)
     fname = source_filename or target.name
     category, file_yr, file_mon = _classify_ut_nvra_filename(fname)
@@ -624,7 +615,8 @@ def stream_aggregate_ut_nvra_csv(
                     )
     finally:
         if shred_after_read:
-            shred_file_securely(target)
+            assert allowed_root is not None
+            shred_file_securely(target, allowed_root=allowed_root)
 
     records = [
         {
@@ -677,16 +669,17 @@ def _stream_download_ut_nvra_and_shred(
             tmp_path,
             source_filename=fname,
             shred_after_read=shred_raw,
+            allowed_root=scratch_dir,
             row_hook=row_hook,
         )
         # Guarantee zero transient PII residue when shred_raw=True
         if shred_raw and tmp_path.exists():
-            shred_file_securely(tmp_path)
+            shred_file_securely(tmp_path, allowed_root=scratch_dir)
         tmp_path = None
         return df, hasher.hexdigest(), fname
     except BaseException:
         if tmp_path is not None and tmp_path.exists():
-            shred_file_securely(tmp_path)
+            shred_file_securely(tmp_path, allowed_root=scratch_dir)
         raise
 
 
@@ -699,7 +692,8 @@ def build_ut_mail(
     nvra_local_csvs: Sequence[Path] | None = None,
     include_master: bool = True,
     include_nvra: bool = True,
-    shred_raw: bool = True,
+    shred_local_raw: bool = False,
+    shred_downloaded_raw: bool = True,
     max_nvra_files: int | None = None,
     row_hook: Callable[[Mapping[str, str], dict[str, Any]], None] | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -788,11 +782,12 @@ def build_ut_mail(
                         df_one, digest = stream_aggregate_ut_nvra_csv(
                             Path(lp),
                             source_filename=fname,
-                            shred_after_read=shred_raw,
+                            shred_after_read=shred_local_raw,
+                            allowed_root=paths_c.raw_dir if shred_local_raw else None,
                             row_hook=row_hook,
                         )
                         nvra_shas[fname] = digest
-                        if shred_raw:
+                        if shred_local_raw:
                             shredded_files.append(fname)
                         if not df_one.empty:
                             nvra_frames.append(df_one)
@@ -812,13 +807,13 @@ def build_ut_mail(
                             csv_url,
                             scratch_dir=paths_c.raw_dir / "nvra_transient",
                             client=client,
-                            shred_raw=shred_raw,
+                            shred_raw=shred_downloaded_raw,
                             timeout=timeout,
                             row_hook=row_hook,
                         )
                         nvra_shas[fname] = digest
                         nvra_sources.append(csv_url)
-                        if shred_raw:
+                        if shred_downloaded_raw:
                             shredded_files.append(fname)
                         if not df_one.empty:
                             nvra_frames.append(df_one)
@@ -859,7 +854,9 @@ def build_ut_mail(
                         "connector": CONNECTOR_NAME,
                         "table_key": "ut_nvra_monthly_county",
                         "files_streamed": len(nvra_shas),
-                        "shredded_raw_files": bool(shred_raw),
+                        "shredded_raw_files": bool(
+                            shred_local_raw if nvra_local_csvs is not None else shred_downloaded_raw
+                        ),
                     },
                 )
                 verify_parquet_receipt(n_pq)

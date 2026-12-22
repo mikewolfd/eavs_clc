@@ -16,10 +16,14 @@ export function SearchPage() {
   const [error, setError] = useState<string | null>(null);
   const latest = useLatest();
 
-  useEffect(() => {
-    setInput(initialQ);
+  const load = () => {
     setError(null);
     latest(api.search(initialQ), setData, setError);
+  };
+
+  useEffect(() => {
+    setInput(initialQ);
+    load();
   }, [initialQ]);
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -52,7 +56,7 @@ export function SearchPage() {
           </form>
         </div>
 
-        {error && <ErrorState message={error} />}
+        {error && <ErrorState message={error} onRetry={load} />}
         {!data && !error && <LoadingState message="Searching..." />}
 
         {data && (

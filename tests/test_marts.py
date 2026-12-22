@@ -9868,3 +9868,368 @@ def test_wave2_mart_integrity_blockers_majors_vintage_gates_and_cook_2014(
     r26 = m8_idx.loc[(2026, 119, "0612", "cvr_forensics_only")]
     assert bool(r26["is_active_congress_boundary"]) is False
     assert bool(r26["is_retrojected_boundary"]) is False
+
+
+def test_wave3_il_swap_zero_turnout_mail_funnel_nonsep_cvr_hall_and_weights(
+    tmp_path: Path,
+) -> None:
+    """Wave 3 RCA regressions: IL 2020 swap mask, MD 2006 zero-turnout flag, mail funnel flag,
+    non-separable Dominion CVR mask, Hall CA-only filter, and per-county weight fallback."""
+    import numpy as np
+
+    from companions.common import write_parquet_with_receipt
+    from companions.mart import (
+        _ALL_MARTS_TS_UNION_COLS,
+        _county_row_weights,
+        build_mart_1_turnout_residual_votes,
+        build_mart_2_mail_rejection_lost_votes,
+        build_mart_3_list_maintenance_policy,
+        build_mart_6_governance_finance_shocks,
+        build_mart_8_cd_rollups_cvr_forensics,
+    )
+
+    # Dead bridge-only cols removed from _ALL_MARTS_TS_UNION_COLS
+    assert "canonical_geo_id" not in _ALL_MARTS_TS_UNION_COLS
+    assert "geo_resolution" not in _ALL_MARTS_TS_UNION_COLS
+
+    # Per-county fallback in _county_row_weights (regist_tot -> turnout_tot -> 1.0)
+    w_df = pd.DataFrame(
+        {
+            "Year": [2020, 2020, 2020, 2020, 2020, 2020],
+            "State_Abbr": ["XX"] * 6,
+            "county_fips_2022": ["01001", "01001", "01003", "01003", "01005", "01005"],
+            "regist_tot": [100.0, 300.0, 0.0, 0.0, np.nan, np.nan],
+            "turnout_tot": [10.0, 20.0, 25.0, 75.0, 0.0, np.nan],
+        }
+    )
+    wts = _county_row_weights(w_df, group_keys=["Year", "State_Abbr", "county_fips_2022"])
+    assert wts.tolist() == pytest.approx([100.0, 300.0, 25.0, 75.0, 1.0, 1.0])
+
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "extra"
+    out_dir = tmp_path / "out"
+    (data_dir / "cleaned").mkdir(parents=True)
+
+    # Core timeseries with:
+    # - 2006 MD literal-zero turnout (coverage_share=1.0, turnout_tot=0.0)
+    # - 2020 IL St. Clair (1716300000) and Stark (1717500000) Section A swap
+    # - 2024 FL county for mail_funnel_accepted_gt_returned_flag
+    # - 2024 CA + NV counties for Hall CA-only scope guard
+    ts_df = pd.DataFrame(
+        [
+            {
+                "Year": 2006,
+                "State_Abbr": "MD",
+                "FIPSCode": "2400100000",
+                "Jurisdiction_Name": "Allegany County",
+                "regist_tot": 45_000.0,
+                "regist_actv": 42_000.0,
+                "turnout_tot": 0.0,
+                "remov_tot": np.nan,
+                "remov_novote": np.nan,
+                "remov_convic": np.nan,
+                "confnotc_tot": np.nan,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "IL",
+                "FIPSCode": "1716300000",
+                "Jurisdiction_Name": "ST. CLAIR COUNTY",
+                "regist_tot": 4_030.0,
+                "regist_actv": 3_800.0,
+                "turnout_tot": 120_617.0,
+                "remov_tot": 440.0,
+                "remov_novote": 100.0,
+                "remov_convic": 10.0,
+                "confnotc_tot": 200.0,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "IL",
+                "FIPSCode": "1717500000",
+                "Jurisdiction_Name": "STARK COUNTY",
+                "regist_tot": 177_097.0,
+                "regist_actv": 160_000.0,
+                "turnout_tot": 2_882.0,
+                "remov_tot": 20_392.0,
+                "remov_novote": 5_000.0,
+                "remov_convic": 200.0,
+                "confnotc_tot": 9_000.0,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "Jurisdiction_Name": "COOK COUNTY",
+                "regist_tot": 3_000_000.0,
+                "regist_actv": 2_800_000.0,
+                "turnout_tot": 2_200_000.0,
+                "remov_tot": 150_000.0,
+                "remov_novote": 30_000.0,
+                "remov_convic": 1_000.0,
+                "confnotc_tot": 50_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "FL",
+                "FIPSCode": "1201100000",
+                "Jurisdiction_Name": "Broward County",
+                "regist_tot": 1_200_000.0,
+                "regist_actv": 1_100_000.0,
+                "turnout_tot": 900_000.0,
+                "mail_trans_tot": 300_000.0,
+                "mail_ret": 250_000.0,
+                "mail_count": 251_000.0,
+                "mail_rej_tot": 2_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "CA",
+                "FIPSCode": "0600100000",
+                "Jurisdiction_Name": "Alameda County",
+                "regist_tot": 950_000.0,
+                "regist_actv": 900_000.0,
+                "turnout_tot": 700_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "NV",
+                "FIPSCode": "3200300000",
+                "Jurisdiction_Name": "Clark County",
+                "regist_tot": 1_400_000.0,
+                "regist_actv": 1_200_000.0,
+                "turnout_tot": 1_000_000.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "GA",
+                "FIPSCode": "1312100000",
+                "Jurisdiction_Name": "Fulton County",
+                "regist_tot": 800_000.0,
+                "regist_actv": 750_000.0,
+                "turnout_tot": 550_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "Year": int(r.Year),
+                "State_Abbr": str(r.State_Abbr),
+                "FIPSCode": str(r.FIPSCode),
+                "canonical_geo_id": f"{r.State_Abbr}_{r.FIPSCode}",
+                "geo_resolution": "county",
+                "county_fips_2022": str(r.FIPSCode)[:5],
+                "county_fips_2020": str(r.FIPSCode)[:5],
+                "county_fips": str(r.FIPSCode)[:5],
+            }
+            for r in ts_df.itertuples(index=False)
+        ]
+    )
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    # Expected churn for 2020 IL counties (so Stark would flag excess purge if unmasked!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "17163",
+                    "migration_outflow_count": 10_000.0,
+                    "adult_deaths_count": 2_000.0,
+                    "expected_natural_churn_count": 12_000.0,
+                    "expected_natural_churn_rate": 0.06,
+                    "churn_components_complete": True,
+                },
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "17175",
+                    "migration_outflow_count": 250.0,
+                    "adult_deaths_count": 60.0,
+                    "expected_natural_churn_count": 310.0,
+                    "expected_natural_churn_rate": 0.075,
+                    "churn_components_complete": True,
+                },
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "17031",
+                    "migration_outflow_count": 100_000.0,
+                    "adult_deaths_count": 40_000.0,
+                    "expected_natural_churn_count": 140_000.0,
+                    "expected_natural_churn_rate": 0.047,
+                    "churn_components_complete": True,
+                },
+            ]
+        ),
+        extra / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Mail funnel with Broward FL accepted > returned
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "12011",
+                    "return_channel_scope": "all_absentee",
+                    "stage_1_requested": 300_000.0,
+                    "stage_3_mailed": 295_000.0,
+                    "stage_4_returned": 250_000.0,
+                    "stage_7_counted": 251_000.0,
+                }
+            ]
+        ),
+        extra / "mail_lifecycle_funnel_7state.parquet",
+        source_urls=["https://example.test/funnel"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Hall VBM with an extraneous non-CA row (must be filtered to preserve CA scope!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {"county_fips_2022": "06001", "vca_first_year": 2022},
+                {"county_fips_2022": "32003", "vca_first_year": 2020},
+            ]
+        ),
+        extra / "hall_ca_vbm_adoption.parquet",
+        source_urls=["https://example.test/hall"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    # Non-separable Dominion GA & Clark NV CVR exports (o==0 & u==r & r>0)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "GA",
+                    "county_fips_2022": "13121",
+                    "ballots_cast": 100_000.0,
+                    "undervotes": 2_000.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 2_000.0,
+                }
+            ]
+        ),
+        extra / "cvr" / "ga_cvr_forensics.parquet",
+        source_urls=["https://example.test/ga_cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "ballots_cast": 80_000.0,
+                    "undervotes": 1_500.0,
+                    "overvotes": 0.0,
+                    "residual_votes": 1_500.0,
+                }
+            ]
+        ),
+        extra / "cvr" / "clark_nv_cvr_forensics.parquet",
+        source_urls=["https://example.test/clark_cvr"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {"Year": 2024, "county_fips_2022": "13121", "cd_geoid": "1305", "vap_weight": 1.0},
+                {"Year": 2024, "county_fips_2022": "32003", "cd_geoid": "3201", "vap_weight": 1.0},
+            ]
+        ),
+        extra / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/cd_w"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            extra_roots=(extra,),
+            verify_odcs=True,
+        )["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert bool(m1.loc[(2006, "MD"), "eavs_turnout_all_zero_flag"]) is True
+    assert float(m1.loc[(2006, "MD"), "eavs_turnout_jurisdiction_coverage_share"]) == pytest.approx(
+        1.0
+    )
+    assert bool(m1.loc[(2024, "FL"), "eavs_turnout_all_zero_flag"]) is False
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            extra_roots=(extra,),
+            verify_odcs=True,
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m2.loc[(2024, "12011"), "mail_funnel_accepted_gt_returned_flag"]) is True
+    assert pd.isna(m2.loc[(2024, "06001"), "mail_funnel_accepted_gt_returned_flag"])
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            extra_roots=(extra,),
+            verify_odcs=True,
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    for swap_fips in ("17163", "17175"):
+        row = m3.loc[(2020, swap_fips)]
+        assert pd.notna(row["eavs_regist_tot"])  # raw L1 preserved
+        assert pd.notna(row["eavs_remov_tot"])  # raw L1 preserved
+        for masked_col in (
+            "purge_vs_expected_churn_ratio",
+            "excess_removals_above_churn",
+            "excess_purge_anomaly_flag",
+            "eavs_purge_rate_tot",
+            "eavs_a12e_nonvoting_removal_rate",
+            "eavs_confnotc_rate_of_registered",
+            "eavs_active_share_of_registered",
+        ):
+            assert pd.isna(row[masked_col]), (
+                f"{swap_fips} {masked_col} not masked: {row[masked_col]}"
+            )
+    # Non-swapped sibling Cook County stays intact
+    assert pd.notna(m3.loc[(2020, "17031"), "purge_vs_expected_churn_ratio"])
+    assert pd.notna(m3.loc[(2020, "17031"), "excess_removals_above_churn"])
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            extra_roots=(extra,),
+            verify_odcs=True,
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m6.loc[(2024, "06001"), "hall_vbm_adopted_flag"]) is True
+    assert pd.isna(m6.loc[(2024, "32003"), "hall_vca_first_year"])
+    assert pd.isna(m6.loc[(2024, "32003"), "hall_vbm_adopted_flag"])
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(
+            data_dir=data_dir,
+            out_dir=out_dir,
+            extra_roots=(extra,),
+            verify_odcs=True,
+        )["parquet_path"]
+    )
+    cvr = m8.loc[m8["has_cvr_forensics"]].set_index("cvr_sources")
+    for src, exp_res in (("ga_cvr", 2_000.0), ("clark_nv_cvr", 1_500.0)):
+        assert pd.isna(cvr.loc[src, "cvr_undervotes"]), src
+        assert pd.isna(cvr.loc[src, "cvr_overvotes"]), src
+        assert float(cvr.loc[src, "cvr_residual_votes"]) == pytest.approx(exp_res)

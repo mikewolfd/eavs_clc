@@ -47,7 +47,6 @@ from companions.crosswalks.precinct_block_spine import (
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
     WEIGHT_BASIS_UNMATCHED_NO_GEOMETRY,
     odcs_path_for,
-    write_precinct_block_weights_2020,
 )
 from companions.crosswalks.rdh_precinct_expansion import (
     CERTIFIED_COUNTY_DRIFT_GATE_PCT,
@@ -55,6 +54,7 @@ from companions.crosswalks.rdh_precinct_expansion import (
     W7B_2024_EXPANSION_STATES,
     build_rdh_expansion_odcs_contracts,
     validate_strict_block_weights,
+    write_precinct_2024_block_weights,
     write_precinct_2024_expansion,
     write_precinct_2024_expansion_qa,
 )
@@ -1231,7 +1231,7 @@ def build_single_state_rdh_2024(
             extra_meta=extra_meta,
             write_odcs=True,
         )
-        write_precinct_block_weights_2020(
+        write_precinct_2024_block_weights(
             wt_df,
             wt_path,
             source_urls=src_urls,

@@ -28,7 +28,6 @@ from companions.crosswalks.das_bluedown_crosswalk import (
 from companions.crosswalks.precinct_block_spine import (
     WEIGHT_BASIS_BLOCK_VAP_EXACT,
     WEIGHT_BASIS_NON_GEO_QUARANTINED,
-    write_precinct_block_weights_2020,
 )
 from companions.crosswalks.rdh_precinct_expansion import (
     DATASET_SPECS as RDH_DATASET_SPECS,
@@ -43,6 +42,7 @@ from companions.crosswalks.rdh_precinct_expansion import (
     parse_g26_contest_column,
     run_rdh_precinct_expansion,
     validate_strict_block_weights,
+    write_precinct_2024_block_weights,
     write_precinct_2024_expansion,
     write_precinct_2024_expansion_qa,
     write_precinct_2026_rdh,
@@ -333,7 +333,7 @@ def test_precinct_2024_expansion_roundtrip_and_tamper_detection(tmp_path: Path) 
         qa_path,
         source_urls=["https://redistrictingdatahub.org/wp-json/download/list"],
     )
-    write_precinct_block_weights_2020(
+    write_precinct_2024_block_weights(
         _sample_block_weights_df(),
         wt_path,
         source_urls=["https://redistrictingdatahub.org/wp-json/download/file/pa_2024_gen_prec.zip"],

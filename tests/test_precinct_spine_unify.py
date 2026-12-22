@@ -34,6 +34,7 @@ from companions.crosswalks.precinct_block_spine import (
 )
 from companions.crosswalks.rdh_precinct_expansion import (
     PRECINCT_2026_SERIES_VINTAGE,
+    write_precinct_2024_block_weights,
     write_precinct_2024_expansion,
     write_precinct_2024_expansion_qa,
 )
@@ -345,7 +346,7 @@ def test_unify_precinct_2024_handles_fl_upgrade_qa_gate_and_ca_none_quarantine(
             w7_dir / "precinct_2024_expansion" / f"state={st}.parquet",
             source_urls=["https://redistrictingdatahub.org/"],
         )
-        write_precinct_block_weights_2020(
+        write_precinct_2024_block_weights(
             wt7,
             w7_dir / "precinct_2024_block_weights" / f"state={st}.parquet",
             source_urls=["https://redistrictingdatahub.org/"],

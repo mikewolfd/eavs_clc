@@ -215,6 +215,10 @@ _SENTINEL_RACE_DISPARITY_SOURCES: tuple[str, ...] = (
     "birdie_validated",
     "suppressed_kill_gate",
 )
+_EAVS_PUBLIC_DOMAIN_LICENSE: str = "EAVS_PUBLIC_DOMAIN"
+_MART3_SENTINEL_SOURCE_LICENSES: frozenset[str] = ALLOWED_DATA_LICENSES | {
+    _EAVS_PUBLIC_DOMAIN_LICENSE
+}
 _WEIGHT_BASIS_DIRECT_CD_CITY_SCOPED: str = "direct_cd_city_scoped"
 _MART8_ALL_METRIC_NAMES: tuple[str, ...] = (
     "mail_rejection_rate",
@@ -599,6 +603,7 @@ MART_3_SCHEMA: pa.Schema = pa.schema(
         ("eric_panel_removed_total", pa.float64()),
         ("eric_panel_eric_membership_status", pa.string()),
         ("has_policy_survey", pa.bool_()),
+        ("has_jansa_dori", pa.bool_()),
     ]
 )
 
@@ -691,6 +696,7 @@ MART_4_SCHEMA: pa.Schema = pa.schema(
         ("tenex_ed_checkins_total", pa.int64()),
         ("nc_polling_site_count", pa.int64()),
         ("nc_polling_site_exit_rate_next_cycle", pa.float64()),
+        ("has_chen_2016_wait_times", pa.bool_()),
     ]
 )
 
@@ -1233,9 +1239,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("State_Abbr", "Year"),
                 to_dataset="jansa_dori_2004_2024",
                 to_columns=("State_Abbr", "Year"),
+                when_equals=("has_jansa_dori", True),
                 description=(
                     "The state's voter-registration rules for that year "
-                    "(50 U.S. states; excludes DC)."
+                    "(50 U.S. states, 2004-2024; excludes DC, territories, and post-2024 cycles; "
+                    "scoped via has_jansa_dori)."
                 ),
             ),
         ),
@@ -1310,7 +1318,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "sentinel_data_source_tier": ALLOWED_DATA_SOURCE_TIERS,
                 "sentinel_eric_status": SENTINEL_ALLOWED_ERIC_STATUSES,
                 "sentinel_race_disparity_source": _SENTINEL_RACE_DISPARITY_SOURCES,
-                "sentinel_source_license": ALLOWED_DATA_LICENSES,
+                "sentinel_source_license": _MART3_SENTINEL_SOURCE_LICENSES,
                 "eric_panel_eric_membership_status": ERIC_EXIT_VALID_STATUSES,
             },
             not_null_extra=(
@@ -1318,6 +1326,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "churn_components_complete",
                 "excess_purge_anomaly_flag",
                 "has_policy_survey",
+                "has_jansa_dori",
             ),
         ),
         quality=(
@@ -1326,6 +1335,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "mart3-has-policy-survey-cycle-gate",
                 '"has_policy_survey" IS NULL OR ("has_policy_survey" AND "Year" < 2008)',
                 "has_policy_survey must be non-null and False for Year < 2008 cycles.",
+            ),
+            _sql_zero_rule(
+                "mart3-has-jansa-dori-scope-gate",
+                '"has_jansa_dori" IS NULL OR ("has_jansa_dori" AND "State_Abbr" = \'DC\')',
+                "has_jansa_dori must be non-null and False for DC.",
             ),
             _sql_zero_rule(
                 "mart3-a12e-verified-flag",
@@ -1399,11 +1413,11 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 from_columns=("county_fips_2020",),
                 to_dataset="chen_2016_county_wait_times",
                 to_columns=("county_fips_2020",),
-                when_equals=("Year", 2016),
+                when_equals=("has_chen_2016_wait_times", True),
                 description=(
                     "The county's 2016 wait times from smartphone data "
                     "(2,307 matched rows of 2,313 in chen_2016; CT Planning Regions masked in "
-                    "mart_4; Year == 2016 rows only)."
+                    "mart_4; scoped via has_chen_2016_wait_times on Year == 2016 rows)."
                 ),
             ),
         ),
@@ -1490,7 +1504,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 "consolidation_shock_source": VALID_CONSOLIDATION_SHOCK_SOURCES,
                 "polling_wait_telemetry_scale_type": VALID_TELEMETRY_MEASUREMENT_TYPES | {"mixed"},
             },
-            not_null_extra=("tenex_hourly_telemetry_available_flag",),
+            not_null_extra=(
+                "tenex_hourly_telemetry_available_flag",
+                "has_chen_2016_wait_times",
+            ),
         ),
         quality=(
             *_county_mart_base_quality("mart4"),
@@ -1507,6 +1524,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR "chen_2016_wait_racial_gap_ebayes" IS NOT NULL '
                 'OR "chen_2016_wait_n" IS NOT NULL)',
                 "Chen 2016 wait times must remain NULL outside Year=2016 or in CT PRs.",
+            ),
+            _sql_zero_rule(
+                "mart4-has-chen-2016-cycle-gate",
+                '"has_chen_2016_wait_times" IS NULL OR '
+                '("has_chen_2016_wait_times" AND "Year" <> 2016)',
+                "has_chen_2016_wait_times must be non-null and False outside Year=2016.",
             ),
             _sql_zero_rule(
                 "mart4-tenex-cycle-gate",
@@ -1611,7 +1634,15 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "mart5-vv-dre-bounds",
-                '"vv_jurisdiction_count" IS NOT NULL AND ('
+                '("vv_jurisdiction_count" IS NOT NULL OR "vv_paperless_dre_count" IS NOT NULL '
+                'OR "vv_standalone_paperless_dre_count" IS NOT NULL '
+                'OR "vv_hybrid_paperless_dre_count" IS NOT NULL '
+                'OR "vv_all_mail_count" IS NOT NULL) AND ('
+                '"vv_jurisdiction_count" IS NULL OR '
+                '"vv_paperless_dre_count" IS NULL OR '
+                '"vv_standalone_paperless_dre_count" IS NULL OR '
+                '"vv_hybrid_paperless_dre_count" IS NULL OR '
+                '"vv_all_mail_count" IS NULL OR '
                 '"vv_paperless_dre_count" > "vv_jurisdiction_count" OR '
                 '"vv_standalone_paperless_dre_count" > "vv_paperless_dre_count" OR '
                 '"vv_hybrid_paperless_dre_count" > "vv_paperless_dre_count" OR '
@@ -1819,7 +1850,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "mart7-vra-outcome-le-cases",
-                '"vra_case_count" IS NOT NULL AND ('
+                '("vra_case_count" IS NOT NULL OR '
+                '"vra_plaintiff_success_count" IS NOT NULL OR '
+                '"vra_violation_found_count" IS NOT NULL) AND ('
+                '"vra_case_count" IS NULL OR '
+                '"vra_plaintiff_success_count" IS NULL OR '
+                '"vra_violation_found_count" IS NULL OR '
                 '"vra_plaintiff_success_count" > "vra_case_count" OR '
                 '"vra_violation_found_count" > "vra_case_count")',
                 "VRA plaintiff-success and violation counts cannot exceed vra_case_count.",
@@ -4917,7 +4953,7 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                     if "sentinel_source_license" in a.columns
                     else pd.Series(pd.NA, index=a.index, dtype="string").mask(
                         (a_tier == "eavs_a12_national").fillna(False),
-                        "EAVS_PUBLIC_DOMAIN",
+                        _EAVS_PUBLIC_DOMAIN_LICENSE,
                     )
                 )
             )
@@ -5497,6 +5533,7 @@ def build_mart_3_list_maintenance_policy(
         )
 
     # 12. Wave 7-E Jansa DORI (2004-2024) on (Year, State_Abbr)
+    df["has_jansa_dori"] = False
     dori = tracker.load_first(
         "jansa_dori", ("jansa_dori_2004_2024*.parquet", "jansa_dori*.parquet")
     )
@@ -5510,8 +5547,13 @@ def build_mart_3_list_maintenance_policy(
                     "jansa_dori_score": _num_series(dori, dori_col),
                 }
             ).dropna(subset=["Year", "State_Abbr"])
+            dori_sub = dori_sub.loc[(dori_sub["State_Abbr"] != "DC") & (dori_sub["Year"] <= 2024)]
             if not dori_sub.empty:
-                df = _left_merge_unique(df, dori_sub, on=("Year", "State_Abbr"))
+                df = _left_merge_unique(
+                    df, dori_sub, on=("Year", "State_Abbr"), indicator="_jansa_match"
+                )
+                if "_jansa_match" in df.columns:
+                    df["has_jansa_dori"] = df.pop("_jansa_match").eq("both").astype("bool")
 
     # 13. Wave 7-E ERIC-exit multistate panel (county stocks/flows + state-only status fallback)
     co_eric, st_eric = _collect_eric_exit_panel_annual(tracker)
@@ -6149,6 +6191,7 @@ def build_mart_4_polling_access_voter_exp(
             )
 
     # 9. Wave 7-D Chen et al. (2016) smartphone wait times (strictly Year == 2016 & non-CT-PR!)
+    df["has_chen_2016_wait_times"] = False
     chen = tracker.load_first(
         "chen_2016_county_wait_times", ("chen_2016_county_wait_times*.parquet",)
     )
@@ -6167,7 +6210,15 @@ def build_mart_4_polling_access_voter_exp(
             subset=["Year", "county_fips_2020"], keep="first"
         )
         if not chen_sub.empty:
-            df = _left_merge_unique(df, chen_sub, on=("Year", "county_fips_2020"))
+            df = _left_merge_unique(
+                df, chen_sub, on=("Year", "county_fips_2020"), indicator="_chen_match"
+            )
+            if "_chen_match" in df.columns:
+                df["has_chen_2016_wait_times"] = (
+                    df.pop("_chen_match").eq("both")
+                    & df["Year"].eq(2016).fillna(False)
+                    & df["county_fips_2020"].notna()
+                ).astype("bool")
             ct_pr_or_other_yr = (df["Year"] != 2016).fillna(True) | df["county_fips_2022"].isin(
                 _CT_PLANNING_REGION_FIPS
             )
@@ -9806,7 +9857,8 @@ def build_mart_8_cd_rollups_cvr_forensics(
             )
             fb["congress"] = 119
             fb["cd_geoid"] = [
-                f"{STATE_ABBR_TO_FIPS.get(str(st), '00')}00" for st in fb["State_Abbr"].tolist()
+                "1198" if str(st) == "DC" else f"{STATE_ABBR_TO_FIPS.get(str(st), '00')}00"
+                for st in fb["State_Abbr"].tolist()
             ]
             fb["metric_name"] = "cvr_state_summary"
             fb["aggregation_mode"] = "state_fallback"

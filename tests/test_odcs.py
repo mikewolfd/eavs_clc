@@ -773,7 +773,9 @@ def test_sentinel_tables_public_visibility_and_hive_partitioned_spine_topology(
 
 def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path: Path) -> None:
     """Single-owner structural ODCS gate rejects duplicate/null PKs and literal 'nan'/'None'."""
-    from companions.crosswalks.precinct_block_spine import PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA
+    from companions.crosswalks.precinct_block_spine import (
+        PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+    )
 
     # 1. Clean table with legitimate uppercase surname "NULL" passes case-sensitive check.
     name_schema = pa.schema(
@@ -937,8 +939,8 @@ def test_structural_odcs_gate_fails_closed_on_dup_null_and_literal_nan(tmp_path:
     w7b_pbw.parent.mkdir(parents=True, exist_ok=True)
     pq.write_table(
         pa.Table.from_arrays(
-            [pa.array([], type=f.type) for f in PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA],
-            schema=PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+            [pa.array([], type=f.type) for f in PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA],
+            schema=PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
         ),
         w7b_pbw,
     )

@@ -51,6 +51,7 @@ from companions.crosswalks.precinct_block_spine import (
     CT_PLANNING_REGION_FIPS,
     DAS_SMALL_AREA_VAP_THRESHOLD,
     PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+    PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS,
     PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
     PRECINCT_CROSSWALK_2024_QA_SCHEMA,
     PRECINCT_CROSSWALK_2024_SCHEMA,
@@ -58,6 +59,8 @@ from companions.crosswalks.precinct_block_spine import (
     PRECINCT_CROSSWALK_SERIES_MEMBERS,
     RACE_TAXONOMY_VINTAGE_OMB_1997,
     VALID_RACE_TAXONOMY_VINTAGES,
+    _normalize_weights_frame,
+    _validate_weights_invariants,
     load_precinct_block_weights_2020,
     load_precinct_block_weights_2024,
     load_precinct_crosswalk_2024,
@@ -349,7 +352,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
         physical_name="precinct_2024_expansion.parquet",
         tags=("crosswalk", "precinct", "rdh", "2024-general", "omb-1997"),
     ),
-    # The 2020 table's columns and key, for the 2024 precincts.
+    # The 2020 table's core columns and key, for the 2024 precincts.
     "precinct_2024_block_weights": replace(
         _BLOCK_WEIGHTS_SPEC,
         dataset_id="crosswalks_precinct_2024_block_weights",
@@ -364,11 +367,14 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "64 uninhabited IL ZZ/ZZZ water blocks (block_vap_2020 == 0) are omitted from "
             "census_rdo_2027_bef_cd120_sld26.",
         ),
+        column_constraints={},
+        quality=(),
         relationships=tuple(
             replace(
                 r,
                 to_dataset="precinct_2024_expansion",
                 cardinality="many_to_one",
+                when_equals=None,
                 description="Maps 2020 Census blocks onto the 2024 precincts of the same election.",
             )
             if r.to_dataset == "precinct_canonical_crosswalk"
@@ -461,7 +467,7 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 
 _SCHEMA_BY_SPEC: dict[str, pa.Schema] = {
     "precinct_2024_expansion": PRECINCT_2024_EXPANSION_SCHEMA,
-    "precinct_2024_block_weights": PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+    "precinct_2024_block_weights": PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
     "precinct_2024_expansion_qa": PRECINCT_2024_EXPANSION_QA_SCHEMA,
     "precinct_2026_rdh": PRECINCT_2026_RDH_SCHEMA,
     "precinct_2026_rdh_qa": PRECINCT_2026_RDH_QA_SCHEMA,
@@ -829,6 +835,33 @@ def write_precinct_2024_expansion(
     )
 
 
+def write_precinct_2024_block_weights(
+    df: pd.DataFrame,
+    out_path: Path,
+    *,
+    source_urls: Sequence[str],
+    raw_sha256: str | Mapping[str, str] | None = None,
+    extra_meta: Mapping[str, Any] | None = None,
+    write_odcs: bool = True,
+) -> tuple[Path, Path, Path | None]:
+    """Normalize, validate, and write `precinct_2024_block_weights` Parquet + receipt + ODCS."""
+    clean_df = _normalize_weights_frame(
+        df,
+        schema=PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+        columns=PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS,
+        context="precinct_2024_block_weights",
+    )
+    return _write_table_with_odcs(
+        clean_df,
+        "precinct_2024_block_weights",
+        out_path,
+        source_urls=source_urls,
+        raw_sha256=raw_sha256,
+        extra_meta=extra_meta,
+        write_odcs=write_odcs,
+    )
+
+
 def write_precinct_2024_expansion_qa(
     df: pd.DataFrame,
     out_path: Path,
@@ -947,6 +980,10 @@ def _load_table(
     )
     if spec_key == "precinct_2024_expansion":
         _validate_2024_expansion_invariants(combined, context=str(path_or_dir))
+    elif spec_key == "precinct_2024_block_weights":
+        _validate_weights_invariants(
+            combined, context=str(path_or_dir), require_has_canonical=False
+        )
     elif spec_key == "precinct_2024_expansion_qa":
         _validate_2024_qa_invariants(combined, context=str(path_or_dir))
     elif spec_key == "precinct_2026_rdh":
@@ -1010,6 +1047,23 @@ def load_precinct_2024_expansion(
                 raise ValueError(msg)
             logger.warning(msg)
     return df
+
+
+def load_precinct_2024_block_weights(
+    path_or_dir: Path,
+    *,
+    state_abbr: str | None = None,
+    verify_receipt: bool = True,
+    verify_odcs: bool = True,
+) -> pd.DataFrame:
+    """Load and verify `precinct_2024_block_weights` Parquet(s) fail-closed."""
+    return _load_table(
+        path_or_dir,
+        spec_key="precinct_2024_block_weights",
+        state_abbr=state_abbr,
+        verify_receipt=verify_receipt,
+        verify_odcs=verify_odcs,
+    )
 
 
 def load_precinct_2024_expansion_qa(
@@ -1126,7 +1180,7 @@ def run_rdh_precinct_expansion(
 
     for folder_name, loader in (
         ("precinct_2024_expansion", load_precinct_2024_expansion),
-        ("precinct_2024_block_weights", load_precinct_block_weights_2020),
+        ("precinct_2024_block_weights", load_precinct_2024_block_weights),
         ("precinct_2026_rdh", load_precinct_2026_rdh),
     ):
         src_dir = in_root / folder_name
@@ -1218,6 +1272,7 @@ __all__ = [
     "W7B_2026_MEDSL_STATES",
     "W7B_2026_RDH_STATES",
     "build_rdh_expansion_odcs_contracts",
+    "load_precinct_2024_block_weights",
     "load_precinct_2024_expansion",
     "load_precinct_2024_expansion_qa",
     "load_precinct_2026_rdh",
@@ -1229,6 +1284,7 @@ __all__ = [
     "parse_g26_contest_column",
     "run_rdh_precinct_expansion",
     "validate_strict_block_weights",
+    "write_precinct_2024_block_weights",
     "write_precinct_2024_expansion",
     "write_precinct_2024_expansion_qa",
     "write_precinct_2026_rdh",

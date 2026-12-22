@@ -1414,7 +1414,12 @@ def build_and_verify_state_precinct_spine(
                 xw, xw_path, source_urls=src_urls, extra_meta=extra_meta, write_odcs=True
             )
             wt_out_path, _, _ = write_precinct_block_weights_2020(
-                wt_df, wt_path, source_urls=src_urls, extra_meta=extra_meta, write_odcs=True
+                wt_df,
+                wt_path,
+                source_urls=src_urls,
+                extra_meta=extra_meta,
+                write_odcs=True,
+                crosswalk_df=xw,
             )
     finally:
         if shred_tiger_raw:

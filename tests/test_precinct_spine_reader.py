@@ -635,7 +635,7 @@ def test_canonicalizer_bitemporal_state_rules_and_quarantine() -> None:
     assert small_est.das_hisp_share_se > large_est.das_hisp_share_se
 
 
-def test_build_state_spine_fails_closed_on_orphan_weight_canonical_ids() -> None:
+def test_build_state_spine_fails_closed_on_orphan_weight_canonical_ids(tmp_path: Path) -> None:
     """Block weights emitting canonical precinct IDs absent from crosswalk fail closed."""
     from companions.crosswalks.precinct_block_spine import (
         assert_weights_canonical_ids_in_crosswalk,
@@ -649,3 +649,15 @@ def test_build_state_spine_fails_closed_on_orphan_weight_canonical_ids() -> None
     orphan_wt.loc[0, "precinct_id_canonical"] = "2020:NC:37183:NONE"
     with pytest.raises(ValueError, match="absent from precinct_canonical_crosswalk"):
         assert_weights_canonical_ids_in_crosswalk(xw, orphan_wt, state_abbr="NC")
+
+    # write_precinct_block_weights_2020 populates has_canonical_precinct accurately from crosswalk
+    pq_scoped, _, _ = write_precinct_block_weights_2020(
+        orphan_wt,
+        tmp_path / "pbw_scoped.parquet",
+        source_urls=["https://example.org/nc"],
+        crosswalk_df=xw,
+    )
+    loaded = load_precinct_block_weights_2020(pq_scoped, verify_receipt=True, verify_odcs=True)
+    by_pid = loaded.groupby("precinct_id_canonical")["has_canonical_precinct"].all().to_dict()
+    assert by_pid["2020:NC:37183:NONE"] is False
+    assert by_pid["2024:NC:37183:01-01"] is True

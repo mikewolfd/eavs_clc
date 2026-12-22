@@ -732,8 +732,10 @@ def unify_precinct_2024_spine(
         }
         qa_input_shas[f"{st}_crosswalk"] = st_raw_shas[f"source_crosswalk_{st}"]
 
-        # 1. Stream & validate 21-col block weights for this state
+        # 1. Stream & validate 21-col block weights for this state (strip 2020-only flags)
         wt_table = pq.read_table(src_pbw)
+        if "has_canonical_precinct" in wt_table.schema.names:
+            wt_table = wt_table.drop(["has_canonical_precinct"])
         wt_df, wt_stats = _validate_and_summarize_state_block_weights(
             wt_table, state_abbr=st, valid_county_fips_2022=valid_county_fips
         )

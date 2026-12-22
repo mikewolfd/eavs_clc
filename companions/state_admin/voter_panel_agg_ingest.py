@@ -55,7 +55,14 @@ from companions.odcs import (
     build_odcs_contract_from_parquet,
     write_odcs_contract,
 )
-from companions.state_admin._helpers import build_state_admin_spec
+from companions.state_admin._helpers import (
+    FORBIDDEN_PROTECTED_TOKENS as FORBIDDEN_PROTECTED_TOKENS,
+)
+from companions.state_admin._helpers import (
+    assert_no_forbidden_protected_tokens,
+    build_state_admin_spec,
+    validate_k11_suppression,
+)
 from eavs.io import apply_arrow_schema
 
 CONNECTOR_NAME: str = "state_admin_voter_panel_agg"
@@ -66,17 +73,7 @@ CONNECTOR_SUBDIR: str = "state_admin/voter_panel_agg"
 MIN_UNSUPPRESSED_CELL_K: int = 11
 ALLOWED_DATA_LICENSES: frozenset[str] = frozenset({"CC0-1.0", "CC-BY-NC-4.0"})
 ALLOWED_COHORT_GROUPS: frozenset[str] = frozenset({"t0_panel", "t1_entrants"})
-
-# Utah MN2 protected privacy-tier substrings that MUST NEVER appear in public churn tables.
-FORBIDDEN_PROTECTED_TOKENS: tuple[str, ...] = (
-    "voters_removed_at_risk",
-    "voters_removed_private",
-    "voters_removed_withheld",
-    "at_risk",
-    "at-risk",
-    "safe_at_home",
-    "address_confidentiality",
-)
+ALLOWED_SUPPRESSION_ROLES: frozenset[str] = frozenset({"none", "suppressed"})
 
 TABLE_FILENAMES: dict[str, str] = {
     "county_status_transitions": "county_status_transitions.parquet",
@@ -331,28 +328,25 @@ def assert_k11_suppression_clean(
     if bad_cohorts or df["cohort_group"].isna().any():
         raise ValueError(f"{table_name}: invalid cohort_group values {bad_cohorts!r}.")
 
-    # 2. Utah MN2 / protected privacy-tier guardrail across string columns.
-    for col in df.columns:
-        if col in {"State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"}:
-            continue
-        if pd.api.types.is_string_dtype(df[col]) or isinstance(df[col].dtype, pd.ArrowDtype):
-            if isinstance(df[col].dtype, pd.ArrowDtype) and not pa.types.is_string(
-                df[col].dtype.pyarrow_dtype
-            ):
-                continue
-            vals = df[col].dropna().astype(str).str.lower()
-            for tok in FORBIDDEN_PROTECTED_TOKENS:
-                if vals.str.contains(tok, regex=False).any():
-                    raise ValueError(
-                        f"{table_name}.{col}: Utah MN2 / protected-voter guardrail blocked "
-                        f"forbidden token {tok!r}."
-                    )
+    # 2. Utah MN2 / protected privacy-tier guardrail across string columns (canonical 12 tokens).
+    assert_no_forbidden_protected_tokens(
+        df,
+        table_name=table_name,
+        skip_cols=frozenset(
+            {"State_Abbr", "county_fips_2022", "snapshot_t0_date", "snapshot_t1_date"}
+        ),
+    )
 
-    # 3. Primary suppression and NULL consistency checks.
-    if df["is_suppressed"].isna().any():
-        raise ValueError(f"{table_name}: is_suppressed column must not contain nulls.")
-
-    suppressed_mask = df["is_suppressed"].astype(bool)
+    # 3. Primary suppression, opaque suppression_role, and NULL consistency checks.
+    supp_arr = validate_k11_suppression(
+        df,
+        flag_col="is_suppressed",
+        k_min=min_cell_k,
+        suppression_reason_col="suppression_role",
+        allowed_suppressed_reasons=frozenset({"suppressed"}),
+        table_name=table_name,
+    )
+    suppressed_mask = pd.Series(supp_arr, index=df.index)
     unsuppressed_mask = ~suppressed_mask
 
     if df.loc[suppressed_mask, "voter_count"].notna().any():

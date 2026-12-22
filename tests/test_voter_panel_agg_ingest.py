@@ -56,7 +56,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_inactive",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "secondary_county",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -70,7 +70,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -187,7 +187,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_inactive",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "secondary_cross_table",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -202,7 +202,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -277,7 +277,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_inactive",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "secondary_cross_table",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -292,7 +292,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 140,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -372,7 +372,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                         "status_transition": "active_to_inactive",
                         "voter_count": None,
                         "is_suppressed": True,
-                        "suppression_role": "secondary_cross_table",
+                        "suppression_role": "suppressed",
                         "county_t0_total": 140,
                         "voter_churn_rate": None,
                         "data_license": "CC0-1.0",
@@ -388,7 +388,7 @@ def _make_clean_partner_dir(base_dir: Path, *, include_race: bool = True) -> Pat
                         "status_transition": "active_to_removed",
                         "voter_count": None,
                         "is_suppressed": True,
-                        "suppression_role": "primary",
+                        "suppression_role": "suppressed",
                         "county_t0_total": 140,
                         "voter_churn_rate": None,
                         "data_license": "CC0-1.0",
@@ -517,7 +517,7 @@ def test_reader_rejects_single_cell_subtraction_leak(tmp_path: Path) -> None:
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 100,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -571,7 +571,7 @@ def test_reader_rejects_suppressed_rate_leak_and_utah_mn2_and_bad_license(tmp_pa
                     **base_row,
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "voter_churn_rate": 0.04,
                 }
             ]
@@ -621,6 +621,49 @@ def test_reader_rejects_suppressed_rate_leak_and_utah_mn2_and_bad_license(tmp_pa
     )
     with pytest.raises(ValueError, match="invalid or null data_license"):
         vpa.assert_k11_suppression_clean(lic_df, table_name="county_status_transitions")
+
+    # Case D: Canonical 12-token MN2 guardrail includes expanded protected-voter tokens.
+    assert len(vpa.FORBIDDEN_PROTECTED_TOKENS) == 12
+    for tok in ("safe at home", "confidential_voter", "protected_voter", "domestic_violence"):
+        ext_mn2 = apply_arrow_schema(
+            pd.DataFrame([{**base_row, "status_transition": tok}]),
+            vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+        )
+        with pytest.raises(ValueError, match="Utah MN2"):
+            vpa.assert_k11_suppression_clean(ext_mn2, table_name="county_status_transitions")
+
+    # Case E: Granular/null/mismatched suppression_role fails closed (only opaque none/suppressed).
+    for bad_role in ("primary", "secondary_county", "secondary_cross_table", "none", None):
+        bad_role_df = apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    {
+                        **base_row,
+                        "voter_count": None,
+                        "is_suppressed": True,
+                        "suppression_role": bad_role,
+                        "voter_churn_rate": None,
+                    }
+                ]
+            ),
+            vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+        )
+        with pytest.raises(ValueError, match="suppression_role"):
+            vpa.assert_k11_suppression_clean(bad_role_df, table_name="county_status_transitions")
+
+    mismatch_unsupp_df = apply_arrow_schema(
+        pd.DataFrame([{**base_row, "is_suppressed": False, "suppression_role": "suppressed"}]),
+        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="suppression_role"):
+        vpa.assert_k11_suppression_clean(mismatch_unsupp_df, table_name="county_status_transitions")
+
+    null_flag_df = apply_arrow_schema(
+        pd.DataFrame([{**base_row, "is_suppressed": None, "suppression_role": "none"}]),
+        vpa.COUNTY_STATUS_TRANSITIONS_SCHEMA,
+    )
+    with pytest.raises(ValueError, match="is_suppressed must not contain nulls"):
+        vpa.assert_k11_suppression_clean(null_flag_df, table_name="county_status_transitions")
 
 
 def test_reader_rejects_tampered_receipt_and_pii_column(tmp_path: Path) -> None:
@@ -687,7 +730,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
                     "status_transition": "active_to_inactive",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "secondary_county",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 122,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -701,7 +744,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 122,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -715,7 +758,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
                     "status_transition": "inactive_to_active",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": 122,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -775,7 +818,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
                     "status_transition": "active_to_removed",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": None,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -790,7 +833,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
                     "status_transition": "inactive_to_active",
                     "voter_count": None,
                     "is_suppressed": True,
-                    "suppression_role": "primary",
+                    "suppression_role": "suppressed",
                     "county_t0_total": None,
                     "voter_churn_rate": None,
                     "data_license": "CC0-1.0",
@@ -848,7 +891,7 @@ def test_blocker2_cross_table_t1_supp_and_joint_attack_b_and_pk(tmp_path: Path) 
             "status_transition": trans,
             "voter_count": None,
             "is_suppressed": True,
-            "suppression_role": "secondary_cross_table",
+            "suppression_role": "suppressed",
             "county_t0_total": 122,
             "voter_churn_rate": None,
             "data_license": "CC0-1.0",

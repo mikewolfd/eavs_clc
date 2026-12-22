@@ -32,16 +32,16 @@ uv sync --group dev --group tests
 ├── LICENSE              <- MIT license
 ├── README.md            <- Developer and pipeline overview
 ├── justfile             <- Task recipes for downloading, building, linting, and testing
-├── pyproject.toml       <- Hatchling packaging (all 5 packages + `eavs-pipeline` CLI), Ruff, and pytest config
+├── pyproject.toml       <- Hatchling packaging (all 6 packages + `eavs-pipeline` CLI), Ruff, and pytest config
 ├── run_pipeline.py      <- Backwards-compatible root wrapper delegating to `eavs.pipeline`
 ├── data/                <- Default data root (repo `data/`, wheel `cwd/data`, or `$EAVS_DATA_DIR`)
 │   ├── raw/             <- Original source archives & live-capture raw caches/receipts
 │   ├── external/        <- External reference Parquets (CVAP, `usda_ers/processed/`, `verified_voting/`, VRA §203, OpenFEMA, MEDSL raw/processed)
 │   ├── cleaned/         <- Cleaned EAVS timeseries, sidecars, geo bridge, & Policy Survey
 │   ├── processed/       <- State rates (internal), module audit/scorecards, & `build_manifest.json`
-│   └── enriched/        <- Opt-in connector joins, dimensions, & 8 cross-pillar analytical marts (`companions/marts/` for Tier-A offline builds; `companions_local/marts/` when Tier-B/C companions are attached)
+│   └── enriched/        <- Opt-in connector joins, dimensions, & cross-pillar analytical marts (`companions/marts/` for Tier-A offline builds; `companions_local/marts/` when Tier-B/C companions are attached; see `companions/mart.py`)
 ├── eavs/                <- Core pipeline (`pipeline.py`, `__main__.py`, `config.py`, `io.py`, `provenance.py`, `fips.py`, `sentinels.py`, `state_topic_metrics.py`, stages, & `assets/`)
-├── companions/          <- Companion ingestors, 8 analytical marts (`mart.py`), ODCS/ODPS emitter (`odcs.py`), & public DDK descriptor (`ddk_descriptor.py`)
+├── companions/          <- Companion ingestors, analytical marts (`mart.py`), ODCS/ODPS emitter (`odcs.py`), & public DDK descriptor (`ddk_descriptor.py`)
 ├── usda_ers/            <- Opt-in USDA ERS county metadata connector (RUCC, UIC, ERSCT) & `assets/`
 ├── medsl/               <- Opt-in MIT MEDSL County Presidential Returns connector & `assets/`
 ├── verified_voting/     <- Opt-in Verified Voting Verifier equipment & paperless DRE audit & `assets/`
@@ -55,17 +55,17 @@ uv sync --group dev --group tests
 
 `eavs.config.resolve_data_dir()` and `eavs.config.DataLayout.from_root(data_dir)` (paired with each connector's `paths_for(data_dir)` helper) resolve and route every input, output, and manifest path explicitly in both source checkouts and non-editable wheel installs (where the packaged `eavs-pipeline` console script and `python -m eavs` run directly from `site-packages/`):
 
-1. If `EAVS_DATA_DIR` is set, all five packages read and write under that directory.
+1. If `EAVS_DATA_DIR` is set, all six packages read and write under that directory.
 2. Otherwise, inside a repository checkout (`pyproject.toml` present), outputs live under `<repo>/data/`.
 3. Otherwise (installed wheel outside a checkout), outputs live under `<cwd>/data/` — never inside `site-packages/`.
 
 ## EAVS Time Series Dataset (v2.0)
 
-The **Election Administration and Voting Survey (EAVS) Time Series v2.0** workbook spans 11 biennial federal election cycles (2004–2024). After cleaning, `data/cleaned/timeseries.parquet` contains **`64,130` rows × `592` columns** (the 590 EAC stem columns from User Guide v2.1 plus deterministic intra-build `eavs_row_id` and derived 5-digit `county_fips`), read via `pandas` + `calamine` and persisted as Arrow-backed single-row-group ZSTD Parquet.
+The **Election Administration and Voting Survey (EAVS) Time Series v2.0** workbook spans biennial federal election cycles (2004–2024). After cleaning, `data/cleaned/timeseries.parquet` preserves the EAC stem columns from `eavs/assets/column_mappings/timeseries.yaml` plus deterministic intra-build `eavs_row_id` and derived 5-digit `county_fips` (see `data/processed/build_manifest.json` for exact row and column counts), read via `pandas` + `calamine` and persisted as Arrow-backed single-row-group ZSTD Parquet.
 
 ### Core Pipeline (`eavs/`)
 
-Run the full core pipeline in one command from a fresh clone or installed wheel via `just pipeline`, `eavs-pipeline`, or `python -m eavs` (`run_pipeline.py` remains a thin backwards-compatible wrapper). Passing `--skip-downloads` applies one unified fail-closed offline verification contract across every stage — verifying every cached raw file's SHA-256 digest (including all 107 raw 1-year ACS files in `eavs.cvap` and the cached Policy Survey workbook) with zero HTTP requests and rebuilding all derived Parquets:
+Run the full core pipeline in one command from a fresh clone or installed wheel via `just pipeline`, `eavs-pipeline`, or `python -m eavs` (`run_pipeline.py` remains a thin backwards-compatible wrapper). Passing `--skip-downloads` applies one unified fail-closed offline verification contract across every stage — verifying every cached raw file's SHA-256 digest (including every pinned 1-year ACS file in `eavs/assets/cvap_manifest.json` and the cached Policy Survey workbook) with zero HTTP requests and rebuilding all derived Parquets:
 
 ```bash
 just pipeline                # or: uv run eavs-pipeline  |  uv run python -m eavs
@@ -87,7 +87,7 @@ just marts                   # companions.mart       -> data/enriched/companions
 just manifest                # eavs.provenance       -> data/processed/build_manifest.json (--core-only optional)
 ```
 
-`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, all 585 sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, and `modules` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). `state_rates.parquet` also publishes non-breaking large-jurisdiction omission telemetry (`max_missing_jurisdiction_voter_share`, `has_large_missing_jurisdiction_flag`, and `large_missing_jurisdiction_metrics` naming the exact affected metrics whenever any single missing/unmatched jurisdiction accounts for `>= 5%` of state voters — e.g., NY 2020/2024 Nassau County at ~8.0–8.5% — without altering the `80%`/`95%` suppression thresholds). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
+`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, covering sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, and `modules` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). `state_rates.parquet` also publishes non-breaking large-jurisdiction omission telemetry (`max_missing_jurisdiction_voter_share`, `has_large_missing_jurisdiction_flag`, and `large_missing_jurisdiction_metrics` naming the exact affected metrics whenever any single missing/unmatched jurisdiction accounts for `>= 5%` of state voters — e.g., NY 2020/2024 Nassau County at ~8.0–8.5% — without altering the `80%`/`95%` suppression thresholds). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
 
 ### Opt-In Connectors
 
@@ -121,17 +121,17 @@ Or run any connector independently after building the core timeseries and geo br
 
 The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a
 DDK release over Parquet files that are already public under `https://dad.spicygov.ai/data/`.
-The consolidated public release emits ODCS v3.2.0 contracts, 9 ODPS v1.1.0 domain products (`products/*.odps.json`),
+The consolidated public release emits ODCS v3.2.0 contracts, ODPS v1.1.0 domain products (`products/*.odps.json`; see `companions/odcs.py`),
 and a DCAT 3 `DatasetSeries` (`urn:eavs-clc:series:precinct-crosswalk` spanning `2024` and `2026`). Passing
 `--public-only` (the default in `just ddk-descriptor`) projects the full consolidated workspace onto the curated public
-surface (`8` L4 `answers` Marts, `26` L3 `linked` dimensions/panels/scorecards, `54` L1 `source` tables; local
-Tier-A offline builds without external companion roots emit `3` ODPS products covering `29–30` public tables),
+surface (L4 `answers` Marts, L3 `linked` dimensions/panels/scorecards, and L1 `source` tables; see
+`companions/ddk_descriptor.py` for the active allowlist and Tier-A offline projection),
 excluding internal QA/staging/sentinel tables, transitively contracting multi-hop `hidden+` lineage edges,
-propagating hidden upstream citations into `urn:ddk:publisher:discovery`, and guarding all 6 pinned SpicyGov
+propagating hidden upstream citations into `urn:ddk:publisher:discovery`, and guarding all pinned SpicyGov
 federation anchors.
 
 ```bash
-just odcs --strict-lineage                        # Contracts, 9 ODPS products, links and lineage
+just odcs --strict-lineage                        # Contracts, ODPS products, links and lineage
 just odcs-verify --strict-lineage                 # Check Arrow parity, PKs, and lineage against Parquet files
 just ddk-descriptor --out /tmp/eavs-catalog.json  # Project public surface, verify R2 files, emit discovery metadata
 # For local Tier-A offline builds without Tier-B/C federation anchors:
@@ -160,10 +160,8 @@ WITH base AS (
     confrsn_nocontct AS nocontct,
     confrsn_routine AS routine,
     confrsn_duplicate AS duplicate,
-    CASE
-      WHEN confrsn_oth1 IS NOT NULL OR confrsn_oth2 IS NOT NULL OR confrsn_oth3 IS NOT NULL
-      THEN COALESCE(confrsn_oth1, 0) + COALESCE(confrsn_oth2, 0) + COALESCE(confrsn_oth3, 0)
-    END AS other
+    -- Strict-NULL propagation: NULL if any confrsn_oth{1,2,3} component is missing/sentinel.
+    confrsn_oth1 + confrsn_oth2 + confrsn_oth3 AS other
   FROM 'data/cleaned/timeseries.parquet'
   WHERE Year = 2024
 ),
@@ -217,8 +215,8 @@ Tables split by state (`state=FL.parquet`) are published as one table made of th
 ## Testing & Linting
 
 ```bash
-just lint                    # Ruff format check + lint across all 5 packages, tests/, and run_pipeline.py
-just format                  # Auto-format and fix import sorting
+just lint                    # Ruff check + format check (matches CI and `just lint-all`)
+just format                  # Auto-format and fix import sorting (matches `just format-all`)
 just test                    # Offline pytest regression suite (network tests excluded by default)
 uv run pytest -m real_data   # Empirical non-regression invariants against locally built EAVS Parquets
 ```

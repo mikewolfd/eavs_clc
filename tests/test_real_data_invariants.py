@@ -1304,3 +1304,129 @@ def test_connector_medsl_turnout_match_ratios(real_data_dir: Path) -> None:
         )
         assert nh_total > 0.0
         assert (nh_matched / nh_total) >= 0.999
+
+
+def test_odcs_truthfulness_against_real_data(real_data_dir: Path) -> None:
+    """Data-driven ODCS gate: no integer proportion[0,1], in-range reals, no boilerplate."""
+    from companions import mart
+    from companions.odcs import build_odcs_contract
+
+    marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
+    sr_path = real_data_dir / "processed" / "state_rates.parquet"
+    if sr_path.is_file():
+        from companions.odcs import discover_registered_dataset_specs
+
+        sr_spec = discover_registered_dataset_specs()["state_rates"]
+        sr_c = build_odcs_contract(pq.read_schema(sr_path), sr_spec, enforce_concept_types=False)
+        for prop in sr_c["schema"][0]["properties"]:
+            us = next(
+                (
+                    cp["value"]
+                    for cp in prop.get("customProperties", [])
+                    if cp["property"] == "unit_scale"
+                ),
+                None,
+            )
+            assert not (prop["logicalType"] == "integer" and us == "proportion [0, 1]"), (
+                f"state_rates.{prop['name']} is integer with proportion [0, 1]"
+            )
+
+    for sk, sc_name in (
+        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
+        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
+        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
+        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
+        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
+        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
+        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
+        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    ):
+        contract = build_odcs_contract(
+            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
+        )
+        mpq = marts_dir / f"{sk}.parquet"
+        df = pd.read_parquet(mpq) if mpq.is_file() else None
+        for prop in contract["schema"][0]["properties"]:
+            desc = prop.get("description", "")
+            assert not re.search(r"mart_.* column '", desc), (
+                f"Placeholder desc: {sk}.{prop['name']}"
+            )
+            us = next(
+                (
+                    cp["value"]
+                    for cp in prop.get("customProperties", [])
+                    if cp["property"] == "unit_scale"
+                ),
+                None,
+            )
+            assert not (prop["logicalType"] == "integer" and us == "proportion [0, 1]"), (
+                f"{sk}.{prop['name']} is integer with proportion [0, 1]"
+            )
+            if us == "proportion [0, 1]" and df is not None and prop["name"] in df.columns:
+                vals = pd.to_numeric(df[prop["name"]], errors="coerce").dropna()
+                if not vals.empty:
+                    assert float(vals.min()) >= -1e-9 and float(vals.max()) <= 1.0 + 1e-9, (
+                        f"{sk}.{prop['name']} out of [0, 1]: [{vals.min()}, {vals.max()}]"
+                    )
+
+
+def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
+    """Every Python path cited in upstream_errata.csv exists; real marts mask known defects."""
+    repo_root = Path(__file__).resolve().parents[1]
+    errata_df = load_upstream_errata()
+    for row in errata_df.itertuples(index=False):
+        for text in (str(row.pipeline_handling), str(row.source_reference)):
+            for match in re.findall(r"[a-zA-Z0-9_./-]+\.py", text):
+                assert (repo_root / match).is_file(), (
+                    f"Missing .py cited by {row.erratum_id}: {match}"
+                )
+
+    marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
+    if not (marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet").is_file():
+        pytest.skip("Built real Tier-C marts not present in data_dir")
+
+    m2 = pd.read_parquet(marts_dir / "mart_2_mail_rejection_lost_votes.parquet")
+    wi08 = m2[(m2["Year"] == 2008) & (m2["State_Abbr"] == "WI")]
+    assert not wi08.empty
+    assert wi08["has_upstream_errata_flag"].all()
+    assert wi08["estimated_unreturned_plus_rejected_mail"].isna().all()
+    oh24 = m2[(m2["Year"] == 2024) & (m2["State_Abbr"] == "OH")]
+    if not oh24.empty:
+        assert not oh24["has_state_admin_mail_detail"].fillna(False).any()
+
+    m3 = pd.read_parquet(marts_dir / "mart_3_list_maintenance_policy.parquet")
+    il20 = m3[(m3["Year"] == 2020) & (m3["county_fips_2022"].isin(["17163", "17175"]))]
+    for col in (
+        "voter_churn_rate",
+        "sentinel_expected_churn_rate",
+        "sentinel_eb_posterior_churn_rate",
+        "sentinel_churn_anomaly_z",
+        "sentinel_nmf_residual",
+        "sentinel_churn_anomaly_flag",
+    ):
+        assert il20[col].isna().all(), f"IL 2020 swap {col} leaked"
+    il24_j = m3[(m3["Year"] == 2024) & (m3["county_fips_2022"] == "17081")]
+    assert il24_j["purge_vs_expected_churn_ratio"].isna().all()
+    assert (
+        m3["sentinel_churn_anomaly_z"].isna() & m3["sentinel_churn_anomaly_flag"].notna()
+    ).sum() == 0
+
+    m4 = pd.read_parquet(marts_dir / "mart_4_polling_access_voter_exp.parquet")
+    ri20 = m4[(m4["Year"] == 2020) & (m4["county_fips_2022"].isin(["44003", "44005", "44009"]))]
+    assert ri20["eavs_voters_per_pollworker"].isna().all()
+    oh08_k = m4[(m4["Year"] == 2008) & (m4["county_fips_2022"] == "39083")]
+    assert oh08_k["eavs_voters_per_pollworker"].isna().all()
+
+    m6 = pd.read_parquet(marts_dir / "mart_6_governance_finance_shocks.parquet")
+    tx24_sal = m6[(m6["Year"] == 2024) & (m6["State_Abbr"] == "TX")][
+        "bpc_state_mean_salary"
+    ].dropna()
+    if not tx24_sal.empty:
+        assert (tx24_sal <= 500_000.0).all()
+    assert int((m6["ferrer_clerk_turnover"] == 1.0).sum()) >= 100
+
+    m8 = pd.read_parquet(marts_dir / "mart_8_cd_rollups_cvr_forensics.parquet")
+    nv3204 = m8[(m8["Year"] == 2026) & (m8["cd_geoid"] == "3204")]
+    if not nv3204.empty:
+        assert nv3204["cvr_undervotes"].isna().all()
+        assert nv3204["cvr_overvotes"].isna().all()

@@ -2104,6 +2104,18 @@ def test_optional_upstream_lineage_omits_registered_higher_tier_but_fails_on_typ
         registered_dataset_ids=reg_ids,
     )
     assert any("dangling" in e.lower() for e in errs)
+    assert any("not registered as optional" in e for e in errs)
+
+    # When caller explicitly allows the synthetic optional edge, unregistered upstream still fails
+    # closed as dangling rather than being silently omitted.
+    errs_synth = verify_lineage_sidecar(
+        typo_lineage,
+        require_complete_lineage=True,
+        registered_dataset_ids=reg_ids,
+        allowed_optional_pairs={("synthetic_mart", "nonexistent_typo_dataset_xyz")},
+    )
+    assert any("dangling" in e.lower() for e in errs_synth)
+    assert not any("not registered as optional" in e for e in errs_synth)
 
     # Missing REQUIRED upstream (e.g. mart_1 without eavs_cleaned_timeseries) MUST still fail!
     req_dir = tmp_path / "missing_req"
@@ -2230,3 +2242,64 @@ def test_odcs_mart_descriptions_lint_and_wave3_overrides() -> None:
                 "urban_ed_"
             ):
                 assert "urban_ed_data_year > Year" in desc
+
+
+def test_odcs_integer_jurisdictions_unit_scale_and_mart_nonadditive_metadata() -> None:
+    """Integer *_reporting_jurisdictions emit 'count' and repeated mart cols mark non-additive."""
+    from companions import mart
+    from companions.odcs import _infer_unit_scale, build_odcs_contract
+
+    for col in (
+        "turnout_rate_reporting_jurisdictions",
+        "reg_rejection_rate_reporting_jurisdictions",
+        "purge_rate_reporting_jurisdictions",
+        "mail_rejection_rate_reporting_jurisdictions",
+        "reg_rejection_rate_new_applicants_reporting_jurisdictions",
+        "reg_rejection_rate_excl_updates_reporting_jurisdictions",
+        "provisional_rejection_rate_reporting_jurisdictions",
+        "turnout_rate_regist_actv_reporting_jurisdictions",
+    ):
+        assert (
+            _infer_unit_scale(col, {"logicalType": "integer"}, None, table_name="state_rates")
+            == "count"
+        )
+
+    m6_contract = build_odcs_contract(
+        mart.MART_6_SCHEMA,
+        mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
+        enforce_concept_types=False,
+    )
+    m6_props = {p["name"]: p for p in m6_contract["schema"][0]["properties"]}
+    evic_cp = {
+        cp["property"]: cp["value"]
+        for cp in m6_props["evic_natl_tier_leave_leo_pct"]["customProperties"]
+    }
+    assert evic_cp["is_additive"] is False
+    assert evic_cp["source_grain"] == "national_size_tier_year"
+    hava_cp = {
+        cp["property"]: cp["value"]
+        for cp in m6_props["hava_state_total_award_amount"]["customProperties"]
+    }
+    assert hava_cp["is_additive"] is False
+    assert hava_cp["source_grain"] == "state_year"
+
+    # Zero boilerplate descriptions or vague 'numeric' unit_scales across all 8 marts.
+    for sk, sc_name in (
+        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
+        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
+        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
+        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
+        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
+        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
+        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
+        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    ):
+        contract = build_odcs_contract(
+            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
+        )
+        for prop in contract["schema"][0]["properties"]:
+            assert f"{sk} column '{prop['name']}'" not in prop["description"], (sk, prop["name"])
+            us = next(
+                cp["value"] for cp in prop["customProperties"] if cp["property"] == "unit_scale"
+            )
+            assert us != "numeric", (sk, prop["name"])

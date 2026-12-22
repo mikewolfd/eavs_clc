@@ -2836,6 +2836,1832 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "window (year).",
         "year",
     ),
+    # Shared core EAVS & completeness columns across marts.
+    "eavs_jurisdiction_count": (
+        "Count of EAVS reporting jurisdictions aggregated into this row.",
+        "count",
+    ),
+    "eavs_county_count": (
+        "Count of distinct 2022+ county/equivalent FIPS codes represented in this state-year.",
+        "count",
+    ),
+    "is_partial_county_reporting": (
+        "True when a county row has incomplete within-county jurisdiction reporting or belongs "
+        "to a state-year with dropped municipalities (dropped_muni_voter_share > 0).",
+        "boolean",
+    ),
+    "dropped_muni_voter_share": (
+        "State-year share of registered/turnout voter weight excluded from the county spine "
+        "due to null county_fips_2022 (e.g., multi-county MCDs).",
+        "proportion [0, 1]",
+    ),
+    "county_rollup_completeness_tier": (
+        "County aggregation completeness tier: complete, partial_intra_county, "
+        "partial_dropped_mcds_minor (< 5%), or partial_dropped_mcds_material (>= 5%).",
+        "category/code",
+    ),
+    "has_upstream_errata_flag": (
+        "True when this county-year (or state-year) intersects a documented raw EAC workbook "
+        "defect in eavs/assets/upstream_errata.csv; raw L1 counts stay retained while affected "
+        "derived metrics are masked to NULL in owning marts.",
+        "boolean",
+    ),
+    "eavs_turnout_tot": ("Total ballots cast reported in EAVS Section F.", "count"),
+    "eavs_turnout_ed": ("Election-Day in-person ballots cast reported in EAVS Section F.", "count"),
+    "eavs_turnout_ev": ("Early in-person ballots cast reported in EAVS Section F.", "count"),
+    "eavs_turnout_mail": ("Mail/absentee ballots cast reported in EAVS Section F.", "count"),
+    "eavs_regist_tot": ("Total registered voters (active + inactive) in EAVS Section A.", "count"),
+    "eavs_regist_actv": ("Active registered voters reported in EAVS Section A.", "count"),
+    "eavs_regist_inctv": ("Inactive registered voters reported in EAVS Section A.", "count"),
+    "eavs_remov_tot": ("Total voter registrations removed in EAVS Section A12.", "count"),
+    "eavs_remov_moved": ("Voters removed for moving out of jurisdiction (EAVS A12b).", "count"),
+    "eavs_remov_death": ("Voters removed due to death (EAVS A12c).", "count"),
+    "eavs_remov_convic_a12d": (
+        "Voters removed due to felony conviction (EAVS A12d; distinct from A12e non-voting).",
+        "count",
+    ),
+    "eavs_mail_trans_tot": (
+        "Domestic mail/absentee ballots transmitted to voters (EAVS Section C).",
+        "count",
+    ),
+    "eavs_mail_ret": ("Domestic mail/absentee ballots returned by voters (EAVS C1b).", "count"),
+    "eavs_mail_count": ("Domestic mail/absentee ballots counted (EAVS C1e/C4).", "count"),
+    "eavs_mail_rej_late": (
+        "Mail/absentee ballots rejected for missing the receipt deadline (EAVS C9a).",
+        "count",
+    ),
+    "eavs_mail_rej_novotersign": (
+        "Mail/absentee ballots rejected for missing voter signature (EAVS C9b).",
+        "count",
+    ),
+    "eavs_mail_rej_nomatchsign": (
+        "Mail/absentee ballots rejected for non-matching signature (EAVS C9d).",
+        "count",
+    ),
+    "eavs_mail_cure_tot": (
+        "Mail/absentee ballots flagged with a curable defect and offered cure (EAVS C10).",
+        "count",
+    ),
+    "eavs_mail_cure_count": (
+        "Defective mail/absentee ballots successfully cured and counted (EAVS C11).",
+        "count",
+    ),
+    "eavs_mail_cure_rej": (
+        "Defective mail/absentee ballots offered cure but ultimately rejected (EAVS C12).",
+        "count",
+    ),
+    "eavs_prov_rej": ("Provisional ballots rejected (EAVS Section E).", "count"),
+    "eavs_pworker_tot": ("Total poll workers serving in EAVS Section D.", "count"),
+    "eavs_pworker_new": ("Newly recruited first-time poll workers (EAVS 2022+).", "count"),
+    "eavs_dropbox_tot": ("Ballot drop boxes deployed (EAVS 2022+).", "count"),
+    "eavs_mail_ret_dropbox_tot": (
+        "Mail/absentee ballots returned via ballot drop boxes (EAVS 2022+).",
+        "count",
+    ),
+    "ers_rucc_2023": (
+        "USDA ERS 2023 Rural-Urban Continuum Code (1=most metro to 9=most rural; Year >= 2020).",
+        "category/code",
+    ),
+    "ers_uic_2024": (
+        "USDA ERS 2024 Urban Influence Code (1 to 12; Year >= 2020).",
+        "category/code",
+    ),
+    "ers_rural_flag": (
+        "True when ers_rucc_2023 >= 4 (non-metro county; NULL before Year=2020).",
+        "boolean",
+    ),
+    # Mart 1: Turnout, Benchmarks, UOCAVA, SDR
+    "eavs_regist_jurisdiction_coverage_share": (
+        "Share of state-year EAVS jurisdictions reporting non-null regist_tot.",
+        "proportion [0, 1]",
+    ),
+    "eavs_turnout_jurisdiction_coverage_share": (
+        "Share of state-year EAVS jurisdictions reporting non-null turnout_tot.",
+        "proportion [0, 1]",
+    ),
+    "eavs_is_pre2020_ungated_sum": (
+        "True for Year < 2020 cycles where state sums are ungated raw totals without state_rates.",
+        "boolean",
+    ),
+    "eavs_regist_all_zero_flag": (
+        "True when eavs_regist_tot == 0 despite eavs_jurisdiction_count > 0 (catches EAC v2.0 "
+        "literal-zero missing registration in NY/NH 2006 even when coverage_share == 1.0).",
+        "boolean",
+    ),
+    "eavs_turnout_rate_registered": (
+        "Coverage-gated statewide turnout divided by registered voters (from state_rates; 2020+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_turnout_rate_coverage_share": (
+        "Voter-weighted matched-coverage share supporting eavs_turnout_rate_registered.",
+        "proportion [0, 1]",
+    ),
+    "eavs_turnout_rate_cvap": (
+        "Coverage-gated statewide turnout divided by ACS 1-year CVAP (from state_rates; 2020+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_turnout_rate_cvap_coverage_share": (
+        "Voter-weighted matched-coverage share supporting eavs_turnout_rate_cvap.",
+        "proportion [0, 1]",
+    ),
+    "uf_vap": (
+        "UF Election Lab voting-age population estimate for the state-year.",
+        "count",
+    ),
+    "uf_total_ballots_counted": (
+        "UF Election Lab total ballots counted in the federal general election.",
+        "count",
+    ),
+    "uf_highest_office_votes": (
+        "UF Election Lab votes cast for the highest office on the ballot.",
+        "count",
+    ),
+    "uf_vep_turnout_rate": (
+        "UF Election Lab total-ballots turnout rate divided by voting-eligible population (VEP).",
+        "proportion [0, 1]",
+    ),
+    "uf_vap_turnout_rate": (
+        "UF Election Lab total-ballots turnout rate divided by voting-age population (VAP).",
+        "proportion [0, 1]",
+    ),
+    "uf_ineligible_felons_total": (
+        "UF Election Lab estimate of citizens ineligible to vote due to felony convictions.",
+        "count",
+    ),
+    "eavs_vs_uf_ballots_ratio": (
+        "Ratio of EAVS total ballots cast to UF Election Lab total ballots counted.",
+        "ratio",
+    ),
+    "eavs_cvap_vs_uf_vep_turnout_gap": (
+        "Signed difference: eavs_turnout_rate_cvap minus uf_vep_turnout_rate.",
+        "signed proportion [-1, 1]",
+    ),
+    "mit_epi_index": (
+        "MIT Elections Performance Index (EPI) composite state election-administration score.",
+        "index",
+    ),
+    "mit_epi_release_year": (
+        "Publication/release year of the MIT EPI indicator snapshot.",
+        "year",
+    ),
+    "fec_pres_total_votes": (
+        "FEC certified statewide presidential general-election votes.",
+        "count",
+    ),
+    "fec_senate_total_votes": (
+        "FEC certified statewide U.S. Senate general-election votes.",
+        "count",
+    ),
+    "fec_house_total_votes": (
+        "FEC certified statewide U.S. House general-election votes.",
+        "count",
+    ),
+    "fec_highest_office_votes": (
+        "FEC highest-office statewide vote total (Presidential, Senate, or House; midterm House "
+        "totals may undercount ballots when districts are uncontested or governor races lead).",
+        "count",
+    ),
+    "fec_highest_office_kind": (
+        "Highest federal office supplying fec_highest_office_votes ('pres', 'sen', or 'house'; "
+        "NULL when FEC highest-office total is absent).",
+        "category/code",
+    ),
+    "eavs_vs_fec_highest_office_ratio": (
+        "Ratio of EAVS total ballots cast to FEC highest-office statewide votes.",
+        "ratio",
+    ),
+    "medsl_pres_total_votes": ("MEDSL statewide general-election presidential votes.", "count"),
+    "medsl_pres_residual_votes": (
+        "MEDSL statewide presidential residual votes (turnout minus presidential votes).",
+        "count",
+    ),
+    "medsl_senate_total_votes": ("MEDSL statewide general-election U.S. Senate votes.", "count"),
+    "medsl_senate_residual_votes": (
+        "MEDSL statewide U.S. Senate residual votes.",
+        "count",
+    ),
+    "medsl_senate_residual_vote_rate": (
+        "MEDSL statewide U.S. Senate residual vote rate (signed proportion).",
+        "signed proportion",
+    ),
+    "medsl_county_matched_jurisdictions": (
+        "Count of EAVS jurisdictions matched to MEDSL county presidential returns in state-year.",
+        "count",
+    ),
+    "medsl_county_pres_total_votes": (
+        "Sum of MEDSL county presidential votes across matched jurisdictions.",
+        "count",
+    ),
+    "eavs_vs_medsl_county_ratio": (
+        "Ratio of EAVS statewide turnout to summed MEDSL county presidential votes.",
+        "ratio",
+    ),
+    "felony_disenfranchised_total": (
+        "Sentencing Project estimate of total citizens disenfranchised due to felony convictions.",
+        "count",
+    ),
+    "felony_disenfranchisement_category": (
+        "Sentencing Project statutory felony disenfranchisement restriction tier.",
+        "category/code",
+    ),
+    "felony_disenfranchised_black": (
+        "Sentencing Project estimate of Black citizens disenfranchised by felony laws.",
+        "count",
+    ),
+    "felony_disenfranchised_latino": (
+        "Sentencing Project estimate of Latino citizens disenfranchised by felony laws.",
+        "count",
+    ),
+    "fvap_pevs_national_uocava_records": (
+        "National FVAP PEVS voter-survey respondent record total (survey_* scopes only; "
+        "non-additive across states).",
+        "count",
+    ),
+    "fvap_pevs_series_count": (
+        "Count of distinct FVAP PEVS national survey series present for the cycle "
+        "(non-additive across states).",
+        "count",
+    ),
+    "fvap_pevs_state_leo_jurisdictions": (
+        "State-level count of administrative LEO jurisdictions reported in FVAP PEVS.",
+        "count",
+    ),
+    "eavs_uocava_trans_tot": (
+        "Coverage-gated statewide UOCAVA ballots transmitted (NULL on AL 2024 quarantine).",
+        "count",
+    ),
+    "eavs_uocava_retrn_tot": (
+        "Coverage-gated statewide UOCAVA ballots returned (NULL on AL 2024 quarantine).",
+        "count",
+    ),
+    "eavs_uocava_count_tot": (
+        "Coverage-gated statewide UOCAVA ballots counted (NULL on AL 2024 quarantine).",
+        "count",
+    ),
+    "eavs_uocava_rej_tot": (
+        "Coverage-gated statewide UOCAVA ballots rejected (NULL on AL 2024 quarantine).",
+        "count",
+    ),
+    "eavs_uocava_rejection_rate": (
+        "Statewide matched UOCAVA ballots rejected divided by returned.",
+        "proportion [0, 1]",
+    ),
+    "eavs_uocava_late_rejection_share": (
+        "Share of rejected UOCAVA ballots rejected for late receipt.",
+        "proportion [0, 1]",
+    ),
+    "eavs_uocava_signature_rejection_share": (
+        "Share of rejected UOCAVA ballots rejected for signature issues.",
+        "proportion [0, 1]",
+    ),
+    "eavs_fpca_rejection_rate": (
+        "Statewide matched Federal Post Card Application (FPCA) rejection rate.",
+        "proportion [0, 1]",
+    ),
+    "eavs_uocava_structural_quarantine_flag": (
+        "True when statewide UOCAVA records are quarantined (e.g., AL 2024 domestic mail dup).",
+        "boolean",
+    ),
+    "eavs_uocava_rate_exceeds_one_flag": (
+        "True when any raw state-year UOCAVA return/count ratio exceeds 1.0 (NULL if all NA).",
+        "boolean",
+    ),
+    "eavs_uocava_cross_item_anomaly_count": (
+        "Count of jurisdiction-level UOCAVA cross-item anomalies detected in the state-year.",
+        "count",
+    ),
+    "eavs_sdr_tot": (
+        "Coverage-gated statewide same-day voter registrations (EAVS 2020+).",
+        "count",
+    ),
+    "eavs_sdr_share_of_turnout": (
+        "Statewide matched same-day registrations divided by total turnout.",
+        "proportion [0, 1]",
+    ),
+    "eavs_sdr_non_election_day_share": (
+        "Statewide matched early-voting/non-Election-Day SDR divided by total SDR (independent "
+        "denominator; may not sum with eavs_sdr_election_day_share to 1.0).",
+        "proportion [0, 1]",
+    ),
+    "eavs_sdr_rate_exceeds_one_flag": (
+        "True when any state-year SDR share exceeds 1.0 (NULL when all SDR shares are NULL).",
+        "boolean",
+    ),
+    "has_state_rates": (
+        "True when Core EAVS coverage-gated state_rates row exists for this (Year, State_Abbr).",
+        "boolean",
+    ),
+    "sources_attached_count": (
+        "Per-row count (0 to 7) of external source families (UF VEP, MIT EPI, FEC, MEDSL state, "
+        "MEDSL county, Sentencing Project, FVAP PEVS) with non-null data attached to this row.",
+        "count",
+    ),
+    # Mart 2: Mail Rejection, Curing, Funnel, USPS
+    "eavs_mail_return_rate": (
+        "County pairwise strict-binomial domestic mail return rate (mail_ret / mail_trans_tot).",
+        "proportion [0, 1]",
+    ),
+    "eavs_mail_rejection_rate": (
+        "County pairwise strict-binomial mail rejection rate (mail_rej_tot / mail_ret; masked "
+        "to NULL on mail-funnel conservation violations or registered mail-swap errata).",
+        "proportion [0, 1]",
+    ),
+    "eavs_mail_cure_success_rate": (
+        "County pairwise mail cure success rate (mail_cure_count / mail_cure_tot; exact alias "
+        "of eavs_mail_cure_rate).",
+        "proportion [0, 1]",
+    ),
+    "eavs_mail_cure_rejection_rate": (
+        "County pairwise mail cure rejection rate (mail_cure_rej / mail_cure_tot; Year >= 2024).",
+        "proportion [0, 1]",
+    ),
+    "eavs_mail_cure_rate": (
+        "County pairwise mail cure success rate (exact alias of eavs_mail_cure_success_rate).",
+        "proportion [0, 1]",
+    ),
+    "eavs_cured_share_of_returned_mail": (
+        "County pairwise cured mail ballots divided by returned mail ballots (Year >= 2022).",
+        "proportion [0, 1]",
+    ),
+    "state_mail_cure_success_rate": (
+        "State-year matched-coverage mail cure success benchmark repeated on counties (2024+).",
+        "proportion [0, 1]",
+    ),
+    "state_mail_cure_rejection_rate": (
+        "State-year matched-coverage mail cure rejection benchmark repeated on counties (2024+).",
+        "proportion [0, 1]",
+    ),
+    "state_cured_share_of_returned_mail": (
+        "State-year matched-coverage cured share of returned mail repeated on counties (2022+).",
+        "proportion [0, 1]",
+    ),
+    "state_mail_cure_share_sum_exceeds_one_flag": (
+        "True when state-year cure success + rejection shares exceed 1.0.",
+        "boolean",
+    ),
+    "eavs_unreturned_mail_count": (
+        "Unreturned domestic mail ballots (eavs_mail_trans_tot - eavs_mail_ret; masked to NULL "
+        "when mail-funnel conservation fails or on registered mail-swap errata).",
+        "count",
+    ),
+    "eavs_unreturned_mail_rate": (
+        "Complement of county mail return rate (1 - eavs_mail_return_rate).",
+        "proportion [0, 1]",
+    ),
+    "state_admin_mail_sent": (
+        "State administrative portal mail/absentee ballots sent/issued (NULL if unobserved).",
+        "count",
+    ),
+    "state_admin_mail_returned": (
+        "State administrative portal mail/absentee ballots returned (NULL if unobserved).",
+        "count",
+    ),
+    "state_admin_mail_accepted": (
+        "State administrative portal mail/absentee ballots accepted/counted.",
+        "count",
+    ),
+    "state_admin_mail_rejected": (
+        "State administrative portal mail/absentee ballots rejected.",
+        "count",
+    ),
+    "state_admin_mail_cured": (
+        "State administrative portal defective mail ballots cured.",
+        "count",
+    ),
+    "state_admin_mail_rejection_rate": (
+        "State administrative mail rejection rate (rejected / returned, fallback sent).",
+        "proportion [0, 1]",
+    ),
+    "state_admin_mail_cure_success_rate": (
+        "State administrative cure success rate (cured / (cured + rejected)).",
+        "proportion [0, 1]",
+    ),
+    "state_admin_mail_source": (
+        "Source identifier for attached state administrative mail detail (e.g., ca_votecal).",
+        "category/code",
+    ),
+    "has_state_admin_mail_detail": (
+        "True iff a state administrative mail source matched AND at least one numeric mail "
+        "detail column is non-null.",
+        "boolean",
+    ),
+    "usps_spm_avg_days_to_deliver": (
+        "USPS SPM county-rollup mean delivery transit time in calendar days (paired with "
+        "usps_spm_election_mail_days_mean from late-risk table).",
+        "days",
+    ),
+    "usps_spm_zcta3_count": (
+        "Count of 3-digit ZCTA3 prefixes bridged into the county USPS SPM estimate.",
+        "count",
+    ),
+    "usps_spm_bridged_flag": (
+        "True when USPS SPM delivery metrics were attached via county rollup or ZCTA3 bridge.",
+        "boolean",
+    ),
+    "estimated_unreturned_plus_rejected_mail": (
+        "Sum of unreturned + rejected domestic mail ballots (requires non-null unreturned and "
+        "eavs_mail_rej_tot, <= eavs_mail_trans_tot, and clean mail-funnel conservation).",
+        "count",
+    ),
+    "lost_votes_understate_caveat_flag": (
+        "Meredith et al. (2024) caveat flag: True when positive mail activity exists alongside "
+        "non-null estimated_unreturned_plus_rejected_mail; NULL when that estimate is NULL.",
+        "boolean",
+    ),
+    "mail_funnel_channel": (
+        "Selected 7-state mail lifecycle channel (preferring domestic_mail over combined).",
+        "category/code",
+    ),
+    "mail_funnel_requested_count": ("7-state funnel Stage 1 requested mail ballots.", "count"),
+    "mail_funnel_sent_count": ("7-state funnel Stage 2/3 mailed or issued ballots.", "count"),
+    "mail_funnel_returned_count": ("7-state funnel Stage 4 returned mail ballots.", "count"),
+    "mail_funnel_accepted_count": ("7-state funnel Stage 7 counted mail ballots.", "count"),
+    "mail_funnel_rejected_late_count": (
+        "7-state funnel mail ballots rejected as arriving after deadline.",
+        "count",
+    ),
+    "mail_funnel_cured_count": (
+        "7-state funnel Stage 6/6a cured or substituted mail ballots.",
+        "count",
+    ),
+    "mail_funnel_unreturned_rate": (
+        "7-state funnel unreturned mail rate (masked to NULL when "
+        "mail_funnel_accepted_gt_returned_flag is True).",
+        "proportion [0, 1]",
+    ),
+    "mail_funnel_late_rejection_rate": (
+        "7-state funnel postal-late rejection share of returned ballots (masked to NULL when "
+        "mail_funnel_accepted_gt_returned_flag is True).",
+        "proportion [0, 1]",
+    ),
+    "usps_spm_election_mail_days_mean": (
+        "Late-risk model mean USPS SPM Election Mail transit time in days (paired with "
+        "usps_spm_avg_days_to_deliver).",
+        "days",
+    ),
+    "usps_mod_has_sdc_or_mpfr": (
+        "Kleene three-valued OR of usps_sdc_active_flag and usps_mpfr_lpc_affected_flag "
+        "(True if either True; False only if both False; NULL if indeterminate).",
+        "boolean",
+    ),
+    "postal_delay_risk_tier": (
+        "Categorical postal-delay risk tier from mail lifecycle late-risk table.",
+        "category/code",
+    ),
+    "usps_sdc_active_flag": (
+        "True when a USPS Sorting and Delivery Center (SDC) affects the county in this cycle.",
+        "boolean",
+    ),
+    "usps_mpfr_lpc_affected_flag": (
+        "True when a USPS Mail Processing Facility Review (MPFR/LPC) affects the county.",
+        "boolean",
+    ),
+    "usps_suspended_po_count": (
+        "Count of suspended or emergency-closed USPS post offices overlapping the county.",
+        "count",
+    ),
+    "noaa_ev_storm_exposure_tier": (
+        "Early-voting-window NOAA storm exposure tier from mail late-risk model.",
+        "category/code",
+    ),
+    "mail_late_risk_kill_gate_passed": (
+        "True when LOSO cross-validation kill gate permits emitting mail_predicted_late_rate.",
+        "boolean",
+    ),
+    "mail_predicted_late_rate": (
+        "Model-predicted postal-late mail ballot rejection rate (NULL unless "
+        "mail_late_risk_kill_gate_passed is True).",
+        "proportion [0, 1]",
+    ),
+    "usps_rto_gt50mi_share": (
+        "Share of county residences routed > 50 miles to a USPS hub post-RTO (Year >= 2026).",
+        "proportion [0, 1]",
+    ),
+    "usps_rto_majority_gt50mi_flag": (
+        "True when > 50% of county residences route > 50 miles post-RTO (Year >= 2026).",
+        "boolean",
+    ),
+    "usps_rto_mean_hub_distance_miles": (
+        "Residential-weighted mean distance in miles to USPS hub post-RTO (Year >= 2026).",
+        "miles",
+    ),
+    "usps_rto_imb_probe_stratum": (
+        "Intelligent Mail Barcode (IMb) probe sampling stratum (Year >= 2026).",
+        "category/code",
+    ),
+    "lif_mail_cure_flag": (
+        "State Law-in-Force indicator: statutory mail-ballot cure process on Election Day.",
+        "boolean",
+    ),
+    "lif_mail_receipt_deadline_kind": (
+        "State Law-in-Force mail-ballot receipt deadline category (e.g., election_day/postmark).",
+        "category/code",
+    ),
+    "lif_all_mail_voting_flag": (
+        "State Law-in-Force indicator: universal all-mail general election.",
+        "boolean",
+    ),
+    "lif_mail_excuse_required_flag": (
+        "State Law-in-Force indicator: excuse required to vote absentee by mail.",
+        "boolean",
+    ),
+    # Mart 3: List Maintenance, Policy & Churn Detectors
+    "eavs_a12e_verified_not_a12d": (
+        "True when A12e non-voting or A12d felony removal counts are separately populated.",
+        "boolean",
+    ),
+    "eavs_confnotc_tot": ("Total NVRA confirmation notices sent (EAVS A9a).", "count"),
+    "eavs_confnotc_udeliv": (
+        "NVRA confirmation notices returned undeliverable (EAVS A9b).",
+        "count",
+    ),
+    "eavs_confnotc_unret": (
+        "NVRA confirmation notices unreturned with no response (EAVS A9e).",
+        "count",
+    ),
+    "eavs_confnotc_nochange": (
+        "NVRA confirmation notices returned confirming no address change (EAVS A9c).",
+        "count",
+    ),
+    "eavs_confnotc_update": (
+        "NVRA confirmation notices returned updating address (EAVS 2024+ only).",
+        "count",
+    ),
+    "eavs_confnotc_rate_of_registered": (
+        "County strict-binomial NVRA confirmation notices divided by registered voters (masked "
+        "on IL Section A-E swap / registration-drop errata).",
+        "proportion [0, 1]",
+    ),
+    "eavs_confnotc_unreturned_share": (
+        "County share of confirmation notices unreturned.",
+        "proportion [0, 1]",
+    ),
+    "eavs_confnotc_undeliverable_share": (
+        "County share of confirmation notices returned undeliverable.",
+        "proportion [0, 1]",
+    ),
+    "eavs_confnotc_update_share": (
+        "County share of confirmation notices resulting in address update (Year >= 2024).",
+        "proportion [0, 1]",
+    ),
+    "eavs_confnotc_nochange_share": (
+        "County share of confirmation notices confirming unchanged registration.",
+        "proportion [0, 1]",
+    ),
+    "eavs_active_share_of_registered": (
+        "County strict-binomial active share of registered voters (masked on IL errata).",
+        "proportion [0, 1]",
+    ),
+    "state_confnotc_rate_exceeds_one_flag": (
+        "True when state_confnotc_rate_of_registered > 1.0 (cumulative 2-year notices).",
+        "boolean",
+    ),
+    "state_confnotc_unreturned_share": (
+        "State-year matched-coverage share of confirmation notices unreturned (2020+).",
+        "proportion [0, 1]",
+    ),
+    "state_confnotc_undeliverable_share": (
+        "State-year matched-coverage share of confirmation notices undeliverable (2020+).",
+        "proportion [0, 1]",
+    ),
+    "state_confnotc_update_share": (
+        "State-year matched-coverage share of confirmation notices updated (2024+).",
+        "proportion [0, 1]",
+    ),
+    "state_confnotc_nochange_share": (
+        "State-year matched-coverage share of confirmation notices unchanged (2020+).",
+        "proportion [0, 1]",
+    ),
+    "state_confnotc_share_sum_exceeds_one_flag": (
+        "True when state confirmation-notice outcome shares sum above 1.0.",
+        "boolean",
+    ),
+    "state_confnotc_top_reason_key": (
+        "Most frequent confirmation-notice trigger reason key in the state-year (2024+).",
+        "category/code",
+    ),
+    "state_confnotc_top_reason_share": (
+        "Share of state-year confirmation notices attributed to state_confnotc_top_reason_key.",
+        "proportion [0, 1]",
+    ),
+    "eavs_a12e_nonvoting_removal_rate": (
+        "County strict-binomial A12e non-voting removal rate (remov_novote / regist_tot; "
+        "masked on IL Section A-E swap / registration-drop errata).",
+        "proportion [0, 1]",
+    ),
+    "eric_member_election_day": (
+        "True when the state was an ERIC member on Election Day of this cycle.",
+        "boolean",
+    ),
+    "eric_member_intercycle": (
+        "Inter-cycle ERIC membership trajectory (full_cycle_member, joined_mid_cycle, "
+        "rejoined_mid_cycle, exited_mid_cycle, or non_member).",
+        "category/code",
+    ),
+    "covi_final_score": (
+        "Cost of Voting Index (COVI) state-year composite score (lower = easier access).",
+        "index",
+    ),
+    "covi_final_rank": ("Cost of Voting Index (COVI) ordinal state rank (1 = easiest).", "rank"),
+    "covi_2022_irt": (
+        "COVI 2022 Item Response Theory (IRT) latent voting-cost score.",
+        "index",
+    ),
+    "sdi_democracy_mcmc": ("State Democracy Index 2.0 MCMC latent democracy score.", "index"),
+    "sdi_democracy_additive": (
+        "State Democracy Index 2.0 additive composite democracy score.",
+        "index",
+    ),
+    "jloffredo_ncsl_bill_count": (
+        "State-year count of NCSL election-policy bills tracked in jloffredo dataset.",
+        "count",
+    ),
+    "jloffredo_ncsl_enacted_count": (
+        "State-year count of enacted NCSL election-policy bills in jloffredo dataset.",
+        "count",
+    ),
+    "jloffredo_vrl_bill_count": (
+        "State-year count of Voting Rights Lab bills tracked in jloffredo dataset.",
+        "count",
+    ),
+    "jloffredo_vrl_expansive_count": (
+        "State-year count of Voting Rights Lab expansive voting bills.",
+        "count",
+    ),
+    "jloffredo_vrl_restrictive_count": (
+        "State-year count of Voting Rights Lab restrictive voting bills.",
+        "count",
+    ),
+    "legiscan_election_bills_count": (
+        "State-cycle count of election-related bills from LegiScan (biennial mapped to even yr).",
+        "count",
+    ),
+    "legiscan_enacted_election_bills": (
+        "State-cycle count of enacted election-related bills from LegiScan.",
+        "count",
+    ),
+    "openstates_election_bill_count": (
+        "State-year count of election-related bills ingested from OpenStates.",
+        "count",
+    ),
+    "state_nvra_removals_total": (
+        "County-level total NVRA removals reported by state administrative portals.",
+        "count",
+    ),
+    "state_nvra_inactive_purge": (
+        "County-level inactive-voter purge count reported by state administrative portals.",
+        "count",
+    ),
+    "state_nvra_removals_statewide": (
+        "Statewide total NVRA removals (kept separate from county counts to avoid broadcast).",
+        "count",
+    ),
+    "state_nvra_geo_level": (
+        "Geographic reporting level of attached state NVRA removal records (county/state).",
+        "category/code",
+    ),
+    "state_nvra_source": (
+        "Source portal identifier for attached state NVRA removal records.",
+        "category/code",
+    ),
+    "expected_migration_outflow_count": (
+        "Expected 1-year annual adult domestic out-migration count for the county.",
+        "count",
+    ),
+    "expected_adult_deaths_count": (
+        "Expected 1-year annual adult mortality count for the county.",
+        "count",
+    ),
+    "expected_natural_churn_count": (
+        "1-year annual ceiling of expected natural demographic churn (migration + deaths; "
+        "EXCESS_PURGE_RATIO_THRESHOLD = 2.0 corresponds to 2x annual / ~1x 2-year EAVS cycle).",
+        "count",
+    ),
+    "expected_natural_churn_rate": (
+        "1-year annual ceiling expected natural churn rate (NOT comparable directly to 2-year "
+        "730.5-day compounded sentinel_expected_churn_rate = 1 - (1 - r)^2, ~1.92x annual).",
+        "proportion [0, 1]",
+    ),
+    "churn_components_complete": (
+        "True when both migration outflow and adult mortality inputs are populated.",
+        "boolean",
+    ),
+    "purge_vs_expected_churn_ratio": (
+        "Observed 2-year EAVS removals divided by 1-year expected_natural_churn_count "
+        "(requires remov_tot <= regist_tot; masked on IL errata).",
+        "ratio",
+    ),
+    "excess_removals_above_churn": (
+        "Signed difference: eavs_remov_tot minus 1-year expected_natural_churn_count "
+        "(requires remov_tot <= regist_tot; masked on IL errata).",
+        "count (signed)",
+    ),
+    "sentinel_expected_churn_rate": (
+        "2-year (730.5-day) compounded expected churn rate 1 - (1 - r)^2 (~1.92x annual "
+        "expected_natural_churn_rate; masked on IL errata).",
+        "proportion [0, 1]",
+    ),
+    "sentinel_eb_posterior_churn_rate": (
+        "Empirical-Bayes posterior voter-roll churn rate over the sentinel window (masked on IL "
+        "errata).",
+        "proportion [0, 1]",
+    ),
+    "sentinel_churn_anomaly_z": (
+        "Standardized z-score of observed vs. expected voter-roll churn (masked on IL errata).",
+        "z-score",
+    ),
+    "sentinel_nmf_residual": (
+        "Non-negative matrix factorization (NMF) reconstruction residual for roll churn "
+        "(masked on IL errata).",
+        "index",
+    ),
+    "sentinel_churn_anomaly_flag": (
+        "Nullable sentinel churn anomaly indicator (strictly NULL whenever "
+        "sentinel_churn_anomaly_z is NULL or on IL errata).",
+        "boolean",
+    ),
+    "sentinel_data_source_tier": (
+        "Data-source tier backing the sentinel churn estimate.",
+        "category/code",
+    ),
+    "sentinel_eric_status": (
+        "ERIC membership status tag recorded inside the sentinel churn panel.",
+        "category/code",
+    ),
+    "sentinel_interval_days": (
+        "Elapsed days between sentinel_snapshot_t0_date and sentinel_snapshot_t1_date.",
+        "days",
+    ),
+    "sentinel_snapshot_t0_date": (
+        "Baseline snapshot ISO date (t0) for sentinel voter-roll churn window.",
+        "date string",
+    ),
+    "sentinel_snapshot_t1_date": (
+        "Comparison snapshot ISO date (t1) for sentinel voter-roll churn window.",
+        "date string",
+    ),
+    "sentinel_black_vs_white_removal_gap_pp": (
+        "Signed Black-minus-White voter removal rate gap in percentage points (self-reported "
+        "or BIRDIE-validated only).",
+        "percentage points (signed)",
+    ),
+    "sentinel_hisp_vs_white_removal_gap_pp": (
+        "Signed Hispanic-minus-White voter removal rate gap in percentage points (self-reported "
+        "or BIRDIE-validated only).",
+        "percentage points (signed)",
+    ),
+    "sentinel_race_disparity_source": (
+        "Provenance/gate status for racial removal gaps (self_reported, birdie_validated, or "
+        "suppressed_kill_gate).",
+        "category/code",
+    ),
+    "sentinel_source_license": (
+        "Source license identifier for sentinel voter-roll churn records.",
+        "category/code",
+    ),
+    "lif_voter_identification_tier": (
+        "State Law-in-Force Election-Day voter ID strictness tier.",
+        "category/code",
+    ),
+    "lif_same_day_registration_flag": (
+        "State Law-in-Force indicator: Election-Day same-day registration available.",
+        "boolean",
+    ),
+    "lif_automatic_registration_flag": (
+        "State Law-in-Force indicator: automatic voter registration (AVR) enacted.",
+        "boolean",
+    ),
+    "lif_pre_election_judicial_events_count": (
+        "Count of pre-election judicial events affecting state election rules (post-election "
+        "filings excluded).",
+        "count",
+    ),
+    "lif_pre_election_scotus_shadow_orders_count": (
+        "Count of pre-election SCOTUS shadow-docket orders affecting state election rules.",
+        "count",
+    ),
+    "lif_pre_election_dd_emergency_count": (
+        "Count of pre-election emergency election-rule filings (Democracy Docket tracker).",
+        "count",
+    ),
+    "jansa_dori_score": (
+        "Jansa et al. state voter-registration restrictiveness/accessibility index (2004-2024, "
+        "50 states excluding DC).",
+        "index",
+    ),
+    "eric_panel_active_registered": (
+        "County active registered voters from ERIC-exit multistate panel (FL/MD/CO county only).",
+        "count",
+    ),
+    "eric_panel_removed_total": (
+        "County total removed voters from ERIC-exit multistate panel (FL/MD/CO county only).",
+        "count",
+    ),
+    "eric_panel_eric_membership_status": (
+        "ERIC membership status reported in ERIC-exit multistate panel.",
+        "category/code",
+    ),
+    "has_policy_survey": (
+        "True when Core EAVS policy_survey row exists for this (Year, State_Abbr) (2008+).",
+        "boolean",
+    ),
+    "has_jansa_dori": (
+        "True when Jansa DORI score exists for this (Year, State_Abbr) (2004-2024, non-DC).",
+        "boolean",
+    ),
+    # Mart 4: Polling Access, Wait Telemetry, SPAE, CES, GHCN, LODES
+    "eavs_dropbox_mail_return_share": (
+        "County pairwise share of returned mail ballots deposited via drop boxes (2022+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_dropboxes_per_100k_registered": (
+        "County pairwise drop boxes per 100,000 registered voters (2022+).",
+        "drop boxes per 100k registered",
+    ),
+    "state_dropbox_mail_return_share": (
+        "State-year matched-coverage drop-box share of returned mail repeated on counties (2022+).",
+        "proportion [0, 1]",
+    ),
+    "state_dropboxes_per_100k_registered": (
+        "State-year matched-coverage drop boxes per 100k registered repeated on counties (2022+).",
+        "drop boxes per 100k registered",
+    ),
+    "eavs_new_pollworker_share": (
+        "County pairwise share of poll workers who are newly recruited (2022+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_voters_per_pollworker": (
+        "In-person ballots (turnout_ed + turnout_ev, never falling back to all-mail turnout_tot) "
+        "divided by poll workers; masks pworker_tot < 1.0, Section D/F errata rows (IL 2020, "
+        "RI 2020, OH 2008), and outliers > 5,000 when pworker_tot <= 2.",
+        "voters/pollworker",
+    ),
+    "publici_state_site_count": (
+        "State-year total polling places from PublicI 2012-2020 panel (repeated on counties).",
+        "count",
+    ),
+    "publici_state_precinct_count": (
+        "State-year total precincts from PublicI 2012-2020 panel (repeated on counties).",
+        "count",
+    ),
+    "registry_polling_site_count": (
+        "County count of polling sites in the 50-feed national registry (Year >= 2024).",
+        "count",
+    ),
+    "registry_dropbox_count": (
+        "County count of ballot drop-box sites in the 50-feed national registry (Year >= 2024).",
+        "count",
+    ),
+    "registry_early_vote_site_count": (
+        "County count of early-voting/vote-center sites in the national registry (Year >= 2024).",
+        "count",
+    ),
+    "registry_ada_accessible_share": (
+        "Mean share of county national-registry sites marked ADA accessible (Year >= 2024).",
+        "proportion [0, 1]",
+    ),
+    "pdf_dropbox_site_count": (
+        "County count of drop-box locations extracted from FL/MD official PDFs.",
+        "count",
+    ),
+    "pdf_ev_site_count": (
+        "County count of early-voting sites extracted from FL official PDFs.",
+        "count",
+    ),
+    "spae_state_wait_mean_minutes": (
+        "MIT SPAE statewide mean reported polling-place wait time in minutes.",
+        "minutes",
+    ),
+    "spae_state_wait_over_30m_share": (
+        "MIT SPAE statewide share of in-person voters waiting > 30 minutes.",
+        "proportion [0, 1]",
+    ),
+    "spae_state_polling_difficult_share": (
+        "MIT SPAE statewide share reporting difficulty finding their polling place.",
+        "proportion [0, 1]",
+    ),
+    "spae_state_reg_problem_rate": (
+        "MIT SPAE statewide share reporting voter-registration problems at the polls.",
+        "proportion [0, 1]",
+    ),
+    "spae_state_confidence_own_share": (
+        "MIT SPAE statewide share confident their own ballot was counted accurately.",
+        "proportion [0, 1]",
+    ),
+    "spae_county_unweighted_n": (
+        "Unweighted MIT SPAE respondent count mapped to county via HUD ZIP crosswalk "
+        "(preserved even when < 10 while county point estimates are suppressed).",
+        "count",
+    ),
+    "spae_county_wait_mean_minutes": (
+        "MIT SPAE county mean wait time in minutes (suppressed to NULL when "
+        "spae_county_unweighted_n < 10).",
+        "minutes",
+    ),
+    "spae_county_wait_over_30m_share": (
+        "MIT SPAE county share waiting > 30 minutes (NULL when spae_county_unweighted_n < 10).",
+        "proportion [0, 1]",
+    ),
+    "spae_county_polling_difficult_share": (
+        "MIT SPAE county share reporting polling-place difficulty (NULL when "
+        "spae_county_unweighted_n < 10).",
+        "proportion [0, 1]",
+    ),
+    "spae_county_equipment_problem_rate": (
+        "MIT SPAE county share reporting voting-equipment problems (NULL when "
+        "spae_county_unweighted_n < 10).",
+        "proportion [0, 1]",
+    ),
+    "ces_county_unweighted_n": (
+        "Unweighted Cumulative CES respondent count in the county-year.",
+        "count",
+    ),
+    "ces_county_vv_turnout_rate": (
+        "Cumulative CES county voter-file-validated turnout rate.",
+        "proportion [0, 1]",
+    ),
+    "ces_county_self_turnout_rate": (
+        "Cumulative CES county self-reported turnout rate (WARNING: social-desirability "
+        "over-reporting bias; median ~99.7% vs ~55.4% validated ces_county_vv_turnout_rate).",
+        "proportion [0, 1]",
+    ),
+    "ces_county_mode_mail_share": (
+        "Cumulative CES county share of voters casting ballots by mail/absentee.",
+        "proportion [0, 1]",
+    ),
+    "ces_state_vv_turnout_rate": (
+        "Cumulative CES statewide voter-file-validated turnout rate.",
+        "proportion [0, 1]",
+    ),
+    "ces_state_mode_mail_share": (
+        "Cumulative CES statewide share of voters casting ballots by mail/absentee.",
+        "proportion [0, 1]",
+    ),
+    "ghcn_ed_station_count": (
+        "Count of NOAA GHCN weather stations reporting Election-Day observations in county.",
+        "count",
+    ),
+    "ghcn_ed_prcp_mean_mm": (
+        "Mean Election-Day precipitation across county GHCN stations (millimeters).",
+        "mm",
+    ),
+    "ghcn_ed_rain_any_flag": (
+        "True when mean Election-Day precipitation > 0 mm (NULL if observation/stations absent).",
+        "boolean",
+    ),
+    "ghcn_ed_heavy_rain_flag": (
+        "True when heavy Election-Day rain threshold is met (NULL if observation/stations absent).",
+        "boolean",
+    ),
+    "ghcn_ed_snow_mean_mm": (
+        "Mean Election-Day snowfall across county GHCN stations (millimeters).",
+        "mm",
+    ),
+    "ghcn_ed_tmax_mean_c": (
+        "Mean Election-Day daily maximum temperature across county GHCN stations (deg C).",
+        "degrees Celsius",
+    ),
+    "ghcn_ed_tmin_mean_c": (
+        "Mean Election-Day daily minimum temperature across county GHCN stations (deg C).",
+        "degrees Celsius",
+    ),
+    "ghcn_ed_freeze_flag": (
+        "True when Election-Day minimum temperature <= 0 C (NULL if observation/stations absent).",
+        "boolean",
+    ),
+    "ghcn_ev_prcp_mean_daily_mm": (
+        "Mean daily precipitation over the county early-voting window (millimeters).",
+        "mm",
+    ),
+    "ghcn_ev_rainy_day_share": (
+        "Share of early-voting days with measurable precipitation in county.",
+        "proportion [0, 1]",
+    ),
+    "ghcn_ev_snow_day_share": (
+        "Share of early-voting days with measurable snowfall in county.",
+        "proportion [0, 1]",
+    ),
+    "lodes_rac_total_jobs": (
+        "Census LODES 8 resident-area jobs (masked if rac_year != wac_year). "
+        "Static latest-vintage cross-sectional covariate (look-ahead when lodes_od_year > Year).",
+        "count",
+    ),
+    "lodes_wac_total_jobs": (
+        "Census LODES 8 workplace-area jobs. Static latest-vintage cross-sectional covariate "
+        "(look-ahead when lodes_od_year > Year).",
+        "count",
+    ),
+    "lodes_jobs_to_resident_workers_ratio": (
+        "Ratio of LODES workplace jobs to resident workers (masked if rac_year != wac_year). "
+        "Static latest-vintage cross-sectional covariate (look-ahead when lodes_od_year > Year).",
+        "ratio",
+    ),
+    "lodes_res_cross_county_commute_share": (
+        "Share of resident workers commuting to another county. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when lodes_od_year > Year).",
+        "proportion [0, 1]",
+    ),
+    "lodes_res_out_of_state_commute_share": (
+        "Share of resident workers commuting out of state. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when lodes_od_year > Year).",
+        "proportion [0, 1]",
+    ),
+    "lodes_work_cross_county_inflow_share": (
+        "Share of workplace jobs held by workers commuting from another county. Static "
+        "latest-vintage cross-sectional covariate (look-ahead when lodes_od_year > Year).",
+        "proportion [0, 1]",
+    ),
+    "polling_wait_minutes_live_p90": (
+        "90th-percentile continuous live polling-place wait time in minutes (NULL on "
+        "non-continuous/coded telemetry).",
+        "minutes",
+    ),
+    "polling_wait_minutes_live_mean": (
+        "Mean continuous live polling-place wait time in minutes (NULL on "
+        "non-continuous/coded telemetry).",
+        "minutes",
+    ),
+    "mrp_wait_minutes_mean": (
+        "Multilevel regression and poststratification (MRP) modeled county polling-place wait "
+        "time in minutes (NULL unless mrp_kill_gate_passed is True).",
+        "minutes",
+    ),
+    "polling_wait_live_site_count": (
+        "Count of polling sites reporting live wait telemetry in the county-year.",
+        "count",
+    ),
+    "polling_wait_coded_gt60min_share": (
+        "Share of live telemetry reports falling in coded > 60-minute interval.",
+        "proportion [0, 1]",
+    ),
+    "polling_wait_telemetry_scale_type": (
+        "Measurement scale of attached live wait telemetry (continuous, coded interval, or mixed).",
+        "category/code",
+    ),
+    "consolidation_load_spike_gt100pct": (
+        "True when polling-site consolidation increased voter load per site by > 100%.",
+        "boolean",
+    ),
+    "distance_jump_gt025mi": (
+        "True when mean polling-site catchment radius jumped by > 0.25 miles.",
+        "boolean",
+    ),
+    "catchment_radius_jump_miles": (
+        "Inter-cycle change in estimated polling-site catchment radius (miles).",
+        "miles",
+    ),
+    "consolidation_shock_source": (
+        "Data source backing polling-place consolidation shock metrics (publici_2012_2020 "
+        "strictly gated to Year <= 2020).",
+        "category/code",
+    ),
+    "density_calibrated_site_load": (
+        "Population-density-calibrated voters per polling site.",
+        "voters/site",
+    ),
+    "vote_center_indicator": (
+        "True when county operates consolidated vote centers.",
+        "boolean",
+    ),
+    "ces_geo_bridged_ct_flag": (
+        "True when Connecticut legacy county CES/shock rows were bridged onto 2022+ PRs.",
+        "boolean",
+    ),
+    "mrp_kill_gate_passed": (
+        "True when MRP wait-time model passed cross-validation kill gate.",
+        "boolean",
+    ),
+    "wait_model_mode": (
+        "Wait-time reporting mode (mrp_validated, descriptive_shock_and_telemetry_only, "
+        "or telemetry_only).",
+        "category/code",
+    ),
+    "chen_2016_wait_racial_gap_ebayes": (
+        "Chen et al. (2016) empirical-Bayes Black-White smartphone wait-time gap in minutes "
+        "(Year == 2016 only; masked on CT Planning Regions).",
+        "minutes",
+    ),
+    "chen_2016_wait_n": (
+        "Chen et al. (2016) smartphone-ping sample size in county (Year == 2016 only).",
+        "count",
+    ),
+    "tenex_hourly_telemetry_available_flag": (
+        "True when Tenex ElectionLink hourly check-in telemetry exists (Year in {2024, 2026}).",
+        "boolean",
+    ),
+    "tenex_ed_checkins_total": (
+        "Tenex ElectionLink Election-Day check-ins sum (early-vote-only counties remain NULL).",
+        "count",
+    ),
+    "nc_polling_site_count": (
+        "Count of deduplicated North Carolina polling sites in the county-cycle (2020-2026).",
+        "count",
+    ),
+    "nc_polling_site_exit_rate_next_cycle": (
+        "Forward-looking t -> t+2 share of North Carolina polling sites absent in the next "
+        "cycle (including 2024 -> 2026 pre-election registry exit; NOT contemporaneous).",
+        "proportion [0, 1]",
+    ),
+    "has_chen_2016_wait_times": (
+        "True when Chen et al. (2016) smartphone wait times attach (Year == 2016, non-CT-PR).",
+        "boolean",
+    ),
+    # Mart 5: Tech, Audits, EAC VVSG/VSTL, RLA
+    "eavs_in_person_turnout": (
+        "Coverage-gated statewide in-person ballots cast (turnout_ed + turnout_ev; 2020+).",
+        "count",
+    ),
+    "eavs_in_person_voters_per_pollworker": (
+        "Coverage-gated statewide in-person ballots divided by poll workers (2020+).",
+        "voters/pollworker",
+    ),
+    "eavs_paperless_dre_jurisdictions": (
+        "State-year count of EAVS jurisdictions reporting drenovvpat_use > 0 (NULL before 2008).",
+        "count",
+    ),
+    "eavs_paperless_dre_voter_share": (
+        "Coverage-gated voter-weighted share in paperless DRE jurisdictions (2020+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_epb_jurisdictions": (
+        "State-year count of EAVS jurisdictions reporting epb_use > 0 (NULL before 2024).",
+        "count",
+    ),
+    "eavs_epb_voter_share": (
+        "Coverage-gated voter-weighted share in electronic poll-book jurisdictions (2024+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_pworker_recruit_difficult_jurisdiction_share": (
+        "Share of responding jurisdictions reporting poll-worker recruitment difficulty (2020+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_pworker_recruit_difficult_voter_share": (
+        "Voter-weighted share reporting poll-worker recruitment difficulty (2020+).",
+        "proportion [0, 1]",
+    ),
+    "eavs_pworker_recruit_response_share": (
+        "Share of jurisdictions responding to EAVS poll-worker recruitment Likert item (2020+).",
+        "proportion [0, 1]",
+    ),
+    "vv_jurisdiction_count": (
+        "Count of Verified Voting jurisdictions matched in state-year.",
+        "count",
+    ),
+    "vv_paperless_dre_count": (
+        "Count of Verified Voting jurisdictions with any paperless DRE deployment.",
+        "count",
+    ),
+    "vv_standalone_paperless_dre_count": (
+        "Count of Verified Voting jurisdictions using standalone paperless DREs.",
+        "count",
+    ),
+    "vv_hybrid_paperless_dre_count": (
+        "Count of Verified Voting jurisdictions using hybrid/accessible paperless DREs.",
+        "count",
+    ),
+    "vv_all_mail_count": (
+        "Count of Verified Voting all-mail jurisdictions in state-year.",
+        "count",
+    ),
+    "vv_has_audit_law": ("True when state statute mandates post-election audits.", "boolean"),
+    "vv_has_rla": (
+        "True when state statute authorizes or mandates risk-limiting audits.",
+        "boolean",
+    ),
+    "vv_audit_is_binding": (
+        "True when audit outcomes can affect official certification.",
+        "boolean",
+    ),
+    "vv_all_ballots_audited": ("True when audit scope covers all ballots cast.", "boolean"),
+    "vv_audit_main_text": (
+        "Verified Voting summary description of the state's post-election audit statute.",
+        "text/code",
+    ),
+    "eac_certified_systems_total": (
+        "National count of active EAC-certified voting systems in this cycle (non-additive).",
+        "count",
+    ),
+    "eac_vvsg_2_0_systems_total": (
+        "National count of active EAC VVSG 2.0-certified systems (0 across 2004-2024 is "
+        "historically accurate; first VVSG 2.0 certifications occurred July 2025).",
+        "count",
+    ),
+    "eac_accredited_vstls_total": (
+        "National count of accredited EAC Voting System Test Laboratories (non-additive).",
+        "count",
+    ),
+    "eac_state_vstls_count": (
+        "Count of accredited EAC VSTLs physically located in this state.",
+        "count",
+    ),
+    "fedreg_eac_notice_count": (
+        "National count of Federal Register EAC notices published in this year (non-additive).",
+        "count",
+    ),
+    "state_rla_contests_audited": (
+        "Count of contests audited in state RLA/post-election audit logs.",
+        "count",
+    ),
+    "state_rla_batches_or_precincts_audited": (
+        "Count of batches or precincts audited in state RLA/post-election audit logs.",
+        "count",
+    ),
+    "state_rla_total_abs_variance": (
+        "Total absolute ballot-count variance observed across audited batches/precincts.",
+        "count",
+    ),
+    "state_rla_source": (
+        "Source state audit portal identifier (e.g., co_rla, ri_rla, ga_rla, nc_rla, nm_rla).",
+        "category/code",
+    ),
+    "has_state_rla_audit_data": (
+        "True iff state_rla_source is populated for this state-year.",
+        "boolean",
+    ),
+    # Mart 6: Governance, Finance, Shocks
+    "mohr_total_expenditure": (
+        "Total county election administration expenditure from Mohr et al. (USD).",
+        "USD",
+    ),
+    "mohr_cost_per_registered_voter": (
+        "Mohr et al. election expenditure per registered voter (USD/voter).",
+        "USD/voter",
+    ),
+    "mohr_cost_per_ballot": (
+        "Mohr et al. election expenditure per ballot cast (USD/ballot; masks values <= 0 or "
+        "> $500/ballot).",
+        "USD/ballot",
+    ),
+    "ctcl_grant_per_capita": (
+        "Legacy 2020 CTCL COVID-19 Response Grant amount per capita (USD/capita; Year=2020 only).",
+        "USD/capita",
+    ),
+    "ctcl_received_grant": (
+        "True when county received a legacy 2020 CTCL COVID-19 grant (Year=2020 only).",
+        "boolean",
+    ),
+    "hava_state_award_count": (
+        "Count of USAspending HAVA federal grant awards to state in cycle.",
+        "count",
+    ),
+    "hava_state_total_award_amount": (
+        "Total USAspending HAVA federal grant award dollars to state in cycle (USD).",
+        "USD",
+    ),
+    "hava_state_covid_cares_amount": (
+        "USAspending HAVA CARES Act COVID-19 supplemental award dollars to state (USD).",
+        "USD",
+    ),
+    "ca_sco_total_election_expenditure": (
+        "California State Controller's Office county election expenditure (USD).",
+        "USD",
+    ),
+    "ca_sco_expenditure_per_capita": (
+        "California SCO county election expenditure per capita (USD/capita).",
+        "USD/capita",
+    ),
+    "ferrer_clerk_turnover": (
+        "Nullable indicator (0 or 1) that an elected county clerk turned over during the 2-year "
+        "inter-election window {Y-1, Y} mapped onto EAVS cycle Y via ((yr + 1) // 2) * 2.",
+        "proportion [0, 1]",
+    ),
+    "ferrer_clerk_party": (
+        "Party affiliation of county clerk from Ferrer local election officials panel.",
+        "category/code",
+    ),
+    "ferrer_has_incumbent": (
+        "True when an incumbent clerk appeared in the Ferrer inter-election window {Y-1, Y}.",
+        "boolean",
+    ),
+    "lde_contest_count": (
+        "Local Elections Database (LDE) count of local contests in county-year.",
+        "count",
+    ),
+    "lde_contested_share": (
+        "LDE share of local contests with more than one candidate.",
+        "proportion [0, 1]",
+    ),
+    "lde_incumbent_turnover_rate": (
+        "LDE share of local contests exhibiting incumbent turnover.",
+        "proportion [0, 1]",
+    ),
+    "bpc_state_job_posting_count": (
+        "BPC deduplicated election-official job postings count for state-year.",
+        "count",
+    ),
+    "bpc_state_mean_salary": (
+        "BPC state-year mean election-official salary (USD/year; computed from non-duplicate "
+        "postings with 0 < salary_mean <= $500,000, excluding $0 and hourly-multiplier typos).",
+        "USD",
+    ),
+    "hall_vca_first_year": (
+        "First general-election year of California Voter's Choice Act (VCA) adoption (NULL "
+        "outside California).",
+        "year",
+    ),
+    "voteview_mean_nominate_dim1": (
+        "Mean DW-NOMINATE dimension-1 ideology score of state congressional delegation [-1, 1].",
+        "index",
+    ),
+    "voteview_sd_nominate_dim1": (
+        "Within-state standard deviation of DW-NOMINATE dimension-1 ideology scores.",
+        "index",
+    ),
+    "voteview_dem_share": (
+        "Democratic share of state congressional delegation (Voteview).",
+        "proportion [0, 1]",
+    ),
+    "voteview_rep_share": (
+        "Republican share of state congressional delegation (Voteview).",
+        "proportion [0, 1]",
+    ),
+    "fema_disaster_count": (
+        "Distinct OpenFEMA pre-election county disaster declarations (tribal 000 excluded).",
+        "count",
+    ),
+    "fema_has_pre_election_dr": (
+        "True when fema_disaster_count > 0 for the county-year (tribal 000 excluded).",
+        "boolean",
+    ),
+    "fema_state_has_tribal_decl": (
+        "True when any tribal non-county (000) OpenFEMA declaration occurred in state-year.",
+        "boolean",
+    ),
+    "noaa_storm_event_count": (
+        "Count of NOAA Storm Events recorded in the county pre-election window.",
+        "count",
+    ),
+    "noaa_election_day_event_count": (
+        "Count of NOAA Storm Events occurring on Election Day in the county.",
+        "count",
+    ),
+    "noaa_severe_storm_event_count": (
+        "Count of severe NOAA Storm Events recorded in the county pre-election window.",
+        "count",
+    ),
+    "noaa_damage_property_usd": (
+        "Estimated property damage from county NOAA Storm Events (USD).",
+        "USD",
+    ),
+    "evic_jurisdiction_size_tier": (
+        "EVIC official registration size tier (0_5k, 5k_25k, 25k_100k, over_100k).",
+        "category/code",
+    ),
+    "alarm_cd2020_n_districts": (
+        "State congressional district count in ALARM 2020 enacted-map simulations (2020+).",
+        "count",
+    ),
+    "alarm_cd2020_enacted_e_dem": (
+        "Expected Democratic seats under 2020 enacted congressional map (ALARM).",
+        "count",
+    ),
+    "alarm_cd2020_sim_e_dem_mean": (
+        "Mean expected Democratic seats across ALARM simulated redistricting ensemble.",
+        "count",
+    ),
+    "alarm_cd2020_enacted_egap": (
+        "Efficiency gap of 2020 enacted congressional map (ALARM signed proportion).",
+        "signed proportion [-1, 1]",
+    ),
+    "alarm_cd2020_sim_egap_mean": (
+        "Mean efficiency gap across ALARM simulated redistricting ensemble.",
+        "signed proportion [-1, 1]",
+    ),
+    "alarm_cd2020_enacted_pbias": (
+        "Partisan bias of 2020 enacted congressional map (ALARM signed proportion).",
+        "signed proportion [-1, 1]",
+    ),
+    "alarm_cd2020_sim_pbias_mean": (
+        "Mean partisan bias across ALARM simulated redistricting ensemble.",
+        "signed proportion [-1, 1]",
+    ),
+    "alarm_cd2020_enacted_county_splits": (
+        "Count of split counties in 2020 enacted congressional map (ALARM).",
+        "count",
+    ),
+    "alarm_cd2020_sim_county_splits_mean": (
+        "Mean count of split counties across ALARM simulated redistricting ensemble.",
+        "count",
+    ),
+    "state_cf_txn_count": (
+        "State-year campaign-finance contribution transaction count (CO TRACER / NY Socrata).",
+        "count",
+    ),
+    "state_cf_total_dollars": (
+        "State-year campaign-finance contribution total dollars (USD; CO TRACER / NY Socrata).",
+        "USD",
+    ),
+    "state_cf_small_txn_count_le200": (
+        "Count of individual <= $200 contribution transactions (NOT deduplicated unique donors).",
+        "count",
+    ),
+    "state_cf_small_txn_dollars_le200": (
+        "Dollar sum of individual <= $200 contribution transactions (USD).",
+        "USD",
+    ),
+    "state_cf_source": (
+        "State campaign-finance disclosure portal (co_tracer or ny_socrata).",
+        "category/code",
+    ),
+    "election_spend_total_usd": (
+        "Harmonized county total election expenditure (operating + capital; USD).",
+        "USD",
+    ),
+    "election_spend_per_reg_voter_usd": (
+        "Harmonized total election expenditure divided by eavs_regist_tot (USD/voter).",
+        "USD/voter",
+    ),
+    "cycle4_operating_spend_per_active_voter": (
+        "4-year rolling cycle operating election spend per active registered voter (USD/voter).",
+        "USD/voter",
+    ),
+    "cycle4_total_spend_per_active_voter": (
+        "4-year rolling cycle total election spend per active registered voter (USD/voter).",
+        "USD/voter",
+    ),
+    "coa_scope_grade": (
+        "Chart-of-accounts scope grade (e.g., election_only vs general_admin_proxy).",
+        "category/code",
+    ),
+    "spend_basis": (
+        "Fiscal accounting basis of harmonized election spend (e.g., actual_expenditure).",
+        "category/code",
+    ),
+    "is_headline_comparable": (
+        "True for election_only comparable budgets; forced False when election_spend_total_usd "
+        "< $500 or election_spend_per_reg_voter_usd < $0.25.",
+        "boolean",
+    ),
+    "finance_harmonized_source": (
+        "Preferred underlying source system supplying harmonized county election budgets.",
+        "category/code",
+    ),
+    "alfin_survey_kind": (
+        "Census ALFIN survey vintage/kind (census_of_govs vs annual_sample).",
+        "category/code",
+    ),
+    "vendor_ceiling_award_usd": (
+        "Contract ceiling / maximum award amount from vendor portals (USD; distinct from cash).",
+        "USD",
+    ),
+    "vendor_canonical_count": (
+        "Count of distinct canonical election vendors observed in county-year checkbook.",
+        "count",
+    ),
+    "coa_authority_tier": (
+        "Local election finance authority tier (e.g., county_plus_muni_twp_total).",
+        "category/code",
+    ),
+    "chicago_boec_vendor_cash_usd": (
+        "Chicago Board of Election Commissioners separate vendor cash disbursements (USD).",
+        "USD",
+    ),
+    "liberty_vote_rebrand_flag": (
+        "True for post-rebrand Liberty Vote vendor payments (strictly gated to Year >= 2025).",
+        "boolean",
+    ),
+    "irs990_election_grants_count": (
+        "Count of verified local/county government election-office IRS 990 grants in cycle.",
+        "count",
+    ),
+    # Mart 7: Equity, Disability, Tribal, Litigation
+    "is_self_reported_race_state": (
+        "True for statutory self-reported voter-race states (AL, FL, LA, NC, SC, WA).",
+        "boolean",
+    ),
+    "svra_black_share": (
+        "Self-reported voter registration share identifying as Black "
+        "(non-null only in SVRA states).",
+        "proportion [0, 1]",
+    ),
+    "svra_hispanic_share": (
+        "Self-reported voter registration share identifying as Hispanic.",
+        "proportion [0, 1]",
+    ),
+    "svra_white_share": (
+        "Self-reported voter registration share identifying as White.",
+        "proportion [0, 1]",
+    ),
+    "svra_asian_share": (
+        "Self-reported voter registration share identifying as Asian.",
+        "proportion [0, 1]",
+    ),
+    "svra_source": (
+        "Source portal for county self-reported voter race anchors (NULL when absent).",
+        "category/code",
+    ),
+    "svi_rpl_theme1_ses": (
+        "CDC SVI Theme 1 (Socioeconomic Status) county percentile ranking (2020+).",
+        "proportion [0, 1]",
+    ),
+    "svi_rpl_theme3_minority": (
+        "CDC SVI Theme 3 (Racial/Ethnic Minority Status) county percentile ranking (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_b18101_adult_disability_rate": (
+        "ACS B18101 adult (18+) disability share (2020+; exact alias of "
+        "acs_s1810_adult_disability_share when definitions match).",
+        "proportion [0, 1]",
+    ),
+    "acs_b18101_senior_65plus_disability_rate": (
+        "ACS B18101 senior (65+) disability share (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_s1810_adult_disability_share": (
+        "ACS S1810 adult (18+) disability share (2020+; exact alias of "
+        "acs_b18101_adult_disability_rate when definitions match).",
+        "proportion [0, 1]",
+    ),
+    "acs_s1810_ambulatory_18plus_share": (
+        "ACS S1810 adult (18+) ambulatory difficulty share (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_s1810_vision_18plus_share": (
+        "ACS S1810 adult (18+) vision difficulty share (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_mobility_rate_1yr": (
+        "ACS 1-year residential mobility rate (moved in past year; 2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_broadband_any_share": (
+        "ACS share of households with any broadband internet subscription (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_no_internet_share": (
+        "ACS share of households with no internet access (2020+).",
+        "proportion [0, 1]",
+    ),
+    "acs_adult_18plus_lep_share": (
+        "ACS share of adults (18+) with limited English proficiency (2020+).",
+        "proportion [0, 1]",
+    ),
+    "cps_raked_turnout_rate": (
+        "Hur-Achen raked CPS November Supplement overall state-year turnout rate.",
+        "proportion [0, 1]",
+    ),
+    "cps_raked_disability_turnout_rate": (
+        "Hur-Achen raked CPS state-year turnout rate among voters with disabilities.",
+        "proportion [0, 1]",
+    ),
+    "cps_raked_nondisability_turnout_rate": (
+        "Hur-Achen raked CPS state-year turnout rate among voters without disabilities.",
+        "proportion [0, 1]",
+    ),
+    "cps_raked_disability_turnout_gap": (
+        "Signed Hur-Achen raked CPS disability minus non-disability turnout gap.",
+        "signed proportion [-1, 1]",
+    ),
+    "has_aiannh_overlap": (
+        "True when county overlaps a Census AIANNH tribal area (2020+; nullable).",
+        "boolean",
+    ),
+    "aiannh_land_area_share": (
+        "Share of county land area overlapping Census AIANNH tribal lands (2020+).",
+        "proportion [0, 1]",
+    ),
+    "aian_cvap_share": (
+        "Share of county CVAP identifying as American Indian/Alaska Native (2020+).",
+        "proportion [0, 1]",
+    ),
+    "aiannh_tract_cvap_share": (
+        "Share of county CVAP residing in tracts overlapping AIANNH areas (2020+).",
+        "proportion [0, 1]",
+    ),
+    "pdb_low_response_score_pop_wtd": (
+        "Census Planning Database population-weighted Low Response Score (0-100 index; 2020+).",
+        "index",
+    ),
+    "pdb_med_hhd_inc": (
+        "Census Planning Database ACS 2020-2024 median household income (USD; 2020+).",
+        "USD",
+    ),
+    "bls_labor_force_count": (
+        "BLS LAUS county civilian labor force count (preferring annual average M13).",
+        "count",
+    ),
+    "vra_case_count": (
+        "UMich VRA Section 2 litigation case count in state-year.",
+        "count",
+    ),
+    "vra_plaintiff_success_count": (
+        "UMich VRA Section 2 cases with plaintiff success in state-year.",
+        "count",
+    ),
+    "vra_violation_found_count": (
+        "UMich VRA Section 2 cases with judicial violation finding in state-year.",
+        "count",
+    ),
+    "courtlistener_opinion_count": (
+        "Count of CourtListener v4 election-law opinions in state-year.",
+        "count",
+    ),
+    "courtlistener_published_opinion_count": (
+        "Count of published CourtListener v4 election-law opinions in state-year.",
+        "count",
+    ),
+    "tx_ssvr_share": (
+        "Texas Spanish Surname Voter Registration share of registered voters (TX counties).",
+        "proportion [0, 1]",
+    ),
+    "tx_ss_turnout_share": (
+        "Texas Spanish Surname share of ballots cast in general election (TX counties).",
+        "proportion [0, 1]",
+    ),
+    "urban_ed_n_leas": (
+        "Urban Institute CCD count of local education agencies. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "count",
+    ),
+    "urban_ed_number_of_schools": (
+        "Urban Institute CCD count of public schools. Static latest-vintage cross-sectional "
+        "covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "count",
+    ),
+    "urban_ed_ccd_total_enrollment": (
+        "Urban Institute CCD total K-12 student enrollment. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "count",
+    ),
+    "urban_ed_saipe_child_poverty_rate": (
+        "Urban Institute SAIPE child poverty rate. Static latest-vintage cross-sectional "
+        "covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "proportion [0, 1]",
+    ),
+    "urban_ed_locale_rural_share": (
+        "Share of enrolled students in rural-locale schools. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "proportion [0, 1]",
+    ),
+    "urban_ed_locale_city_share": (
+        "Share of enrolled students in city-locale schools. Static latest-vintage "
+        "cross-sectional covariate (look-ahead when urban_ed_data_year > Year on 2020/2022).",
+        "proportion [0, 1]",
+    ),
+    "state_felony_disenfranchised_black": (
+        "Sentencing Project statewide Black felony-disenfranchised citizens (non-additive).",
+        "count",
+    ),
+    "state_felony_disenfranchised_latino": (
+        "Sentencing Project statewide Latino felony-disenfranchised citizens (non-additive).",
+        "count",
+    ),
+    "vra_sec203_covered": (
+        "True when county is covered under VRA Section 203 language-assistance mandate.",
+        "boolean",
+    ),
+    "vra_sec203_language_count": (
+        "Count of VRA Section 203 covered minority-language groups in county.",
+        "count",
+    ),
+    "vra_sec203_determination_year": (
+        "Census VRA Section 203 determination year governing coverage.",
+        "year",
+    ),
+    "county_cvap_5yr_est": (
+        "ACS 5-year county citizen voting-age population (CVAP) estimate.",
+        "count",
+    ),
+    "county_cvap_5yr_moe": (
+        "ACS 5-year county CVAP 90% margin of error.",
+        "count",
+    ),
+    "county_cvap_high_moe_flag": (
+        "True when county_cvap_5yr_moe / county_cvap_5yr_est > 0.20 "
+        "(unreliable small-county CVAP).",
+        "boolean",
+    ),
+    "county_cvap_suppression_reason": (
+        "Reason county CVAP rate was suppressed (e.g., upstream_errata:VT_S_TOWN_FIPS_SHIFT).",
+        "category/code",
+    ),
+    # Mart 8: CD Manski Rollups & CVR Forensics
+    "cd_geoid": (
+        "4-character congressional district GEOID (2-digit state FIPS + 2-digit CD; 00 at-large, "
+        "98 DC delegate; 5 territory delegate districts excluded).",
+        "FIPS/GEOID",
+    ),
+    "metric_name": (
+        "Metric identifier carried by this long-format CD row (or cvr_forensics_only / "
+        "cvr_state_summary for CVR rows).",
+        "category/code",
+    ),
+    "aggregation_mode": (
+        "District aggregation mode (rate_from_counts, bounded_rate, statewide_at_large, "
+        "cvr_only, or state_fallback).",
+        "category/code",
+    ),
+    "n_counties_total": (
+        "Total counties overlapping this congressional district in the crosswalk.",
+        "count",
+    ),
+    "n_unsplit_counties": (
+        "Count of counties lying 100% inside this congressional district.",
+        "count",
+    ),
+    "n_split_counties": (
+        "Count of counties split across multiple congressional districts.",
+        "count",
+    ),
+    "exact_share": (
+        "Observed unsplit-county weight share in [0, 1]; < 0.50 forces "
+        "requires_manski_bounds=True; intermediate [0.50, 1.0) has split counties so neither "
+        "flag nor point_safe is set.",
+        "proportion [0, 1]",
+    ),
+    "has_split_counties": (
+        "True when one or more crosswalk counties cross this congressional district boundary.",
+        "boolean",
+    ),
+    "requires_manski_bounds": (
+        "True when exact_share < 0.50 or any crosswalk county is unobserved.",
+        "boolean",
+    ),
+    "cd_metric_lower": (
+        "Sharp Manski worst-case lower bound for metric_name on this congressional district.",
+        "metric unit (rate/proportion or count)",
+    ),
+    "cd_metric_weighted_est": (
+        "VAP/population-weighted point estimate for metric_name (masked to NULL whenever "
+        "cd_denom_weighted_est < 1.0).",
+        "metric unit (rate/proportion or count)",
+    ),
+    "cd_metric_upper": (
+        "Sharp Manski worst-case upper bound for metric_name on this congressional district.",
+        "metric unit (rate/proportion or count)",
+    ),
+    "manski_bound_width": (
+        "Width of the Manski identification interval (cd_metric_upper - cd_metric_lower).",
+        "metric unit (rate/proportion or count)",
+    ),
+    "cd_denom_weighted_est": (
+        "Estimated weighted denominator mass supporting cd_metric_weighted_est.",
+        "count (weighted denominator)",
+    ),
+    "cd_metric_point_safe": (
+        "Exact point estimate populated strictly when has_split_counties is False and all "
+        "crosswalk counties are observed (NULL in [0.50, 1.0) split band).",
+        "metric unit (rate/proportion or count)",
+    ),
+    "cvr_residual_votes": (
+        "Exact Cast Vote Record residual votes across ALL contests (undervotes + overvotes; "
+        "preserved even when non-separable under/overvotes are NULL).",
+        "count",
+    ),
+    "cvr_rcv_ballots_cast": (
+        "CVR ballot evaluations restricted strictly to multi-round ranked-choice contests "
+        "(is_rcv=True and rcv_rounds>1).",
+        "count",
+    ),
+    "cvr_rcv_exhausted_ballots": (
+        "CVR exhausted ballots in multi-round ranked-choice contests.",
+        "count",
+    ),
+    "cvr_rcv_exhaustion_rate": (
+        "Multi-round RCV exhausted ballots divided by cvr_rcv_ballots_cast.",
+        "proportion [0, 1]",
+    ),
+    "cvr_sources": (
+        "Semicolon-delimited sorted CVR source stream tokens contributing to this row.",
+        "text/code",
+    ),
+    "has_cvr_forensics": (
+        "True on the single canonical row per (Year, cd_geoid) carrying CVR forensics.",
+        "boolean",
+    ),
+    "is_retrojected_boundary": (
+        "True when the election Year precedes the enactment cycle of this Congress map.",
+        "boolean",
+    ),
+    "precinct_spine_join_level": (
+        "Precinct-to-block spine attachment level (requires separate certified precinct-spine "
+        "bundle; WARN_DRIFT/GATED rows are masked).",
+        "category/code",
+    ),
+    "precinct_spine_canonical_count": (
+        "Count of canonical precinct polygons linked to district (PASS spines only).",
+        "count",
+    ),
+    "precinct_spine_geographic_votes": (
+        "Total geographic-precinct votes linked to district (PASS spines only).",
+        "count",
+    ),
+    "precinct_spine_nongeo_vote_share": (
+        "Share of votes in non-geographic/administrative precincts (PASS spines only).",
+        "proportion [0, 1]",
+    ),
+    "precinct_spine_block_vap_2020": (
+        "Census 2020 block voting-age population matched on PASS precinct spines.",
+        "count",
+    ),
+    "precinct_spine_das_small_area_share": (
+        "Small-area DAS-noise exposure share on PASS precinct spines.",
+        "proportion [0, 1]",
+    ),
+    "precinct_spine_qa_status": (
+        "Precinct-spine QA certification status (PASS, WARN_DRIFT, or GATED).",
+        "category/code",
+    ),
 }
 
 
@@ -2855,7 +4681,105 @@ _TABLE_COLUMN_DESCRIPTION_AND_UNIT: dict[tuple[str, str], tuple[str, str]] = {
         "(signed rate, raw unbounded; see residual_vote_rate_clean for [-0.05, 0.05] clean rate).",
         "signed rate (raw unbounded; see residual_vote_rate_clean)",
     ),
+    ("mart_6_governance_finance_shocks", "mohr_capital_total"): (
+        "County annual election administration capital expenditure from Mohr et al. (signed USD; "
+        "may be negative for prior-year credit adjustments, e.g. 2016|CA|06081 -$3,836).",
+        "USD",
+    ),
+    ("mart_6_governance_finance_shocks", "ctcl_grant_amount_usd"): (
+        "Legacy 2020 CTCL COVID-19 Response Grant amount in USD (Year=2020 only). "
+        "WARNING: 2020 IRS 990 CTCL government grants overlap with positive "
+        "ctcl_grant_amount_usd (> 0) and irs990_election_grants_usd - do NOT sum both columns.",
+        "USD",
+    ),
+    ("mart_6_governance_finance_shocks", "irs990_election_grants_usd"): (
+        "Verified local/county government election-office grant total from IRS 990 filings "
+        "in USD. WARNING: overlaps with positive legacy ctcl_grant_amount_usd (> 0) in 2020 "
+        "- do NOT sum both columns together.",
+        "USD",
+    ),
+    ("mart_7_equity_disability_tribal_litigation", "ecological_fallacy_guard_flag"): (
+        "True iff county-level self-reported voter race (svra_source / svra_black_share) is "
+        "absent on this row and demographic comparisons rely on ecological covariates (boolean).",
+        "boolean",
+    ),
 }
+
+
+def _county_mart_repeated_source_grain(table_name: str, field_name: str) -> str | None:
+    """Return higher-level source grain for repeated non-additive columns on mart tables."""
+    if table_name == "mart_1_turnout_residual_votes":
+        if field_name in {"fvap_pevs_national_uocava_records", "fvap_pevs_series_count"}:
+            return "national_year"
+        return None
+    if table_name == "mart_5_tech_audits_certification":
+        if field_name in {
+            "eac_certified_systems_total",
+            "eac_vvsg_2_0_systems_total",
+            "eac_accredited_vstls_total",
+            "fedreg_eac_notice_count",
+        }:
+            return "national_year"
+        return None
+    if table_name == "mart_2_mail_rejection_lost_votes":
+        if field_name == "dropped_muni_voter_share" or field_name.startswith(
+            ("state_mail_", "state_cured_", "lif_")
+        ):
+            return "state_year"
+        return None
+    if table_name == "mart_3_list_maintenance_policy":
+        if field_name in {
+            "dropped_muni_voter_share",
+            "has_policy_survey",
+            "has_jansa_dori",
+            "state_nvra_removals_statewide",
+        } or field_name.startswith(
+            (
+                "state_confnotc_",
+                "eric_member_",
+                "covi_",
+                "sdi_",
+                "map_",
+                "jloffredo_",
+                "legiscan_",
+                "openstates_",
+                "lif_",
+                "jansa_",
+            )
+        ):
+            return "state_year"
+        return None
+    if table_name == "mart_4_polling_access_voter_exp":
+        if field_name == "dropped_muni_voter_share" or field_name.startswith(
+            ("state_dropbox_", "publici_state_", "spae_state_", "ces_state_")
+        ):
+            return "state_year"
+        return None
+    if table_name == "mart_6_governance_finance_shocks":
+        if field_name.startswith("evic_natl_tier_"):
+            return "national_size_tier_year"
+        if field_name in {
+            "dropped_muni_voter_share",
+            "fema_state_has_tribal_decl",
+        } or field_name.startswith(
+            ("hava_state_", "bpc_state_", "voteview_", "alarm_cd2020_", "state_cf_")
+        ):
+            return "state_year"
+        return None
+    if table_name == "mart_7_equity_disability_tribal_litigation":
+        if field_name in {
+            "dropped_muni_voter_share",
+            "is_self_reported_race_state",
+            "cps_hur_achen_raked_flag",
+            "vra_case_count",
+            "vra_plaintiff_success_count",
+            "vra_violation_found_count",
+        } or field_name.startswith(
+            ("cps_raked_", "courtlistener_", "state_felony_disenfranchised_")
+        ):
+            return "state_year"
+        return None
+    return None
 
 
 def _infer_unit_scale(
@@ -2899,15 +4823,6 @@ def _infer_unit_scale(
         return "mm"
     if low.endswith(("_pct", "_percent")) or low.startswith("pct_"):
         return "percentage points [0, 100]"
-    if (
-        low.endswith(("_share", "_rate", "_prob", "_weight"))
-        or "_rate_" in low
-        or "_share_" in low
-        or low.startswith(("rpl_", "ep_"))
-    ):
-        if low.startswith("ep_"):
-            return "percentage points [0, 100]"
-        return "proportion [0, 1]"
     if low.endswith("_ratio"):
         return "ratio"
     if low.endswith(("_fips", "_geoid", "fipscode", "fips_10_digit", "cd_geoid")):
@@ -2926,6 +4841,15 @@ def _infer_unit_scale(
         ("_count", "_tot", "_total", "_votes", "_jurisdictions", "_num", "_den", "_n")
     ):
         return "count"
+    if ltype == "number" and (
+        low.endswith(("_share", "_rate", "_prob", "_weight"))
+        or "_rate_" in low
+        or "_share_" in low
+        or low.startswith(("rpl_", "ep_"))
+    ):
+        if low.startswith("ep_"):
+            return "percentage points [0, 100]"
+        return "proportion [0, 1]"
     if ltype in {"date", "timestamp", "time"}:
         return ltype
     if ltype == "array":
@@ -3098,6 +5022,10 @@ def build_odcs_contract(
         prop["description"] = _infer_property_description(fld.name, prop, spec, cdef, unit_scale)
         cprops.append({"vendor": "ddk", "property": "unit_scale", "value": unit_scale})
         cprops.append({"vendor": "ddk", "property": "required_tier", "value": spec.tier})
+        repeated_grain = _county_mart_repeated_source_grain(spec.table_name, fld.name)
+        if repeated_grain is not None:
+            cprops.append({"vendor": "ddk", "property": "is_additive", "value": False})
+            cprops.append({"vendor": "ddk", "property": "source_grain", "value": repeated_grain})
         prop["customProperties"] = cprops
         if fld.name in spec.column_constraints:
             _apply_column_constraints(
@@ -4324,7 +6252,9 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
             _sql_zero_rule(
                 "medsl-residual-rate-clean-masks-outliers",
-                '("residual_vote_outlier_flag" IS TRUE AND "residual_vote_rate_clean" IS NOT NULL) '
+                '("residual_vote_outlier_flag" IS TRUE AND ("residual_vote_rate_clean" IS NOT NULL '
+                'OR NOT (("residual_vote_rate" IS NULL AND "turnout_tot" = 0 '
+                'AND "total_pres_votes" > 0) OR ABS("residual_vote_rate") > 0.05 - 1e-12))) '
                 'OR ("residual_vote_outlier_flag" IS FALSE AND ('
                 '"residual_vote_rate" IS NULL '
                 'OR ABS("residual_vote_rate") > 0.05 + 1e-12 '
@@ -4334,7 +6264,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 '"residual_vote_rate" IS NOT NULL '
                 'OR "residual_vote_rate_clean" IS NOT NULL '
                 'OR ("turnout_tot" = 0 AND "total_pres_votes" > 0)))',
-                "residual_vote_outlier_flag must be NULL on missing inputs, True when "
+                "residual_vote_outlier_flag must be NULL on missing inputs, True iff "
                 "|residual_vote_rate| > 0.05 or turnout_tot=0 with pres votes > 0, and "
                 "residual_vote_rate_clean must mask outlier rows to NULL.",
             ),
@@ -7951,10 +9881,10 @@ def verify_lineage_sidecar(
         if registered_dataset_ids is not None
         else _registered_dataset_ids()
     )
-    known_optional_pairs: frozenset[tuple[str, str]] | None = (
+    known_optional_pairs: frozenset[tuple[str, str]] = (
         frozenset(allowed_optional_pairs)
         if allowed_optional_pairs is not None
-        else (_registered_optional_local_pairs() if registered_dataset_ids is None else None)
+        else _registered_optional_local_pairs()
     )
     recomputed_dangling: list[dict[str, str]] = []
     recomputed_omitted_optional: list[dict[str, str]] = []
@@ -7984,12 +9914,7 @@ def verify_lineage_sidecar(
                     )
                     continue
                 is_optional = ref.get("optional") is True
-                if (
-                    is_optional
-                    and known_optional_pairs is not None
-                    and ds_id in known_registered_ids
-                    and (ds_id, up_id) not in known_optional_pairs
-                ):
+                if is_optional and (ds_id, up_id) not in known_optional_pairs:
                     errors.append(
                         f"lineage {ds_id}: optional=True for {up_id!r} is not registered as "
                         "optional in the authoritative registry."

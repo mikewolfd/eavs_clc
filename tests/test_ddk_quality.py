@@ -2476,6 +2476,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_turnout_jurisdiction_coverage_share": 1.0,
             "eavs_is_pre2020_ungated_sum": False,
             "eavs_turnout_all_zero_flag": False,
+            "eavs_regist_all_zero_flag": False,
             "eavs_active_registration_rate": 0.85,
             "eavs_active_registration_rate_exceeds_one_flag": False,
             "eavs_turnout_rate_cvap": 0.65,
@@ -2494,6 +2495,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart1-turnout-all-zero-flag-consistency": {
                 "eavs_turnout_tot": 0.0,
                 "eavs_turnout_all_zero_flag": False,
+            },
+            "mart1-regist-all-zero-flag-consistency": {
+                "eavs_regist_tot": 0.0,
+                "eavs_regist_all_zero_flag": False,
             },
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
             "mart1-uocava-sdr-flags-null-honest": {"eavs_uocava_rate_exceeds_one_flag": False},
@@ -2514,6 +2519,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_mail_trans_tot": 100.0,
             "eavs_mail_ret": 80.0,
             "eavs_mail_rej_tot": 5,
+            "estimated_unreturned_plus_rejected_mail": 25.0,
             "has_state_admin_mail_detail": False,
             "usps_spm_bridged_flag": False,
             "lost_votes_understate_caveat_flag": True,
@@ -2536,6 +2542,14 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart2-mail-late-risk-kill-gate": {"mail_late_risk_kill_gate_passed": False},
             "mart2-usps-rto-temporal-gate": {"usps_rto_gt50mi_share": 0.45},
             "mart2-lost-votes-understate-flag": {"lost_votes_understate_caveat_flag": False},
+            "mart2-est-lost-votes-conservation": {
+                "estimated_unreturned_plus_rejected_mail": 150.0,
+            },
+            "mart2-mail-funnel-rates-masked-on-acc-gt-ret": {
+                "mail_funnel_accepted_count": 90.0,
+                "mail_funnel_accepted_gt_returned_flag": True,
+                "mail_funnel_unreturned_rate": 0.15,
+            },
             "mart2-mail-funnel-accepted-gt-returned-consistent": {
                 "mail_funnel_accepted_count": 90.0,
                 "mail_funnel_accepted_gt_returned_flag": False,
@@ -2588,6 +2602,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart3-eric-membership-consistency": {"eric_member_election_day": False},
             "mart3-excess-purge-flag-consistency": {"purge_vs_expected_churn_ratio": 3.5},
             "mart3-churn-conservation": {"excess_removals_above_churn": 99.0},
+            "mart3-sentinel-anomaly-flag-null-honest": {"sentinel_churn_anomaly_flag": False},
             "mart3-map-snapshot-vintage-gate": {"Year": 2022, "map_overall_score": 25.0},
         },
     },
@@ -2638,6 +2653,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "Year": 2018,
                 "lodes_rac_total_jobs": 5000.0,
             },
+            "mart4-spae-county-min-n": {
+                "spae_county_unweighted_n": 5,
+                "spae_county_wait_mean_minutes": 18.0,
+            },
         },
     },
     "mart_5_tech_audits_certification": {
@@ -2664,6 +2683,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart5-vv-dre-bounds": {"vv_standalone_paperless_dre_count": 3},
             "mart5-rla-flag-consistency": {"has_state_rla_audit_data": False},
             "mart5-vvsg-2-0-post-2021-only": {"Year": 2020, "eac_vvsg_2_0_systems_total": 7},
+            "mart5-dre-epb-cycle-null-gate": {"Year": 2022, "eavs_epb_jurisdictions": 3},
         },
     },
     "mart_6_governance_finance_shocks": {
@@ -2777,6 +2797,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "cd_metric_weighted_est": 0.02,
             "cd_metric_upper": 0.04,
             "manski_bound_width": 0.03,
+            "cd_denom_weighted_est": 100.0,
             "cd_metric_point_safe": None,
             "has_cvr_forensics": False,
             "is_retrojected_boundary": False,
@@ -2888,7 +2909,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 70
+    assert len(expected_rules) == 76
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -3169,8 +3190,20 @@ def test_mart_partial_relationships_scoped_join_metrics(tmp_path: Path) -> None:
     m5_base = dict(_MART_SQL_CASES["mart_5_tech_audits_certification"]["clean"])  # type: ignore[arg-type]
     m5_rows = [
         {**m5_base, "Year": 2024, "State_Abbr": "VA", "has_state_rates": True},
-        {**m5_base, "Year": 2018, "State_Abbr": "VA", "has_state_rates": False},
-        {**m5_base, "Year": 2022, "State_Abbr": "PR", "has_state_rates": False},
+        {
+            **m5_base,
+            "Year": 2018,
+            "State_Abbr": "VA",
+            "has_state_rates": False,
+            "eavs_epb_jurisdictions": None,
+        },
+        {
+            **m5_base,
+            "Year": 2022,
+            "State_Abbr": "PR",
+            "has_state_rates": False,
+            "eavs_epb_jurisdictions": None,
+        },
     ]
     write_parquet_atomic(
         apply_arrow_schema(pd.DataFrame(m5_rows), mart.MART_5_SCHEMA),
@@ -3761,7 +3794,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) == 114
+    assert len(all_registered_sql) == 120
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():

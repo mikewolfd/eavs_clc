@@ -49,6 +49,7 @@ from companions.state_admin._helpers import (
     build_state_admin_spec,
     detect_text_encoding,
     read_excel_calamine,
+    safe_shred_raw_file,
 )
 from eavs.download import blocked_network_transport
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256, write_text_atomic
@@ -610,13 +611,17 @@ def build_me_absentee_stream(
     *,
     ab_url: str = ME_AB_DEFAULT_URL,
     local_raw_path: Path | None = None,
-    shred_local_raw: bool = True,
+    shred_local_raw: bool = False,
     year: int = 2026,
     voter_record_callback: Callable[[dict[str, str]], None] | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
 ) -> MeAbsenteeBuildResult:
-    """Tier C PII-streaming aggregator for Maine AB Voter File; shreds raw PII immediately."""
+    """Tier C PII-streaming aggregator for Maine AB Voter File.
+
+    Downloaded transient files are always shredded immediately. Caller-supplied ``local_raw_path``
+    files are preserved by default (``shred_local_raw=False``) and refused if outside ``raw_dir``.
+    """
     paths = paths_for(data_dir, tier="C", subdir=SUBDIR_TIER_C)
     assert_disk_headroom(paths.external_dir)
     out_pq = paths.external_dir / "me_absentee_summary.parquet"
@@ -682,13 +687,11 @@ def build_me_absentee_stream(
             src_path, year=year, voter_record_callback=voter_record_callback
         )
     finally:
-        # Shred transient raw PII file immediately regardless of success or exception.
+        # Shred transient downloaded raw PII file unconditionally; gate local_raw_path to raw_dir.
         if tmp_path is not None:
-            tmp_path.unlink(missing_ok=True)
-            shredded = not tmp_path.exists()
+            shredded = safe_shred_raw_file(tmp_path, allowed_root=paths.raw_dir)
         elif local_raw_path is not None and shred_local_raw:
-            Path(local_raw_path).unlink(missing_ok=True)
-            shredded = not Path(local_raw_path).exists()
+            shredded = safe_shred_raw_file(local_raw_path, allowed_root=paths.raw_dir)
 
     pq_path, rec_path = write_parquet_with_receipt(
         agg_df,

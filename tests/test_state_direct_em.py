@@ -788,6 +788,33 @@ def test_me_results_tier_a_and_pii_stream_shred_tier_c(tmp_path: Path) -> None:
     res_c_off = direct_em_me.build_me_absentee_stream(tmp_path / "data", offline=True)
     assert res_c_off.row_counts == res_c.row_counts
 
+    # Adversarial: caller-supplied local_raw_path outside raw_dir is preserved by default
+    # and refused with ValueError when shred_local_raw=True.
+    outside_ab = tmp_path / "caller_me_ab.txt"
+    outside_ab.write_text(ab_txt, encoding="utf-8")
+    res_keep = direct_em_me.build_me_absentee_stream(
+        tmp_path / "data_keep", local_raw_path=outside_ab
+    )
+    assert res_keep.raw_shredded is False
+    assert outside_ab.exists()
+    with pytest.raises(ValueError, match="outside allowed_root"):
+        direct_em_me.build_me_absentee_stream(
+            tmp_path / "data_refuse", local_raw_path=outside_ab, shred_local_raw=True
+        )
+    assert outside_ab.exists()
+
+    # Local file strictly inside raw_dir IS shredded when shred_local_raw=True.
+    in_root_dir = tmp_path / "data_inroot" / "companions_local" / "state_admin" / "me_absentee"
+    raw_in_root = in_root_dir / "raw"
+    raw_in_root.mkdir(parents=True, exist_ok=True)
+    inside_ab = raw_in_root / "transient_me_ab.txt"
+    inside_ab.write_text(ab_txt, encoding="utf-8")
+    res_shred = direct_em_me.build_me_absentee_stream(
+        tmp_path / "data_inroot", local_raw_path=inside_ab, shred_local_raw=True
+    )
+    assert res_shred.raw_shredded is True
+    assert not inside_ab.exists()
+
 
 def test_mi_votercount_rsplit_multiword_and_precinct_equipment(tmp_path: Path) -> None:
     vc_txt = (

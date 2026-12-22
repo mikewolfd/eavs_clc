@@ -19,7 +19,7 @@ import {
   toTitleCaseCounty,
   wilsonInterval,
 } from './analytics.js';
-import { getDdkCatalog, loadParquetTable, type DdkCatalogState } from './ddk-client.js';
+import { CATALOG_LAYERS, getDdkCatalog, loadParquetTable, type DdkCatalogState } from './ddk-client.js';
 import {
   buildDreAuditSummary,
   buildStateReportingSummary,
@@ -1673,13 +1673,14 @@ export async function getMethodPayload() {
     activeReleaseId: store.catalog.activeReleaseId,
     releaseManifestUrl: store.catalog.releaseManifestUrl,
     datasetCount: store.catalog.datasets.length,
-    layerCounts: Array.from(layers.entries()).map(([layer, count]) => ({ layer, count })),
+    layerCounts: [...CATALOG_LAYERS, 'unlabeled' as const].flatMap((layer) =>
+      layers.has(layer) ? [{ layer, count: layers.get(layer)! }] : [],
+    ),
     datasets: store.catalog.datasets.map((d) => ({
       alias: d.alias,
       name: d.name,
       layer: d.layer,
       description: d.description,
-      license: d.license,
       rows: d.rows,
       sizeKb: Math.round(d.sizeBytes / 1024),
       columnCount: d.columns.length,

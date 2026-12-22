@@ -100,7 +100,6 @@ export interface MethodPayload {
     name: string;
     layer: string;
     description: string;
-    license: string;
     rows: number;
     sizeKb: number;
     columnCount: number;

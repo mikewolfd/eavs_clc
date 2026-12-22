@@ -87,7 +87,7 @@ export function SearchPage() {
               </section>
             )}
 
-            {data.query && data.totalCount === 0 && (
+            {data.query && data.totalCount - data.groups.datasets.length === 0 && (
               <div className="dd-card p-6">
                 <p className="m-0 text-[16px] text-[var(--ink-soft)]">
                   Nothing matched “{data.query}”. Try a county or state name, or one word such as{' '}

@@ -6,6 +6,14 @@ import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 
 const FIRST_DATASETS = 40;
 
+const LAYERS: Record<string, { label: string; plain: string }> = {
+  source: { label: 'Source', plain: 'One dataset each, cleaned up.' },
+  linked: { label: 'Linked', plain: 'Sources matched to the same places, plus scores and estimates.' },
+  answers: { label: 'Answers', plain: 'Ready-to-use tables that combine the other two.' },
+  unlabeled: { label: 'Not labeled', plain: 'The catalog does not say.' },
+};
+const layerLabel = (layer: string) => LAYERS[layer]?.label ?? layer;
+
 export function MethodPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getMethod>> | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -231,27 +239,38 @@ export function MethodPage() {
                 className="dd-input w-56"
               />
               <select
-                aria-label="Kind of table"
+                aria-label="Layer"
                 value={layerFilter}
                 onChange={(e) => setLayerFilter(e.target.value)}
                 className="dd-select"
               >
-                <option value="">All kinds</option>
+                <option value="">All layers</option>
                 {data.layerCounts.map((l) => (
                   <option key={l.layer} value={l.layer}>
-                    {l.layer} ({l.count})
+                    {layerLabel(l.layer)} ({l.count})
                   </option>
                 ))}
               </select>
             </div>
           </div>
 
+          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 m-0 mb-4">
+            {data.layerCounts.map((l) => (
+              <div key={l.layer} className="dd-card p-4">
+                <dt className="font-semibold text-[15px]">
+                  {layerLabel(l.layer)} · {l.count} tables
+                </dt>
+                <dd className="m-0 mt-1 text-[14px] text-[var(--ink-soft)]">{LAYERS[l.layer]?.plain}</dd>
+              </div>
+            ))}
+          </dl>
+
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Data tables">
             <table className="dd-table">
               <thead>
                 <tr>
                   <th scope="col">Table</th>
-                  <th scope="col">Kind</th>
+                  <th scope="col">Layer</th>
                   <th scope="col">Rows</th>
                   <th scope="col">Columns</th>
                   <th scope="col">Size</th>
@@ -260,8 +279,15 @@ export function MethodPage() {
               <tbody>
                 {(showAllDatasets ? visibleDatasets : visibleDatasets.slice(0, FIRST_DATASETS)).map((ds) => (
                   <tr key={ds.alias}>
-                    <td className="font-mono-data text-[13px] font-medium text-[var(--ink)]">{ds.alias}</td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{ds.layer}</td>
+                    <td className="font-mono-data text-[13px] font-medium text-[var(--ink)] align-top">
+                      {ds.alias}
+                      {ds.description && (
+                        <span className="block font-sans font-normal text-[13px] text-[var(--ink-soft)] mt-1 max-w-[70ch] line-clamp-3">
+                          {ds.description}
+                        </span>
+                      )}
+                    </td>
+                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{layerLabel(ds.layer)}</td>
                     <td className="font-mono-data">{n(ds.rows)}</td>
                     <td className="font-mono-data">{ds.columnCount}</td>
                     <td className="font-mono-data text-[var(--ink-muted)]">{n(ds.sizeKb)} KB</td>

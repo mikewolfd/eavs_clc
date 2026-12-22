@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { layerFromTags } from './ddk-client.js';
 import {
   exportExploreCsv,
   exportFindingCsv,
@@ -8,6 +9,7 @@ import {
   getExploreData,
   getFindingById,
   getHomeSummary,
+  getMethodPayload,
   getQuestionDetail,
   getStateDetail,
   getWaitTimesPayload,
@@ -337,4 +339,17 @@ test('Measure pickers list only years the data covers', async () => {
   assert.ok(wait && mail);
   assert.ok(wait.years.length < mail.years.length);
   assert.ok(mail.years.every((y) => states.availableYears.includes(y)));
+});
+
+test('Data list takes layers, descriptions and columns from the catalog, never from table names', async () => {
+  assert.equal(layerFromTags(['mail', 'layer:answers']), 'answers');
+  assert.equal(layerFromTags(['mail']), 'unlabeled');
+  assert.equal(layerFromTags(undefined), 'unlabeled');
+
+  const method = await getMethodPayload();
+  assert.deepEqual(method.layerCounts.map((l) => l.layer), ['source', 'linked', 'answers']);
+  for (const d of method.datasets) {
+    assert.ok(d.description.length > 20, `${d.alias}: description`);
+    assert.ok(d.columnCount > 0, `${d.alias}: columns`);
+  }
 });

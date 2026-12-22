@@ -2132,8 +2132,9 @@ def test_r4_p0_3_real_wave_filenames_and_columns(tmp_path: Path) -> None:
     assert float(ny12["cvr_rcv_exhaustion_rate"]) == pytest.approx(0.075)
     assert float(ny12["cvr_residual_vote_rate"]) == pytest.approx(0.015)
     ny09 = m8.loc[(2024, 119, "3609", "cvr_forensics_only")]
-    assert int(ny09["cvr_undervotes"]) == 3_000
-    assert int(ny09["cvr_overvotes"]) == 1_000
+    assert pd.isna(ny09["cvr_undervotes"])
+    assert pd.isna(ny09["cvr_overvotes"])
+    assert float(ny09["cvr_residual_votes"]) == pytest.approx(4_000.0)
     assert float(ny09["cvr_residual_vote_rate"]) == pytest.approx(0.020)
 
 
@@ -10233,3 +10234,625 @@ def test_wave3_il_swap_zero_turnout_mail_funnel_nonsep_cvr_hall_and_weights(
         assert pd.isna(cvr.loc[src, "cvr_undervotes"]), src
         assert pd.isna(cvr.loc[src, "cvr_overvotes"]), src
         assert float(cvr.loc[src, "cvr_residual_votes"]) == pytest.approx(exp_res)
+
+
+def test_wave4_structural_mart_integrity_fixes(tmp_path: Path) -> None:
+    """Verify Wave 4 structural fixes across mart_1..mart_8 end-to-end on synthetic inputs."""
+    import numpy as np
+
+    data_dir = tmp_path / "data"
+    extra = tmp_path / "extra"
+    out_dir = tmp_path / "marts"
+    t_a = extra / "companions"
+    t_c = extra / "companions_local"
+
+    ts = pd.DataFrame(
+        [
+            # 2006 NY all-zero regist_tot/turnout_tot
+            {
+                "Year": 2006,
+                "State_Abbr": "NY",
+                "FIPSCode": "3600100000",
+                "county_fips": "36001",
+                "regist_tot": 0.0,
+                "turnout_tot": 0.0,
+                "turnout_ed": 0.0,
+                "turnout_ev": 0.0,
+                "turnout_mail": 0.0,
+                "pworker_tot": np.nan,
+                "drenovvpat_use": np.nan,
+                "epb_use": np.nan,
+            },
+            # 2008 WI mail swap (rej > ret) + 2008 OH Knox fractional pworker
+            {
+                "Year": 2008,
+                "State_Abbr": "WI",
+                "FIPSCode": "5500100000",
+                "county_fips": "55001",
+                "regist_tot": 10_000.0,
+                "turnout_tot": 7_000.0,
+                "turnout_ed": 5_000.0,
+                "turnout_ev": 0.0,
+                "turnout_mail": 1_200.0,
+                "mail_trans_tot": 1_300.0,
+                "mail_ret": 1.0,
+                "mail_count": 1_199.0,
+                "mail_rej_tot": 1_218.0,
+                "pworker_tot": 50.0,
+                "drenovvpat_use": 0.0,
+                "epb_use": np.nan,
+            },
+            {
+                "Year": 2008,
+                "State_Abbr": "OH",
+                "FIPSCode": "3908300000",
+                "county_fips": "39083",
+                "regist_tot": 30_000.0,
+                "turnout_tot": 20_000.0,
+                "turnout_ed": 17_000.0,
+                "turnout_ev": 0.0,
+                "turnout_mail": 3_000.0,
+                "mail_trans_tot": 3_500.0,
+                "mail_ret": 3_000.0,
+                "mail_count": 2_950.0,
+                "mail_rej_tot": 50.0,
+                "pworker_tot": 0.292,
+                "drenovvpat_use": 1.0,
+                "epb_use": np.nan,
+            },
+            # 2010 NJ extreme pollworker outlier (1 worker, 20k in-person voters)
+            {
+                "Year": 2010,
+                "State_Abbr": "NJ",
+                "FIPSCode": "3403100000",
+                "county_fips": "34031",
+                "regist_tot": 50_000.0,
+                "turnout_tot": 25_000.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 0.0,
+                "turnout_mail": 5_000.0,
+                "pworker_tot": 1.0,
+            },
+            # 2020 KS Johnson null rej (must NOT coalesce to 0) + IL St. Clair swap
+            {
+                "Year": 2020,
+                "State_Abbr": "KS",
+                "FIPSCode": "2009100000",
+                "county_fips": "20091",
+                "regist_tot": 448_588.0,
+                "turnout_tot": 350_750.0,
+                "turnout_ed": 100_000.0,
+                "turnout_ev": 100_000.0,
+                "turnout_mail": 149_244.0,
+                "mail_trans_tot": 0.0,
+                "mail_ret": 0.0,
+                "mail_rej_tot": np.nan,
+                "pworker_tot": 1_000.0,
+            },
+            {
+                "Year": 2020,
+                "State_Abbr": "IL",
+                "FIPSCode": "1716300000",
+                "county_fips": "17163",
+                "regist_tot": 4_030.0,
+                "remov_tot": 440.0,
+                "turnout_tot": 120_617.0,
+                "turnout_ed": 50_000.0,
+                "turnout_ev": 30_000.0,
+                "turnout_mail": 31_237.0,
+                "pworker_tot": 29.0,
+            },
+            # 2024 AR (<95% CVAP cov), OH (all-NA mail flags), FL (acc > ret), IL Jefferson, NV
+            {
+                "Year": 2024,
+                "State_Abbr": "AR",
+                "FIPSCode": "0500100000",
+                "county_fips": "05001",
+                "regist_tot": 10_000.0,
+                "turnout_tot": 6_000.0,
+                "turnout_ed": 4_000.0,
+                "turnout_ev": 1_000.0,
+                "turnout_mail": 1_000.0,
+                "mail_trans_tot": 1_000.0,
+                "mail_ret": 900.0,
+                "mail_count": 880.0,
+                "mail_rej_tot": 20.0,
+                "pworker_tot": 100.0,
+                "epb_use": 1.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "OH",
+                "FIPSCode": "3900100000",
+                "county_fips": "39001",
+                "regist_tot": 20_000.0,
+                "turnout_tot": 12_000.0,
+                "turnout_ed": 8_000.0,
+                "turnout_ev": 2_000.0,
+                "turnout_mail": 2_000.0,
+                "pworker_tot": 100.0,
+                "epb_use": 1.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "FL",
+                "FIPSCode": "1201100000",
+                "county_fips": "12011",
+                "regist_tot": 100_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_ed": 20_000.0,
+                "turnout_ev": 20_000.0,
+                "turnout_mail": 20_000.0,
+                "pworker_tot": 500.0,
+                "epb_use": 1.0,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1708100000",
+                "county_fips": "17081",
+                "regist_tot": 25_340.0,
+                "remov_tot": 30_600.0,
+                "turnout_tot": 16_798.0,
+                "turnout_ed": 10_000.0,
+                "turnout_ev": 4_000.0,
+                "turnout_mail": 2_798.0,
+                "pworker_tot": 200.0,
+                "epb_use": 0.0,
+            },
+            # 2024 TX for BPC + Mohr/headline + Ferrer odd-year test
+            {
+                "Year": 2024,
+                "State_Abbr": "TX",
+                "FIPSCode": "4802100000",
+                "county_fips": "48021",
+                "regist_tot": 40_000.0,
+                "turnout_tot": 25_000.0,
+                "turnout_ed": 10_000.0,
+                "turnout_ev": 14_000.0,
+                "turnout_mail": 1_000.0,
+                "pworker_tot": 200.0,
+                "epb_use": 1.0,
+            },
+            # 2024 VA small county for low-N SPAE + clean CVR
+            {
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5101300000",
+                "county_fips": "51013",
+                "regist_tot": 100_000.0,
+                "turnout_tot": 70_000.0,
+                "turnout_ed": 30_000.0,
+                "turnout_ev": 25_000.0,
+                "turnout_mail": 15_000.0,
+                "pworker_tot": 500.0,
+                "epb_use": 1.0,
+            },
+            # 2026 NV mixed Clark (inseparable) + Esmeralda (separable) into CD 3204
+            {
+                "Year": 2026,
+                "State_Abbr": "NV",
+                "FIPSCode": "3200300000",
+                "county_fips": "32003",
+                "regist_tot": 100_000.0,
+                "turnout_tot": 70_000.0,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "NV",
+                "FIPSCode": "3200900000",
+                "county_fips": "32009",
+                "regist_tot": 1_000.0,
+                "turnout_tot": 700.0,
+            },
+        ]
+    )
+    ts["eavs_row_id"] = [
+        f"{int(r.Year)}:{r.State_Abbr}:{r.FIPSCode}" for r in ts.itertuples(index=False)
+    ]
+    write_parquet_atomic(ts, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AR",
+                    "turnout_rate_cvap_coverage_share": 0.9496,
+                    "has_cvap": True,
+                }
+            ]
+        ),
+        data_dir / "processed" / "state_rates.parquet",
+    )
+
+    # Companions
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "AR",
+                    "fec_house_total_votes": 6_500.0,
+                    "fec_highest_office_votes": 6_500.0,
+                }
+            ]
+        ),
+        t_a / "benchmarks" / "fec" / "fec_state_summary.parquet",
+        source_urls=["https://example.test/fec"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "OH",
+                    "county_fips_2022": "39001",
+                    "ballot_sent": pd.NA,
+                    "ballot_returned": pd.NA,
+                    "record_count": 100,
+                }
+            ]
+        ),
+        t_c / "state_admin" / "oh" / "oh_absentee_summary.parquet",
+        source_urls=["https://example.test/oh"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_id": "2024_general",
+                    "county_fips_2022": "12011",
+                    "mail_channel": "domestic_mail",
+                    "stage_3_mailed": 1_000.0,
+                    "stage_4_returned": 800.0,
+                    "stage_7_counted": 820.0,
+                    "rej_postal_late": 5.0,
+                }
+            ]
+        ),
+        t_c / "mail" / "mail_lifecycle_funnel_7state.parquet",
+        source_urls=["https://example.test/funnel"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "17163",
+                    "voter_churn_rate": 0.21,
+                    "expected_churn_rate": 0.08,
+                    "churn_anomaly_z": 3.4,
+                    "is_churn_anomaly_flag": True,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51013",
+                    "voter_churn_rate": np.nan,
+                    "expected_churn_rate": 0.08,
+                    "churn_anomaly_z": np.nan,
+                    "is_churn_anomaly_flag": False,
+                },
+            ]
+        ),
+        t_c / "sentinel" / "sentinel_churn_panel.parquet",
+        source_urls=["https://example.test/sentinel"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "county_fips_2022": "17163",
+                    "migration_outflow_count": 100.0,
+                    "adult_deaths_count": 50.0,
+                    "expected_natural_churn_count": 150.0,
+                    "expected_natural_churn_rate": 0.04,
+                    "churn_components_complete": True,
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "17081",
+                    "migration_outflow_count": 1_000.0,
+                    "adult_deaths_count": 500.0,
+                    "expected_natural_churn_count": 1_500.0,
+                    "expected_natural_churn_rate": 0.06,
+                    "churn_components_complete": True,
+                },
+            ]
+        ),
+        t_a / "churn" / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51013",
+                    "unweighted_n": 5,
+                    "wait_mean_minutes": 19.0,
+                    "wait_over_30m_share": 0.25,
+                }
+            ]
+        ),
+        t_a / "surveys" / "spae_2024_county_hud.parquet",
+        source_urls=["https://example.test/spae"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48021",
+                    "consolidation_shock_source": "publici_2012_2020",
+                    "site_load_spike_pct": 9_400.0,
+                    "consolidation_load_spike_gt100pct": True,
+                }
+            ]
+        ),
+        t_c / "shocks" / "county_polling_shock_features.parquet",
+        source_urls=["https://example.test/shocks"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "salary_mean": 60_000.0,
+                    "is_duplicate_job": False,
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "salary_mean": 20_819_999.2,
+                    "is_duplicate_job": False,
+                },
+            ]
+        ),
+        t_a / "governance" / "bpc" / "bpc_job_descriptions.parquet",
+        source_urls=["https://example.test/bpc"],
+        entity_grain="election_office",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "TX",
+                    "job_posting_count": 2,
+                    "mean_salary_mean": 10_439_999.6,
+                }
+            ]
+        ),
+        t_a / "governance" / "bpc" / "bpc_workforce_state_year.parquet",
+        source_urls=["https://example.test/bpc_sy"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2023,
+                    "policy_year": 2023,
+                    "county_fips_2022": "48021",
+                    "clerk_turnover": True,
+                },
+                {
+                    "Year": 2024,
+                    "policy_year": 2024,
+                    "county_fips_2022": "48021",
+                    "clerk_turnover": False,
+                },
+            ]
+        ),
+        t_a / "governance" / "ferrer" / "ferrer_elec_did.parquet",
+        source_urls=["https://example.test/ferrer"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48021",
+                    "total_expenditure": 200.0,
+                    "cost_per_registered_voter": 0.005,
+                    "cost_per_ballot": 6_099.0,
+                }
+            ]
+        ),
+        t_a / "finance" / "mohr_general_finance.parquet",
+        source_urls=["https://example.test/mohr"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "48021",
+                    "election_spend_total_usd": 200.0,
+                    "is_headline_comparable": True,
+                    "coa_scope_grade": "election_only",
+                }
+            ]
+        ),
+        t_a / "finance" / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    # Crosswalk + mixed NV 2026 CVRs into CD 3204
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "cd_geoid_119": "3204",
+                    "county_fips_2022": "32003",
+                    "county_land_share_in_cd": 0.25,
+                    "arealand_part": 1000.0,
+                    "is_split_county": True,
+                },
+                {
+                    "cd_geoid_119": "3204",
+                    "county_fips_2022": "32009",
+                    "county_land_share_in_cd": 1.0,
+                    "arealand_part": 500.0,
+                    "is_split_county": False,
+                },
+            ]
+        ),
+        t_a / "crosswalks" / "cd_sld_manski" / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/cd120"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "ballots_cast": 1000,
+                    "undervotes": 0,
+                    "overvotes": 0,
+                    "residual_votes": 200,
+                }
+            ]
+        ),
+        t_c / "cvr" / "clark_nv_cvr_forensics.parquet",
+        source_urls=["https://example.test/clark"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2026,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32009",
+                    "ballots_cast": 500,
+                    "undervotes": 40,
+                    "overvotes": 10,
+                    "residual_votes": 50,
+                }
+            ]
+        ),
+        t_c / "cvr" / "nv_2026g_cvr_statewide.parquet",
+        source_urls=["https://example.test/nv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert bool(m1.loc[(2006, "NY"), "eavs_regist_all_zero_flag"]) is True
+    assert int(m1.loc[(2006, "NY"), "sources_attached_count"]) == 0
+    assert str(m1.loc[(2024, "AR"), "fec_highest_office_kind"]) == "house"
+    assert pd.isna(m1.loc[(2024, "AR"), "implied_eavs_fec_residual_rate"])
+    assert int(m1.loc[(2024, "AR"), "sources_attached_count"]) == 1
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m2.loc[(2008, "55001"), "has_upstream_errata_flag"]) is True
+    assert pd.isna(m2.loc[(2008, "55001"), "estimated_unreturned_plus_rejected_mail"])
+    assert pd.isna(m2.loc[(2008, "55001"), "lost_votes_understate_caveat_flag"])
+    assert pd.isna(m2.loc[(2020, "20091"), "estimated_unreturned_plus_rejected_mail"])
+    assert pd.isna(m2.loc[(2024, "39001"), "state_admin_mail_sent"])
+    assert bool(m2.loc[(2024, "39001"), "has_state_admin_mail_detail"]) is False
+    assert pd.isna(m2.loc[(2024, "12011"), "mail_funnel_unreturned_rate"])
+    assert pd.isna(m2.loc[(2024, "12011"), "mail_funnel_late_rejection_rate"])
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    for sc_col in (
+        "voter_churn_rate",
+        "sentinel_expected_churn_rate",
+        "sentinel_churn_anomaly_z",
+        "sentinel_churn_anomaly_flag",
+    ):
+        assert pd.isna(m3.loc[(2020, "17163"), sc_col])
+    assert pd.isna(m3.loc[(2024, "17081"), "purge_vs_expected_churn_ratio"])
+    assert pd.isna(m3.loc[(2024, "51013"), "sentinel_churn_anomaly_flag"])
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2008, "39083"), "eavs_voters_per_pollworker"])
+    assert pd.isna(m4.loc[(2010, "34031"), "eavs_voters_per_pollworker"])
+    assert pd.isna(m4.loc[(2020, "17163"), "eavs_voters_per_pollworker"])
+    assert pd.isna(m4.loc[(2024, "48021"), "consolidation_shock_source"])
+    assert pd.isna(m4.loc[(2024, "48021"), "site_load_spike_pct"])
+    assert int(m4.loc[(2024, "51013"), "spae_county_unweighted_n"]) == 5
+    assert pd.isna(m4.loc[(2024, "51013"), "spae_county_wait_mean_minutes"])
+
+    m5 = pd.read_parquet(
+        build_mart_5_tech_audits_certification(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert pd.isna(m5.loc[(2006, "NY"), "eavs_paperless_dre_jurisdictions"])
+    assert pd.isna(m5.loc[(2006, "NY"), "eavs_epb_jurisdictions"])
+    assert int(m5.loc[(2008, "OH"), "eavs_paperless_dre_jurisdictions"]) == 1
+    assert pd.isna(m5.loc[(2008, "OH"), "eavs_epb_jurisdictions"])
+    assert int(m5.loc[(2024, "TX"), "eavs_epb_jurisdictions"]) == 1
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m6.loc[(2024, "48021"), "bpc_state_mean_salary"]) == pytest.approx(60_000.0)
+    assert float(m6.loc[(2024, "48021"), "ferrer_clerk_turnover"]) == pytest.approx(1.0)
+    assert pd.isna(m6.loc[(2024, "48021"), "mohr_cost_per_ballot"])
+    assert bool(m6.loc[(2024, "48021"), "is_headline_comparable"]) is False
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m7.loc[(2020, "17163"), "has_upstream_errata_flag"]) is True
+    assert bool(m7.loc[(2024, "51013"), "has_upstream_errata_flag"]) is False
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(
+            data_dir=data_dir, out_dir=out_dir, extra_roots=(extra,), verify_odcs=True
+        )["parquet_path"]
+    )
+    nv3204 = m8.loc[(m8["Year"] == 2026) & (m8["cd_geoid"] == "3204")].iloc[0]
+    assert pd.isna(nv3204["cvr_undervotes"])
+    assert pd.isna(nv3204["cvr_overvotes"])
+    assert float(nv3204["cvr_residual_votes"]) == pytest.approx(100.0)

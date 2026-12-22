@@ -2366,6 +2366,10 @@ def build_descriptor(
     reviewed_on: str | None = None,
     url_overrides: Mapping[str, str] | None = None,
     allow_insecure_http: bool = False,
+    run_quality_gates: bool = False,
+    quality_report_path: Path | None = None,
+    quality_engine: str = "auto",
+    include_join_metrics: bool = False,
 ) -> dict[str, Any]:
     """Describe selected tables of an emitted catalog with files, links, lineage, and discovery."""
     clean_base = _validate_https_url(
@@ -2390,6 +2394,30 @@ def build_descriptor(
     preflight_files: list[tuple[Mapping[str, Any], int, str, str]] = pf["preflight_files"]
     derivations: list[dict[str, str]] = pf["derivations"]
     propagated_ext: dict[str, list[tuple[str, str, str]]] = pf["propagated_ext"]
+
+    if run_quality_gates:
+        from companions.ddk_quality import evaluate_catalog_quality
+
+        quality_report = evaluate_catalog_quality(
+            odcs_dir,
+            data_dir=data_dir,
+            engine=quality_engine,
+            include_join_metrics=include_join_metrics,
+            selected_aliases=selected_aliases,
+        )
+        if quality_report_path is not None:
+            write_text_atomic(
+                json.dumps(quality_report, indent=2, sort_keys=True) + "\n",
+                quality_report_path,
+                encoding="utf-8",
+            )
+        if quality_report["decision"] != "passed":
+            raise ValueError(
+                "DDK ODCS quality gate failed before descriptor publish: "
+                f"{quality_report['rules_failed']} failed rule(s), "
+                f"{quality_report['unmapped_count']} unmapped, "
+                f"{len(quality_report['violations'])} violation(s)."
+            )
 
     valid_rel_paths = frozenset(str(file["parquet_rel_path"]) for file, *_ in preflight_files)
     resolved_overrides = _resolve_url_overrides(
@@ -2624,7 +2652,20 @@ def main(argv: Sequence[str] | None = None) -> None:
             "(e.g. data/objects/<sha256>/<file>) or full https:// URL."
         ),
     )
-    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--run-quality-gates",
+        action="store_true",
+        help=(
+            "Evaluate compiled DDK ODCS SQL quality counters against local Parquet files "
+            "before publishing/writing the descriptor (writes ddk_quality_report.json beside "
+            "--out)."
+        ),
+    )
+    parser.add_argument(
+        "--out",
+        type=Path,
+        required=True,
+    )
     args = parser.parse_args(argv)
     data_dir = (args.data_dir or resolve_data_dir()).resolve()
     odcs_dir = (args.odcs_dir or default_odcs_dir(data_dir)).resolve()
@@ -2634,6 +2675,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         if not isinstance(raw_overrides, dict):
             raise ValueError("--url-overrides JSON must be an object mapping rel_path -> key/URL.")
         overrides = raw_overrides
+    quality_report_path = (
+        args.out.resolve().parent / "ddk_quality_report.json" if args.run_quality_gates else None
+    )
     with httpx.Client(
         base_url=args.base_url,
         headers=dict(DEFAULT_HEADERS),
@@ -2646,6 +2690,8 @@ def main(argv: Sequence[str] | None = None) -> None:
             client=client,
             public_only=args.public_only,
             url_overrides=overrides,
+            run_quality_gates=args.run_quality_gates,
+            quality_report_path=quality_report_path,
         )
     write_text_atomic(json.dumps(descriptor, indent=2) + "\n", args.out, encoding="utf-8")
     logger.success(

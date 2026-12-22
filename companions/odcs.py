@@ -27,10 +27,12 @@ from __future__ import annotations
 import argparse
 from collections import Counter
 from collections.abc import Collection, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 import hashlib
 import importlib
 import json
+import math
 from pathlib import Path
 import posixpath
 import re
@@ -45,12 +47,15 @@ import pyarrow.parquet as pq
 
 from companions.common import ConnectorTier, EntityGrain, receipt_path_for
 from eavs.config import resolve_data_dir
+from eavs.fips import GEO_RESOLUTIONS
 from eavs.io import file_sha256, write_text_atomic
+from eavs.policy_survey import POLICY_SENTINELS
 from eavs.provenance import (
     VALID_MANIFEST_TIERS,
     _classify_rel_tier,
     _normalize_manifest_tiers,
 )
+from verified_voting.audit import DRE_AGREEMENT_STATUSES
 
 ODCS_API_VERSION: str = "v3.2.0"
 ODCS_CONTRACT_VERSION: str = "1.0.0"
@@ -1424,6 +1429,476 @@ class DatasetSpec:
     series: DatasetSeriesSpec | None = None
     model_method: ModelMethodSpec | None = None
     derived_from: tuple[dict[str, Any] | str, ...] = ()
+    column_constraints: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    quality: tuple[Mapping[str, Any], ...] = ()
+
+
+_ODCS_STABLE_ID_RE = re.compile(r"^[^\s.#/\\@!%&^]+$")
+_VALID_COLUMN_CONSTRAINT_KEYS: frozenset[str] = frozenset(
+    {
+        "enum",
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "quality",
+    }
+)
+_VALID_ODCS_QUALITY_TYPES: frozenset[str] = frozenset({"library", "sql", "text", "custom"})
+_VALID_ODCS_QUALITY_METRICS: frozenset[str] = frozenset(
+    {"nullValues", "missingValues", "invalidValues", "duplicateValues", "rowCount"}
+)
+_VALID_ODCS_QUALITY_OPERATORS: frozenset[str] = frozenset(
+    {
+        "mustBe",
+        "mustNotBe",
+        "mustBeGreaterThan",
+        "mustBeGreaterOrEqualTo",
+        "mustBeLessThan",
+        "mustBeLessOrEqualTo",
+        "mustBeBetween",
+        "mustNotBeBetween",
+    }
+)
+_NUMERIC_RANGE_KEYS: tuple[str, ...] = (
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+)
+_SQL_SINGLE_QUOTE_RE = re.compile(r"'(?:''|[^'])*'")
+_SQL_DOUBLE_QUOTE_IDENT_RE = re.compile(r'"((?:""|[^"])+)"')
+
+
+def _is_finite_number(value: Any) -> bool:
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(float(value))
+    )
+
+
+def _is_strict_nonneg_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def _validate_odcs_quality_rules(
+    rules: Sequence[Mapping[str, Any]],
+    *,
+    context: str,
+) -> list[dict[str, Any]]:
+    """Validate and deep-copy ODCS v3.2.0 ``DataQuality`` rule mappings."""
+    out: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    for idx, raw_rule in enumerate(rules):
+        if not isinstance(raw_rule, Mapping):
+            raise ValueError(f"{context} quality[{idx}] must be a mapping.")
+        rule = deepcopy(dict(raw_rule))
+        raw_id = rule.get("id")
+        if raw_id is not None:
+            if not isinstance(raw_id, str) or not _ODCS_STABLE_ID_RE.fullmatch(raw_id):
+                raise ValueError(
+                    f"{context} quality[{idx}] id {raw_id!r} violates ODCS StableId pattern."
+                )
+            if raw_id in seen_ids:
+                raise ValueError(f"{context} quality contains duplicate id {raw_id!r}.")
+            seen_ids.add(raw_id)
+        q_type = rule.get("type", "library")
+        if not isinstance(q_type, str) or q_type not in _VALID_ODCS_QUALITY_TYPES:
+            raise ValueError(
+                f"{context} quality[{idx}] has invalid type {q_type!r} "
+                f"(valid: {sorted(_VALID_ODCS_QUALITY_TYPES)})."
+            )
+        has_operator = any(op in rule for op in _VALID_ODCS_QUALITY_OPERATORS)
+        if q_type == "sql":
+            query = rule.get("query")
+            if not isinstance(query, str) or not query.strip():
+                raise ValueError(f"{context} quality[{idx}] SQL rule requires non-empty 'query'.")
+            if not has_operator:
+                raise ValueError(
+                    f"{context} quality[{idx}] SQL rule requires an ODCS comparison operator."
+                )
+        elif q_type == "library" or "metric" in rule:
+            metric = rule.get("metric")
+            if not isinstance(metric, str) or metric not in _VALID_ODCS_QUALITY_METRICS:
+                raise ValueError(
+                    f"{context} quality[{idx}] has invalid library metric {metric!r} "
+                    f"(valid: {sorted(_VALID_ODCS_QUALITY_METRICS)})."
+                )
+            if not has_operator:
+                raise ValueError(
+                    f"{context} quality[{idx}] library rule requires an ODCS comparison operator."
+                )
+        elif q_type == "custom":
+            if not isinstance(rule.get("engine"), str) or not rule["engine"].strip():
+                raise ValueError(f"{context} quality[{idx}] custom rule requires 'engine'.")
+            impl = rule.get("implementation")
+            if not isinstance(impl, (str, Mapping)):
+                raise ValueError(
+                    f"{context} quality[{idx}] custom rule requires string/object 'implementation'."
+                )
+        out.append(rule)
+    return out
+
+
+def _normalize_odcs_enum_values(
+    raw_enum: Any,
+    *,
+    context: str,
+) -> list[dict[str, Any]]:
+    """Normalize enum constraint entries to ODCS v3.2.0 RFC 0033 ``{\"value\": ...}`` objects."""
+    if isinstance(raw_enum, (str, bytes)) or not isinstance(raw_enum, Sequence) or not raw_enum:
+        raise ValueError(f"{context}.enum must be a non-empty sequence.")
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[type, Any]] = set()
+    for item in raw_enum:
+        if isinstance(item, Mapping):
+            if "value" not in item:
+                raise ValueError(f"{context}.enum object entry missing required 'value': {item!r}.")
+            entry = deepcopy(dict(item))
+            val = entry["value"]
+        else:
+            val = item
+            entry = {"value": val}
+        if not isinstance(val, (str, int, float, bool)) or (
+            isinstance(val, float) and not math.isfinite(val)
+        ):
+            raise ValueError(f"{context}.enum contains invalid scalar value: {val!r}.")
+        dedup_key = (type(val), val)
+        if dedup_key in seen:
+            raise ValueError(f"{context}.enum contains duplicate value: {val!r}.")
+        seen.add(dedup_key)
+        out.append(entry)
+    return out
+
+
+def _apply_column_constraints(
+    prop: dict[str, Any],
+    constraints: Mapping[str, Any],
+    *,
+    context: str,
+) -> None:
+    """Validate and apply declarative column constraints onto an ODCS v3.2.0 property dict."""
+    unknown_keys = sorted(set(constraints.keys()) - _VALID_COLUMN_CONSTRAINT_KEYS)
+    if unknown_keys:
+        raise ValueError(f"{context} has unknown column_constraints key(s): {unknown_keys}.")
+
+    lt = str(prop.get("logicalType") or "")
+    opts = dict(prop.get("logicalTypeOptions") or {})
+
+    if "enum" in constraints:
+        prop["enum"] = _normalize_odcs_enum_values(constraints["enum"], context=context)
+
+    if any(k in constraints for k in ("minLength", "maxLength", "pattern")):
+        if lt != "string":
+            raise ValueError(
+                f"{context} string constraints require logicalType='string', got {lt!r}."
+            )
+        min_len = constraints.get("minLength")
+        max_len = constraints.get("maxLength")
+        if min_len is not None:
+            if not _is_strict_nonneg_int(min_len):
+                raise ValueError(f"{context}.minLength must be a non-negative integer.")
+            opts["minLength"] = min_len
+        if max_len is not None:
+            if not _is_strict_nonneg_int(max_len):
+                raise ValueError(f"{context}.maxLength must be a non-negative integer.")
+            opts["maxLength"] = max_len
+        if min_len is not None and max_len is not None and min_len > max_len:
+            raise ValueError(f"{context}: minLength ({min_len}) exceeds maxLength ({max_len}).")
+        if "pattern" in constraints:
+            pat = constraints["pattern"]
+            if not isinstance(pat, str) or not pat:
+                raise ValueError(f"{context}.pattern must be a non-empty string.")
+            try:
+                re.compile(pat)
+            except re.error as exc:
+                raise ValueError(f"{context}.pattern is not a valid regex: {exc}") from exc
+            existing_pat = opts.get("pattern")
+            if existing_pat is not None and existing_pat != pat:
+                raise ValueError(
+                    f"{context}.pattern {pat!r} conflicts with concept pattern {existing_pat!r}."
+                )
+            opts["pattern"] = pat
+
+    if any(k in constraints for k in ("minItems", "maxItems", "uniqueItems")):
+        if lt != "array":
+            raise ValueError(
+                f"{context} array constraints require logicalType='array', got {lt!r}."
+            )
+        min_items = constraints.get("minItems")
+        max_items = constraints.get("maxItems")
+        if min_items is not None:
+            if not _is_strict_nonneg_int(min_items):
+                raise ValueError(f"{context}.minItems must be a non-negative integer.")
+            opts["minItems"] = min_items
+        if max_items is not None:
+            if not _is_strict_nonneg_int(max_items):
+                raise ValueError(f"{context}.maxItems must be a non-negative integer.")
+            opts["maxItems"] = max_items
+        if min_items is not None and max_items is not None and min_items > max_items:
+            raise ValueError(f"{context}: minItems ({min_items}) exceeds maxItems ({max_items}).")
+        if "uniqueItems" in constraints:
+            uniq_items = constraints["uniqueItems"]
+            if not isinstance(uniq_items, bool):
+                raise ValueError(f"{context}.uniqueItems must be a boolean.")
+            opts["uniqueItems"] = uniq_items
+
+    if any(k in constraints for k in _NUMERIC_RANGE_KEYS):
+        if lt in {"integer", "number"}:
+            for key in _NUMERIC_RANGE_KEYS:
+                if key not in constraints:
+                    continue
+                val = constraints[key]
+                if not _is_finite_number(val):
+                    raise ValueError(
+                        f"{context}.{key} must be a finite number for logicalType={lt!r}, "
+                        f"got {val!r}."
+                    )
+                opts[key] = val
+            lo = opts.get("minimum")
+            hi = opts.get("maximum")
+            ex_lo = opts.get("exclusiveMinimum")
+            ex_hi = opts.get("exclusiveMaximum")
+            if lo is not None and hi is not None and lo > hi:
+                raise ValueError(f"{context}: minimum ({lo}) exceeds maximum ({hi}).")
+            if ex_lo is not None and ex_hi is not None and ex_lo >= ex_hi:
+                raise ValueError(
+                    f"{context}: exclusiveMinimum ({ex_lo}) must be < exclusiveMaximum ({ex_hi})."
+                )
+            if lo is not None and ex_hi is not None and lo >= ex_hi:
+                raise ValueError(f"{context}: minimum ({lo}) must be < exclusiveMaximum ({ex_hi}).")
+            if ex_lo is not None and hi is not None and ex_lo >= hi:
+                raise ValueError(f"{context}: exclusiveMinimum ({ex_lo}) must be < maximum ({hi}).")
+        elif lt in {"date", "timestamp", "time"}:
+            for key in _NUMERIC_RANGE_KEYS:
+                if key not in constraints:
+                    continue
+                val = constraints[key]
+                if not isinstance(val, str) or not val.strip():
+                    raise ValueError(
+                        f"{context}.{key} must be a non-empty string for logicalType={lt!r}."
+                    )
+                opts[key] = val
+        else:
+            raise ValueError(f"{context} range constraints are unsupported for logicalType={lt!r}.")
+
+    if opts:
+        prop["logicalTypeOptions"] = opts
+
+    if "quality" in constraints:
+        raw_q = constraints["quality"]
+        if isinstance(raw_q, (str, bytes, Mapping)) or not isinstance(raw_q, Sequence):
+            raise ValueError(f"{context}.quality must be a sequence of rule mappings.")
+        prop["quality"] = _validate_odcs_quality_rules(raw_q, context=context)
+
+
+def _quality_rule_referenced_columns(rule: Mapping[str, Any]) -> set[str]:
+    """Extract referenced column names from SQL double-quoted idents or duplicateValues args."""
+    q_type = rule.get("type", "library")
+    if q_type == "sql" and isinstance(rule.get("query"), str):
+        stripped = _SQL_SINGLE_QUOTE_RE.sub("''", rule["query"])
+        return {m.replace('""', '"') for m in _SQL_DOUBLE_QUOTE_IDENT_RE.findall(stripped)}
+    args = rule.get("arguments")
+    if (
+        rule.get("metric") == "duplicateValues"
+        and isinstance(args, Mapping)
+        and isinstance(args.get("properties"), list)
+    ):
+        return {str(col) for col in args["properties"] if isinstance(col, str)}
+    return set()
+
+
+def _filter_quality_rules_for_columns(
+    rules: Sequence[Mapping[str, Any]],
+    schema_cols: Collection[str],
+) -> tuple[Mapping[str, Any], ...]:
+    """Keep table-level quality rules whose referenced columns exist in ``schema_cols``."""
+    return tuple(
+        rule for rule in rules if _quality_rule_referenced_columns(rule).issubset(schema_cols)
+    )
+
+
+def _sql_zero_rule(rule_id: str, where_sql: str, description: str) -> dict[str, Any]:
+    """Build an ODCS v3.2.0 SQL zero-counter rule dict using ``${object}``."""
+    return {
+        "id": rule_id,
+        "type": "sql",
+        "query": f"SELECT COUNT(*) FROM ${{object}} WHERE {where_sql}",
+        "mustBe": 0,
+        "description": description,
+    }
+
+
+def _build_state_rates_constraints() -> dict[str, dict[str, Any]]:
+    """Build empirically verified ODCS constraints for ``state_rates``."""
+    constraints: dict[str, dict[str, Any]] = {"Year": {"minimum": 2004}}
+    for col in (
+        "turnout_rate",
+        "turnout_rate_cvap",
+        "turnout_rate_regist_actv",
+        "reg_rejection_rate",
+        "reg_rejection_rate_new_applicants",
+        "reg_rejection_rate_excl_updates",
+        "mail_rejection_rate",
+        "provisional_rejection_rate",
+        "purge_rate",
+    ):
+        constraints[col] = {"minimum": 0.0, "maximum": 1.0}
+    for col in ("registration_rate", "active_registration_rate"):
+        constraints[col] = {"minimum": 0.0}
+    for col in (
+        "registration_rate_coverage_share",
+        "active_registration_rate_coverage_share",
+        "turnout_rate_cvap_coverage_share",
+    ):
+        constraints[col] = {"minimum": 0.0, "maximum": 1.0}
+    rate_bases = (
+        "turnout_rate",
+        "reg_rejection_rate",
+        "purge_rate",
+        "mail_rejection_rate",
+        "reg_rejection_rate_new_applicants",
+        "reg_rejection_rate_excl_updates",
+        "provisional_rejection_rate",
+        "turnout_rate_regist_actv",
+    )
+    for base in rate_bases:
+        for suffix in (
+            "coverage_share",
+            "metric_coverage_share",
+            "voter_base_coverage_share",
+            "not_available_share",
+            "not_applicable_share",
+        ):
+            constraints[f"{base}_{suffix}"] = {"minimum": 0.0, "maximum": 1.0}
+        constraints[f"{base}_reporting_jurisdictions"] = {"minimum": 0}
+    for col in (
+        "turnout_tot",
+        "regist_tot",
+        "regist_actv",
+        "reg_tot",
+        "reg_valid",
+        "reg_updt",
+        "reg_rej",
+        "remov_tot",
+        "remov_moved",
+        "remov_death",
+        "remov_convic",
+        "remov_novote",
+        "remov_incomp",
+        "remov_voterreq",
+        "remov_duplicate",
+        "remov_oth1",
+        "remov_oth2",
+        "remov_oth3",
+        "mail_trans_tot",
+        "mail_ret",
+        "mail_rej_tot",
+        "prov_tot",
+        "prov_rej",
+        "prov_countfull",
+        "prov_countpart",
+        "prov_oth",
+        "cvap_est",
+        "cvap_moe",
+    ):
+        constraints[col] = {"minimum": 0}
+    return constraints
+
+
+def _build_scorecard_share_constraints() -> dict[str, dict[str, Any]]:
+    """Build closed [0, 1] share and tier constraints shared by transparency scorecards."""
+    constraints: dict[str, dict[str, Any]] = {
+        "completeness_tier": {"enum": ("high", "low", "moderate")}
+    }
+    for col in (
+        "reported_share",
+        "not_available_share",
+        "not_applicable_share",
+        "valid_skip_share",
+        "blank_and_anomaly_share",
+        "reported_of_applicable_share",
+        "not_available_of_applicable_share",
+        "blank_and_anomaly_of_applicable_share",
+    ):
+        constraints[col] = {"minimum": 0.0, "maximum": 1.0}
+    return constraints
+
+
+def _build_policy_survey_constraints() -> dict[str, dict[str, Any]]:
+    """Build sentinel-free ODCS constraints for ``policy_survey``."""
+    constraints: dict[str, dict[str, Any]] = {
+        "Year": {"minimum": 2008},
+        "eric_membership_spell": {"minimum": 1},
+        "eac_selfreported_autoreg_tier": {"enum": ("none", "optout_avr", "prompted_optinout_only")},
+        "reg_database_type": {"enum": ("bottom_up", "hybrid", "top_down")},
+        "voter_id_policy": {"enum": ("non_photo_id", "none", "photo_id")},
+        "eric_member_intercycle": {
+            "enum": (
+                "exited_mid_cycle",
+                "full_cycle_member",
+                "joined_mid_cycle",
+                "non_member",
+            )
+        },
+    }
+    for col in (
+        "autoreg_use",
+        "autoreg_optoutinter",
+        "autoreg_optinout",
+        "autoreg_optoutmail",
+        "autoreg_automatic",
+        "autoreg_oth",
+        "autoreg_notavailable",
+        "cureerr_nomatchsign",
+        "cureerr_misssign",
+        "cureerr_misswitsign",
+        "cureerr_missdoc",
+        "cureerr_oth",
+        "curenotif_mail",
+        "curenotif_email",
+        "curenotif_phone",
+        "curenotif_online",
+        "curenotif_oth",
+        "maildeadline_notpostmark",
+        "sdr_when_ed",
+        "sdr_when_ev",
+        "sdr_when_overlap",
+        "sdr_when_oth",
+        "sdr_loc_eo",
+        "sdr_loc_allpolls",
+        "sdr_loc_somepolls",
+        "sdr_loc_oth",
+        "ineligsource_eric",
+    ):
+        constraints[col] = {"minimum": 0, "maximum": 1}
+    for col in (
+        "cure_use",
+        "sdr_use",
+        "dropbox_use",
+        "allmail_use",
+        "allmail_statejuris",
+        "idreq_use",
+        "idreq_photo",
+    ):
+        constraints[col] = {"enum": (1, 2)}
+    constraints["reg_database"] = {"enum": (1, 2, 3)}
+    constraints["dropbox_quant"] = {"enum": (1, 2, 3, 4)}
+    for col in (
+        "eric_join_date",
+        "eric_exit_announced_date",
+        "eric_exit_effective_date",
+        "eric_exit_operational_date",
+    ):
+        constraints[col] = {"pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"}
+    return constraints
 
 
 def _effective_ddk_role(spec: DatasetSpec) -> ContractRole:
@@ -1930,6 +2405,12 @@ def build_odcs_contract(
         raise ValueError(
             f"DatasetSpec {spec.dataset_id} concept_tags missing columns: {missing_concepts}"
         )
+    missing_constraint_cols = [c for c in spec.column_constraints if c not in col_names]
+    if missing_constraint_cols:
+        raise ValueError(
+            f"DatasetSpec {spec.dataset_id} column_constraints missing columns: "
+            f"{missing_constraint_cols}"
+        )
     for rel in spec.relationships:
         missing_rel_cols = [c for c in rel.from_columns if c not in col_names]
         if missing_rel_cols:
@@ -2013,6 +2494,12 @@ def build_odcs_contract(
                     }
                 )
             prop["customProperties"] = cprops
+        if fld.name in spec.column_constraints:
+            _apply_column_constraints(
+                prop,
+                spec.column_constraints[fld.name],
+                context=f"DatasetSpec {spec.dataset_id}.{fld.name}",
+            )
         properties.append(prop)
 
     schema_obj: dict[str, Any] = {
@@ -2024,6 +2511,11 @@ def build_odcs_contract(
         "description": spec.description or f"Normalized {table_name} Parquet table.",
         "properties": properties,
     }
+    if spec.quality:
+        schema_obj["quality"] = _validate_odcs_quality_rules(
+            spec.quality,
+            context=f"DatasetSpec {spec.dataset_id}",
+        )
     if spec.primary_key:
         schema_obj["customProperties"] = [
             {"vendor": "ddk", "property": "rowIdentity", "value": list(spec.primary_key)}
@@ -2325,6 +2817,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("State_Abbr",),
         unique_keys=(("state_fips",),),
+        column_constraints={
+            "State_Abbr": {"minLength": 2, "maxLength": 2},
+            "state_fips": {"minLength": 2, "maxLength": 2},
+            "state_full": {"minLength": 2},
+        },
         description=(
             "Single-PK dimension anchor for the 56 EAVS states, DC, and U.S. territories "
             "(State_Abbr, state_fips, state_full, ocd_id, is_territory)."
@@ -2339,6 +2836,18 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2020",),
+        column_constraints={
+            "county_fips_2020": {"minLength": 5, "maxLength": 5},
+            "state_fips": {"minLength": 2, "maxLength": 2},
+        },
+        quality=(
+            _sql_zero_rule(
+                "ct-legacy-county-flag",
+                '("is_ct_legacy_county" AND "county_fips_2020" NOT LIKE \'090%\') '
+                'OR (NOT "is_ct_legacy_county" AND "county_fips_2020" LIKE \'090%\')',
+                "is_ct_legacy_county must be TRUE iff county_fips_2020 starts with 090.",
+            ),
+        ),
         description=(
             "Single-PK dimension anchor for Census 2020 county/equivalent FIPS codes "
             "(retains CT legacy counties 09001-09015 and historical override codes)."
@@ -2353,6 +2862,18 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2022",),
+        column_constraints={
+            "county_fips_2022": {"minLength": 5, "maxLength": 5},
+            "state_fips": {"minLength": 2, "maxLength": 2},
+        },
+        quality=(
+            _sql_zero_rule(
+                "ct-planning-region-flag",
+                '("is_ct_planning_region" AND "county_fips_2022" NOT LIKE \'091%\') '
+                'OR (NOT "is_ct_planning_region" AND "county_fips_2022" LIKE \'091%\')',
+                "is_ct_planning_region must be TRUE iff county_fips_2022 starts with 091.",
+            ),
+        ),
         description=(
             "Single-PK dimension anchor for Census 2022+ county/equivalent FIPS codes "
             "(uses CT Planning Regions 09110-09190)."
@@ -2367,6 +2888,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_118",),
+        column_constraints={
+            "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^([0-9]{2}|ZZ)$"},
+            "hud_cd_geoid": {
+                "minLength": 4,
+                "maxLength": 4,
+                "pattern": r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+            },
+        },
         description=(
             "Single-PK dimension anchor for 118th U.S. Congressional Districts "
             "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
@@ -2381,6 +2910,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("cd_geoid_119",),
+        column_constraints={
+            "cd_code": {"minLength": 2, "maxLength": 2, "pattern": r"^([0-9]{2}|ZZ)$"},
+            "hud_cd_geoid": {
+                "minLength": 4,
+                "maxLength": 4,
+                "pattern": r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
+            },
+        },
         description=(
             "Single-PK dimension anchor for 119th U.S. Congressional Districts "
             "(Census-canonical GEOIDs including 1198/7298 with hud_cd_geoid alias)."
@@ -2395,6 +2932,24 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2020", "county_fips_2022"),
+        column_constraints={
+            "bitemporal_relation_type": {
+                "enum": ("merged_bedford", "renamed_1to1", "split_m2m_ct_towns", "unchanged")
+            },
+            "ct_town_count": {"minimum": 1},
+            "town_share_of_2020_county": {"minimum": 0.0, "maximum": 1.0},
+            "voter_share_of_2020_county": {"minimum": 0.0, "maximum": 1.0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "ct-town-count-scope",
+                '("bitemporal_relation_type" = \'split_m2m_ct_towns\' AND "ct_town_count" IS NULL) '
+                "OR (\"bitemporal_relation_type\" <> 'split_m2m_ct_towns' "
+                'AND "ct_town_count" IS NOT NULL)',
+                "ct_town_count must be populated iff "
+                "bitemporal_relation_type='split_m2m_ct_towns'.",
+            ),
+        ),
         description=(
             "Explicit bitemporal bridge between Census 2020 counties and 2022+ counties / CT "
             "Planning Regions (never owl:sameAs across M:N splits; records relation type and "
@@ -2422,6 +2977,28 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             ),
         ),
         concept_tags={"county_fips": "county-fips-2022"},
+        column_constraints={
+            "Year": {"minimum": 2004},
+            "regist_tot": {"minimum": 0},
+            "regist_actv": {"minimum": 0},
+            "reg_tot": {"minimum": 0},
+            "reg_rej": {"minimum": 0},
+            "confnotc_tot": {"minimum": 0},
+            "remov_tot": {"minimum": 0},
+            "remov_novote": {"minimum": 0},
+            "mail_ret": {"minimum": 0},
+            "mail_rej_tot": {"minimum": 0},
+            "prov_tot": {"minimum": 0},
+            "prov_rej": {"minimum": 0},
+            "turnout_tot": {"minimum": 0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "year-even",
+                '("Year" % 2) <> 0',
+                "EAVS election cycle Year must be even.",
+            ),
+        ),
         description="Cleaned Core EAVS v2.0 jurisdiction-by-cycle timeseries Parquet.",
         physical_name="timeseries.parquet",
         tags=("core", "eavs", "timeseries"),
@@ -2433,6 +3010,17 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
+        column_constraints={
+            "Year": {"minimum": 2004},
+            "geo_resolution": {"enum": tuple(sorted(GEO_RESOLUTIONS))},
+        },
+        quality=(
+            _sql_zero_rule(
+                "year-even",
+                '("Year" % 2) <> 0',
+                "EAVS election cycle Year must be even.",
+            ),
+        ),
         description=(
             "Bitemporal EAVS 2004-2024 geographic bridge mapping reporting units to both "
             "county_fips_2020 and county_fips_2022 without false owl:sameAs assertions."
@@ -2447,6 +3035,21 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        column_constraints=_build_policy_survey_constraints(),
+        quality=(
+            _sql_zero_rule(
+                "year-even",
+                '("Year" % 2) <> 0',
+                "EAC Policy Survey election cycle Year must be even.",
+            ),
+            _sql_zero_rule(
+                "eric-membership-consistency",
+                "(\"eric_member_intercycle\" = 'full_cycle_member' "
+                'AND NOT "eric_member_election_day") '
+                'OR ("eric_member_intercycle" = \'non_member\' AND "eric_member_election_day")',
+                "eric_member_election_day must agree with full_cycle_member / non_member status.",
+            ),
+        ),
         description="Cleaned EAC Election Administration Policy Survey with ERIC membership.",
         physical_name="policy_survey.parquet",
         tags=("core", "eavs", "policy-survey", "eric"),
@@ -2473,6 +3076,21 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 ),
             ),
         ),
+        column_constraints=_build_state_rates_constraints(),
+        quality=(
+            _sql_zero_rule(
+                "year-even",
+                '("Year" % 2) <> 0',
+                "state_rates election cycle Year must be even.",
+            ),
+            _sql_zero_rule(
+                "active-le-total-registration-rate",
+                '"active_registration_rate" IS NOT NULL '
+                'AND "registration_rate" IS NOT NULL '
+                'AND "active_registration_rate" > "registration_rate" + 1e-12',
+                "active_registration_rate must not exceed registration_rate.",
+            ),
+        ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
         physical_name="state_rates.parquet",
         tags=("data-transparency",),
@@ -2484,6 +3102,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        column_constraints={
+            "Year": {"minimum": 2020},
+            "cvap_est": {"minimum": 0},
+            "cvap_moe": {"minimum": 0},
+            "cvap_vintage": {"minimum": 2005},
+        },
         description="Census ACS 1-year state Citizen Voting Age Population (B29001).",
         physical_name="state_cvap_1yr.parquet",
         tags=("core", "census", "cvap"),
@@ -2496,6 +3120,14 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id",),
         relationships=(_TIMESERIES_ROW_1TO1_REL,),
+        column_constraints={"Year": {"minimum": 2004}},
+        quality=(
+            _sql_zero_rule(
+                "year-even",
+                '("Year" % 2) <> 0',
+                "timeseries_sentinels election cycle Year must be even.",
+            ),
+        ),
         visibility="internal",
         description="Internal lossless int8 sentinel matrix (-99/-88/-77/-66) for EAVS timeseries.",
         physical_name="timeseries_sentinels.parquet",
@@ -2508,6 +3140,25 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "variable"),
+        column_constraints={
+            "Year": {"minimum": 2004},
+            "total_jurisdictions": {"minimum": 0},
+            "reported": {"minimum": 0},
+            "not_available": {"minimum": 0},
+            "not_applicable": {"minimum": 0},
+            "valid_skip": {"minimum": 0},
+            "not_asked": {"minimum": 0},
+            "negative_anomaly": {"minimum": 0},
+            "blank": {"minimum": 0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "missingness-conservation",
+                '("reported" + "not_available" + "not_applicable" + "valid_skip" '
+                '+ "not_asked" + "negative_anomaly" + "blank") <> "total_jurisdictions"',
+                "Missingness category counts must sum exactly to total_jurisdictions.",
+            ),
+        ),
         visibility="internal",
         description="Internal per-variable missingness & sentinel tally ledger.",
         physical_name="timeseries_missingness.parquet",
@@ -2521,6 +3172,10 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("eavs_row_id", "column"),
         relationships=(_TIMESERIES_ROW_MTO1_REL,),
+        column_constraints={
+            "Year": {"minimum": 2004},
+            "raw_value": {"exclusiveMaximum": 0.0},
+        },
         visibility="internal",
         description=(
             "Internal log of non-sentinel negative numeric anomalies stripped from raw EAVS."
@@ -2545,6 +3200,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 description="Sentinel ledger rows referencing EAC Policy Survey state-cycle.",
             ),
         ),
+        column_constraints={
+            "Year": {"minimum": 2008},
+            "sentinel_code": {"enum": tuple(sorted(POLICY_SENTINELS.keys()))},
+            "sentinel_label": {"enum": tuple(sorted(POLICY_SENTINELS.values()))},
+        },
         visibility="internal",
         description="Internal int8 sentinel ledger for EAC Policy Survey.",
         physical_name="policy_survey_sentinels.parquet",
@@ -2558,6 +3218,45 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        column_constraints={
+            "Year": {"minimum": 2020},
+            "variables_evaluated": {"minimum": 0},
+            "jurisdictions": {"minimum": 0},
+            "total_cells": {"minimum": 0},
+            "reported": {"minimum": 0},
+            "not_available": {"minimum": 0},
+            "not_applicable": {"minimum": 0},
+            "valid_skip": {"minimum": 0},
+            "not_asked": {"minimum": 0},
+            "negative_anomaly": {"minimum": 0},
+            "blank": {"minimum": 0},
+            "asked_cells": {"minimum": 0},
+            "applicable_cells": {"minimum": 0},
+            **_build_scorecard_share_constraints(),
+        },
+        quality=(
+            _sql_zero_rule(
+                "scorecard-state-total-cells",
+                '"total_cells" <> "variables_evaluated" * "jurisdictions"',
+                "total_cells must equal variables_evaluated * jurisdictions.",
+            ),
+            _sql_zero_rule(
+                "scorecard-state-asked-cells",
+                '"asked_cells" <> "total_cells" - "not_asked"',
+                "asked_cells must equal total_cells - not_asked.",
+            ),
+            _sql_zero_rule(
+                "scorecard-state-applicable-cells",
+                '"applicable_cells" <> "asked_cells" - "not_applicable" - "valid_skip"',
+                "applicable_cells must equal asked_cells - not_applicable - valid_skip.",
+            ),
+            _sql_zero_rule(
+                "scorecard-state-cell-conservation",
+                '("reported" + "not_available" + "not_applicable" + "valid_skip" '
+                '+ "not_asked" + "negative_anomaly" + "blank") <> "total_cells"',
+                "State scorecard cell counts must sum exactly to total_cells.",
+            ),
+        ),
         description="State-cycle EAVS reporting completeness and sentinel transparency scorecard.",
         physical_name="transparency_scorecard_state.parquet",
         tags=("data-transparency",),
@@ -2571,6 +3270,31 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("eavs_row_id",),
         relationships=(_TIMESERIES_ROW_1TO1_REL,),
         concept_tags={"county_fips": "county-fips-2022"},
+        column_constraints={
+            "Year": {"minimum": 2020},
+            "n_asked": {"minimum": 0},
+            "n_applicable": {"minimum": 0},
+            "n_reported": {"minimum": 0},
+            "n_not_available": {"minimum": 0},
+            "n_not_applicable": {"minimum": 0},
+            "n_valid_skip": {"minimum": 0},
+            "n_not_asked": {"minimum": 0},
+            "n_blank": {"minimum": 0},
+            **_build_scorecard_share_constraints(),
+        },
+        quality=(
+            _sql_zero_rule(
+                "scorecard-jur-asked-conservation",
+                '("n_reported" + "n_not_available" + "n_not_applicable" '
+                '+ "n_valid_skip" + "n_blank") <> "n_asked"',
+                "Jurisdiction scorecard counts must sum exactly to n_asked.",
+            ),
+            _sql_zero_rule(
+                "scorecard-jur-applicable-conservation",
+                '"n_applicable" <> "n_asked" - "n_not_applicable" - "n_valid_skip"',
+                "n_applicable must equal n_asked - n_not_applicable - n_valid_skip.",
+            ),
+        ),
         description="Jurisdiction-cycle EAVS reporting completeness transparency scorecard.",
         physical_name="transparency_scorecard_jurisdiction.parquet",
         tags=("data-transparency",),
@@ -2584,6 +3308,18 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         primary_key=("eavs_row_id", "anomaly_type"),
         relationships=(_TIMESERIES_ROW_MTO1_REL,),
         concept_tags={"county_fips": "county-fips-2022"},
+        column_constraints={
+            "Year": {"minimum": 2020},
+            "subitem_value": {"minimum": 0.0},
+            "total_value": {"minimum": 0.0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "subitem-gt-total",
+                '"subitem_value" <= "total_value"',
+                "Logged UOCAVA anomalies must have subitem_value > total_value.",
+            ),
+        ),
         visibility="internal",
         description="Jurisdiction-level UOCAVA cross-item and FPCA/FWAB anomaly diagnostics.",
         physical_name="uocava_anomalies.parquet",
@@ -2598,6 +3334,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
         concept_tags={"county_fips": "county-fips-2022"},
+        column_constraints={"rural_urban_continuum_code_2023": {"minimum": 1, "maximum": 9}},
         description="USDA ERS 2023 Rural-Urban Continuum Codes (RUCC) by 2022+ county FIPS.",
         physical_name="RUCC/2023.parquet",
         tags=("tier_a", "usda_ers", "rucc"),
@@ -2610,6 +3347,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
         concept_tags={"county_fips": "county-fips-2022"},
+        column_constraints={"urban_influence_code_2024": {"minimum": 1, "maximum": 9}},
         description="USDA ERS 2024 Urban Influence Codes (UIC) by 2022+ county FIPS.",
         physical_name="UIC/2024.parquet",
         tags=("tier_a", "usda_ers", "uic"),
@@ -2621,6 +3359,24 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips",),
+        column_constraints={
+            "county_fips": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+            "ers_fips_code": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+            "metro_2023": {"minimum": 0, "maximum": 1},
+            "high_farming_2025": {"minimum": 0, "maximum": 1},
+            "high_mining_2025": {"minimum": 0, "maximum": 1},
+            "high_manufacturing_2025": {"minimum": 0, "maximum": 1},
+            "high_government_2025": {"minimum": 0, "maximum": 1},
+            "high_recreation_2025": {"minimum": 0, "maximum": 1},
+            "nonspecialized_2025": {"minimum": 0, "maximum": 1},
+            "industry_dependence_2025": {"minimum": 0, "maximum": 5},
+            "low_postsecondary_ed_2025": {"minimum": 0, "maximum": 1},
+            "low_employment_2025": {"minimum": 0, "maximum": 1},
+            "population_loss_2025": {"minimum": 0, "maximum": 1},
+            "housing_stress_2025": {"minimum": 0, "maximum": 1},
+            "retirement_destination_2025": {"minimum": 0, "maximum": 1},
+            "persistent_poverty_1721": {"minimum": 0, "maximum": 1},
+        },
         caveats=(
             "USDA ERS 2025 County Typology Codes preserve dual CT coding (legacy 09001-09015 and "
             "2022 Planning Regions 09110-09190) in county_fips; join via eavs_geo_bridge.",
@@ -2646,6 +3402,42 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 description="MEDSL county presidential returns state link to dim_state.",
             ),
         ),
+        column_constraints={
+            "year": {"minimum": 2000},
+            "medsl_join_fips": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+            "medsl_unit_count": {"minimum": 1},
+            "dem_votes": {"minimum": 0.0},
+            "rep_votes": {"minimum": 0.0},
+            "other_votes": {"minimum": 0.0},
+            "total_pres_votes": {"minimum": 0.0},
+            "top_candidate_votes": {"minimum": 0.0},
+            "runner_up_votes": {"minimum": 0.0},
+            "margin_votes": {"minimum": 0.0},
+            "margin_pct": {"minimum": 0.0, "maximum": 1.0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "medsl-vote-total-conservation",
+                'ABS("total_pres_votes" - ("dem_votes" + "rep_votes" + "other_votes")) > 1e-6',
+                "total_pres_votes must equal dem_votes + rep_votes + other_votes.",
+            ),
+            _sql_zero_rule(
+                "medsl-top-ge-runner",
+                '"top_candidate_votes" < "runner_up_votes"',
+                "top_candidate_votes must be >= runner_up_votes.",
+            ),
+            _sql_zero_rule(
+                "medsl-margin-conservation",
+                'ABS("margin_votes" - ("top_candidate_votes" - "runner_up_votes")) > 1e-6',
+                "margin_votes must equal top_candidate_votes - runner_up_votes.",
+            ),
+            _sql_zero_rule(
+                "medsl-margin-pct-conservation",
+                '"total_pres_votes" > 0 '
+                'AND ABS("margin_pct" - ("margin_votes" / "total_pres_votes")) > 1e-9',
+                "margin_pct must equal margin_votes / total_pres_votes.",
+            ),
+        ),
         description="Cleaned MIT MEDSL County Presidential Election Returns (2020-2024).",
         physical_name="medsl_countypres_clean.parquet",
         tags=("tier_a", "medsl", "presidential"),
@@ -2669,6 +3461,49 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 ),
             ),
         ),
+        column_constraints={
+            "Year": {"minimum": 2020},
+            "medsl_join_fips": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+            "eavs_jurisdiction_count": {"minimum": 1},
+            "medsl_unit_count": {"minimum": 1},
+            "turnout_tot": {"minimum": 0},
+            "regist_tot": {"minimum": 0},
+            "mail_ret": {"minimum": 0},
+            "mail_rej_tot": {"minimum": 0},
+            "prov_rej": {"minimum": 0},
+            "prov_tot": {"minimum": 0},
+            "dem_votes": {"minimum": 0.0},
+            "rep_votes": {"minimum": 0.0},
+            "other_votes": {"minimum": 0.0},
+            "total_pres_votes": {"minimum": 0.0},
+            "top_candidate_votes": {"minimum": 0.0},
+            "runner_up_votes": {"minimum": 0.0},
+            "margin_votes": {"minimum": 0.0},
+            "margin_pct": {"minimum": 0.0, "maximum": 1.0},
+            "total_ballots_rejected": {"minimum": 0.0},
+            "known_ballots_rejected": {"minimum": 0.0},
+            "rejection_to_margin_ratio": {"minimum": 0.0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "medsl-matched-consistency",
+                '("medsl_matched" AND "total_pres_votes" IS NULL) '
+                'OR (NOT "medsl_matched" AND "total_pres_votes" IS NOT NULL)',
+                "total_pres_votes must be populated iff medsl_matched is TRUE.",
+            ),
+            _sql_zero_rule(
+                "medsl-top-ge-runner",
+                '"top_candidate_votes" IS NOT NULL AND "runner_up_votes" IS NOT NULL '
+                'AND "top_candidate_votes" < "runner_up_votes"',
+                "top_candidate_votes must be >= runner_up_votes when present.",
+            ),
+            _sql_zero_rule(
+                "both-rej-modes-consistency",
+                '("both_rejection_modes_reported" AND "total_ballots_rejected" IS NULL) '
+                'OR (NOT "both_rejection_modes_reported" AND "total_ballots_rejected" IS NOT NULL)',
+                "total_ballots_rejected must be populated iff both_rejection_modes_reported.",
+            ),
+        ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
         physical_name="eavs_medsl_presidential.parquet",
         tags=("tier_a", "medsl", "residual-votes"),
@@ -2680,6 +3515,11 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr", "fips_10_digit"),
+        column_constraints={
+            "Year": {"minimum": 2024},
+            "verifier_machine_rows": {"minimum": 1},
+            "verifier_all_mail_ballot": {"enum": ("No", "Yes")},
+        },
         description="Cleaned Verified Voting Verifier 2024 jurisdiction voting equipment table.",
         physical_name="verified_voting_2024.parquet",
         tags=("tier_a", "verified-voting", "equipment"),
@@ -2706,6 +3546,21 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 description="The equipment that Verified Voting lists for the jurisdiction.",
             ),
         ),
+        column_constraints={
+            "Year": {"minimum": 2024},
+            "drenovvpat_use": {"enum": (0, 1)},
+            "dre_agreement_status": {"enum": DRE_AGREEMENT_STATUSES},
+            "verifier_join_method": {
+                "enum": (
+                    "exact_10_digit",
+                    "ma_consolidated_county_alias",
+                    "nh_ward_to_city_fallback",
+                    "unmatched",
+                    "wi_county_muni_name_fallback",
+                    "wi_mcd_5_digit",
+                )
+            },
+        },
         description="Jurisdiction-level 2024 EAVS vs Verified Voting paperless DRE audit.",
         physical_name="verified_voting_dre_audit_2024_jurisdiction.parquet",
         tags=("tier_a", "verified-voting", "audit"),
@@ -2717,6 +3572,47 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="rule",
         entity_grain="voter_aggregate",
         primary_key=("Year", "State_Abbr"),
+        column_constraints={
+            "Year": {"minimum": 2024},
+            "eavs_jurisdictions": {"minimum": 0},
+            "matched_jurisdictions": {"minimum": 0},
+            "comparable_jurisdictions": {"minimum": 0},
+            "eavs_paperless_dre_count": {"minimum": 0},
+            "verifier_standalone_paperless_dre_count": {"minimum": 0},
+            "verifier_hybrid_paperless_dre_count": {"minimum": 0},
+            "agree_paperless_dre": {"minimum": 0},
+            "agree_no_paperless_dre": {"minimum": 0},
+            "verifier_only_paperless_dre": {"minimum": 0},
+            "eavs_only_paperless_dre": {"minimum": 0},
+            "eavs_missing": {"minimum": 0},
+            "verifier_unmatched": {"minimum": 0},
+            "discrepancy_count": {"minimum": 0},
+            "overall_agreement_rate": {"minimum": 0.0, "maximum": 1.0},
+            "eavs_positive_agreement_rate": {"minimum": 0.0, "maximum": 1.0},
+        },
+        quality=(
+            _sql_zero_rule(
+                "dre-audit-match-conservation",
+                '"eavs_jurisdictions" <> "matched_jurisdictions" + "verifier_unmatched"',
+                "eavs_jurisdictions must equal matched_jurisdictions + verifier_unmatched.",
+            ),
+            _sql_zero_rule(
+                "dre-audit-comp-conservation",
+                '"matched_jurisdictions" <> "comparable_jurisdictions" + "eavs_missing"',
+                "matched_jurisdictions must equal comparable_jurisdictions + eavs_missing.",
+            ),
+            _sql_zero_rule(
+                "dre-audit-status-conservation",
+                '"comparable_jurisdictions" <> ("agree_paperless_dre" + "agree_no_paperless_dre" '
+                '+ "verifier_only_paperless_dre" + "eavs_only_paperless_dre")',
+                "comparable_jurisdictions must equal the sum of the 4 agreement status counts.",
+            ),
+            _sql_zero_rule(
+                "dre-audit-discrepancy-conservation",
+                '"discrepancy_count" <> "verifier_only_paperless_dre" + "eavs_only_paperless_dre"',
+                "discrepancy_count must equal verifier_only + eavs_only paperless DRE counts.",
+            ),
+        ),
         description="State-level 2024 EAVS vs Verified Voting paperless DRE concordance audit.",
         physical_name="verified_voting_dre_audit_2024_state.parquet",
         tags=("tier_a", "verified-voting", "audit"),
@@ -2728,6 +3624,12 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("county_fips_2022",),
+        column_constraints={
+            "cvap_5yr_est": {"minimum": 0},
+            "cvap_5yr_moe": {"minimum": 0},
+            "cvap_rounding_grid": {"minimum": 1},
+            "cvap_5yr_rel_moe": {"minimum": 0.0},
+        },
         description="Census ACS 5-year (2020-2024) county Citizen Voting Age Population.",
         physical_name="county_cvap_5yr.parquet",
         tags=("geographic-reference", "turnout-benchmarks"),
@@ -2750,6 +3652,25 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 ),
             ),
         ),
+        column_constraints={
+            "SUMLVL": {"enum": ("040", "050", "060")},
+            "LEVEL": {"enum": ("County", "MCD", "State")},
+            "ST": {"minLength": 2, "maxLength": 2, "pattern": r"^[0-9]{2}$"},
+            "CNTY": {"minLength": 3, "maxLength": 3, "pattern": r"^[0-9]{3}$"},
+            "MCD": {"minLength": 5, "maxLength": 5, "pattern": r"^([0-9]{5}|NNNNN)$"},
+            "VACIT": {"minimum": 0},
+            "VACLEP": {"minimum": 0},
+            "LEPPCT": {"minimum": 0.0, "maximum": 100.0},
+            "FLAG_COV": {"enum": ("1",)},
+            "determination_year": {"minimum": 2000},
+        },
+        quality=(
+            _sql_zero_rule(
+                "vaclep-le-vacit",
+                '"VACLEP" IS NOT NULL AND "VACIT" IS NOT NULL AND "VACLEP" > "VACIT"',
+                "VACLEP must not exceed VACIT when both are present.",
+            ),
+        ),
         description="Census 2021 VRA Section 203 minority-language assistance determinations.",
         physical_name="vra_sec203.parquet",
         tags=("geographic-reference", "election-laws-litigation"),
@@ -2761,6 +3682,22 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         origin="publisher",
         entity_grain="voter_aggregate",
         primary_key=("disaster_number", "fips_state_code", "fips_county_code", "designated_area"),
+        column_constraints={
+            "disaster_number": {"minimum": 1},
+            "fema_declaration_string": {"pattern": r"^[A-Z]{2}-[0-9]+-[A-Z]{2}$"},
+            "fips_state_code": {"minLength": 2, "maxLength": 2, "pattern": r"^[0-9]{2}$"},
+            "fips_county_code": {"minLength": 3, "maxLength": 3, "pattern": r"^[0-9]{3}$"},
+            "incident_begin_date": {"pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "incident_end_date": {"pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+            "declaration_date": {"pattern": r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+        },
+        quality=(
+            _sql_zero_rule(
+                "incident-begin-le-end",
+                '"incident_begin_date" > "incident_end_date"',
+                "incident_begin_date must not exceed incident_end_date.",
+            ),
+        ),
         description="OpenFEMA pre-election major disaster declarations (uses 2020 county FIPS).",
         physical_name="openfema_disasters.parquet",
         tags=("geographic-reference", "election-finance-vendors"),
@@ -4794,6 +5731,8 @@ def _resolve_spec_for_parquet(
         pk = reg.primary_key if all(k in schema_cols for k in reg.primary_key) else ()
         ukeys = tuple(uk for uk in reg.unique_keys if uk and all(k in schema_cols for k in uk))
         ctags = {k: v for k, v in reg.concept_tags.items() if k in schema_cols}
+        cconstraints = {k: v for k, v in reg.column_constraints.items() if k in schema_cols}
+        qrules = _filter_quality_rules_for_columns(reg.quality, schema_cols)
         ds_id = reg.dataset_id if reg.dataset_id not in seen_dataset_ids else fallback_id
         seen_dataset_ids.add(ds_id)
         return _apply_ddk_layer_override(
@@ -4804,6 +5743,8 @@ def _resolve_spec_for_parquet(
                 primary_key=pk,
                 unique_keys=ukeys,
                 concept_tags=ctags,
+                column_constraints=cconstraints,
+                quality=qrules,
                 physical_name=pq_path.name,
             ),
             seen_dataset_ids=seen_dataset_ids,

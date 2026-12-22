@@ -960,7 +960,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "Year": 2024,
                     "State_Abbr": "VA",
                     "county_fips_2020": "51059",
-                    "disaster_number": "4800",
+                    "disaster_number": 4800,
                     "is_tribal_noncounty_declaration": False,
                 },
                 # Tribal non-county declaration in AL (must NOT pollute AL 01001 county count!)
@@ -968,7 +968,7 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
                     "Year": 2024,
                     "State_Abbr": "AL",
                     "county_fips_2020": "01000",
-                    "disaster_number": "4899",
+                    "disaster_number": 4899,
                     "is_tribal_noncounty_declaration": True,
                 },
             ]
@@ -1667,7 +1667,7 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
         p.relative_to(repo_root).with_suffix("").as_posix().replace("/", ".")
         for p in comp_root.rglob("*.py")
         if not p.name.startswith("_")
-        and p.name not in {"common.py", "ddk_descriptor.py", "odcs.py"}
+        and p.name not in {"common.py", "ddk_descriptor.py", "ddk_quality.py", "odcs.py"}
     )
     reg_modules = [entry.module for entry in COMPANION_REGISTRY]
     assert len(reg_modules) == len(set(reg_modules)), "Duplicate module in COMPANION_REGISTRY"
@@ -2315,7 +2315,7 @@ def test_r4_p1_1_ct_bitemporal_2020_to_2022_mart6_and_mart8(tmp_path: Path) -> N
                     "Year": 2024,
                     "State_Abbr": "CT",
                     "county_fips_2020": "09013",
-                    "disaster_number": "4810",
+                    "disaster_number": 4810,
                     "is_tribal_noncounty_declaration": False,
                 }
             ]

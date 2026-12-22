@@ -287,6 +287,7 @@ def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: P
     dim_county_schema = pa.schema(
         [
             pa.field("county_fips_2022", pa.string(), nullable=False),
+            pa.field("state_fips", pa.string(), nullable=False),
             pa.field("State_Abbr", pa.string(), nullable=False),
         ]
     )
@@ -295,7 +296,11 @@ def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: P
     dim_pq = tmp_path / "dim_county_2022.parquet"
     pq.write_table(
         pa.Table.from_arrays(
-            [pa.array(["37183"], type=pa.string()), pa.array(["NC"], type=pa.string())],
+            [
+                pa.array(["37183"], type=pa.string()),
+                pa.array(["37"], type=pa.string()),
+                pa.array(["NC"], type=pa.string()),
+            ],
             schema=dim_county_schema,
         ),
         dim_pq,

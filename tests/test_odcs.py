@@ -1514,11 +1514,15 @@ def test_staged_catalog_ddk_schema_and_lineage_integrity(staged_catalog_dir: Pat
 
 
 def _missing_ddk_catalog_checks(project: dict, checks: list[dict]) -> set[str]:
-    expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
-        f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
-        for rel in project["catalog"]["relationships"]
-    }
-    return expected - {check["id"] for check in checks if check["status"] == "passed"}
+    try:
+        from ddk.conformance import missing_catalog_check_ids
+    except ImportError:
+        expected = {f"core.documents/DDK-SYNTAX-002/{key}" for key in project["artifacts"]} | {
+            f"catalog.relationships/DDK-CATALOG-004/{rel['id']}"
+            for rel in project["catalog"]["relationships"]
+        }
+        return expected - {check["id"] for check in checks if check["status"] == "passed"}
+    return missing_catalog_check_ids(project, checks)
 
 
 def test_ddk_catalog_detects_missing_checks_at_same_total() -> None:

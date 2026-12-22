@@ -226,35 +226,41 @@ def map_nc_self_reported_race(race_s: pd.Series, eth_s: pd.Series) -> pd.Series:
 def _classify_nc_status_series(status_s: pd.Series) -> pd.Series:
     """Vectorized equivalent of Wave 1 ``classify_nc_ballot_outcome`` for NC domestic mail."""
     st = status_s.fillna("").astype(str).str.strip().str.upper()
-    out = pd.Series("rej_other_admin", index=status_s.index, dtype="object")
-
-    out.loc[(st == "") | st.isin(["UNKNOWN", "PENDING", "NOT RETURNED"])] = "unreturned"
-    out.loc[st.str.contains("UNDELIVERABLE", regex=False)] = "undeliverable"
-    out.loc[st.str.contains("SPOILED|CANCELLED|CANCELED|NOT VOTED|DUPLICATE", regex=True)] = (
-        "spoiled_or_cancelled"
-    )
-    out.loc[st.str.contains("SPOILED-EV|SPOILED - EV", regex=True)] = "substituted_in_person"
-    out.loc[
+    conditions = [
+        (st == "") | st.isin(["UNKNOWN", "PENDING", "NOT RETURNED"]),
+        st == "ACCEPTED - CURED",
+        st.str.startswith("ACCEPTED"),
+        st.str.contains("SPOILED-EV|SPOILED - EV", regex=True),
+        st.str.contains("RETURNED AFTER DEADLINE|AFTER DEADLINE|LATE", regex=True),
+        st.str.contains("SIGNATURE", regex=False)
+        & st.str.contains("MISMATCH|NOT MATCH|INVALID|DIFFERENT", regex=True),
+        st.str.contains("SIGNATURE", regex=False) & st.str.contains("MISSING|NO ", regex=True),
         st.str.contains(
             "WITNESS|ASSISTANT|ENVELOPE|PHOTO ID|NO ID|ID NOT PROVIDED|ID EXCEPTION|"
             "NOTARIZ|NOTARY|AFFIDAVIT|NO TIME FOR CURE|CURABLE|NONCOMPLIANT|"
             "E-TRANSMISSION|CONFLICT|WRONG VOTER|PENDING CURE|INCOMPLETE",
             regex=True,
-        )
-    ] = "rej_envelope_objective"
-    out.loc[
-        st.str.contains("SIGNATURE", regex=False) & st.str.contains("MISSING|NO ", regex=True)
-    ] = "rej_signature_missing"
-    out.loc[
-        st.str.contains("SIGNATURE", regex=False)
-        & st.str.contains("MISMATCH|NOT MATCH|INVALID|DIFFERENT", regex=True)
-    ] = "rej_signature_mismatch"
-    out.loc[st.str.contains("RETURNED AFTER DEADLINE|AFTER DEADLINE|LATE", regex=True)] = (
-        "rej_postal_late"
+        ),
+        st.str.contains("UNDELIVERABLE", regex=False),
+        st.str.contains("SPOILED|CANCELLED|CANCELED|NOT VOTED|DUPLICATE", regex=True),
+    ]
+    choices = [
+        "unreturned",
+        "accepted_cured",
+        "accepted",
+        "substituted_in_person",
+        "rej_postal_late",
+        "rej_signature_mismatch",
+        "rej_signature_missing",
+        "rej_envelope_objective",
+        "undeliverable",
+        "spoiled_or_cancelled",
+    ]
+    return pd.Series(
+        np.select(conditions, choices, default="rej_other_admin"),
+        index=status_s.index,
+        dtype="object",
     )
-    out.loc[st.str.startswith("ACCEPTED")] = "accepted"
-    out.loc[st == "ACCEPTED - CURED"] = "accepted_cured"
-    return out
 
 
 def build_nc_self_reported_disparity_counts(
@@ -627,14 +633,17 @@ def apply_2d_k11_disparity_suppression(
 
     out = raw_df.copy().reset_index(drop=True)
     n_rows = len(out)
-    denoms = pd.to_numeric(out["denominator_n"], errors="coerce").fillna(0).astype(int).to_numpy()
-    nums = pd.to_numeric(out["numerator_n"], errors="coerce").fillna(0.0).to_numpy(dtype=float)
+    denoms_f = pd.to_numeric(out["denominator_n"], errors="coerce").to_numpy(dtype=float)
+    nums = pd.to_numeric(out["numerator_n"], errors="coerce").to_numpy(dtype=float)
 
     # Step 1: Primary k < 11 check on denom, num, binary complement (denom - num), & 100% attr
     suppressed = np.zeros(n_rows, dtype=bool)
     for i in range(n_rows):
-        d_i = int(denoms[i])
+        d_f = float(denoms_f[i])
         n_i = float(nums[i])
+        if not np.isfinite(d_f) or not np.isfinite(n_i):
+            continue
+        d_i = int(d_f)
         comp_i = float(d_i) - n_i
         if (
             (0 < d_i < k_min)
@@ -696,12 +705,13 @@ def apply_2d_k11_disparity_suppression(
     ]
 
     def _pick_complementary_partner(candidates: list[int]) -> int:
-        pos_num = [i for i in candidates if nums[i] > 0.0]
-        pool = pos_num if pos_num else candidates
+        finite_cands = [i for i in candidates if np.isfinite(nums[i]) and np.isfinite(denoms_f[i])]
+        pos_num = [i for i in finite_cands if nums[i] > 0.0]
+        pool = pos_num if pos_num else (finite_cands if finite_cands else candidates)
         pool.sort(
             key=lambda idx: (
-                nums[idx],
-                denoms[idx],
+                float(nums[idx]) if np.isfinite(nums[idx]) else float("inf"),
+                float(denoms_f[idx]) if np.isfinite(denoms_f[idx]) else float("inf"),
                 str(out.at[idx, "geo_id"]),
                 str(out.at[idx, "race_group"]),
                 str(out.at[idx, "outcome_metric"]),
@@ -736,11 +746,17 @@ def apply_2d_k11_disparity_suppression(
     disp_hi = np.full(n_rows, np.nan, dtype=float)
 
     for i in range(n_rows):
-        if suppressed[i] or denoms[i] <= 0:
+        if (
+            suppressed[i]
+            or not np.isfinite(denoms_f[i])
+            or denoms_f[i] <= 0.0
+            or not np.isfinite(nums[i])
+        ):
             continue
-        p = min(max(nums[i] / float(denoms[i]), 0.0), 1.0)
-        se = math.sqrt(p * (1.0 - p) / float(denoms[i]))
-        lo, hi = wilson_ci95(nums[i], int(denoms[i]))
+        d_i = int(denoms_f[i])
+        p = min(max(nums[i] / float(d_i), 0.0), 1.0)
+        se = math.sqrt(p * (1.0 - p) / float(d_i))
+        lo, hi = wilson_ci95(nums[i], d_i)
         rate_est[i] = round(p, 6)
         rate_se[i] = round(se, 6)
         rate_lo[i] = round(lo, 6)
@@ -770,7 +786,10 @@ def apply_2d_k11_disparity_suppression(
 
     # Step 4: Mask all numeric fields on suppressed rows and emit strictly opaque reason token
     out["denominator_n"] = pd.Series(
-        [pd.NA if suppressed[i] else int(denoms[i]) for i in range(n_rows)],
+        [
+            pd.NA if (suppressed[i] or not np.isfinite(denoms_f[i])) else int(denoms_f[i])
+            for i in range(n_rows)
+        ],
         dtype="Int64",
     )
     out["numerator_n"] = np.where(suppressed, np.nan, nums)

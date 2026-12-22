@@ -550,6 +550,7 @@ def apply_k11_primary_and_complementary_suppression(
         out = df.copy()
         out["k_suppressed"] = pd.Series([], dtype=pd.ArrowDtype(pa.bool_()))
         out["suppression_kind"] = pd.Series([], dtype=pd.ArrowDtype(pa.string()))
+        out.attrs["collapsed_strata"] = 0
         return out
 
     out = df.copy().reset_index(drop=True)
@@ -564,12 +565,12 @@ def apply_k11_primary_and_complementary_suppression(
             hit = 0 < c2_i < threshold
         primary_flags.append(hit)
 
-    kinds = ["primary" if f else "none" for f in primary_flags]
+    internal_kinds = ["primary" if f else "none" for f in primary_flags]
 
     grouped = out.groupby(list(stratum_cols), sort=False, dropna=False).indices
     for idxs in grouped.values():
         idx_list = list(idxs)
-        sup_idxs = [i for i in idx_list if kinds[i] == "primary"]
+        sup_idxs = [i for i in idx_list if internal_kinds[i] == "primary"]
         if len(sup_idxs) == 1:
             candidates = [
                 (
@@ -579,7 +580,7 @@ def apply_k11_primary_and_complementary_suppression(
                     i,
                 )
                 for i in idx_list
-                if kinds[i] == "none"
+                if internal_kinds[i] == "none"
                 and (
                     (
                         pd.notna(out.at[i, primary_count_col])
@@ -595,7 +596,7 @@ def apply_k11_primary_and_complementary_suppression(
             if candidates:
                 candidates.sort(key=lambda pair: (pair[0], pair[1]))
                 comp_idx = candidates[0][1]
-                kinds[comp_idx] = "complementary"
+                internal_kinds[comp_idx] = "complementary"
 
     # Rollover-collapse tiny suppressed strata so row count vs. county total cannot reveal count=1
     drop_indices: set[int] = set()
@@ -603,7 +604,7 @@ def apply_k11_primary_and_complementary_suppression(
     if collapse_label_cols:
         for idxs in grouped.values():
             idx_list = list(idxs)
-            sup_idxs = [i for i in idx_list if kinds[i] != "none"]
+            sup_idxs = [i for i in idx_list if internal_kinds[i] != "none"]
             if not sup_idxs:
                 continue
             hidden_sum = sum(
@@ -619,11 +620,13 @@ def apply_k11_primary_and_complementary_suppression(
                     if col in template:
                         template[col] = pd.NA
                 template["k_suppressed"] = True
-                template["suppression_kind"] = "stratum_collapsed"
+                # Emit opaque token so primary/complementary/collapsed stay indistinguishable.
+                template["suppression_kind"] = "k11_suppressed"
                 rollover_rows.append(template)
                 drop_indices.update(sup_idxs)
 
-    suppressed_mask = pd.Series([k != "none" for k in kinds], index=out.index)
+    n_collapsed = len(rollover_rows)
+    suppressed_mask = pd.Series([k != "none" for k in internal_kinds], index=out.index)
     for col in suppress_value_cols:
         if col in out.columns:
             out.loc[suppressed_mask, col] = pd.NA
@@ -640,14 +643,21 @@ def apply_k11_primary_and_complementary_suppression(
                 out.loc[small_sub, rate_col] = pd.NA
 
     out["k_suppressed"] = suppressed_mask.astype(pd.ArrowDtype(pa.bool_()))
-    out["suppression_kind"] = pd.Series(kinds, index=out.index, dtype=pd.ArrowDtype(pa.string()))
+    # Emit strictly opaque public suppression_kind ("k11_suppressed" vs "none").
+    out["suppression_kind"] = pd.Series(
+        ["k11_suppressed" if k != "none" else "none" for k in internal_kinds],
+        index=out.index,
+        dtype=pd.ArrowDtype(pa.string()),
+    )
 
     if drop_indices:
         keep_mask = ~out.index.isin(drop_indices)
         kept = out.loc[keep_mask].to_dict(orient="records")
         combined_rows = kept + rollover_rows
         out = pd.DataFrame(combined_rows, columns=out.columns)
-    return out.reset_index(drop=True)
+    out = out.reset_index(drop=True)
+    out.attrs["collapsed_strata"] = n_collapsed
+    return out
 
 
 class _MailArrivalAccumulator:
@@ -661,6 +671,7 @@ class _MailArrivalAccumulator:
         self.race_counts: dict[tuple[int, str, str, str, str, str, str], Counter[str]] = (
             defaultdict(Counter)
         )
+        self.last_collapsed_strata: int = 0
 
     def add_mail_record(
         self,
@@ -929,6 +940,8 @@ class _MailArrivalAccumulator:
             collapse_label_cols={"race": "ALL_SUPPRESSED", "ethnicity": "ALL_SUPPRESSED"},
             threshold=K_SUPPRESSION_THRESHOLD,
         )
+        n_collapsed = int(suppressed.attrs.get("collapsed_strata", 0))
+        self.last_collapsed_strata = n_collapsed
         suppressed = suppressed.sort_values(
             ["Year", "county_fips_2022", "mail_channel", "race", "ethnicity"],
             kind="mergesort",
@@ -936,7 +949,9 @@ class _MailArrivalAccumulator:
         suppressed = project_allowlist_columns(
             suppressed, [f.name for f in NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA], strict=True
         )
-        return apply_arrow_schema(suppressed, NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA)
+        typed = apply_arrow_schema(suppressed, NC_MAIL_ARRIVAL_COUNTY_RACE_K11_SCHEMA)
+        typed.attrs["collapsed_strata"] = n_collapsed
+        return typed
 
 
 def stream_nc_absentee_source(
@@ -1413,6 +1428,7 @@ def rebuild_nc_aggregates_from_panel(
     write_odcs_contract(county_odcs, out_root / "nc_mail_arrival_county_agg.odcs.json")
 
     race_df = accumulator.build_county_race_k11_dataframe()
+    n_collapsed = int(accumulator.last_collapsed_strata)
     assert_entity_grain_pii_clean(
         race_df, entity_grain="voter_aggregate", context="nc_mail_arrival_county_race_k11"
     )
@@ -1427,7 +1443,7 @@ def rebuild_nc_aggregates_from_panel(
             "rebuilt_from_panel": True,
             "k_suppression_threshold": K_SUPPRESSION_THRESHOLD,
             "suppressed_rows": int(race_df["k_suppressed"].sum()),
-            "collapsed_strata": int((race_df["suppression_kind"] == "stratum_collapsed").sum()),
+            "collapsed_strata": n_collapsed,
             "total_rows": int(len(race_df)),
             "date_typos_excluded": date_typos,
         },
@@ -1437,7 +1453,6 @@ def rebuild_nc_aggregates_from_panel(
     assert_odcs_arrow_parity(race_pq, race_odcs)
     write_odcs_contract(race_odcs, out_root / "nc_mail_arrival_county_race_k11.odcs.json")
 
-    n_collapsed = int((race_df["suppression_kind"] == "stratum_collapsed").sum())
     n_suppressed = int(race_df["k_suppressed"].sum())
     summary_path = out_root / "nc_reingest_summary.json"
     summary_payload: dict[str, Any] = {}

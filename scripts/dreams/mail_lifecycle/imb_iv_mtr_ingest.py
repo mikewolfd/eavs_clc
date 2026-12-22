@@ -519,24 +519,35 @@ def _apply_corridor_k11_suppression(
     if df.empty:
         return df
     out = df.copy().reset_index(drop=True)
-    kinds = [
-        "primary" if 0 < int(out.at[i, "pieces_seeded"]) < threshold else "none"
-        for i in range(len(out))
-    ]
-    for idxs in out.groupby("wave_id", sort=False).indices.values():
-        idx_list = list(idxs)
-        prim = [i for i in idx_list if kinds[i] == "primary"]
-        if len(prim) == 1:
-            rem = [
-                (int(out.at[i, "pieces_seeded"]), i)
-                for i in idx_list
-                if kinds[i] == "none" and int(out.at[i, "pieces_seeded"]) > 0
-            ]
-            if rem:
-                rem.sort()
-                kinds[rem[0][1]] = "complementary"
+    seeded = [int(out.at[i, "pieces_seeded"]) for i in range(len(out))]
+    suppressed = [0 < val < threshold for val in seeded]
 
-    mask = pd.Series([k != "none" for k in kinds], index=out.index)
+    for wave_id, idxs in out.groupby("wave_id", sort=False).indices.items():
+        idx_list = list(idxs)
+        sup = [i for i in idx_list if suppressed[i]]
+        if not sup:
+            continue
+        if len(sup) == 1:
+            rem = sorted((seeded[i], i) for i in idx_list if not suppressed[i] and seeded[i] > 0)
+            if rem:
+                comp_idx = rem[0][1]
+                suppressed[comp_idx] = True
+                sup.append(comp_idx)
+        # Residual-sum bound: sum(S) - (len(S) - 1) >= threshold so no hidden row is forced < k.
+        while sum(seeded[i] for i in sup) - (len(sup) - 1) < threshold:
+            rem = sorted((seeded[i], i) for i in idx_list if not suppressed[i] and seeded[i] > 0)
+            if not rem:
+                logger.warning(
+                    f"wave_id={wave_id}: residual-sum bound below k={threshold} "
+                    f"(suppressed_sum={sum(seeded[i] for i in sup)}, n_suppressed={len(sup)}); "
+                    "all positive corridors in wave are suppressed."
+                )
+                break
+            extra_idx = rem[0][1]
+            suppressed[extra_idx] = True
+            sup.append(extra_idx)
+
+    mask = pd.Series(suppressed, index=out.index)
     for col in (
         "pieces_seeded",
         "pieces_afcs_captured",
@@ -548,7 +559,12 @@ def _apply_corridor_k11_suppression(
     ):
         out.loc[mask, col] = pd.NA
     out["k_suppressed"] = mask.astype(pd.ArrowDtype(pa.bool_()))
-    out["suppression_kind"] = pd.Series(kinds, index=out.index, dtype=pd.ArrowDtype(pa.string()))
+    # Emit strictly opaque public suppression_kind ("k11_suppressed" vs "none").
+    out["suppression_kind"] = pd.Series(
+        ["k11_suppressed" if s else "none" for s in suppressed],
+        index=out.index,
+        dtype=pd.ArrowDtype(pa.string()),
+    )
     return out
 
 

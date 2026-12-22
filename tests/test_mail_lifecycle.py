@@ -861,10 +861,12 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
     race_df = acc.build_county_race_k11_dataframe()
     assert_entity_grain_pii_clean(race_df, entity_grain="voter_aggregate")
     dom_race = race_df[race_df["mail_channel"] == "domestic_mail"].set_index("race")
-    assert dom_race.loc["BLACK OR AFRICAN AMERICAN", "suppression_kind"] == "primary"
+    assert dom_race.loc["BLACK OR AFRICAN AMERICAN", "suppression_kind"] == "k11_suppressed"
+    assert bool(dom_race.loc["BLACK OR AFRICAN AMERICAN", "k_suppressed"]) is True
     assert pd.isna(dom_race.loc["BLACK OR AFRICAN AMERICAN", "ballots_sent"])
-    # Next-smallest positive cell (WHITE, 15) MUST be complementary suppressed!
-    assert dom_race.loc["WHITE", "suppression_kind"] == "complementary"
+    # Next-smallest positive cell (WHITE, 15) MUST be complementary suppressed with opaque token!
+    assert dom_race.loc["WHITE", "suppression_kind"] == "k11_suppressed"
+    assert bool(dom_race.loc["WHITE", "k_suppressed"]) is True
     assert pd.isna(dom_race.loc["WHITE", "ballots_sent"])
     # Largest cell (ASIAN, 22) remains published, BUT its small subcount rej=2 (<11) MUST be nulled!
     assert dom_race.loc["ASIAN", "suppression_kind"] == "none"
@@ -874,10 +876,15 @@ def test_nc_reingest_iso_dates_uocava_and_k11_complementary_suppression(tmp_path
     assert pd.isna(dom_race.loc["ASIAN", "signature_witness_defect_rate"])
 
     # m7 check: tiny 2-row UOCAVA stratum (sum=2 < 11) collapses into 1 ALL_SUPPRESSED rollover row!
+    # Public suppression_kind stays opaque ("k11_suppressed"); collapsed count stays in memory.
     uo_race = race_df[race_df["mail_channel"] == "uocava_mail"]
     assert len(uo_race) == 1
     assert uo_race.iloc[0]["race"] == "ALL_SUPPRESSED"
-    assert uo_race.iloc[0]["suppression_kind"] == "stratum_collapsed"
+    assert uo_race.iloc[0]["suppression_kind"] == "k11_suppressed"
+    assert bool(uo_race.iloc[0]["k_suppressed"]) is True
+    assert set(race_df["suppression_kind"].unique()) <= {"none", "k11_suppressed"}
+    assert acc.last_collapsed_strata == 1
+    assert race_df.attrs["collapsed_strata"] == 1
 
     # M6 check on NC specs
     assert nc_mod.NC_MAIL_COUNTY_SPEC.relationships[0].to_dataset == "dim_county_2022"
@@ -1236,14 +1243,17 @@ def test_imb_iv_mtr_csv_json_ingest_zero_pii_k11_and_odcs_parity(tmp_path: Path)
     assert legs_df["crosses_sdc_flag"].any()
     assert legs_df["crosses_mpfr_flag"].any()
 
-    # Check k>=11 primary + complementary suppression on corridor summary
+    # Check k>=11 primary + complementary suppression emits strictly opaque tokens
     c_idx = corr_df.set_index("origin_zip3")
-    assert c_idx.loc["895", "suppression_kind"] == "primary"
+    assert c_idx.loc["895", "suppression_kind"] == "k11_suppressed"
+    assert bool(c_idx.loc["895", "k_suppressed"]) is True
     assert pd.isna(c_idx.loc["895", "pieces_seeded"])
-    assert c_idx.loc["303", "suppression_kind"] == "complementary"  # 11 is next-smallest!
+    assert c_idx.loc["303", "suppression_kind"] == "k11_suppressed"  # 11 is next-smallest!
+    assert bool(c_idx.loc["303", "k_suppressed"]) is True
     assert pd.isna(c_idx.loc["303", "pieces_seeded"])
     assert c_idx.loc["276", "suppression_kind"] == "none"
     assert int(c_idx.loc["276", "pieces_seeded"]) == 12
+    assert set(corr_df["suppression_kind"].unique()) <= {"none", "k11_suppressed"}
 
     # Verify PII roster input is hard-blocked
     bad_roster = pd.DataFrame(roster_rows[:1])
@@ -1538,3 +1548,129 @@ def test_enrich_spm_with_hud_and_modernization_strips_00xxx_pseudo_counties() ->
 
     rule_ids = {r["id"] for r in USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC.quality}
     assert "usps-spm-no-00xxx-pseudo-county" in rule_ids
+
+
+def test_imb_corridor_residual_sum_bound_and_birdie_classifier_strict_null() -> None:
+    """Enforce IMb residual-sum k>=11 bound, NC classifier parity, and strict-NULL Birdie."""
+    imb = _load_script_module("imb_iv_mtr_ingest.py")
+    nc_mod = _load_script_module("reingest_nc_mail_dates.py")
+    disp = _load_script_module("birdie_mail_disparities.py")
+
+    def _corr_frame(wave_counts: list[tuple[str, str, int]]) -> pd.DataFrame:
+        return pd.DataFrame(
+            [
+                {
+                    "wave_id": wid,
+                    "origin_zip3": oz3,
+                    "dest_zip3": "999",
+                    "k_suppressed": False,
+                    "suppression_kind": "none",
+                    "pieces_seeded": cnt,
+                    "pieces_afcs_captured": cnt,
+                    "pieces_dbcs_captured": cnt,
+                    "pieces_complete_leg": cnt,
+                    "complete_leg_capture_rate": 1.0,
+                    "median_business_days": 2.0,
+                    "p90_business_days": 3.0,
+                }
+                for wid, oz3, cnt in wave_counts
+            ]
+        )
+
+    # Case 1: [2, 2, 12] -> sum({2, 2}) - (2 - 1) = 3 < 11, so 12 MUST also be suppressed.
+    out1 = imb._apply_corridor_k11_suppression(
+        _corr_frame([("w1", "100", 2), ("w1", "200", 2), ("w1", "300", 12)]),
+        threshold=11,
+    )
+    assert out1["k_suppressed"].tolist() == [True, True, True]
+    assert set(out1["suppression_kind"].unique()) == {"k11_suppressed"}
+
+    # Case 2: [2, 5, 11, 20] -> pulls in 11 (18 - 2 = 16 >= 11), keeps 20 published.
+    out2 = imb._apply_corridor_k11_suppression(
+        _corr_frame([("w2", "100", 2), ("w2", "200", 5), ("w2", "300", 11), ("w2", "400", 20)]),
+        threshold=11,
+    ).set_index("origin_zip3")
+    assert out2.loc[["100", "200", "300"], "k_suppressed"].all()
+    assert bool(out2.loc["400", "k_suppressed"]) is False
+    assert out2.loc["400", "suppression_kind"] == "none"
+
+    # Case 3: [1, 1] alone in a wave terminates cleanly with both rows suppressed.
+    out3 = imb._apply_corridor_k11_suppression(
+        _corr_frame([("w3", "100", 1), ("w3", "200", 1)]),
+        threshold=11,
+    )
+    assert out3["k_suppressed"].tolist() == [True, True]
+    assert set(out3["suppression_kind"].unique()) == {"k11_suppressed"}
+
+    # NC ballot-status classifier priority matches Wave 1 classify_nc_ballot_outcome verbatim.
+    statuses = [
+        "",
+        "UNKNOWN",
+        "ACCEPTED - CURED",
+        "ACCEPTED",
+        "ACCEPTED - SPOILED-EV",
+        "SPOILED-EV",
+        "SPOILED-EV - LATE",
+        "SPOILED - EV - INCOMPLETE",
+        "RETURNED AFTER DEADLINE",
+        "UNDELIVERABLE - LATE",
+        "DUPLICATE - LATE",
+        "SIGNATURE DIFFERENT",
+        "SIGNATURE MISSING",
+        "WITNESS INFO INCOMPLETE",
+        "UNDELIVERABLE",
+        "DUPLICATE",
+        "DECEASED",
+    ]
+    vec_res = disp._classify_nc_status_series(pd.Series(statuses)).tolist()
+    ref_res = [nc_mod.classify_nc_ballot_outcome(s) for s in statuses]
+    assert vec_res == ref_res
+    assert vec_res[statuses.index("SPOILED-EV - LATE")] == "substituted_in_person"
+    assert vec_res[statuses.index("SPOILED - EV - INCOMPLETE")] == "substituted_in_person"
+
+    # Missing numerator with denom >= 11 MUST stay NaN (never rate_est=0.0 from .fillna(0)).
+    raw_disp = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "election_type": "general",
+                "State_Abbr": "NC",
+                "geo_level": "state",
+                "geo_id": "NC",
+                "county_fips_2022": None,
+                "return_channel_scope": "domestic_mail",
+                "outcome_metric": "rej_postal_late_rate",
+                "race_group": "white_nh",
+                "estimator_method": "self_reported_census",
+                "denominator_n": 50,
+                "numerator_n": float("nan"),
+                "race_taxonomy_vintage": "state_voter_file_legacy",
+                "lost_votes_understatement_flag": True,
+                "birdie_race_free_states_status": "not_applicable_self_reported",
+            },
+            {
+                "Year": 2024,
+                "election_type": "general",
+                "State_Abbr": "NC",
+                "geo_level": "state",
+                "geo_id": "NC",
+                "county_fips_2022": None,
+                "return_channel_scope": "domestic_mail",
+                "outcome_metric": "rej_postal_late_rate",
+                "race_group": "black_nh",
+                "estimator_method": "self_reported_census",
+                "denominator_n": None,
+                "numerator_n": 15.0,
+                "race_taxonomy_vintage": "state_voter_file_legacy",
+                "lost_votes_understatement_flag": True,
+                "birdie_race_free_states_status": "not_applicable_self_reported",
+            },
+        ]
+    )
+    sup_disp = disp.apply_2d_k11_disparity_suppression(raw_disp, k_min=11).set_index("race_group")
+    assert bool(sup_disp.loc["white_nh", "is_k11_suppressed"]) is False
+    assert int(sup_disp.loc["white_nh", "denominator_n"]) == 50
+    assert pd.isna(sup_disp.loc["white_nh", "numerator_n"])
+    assert pd.isna(sup_disp.loc["white_nh", "rate_est"])
+    assert pd.isna(sup_disp.loc["black_nh", "denominator_n"])
+    assert pd.isna(sup_disp.loc["black_nh", "rate_est"])

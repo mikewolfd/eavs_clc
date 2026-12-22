@@ -4,6 +4,7 @@ import { api } from '../api';
 import type { HomeSummaryResponse } from '../../server/types';
 import { ErrorState, FindingCard, LoadingState, ShowNumbersToggle, TopicCard } from '../components/UiPrimitives';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 const SHORTCUTS = [
   { label: 'Check my county', to: '/places' },
@@ -30,16 +31,14 @@ export function HomePage() {
   const navigate = useNavigate();
   const [data, setData] = useState<HomeSummaryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [query, setQuery] = useState('');
   const [showNumbers, setShowNumbers] = useState(false);
   usePageTitle('');
 
   const load = () => {
     setError(null);
-    api
-      .getHomeSummary()
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getHomeSummary(), setData, setError);
   };
 
   useEffect(() => {

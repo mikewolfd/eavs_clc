@@ -38,12 +38,19 @@ const usd = (v: number) => (v >= 1_000_000 ? `$${(v / 1_000_000).toFixed(1)} mil
 const pct = (v: number | null) => formatMeasureValue(v, 'percent');
 const MAX_ROWS = 10;
 
+/** Rule changes that have taken effect, and those with a date still to come. */
+function ruleChanges(store: CoreStore): { past: number; coming: number; years: number[] } {
+  const today = new Date().toISOString().slice(0, 10);
+  const past = store.lawEvents.filter((e) => str(e.effective_date) && str(e.effective_date) <= today);
+  const coming = store.lawEvents.filter((e) => str(e.effective_date) > today);
+  return { past: past.length, coming: coming.length, years: past.map((e) => Number(str(e.effective_date).slice(0, 4))) };
+}
+
 /** The words under a topic's description: how much is waiting on its page. */
 function leadsLine(store: CoreStore, slug: string): string {
   if (slug === 'laws') {
-    const first = store.availableYears.length > 0 ? Math.min(...store.availableYears) : store.latestYear;
-    const changes = store.lawEvents.filter((e) => Number(str(e.effective_date).slice(0, 4)) >= first).length;
-    return `${countOf(changes, 'rule change')} since ${first}`;
+    const { past, years } = ruleChanges(store);
+    return `${countOf(past, 'rule change')} since ${Math.min(...years)}`;
   }
   const own = store.findings.filter((f) => f.topicSlug === slug);
   const places = own.filter((f) => f.kind === 'place').length;
@@ -177,12 +184,19 @@ const CONFIGS: Record<string, PageConfig> = {
   },
 };
 
+/** A county where almost nobody on the voter list voted has a mistake in its row, so its counts can't be trusted. */
+const MIN_BELIEVABLE_TURNOUT = 0.1;
+function believable(c: CountyYearRecord): boolean {
+  return !c.registTot || c.turnoutTot === null || c.turnoutTot / c.registTot >= MIN_BELIEVABLE_TURNOUT;
+}
+
 /** Counties that opened a different number of polling places than the election before. */
 function pollingChanges(store: CoreStore) {
   const [before, after] = POLLING_PLACE_YEARS;
   return (store.countiesByYear.get(after) ?? []).flatMap((now) => {
     const then = store.countyYearMap.get(`${before}:${now.fips}`);
     if (!is50StateOrDc(store, now.stateAbbr) || !then?.pollingPlaces || !now.pollingPlaces) return [];
+    if (!believable(then) || !believable(now)) return [];
     return [{ c: now, before: then.pollingPlaces, after: now.pollingPlaces, change: now.pollingPlaces - then.pollingPlaces }];
   });
 }
@@ -221,7 +235,7 @@ async function loadMoney(): Promise<MoneyTables> {
       'Year', 'State_Abbr', 'jurisdiction_name', 'vendor_parent_lineage', 'award_or_paid_basis', 'award_or_paid_usd',
     ]),
     loadParquetTable<Row>('irs-990-election-grants-2021-2025', [
-      'funder_name', 'tax_year', 'total_grant_usd', 'is_government_grantee',
+      'funder_name', 'recipient_ein', 'recipient_name', 'tax_year', 'total_grant_usd', 'is_government_grantee',
     ]),
   ]);
   return {
@@ -230,6 +244,9 @@ async function loadMoney(): Promise<MoneyTables> {
     grants: grants.filter((r) => boolVal(r.is_government_grantee) === true),
   };
 }
+
+/** An office can get more than one grant in a year. */
+const officesGranted = (rows: Row[]) => new Set(rows.map((r) => str(r.recipient_ein) || str(r.recipient_name))).size;
 
 function groupSum<T>(rows: T[], key: (r: T) => string, value: (r: T) => number | null): Array<{ key: string; sum: number; rows: T[] }> {
   const groups = new Map<string, { key: string; sum: number; rows: T[] }>();
@@ -244,27 +261,45 @@ function groupSum<T>(rows: T[], key: (r: T) => string, value: (r: T) => number |
   return [...groups.values()].sort((a, b) => b.sum - a.sum);
 }
 
-/** Ballots by how they were cast. The county tables leave out all-mail places, so this reads the survey itself. */
-async function waysPeopleVoted(year: number): Promise<NonNullable<DataPanel['bars']>> {
+/** How far an office's ways of voting may add up from its total before we leave the office out. */
+const WAYS_TOLERANCE = 0.05;
+
+/**
+ * Ballots by how they were cast. The county tables leave out all-mail places, so this reads the
+ * survey itself. Some offices skip a way of voting or count a ballot twice, so only offices whose
+ * ways add up to their total are used, and `covered` says what share of ballots that is.
+ */
+async function waysPeopleVoted(store: CoreStore, year: number) {
   const rows = (
     await loadParquetTable<Row>('timeseries', [
-      'Year', 'turnout_tot', 'turnout_ed', 'turnout_ev', 'turnout_mail', 'turnout_allmail',
+      'Year', 'State_Abbr', 'turnout_tot', 'turnout_ed', 'turnout_ev', 'turnout_mail', 'turnout_allmail', 'turnout_prov', 'turnout_uocava',
     ])
-  ).filter((r) => Number(r.Year) === year);
-  const sum = (key: string) => rows.reduce((total, r) => total + Math.max(0, cleanNumeric(r[key]) ?? 0), 0);
-  const all = sum('turnout_tot');
-  if (all === 0) return [];
+  ).filter((r) => Number(r.Year) === year && is50StateOrDc(store, str(r.State_Abbr)));
+  const count = (r: Row, ...keys: string[]) => keys.reduce((total, k) => total + Math.max(0, cleanNumeric(r[k]) ?? 0), 0);
+  const all = rows.reduce((total, r) => total + count(r, 'turnout_tot'), 0);
+
   const ways = [
-    { label: 'In person on Election Day', value: sum('turnout_ed') },
-    { label: 'In person before Election Day', value: sum('turnout_ev') },
-    { label: 'By mail', value: sum('turnout_mail') + sum('turnout_allmail') },
+    { label: 'In person on Election Day', keys: ['turnout_ed'] },
+    { label: 'In person before Election Day', keys: ['turnout_ev'] },
+    { label: 'By mail', keys: ['turnout_mail', 'turnout_allmail'] },
+    { label: 'Backup, military and overseas ballots', keys: ['turnout_prov', 'turnout_uocava'] },
   ];
-  const rest = all - ways.reduce((total, w) => total + w.value, 0);
-  return [...ways.sort((a, b) => b.value - a.value), { label: 'Other or not reported', value: Math.max(0, rest) }].map((w) => ({
-    label: w.label,
-    value: w.value / all,
-    formatted: `${Math.round((w.value / all) * 100)}%`,
-  }));
+  const everyWay = ways.flatMap((w) => w.keys);
+  const complete = rows.filter((r) => {
+    const total = count(r, 'turnout_tot');
+    return total > 0 && Math.abs(count(r, ...everyWay) / total - 1) <= WAYS_TOLERANCE;
+  });
+  const counted = complete.reduce((total, r) => total + count(r, ...everyWay), 0);
+  const inStates = new Set(complete.map((r) => str(r.State_Abbr)));
+  const bars = ways
+    .map((w) => ({ label: w.label, value: counted > 0 ? complete.reduce((total, r) => total + count(r, ...w.keys), 0) / counted : 0 }))
+    .sort((a, b) => b.value - a.value)
+    .map((w) => ({ ...w, formatted: `${Math.round(w.value * 100)}%` }));
+  return {
+    bars: counted > 0 ? bars : [],
+    covered: all > 0 ? complete.reduce((total, r) => total + count(r, 'turnout_tot'), 0) / all : 0,
+    leftOut: [...new Set(rows.map((r) => str(r.State_Abbr)))].filter((s) => !inStates.has(s)).map((s) => store.statesByAbbr.get(s)?.name ?? s).sort(),
+  };
 }
 
 /** The Census names language groups in legal terms. This keeps the name a reader would use. */
@@ -368,7 +403,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
             label: 'Typical turnout',
             value: pct(typical),
             detail: 'Of people eligible to vote, in the typical state',
-            technical: `Median of ${national.length} states and D.C.; votes ÷ voting-eligible population`,
+            technical: `Median of ${national.length}, counting D.C. as a state; votes ÷ voting-eligible population`,
           },
           {
             label: 'Provisional ballots rejected',
@@ -423,7 +458,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
           {
             label: 'Private grants',
             value: top ? usd(top.sum) : none,
-            detail: top ? `To ${n(top.rows.length)} public offices in ${top.key}, the biggest year` : none,
+            detail: top ? `To ${n(officesGranted(top.rows))} public offices in ${top.key}, the biggest year` : none,
             technical: 'IRS Form 990 Schedule I, is_government_grantee = true',
           },
         ],
@@ -441,14 +476,14 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
         ...base,
         intro:
           typical !== null
-            ? `In ${t.yr}, turnout was lower for people with disabilities in ${lower} of the ${gaps.length} states we can compare. In the typical state, the gap was ${formatMeasureValue(typical, 'points')}.`
+            ? `In ${t.yr}, turnout was lower for people with disabilities in ${lower} of the ${gaps.length} states we can compare, counting D.C. In the typical state, the gap was ${formatMeasureValue(typical, 'points')}.`
             : 'See where some groups of voters had a harder time than others.',
         kpis: [
           {
             label: 'Turnout gap, disability',
             value: formatMeasureValue(typical, 'points'),
             detail: `Lower for people with disabilities, in the typical state, ${t.yr}`,
-            technical: `Median of ${gaps.length} states and D.C.; CPS raked to official turnout`,
+            technical: `Median of ${gaps.length}, counting D.C. as a state; CPS raked to official turnout`,
           },
           {
             label: 'Places that must offer language help',
@@ -476,6 +511,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
       const supreme = await loadSupremeCourt();
       const urgent = supreme.filter(askedUrgently);
       const rules = stateRules(t);
+      const changes = ruleChanges(store);
       const purcell = store.purcellCases.filter((c) => boolVal(c.purcell_mentioned_flag)).length;
       const thisCycle = store.lawEvents.filter((e) => {
         const y = Number(str(e.effective_date).slice(0, 4));
@@ -488,9 +524,9 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
         kpis: [
           {
             label: 'Rule changes on record',
-            value: n(store.lawEvents.length),
-            detail: `${yearSpan(store.lawEvents.map((e) => Number(str(e.effective_date).slice(0, 4))).filter((y) => y > 0))}, with the date each took effect`,
-            technical: 'law-in-force-events',
+            value: n(changes.past),
+            detail: `Took effect ${yearSpan(changes.years)}.${changes.coming > 0 ? ` ${n(changes.coming)} more have a later date.` : ''}`,
+            technical: 'law-in-force-events, without the rules already in force when the table starts',
           },
           {
             label: 'Voting lawsuits',
@@ -591,7 +627,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
         {
           id: 'fewer-places',
           eyebrow: `Federal election survey, ${y0} and ${y1}`,
-          heading: 'Where did the most polling places close?',
+          heading: 'Where did the number of polling places drop most?',
           text: `Counties with the biggest drop in Election Day polling places from ${y0} to ${y1}.`,
           table: {
             columns: ['County', String(y0), String(y1), 'Change', 'Vote centers'],
@@ -610,15 +646,18 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
     }
 
     case 'votes': {
-      const ways = await waysPeopleVoted(t.yr);
+      const ways = await waysPeopleVoted(store, t.yr);
       return [
         {
           id: 'how-people-voted',
           eyebrow: `Federal election survey, ${t.yr}`,
           heading: 'How did people vote?',
-          text: 'Of all ballots cast, the share cast each way.',
-          bars: ways,
-          note: 'Mail includes places that send every voter a ballot. “Other or not reported” is what is left after the ways offices counted, including provisional and overseas ballots.',
+          text: 'The share of ballots cast each way.',
+          bars: ways.bars,
+          note:
+            `This covers ${Math.round(ways.covered * 100)}% of ballots, from offices whose numbers add up.` +
+            (ways.leftOut.length > 0 ? ` It leaves out ${joinWords(ways.leftOut)}, which did not count every way or counted some ballots twice.` : '') +
+            ' Mail includes places that send every voter a ballot.',
         },
       ];
     }
@@ -673,7 +712,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
             columns: ['Year', 'Offices that got one', 'Total', 'Groups that gave'],
             rows: years.map((y) => [
               { text: y.key },
-              { text: n(new Set(y.rows).size) },
+              { text: n(officesGranted(y.rows)) },
               { text: usd(y.sum) },
               { text: joinWords([...new Set(y.rows.map((r) => str(r.funder_name)))].sort()) },
             ]),

@@ -12,6 +12,7 @@ import {
 import { ChangesCard, KnownErrors, MeasureList, RulesCard, YearNotice } from '../components/PlaceSections';
 import { TOPIC_BY_SLUG } from '../../server/topics';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function StatePage() {
   const { state = '' } = useParams();
@@ -21,15 +22,13 @@ export function StatePage() {
 
   const [data, setData] = useState<StateDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [showNumbers, setShowNumbers] = useState(false);
   usePageTitle(data?.stateName ?? null);
 
   const load = () => {
     setError(null);
-    api
-      .getStateDetail(state, yearParam, measureParam)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getStateDetail(state, yearParam, measureParam), setData, setError);
   };
 
   useEffect(() => {
@@ -329,7 +328,7 @@ export function StatePage() {
                 <Link
                   key={d.geoid}
                   to={`/places/${data.stateAbbr.toLowerCase()}/districts/${d.code}`}
-                  aria-label={d.name}
+                  aria-label={d.code === 'at-large' ? undefined : d.name}
                   className="dd-btn dd-btn-secondary !px-3 min-w-[48px]"
                 >
                   {d.code === 'at-large' ? 'The whole state is one district' : d.code}

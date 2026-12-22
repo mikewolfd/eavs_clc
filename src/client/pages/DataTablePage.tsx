@@ -4,6 +4,7 @@ import { api } from '../api';
 import type { TableDetailResponse } from '../../server/types';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 const FIRST_FILES = 6;
 
@@ -15,16 +16,14 @@ export function DataTablePage() {
   const { alias = '' } = useParams();
   const [data, setData] = useState<TableDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [allFiles, setAllFiles] = useState(false);
   usePageTitle(data ? data.alias : null);
 
   const load = () => {
     setError(null);
     setData(null);
-    api
-      .getDataTable(alias)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getDataTable(alias), setData, setError);
   };
 
   useEffect(() => {

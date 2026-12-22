@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import type { CheckVerdict, FindingDetail } from '../../server/types';
 import {
   ChecksAgree,
@@ -23,6 +24,7 @@ export function FindingDetailPage() {
   const { id = '' } = useParams();
   const [finding, setFinding] = useState<FindingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [showNumbers, setShowNumbers] = useState(false);
 
   usePageTitle(finding?.title ?? null);
@@ -30,10 +32,7 @@ export function FindingDetailPage() {
   const load = () => {
     setError(null);
     setFinding(null);
-    api
-      .getFinding(id)
-      .then(setFinding)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getFinding(id), setFinding, setError);
   };
 
   useEffect(() => {

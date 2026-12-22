@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { TOPICS } from '../../server/topics';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import type { FindingCardSummary } from '../../server/types';
 import {
   ErrorState,
@@ -19,6 +20,7 @@ const TOPIC_FILTERS = [
 export function FindingsIndexPage() {
   const [findings, setFindings] = useState<FindingCardSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [selectedTopic, setSelectedTopic] = useState('');
   const [showNumbers, setShowNumbers] = useState(false);
 
@@ -26,10 +28,7 @@ export function FindingsIndexPage() {
 
   const load = (q: string) => {
     setError(null);
-    api
-      .getFindings(q || undefined)
-      .then((res) => setFindings(res.findings))
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getFindings(q || undefined), (res) => setFindings(res.findings), setError);
   };
 
   useEffect(() => {

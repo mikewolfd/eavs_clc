@@ -18,6 +18,9 @@ const DISTRICT_MEASURES: Array<{ metric: string; key: string; topicSlug: string;
   { metric: 'turnout_rate_registered', key: 'turnout_of_registered', topicSlug: 'votes', label: 'Turnout of registered voters', said: 'registered voters cast a ballot', unit: 'percent' },
 ];
 
+/** A range of 30 points or more tells a reader nothing, however much districts differ. */
+const MAX_RANGE = 0.3;
+
 interface RollupRow {
   year: number;
   geoid: string;
@@ -140,12 +143,13 @@ export async function buildDistrictDetail(
     const row = now.find((r) => r.metric === m.metric);
     const everyone = computeQuantiles(ds.rollups.filter((r) => r.year === year && r.metric === m.metric).map((r) => r.exact ?? r.estimate));
     const isExact = row?.exact !== null && row?.exact !== undefined;
+    const width = !isExact && row && row.low !== null && row.high !== null ? row.high - row.low : 0;
     // A range wider than the spread between most districts says nothing about this one.
-    const tooWide =
-      !isExact && row?.rangeOnly === true && everyone !== null && row.low !== null && row.high !== null && row.high - row.low > 2 * everyone.iqr;
+    const tooWide = width > MAX_RANGE || (row?.rangeOnly === true && everyone !== null && width > 2 * everyone.iqr);
+    const noSplits = row?.splitCounties === 0;
     const low = isExact ? row.exact : tooWide ? null : (row?.low ?? null);
     const high = isExact ? row.exact : tooWide ? null : (row?.high ?? null);
-    const value = isExact ? row.exact : row?.rangeOnly ? null : (row?.estimate ?? null);
+    const value = isExact ? row.exact : tooWide || row?.rangeOnly ? null : (row?.estimate ?? null);
     const known = value !== null || (low !== null && high !== null);
 
     // Only call a district high or low when its whole range is.
@@ -187,14 +191,16 @@ export async function buildDistrictDetail(
       p25: everyone?.p25 ?? null,
       p75: everyone?.p75 ?? null,
       plainSentence: tooWide
-        ? 'This district shares its counties with others, and offices report by county. The records can\'t say what happened in just this part.'
+        ? noSplits
+          ? 'Too many counties here left this out of their reports for us to say.'
+          : 'This district shares its counties with others, and offices report by county. The records can\'t say what happened in just this part.'
         : !known
         ? `The counties here did not report this for ${year}.`
         : isExact
           ? `${pct(value)} of ${m.said}. No county here is split, so this is a count, not an estimate.`
           : value !== null
             ? `About ${pct(value)} of ${m.said}. The true figure is ${between}.`
-            : `${capitalize(between)} of ${m.said}. Some counties here are split between districts, so we can't say it more closely.`,
+            : `${capitalize(between)} of ${m.said}. ${noSplits ? 'Some counties here did not report this in full' : 'Some counties here are split between districts'}, so we can't say it more closely.`,
     };
   });
 

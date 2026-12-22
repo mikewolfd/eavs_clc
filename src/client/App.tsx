@@ -50,7 +50,7 @@ function ScrollToTarget() {
 
 /** The older question addresses still work. Those that lead a topic now go to the topic's page. */
 function QuestionAddress() {
-  const { slug } = useParams();
+  const slug = (useParams().slug ?? '').toLowerCase();
   const topic = TOPICS.find((t) => t.leadQuestion === slug);
   if (topic) return <Navigate to={`/topics/${topic.slug}`} replace />;
   return <TopicPage kind="question" />;

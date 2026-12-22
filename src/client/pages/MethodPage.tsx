@@ -3,18 +3,17 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function MethodPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getMethod>> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   usePageTitle('How we know');
 
   const load = () => {
     setError(null);
-    api
-      .getMethod()
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getMethod(), setData, setError);
   };
 
   useEffect(() => {

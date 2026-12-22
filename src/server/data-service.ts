@@ -89,6 +89,14 @@ function newestTableYear(catalog: DdkCatalogState, pattern: RegExp): number {
 let storeCache: CoreStore | null = null;
 let storePromise: Promise<CoreStore> | null = null;
 
+/**
+ * The law table opens with the rules each state already had in 2016. Those rows are a starting
+ * point, not changes, so counting them would nearly double the number of rule changes.
+ */
+export function isRuleChange(e: Record<string, unknown>): boolean {
+  return !str(e.event_id).includes('-baseline') && str(e.effective_precision) !== 'on_or_before';
+}
+
 export async function getCoreStore(): Promise<CoreStore> {
   if (storeCache && Date.now() - storeCache.loadedAt < 60 * 60 * 1000) {
     return storeCache;
@@ -260,6 +268,7 @@ export async function getCoreStore(): Promise<CoreStore> {
         'policy',
         'value',
         'effective_date',
+        'effective_precision',
         'is_judicial_override',
         'citation_normalized',
         'citation_raw',
@@ -667,7 +676,7 @@ export async function getCoreStore(): Promise<CoreStore> {
       disabilityByStateYear,
       languageHelp,
       lawPanelByStateYear,
-      lawEvents: sortEventsNewestFirst(lawEvents, (e) => str(e.effective_date)),
+      lawEvents: sortEventsNewestFirst(lawEvents.filter(isRuleChange), (e) => str(e.effective_date)),
       purcellCases: sortEventsNewestFirst(
         purcellCases,
         (c) => str(c.date_filed) || `${String(cleanNumeric(c.Year) ?? 0).padStart(4, '0')}-01-01`,

@@ -67,19 +67,18 @@ function PanelTable({ table, label }: { table: NonNullable<DataPanel['table']>; 
 
 /** A topic's extra looks at the data. Bars sit two to a row, and tables take the full width. */
 export function DataPanels({ panels }: { panels: DataPanel[] }) {
+  const pairs = panels.filter((p) => !p.table);
+  const inOrder = [...pairs, ...panels.filter((p) => p.table)];
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
-      {panels.map((p, i) => {
+      {inOrder.map((p) => {
         // A lone bar panel would leave a hole beside it.
-        const pairs = panels.filter((x) => !x.table);
         const alone = !p.table && pairs.length % 2 === 1 && pairs[pairs.length - 1] === p;
         return (
           <section
             key={p.id}
             aria-labelledby={`panel-${p.id}-heading`}
             className={`dd-card p-5 sm:p-6 min-w-0 ${p.table || alone ? 'lg:col-span-2' : ''}`}
-            style={{ order: p.table ? 1 : 0 }}
-            data-panel={i}
           >
             <p className="eyebrow m-0 mb-1">{p.eyebrow}</p>
             <h2 id={`panel-${p.id}-heading`} className="font-serif text-[22px] font-semibold m-0 mb-1.5">

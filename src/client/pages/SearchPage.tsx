@@ -4,6 +4,7 @@ import { api } from '../api';
 import { questionPath } from '../../server/topics';
 import type { SearchResponse } from '../../server/types';
 import { SITE_NAME, usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import { ErrorState, FindingCard, LoadingState } from '../components/UiPrimitives';
 
 export function SearchPage() {
@@ -13,14 +14,12 @@ export function SearchPage() {
   const [input, setInput] = useState(initialQ);
   const [data, setData] = useState<SearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
 
   useEffect(() => {
     setInput(initialQ);
     setError(null);
-    api
-      .search(initialQ)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.search(initialQ), setData, setError);
   }, [initialQ]);
 
   const handleSubmit = (e: React.FormEvent) => {

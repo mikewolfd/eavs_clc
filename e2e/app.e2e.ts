@@ -383,6 +383,14 @@ test('E2E 10: Old question addresses lead to topics, and districts, comparisons 
     await page.locator('#pick-county').selectOption('06037');
     await page.waitForSelector('a:has-text("Los Angeles County, CA")', { timeout: 10_000 });
 
+    // One bad code in a link does not stop the others, and capitals in old addresses still work
+    await page.goto(`${BASE_URL}/places/compare?p=PA,ZZ`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=We could not find ZZ', { timeout: 15_000 });
+    await page.waitForSelector('main a:has-text("Pennsylvania")', { timeout: 10_000 });
+    await page.goto(`${BASE_URL}/questions/MAIL`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/topics\/mail-voting$/);
+
     // Results stay closed until asked for
     await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#results-heading', { timeout: 15_000 });

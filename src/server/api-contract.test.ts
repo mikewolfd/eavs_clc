@@ -114,6 +114,26 @@ test('The way people voted adds up to all ballots, with all-mail places counted 
   assert.ok(bars.find((b: any) => b.label === 'By mail').value > 0.25);
 });
 
+test('Rules already in force when the law table starts are not counted as changes', async () => {
+  const { body } = await getJson('/api/topics/laws');
+  assert.ok(body.lawsAndCourts.lawEventTotal > 0);
+  assert.ok(body.lawsAndCourts.lawEvents.every((e: any) => !String(e.id ?? '').includes('baseline')));
+  const onRecord = Number(body.kpis[0].value.replace(/,/g, ''));
+  assert.ok(onRecord <= body.lawsAndCourts.lawEventTotal && onRecord < 1000, `${onRecord} changes`);
+});
+
+test('A county whose row is a reporting mistake is not listed among the biggest drops', async () => {
+  const { body } = await getJson('/api/topics/polling-places');
+  const rows = body.panels[0].table.rows.map((r: any) => r[0].text);
+  assert.ok(rows.length > 0);
+  assert.ok(!rows.includes('Stark County, IL'), 'its 2020 row has 117 polling places for 2,882 ballots');
+});
+
+test('No district is shown a range too wide to mean anything', async () => {
+  const { body } = await getJson('/api/places/district/il/7');
+  for (const m of body.measures) if (m.low !== null) assert.ok(m.high - m.low <= 0.3, m.label);
+});
+
 test('The data library lists every catalog table, each with a page and a download', async () => {
   const { body: library } = await getJson('/api/data');
   const { body: home } = await getJson('/api/ddk/summary');

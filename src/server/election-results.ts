@@ -10,6 +10,9 @@ import type { ElectionResultsResponse } from './types.js';
 
 const RESULTS_TABLE = 'medsl-countypres-clean';
 
+/** Places we can't match to a county arrive in capitals. */
+const properName = (name: string) => name.toLowerCase().replace(/(^|[\s-])[a-z]/g, (c) => c.toUpperCase());
+
 /** Without a state, one row per state. With one, one row per county. */
 export async function buildElectionResults(
   store: CoreStore,
@@ -32,7 +35,7 @@ export async function buildElectionResults(
     const county = abbr ? store.countiesByFips.get(str(r.medsl_join_fips)) : undefined;
     const key = abbr ? str(r.medsl_join_fips) : st;
     const row = rows.get(key) ?? {
-      name: abbr ? (county?.name ?? (st === 'AK' ? 'All of Alaska' : str(r.county_name))) : nameOf(st),
+      name: abbr ? (county?.name ?? (st === 'AK' ? 'All of Alaska' : properName(str(r.county_name)))) : nameOf(st),
       to: abbr ? (county ? `/places/${st.toLowerCase()}/${county.fips}` : null) : `/places/${st.toLowerCase()}`,
       democrat: 0,
       republican: 0,

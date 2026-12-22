@@ -5,19 +5,18 @@ import type { DataLibraryResponse } from '../../server/types';
 import { TableCards } from '../components/DataPanels';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function DataLibraryPage() {
   const [params, setParams] = useSearchParams();
   const [data, setData] = useState<DataLibraryResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   usePageTitle('Data library');
 
   const load = () => {
     setError(null);
-    api
-      .getDataLibrary()
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getDataLibrary(), setData, setError);
   };
 
   useEffect(() => {

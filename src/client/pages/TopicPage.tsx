@@ -8,6 +8,7 @@ import { ElectionResultsBox } from '../components/ElectionResultsBox';
 import { isFutureDate } from '../components/PlaceSections';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import {
   AccessibleTabs,
   ErrorState,
@@ -27,9 +28,10 @@ const REPORTING_HIGH_PCT = Math.round(HIGH_REPORTING_THRESHOLD * 100);
  * adds its data panels, its narrower questions and the tables behind it.
  */
 export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
-  const { slug = '' } = useParams();
+  const slug = (useParams().slug ?? '').toLowerCase();
   const [data, setData] = useState<QuestionDetailResponse | TopicDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [activeTab, setActiveTab] = useState('stands-out');
   const [showNumbers, setShowNumbers] = useState(false);
   const [lawSearch, setLawSearch] = useState('');
@@ -40,9 +42,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
   const load = () => {
     setError(null);
     setData(null);
-    (kind === 'topic' ? api.getTopic(slug) : api.getQuestion(slug))
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest((kind === 'topic' ? api.getTopic(slug) : api.getQuestion(slug)), setData, setError);
   };
 
   useEffect(() => {

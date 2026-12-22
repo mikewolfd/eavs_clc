@@ -6,6 +6,7 @@ import { MeasureRangeBar } from '../components/Charts';
 import { ErrorState, LoadingState, StatusChip, UnknownsBox } from '../components/UiPrimitives';
 import { TOPIC_BY_SLUG } from '../../server/topics';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function DistrictPage() {
   const { state = '', code = '' } = useParams();
@@ -13,14 +14,12 @@ export function DistrictPage() {
   const yearParam = Number(params.get('year')) || undefined;
   const [data, setData] = useState<DistrictDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   usePageTitle(data?.name ?? null);
 
   const load = () => {
     setError(null);
-    api
-      .getDistrict(state, code, yearParam)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getDistrict(state, code, yearParam), setData, setError);
   };
 
   useEffect(() => {
@@ -56,7 +55,11 @@ export function DistrictPage() {
               <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">{data.name}</h1>
               <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[68ch]">
                 {split === 0
-                  ? 'Election offices report by county. No county here is split between districts, so these numbers are counts.'
+                  ? `Election offices report by county, and no county here is split between districts. ${
+                      data.measures.every((m) => m.isExact || m.value === null)
+                        ? 'So these numbers are counts.'
+                        : 'Where some counties left a number out, we estimate and show how far off we could be.'
+                    }`
                   : `Election offices report by county, not by district. This district includes ${
                       data.countyCount === 1 ? 'part of 1 county' : `all or part of ${data.countyCount} counties`
                     }, and ${split === 1 ? '1 is' : `${split} are`} split with other districts. So we estimate, and show how far off we could be.`}

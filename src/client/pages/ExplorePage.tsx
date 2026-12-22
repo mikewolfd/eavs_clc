@@ -6,6 +6,7 @@ import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives
 import { ScatterPlot, StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import { formatWilsonCI } from '../../server/analytics';
 
 export function ExplorePage() {
@@ -18,6 +19,7 @@ export function ExplorePage() {
 
   const [data, setData] = useState<ExploreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   usePageTitle('Chart and compare');
 
   const measure = searchParams.get('measure') || data?.measureKey || 'mail_rejection_rate';
@@ -49,8 +51,7 @@ export function ExplorePage() {
 
   const load = () => {
     setError(null);
-    api
-      .getExplore({
+    latest(api.getExplore({
         measure,
         compareWith: compareWith || undefined,
         level,
@@ -62,9 +63,7 @@ export function ExplorePage() {
         sortDir,
         page,
         pageSize: 50,
-      })
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      }), setData, setError);
   };
 
   useEffect(() => {

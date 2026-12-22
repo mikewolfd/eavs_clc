@@ -5,6 +5,7 @@ import type { StateMeasureCompare } from '../../server/types';
 import { TOPICS } from '../../server/topics';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 const MAX_PLACES = 4;
 
@@ -41,6 +42,16 @@ async function loadPlace(id: string, year?: number): Promise<Place> {
   };
 }
 
+/** Null when no place has this code, so one bad code in a link doesn't stop the others. */
+async function findPlace(id: string, year?: number): Promise<Place | null> {
+  try {
+    return await loadPlace(id, year);
+  } catch (e) {
+    if (e instanceof Error && /not found/i.test(e.message)) return null;
+    throw e;
+  }
+}
+
 export function ComparePage() {
   const [params, setParams] = useSearchParams();
   const ids = useMemo(
@@ -52,19 +63,28 @@ export function ComparePage() {
 
   const [states, setStates] = useState<Awaited<ReturnType<typeof api.getAllStates>> | null>(null);
   const [places, setPlaces] = useState<Place[] | null>(null);
+  const [unknown, setUnknown] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [pickState, setPickState] = useState('');
   const [counties, setCounties] = useState<CountyOption[]>([]);
   usePageTitle('Compare places');
 
   const load = () => {
     setError(null);
-    Promise.all([api.getAllStates(), Promise.all(ids.map((id) => loadPlace(id, year)))])
-      .then(([all, loaded]) => {
+    latest(
+      api.getAllStates().then(async (all) => {
+        const known = new Set(all.states.map((s) => s.stateAbbr));
+        const loaded = await Promise.all(ids.map((id) => (/^\d/.test(id) || known.has(id) ? findPlace(id, year) : null)));
+        return { all, loaded };
+      }),
+      ({ all, loaded }) => {
         setStates(all);
-        setPlaces(loaded);
-      })
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+        setPlaces(loaded.filter((p) => p !== null));
+        setUnknown(ids.filter((_, i) => loaded[i] === null));
+      },
+      setError,
+    );
   };
 
   useEffect(() => {
@@ -139,6 +159,11 @@ export function ComparePage() {
             </select>
           </div>
         </header>
+        {unknown.length > 0 && (
+          <p role="status" className="dd-card p-4 m-0 text-[15px]">
+            We could not find {unknown.join(' or ')}, so it is not shown.
+          </p>
+        )}
 
         <section aria-labelledby="pick-heading" className="dd-card p-5">
           <h2 id="pick-heading" className="font-serif text-[20px] font-semibold m-0 mb-3">

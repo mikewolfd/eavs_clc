@@ -3,21 +3,20 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 const ELECTION_OFFICE_URL = 'https://www.usa.gov/state-election-office';
 
 export function WaitTimesPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getWaitTimes>> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [query, setQuery] = useState('');
   usePageTitle('Live wait times');
 
   const load = () => {
     setError(null);
-    api
-      .getWaitTimes()
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getWaitTimes(), setData, setError);
   };
 
   useEffect(() => {

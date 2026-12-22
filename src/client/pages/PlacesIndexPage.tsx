@@ -6,6 +6,7 @@ import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function PlacesIndexPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -18,13 +19,11 @@ export function PlacesIndexPage() {
   usePageTitle('Places');
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getAllStates>> | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
 
   const load = (yr?: number, ms?: string) => {
     setError(null);
-    api
-      .getAllStates(yr, ms || undefined)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getAllStates(yr, ms || undefined), setData, setError);
   };
 
   useEffect(() => {

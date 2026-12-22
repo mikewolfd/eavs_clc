@@ -10,6 +10,7 @@ import {
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 
 export function CountyPage() {
   const { fips = '' } = useParams();
@@ -18,15 +19,13 @@ export function CountyPage() {
 
   const [data, setData] = useState<CountyDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [showNumbers, setShowNumbers] = useState(false);
   usePageTitle(data ? `${data.countyName}, ${data.stateAbbr}` : null);
 
   const load = () => {
     setError(null);
-    api
-      .getCountyDetail(fips, yearParam)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest(api.getCountyDetail(fips, yearParam), setData, setError);
   };
 
   useEffect(() => {

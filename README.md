@@ -87,7 +87,7 @@ just marts                   # companions.mart       -> data/enriched/companions
 just manifest                # eavs.provenance       -> data/processed/build_manifest.json (--core-only optional)
 ```
 
-`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, all 585 sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, `modules`, and `channel_rates` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). `state_rates.parquet` also publishes non-breaking large-jurisdiction omission telemetry (`max_missing_jurisdiction_voter_share` and `has_large_missing_jurisdiction_flag` when any single missing/unmatched jurisdiction accounts for `>= 5%` of state voters — e.g., NY 2020/2024 Nassau County at ~8.6–9.1% — without altering the `80%`/`95%` suppression thresholds). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
+`clean_timeseries` enforces all expected EAC columns from `eavs/assets/column_mappings/timeseries.yaml`, validates fail-fast against `eavs/assets/timeseries_process_schema.yaml`, strips numeric/text sentinels into `<NA>` in a single fused pass while emitting a lossless wide `int8[pyarrow]` sentinel matrix (`timeseries_sentinels.parquet`, all 585 sentinel-bearing columns) plus missingness/anomaly sidecars, and preserves 10-digit leading-zero Arrow string `FIPSCode` values. `aggregate`, `state_topic_metrics`, and `modules` share centralized pairwise-matched rate logic, unbypassable `-88`/`-99` verified-zero exclusion and strict-binomial (`Numerator <= Denominator`) guards, dual-coverage gating (`>=80%` metric and voter-base coverage; `>=95%` CVAP coverage), and year-matched prior-year 1-year ACS CVAP (zero Census API key required; non-CVAP rates still publish cleanly when `state_cvap_1yr.parquet` is absent in standalone `eavs.aggregate` runs). `state_rates.parquet` also publishes non-breaking large-jurisdiction omission telemetry (`max_missing_jurisdiction_voter_share`, `has_large_missing_jurisdiction_flag`, and `large_missing_jurisdiction_metrics` naming the exact affected metrics whenever any single missing/unmatched jurisdiction accounts for `>= 5%` of state voters — e.g., NY 2020/2024 Nassau County at ~8.0–8.5% — without altering the `80%`/`95%` suppression thresholds). State-year UOCAVA, SDR, mail-curing, confirmation-notice, drop-box, and equipment/poll-worker topic ratios are computed in memory via `eavs.state_topic_metrics` and integrated directly into Marts 1–5.
 
 ### Opt-In Connectors
 
@@ -100,7 +100,7 @@ just pipeline-all --skip-downloads
 
 Or run any connector independently after building the core timeseries and geo bridge:
 
-- **USDA ERS County Metadata (`just ers`, or `just ers --skip-downloads`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and writes dual-vintage CT-coalesced county tables to `data/external/usda_ers/processed/{RUCC/2023,UIC/2024,ERSCT/2025}.parquet` (`usda_ers.clean`), which wire directly into `mart_4` (`ers_rucc_2023`, `ers_uic_2024`, `ers_rural_flag`) and `mart_6` (`ers_rucc_2023`, `ers_rural_flag`) for `2020+` cycles.
+- **USDA ERS County Metadata (`just ers`, or `just ers --skip-downloads`):** Downloads verified RUCC 2023, UIC 2024, and ERSCT 2025 workbooks (`usda_ers.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and writes dual-vintage CT-coalesced county tables to `data/external/usda_ers/processed/{RUCC/2023,UIC/2024,ERSCT/2025}.parquet` (`usda_ers.clean`), which wire directly into `mart_4` (`ers_rucc_2023`, `ers_uic_2024`, `ers_rural_flag`) and `mart_6` (`ers_rucc_2023`, `ers_rural_flag`) for `2020+` cycles. `ERSCT/2025.parquet` tags every row with `geo_vintage` (`'2020_legacy'` for legacy CT `09001–09015` vs. `'2022_modern'` for CT `09110–09190` and all other modern counties) — filter by `geo_vintage` before summing Connecticut rows.
 - **MIT MEDSL Presidential Returns (`just medsl`, or `just medsl --skip-downloads`):** Downloads verified 2000–2024 county returns (`medsl.download`, forwarding recipe `*args` such as `--skip-downloads` to the downloader) and computes county residual votes (`2020` and `2024` EAVS-aligned presidential cycles), margin materiality, and outlier-masked `residual_vote_rate_clean` alongside raw `residual_vote_rate` (`medsl.clean` -> `data/enriched/eavs_medsl_presidential.parquet`).
 - **Verified Voting Verifier (`just verified-voting`, default `2024` snapshot, or `just verified-voting 2024 --skip-downloads` / `--refresh`):** Captures and structurally validates the `2024` Verifier snapshot (`verified_voting.download`, forwarding recipe `*args` to the downloader with fail-closed offline receipt & SHA-256 verification under `--skip-downloads`), writes cleaned equipment inventories to `data/external/verified_voting/verified_voting_<year>.parquet` (`verified_voting.clean`), and writes year-scoped standalone vs. hybrid paperless DRE cross-audits (`verified_voting.audit` -> `data/enriched/verified_voting_dre_audit_2024_jurisdiction.parquet` and `data/enriched/verified_voting_dre_audit_2024_state.parquet`).
 - **Substate Census & Disaster Context (`just census-context`, or `just census-context --skip-downloads`):** Orchestrated via `census_context/pipeline.py` (`python -m census_context` or `python -m census_context.pipeline`), running zero-key 5-year ACS County CVAP (`B29001` -> `data/external/county_cvap_5yr.parquet`), VRA Section 203 language coverage (`data/external/vra_sec203.parquet`), and OpenFEMA v2 `2024` 95-day pre-election disaster declarations (`data/external/openfema_disasters.parquet`). County CVAP and VRA §203 wire into `mart_7`, and OpenFEMA wires into `mart_6` (emitting `0`/`False` on covered OpenFEMA cycle years such as `2024` and `<NA>` on uncovered cycles `2004–2022`).
@@ -121,10 +121,11 @@ Or run any connector independently after building the core timeseries and geo br
 
 The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a
 DDK release over Parquet files that are already public under `https://dad.spicygov.ai/data/`.
-The consolidated workspace emits ODCS v3.2.0 contracts, 9 ODPS v1.1.0 domain products (`products/*.odps.json`),
+The consolidated public release emits ODCS v3.2.0 contracts, 9 ODPS v1.1.0 domain products (`products/*.odps.json`),
 and a DCAT 3 `DatasetSeries` (`urn:eavs-clc:series:precinct-crosswalk` spanning `2024` and `2026`). Passing
-`--public-only` (the default in `just ddk-descriptor`) projects the local workspace onto the curated public
-surface (`8` L4 `answers` Marts, `26` L3 `linked` dimensions/panels/scorecards, `54` L1 `source` tables),
+`--public-only` (the default in `just ddk-descriptor`) projects the full consolidated workspace onto the curated public
+surface (`8` L4 `answers` Marts, `26` L3 `linked` dimensions/panels/scorecards, `54` L1 `source` tables; local
+Tier-A offline builds without external companion roots emit `3` ODPS products covering `29–30` public tables),
 excluding internal QA/staging/sentinel tables, transitively contracting multi-hop `hidden+` lineage edges,
 propagating hidden upstream citations into `urn:ddk:publisher:discovery`, and guarding all 6 pinned SpicyGov
 federation anchors.
@@ -144,26 +145,50 @@ carries the top 2024 reason (`state_confnotc_top_reason_key`, `state_confnotc_to
 12-reason breakdown is queryable directly over `timeseries.parquet` with DuckDB:
 
 ```sql
-WITH sums AS (
-  SELECT State_Abbr, SUM(confnotc_tot) AS confnotc_tot,
-         SUM(confrsn_undeliv) AS undeliv, SUM(confrsn_moved) AS moved,
-         SUM(confrsn_novote) AS novote, SUM(confrsn_convic) AS convic,
-         SUM(confrsn_voterreq) AS voterreq, SUM(confrsn_incomp) AS incomp,
-         SUM(confrsn_death) AS death, SUM(confrsn_license) AS license,
-         SUM(confrsn_nocontct) AS nocontct, SUM(confrsn_routine) AS routine,
-         SUM(confrsn_duplicate) AS duplicate,
-         SUM(COALESCE(confrsn_oth1, 0) + COALESCE(confrsn_oth2, 0) + COALESCE(confrsn_oth3, 0)) AS other
+WITH base AS (
+  SELECT
+    State_Abbr,
+    confnotc_tot,
+    confrsn_undeliv AS undeliv,
+    confrsn_moved AS moved,
+    confrsn_novote AS novote,
+    confrsn_convic AS convic,
+    confrsn_voterreq AS voterreq,
+    confrsn_incomp AS incomp,
+    confrsn_death AS death,
+    confrsn_license AS license,
+    confrsn_nocontct AS nocontct,
+    confrsn_routine AS routine,
+    confrsn_duplicate AS duplicate,
+    CASE
+      WHEN confrsn_oth1 IS NOT NULL OR confrsn_oth2 IS NOT NULL OR confrsn_oth3 IS NOT NULL
+      THEN COALESCE(confrsn_oth1, 0) + COALESCE(confrsn_oth2, 0) + COALESCE(confrsn_oth3, 0)
+    END AS other
   FROM 'data/cleaned/timeseries.parquet'
   WHERE Year = 2024
-  GROUP BY State_Abbr
+),
+unpivoted AS (
+  SELECT State_Abbr, confnotc_tot, reason_key, reason_val
+  FROM base
+  UNPIVOT INCLUDE NULLS (reason_val FOR reason_key IN (
+    undeliv, moved, novote, convic, voterreq, incomp,
+    death, license, nocontct, routine, duplicate, other
+  ))
 )
-SELECT State_Abbr, reason_key, reason_count,
-       CASE WHEN confnotc_tot > 0 THEN reason_count / confnotc_tot END AS reason_share
-FROM sums
-UNPIVOT (reason_count FOR reason_key IN (
-  undeliv, moved, novote, convic, voterreq, incomp,
-  death, license, nocontct, routine, duplicate, other
-))
+SELECT
+  State_Abbr,
+  reason_key,
+  SUM(reason_val) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_reason_count,
+  SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_confnotc_tot,
+  COUNT(*) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) AS matched_jurisdictions,
+  COUNT(*) AS total_jurisdictions,
+  CASE
+    WHEN SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL) > 0
+    THEN SUM(reason_val) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL)
+         / SUM(confnotc_tot) FILTER (WHERE confnotc_tot IS NOT NULL AND reason_val IS NOT NULL)
+  END AS pairwise_reason_share
+FROM unpivoted
+GROUP BY State_Abbr, reason_key
 ORDER BY State_Abbr, reason_key;
 ```
 

@@ -2426,6 +2426,360 @@ def _sanitize_odcs_table_name(raw_name: str, rel: Path | None = None) -> str:
     return f"t_{cleaned}" if cleaned else "t_table"
 
 
+_COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
+    # Mixed 0-1 proportions vs 0-100 percentage-point columns (explicitly disambiguated).
+    "fec_pres_margin_pct": (
+        "Presidential victory margin from FEC official totals "
+        "(proportion [0, 1]: margin_votes / state_total).",
+        "proportion [0, 1]",
+    ),
+    "medsl_pres_margin_pct": (
+        "Presidential victory margin from MEDSL returns "
+        "(proportion [0, 1]: margin_votes / candidate_sum).",
+        "proportion [0, 1]",
+    ),
+    "margin_pct": (
+        "County presidential victory margin (proportion [0, 1]: margin_votes / total_pres_votes).",
+        "proportion [0, 1]",
+    ),
+    "map_overall_score_pct": (
+        "Movement Advancement Project overall voting-policy score share (proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "felony_disenfranchised_pct_vep": (
+        "Sentencing Project share of voting-eligible population disenfranchised due to "
+        "felony convictions (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "state_felony_disenfranchised_black_pct_vep": (
+        "Sentencing Project share of Black voting-eligible population disenfranchised due to "
+        "felony convictions (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "state_felony_disenfranchised_latino_pct_vep": (
+        "Sentencing Project share of Latino voting-eligible population disenfranchised due to "
+        "felony convictions (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "usps_spm_on_time_pct": (
+        "USPS Service Performance Measurement on-time delivery rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "usps_spm_on_time_plus1_pct": (
+        "USPS Service Performance Measurement on-time + 1 day delivery rate "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "usps_spm_election_mail_ontime_pct": (
+        "USPS Service Performance Measurement Election Mail on-time delivery rate "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "weighted_on_time_pct": (
+        "County-weighted USPS SPM on-time delivery rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "weighted_on_time_plus1_pct": (
+        "County-weighted USPS SPM on-time + 1 day delivery rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "on_time_pct": (
+        "USPS SPM on-time delivery rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "on_time_plus1_pct": (
+        "USPS SPM on-time + 1 day delivery rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "overall_moe_pct": (
+        "USPS SPM overall margin of error (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "site_load_spike_pct": (
+        "Percent change in assigned voters or precincts per polling site across cycles "
+        "(percent change [percentage points], unbounded above 100).",
+        "percent change [percentage points]",
+    ),
+    "site_load_change_pct": (
+        "Percent change in assigned voters per polling site between cycles "
+        "(percent change [percentage points], unbounded above 100).",
+        "percent change [percentage points]",
+    ),
+    "eavs_site_load_pct_change_2020_2024": (
+        "Percent change in EAVS polling-site load from 2020 to 2024 "
+        "(percent change [percentage points]).",
+        "percent change [percentage points]",
+    ),
+    "publici_max_site_drop_pct": (
+        "Maximum inter-cycle polling-site count reduction in Center for Public Integrity "
+        "records (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "publici_max_precincts_per_site_spike_pct": (
+        "Maximum inter-cycle spike in precincts per polling site in Center for Public Integrity "
+        "records (percent change [percentage points]).",
+        "percent change [percentage points]",
+    ),
+    "evic_natl_tier_retire_elig_pct": (
+        "EVIC national jurisdiction-size-tier share of local election officials eligible "
+        "to retire (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "evic_natl_tier_leave_leo_pct": (
+        "EVIC national jurisdiction-size-tier share of local election officials considering "
+        "leaving the profession (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "evic_natl_tier_harass_myself_pct": (
+        "EVIC national jurisdiction-size-tier share of local election officials reporting "
+        "personal harassment (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "svi_ep_disabl": (
+        "CDC SVI estimated percentage of civilian noninstitutionalized population with a "
+        "disability (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "svi_ep_limeng": (
+        "CDC SVI estimated percentage of population age 5+ speaking English less than well "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "svi_ep_noint": (
+        "CDC SVI estimated percentage of housing units without broadband internet "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "svi_rpl_themes": (
+        "CDC SVI overall social vulnerability percentile ranking across counties "
+        "(proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "svi_rpl_theme1": (
+        "CDC SVI Theme 1 (Socioeconomic Status) percentile ranking (proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "svi_rpl_theme2": (
+        "CDC SVI Theme 2 (Household Characteristics) percentile ranking (proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "svi_rpl_theme3": (
+        "CDC SVI Theme 3 (Racial & Ethnic Minority Status) percentile ranking (proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "svi_rpl_theme4": (
+        "CDC SVI Theme 4 (Housing Type & Transportation) percentile ranking (proportion [0, 1]).",
+        "proportion [0, 1]",
+    ),
+    "pdb_self_response_rate_cen_2020": (
+        "Census Planning Database 2020 decennial self-response rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "pdb_pct_rural_pop_cen_2020": (
+        "Census Planning Database 2020 decennial rural population share "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "self_response_rate_acs_20_24": (
+        "Census Planning Database 2020-2024 ACS self-response rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "mail_return_rate_cen_2010": (
+        "Census Planning Database 2010 decennial mail return rate (percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    "bls_unemployment_rate": (
+        "BLS Local Area Unemployment Statistics annual unemployment rate "
+        "(percentage points [0, 100]).",
+        "percentage points [0, 100]",
+    ),
+    # Wave 2 high-scrutiny finance, CVR, scope, and nullable-boolean fields.
+    "election_share_of_county_budget": (
+        "Harmonized election expenditure divided by complete Census ALFIN county direct "
+        "general expenditure (proportion [0, 1]; NULL when ALFIN code 89 stub check fails "
+        "or municipal authority splits apply).",
+        "proportion [0, 1]",
+    ),
+    "alfin_total_direct_exp_usd": (
+        "Census Annual Survey of State and Local Government Finances (ALFIN) county total "
+        "direct expenditure denominator (USD).",
+        "USD",
+    ),
+    "alfin_code89_general_gov_usd": (
+        "Census ALFIN county general-government expenditure (item code 89) completeness "
+        "guardrail denominator (USD).",
+        "USD",
+    ),
+    "cvr_ballot_contest_evaluations": (
+        "Total Cast Vote Record contest-level ballot evaluations aggregated across contests "
+        "(count; NOT unique voter turnout; emitted once per canonical (Year, cd_geoid) on "
+        "metric_name='cvr_forensics_only').",
+        "count",
+    ),
+    "cvr_undervotes": (
+        "Cast Vote Record contest-level undervote evaluations (count; NULL when source "
+        "reports inseparable combined residual votes such as NYC/Dominion).",
+        "count",
+    ),
+    "cvr_overvotes": (
+        "Cast Vote Record contest-level overvote evaluations (count; NULL when source "
+        "reports inseparable combined residual votes such as NYC/Dominion).",
+        "count",
+    ),
+    "hall_vbm_adopted_flag": (
+        "California Voter's Choice Act (VCA) all-mail adoption indicator (boolean; TRUE/FALSE "
+        "strictly within California study scope and NULL for all non-CA states).",
+        "boolean",
+    ),
+    "is_active_congress_boundary": (
+        "Indicates whether the election Year falls within the active biennial election cycle "
+        "of this congressional district map (boolean).",
+        "boolean",
+    ),
+    "geo_vintage": (
+        "County geography vintage tag distinguishing legacy 2020 CT counties ('2020_legacy') "
+        "from 2022+ CT Planning Regions and modern counties ('2022_modern').",
+        "category/code",
+    ),
+    "large_missing_jurisdiction_metrics": (
+        "Semicolon-delimited sorted list of state_rates metrics where a single missing or "
+        "unmatched jurisdiction accounts for >= 5% of state voters (NULL when none).",
+        "text/code",
+    ),
+    "material_rejection_flag": (
+        "Nullable indicator that documented mail+provisional ballot rejections meet or exceed "
+        "the presidential victory margin (boolean; TRUE when total or known rejections >= "
+        "margin, FALSE only when both rejection modes reported and total < margin, NULL else).",
+        "boolean",
+    ),
+    "negative_residual_flag": (
+        "Nullable indicator that presidential residual vote count is negative "
+        "(boolean; NULL when residual_vote_count is NULL).",
+        "boolean",
+    ),
+    "residual_vote_outlier_flag": (
+        "Nullable indicator that |residual_vote_rate| > 0.05 or turnout_tot == 0 with "
+        "positive presidential votes (boolean; NULL when inputs are unavailable).",
+        "boolean",
+    ),
+    "excess_purge_anomaly_flag": (
+        "Nullable indicator that observed voter removals exceed 2.5x expected natural "
+        "demographic churn (boolean; NULL when expected natural churn is unmeasured).",
+        "boolean",
+    ),
+    "cps_hur_achen_raked_flag": (
+        "Nullable indicator that CPS November Voting Supplement estimates were Hur-Achen "
+        "raked to official turnout (boolean; NULL when CPS estimates are absent).",
+        "boolean",
+    ),
+    "ecological_fallacy_guard_flag": (
+        "Indicates that county-level self-reported voter race (SVRA) is absent on this row "
+        "and demographic comparisons rely on ecological covariates (boolean).",
+        "boolean",
+    ),
+    "eavs_active_registration_rate_exceeds_one_flag": (
+        "Nullable indicator that EAVS active registration rate exceeds 1.0 "
+        "(boolean; NULL when active registration rate is NULL).",
+        "boolean",
+    ),
+    "uocava_rate_exceeds_one_flag": (
+        "Nullable indicator that any state-year UOCAVA rate exceeds 1.0 "
+        "(boolean; NULL when all UOCAVA rates are NULL or quarantined).",
+        "boolean",
+    ),
+    "sdr_rate_exceeds_one_flag": (
+        "Nullable indicator that any state-year same-day registration share exceeds 1.0 "
+        "(boolean; NULL when all SDR shares are NULL).",
+        "boolean",
+    ),
+    "hybrid_only_paperless_dre": (
+        "Nullable indicator that a jurisdiction uses paperless DREs only in hybrid/accessible "
+        "configuration rather than as primary voting equipment (boolean; NULL when unmatched).",
+        "boolean",
+    ),
+    "election_year": (
+        "Federal general election year associated with the record or pre-election incident "
+        "window (year).",
+        "year",
+    ),
+}
+
+
+def _infer_unit_scale(
+    field_name: str,
+    prop: Mapping[str, Any],
+    concept_def: ConceptDef | None,
+) -> str:
+    """Return a concise machine-readable unit/scale label for an ODCS property."""
+    if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
+        return _COLUMN_DESCRIPTION_AND_UNIT[field_name][1]
+    low = field_name.lower()
+    ltype = str(prop.get("logicalType") or "")
+    if concept_def is not None:
+        if concept_def.kind == "identifier":
+            if any(tok in concept_def.key for tok in ("fips", "cd-", "zcta", "geoid")):
+                return "FIPS/GEOID"
+            return "identifier"
+        if concept_def.key == "election-year":
+            return "year"
+        if concept_def.key.endswith("-usd"):
+            return "USD"
+    if ltype == "boolean" or low.endswith("_flag") or low.startswith(("is_", "has_")):
+        return "boolean"
+    if low in {"year", "election_year", "fiscal_year", "survey_year"} or low.endswith(
+        ("_year", "_vintage")
+    ):
+        return "year" if "vintage" not in low or ltype == "integer" else "category/code"
+    if low.endswith("_usd") or "_usd_" in low:
+        return "USD"
+    if low.endswith("_minutes") or "_min_" in low:
+        return "minutes"
+    if low.endswith("_days") or "_days_" in low:
+        return "days"
+    if low.endswith("_miles"):
+        return "miles"
+    if low.endswith("_mm"):
+        return "mm"
+    if low.endswith(("_pct", "_percent")) or low.startswith("pct_"):
+        return "percentage points [0, 100]"
+    if low.endswith(("_share", "_rate", "_prob", "_weight")) or low.startswith(("rpl_", "ep_")):
+        if low.startswith("ep_"):
+            return "percentage points [0, 100]"
+        return "proportion [0, 1]"
+    if low.endswith("_ratio"):
+        return "ratio"
+    if low.endswith(("_fips", "_geoid", "fipscode", "fips_10_digit", "cd_geoid")):
+        return "FIPS/GEOID"
+    if ltype == "integer" or low.endswith(
+        ("_count", "_tot", "_total", "_votes", "_jurisdictions", "_num", "_den", "_n")
+    ):
+        return "count"
+    if ltype in {"date", "timestamp", "time"}:
+        return ltype
+    if ltype == "array":
+        return "array"
+    if ltype == "number":
+        return "numeric"
+    return "text/code"
+
+
+def _infer_property_description(
+    field_name: str,
+    prop: Mapping[str, Any],
+    spec: DatasetSpec,
+    concept_def: ConceptDef | None,
+    unit_scale: str,
+) -> str:
+    """Return a non-empty, informative description including explicit unit/scale."""
+    if field_name in _COLUMN_DESCRIPTION_AND_UNIT:
+        return _COLUMN_DESCRIPTION_AND_UNIT[field_name][0]
+    if concept_def is not None and concept_def.description.strip():
+        base_desc = concept_def.description.strip().rstrip(".")
+        return f"{base_desc} (unit/scale: {unit_scale})."
+    human = field_name.replace("_", " ").strip()
+    return f"{spec.table_name} column '{field_name}' ({human}; unit/scale: {unit_scale})."
+
+
 def build_odcs_contract(
     schema: pa.Schema,
     spec: DatasetSpec,
@@ -2510,6 +2864,8 @@ def build_odcs_contract(
             prop["primaryKeyPosition"] = pk_pos[fld.name]
         if fld.name in single_unique_cols and spec.primary_key != (fld.name,):
             prop["unique"] = True
+        cdef: ConceptDef | None = None
+        cprops: list[dict[str, Any]] = []
         if fld.name in merged_concepts:
             cdef = _resolve_concept(merged_concepts[fld.name])
             actual_sig = _property_type_signature(prop)
@@ -2525,11 +2881,13 @@ def build_odcs_contract(
             if definition_rel_prefix is not None:
                 def_url = posixpath.join(definition_rel_prefix, f"{cdef.key}.json")
                 prop["authoritativeDefinitions"] = [{"type": "definition", "url": def_url}]
-            cprops: list[dict[str, Any]] = [
-                {"vendor": "ddk", "property": "concept", "value": cdef.urn},
-                {"vendor": "ddk", "property": "conceptKind", "value": cdef.kind},
-                {"vendor": "ddk", "property": "conceptDescription", "value": cdef.description},
-            ]
+            cprops.extend(
+                [
+                    {"vendor": "ddk", "property": "concept", "value": cdef.urn},
+                    {"vendor": "ddk", "property": "conceptKind", "value": cdef.kind},
+                    {"vendor": "ddk", "property": "conceptDescription", "value": cdef.description},
+                ]
+            )
             if cdef.exact_match:
                 cprops.append(
                     {
@@ -2546,7 +2904,11 @@ def build_odcs_contract(
                         "value": list(cdef.close_match),
                     }
                 )
-            prop["customProperties"] = cprops
+        unit_scale = _infer_unit_scale(fld.name, prop, cdef)
+        prop["description"] = _infer_property_description(fld.name, prop, spec, cdef, unit_scale)
+        cprops.append({"vendor": "ddk", "property": "unit_scale", "value": unit_scale})
+        cprops.append({"vendor": "ddk", "property": "required_tier", "value": spec.tier})
+        prop["customProperties"] = cprops
         if fld.name in spec.column_constraints:
             _apply_column_constraints(
                 prop,
@@ -8956,6 +9318,23 @@ def verify_catalog_odcs_parity(
                             require_complete_lineage=strict_lineage or manifest_complete,
                         )
                     )
+                    # Reconcile manifest.json lineage summary counters against lineage.json.
+                    actual_omitted = len(lineage_doc.get("omitted_optional_local_refs") or ())
+                    manifest_omitted = manifest.get("omitted_optional_local_lineage_ref_count")
+                    if manifest_omitted != actual_omitted:
+                        graph_topology_errors.append(
+                            "manifest.json omitted_optional_local_lineage_ref_count "
+                            f"({manifest_omitted!r}) does not match {lineage_rel} "
+                            f"omitted_optional_local_refs count ({actual_omitted})."
+                        )
+                    actual_dangling = len(lineage_doc.get("dangling_local_refs") or ())
+                    manifest_dangling = manifest.get("dangling_local_lineage_ref_count")
+                    if manifest_dangling != actual_dangling:
+                        graph_topology_errors.append(
+                            "manifest.json dangling_local_lineage_ref_count "
+                            f"({manifest_dangling!r}) does not match {lineage_rel} "
+                            f"dangling_local_refs count ({actual_dangling})."
+                        )
 
     structural_errors: dict[str, list[str]] = {}
     structural_checked_count = 0

@@ -8550,8 +8550,11 @@ def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: 
     assert not stale_pq.exists()
     assert not stale_rec.exists()
 
-    # write_build_manifest records skipped_empty_marts and companion_tier_summary cleanly.
+    # write_build_manifest records list-typed skipped_empty_marts and companion_tier_summary
+    # matching eavs.pipeline.run_pipeline's real schema.
     manifest_out = data_dir / "processed" / "build_manifest.json"
+    built_marts = sorted(k for k, r in results.items() if not r.get("skipped_empty"))
+    skipped_marts = sorted(k for k, r in results.items() if r.get("skipped_empty"))
     write_build_manifest(
         inputs={},
         outputs={},
@@ -8563,13 +8566,118 @@ def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: 
             {
                 "mart_key": "mart_8_cd_rollups_cvr_forensics",
                 "reason": str(m8_res["skip_reason"]),
+                "tier": "A",
             }
         ],
-        companion_tier_summary={"marts_built": 7, "marts_skipped_empty": 1, "tier_a_only": True},
+        companion_tier_summary={
+            "active_tiers": ["core", "tier_a"],
+            "extra_companion_root_count": 0,
+            "mart_tier": "A",
+            "marts_built": built_marts,
+            "marts_skipped_empty": skipped_marts,
+            "with_api_connectors": False,
+            "with_connectors": False,
+            "with_local_connectors": False,
+        },
     )
     payload = json.loads(manifest_out.read_text(encoding="utf-8"))
-    assert payload["skipped_empty_marts"][0]["mart_key"] == "mart_8_cd_rollups_cvr_forensics"
-    assert payload["companion_tier_summary"]["marts_skipped_empty"] == 1
+    assert payload["skipped_empty_marts"] == [
+        {
+            "mart_key": "mart_8_cd_rollups_cvr_forensics",
+            "reason": str(m8_res["skip_reason"]),
+            "tier": "A",
+        }
+    ]
+    assert payload["companion_tier_summary"]["marts_built"] == built_marts
+    assert payload["companion_tier_summary"]["marts_skipped_empty"] == [
+        "mart_8_cd_rollups_cvr_forensics"
+    ]
+    assert payload["companion_tier_summary"]["mart_tier"] == "A"
+
+
+def test_run_pipeline_stamps_list_typed_skipped_empty_marts_and_companion_tier_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fast unit test driving eavs.pipeline.run_pipeline manifest-stamping path directly."""
+    import importlib
+
+    from companions import dimensions as dims_mod
+    from companions import mart as mart_mod
+    import eavs.pipeline as pipeline_mod
+
+    data_dir = tmp_path / "data"
+    (data_dir / "cleaned").mkdir(parents=True, exist_ok=True)
+    (data_dir / "processed").mkdir(parents=True, exist_ok=True)
+
+    # Stub core stage entrypoints so run_pipeline exercises real orchestration & manifest stamping.
+    for mod_name in (
+        "download",
+        "clean_timeseries",
+        "cvap",
+        "geo_bridge",
+        "policy_survey",
+        "aggregate",
+        "modules",
+    ):
+        mod = importlib.import_module(f"eavs.{mod_name}")
+        monkeypatch.setattr(mod, "main", lambda *_a, **_kw: 0)
+    monkeypatch.setattr(dims_mod, "build_all_dimensions", lambda *_a, **_kw: {})
+
+    def _fake_build_all_marts(
+        _data_dir: Path,
+        *,
+        extra_roots: object = (),
+        tier: str = "A",
+        allowed_tiers: object = None,
+        build_dimensions: bool = False,
+        skip_empty_marts: bool = True,
+    ) -> dict[str, dict[str, object]]:
+        assert skip_empty_marts is True
+        return {
+            "mart_1_turnout_residual_votes": {"skipped_empty": False, "tier": tier, "row_count": 2},
+            "mart_2_mail_rejection_lost_votes": {
+                "skipped_empty": False,
+                "tier": tier,
+                "row_count": 2,
+            },
+            "mart_8_cd_rollups_cvr_forensics": {
+                "skipped_empty": True,
+                "tier": tier,
+                "skip_reason": "No CD crosswalks or Open CVR inputs staged",
+            },
+        }
+
+    monkeypatch.setattr(mart_mod, "build_all_marts", _fake_build_all_marts)
+
+    pipeline_mod.run_pipeline(
+        data_dir=data_dir,
+        skip_downloads=True,
+        build_marts=True,
+        emit_odcs=False,
+    )
+
+    manifest_path = data_dir / "processed" / "build_manifest.json"
+    assert manifest_path.is_file()
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assert payload["skipped_empty_marts"] == [
+        {
+            "mart_key": "mart_8_cd_rollups_cvr_forensics",
+            "reason": "No CD crosswalks or Open CVR inputs staged",
+            "tier": "A",
+        }
+    ]
+    summary = payload["companion_tier_summary"]
+    assert summary["active_tiers"] == ["core", "tier_a"]
+    assert summary["mart_tier"] == "A"
+    assert summary["marts_built"] == [
+        "mart_1_turnout_residual_votes",
+        "mart_2_mail_rejection_lost_votes",
+    ]
+    assert summary["marts_skipped_empty"] == ["mart_8_cd_rollups_cvr_forensics"]
+    assert summary["extra_companion_root_count"] == 0
+    assert summary["with_connectors"] is False
+    assert summary["with_api_connectors"] is False
+    assert summary["with_local_connectors"] is False
 
 
 def test_tier_a_connectors_wired_into_marts_4_6_7(tmp_path: Path) -> None:

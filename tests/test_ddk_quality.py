@@ -2000,6 +2000,52 @@ def test_state_rates_to_cvap_scoped_join_metrics(tmp_path: Path) -> None:
 
 
 _CORE_SQL_CASES: dict[str, dict[str, object]] = {
+    "dim_cd_118": {
+        "schema": pa.schema(
+            [
+                ("cd_geoid_118", pa.string()),
+                ("cd_code", pa.string()),
+                ("cd_name", pa.string()),
+            ]
+        ),
+        "clean": {
+            "cd_geoid_118": "5108",
+            "cd_code": "08",
+            "cd_name": "Congressional District 8, Virginia",
+        },
+        "extra_clean": {
+            "cd_geoid_118": "0101",
+            "cd_code": "01",
+            "cd_name": "Congressional District 1, Alabama",
+        },
+        "mutations": {
+            "dim-cd-118-statutory-no-zz": {"cd_geoid_118": "17ZZ", "cd_code": "ZZ"},
+            "dim-cd-118-unique-cd-name": {"cd_name": "Congressional District 1, Alabama"},
+        },
+    },
+    "dim_cd_119": {
+        "schema": pa.schema(
+            [
+                ("cd_geoid_119", pa.string()),
+                ("cd_code", pa.string()),
+                ("cd_name", pa.string()),
+            ]
+        ),
+        "clean": {
+            "cd_geoid_119": "5108",
+            "cd_code": "08",
+            "cd_name": "Congressional District 8, Virginia",
+        },
+        "extra_clean": {
+            "cd_geoid_119": "0101",
+            "cd_code": "01",
+            "cd_name": "Congressional District 1, Alabama",
+        },
+        "mutations": {
+            "dim-cd-119-statutory-no-zz": {"cd_geoid_119": "17ZZ", "cd_code": "ZZ"},
+            "dim-cd-119-unique-cd-name": {"cd_name": "Congressional District 1, Alabama"},
+        },
+    },
     "dim_county_2020": {
         "schema": pa.schema(
             [
@@ -2084,6 +2130,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("registration_rate", pa.float64()),
                 ("max_missing_jurisdiction_voter_share", pa.float64()),
                 ("has_large_missing_jurisdiction_flag", pa.bool_()),
+                ("large_missing_jurisdiction_metrics", pa.string()),
             ]
         ),
         "clean": {
@@ -2095,6 +2142,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "registration_rate": 0.80,
             "max_missing_jurisdiction_voter_share": 0.02,
             "has_large_missing_jurisdiction_flag": False,
+            "large_missing_jurisdiction_metrics": None,
         },
         "mutations": {
             "year-even": {"Year": 2023},
@@ -2102,6 +2150,9 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "has-cvap-matches-cvap-est": {"has_cvap": False},
             "state-rates-large-missing-jur-flag": {
                 "max_missing_jurisdiction_voter_share": 0.08,
+            },
+            "state-rates-large-missing-metrics-consistent": {
+                "large_missing_jurisdiction_metrics": "mail_rejection_rate",
             },
         },
     },
@@ -2270,34 +2321,69 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("Year", pa.int64()),
                 ("medsl_join_fips", pa.string()),
                 ("medsl_matched", pa.bool_()),
+                ("turnout_tot", pa.float64()),
                 ("total_pres_votes", pa.float64()),
                 ("top_candidate_votes", pa.float64()),
                 ("runner_up_votes", pa.float64()),
+                ("margin_votes", pa.float64()),
+                ("residual_vote_count", pa.float64()),
+                ("negative_residual_flag", pa.bool_()),
                 ("residual_vote_rate", pa.float64()),
                 ("residual_vote_rate_clean", pa.float64()),
                 ("residual_vote_outlier_flag", pa.bool_()),
                 ("both_rejection_modes_reported", pa.bool_()),
                 ("total_ballots_rejected", pa.float64()),
+                ("known_ballots_rejected", pa.float64()),
+                ("material_rejection_flag", pa.bool_()),
             ]
         ),
         "clean": {
             "Year": 2024,
             "medsl_join_fips": "51013",
             "medsl_matched": True,
+            "turnout_tot": 101.0,
             "total_pres_votes": 100.0,
             "top_candidate_votes": 55.0,
             "runner_up_votes": 40.0,
+            "margin_votes": 15.0,
+            "residual_vote_count": 1.0,
+            "negative_residual_flag": False,
             "residual_vote_rate": 0.01,
             "residual_vote_rate_clean": 0.01,
             "residual_vote_outlier_flag": False,
             "both_rejection_modes_reported": True,
             "total_ballots_rejected": 10.0,
+            "known_ballots_rejected": 10.0,
+            "material_rejection_flag": False,
         },
         "mutations": {
             "medsl-matched-consistency": {"medsl_matched": False},
             "medsl-top-ge-runner": {"top_candidate_votes": 30.0},
             "both-rej-modes-consistency": {"both_rejection_modes_reported": False},
-            "residual-vote-rate-clean-consistent": {"residual_vote_outlier_flag": True},
+            "medsl-residual-rate-clean-masks-outliers": {"residual_vote_outlier_flag": True},
+            "medsl-material-rejection-lower-bound": {"known_ballots_rejected": 25.0},
+            "medsl-negative-residual-flag-null-honest": {"negative_residual_flag": True},
+        },
+    },
+    "verified_voting_dre_audit_2024_jurisdiction": {
+        "schema": pa.schema(
+            [
+                ("eavs_row_id", pa.string()),
+                ("Year", pa.int64()),
+                ("verifier_has_paperless_dre", pa.bool_()),
+                ("verifier_has_standalone_paperless_dre", pa.bool_()),
+                ("hybrid_only_paperless_dre", pa.bool_()),
+            ]
+        ),
+        "clean": {
+            "eavs_row_id": "2024:VA:5101300000",
+            "Year": 2024,
+            "verifier_has_paperless_dre": True,
+            "verifier_has_standalone_paperless_dre": False,
+            "hybrid_only_paperless_dre": True,
+        },
+        "mutations": {
+            "vv-dre-hybrid-only-null-honest": {"hybrid_only_paperless_dre": False},
         },
     },
     "verified_voting_dre_audit_2024_state": {
@@ -2405,6 +2491,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             },
             "mart1-pre2020-ungated-flag": {"eavs_is_pre2020_ungated_sum": True},
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
+            "mart1-uocava-sdr-flags-null-honest": {"eavs_uocava_rate_exceeds_one_flag": False},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
         },
     },
@@ -2489,6 +2576,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart3-eric-membership-consistency": {"eric_member_election_day": False},
             "mart3-excess-purge-flag-consistency": {"purge_vs_expected_churn_ratio": 3.5},
             "mart3-churn-conservation": {"excess_removals_above_churn": 99.0},
+            "mart3-map-snapshot-vintage-gate": {"Year": 2022, "map_overall_score": 25.0},
         },
     },
     "mart_4_polling_access_voter_exp": {
@@ -2534,6 +2622,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart4-noncontinuous-telemetry-no-continuous-minutes": {
                 "polling_wait_telemetry_scale_type": "coded_interval_right_censored",
             },
+            "mart4-snapshot-vintage-gates": {
+                "Year": 2018,
+                "lodes_rac_total_jobs": 5000.0,
+            },
         },
     },
     "mart_5_tech_audits_certification": {
@@ -2559,6 +2651,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart5-eavs-dre-epb-le-jurisdictions": {"eavs_paperless_dre_jurisdictions": 12},
             "mart5-vv-dre-bounds": {"vv_standalone_paperless_dre_count": 3},
             "mart5-rla-flag-consistency": {"has_state_rla_audit_data": False},
+            "mart5-vvsg-2-0-post-2021-only": {"Year": 2020, "eac_vvsg_2_0_systems_total": 7},
         },
     },
     "mart_6_governance_finance_shocks": {
@@ -2578,6 +2671,8 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "coa_scope_grade": "election_only",
             "spend_basis": "actual_expenditure",
             "coa_authority_tier": "county_gov_full_authority",
+            "alfin_code89_general_gov_usd": 5_000_000.0,
+            "alfin_total_direct_exp_usd": 100_000_000.0,
             "election_share_of_county_budget": 0.02,
             "liberty_vote_rebrand_flag": False,
             "ers_rucc_2023": 1,
@@ -2602,6 +2697,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "coa_authority_tier": "county_plus_muni_twp_total",
             },
             "mart6-liberty-vote-temporal-gate": {"liberty_vote_rebrand_flag": True},
+            "mart6-ctcl-grants-2020-only": {"ctcl_grant_amount_usd": 50_000.0},
+            "mart6-hall-vbm-scope-honesty": {"hall_vbm_adopted_flag": False},
+            "mart6-budget-share-requires-complete-alfin": {"alfin_code89_general_gov_usd": 0.0},
+            "mart6-alarm-cd2020-vintage-gate": {"Year": 2018, "alarm_cd2020_n_districts": 11},
         },
     },
     "mart_7_equity_disability_tribal_litigation": {
@@ -2641,6 +2740,8 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart7-vra-sec203-consistency": {"vra_sec203_language_count": 0},
             "mart7-county-cvap-high-moe-consistency": {"county_cvap_high_moe_flag": True},
             "mart7-ecological-fallacy-guard": {"is_self_reported_race_state": True},
+            "mart7-cps-raked-flag-null-honest": {"cps_hur_achen_raked_flag": True},
+            "mart7-modern-snapshot-vintage-gate": {"Year": 2018, "svi_rpl_themes": 0.42},
             "mart7-vra-outcome-le-cases": {"vra_plaintiff_success_count": 5},
         },
     },
@@ -2667,6 +2768,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "cd_metric_point_safe": None,
             "has_cvr_forensics": False,
             "is_retrojected_boundary": False,
+            "is_active_congress_boundary": True,
             "precinct_spine_qa_status": "PASS",
             "precinct_spine_canonical_count": 50,
         },
@@ -2677,6 +2779,15 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart8-point-safe-split-mask": {"cd_metric_point_safe": 0.02},
             "mart8-precinct-spine-qa-masking": {"precinct_spine_qa_status": "WARN_DRIFT"},
             "mart8-retrojected-boundary-consistency": {"is_retrojected_boundary": True},
+            "mart8-active-congress-boundary-consistency": {"is_active_congress_boundary": False},
+            "mart8-cvr-single-canonical-row": {"has_cvr_forensics": True},
+            "mart8-cvr-inseparable-under-over-null": {
+                "metric_name": "cvr_forensics_only",
+                "has_cvr_forensics": True,
+                "cvr_undervotes": 0.0,
+                "cvr_overvotes": 0.0,
+                "cvr_residual_votes": 25.0,
+            },
         },
     },
 }
@@ -2707,7 +2818,7 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 34
+    assert len(expected_rules) == 42
 
     for table_name, case in _CORE_SQL_CASES.items():
         schema = case["schema"]
@@ -2720,8 +2831,11 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         assert spec_sql_ids == full_sql_ids
 
         clean_row = dict(case["clean"])  # type: ignore[arg-type]
+        clean_rows = [clean_row]
+        if "extra_clean" in case:
+            clean_rows.append(dict(case["extra_clean"]))  # type: ignore[arg-type]
         clean_pq = tmp_path / f"{table_name}__clean.parquet"
-        pq.write_table(pa.Table.from_pylist([clean_row], schema=schema), clean_pq)
+        pq.write_table(pa.Table.from_pylist(clean_rows, schema=schema), clean_pq)
         clean_contract = build_odcs_contract_from_parquet(clean_pq, spec)
         clean_rep = evaluate_parquet_quality(clean_pq, clean_contract, engine=engine)
         assert clean_rep["decision"] == "passed", f"{table_name} clean failed: {clean_rep}"
@@ -2730,9 +2844,11 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         mutations: dict[str, dict[str, object]] = case["mutations"]  # type: ignore[assignment]
         for rule_id, patch in mutations.items():
             _assert_non_null_patch(table_name, rule_id, patch)
-            bad_row = {**clean_row, **patch}
+            bad_rows = [{**clean_row, **patch}]
+            if "extra_clean" in case:
+                bad_rows.append(dict(case["extra_clean"]))  # type: ignore[arg-type]
             bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
-            pq.write_table(pa.Table.from_pylist([bad_row], schema=schema), bad_pq)
+            pq.write_table(pa.Table.from_pylist(bad_rows, schema=schema), bad_pq)
             bad_rep = evaluate_parquet_quality(bad_pq, clean_contract, engine=engine)
             assert bad_rep["decision"] == "failed", f"{table_name}:{rule_id} did not fail"
             violations_by_id = {v["rule_id"]: v for v in bad_rep["violations"]}
@@ -2760,7 +2876,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 55
+    assert len(expected_rules) == 68
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -3633,7 +3749,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) == 91
+    assert len(all_registered_sql) == 112
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():
@@ -3662,3 +3778,160 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
             assert any(
                 v["rule_id"] == rule_id and v["observed"] == 1 for v in bad_rep["violations"]
             ), (table_name, rule_id, bad_rep["violations"])
+
+
+def test_county_mart_dropped_muni_requires_partial_flag(tmp_path: Path) -> None:
+    """dropped_muni_voter_share > 0.0 with is_partial_county_reporting=False fails closed."""
+    from companions import mart
+
+    engine = _require_ddk_and_duckdb()
+    county_marts = (
+        ("mart_2_mail_rejection_lost_votes", "mart2"),
+        ("mart_3_list_maintenance_policy", "mart3"),
+        ("mart_4_polling_access_voter_exp", "mart4"),
+        ("mart_6_governance_finance_shocks", "mart6"),
+        ("mart_7_equity_disability_tribal_litigation", "mart7"),
+    )
+    for mart_key, prefix in county_marts:
+        case = _MART_SQL_CASES[mart_key]
+        spec = mart.DATASET_SPECS[mart_key]
+        schema = getattr(mart, str(case["schema_attr"]))
+        bad_row = {
+            **dict(case["clean"]),  # type: ignore[arg-type]
+            "dropped_muni_voter_share": 0.02,
+            "is_partial_county_reporting": False,
+            "county_rollup_completeness_tier": "partial_dropped_mcds_minor",
+        }
+        bad_pq = tmp_path / f"{mart_key}__dropped_muni_not_partial.parquet"
+        write_parquet_atomic(apply_arrow_schema(pd.DataFrame([bad_row]), schema), bad_pq)
+        contract = build_odcs_contract_from_parquet(bad_pq, spec)
+        rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+        assert rep["decision"] == "failed", (mart_key, rep)
+        assert any(
+            v["rule_id"] == f"{prefix}-completeness-tier-consistency" and v["observed"] == 1
+            for v in rep["violations"]
+        ), (mart_key, rep["violations"])
+
+
+def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> None:
+    """100% of emitted ODCS properties carry non-empty description, unit_scale, and tier."""
+    from companions import mart
+
+    checked_contracts: list[dict[str, object]] = []
+    for mart_key, spec in mart.DATASET_SPECS.items():
+        schema_attr = str(_MART_SQL_CASES[mart_key]["schema_attr"])
+        schema = getattr(mart, schema_attr)
+        checked_contracts.append(build_odcs_contract(schema, spec))
+
+    for core_key, case in _CORE_SQL_CASES.items():
+        schema = case["schema"]
+        assert isinstance(schema, pa.Schema)
+        checked_contracts.append(build_odcs_contract(schema, _subset_spec(core_key, schema)))
+
+    missing_desc: list[str] = []
+    missing_meta: list[str] = []
+    unit_by_col: dict[str, str] = {}
+    for contract in checked_contracts:
+        schema_obj = contract["schema"][0]  # type: ignore[index]
+        tname = str(schema_obj["name"])
+        for prop in schema_obj["properties"]:
+            pname = str(prop["name"])
+            desc = str(prop.get("description") or "").strip()
+            if not desc:
+                missing_desc.append(f"{tname}.{pname}")
+            cprops = {
+                (cp["vendor"], cp["property"]): cp["value"]
+                for cp in (prop.get("customProperties") or ())
+            }
+            if ("ddk", "unit_scale") not in cprops or ("ddk", "required_tier") not in cprops:
+                missing_meta.append(f"{tname}.{pname}")
+            else:
+                unit_by_col[pname] = str(cprops[("ddk", "unit_scale")])
+
+    assert missing_desc == []
+    assert missing_meta == []
+
+    # Verify explicit 0-1 proportion vs 0-100 percentage-point scale disambiguation.
+    expected_scales = {
+        "fec_pres_margin_pct": "proportion [0, 1]",
+        "medsl_pres_margin_pct": "proportion [0, 1]",
+        "map_overall_score_pct": "proportion [0, 1]",
+        "election_share_of_county_budget": "proportion [0, 1]",
+        "svi_rpl_themes": "proportion [0, 1]",
+        "felony_disenfranchised_pct_vep": "percentage points [0, 100]",
+        "state_felony_disenfranchised_black_pct_vep": "percentage points [0, 100]",
+        "state_felony_disenfranchised_latino_pct_vep": "percentage points [0, 100]",
+        "usps_spm_on_time_pct": "percentage points [0, 100]",
+        "evic_natl_tier_retire_elig_pct": "percentage points [0, 100]",
+        "evic_natl_tier_leave_leo_pct": "percentage points [0, 100]",
+        "evic_natl_tier_harass_myself_pct": "percentage points [0, 100]",
+        "svi_ep_disabl": "percentage points [0, 100]",
+        "svi_ep_limeng": "percentage points [0, 100]",
+        "svi_ep_noint": "percentage points [0, 100]",
+        "pdb_self_response_rate_cen_2020": "percentage points [0, 100]",
+        "pdb_pct_rural_pop_cen_2020": "percentage points [0, 100]",
+        "bls_unemployment_rate": "percentage points [0, 100]",
+        "site_load_spike_pct": "percent change [percentage points]",
+        "cvr_ballot_contest_evaluations": "count",
+        "alfin_total_direct_exp_usd": "USD",
+    }
+    for col, expected_unit in expected_scales.items():
+        assert unit_by_col.get(col) == expected_unit, (col, unit_by_col.get(col), expected_unit)
+
+
+def test_verify_catalog_odcs_parity_rejects_lineage_counter_tampering(tmp_path: Path) -> None:
+    """verify_catalog_odcs_parity reconciles manifest.json lineage counters against lineage.json."""
+    from companions.odcs import verify_catalog_odcs_parity
+
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "state_fips": pd.Series(["51"], dtype="string"),
+                "state_full": pd.Series(["Virginia"], dtype="string"),
+                "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
+                "is_territory": pd.Series([False], dtype="bool"),
+            }
+        ),
+        data_dir / "enriched/companions/dimensions/dim_state.parquet",
+    )
+    emit_catalog_odcs_contracts(data_dir, out_dir=odcs_dir)
+
+    clean = verify_catalog_odcs_parity(data_dir, odcs_dir=odcs_dir)
+    assert clean["ok"] is True, clean
+
+    manifest_path = odcs_dir / "manifest.json"
+    orig_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    # Tamper omitted_optional_local_lineage_ref_count
+    tampered_omitted = {
+        **orig_manifest,
+        "omitted_optional_local_lineage_ref_count": int(
+            orig_manifest.get("omitted_optional_local_lineage_ref_count", 0)
+        )
+        + 7,
+    }
+    manifest_path.write_text(json.dumps(tampered_omitted, indent=2), encoding="utf-8")
+    rep_omitted = verify_catalog_odcs_parity(data_dir, odcs_dir=odcs_dir)
+    assert rep_omitted["ok"] is False
+    assert any(
+        "omitted_optional_local_lineage_ref_count" in err
+        for err in rep_omitted["graph_topology_errors"]
+    ), rep_omitted["graph_topology_errors"]
+
+    # Tamper dangling_local_lineage_ref_count
+    tampered_dangling = {
+        **orig_manifest,
+        "dangling_local_lineage_ref_count": int(
+            orig_manifest.get("dangling_local_lineage_ref_count", 0)
+        )
+        + 3,
+    }
+    manifest_path.write_text(json.dumps(tampered_dangling, indent=2), encoding="utf-8")
+    rep_dangling = verify_catalog_odcs_parity(data_dir, odcs_dir=odcs_dir)
+    assert rep_dangling["ok"] is False
+    assert any(
+        "dangling_local_lineage_ref_count" in err for err in rep_dangling["graph_topology_errors"]
+    ), rep_dangling["graph_topology_errors"]

@@ -271,10 +271,18 @@ def test_odcs_enforces_canonical_concept_types_sentinel_guard_and_utf8_normaliza
     )
     sent_contract = build_odcs_contract(sent_schema, sent_spec)
     sent_props = {p["name"]: p for p in sent_contract["schema"][0]["properties"]}
-    assert "customProperties" in sent_props["eavs_row_id"]
-    assert "customProperties" in sent_props["Year"]
-    assert "customProperties" not in sent_props["remov_novote"]
-    assert "customProperties" not in sent_props["mail_rej_tot"]
+    assert any(cp["property"] == "concept" for cp in sent_props["eavs_row_id"]["customProperties"])
+    assert any(cp["property"] == "concept" for cp in sent_props["Year"]["customProperties"])
+    assert not any(
+        cp["property"] == "concept" for cp in sent_props["remov_novote"].get("customProperties", ())
+    )
+    assert not any(
+        cp["property"] == "concept" for cp in sent_props["mail_rej_tot"].get("customProperties", ())
+    )
+    assert sent_props["remov_novote"]["description"]
+    assert any(
+        cp["property"] == "unit_scale" for cp in sent_props["remov_novote"]["customProperties"]
+    )
     assert verify_concept_type_consistency([sent_contract]) == []
 
     # 3. Cross-table consistency allows differing nullability (required=True vs False) while
@@ -2320,8 +2328,16 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries(tmp_path: Path) -> 
         alfin_spec,
     )
     alfin_props = {p["name"]: p for p in alfin_contract["schema"][0]["properties"]}
-    assert "customProperties" not in alfin_props["State_Abbr"]
-    assert "customProperties" not in alfin_props["state_fips"]
+    assert not any(
+        cp["property"] == "concept" for cp in alfin_props["State_Abbr"].get("customProperties", ())
+    )
+    assert not any(
+        cp["property"] == "concept" for cp in alfin_props["state_fips"].get("customProperties", ())
+    )
+    assert alfin_props["State_Abbr"]["description"]
+    assert any(
+        cp["property"] == "unit_scale" for cp in alfin_props["State_Abbr"]["customProperties"]
+    )
 
     spm_spec = specs["usps_spm_county_rollup"]
     assert spm_spec.concept_tags["county_fips_2022"] == "county-fips-2022"

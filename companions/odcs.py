@@ -3155,6 +3155,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_columns=("Year", "State_Abbr"),
                 relationship_type="foreignKey",
                 cardinality="one_to_one",
+                when_equals=("has_cvap", True),
                 description=(
                     "Year-matched ACS 1-year state CVAP denominator join "
                     "(50 states + DC + PR only; excludes AS, GU, MP, VI)."
@@ -3163,7 +3164,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         column_constraints=_with_not_null_rules(
             _build_state_rates_constraints(),
-            ("Year", "State_Abbr"),
+            ("Year", "State_Abbr", "has_cvap"),
         ),
         quality=(
             _sql_zero_rule(
@@ -3177,6 +3178,13 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'AND "registration_rate" IS NOT NULL '
                 'AND "active_registration_rate" > "registration_rate" + 1e-12',
                 "active_registration_rate must not exceed registration_rate.",
+            ),
+            _sql_zero_rule(
+                "has-cvap-matches-cvap-est",
+                '"has_cvap" IS NULL '
+                'OR ("has_cvap" AND "cvap_est" IS NULL) '
+                'OR (NOT "has_cvap" AND "cvap_est" IS NOT NULL)',
+                "has_cvap must be non-null and true iff cvap_est is populated.",
             ),
         ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",

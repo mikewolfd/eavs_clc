@@ -1074,6 +1074,12 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
             ("has_verified_voting_row", True),
         ),
         (
+            "state_rates",
+            ("Year", "State_Abbr"),
+            "state_cvap_1yr",
+            ("has_cvap", True),
+        ),
+        (
             "eavs_medsl_presidential",
             ("Year", "medsl_join_fips"),
             "medsl_countypres_clean",

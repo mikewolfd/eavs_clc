@@ -1301,7 +1301,10 @@ def test_ddk_layer_registry_emits_all_four_roles_and_lineage_sidecar(tmp_path: P
     _w("cleaned/timeseries.parquet", ts_df)
     _w("cleaned/timeseries_sentinels.parquet", ts_df)
     _w("cleaned/eavs_geo_bridge.parquet", ts_df)
-    _w("processed/state_rates.parquet", base_df)
+    _w(
+        "processed/state_rates.parquet",
+        base_df.assign(has_cvap=pd.Series([True], dtype="bool")),
+    )
     _w(
         "external/medsl_countypres_clean.parquet",
         pd.DataFrame(
@@ -1717,8 +1720,14 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     _w("external/state_cvap_1yr.parquet", base_df)
     _w("cleaned/timeseries.parquet", ts_df)
     _w("cleaned/timeseries_sentinels.parquet", ts_df)
-    _w("cleaned/eavs_geo_bridge.parquet", ts_df[["eavs_row_id", "Year", "State_Abbr", "FIPSCode"]])
-    _w("processed/state_rates.parquet", base_df)
+    _w(
+        "cleaned/eavs_geo_bridge.parquet",
+        ts_df[["eavs_row_id", "Year", "State_Abbr", "FIPSCode"]],
+    )
+    _w(
+        "processed/state_rates.parquet",
+        base_df.assign(has_cvap=pd.Series([True], dtype="bool")),
+    )
     _w(
         "external/medsl_countypres_clean.parquet",
         pd.DataFrame(

@@ -795,7 +795,7 @@ def evaluate_catalog_quality(
     *,
     data_dir: Path | str | None = None,
     engine: str = "auto",
-    include_join_metrics: bool = False,
+    include_join_metrics: bool = True,
     selected_aliases: Collection[str] | None = None,
     timeout: float = _DEFAULT_CLI_TIMEOUT_SECONDS,
     memory_limit: str = _DEFAULT_MEMORY_LIMIT,
@@ -1093,8 +1093,12 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--include-join-metrics",
-        action="store_true",
-        help="Also execute compiled relationship join-metrics orphan checks for --odcs-dir.",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Execute compiled relationship join-metrics orphan checks for --odcs-dir "
+            "(default: True)."
+        ),
     )
     parser.add_argument(
         "--public-only",

@@ -557,7 +557,7 @@ def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lin
             "State_Abbr": ["FL"],
             "medsl_matched": [True],
         },
-        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"]},
+        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"], "has_cvap": [True]},
         "enriched/companions_local/marts/mart_1_turnout_residual_votes.parquet": {
             "Year": [2024],
             "State_Abbr": ["FL"],
@@ -992,7 +992,7 @@ def test_scrub_hidden_relationships_multischema_multiformat_and_bad_odps_sha(
             "FIPSCode": ["1200100000"],
             "State_Abbr": ["FL"],
         },
-        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"]},
+        "processed/state_rates.parquet": {"Year": [2024], "State_Abbr": ["FL"], "has_cvap": [True]},
     }.items():
         p = e2e_fk / rel
         p.parent.mkdir(parents=True, exist_ok=True)
@@ -1296,3 +1296,47 @@ def test_url_overrides_hardening_dedup_leading_slash_query_fragment_and_http(
                 client=client,
             )
     assert http_calls == 0
+
+
+def test_build_descriptor_include_join_metrics_defaults_true_and_cli_no_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """build_descriptor defaults include_join_metrics=True; CLI supports negation."""
+    from companions import ddk_descriptor
+
+    captured: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        ddk_descriptor,
+        "build_descriptor",
+        lambda *_a, **kw: captured.append(kw) or {"tables": [], "relationships": []},
+    )
+    out_file = tmp_path / "desc.json"
+
+    ddk_descriptor.main(
+        [
+            "--data-dir",
+            str(tmp_path),
+            "--odcs-dir",
+            str(tmp_path),
+            "--out",
+            str(out_file),
+            "--run-quality-gates",
+        ]
+    )
+    assert captured[-1]["run_quality_gates"] is True
+    assert captured[-1]["include_join_metrics"] is True
+
+    ddk_descriptor.main(
+        [
+            "--data-dir",
+            str(tmp_path),
+            "--odcs-dir",
+            str(tmp_path),
+            "--out",
+            str(out_file),
+            "--run-quality-gates",
+            "--no-include-join-metrics",
+        ]
+    )
+    assert captured[-1]["run_quality_gates"] is True
+    assert captured[-1]["include_join_metrics"] is False

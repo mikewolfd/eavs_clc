@@ -422,8 +422,10 @@ def parse_nm_audit_text(
         elif acc["hand"] > 0:
             row["audit_max_error_rate_pct"] = round((acc["abs_var"] / acc["hand"]) * 100.0, 4)
         else:
-            row["audit_max_error_rate_pct"] = 0.0
-        row["audit_additional_testing_required"] = bool(app_a_add.get(fips, False))
+            row["audit_max_error_rate_pct"] = None
+        row["audit_additional_testing_required"] = (
+            bool(app_a_add[fips]) if fips in app_a_add else None
+        )
         rows.append(row)
 
     return rows, checks

@@ -482,17 +482,9 @@ def parse_nj_periodic_report_text(
                 )
             )
     if not checks:
-        ev_v = int(merged["ev_votes_cast"] or 0)
-        ed_v = int(merged["ed_votes_cast"] or 0)
-        vbm_v = int(merged["vbm_ballots_tallied"] or 0)
-        prov_v = int(merged["provisional_eligible_counted"] or 0)
-        checks.append(
-            NumericReconciliationCheck(
-                name=f"nj_{year}_{fips}_periodic_votes_total_balance",
-                computed=ev_v + ed_v + vbm_v + prov_v,
-                reported=ev_v + ed_v + vbm_v + prov_v,
-                tolerance=0,
-            )
+        raise ValueError(
+            f"NJ periodic report {source_pdf_name} ({year} {fips}) lacks >= 2 independent "
+            "summary lines or Congressional District child sums for vote-total reconciliation."
         )
 
     row = _blank_nj_row(
@@ -515,18 +507,14 @@ def parse_nj_periodic_report_text(
     row["vbm_to_be_processed"] = merged["vbm_to_be_processed"]
     row["provisional_eligible_received"] = merged["provisional_eligible_received"]
     row["provisional_eligible_counted"] = merged["provisional_eligible_counted"]
-    vote_parts = [
-        v
-        for v in (
-            merged["ev_votes_cast"],
-            merged["ed_votes_cast"],
-            merged["vbm_ballots_tallied"],
-            merged["provisional_eligible_counted"],
-        )
-        if v is not None
-    ]
-    if vote_parts:
-        row["total_ballots_cast"] = sum(vote_parts)
+    vote_parts = (
+        merged["ev_votes_cast"],
+        merged["ed_votes_cast"],
+        merged["vbm_ballots_tallied"],
+        merged["provisional_eligible_counted"],
+    )
+    if all(v is not None for v in vote_parts):
+        row["total_ballots_cast"] = sum(int(v) for v in vote_parts if v is not None)
     return row, checks
 
 

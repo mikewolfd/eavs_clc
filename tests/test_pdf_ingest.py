@@ -610,7 +610,46 @@ def test_nj_periodic_svrs_turnout_vbm_and_nvra_parsers() -> None:
     assert p_row["ed_votes_cast"] == 156796
     assert p_row["vbm_ballots_tallied"] == 18833
     assert p_row["provisional_eligible_counted"] == 2932
+    assert p_row["total_ballots_cast"] == 38978 + 156796 + 18833 + 2932
     assert_numeric_reconciliation(p_checks, context="nj_periodic_unit")
+
+    # Single summary line without CD children must fail closed (no X == X tautology).
+    single_summary_fixture = "\n".join(periodic_fixture.splitlines()[:-1])
+    with pytest.raises(ValueError, match="lacks >= 2 independent summary lines"):
+        parse_nj_periodic_report_text(
+            single_summary_fixture,
+            county_name="Hudson",
+            year=2026,
+            report_date="2026-11-18",
+            source_pdf_name="single.pdf",
+        )
+
+    # Partial vote components (missing provisional_eligible_counted) keep total_ballots_cast NULL.
+    partial_fixture = "\n".join(
+        [
+            "11/18/26 10:16 AM                        Early Voting                Election Day"
+            "                    Vote-by-Mail                       Provisional",
+            "                                   Machines  Machines   Votes   Machines  Machines"
+            "   Votes   Ballots  Received  Ballots  Ballots to be  Eligible  Eligible",
+            "                                   Deployed Not Included Cast   Deployed Not Included"
+            " Cast   Issued  into SVRS  Tallied    Processed    Received  Counted",
+            "          Hudson County                  82                                      "
+            "                                                                     *",
+            "           Congressional TOTALS                         38978       507         0"
+            "   156796    13019     19895    18833        1062        3729           *",
+            "               Municipality TOTALS                      38978       507         0"
+            "   156796    13019     19895    18833        1062        3729           *",
+        ]
+    )
+    part_row, part_checks = parse_nj_periodic_report_text(
+        partial_fixture,
+        county_name="Hudson",
+        year=2026,
+        report_date="2026-11-18",
+    )
+    assert part_row["provisional_eligible_counted"] is None
+    assert part_row["total_ballots_cast"] is None
+    assert_numeric_reconciliation(part_checks, context="nj_periodic_partial")
 
     # SVRS synthetic full 21-county table
     svrs_lines = [
@@ -759,7 +798,33 @@ GUADALUPE
     assert guad["audit_net_variance_total"] == -1
     assert guad["audit_max_error_rate_pct"] == 0.155
     assert guad["audit_additional_testing_required"] is False
+    # Bernalillo is absent from Appendix A: additional testing flag MUST stay NULL (not False).
+    bern = [r for r in aud_rows if r["county_fips_2022"] == "35001"][0]
+    assert bern["audit_additional_testing_required"] is None
     assert_numeric_reconciliation(aud_checks, context="nm_audit_unit")
+
+    # County absent from Appendix A with hand == 0 MUST emit NULL error rate & flag (not 0.0/False).
+    zero_hand_fixture = """\
+Appendix A
+NEW MEXICO SECRETARY OF STATE
+Summary of Variances Between Hand Count and Machine Tabulators
+\x0cAppendix B
+Precinct Results - Hand Count Vs Machine Tape
+No.  Precinct  Contest  Hand Count  Machine  Difference
+TAOS
+1  Precinct 001  Local Question
+                 Yes    0  5  -5
+\x0cAPPENDIX C
+"""
+    zh_rows, zh_checks = parse_nm_audit_text(
+        zero_hand_fixture,
+        year=2024,
+        election_slug="2024_general",
+    )
+    assert len(zh_rows) == 1
+    assert zh_rows[0]["audit_max_error_rate_pct"] is None
+    assert zh_rows[0]["audit_additional_testing_required"] is None
+    assert_numeric_reconciliation(zh_checks, context="nm_audit_zero_hand")
 
     # Corrupted audit difference fails reconciliation gate
     bad_audit = audit_fixture.replace("350  351  -1", "350  351  -9")

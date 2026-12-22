@@ -20,16 +20,16 @@ function BrandMark() {
 
 const NAV_ITEMS = [
   { label: 'Findings', to: '/findings', match: /^\/findings/ },
-  { label: 'Questions', to: '/questions', match: /^\/questions/ },
+  { label: 'Topics', to: '/topics', match: /^\/(topics|questions)/ },
   { label: 'Places', to: '/places', match: /^\/places/ },
-  { label: 'Explore the data', to: '/explore', match: /^\/explore/ },
+  { label: 'Data', to: '/data', match: /^\/(data|explore)/ },
   { label: 'How we know', to: '/how-we-know', match: /^\/how-we-know/ },
 ];
 
 const FOOTER_LINKS = [
   { label: 'How we know', to: '/how-we-know' },
+  { label: 'Data library', to: '/data' },
   { label: 'Live wait times', to: '/wait-times' },
-  { label: 'Download data', to: '/explore' },
   { label: 'API', to: '/how-we-know#api' },
   { label: 'Cite this site', to: '/how-we-know#cite' },
   { label: 'About us', to: '/how-we-know#about' },
@@ -193,8 +193,9 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                 </span>
               </div>
               <p className="text-[14px] text-[var(--ink-soft)] m-0">
-                Main source: the Election Administration and Voting Survey from the U.S. Election
-                Assistance Commission, plus census, court and voting equipment records.{' '}
+                Sources include the U.S. Election Assistance Commission's Election Administration and
+                Voting Survey, state election offices, the U.S. Postal Service, the Census Bureau, court
+                records and county budgets. Every page lists its own.{' '}
                 <Link to="/how-we-know#mistakes" className="text-[var(--blue)] underline font-medium">
                   Found a mistake? Tell us.
                 </Link>

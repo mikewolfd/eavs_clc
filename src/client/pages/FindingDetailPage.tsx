@@ -60,8 +60,8 @@ export function FindingDetailPage() {
               Findings
             </Link>
             <span aria-hidden="true">/</span>
-            <Link to={`/questions/${finding.questionSlug}`} className="text-[var(--blue)] hover:underline">
-              {finding.questionTitle}
+            <Link to={`/topics/${finding.topicSlug}`} className="text-[var(--blue)] hover:underline">
+              {finding.topicName}
             </Link>
             <span aria-hidden="true">/</span>
             <span>{finding.placeName}</span>
@@ -314,7 +314,7 @@ export function FindingDetailPage() {
             </a>
             {finding.measureKey !== 'paperless_dre_share' && (
               <Link to={exploreUrl} className="dd-btn dd-btn-secondary">
-                Open in Explore
+                Chart and compare
               </Link>
             )}
             <Link to="/how-we-know#cite" className="dd-btn dd-btn-secondary">

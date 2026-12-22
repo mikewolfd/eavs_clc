@@ -24,12 +24,18 @@ import {
   getAllStatesSummary,
   getCountyDetail,
   getExploreData,
+  getDataLibrary,
+  getDistrictDetail,
+  getDistricts,
+  getElectionResults,
   getFindingById,
   getFindingsList,
   getHomeSummary,
   getMethodPayload,
   getQuestionDetail,
   getStateDetail,
+  getTableDetail,
+  getTopicDetail,
   getWaitTimesPayload,
   searchAll,
   warmCoreData,
@@ -93,7 +99,8 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
   app.get('/api/findings', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const question = typeof req.query.question === 'string' ? req.query.question.trim() : undefined;
-      const list = await getFindingsList(question);
+      const topic = typeof req.query.topic === 'string' ? req.query.topic.trim() : undefined;
+      const list = await getFindingsList({ question, topic });
       res.json({ findings: list });
     } catch (err) {
       next(err);
@@ -136,6 +143,76 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
       const detail = await getQuestionDetail(slug);
       if (!detail) {
         res.status(404).json({ error: 'Question not found' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/topics/:slug', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const detail = await getTopicDetail(String(req.params.slug ?? '').toLowerCase());
+      if (!detail) {
+        res.status(404).json({ error: 'Topic not found' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/data', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json(await getDataLibrary());
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/data/:alias', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const detail = await getTableDetail(String(req.params.alias ?? ''));
+      if (!detail) {
+        res.status(404).json({ error: 'Table not found' });
+        return;
+      }
+      res.json(detail);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/background/president', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const state = typeof req.query.state === 'string' ? req.query.state : undefined;
+      const results = await getElectionResults(parseIntQuery(req.query.year), state);
+      if (!results) {
+        res.status(404).json({ error: 'Results not found' });
+        return;
+      }
+      res.json(results);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/places/districts', async (_req: Request, res: Response, next: NextFunction) => {
+    try {
+      res.json({ districts: await getDistricts() });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/places/district/:state/:code', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const { state, code } = req.params;
+      const detail = await getDistrictDetail(String(state ?? ''), String(code ?? ''), parseIntQuery(req.query.year));
+      if (!detail) {
+        res.status(404).json({ error: 'District not found' });
         return;
       }
       res.json(detail);

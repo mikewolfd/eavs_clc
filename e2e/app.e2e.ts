@@ -142,15 +142,22 @@ async function withCleanPage(fn: (page: PwPage) => Promise<void>): Promise<void>
   }
 }
 
-test('E2E 1: Home page renders canonical 51-state / 3,144-county stats, below-80% summary, and scorecard table toggle', async () => {
+test('E2E 1: Home page shows nine topics and the data layers, and the records topic has the reporting scorecard', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#reporting-heading', { timeout: 15_000 });
+    await page.waitForSelector('#topics-heading', { timeout: 15_000 });
 
     const bodyText = await page.locator('body').innerText();
-    assert.ok(bodyText.includes('50 states, D.C. and 3,144 counties'), 'Home must show 50 states, D.C. and 3,144 counties');
-    assert.ok(bodyText.includes('17 states left more than a fifth'), 'Home must show canonical 17 states below 80%');
-    assert.ok(bodyText.includes('81 places without a paper record'), 'Home must show canonical 81 standalone DRE places');
+    assert.equal(await page.locator('main a[href^="/topics/"] h3').count(), 9, 'Home must show nine topic cards');
+    assert.ok(bodyText.includes('All 88 tables'), 'Home must count the data library');
+
+    await page.goto(`${BASE_URL}/places`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#places-map-measure', { timeout: 15_000 });
+    assert.match(await page.locator('body').innerText(), /50 states, D\.C\. and 3,144 counties/i);
+
+    await page.goto(`${BASE_URL}/topics/records`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#reporting-heading', { timeout: 15_000 });
+    assert.ok((await page.locator('body').innerText()).includes('17 states'), 'Records must show canonical 17 states below 80%');
 
     // Toggle "Show the numbers" and verify reporting scorecard table expands
     await page.getByRole('button', { name: /Show the numbers/i }).first().click();
@@ -311,20 +318,21 @@ test('E2E 7: Question legal tab filters court cases by Purcell pill and keyword 
   });
 });
 
-test('E2E 8: Wait Times, Methodology 88-dataset toggle, and Search acronym lookup work end to end', async () => {
+test('E2E 8: Wait Times, the 88-table data library, and Search acronym lookup work end to end', async () => {
   await withCleanPage(async (page) => {
     // Wait Times
     await page.goto(`${BASE_URL}/wait-times`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
     assert.ok((await page.locator('body').innerText()).includes('3,144'), 'Wait times page must show 3,144 counties');
 
-    // Methodology catalog expansion (40 -> 88)
-    await page.goto(`${BASE_URL}/how-we-know`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('div[aria-label="Data tables"] tbody tr', { timeout: 15_000 });
-    assert.equal(await page.locator('div[aria-label="Data tables"] tbody tr').count(), 40);
-    await page.getByRole('button', { name: /Show all 88 tables/i }).click();
+    // The data library lists every table and narrows by layer
+    await page.goto(`${BASE_URL}/data`, { waitUntil: 'domcontentloaded' });
+    const tables = page.locator('main li a[href^="/data/"]');
+    await page.waitForSelector('main li a[href^="/data/"]', { timeout: 15_000 });
+    assert.equal(await tables.count(), 88);
+    await page.getByRole('button', { name: /Ready to use/i }).click();
     await page.waitForTimeout(150);
-    assert.equal(await page.locator('div[aria-label="Data tables"] tbody tr').count(), 88);
+    assert.equal(await tables.count(), 8);
 
     // Search acronym lookup
     await page.goto(`${BASE_URL}/search?q=DRE`, { waitUntil: 'domcontentloaded' });
@@ -352,5 +360,35 @@ test('E2E 9: Unknown addresses say so, #links reach their section, and a county 
     await page.locator('#county-search').fill('Fulton County');
     await page.getByRole('button', { name: /Find county/i }).click();
     await page.waitForSelector('a[href^="/places/ga/13121"]', { timeout: 15_000 });
+  });
+});
+
+test('E2E 10: Old question addresses lead to topics, and districts, comparisons and results work', async () => {
+  await withCleanPage(async (page) => {
+    await page.goto(`${BASE_URL}/questions/removals`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/topics\/voter-rolls$/);
+    await page.goto(`${BASE_URL}/questions/provisional`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/questions\/provisional$/);
+
+    await page.goto(`${BASE_URL}/places/ca/districts/1`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#district-compare-heading', { timeout: 15_000 });
+    assert.match(await page.locator('body').innerText(), /The true figure is between/);
+
+    await page.goto(`${BASE_URL}/places/compare?p=TX`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('div[aria-label="Places side by side"]', { timeout: 15_000 });
+    await page.locator('#pick-state').selectOption('CA');
+    await page.waitForSelector('#pick-county option[value="06037"]', { state: 'attached', timeout: 10_000 });
+    await page.locator('#pick-county').selectOption('06037');
+    await page.waitForSelector('a:has-text("Los Angeles County, CA")', { timeout: 10_000 });
+
+    // Results stay closed until asked for
+    await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#results-heading', { timeout: 15_000 });
+    assert.equal(await page.locator('#results-body table').count(), 0);
+    await page.getByRole('button', { name: /Show the results/i }).click();
+    await page.waitForSelector('#results-body tbody tr', { timeout: 10_000 });
+    assert.equal(await page.locator('#results-body tbody tr').count(), 51);
   });
 });

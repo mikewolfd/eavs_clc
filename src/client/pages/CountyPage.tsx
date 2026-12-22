@@ -153,6 +153,26 @@ export function CountyPage() {
           </section>
         )}
 
+        {data.localContext.length > 0 && (
+          <section aria-labelledby="county-context-heading">
+            <h2 id="county-context-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
+              What is {data.countyName} like?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4">
+              Background that helps read the numbers. We never rank places by it.
+            </p>
+            <dl className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 m-0">
+              {data.localContext.map((f) => (
+                <div key={f.label} className="dd-card p-4">
+                  <dt className="text-[14px] text-[var(--ink-soft)]">{f.label}</dt>
+                  <dd className="m-0 mt-1 text-[18px] font-semibold text-[var(--ink)]">{f.value}</dd>
+                  <dd className="m-0 mt-0.5 text-[13px] text-[var(--ink-muted)]">{f.detail}</dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+
         {/* Historical cycles table */}
         <section aria-labelledby="county-history-heading">
           <h2 id="county-history-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
@@ -219,6 +239,9 @@ export function CountyPage() {
               className="dd-btn dd-btn-secondary"
             >
               See every county in {data.stateName}
+            </Link>
+            <Link to={`/places/compare?p=${data.fips}&year=${data.year}`} className="dd-btn dd-btn-secondary">
+              Compare {data.countyName} with other places
             </Link>
             <a href="https://www.usa.gov/state-election-office" className="dd-btn dd-btn-secondary">
               Find your election office

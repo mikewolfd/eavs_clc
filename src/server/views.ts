@@ -10,6 +10,8 @@ export function toCardSummary(f: FindingDetail): FindingCardSummary {
     kindLabel: f.kindLabel,
     questionSlug: f.questionSlug,
     questionTitle: f.questionTitle,
+    topicSlug: f.topicSlug,
+    topicName: f.topicName,
     title: f.title,
     plainSentence: f.plainSentence,
     placeName: f.placeName,

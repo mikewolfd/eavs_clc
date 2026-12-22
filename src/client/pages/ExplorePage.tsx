@@ -18,7 +18,7 @@ export function ExplorePage() {
 
   const [data, setData] = useState<ExploreResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
-  usePageTitle('Explore the data');
+  usePageTitle('Chart and compare');
 
   const measure = searchParams.get('measure') || data?.measureKey || 'mail_rejection_rate';
   const options = data?.measureOptions ?? [];
@@ -104,7 +104,7 @@ export function ExplorePage() {
           <div>
             <p className="eyebrow m-0 mb-2">Every measure, every place</p>
             <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">
-              Explore the data
+              Chart and compare
             </h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
               Pick a measure, compare states or counties, and download the table. Margins of error

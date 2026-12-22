@@ -1,0 +1,271 @@
+import React, { useEffect, useMemo, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import { api, type CountyOption } from '../api';
+import type { StateMeasureCompare } from '../../server/types';
+import { TOPICS } from '../../server/topics';
+import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
+import { usePageTitle } from '../site';
+
+const MAX_PLACES = 4;
+
+interface Place {
+  id: string;
+  name: string;
+  to: string;
+  year: number;
+  comparedWith: string;
+  measures: StateMeasureCompare[];
+}
+
+/** A place is a state's two letters or a county's five-digit code. */
+async function loadPlace(id: string, year?: number): Promise<Place> {
+  if (/^\d{5}$/.test(id)) {
+    const c = await api.getCountyDetail(id, year);
+    return {
+      id,
+      name: `${c.countyName}, ${c.stateAbbr}`,
+      to: `/places/${c.stateAbbr.toLowerCase()}/${c.fips}?year=${c.year}`,
+      year: c.year,
+      comparedWith: 'similar counties',
+      measures: c.measures,
+    };
+  }
+  const s = await api.getStateDetail(id, year);
+  return {
+    id,
+    name: s.stateName,
+    to: `/places/${s.stateAbbr.toLowerCase()}?year=${s.year}`,
+    year: s.year,
+    comparedWith: 'other states',
+    measures: s.measures,
+  };
+}
+
+export function ComparePage() {
+  const [params, setParams] = useSearchParams();
+  const ids = useMemo(
+    () => [...new Set((params.get('p') ?? '').split(',').map((x) => x.trim().toUpperCase()).filter((x) => /^(\d{5}|[A-Z]{2})$/.test(x)))].slice(0, MAX_PLACES),
+    [params],
+  );
+  const year = Number(params.get('year')) || undefined;
+  const key = ids.join(',');
+
+  const [states, setStates] = useState<Awaited<ReturnType<typeof api.getAllStates>> | null>(null);
+  const [places, setPlaces] = useState<Place[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [pickState, setPickState] = useState('');
+  const [counties, setCounties] = useState<CountyOption[]>([]);
+  usePageTitle('Compare places');
+
+  const load = () => {
+    setError(null);
+    Promise.all([api.getAllStates(), Promise.all(ids.map((id) => loadPlace(id, year)))])
+      .then(([all, loaded]) => {
+        setStates(all);
+        setPlaces(loaded);
+      })
+      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+  };
+
+  useEffect(() => {
+    load();
+  }, [key, year]);
+
+  useEffect(() => {
+    setCounties([]);
+    if (!pickState) return;
+    let current = true;
+    api
+      .getCounties(pickState)
+      .then((list) => current && setCounties(list))
+      .catch((e) => current && setError(e instanceof Error ? e.message : String(e)));
+    return () => {
+      current = false;
+    };
+  }, [pickState]);
+
+  if (error) return <ErrorState message={error} onRetry={load} />;
+  if (!states || !places) return <LoadingState message="Loading the places..." />;
+
+  const setIds = (next: string[]) => {
+    const sp = new URLSearchParams(params);
+    if (next.length > 0) sp.set('p', next.join(','));
+    else sp.delete('p');
+    setParams(sp);
+  };
+  const add = (id: string) => {
+    if (id && !ids.includes(id) && ids.length < MAX_PLACES) setIds([...ids, id]);
+    setPickState('');
+  };
+
+  const rowsByTopic = TOPICS.map((t) => {
+    const labels = new Map<string, string>();
+    for (const p of places) for (const m of p.measures) if (m.topicSlug === t.slug) labels.set(m.key, m.label);
+    return { topic: t, rows: [...labels.entries()] };
+  }).filter((g) => g.rows.length > 0);
+  const years = new Set(places.map((p) => p.year));
+
+  return (
+    <div className="py-10 sm:py-12">
+      <div className="dd-container space-y-8">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="eyebrow m-0 mb-2">Compare places</p>
+            <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">How do these places compare?</h1>
+            <p className="text-[17px] text-[var(--ink-soft)] mt-2 mb-0 max-w-[68ch]">
+              Pick two to four counties or states. The tag under each number says how the place compares
+              with similar counties, or with other states.
+            </p>
+          </div>
+          <div>
+            <label htmlFor="compare-year" className="sr-only">
+              Election year
+            </label>
+            <select
+              id="compare-year"
+              value={year ?? states.year}
+              onChange={(e) => {
+                const sp = new URLSearchParams(params);
+                sp.set('year', e.target.value);
+                setParams(sp);
+              }}
+              className="dd-select font-mono-data"
+            >
+              {states.availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y} election
+                </option>
+              ))}
+            </select>
+          </div>
+        </header>
+
+        <section aria-labelledby="pick-heading" className="dd-card p-5">
+          <h2 id="pick-heading" className="font-serif text-[20px] font-semibold m-0 mb-3">
+            {ids.length === MAX_PLACES ? `That's all ${MAX_PLACES}. Remove one to add another.` : 'Add a place'}
+          </h2>
+          {ids.length < MAX_PLACES && (
+            <div className="flex flex-wrap items-end gap-3">
+              <div>
+                <label htmlFor="pick-state" className="block text-[14px] font-medium text-[var(--ink-soft)] mb-1">
+                  State
+                </label>
+                <select id="pick-state" value={pickState} onChange={(e) => setPickState(e.target.value)} className="dd-select">
+                  <option value="">Pick a state</option>
+                  {states.states.map((s) => (
+                    <option key={s.stateAbbr} value={s.stateAbbr}>
+                      {s.stateName}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {pickState && (
+                <>
+                  <div>
+                    <label htmlFor="pick-county" className="block text-[14px] font-medium text-[var(--ink-soft)] mb-1">
+                      County
+                    </label>
+                    <select id="pick-county" value="" onChange={(e) => add(e.target.value)} className="dd-select max-w-full">
+                      <option value="">{counties.length > 0 ? 'Pick a county' : 'Loading...'}</option>
+                      {counties.map((c) => (
+                        <option key={c.fips} value={c.fips}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <button type="button" onClick={() => add(pickState)} className="dd-btn dd-btn-secondary">
+                    Add the whole state
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+        </section>
+
+        {places.length === 0 ? (
+          <p className="text-[16px] text-[var(--ink-soft)] m-0">
+            No places yet. Try{' '}
+            <Link to="/places/compare?p=PA,GA,AZ" className="text-[var(--blue)] underline">
+              Pennsylvania, Georgia and Arizona
+            </Link>
+            .
+          </p>
+        ) : (
+          <>
+            {years.size > 1 && (
+              <p role="status" className="text-[15px] text-[var(--ink-soft)] m-0">
+                These places have data for different years. The year is under each name.
+              </p>
+            )}
+            <div className="table-scroll" tabIndex={0} role="region" aria-label="Places side by side">
+              <table className="dd-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Measure</th>
+                    {places.map((p) => (
+                      <th key={p.id} scope="col" className="!whitespace-normal min-w-[132px] sm:min-w-[160px] align-top">
+                        <Link to={p.to} className="text-[15px] font-semibold text-[var(--blue)] hover:underline normal-case">
+                          {p.name}
+                        </Link>
+                        <span className="block font-normal text-[var(--ink-muted)] normal-case">
+                          {p.year}, against {p.comparedWith}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setIds(ids.filter((x) => x !== p.id))}
+                          className="bg-transparent border-0 p-0 min-h-[32px] text-[13px] text-[var(--ink-soft)] underline cursor-pointer normal-case"
+                          aria-label={`Remove ${p.name}`}
+                        >
+                          Remove
+                        </button>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                {rowsByTopic.map((g) => (
+                  <tbody key={g.topic.slug}>
+                    <tr>
+                      <th scope="rowgroup" colSpan={places.length + 1} className="text-left bg-[var(--paper-sunk)]">
+                        <Link to={`/topics/${g.topic.slug}`} className="text-[var(--ink)] hover:underline">
+                          {g.topic.name}
+                        </Link>
+                      </th>
+                    </tr>
+                    {g.rows.map(([mk, label]) => (
+                      <tr key={mk}>
+                        <th
+                          scope="row"
+                          className="min-w-[116px] sm:min-w-[200px]"
+                        >
+                          {label}
+                        </th>
+                        {places.map((p) => {
+                          const m = p.measures.find((x) => x.key === mk);
+                          return (
+                            <td key={p.id}>
+                              {!m ? (
+                                <span className="text-[13px] text-[var(--ink-muted)]">States only</span>
+                              ) : m.value === null ? (
+                                <span className="text-[13px] text-[var(--ink-muted)]">Not reported</span>
+                              ) : (
+                                <>
+                                  <span className="block font-mono-data text-[16px] font-semibold mb-1">{m.formattedValue}</span>
+                                  <StatusChip status={m.status} label={m.statusLabel} />
+                                </>
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+              </table>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}

@@ -32,13 +32,14 @@ import {
 } from './core-store.js';
 import { capitalize, countOf, fractionWords, joinWithLimit, perHundred, perHundredShort, yearSpan } from './narrative.js';
 import { QUESTION_BY_SLUG, QUESTIONS } from './questions.js';
-import type { QuestionDetailResponse, QuestionOverview } from './types.js';
+import type { FindingDetail, QuestionDetailResponse, QuestionOverview } from './types.js';
 import { buildStateTileMap, toCardSummary } from './views.js';
 
-type Kpis = QuestionDetailResponse['kpis'];
+export type Kpis = QuestionDetailResponse['kpis'];
 
-interface QuestionConfig {
-  tileMeasure: string;
+export interface PageConfig {
+  /** Drawn on the map of states. Null where no single rate sums up the page. */
+  tileMeasure: string | null;
   measureKeys: string[];
   lawPattern: RegExp;
   courtPattern: RegExp;
@@ -47,7 +48,7 @@ interface QuestionConfig {
   methodNote: string;
 }
 
-const CONFIGS: Record<string, QuestionConfig> = {
+const CONFIGS: Record<string, PageConfig> = {
   mail: {
     tileMeasure: 'mail_rejection_rate',
     measureKeys: ['mail_rejection_rate', 'mail_return_rate'],
@@ -111,7 +112,7 @@ const CONFIGS: Record<string, QuestionConfig> = {
   },
   equipment: {
     tileMeasure: 'voters_per_pollworker',
-    measureKeys: ['voters_per_pollworker', 'wait_minutes'],
+    measureKeys: ['voters_per_pollworker'],
     lawPattern: /^(audit|recount|equip|machine|rla)/i,
     courtPattern: /machine|equip|audit|recount|hand.?count|tabulat/i,
     sources: (years, store) => [
@@ -145,8 +146,22 @@ const CONFIGS: Record<string, QuestionConfig> = {
   },
 };
 
+/** Everything that differs from one page to the next. */
+export interface PageSpec {
+  slug: string;
+  title: string;
+  topic: string;
+  whyItMatters: string[];
+  intro: string;
+  kpis: Kpis;
+  config: PageConfig;
+  findings: FindingDetail[];
+  /** How many of the newest rule changes and court cases to list. */
+  lawLimit?: number;
+}
+
 /** The national totals each page starts from, over places that reported both numbers. */
-function nationalTotals(store: CoreStore) {
+export function nationalTotals(store: CoreStore) {
   const yr = store.latestYear;
   const counties = (store.countiesByYear.get(yr) ?? []).filter((c) => is50StateOrDc(store, c.stateAbbr));
   const forStates = (rows: Map<string, Record<string, any>>, year = yr) =>
@@ -184,7 +199,7 @@ function nationalTotals(store: CoreStore) {
   };
 }
 
-type Totals = ReturnType<typeof nationalTotals>;
+export type Totals = ReturnType<typeof nationalTotals>;
 
 /** One or two sentences that open a page, built from the national totals. */
 function introFor(slug: string, t: Totals, store: CoreStore): string {
@@ -469,12 +484,31 @@ function plainMarkingMethod(label: string): string {
     .replace(/ and (Machines|Touchscreens)/, (_, w: string) => `, plus ${w.toLowerCase()}`);
 }
 
-export function buildQuestionDetail(store: CoreStore, slug: string): QuestionDetailResponse | null {
-  const cfg = CONFIGS[slug];
+export function questionPageSpec(store: CoreStore, slug: string): PageSpec | null {
+  const config = CONFIGS[slug];
   const meta = QUESTION_BY_SLUG[slug];
-  if (!cfg || !meta) return null;
+  if (!config || !meta) return null;
   const totals = nationalTotals(store);
-  const yr = totals.yr;
+  return {
+    slug,
+    title: meta.title,
+    topic: meta.topic,
+    whyItMatters: meta.whyItMatters,
+    intro: introFor(slug, totals, store),
+    kpis: buildKpis(slug, totals, store),
+    config,
+    findings: store.findings.filter((f) => f.questionSlug === slug),
+  };
+}
+
+export function buildQuestionDetail(store: CoreStore, slug: string): QuestionDetailResponse | null {
+  const spec = questionPageSpec(store, slug);
+  return spec ? buildPage(store, spec) : null;
+}
+
+export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailResponse {
+  const { slug, config: cfg } = page;
+  const yr = store.latestYear;
   const is50PlusDcKey = (k: string) => k.startsWith(`${yr}:`) && is50StateOrDc(store, k.split(':')[1] ?? '');
 
   // Measures list with real coverage
@@ -505,7 +539,7 @@ export function buildQuestionDetail(store: CoreStore, slug: string): QuestionDet
   // Laws & court cases filtered from pre-sorted (newest-first) Parquet tables
   const allLawEvents = store.lawEvents.filter((e) => cfg.lawPattern.test(str(e.policy)));
   const lawEvents = allLawEvents
-    .slice(0, 18)
+    .slice(0, page.lawLimit ?? 18)
     .map((e) => {
       const abbr = str(e.State_Abbr).toUpperCase();
       const policyKey = str(e.policy);
@@ -527,7 +561,7 @@ export function buildQuestionDetail(store: CoreStore, slug: string): QuestionDet
     cfg.courtPattern.test(`${str(c.topics)} ${str(c.case_name)} ${str(c.summary_excerpt)}`),
   );
   const courtCases = allCourtCases
-    .slice(0, 14)
+    .slice(0, page.lawLimit ?? 14)
     .map((c) => ({
       id: str(c.case_uid),
       stateAbbr: str(c.State_Abbr).toUpperCase(),
@@ -588,18 +622,18 @@ export function buildQuestionDetail(store: CoreStore, slug: string): QuestionDet
     };
   }
 
-  const years = yearsFor(store, slug);
+  const years = yearSpan(cfg.measureKeys.flatMap((k) => getAvailableYearsForMeasure(store, k)));
   return {
     slug,
-    title: meta.title,
-    topic: meta.topic,
-    plainIntro: introFor(slug, totals, store),
-    whyItMatters: meta.whyItMatters,
+    title: page.title,
+    topic: page.topic,
+    plainIntro: page.intro,
+    whyItMatters: page.whyItMatters,
     yearSpan: years,
     latestYear: yr,
-    kpis: buildKpis(slug, totals, store),
-    findings: store.findings.filter((f) => f.questionSlug === slug).map(toCardSummary),
-    tileMap: buildStateTileMap(store, yr, cfg.tileMeasure),
+    kpis: page.kpis,
+    findings: page.findings.map(toCardSummary),
+    tileMap: cfg.tileMeasure ? buildStateTileMap(store, yr, cfg.tileMeasure) : null,
     measures,
     lawsAndCourts: {
       lawEventTotal: allLawEvents.length,

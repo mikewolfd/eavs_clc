@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { TOPICS } from '../../server/topics';
 import type { MeasureOption, StateDetailResponse, StateMeasureCompare } from '../../server/types';
 import { formatWilsonCI } from '../../server/analytics';
 import { MeasureRangeBar } from './Charts';
@@ -59,9 +61,22 @@ export function MeasureList({
   showNumbers: boolean;
   typicalLabel: string;
 }) {
+  const groups = TOPICS.map((t) => ({ topic: t, measures: measures.filter((m) => m.topicSlug === t.slug) })).filter(
+    (g) => g.measures.length > 0,
+  );
   return (
     <div className="dd-card divide-y divide-[var(--line)]">
-      {measures.map((m) => (
+      {groups.map((g) => (
+        <section key={g.topic.slug} aria-label={g.topic.name} className="divide-y divide-[var(--line)]">
+          <div className="px-4 sm:px-5 bg-[var(--paper-sunk)]">
+            <Link
+              to={`/topics/${g.topic.slug}`}
+              className="inline-flex items-center min-h-[44px] font-mono-data text-[13px] font-semibold text-[var(--ink)] hover:underline"
+            >
+              {g.topic.name}
+            </Link>
+          </div>
+          {g.measures.map((m) => (
         <div
           key={m.key}
           className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-[1.4fr_1fr_auto] gap-4 items-center"
@@ -93,6 +108,8 @@ export function MeasureList({
             {m.formattedValue}
           </div>
         </div>
+          ))}
+        </section>
       ))}
     </div>
   );

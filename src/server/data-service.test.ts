@@ -190,7 +190,7 @@ test('State and County voting rules display plain-English labels with no raw sna
 test('Search prioritizes election acronym jargon (DRE) over partial county substring (Drew County)', async () => {
   const sr = await searchAll('DRE');
   assert.ok(sr.bestMatch, 'expected a bestMatch for DRE');
-  assert.equal(sr.bestMatch.to, '/questions/equipment', `expected /questions/equipment, got ${sr.bestMatch.to}`);
+  assert.equal(sr.bestMatch.to, '/topics/machines', `expected /topics/machines, got ${sr.bestMatch.to}`);
 });
 
 test('Alaska state overview surfaces all 30 boroughs instead of 0 counties and empty grid', async () => {
@@ -327,7 +327,7 @@ test('Finding titles and sentences are plain and end links stay inside known pag
     const f = await getFindingById(card.id);
     assert.ok(f);
     for (const l of [...f.nextLinks.map((n) => n.to), ...f.action.links.map((a) => a.href)]) {
-      assert.match(l, /^(\/(findings|questions|places|explore|how-we-know|wait-times)|https:\/\/)/, `${f.id}: ${l}`);
+      assert.match(l, /^(\/(findings|questions|topics|data|places|explore|how-we-know|wait-times)|https:\/\/)/, `${f.id}: ${l}`);
     }
   }
 });

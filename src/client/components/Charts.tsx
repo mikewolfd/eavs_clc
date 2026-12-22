@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
+  MeasureUnit,
   PeerStatus,
   StateMultiplesSection,
   StateReportingBar,
@@ -15,6 +16,8 @@ function formatAxisVal(v: number, unit: string): string {
   }
   if (unit === 'per1k') return `${v.toFixed(1)}`;
   if (unit === 'minutes') return `${v.toFixed(0)}m`;
+  if (unit === 'dollars') return `$${v.toFixed(0)}`;
+  if (unit === 'points') return `${(v * 100).toFixed(1)}`;
   return `${Math.round(v)}`;
 }
 
@@ -31,7 +34,7 @@ export function BandChart({
   series: TimeSeriesPoint[];
   placeLabel: string;
   peerLabel: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   showTable: boolean;
 }) {
   const valid = series.filter((s) => s.value !== null || s.peerMedian !== null);
@@ -257,7 +260,7 @@ export function BeforeAfterChart({
     groupACount: number;
     groupBCount: number;
   }>;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   showTable: boolean;
 }) {
   const W = 680;

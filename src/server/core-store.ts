@@ -4,27 +4,30 @@ import {
   resolveWaitTimeEstimate,
 } from './analytics.js';
 import type { DdkCatalogState } from './ddk-client.js';
-import type { FindingDetail, MeasureOption } from './types.js';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from './thresholds.js';
+import type { FindingDetail, MeasureOption, MeasureUnit } from './types.js';
 
-/** Share of applicable survey questions below which a state counts as leaving a lot out. */
-export const LOW_REPORTING_THRESHOLD = 0.8;
-/** Share at or above which a state counts as answering nearly everything. */
-export const HIGH_REPORTING_THRESHOLD = 0.9;
+export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD };
 /** Fewest survey answers a county needs before we show its own wait-time average. */
 export const MIN_WAIT_RESPONSES = 10;
+
+/** Elections for which the catalog counts each county's Election Day polling places. */
+export const POLLING_PLACE_YEARS = [2020, 2024] as const;
 
 export interface MeasureSpec {
   key: string;
   label: string;
   shortLabel: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
-  questionSlug: string;
+  unit: MeasureUnit;
+  topicSlug: string;
   description: string;
   formula: string;
   eavsItems: string;
   source: string;
   nounPlural: string;
   levelSupport: 'both' | 'state';
+  /** For a count per something, what it is counted per, e.g. "poll worker". */
+  per?: string;
 }
 
 export const MEASURE_SPECS: Record<string, MeasureSpec> = {
@@ -33,7 +36,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Mail ballots rejected',
     shortLabel: 'Mail rejection',
     unit: 'percent',
-    questionSlug: 'mail',
+    topicSlug: 'mail-voting',
     description: 'Of the mail ballots sent back, the share not counted.',
     formula: 'Rejected mail ballots ÷ Returned mail ballots (C4a ÷ C1b)',
     eavsItems: 'C1b, C4a, C4b–C4q',
@@ -46,7 +49,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Mail ballots returned',
     shortLabel: 'Mail return',
     unit: 'percent',
-    questionSlug: 'mail',
+    topicSlug: 'mail-voting',
     description: 'Of the mail ballots sent to voters, the share that came back.',
     formula: 'Returned mail ballots ÷ Transmitted mail ballots (C1b ÷ C1a)',
     eavsItems: 'C1a, C1b',
@@ -59,7 +62,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Taken off the voter list',
     shortLabel: 'Taken off the list',
     unit: 'percent',
-    questionSlug: 'removals',
+    topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off in the two years before the election.',
     formula: 'Total removals ÷ Total registered voters (A12a ÷ A1a)',
     eavsItems: 'A1a, A12a–A12h',
@@ -72,7 +75,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Removed for not voting',
     shortLabel: 'Removed for not voting',
     unit: 'percent',
-    questionSlug: 'removals',
+    topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off after not answering a mailed address check and not voting in two federal elections.',
     formula: 'Failure-to-respond removals ÷ Total registered voters (A12e ÷ A1a)',
     eavsItems: 'A1a, A12e, A9a',
@@ -85,7 +88,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Provisional ballots rejected per 1,000 votes',
     shortLabel: 'Provisional ballots rejected',
     unit: 'per1k',
-    questionSlug: 'provisional',
+    topicSlug: 'votes',
     description: 'Provisional ballots not counted, for every 1,000 votes cast.',
     formula: '(Rejected provisional ballots ÷ Total turnout) × 1,000 (E1d ÷ F1a)',
     eavsItems: 'E1a, E1d, F1a',
@@ -98,7 +101,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Military and overseas ballots rejected',
     shortLabel: 'Military and overseas',
     unit: 'percent',
-    questionSlug: 'uocava',
+    topicSlug: 'votes',
     description: 'Of the ballots sent back by military and overseas voters, the share not counted. Shown for states only.',
     formula: 'Rejected UOCAVA ballots ÷ Returned UOCAVA ballots (B18a ÷ B11a)',
     eavsItems: 'B5a, B11a, B18a',
@@ -111,7 +114,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Estimated wait at the polls',
     shortLabel: 'Wait at the polls',
     unit: 'minutes',
-    questionSlug: 'equipment',
+    topicSlug: 'polling-places',
     description: 'Estimated average wait to vote in person, from a national voter survey. Where too few people in a county answered, we show the state estimate.',
     formula: `Direct SPAE county mean (n ≥ ${MIN_WAIT_RESPONSES}) or state MRP baseline`,
     eavsItems: 'MIT SPAE + State MRP',
@@ -124,12 +127,13 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Voters per poll worker',
     shortLabel: 'Voters / poll worker',
     unit: 'ratio',
-    questionSlug: 'equipment',
+    topicSlug: 'machines',
     description: 'People who voted in person on Election Day, for each poll worker. Where a county did not report that count, we use everyone who voted.',
     formula: 'Election Day in-person voters, or total turnout if blank ÷ Total poll workers (F1b or F1a ÷ D3a)',
     eavsItems: 'D3a, F1b, F1a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'voters',
+    per: 'poll worker',
     levelSupport: 'both',
   },
   reporting_score: {
@@ -137,7 +141,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Reporting score',
     shortLabel: 'Reporting score',
     unit: 'score',
-    questionSlug: 'missing',
+    topicSlug: 'records',
     description: 'Of the federal survey questions that apply to an office, the share it answered with a number.',
     formula: 'Reported applicable items ÷ Total applicable items',
     eavsItems: 'All applicable EAVS sections A–F',
@@ -150,12 +154,81 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     label: 'Voter turnout',
     shortLabel: 'Turnout',
     unit: 'percent',
-    questionSlug: 'missing',
+    topicSlug: 'votes',
     description: 'Of the people eligible to vote, the share who cast a ballot. Shown for states only.',
     formula: 'Total ballots counted ÷ Voting-eligible population (UF VEP / CVAP)',
     eavsItems: 'F1a + UF VEP',
     source: 'EAVS and the UF Election Lab',
     nounPlural: 'eligible voters',
+    levelSupport: 'state',
+  },
+  voters_per_polling_place: {
+    key: 'voters_per_polling_place',
+    label: 'Voters per polling place',
+    shortLabel: 'Voters / polling place',
+    unit: 'ratio',
+    topicSlug: 'polling-places',
+    description: 'People who voted in person on Election Day, for each polling place open that day.',
+    formula: 'Election Day in-person voters ÷ Election Day polling places (F1b ÷ D2a)',
+    eavsItems: 'F1b, Election Day polling places',
+    source: 'Federal election survey (EAVS)',
+    nounPlural: 'voters',
+    per: 'polling place',
+    levelSupport: 'both',
+  },
+  dropboxes_per_100k: {
+    key: 'dropboxes_per_100k',
+    label: 'Drop boxes per 100,000 voters',
+    shortLabel: 'Drop boxes',
+    unit: 'per100k',
+    topicSlug: 'polling-places',
+    description: 'Ballot drop boxes for every 100,000 active registered voters. Some states do not allow them.',
+    formula: '(Drop boxes ÷ Active registered voters) × 100,000',
+    eavsItems: 'Drop boxes, A1b',
+    source: 'Federal election survey (EAVS)',
+    nounPlural: 'registered voters',
+    levelSupport: 'both',
+  },
+  spending_per_voter: {
+    key: 'spending_per_voter',
+    label: 'Election spending per voter, per year',
+    shortLabel: 'Spending per voter',
+    unit: 'dollars',
+    topicSlug: 'money',
+    description:
+      'What local offices spent on elections in a year, for each active registered voter. It is averaged over four years, because buying machines makes one year look high.',
+    formula: '(Four years of election spending ÷ 4) ÷ Active registered voters',
+    eavsItems: 'State and county budgets, A1b',
+    source: 'State-published county budgets',
+    nounPlural: 'active registered voters',
+    levelSupport: 'both',
+  },
+  disability_turnout_gap: {
+    key: 'disability_turnout_gap',
+    label: 'Turnout gap for voters with disabilities',
+    shortLabel: 'Disability turnout gap',
+    unit: 'points',
+    topicSlug: 'equal-access',
+    description:
+      'Turnout of people without a disability, minus turnout of people with one. Estimated from a Census survey and shown for states only.',
+    formula: 'Turnout without a disability − Turnout with a disability (CPS, adjusted to official turnout)',
+    eavsItems: 'Census CPS Voting Supplement',
+    source: 'Census voting survey, adjusted to official turnout',
+    nounPlural: 'eligible voters',
+    levelSupport: 'state',
+  },
+  no_president_vote_rate: {
+    key: 'no_president_vote_rate',
+    label: 'Ballots with no countable vote for president',
+    shortLabel: 'No countable vote',
+    unit: 'percent',
+    topicSlug: 'votes',
+    description:
+      'Of all ballots, the share with no vote for president that could be counted. The voter skipped it, or marked too many choices. Few states publish this.',
+    formula: 'Ballots with no countable vote for president ÷ All ballots in the presidential returns',
+    eavsItems: 'MIT Election Data and Science Lab returns',
+    source: 'Certified results, from MIT Election Lab',
+    nounPlural: 'ballots',
     levelSupport: 'state',
   },
 };
@@ -215,7 +288,35 @@ export interface CountyYearRecord {
   // Scorecard
   reportingPct: number | null;
   reportingTier: string | null;
+  // Polling places, money and local context
+  electionDayVoters: number | null;
+  /** True where any voter in the county can use any polling place. */
+  voteCenters: boolean | null;
+  pollingPlaces: number | null;
+  dropboxes: number | null;
+  dropboxesPer100k: number | null;
+  /** Only where the budget covers elections alone and can be compared with other counties. */
+  spendingPerVoter: number | null;
+  limitedEnglishRate: number | null;
+  noInternetRate: number | null;
+  hasTribalLand: boolean | null;
+  /** Major disasters declared before the election that year. */
+  disasterCount: number | null;
 }
+
+/** Starting values for the fields that not every county-year has a row for. */
+export const NO_LOCAL_DETAIL = {
+  electionDayVoters: null,
+  voteCenters: null,
+  pollingPlaces: null,
+  dropboxes: null,
+  dropboxesPer100k: null,
+  spendingPerVoter: null,
+  limitedEnglishRate: null,
+  noInternetRate: null,
+  hasTribalLand: null,
+  disasterCount: null,
+} satisfies Partial<CountyYearRecord>;
 
 export interface CoreStore {
   loadedAt: number;
@@ -228,6 +329,10 @@ export interface CoreStore {
   mart1ByStateYear: Map<string, Record<string, any>>;
   mart5ByStateYear: Map<string, Record<string, any>>;
   scoreStateByStateYear: Map<string, Record<string, any>>;
+  /** Turnout with and without a disability, and the gap between them, by state and year. */
+  disabilityByStateYear: Map<string, { withDisability: number; without: number; gap: number }>;
+  /** Places that must offer voting help in a language, from the Census. */
+  languageHelp: Array<Record<string, any>>;
   lawPanelByStateYear: Map<string, Record<string, any>>;
   lawEvents: Array<Record<string, any>>;
   purcellCases: Array<Record<string, any>>;
@@ -454,6 +559,16 @@ export function getMetricFromCounty(r: CountyYearRecord, key: string): {
       return { value: r.waitMinutes, numerator: null, denominator: null };
     case 'voters_per_pollworker':
       return { value: r.votersPerPollworker, numerator: null, denominator: null };
+    case 'voters_per_polling_place':
+      return {
+        value: r.electionDayVoters && r.pollingPlaces ? r.electionDayVoters / r.pollingPlaces : null,
+        numerator: r.electionDayVoters,
+        denominator: r.pollingPlaces,
+      };
+    case 'dropboxes_per_100k':
+      return { value: r.dropboxesPer100k, numerator: r.dropboxes, denominator: r.registActv };
+    case 'spending_per_voter':
+      return { value: r.spendingPerVoter, numerator: null, denominator: null };
     case 'reporting_score':
       return { value: r.reportingPct, numerator: null, denominator: null };
     default:
@@ -486,6 +601,18 @@ export function computeStateMetric(
       numerator: cleanNumeric(m1?.eavs_turnout_tot),
       denominator: cleanNumeric(m1?.uf_vep ?? m1?.eavs_cvap_est),
     };
+  }
+  if (key === 'no_president_vote_rate') {
+    const lost = cleanNumeric(m1?.medsl_pres_residual_votes);
+    const votes = cleanNumeric(m1?.medsl_pres_total_votes);
+    return {
+      value: cleanNumeric(m1?.medsl_pres_residual_vote_rate, { maxRate: 1 }),
+      numerator: lost,
+      denominator: lost !== null ? votes : null,
+    };
+  }
+  if (key === 'disability_turnout_gap') {
+    return { value: store.disabilityByStateYear.get(`${year}:${stateAbbr}`)?.gap ?? null, numerator: null, denominator: null };
   }
   if (key === 'reporting_score') {
     const rate = cleanNumeric(sc?.reported_of_applicable_share, { maxRate: 1 });
@@ -564,6 +691,24 @@ export function computeStateMetric(
     }
     return turn > 0 ? { value: (rej / turn) * 1000, numerator: rej, denominator: turn } : { value: null, numerator: null, denominator: null };
   }
+  if (key === 'voters_per_polling_place' || key === 'dropboxes_per_100k') {
+    let num = 0;
+    let den = 0;
+    for (const c of counties) {
+      const m = getMetricFromCounty(c, key);
+      if (m.value === null || m.numerator === null || !m.denominator) continue;
+      num += m.numerator;
+      den += m.denominator;
+    }
+    const scale = key === 'dropboxes_per_100k' ? 100_000 : 1;
+    return den > 0
+      ? { value: (num / den) * scale, numerator: num, denominator: den }
+      : { value: null, numerator: null, denominator: null };
+  }
+  if (key === 'spending_per_voter') {
+    const q = computeQuantiles(counties.map((c) => c.spendingPerVoter));
+    return { value: q?.median ?? null, numerator: null, denominator: null };
+  }
   if (key === 'voters_per_pollworker') {
     const vals = counties.map((c) => c.votersPerPollworker).filter((v): v is number => v !== null);
     const q = computeQuantiles(vals);
@@ -628,6 +773,7 @@ export function buildSyntheticCountyRecord(
     vraCaseCount: null,
     reportingPct: null,
     reportingTier: null,
+    ...NO_LOCAL_DETAIL,
   };
 }
 
@@ -653,7 +799,7 @@ export function buildMeasureOptions(store: CoreStore, keys: string[] = Object.ke
       key,
       label: spec.label,
       unit: spec.unit,
-      questionSlug: spec.questionSlug,
+      topicSlug: spec.topicSlug,
       levelSupport: spec.levelSupport,
       years: getAvailableYearsForMeasure(store, key),
     };

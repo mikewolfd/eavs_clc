@@ -1,4 +1,4 @@
-import type { PeerComparison, PeerStatus, QuantileSummary, WilsonCI } from './types.js';
+import type { MeasureUnit, PeerComparison, PeerStatus, QuantileSummary, WilsonCI } from './types.js';
 
 const EAVS_SENTINELS = new Set([-99, -88, -77, -999, -888, -777, -9999]);
 
@@ -496,7 +496,7 @@ export function formatPer100(rate: number | null, nounPlural: string): string {
 
 export function formatMeasureValue(
   value: number | null,
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score',
+  unit: MeasureUnit,
 ): string {
   if (value === null || !Number.isFinite(value)) return 'Not reported';
   switch (unit) {
@@ -512,6 +512,12 @@ export function formatMeasureValue(
       return `${Math.round(value).toLocaleString('en-US')}`;
     case 'score':
       return `${Math.round(value * 100)}%`;
+    case 'per100k':
+      return `${value.toFixed(1)} per 100,000`;
+    case 'dollars':
+      return `$${value.toFixed(2)}`;
+    case 'points':
+      return `${(value * 100).toFixed(1)} points`;
   }
 }
 
@@ -562,7 +568,7 @@ export function formatRuralPercent(ruralPct: number | null): string {
  */
 export function formatWilsonCI(
   ci: WilsonCI | null | undefined,
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score',
+  unit: MeasureUnit,
 ): string | null {
   if (!ci) return null;
   if (unit === 'per1k') {

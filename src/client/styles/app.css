@@ -261,6 +261,20 @@
   border-bottom: 1.5px solid var(--line-strong);
   white-space: nowrap;
 }
+/* The name of a row reads as text, not as a column label. */
+.dd-table th[scope="row"] {
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  text-align: left;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--ink);
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+  white-space: normal;
+}
 .dd-table td {
   padding: 10px 12px;
   border-bottom: 1px solid var(--line);

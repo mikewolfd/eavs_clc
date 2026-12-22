@@ -4,22 +4,9 @@ import { api } from '../api';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 
-const FIRST_DATASETS = 40;
-
-const LAYERS: Record<string, { label: string; plain: string }> = {
-  source: { label: 'Source', plain: 'One dataset each, cleaned up.' },
-  linked: { label: 'Linked', plain: 'Sources matched to the same places, plus scores and estimates.' },
-  answers: { label: 'Answers', plain: 'Ready-to-use tables that combine the other two.' },
-  unlabeled: { label: 'Not labeled', plain: 'The catalog does not say.' },
-};
-const layerLabel = (layer: string) => LAYERS[layer]?.label ?? layer;
-
 export function MethodPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getMethod>> | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [layerFilter, setLayerFilter] = useState('');
-  const [dsSearch, setDsSearch] = useState('');
-  const [showAllDatasets, setShowAllDatasets] = useState(false);
   usePageTitle('How we know');
 
   const load = () => {
@@ -39,12 +26,6 @@ export function MethodPage() {
 
   const n = (v: number) => v.toLocaleString('en-US');
   const r = data.rules;
-  const q = dsSearch.trim().toLowerCase();
-  const visibleDatasets = data.datasets.filter((d) => {
-    if (layerFilter && d.layer !== layerFilter) return false;
-    if (q && !`${d.alias} ${d.name} ${d.description}`.toLowerCase().includes(q)) return false;
-    return true;
-  });
 
   const steps = [
     {
@@ -70,7 +51,7 @@ export function MethodPage() {
     {
       title: 'Show our work',
       body: 'Every finding is written in plain language. The exact numbers, margins of error and sources are one tap away.',
-      detail: '“Show the numbers” is on every finding, question, state and county page.',
+      detail: '“Show the numbers” is on every finding, topic, state and county page.',
     },
   ];
 
@@ -136,7 +117,7 @@ export function MethodPage() {
           heading="How do we avoid getting it wrong?"
           items={[
             'A pattern is not proof. Findings say “look here”, never “this was illegal” or “this caused that”.',
-            `Small places can swing a lot from one odd year. To be listed, a county needs at least ${n(r.placeMinimums.mailBallots)} mail ballots sent back, ${n(r.placeMinimums.registeredVoters)} registered voters or ${n(r.placeMinimums.votesCast)} votes cast, depending on the measure.`,
+            `Small places can swing a lot from one odd year. To be listed, a county needs at least ${n(r.placeMinimums.mailBallots)} mail ballots sent back, ${n(r.placeMinimums.registeredVoters)} registered voters, ${n(r.placeMinimums.votesCast)} votes cast or ${n(r.placeMinimums.pollingPlaces)} polling places, depending on the measure.`,
             `Known reporting errors are left out of findings. We keep a public list of ${data.errata.length}, with the reason for each.`,
             'Blank is not zero. Unanswered questions lower the reporting score. They never count as zero in a rate.',
             'We use neutral words about voter lists. Removals are shown next to how many we would expect from people moving or dying, not as accusations.',
@@ -170,7 +151,7 @@ export function MethodPage() {
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
             {data.errata.length} so far. You can hide these places in{' '}
             <Link to="/explore?hideErrata=1" className="text-[var(--blue)] underline">
-              Explore the data
+              Chart and compare
             </Link>
             .
           </p>
@@ -214,98 +195,19 @@ export function MethodPage() {
         </section>
 
         <section aria-labelledby="catalog-heading" id="sources">
-          <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
-            <div>
-              <h2 id="catalog-heading" className="font-serif text-[28px] font-semibold m-0">
-                Where does the data come from?
-              </h2>
-              <p className="text-[15px] text-[var(--ink-soft)] mt-1 mb-0">
-                {data.datasetCount} public tables. This page reads the live list.
-              </p>
-              <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-1 mb-0 break-all">
-                Release {data.activeReleaseId}
-              </p>
-            </div>
-            <div className="flex flex-wrap gap-2">
-              <label htmlFor="ds-search" className="sr-only">
-                Search the tables
-              </label>
-              <input
-                id="ds-search"
-                type="search"
-                value={dsSearch}
-                onChange={(e) => setDsSearch(e.target.value)}
-                placeholder="Search the tables"
-                className="dd-input w-56"
-              />
-              <select
-                aria-label="Layer"
-                value={layerFilter}
-                onChange={(e) => setLayerFilter(e.target.value)}
-                className="dd-select"
-              >
-                <option value="">All layers</option>
-                {data.layerCounts.map((l) => (
-                  <option key={l.layer} value={l.layer}>
-                    {layerLabel(l.layer)} ({l.count})
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <dl className="grid grid-cols-1 sm:grid-cols-3 gap-3 m-0 mb-4">
-            {data.layerCounts.map((l) => (
-              <div key={l.layer} className="dd-card p-4">
-                <dt className="font-semibold text-[15px]">
-                  {layerLabel(l.layer)} · {l.count} tables
-                </dt>
-                <dd className="m-0 mt-1 text-[14px] text-[var(--ink-soft)]">{LAYERS[l.layer]?.plain}</dd>
-              </div>
-            ))}
-          </dl>
-
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Data tables">
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">Table</th>
-                  <th scope="col">Layer</th>
-                  <th scope="col">Rows</th>
-                  <th scope="col">Columns</th>
-                  <th scope="col">Size</th>
-                </tr>
-              </thead>
-              <tbody>
-                {(showAllDatasets ? visibleDatasets : visibleDatasets.slice(0, FIRST_DATASETS)).map((ds) => (
-                  <tr key={ds.alias}>
-                    <td className="font-mono-data text-[13px] font-medium text-[var(--ink)] align-top">
-                      {ds.alias}
-                      {ds.description && (
-                        <span className="block font-sans font-normal text-[13px] text-[var(--ink-soft)] mt-1 max-w-[70ch] line-clamp-3">
-                          {ds.description}
-                        </span>
-                      )}
-                    </td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{layerLabel(ds.layer)}</td>
-                    <td className="font-mono-data">{n(ds.rows)}</td>
-                    <td className="font-mono-data">{ds.columnCount}</td>
-                    <td className="font-mono-data text-[var(--ink-muted)]">{n(ds.sizeKb)} KB</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          {visibleDatasets.length > FIRST_DATASETS && (
-            <button
-              type="button"
-              onClick={() => setShowAllDatasets((v) => !v)}
-              aria-expanded={showAllDatasets}
-              className="dd-btn dd-btn-secondary mt-3"
-            >
-              {showAllDatasets ? `Show the first ${FIRST_DATASETS}` : `Show all ${visibleDatasets.length} tables`}
-            </button>
-          )}
+          <h2 id="catalog-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
+            Where does the data come from?
+          </h2>
+          <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[70ch]">
+            From {data.datasetCount} public tables. The data library lists every one, says what it holds and
+            what to watch for, and lets you download it.
+          </p>
+          <Link to="/data" className="dd-btn dd-btn-secondary">
+            Open the data library
+          </Link>
+          <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-4 mb-0 break-all">
+            Release {data.activeReleaseId}
+          </p>
         </section>
 
         <section id="api" aria-labelledby="api-heading">

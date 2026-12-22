@@ -35,6 +35,8 @@ import {
   MEASURE_SPECS,
   MIN_WAIT_RESPONSES,
   normalizeFips,
+  NO_LOCAL_DETAIL,
+  POLLING_PLACE_YEARS,
   str,
   buildMeasureOptions,
   getAvailableYearsForMeasure,
@@ -45,20 +47,32 @@ import {
 import { buildFindings, FINDING_RULES, PLACE_LIMITS } from './findings.js';
 import { capitalize, fractionWords, joinWords, perHundred, perHundredShort, yearSpan } from './narrative.js';
 import { buildQuestionDetail, buildQuestionOverviews } from './question-pages.js';
+import { buildDataLibrary, buildTableDetail } from './data-library.js';
+import { allDistricts, buildDistrictDetail, districtsInState } from './districts.js';
+import { buildElectionResults } from './election-results.js';
+import { buildTopicCards, buildTopicDetail, plainLanguage, reportingBars } from './topic-pages.js';
+import { questionPath, topicOfQuestion } from './topics.js';
 import { buildStateTileMap, toCardSummary } from './views.js';
 import type {
   CountyDetailResponse,
+  DataLibraryResponse,
+  DistrictDetailResponse,
+  DistrictSummary,
+  ElectionResultsResponse,
   CountyGridTile,
   ExploreResponse,
   ExploreRow,
   FindingCardSummary,
   FindingDetail,
   HomeSummaryResponse,
+  MeasureUnit,
   PeerComparison,
   PeerStatus,
   QuestionDetailResponse,
   SearchResponse,
   StateDetailResponse,
+  TableDetailResponse,
+  TopicDetailResponse,
   StateMeasureCompare,
   StateReportingBar,
 } from './types.js';
@@ -102,6 +116,9 @@ export async function getCoreStore(): Promise<CoreStore> {
       vvInventory,
       vvDreAudit,
       waitMrp,
+      mart6,
+      pollShocks,
+      languageHelp,
     ] = await Promise.all([
       loadParquetTable('dim-state', ['State_Abbr', 'state_fips', 'state_full', 'is_territory']),
       loadParquetTable('dim-county-2022', ['county_fips_2022', 'state_fips', 'State_Abbr', 'county_name']),
@@ -117,6 +134,8 @@ export async function getCoreStore(): Promise<CoreStore> {
         'eavs_turnout_rate_cvap',
         'uf_vep',
         'uf_vep_turnout_rate',
+        'medsl_pres_total_votes',
+        'medsl_pres_residual_votes',
         'medsl_pres_residual_vote_rate',
         'eavs_uocava_trans_tot',
         'eavs_uocava_retrn_tot',
@@ -173,6 +192,9 @@ export async function getCoreStore(): Promise<CoreStore> {
         'State_Abbr',
         'county_fips_2022',
         'eavs_turnout_tot',
+        'eavs_turnout_ed',
+        'eavs_dropbox_tot',
+        'eavs_dropboxes_per_100k_registered',
         'eavs_dropbox_mail_return_share',
         'eavs_voters_per_pollworker',
         'spae_county_wait_mean_minutes',
@@ -206,6 +228,11 @@ export async function getCoreStore(): Promise<CoreStore> {
         'svi_rpl_themes',
         'acs_b18101_adult_disability_rate',
         'vra_case_count',
+        'acs_adult_18plus_lep_share',
+        'acs_no_internet_share',
+        'has_aiannh_overlap',
+        'cps_raked_disability_turnout_rate',
+        'cps_raked_nondisability_turnout_rate',
       ]),
       loadParquetTable('transparency-scorecard-state', [
         'State_Abbr',
@@ -305,6 +332,20 @@ export async function getCoreStore(): Promise<CoreStore> {
         'spae_direct_wait_over_30m_share',
         'site_load_change_pct',
       ]),
+      loadParquetTable('mart-6-governance-finance-shocks', [
+        'Year',
+        'State_Abbr',
+        'county_fips_2022',
+        'is_headline_comparable',
+        'cycle4_total_spend_per_active_voter',
+        'fema_disaster_count',
+      ]),
+      loadParquetTable('county-polling-shock-features', [
+        'county_fips_2022',
+        ...POLLING_PLACE_YEARS.map((y) => `eavs_pollplace_ed_${y}`),
+        'vote_center_indicator',
+      ]),
+      loadParquetTable('vra-sec203', ['LEVEL', 'ST', 'CNTY', 'NAMELSAD', 'LANGUAGE', 'determination_year']),
     ]);
 
     const statesByAbbr = new Map<string, { abbr: string; name: string; fips: string; isTerritory: boolean }>();
@@ -431,6 +472,7 @@ export async function getCoreStore(): Promise<CoreStore> {
           vraCaseCount: null,
           reportingPct,
           reportingTier: sc?.tier || null,
+          ...NO_LOCAL_DETAIL,
         };
         countyYearMap.set(key, rec);
       }
@@ -497,6 +539,9 @@ export async function getCoreStore(): Promise<CoreStore> {
       // Zero means the county recorded no Election Day voters (all-mail places), not that workers stood idle.
       rec.votersPerPollworker = cleanNumeric(r.eavs_voters_per_pollworker) || null;
       rec.siteLoadSpikePct = cleanNumeric(r.site_load_spike_pct, { allowNegative: true }) ?? rec.siteLoadSpikePct;
+      rec.electionDayVoters = cleanNumeric(r.eavs_turnout_ed);
+      rec.dropboxes = cleanNumeric(r.eavs_dropbox_tot);
+      rec.dropboxesPer100k = cleanNumeric(r.eavs_dropboxes_per_100k_registered);
       // Preserve kill-gate-resolved wait baselines (direct SPAE n>=10 or state MRP) instead of overwriting with un-gated n=1 SPAE
       if (rec.waitMinutes === null) {
         const w = cleanNumeric(r.mrp_wait_minutes_mean ?? r.spae_county_wait_mean_minutes);
@@ -504,6 +549,28 @@ export async function getCoreStore(): Promise<CoreStore> {
       }
     }
 
+    for (const r of pollShocks) {
+      const fips = normalizeFips(r.county_fips_2022);
+      for (const y of POLLING_PLACE_YEARS) {
+        const rec = countyYearMap.get(`${y}:${fips}`);
+        if (!rec) continue;
+        // Zero polling places means an all-mail county, not a county nobody could vote in.
+        rec.pollingPlaces = cleanNumeric(r[`eavs_pollplace_ed_${y}`]) || null;
+        rec.voteCenters = boolVal(r.vote_center_indicator);
+      }
+    }
+
+    for (const r of mart6) {
+      const rec = countyYearMap.get(`${cleanNumeric(r.Year)}:${normalizeFips(r.county_fips_2022)}`);
+      if (!rec) continue;
+      // Other budgets mix elections with a clerk's other work, so they can't be compared.
+      if (boolVal(r.is_headline_comparable)) {
+        rec.spendingPerVoter = cleanNumeric(r.cycle4_total_spend_per_active_voter);
+      }
+      rec.disasterCount = cleanNumeric(r.fema_disaster_count);
+    }
+
+    const disabilityByStateYear: CoreStore['disabilityByStateYear'] = new Map();
     for (const r of mart7) {
       const yr = cleanNumeric(r.Year);
       const fips = normalizeFips(r.county_fips_2022);
@@ -520,6 +587,15 @@ export async function getCoreStore(): Promise<CoreStore> {
       rec.sviThemes = cleanNumeric(r.svi_rpl_themes, { maxRate: 1 });
       rec.disabilityRate = cleanNumeric(r.acs_b18101_adult_disability_rate, { maxRate: 1 });
       rec.vraCaseCount = cleanNumeric(r.vra_case_count);
+      rec.limitedEnglishRate = cleanNumeric(r.acs_adult_18plus_lep_share, { maxRate: 1 });
+      rec.noInternetRate = cleanNumeric(r.acs_no_internet_share, { maxRate: 1 });
+      rec.hasTribalLand = boolVal(r.has_aiannh_overlap);
+      // A state figure, repeated on each of the state's counties.
+      const withDisability = cleanNumeric(r.cps_raked_disability_turnout_rate, { maxRate: 1 });
+      const without = cleanNumeric(r.cps_raked_nondisability_turnout_rate, { maxRate: 1 });
+      if (withDisability !== null && without !== null) {
+        disabilityByStateYear.set(`${yr}:${abbr}`, { withDisability, without, gap: without - withDisability });
+      }
     }
 
     const countiesByYear = new Map<number, CountyYearRecord[]>();
@@ -588,6 +664,8 @@ export async function getCoreStore(): Promise<CoreStore> {
       mart1ByStateYear,
       mart5ByStateYear,
       scoreStateByStateYear,
+      disabilityByStateYear,
+      languageHelp,
       lawPanelByStateYear,
       lawEvents: sortEventsNewestFirst(lawEvents, (e) => str(e.effective_date)),
       purcellCases: sortEventsNewestFirst(
@@ -636,15 +714,8 @@ export async function getHomeSummary(): Promise<HomeSummaryResponse> {
   const yr = store.latestYear;
 
   const rep = buildStateReportingSummary(store, yr);
-  const reportingBars: StateReportingBar[] = rep.states.map((s) => ({
-    stateAbbr: s.stateAbbr,
-    stateName: s.stateName,
-    reportedPct: s.reportedPct,
-    notAvailablePct: s.notAvailablePct,
-    blankPct: s.blankPct,
-    tier: s.tier,
-    jurisdictions: s.jurisdictions,
-  }));
+  const bars = reportingBars(store);
+  const layers = buildDataLibrary(store.catalog).layers;
 
   const nowIso = new Date().toISOString();
   const activeWin = mockStore.getActiveWindow(nowIso);
@@ -656,10 +727,13 @@ export async function getHomeSummary(): Promise<HomeSummaryResponse> {
     latestYear: yr,
     yearSpan: yearSpan(store.availableYears),
     jurisdictionCount: getNonTerritoryCountyCount(store),
-    stateCount: reportingBars.length,
+    stateCount: bars.length,
+    sourceCount: layers.find((l) => l.layer === 'source')?.count ?? 0,
+    topics: buildTopicCards(store),
+    dataLayers: layers,
     findings: store.findings.map(toCardSummary),
     questions: buildQuestionOverviews(store),
-    reportingBars,
+    reportingBars: bars,
     reportingSummary: {
       lowThresholdPct: Math.round(LOW_REPORTING_THRESHOLD * 100),
       highThresholdPct: Math.round(HIGH_REPORTING_THRESHOLD * 100),
@@ -679,12 +753,11 @@ export async function getHomeSummary(): Promise<HomeSummaryResponse> {
   };
 }
 
-export async function getFindingsList(questionSlug?: string): Promise<FindingCardSummary[]> {
+export async function getFindingsList(filter: { question?: string; topic?: string } = {}): Promise<FindingCardSummary[]> {
   const store = await getCoreStore();
-  const list = questionSlug
-    ? store.findings.filter((f) => f.questionSlug === questionSlug)
-    : store.findings;
-  return list.map(toCardSummary);
+  return store.findings
+    .filter((f) => (!filter.question || f.questionSlug === filter.question) && (!filter.topic || f.topicSlug === filter.topic))
+    .map(toCardSummary);
 }
 
 export async function getFindingById(id: string): Promise<FindingDetail | null> {
@@ -694,6 +767,30 @@ export async function getFindingById(id: string): Promise<FindingDetail | null> 
 
 export async function getQuestionDetail(slug: string): Promise<QuestionDetailResponse | null> {
   return buildQuestionDetail(await getCoreStore(), slug);
+}
+
+export async function getTopicDetail(slug: string): Promise<TopicDetailResponse | null> {
+  return buildTopicDetail(await getCoreStore(), slug);
+}
+
+export async function getDataLibrary(): Promise<DataLibraryResponse> {
+  return buildDataLibrary((await getCoreStore()).catalog);
+}
+
+export async function getTableDetail(alias: string): Promise<TableDetailResponse | null> {
+  return buildTableDetail((await getCoreStore()).catalog, alias);
+}
+
+export async function getDistricts(): Promise<DistrictSummary[]> {
+  return allDistricts(await getCoreStore());
+}
+
+export async function getDistrictDetail(stateAbbr: string, code: string, year?: number): Promise<DistrictDetailResponse | null> {
+  return buildDistrictDetail(await getCoreStore(), stateAbbr, code, year);
+}
+
+export async function getElectionResults(year?: number, state?: string): Promise<ElectionResultsResponse | null> {
+  return buildElectionResults(await getCoreStore(), year, state);
 }
 
 export async function getAllStatesSummary(yearParam?: number, measureParam?: string) {
@@ -767,13 +864,29 @@ function similarGroups(store: CoreStore, year: number): Map<string, CountyYearRe
   return groups;
 }
 
+/** The smallest gap worth calling different, in the measure's own unit. */
+function minGapFor(unit: MeasureUnit): number {
+  switch (unit) {
+    case 'per1k':
+    case 'dollars':
+    case 'per100k':
+      return 1;
+    case 'minutes':
+      return 2;
+    case 'ratio':
+      return 5;
+    default:
+      return 0.005;
+  }
+}
+
 /** One rule for "higher than most", so the state grid and the county page never disagree. */
 function compareWithSimilar(store: CoreStore, rec: CountyYearRecord, measureKey: string): PeerComparison {
   const unit = MEASURE_SPECS[measureKey]!.unit;
   return classifyVsPeers(
     getMetricFromCounty(rec, measureKey).value,
     similarCounties(store, rec).map((p) => getMetricFromCounty(p, measureKey).value),
-    { zThreshold: 1.4, minAbsoluteDiff: unit === 'per1k' ? 1 : unit === 'minutes' ? 2 : 0.005 },
+    { zThreshold: 1.4, minAbsoluteDiff: minGapFor(unit) },
   );
 }
 
@@ -789,8 +902,16 @@ function describeMeasure(spec: MeasureSpec, value: number, cmp: PeerComparison, 
         return short ? v.toFixed(1) : `${v.toFixed(1)} for every 1,000 votes`;
       case 'minutes':
         return short ? `${Math.round(v)}` : `About ${Math.round(v)} minutes`;
+      case 'dollars':
+        return short ? formatMeasureValue(v, 'dollars') : `${formatMeasureValue(v, 'dollars')} a year for each voter`;
+      case 'per100k':
+        return short ? v.toFixed(1) : `${v.toFixed(1)} for every 100,000 registered voters`;
+      case 'points':
+        return short
+          ? formatMeasureValue(v, 'points')
+          : `Turnout was ${formatMeasureValue(Math.abs(v), 'points')} ${v >= 0 ? 'lower' : 'higher'} for people with disabilities`;
       default:
-        return short ? Math.round(v).toLocaleString('en-US') : `${Math.round(v).toLocaleString('en-US')} voters for each poll worker`;
+        return short ? Math.round(v).toLocaleString('en-US') : `${Math.round(v).toLocaleString('en-US')} voters for each ${spec.per ?? 'place'}`;
     }
   };
   const typical =
@@ -836,8 +957,16 @@ export async function getStateDetail(
     'mail_return_rate',
     'purge_rate',
     'nonvoting_removal_rate',
+    'voters_per_polling_place',
+    'dropboxes_per_100k',
+    'wait_minutes',
+    'voters_per_pollworker',
+    'turnout_rate',
     'provisional_rejection_per_1k',
     'uocava_rejection_rate',
+    'no_president_vote_rate',
+    'spending_per_voter',
+    'disability_turnout_gap',
     'reporting_score',
   ];
 
@@ -849,7 +978,7 @@ export async function getStateDetail(
       .map((s) => computeStateMetric(store, s.abbr, year, mk).value);
     const cmp = classifyVsPeers(stVal.value, peerVals, {
       zThreshold: 1.4,
-      minAbsoluteDiff: ms.unit === 'per1k' ? 1 : 0.005,
+      minAbsoluteDiff: minGapFor(ms.unit),
     });
     const wilson = ms.unit === 'percent' ? wilsonInterval(stVal.numerator, stVal.denominator) : null;
     const plainSentence =
@@ -859,6 +988,7 @@ export async function getStateDetail(
 
     return {
       key: mk,
+      topicSlug: ms.topicSlug,
       label: ms.label,
       unit: ms.unit,
       value: stVal.value,
@@ -1017,6 +1147,7 @@ export async function getStateDetail(
       reportingPct,
       reportingTier: str(sc?.completeness_tier) || 'unscored',
     },
+    districts: await districtsInState(store, abbr),
     measures,
     findings: store.findings
       .filter((f) => f.stateAbbr === abbr)
@@ -1032,6 +1163,39 @@ export async function getStateDetail(
       source: e.source_reference || 'Our list of known reporting errors',
     })),
   };
+}
+
+/** Facts about a county that help read its numbers. They are never compared or ranked. */
+function localContextFor(store: CoreStore, rec: CountyYearRecord): CountyDetailResponse['localContext'] {
+  const languages = [
+    ...new Set(
+      store.languageHelp
+        .filter((r) => r.LEVEL === 'County' && `${r.ST}${r.CNTY}` === rec.fips)
+        .map((r) => plainLanguage(String(r.LANGUAGE))),
+    ),
+  ];
+  const share = (v: number | null) => (v === null ? null : formatMeasureValue(v, 'percent'));
+  const facts: Array<{ label: string; value: string | null; detail: string }> = [
+    { label: 'Adults with a disability', value: share(rec.disabilityRate), detail: 'Census estimate' },
+    { label: 'Adults who speak limited English', value: share(rec.limitedEnglishRate), detail: 'Census estimate' },
+    { label: 'Homes without internet', value: share(rec.noInternetRate), detail: 'Census estimate' },
+    {
+      label: 'Voting help in another language',
+      value: languages.length > 0 ? joinWords(languages) : 'Not required',
+      detail: 'Federal law, for the whole county',
+    },
+    {
+      label: 'Tribal land',
+      value: rec.hasTribalLand === null ? null : rec.hasTribalLand ? 'Yes' : 'No',
+      detail: 'Any part of the county, from Census maps',
+    },
+    {
+      label: 'Recent disasters',
+      value: rec.disasterCount === null ? null : String(rec.disasterCount),
+      detail: `Federal disaster declarations counted for the ${rec.year} election`,
+    },
+  ];
+  return facts.flatMap((f) => (f.value === null ? [] : [{ ...f, value: f.value }]));
 }
 
 export async function getCountyDetail(fipsParam: string, yearParam?: number): Promise<CountyDetailResponse | null> {
@@ -1061,9 +1225,12 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     'mail_return_rate',
     'purge_rate',
     'nonvoting_removal_rate',
-    'provisional_rejection_per_1k',
-    'voters_per_pollworker',
+    'voters_per_polling_place',
+    'dropboxes_per_100k',
     'wait_minutes',
+    'voters_per_pollworker',
+    'provisional_rejection_per_1k',
+    'spending_per_voter',
     'reporting_score',
   ];
 
@@ -1083,6 +1250,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
 
     return {
       key: mk,
+      topicSlug: ms.topicSlug,
       label: ms.label,
       unit: ms.unit,
       value: mv.value,
@@ -1166,6 +1334,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     summarySentence,
     measures,
     history,
+    localContext: localContextFor(store, rec),
     findings: store.findings.filter((f) => f.countyFips === fips).map(toCardSummary),
     rules: stateDetail?.rules ?? [],
     changeLog: stateDetail?.changeLog ?? [],
@@ -1223,7 +1392,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
 
       const cmp = classifyVsPeers(mv.value, allVals, {
         zThreshold: 1.4,
-        minAbsoluteDiff: spec.unit === 'per1k' ? 1 : 0.005,
+        minAbsoluteDiff: minGapFor(spec.unit),
       });
       const wilson = spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null;
       rows.push({
@@ -1273,7 +1442,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
       let zScore: number | null = null;
       if (mv.value !== null && q) {
         zScore = scale > 1e-9 ? (mv.value - q.median) / scale : 0;
-        const minDiff = spec.unit === 'per1k' ? 1 : spec.unit === 'minutes' ? 2 : 0.005;
+        const minDiff = minGapFor(spec.unit);
         if ((zScore >= 1.5 || mv.value > q.p90) && mv.value - q.median >= minDiff) {
           status = 'higher';
           statusLabel = 'Higher than most';
@@ -1698,6 +1867,7 @@ export async function getMethodPayload() {
         mailBallots: PLACE_LIMITS.mail_rejection_rate.minBase,
         registeredVoters: PLACE_LIMITS.purge_rate.minBase,
         votesCast: PLACE_LIMITS.provisional_rejection_per_1k.minBase,
+        pollingPlaces: PLACE_LIMITS.voters_per_polling_place.minBase,
       },
       lowReportingPct: Math.round(LOW_REPORTING_THRESHOLD * 100),
       minWaitResponses: MIN_WAIT_RESPONSES,
@@ -1789,7 +1959,7 @@ export async function searchAll(rawQuery: string): Promise<SearchResponse> {
     .filter(
       (m) =>
         matchesText(`${m.label} ${m.description} ${m.eavsItems} ${m.formula}`) ||
-        (jargon && m.questionSlug === jargon.questionSlug),
+        (jargon && m.topicSlug === topicOfQuestion(jargon.questionSlug).slug),
     )
     .map((m) => ({
       key: m.key,
@@ -1834,7 +2004,7 @@ export async function searchAll(rawQuery: string): Promise<SearchResponse> {
       kind: 'Big question',
       title: jargonQuestion.title,
       subtitle: jargonQuestion.shortDesc,
-      to: `/questions/${jargonQuestion.slug}`,
+      to: questionPath(jargonQuestion.slug),
       badge: 'Question',
     };
   } else if (countyMatches[0]) {

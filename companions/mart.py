@@ -1910,12 +1910,17 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "whenever ces_county_unweighted_n < 10 (preserving ces_county_unweighted_n); exercise "
             "margin-of-error caution on small-sample counties with 10 <= n < 30.",
             "ces_county_self_turnout_rate exhibits substantial social-desirability "
-            "over-reporting bias (median ~99.7% vs ~55.4% validated ces_county_vv_turnout_rate); "
+            "over-reporting bias relative to validated ces_county_vv_turnout_rate "
+            "(inspect distribution medians directly across cycles rather than fixed point values); "
             "prefer validated turnout for causal or cross-county comparisons.",
             "vote_center_indicator in county_polling_shock_features is a multi-precinct-site ratio "
             "proxy (precincts_per_ed_site_2024 >= 2.0), NOT statutory countywide vote-center "
             "authorization; states without statutory vote centers (e.g., NY) may show True, and "
-            "2024|NY|36097/36105 reflect anomalous EAVS 2024 polling-place drops to 1-2 sites.",
+            "2024|NY|36097/36105 reflect anomalous EAVS 2024 polling-place drops to 1-2 sites. "
+            "EAVS-derived consolidation_load_spike_gt100pct and site_load_spike_pct are masked to "
+            "NULL when eavs_turnout_ed is missing or < 100 (e.g., all-mail/low-ED CA 06011, "
+            "UT 49055, TX 48261); use caution on early-voting-heavy counties (e.g., GA 13011) "
+            "where Election-Day site ratios amplify small denominators.",
             "nc_polling_site_exit_rate_next_cycle is a forward-looking t -> t+2 outcome "
             "(including 2024 -> 2026 pre-election registry exit) and must not be used as a "
             "contemporaneous predictor of cycle-t outcomes.",
@@ -8523,7 +8528,11 @@ def build_mart_4_polling_access_voter_exp(
                 ).to_numpy(dtype="bool"),
                 index=df.index,
             )
-            mask_corrupt = is_eavs_shock & ep_corrupt
+            ed_low_or_missing = (
+                _num_series(df, "eavs_turnout_ed").isna()
+                | (_num_series(df, "eavs_turnout_ed") < 100.0)
+            ).fillna(True)
+            mask_corrupt = is_eavs_shock & (ep_corrupt | ed_low_or_missing)
             if mask_corrupt.any():
                 df["site_load_spike_pct"] = _num_series(df, "site_load_spike_pct").mask(
                     mask_corrupt, np.nan

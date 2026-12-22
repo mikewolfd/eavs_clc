@@ -12002,3 +12002,48 @@ def test_round6_mart3_m1_statewide_literal_zero_detector_masks_rates(tmp_path: P
     assert pd.isna(m3.loc[(2024, "51059"), "eavs_purge_rate_tot"])
     assert pd.isna(m3.loc[(2024, "51059"), "eavs_confnotc_rate_of_registered"])
     assert float(m3.loc[(2024, "01001"), "eavs_purge_rate_tot"]) == pytest.approx(0.0)
+
+
+def test_round6_mart4_m7_m8_load_spike_ed_gate_and_ces_caveat(tmp_path: Path) -> None:
+    """M7/m8: mask EAVS load spike when turnout_ed < 100 or missing; drop stale CES medians."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ts_p = data_dir / "cleaned" / "timeseries.parquet"
+    ts_df = pd.read_parquet(ts_p)
+    # Set AL 01001 turnout_ed = 22 (like all-mail UT 49055); keep VA 51059 turnout_ed high
+    ts_df.loc[(ts_df["Year"] == 2024) & (ts_df["county_fips"] == "01001"), "turnout_ed"] = 22.0
+    ts_df.to_parquet(ts_p, index=False)
+    ext = data_dir / "external" / "companions_local" / "shocks"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "01001",
+                    "site_load_spike_pct": 1165.0,
+                    "consolidation_load_spike_gt100pct": True,
+                    "consolidation_shock_source": "eavs_2020_2024",
+                },
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "51059",
+                    "site_load_spike_pct": 150.0,
+                    "consolidation_load_spike_gt100pct": True,
+                    "consolidation_shock_source": "eavs_2020_2024",
+                },
+            ]
+        ),
+        ext / "county_polling_shock_features.parquet",
+        source_urls=["https://example.test/shocks"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2024, "01001"), "site_load_spike_pct"])
+    assert pd.isna(m4.loc[(2024, "01001"), "consolidation_load_spike_gt100pct"])
+    assert bool(m4.loc[(2024, "51059"), "consolidation_load_spike_gt100pct"]) is True
+    caveat_txt = " ".join(DATASET_SPECS["mart_4_polling_access_voter_exp"].caveats)
+    assert "99.7%" not in caveat_txt
+    assert "55.4%" not in caveat_txt

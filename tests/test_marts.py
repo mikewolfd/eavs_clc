@@ -11513,3 +11513,191 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
     assert str(tx_cvr["cvr_contest_scope"]) == "mixed"
     assert str(nc_cvr["cvr_contest_scope"]) == "all_contests"
     assert non_cvr["cvr_contest_scope"].isna().all()
+
+
+def test_wave0_c1_suppressed_kill_gate_not_overwritten_by_k11_race(tmp_path: Path) -> None:
+    """C1: k11 race gaps must NEVER overwrite suppressed_kill_gate rows in mart_3."""
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    ext = data_dir / "external" / "companions_local" / "state_admin" / "sentinel_churn"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "data_source_tier": "sentinel_roll_panel",
+                    "voter_churn_rate": 0.08,
+                    "expected_churn_rate": 0.06,
+                    "eb_posterior_churn_rate": 0.075,
+                    "churn_anomaly_z": 1.1,
+                    "is_churn_anomaly_flag": False,
+                    "black_vs_white_removal_gap_pp": 4.2,
+                    "hisp_vs_white_removal_gap_pp": 1.9,
+                    "race_disparity_source": "birdie_validated",
+                    "data_license": "CC0-1.0",
+                }
+            ]
+        ),
+        ext / "sentinel_churn_anomaly_scores.parquet",
+        source_urls=["https://example.test/scores"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "NV",
+                    "county_fips_2022": "32003",
+                    "snapshot_t0_date": "2022-10-01",
+                    "snapshot_t1_date": "2024-11-05",
+                    "black_vs_white_removal_gap_pp": 4.2,
+                    "hisp_vs_white_removal_gap_pp": 1.9,
+                    "race_disparity_source": "self_reported",
+                    "voter_churn_rate": 0.08,
+                    "is_suppressed": False,
+                    "data_license": "CC0-1.0",
+                }
+            ]
+        ),
+        ext / "sentinel_voter_churn_k11.parquet",
+        source_urls=["https://example.test/k11"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    nv = m3.loc[(2024, "32003")]
+    assert nv["sentinel_race_disparity_source"] == "suppressed_kill_gate"
+    assert pd.isna(nv["sentinel_black_vs_white_removal_gap_pp"])
+    assert pd.isna(nv["sentinel_hisp_vs_white_removal_gap_pp"])
+
+
+def test_wave0_c2_source_tracker_explicit_tier_a_allowlist(tmp_path: Path) -> None:
+    """C2: Unknown subdirs under external/ or enriched/ must classify as Tier C, never A."""
+    from companions.mart import _SourceTracker
+
+    data_dir = tmp_path / "data"
+    dummy = pd.DataFrame([{"x": 1}])
+    paths = {
+        "top_ext": data_dir / "external" / "county_cvap_5yr.parquet",
+        "top_enr": data_dir / "enriched" / "eavs_medsl_presidential.parquet",
+        "medsl": data_dir / "external" / "medsl" / "pres.parquet",
+        "ers": data_dir / "external" / "usda_ers" / "processed" / "RUCC" / "2023.parquet",
+        "vv": data_dir / "external" / "verified_voting" / "eq.parquet",
+        "comp_a": data_dir / "external" / "companions" / "foo.parquet",
+        "comp_b": data_dir / "external" / "companions_api" / "bar.parquet",
+        "comp_c": data_dir / "external" / "companions_local" / "baz.parquet",
+        "unlisted_ext": data_dir / "external" / "unlisted_vendor" / "secret.parquet",
+        "unlisted_enr": data_dir / "enriched" / "scratch_exports" / "leak.parquet",
+    }
+    for p in paths.values():
+        p.parent.mkdir(parents=True, exist_ok=True)
+        dummy.to_parquet(p, index=False)
+
+    tr_a = _SourceTracker.discover(data_dir, allowed_tiers={"A"})
+    found_a = set(tr_a.files)
+    for k in ("top_ext", "top_enr", "medsl", "ers", "vv", "comp_a"):
+        assert paths[k].resolve() in found_a
+    for k in ("comp_b", "comp_c", "unlisted_ext", "unlisted_enr"):
+        assert paths[k].resolve() not in found_a
+
+    tr_all = _SourceTracker.discover(data_dir)
+    assert tr_all._classify_path(paths["comp_b"].resolve()) == ("B", False)
+    assert tr_all._classify_path(paths["unlisted_ext"].resolve()) == ("C", False)
+    assert tr_all._classify_path(paths["unlisted_enr"].resolve()) == ("C", False)
+    assert tr_all._classify_path(paths["medsl"].resolve()) == ("A", False)
+
+
+def test_wave0_m1_mart8_fails_closed_on_duplicate_primary_keys(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M1: mart_8 must raise ValueError instead of silently dropping duplicate PK rows."""
+    import companions.mart as mart_mod
+
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    t_a = data_dir / "external" / "companions" / "crosswalks" / "cd_sld_manski"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "cd_geoid_119": "5108",
+                    "county_fips_2022": "51059",
+                    "county_land_share_in_cd": 1.0,
+                    "is_split_county": False,
+                }
+            ]
+        ),
+        t_a / "rel2020_cd119_county_2022.parquet",
+        source_urls=["https://example.test/cd119"],
+        entity_grain="voter_aggregate",
+        tier="A",
+    )
+    orig = mart_mod.aggregate_county_to_cd_manski
+
+    def _dup_manski(*args: Any, **kwargs: Any) -> pd.DataFrame:
+        out = orig(*args, **kwargs)
+        return pd.concat([out, out.iloc[[0]]], ignore_index=True) if not out.empty else out
+
+    monkeypatch.setattr(mart_mod, "aggregate_county_to_cd_manski", _dup_manski)
+    with pytest.raises(ValueError, match="duplicate primary keys"):
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)
+
+
+def test_wave0_m2_safe_county_col_rejects_overlong_fips() -> None:
+    """M2: _safe_county_col must return NA for >5-digit FIPS instead of slicing [:5]."""
+    from companions.mart import _safe_county_col
+
+    df = pd.DataFrame({"county_fips": ["51059", "6037", "5105900000", "123456", "abc", None]})
+    got = _safe_county_col(df)
+    assert got.iloc[0] == "51059"
+    assert got.iloc[1] == "06037"
+    assert pd.isna(got.iloc[2])
+    assert pd.isna(got.iloc[3])
+    assert pd.isna(got.iloc[4])
+    assert pd.isna(got.iloc[5])
+
+
+def test_wave0_m8_mart6_budget_share_fails_closed_on_null_authority_tier(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """M8: NULL or non-county coa_authority_tier must suppress election_share_of_county_budget."""
+    import companions.mart as mart_mod
+
+    monkeypatch.setattr(mart_mod, "_default_authority_coverage_tier", lambda *a, **kw: None)
+    data_dir = tmp_path / "data"
+    _stage_core_eavs(data_dir)
+    fin = data_dir / "external" / "companions_local" / "finance"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "county_fips_2022": "51059",
+                    "source_system": "unknown_custom_source",
+                    "coa_scope_grade": "unknown_scope",
+                    "authority_coverage_tier": None,
+                    "election_spend_total_usd": 1_000_000.0,
+                    "alfin_code89_general_gov_usd": 20_000_000.0,
+                    "alfin_total_direct_exp_usd": 100_000_000.0,
+                    "election_share_of_county_budget": 0.01,
+                    "is_preferred_source": True,
+                }
+            ]
+        ),
+        fin / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m6.loc[(2024, "51059"), "election_share_of_county_budget"])

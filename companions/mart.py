@@ -2726,6 +2726,33 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
 # ---------------------------------------------------------------------------
 
 
+_COUNTY_GOV_COMPATIBLE_AUTHORITY_TIERS: frozenset[str] = frozenset(
+    {
+        "county_gov_full_authority",
+        "county_or_independent_city_full_authority",
+        "county_gov_only",
+    }
+)
+_TIER_A_REL_PREFIXES: tuple[tuple[str, ...], ...] = (
+    ("external", "medsl"),
+    ("external", "usda_ers"),
+    ("external", "verified_voting"),
+    ("external", "companions"),
+)
+
+
+def _classify_rel_tier(rel: Path) -> ConnectorTier:
+    """Classify a path relative to ``data_dir`` using an explicit Tier-A allowlist."""
+    parts = rel.parts
+    if len(parts) == 2 and parts[0] in {"external", "enriched"}:
+        return "A"
+    if parts[:2] == ("external", "companions_api"):
+        return "B"
+    if any(parts[: len(prefix)] == prefix for prefix in _TIER_A_REL_PREFIXES):
+        return "A"
+    return "C"
+
+
 @dataclass
 class _SourceTracker:
     """Tracks discovered companion Parquets, SHA-256 digests, and highest tier used."""
@@ -2782,16 +2809,9 @@ class _SourceTracker:
                 ):
                     continue
                 rp = p.resolve()
-                # Enforce allowed_tiers strictly even when scanning broad external/enriched trees.
+                # Enforce allowed_tiers strictly via explicit Tier-A allowlist; default to C.
                 try:
-                    rel = rp.relative_to(base)
-                    head = rel.parts[:3]
-                    if "companions_api" in head:
-                        p_tier: ConnectorTier = "B"
-                    elif "companions_local" in head:
-                        p_tier = "C"
-                    else:
-                        p_tier = "A"
+                    p_tier = _classify_rel_tier(rp.relative_to(base))
                 except ValueError:
                     p_tier = "C"
                 if p_tier not in tier_filter:
@@ -2803,13 +2823,7 @@ class _SourceTracker:
 
     def _classify_path(self, path: Path) -> tuple[ConnectorTier, bool]:
         try:
-            rel = path.relative_to(self.data_dir)
-            head = rel.parts[:3]
-            if "companions_api" in head:
-                return "B", False
-            if "companions_local" in head:
-                return "C", False
-            return "A", False
+            return _classify_rel_tier(path.relative_to(self.data_dir)), False
         except ValueError:
             return "C", True
 
@@ -3452,7 +3466,8 @@ def _safe_county_col(
             except ValueError:
                 cleaned = df[c].astype("string").str.strip().str.replace(r"\.0$", "", regex=True)
                 digits = cleaned.str.replace(r"\D", "", regex=True)
-                out = digits.where(digits.str.len() <= 5, digits.str.slice(0, 5)).str.zfill(5)
+                valid_len = digits.str.len().between(1, 5, inclusive="both").fillna(False)
+                out = digits.where(valid_len, pd.NA).str.zfill(5)
                 return out.where(out.str.match(r"^\d{5}$", na=False), pd.NA)
     return pd.Series(pd.NA, index=df.index, dtype="string")
 
@@ -6971,12 +6986,23 @@ def _collect_sentinel_churn_and_anomalies(tracker: _SourceTracker) -> pd.DataFra
                 )
             if not k11_race.empty:
                 res = res.merge(k11_race, on=["Year", "county_fips_2022"], how="left")
+                # Never overwrite kill-gated suppressed rows with k11 numeric race gaps.
+                allow_k11_race = (
+                    clean_opt_str(res["sentinel_race_disparity_source"]).str.lower()
+                    != "suppressed_kill_gate"
+                ).fillna(True)
                 res["sentinel_black_vs_white_removal_gap_pp"] = res[
                     "sentinel_black_vs_white_removal_gap_pp"
-                ].fillna(res["_k11_bw_gap_pp"])
+                ].where(
+                    (~allow_k11_race) | res["sentinel_black_vs_white_removal_gap_pp"].notna(),
+                    res["_k11_bw_gap_pp"],
+                )
                 res["sentinel_hisp_vs_white_removal_gap_pp"] = res[
                     "sentinel_hisp_vs_white_removal_gap_pp"
-                ].fillna(res["_k11_hw_gap_pp"])
+                ].where(
+                    (~allow_k11_race) | res["sentinel_hisp_vs_white_removal_gap_pp"].notna(),
+                    res["_k11_hw_gap_pp"],
+                )
                 res["sentinel_race_disparity_source"] = (
                     res["sentinel_race_disparity_source"]
                     .astype("string")
@@ -9929,7 +9955,7 @@ def build_mart_6_governance_finance_shocks(
             if "coa_authority_tier" in df.columns
             else pd.Series(pd.NA, index=df.index, dtype="string")
         )
-        county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
+        county_gov_tier_ok = tier_low.isin(_COUNTY_GOV_COMPATIBLE_AUTHORITY_TIERS).fillna(False)
         # Require non-stub ALFIN general-government completeness (Code 89 > 0 AND direct exp > 0)
         # before emitting or preserving election_share_of_county_budget.
         alfin_complete_ok = (c89_den > 0.0).fillna(False) & (direct_den > 0.0).fillna(False)
@@ -12678,11 +12704,14 @@ def build_mart_8_cd_rollups_cvr_forensics(
             )
         else:
             df["cvr_contest_scope"] = pd.Series(pd.NA, index=df.index, dtype="string")
-        df = (
-            df.drop_duplicates(subset=["Year", "congress", "cd_geoid", "metric_name"], keep="last")
-            .sort_values(["Year", "congress", "cd_geoid", "metric_name"], kind="mergesort")
-            .reset_index(drop=True)
-        )
+        pk_cols = ["Year", "congress", "cd_geoid", "metric_name"]
+        dup_mask = df.duplicated(subset=pk_cols, keep=False)
+        if dup_mask.any():
+            sample = df.loc[dup_mask, pk_cols].drop_duplicates().head(5).to_dict(orient="records")
+            raise ValueError(
+                f"mart_8_cd_rollups_cvr_forensics produced duplicate primary keys: {sample}"
+            )
+        df = df.sort_values(pk_cols, kind="mergesort").reset_index(drop=True)
 
     return _finalize_mart(
         df,

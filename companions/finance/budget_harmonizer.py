@@ -174,7 +174,6 @@ VALID_VENDOR_CANONICAL: frozenset[str] = frozenset(
     {
         "DOMINION",
         "ES&S",
-        "ESS",
         "HART_INTERCIVIC",
         "CLEAR_BALLOT",
         "UNISYN",
@@ -187,6 +186,9 @@ VALID_VENDOR_CANONICAL: frozenset[str] = frozenset(
         "OTHER_ELECTION_VENDOR",
     }
 )
+_VENDOR_CANONICAL_ALIASES: dict[str, str] = {
+    "ESS": "ES&S",
+}
 
 _CHECKBOOK_BASIS_MAP: dict[str, str] = {
     "cash_disbursement": "annual_cash_disbursement",
@@ -214,7 +216,6 @@ V1_PORTAL_JURISDICTION_SCOPES: dict[str, str] = {
 VENDOR_CANONICAL_TO_LINEAGE: dict[str, str] = {
     "DOMINION": "Dominion / Liberty Vote",
     "ES&S": "ES&S",
-    "ESS": "ES&S",
     "HART_INTERCIVIC": "Hart InterCivic",
     "CLEAR_BALLOT": "Clear Ballot Group",
     "UNISYN": "Unisyn Voting Solutions",
@@ -251,7 +252,26 @@ _CYCLE4_EXCLUDED_DQ_FLAGS: frozenset[str] = frozenset(
         "mi_partial_unit_panel",
         "non_filer_audit_missing",
         "boe_unreported_or_bundled",
+        "mohr_opcap_duplicate_conflict",
     }
+)
+_SOURCE_SYSTEM_PROVENANCE_URLS: dict[str, str] = {
+    "mohr_general": "doi:10.7910/DVN/CSA1IL",
+    "mohr_mit_opcap": "doi:10.7910/DVN/YTIS9L",
+    "ca_sco": "https://bythenumbers.sco.ca.gov/resource/uctr-c2j8.json",
+    "ny_osc_st3": "https://wwe1.osc.state.ny.us/localgov/findata/detailedzip.cfm",
+    "wi_dor_cmreb": "https://www.revenue.wi.gov/SLFReportscotvc/CMREB2024.xlsx",
+    "ct_opm_ucoa": "https://data.ct.gov/resource/e2qt-k238.json",
+    "mi_treasury_f65": (
+        "https://gisago-qa.mcgi.state.mi.us/arcgis/rest/services/CSS/"
+        "TreasuryFinancialDashboard/FeatureServer/0/query"
+    ),
+    "wa_sao_fit": "https://portal.sao.wa.gov/FIT/extracts/GetFullExtractYears",
+    "va_apa_exhibit_c1": "https://data.virginia.gov/dataset/da68d6ad-7101-47d7-8ae7-32b79d72e345",
+}
+_ALFIN_PROVENANCE_URL: str = (
+    "https://www2.census.gov/programs-surveys/gov-finances/tables/2022/"
+    "2022_Individual_Unit_File.zip"
 )
 _LIBERTY_VOTE_RE = re.compile(r"\bLIBERTY\s+VOTE\b", re.IGNORECASE)
 MUNICIPAL_PARTIAL_AUTHORITY_STATES: frozenset[str] = frozenset({"MI"})
@@ -1164,17 +1184,125 @@ def harmonize_mohr_mit_opcap(
     rows: list[dict[str, Any]] = []
 
     if not non_wi.empty:
-        # Remove exact duplicates (e.g., MI Wexford) and deterministically deduplicate rare
-        # upstream conflicting county-year rows (preferring populated op/cap, then lowest total).
+        # Remove exact duplicates (e.g., MI Wexford 2012-2014) and deterministically deduplicate
+        # conflicting upstream county-year rows by accounting exactness and component completeness
+        # (never silently choosing the lowest elect_tot_expnd). Any surviving dollar conflict
+        # (> $1.00 spread on elect_tot_expnd) is tagged data_quality_flag=
+        # "mohr_opcap_duplicate_conflict" so it cannot silently enter preferred/cycle4 rankings.
+        component_cols = [
+            "operating_total",
+            "capital_total",
+            "operating_expenditure",
+            "capital_outlay",
+            "personal_services",
+            "debt_service",
+            "elect_op",
+            "elect_const",
+            "elect_fixed",
+            "salaries_and_wages",
+            "employee_benefits",
+            "services_and_supplies",
+            "capital_outlay_b",
+            "salaries",
+            "operating",
+            "county_clerk_election_no_breakdown",
+        ]
+
+        def _row_exact_sum_score(row: pd.Series) -> int:
+            st_r = str(row["State_Abbr"])
+            tot_r = row["elect_tot_expnd"]
+            if pd.isna(tot_r):
+                return 0
+            tot_f = float(tot_r)
+            tol_r = max(1.0, 0.01 * abs(tot_f))
+            if st_r == "CA" and pd.notna(row["operating_total"]) and pd.notna(row["capital_total"]):
+                return int(
+                    abs(float(row["operating_total"]) + float(row["capital_total"]) - tot_f)
+                    <= tol_r
+                )
+            if (
+                st_r == "NC"
+                and pd.notna(row["elect_op"])
+                and pd.notna(row["elect_const"])
+                and pd.notna(row["elect_fixed"])
+            ):
+                return int(
+                    abs(
+                        float(row["elect_op"])
+                        + float(row["elect_const"])
+                        + float(row["elect_fixed"])
+                        - tot_f
+                    )
+                    <= tol_r
+                )
+            if (
+                st_r == "FL"
+                and pd.notna(row["operating_expenditure"])
+                and pd.notna(row["personal_services"])
+            ):
+                parts = float(row["personal_services"]) + float(row["operating_expenditure"])
+                if pd.notna(row["capital_outlay"]):
+                    parts += float(row["capital_outlay"])
+                if pd.notna(row["debt_service"]):
+                    parts += float(row["debt_service"])
+                return int(abs(parts - tot_f) <= tol_r)
+            if (
+                st_r == "NV"
+                and pd.notna(row["salaries_and_wages"])
+                and pd.notna(row["employee_benefits"])
+                and pd.notna(row["services_and_supplies"])
+            ):
+                parts = (
+                    float(row["salaries_and_wages"])
+                    + float(row["employee_benefits"])
+                    + float(row["services_and_supplies"])
+                )
+                if pd.notna(row["capital_outlay_b"]):
+                    parts += float(row["capital_outlay_b"])
+                return int(abs(parts - tot_f) <= tol_r)
+            if st_r == "NM" and pd.notna(row["salaries"]) and pd.notna(row["operating"]):
+                return int(abs(float(row["salaries"]) + float(row["operating"]) - tot_f) <= tol_r)
+            return 0
+
+        non_wi["_has_exact_sum"] = non_wi.apply(_row_exact_sum_score, axis=1)
+        non_wi["_n_components"] = non_wi[component_cols].notna().sum(axis=1).astype(int)
         non_wi["_has_op"] = non_wi["operating_total"].notna().astype(int)
+        non_wi["_has_tot"] = non_wi["elect_tot_expnd"].notna().astype(int)
         non_wi["_county_str"] = (
             non_wi["county"].map(clean_opt_str_scalar).fillna("")
             if "county" in non_wi.columns
             else ""
         )
+        non_wi["_is_canonical_county"] = (
+            non_wi["_county_str"].str.contains(r"[A-Z]", regex=True).astype(int)
+        )
+        tot_min = non_wi.groupby(["Year", "State_Abbr", "county_fips_2022"])[
+            "elect_tot_expnd"
+        ].transform("min")
+        tot_max = non_wi.groupby(["Year", "State_Abbr", "county_fips_2022"])[
+            "elect_tot_expnd"
+        ].transform("max")
+        dup_cnt = non_wi.groupby(["Year", "State_Abbr", "county_fips_2022"])[
+            "county_fips_2022"
+        ].transform("size")
+        non_wi["dup_conflict_flag"] = (
+            (dup_cnt > 1) & tot_min.notna() & tot_max.notna() & ((tot_max - tot_min) > 1.0)
+        )
         non_wi = non_wi.sort_values(
-            ["Year", "State_Abbr", "county_fips_2022", "_has_op", "elect_tot_expnd", "_county_str"],
-            ascending=[True, True, True, False, True, True],
+            [
+                "Year",
+                "State_Abbr",
+                "county_fips_2022",
+                "_has_exact_sum",
+                "_n_components",
+                "_has_op",
+                "_has_tot",
+                "_is_canonical_county",
+                "_county_str",
+                "elect_tot_expnd",
+            ],
+            ascending=[True, True, True, False, False, False, False, False, True, False],
+            na_position="last",
         ).drop_duplicates(subset=["Year", "State_Abbr", "county_fips_2022"], keep="first")
 
         for r in non_wi.itertuples(index=False):
@@ -1187,7 +1315,8 @@ def harmonize_mohr_mit_opcap(
             )
             cname = clean_opt_str_scalar(getattr(r, "county", None))
 
-            tot = float(r.elect_tot_expnd) if pd.notna(r.elect_tot_expnd) else float("nan")
+            had_reported_tot = pd.notna(r.elect_tot_expnd)
+            tot = float(r.elect_tot_expnd) if had_reported_tot else float("nan")
             op = float("nan")
             cap = float("nan")
             debt = float("nan")
@@ -1198,6 +1327,7 @@ def harmonize_mohr_mit_opcap(
             )
             cost_class = "unsplit"
             sum_ok = False
+            dq_flag = "mohr_opcap_duplicate_conflict" if bool(r.dup_conflict_flag) else None
 
             # NJ unsplit county clerk rows bundle non-election clerk operations.
             if st == "NJ" and pd.notna(r.county_clerk_election_no_breakdown):
@@ -1210,67 +1340,105 @@ def harmonize_mohr_mit_opcap(
                 pass
             elif st == "CA" and pd.notna(r.operating_total):
                 op_c = float(r.operating_total)
-                cap_c = float(r.capital_total) if pd.notna(r.capital_total) else 0.0
-                if pd.isna(tot):
-                    tot = op_c + cap_c
-                tol = max(1.0, 0.01 * abs(tot))
-                # Allow signed GAAP prior-year capital credit adjustments (e.g., 2016|CA|06081
-                # operating=2,522,907 + capital=-3,836 == total=2,519,071).
-                if op_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
-                    op, cap = op_c, cap_c
-                    cost_class = "split_op_cap"
-                    sum_ok = True
+                has_cap = pd.notna(r.capital_total)
+                if has_cap:
+                    cap_c = float(r.capital_total)
+                    if pd.isna(tot):
+                        tot = op_c + cap_c
+                    tol = max(1.0, 0.01 * abs(tot))
+                    # Allow signed GAAP prior-year capital credit adjustments (e.g., 2016|CA|06081
+                    # operating=2,522,907 + capital=-3,836 == total=2,519,071).
+                    if op_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
+                        op, cap = op_c, cap_c
+                        cost_class = "split_op_cap"
+                        sum_ok = had_reported_tot
+                elif op_c >= 0.0:
+                    # Preserve NULL capital when genuinely missing instead of fabricating $0.00.
+                    op = op_c
+                    cost_class = "operating"
+                    sum_ok = False
             elif st == "NC" and pd.notna(r.elect_op):
                 op_c = float(r.elect_op)
-                cap_c = (float(r.elect_const) if pd.notna(r.elect_const) else 0.0) + (
-                    float(r.elect_fixed) if pd.notna(r.elect_fixed) else 0.0
-                )
-                if pd.isna(tot):
-                    tot = op_c + cap_c
-                tol = max(1.0, 0.01 * abs(tot))
-                if op_c >= 0.0 and cap_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
-                    op, cap = op_c, cap_c
-                    cost_class = "split_op_cap"
-                    sum_ok = True
+                has_cap = pd.notna(r.elect_const) and pd.notna(r.elect_fixed)
+                if has_cap:
+                    cap_c = float(r.elect_const) + float(r.elect_fixed)
+                    if pd.isna(tot):
+                        tot = op_c + cap_c
+                    tol = max(1.0, 0.01 * abs(tot))
+                    if op_c >= 0.0 and cap_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
+                        op, cap = op_c, cap_c
+                        cost_class = "split_op_cap"
+                        sum_ok = had_reported_tot
+                elif op_c >= 0.0:
+                    # Preserve NULL capital if either elect_const or elect_fixed is missing.
+                    op = op_c
+                    cost_class = "operating"
+                    sum_ok = False
             elif st == "FL" and pd.notna(r.operating_expenditure) and pd.notna(r.personal_services):
                 # Reconstruct full FL operating spend: personal_services + operating_expenditure.
                 op_c = float(r.personal_services) + float(r.operating_expenditure)
-                cap_c = float(r.capital_outlay) if pd.notna(r.capital_outlay) else 0.0
-                debt_c = float(r.debt_service) if pd.notna(r.debt_service) else 0.0
-                if pd.isna(tot):
-                    tot = op_c + cap_c + debt_c
-                tol = max(1.0, 0.05 * abs(tot))
-                if op_c >= 0.0 and cap_c >= 0.0 and abs((op_c + cap_c + debt_c) - tot) <= tol:
-                    op, cap = op_c, cap_c
-                    debt = debt_c if pd.notna(r.debt_service) else float("nan")
-                    cost_class = "split_op_cap"
-                    sum_ok = True
+                has_cap = pd.notna(r.capital_outlay)
+                has_debt = pd.notna(r.debt_service)
+                cap_obs = float(r.capital_outlay) if has_cap else float("nan")
+                debt_obs = float(r.debt_service) if has_debt else float("nan")
+                debt_for_sum = debt_obs if has_debt else 0.0
+                if has_cap:
+                    if pd.isna(tot):
+                        tot = op_c + cap_obs + debt_for_sum
+                    tol = max(1.0, 0.01 * abs(tot))
+                    if (
+                        op_c >= 0.0
+                        and cap_obs >= 0.0
+                        and abs((op_c + cap_obs + debt_for_sum) - tot) <= tol
+                    ):
+                        op, cap, debt = op_c, cap_obs, debt_obs
+                        cost_class = "split_op_cap"
+                        sum_ok = had_reported_tot
+                elif pd.notna(tot):
+                    # Preserve NULL capital_outlay when missing instead of coercing to $0.00.
+                    tol = max(1.0, 0.01 * abs(tot))
+                    if op_c >= 0.0 and abs((op_c + debt_for_sum) - tot) <= tol:
+                        op, debt = op_c, debt_obs
+                        cost_class = "operating"
+                        sum_ok = False
             elif (
-                st == "NV" and pd.notna(r.salaries_and_wages) and pd.notna(r.services_and_supplies)
+                st == "NV"
+                and pd.notna(r.salaries_and_wages)
+                and pd.notna(r.employee_benefits)
+                and pd.notna(r.services_and_supplies)
             ):
                 op_c = (
                     float(r.salaries_and_wages)
-                    + (float(r.employee_benefits) if pd.notna(r.employee_benefits) else 0.0)
+                    + float(r.employee_benefits)
                     + float(r.services_and_supplies)
                 )
-                cap_c = float(r.capital_outlay_b) if pd.notna(r.capital_outlay_b) else 0.0
-                if pd.isna(tot):
-                    tot = op_c + cap_c
-                tol = max(1.0, 0.05 * abs(tot))
-                if op_c >= 0.0 and cap_c >= 0.0 and abs((op_c + cap_c) - tot) <= tol:
-                    op, cap = op_c, cap_c
-                    cost_class = "split_op_cap"
-                    sum_ok = True
+                has_cap = pd.notna(r.capital_outlay_b)
+                if has_cap:
+                    cap_obs = float(r.capital_outlay_b)
+                    if pd.isna(tot):
+                        tot = op_c + cap_obs
+                    tol = max(1.0, 0.01 * abs(tot))
+                    if op_c >= 0.0 and cap_obs >= 0.0 and abs((op_c + cap_obs) - tot) <= tol:
+                        op, cap = op_c, cap_obs
+                        cost_class = "split_op_cap"
+                        sum_ok = had_reported_tot
+                elif pd.notna(tot):
+                    # Preserve NULL capital_outlay_b when missing instead of coercing to $0.00.
+                    tol = max(1.0, 0.01 * abs(tot))
+                    if op_c >= 0.0 and abs(op_c - tot) <= tol:
+                        op = op_c
+                        cost_class = "operating"
+                        sum_ok = False
             elif st == "NM" and pd.notna(r.salaries) and pd.notna(r.operating):
+                # Mohr NM has salaries + operating only (no capital line); keep capital NULL.
                 op_c = float(r.salaries) + float(r.operating)
-                cap_c = 0.0
                 if pd.isna(tot):
                     tot = op_c
                 tol = max(1.0, 0.01 * abs(tot))
                 if op_c >= 0.0 and abs(op_c - tot) <= tol:
-                    op, cap = op_c, cap_c
-                    cost_class = "split_op_cap"
-                    sum_ok = True
+                    op = op_c
+                    cost_class = "operating"
+                    sum_ok = had_reported_tot
             # Note: NY in mohr_mit_opcap intentionally remains cost_class="unsplit" because
             # upstream Mohr MIT NY subcolumns are shifted relative to NY OSC ST-3 A1450 accounts.
 
@@ -1298,7 +1466,7 @@ def harmonize_mohr_mit_opcap(
                     "election_spend_capital_usd": cap,
                     "election_spend_debt_usd": debt,
                     "sum_check_verified": sum_ok,
-                    "data_quality_flag": None,
+                    "data_quality_flag": dq_flag,
                 }
             )
 
@@ -1337,10 +1505,16 @@ def harmonize_ca_sco(ca_sco_df: pd.DataFrame) -> pd.DataFrame:
         if c in df.columns
     ]
     if fund_cols:
-        fund_sum = df[fund_cols].apply(_to_float_series).fillna(0.0).sum(axis=1)
-        sum_ok = (fund_sum - df["total_election_expenditure"]).abs() <= 1.0
+        fund_df = df[fund_cols].apply(_to_float_series)
+        all_funds_present = fund_df.notna().all(axis=1)
+        fund_sum = fund_df.sum(axis=1, min_count=len(fund_cols))
+        sum_ok = (
+            all_funds_present
+            & df["total_election_expenditure"].notna()
+            & ((fund_sum - df["total_election_expenditure"]).abs() <= 1.0)
+        )
     else:
-        sum_ok = pd.Series(True, index=df.index)
+        sum_ok = pd.Series(False, index=df.index)
 
     debt_s = (
         _to_float_series(df["debt_service_expenditure"]).where(
@@ -1450,7 +1624,13 @@ def deduplicate_ny_osc_jurisdiction_totals(ny_df: pd.DataFrame) -> pd.DataFrame:
 
         if pd.isna(op_val) and pd.isna(cap_val):
             continue
-        tot_elec = (0.0 if pd.isna(op_val) else op_val) + (0.0 if pd.isna(cap_val) else cap_val)
+        # Preserve NULL operating when only a capital row is present (avoid fabricating op=0.0).
+        if pd.notna(op_val) and pd.notna(cap_val):
+            tot_elec = op_val + cap_val
+        elif pd.notna(op_val):
+            tot_elec = op_val
+        else:
+            tot_elec = cap_val
         fips20 = (
             clean_opt_str_scalar(grp["county_fips_2020"].dropna().iloc[0])
             if "county_fips_2020" in grp.columns and grp["county_fips_2020"].notna().any()
@@ -1497,6 +1677,18 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                 "split_op_cap",
                 np.where(ny_has_op, "operating", "capital"),
             )
+            ny_sum_ok = (
+                ny_has_op
+                & ny_has_cap
+                & (
+                    (
+                        ny_piv["election_spend_operating_usd"]
+                        + ny_piv["election_spend_capital_usd"]
+                        - ny_piv["election_spend_total_usd"]
+                    ).abs()
+                    <= 1.0
+                )
+            )
             parts.append(
                 pd.DataFrame(
                     {
@@ -1523,7 +1715,7 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         ),
                         # NY OSC debt_service_usd is county-wide debt, NOT election debt.
                         "election_spend_debt_usd": np.nan,
-                        "sum_check_verified": True,
+                        "sum_check_verified": ny_sum_ok.astype(bool),
                         "data_quality_flag": None,
                     }
                 )
@@ -1569,7 +1761,8 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "election_spend_operating_usd": np.nan,
                         "election_spend_capital_usd": np.nan,
                         "election_spend_debt_usd": np.nan,
-                        "sum_check_verified": True,
+                        # Unsplit single total with no op/cap/debt breakdown to sum-check.
+                        "sum_check_verified": False,
                         "data_quality_flag": None,
                     }
                 )
@@ -1588,9 +1781,18 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
             & (ct_raw["reported_amount_usd"] >= 0.0)
         ]
         if not ct_raw.empty:
+            if "jurisdiction_id" in ct_raw.columns:
+                ct_raw = ct_raw.sort_values(
+                    ["Year", "county_fips_2022", "jurisdiction_id"]
+                ).drop_duplicates(subset=["Year", "jurisdiction_id"], keep="first")
             ct_agg = ct_raw.groupby(["Year", "county_fips_2022"], as_index=False, sort=True).agg(
-                reported_amount_usd=("reported_amount_usd", "sum"),
+                reported_amount_usd=("reported_amount_usd", lambda s: s.sum(min_count=1)),
+                _town_count=("reported_amount_usd", "count"),
             )
+            yr_town_counts = {
+                int(y): int(n) for y, n in ct_agg.groupby("Year")["_town_count"].sum().items()
+            }
+            logger.debug(f"CT OPM UCOA towns aggregated by year (out of 169): {yr_town_counts}")
             parts.append(
                 pd.DataFrame(
                     {
@@ -1611,7 +1813,8 @@ def harmonize_state_comptrollers(comptrollers_df: pd.DataFrame) -> pd.DataFrame:
                         "election_spend_operating_usd": np.nan,
                         "election_spend_capital_usd": np.nan,
                         "election_spend_debt_usd": np.nan,
-                        "sum_check_verified": True,
+                        # Incomplete town panel (144-160 of 169) and unsplit total; no op/cap check.
+                        "sum_check_verified": False,
                         "data_quality_flag": None,
                     }
                 )
@@ -1691,27 +1894,49 @@ def harmonize_mi_wa_va_coa(
         cap = float(cap_raw) if pd.notna(cap_raw) else float("nan")
         debt = float(debt_raw) if pd.notna(debt_raw) else float("nan")
 
-        # Normalize cost_class strictly across MI/WA/VA rows.
+        # Normalize cost_class strictly across MI/WA/VA rows and verify op + cap (+ debt) == total.
+        upstream_sum_ok = bool(getattr(r, "sum_check_verified", False))
         if grade != "election_only" or pd.isna(tot):
             cost_cls = "unsplit"
             op = float("nan")
             cap = float("nan")
+            sum_ok = upstream_sum_ok and pd.notna(tot)
         elif raw_cc == "split_op_cap" and pd.notna(op) and pd.notna(cap):
-            cost_cls = "split_op_cap"
+            if src == "wa_sao_fit" and cap == 0.0:
+                # WA SAO FIT BARS 514.40/514.90 emits synthetic 0.0 capital when capital sits on
+                # BARS 594.14; preserve NULL capital rather than claiming a verified $0 split.
+                cost_cls = "operating"
+                cap = float("nan")
+                tol = max(1.0, 0.01 * abs(tot))
+                debt_sum = debt if pd.notna(debt) else 0.0
+                sum_ok = upstream_sum_ok and abs((op + debt_sum) - tot) <= tol
+            else:
+                cost_cls = "split_op_cap"
+                tol = max(1.0, 0.01 * abs(tot))
+                debt_sum = debt if pd.notna(debt) else 0.0
+                sum_ok = upstream_sum_ok and abs((op + cap + debt_sum) - tot) <= tol
         elif raw_cc == "operating" and pd.notna(op):
             if pd.notna(cap) and cap > 0.0:
                 cost_cls = "split_op_cap"
+                tol = max(1.0, 0.01 * abs(tot))
+                debt_sum = debt if pd.notna(debt) else 0.0
+                sum_ok = upstream_sum_ok and abs((op + cap + debt_sum) - tot) <= tol
             else:
                 cost_cls = "operating"
                 cap = float("nan")
+                tol = max(1.0, 0.01 * abs(tot))
+                debt_sum = debt if pd.notna(debt) else 0.0
+                sum_ok = upstream_sum_ok and abs((op + debt_sum) - tot) <= tol
         elif pd.notna(op) and pd.notna(cap) and cap > 0.0:
             cost_cls = "split_op_cap"
+            tol = max(1.0, 0.01 * abs(tot))
+            debt_sum = debt if pd.notna(debt) else 0.0
+            sum_ok = upstream_sum_ok and abs((op + cap + debt_sum) - tot) <= tol
         else:
             cost_cls = "unsplit"
             op = float("nan")
             cap = float("nan")
-
-        sum_ok = bool(getattr(r, "sum_check_verified", False))
+            sum_ok = upstream_sum_ok
         rows.append(
             {
                 "Year": int(r.Year),
@@ -2482,8 +2707,13 @@ def build_unified_vendor_checkbooks(
             raise ValueError(f"False-positive non-election vendor leaked: {vendor_raw!r}")
 
         vendor_canonical = clean_opt_str_scalar(getattr(row, "vendor_canonical", None))
+        if vendor_canonical is not None:
+            vendor_canonical = _VENDOR_CANONICAL_ALIASES.get(vendor_canonical, vendor_canonical)
         if vendor_canonical is None or vendor_canonical not in VALID_VENDOR_CANONICAL:
-            vendor_canonical = "OTHER_ELECTION_VENDOR"
+            raise ValueError(
+                f"Invalid or missing vendor_canonical in checkbooks: {vendor_canonical!r} "
+                f"(vendor_raw={vendor_raw!r})."
+            )
 
         vendor_lineage = clean_opt_str_scalar(getattr(row, "vendor_parent_lineage", None))
         if vendor_lineage is None:
@@ -2559,20 +2789,40 @@ def build_unified_vendor_checkbooks(
 
         record_uid = clean_opt_str_scalar(getattr(row, "record_uid", None))
         if record_uid is None:
-            sig = "|".join(
+            norm_amt = 0.0 if amt == 0.0 else round(amt, 6)
+            norm_uqty = (
+                None if pd.isna(unit_qty) else (0.0 if unit_qty == 0.0 else round(unit_qty, 6))
+            )
+            norm_urate = (
+                None if pd.isna(unit_rate) else (0.0 if unit_rate == 0.0 else round(unit_rate, 6))
+            )
+            sig = json.dumps(
                 [
                     portal,
                     jfips,
-                    "" if fy is None else str(fy),
+                    yr,
+                    fy,
                     contract_id or "",
+                    short_contract or "",
                     voucher_id or "",
                     basis,
                     vendor_raw or vendor_canonical,
-                    f"{amt:.2f}",
+                    f"{norm_amt:.6f}",
+                    dept or "",
+                    fund or "",
                     desc or "",
-                ]
+                    item_desc or "",
+                    uom or "",
+                    "" if norm_uqty is None else f"{norm_uqty:.6f}",
+                    "" if norm_urate is None else f"{norm_urate:.6f}",
+                    start_dt or "",
+                    end_dt or "",
+                    line_cnt,
+                ],
+                separators=(",", ":"),
+                ensure_ascii=True,
             )
-            record_uid = sha256(sig.encode("utf-8")).hexdigest()[:24]
+            record_uid = sha256(sig.encode("utf-8")).hexdigest()
 
         prod_cat = classify_vendor_product_category(
             contract_description=desc,
@@ -2716,8 +2966,12 @@ def build_election_vendor_contracts_pricing(
         usd_basis = _CHECKBOOK_BASIS_MAP[raw_basis]
 
         vendor_canonical = clean_opt_str_scalar(getattr(row, "vendor_canonical", None))
+        if vendor_canonical is not None:
+            vendor_canonical = _VENDOR_CANONICAL_ALIASES.get(vendor_canonical, vendor_canonical)
         if vendor_canonical is None or vendor_canonical not in VALID_VENDOR_CANONICAL:
-            vendor_canonical = "OTHER_ELECTION_VENDOR"
+            raise ValueError(
+                f"Invalid or missing vendor_canonical in checkbooks: {vendor_canonical!r}."
+            )
 
         portal = clean_opt_str_scalar(getattr(row, "source_portal", None))
         jfips = clean_opt_str_scalar(getattr(row, "jurisdiction_fips", None))
@@ -2988,24 +3242,22 @@ def build_budget_harmonizer_outputs(
     )
 
     budget_sources = [
-        "doi:10.7910/DVN/CSA1IL",
-        "doi:10.7910/DVN/YTIS9L",
-        "https://bythenumbers.sco.ca.gov/resource/uctr-c2j8.json",
-        "https://wwe1.osc.state.ny.us/localgov/findata/detailedzip.cfm",
-        "https://www.revenue.wi.gov/SLFReportscotvc/CMREB2024.xlsx",
-        "https://data.ct.gov/resource/e2qt-k238.json",
-        "https://gisago-qa.mcgi.state.mi.us/arcgis/rest/services/CSS/TreasuryFinancialDashboard/FeatureServer/0/query",
-        "https://portal.sao.wa.gov/FIT/extracts/GetFullExtractYears",
-        "https://data.virginia.gov/dataset/da68d6ad-7101-47d7-8ae7-32b79d72e345",
-        "https://www2.census.gov/programs-surveys/gov-finances/tables/2022/2022_Individual_Unit_File.zip",
+        _SOURCE_SYSTEM_PROVENANCE_URLS[src]
+        for src in sorted(str(s) for s in budgets_df["source_system"].dropna().unique().tolist())
+        if src in _SOURCE_SYSTEM_PROVENANCE_URLS
     ]
+    if (
+        budgets_df["alfin_code89_general_gov_usd"].notna().any()
+        or budgets_df["alfin_total_direct_exp_usd"].notna().any()
+    ):
+        budget_sources.append(_ALFIN_PROVENANCE_URL)
     vendor_sources = sorted(
         {
             str(u)
             for u in vendors_df["source_url"].dropna().unique().tolist()
             if str(u).startswith("http")
         }
-    ) or ["https://data.sfgov.org/resource/n9pm-xkyq.json"]
+    )
 
     vendor_input_keys = {
         "election_vendor_checkbooks.parquet",

@@ -2253,3 +2253,434 @@ def test_w2_d2_repo_files_have_no_dashes_or_host_paths() -> None:
         assert "\u2013" not in text, f"En-dash found in {path.name}"
         assert users_prefix not in text, f"Host user path found in {path.name}"
         assert home_prefix not in text, f"Host home path found in {path.name}"
+
+
+def test_pa_a3_vendor_ess_dedup_unknown_fail_closed_and_record_uid_collision() -> None:
+    """Verify ESS->ES&S dedup, unknown vendor fail-closed, and delimiter-safe 64-hex record_uid."""
+    assert "ES&S" in budget_harmonizer.VALID_VENDOR_CANONICAL
+    assert "ESS" not in budget_harmonizer.VALID_VENDOR_CANONICAL
+    assert "ESS" not in budget_harmonizer.VENDOR_CANONICAL_TO_LINEAGE
+
+    base_row = {
+        "record_uid": None,
+        "Year": 2024,
+        "fiscal_year": 2024,
+        "State_Abbr": "CA",
+        "jurisdiction_fips": "06075",
+        "county_fips_2022": "06075",
+        "jurisdiction_name": "San Francisco",
+        "source_portal": "sf_socrata_n9pm_xkyq",
+        "department": "REG Elections",
+        "fund_category": "Operating",
+        "vendor_canonical": "ESS",
+        "vendor_raw": "ELECTION SYSTEMS & SOFTWARE",
+        "contract_id": "C1",
+        "voucher_or_notice_id": "V1",
+        "award_or_paid_basis": "cash_disbursement",
+        "award_or_paid_usd": 100.001,
+        "start_date": "2024-01-01",
+        "end_date": "2024-12-31",
+        "contract_description": "a|b",
+        "item_description": "c",
+        "source_url": "https://data.sfgov.org/resource/n9pm-xkyq.json",
+    }
+    # Second row collides under naive pipe join and sub-cent rounding, but differs in JSON encoding.
+    row2 = dict(base_row, vendor_raw="ELECTION SYSTEMS & SOFTWARE", contract_description="a")
+    row2["item_description"] = "b|c"
+    row3 = dict(base_row, award_or_paid_usd=100.004, item_description="c")
+
+    out = budget_harmonizer.build_unified_vendor_checkbooks(
+        pd.DataFrame([base_row, row2, row3]),
+        dim_county_2022_df=_make_dim_county_2022(),
+    )
+    assert set(out["vendor_canonical"].unique()) == {"ES&S"}
+    assert out["record_uid"].nunique() == 3
+    assert (out["record_uid"].str.len() == 64).all()
+
+    # Unknown and missing vendor_canonical must fail closed in BOTH builders.
+    for bad_vendor in (None, "BOGUS_VENDOR_XYZ"):
+        bad_df = pd.DataFrame([dict(base_row, record_uid="r1", vendor_canonical=bad_vendor)])
+        with pytest.raises(ValueError, match="Invalid or missing vendor_canonical"):
+            budget_harmonizer.build_unified_vendor_checkbooks(bad_df)
+        with pytest.raises(ValueError, match="Invalid or missing vendor_canonical"):
+            budget_harmonizer.build_election_vendor_contracts_pricing(bad_df)
+
+
+def test_pa_a3_mohr_opcap_conflict_dedup_null_components_and_1pct_tolerance() -> None:
+    """Verify conflict dedup (not lowest-total), strict NULLs, and 1% FL/NV tolerance."""
+    dim = pd.concat(
+        [
+            _make_dim_county_2022(),
+            pd.DataFrame(
+                [
+                    {
+                        "county_fips_2022": "32031",
+                        "state_fips": "32",
+                        "State_Abbr": "NV",
+                        "county_name": "Washoe County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "35045",
+                        "state_fips": "35",
+                        "State_Abbr": "NM",
+                        "county_name": "San Juan County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "47061",
+                        "state_fips": "47",
+                        "State_Abbr": "TN",
+                        "county_name": "Grundy County",
+                        "is_ct_planning_region": False,
+                    },
+                    {
+                        "county_fips_2022": "47033",
+                        "state_fips": "47",
+                        "State_Abbr": "TN",
+                        "county_name": "Crockett County",
+                        "is_ct_planning_region": False,
+                    },
+                ]
+            ),
+        ],
+        ignore_index=True,
+    )
+    mohr_opcap = pd.DataFrame(
+        [
+            # TN Grundy 2005 conflicting duplicates -> tagged mohr_opcap_duplicate_conflict.
+            {
+                "Year": 2005,
+                "State_Abbr": "TN",
+                "county_fips_2022": "47061",
+                "county_fips_2020": "47061",
+                "county": "grundy",
+                "elect_tot_expnd": 101_036.0,
+            },
+            {
+                "Year": 2005,
+                "State_Abbr": "TN",
+                "county_fips_2022": "47061",
+                "county_fips_2020": "47061",
+                "county": "grundy",
+                "elect_tot_expnd": 208_156.0,
+            },
+            # TN Crockett 2016 exact duplicates -> deduplicated cleanly with NO conflict flag.
+            {
+                "Year": 2016,
+                "State_Abbr": "TN",
+                "county_fips_2022": "47033",
+                "county_fips_2020": "47033",
+                "county": "Crockett",
+                "elect_tot_expnd": 131_811.0,
+            },
+            {
+                "Year": 2016,
+                "State_Abbr": "TN",
+                "county_fips_2022": "47033",
+                "county_fips_2020": "47033",
+                "county": "Crockett",
+                "elect_tot_expnd": 131_811.0,
+            },
+            # FL conflicting duplicates: higher row has verified exact op+cap sum -> MUST win!
+            {
+                "Year": 2015,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12001",
+                "county_fips_2020": "12001",
+                "county": "Alachua",
+                "elect_tot_expnd": 100.0,
+                "personal_services": np.nan,
+                "operating_expenditure": np.nan,
+                "capital_outlay": np.nan,
+            },
+            {
+                "Year": 2015,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12001",
+                "county_fips_2020": "12001",
+                "county": "Alachua",
+                "elect_tot_expnd": 500_000.0,
+                "personal_services": 300_000.0,
+                "operating_expenditure": 180_000.0,
+                "capital_outlay": 20_000.0,
+            },
+            # FL 2013 with 2.52% diff & missing capital -> fails 1% tol, cap stays NULL, unsplit.
+            {
+                "Year": 2013,
+                "State_Abbr": "FL",
+                "county_fips_2022": "12001",
+                "county_fips_2020": "12001",
+                "county": "Alachua",
+                "elect_tot_expnd": 192_073.0,
+                "personal_services": 145_666.0,
+                "operating_expenditure": 41_562.0,
+                "capital_outlay": np.nan,
+            },
+            # NV 2007 Washoe with 1.12% diff -> fails 1% tol, unsplit, sum_check_verified=False.
+            {
+                "Year": 2007,
+                "State_Abbr": "NV",
+                "county_fips_2022": "32031",
+                "county_fips_2020": "32031",
+                "county": "Washoe",
+                "elect_tot_expnd": 2_669_705.0,
+                "salaries_and_wages": 1_000_000.0,
+                "employee_benefits": 550_880.0,
+                "services_and_supplies": 1_000_000.0,
+                "capital_outlay_b": 148_825.0,
+            },
+            # NV 2008 missing employee_benefits -> stays unsplit, never coerces ben to 0.0.
+            {
+                "Year": 2008,
+                "State_Abbr": "NV",
+                "county_fips_2022": "32031",
+                "county_fips_2020": "32031",
+                "county": "Washoe",
+                "elect_tot_expnd": 6_121.0,
+                "salaries_and_wages": 33.0,
+                "employee_benefits": np.nan,
+                "services_and_supplies": 6_088.0,
+                "capital_outlay_b": np.nan,
+            },
+            # NM 2012 -> cost_class="operating", capital stays NULL (never hardcoded 0.0).
+            {
+                "Year": 2012,
+                "State_Abbr": "NM",
+                "county_fips_2022": "35045",
+                "county_fips_2020": "35045",
+                "county": "San Juan",
+                "elect_tot_expnd": 511_704.0,
+                "salaries": 338_617.0,
+                "operating": 173_087.0,
+            },
+            # CA 2016 missing capital & null elect_tot_expnd -> skipped (no fabricated total).
+            # CA 2015 missing capital with reported total -> operating, cap NULL, sum_ok=False.
+            {
+                "Year": 2015,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "county": "Alameda",
+                "operating_total": 900_000.0,
+                "capital_total": np.nan,
+                "elect_tot_expnd": 1_000_000.0,
+            },
+            # CA 2016 null elect_tot_expnd with both op & cap -> sum_ok=False (not tautological).
+            {
+                "Year": 2016,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "county": "Alameda",
+                "operating_total": 900_000.0,
+                "capital_total": 100_000.0,
+                "elect_tot_expnd": np.nan,
+            },
+        ]
+    )
+    out = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_opcap_df=mohr_opcap,
+        dim_county_2022_df=dim,
+    )
+
+    # Grundy TN conflict flagged and excluded from preferred source.
+    gru = out[out["county_fips_2022"] == "47061"].iloc[0]
+    assert gru["data_quality_flag"] == "mohr_opcap_duplicate_conflict"
+    assert int(gru["cycle4_years_observed"]) == 0
+    assert bool(gru["is_preferred_source"]) is False
+
+    # Crockett TN exact duplicate has no conflict flag.
+    cro = out[out["county_fips_2022"] == "47033"].iloc[0]
+    assert pd.isna(cro["data_quality_flag"])
+
+    # FL 2015 chose exact-sum complete row ($500k), NOT lowest total ($100), and flagged conflict.
+    fl15 = out[(out["county_fips_2022"] == "12001") & (out["Year"] == 2015)].iloc[0]
+    assert fl15["election_spend_total_usd"] == pytest.approx(500_000.0)
+    assert fl15["cost_class"] == "split_op_cap"
+    assert bool(fl15["sum_check_verified"]) is True
+    assert fl15["data_quality_flag"] == "mohr_opcap_duplicate_conflict"
+
+    # FL 2013 (2.52% diff) fails tightened 1% tol; capital stays NULL.
+    fl13 = out[(out["county_fips_2022"] == "12001") & (out["Year"] == 2013)].iloc[0]
+    assert fl13["cost_class"] == "unsplit"
+    assert pd.isna(fl13["election_spend_capital_usd"])
+    assert bool(fl13["sum_check_verified"]) is False
+
+    # NV 2007 (1.12% diff) fails tightened 1% tol; NV 2008 missing benefits stays unsplit.
+    nv07 = out[(out["county_fips_2022"] == "32031") & (out["Year"] == 2007)].iloc[0]
+    assert nv07["cost_class"] == "unsplit"
+    assert bool(nv07["sum_check_verified"]) is False
+    nv08 = out[(out["county_fips_2022"] == "32031") & (out["Year"] == 2008)].iloc[0]
+    assert nv08["cost_class"] == "unsplit"
+    assert pd.isna(nv08["election_spend_operating_usd"])
+
+    # NM 2012 has cost_class="operating" and NULL capital (never 0.0).
+    nm12 = out[out["county_fips_2022"] == "35045"].iloc[0]
+    assert nm12["cost_class"] == "operating"
+    assert nm12["election_spend_operating_usd"] == pytest.approx(511_704.0)
+    assert pd.isna(nm12["election_spend_capital_usd"])
+    assert bool(nm12["sum_check_verified"]) is True
+
+    # CA 2015 missing capital preserves NULL; CA 2016 synthesized total is not sum_check_verified.
+    ca15 = out[(out["county_fips_2022"] == "06001") & (out["Year"] == 2015)].iloc[0]
+    assert ca15["cost_class"] == "operating"
+    assert pd.isna(ca15["election_spend_capital_usd"])
+    assert bool(ca15["sum_check_verified"]) is False
+    ca16 = out[(out["county_fips_2022"] == "06001") & (out["Year"] == 2016)].iloc[0]
+    assert bool(ca16["sum_check_verified"]) is False
+
+
+def test_pa_a3_sum_check_honesty_ca_sco_ny_osc_wi_ct_and_mi_wa_va(tmp_path: Path) -> None:
+    """Verify strict-NULL CA SCO, honest sum_check_verified, WA zero cap, and receipt URLs."""
+    # CA SCO with missing fund column -> sum_check_verified=False; empty fund cols -> False.
+    ca_null_fund = pd.DataFrame(
+        [
+            {
+                "Year": 2020,
+                "fiscal_year": 2020,
+                "county_fips_2022": "06001",
+                "total_election_expenditure": 100.0,
+                "general_fund_expenditure": 100.0,
+                "special_revenue_expenditure": np.nan,
+            }
+        ]
+    )
+    assert bool(budget_harmonizer.harmonize_ca_sco(ca_null_fund).iloc[0]["sum_check_verified"]) is (
+        False
+    )
+    ca_no_funds = pd.DataFrame(
+        [{"Year": 2020, "county_fips_2022": "06001", "total_election_expenditure": 100.0}]
+    )
+    assert bool(budget_harmonizer.harmonize_ca_sco(ca_no_funds).iloc[0]["sum_check_verified"]) is (
+        False
+    )
+
+    # NY capital-only row keeps operating NULL and sum_check_verified=False; WI/CT emit False.
+    comp = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "NY",
+                "source_portal": "ny_osc_st3",
+                "county_fips_2022": "36001",
+                "county_fips_2020": "36001",
+                "jurisdiction_id": "0101",
+                "jurisdiction_name": "Albany",
+                "jurisdiction_type": "county",
+                "cost_class": "capital",
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": 50_000.0,
+                "total_jurisdiction_expenditure_usd": 1_000_000.0,
+            },
+            {
+                "Year": 2023,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55025",
+                "county_fips_2020": "55025",
+                "jurisdiction_id": "WI_1",
+                "jurisdiction_name": "DANE",
+                "jurisdiction_type": "county",
+                "reported_amount_usd": 100_000.0,
+            },
+            # Duplicate CT town jurisdiction_id within same year must be deduplicated.
+            {
+                "Year": 2023,
+                "State_Abbr": "CT",
+                "source_portal": "ct_opm_ucoa",
+                "county_fips_2022": "09110",
+                "jurisdiction_id": "CT_TOWN_1",
+                "jurisdiction_name": "Town 1",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 5_000.0,
+            },
+            {
+                "Year": 2023,
+                "State_Abbr": "CT",
+                "source_portal": "ct_opm_ucoa",
+                "county_fips_2022": "09110",
+                "jurisdiction_id": "CT_TOWN_1",
+                "jurisdiction_name": "Town 1",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 5_000.0,
+            },
+        ]
+    )
+    sc = budget_harmonizer.harmonize_state_comptrollers(comp)
+    ny = sc[sc["source_system"] == "ny_osc_st3"].iloc[0]
+    assert ny["cost_class"] == "capital"
+    assert pd.isna(ny["election_spend_operating_usd"])
+    assert bool(ny["sum_check_verified"]) is False
+    wi = sc[sc["source_system"] == "wi_dor_cmreb"].iloc[0]
+    assert bool(wi["sum_check_verified"]) is False
+    ct = sc[sc["source_system"] == "ct_opm_ucoa"].iloc[0]
+    assert ct["election_spend_total_usd"] == pytest.approx(5_000.0)
+    assert bool(ct["sum_check_verified"]) is False
+
+    # MI/WA/VA checks op+cap==tot and never coerces WA synthetic 0.0 capital to split_op_cap.
+    mv = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "source_system": "wa_sao_fit",
+                "coa_scope_grade": "election_only",
+                "cost_class": "split_op_cap",
+                "election_spend_total_usd": 100.0,
+                "election_spend_operating_usd": 100.0,
+                "election_spend_capital_usd": 0.0,
+                "sum_check_verified": True,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "source_system": "mi_treasury_f65",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_plus_muni_twp_total",
+                "cost_class": "split_op_cap",
+                "election_spend_total_usd": 500.0,
+                "election_spend_operating_usd": 300.0,
+                "election_spend_capital_usd": 100.0,
+                "sum_check_verified": True,
+            },
+        ]
+    )
+    mv_out = budget_harmonizer.harmonize_mi_wa_va_coa(mv)
+    wa = mv_out[mv_out["source_system"] == "wa_sao_fit"].iloc[0]
+    assert wa["cost_class"] == "operating"
+    assert pd.isna(wa["election_spend_capital_usd"])
+    assert bool(wa["sum_check_verified"]) is True
+    mi = mv_out[mv_out["source_system"] == "mi_treasury_f65"].iloc[0]
+    assert bool(mi["sum_check_verified"]) is False
+
+    # Receipt source_urls must list only sources actually emitted (no ALFIN or unused portals).
+    inp = tmp_path / "in"
+    out = tmp_path / "out"
+    inp.mkdir()
+    _make_dim_county_2022().to_parquet(inp / "dim.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "Year": 2016,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "jurisdiction_name": "Alameda",
+                "jurisdiction_type": "County",
+                "total_expenditure": 1_000_000.0,
+            }
+        ]
+    ).to_parquet(inp / "mg.parquet", index=False)
+    res = budget_harmonizer.build_budget_harmonizer_outputs(
+        output_dir=out,
+        mohr_general_path=inp / "mg.parquet",
+        dim_county_2022_path=inp / "dim.parquet",
+        min_free_gib=0.0,
+    )
+    rec = json.loads(res.budgets_receipt_path.read_text(encoding="utf-8"))
+    assert rec["source_urls"] == ["doi:10.7910/DVN/CSA1IL"]
+    vrec = json.loads(res.vendors_receipt_path.read_text(encoding="utf-8"))
+    assert vrec["source_urls"] == []

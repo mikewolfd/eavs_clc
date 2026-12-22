@@ -169,12 +169,12 @@ def _sample_mohr_tabs() -> dict[int, str]:
     )
     mit = (
         "state\tcounty\tyear\tFYend\telect_tot_expnd\tgaap\tOperatingExpenditure\tCapitalOutlay\t"
-        "operating\telect_equip_and_cap_outlay\n"
-        "NC\tAlamance\t2012\t6\t450000.0\t1\t410000\t40000\t\t\n"
-        "NM\tBernalillo\xa0\t2014\t6\t1200000.0\t1\t\t\t1050000\t150000\n"
-        "WI\tADAMS COUNTY\t2016\t12\t95000.0\t1\t90000\t5000\t\t\n"
+        "salaries\toperating\telect_equip_and_cap_outlay\n"
+        "NC\tAlamance\t2012\t6\t450000.0\t1\t410000\t40000\t\t\t\n"
+        "NM\tBernalillo\xa0\t2014\t6\t1200000.0\t1\t\t\t150000\t1050000\t\n"
+        "WI\tADAMS COUNTY\t2016\t12\t95000.0\t1\t90000\t5000\t\t\t\n"
         # Trailing blank row (314 exist upstream)
-        "\t\t\t\t\t\t\t\t\t\n"
+        "\t\t\t\t\t\t\t\t\t\t\n"
     )
     return {10482649: general, 10482648: rucc, 3344764: mit}
 
@@ -268,8 +268,8 @@ def test_mohr_build_skips_spae_normalizes_bitemporal_fips_and_verifies_odcs(
     assert mit_by_state["NC"].capital_total == pytest.approx(40000.0)
     assert mit_by_state["NM"].county == "Bernalillo"
     assert mit_by_state["NM"].county_fips_2022 == "35001"
-    assert mit_by_state["NM"].operating_total == pytest.approx(1050000.0)
-    assert mit_by_state["NM"].capital_total == pytest.approx(150000.0)
+    assert mit_by_state["NM"].operating_total == pytest.approx(1200000.0)
+    assert pd.isna(mit_by_state["NM"].capital_total)
     assert mit_by_state["WI"].county_fips_2022 == "55001"
 
     _assert_parquet_receipt_and_odcs(
@@ -348,6 +348,77 @@ def test_mohr_rejects_http_206_and_xhtml_throttle_pages(tmp_path: Path) -> None:
             transport=httpx.MockTransport(_disguised_html_datafile),
         )
     assert not (tmp_path / "case_html_body" / mohr.MOHR_GENERAL_TAB).exists()
+
+
+def test_mohr_mit_opcap_state_specific_sums_and_ny_null_guard(tmp_path: Path) -> None:
+    """State-specific op/cap sums include companion lines; NY stays NULL; rev label preserved."""
+    tab = tmp_path / "mit_states.tab"
+    tab.write_text(
+        "state\tcounty\tyear\tFYend\telect_tot_expnd\tgaap\t"
+        "OperatingExpenditure\tCapitalOutlay\tpersonalservices\tdebtservice\t"
+        "personalserv\topexpnd\tsupplesmaterials\tequiprental\tcapitaloutlay_A\t"
+        "SalariesandWages\tEmployeeBenefits\tServicesandSupplies\tCapitalOutlay_B\t"
+        "salaries\toperating\t"
+        "election_serv_charges_revenue\telect_contr_expnd\telections_empl_bnfts\t"
+        "elect_equip_and_cap_outlay\t"
+        "electop\telectconst\telectfixed\n"
+        # FL complete: personalservices + OperatingExpenditure
+        "FL\tAlachua\t2012\t9\t1629634\t1\t614569\t48775\t966290\t\t"
+        "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n"
+        # FL missing personalservices -> operating_total must be NULL (never drop it silently)
+        "FL\tBaker\t2012\t9\t500000\t1\t100000\t10000\t\t\t"
+        "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n"
+        # NE with supplies & rental included alongside personalserv + opexpnd
+        "NE\tButler\t2008\t6\t47058\t1\t\t\t\t\t"
+        "30240\t3658\t11332\t1400\t428\t\t\t\t\t\t\t\t\t\t\t\t\t\n"
+        # NE missing personalserv -> operating_total must be NULL
+        "NE\tClay\t2008\t6\t20000\t1\t\t\t\t\t"
+        "\t17737\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t\n"
+        # NV complete
+        "NV\tWashoe\t2008\t6\t1000\t1\t\t\t\t\t"
+        "\t\t\t\t\t400\t100\t300\t200\t\t\t\t\t\t\t\t\t\n"
+        # NV missing EmployeeBenefits -> operating_total must be NULL
+        "NV\tChurchill\t2008\t6\t6121\t1\t\t\t\t\t"
+        "\t\t\t\t\t33\t\t6088\t\t\t\t\t\t\t\t\t\t\n"
+        # NC complete electop + (electconst + electfixed)
+        "NC\tWake\t2012\t6\t2500\t1\t\t\t\t\t"
+        "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t2000\t300\t200\n"
+        # NC missing electfixed -> capital_total must be NULL
+        "NC\tDurham\t2012\t6\t2500\t1\t\t\t\t\t"
+        "\t\t\t\t\t\t\t\t\t\t\t\t\t\t\t2000\t300\t\n"
+        # NY shifted subcolumns -> op/cap MUST be NULL, rev column preserved verbatim
+        "NY\tBroome\t2012\t12\t1571278\t1\t\t\t\t\t"
+        "\t\t\t\t\t\t\t\t\t\t100000\t885721\t199328\t902\t486229\t\t\t\n",
+        encoding="utf-8",
+    )
+    df = mohr.parse_mohr_mit_opcap_tab(tab)
+    by_c = {r.county: r for r in df.itertuples(index=False)}
+
+    assert by_c["Alachua"].operating_total == pytest.approx(1_580_859.0)
+    assert by_c["Alachua"].capital_total == pytest.approx(48_775.0)
+    assert pd.isna(by_c["Baker"].operating_total)
+
+    assert by_c["Butler"].operating_total == pytest.approx(30240 + 3658 + 11332 + 1400)
+    assert by_c["Butler"].capital_total == pytest.approx(428.0)
+    assert pd.isna(by_c["Clay"].operating_total)
+
+    assert by_c["Washoe"].operating_total == pytest.approx(800.0)
+    assert by_c["Washoe"].capital_total == pytest.approx(200.0)
+    assert pd.isna(by_c["Churchill"].operating_total)
+
+    assert by_c["Wake"].operating_total == pytest.approx(2000.0)
+    assert by_c["Wake"].capital_total == pytest.approx(500.0)
+    assert pd.isna(by_c["Durham"].capital_total)
+
+    # NY op/cap stay NULL and election_serv_charges_revenue is preserved without subtraction.
+    assert pd.isna(by_c["Broome"].operating_total)
+    assert pd.isna(by_c["Broome"].capital_total)
+    assert by_c["Broome"].elect_tot_expnd == pytest.approx(1_571_278.0)
+    assert by_c["Broome"].election_serv_charges_revenue == pytest.approx(885_721.0)
+
+    # Neither spec declares a fake non-null PK (upstream contains nulls/duplicates).
+    assert mohr.DATASET_SPECS["mohr_general_finance"].primary_key == ()
+    assert mohr.DATASET_SPECS["mohr_mit_opcap_finance"].primary_key == ()
 
 
 # ---------------------------------------------------------------------------

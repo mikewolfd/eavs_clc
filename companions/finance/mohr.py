@@ -216,7 +216,7 @@ _MIT_BREAKDOWN_RENAME: tuple[tuple[str, str], ...] = (
     ("elections", "elections"),
     ("salaries", "salaries"),
     ("operating", "operating"),
-    ("election_serv_charges_revenue", "election_serv_charges_revenue"),
+    ("election_serv_charges_revenue", "election_serv_charges_revenue"),  # NY A1450 exp sub-acct
     ("elect_contr_expnd", "elect_contr_expnd"),
     ("elections_empl_bnfts", "elections_empl_bnfts"),
     ("elect_equip_and_cap_outlay", "elect_equip_and_cap_outlay"),
@@ -293,6 +293,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "(09110-09190) via ct_town_fips.",
             "Statewide (AK/DE), multi-county municipal boards (Aurora IL), and standalone legacy "
             "CT counties without town FIPS intentionally leave county_fips_2022 null.",
+            "No non-null natural primary key exists verbatim upstream: only Year, State_Abbr, "
+            "and state_fips are non-null across all 67,938 rows while county_fips_2022 (25), "
+            "jurisdiction_fips_10 (43,516), jurisdiction_name (7,739), and jurisdiction_type "
+            "(23,107) contain nulls.",
         ),
         description=(
             "Mohr et al. (2024) local election administration expenditure panel (1994-2017) "
@@ -336,6 +340,18 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "jurisdiction) crosswalk from General Dataset.tab, RUCC 2013, and WI county parser.",
             "Blank trailing rows (314 upstream all-null lines) are removed; non-empty upstream "
             "duplicate (State_Abbr, county, Year) rows are preserved verbatim.",
+            "No non-null natural primary key exists verbatim upstream: (Year, State_Abbr, county) "
+            "is non-null but carries 62 duplicate rows (MA, ME, MI, WI, TN, VA, FL), and "
+            "county_fips_2022 is null on 8,178 rows.",
+            "NY subcolumns are shifted relative to NY OSC ST-3 A1450 accounts: operating_total "
+            "and capital_total are intentionally NULL for NY. Despite its upstream label, "
+            "election_serv_charges_revenue ($377.96M across 2004-2016) behaves as an A1450 "
+            "operating expenditure sub-account rather than offsetting revenue: across 285 "
+            "NY OSC overlap rows (2012-2016), rev+contr+equip+pers equals A1450 operating within "
+            "$1 on 269/285 rows, elections_empl_bnfts equals A14502 capital on 274/285 rows, and "
+            "where elect_tot_expnd equals NY OSC total (115 rows), rev is >0 on all 115 and "
+            "sum(all 5 subcolumns) matches elect_tot_expnd within $1 on 114/115 rows. Keep "
+            "election_serv_charges_revenue verbatim and DO NOT subtract it from elect_tot_expnd.",
         ),
         description=(
             "Mohr et al. MIT 2017 Grant local election finance panel with total expenditure and "
@@ -1072,16 +1088,78 @@ def parse_mohr_mit_opcap_tab(
 
     out = pd.DataFrame(out_cols, index=raw.index)
 
-    # Harmonized operating & capital totals coalesced across state-specific reporting columns.
-    op_total = out["operating_expenditure"].copy()
-    for alt in ("operating", "op_expnd", "elect_op"):
-        op_total = op_total.where(op_total.notna(), out[alt])
-    out["operating_total"] = op_total
+    # State-verified operating & capital totals matching budget_harmonizer accounting rules.
+    # Avoid cross-state coalescing that silently drops companion lines (e.g., FL personal_services,
+    # NE personal_serv, NM salaries, NV salaries_and_wages/employee_benefits, NC elect_const/fixed)
+    # and leave NY NULL where upstream subcolumns are shifted relative to NY OSC ST-3 A1450.
+    f64 = pd.ArrowDtype(pa.float64())
+    na_f64 = pd.Series([pd.NA] * len(out), index=out.index, dtype=f64)
+    st_s = out["State_Abbr"].astype("string")
+    is_ny = (st_s == "NY").fillna(False)
+    is_fl = (st_s == "FL").fillna(False)
+    is_nc = (st_s == "NC").fillna(False)
+    is_nv = (st_s == "NV").fillna(False)
+    is_nm = (st_s == "NM").fillna(False)
+    is_ne = (st_s == "NE").fillna(False)
 
-    cap_total = out["capital_outlay"].copy()
-    for alt in ("elect_equip_and_cap_outlay", "capital_outlay_a", "capital_outlay_b"):
-        cap_total = cap_total.where(cap_total.notna(), out[alt])
-    out["capital_total"] = cap_total
+    op_total = na_f64.copy()
+    cap_total = na_f64.copy()
+
+    # FL: full operating = personal_services + operating_expenditure (strict: NA if either missing).
+    fl_op = (out["personal_services"] + out["operating_expenditure"]).where(
+        out["personal_services"].notna() & out["operating_expenditure"].notna(), pd.NA
+    )
+    op_total = op_total.where(~is_fl, fl_op)
+    cap_total = cap_total.where(~is_fl, out["capital_outlay"])
+
+    # NC: operating = elect_op; capital = elect_const + elect_fixed (strict when both present).
+    nc_op = out["elect_op"].where(out["elect_op"].notna(), out["operating_expenditure"])
+    nc_cap_raw = (out["elect_const"] + out["elect_fixed"]).where(
+        out["elect_const"].notna() & out["elect_fixed"].notna(), pd.NA
+    )
+    nc_no_split_cols = out["elect_const"].isna() & out["elect_fixed"].isna()
+    nc_cap = nc_cap_raw.where(~nc_no_split_cols, out["capital_outlay"])
+    op_total = op_total.where(~is_nc, nc_op)
+    cap_total = cap_total.where(~is_nc, nc_cap)
+
+    # NV: operating = salaries_and_wages + employee_benefits + services_and_supplies (strict).
+    nv_op = (
+        out["salaries_and_wages"] + out["employee_benefits"] + out["services_and_supplies"]
+    ).where(
+        out["salaries_and_wages"].notna()
+        & out["employee_benefits"].notna()
+        & out["services_and_supplies"].notna(),
+        pd.NA,
+    )
+    op_total = op_total.where(~is_nv, nv_op)
+    cap_total = cap_total.where(~is_nv, out["capital_outlay_b"])
+
+    # NM: operating = salaries + operating (strict); no capital line in upstream Mohr NM table.
+    nm_op = (out["salaries"] + out["operating"]).where(
+        out["salaries"].notna() & out["operating"].notna(), pd.NA
+    )
+    op_total = op_total.where(~is_nm, nm_op)
+
+    # NE: require both personal_serv and op_expnd; add supplies_materials/equip_rental when present
+    # (median ratio vs elect_tot_expnd rises from 0.738 to 0.950 when supplies & rentals are added).
+    ne_base = out["personal_serv"].notna() & out["op_expnd"].notna()
+    ne_op = (
+        out["personal_serv"]
+        + out["op_expnd"]
+        + out["supplies_materials"].fillna(0.0)
+        + out["equip_rental"].fillna(0.0)
+    ).where(ne_base, pd.NA)
+    op_total = op_total.where(~is_ne, ne_op)
+    cap_total = cap_total.where(~is_ne, out["capital_outlay_a"])
+
+    # CA and any other non-NY state using direct operating_expenditure / capital_outlay columns.
+    is_other = ~(is_ny | is_fl | is_nc | is_nv | is_nm | is_ne)
+    op_total = op_total.where(~is_other, out["operating_expenditure"])
+    cap_total = cap_total.where(~is_other, out["capital_outlay"])
+
+    # NY explicitly stays NULL because upstream Mohr MIT NY subcolumns are shifted vs NY OSC ST-3.
+    out["operating_total"] = op_total.astype(f64)
+    out["capital_total"] = cap_total.astype(f64)
 
     out = out.sort_values(
         by=["Year", "State_Abbr", "county_fips_2022", "county"],
@@ -1166,6 +1244,11 @@ def build_mohr(
             "doi": MOHR_MIT2017_DOI,
             "crosswalk_matched_fips_2022_rows": int(mit_df["county_fips_2022"].notna().sum()),
             "crosswalk_matched_fips_2020_rows": int(mit_df["county_fips_2020"].notna().sum()),
+            "ny_election_serv_charges_revenue_note": (
+                "Retained verbatim and NOT subtracted from elect_tot_expnd; NY OSC ST-3 "
+                "overlap (2012-2016) shows it behaves as an A1450 operating expenditure "
+                "sub-account rather than offsetting revenue."
+            ),
         },
     )
     mit_odcs = write_odcs_contract(

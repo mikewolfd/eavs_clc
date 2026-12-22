@@ -1,18 +1,38 @@
-"""Shared encoding, calamine Excel, redaction, PII-scrub, and geo-bridge helpers for Wave 3."""
+"""Shared encoding, calamine Excel, redaction, PII-scrub, shred, k11, and geo-bridge helpers."""
 
 from __future__ import annotations
 
 import codecs
 from collections.abc import Mapping, Sequence
+import os
 from pathlib import Path
 import re
 from typing import Any
 
+import numpy as np
 import pandas as pd
 import pyarrow as pa
 
 from companions.common import ConnectorTier, EntityGrain
 from companions.odcs import ContractOrigin, DatasetSpec, RelationshipSpec
+
+# Canonical Utah MN2 / protected privacy-tier substrings banned from public churn & mail tables.
+FORBIDDEN_PROTECTED_TOKENS: tuple[str, ...] = (
+    "voters_removed_at_risk",
+    "voters_removed_private",
+    "voters_removed_withheld",
+    "at_risk",
+    "at-risk",
+    "safe_at_home",
+    "safe at home",
+    "address_confidentiality",
+    "address confidentiality",
+    "confidential_voter",
+    "protected_voter",
+    "domestic_violence",
+)
+
+MIN_K11_CELL_THRESHOLD: int = 11
 
 _INDEPENDENT_CITY_STATES: frozenset[str] = frozenset({"MD", "MO", "NV", "VA"})
 _REDACTED_TOKENS: frozenset[str] = frozenset(
@@ -221,6 +241,150 @@ def scrub_free_text_pii(series: pd.Series) -> pd.Series:
         txt = _PHONE_RE.sub("[REDACTED_PHONE]", txt)
         cleaned.append(txt)
     return pd.Series(cleaned, index=series.index, dtype=pd.ArrowDtype(pa.string()))
+
+
+def safe_shred_raw_file(
+    path: Path,
+    *,
+    allowed_root: Path,
+    overwrite: bool = True,
+) -> bool:
+    """Zero-overwrite (optional) and unlink ``path`` strictly inside ``allowed_root``.
+
+    Resolves symlinks and relative segments before verifying containment. Refuses symlinks,
+    ``allowed_root`` itself, and any path resolving outside ``allowed_root`` with ``ValueError``.
+    Returns ``True`` if an existing regular file was removed, else ``False``.
+    """
+    raw_path = Path(path)
+    root = Path(allowed_root).resolve(strict=False)
+    resolved_parent = raw_path.parent.resolve(strict=False)
+    target = raw_path.resolve(strict=False)
+    if raw_path.is_symlink():
+        raise ValueError(f"Refusing to shred symlink {raw_path} (allowed_root={root}).")
+    if (
+        not resolved_parent.is_relative_to(root)
+        or target == root
+        or not target.is_relative_to(root)
+    ):
+        raise ValueError(
+            f"Refusing to shred path outside allowed_root: {raw_path} "
+            f"(resolved={target}, allowed_root={root})."
+        )
+    if not target.exists():
+        return False
+    if not target.is_file():
+        raise ValueError(f"Refusing to shred non-regular file: {target}.")
+    try:
+        if overwrite:
+            size = target.stat().st_size
+            if size > 0:
+                with target.open("r+b") as fh:
+                    remaining = size
+                    zero_buf = b"\x00" * min(size, 65_536)
+                    while remaining > 0:
+                        chunk = zero_buf if remaining >= len(zero_buf) else b"\x00" * remaining
+                        fh.write(chunk)
+                        remaining -= len(chunk)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+    finally:
+        target.unlink(missing_ok=True)
+    return not target.exists()
+
+
+def assert_no_forbidden_protected_tokens(
+    df: pd.DataFrame,
+    *,
+    table_name: str,
+    skip_cols: frozenset[str] = frozenset({"State_Abbr", "county_fips_2022"}),
+) -> None:
+    """Fail closed if any string column contains Utah MN2 or protected-voter tokens."""
+    for col in df.columns:
+        if col in skip_cols:
+            continue
+        dtype = df[col].dtype
+        is_str = pd.api.types.is_string_dtype(dtype) or (
+            isinstance(dtype, pd.ArrowDtype)
+            and (
+                pa.types.is_string(dtype.pyarrow_dtype)
+                or pa.types.is_large_string(dtype.pyarrow_dtype)
+            )
+        )
+        if not is_str:
+            continue
+        vals = df[col].dropna().astype(str).str.lower()
+        for tok in FORBIDDEN_PROTECTED_TOKENS:
+            if vals.str.contains(tok, regex=False).any():
+                raise ValueError(
+                    f"{table_name}.{col}: Utah MN2 / protected-voter guardrail blocked "
+                    f"forbidden token {tok!r}."
+                )
+
+
+def validate_k11_suppression(
+    df: pd.DataFrame,
+    *,
+    flag_col: str = "is_k11_suppressed",
+    k_min: int = MIN_K11_CELL_THRESHOLD,
+    count_cols: Sequence[str] = (),
+    masked_cols: Sequence[str] = (),
+    suppression_reason_col: str | None = None,
+    allowed_suppressed_reasons: frozenset[str] = frozenset({"k11_suppressed"}),
+    table_name: str = "",
+) -> np.ndarray:
+    """Fail closed on null suppression flags, small unsuppressed cells, and leaked values.
+
+    Returns the validated non-nullable boolean suppression mask as a NumPy ``bool`` array.
+    """
+    prefix = f"{table_name}: " if table_name else ""
+    if k_min < MIN_K11_CELL_THRESHOLD:
+        raise ValueError(
+            f"{prefix}k_min cannot be lowered below {MIN_K11_CELL_THRESHOLD} (got {k_min})."
+        )
+    if flag_col not in df.columns:
+        raise ValueError(f"{prefix}missing suppression flag column {flag_col!r}.")
+
+    flag_raw = df[flag_col]
+    if flag_raw.isna().any():
+        raise ValueError(f"{prefix}{flag_col} must not contain nulls.")
+    flag_bool = flag_raw.astype("boolean")
+    if flag_bool.isna().any():
+        raise ValueError(f"{prefix}{flag_col} must not contain nulls.")
+    sup = flag_bool.to_numpy(dtype=bool)
+
+    if suppression_reason_col is not None:
+        if suppression_reason_col not in df.columns:
+            raise ValueError(
+                f"{prefix}missing suppression reason column {suppression_reason_col!r}."
+            )
+        rsn_raw = df[suppression_reason_col]
+        if rsn_raw.isna().any():
+            raise ValueError(f"{prefix}{suppression_reason_col} must not contain nulls.")
+        rsn = rsn_raw.astype(str).to_numpy()
+        allowed_supp = sorted(allowed_suppressed_reasons)
+        bad_unsupp = (~sup) & (rsn != "none")
+        bad_supp = sup & (~np.isin(rsn, allowed_supp))
+        if np.any(bad_unsupp) or np.any(bad_supp):
+            bad_vals = sorted({str(v) for v in rsn[bad_unsupp | bad_supp].tolist()})
+            raise ValueError(
+                f"{prefix}invalid or mismatched {suppression_reason_col} values {bad_vals!r}; "
+                f"expected 'none' when {flag_col}=False and one of {allowed_supp!r} when True."
+            )
+
+    for ccol in count_cols:
+        vals = pd.to_numeric(df[ccol], errors="coerce").to_numpy(dtype=float, na_value=np.nan)
+        if np.any(np.isfinite(vals) & (vals < 0.0)):
+            raise ValueError(f"{prefix}Negative count in {ccol}.")
+        if np.any((~sup) & np.isfinite(vals) & (vals > 0.0) & (vals < k_min)):
+            raise ValueError(f"{prefix}Unsuppressed {ccol} < {k_min}.")
+        if np.any(sup & np.isfinite(vals)):
+            raise ValueError(f"{prefix}Suppressed row leaks non-null {ccol}.")
+
+    for mcol in masked_cols:
+        if np.any(sup & df[mcol].notna().to_numpy(dtype=bool)):
+            raise ValueError(f"{prefix}Suppressed row leaks non-null {mcol}.")
+
+    return sup
 
 
 def build_state_admin_spec(

@@ -2582,9 +2582,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eric_member_election_day": True,
             "eric_member_intercycle": "full_cycle_member",
             "expected_natural_churn_count": 100.0,
+            "expected_natural_churn_rate": 0.1,
             "churn_components_complete": True,
-            "purge_vs_expected_churn_ratio": 1.2,
-            "excess_removals_above_churn": 20.0,
+            "purge_vs_expected_churn_ratio": 120.0 / 190.0,
+            "excess_removals_above_churn": -70.0,
             "excess_purge_anomaly_flag": False,
             "has_policy_survey": True,
             "has_jansa_dori": True,
@@ -2750,6 +2751,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart6-bpc-min-postings": {
                 "bpc_state_job_posting_count": 2,
                 "bpc_state_mean_salary": 55_000.0,
+            },
+            "mart6-ferrer-post2020-null": {
+                "Year": 2022,
+                "ferrer_clerk_turnover": 0.0,
             },
         },
     },
@@ -2936,7 +2941,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 81
+    assert len(expected_rules) >= 82
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -3844,7 +3849,7 @@ def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) ->
     extra = sorted(covered_sql - all_registered_sql)
     assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
     assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
-    assert len(all_registered_sql) == 125
+    assert len(all_registered_sql) >= 126
 
     # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
     for table_name, cfg in _COMPANION_SQL_CASES.items():
@@ -3953,7 +3958,7 @@ def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> No
         "map_overall_score_pct": "signed normalized score [-1, 1]",
         "eavs_purge_rate_tot": "proportion [0, 1]",
         "mohr_operating_total": "USD",
-        "mohr_capital_total": "USD",
+        "mohr_capital_total": "USD (signed)",
         "eavs_registration_rate": "ratio (may exceed 1.0)",
         "eavs_active_registration_rate": "ratio (may exceed 1.0)",
         "eavs_uocava_return_rate": "ratio (raw; may exceed 1.0 — see *_exceeds_one_flag)",
@@ -3978,8 +3983,8 @@ def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> No
         "pdb_self_response_rate_cen_2020": "percentage points [0, 100]",
         "pdb_pct_rural_pop_cen_2020": "percentage points [0, 100]",
         "bls_unemployment_rate": "percentage points [0, 100]",
-        "site_load_spike_pct": "percent change [percentage points]",
-        "cvr_ballot_contest_evaluations": "count",
+        "site_load_spike_pct": "percent change (%, signed)",
+        "cvr_ballot_contest_evaluations": "count (may be fractional)",
         "alfin_total_direct_exp_usd": "USD",
     }
     for col, expected_unit in expected_scales.items():

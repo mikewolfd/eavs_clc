@@ -28,6 +28,23 @@ const PAGE_SIZE = 1000;
 
 export type TriggerMode = "cron" | "manual_canary";
 
+export const VALID_POLL_TIER_MODES = ["free_staging_canary", "paid_election_window"] as const;
+export type PollTierMode = (typeof VALID_POLL_TIER_MODES)[number];
+
+export function resolvePollTierMode(rawTierMode: string | undefined): PollTierMode {
+  const effective =
+    rawTierMode === undefined || rawTierMode === ""
+      ? FEED_REGISTRY.tier_mode_default
+      : rawTierMode;
+  if (effective === "free_staging_canary" || effective === "paid_election_window") {
+    return effective;
+  }
+  throw new Error(
+    `Invalid POLL_TIER_MODE: ${JSON.stringify(effective)}. ` +
+      `Expected one of: ${VALID_POLL_TIER_MODES.join(", ")}.`,
+  );
+}
+
 export interface FeedPollOutcome {
   feed_id: string;
   county_fips_2022: string;
@@ -456,30 +473,60 @@ function computeBackoffUntilUtc(now: Date, consecutiveFailures: number): string 
 async function persistFeedHealth(
   db: D1Database,
   outcomes: readonly FeedPollOutcome[],
-  priorHealth: ReadonlyMap<string, FeedHealthRow>,
   now: Date,
 ): Promise<void> {
   if (outcomes.length === 0) {
     return;
   }
   const nowIso = now.toISOString();
+  const b5m = computeBackoffUntilUtc(now, 1);
+  const b10m = computeBackoffUntilUtc(now, 2);
+  const b20m = computeBackoffUntilUtc(now, 3);
+  const b40m = computeBackoffUntilUtc(now, 4);
+  const b60m = computeBackoffUntilUtc(now, 5);
   const statements = outcomes.map((out) => {
-    const priorFailures = priorHealth.get(out.feed_id)?.consecutive_failures ?? 0;
-    const nextFailures = out.ok ? 0 : priorFailures + 1;
-    const backoffUntil = out.ok ? null : computeBackoffUntilUtc(now, nextFailures);
+    if (out.ok) {
+      return db
+        .prepare(
+          "INSERT INTO feed_health (" +
+            "feed_id, county_fips_2022, state_abbr, last_attempt_utc, last_success_utc, " +
+            "last_http_status, last_row_count, consecutive_failures, backoff_until_utc, last_error" +
+            ") VALUES (?1, ?2, ?3, ?4, ?4, ?5, ?6, 0, NULL, NULL) " +
+            "ON CONFLICT(feed_id) DO UPDATE SET " +
+            "last_attempt_utc = excluded.last_attempt_utc, " +
+            "last_success_utc = excluded.last_success_utc, " +
+            "last_http_status = excluded.last_http_status, " +
+            "last_row_count = excluded.last_row_count, " +
+            "consecutive_failures = 0, " +
+            "backoff_until_utc = NULL, " +
+            "last_error = NULL",
+        )
+        .bind(
+          out.feed_id,
+          out.county_fips_2022,
+          out.state_abbr,
+          nowIso,
+          out.http_status,
+          out.row_count,
+        );
+    }
     return db
       .prepare(
         "INSERT INTO feed_health (" +
           "feed_id, county_fips_2022, state_abbr, last_attempt_utc, last_success_utc, " +
           "last_http_status, last_row_count, consecutive_failures, backoff_until_utc, last_error" +
-          ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) " +
+          ") VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 1, ?8, ?7) " +
           "ON CONFLICT(feed_id) DO UPDATE SET " +
           "last_attempt_utc = excluded.last_attempt_utc, " +
-          "last_success_utc = COALESCE(excluded.last_success_utc, feed_health.last_success_utc), " +
           "last_http_status = excluded.last_http_status, " +
           "last_row_count = excluded.last_row_count, " +
-          "consecutive_failures = excluded.consecutive_failures, " +
-          "backoff_until_utc = excluded.backoff_until_utc, " +
+          "consecutive_failures = feed_health.consecutive_failures + 1, " +
+          "backoff_until_utc = CASE " +
+          "WHEN feed_health.consecutive_failures + 1 <= 1 THEN ?8 " +
+          "WHEN feed_health.consecutive_failures + 1 = 2 THEN ?9 " +
+          "WHEN feed_health.consecutive_failures + 1 = 3 THEN ?10 " +
+          "WHEN feed_health.consecutive_failures + 1 = 4 THEN ?11 " +
+          "ELSE ?12 END, " +
           "last_error = excluded.last_error",
       )
       .bind(
@@ -487,21 +534,77 @@ async function persistFeedHealth(
         out.county_fips_2022,
         out.state_abbr,
         nowIso,
-        out.ok ? nowIso : null,
         out.http_status,
         out.row_count,
-        nextFailures,
-        backoffUntil,
         out.error,
+        b5m,
+        b10m,
+        b20m,
+        b40m,
+        b60m,
       );
   });
   await db.batch(statements);
+}
+
+function parseNonNegativeIntMeta(raw: string | undefined, fallback: number): number {
+  if (raw === undefined || !/^\d+$/.test(raw)) {
+    return fallback;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : fallback;
+}
+
+async function reconcilePollTickFromR2Object(
+  db: D1Database,
+  r2Key: string,
+  obj: R2Object,
+  fallback: {
+    electionId: string;
+    polledUtc: string;
+    triggerMode: TriggerMode;
+  },
+): Promise<boolean> {
+  const meta = obj.customMetadata ?? {};
+  const triggerMode: TriggerMode =
+    meta.trigger_mode === "cron" || meta.trigger_mode === "manual_canary"
+      ? meta.trigger_mode
+      : fallback.triggerMode;
+  const result = await db
+    .prepare(
+      "INSERT OR IGNORE INTO poll_ticks (" +
+        "r2_key, election_id, polled_utc, feeds_attempted, feeds_succeeded, " +
+        "feeds_failed, total_records, gzip_bytes, trigger_mode" +
+        ") VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+    )
+    .bind(
+      r2Key,
+      meta.election_id || fallback.electionId,
+      meta.polled_utc || fallback.polledUtc,
+      parseNonNegativeIntMeta(meta.feeds_attempted, 0),
+      parseNonNegativeIntMeta(meta.feeds_succeeded, 0),
+      parseNonNegativeIntMeta(meta.feeds_failed, 0),
+      parseNonNegativeIntMeta(meta.record_count, 0),
+      obj.size,
+      triggerMode,
+    )
+    .run();
+  return (result.meta?.changes ?? 0) > 0;
+}
+
+function safePathname(rawUrl: string): string {
+  try {
+    return new URL(rawUrl).pathname;
+  } catch {
+    return "<invalid-url>";
+  }
 }
 
 export async function runPollTick(env: Env, options: PollTickOptions): Promise<PollTickResult> {
   const now = options.now ?? new Date();
   const polledUtc = now.toISOString();
   const fetchFn = options.fetchFn ?? fetch;
+  const tierMode = resolvePollTierMode(env.POLL_TIER_MODE);
 
   const activeWindow = await checkActiveElectionWindow(env.WAIT_TIMES_DB, polledUtc);
   let electionId: string | null = options.electionIdOverride ?? null;
@@ -546,12 +649,18 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   const r2Key = buildTickR2Key(electionId, now);
   const existingObj = await env.WAIT_TIMES_BUCKET.head(r2Key);
   if (existingObj !== null) {
+    const reconciled = await reconcilePollTickFromR2Object(env.WAIT_TIMES_DB, r2Key, existingObj, {
+      electionId,
+      polledUtc,
+      triggerMode: options.triggerMode,
+    });
     console.log(
       JSON.stringify({
         event: "poll_tick_skipped_existing_r2_key",
         election_id: electionId,
         r2_key: r2Key,
         polled_utc: polledUtc,
+        poll_tick_reconciled: reconciled,
       }),
     );
     return {
@@ -569,7 +678,6 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
     };
   }
 
-  const tierMode = env.POLL_TIER_MODE || FEED_REGISTRY.tier_mode_default;
   const candidateFeeds = options.feedsOverride ?? FEED_REGISTRY.feeds;
   const scopedFeeds =
     tierMode === "free_staging_canary"
@@ -651,12 +759,22 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
   });
 
   if (putResult === null) {
+    const winningObj = await env.WAIT_TIMES_BUCKET.head(r2Key);
+    const reconciled =
+      winningObj !== null
+        ? await reconcilePollTickFromR2Object(env.WAIT_TIMES_DB, r2Key, winningObj, {
+            electionId,
+            polledUtc,
+            triggerMode: options.triggerMode,
+          })
+        : false;
     console.log(
       JSON.stringify({
         event: "poll_tick_r2_conditional_skip",
         election_id: electionId,
         r2_key: r2Key,
         polled_utc: polledUtc,
+        poll_tick_reconciled: reconciled,
       }),
     );
     return {
@@ -669,12 +787,12 @@ export async function runPollTick(env: Env, options: PollTickOptions): Promise<P
       feeds_succeeded: feedsSucceeded,
       feeds_failed: feedsFailed,
       total_records: allRecords.length,
-      gzip_bytes: gzipped.byteLength,
+      gzip_bytes: winningObj?.size ?? gzipped.byteLength,
       outcomes: outcomes.map(({ records: _drop, ...summary }) => summary),
     };
   }
 
-  await persistFeedHealth(env.WAIT_TIMES_DB, outcomes, priorHealth, now);
+  await persistFeedHealth(env.WAIT_TIMES_DB, outcomes, now);
   await env.WAIT_TIMES_DB.prepare(
     "INSERT OR IGNORE INTO poll_ticks (" +
       "r2_key, election_id, polled_utc, feeds_attempted, feeds_succeeded, " +
@@ -790,7 +908,7 @@ export async function handleFetchRequest(
     console.error(
       JSON.stringify({
         event: "http_handler_error",
-        path: new URL(request.url).pathname,
+        path: safePathname(request.url),
         error: message,
       }),
     );

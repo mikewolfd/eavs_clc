@@ -1,12 +1,13 @@
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import rawRegistry from "../feeds.json";
 import schemaSql from "../schema.sql?raw";
 import {
   type CanaryAuthEnv,
   handleFetchRequest,
+  resolvePollTierMode,
   runPollTick,
   timingSafeEqualStrings,
 } from "../src/index";
@@ -657,6 +658,263 @@ describe("Workers runtime D1 gate, fail-closed auth, timeout isolation, and immu
     const notFoundResp = await worker.fetch(new Request("https://poller.local/unknown"), env, ctx2);
     await waitOnExecutionContext(ctx2);
     expect(notFoundResp.status).toBe(404);
+  });
+
+  it("fails closed on invalid POLL_TIER_MODE values instead of bypassing the 10-feed cap", async () => {
+    expect(resolvePollTierMode(undefined)).toBe("free_staging_canary");
+    expect(resolvePollTierMode("")).toBe("free_staging_canary");
+    expect(resolvePollTierMode("free_staging_canary")).toBe("free_staging_canary");
+    expect(resolvePollTierMode("paid_election_window")).toBe("paid_election_window");
+
+    for (const badMode of [
+      "paid_election_windows",
+      "FREE_STAGING_CANARY",
+      "free_staging_canary ",
+      "   ",
+      "all",
+    ]) {
+      expect(() => resolvePollTierMode(badMode)).toThrow(/Invalid POLL_TIER_MODE/);
+      const badEnv = { ...env, POLL_TIER_MODE: badMode } as unknown as Env;
+      let fetched = 0;
+      await expect(
+        runPollTick(badEnv, {
+          triggerMode: "manual_canary",
+          electionIdOverride: "bad_tier_mode_test",
+          now: new Date("2026-11-03T19:30:00.000Z"),
+          feedsOverride: REGISTRY.feeds,
+          fetchFn: async () => {
+            fetched += 1;
+            return Response.json({ features: [] });
+          },
+        }),
+      ).rejects.toThrow(/Invalid POLL_TIER_MODE/);
+      expect(fetched).toBe(0);
+    }
+
+    // Off-cycle cron must also reject a misconfigured POLL_TIER_MODE loudly.
+    const badCronEnv = { ...env, POLL_TIER_MODE: "typo_mode" } as unknown as Env;
+    await expect(
+      runPollTick(badCronEnv, {
+        triggerMode: "cron",
+        now: new Date("2026-12-19T12:00:00.000Z"),
+      }),
+    ).rejects.toThrow(/Invalid POLL_TIER_MODE/);
+  });
+
+  it("increments consecutive_failures and backoff_until_utc atomically across concurrent failures", async () => {
+    const now = new Date("2026-11-03T19:35:00.000Z");
+    const targetFeed = [REGISTRY.feeds.find((f) => f.feed_id === "broward_fl")!];
+
+    let arrived = 0;
+    let release!: () => void;
+    const bothLoadedHealth = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    const failingFetch: typeof fetch = async () => {
+      arrived += 1;
+      if (arrived === 2) {
+        release();
+      }
+      await bothLoadedHealth;
+      return new Response("upstream down", { status: 503 });
+    };
+
+    // Distinct election IDs write distinct R2 keys so BOTH invocations finish loadFeedHealthMap
+    // before either writes feed_health, reproducing the former read-modify-write lost update.
+    const [resA, resB] = await Promise.all([
+      runPollTick(env, {
+        triggerMode: "manual_canary",
+        electionIdOverride: "atomic_fail_a",
+        now,
+        feedsOverride: targetFeed,
+        ignoreBackoff: true,
+        fetchFn: failingFetch,
+      }),
+      runPollTick(env, {
+        triggerMode: "manual_canary",
+        electionIdOverride: "atomic_fail_b",
+        now,
+        feedsOverride: targetFeed,
+        ignoreBackoff: true,
+        fetchFn: failingFetch,
+      }),
+    ]);
+    expect(resA.feeds_failed).toBe(1);
+    expect(resB.feeds_failed).toBe(1);
+
+    const row = await env.WAIT_TIMES_DB.prepare(
+      "SELECT consecutive_failures, backoff_until_utc, last_http_status FROM feed_health WHERE feed_id = ?1",
+    )
+      .bind("broward_fl")
+      .first<{
+        consecutive_failures: number;
+        backoff_until_utc: string | null;
+        last_http_status: number | null;
+      }>();
+    expect(row?.consecutive_failures).toBe(2);
+    expect(row?.last_http_status).toBe(503);
+    expect(row?.backoff_until_utc).toBe(new Date(now.getTime() + 10 * 60_000).toISOString());
+  });
+
+  it("reconciles missing poll_ticks rows from R2 metadata on both existingObj and conditional-put skip paths", async () => {
+    const tick1Time = new Date("2026-11-03T19:40:05.000Z");
+    const tick2Time = new Date("2026-11-03T19:40:30.000Z");
+    const electionId = "reconcile_r2_ok_d1_fail";
+    const expectedKey = buildTickR2Key(electionId, tick1Time);
+    const singleFeed = [REGISTRY.feeds.find((f) => f.feed_id === "adams_co")!];
+
+    // 1. Simulate R2 put succeeding followed immediately by D1 INSERT INTO poll_ticks failing.
+    const realDb = env.WAIT_TIMES_DB;
+    const flakyDb = {
+      prepare(sql: string) {
+        if (sql.includes("INTO poll_ticks")) {
+          return {
+            bind() {
+              return {
+                async run() {
+                  throw new Error("Simulated transient D1 outage on poll_ticks insert");
+                },
+              };
+            },
+          };
+        }
+        return realDb.prepare(sql);
+      },
+      batch: (stmts: D1PreparedStatement[]) => realDb.batch(stmts),
+    } as unknown as D1Database;
+
+    const flakyEnv: Env = { ...env, WAIT_TIMES_DB: flakyDb };
+    await expect(
+      runPollTick(flakyEnv, {
+        triggerMode: "manual_canary",
+        electionIdOverride: electionId,
+        now: tick1Time,
+        feedsOverride: singleFeed,
+        fetchFn: async () =>
+          Response.json({
+            features: [
+              {
+                attributes: { facilityid: "R-1", name: "Reconciled Site", waittime: 12 },
+                geometry: { x: -104.9389, y: 39.8267 },
+              },
+            ],
+          }),
+      }),
+    ).rejects.toThrow(/Simulated transient D1 outage/);
+
+    const r2Obj = await env.WAIT_TIMES_BUCKET.head(expectedKey);
+    expect(r2Obj).not.toBeNull();
+    const beforeCount = await realDb
+      .prepare("SELECT COUNT(*) AS n FROM poll_ticks WHERE r2_key = ?1")
+      .bind(expectedKey)
+      .first<{ n: number }>();
+    expect(beforeCount?.n).toBe(0);
+
+    // 2. Subsequent retry sees existingObj !== null and heals the missing poll_ticks row from R2 metadata.
+    const retryRes = await runPollTick(env, {
+      triggerMode: "manual_canary",
+      electionIdOverride: electionId,
+      now: tick2Time,
+      feedsOverride: singleFeed,
+      fetchFn: async () => {
+        throw new Error("Should not fetch when R2 object already exists");
+      },
+    });
+    expect(retryRes.status).toBe("skipped_existing");
+    expect(retryRes.gzip_bytes).toBe(r2Obj!.size);
+
+    const healed = await realDb
+      .prepare(
+        "SELECT r2_key, election_id, polled_utc, feeds_attempted, feeds_succeeded, feeds_failed, " +
+          "total_records, gzip_bytes, trigger_mode FROM poll_ticks WHERE r2_key = ?1",
+      )
+      .bind(expectedKey)
+      .first<{
+        r2_key: string;
+        election_id: string;
+        polled_utc: string;
+        feeds_attempted: number;
+        feeds_succeeded: number;
+        feeds_failed: number;
+        total_records: number;
+        gzip_bytes: number;
+        trigger_mode: string;
+      }>();
+    expect(healed).toEqual({
+      r2_key: expectedKey,
+      election_id: electionId,
+      polled_utc: tick1Time.toISOString(),
+      feeds_attempted: 1,
+      feeds_succeeded: 1,
+      feeds_failed: 0,
+      total_records: 1,
+      gzip_bytes: r2Obj!.size,
+      trigger_mode: "manual_canary",
+    });
+
+    // 3. Repeat on conditional-put loser path (putResult === null) after clearing poll_ticks row.
+    await realDb.prepare("DELETE FROM poll_ticks WHERE r2_key = ?1").bind(expectedKey).run();
+    const realBucket = env.WAIT_TIMES_BUCKET;
+    let headCalls = 0;
+    const raceLoserBucket = {
+      async head(key: string) {
+        headCalls += 1;
+        // First head returns null to simulate race; second head returns the winner's R2Object.
+        return headCalls === 1 ? null : await realBucket.head(key);
+      },
+      async put() {
+        return null;
+      },
+    } as unknown as R2Bucket;
+
+    const loserRes = await runPollTick(
+      { ...env, WAIT_TIMES_BUCKET: raceLoserBucket },
+      {
+        triggerMode: "manual_canary",
+        electionIdOverride: electionId,
+        now: tick2Time,
+        feedsOverride: singleFeed,
+        ignoreBackoff: true,
+        fetchFn: async () => Response.json({ features: [] }),
+      },
+    );
+    expect(loserRes.status).toBe("skipped_existing");
+    expect(headCalls).toBe(2);
+
+    const healedFromRace = await realDb
+      .prepare("SELECT polled_utc, total_records, gzip_bytes FROM poll_ticks WHERE r2_key = ?1")
+      .bind(expectedKey)
+      .first<{ polled_utc: string; total_records: number; gzip_bytes: number }>();
+    expect(healedFromRace).toEqual({
+      polled_utc: tick1Time.toISOString(),
+      total_records: 1,
+      gzip_bytes: r2Obj!.size,
+    });
+  });
+
+  it("handles malformed request.url in handleFetchRequest catch block without throwing", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const ctx = createExecutionContext();
+      const resp = await handleFetchRequest(
+        { url: "http://[::1", method: "GET" } as unknown as Request,
+        env,
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      expect(resp.status).toBe(500);
+      expect(await resp.json()).toEqual({ error: "Internal server error" });
+      expect(errSpy).toHaveBeenCalledTimes(1);
+      const payload = JSON.parse(String(errSpy.mock.calls[0]?.[0])) as {
+        event: string;
+        path: string;
+      };
+      expect(payload.event).toBe("http_handler_error");
+      expect(payload.path).toBe("<invalid-url>");
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });
 

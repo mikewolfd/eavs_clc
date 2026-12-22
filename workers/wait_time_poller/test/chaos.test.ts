@@ -891,7 +891,8 @@ describe("Cloudflare Worker chaos hardening suite (C1-C12)", () => {
 
     const [resA, resB] = await Promise.all([tickA, tickB]);
 
-    expect(headArrivals).toBe(2);
+    // 2 initial concurrent heads pass the barrier + 1 loser head reconciles poll_ticks metadata.
+    expect(headArrivals).toBe(3);
     expect(putCalls).toBe(2);
     expect(putNullCount).toBe(1);
     expect([resA.status, resB.status].sort()).toEqual(["completed", "skipped_existing"]);

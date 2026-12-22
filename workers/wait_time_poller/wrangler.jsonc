@@ -5,7 +5,8 @@
   // - Free tier (staging canary default): strictly <= 10 feeds per tick
   //   (Workers Free caps each invocation at 50 subrequests and 10 ms CPU).
   // - Paid tier ($5/mo, activated ONLY during active 2027/2028 Early Voting &
-  //   Election Day windows): scales to 116+ ArcGIS/JSON feeds per 5-minute tick
+  //   Election Day windows): scales across all feeds registered in feeds.json
+  //   (ArcGIS FeatureServer JSON and Tenex HTML dashboards) per 5-minute tick
   //   (10,000 subrequests and 30s-5m CPU per invocation).
   //
   // Secrets (NEVER place in vars or version control):

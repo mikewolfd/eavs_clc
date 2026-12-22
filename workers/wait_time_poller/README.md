@@ -22,12 +22,13 @@ Election Night.
 - Manual `POST /canary` fails closed (`503`) whenever the Wrangler secret `MANUAL_CANARY_TOKEN` is
   unset, and requires a constant-time verified Bearer token (`401` on mismatch) when provisioned.
 - Supports both ArcGIS FeatureServer JSON (`adapter: "arcgis_feature_layer"`) and Tenex ElectionLink
-  Mapbox/Google Maps HTML dashboards (`adapter: "tenex_mapbox_html"`, 24 county feeds tagged
+  Mapbox/Google Maps HTML dashboards (`adapter: "tenex_mapbox_html"`, tagged
   `coded_interval_right_censored` and `poll_schedule: "disabled_off_cycle"`) sharing the same
   4 MiB streaming cap, `deadlineMs` slow-loris abort, PII stripping, and immutable R2 writer.
 - Uses Cloudflare Workers Free tier strictly for the `<= 10`-feed staging canary (`feeds.json`
-  indices 0-9) and Workers Paid (`$5/mo`) during active Early Voting and Election Day windows
-  scaling across all 34 registered feeds (10 ArcGIS + 24 Tenex) and future county additions.
+  indices 0-9, governed by `max_free_tier_feeds`) and Workers Paid (`$5/mo`) during active Early
+  Voting and Election Day windows scaling across all feeds registered in `feeds.json` (see
+  `feeds.json` or `GET /health` for live counts) and future county additions.
 - Offline compaction produces receipt-backed ODCS v3.2.0 Parquet ingested by pure 8-dependency
   loaders in `companions/shocks_polls/wait_times_ingest.py`.
 

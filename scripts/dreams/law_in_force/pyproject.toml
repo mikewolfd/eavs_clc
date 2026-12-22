@@ -1,0 +1,20 @@
+[project]
+name = "eavs-law-in-force-builder"
+version = "0.1.0"
+description = "Isolated offline harvester and citation-normalization builder for Dream #1 (Law-in-Force & Purcell Litigation Engine)."
+requires-python = ">=3.12"
+dependencies = [
+    "beautifulsoup4>=4.12",
+    "citeurl>=12.0",
+    "eyecite>=2.7.8",
+    "httpx>=0.27",
+    "loguru>=0.7",
+    "markdown>=3.7",
+    "pandas>=2.2,<3",
+    "pyarrow>=19.0",
+    "python-calamine>=0.3",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"

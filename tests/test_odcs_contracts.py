@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -36,6 +38,9 @@ from eavs.io import file_sha256, write_parquet_atomic
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DATA_DIR = REPO_ROOT / "data"
+# Vendored canonical RefSpec identifier definitions bundle (Formspec Labs LLC, CC BY 4.0).
+REFSPEC_BUNDLE_PATH = REPO_ROOT / "tests" / "fixtures" / "definitions-bundle.v1.json"
+REFSPEC_BUNDLE_SHA256 = "cce56c00320e86a4ba9325e2aa143a3315c3ed9547aaadaf880ff1d6e0c67e39"
 
 
 def test_odcs_roundtrip_exact_arrow_types_and_concepts(tmp_path: Path) -> None:
@@ -710,6 +715,12 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
     assert not (odcs_out / "product.odps.json").exists()
     assert list((odcs_out / "products").glob("*.odps.json"))
     assert list((odcs_out / "definitions").glob("*.json"))
+    bundle_defs = _load_pinned_refspec_bundle(REFSPEC_BUNDLE_PATH, REFSPEC_BUNDLE_SHA256)
+    emitted_refspec = sorted(
+        p for p in (odcs_out / "definitions").glob("*.json") if p.stem in bundle_defs
+    )
+    assert emitted_refspec
+    _verify_refspec_definitions_subset(REFSPEC_BUNDLE_PATH, REFSPEC_BUNDLE_SHA256, emitted_refspec)
 
     # Verify emitted project.ddk.json + contracts pass standalone topology check and --verify-only
     ddk_proj = json.loads((odcs_out / "project.ddk.json").read_text(encoding="utf-8"))
@@ -1938,94 +1949,187 @@ def test_blind_review_semantic_concept_and_scope_updates() -> None:
     assert any("02261" in c for c in specs["alfin_county_units"].caveats)
 
 
-def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
-    """Shared RefSpec concepts pin exact URNs, RE2-clean patterns, and vintage/domain boundaries."""
+def _load_pinned_refspec_bundle(
+    bundle_path: Path,
+    expected_sha256: str,
+) -> dict[str, dict[str, object]]:
+    """Load and SHA-256 verify a RefSpec definitions-bundle.v1.json using only stdlib."""
+    data = bundle_path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_sha256.lower():
+        raise ValueError(f"{bundle_path} differs from the pinned SHA-256")
+    doc = json.loads(data)
+    if not isinstance(doc, dict) or "schemaVersion" not in doc:
+        raise ValueError("Definitions bundle is missing schemaVersion")
+    if isinstance(doc["schemaVersion"], bool) or doc["schemaVersion"] != 1:
+        raise ValueError("Unsupported definitions bundle version")
+    definitions = doc.get("definitions")
+    if not isinstance(definitions, dict):
+        raise ValueError("Definitions bundle is missing definitions object")
+    return definitions
+
+
+def _verify_refspec_definitions_subset(
+    bundle_path: Path,
+    expected_sha256: str,
+    local_paths: Sequence[Path],
+    *,
+    expected_names: Collection[str] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Verify a subset of local `<definition-name>.json` files against the pinned bundle."""
+    definitions = _load_pinned_refspec_bundle(bundle_path, expected_sha256)
+    if expected_names is not None:
+        expected_set = set(expected_names)
+        actual_set = {path.stem for path in local_paths}
+        if actual_set != expected_set:
+            missing = sorted(expected_set - actual_set)
+            unexpected = sorted(actual_set - expected_set)
+            raise ValueError(
+                f"Definition subset mismatch: missing={missing}, unexpected={unexpected}"
+            )
+    matched: dict[str, dict[str, object]] = {}
+    for path in local_paths:
+        stem = path.stem
+        if stem not in definitions:
+            raise ValueError(f"{path} ({stem}) is missing from the pinned RefSpec bundle")
+        if json.loads(path.read_bytes()) != definitions[stem]:
+            raise ValueError(f"{path} does not match the pinned RefSpec definition")
+        matched[stem] = definitions[stem]
+    return matched
+
+
+def _refspec_custom_props(defn: dict[str, object]) -> dict[tuple[str, str], object]:
+    props = defn.get("customProperties", ())
+    assert isinstance(props, list)
+    return {
+        (str(cp["vendor"]), str(cp["property"])): cp["value"]
+        for cp in props
+        if isinstance(cp, dict)
+    }
+
+
+def test_refspec_bundle_verification_rejects_drift_and_tampering(tmp_path: Path) -> None:
+    """Stdlib bundle verification fails closed on drifted patterns, tampering, and missing IDs."""
+    bundle_defs = _load_pinned_refspec_bundle(REFSPEC_BUNDLE_PATH, REFSPEC_BUNDLE_SHA256)
+    defs_dir = tmp_path / "definitions"
+    defs_dir.mkdir()
+
+    # 1. Drifted county-fips-2022 pattern fails cleanly.
+    county_path = defs_dir / "county-fips-2022.json"
+    bad_county = json.loads(json.dumps(bundle_defs["county-fips-2022"]))
+    bad_county["logicalTypeOptions"]["pattern"] = r"^[0-9]{4}$"
+    county_path.write_text(json.dumps(bad_county), encoding="utf-8")
+    with pytest.raises(ValueError, match="county-fips-2022.json does not match"):
+        _verify_refspec_definitions_subset(
+            REFSPEC_BUNDLE_PATH,
+            REFSPEC_BUNDLE_SHA256,
+            [county_path],
+            expected_names=("county-fips-2022",),
+        )
+
+    # 2. Drifted cd-119 pattern (dropping water-only ZZ suffix) fails cleanly.
+    cd_path = defs_dir / "cd-119.json"
+    bad_cd = json.loads(json.dumps(bundle_defs["cd-119"]))
+    bad_cd["logicalTypeOptions"]["pattern"] = r"^[0-9]{4}$"
+    cd_path.write_text(json.dumps(bad_cd), encoding="utf-8")
+    with pytest.raises(ValueError, match="cd-119.json does not match"):
+        _verify_refspec_definitions_subset(
+            REFSPEC_BUNDLE_PATH,
+            REFSPEC_BUNDLE_SHA256,
+            [cd_path],
+            expected_names=("cd-119",),
+        )
+
+    # 3. Corrupted digest or tampered bundle bytes fail cleanly.
+    county_path.write_text(json.dumps(bundle_defs["county-fips-2022"]), encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256"):
+        _verify_refspec_definitions_subset(REFSPEC_BUNDLE_PATH, "0" * 64, [county_path])
+    tampered_bundle = tmp_path / "tampered-bundle.json"
+    tampered_bundle.write_bytes(REFSPEC_BUNDLE_PATH.read_bytes() + b"\n")
+    with pytest.raises(ValueError, match="SHA-256"):
+        _load_pinned_refspec_bundle(tampered_bundle, REFSPEC_BUNDLE_SHA256)
+
+    # 4. Missing or boolean schemaVersion fails explicitly (never KeyError or silent accept).
+    no_version = tmp_path / "no-version.json"
+    no_version_bytes = json.dumps({"definitions": {}}).encode()
+    no_version.write_bytes(no_version_bytes)
+    with pytest.raises(ValueError, match="schemaVersion"):
+        _load_pinned_refspec_bundle(no_version, hashlib.sha256(no_version_bytes).hexdigest())
+    bool_version = tmp_path / "bool-version.json"
+    bool_version_bytes = json.dumps({"schemaVersion": True, "definitions": {}}).encode()
+    bool_version.write_bytes(bool_version_bytes)
+    with pytest.raises(ValueError, match="Unsupported definitions bundle version"):
+        _load_pinned_refspec_bundle(bool_version, hashlib.sha256(bool_version_bytes).hexdigest())
+
+    # 5. Missing expected definition ID and unknown stem fail cleanly.
+    with pytest.raises(ValueError, match="missing=\\['cd-119'\\]"):
+        _verify_refspec_definitions_subset(
+            REFSPEC_BUNDLE_PATH,
+            REFSPEC_BUNDLE_SHA256,
+            [county_path],
+            expected_names=("county-fips-2022", "cd-119"),
+        )
+    unknown_path = defs_dir / "nonexistent-refspec-id.json"
+    unknown_path.write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="missing from the pinned RefSpec bundle"):
+        _verify_refspec_definitions_subset(
+            REFSPEC_BUNDLE_PATH, REFSPEC_BUNDLE_SHA256, [unknown_path]
+        )
+
+
+def test_refspec_canonical_concept_parity_and_geo_boundaries(tmp_path: Path) -> None:
+    """Shared RefSpec concepts match pinned definitions-bundle.v1.json and geo boundaries."""
     from companions.odcs import build_concept_definition_doc
 
-    pinned_refspec: dict[str, tuple[str, str, tuple[str, ...], tuple[str, ...]]] = {
+    refspec_samples: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
         "ein": (
-            "urn:ddk:entity:concept:ein",
-            r"^[0-9]{9}$",
             ("410417775", "360727175"),
             ("41-0417775", "12345678"),
         ),
         "courtlistener-court-id": (
-            "urn:ddk:judicial:concept:courtlistener-court-id",
-            r"^[a-z0-9][a-z0-9-]{0,31}$",
             ("scotus", "ca9", "dcd"),
             ("SCOTUS", "-bad"),
         ),
         "courtlistener-cluster-id": (
-            "urn:ddk:judicial:concept:courtlistener-cluster-id",
-            r"^[0-9]{1,12}$",
             ("104523", "9812450"),
             ("", "abc123"),
         ),
         "state-abbr": (
-            "urn:ddk:geography:concept:state-abbr",
-            r"^[A-Z]{2}$",
             ("AL", "CT", "DC", "PR"),
             ("ca", "USA", "12"),
         ),
         "state-fips": (
-            "urn:ddk:geography:concept:state-fips",
-            r"^[0-9]{2}$",
             ("01", "09", "48", "72"),
             ("9", "010", "VA"),
         ),
         "county-fips-2020": (
-            "urn:ddk:geography:concept:county-fips-2020",
-            r"^[0-9]{5}$",
             ("01001", "09001", "51515"),
             ("9001", "0900104720"),
         ),
         "county-fips-2022": (
-            "urn:ddk:geography:concept:county-fips-2022",
-            r"^[0-9]{5}$",
             ("01001", "09110", "46102"),
             ("9110", "0919004720"),
         ),
         "ct-town-fips": (
-            "urn:ddk:geography:concept:ct-town-fips",
-            r"^09[0-9]{8}$",
             ("0900104720", "0919004720"),
             ("0600104720", "09001", "091900472"),
         ),
         "cd-118": (
-            "urn:ddk:geography:concept:cd-118",
-            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
             ("0101", "0200", "1198", "17ZZ"),
             ("902", "01", "17zz"),
         ),
         "cd-119": (
-            "urn:ddk:geography:concept:cd-119",
-            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
             ("0102", "0200", "7298", "17ZZ"),
             ("902", "01", "17zz"),
         ),
         "cd-120": (
-            "urn:ddk:geography:concept:cd-120",
-            r"^[0-9]{2}(?:[0-9]{2}|ZZ)$",
             ("0102", "0200", "7298", "17ZZ"),
             ("902", "01", "17zz"),
         ),
         "sldu": (
-            "urn:ddk:geography:concept:sldu",
-            (
-                r"^(?:[0-9]{5}|0200[A-T]|25D(?:0[1-9]|[1-3][0-9]|40)"
-                r"|50(?:ADD|BEN|CAL|CH[CNS]|ESX|FRA|GRI|LAM|OR[AL]|RUT|WAS|WDH|WSR))$"
-            ),
             ("01001", "0200A", "0200T", "11001", "25D01", "25D40", "31001", "50ADD", "50WSR"),
             ("1001", "0200a", "0200U", "25D00", "25D41", "50A-1", "11ZZZ", "31ZZZ"),
         ),
         "sldl": (
-            "urn:ddk:geography:concept:sldl",
-            (
-                r"^(?:[0-9]{5}|(?:24|27|38|46)[0-9]{2}[AB]|24[0-9]{2}C"
-                r"|50(?:[AB]-[1-5R]|C-[1-9F]|C(?:1[0-9]|2[0-5])|CA[123EW]|E-[CO]|F-[1-8]"
-                r"|GIC|L-[123W]|O-[1-4L]|OR[123C]|OWA|R-[1-9BW]|R1[01]|W-[1-9]|WA[1-6CO]"
-                r"|WWB|Y-[1-6AW]|YO[12]))$"
-            ),
             ("01001", "2401A", "2401C", "2701B", "3801A", "4601B", "50A-1", "50C25", "50YO2"),
             (
                 "1001",
@@ -2041,8 +2145,6 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
             ),
         ),
         "ocd-division-id": (
-            "urn:ddk:geography:concept:ocd-division-id",
-            r"^ocd-division/country:[a-z]{2}(?:/[a-z][a-z_-]*:[a-z0-9._~-]+)*$",
             (
                 "ocd-division/country:us",
                 "ocd-division/country:us/state:al/cd:2",
@@ -2056,16 +2158,38 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
         ),
     }
 
-    for key, (
-        expected_urn,
-        expected_pattern,
-        valid_samples,
-        invalid_samples,
-    ) in pinned_refspec.items():
+    defs_dir = tmp_path / "definitions"
+    defs_dir.mkdir()
+    emitted_paths: list[Path] = []
+    for key in refspec_samples:
+        out_path = defs_dir / f"{key}.json"
+        out_path.write_text(
+            json.dumps(build_concept_definition_doc(CONCEPT_REGISTRY[key]), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        emitted_paths.append(out_path)
+
+    # Full JSON subset verification against pinned bundle (also checks uppercase digest handling).
+    verified_defs = _verify_refspec_definitions_subset(
+        REFSPEC_BUNDLE_PATH,
+        REFSPEC_BUNDLE_SHA256.upper(),
+        emitted_paths,
+        expected_names=refspec_samples,
+    )
+
+    for key, (valid_samples, invalid_samples) in refspec_samples.items():
+        expected_doc = verified_defs[key]
+        expected_cprops = _refspec_custom_props(expected_doc)
+        expected_urn = str(expected_cprops[("ddk", "concept")])
+        expected_kind = str(expected_cprops[("ddk", "conceptKind")])
+        expected_opts = expected_doc["logicalTypeOptions"]
+        assert isinstance(expected_opts, dict)
+        expected_pattern = str(expected_opts["pattern"])
+
         cdef = CONCEPT_REGISTRY[key]
         assert cdef.urn == expected_urn
-        assert cdef.kind == "identifier"
-        assert cdef.logical_type == "string"
+        assert cdef.kind == expected_kind == "identifier"
+        assert cdef.logical_type == expected_doc["logicalType"] == "string"
         assert cdef.physical_type == "Utf8"
         assert cdef.pattern == expected_pattern
         # RE2-clean: no Python-specific \d/\w/\s shorthands or lookarounds.
@@ -2076,30 +2200,11 @@ def test_refspec_canonical_concept_parity_and_geo_boundaries() -> None:
             assert rx.fullmatch(sample), f"{key} pattern rejected valid sample {sample!r}"
         for sample in invalid_samples:
             assert not rx.fullmatch(sample), f"{key} pattern accepted invalid sample {sample!r}"
-        def_doc = build_concept_definition_doc(cdef)
-        assert def_doc["logicalTypeOptions"]["pattern"] == expected_pattern
-        cprops = def_doc["customProperties"]
-        assert {"vendor": "ddk", "property": "concept", "value": expected_urn} in cprops
-        assert {"vendor": "ddk", "property": "conceptKind", "value": "identifier"} in cprops
-        assert cdef.multiplicity is not None
-        assert {
-            "vendor": "refspec",
-            "property": "multiplicity",
-            "value": cdef.multiplicity,
-        } in cprops
-        assert cdef.canonical_urls
-        assert def_doc.get("authoritativeDefinitions") == [
-            {"type": "canonicalUrl", "url": url} for url in cdef.canonical_urls
-        ]
-        if key not in {"courtlistener-court-id", "courtlistener-cluster-id"}:
-            assert cdef.usage_note is not None
-            assert {
-                "vendor": "refspec",
-                "property": "usageNote",
-                "value": cdef.usage_note,
-            } in cprops
-            if key != "ein":
-                assert f"Canonical concept {expected_urn}" in cdef.usage_note
+        assert cdef.multiplicity == expected_cprops[("refspec", "multiplicity")]
+        assert cdef.canonical_urls == tuple(
+            entry["url"] for entry in expected_doc.get("authoritativeDefinitions", ())
+        )
+        assert cdef.usage_note == expected_cprops.get(("refspec", "usageNote"))
 
     # 1. Connecticut 2020 vs 2022 vintage separation (no owl:sameAs / exactMatch conflation).
     c20 = CONCEPT_REGISTRY["county-fips-2020"]

@@ -1927,3 +1927,194 @@ def test_lineage_and_parity_fail_closed_on_cycles_dangling_tamper_and_missing_sh
     rep_prod = verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)
     assert rep_prod["ok"] is False
     assert any("inputPorts" in e and "mismatch" in e for e in rep_prod["graph_topology_errors"])
+
+
+def test_optional_upstream_lineage_omits_registered_higher_tier_but_fails_on_typos_and_required(
+    tmp_path: Path,
+) -> None:
+    """Optional registered upstreams go to omitted_optional_local_refs; typos & required fail."""
+    from companions.dimensions import build_all_dimensions
+    from companions.mart import MART_1_SCHEMA
+    from companions.odcs import (
+        _local_ref,
+        build_lineage_sidecar,
+        discover_registered_dataset_specs,
+        verify_lineage_sidecar,
+    )
+    from eavs.io import apply_arrow_schema
+
+    data_dir = tmp_path / "tier_a_data"
+    out_dir = tmp_path / "tier_a_odcs"
+
+    # Stage Core + Tier-A outputs WITHOUT Tier-B/C companions (e.g. uf_turnout, cd_vap_weights).
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "eavs_row_id": ["2024:VA:51013"],
+                "county_fips": ["51013"],
+            }
+        ),
+        data_dir / "cleaned" / "timeseries.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ["2024:VA:51013"],
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "FIPSCode": ["5101300000"],
+                "Jurisdiction_Name": ["ARLINGTON"],
+            }
+        ),
+        data_dir / "cleaned" / "timeseries_sentinels.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ["2024:VA:51013"],
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "county_fips_2022": ["51013"],
+                "county_fips_2020": ["51013"],
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"], "cvap_est": [6_000_000]}),
+        data_dir / "external" / "state_cvap_1yr.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "turnout_rate": [0.72],
+                "has_cvap": [True],
+                "has_large_missing_jurisdiction_flag": [False],
+            }
+        ),
+        data_dir / "processed" / "state_rates.parquet",
+    )
+    build_all_dimensions(data_dir, verify_odcs=False)
+    m1_df = apply_arrow_schema(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "eavs_turnout_tot": 100.0,
+                    "eavs_is_pre2020_ungated_sum": False,
+                    "has_state_rates": True,
+                }
+            ]
+        ),
+        MART_1_SCHEMA,
+    )
+    write_parquet_atomic(
+        m1_df,
+        data_dir / "enriched" / "companions" / "marts" / "mart_1_turnout_residual_votes.parquet",
+    )
+
+    # _local_ref keeps non-optional refs byte-compatible (no "optional" key unless True).
+    assert _local_ref("eavs_cleaned_timeseries") == {
+        "kind": "local_dataset",
+        "dataset_id": "eavs_cleaned_timeseries",
+    }
+    assert _local_ref("uf_turnout_state", optional=True) == {
+        "kind": "local_dataset",
+        "dataset_id": "uf_turnout_state",
+        "optional": True,
+    }
+
+    res = emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=out_dir,
+        strict_lineage=True,
+        strict_quality_columns=False,
+    )
+    manifest = res["manifest"]
+    assert manifest["omitted_optional_local_lineage_ref_count"] > 0
+    lineage_doc = json.loads((out_dir / "lineage.json").read_text(encoding="utf-8"))
+    assert lineage_doc["dangling_local_refs"] == []
+    omitted = lineage_doc["omitted_optional_local_refs"]
+    assert any(
+        r["dataset_id"] == "mart_1_turnout_residual_votes"
+        and r["missing_upstream_dataset_id"] == "eavs_enriched_medsl_presidential"
+        for r in omitted
+    )
+    assert any(
+        r["dataset_id"] == "eavs_dim_cd_118"
+        and r["missing_upstream_dataset_id"] == "crosswalks_rel2020_cd118_county_2020"
+        for r in omitted
+    )
+    # No broken local_dataset edges emitted for omitted optional upstreams.
+    known_ids = {d["dataset_id"] for d in lineage_doc["datasets"]}
+    for edge in lineage_doc["edges"]:
+        if edge["from_kind"] == "local_dataset":
+            assert edge["from_id"] in known_ids
+    assert verify_catalog_odcs_parity(data_dir, odcs_dir=out_dir)["ok"] is True
+
+    # Typo / unregistered dataset_id marked optional=True MUST still fail closed as dangling!
+    from companions.odcs import DatasetSpec, _registered_dataset_ids
+
+    reg_ids = _registered_dataset_ids(discover_registered_dataset_specs())
+    typo_spec = DatasetSpec(
+        dataset_id="synthetic_mart",
+        table_name="synthetic_mart",
+        tier="A",
+        origin="rule",
+        entity_grain="state_year",
+        primary_key=("Year",),
+        ddk_role="application",
+        ddk_layer="answers",
+        product_alias="eavs-analytical-marts",
+        derived_from=(_local_ref("nonexistent_typo_dataset_xyz", optional=True),),
+    )
+    typo_lineage = build_lineage_sidecar(
+        [
+            (
+                Path("synthetic_mart.parquet"),
+                Path("synthetic_mart.parquet"),
+                "A",
+                typo_spec,
+                None,
+                {"schema": [{"name": "synthetic_mart"}]},
+            )
+        ],
+        {"artifacts": {}},
+        registered_dataset_ids=reg_ids,
+    )
+    assert typo_lineage["omitted_optional_local_refs"] == []
+    assert typo_lineage["dangling_local_refs"] == [
+        {
+            "dataset_id": "synthetic_mart",
+            "missing_upstream_dataset_id": "nonexistent_typo_dataset_xyz",
+        }
+    ]
+    assert any(
+        e["from_kind"] == "local_dataset" and e["from_id"] == "nonexistent_typo_dataset_xyz"
+        for e in typo_lineage["edges"]
+    )
+    errs = verify_lineage_sidecar(
+        typo_lineage,
+        require_complete_lineage=True,
+        registered_dataset_ids=reg_ids,
+    )
+    assert any("dangling" in e.lower() for e in errs)
+
+    # Missing REQUIRED upstream (e.g. mart_1 without eavs_cleaned_timeseries) MUST still fail!
+    req_dir = tmp_path / "missing_req"
+    write_parquet_atomic(
+        m1_df,
+        req_dir / "enriched" / "companions" / "marts" / "mart_1_turnout_residual_votes.parquet",
+    )
+    with pytest.raises(ValueError, match="dangling"):
+        emit_catalog_odcs_contracts(
+            req_dir,
+            out_dir=tmp_path / "missing_req_odcs",
+            strict_lineage=True,
+            strict_quality_columns=False,
+        )

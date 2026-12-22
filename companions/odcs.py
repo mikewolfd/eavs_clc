@@ -289,9 +289,12 @@ def _model_config_sha256(config: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def _local_ref(dataset_id: str) -> dict[str, str]:
+def _local_ref(dataset_id: str, *, optional: bool = False) -> dict[str, Any]:
     """Declare a derivation dependency on a local catalog dataset by ``dataset_id``."""
-    return {"kind": "local_dataset", "dataset_id": dataset_id}
+    ref: dict[str, Any] = {"kind": "local_dataset", "dataset_id": dataset_id}
+    if optional:
+        ref["optional"] = True
+    return ref
 
 
 def _ext_ref(
@@ -1805,6 +1808,7 @@ def _build_state_rates_constraints() -> dict[str, dict[str, Any]]:
         "registration_rate_coverage_share",
         "active_registration_rate_coverage_share",
         "turnout_rate_cvap_coverage_share",
+        "max_missing_jurisdiction_voter_share",
     ):
         constraints[col] = {"minimum": 0.0, "maximum": 1.0}
     rate_bases = (
@@ -2008,7 +2012,15 @@ def _normalize_derived_from(
     out: list[dict[str, Any] | str] = []
     for item in entries:
         if isinstance(item, Mapping):
-            out.append({str(k): v for k, v in item.items()})
+            entry: dict[str, Any] = {}
+            for k, v in item.items():
+                key = str(k)
+                if key == "optional":
+                    if v is True:
+                        entry[key] = True
+                    continue
+                entry[key] = v
+            out.append(entry)
         else:
             out.append(str(item))
     return out
@@ -3164,7 +3176,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         column_constraints=_with_not_null_rules(
             _build_state_rates_constraints(),
-            ("Year", "State_Abbr", "has_cvap"),
+            ("Year", "State_Abbr", "has_cvap", "has_large_missing_jurisdiction_flag"),
         ),
         quality=(
             _sql_zero_rule(
@@ -3185,6 +3197,18 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR ("has_cvap" AND "cvap_est" IS NULL) '
                 'OR (NOT "has_cvap" AND "cvap_est" IS NOT NULL)',
                 "has_cvap must be non-null and true iff cvap_est is populated.",
+            ),
+            _sql_zero_rule(
+                "state-rates-large-missing-jur-flag",
+                '"has_large_missing_jurisdiction_flag" IS NULL '
+                'OR ("max_missing_jurisdiction_voter_share" IS NOT NULL '
+                'AND "max_missing_jurisdiction_voter_share" >= 0.05 '
+                'AND NOT "has_large_missing_jurisdiction_flag") '
+                'OR (("max_missing_jurisdiction_voter_share" IS NULL '
+                'OR "max_missing_jurisdiction_voter_share" < 0.05) '
+                'AND "has_large_missing_jurisdiction_flag")',
+                "has_large_missing_jurisdiction_flag must be non-null and True iff "
+                "max_missing_jurisdiction_voter_share >= 0.05.",
             ),
         ),
         description="Coverage-guarded state-by-cycle EAVS rates with year-matched ACS CVAP.",
@@ -3705,6 +3729,18 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR ("both_rejection_modes_reported" AND "total_ballots_rejected" IS NULL) '
                 'OR (NOT "both_rejection_modes_reported" AND "total_ballots_rejected" IS NOT NULL)',
                 "both_rejection_modes_reported must be non-null; total populated iff TRUE.",
+            ),
+            _sql_zero_rule(
+                "residual-vote-rate-clean-consistent",
+                '"residual_vote_outlier_flag" IS NULL '
+                'OR ("residual_vote_outlier_flag" AND "residual_vote_rate_clean" IS NOT NULL) '
+                'OR (NOT "residual_vote_outlier_flag" AND ('
+                '("residual_vote_rate" IS NULL AND "residual_vote_rate_clean" IS NOT NULL) '
+                'OR ("residual_vote_rate" IS NOT NULL AND ('
+                '"residual_vote_rate_clean" IS NULL '
+                'OR ABS("residual_vote_rate_clean" - "residual_vote_rate") > 1e-12))))',
+                "residual_vote_rate_clean must mask outlier rows to NULL and equal "
+                "residual_vote_rate otherwise.",
             ),
         ),
         description="EAVS-to-MEDSL county presidential join with residual vote and margin ratios.",
@@ -4244,7 +4280,7 @@ class DDKLayerEntry:
     visibility: ContractVisibility | None = None
     series: DatasetSeriesSpec | None = None
     primary_key_override: tuple[str, ...] = ()
-    derived_from: tuple[dict[str, str], ...] = ()
+    derived_from: tuple[dict[str, Any], ...] = ()
     model_method: ModelMethodSpec | None = None
     is_external_source: bool = False
     description: str | None = None
@@ -4439,7 +4475,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_cleaned_timeseries_sentinels"),
             _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_state"),
-            _local_ref("eavs_enriched_medsl_presidential"),
+            _local_ref("eavs_enriched_medsl_presidential", optional=True),
             _ext_ref("UF Election Lab VEP Turnout Dataset", "third_party"),
             _ext_ref("MIT Elections Performance Index (EPI)", "third_party"),
             _ext_ref("FEC Federal Election Totals Summary", "publisher"),
@@ -4461,11 +4497,11 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
-            _local_ref("policy_law_in_force_master_panel"),
-            _local_ref("state_admin_mail_lifecycle_funnel_7state"),
-            _local_ref("state_admin_mail_lifecycle_late_risk"),
-            _local_ref("state_admin_usps_rto_county_exposure_2026"),
-            _local_ref("state_admin_usps_spm_county_rollup"),
+            _local_ref("policy_law_in_force_master_panel", optional=True),
+            _local_ref("state_admin_mail_lifecycle_funnel_7state", optional=True),
+            _local_ref("state_admin_mail_lifecycle_late_risk", optional=True),
+            _local_ref("state_admin_usps_rto_county_exposure_2026", optional=True),
+            _local_ref("state_admin_usps_spm_county_rollup", optional=True),
             _ext_ref(
                 "State Admin Mail Return Details (CA/GA/ME/NC/NJ/NV/OH/OR/PA/UT/WA/WI)",
                 "publisher",
@@ -4487,11 +4523,11 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
-            _local_ref("policy_law_in_force_master_panel"),
-            _local_ref("state_admin_eric_exit_multistate_panel_2009_2026"),
-            _local_ref("state_admin_jansa_dori_2004_2024"),
-            _local_ref("sentinel_churn_anomaly_scores"),
-            _local_ref("sentinel_voter_churn_k11"),
+            _local_ref("policy_law_in_force_master_panel", optional=True),
+            _local_ref("state_admin_eric_exit_multistate_panel_2009_2026", optional=True),
+            _local_ref("state_admin_jansa_dori_2004_2024", optional=True),
+            _local_ref("sentinel_churn_anomaly_scores", optional=True),
+            _local_ref("sentinel_voter_churn_k11", optional=True),
             _ext_ref("COVI Statutory Panel Values (covi_values_1996_2024.parquet)", "third_party"),
             _ext_ref("State Monthly List Maintenance Reports (KY/TN/UT/WI)", "publisher"),
             _ext_ref("LegiScan & OpenStates Election Legislation Feeds", "third_party"),
@@ -4512,12 +4548,14 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
-            _local_ref("shocks_polls_chen_2016_county_wait_times"),
-            _local_ref("shocks_polls_county_polling_shock_features"),
-            _local_ref("shocks_polls_live_10_feeds_canary_snapshot"),
-            _local_ref("shocks_polls_nc_2020_2026_polling_places"),
-            _local_ref("shocks_polls_polling_wait_times_mrp_county"),
-            _local_ref("shocks_polls_tenex_hourly_checkins_2024_2026"),
+            _local_ref("eavs_external_usda_ers_rucc_2023", optional=True),
+            _local_ref("eavs_external_usda_ers_uic_2024", optional=True),
+            _local_ref("shocks_polls_chen_2016_county_wait_times", optional=True),
+            _local_ref("shocks_polls_county_polling_shock_features", optional=True),
+            _local_ref("shocks_polls_live_10_feeds_canary_snapshot", optional=True),
+            _local_ref("shocks_polls_nc_2020_2026_polling_places", optional=True),
+            _local_ref("shocks_polls_polling_wait_times_mrp_county", optional=True),
+            _local_ref("shocks_polls_tenex_hourly_checkins_2024_2026", optional=True),
             _EXT_LODES8,
             _EXT_NOAA_GHCN,
             _ext_ref("CES & SPAE Survey Aggregates", "third_party"),
@@ -4537,7 +4575,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_cleaned_timeseries_sentinels"),
             _local_ref("eavs_cleaned_geo_bridge"),
             _local_ref("eavs_dim_state"),
-            _local_ref("eavs_external_verified_voting_2024"),
+            _local_ref("eavs_external_verified_voting_2024", optional=True),
             _ext_ref(
                 "Verified Voting Audit Laws Panel (verified_voting_audit_laws.parquet)",
                 "third_party",
@@ -4560,10 +4598,12 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
-            _local_ref("finance_alfin_county_units"),
-            _local_ref("finance_county_election_budgets_harmonized"),
-            _local_ref("finance_election_vendor_checkbooks"),
-            _local_ref("finance_irs_990_election_grants_2021_2025"),
+            _local_ref("eavs_external_openfema_disasters", optional=True),
+            _local_ref("eavs_external_usda_ers_rucc_2023", optional=True),
+            _local_ref("finance_alfin_county_units", optional=True),
+            _local_ref("finance_county_election_budgets_harmonized", optional=True),
+            _local_ref("finance_election_vendor_checkbooks", optional=True),
+            _local_ref("finance_irs_990_election_grants_2021_2025", optional=True),
             _ext_ref(
                 "OpenFEMA Bulk Disaster Declarations (openfema_bulk_2004_2026.parquet)",
                 "publisher",
@@ -4586,6 +4626,8 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_dim_county_2020"),
             _local_ref("eavs_dim_state"),
+            _local_ref("eavs_external_vra_sec203", optional=True),
+            _local_ref("eavs_external_county_cvap_5yr", optional=True),
             _ext_ref(
                 "Census ACS B18101/S1810, CPS Disability, PDB, AIANNH, BLS LAUS & CDC SVI",
                 "publisher",
@@ -4610,10 +4652,10 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_cd_118"),
             _local_ref("eavs_dim_cd_119"),
             _local_ref("eavs_dim_state"),
-            _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26"),
-            _local_ref("crosswalks_precinct_crosswalk_2024"),
-            _local_ref("crosswalks_precinct_block_weights_2024"),
-            _local_ref("crosswalks_precinct_crosswalk_2024_qa"),
+            _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26", optional=True),
+            _local_ref("crosswalks_precinct_crosswalk_2024", optional=True),
+            _local_ref("crosswalks_precinct_block_weights_2024", optional=True),
+            _local_ref("crosswalks_precinct_crosswalk_2024_qa", optional=True),
             _ext_ref("MCDC Geocorr CD Crosswalk & Block-VAP Weights", "third_party"),
             _ext_ref(
                 "Cast Vote Record (CVR) Archives (AK/NV/GA/MN/NYC/WI/Kuriwaki)", "third_party"
@@ -4659,6 +4701,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         visibility="public",
         derived_from=(
             _local_ref("eavs_dim_state"),
+            _local_ref("crosswalks_rel2020_cd118_county_2020", optional=True),
             _ext_ref("U.S. Census Bureau 118th Congressional District Reference", "publisher"),
         ),
     ),
@@ -4671,6 +4714,8 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
         visibility="public",
         derived_from=(
             _local_ref("eavs_dim_state"),
+            _local_ref("crosswalks_rel2020_cd119_county_2022", optional=True),
+            _local_ref("crosswalks_rel2020_cd119_county_2020", optional=True),
             _ext_ref("U.S. Census Bureau 119th Congressional District Reference", "publisher"),
         ),
     ),
@@ -7022,6 +7067,20 @@ def _detect_directed_cycles(
     return errors
 
 
+def _registered_dataset_ids(
+    registered: Mapping[str, DatasetSpec] | None = None,
+) -> frozenset[str]:
+    """Return every registered ``dataset_id`` across specs and DDK layer registry overrides."""
+    reg = registered if registered is not None else discover_registered_dataset_specs()
+    ids = {spec.dataset_id for spec in reg.values()}
+    ids.update(
+        entry.dataset_id_override
+        for entry in DDK_LAYER_REGISTRY.values()
+        if entry.dataset_id_override
+    )
+    return frozenset(ids)
+
+
 def verify_lineage_sidecar(
     lineage_doc: Mapping[str, Any],
     *,
@@ -7029,6 +7088,7 @@ def verify_lineage_sidecar(
     odps_product: Mapping[str, Any] | None = None,
     odps_products: Mapping[str, Mapping[str, Any]] | Sequence[Mapping[str, Any]] | None = None,
     require_complete_lineage: bool = True,
+    registered_dataset_ids: Collection[str] | None = None,
 ) -> list[str]:
     """Verify ``lineage.json`` DAG, layer/port direction, metadata parity, and coverage.
 
@@ -7206,8 +7266,14 @@ def verify_lineage_sidecar(
                         f"lineage {alias}: model metadata != project.ddk.json model metadata."
                     )
 
-    # Recompute edges, dangling refs, layer/port invariants, and directed cycles from scratch.
+    # Recompute edges, dangling refs, optional omissions, layer/port invariants, and cycles.
+    known_registered_ids = (
+        frozenset(registered_dataset_ids)
+        if registered_dataset_ids is not None
+        else _registered_dataset_ids()
+    )
     recomputed_dangling: list[dict[str, str]] = []
+    recomputed_omitted_optional: list[dict[str, str]] = []
     recomputed_edges: list[dict[str, Any]] = []
     dep_adj: dict[str, list[str]] = {}
     for ds_id, entry in sorted(ds_by_id.items()):
@@ -7228,7 +7294,18 @@ def verify_lineage_sidecar(
                 if not isinstance(up_id, str) or not up_id.strip():
                     errors.append(f"lineage {ds_id}: local_dataset entry missing dataset_id.")
                     continue
+                if "optional" in ref and not isinstance(ref.get("optional"), bool):
+                    errors.append(
+                        f"lineage {ds_id}: local_dataset optional flag for {up_id!r} must be bool."
+                    )
+                    continue
+                is_optional = ref.get("optional") is True
                 if up_id not in ds_by_id:
+                    if is_optional and up_id in known_registered_ids:
+                        recomputed_omitted_optional.append(
+                            {"dataset_id": ds_id, "missing_upstream_dataset_id": up_id}
+                        )
+                        continue
                     recomputed_dangling.append(
                         {"dataset_id": ds_id, "missing_upstream_dataset_id": up_id}
                     )
@@ -7284,6 +7361,9 @@ def verify_lineage_sidecar(
                 errors.append(f"lineage {ds_id}: invalid derived_from kind {kind!r}.")
 
     recomputed_dangling.sort(key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"]))
+    recomputed_omitted_optional.sort(
+        key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"])
+    )
     recomputed_edges.sort(
         key=lambda e: (str(e["to_dataset_id"]), str(e["from_kind"]), str(e["from_id"]))
     )
@@ -7291,6 +7371,17 @@ def verify_lineage_sidecar(
     if lineage_doc.get("dangling_local_refs") != recomputed_dangling:
         errors.append(
             "lineage.json dangling_local_refs does not match recomputed dangling references."
+        )
+    recorded_omitted = lineage_doc.get("omitted_optional_local_refs")
+    if recorded_omitted is None:
+        if recomputed_omitted_optional:
+            errors.append(
+                "lineage.json missing omitted_optional_local_refs matching recomputed optional "
+                "omissions."
+            )
+    elif recorded_omitted != recomputed_omitted_optional:
+        errors.append(
+            "lineage.json omitted_optional_local_refs does not match recomputed optional omissions."
         )
     if require_complete_lineage and recomputed_dangling:
         sample = recomputed_dangling[:5]
@@ -7637,6 +7728,8 @@ def verify_catalog_graph_topology(
 def build_lineage_sidecar(
     staged: Sequence[tuple[Path, Path, str, DatasetSpec, Any, dict[str, Any]]],
     ddk_project: Mapping[str, Any],
+    *,
+    registered_dataset_ids: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Build deterministic DDK/OpenLineage-ready declared derivation lineage (``lineage.json``).
 
@@ -7649,6 +7742,11 @@ def build_lineage_sidecar(
             alias_by_contract_rel[str(entry.get("path") or "")] = str(alias)
 
     known_dataset_ids = {spec.dataset_id for _p, _r, _t, spec, _m, _c in staged}
+    known_registered_ids = (
+        frozenset(registered_dataset_ids)
+        if registered_dataset_ids is not None
+        else _registered_dataset_ids()
+    )
     role_counts: Counter[str] = Counter()
     origin_counts: Counter[str] = Counter()
     role_origin_counts: Counter[str] = Counter()
@@ -7656,6 +7754,7 @@ def build_lineage_sidecar(
     edges: list[dict[str, Any]] = []
     openlineage_ready_jobs: list[dict[str, Any]] = []
     dangling_local_refs: list[dict[str, str]] = []
+    omitted_optional_local_refs: list[dict[str, str]] = []
     requiring_lineage = 0
     with_lineage = 0
     model_count = 0
@@ -7702,6 +7801,14 @@ def build_lineage_sidecar(
                 if kind == "local_dataset":
                     up_id = str(ref.get("dataset_id") or "")
                     if up_id not in known_dataset_ids:
+                        if ref.get("optional") is True and up_id in known_registered_ids:
+                            omitted_optional_local_refs.append(
+                                {
+                                    "dataset_id": spec.dataset_id,
+                                    "missing_upstream_dataset_id": up_id,
+                                }
+                            )
+                            continue
                         dangling_local_refs.append(
                             {
                                 "dataset_id": spec.dataset_id,
@@ -7753,6 +7860,9 @@ def build_lineage_sidecar(
     )
     openlineage_ready_jobs.sort(key=lambda j: str(j["job"]["name"]))
     dangling_local_refs.sort(key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"]))
+    omitted_optional_local_refs.sort(
+        key=lambda d: (d["dataset_id"], d["missing_upstream_dataset_id"])
+    )
 
     return {
         "apiVersion": ODCS_API_VERSION,
@@ -7765,6 +7875,7 @@ def build_lineage_sidecar(
         "edges": edges,
         "evidence_level": "declared_lineage",
         "model_dataset_count": model_count,
+        "omitted_optional_local_refs": omitted_optional_local_refs,
         "openlineage_ready_jobs": openlineage_ready_jobs,
         "openlineage_spec_version": "1.55.0",
         "origin_counts": dict(sorted(origin_counts.items())),
@@ -7860,8 +7971,11 @@ def emit_catalog_odcs_contracts(
         staged.append((pq_path, rel, rel_tier, spec, schema, contract))
 
     assert_concept_type_consistency(emitted_contracts)
+    known_registered_ids = _registered_dataset_ids(registered)
     ddk_project, odps_products = build_ddk_project(staged, used_concept_keys)
-    lineage_doc = build_lineage_sidecar(staged, ddk_project)
+    lineage_doc = build_lineage_sidecar(
+        staged, ddk_project, registered_dataset_ids=known_registered_ids
+    )
     graph_errors = verify_catalog_graph_topology(contracts_by_contract_rel, ddk_project)
     graph_errors.extend(
         verify_lineage_sidecar(
@@ -7869,6 +7983,7 @@ def emit_catalog_odcs_contracts(
             ddk_project=ddk_project,
             odps_products=odps_products,
             require_complete_lineage=strict_lineage,
+            registered_dataset_ids=known_registered_ids,
         )
     )
     if graph_errors:
@@ -8023,6 +8138,7 @@ def emit_catalog_odcs_contracts(
         "observerProfile": DDK_ARROW_OBSERVER_PROFILE,
         "odps_product_count": len(odps_products_manifest),
         "odps_products": odps_products_manifest,
+        "omitted_optional_local_lineage_ref_count": len(lineage_doc["omitted_optional_local_refs"]),
         "origin_counts": lineage_doc["origin_counts"],
         "relationship_count": rel_count,
         "role_counts": lineage_doc["role_counts"],

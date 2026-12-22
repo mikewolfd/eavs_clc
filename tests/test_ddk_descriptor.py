@@ -1341,3 +1341,154 @@ def test_build_descriptor_include_join_metrics_defaults_true_and_cli_no_flag(
     )
     assert captured[-1]["run_quality_gates"] is True
     assert captured[-1]["include_join_metrics"] is False
+
+
+def test_tier_a_offline_descriptor_preflight_and_cli_federation_anchor_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline Tier-A descriptor passes with require_federation_anchors=False and hints CLI flag."""
+    import pandas as pd
+
+    from companions import ddk_descriptor
+    from companions.dimensions import build_all_dimensions
+    from companions.mart import MART_1_SCHEMA
+    from companions.odcs import emit_catalog_odcs_contracts
+    from eavs.io import apply_arrow_schema, write_parquet_atomic
+
+    stage_dir = tmp_path / "tier_a_stage"
+    odcs_dir = stage_dir / "odcs"
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "eavs_row_id": ["2024:VA:51013"],
+                "county_fips": ["51013"],
+            }
+        ),
+        stage_dir / "cleaned" / "timeseries.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ["2024:VA:51013"],
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "FIPSCode": ["5101300000"],
+                "Jurisdiction_Name": ["ARLINGTON"],
+            }
+        ),
+        stage_dir / "cleaned" / "timeseries_sentinels.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ["2024:VA:51013"],
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "county_fips_2022": ["51013"],
+                "county_fips_2020": ["51013"],
+            }
+        ),
+        stage_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame({"Year": [2024], "State_Abbr": ["VA"], "cvap_est": [6_000_000]}),
+        stage_dir / "external" / "state_cvap_1yr.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "Year": [2024],
+                "State_Abbr": ["VA"],
+                "turnout_rate": [0.72],
+                "has_cvap": [True],
+                "has_large_missing_jurisdiction_flag": [False],
+            }
+        ),
+        stage_dir / "processed" / "state_rates.parquet",
+    )
+    build_all_dimensions(stage_dir, verify_odcs=False)
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    {
+                        "Year": 2024,
+                        "State_Abbr": "VA",
+                        "eavs_turnout_tot": 100.0,
+                        "eavs_is_pre2020_ungated_sum": False,
+                        "has_state_rates": True,
+                    }
+                ]
+            ),
+            MART_1_SCHEMA,
+        ),
+        stage_dir / "enriched" / "companions" / "marts" / "mart_1_turnout_residual_votes.parquet",
+    )
+
+    emit_catalog_odcs_contracts(
+        stage_dir,
+        out_dir=odcs_dir,
+        strict_lineage=True,
+        strict_quality_columns=False,
+    )
+
+    def _respond(request: httpx.Request) -> httpx.Response:
+        rel = request.url.path.removeprefix("/data/")
+        local_p = stage_dir / rel
+        return httpx.Response(
+            200,
+            headers={"content-length": str(local_p.stat().st_size), "etag": f'"{_md5(local_p)}"'},
+        )
+
+    with httpx.Client(
+        base_url="https://example.test",
+        transport=httpx.MockTransport(_respond),
+    ) as client:
+        # require_federation_anchors=True still fails closed and hints flag.
+        with pytest.raises(ValueError, match="--no-require-federation-anchors"):
+            build_descriptor(
+                stage_dir,
+                odcs_dir,
+                base_url="https://example.test",
+                client=client,
+                public_only=True,
+                require_federation_anchors=True,
+            )
+
+        # require_federation_anchors=False succeeds cleanly for both public_only=True and False!
+        for pub_flag in (True, False):
+            desc = build_descriptor(
+                stage_dir,
+                odcs_dir,
+                base_url="https://example.test",
+                client=client,
+                public_only=pub_flag,
+                require_federation_anchors=False,
+            )
+            names = {t["table_name"] for t in desc["tables"]}
+            assert "mart-1-turnout-residual-votes" in names
+            assert "dim-cd-118" in names
+
+    # CLI flag wiring test
+    captured: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        ddk_descriptor,
+        "build_descriptor",
+        lambda *_a, **kw: captured.append(kw) or {"tables": [], "relationships": []},
+    )
+    out_file = tmp_path / "desc_flag.json"
+    ddk_descriptor.main(
+        [
+            "--data-dir",
+            str(stage_dir),
+            "--odcs-dir",
+            str(odcs_dir),
+            "--out",
+            str(out_file),
+            "--public-only",
+            "--no-require-federation-anchors",
+        ]
+    )
+    assert captured[-1]["require_federation_anchors"] is False

@@ -2080,7 +2080,8 @@ def _preflight_local_catalog(
             if missing_anchors:
                 raise ValueError(
                     "Public projection would drop pinned SpicyGov federation anchor(s): "
-                    f"{missing_anchors}"
+                    f"{missing_anchors}. Pass --no-require-federation-anchors "
+                    "(or require_federation_anchors=False) for local Tier-A builds."
                 )
         selected_aliases = public_aliases
     else:
@@ -2695,6 +2696,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         ),
     )
     parser.add_argument(
+        "--require-federation-anchors",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Require all pinned SpicyGov Tier-B/C federation anchors when --public-only is set "
+            "(default: True; pass --no-require-federation-anchors for local Tier-A builds)."
+        ),
+    )
+    parser.add_argument(
         "--url-overrides",
         type=Path,
         help=(
@@ -2754,6 +2764,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             base_url=args.base_url,
             client=client,
             public_only=args.public_only,
+            require_federation_anchors=args.require_federation_anchors,
             url_overrides=overrides,
             run_quality_gates=args.run_quality_gates,
             quality_report_path=quality_report_path,

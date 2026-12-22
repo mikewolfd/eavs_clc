@@ -2082,6 +2082,8 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("cvap_est", pa.int64()),
                 ("active_registration_rate", pa.float64()),
                 ("registration_rate", pa.float64()),
+                ("max_missing_jurisdiction_voter_share", pa.float64()),
+                ("has_large_missing_jurisdiction_flag", pa.bool_()),
             ]
         ),
         "clean": {
@@ -2091,11 +2093,16 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "cvap_est": 6_000_000,
             "active_registration_rate": 0.72,
             "registration_rate": 0.80,
+            "max_missing_jurisdiction_voter_share": 0.02,
+            "has_large_missing_jurisdiction_flag": False,
         },
         "mutations": {
             "year-even": {"Year": 2023},
             "active-le-total-registration-rate": {"active_registration_rate": 0.90},
             "has-cvap-matches-cvap-est": {"has_cvap": False},
+            "state-rates-large-missing-jur-flag": {
+                "max_missing_jurisdiction_voter_share": 0.08,
+            },
         },
     },
     "timeseries_sentinels": {
@@ -2266,6 +2273,9 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("total_pres_votes", pa.float64()),
                 ("top_candidate_votes", pa.float64()),
                 ("runner_up_votes", pa.float64()),
+                ("residual_vote_rate", pa.float64()),
+                ("residual_vote_rate_clean", pa.float64()),
+                ("residual_vote_outlier_flag", pa.bool_()),
                 ("both_rejection_modes_reported", pa.bool_()),
                 ("total_ballots_rejected", pa.float64()),
             ]
@@ -2277,6 +2287,9 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "total_pres_votes": 100.0,
             "top_candidate_votes": 55.0,
             "runner_up_votes": 40.0,
+            "residual_vote_rate": 0.01,
+            "residual_vote_rate_clean": 0.01,
+            "residual_vote_outlier_flag": False,
             "both_rejection_modes_reported": True,
             "total_ballots_rejected": 10.0,
         },
@@ -2284,6 +2297,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "medsl-matched-consistency": {"medsl_matched": False},
             "medsl-top-ge-runner": {"top_candidate_votes": 30.0},
             "both-rej-modes-consistency": {"both_rejection_modes_reported": False},
+            "residual-vote-rate-clean-consistent": {"residual_vote_outlier_flag": True},
         },
     },
     "verified_voting_dre_audit_2024_state": {
@@ -2372,6 +2386,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "State_Abbr": "VA",
             "eavs_jurisdiction_count": 10,
             "eavs_county_count": 10,
+            "eavs_regist_jurisdiction_coverage_share": 1.0,
+            "eavs_turnout_jurisdiction_coverage_share": 1.0,
+            "eavs_is_pre2020_ungated_sum": False,
             "eavs_active_registration_rate": 0.85,
             "eavs_active_registration_rate_exceeds_one_flag": False,
             "eavs_turnout_rate_cvap": 0.65,
@@ -2382,7 +2399,11 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
         },
         "mutations": {
             "mart1-year-even": {"Year": 2023},
-            "mart1-has-state-rates-cycle-gate": {"Year": 2018},
+            "mart1-has-state-rates-cycle-gate": {
+                "Year": 2018,
+                "eavs_is_pre2020_ungated_sum": True,
+            },
+            "mart1-pre2020-ungated-flag": {"eavs_is_pre2020_ungated_sum": True},
             "mart1-active-rate-flag-consistency": {"eavs_active_registration_rate": 1.25},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
         },
@@ -2397,6 +2418,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_jurisdiction_count": 1,
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
+            "county_rollup_completeness_tier": "complete",
             "eavs_mail_trans_tot": 100.0,
             "eavs_mail_ret": 80.0,
             "eavs_mail_rej_tot": 5,
@@ -2413,6 +2435,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "county_fips_2022": "09110",
                 "county_fips_2020": "09003",
             },
+            "mart2-completeness-tier-consistency": {
+                "county_rollup_completeness_tier": "partial_intra_county",
+            },
             "mart2-mail-late-risk-kill-gate": {"mail_late_risk_kill_gate_passed": False},
             "mart2-usps-rto-temporal-gate": {"usps_rto_gt50mi_share": 0.45},
             "mart2-lost-votes-understate-flag": {"lost_votes_understate_caveat_flag": False},
@@ -2428,8 +2453,13 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_jurisdiction_count": 1,
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
+            "county_rollup_completeness_tier": "complete",
             "eavs_remov_tot": 120.0,
+            "eavs_remov_convic_a12d": 2.0,
+            "eavs_remov_novote_a12e": 10,
             "eavs_a12e_verified_not_a12d": True,
+            "state_confnotc_rate_of_registered": 0.15,
+            "state_confnotc_rate_exceeds_one_flag": False,
             "eric_member_election_day": True,
             "eric_member_intercycle": "full_cycle_member",
             "expected_natural_churn_count": 100.0,
@@ -2449,7 +2479,13 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "county_fips_2022": "09110",
                 "county_fips_2020": "09003",
             },
+            "mart3-completeness-tier-consistency": {
+                "county_rollup_completeness_tier": "partial_intra_county",
+            },
             "mart3-a12e-verified-flag": {"eavs_a12e_verified_not_a12d": False},
+            "mart3-state-confnotc-exceeds-one-consistent": {
+                "state_confnotc_rate_of_registered": 1.25,
+            },
             "mart3-eric-membership-consistency": {"eric_member_election_day": False},
             "mart3-excess-purge-flag-consistency": {"purge_vs_expected_churn_ratio": 3.5},
             "mart3-churn-conservation": {"excess_removals_above_churn": 99.0},
@@ -2465,12 +2501,16 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_jurisdiction_count": 1,
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
+            "county_rollup_completeness_tier": "complete",
             "polling_wait_telemetry_scale_type": "continuous",
             "polling_wait_minutes_live_mean": 12.0,
             "mrp_kill_gate_passed": True,
             "mrp_wait_minutes_mean": 14.0,
             "tenex_hourly_telemetry_available_flag": False,
             "has_chen_2016_wait_times": False,
+            "ers_rucc_2023": 1,
+            "ers_uic_2024": 1,
+            "ers_rural_flag": False,
         },
         "mutations": {
             "mart4-year-even": {"Year": 2023},
@@ -2479,6 +2519,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "county_fips_2022": "09110",
                 "county_fips_2020": "09003",
             },
+            "mart4-completeness-tier-consistency": {
+                "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart4-ers-rural-flag-consistency": {"ers_rural_flag": True},
             "mart4-mrp-kill-gate": {"mrp_kill_gate_passed": False},
             "mart4-chen-2016-scope-gate": {"chen_2016_wait_min_ebayes": 12.5},
             "mart4-has-chen-2016-cycle-gate": {"has_chen_2016_wait_times": True},
@@ -2527,11 +2571,17 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_jurisdiction_count": 1,
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
+            "county_rollup_completeness_tier": "complete",
+            "fema_disaster_count": 1,
+            "fema_has_pre_election_dr": True,
+            "fema_state_has_tribal_decl": False,
             "coa_scope_grade": "election_only",
             "spend_basis": "actual_expenditure",
             "coa_authority_tier": "county_gov_full_authority",
             "election_share_of_county_budget": 0.02,
             "liberty_vote_rebrand_flag": False,
+            "ers_rucc_2023": 1,
+            "ers_rural_flag": False,
         },
         "mutations": {
             "mart6-year-even": {"Year": 2023},
@@ -2540,6 +2590,11 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "county_fips_2022": "09110",
                 "county_fips_2020": "09003",
             },
+            "mart6-completeness-tier-consistency": {
+                "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart6-fema-dr-consistency": {"fema_has_pre_election_dr": False},
+            "mart6-ers-rural-flag-consistency": {"ers_rural_flag": True},
             "mart6-mi-muni-budget-share-null": {
                 "State_Abbr": "MI",
                 "county_fips_2022": "26163",
@@ -2559,11 +2614,19 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_jurisdiction_count": 1,
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
+            "county_rollup_completeness_tier": "complete",
             "is_self_reported_race_state": False,
             "ecological_fallacy_guard_flag": True,
             "vra_case_count": 3,
             "vra_plaintiff_success_count": 1,
             "vra_violation_found_count": 1,
+            "vra_sec203_covered": True,
+            "vra_sec203_language_count": 2,
+            "vra_sec203_determination_year": 2021,
+            "county_cvap_5yr_est": 100_000.0,
+            "county_cvap_5yr_moe": 2_000.0,
+            "county_cvap_high_moe_flag": False,
+            "county_cvap_suppression_reason": None,
         },
         "mutations": {
             "mart7-year-even": {"Year": 2023},
@@ -2572,6 +2635,11 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "county_fips_2022": "09110",
                 "county_fips_2020": "09003",
             },
+            "mart7-completeness-tier-consistency": {
+                "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart7-vra-sec203-consistency": {"vra_sec203_language_count": 0},
+            "mart7-county-cvap-high-moe-consistency": {"county_cvap_high_moe_flag": True},
             "mart7-ecological-fallacy-guard": {"is_self_reported_race_state": True},
             "mart7-vra-outcome-le-cases": {"vra_plaintiff_success_count": 5},
         },
@@ -2639,7 +2707,7 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 32
+    assert len(expected_rules) == 34
 
     for table_name, case in _CORE_SQL_CASES.items():
         schema = case["schema"]
@@ -2692,7 +2760,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 43
+    assert len(expected_rules) == 55
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -2948,9 +3016,21 @@ def test_mart_partial_relationships_scoped_join_metrics(tmp_path: Path) -> None:
     m1_base = dict(_MART_SQL_CASES["mart_1_turnout_residual_votes"]["clean"])  # type: ignore[arg-type]
     m1_rows = [
         {**m1_base, "Year": 2024, "State_Abbr": "VA", "has_state_rates": True},
-        {**m1_base, "Year": 2018, "State_Abbr": "VA", "has_state_rates": False},
+        {
+            **m1_base,
+            "Year": 2018,
+            "State_Abbr": "VA",
+            "eavs_is_pre2020_ungated_sum": True,
+            "has_state_rates": False,
+        },
         {**m1_base, "Year": 2022, "State_Abbr": "PR", "has_state_rates": False},
-        {**m1_base, "Year": 2006, "State_Abbr": "VA", "has_state_rates": False},
+        {
+            **m1_base,
+            "Year": 2006,
+            "State_Abbr": "VA",
+            "eavs_is_pre2020_ungated_sum": True,
+            "has_state_rates": False,
+        },
         {**m1_base, "Year": 2024, "State_Abbr": "AS", "has_state_rates": False},
     ]
     write_parquet_atomic(
@@ -3367,7 +3447,15 @@ def test_tier_c_partial_joins_scoped_cleanly(tmp_path: Path) -> None:
 
     m4_base = dict(_MART_SQL_CASES["mart_4_polling_access_voter_exp"]["clean"])  # type: ignore[arg-type]
     m4_rows = [
-        {**m4_base, "Year": 2016, "State_Abbr": "VA", "has_chen_2016_wait_times": True},
+        {
+            **m4_base,
+            "Year": 2016,
+            "State_Abbr": "VA",
+            "has_chen_2016_wait_times": True,
+            "ers_rucc_2023": None,
+            "ers_uic_2024": None,
+            "ers_rural_flag": None,
+        },
         {
             **m4_base,
             "Year": 2016,
@@ -3375,6 +3463,9 @@ def test_tier_c_partial_joins_scoped_cleanly(tmp_path: Path) -> None:
             "county_fips_2022": "09110",
             "county_fips_2020": None,
             "has_chen_2016_wait_times": False,
+            "ers_rucc_2023": None,
+            "ers_uic_2024": None,
+            "ers_rural_flag": None,
         },
         {**m4_base, "Year": 2024, "State_Abbr": "VA", "has_chen_2016_wait_times": False},
     ]
@@ -3482,3 +3573,92 @@ def test_tier_c_partial_joins_scoped_cleanly(tmp_path: Path) -> None:
             and v["observed"] == 1
             for v in orphan_rep["violations"]
         ), (src, tgt, orphan_rep["violations"])
+
+
+_COMPANION_SQL_CASES: dict[str, dict[str, object]] = {
+    "usps_spm_county_rollup": {
+        "clean": {
+            "fiscal_year": 2026,
+            "fiscal_quarter": 1,
+            "mail_class": "First-Class Mail",
+            "mail_category": "Single-Piece Letters/Postcards",
+            "county_fips_2022": "51013",
+            "zcta3_count": 1,
+            "county_weight_sum": 1.0,
+            "low_volume_weight_share": 0.0,
+            "weighted_on_time_pct": 97.5,
+            "weighted_on_time_plus1_pct": 99.1,
+            "weighted_avg_days_to_deliver": 1.8,
+            "usps_mod_suspended_po_count": 0,
+            "usps_mod_active_sdc_count": 0,
+            "usps_mod_active_scf_count": 1,
+            "usps_mod_mpfr_lpc_count": 0,
+            "usps_mod_has_sdc_or_mpfr": False,
+        },
+        "mutations": {
+            "usps-spm-no-00xxx-pseudo-county": {"county_fips_2022": "00060"},
+        },
+    },
+}
+
+
+def test_exhaustive_all_catalog_sql_rules_100_percent_covered(tmp_path: Path) -> None:
+    """Assert 100% of catalog SQL rules have non-null clean + mutation tests and execute them."""
+    from companions.odcs import discover_registered_dataset_specs
+    from companions.state_admin.mail_lifecycle_funnel import (
+        USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC,
+        USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+    )
+
+    engine = _require_ddk_and_duckdb()
+
+    all_registered_sql: set[tuple[str, str]] = set()
+    for spec in discover_registered_dataset_specs().values():
+        for rule in spec.quality:
+            if rule.get("type") == "sql":
+                all_registered_sql.add((spec.table_name, str(rule["id"])))
+
+    covered_sql: set[tuple[str, str]] = set()
+    for table_cases in (
+        _CORE_SQL_CASES,
+        _MART_SQL_CASES,
+        _SPINE_SQL_CASES,
+        _COMPANION_SQL_CASES,
+    ):
+        for table_name, cfg in table_cases.items():
+            for rule_id in cfg["mutations"]:  # type: ignore[union-attr]
+                covered_sql.add((table_name, str(rule_id)))
+
+    uncovered = sorted(all_registered_sql - covered_sql)
+    extra = sorted(covered_sql - all_registered_sql)
+    assert not uncovered, f"Catalog SQL rules missing mutation coverage: {uncovered}"
+    assert not extra, f"Mutation test cases for non-existent SQL rules: {extra}"
+    assert len(all_registered_sql) == 91
+
+    # Execute companion SQL mutation cases (core, mart, and spine run in their dedicated tests).
+    for table_name, cfg in _COMPANION_SQL_CASES.items():
+        assert table_name == "usps_spm_county_rollup"
+        clean_row = dict(cfg["clean"])  # type: ignore[arg-type]
+        clean_pq = tmp_path / f"{table_name}__clean.parquet"
+        write_parquet_atomic(
+            apply_arrow_schema(pd.DataFrame([clean_row]), USPS_SPM_COUNTY_ROLLUP_SCHEMA),
+            clean_pq,
+        )
+        contract = build_odcs_contract_from_parquet(clean_pq, USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC)
+        clean_rep = evaluate_parquet_quality(clean_pq, contract, engine=engine)
+        assert clean_rep["decision"] == "passed", clean_rep
+
+        for rule_id, patch in cfg["mutations"].items():  # type: ignore[union-attr]
+            bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
+            write_parquet_atomic(
+                apply_arrow_schema(
+                    pd.DataFrame([{**clean_row, **patch}]),
+                    USPS_SPM_COUNTY_ROLLUP_SCHEMA,
+                ),
+                bad_pq,
+            )
+            bad_rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+            assert bad_rep["decision"] == "failed", (table_name, rule_id)
+            assert any(
+                v["rule_id"] == rule_id and v["observed"] == 1 for v in bad_rep["violations"]
+            ), (table_name, rule_id, bad_rep["violations"])

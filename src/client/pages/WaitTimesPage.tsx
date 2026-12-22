@@ -2,11 +2,15 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
+import { usePageTitle } from '../site';
+
+const ELECTION_OFFICE_URL = 'https://www.usa.gov/state-election-office';
 
 export function WaitTimesPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getWaitTimes>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  usePageTitle('Live wait times');
 
   const load = () => {
     setError(null);
@@ -21,24 +25,23 @@ export function WaitTimesPage() {
   }, []);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!data) return <LoadingState message="Loading live polling wait-time registry..." />;
+  if (!data) return <LoadingState message="Loading wait times..." />;
 
+  const n = (v: number) => v.toLocaleString('en-US');
+  const past = data.mrpSummary;
+  const countyCount = new Set(data.feeds.map((f) => f.countyFips || f.feedId)).size;
+  const stateCount = new Set(data.feeds.map((f) => f.stateAbbr)).size;
   const q = query.trim().toLowerCase();
-  const visibleFeeds = q
-    ? data.feeds.filter(
-        (f) =>
-          f.displayName.toLowerCase().includes(q) ||
-          f.countyName.toLowerCase().includes(q) ||
-          f.stateName.toLowerCase().includes(q) ||
-          f.stateAbbr.toLowerCase().includes(q),
-      )
-    : data.feeds;
+  const visibleFeeds = data.feeds.filter((f) =>
+    `${f.displayName} ${f.countyName} ${f.stateName} ${f.stateAbbr}`.toLowerCase().includes(q),
+  );
 
   return (
     <div>
       <section className="border-b border-[var(--line)] py-10 sm:py-12">
         <div className="dd-container">
-          <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded mb-4 font-mono-data text-[12px] font-medium"
+          <p
+            className="inline-flex items-center gap-2 px-3 py-1.5 rounded m-0 mb-4 font-mono-data text-[12px] font-medium"
             style={{
               backgroundColor: data.activeElection ? 'var(--live-soft)' : 'var(--paper-sunk)',
               color: data.activeElection ? 'var(--live-ink)' : 'var(--ink-soft)',
@@ -50,70 +53,79 @@ export function WaitTimesPage() {
               aria-hidden="true"
             />
             {data.activeElection
-              ? `Live polling window active · ${data.activeWindow?.notes || data.activeWindow?.election_id}`
-              : `No active election window today · ${data.feedCount} county feeds on standby`}
-          </div>
-
+              ? `Election today · ${data.activeWindow?.notes || data.activeWindow?.election_id}`
+              : 'No election today'}
+          </p>
           <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">
-            Live polling-place wait times
+            How long are the lines right now?
           </h1>
           <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[66ch]">
-            During early voting and Election Day windows, our poller checks {data.feedCount}{' '}
-            official county ArcGIS and Tenex feeds every five minutes using a strict PII allowlist.
-            Between elections, you can inspect 2024 wait-time baselines across{' '}
-            {data.mrpSummary.countiesEstimated.toLocaleString('en-US')} counties (including{' '}
-            {data.mrpSummary.directSpaeCounties.toLocaleString('en-US')} counties with direct SPAE
-            survey samples of n ≥ 10).
+            Some counties post how long people are waiting at each polling place. We know of{' '}
+            {countyCount} counties in {stateCount} states that do, so most places aren't listed here.
           </p>
-          {data.mrpSummary.countyMrpSuppressed && (
-            <p className="font-mono-data text-[13px] text-[var(--ink-muted)] mt-3 mb-0 max-w-[72ch]">
-              Quality-gate note: County-level MRP point estimates in the 2024 release were
-              suppressed by the pipeline validation gate, so we display direct SPAE county surveys
-              where sample sizes are at least 10 respondents and statewide MRP baselines elsewhere.
-            </p>
-          )}
         </div>
       </section>
 
       <div className="dd-container py-10 space-y-12">
-        {/* 34 registered live county feeds */}
-        <section aria-labelledby="live-feeds-heading">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+          <section aria-labelledby="now-heading" className="dd-card p-6">
+            <h2 id="now-heading" className="font-serif text-[24px] font-semibold m-0 mb-2">
+              {data.activeElection
+                ? 'Check the times your county posts.'
+                : "There's no election running right now."}
+            </h2>
+            <p className="text-[16px] text-[var(--ink-soft)] m-0">
+              {data.activeElection
+                ? 'Find your county in the list below. Then go to its election site for the newest times.'
+                : `Counties post times on election days, while polls are open. Until then, you can see how long people waited in ${past.year}.`}
+            </p>
+          </section>
+          <section aria-labelledby="where-heading" className="night-band rounded-[6px] p-6">
+            <h2 id="where-heading" className="font-serif text-[24px] font-semibold m-0 mb-2">Where do I vote?</h2>
+            <p className="text-[16px] text-[var(--on-night-muted)] m-0 mb-4">
+              We are not the official source. Your election office has your polling place, its hours
+              and any last-minute changes.
+            </p>
+            <a href={ELECTION_OFFICE_URL} className="dd-btn dd-btn-dark-outline">
+              Find your election office
+            </a>
+          </section>
+        </div>
+
+        <section aria-labelledby="feeds-heading">
           <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
             <div>
-              <h2 id="live-feeds-heading" className="font-serif text-[26px] font-semibold m-0">
-                Registered live county feeds ({visibleFeeds.length})
+              <h2 id="feeds-heading" className="font-serif text-[26px] font-semibold m-0">
+                Which counties post wait times?
               </h2>
-              <p className="text-[14px] text-[var(--ink-soft)] mt-1 mb-0">
-                Official county wait-time endpoints paired with each county’s 2024 survey or
-                statewide MRP baseline.
+              <p className="text-[15px] text-[var(--ink-soft)] mt-1 mb-0">
+                Next to each, how long people waited on average in {past.year}.
               </p>
             </div>
             <div className="w-full sm:w-72">
               <label htmlFor="wait-search" className="sr-only">
-                Search counties with live wait feeds
+                Filter counties that post wait times
               </label>
               <input
                 id="wait-search"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Filter by county or state..."
+                placeholder="County or state"
                 className="dd-input w-full"
               />
             </div>
           </div>
 
-          <div className="table-scroll" tabIndex={0} role="region" aria-label="Registered live wait-time feeds">
+          <div className="table-scroll" tabIndex={0} role="region" aria-label="Counties that post wait times">
             <table className="dd-table">
               <thead>
                 <tr>
                   <th scope="col">County</th>
                   <th scope="col">State</th>
-                  <th scope="col">Feed type</th>
-                  <th scope="col">2024 baseline</th>
-                  <th scope="col">Over 30m chance</th>
-                  <th scope="col">Source</th>
-                  <th scope="col">Status</th>
+                  <th scope="col">Average wait in {past.year}</th>
+                  <th scope="col">Waited over 30 minutes</th>
+                  <th scope="col">Where that comes from</th>
                 </tr>
               </thead>
               <tbody>
@@ -131,67 +143,60 @@ export function WaitTimesPage() {
                         <span className="font-medium">{f.displayName}</span>
                       )}
                     </td>
-                    <td className="font-mono-data">{f.stateAbbr}</td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                      {f.adapter === 'tenex_mapbox_html' ? 'Tenex ElectionLink' : 'ArcGIS Feature Layer'}
-                    </td>
+                    <td>{f.stateName}</td>
                     <td className="font-mono-data font-semibold">
-                      {f.mrpWaitMeanMinutes !== null ? `${f.mrpWaitMeanMinutes.toFixed(1)} min` : 'Not modeled'}
+                      {f.mrpWaitMeanMinutes !== null ? `${f.mrpWaitMeanMinutes.toFixed(1)} min` : 'No estimate'}
                     </td>
                     <td className="font-mono-data">
-                      {f.mrpOver30Prob !== null ? `${Math.round(f.mrpOver30Prob * 100)}%` : '—'}
+                      {f.mrpOver30Prob !== null ? `${Math.round(f.mrpOver30Prob * 100)}%` : 'No estimate'}
                     </td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-soft)]">
-                      {f.baselineSourceLabel}
-                    </td>
-                    <td className="font-mono-data text-[12px] uppercase text-[var(--ink-muted)]">
-                      {f.lastStatus}
-                    </td>
+                    <td className="text-[13px] text-[var(--ink-soft)]">{f.baselineSourceLabel}</td>
                   </tr>
                 ))}
+                {visibleFeeds.length === 0 && (
+                  <tr>
+                    <td colSpan={5}>No county on this list matches “{query}”.</td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>
         </section>
 
-        {/* Longest estimated waits in 2024 */}
-        <section aria-labelledby="mrp-wait-heading">
-          <h2 id="mrp-wait-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
-            Counties with the longest 2024 surveyed wait times
+        <section aria-labelledby="past-heading">
+          <h2 id="past-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
+            Where did people wait longest in {past.year}?
           </h2>
-          <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
-            Across {data.mrpSummary.countiesEstimated.toLocaleString('en-US')} counties with 2024
-            baselines, the median wait was{' '}
-            <strong className="font-mono-data">
-              {data.mrpSummary.medianMinutes !== null ? `${data.mrpSummary.medianMinutes.toFixed(1)} minutes` : '—'}
-            </strong>
-            . Below are the highest-wait counties with direct MIT SPAE samples (n ≥ 10).
+          <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5 max-w-[72ch]">
+            {past.medianMinutes !== null &&
+              `Across ${n(past.countiesEstimated)} counties with an estimate, the typical wait was about ${Math.round(past.medianMinutes)} minutes. `}
+            These counties had the longest averages among the {n(past.directSpaeCounties)} where at least{' '}
+            {past.minResponses} voters answered a national survey.
           </p>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {data.mrpSummary.longestCounties.map((c) => (
+            {past.longestCounties.map((c) => (
               <Link
                 key={c.fips}
-                to={`/places/${c.stateAbbr.toLowerCase()}/${c.fips}`}
+                to={`/places/${c.stateAbbr.toLowerCase()}/${c.fips}?year=${past.year}`}
                 className="dd-card p-4 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
-                    <div className="font-serif text-[19px] font-semibold text-[var(--ink)]">
-                      {c.countyName}
-                    </div>
-                    <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                      {c.stateName} ({c.stateAbbr}) · {c.sourceLabel}
-                    </div>
+                    <h3 className="font-serif text-[19px] font-semibold text-[var(--ink)] m-0">
+                      {c.countyName}, {c.stateAbbr}
+                    </h3>
+                    <p className="text-[13px] text-[var(--ink-muted)] m-0 mt-1">{c.sourceLabel}</p>
                   </div>
-                  <div className="font-mono-data text-[20px] font-semibold text-[var(--orange-deep)]">
-                    {c.waitMinutes !== null ? `${c.waitMinutes.toFixed(1)}m` : '—'}
-                  </div>
+                  <span className="font-mono-data text-[20px] font-semibold text-[var(--orange-deep)] whitespace-nowrap">
+                    {c.waitMinutes !== null ? `${Math.round(c.waitMinutes)} min` : 'No estimate'}
+                  </span>
                 </div>
-                <div className="font-mono-data text-[12px] text-[var(--ink-soft)] mt-3 pt-2 border-t border-[var(--line)]">
-                  Share waiting &gt;30 min:{' '}
-                  {c.over30Prob !== null ? `${Math.round(c.over30Prob * 100)}%` : '—'}
-                </div>
+                {c.over30Prob !== null && (
+                  <p className="text-[13px] text-[var(--ink-soft)] m-0 mt-3 pt-2 border-t border-[var(--line)]">
+                    {Math.round(c.over30Prob * 100)}% waited more than 30 minutes
+                  </p>
+                )}
               </Link>
             ))}
           </div>
@@ -199,9 +204,13 @@ export function WaitTimesPage() {
 
         <UnknownsBox
           items={[
-            'Only a small share of U.S. counties publish machine-readable live wait-time APIs. Absence from the 34-feed list means no public live feed exists, not that wait times were zero.',
-            'County-level MRP estimates in the 2024 release did not clear the cross-validation kill gate and are intentionally suppressed; where direct SPAE county samples have fewer than 10 respondents, we show the statewide MRP baseline instead.',
-            'All live feed ingestion enforces a strict field allowlist so voter, clerk, or contact PII is discarded before storage.',
+            "This page doesn't show each polling place's posted times yet. It lists the counties that post them.",
+            "Posted times are the county's own estimate, often from poll workers. We don't measure lines ourselves.",
+            "Most counties don't post times. If yours isn't listed, it doesn't mean there were no lines.",
+            `The ${past.year} averages come from voters' answers to a survey, so counties with few answers can be off by a lot.`,
+            ...(past.countyMrpSuppressed
+              ? [`Where fewer than ${past.minResponses} voters answered, we show the estimate for the whole state instead.`]
+              : []),
           ]}
         />
       </div>

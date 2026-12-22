@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { QUESTIONS } from '../../server/questions';
+import { usePageTitle } from '../site';
 import type { FindingCardSummary } from '../../server/types';
 import {
   ErrorState,
@@ -10,12 +12,8 @@ import {
 } from '../components/UiPrimitives';
 
 const QUESTION_FILTERS = [
-  { slug: '', label: 'All topics' },
-  { slug: 'mail', label: 'Mail ballots' },
-  { slug: 'removals', label: 'Voter list removals' },
-  { slug: 'provisional', label: 'Provisional ballots' },
-  { slug: 'equipment', label: 'Voting equipment' },
-  { slug: 'missing', label: 'Missing data' },
+  { slug: '', label: 'All questions' },
+  ...QUESTIONS.map((q) => ({ slug: q.slug, label: q.topic })),
 ];
 
 export function FindingsIndexPage() {
@@ -23,6 +21,8 @@ export function FindingsIndexPage() {
   const [error, setError] = useState<string | null>(null);
   const [selectedQuestion, setSelectedQuestion] = useState('');
   const [showNumbers, setShowNumbers] = useState(false);
+
+  usePageTitle('Findings');
 
   const load = (q: string) => {
     setError(null);
@@ -37,18 +37,20 @@ export function FindingsIndexPage() {
   }, [selectedQuestion]);
 
   if (error) return <ErrorState message={error} onRetry={() => load(selectedQuestion)} />;
-  if (!findings) return <LoadingState message="Computing ranked election findings..." />;
+  if (!findings) return <LoadingState message="Loading findings..." />;
 
   return (
     <div className="py-10 sm:py-12">
       <div className="dd-container">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
           <div>
-            <p className="eyebrow m-0 mb-2">Ranked by multi-record convergence</p>
-            <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">Findings</h1>
+            <p className="eyebrow m-0 mb-2">Where the records agree</p>
+            <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">What stands out?</h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Every finding cross-checks federal EAVS counts against peer counties, prior election
-              cycles, and independent postal, policy, or equipment records.
+              Ranked by how many separate records point the same way, not by how big one number is.{' '}
+              <Link to="/how-we-know" className="text-[var(--blue)] underline">
+                How this works
+              </Link>
             </p>
           </div>
           <ShowNumbersToggle open={showNumbers} onToggle={() => setShowNumbers((v) => !v)} />
@@ -74,11 +76,11 @@ export function FindingsIndexPage() {
         {findings.length === 0 ? (
           <div className="dd-card p-8">
             <p className="m-0 text-[var(--ink-soft)]">
-              No standout findings are currently ranked for this topic.{' '}
+              Nothing stands out on this question right now.{' '}
               <Link to="/explore" className="text-[var(--blue)] underline">
-                Open Explore the data
+                Explore the data
               </Link>{' '}
-              to inspect all counties and states directly.
+              to compare every county and state yourself.
             </p>
           </div>
         ) : (

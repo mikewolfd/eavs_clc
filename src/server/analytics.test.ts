@@ -69,7 +69,7 @@ test('classifyVsPeers distinguishes higher, lower, typical, and not_reported', (
 
   const typical = classifyVsPeers(0.016, peers);
   assert.equal(typical.status, 'typical');
-  assert.equal(typical.label, 'In line with peers');
+  assert.equal(typical.label, 'Typical');
 
   const missing = classifyVsPeers(null, peers);
   assert.equal(missing.status, 'not_reported');
@@ -259,11 +259,11 @@ test('formatWilsonCI respects measure units (percent vs per1k)', () => {
 });
 
 test('formatPolicyRuleValue turns raw Law-in-Force snake_case tokens into plain English', () => {
-  assert.equal(formatPolicyRuleValue('no_excuse'), 'No-excuse mail voting');
-  assert.equal(formatPolicyRuleValue('notice_and_cure', 26), 'Notice and cure (26 days)');
-  assert.equal(formatPolicyRuleValue('notice_only'), 'Notice only (no formal cure)');
-  assert.equal(formatPolicyRuleValue('no_notice'), 'No statewide notice required');
-  assert.equal(formatPolicyRuleValue('non_strict_non_photo'), 'Non-strict non-photo ID');
+  assert.equal(formatPolicyRuleValue('no_excuse'), 'Any voter, no reason needed');
+  assert.equal(formatPolicyRuleValue('notice_and_cure', 26), 'Voters are told and can fix it (26 days)');
+  assert.equal(formatPolicyRuleValue('notice_only'), 'Voters are told, with no set way to fix it');
+  assert.equal(formatPolicyRuleValue('no_notice'), 'No statewide rule to tell voters');
+  assert.equal(formatPolicyRuleValue('non_strict_non_photo'), 'ID asked for, no photo needed; other ways to prove who you are');
   assert.equal(formatPolicyRuleValue('early_voting_only'), 'Early voting only');
   assert.equal(formatPolicyRuleValue('available', 29), 'Available (29 days)');
   assert.equal(formatPolicyRuleValue('yes'), 'Yes');
@@ -302,8 +302,8 @@ test('formatPolicyName converts raw Law-in-Force policy keys into readable label
 });
 
 test('formatCourtDetail normalizes raw snake_case statuses and omits empty court separator', () => {
-  assert.equal(formatCourtDetail('D. Conn.', 'pending_or_open'), 'D. Conn. · Pending / open');
-  assert.equal(formatCourtDetail('D. Or.', 'terminated'), 'D. Or. · Terminated');
+  assert.equal(formatCourtDetail('D. Conn.', 'pending_or_open'), 'D. Conn. · Still open');
+  assert.equal(formatCourtDetail('D. Or.', 'terminated'), 'D. Or. · Closed');
   assert.equal(formatCourtDetail('', 'Decided'), 'Decided');
   assert.equal(formatCourtDetail(null, 'Filed'), 'Filed');
 });

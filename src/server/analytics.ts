@@ -114,7 +114,7 @@ export function classifyVsPeers(
   if (!q || q.count < 3) {
     return {
       status: 'typical',
-      label: 'In line with peers',
+      label: 'Typical',
       value,
       peerMedian: q?.median ?? null,
       peerP25: q?.p25 ?? null,
@@ -134,7 +134,7 @@ export function classifyVsPeers(
   const ratio = q.median > 1e-9 ? value / q.median : null;
 
   let status: PeerStatus = 'typical';
-  let label = 'In line with peers';
+  let label = 'Typical';
   if ((zScore >= zThreshold || value > q.p90) && diff >= minDiff) {
     status = 'higher';
     label = 'Higher than most';
@@ -266,7 +266,7 @@ export interface WaitTimeEstimate {
 }
 
 /**
- * Resolves a county's 2024 wait-time baseline while honoring the pipeline's county MRP
+ * Resolves a county's wait-time baseline while honoring the pipeline's county MRP
  * quality kill gate (`mrp_point_estimates_killed`). Falls back to direct SPAE county
  * survey means only when valid_n >= 10, otherwise to the state-level MRP baseline.
  */
@@ -279,7 +279,7 @@ export function resolveWaitTimeEstimate(
       minutes: null,
       over30Prob: null,
       source: 'unavailable',
-      sourceLabel: 'Not modeled',
+      sourceLabel: 'No estimate',
       sampleN: null,
       mrpKilled: false,
       siteLoadChangePct: null,
@@ -301,7 +301,7 @@ export function resolveWaitTimeEstimate(
       minutes: countyMrpMin,
       over30Prob: cleanNumeric(row.mrp_wait_over_30m_prob, { maxRate: 1 }),
       source: 'county_mrp',
-      sourceLabel: 'County MRP estimate',
+      sourceLabel: 'County estimate',
       sampleN,
       mrpKilled: false,
       siteLoadChangePct,
@@ -314,7 +314,7 @@ export function resolveWaitTimeEstimate(
       minutes: spaeMin,
       over30Prob: cleanNumeric(row.spae_direct_wait_over_30m_share, { maxRate: 1 }),
       source: 'spae_direct',
-      sourceLabel: `Direct SPAE survey (n=${Math.round(sampleN)})`,
+      sourceLabel: `Survey answers from ${Math.round(sampleN)} voters here`,
       sampleN: Math.round(sampleN),
       mrpKilled,
       siteLoadChangePct,
@@ -327,7 +327,7 @@ export function resolveWaitTimeEstimate(
       minutes: stateMrpMin,
       over30Prob: cleanNumeric(row.state_mrp_wait_over_30m_prob, { maxRate: 1 }),
       source: 'state_mrp',
-      sourceLabel: 'Statewide MRP baseline',
+      sourceLabel: 'Estimate for the whole state',
       sampleN: sampleN !== null ? Math.round(sampleN) : null,
       mrpKilled,
       siteLoadChangePct,
@@ -338,7 +338,7 @@ export function resolveWaitTimeEstimate(
     minutes: null,
     over30Prob: null,
     source: 'unavailable',
-    sourceLabel: 'Not modeled',
+    sourceLabel: 'No estimate',
     sampleN: sampleN !== null ? Math.round(sampleN) : null,
     mrpKilled,
     siteLoadChangePct,
@@ -572,11 +572,11 @@ export function formatWilsonCI(
 }
 
 const POLICY_NAME_LABELS: Record<string, string> = {
-  mail_eligibility: 'Mail voting eligibility',
+  mail_eligibility: 'Who can vote by mail',
   mail_automatic: 'Automatic mailings',
   permanent_mail_list: 'Permanent mail voter list',
-  mail_cure: 'Mail ballot curing',
-  mail_receipt_deadline: 'Mail ballot receipt deadline',
+  mail_cure: 'Fixing a mail ballot problem',
+  mail_receipt_deadline: 'Mail ballot deadline',
   drop_boxes: 'Ballot drop boxes',
   early_voting: 'Early in-person voting',
   voter_id: 'Voter ID',
@@ -591,8 +591,8 @@ const POLICY_NAME_LABELS: Record<string, string> = {
 };
 
 const POLICY_VALUE_LABELS: Record<string, string> = {
-  no_excuse: 'No-excuse mail voting',
-  excuse_required: 'Excuse required',
+  no_excuse: 'Any voter, no reason needed',
+  excuse_required: 'Only with a reason the state accepts',
   excuse_covid_accepted: 'Excuse required (COVID accepted)',
   all_mail: 'All-mail voting',
   universal_mail: 'Universal mail ballots',
@@ -600,23 +600,23 @@ const POLICY_VALUE_LABELS: Record<string, string> = {
   applications_mailed: 'Applications mailed automatically',
   any_voter: 'Any voter can join',
   limited: 'Limited eligibility',
-  notice_and_cure: 'Notice and cure',
-  notice_only: 'Notice only (no formal cure)',
-  no_notice: 'No statewide notice required',
+  notice_and_cure: 'Voters are told and can fix it',
+  notice_only: 'Voters are told, with no set way to fix it',
+  no_notice: 'No statewide rule to tell voters',
   postmark_grace: 'Postmarked by Election Day (grace period)',
   election_day: 'Must arrive by Election Day',
   before_election_day: 'Must arrive before Election Day',
-  strict_photo: 'Strict photo ID',
-  strict_non_photo: 'Strict non-photo ID',
-  non_strict_photo: 'Non-strict photo ID',
-  non_strict_non_photo: 'Non-strict non-photo ID',
+  strict_photo: 'Photo ID required',
+  strict_non_photo: 'ID required, no photo needed',
+  non_strict_photo: 'Photo ID asked for; other ways to prove who you are',
+  non_strict_non_photo: 'ID asked for, no photo needed; other ways to prove who you are',
   early_voting_only: 'Early voting only',
   election_day_and_early: 'Election Day & early voting',
   available: 'Available',
   not_available: 'Not available',
   required: 'Required statewide',
   local_option: 'Local option',
-  not_addressed: 'Not addressed in statute',
+  not_addressed: 'State law does not say',
   permitted: 'Permitted locally',
   prohibited: 'Prohibited',
   authorized: 'Authorized',
@@ -693,12 +693,12 @@ export function formatPolicyRuleValue(raw: unknown, daysRaw?: unknown, policyKey
 }
 
 const COURT_STATUS_LABELS: Record<string, string> = {
-  pending_or_open: 'Pending / open',
-  terminated: 'Terminated',
+  pending_or_open: 'Still open',
+  terminated: 'Closed',
   decided: 'Decided',
   filed: 'Filed',
   appealed: 'Appealed',
-  victory: 'Victory',
+  victory: 'Decided',
   active: 'Active',
   closed: 'Closed',
 };

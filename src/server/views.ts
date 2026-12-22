@@ -1,0 +1,98 @@
+/** Pieces of a response that several pages share. */
+import { cleanNumeric, computeQuantiles, formatMeasureValue } from './analytics.js';
+import { computeStateMetric, MEASURE_SPECS, type CoreStore } from './core-store.js';
+import type { FindingCardSummary, FindingDetail, StateTileDatum } from './types.js';
+
+export function toCardSummary(f: FindingDetail): FindingCardSummary {
+  return {
+    id: f.id,
+    kind: f.kind,
+    kindLabel: f.kindLabel,
+    questionSlug: f.questionSlug,
+    questionTitle: f.questionTitle,
+    title: f.title,
+    plainSentence: f.plainSentence,
+    placeName: f.placeName,
+    stateAbbr: f.stateAbbr,
+    countyFips: f.countyFips,
+    year: f.year,
+    checksAgree: f.checksAgree,
+    checksTotal: f.checksTotal,
+    status: f.status,
+    statusLabel: f.statusLabel,
+    headlineNumber: f.headlineNumber,
+    technicalStat: f.technicalStat,
+  };
+}
+
+export function buildStateTileMap(
+  store: CoreStore,
+  year: number,
+  measureKey: string,
+): { measureKey: string; measureLabel: string; year: number; unit: string; legend: Array<{ level: number; label: string }>; states: StateTileDatum[] } {
+  const spec = MEASURE_SPECS[measureKey] ?? MEASURE_SPECS.mail_rejection_rate!;
+  const nonTerritories = Array.from(store.statesByAbbr.values())
+    .filter((s) => !s.isTerritory)
+    .sort((a, b) => a.abbr.localeCompare(b.abbr));
+
+  const raw = nonTerritories.map((st) => {
+    const m = computeStateMetric(store, st.abbr, year, measureKey);
+    const sc = store.scoreStateByStateYear.get(`${year}:${st.abbr}`);
+    return {
+      st,
+      ...m,
+      reportingPct: cleanNumeric(sc?.reported_of_applicable_share, { maxRate: 1 }),
+    };
+  });
+
+  const q = computeQuantiles(raw.map((r) => r.value));
+  const states: StateTileDatum[] = raw.map((r) => {
+    let level: 0 | 1 | 2 | 3 | 4 = 0;
+    let statusLabel = 'Not reported';
+    if (r.value !== null && q) {
+      if (r.value <= q.p25) {
+        level = 1;
+        statusLabel = 'Lowest quarter of states';
+      } else if (r.value <= q.median) {
+        level = 2;
+        statusLabel = 'Below the middle';
+      } else if (r.value <= q.p75) {
+        level = 3;
+        statusLabel = 'Above the middle';
+      } else {
+        level = 4;
+        statusLabel = 'Highest quarter of states';
+      }
+    }
+    return {
+      stateAbbr: r.st.abbr,
+      stateName: r.st.name,
+      value: r.value,
+      formattedValue: formatMeasureValue(r.value, spec.unit),
+      level,
+      statusLabel,
+      numerator: r.numerator,
+      denominator: r.denominator,
+      reportingPct: r.reportingPct,
+    };
+  });
+
+  const legend = q
+    ? [
+        { level: 1, label: `Up to ${formatMeasureValue(q.p25, spec.unit)}` },
+        { level: 2, label: `${formatMeasureValue(q.p25, spec.unit)} – ${formatMeasureValue(q.median, spec.unit)}` },
+        { level: 3, label: `${formatMeasureValue(q.median, spec.unit)} – ${formatMeasureValue(q.p75, spec.unit)}` },
+        { level: 4, label: `Above ${formatMeasureValue(q.p75, spec.unit)}` },
+        { level: 0, label: 'Not reported' },
+      ]
+    : [{ level: 0, label: 'Not reported' }];
+
+  return {
+    measureKey: spec.key,
+    measureLabel: spec.label,
+    year,
+    unit: spec.unit,
+    legend,
+    states,
+  };
+}

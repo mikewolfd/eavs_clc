@@ -148,32 +148,34 @@ test('E2E 1: Home page renders canonical 51-state / 3,144-county stats, below-80
     await page.waitForSelector('#reporting-heading', { timeout: 15_000 });
 
     const bodyText = await page.locator('body').innerText();
-    assert.ok(bodyText.includes('51 states & 3,144 counties'), 'Home must show 51 states & 3,144 counties');
-    assert.ok(bodyText.includes('17 fell below 80%'), 'Home must show canonical 17 states below 80%');
-    assert.ok(bodyText.includes('81 standalone DRE places'), 'Home must show canonical 81 standalone DRE places');
+    assert.ok(bodyText.includes('50 states, D.C. and 3,144 counties'), 'Home must show 50 states, D.C. and 3,144 counties');
+    assert.ok(bodyText.includes('17 states left more than a fifth'), 'Home must show canonical 17 states below 80%');
+    assert.ok(bodyText.includes('81 places without a paper record'), 'Home must show canonical 81 standalone DRE places');
 
     // Toggle "Show the numbers" and verify reporting scorecard table expands
     await page.getByRole('button', { name: /Show the numbers/i }).first().click();
-    await page.waitForSelector('div[aria-label="State reporting completeness table"] tbody tr', { timeout: 10_000 });
-    const rowCount = await page.locator('div[aria-label="State reporting completeness table"] tbody tr').count();
+    await page.waitForSelector('div[aria-label="Reporting score by state"] tbody tr', { timeout: 10_000 });
+    const rowCount = await page.locator('div[aria-label="Reporting score by state"] tbody tr').count();
     assert.equal(rowCount, 51, 'Scorecard table must list all 50 states + D.C.');
   });
 });
 
-test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table, AK wait-time tile, and tabs', async () => {
+test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table, poll worker map, and tabs', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/questions/equipment`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('div[aria-label="Paperless DRE audit table"] tbody tr', { timeout: 15_000 });
+    await page.waitForSelector('div[aria-label="Machines without paper, by source"] tbody tr', { timeout: 15_000 });
 
-    const tableText = await page.locator('div[aria-label="Paperless DRE audit table"]').innerText();
-    assert.ok(tableText.includes('Texas (TX)') && tableText.includes('1 EAVS · 4 VV only'), 'TX must show two-way mismatch');
+    const tableText = await page.locator('div[aria-label="Machines without paper, by source"]').innerText();
+    assert.ok(tableText.includes('Texas (TX)') && tableText.includes('1 survey only · 4 list only'), 'TX must show two-way mismatch');
     assert.ok(tableText.includes('Oklahoma (OK)') && tableText.includes('77') && tableText.includes('100.0%'), 'OK must separate hybrid 77 from standalone 0');
-    assert.ok(tableText.includes('Alabama (AL)') && tableText.includes('67 EAVS blank') && tableText.includes('Not comparable'), 'AL must be shown honestly as unreported');
+    assert.ok(tableText.includes('Alabama (AL)') && tableText.includes('67 left blank') && tableText.includes('Not comparable'), 'AL must be shown honestly as unreported');
 
-    // Alaska wait-time tile must be populated (not "Not reported")
-    const akTile = page.locator('a', { hasText: /^AK/ }).first();
-    const akTileText = await akTile.innerText();
-    assert.match(akTileText, /min/i, `Expected AK tile to show wait minutes, got "${akTileText}"`);
+    // The map shows voters per poll worker: a reporting state has a number, and an all-mail
+    // state with no Election Day voters is "not reported", never 0.
+    const txTileText = await page.locator('a', { hasText: /^TX/ }).first().innerText();
+    assert.match(txTileText, /\d+/, `Expected TX tile to show a number, got "${txTileText}"`);
+    const hiTileText = await page.locator('a', { hasText: /^HI/ }).first().innerText();
+    assert.doesNotMatch(hiTileText, /\d/, `Expected HI tile to have no number, got "${hiTileText}"`);
 
     // Switch to Measures and Laws tabs cleanly
     await page.getByRole('tab', { name: /Measures/i }).click();
@@ -183,16 +185,16 @@ test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table,
   });
 });
 
-test('E2E 3: Pattern findings expand per-state small multiples with zero duplicate-key errors and clean Exit labels', async () => {
+test('E2E 3: Pattern findings expand per-state small multiples with zero duplicate-key errors and clean Left labels', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/findings/pattern-eric-removals-2024`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#state-multiples-heading', { timeout: 15_000 });
 
-    // Confirm Exit 2023 label renders cleanly above the dashed vertical line
+    // Confirm Left 2023 label renders cleanly above the dashed vertical line
     const section = page.locator('section[aria-labelledby="state-multiples-heading"]');
     const initialCards = await section.locator('a').count();
     assert.equal(initialCards, 8);
-    assert.ok((await section.innerText()).includes('Exit 2023'));
+    assert.ok((await section.innerText()).includes('Left 2023'));
 
     // Expand all ERIC states — must show 33 unique cards (VA once, no duplicate key console error)
     await section.locator('button').click();
@@ -230,7 +232,7 @@ test('E2E 4: Places directory displays 51-state national map, switches measures,
     assert.ok(headingText.includes('Mail ballots rejected (2024)'), 'Map title should update to Mail ballots rejected');
 
     // Search filter narrows state table
-    await page.locator('input[type="search"]').fill('Georgia');
+    await page.locator('#places-filter').fill('Georgia');
     await page.waitForTimeout(150);
     assert.equal(await page.locator('table.dd-table tbody tr').count(), 1);
   });
@@ -251,12 +253,12 @@ test('E2E 5: State & County profiles handle year switching, changelog expand, fu
     await page.waitForSelector('table.dd-table tbody tr', { timeout: 15_000 });
     const fultonText = await page.locator('body').innerText();
     assert.ok(fultonText.includes('2004') && fultonText.includes('2024'), 'County profile must include 2004–2024 cycles');
-    assert.ok(fultonText.includes('Recent rule & court log'), 'County profile must render state rule & court log');
+    assert.ok(fultonText.includes('What changed here?'), 'County profile must render state rule & court log');
 
     // Harris County TX scoped EAVS errata
     await page.goto(`${BASE_URL}/places/tx/48201`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
-    assert.ok((await page.locator('body').innerText()).includes('Known EAVS reporting notes'), 'Harris County must render county-scoped EAVS errata');
+    assert.ok((await page.locator('body').innerText()).includes('Known reporting errors'), 'Harris County must render county-scoped EAVS errata');
 
     // Alaska shows all 30 boroughs
     await page.goto(`${BASE_URL}/places/ak`, { waitUntil: 'domcontentloaded' });
@@ -283,9 +285,9 @@ test('E2E 6: Explore workbench displays all 30 Alaska wait-time boroughs, guards
     // Switch to state-only turnout_rate — County button disables & notice appears
     await page.locator('#ex-measure').selectOption('turnout_rate');
     await page.waitForTimeout(300);
-    const countyBtn = page.locator('div[aria-label="Geographic level"] button', { hasText: 'County' });
+    const countyBtn = page.locator('div[aria-label="Level"] button', { hasText: 'Counties' });
     assert.equal(await countyBtn.isDisabled(), true, 'County toggle must be disabled for state-only turnout_rate');
-    assert.ok((await page.locator('body').innerText()).includes('Reported at the state level only.'));
+    assert.ok((await page.locator('body').innerText()).includes('We have this for whole states only.'));
   });
 });
 
@@ -296,16 +298,16 @@ test('E2E 7: Question legal tab filters court cases by Purcell pill and keyword 
 
     await page.getByRole('tab', { name: /Laws and court cases/i }).click();
     await page.waitForSelector('#laws-filter-input', { timeout: 10_000 });
-    await page.getByRole('button', { name: /Purcell cited/i }).click();
+    await page.getByRole('button', { name: /Cites the Purcell rule/i }).click();
     await page.waitForTimeout(150);
 
     const bodyText = await page.locator('body').innerText();
-    assert.ok(bodyText.includes('Purcell cited'), 'Purcell filter should remain active');
+    assert.ok(bodyText.includes('Cites the Purcell rule'), 'Purcell filter should remain active');
 
     await page.locator('#laws-filter-input').fill('Pennsylvania');
     await page.waitForTimeout(150);
     const filteredHeading = await page.locator('#courts-sub-heading').innerText();
-    assert.match(filteredHeading, /Election litigation \(\d+\)/);
+    assert.match(filteredHeading, /Court cases \(\d+\)/);
   });
 });
 
@@ -318,11 +320,11 @@ test('E2E 8: Wait Times, Methodology 88-dataset toggle, and Search acronym looku
 
     // Methodology catalog expansion (40 -> 88)
     await page.goto(`${BASE_URL}/how-we-know`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('div[aria-label="Live DDK catalog tables"] tbody tr', { timeout: 15_000 });
-    assert.equal(await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count(), 40);
-    await page.getByRole('button', { name: /Show all 88 datasets/i }).click();
+    await page.waitForSelector('div[aria-label="Data tables"] tbody tr', { timeout: 15_000 });
+    assert.equal(await page.locator('div[aria-label="Data tables"] tbody tr').count(), 40);
+    await page.getByRole('button', { name: /Show all 88 tables/i }).click();
     await page.waitForTimeout(150);
-    assert.equal(await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count(), 88);
+    assert.equal(await page.locator('div[aria-label="Data tables"] tbody tr').count(), 88);
 
     // Search acronym lookup
     await page.goto(`${BASE_URL}/search?q=DRE`, { waitUntil: 'domcontentloaded' });
@@ -330,6 +332,25 @@ test('E2E 8: Wait Times, Methodology 88-dataset toggle, and Search acronym looku
     const searchText = await page.locator('body').innerText();
     assert.ok(/paper trails \(VVPAT\)/i.test(searchText), 'Search for DRE must surface jargon translation note');
     const bestMatchText = await page.locator('section[aria-label="Best match"]').innerText();
-    assert.ok(/Voting equipment/i.test(bestMatchText), 'Best match for DRE must be Voting equipment, not Drew County');
+    assert.ok(/poll workers and machines/i.test(bestMatchText), 'Best match for DRE must be the machines question, not Drew County');
+  });
+});
+
+test('E2E 9: Unknown addresses say so, #links reach their section, and a county can be found from Places', async () => {
+  await withCleanPage(async (page) => {
+    await page.goto(`${BASE_URL}/no-such-page`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('h1', { timeout: 15_000 });
+    assert.match(await page.locator('h1').innerText(), /can't find that page/i);
+
+    for (const id of ['mistakes', 'errata', 'measures', 'api', 'cite', 'about']) {
+      await page.goto(`${BASE_URL}/how-we-know#${id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(`#${id}`, { timeout: 15_000 });
+    }
+
+    await page.goto(`${BASE_URL}/places#states`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#states', { timeout: 15_000 });
+    await page.locator('#county-search').fill('Fulton County');
+    await page.getByRole('button', { name: /Find county/i }).click();
+    await page.waitForSelector('a[href^="/places/ga/13121"]', { timeout: 15_000 });
   });
 });

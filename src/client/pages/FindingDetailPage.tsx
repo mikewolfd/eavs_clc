@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
-import type { FindingDetail } from '../../server/types';
+import { usePageTitle } from '../site';
+import type { CheckVerdict, FindingDetail } from '../../server/types';
 import {
   ChecksAgree,
   ErrorState,
@@ -12,14 +13,23 @@ import {
 } from '../components/UiPrimitives';
 import { BandChart, BeforeAfterChart, StateMultiplesGrid } from '../components/Charts';
 
+const VERDICTS: Record<CheckVerdict, { label: string; bg: string; fg: string }> = {
+  agrees: { label: 'Agrees', bg: 'var(--orange-soft)', fg: 'var(--orange-deep)' },
+  differs: { label: 'Differs', bg: 'var(--blue-soft)', fg: 'var(--blue-deep)' },
+  no_data: { label: 'No data', bg: 'var(--neutral-tag)', fg: 'var(--ink-soft)' },
+};
+
 export function FindingDetailPage() {
   const { id = '' } = useParams();
   const [finding, setFinding] = useState<FindingDetail | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [showNumbers, setShowNumbers] = useState(false);
 
+  usePageTitle(finding?.title ?? null);
+
   const load = () => {
     setError(null);
+    setFinding(null);
     api
       .getFinding(id)
       .then(setFinding)
@@ -31,13 +41,14 @@ export function FindingDetailPage() {
   }, [id]);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!finding) return <LoadingState message="Loading finding and supporting records..." />;
+  if (!finding) return <LoadingState message="Loading this finding..." />;
 
-  const csvUrl =
-    finding.csvExportUrl ??
-    `/api/explore/export.csv?measure=${encodeURIComponent(finding.measureKey)}&level=${
-      finding.countyFips ? 'county' : 'state'
-    }&year=${finding.year}${finding.stateAbbr ? `&state=${finding.stateAbbr}` : ''}`;
+  const csvUrl = finding.csvExportUrl ?? `/api/findings/${encodeURIComponent(finding.id)}/export.csv`;
+  const isPlace = finding.kind === 'place';
+  const exploreUrl = `/explore?measure=${finding.measureKey}&level=${isPlace ? 'county' : 'state'}&year=${finding.year}${
+    finding.stateAbbr ? `&state=${finding.stateAbbr}` : ''
+  }`;
+  const noData = finding.checks.filter((c) => c.verdict === 'no_data').length;
 
   return (
     <article>
@@ -58,7 +69,7 @@ export function FindingDetailPage() {
 
           <div className="flex flex-wrap items-center gap-3 mb-3">
             <span className="eyebrow text-[var(--orange-deep)]">{finding.kindLabel}</span>
-            <StatusChip status={finding.status} label={finding.statusLabel} />
+            {isPlace && <StatusChip status={finding.status} label={finding.statusLabel} />}
             <ChecksAgree agree={finding.checksAgree} total={finding.checksTotal} />
           </div>
 
@@ -80,12 +91,9 @@ export function FindingDetailPage() {
                 to={`/places/${finding.stateAbbr.toLowerCase()}/${finding.countyFips}`}
                 className="dd-btn dd-btn-secondary"
               >
-                Open {finding.placeName} profile
+                See everything about {finding.placeName}
               </Link>
             )}
-            <a href={csvUrl} download className="dd-btn dd-btn-secondary">
-              Download CSV
-            </a>
           </div>
 
           {showNumbers && (
@@ -94,7 +102,7 @@ export function FindingDetailPage() {
               className="mt-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 bg-[var(--paper-sunk)] border border-[var(--line-strong)] rounded-[6px] p-4"
             >
               <div>
-                <div className="eyebrow">Observed ({finding.year})</div>
+                <div className="eyebrow">In {finding.year}</div>
                 <div className="font-mono-data text-[20px] font-semibold text-[var(--orange-deep)] mt-1">
                   {finding.headlineNumber}
                 </div>
@@ -105,7 +113,7 @@ export function FindingDetailPage() {
                 )}
               </div>
               <div>
-                <div className="eyebrow">Peer median</div>
+                <div className="eyebrow">{isPlace ? 'Typical similar county' : 'Compared with'}</div>
                 <div className="font-mono-data text-[20px] font-semibold text-[var(--ink)] mt-1">
                   {finding.peerMedian !== null
                     ? finding.measureUnit === 'percent' || finding.measureUnit === 'score'
@@ -114,28 +122,28 @@ export function FindingDetailPage() {
                     : '—'}
                 </div>
                 <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                  n = {finding.peerCount} ({finding.peerGroupLabel})
+                  {finding.peerMedian !== null ? `Median of ${finding.peerCount} ${finding.peerGroupLabel}` : 'No comparison group'}
                 </div>
               </div>
               <div>
-                <div className="eyebrow">95% Wilson CI / Z-score</div>
+                <div className="eyebrow">Margin of error</div>
                 <div className="font-mono-data text-[16px] font-semibold text-[var(--ink)] mt-1">
                   {finding.formattedWilsonCI ??
                     (finding.wilsonCI
                       ? `${(finding.wilsonCI.low * 100).toFixed(2)}% – ${(finding.wilsonCI.high * 100).toFixed(2)}%`
-                      : 'State-group median')}
+                      : 'Not calculated')}
                 </div>
                 <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                  {finding.zScore !== null ? `Robust z = ${finding.zScore.toFixed(2)}` : 'Non-parametric comparison'}
+                  {finding.zScore !== null ? `95% Wilson interval, robust z = ${finding.zScore.toFixed(2)}` : 'This compares medians of states'}
                 </div>
               </div>
               <div>
                 <div className="eyebrow">Reporting score</div>
                 <div className="font-mono-data text-[20px] font-semibold text-[var(--ink)] mt-1">
-                  {finding.reportingScore !== null ? `${Math.round(finding.reportingScore * 100)}%` : 'State aggregate'}
+                  {finding.reportingScore !== null ? `${Math.round(finding.reportingScore * 100)}%` : 'Varies by state'}
                 </div>
                 <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                  EAVS Transparency Scorecard
+                  Share of survey questions answered
                 </div>
               </div>
             </div>
@@ -147,13 +155,10 @@ export function FindingDetailPage() {
         {/* How does this compare? */}
         <section aria-labelledby="compare-heading">
           <h2 id="compare-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
-            How does this compare?
+            {finding.groupComparison ? 'What changed after states left?' : 'How does this compare?'}
           </h2>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
-            {finding.seriesDescription ??
-              (finding.groupComparison
-                ? `We compare ${finding.groupComparison.groupALabel.toLowerCase()} against ${finding.groupComparison.groupBLabel.toLowerCase()} across election cycles before and after ${finding.groupComparison.eventYear}.`
-                : `The orange line tracks ${finding.placeName} across federal election cycles. The shaded band marks the middle half of similar ${finding.peerGroupLabel}.`)}
+            {finding.seriesDescription}
           </p>
 
           {finding.groupComparison ? (
@@ -189,22 +194,19 @@ export function FindingDetailPage() {
             <ChecksAgree agree={finding.checksAgree} total={finding.checksTotal} />
           </div>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
-            We run five independent checks before putting a finding on the front page. Agreement
-            across unrelated records lowers the chance of a data entry error.
+            One odd number can be a reporting mistake, so we check it against other records. Here,{' '}
+            {finding.checksAgree} of {finding.checksTotal} point the same way.
+            {noData > 0 ? ` For ${noData}, we have no record to check.` : ''}
           </p>
 
           <ol className="list-none p-0 m-0 space-y-3">
             {finding.checks.map((chk) => (
               <li key={chk.id} className="dd-card p-4 sm:p-5 flex gap-4 items-start">
                 <span
-                  aria-label={chk.agrees ? 'Check agrees' : 'Check does not agree or adds caveat'}
-                  className="font-mono-data text-[13px] font-semibold px-2.5 py-1 rounded shrink-0 mt-0.5"
-                  style={{
-                    backgroundColor: chk.agrees ? 'var(--orange-soft)' : 'var(--neutral-tag)',
-                    color: chk.agrees ? 'var(--orange-deep)' : 'var(--ink-soft)',
-                  }}
+                  className="font-mono-data text-[13px] font-semibold px-2.5 py-1 rounded shrink-0 mt-0.5 min-w-[76px] text-center"
+                  style={{ backgroundColor: VERDICTS[chk.verdict].bg, color: VERDICTS[chk.verdict].fg }}
                 >
-                  {chk.agrees ? 'Agrees' : 'Context'}
+                  {VERDICTS[chk.verdict].label}
                 </span>
                 <div className="min-w-0">
                   <div className="font-mono-data text-[12px] uppercase tracking-wider text-[var(--ink-muted)] mb-1">
@@ -224,52 +226,72 @@ export function FindingDetailPage() {
           </ol>
         </section>
 
+        {finding.context.length > 0 && (
+          <section aria-labelledby="context-heading">
+            <h2 id="context-heading" className="font-serif text-[24px] font-semibold m-0 mb-1">
+              What else should I know?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4">
+              Background for this finding. We don't count these as checks.
+            </p>
+            <dl className="dd-card divide-y divide-[var(--line)] m-0">
+              {finding.context.map((n) => (
+                <div key={n.id} className="p-4 sm:p-5">
+                  <dt className="font-mono-data text-[12px] uppercase tracking-wider text-[var(--ink-muted)] mb-1">
+                    {n.source}
+                  </dt>
+                  <dd className="m-0 text-[15px] leading-relaxed">
+                    {n.plainSummary}
+                    {showNumbers && (
+                      <span className="block font-mono-data text-[12px] text-[var(--ink-muted)] mt-2">
+                        {n.technicalDetail}
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+          </section>
+        )}
+
         {/* What don't we know? */}
         <UnknownsBox items={finding.unknowns} />
 
         {/* What can I do? */}
-        {finding.whatCanIDo.length > 0 && (
-          <section aria-labelledby="do-heading">
-            <h2 id="do-heading" className="font-serif text-[28px] font-semibold m-0 mb-4">
-              What can I do?
-            </h2>
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              {finding.whatCanIDo.map((action, idx) => (
-                <div key={idx} className="dd-card p-5 flex flex-col justify-between">
-                  <div>
-                    <h3 className="font-serif text-[19px] font-semibold m-0 mb-2 text-[var(--ink)]">
-                      {action.label}
-                    </h3>
-                    <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-4 leading-relaxed">
-                      {action.detail}
-                    </p>
-                  </div>
-                  {action.href && (
-                    <Link
-                      to={action.href}
-                      className="inline-flex items-center min-h-[44px] text-[14px] font-semibold text-[var(--blue)] hover:underline"
-                    >
-                      Go there →
-                    </Link>
-                  )}
-                </div>
-              ))}
-            </div>
-          </section>
-        )}
+        <section aria-labelledby="do-heading" className="night-band rounded-[6px] p-6 sm:p-8">
+          <h2 id="do-heading" className="font-serif text-[28px] font-semibold m-0 mb-3">
+            {finding.action.heading}
+          </h2>
+          <p className="text-[17px] leading-relaxed text-[var(--on-night-muted)] m-0 mb-5 max-w-[68ch]">
+            {finding.action.body}
+          </p>
+          <div className="flex flex-wrap gap-3">
+            {finding.action.links.map((l) =>
+              l.href.startsWith('/') ? (
+                <Link key={l.href} to={l.href} className="dd-btn dd-btn-dark-outline">
+                  {l.label}
+                </Link>
+              ) : (
+                <a key={l.href} href={l.href} className="dd-btn dd-btn-dark-outline">
+                  {l.label}
+                </a>
+              ),
+            )}
+          </div>
+        </section>
 
         {/* Glossary */}
         {finding.glossary.length > 0 && (
           <section aria-labelledby="glossary-heading" className="border-t border-[var(--line)] pt-8">
             <h2 id="glossary-heading" className="font-serif text-[24px] font-semibold m-0 mb-4">
-              Terms used on this page
+              Words on this page
             </h2>
             <dl className="grid grid-cols-1 md:grid-cols-3 gap-4 m-0">
               {finding.glossary.map((g, idx) => (
                 <div key={idx} className="dd-card p-4">
                   <dt className="font-semibold text-[15px] text-[var(--ink)] mb-1">
                     {g.term}
-                    {g.officialCode && (
+                    {showNumbers && g.officialCode && (
                       <span className="block font-mono-data text-[12px] font-normal text-[var(--ink-muted)] mt-0.5">
                         {g.officialCode}
                       </span>
@@ -281,6 +303,30 @@ export function FindingDetailPage() {
             </dl>
           </section>
         )}
+
+        <section aria-labelledby="data-heading" className="border-t border-[var(--line)] pt-8">
+          <h2 id="data-heading" className="font-serif text-[24px] font-semibold m-0 mb-4">
+            Want the numbers?
+          </h2>
+          <div className="flex flex-wrap gap-3">
+            <a href={csvUrl} download className="dd-btn dd-btn-secondary">
+              Download CSV
+            </a>
+            {finding.measureKey !== 'paperless_dre_share' && (
+              <Link to={exploreUrl} className="dd-btn dd-btn-secondary">
+                Open in Explore
+              </Link>
+            )}
+            <Link to="/how-we-know#cite" className="dd-btn dd-btn-secondary">
+              Cite this
+            </Link>
+          </div>
+          <p className="font-mono-data text-[13px] text-[var(--ink-muted)] mt-3 mb-0 break-all">
+            <a href={`/api/findings/${finding.id}`} className="text-[var(--blue)] underline">
+              GET /api/findings/{finding.id}
+            </a>
+          </p>
+        </section>
 
         {/* Where next? */}
         <section aria-labelledby="next-heading" className="border-t border-[var(--line)] pt-8">

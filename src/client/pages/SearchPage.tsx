@@ -2,11 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { SearchResponse } from '../../server/types';
+import { SITE_NAME, usePageTitle } from '../site';
 import { ErrorState, FindingCard, LoadingState } from '../components/UiPrimitives';
 
 export function SearchPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const initialQ = searchParams.get('q') || '';
+  usePageTitle(initialQ ? `Search: ${initialQ}` : 'Search');
   const [input, setInput] = useState(initialQ);
   const [data, setData] = useState<SearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -31,17 +33,17 @@ export function SearchPage() {
         <h1 className="sr-only">Search results</h1>
 
         <div>
-          <p className="eyebrow m-0 mb-2">Search places, findings, measures &amp; official EAVS terms</p>
+          <p className="eyebrow m-0 mb-2">Search places, findings and measures</p>
           <form onSubmit={handleSubmit} role="search" className="flex flex-wrap sm:flex-nowrap gap-2.5 max-w-2xl">
             <label htmlFor="search-page-input" className="sr-only">
-              Search Data and Democracy
+              Search {SITE_NAME}
             </label>
             <input
               id="search-page-input"
               type="search"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Search a county, state, or term like Maricopa, ballot cure, A12e, DRE..."
+              placeholder="County, state or topic"
               className="dd-input flex-1 min-w-[220px]"
             />
             <button type="submit" className="dd-btn dd-btn-primary px-6">
@@ -51,7 +53,7 @@ export function SearchPage() {
         </div>
 
         {error && <ErrorState message={error} />}
-        {!data && !error && <LoadingState message="Searching counties, states, and live election tables..." />}
+        {!data && !error && <LoadingState message="Searching..." />}
 
         {data && (
           <>
@@ -80,7 +82,7 @@ export function SearchPage() {
                   {data.bestMatch.subtitle}
                 </p>
                 <Link to={data.bestMatch.to} className="dd-btn dd-btn-dark-outline">
-                  Open result →
+                  Open {data.bestMatch.title}
                 </Link>
               </section>
             )}
@@ -88,8 +90,8 @@ export function SearchPage() {
             {data.query && data.totalCount === 0 && (
               <div className="dd-card p-6">
                 <p className="m-0 text-[16px] text-[var(--ink-soft)]">
-                  No matching places, findings, or measures found for “{data.query}”. Try a state
-                  name, county name, or term like <em>mail</em>, <em>ERIC</em>, or <em>DRE</em>.
+                  Nothing matched “{data.query}”. Try a county or state name, or one word such as{' '}
+                  <em>mail</em> or <em>removed</em>.
                 </p>
               </div>
             )}

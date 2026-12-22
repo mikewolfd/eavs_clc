@@ -576,10 +576,12 @@ def test_eric_exit_ingest_and_fail_closed(tmp_path: Path) -> None:
     md_m1["county_fips_2022"] = "24043"
     md_m1["Year"] = 2026
     md_m1["Month"] = 5
+    md_m1["period_start_date"] = "2026-05-01"
     md_m1["active_registered"] = 103500
     md_m1["inactive_registered"] = 9000
     md_m2 = md_m1.copy()
     md_m2["Month"] = 6
+    md_m2["period_start_date"] = "2026-06-01"
     md_m2["active_registered"] = 500
     md_m2["inactive_registered"] = 100
     with pytest.raises(ValueError, match="Catastrophic >90%"):

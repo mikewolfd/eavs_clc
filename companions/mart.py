@@ -2293,10 +2293,13 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "(flagging partial counties via mohr_is_partial_county=True and nulling unit costs "
             "when partial; mohr_cost_per_ballot also masks values <= 0 or > $500/ballot). "
             "Raw Mohr NY elect_tot_expnd includes election_serv_charges_revenue ($377.96M across "
-            "Year >= 2004; $485.6M all years), shifting NY subcolumns, and FL/NE/NV exhibit raw "
-            "op+cap vs elect_tot_expnd divergence (NY 1,257/1,269, FL 311/311, NE 726/727, "
-            "NV 73/73); mohr_operating_total and mohr_capital_total are masked to NULL whenever "
-            "|op + cap - tot| > max($1, 0.01 * |tot|). is_headline_comparable is forced False "
+            "2004-2016; cross-check of 285 overlapping 2012-2016 rows vs ny_osc_st3 shows it "
+            "behaves as a misshifted NY OSC A1450 operating expenditure header, matching A1450 "
+            "within $1 on 269/285 rows, NOT offsetting revenue, so it is retained rather than "
+            "subtracted). FL/NE/NV exhibit raw op+cap vs elect_tot_expnd divergence "
+            "(NY 1,257/1,269, FL 311/311, NE 726/727, NV 73/73); mohr_operating_total and "
+            "mohr_capital_total are masked to NULL whenever |op + cap - tot| > max($1, 0.01 * "
+            "|tot|) (and NY op/cap stay NULL). is_headline_comparable is forced False "
             "when election_spend_total_usd < $500 or election_spend_per_reg_voter_usd < $0.25.",
             _COUNTY_GRAIN_CAVEAT,
         ),

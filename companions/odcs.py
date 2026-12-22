@@ -4296,8 +4296,9 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "boolean",
     ),
     "state_confnotc_reasons_accounted_share": (
-        "Share of statewide NVRA confirmation notices accounted for by reported reason categories.",
-        "proportion [0, 1]",
+        "Sum of reported statewide NVRA confirmation-notice reason shares relative to "
+        "confnotc_tot (may exceed 1.0 when counties report overlapping reason categories).",
+        "ratio >= 0 (may exceed 1.0)",
     ),
     "mohr_reporting_jurisdiction_count": (
         "Count of reporting jurisdictions aggregated into this county-year Mohr et al. "
@@ -4305,8 +4306,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "count",
     ),
     "mohr_is_partial_county": (
-        "True when Mohr et al. county-year expenditure covers only a partial subset of county "
-        "jurisdictions.",
+        "True when matched Mohr et al. county-year ballots_cast or registered_voters "
+        "coverage is < 80% vs EAVS (nulling unit costs when True).",
         "boolean",
     ),
     "county_cvap_5yr_vintage": (

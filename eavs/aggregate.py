@@ -585,6 +585,17 @@ def compute_matched_coverage(
     rt = col_nonneg(ts, "regist_tot").astype("float64")
     tt = col_nonneg(ts, "turnout_tot").astype("float64")
 
+    rt_tot_row = (
+        ts[gcols].assign(_rt=rt).groupby(gcols)["_rt"].transform(lambda s: s.sum(min_count=1))
+    )
+    tt_tot_row = (
+        ts[gcols].assign(_tt=tt).groupby(gcols)["_tt"].transform(lambda s: s.sum(min_count=1))
+    )
+    rt_share = safe_rate(rt, rt_tot_row).astype("float64")
+    tt_share = safe_rate(tt, tt_tot_row).astype("float64")
+    row_vb_share = rt_share.where(rt_share.notna(), tt_share).clip(lower=0.0, upper=1.0)
+    miss_vb_share = row_vb_share.where(~vb_covered, np.nan)
+
     tmp = ts[gcols].assign(
         tot_w=w.where(w_ok),
         mat_w=w.where(both_ok & w_ok),
@@ -595,6 +606,7 @@ def compute_matched_coverage(
         rt_cov=rt.where(vb_covered),
         tt_tot=tt,
         tt_cov=tt.where(vb_covered),
+        miss_vb_share=miss_vb_share,
     )
     sum_cols = ["tot_w", "mat_w", "mat_d", "mat_n", "n_ok", "rt_tot", "rt_cov", "tt_tot", "tt_cov"]
     if numer_sentinel is not None:
@@ -607,6 +619,16 @@ def compute_matched_coverage(
         sum_cols.extend(["w_99", "w_88"])
 
     agg = tmp.groupby(gcols, as_index=False)[sum_cols].sum(min_count=1)
+    miss_max_agg = (
+        tmp.groupby(gcols, as_index=False)["miss_vb_share"]
+        .max()
+        .rename(columns={"miss_vb_share": "_miss_max"})
+    )
+    agg = agg.merge(miss_max_agg, on=gcols, how="left")
+    has_vb = (agg["rt_tot"].fillna(0.0) > 0.0) | (agg["tt_tot"].fillna(0.0) > 0.0)
+    agg["max_missing_jurisdiction_voter_share"] = (
+        agg.pop("_miss_max").fillna(0.0).where(has_vb, np.nan).astype("float64")
+    )
     metric_cov = safe_rate(agg["mat_w"].fillna(0.0), agg["tot_w"]).astype("float64")
     vb_cov, eff_cov = combine_dual_voter_base_coverage(
         metric_cov, agg["rt_cov"], agg["rt_tot"], agg["tt_cov"], agg["tt_tot"]
@@ -658,6 +680,7 @@ def build_matched_state_rate(
     min_year: int | None = None,
     max_year: int | None = None,
     exclude_numer_gt_denom: bool = False,
+    _include_missing_jur_share: bool = False,
 ) -> pd.DataFrame:
     """Compute a dual-coverage-gated matched state-year rate with sentinel fallback & -66 guard.
 
@@ -754,6 +777,10 @@ def build_matched_state_rate(
         ~inactive_grp, np.nan
     )
     out[f"{name}_reporting_jurisdictions"] = agg["n_ok"].where(~inactive_grp, 0).astype(np.int64)
+    if _include_missing_jur_share:
+        out[f"__{name}_max_missing_jur_share"] = agg["max_missing_jurisdiction_voter_share"].where(
+            (~suppressed) & (~inactive_grp), np.nan
+        )
     if combined_sent is not None:
         s99 = safe_rate(agg["w_99"].fillna(0.0), agg["tot_w"]).astype("float64")
         s88 = safe_rate(agg["w_88"].fillna(0.0), agg["tot_w"]).astype("float64")
@@ -1196,6 +1223,7 @@ def aggregate_state_rates(
             )
         )
 
+    missing_jur_cols: list[str] = []
     for (
         name,
         numer,
@@ -1220,8 +1248,10 @@ def aggregate_state_rates(
             min_coverage_share=min_coverage_share,
             min_year=min_yr,
             exclude_numer_gt_denom=excl_gt,
+            _include_missing_jur_share=True,
         )
         merged = merged.merge(rate_df, on=_GROUP_COLS, how="left")
+        missing_jur_cols.append(f"__{name}_max_missing_jur_share")
 
     if {"turnout_tot", "regist_tot", "regist_actv"}.issubset(merged.columns):
         reg_tot_f = col_nonneg(ts, "regist_tot").astype("float64")
@@ -1243,6 +1273,7 @@ def aggregate_state_rates(
                 sent_by_col["regist_actv"], sent_by_col["regist_tot"]
             ),
             min_coverage_share=min_coverage_share,
+            _include_missing_jur_share=True,
         )
         merged = merged.merge(actv_df, on=_GROUP_COLS, how="left")
         _fallback = (
@@ -1250,6 +1281,10 @@ def aggregate_state_rates(
             | (merged["regist_actv"] == merged["regist_tot"]).fillna(False)
         ).astype("bool")
         merged["uses_regist_tot_fallback"] = _fallback
+        actv_miss_col = "__turnout_rate_regist_actv_max_missing_jur_share"
+        if actv_miss_col in merged.columns:
+            merged[actv_miss_col] = merged[actv_miss_col].where(~_fallback, np.nan)
+            missing_jur_cols.append(actv_miss_col)
         for suffix in (
             "",
             "_coverage_share",
@@ -1263,6 +1298,18 @@ def aggregate_state_rates(
             tot_col = f"turnout_rate{suffix}"
             if actv_col in merged.columns and tot_col in merged.columns:
                 merged[actv_col] = merged[actv_col].where(~_fallback, merged[tot_col])
+
+    # Non-breaking large-jurisdiction omission telemetry across published dual-coverage rates.
+    present_miss_cols = [c for c in missing_jur_cols if c in merged.columns]
+    if present_miss_cols:
+        max_miss = merged[present_miss_cols].max(axis=1, skipna=True).astype("float64")
+        merged = merged.drop(columns=present_miss_cols)
+    else:
+        max_miss = pd.Series(np.nan, index=merged.index, dtype="float64")
+    merged["max_missing_jurisdiction_voter_share"] = max_miss.clip(lower=0.0, upper=1.0)
+    merged["has_large_missing_jurisdiction_flag"] = (
+        (merged["max_missing_jurisdiction_voter_share"] >= 0.05).fillna(False).astype("bool")
+    )
 
     # Mandatory Dual Turnout Contract (Nyhan et al. 2017): always expose all three turnout
     # columns even on minimal synthetic inputs that omit regist_tot or regist_actv.

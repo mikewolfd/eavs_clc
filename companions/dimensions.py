@@ -143,6 +143,70 @@ _CT_PLANNING_REGIONS: dict[str, str] = {
 
 _NONVOTING_CD_STATES: frozenset[str] = frozenset({"11", "60", "66", "69", "72", "78"})
 
+# Canonical 2020 Census apportionment seat counts across all 50 states (435 voting districts;
+# single-seat states AK/DE/ND/SD/VT/WY use Census at-large code "00").
+_APPORTIONMENT_2020_SEATS: dict[str, int] = {
+    "01": 7,  # AL
+    "02": 1,  # AK (at-large: 0200)
+    "04": 9,  # AZ
+    "05": 4,  # AR
+    "06": 52,  # CA
+    "08": 8,  # CO
+    "09": 5,  # CT
+    "10": 1,  # DE (at-large: 1000)
+    "12": 28,  # FL
+    "13": 14,  # GA
+    "15": 2,  # HI
+    "16": 2,  # ID
+    "17": 17,  # IL
+    "18": 9,  # IN
+    "19": 4,  # IA
+    "20": 4,  # KS
+    "21": 6,  # KY
+    "22": 6,  # LA
+    "23": 2,  # ME
+    "24": 8,  # MD
+    "25": 9,  # MA
+    "26": 13,  # MI
+    "27": 8,  # MN
+    "28": 4,  # MS
+    "29": 8,  # MO
+    "30": 2,  # MT
+    "31": 3,  # NE
+    "32": 4,  # NV
+    "33": 2,  # NH
+    "34": 12,  # NJ
+    "35": 3,  # NM
+    "36": 26,  # NY
+    "37": 14,  # NC
+    "38": 1,  # ND (at-large: 3800)
+    "39": 15,  # OH
+    "40": 5,  # OK
+    "41": 6,  # OR
+    "42": 17,  # PA
+    "44": 2,  # RI
+    "45": 7,  # SC
+    "46": 1,  # SD (at-large: 4600)
+    "47": 9,  # TN
+    "48": 38,  # TX
+    "49": 4,  # UT
+    "50": 1,  # VT (at-large: 5000)
+    "51": 11,  # VA
+    "53": 10,  # WA
+    "54": 2,  # WV
+    "55": 8,  # WI
+    "56": 1,  # WY (at-large: 5600)
+}
+
+_NONVOTING_DELEGATE_DISTRICTS: dict[str, str] = {
+    "11": "Delegate District (at Large)",  # DC -> 1198
+    "60": "Delegate District (at Large)",  # AS -> 6098
+    "66": "Delegate District (at Large)",  # GU -> 6698
+    "69": "Delegate District (at Large)",  # MP -> 6998
+    "72": "Resident Commissioner District (at Large)",  # PR -> 7298
+    "78": "Delegate District (at Large)",  # VI -> 7898
+}
+
 DIM_STATE_SCHEMA: pa.Schema = pa.schema(
     [
         ("State_Abbr", pa.string()),
@@ -582,13 +646,56 @@ def build_county_dimensions_and_bridge(
     return dim_2020, dim_2022, bridge_df
 
 
+def _seed_statutory_cd_records(col_key: str) -> dict[str, dict[str, Any]]:
+    """Seed canonical 2020-apportionment congressional districts (435 voting + 6 non-voting)."""
+    records: dict[str, dict[str, Any]] = {}
+    for st_fips, seat_count in sorted(_APPORTIONMENT_2020_SEATS.items()):
+        abbr = STATE_FIPS_TO_ABBR[st_fips]
+        state_full = _STATE_FULL_NAMES[abbr]
+        if seat_count == 1:
+            canon = f"{st_fips}00"
+            records[canon] = {
+                col_key: canon,
+                "State_Abbr": abbr,
+                "state_fips": st_fips,
+                "cd_code": "00",
+                "cd_name": f"Congressional District (at Large), {state_full}",
+                "hud_cd_geoid": _hud_cd_alias(canon),
+            }
+        else:
+            for district_num in range(1, seat_count + 1):
+                code = f"{district_num:02d}"
+                canon = f"{st_fips}{code}"
+                records[canon] = {
+                    col_key: canon,
+                    "State_Abbr": abbr,
+                    "state_fips": st_fips,
+                    "cd_code": code,
+                    "cd_name": f"Congressional District {district_num}, {state_full}",
+                    "hud_cd_geoid": _hud_cd_alias(canon),
+                }
+    for st_fips, title in sorted(_NONVOTING_DELEGATE_DISTRICTS.items()):
+        abbr = STATE_FIPS_TO_ABBR[st_fips]
+        state_full = _STATE_FULL_NAMES[abbr]
+        canon = f"{st_fips}98"
+        records[canon] = {
+            col_key: canon,
+            "State_Abbr": abbr,
+            "state_fips": st_fips,
+            "cd_code": "98",
+            "cd_name": f"{title}, {state_full}",
+            "hud_cd_geoid": _hud_cd_alias(canon),
+        }
+    return records
+
+
 def build_cd_dimension(
     congress: int,
     data_dir: Path,
     *,
     extra_roots: Sequence[Path] = (),
 ) -> pd.DataFrame:
-    """Build single-PK ``dim_cd_118`` or ``dim_cd_119`` from available VAP/rel2020 crosswalks."""
+    """Build single-PK ``dim_cd_118`` or ``dim_cd_119`` from statutory 441 CDs + crosswalks."""
     if congress not in (118, 119):
         raise ValueError(f"Unsupported congress for CD dimension: {congress!r}")
     col_key = f"cd_geoid_{congress}"
@@ -596,7 +703,8 @@ def build_cd_dimension(
     base = Path(data_dir).resolve()
     search_roots = [base, *(Path(r).resolve() for r in extra_roots if Path(r).is_dir())]
 
-    records: dict[str, dict[str, Any]] = {}
+    records: dict[str, dict[str, Any]] = _seed_statutory_cd_records(col_key)
+    enriched_names: set[str] = set()
 
     def _ingest_frame(df: pd.DataFrame, cd_col: str, name_col: str | None) -> None:
         if df.empty or cd_col not in df.columns:
@@ -624,8 +732,11 @@ def build_cd_dimension(
                     "cd_name": clean_name,
                     "hud_cd_geoid": _hud_cd_alias(canon),
                 }
-            elif not rec["cd_name"] and clean_name:
+                if clean_name:
+                    enriched_names.add(canon)
+            elif clean_name and canon not in enriched_names:
                 rec["cd_name"] = clean_name
+                enriched_names.add(canon)
 
     # Prefer block-VAP crosswalk, then Census rel2020 county-CD crosswalks.
     vap_path = _discover_first(search_roots, ("county_to_cd_vap_weights.parquet",))

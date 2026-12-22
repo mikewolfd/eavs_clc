@@ -2324,3 +2324,85 @@ def test_state_rates_emits_canonical_int64_counts_and_odcs_parity_with_sentinels
         assert schema.field("State_Abbr").type == pa.string()
         contract = build_odcs_contract_from_parquet(pq_path, CORE_DATASET_SPECS["state_rates"])
         assert_odcs_arrow_parity(pq_path, contract)
+
+
+def test_state_rates_large_missing_jurisdiction_telemetry_non_breaking() -> None:
+    """Missing county >=5% (e.g. NY Nassau ~8.8%) flags telemetry without suppressing >=80%."""
+    ts = pd.DataFrame(
+        [
+            # NY 2024: Nassau (~8.8% of state registered voters) missing mail_rej_tot;
+            # rest of state (91.2%) reports -> rate STILL publishes, telemetry flags >=5% omission!
+            _row(
+                "NEW YORK",
+                "NY",
+                2024,
+                FIPSCode="3605900000",
+                Jurisdiction_Name="NASSAU",
+                regist_tot=88_000,
+                turnout_tot=60_000,
+                mail_ret=10_000,
+                mail_rej_tot=-99,
+            ),
+            _row(
+                "NEW YORK",
+                "NY",
+                2024,
+                FIPSCode="3606100000",
+                Jurisdiction_Name="NEW YORK",
+                regist_tot=912_000,
+                turnout_tot=640_000,
+                mail_ret=100_000,
+                mail_rej_tot=1_500,
+            ),
+            # VA 2024: tiny county (2% of state voters) missing mail_rej_tot -> flag stays False.
+            _row(
+                "VIRGINIA",
+                "VA",
+                2024,
+                FIPSCode="5100100000",
+                Jurisdiction_Name="ACCOMACK",
+                regist_tot=20_000,
+                turnout_tot=14_000,
+                mail_ret=1_000,
+                mail_rej_tot=-99,
+            ),
+            _row(
+                "VIRGINIA",
+                "VA",
+                2024,
+                FIPSCode="5105900000",
+                Jurisdiction_Name="FAIRFAX",
+                regist_tot=980_000,
+                turnout_tot=720_000,
+                mail_ret=100_000,
+                mail_rej_tot=1_000,
+            ),
+            # CO 2024: 100% reporting -> max_missing_jurisdiction_voter_share == 0.0, flag False.
+            _row(
+                "COLORADO",
+                "CO",
+                2024,
+                FIPSCode="0803100000",
+                Jurisdiction_Name="DENVER",
+                regist_tot=500_000,
+                turnout_tot=400_000,
+                mail_ret=380_000,
+                mail_rej_tot=1_900,
+            ),
+        ]
+    )
+    sr = aggregate_state_rates(ts, cvap=None, years=[2024]).set_index("State_Abbr")
+
+    # NY: rate STILL publishes (91.2% >= 80%), while large-missing telemetry flags 8.8% Nassau gap!
+    assert float(sr.loc["NY", "mail_rejection_rate"]) == pytest.approx(1_500 / 100_000)
+    assert float(sr.loc["NY", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.088)
+    assert bool(sr.loc["NY", "has_large_missing_jurisdiction_flag"]) is True
+
+    # VA: 2% missing single county < 5% threshold -> flag False.
+    assert float(sr.loc["VA", "mail_rejection_rate"]) == pytest.approx(1_000 / 100_000)
+    assert float(sr.loc["VA", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.02)
+    assert bool(sr.loc["VA", "has_large_missing_jurisdiction_flag"]) is False
+
+    # CO: complete reporting -> 0.0 missing share, flag False.
+    assert float(sr.loc["CO", "max_missing_jurisdiction_voter_share"]) == pytest.approx(0.0)
+    assert bool(sr.loc["CO", "has_large_missing_jurisdiction_flag"]) is False

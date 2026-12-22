@@ -40,6 +40,7 @@ from companions.common import (
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
+    _sql_zero_rule,
     assert_odcs_arrow_parity,
     build_odcs_contract_from_parquet,
     write_odcs_contract,
@@ -186,6 +187,14 @@ USPS_SPM_COUNTY_ROLLUP_SPEC = DatasetSpec(
         "Year": "election-year",
         "county_fips_2022": "county-fips-2022",
     },
+    quality=(
+        _sql_zero_rule(
+            "usps-spm-no-00xxx-pseudo-county",
+            '"county_fips_2022" IS NULL OR "county_fips_2022" LIKE \'00%\'',
+            "usps_spm_county_rollup county_fips_2022 must be non-null and never a HUD 00xxx "
+            "Pacific/FAS pseudo-county.",
+        ),
+    ),
     caveats=(
         "County scores are weighted by true county residential address share P(zcta3 | county) "
         "from HUD 2026 Q3 COUNTY->ZIP crosswalk (tot_ratio fallback when res_ratio sums to 0); "

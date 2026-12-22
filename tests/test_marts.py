@@ -1326,9 +1326,11 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
     assert float(m6.loc[(2024, "51059"), "mohr_total_expenditure"]) == pytest.approx(8_000_000.0)
     assert int(m6.loc[(2024, "51059"), "fema_disaster_count"]) == 1
     assert int(m6.loc[(2024, "51059"), "noaa_election_day_event_count"]) == 1
-    # AL tribal 000 declaration sets state flag without creating a county disaster count!
+    # AL tribal 000 declaration sets state flag without inflating county disaster count
+    # (covered 2024 cycle records observed 0 / False rather than ambiguous NULL)!
     assert bool(m6.loc[(2024, "01001"), "fema_state_has_tribal_decl"]) is True
-    assert pd.isna(m6.loc[(2024, "01001"), "fema_disaster_count"])
+    assert int(m6.loc[(2024, "01001"), "fema_disaster_count"]) == 0
+    assert bool(m6.loc[(2024, "01001"), "fema_has_pre_election_dr"]) is False
 
     # Mart 7: SVRA anchor (AL) vs ecological fallacy guard (VA) + Hur-Achen CPS + Tribal + TX SSVR
     m7 = pd.read_parquet(
@@ -8416,3 +8418,788 @@ def test_build_mart_8_cvr_only_dc_fallback_uses_delegate_1198(tmp_path: Path) ->
     assert str(m8.loc[(2020, "DC"), "cd_geoid"]) == "1198"
     assert str(m8.loc[(2020, "DC"), "metric_name"]) == "cvr_state_summary"
     assert str(m8.loc[(2020, "VA"), "cd_geoid"]) == "5100"
+
+
+def test_dim_cd_118_119_statutory_441_offline_and_crosswalk_enrichment(tmp_path: Path) -> None:
+    """dim_cd_118/119 always seed 441 statutory CDs offline and enrich when crosswalks exist."""
+    from companions.dimensions import _hud_cd_alias, build_cd_dimension
+
+    data_dir = tmp_path / "data"
+    (data_dir / "cleaned").mkdir(parents=True)
+
+    for cong in (118, 119):
+        cd_col = f"cd_geoid_{cong}"
+        dim = build_cd_dimension(cong, data_dir)
+        assert len(dim) == 441
+        assert dim[cd_col].is_unique
+        nonvoting = dim[dim[cd_col].str.endswith("98")]
+        assert sorted(nonvoting[cd_col].tolist()) == [
+            "1198",
+            "6098",
+            "6698",
+            "6998",
+            "7298",
+            "7898",
+        ]
+        voting = dim[~dim[cd_col].str.endswith("98")]
+        assert len(voting) == 435
+        at_large = voting[voting[cd_col].str.endswith("00")]
+        assert sorted(at_large["State_Abbr"].tolist()) == ["AK", "DE", "ND", "SD", "VT", "WY"]
+        for cd, hud in zip(dim[cd_col].tolist(), dim["hud_cd_geoid"].tolist(), strict=True):
+            assert hud == _hud_cd_alias(cd)
+
+    # Enrich with crosswalk names + special ZZ rows when county_to_cd_vap_weights is present.
+    cw_path = (
+        data_dir
+        / "external"
+        / "companions_local"
+        / "crosswalks"
+        / "county_to_cd_vap_weights.parquet"
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "cd_geoid": "5108",
+                    "State_Abbr": "VA",
+                    "cd_name": "Congressional District 8 (Virginia)",
+                },
+                {
+                    "congress": 119,
+                    "cd_geoid": "17ZZ",
+                    "State_Abbr": "IL",
+                    "cd_name": "Congressional Districts Not Defined",
+                },
+            ]
+        ),
+        cw_path,
+    )
+    enriched = build_cd_dimension(119, data_dir).set_index("cd_geoid_119")
+    assert len(enriched) == 442
+    assert str(enriched.loc["5108", "cd_name"]) == "Congressional District 8 (Virginia)"
+    assert "17ZZ" in enriched.index
+    assert str(enriched.loc["17ZZ", "hud_cd_geoid"]) == "17ZZ"
+
+
+def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: Path) -> None:
+    """build_all_marts(skip_empty_marts=True) skips empty mart_8 and cleans stale 0-row files."""
+    from companions.common import receipt_path_for
+    from companions.mart import (
+        build_all_marts,
+        build_mart_8_cd_rollups_cvr_forensics,
+    )
+    from eavs.provenance import write_build_manifest
+
+    data_dir = tmp_path / "data"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024:VA:51013",
+                    "Year": 2024,
+                    "State_Full": "VIRGINIA",
+                    "State_Abbr": "VA",
+                    "FIPSCode": "5101300000",
+                    "county_fips": "51013",
+                    "Jurisdiction_Name": "ARLINGTON",
+                    "turnout_tot": 100_000.0,
+                    "regist_tot": 140_000.0,
+                }
+            ]
+        ),
+        data_dir / "cleaned" / "timeseries.parquet",
+    )
+
+    # Direct build_mart_8 remains backward-compatible (skip_if_empty=False writes 0-row Parquet).
+    direct = build_mart_8_cd_rollups_cvr_forensics(data_dir, tier="A", verify_odcs=False)
+    assert direct["skipped_empty"] is False
+    assert direct["row_count"] == 0
+    stale_pq = Path(direct["parquet_path"])
+    stale_rec = receipt_path_for(stale_pq)
+    assert stale_pq.is_file() and stale_rec.is_file()
+
+    # build_all_marts(skip_empty_marts=True) skips empty mart_8 AND removes stale 0-row files!
+    results = build_all_marts(data_dir, tier="A", skip_empty_marts=True, verify_odcs=False)
+    m8_res = results["mart_8_cd_rollups_cvr_forensics"]
+    assert m8_res["skipped_empty"] is True
+    assert m8_res["parquet_path"] is None
+    assert "crosswalk" in str(m8_res["skip_reason"]).lower()
+    assert not stale_pq.exists()
+    assert not stale_rec.exists()
+
+    # write_build_manifest records skipped_empty_marts and companion_tier_summary cleanly.
+    manifest_out = data_dir / "processed" / "build_manifest.json"
+    write_build_manifest(
+        inputs={},
+        outputs={},
+        data_dir=data_dir,
+        out_path=manifest_out,
+        executed_steps=["marts"],
+        with_connectors=False,
+        skipped_empty_marts=[
+            {
+                "mart_key": "mart_8_cd_rollups_cvr_forensics",
+                "reason": str(m8_res["skip_reason"]),
+            }
+        ],
+        companion_tier_summary={"marts_built": 7, "marts_skipped_empty": 1, "tier_a_only": True},
+    )
+    payload = json.loads(manifest_out.read_text(encoding="utf-8"))
+    assert payload["skipped_empty_marts"][0]["mart_key"] == "mart_8_cd_rollups_cvr_forensics"
+    assert payload["companion_tier_summary"]["marts_skipped_empty"] == 1
+
+
+def test_tier_a_connectors_wired_into_marts_4_6_7(tmp_path: Path) -> None:
+    """VRA Sec203, County CVAP 5-yr (WI/VT suppression), and USDA ERS wire into marts 4, 6, 7."""
+    from companions.mart import (
+        build_mart_4_polling_access_voter_exp,
+        build_mart_6_governance_finance_shocks,
+        build_mart_7_equity_disability_tribal_litigation,
+    )
+
+    data_dir = tmp_path / "data"
+    ts_rows = [
+        # VA Arlington (2024 & 2018): covered Sec203 county (2021 det -> 2024 covered, 2018 NA)
+        # + ACS 2023 CVAP vintage matches 2024 (gap=1) and NOT 2018 (gap=5)
+        # + USDA ERS RUCC/UIC attaches on 2024 and stays NA on 2018 (<2020)
+        {
+            "eavs_row_id": "2024:VA:51013",
+            "Year": 2024,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5101300000",
+            "county_fips": "51013",
+            "Jurisdiction_Name": "ARLINGTON COUNTY",
+            "turnout_tot": 120_000.0,
+            "regist_tot": 160_000.0,
+            "regist_actv": 150_000.0,
+        },
+        {
+            "eavs_row_id": "2018:VA:51013",
+            "Year": 2018,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5101300000",
+            "county_fips": "51013",
+            "Jurisdiction_Name": "ARLINGTON COUNTY",
+            "turnout_tot": 100_000.0,
+            "regist_tot": 150_000.0,
+            "regist_actv": 140_000.0,
+        },
+        # CT Capitol Planning Region (09110): Hartford (Sec203 MCD) + Avon (uncovered)
+        {
+            "eavs_row_id": "2024:CT:0900337000",
+            "Year": 2024,
+            "State_Full": "CONNECTICUT",
+            "State_Abbr": "CT",
+            "FIPSCode": "0900337000",
+            "county_fips": "09003",
+            "Jurisdiction_Name": "HARTFORD",
+            "turnout_tot": 40_000.0,
+            "regist_tot": 70_000.0,
+            "regist_actv": 65_000.0,
+        },
+        {
+            "eavs_row_id": "2024:CT:0900302060",
+            "Year": 2024,
+            "State_Full": "CONNECTICUT",
+            "State_Abbr": "CT",
+            "FIPSCode": "0900302060",
+            "county_fips": "09003",
+            "Jurisdiction_Name": "AVON",
+            "turnout_tot": 10_000.0,
+            "regist_tot": 14_000.0,
+            "regist_actv": 13_000.0,
+        },
+        # WI Milwaukee (55079): WI MCD partial county suppression preserved!
+        {
+            "eavs_row_id": "2024:WI:5507953000",
+            "Year": 2024,
+            "State_Full": "WISCONSIN",
+            "State_Abbr": "WI",
+            "FIPSCode": "5507953000",
+            "county_fips": "55079",
+            "Jurisdiction_Name": "MILWAUKEE CITY",
+            "turnout_tot": 200_000.0,
+            "regist_tot": 300_000.0,
+            "regist_actv": 280_000.0,
+        },
+    ]
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "eavs_row_id": "2024:VA:51013",
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "FIPSCode": "5101300000",
+                    "canonical_geo_id": "5101300000",
+                    "county_fips_2020": "51013",
+                    "county_fips_2022": "51013",
+                    "geo_resolution": "county",
+                },
+                {
+                    "eavs_row_id": "2018:VA:51013",
+                    "Year": 2018,
+                    "State_Abbr": "VA",
+                    "FIPSCode": "5101300000",
+                    "canonical_geo_id": "5101300000",
+                    "county_fips_2020": "51013",
+                    "county_fips_2022": "51013",
+                    "geo_resolution": "county",
+                },
+                {
+                    "eavs_row_id": "2024:CT:0900337000",
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "FIPSCode": "0900337000",
+                    "canonical_geo_id": "0900337000",
+                    "county_fips_2020": "09003",
+                    "county_fips_2022": "09110",
+                    "geo_resolution": "mcd",
+                },
+                {
+                    "eavs_row_id": "2024:CT:0900302060",
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "FIPSCode": "0900302060",
+                    "canonical_geo_id": "0900302060",
+                    "county_fips_2020": "09003",
+                    "county_fips_2022": "09110",
+                    "geo_resolution": "mcd",
+                },
+                {
+                    "eavs_row_id": "2024:WI:5507953000",
+                    "Year": 2024,
+                    "State_Abbr": "WI",
+                    "FIPSCode": "5507953000",
+                    "canonical_geo_id": "5507953000",
+                    "county_fips_2020": "55079",
+                    "county_fips_2022": "55079",
+                    "geo_resolution": "municipality_single_county",
+                },
+            ]
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    # Stage Tier-A external/vra_sec203.parquet (2021 determination)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "SUMLVL": "050",
+                    "LEVEL": "County",
+                    "S203_GEOID": "05000US51013",
+                    "ST": "51",
+                    "CNTY": "013",
+                    "MCD": "00000",
+                    "NAMELSAD": "Arlington County",
+                    "LANGUAGE": "Spanish",
+                    "FLAG_COV": "1",
+                    "VACIT": 20_000,
+                    "VACLEP": 11_000,
+                    "LEPPCT": 55.0,
+                    "determination_year": 2021,
+                },
+                {
+                    "SUMLVL": "050",
+                    "LEVEL": "County",
+                    "S203_GEOID": "05000US51013",
+                    "ST": "51",
+                    "CNTY": "013",
+                    "MCD": "00000",
+                    "NAMELSAD": "Arlington County",
+                    "LANGUAGE": "Vietnamese",
+                    "FLAG_COV": "1",
+                    "VACIT": 12_000,
+                    "VACLEP": 6_000,
+                    "LEPPCT": 50.0,
+                    "determination_year": 2021,
+                },
+                {
+                    "SUMLVL": "060",
+                    "LEVEL": "MCD",
+                    "S203_GEOID": "06000US0900337000",
+                    "ST": "09",
+                    "CNTY": "000",
+                    "MCD": "37000",
+                    "NAMELSAD": "Hartford town",
+                    "LANGUAGE": "Spanish",
+                    "FLAG_COV": "1",
+                    "VACIT": 25_000,
+                    "VACLEP": 15_000,
+                    "LEPPCT": 60.0,
+                    "determination_year": 2021,
+                },
+            ]
+        ),
+        data_dir / "external" / "vra_sec203.parquet",
+    )
+
+    # Stage Tier-A external/county_cvap_5yr.parquet (2019-2023 vintage -> matches 2024, not 2018)
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "51013",
+                    "state_fips": "51",
+                    "cvap_5yr_est": 175_000,
+                    "cvap_5yr_moe": 1_200,
+                    "cvap_5yr_rel_moe": 1_200 / 175_000,
+                    "cvap_5yr_vintage": "2019-2023",
+                    "race_schema_vintage": "omb_1997",
+                    "cvap_rounding_grid": 5,
+                },
+                {
+                    "county_fips_2022": "09110",
+                    "state_fips": "09",
+                    "cvap_5yr_est": 700_000,
+                    "cvap_5yr_moe": 200_000,
+                    "cvap_5yr_rel_moe": 200_000 / 700_000,
+                    "cvap_5yr_vintage": "2019-2023",
+                    "race_schema_vintage": "omb_1997",
+                    "cvap_rounding_grid": 5,
+                },
+                {
+                    "county_fips_2022": "55079",
+                    "state_fips": "55",
+                    "cvap_5yr_est": 680_000,
+                    "cvap_5yr_moe": 3_000,
+                    "cvap_5yr_rel_moe": 3_000 / 680_000,
+                    "cvap_5yr_vintage": "2019-2023",
+                    "race_schema_vintage": "omb_1997",
+                    "cvap_rounding_grid": 5,
+                },
+            ]
+        ),
+        data_dir / "external" / "county_cvap_5yr.parquet",
+    )
+
+    # Stage Tier-A external/usda_ers/processed/{RUCC/2023,UIC/2024}.parquet
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {"county_fips_2022": "51013", "RUCC_2023": 1},
+                {"county_fips_2022": "09110", "RUCC_2023": 6},
+                {"county_fips_2022": "55079", "RUCC_2023": 1},
+            ]
+        ),
+        data_dir / "external" / "usda_ers" / "processed" / "RUCC" / "2023.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {"county_fips_2022": "51013", "UIC_2024": 1},
+                {"county_fips_2022": "09110", "UIC_2024": 5},
+                {"county_fips_2022": "55079", "UIC_2024": 1},
+            ]
+        ),
+        data_dir / "external" / "usda_ers" / "processed" / "UIC" / "2024.parquet",
+    )
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+
+    # Mart 4 & 6 USDA ERS: 2024 populated (including CT 09110 rural=True); 2018 (<2020) stays NA!
+    assert int(m4.loc[(2024, "51013"), "ers_rucc_2023"]) == 1
+    assert int(m4.loc[(2024, "51013"), "ers_uic_2024"]) == 1
+    assert bool(m4.loc[(2024, "51013"), "ers_rural_flag"]) is False
+    assert int(m4.loc[(2024, "09110"), "ers_rucc_2023"]) == 6
+    assert int(m4.loc[(2024, "09110"), "ers_uic_2024"]) == 5
+    assert bool(m4.loc[(2024, "09110"), "ers_rural_flag"]) is True
+    assert pd.isna(m4.loc[(2018, "51013"), "ers_rucc_2023"])
+    assert pd.isna(m4.loc[(2018, "51013"), "ers_rural_flag"])
+
+    assert int(m6.loc[(2024, "09110"), "ers_rucc_2023"]) == 6
+    assert bool(m6.loc[(2024, "09110"), "ers_rural_flag"]) is True
+    assert pd.isna(m6.loc[(2018, "51013"), "ers_rucc_2023"])
+
+    # Mart 7 VRA Sec203: VA 51013 (2 langs), CT 09110 town rollup (1 lang), WI 55079 False
+    assert bool(m7.loc[(2024, "51013"), "vra_sec203_covered"]) is True
+    assert int(m7.loc[(2024, "51013"), "vra_sec203_language_count"]) == 2
+    assert int(m7.loc[(2024, "51013"), "vra_sec203_determination_year"]) == 2021
+    assert bool(m7.loc[(2024, "09110"), "vra_sec203_covered"]) is True
+    assert int(m7.loc[(2024, "09110"), "vra_sec203_language_count"]) == 1
+    assert bool(m7.loc[(2024, "55079"), "vra_sec203_covered"]) is False
+    assert int(m7.loc[(2024, "55079"), "vra_sec203_language_count"]) == 0
+    # 2018 precedes 2021 determination -> strictly <NA>!
+    assert pd.isna(m7.loc[(2018, "51013"), "vra_sec203_covered"])
+    assert pd.isna(m7.loc[(2018, "51013"), "vra_sec203_language_count"])
+
+    # Mart 7 County CVAP: 2024 matches ACS 2023; 09110 high MOE; WI 55079 suppressed; 2018 NA!
+    assert float(m7.loc[(2024, "51013"), "county_cvap_5yr_est"]) == pytest.approx(175_000.0)
+    assert bool(m7.loc[(2024, "51013"), "county_cvap_high_moe_flag"]) is False
+    assert pd.isna(m7.loc[(2024, "51013"), "county_cvap_suppression_reason"])
+    assert bool(m7.loc[(2024, "09110"), "county_cvap_high_moe_flag"]) is True
+    assert str(m7.loc[(2024, "55079"), "county_cvap_suppression_reason"]) == (
+        "partial_wi_county_mcd_exclusion"
+    )
+    assert pd.isna(m7.loc[(2018, "51013"), "county_cvap_5yr_est"])
+
+
+def test_mart_wave1_integrity_fema_a12e_confnotc_mart1_and_completeness_tiers(
+    tmp_path: Path,
+) -> None:
+    """Verify OpenFEMA 0/False vs NA, mart_3 a12e/confnotc flags, mart_1 coverage, & 4 tiers."""
+    import numpy as np
+
+    from companions.mart import (
+        build_mart_1_turnout_residual_votes,
+        build_mart_3_list_maintenance_policy,
+        build_mart_6_governance_finance_shocks,
+    )
+
+    data_dir = tmp_path / "data"
+    ts_rows = [
+        # 2018 VA (pre-2020 ungated sum, 1 of 2 jurisdictions missing turnout -> 0.5 coverage)
+        {
+            "eavs_row_id": "2018:VA:51013",
+            "Year": 2018,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5101300000",
+            "county_fips": "51013",
+            "Jurisdiction_Name": "ARLINGTON",
+            "regist_tot": 100_000.0,
+            "turnout_tot": 60_000.0,
+            "remov_novote": np.nan,
+            "remov_convic": np.nan,
+        },
+        {
+            "eavs_row_id": "2018:VA:51059",
+            "Year": 2018,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5105900000",
+            "county_fips": "51059",
+            "Jurisdiction_Name": "FAIRFAX",
+            "regist_tot": 500_000.0,
+            "turnout_tot": np.nan,
+            "remov_novote": 1_000.0,
+            "remov_convic": 50.0,
+        },
+        # 2022 VA (uncovered by 2024 OpenFEMA -> FEMA cols stay NA; complete tier)
+        {
+            "eavs_row_id": "2022:VA:51013",
+            "Year": 2022,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5101300000",
+            "county_fips": "51013",
+            "Jurisdiction_Name": "ARLINGTON",
+            "regist_tot": 100_000.0,
+            "turnout_tot": 70_000.0,
+            "confnotc_tot": 150_000.0,
+            "remov_novote": 200.0,
+            "remov_convic": np.nan,
+        },
+        # 2024 VA (covered by 2024 OpenFEMA with 0 disasters -> 0/False; complete tier)
+        {
+            "eavs_row_id": "2024:VA:51013",
+            "Year": 2024,
+            "State_Full": "VIRGINIA",
+            "State_Abbr": "VA",
+            "FIPSCode": "5101300000",
+            "county_fips": "51013",
+            "Jurisdiction_Name": "ARLINGTON",
+            "regist_tot": 100_000.0,
+            "turnout_tot": 80_000.0,
+            "confnotc_tot": 20_000.0,
+            "remov_novote": np.nan,
+            "remov_convic": np.nan,
+        },
+        # 2024 MA: intra-county partial reporting (2 towns in 25025, 1 missing turnout)
+        {
+            "eavs_row_id": "2024:MA:2502507000",
+            "Year": 2024,
+            "State_Full": "MASSACHUSETTS",
+            "State_Abbr": "MA",
+            "FIPSCode": "2502507000",
+            "county_fips": "25025",
+            "Jurisdiction_Name": "BOSTON",
+            "regist_tot": 300_000.0,
+            "turnout_tot": 200_000.0,
+        },
+        {
+            "eavs_row_id": "2024:MA:2502513205",
+            "Year": 2024,
+            "State_Full": "MASSACHUSETTS",
+            "State_Abbr": "MA",
+            "FIPSCode": "2502513205",
+            "county_fips": "25025",
+            "Jurisdiction_Name": "CHELSEA",
+            "regist_tot": 20_000.0,
+            "turnout_tot": np.nan,
+        },
+        # 2024 ME: minor dropped MCD (2% of state voters with null county_fips_2022)
+        {
+            "eavs_row_id": "2024:ME:2300560545",
+            "Year": 2024,
+            "State_Full": "MAINE",
+            "State_Abbr": "ME",
+            "FIPSCode": "2300560545",
+            "county_fips": "23005",
+            "Jurisdiction_Name": "PORTLAND",
+            "regist_tot": 98_000.0,
+            "turnout_tot": 70_000.0,
+        },
+        {
+            "eavs_row_id": "2024:ME:UOCAVA",
+            "Year": 2024,
+            "State_Full": "MAINE",
+            "State_Abbr": "ME",
+            "FIPSCode": "2300000000",
+            "county_fips": None,
+            "Jurisdiction_Name": "UOCAVA-ME",
+            "regist_tot": 2_000.0,
+            "turnout_tot": 1_500.0,
+        },
+        # 2024 WI: material dropped MCDs (10% of state voters with null county_fips_2022)
+        {
+            "eavs_row_id": "2024:WI:5507953000",
+            "Year": 2024,
+            "State_Full": "WISCONSIN",
+            "State_Abbr": "WI",
+            "FIPSCode": "5507953000",
+            "county_fips": "55079",
+            "Jurisdiction_Name": "MILWAUKEE",
+            "regist_tot": 90_000.0,
+            "turnout_tot": 70_000.0,
+        },
+        {
+            "eavs_row_id": "2024:WI:MULTI",
+            "Year": 2024,
+            "State_Full": "WISCONSIN",
+            "State_Abbr": "WI",
+            "FIPSCode": "5500099999",
+            "county_fips": None,
+            "Jurisdiction_Name": "APPLETON MULTI",
+            "regist_tot": 10_000.0,
+            "turnout_tot": 8_000.0,
+        },
+    ]
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VA",
+                    "cvap_est": 125_000,
+                    "registration_rate": 0.80,
+                    "turnout_rate": 0.80,
+                    "turnout_rate_coverage_share": 1.0,
+                    "turnout_rate_cvap": 0.64,
+                    "turnout_rate_cvap_coverage_share": 1.0,
+                    "active_registration_rate": 0.75,
+                }
+            ]
+        ),
+        data_dir / "processed" / "state_rates.parquet",
+    )
+    # 2024-only OpenFEMA with a disaster in FL (not VA!) -> VA 2024 gets 0/False; VA 2022 stays NA!
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "state_abbr": "FL",
+                    "county_fips_2022": "12086",
+                    "fema_disaster_number": "4828",
+                    "is_tribal_declaration": False,
+                }
+            ]
+        ),
+        data_dir / "external" / "openfema_disasters.parquet",
+    )
+
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert bool(m1.loc[(2018, "VA"), "eavs_is_pre2020_ungated_sum"]) is True
+    assert float(m1.loc[(2018, "VA"), "eavs_regist_jurisdiction_coverage_share"]) == pytest.approx(
+        1.0
+    )
+    assert float(m1.loc[(2018, "VA"), "eavs_turnout_jurisdiction_coverage_share"]) == pytest.approx(
+        0.5
+    )
+    assert bool(m1.loc[(2024, "VA"), "eavs_is_pre2020_ungated_sum"]) is False
+    assert float(m1.loc[(2024, "VA"), "eavs_registration_rate"]) == pytest.approx(0.80)
+    assert float(m1.loc[(2024, "VA"), "eavs_turnout_rate_coverage_share"]) == pytest.approx(1.0)
+    assert float(m1.loc[(2024, "VA"), "eavs_turnout_rate_cvap_coverage_share"]) == pytest.approx(
+        1.0
+    )
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m3.loc[(2018, "51013"), "eavs_a12e_verified_not_a12d"]) is False
+    assert bool(m3.loc[(2018, "51059"), "eavs_a12e_verified_not_a12d"]) is True
+    assert bool(m3.loc[(2022, "51013"), "eavs_a12e_verified_not_a12d"]) is True
+    assert bool(m3.loc[(2024, "51013"), "eavs_a12e_verified_not_a12d"]) is False
+    assert bool(m3.loc[(2022, "51013"), "state_confnotc_rate_exceeds_one_flag"]) is True
+    assert bool(m3.loc[(2024, "51013"), "state_confnotc_rate_exceeds_one_flag"]) is False
+    assert pd.isna(m3.loc[(2018, "51013"), "state_confnotc_rate_exceeds_one_flag"])
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # OpenFEMA 2024 covered -> 0/False; 2022 uncovered -> <NA>!
+    assert int(m6.loc[(2024, "51013"), "fema_disaster_count"]) == 0
+    assert bool(m6.loc[(2024, "51013"), "fema_has_pre_election_dr"]) is False
+    assert bool(m6.loc[(2024, "51013"), "fema_state_has_tribal_decl"]) is False
+    assert pd.isna(m6.loc[(2022, "51013"), "fema_disaster_count"])
+    assert pd.isna(m6.loc[(2022, "51013"), "fema_has_pre_election_dr"])
+    assert pd.isna(m6.loc[(2022, "51013"), "fema_state_has_tribal_decl"])
+
+    # All 4 county_rollup_completeness_tier enum values verified!
+    assert str(m6.loc[(2024, "51013"), "county_rollup_completeness_tier"]) == "complete"
+    assert str(m6.loc[(2024, "25025"), "county_rollup_completeness_tier"]) == "partial_intra_county"
+    assert (
+        str(m6.loc[(2024, "23005"), "county_rollup_completeness_tier"])
+        == "partial_dropped_mcds_minor"
+    )
+    assert (
+        str(m6.loc[(2024, "55079"), "county_rollup_completeness_tier"])
+        == "partial_dropped_mcds_material"
+    )
+
+
+def test_parquet_column_projection_reduces_decoded_columns_with_exact_value_parity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """build_all_marts projects wide Parquet reads while keeping outputs 100% value-identical."""
+    import numpy as np
+
+    from companions import mart
+
+    data_dir = tmp_path / "data"
+    rng = np.random.default_rng(7)
+    n = 60
+    years = np.tile([2020, 2022, 2024], n // 3)
+    states = np.repeat(["VA", "NC", "OH"], n // 3)
+    co = [f"{51001 + (i % 10):05d}" for i in range(n)]
+    ts_data: dict[str, object] = {
+        "eavs_row_id": [f"{y}:{s}:{i}" for i, (y, s) in enumerate(zip(years, states, strict=True))],
+        "Year": years.astype(np.int64),
+        "State_Full": states,
+        "State_Abbr": states,
+        "FIPSCode": [f"{c}00000" for c in co],
+        "county_fips": co,
+        "Jurisdiction_Name": [f"County {i}" for i in range(n)],
+        "turnout_tot": rng.integers(500, 10_000, size=n).astype(float),
+        "turnout_ed": rng.integers(200, 5_000, size=n).astype(float),
+        "turnout_ev": rng.integers(100, 3_000, size=n).astype(float),
+        "turnout_mail": rng.integers(50, 2_000, size=n).astype(float),
+        "regist_tot": rng.integers(1_000, 20_000, size=n).astype(float),
+        "regist_actv": rng.integers(800, 18_000, size=n).astype(float),
+        "mail_trans_tot": rng.integers(100, 3_000, size=n).astype(float),
+        "mail_ret": rng.integers(80, 2_500, size=n).astype(float),
+        "mail_rej_tot": rng.integers(0, 50, size=n).astype(float),
+        "mail_cure_tot": rng.integers(2, 40, size=n).astype(float),
+        "mail_cure_count": rng.integers(1, 30, size=n).astype(float),
+        "mail_cure_rej": rng.integers(0, 10, size=n).astype(float),
+        "remov_tot": rng.integers(5, 300, size=n).astype(float),
+        "confnotc_tot": rng.integers(10, 500, size=n).astype(float),
+        "dropbox_tot": rng.integers(1, 10, size=n).astype(float),
+        "mail_ret_dropbox_tot": rng.integers(5, 200, size=n).astype(float),
+        "pworker_tot": rng.integers(10, 100, size=n).astype(float),
+        "pworker_new": rng.integers(1, 20, size=n).astype(float),
+        "drenovvpat_use": rng.integers(0, 2, size=n).astype(float),
+        "epb_use": rng.integers(0, 2, size=n).astype(float),
+        "trans_tot": rng.integers(5, 100, size=n).astype(float),
+        "retrn_tot": rng.integers(3, 80, size=n).astype(float),
+        "count_tot": rng.integers(2, 70, size=n).astype(float),
+        "rej_tot": rng.integers(0, 10, size=n).astype(float),
+        "sdr_tot": rng.integers(5, 100, size=n).astype(float),
+        "sdr_ed": rng.integers(2, 60, size=n).astype(float),
+        "sdr_noed": rng.integers(2, 40, size=n).astype(float),
+    }
+    for k in range(150):
+        ts_data[f"unused_eavs_col_{k:03d}"] = rng.random(n)
+    write_parquet_atomic(pd.DataFrame(ts_data), data_dir / "cleaned" / "timeseries.parquet")
+
+    sent_data: dict[str, object] = {
+        "eavs_row_id": ts_data["eavs_row_id"],
+        "Year": ts_data["Year"],
+        "State_Abbr": ts_data["State_Abbr"],
+        "FIPSCode": ts_data["FIPSCode"],
+        "Jurisdiction_Name": ts_data["Jurisdiction_Name"],
+    }
+    for k in range(150):
+        sent_data[f"unused_eavs_col_{k:03d}"] = pd.Series([pd.NA] * n, dtype="Int8")
+    write_parquet_atomic(
+        pd.DataFrame(sent_data), data_dir / "cleaned" / "timeseries_sentinels.parquet"
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "eavs_row_id": ts_data["eavs_row_id"],
+                "Year": ts_data["Year"],
+                "State_Abbr": ts_data["State_Abbr"],
+                "FIPSCode": ts_data["FIPSCode"],
+                "county_fips_2022": co,
+                "county_fips_2020": co,
+                "unused_bridge_col": ["x"] * n,
+            }
+        ),
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet",
+    )
+
+    real_read = pd.read_parquet
+    proj_cols_decoded: list[int] = []
+
+    def _counting_read(path, *args, **kwargs):
+        df = real_read(path, *args, **kwargs)
+        if Path(path).name in {
+            "timeseries.parquet",
+            "timeseries_sentinels.parquet",
+            "eavs_geo_bridge.parquet",
+        }:
+            proj_cols_decoded.append(len(df.columns))
+        return df
+
+    monkeypatch.setattr(pd, "read_parquet", _counting_read)
+    res_proj = mart.build_all_marts(
+        data_dir, out_dir=tmp_path / "marts_proj", skip_empty_marts=True, verify_odcs=False
+    )
+    proj_total = sum(proj_cols_decoded)
+
+    # Compare against unprojected full-table reads (bypassing _read_parquet_projected).
+    full_cols_decoded: list[int] = []
+
+    def _counting_full_read(path, *args, **kwargs):
+        df = real_read(path, *args, **kwargs)
+        if Path(path).name in {
+            "timeseries.parquet",
+            "timeseries_sentinels.parquet",
+            "eavs_geo_bridge.parquet",
+        }:
+            full_cols_decoded.append(len(df.columns))
+        return df
+
+    monkeypatch.setattr(pd, "read_parquet", _counting_full_read)
+    monkeypatch.setattr(mart, "_read_parquet_projected", lambda p, columns=None: pd.read_parquet(p))
+    res_full = mart.build_all_marts(
+        data_dir, out_dir=tmp_path / "marts_full", skip_empty_marts=True, verify_odcs=False
+    )
+    full_total = sum(full_cols_decoded)
+
+    assert proj_total < full_total * 0.25, (proj_total, full_total)
+    for k in sorted(res_proj.keys()):
+        p1, p2 = res_proj[k]["parquet_path"], res_full[k]["parquet_path"]
+        assert (p1 is None) == (p2 is None), k
+        if p1 is not None:
+            pd.testing.assert_frame_equal(
+                real_read(p1), real_read(p2), check_exact=False, rtol=1e-12, atol=1e-12
+            )

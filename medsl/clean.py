@@ -101,6 +101,7 @@ _JOIN_SCHEMA: pa.Schema = pa.schema(
         *((col, pa.float64()) for col in _MEDSL_FLOAT_COLS),
         ("residual_vote_count", pa.float64()),
         ("residual_vote_rate", pa.float64()),
+        ("residual_vote_rate_clean", pa.float64()),
         ("negative_residual_flag", pa.bool_()),
         ("residual_vote_outlier_flag", pa.bool_()),
         ("total_ballots_rejected", pa.float64()),
@@ -468,16 +469,20 @@ def join_medsl_to_eavs(
             both_rej & (~np.isnan(margin)) & (margin > 0.0), total_rej / margin, np.nan
         )
 
+    outlier_flag = np.where(
+        ~np.isnan(resid_rate),
+        np.abs(resid_rate) > RESIDUAL_VOTE_OUTLIER_THRESHOLD,
+        False,
+    ).astype(bool)
+    resid_rate_clean = np.where(outlier_flag, np.nan, resid_rate)
+
     joined = (
         joined.assign(
             residual_vote_count=resid_cnt,
             residual_vote_rate=resid_rate,
+            residual_vote_rate_clean=resid_rate_clean,
             negative_residual_flag=np.where(resid_ok, resid_cnt < 0.0, False).astype(bool),
-            residual_vote_outlier_flag=np.where(
-                ~np.isnan(resid_rate),
-                np.abs(resid_rate) > RESIDUAL_VOTE_OUTLIER_THRESHOLD,
-                False,
-            ).astype(bool),
+            residual_vote_outlier_flag=outlier_flag,
             total_ballots_rejected=total_rej,
             known_ballots_rejected=known_rej,
             both_rejection_modes_reported=both_rej,

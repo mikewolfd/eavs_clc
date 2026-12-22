@@ -269,6 +269,8 @@ def run_pipeline(
         executed.append("companions.dimensions")
 
     mart_tiers_written: set[str] = set()
+    mart_tier: Literal["A", "C"] | None = None
+    mart_results: dict[str, dict[str, object]] = {}
     if build_marts:
         from companions import mart as companions_mart
 
@@ -277,18 +279,18 @@ def run_pipeline(
             allowed_mart_tiers.append("B")
         if with_local_connectors or extra_companion_roots:
             allowed_mart_tiers.append("C")
-        mart_tier: Literal["A", "C"] = (
-            "C" if (with_local_connectors or extra_companion_roots) else "A"
-        )
+        mart_tier = "C" if (with_local_connectors or extra_companion_roots) else "A"
         mart_results = companions_mart.build_all_marts(
             core.data_dir,
             extra_roots=extra_companion_roots,
             tier=mart_tier,
             allowed_tiers=allowed_mart_tiers,
             build_dimensions=False,
+            skip_empty_marts=True,
         )
         for res in mart_results.values():
-            mart_tiers_written.add(str(res.get("tier") or mart_tier))
+            if not res.get("skipped_empty"):
+                mart_tiers_written.add(str(res.get("tier") or mart_tier))
         executed.append("companions.marts")
 
     uses_extended_tiers = bool(
@@ -314,6 +316,29 @@ def run_pipeline(
 
     if uses_extended_tiers:
         has_any_connector = any(t != "core" for t in active_tiers)
+        skipped_empty_marts = [
+            {
+                "mart_key": key,
+                "reason": str(res.get("skip_reason") or "empty"),
+                "tier": str(res.get("tier") or mart_tier or "A"),
+            }
+            for key, res in sorted(mart_results.items())
+            if res.get("skipped_empty")
+        ]
+        companion_tier_summary: dict[str, object] = {
+            "active_tiers": sorted(active_tiers),
+            "extra_companion_root_count": len(extra_companion_roots),
+            "mart_tier": mart_tier,
+            "marts_built": sorted(
+                key for key, res in mart_results.items() if not res.get("skipped_empty")
+            ),
+            "marts_skipped_empty": sorted(
+                key for key, res in mart_results.items() if res.get("skipped_empty")
+            ),
+            "with_api_connectors": bool(with_api_connectors),
+            "with_connectors": bool(with_connectors),
+            "with_local_connectors": bool(with_local_connectors),
+        }
         inputs, outputs = provenance.collect_manifest_files(
             core.data_dir,
             exclude_paths=(core.build_manifest_json,),
@@ -329,6 +354,8 @@ def run_pipeline(
             executed_steps=[*executed, "build_manifest"],
             with_connectors=has_any_connector,
             manifest_tiers=sorted(active_tiers),
+            skipped_empty_marts=skipped_empty_marts,
+            companion_tier_summary=companion_tier_summary,
         )
     else:
         inputs, outputs = provenance.collect_manifest_files(

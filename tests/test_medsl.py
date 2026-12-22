@@ -1597,3 +1597,41 @@ def test_live_medsl_dataverse_download_and_real_eavs_join(tmp_path: Path) -> Non
     assert j24.loc["32031", "rejection_to_margin_ratio"] == pytest.approx(1.159437, abs=1e-3)
     assert j24.loc["04013", "rejection_to_margin_ratio"] == pytest.approx(0.453331, abs=1e-3)
     assert bool(j24.loc["04013", "material_rejection_flag"]) is False
+
+
+def test_residual_vote_rate_clean_masks_outliers_and_preserves_raw_rate(tmp_path: Path) -> None:
+    """residual_vote_rate stays raw while residual_vote_rate_clean masks outlier rows to NA."""
+    medsl_rows = [
+        # Normal county: ~2% residual vote rate (non-outlier)
+        _r("VA", "ARLINGTON", 2024, "51013", "KAMALA D HARRIS", "DEMOCRAT", 78_000, 98_000),
+        _r("VA", "ARLINGTON", 2024, "51013", "DONALD J TRUMP", "REPUBLICAN", 20_000, 98_000),
+        # Outlier county: +25% residual vote rate (> 10% outlier threshold)
+        _r("VA", "FAIRFAX", 2024, "51059", "KAMALA D HARRIS", "DEMOCRAT", 45_000, 75_000),
+        _r("VA", "FAIRFAX", 2024, "51059", "DONALD J TRUMP", "REPUBLICAN", 30_000, 75_000),
+    ]
+    medsl_tsv = _write_tsv(tmp_path / "medsl_clean_rate.tab", medsl_rows)
+    medsl_df = clean_medsl_countypres(medsl_tsv, years=(2024,))
+    ts_df = pd.DataFrame(
+        {
+            "Year": [2024, 2024],
+            "State_Abbr": ["VA", "VA"],
+            "FIPSCode": ["5101300000", "5105900000"],
+            "county_fips": ["51013", "51059"],
+            "Jurisdiction_Name": ["ARLINGTON", "FAIRFAX"],
+            "turnout_tot": [100_000.0, 100_000.0],
+            "mail_rej_tot": [100.0, 100.0],
+            "prov_rej": [50.0, 50.0],
+            "prov_tot": [200.0, 200.0],
+        }
+    )
+    joined = join_medsl_to_eavs(medsl_df, ts_df, years=(2024,)).set_index("medsl_join_fips")
+
+    # Non-outlier keeps exact raw rate in both columns.
+    assert bool(joined.loc["51013", "residual_vote_outlier_flag"]) is False
+    assert float(joined.loc["51013", "residual_vote_rate"]) == pytest.approx(0.02)
+    assert float(joined.loc["51013", "residual_vote_rate_clean"]) == pytest.approx(0.02)
+
+    # Outlier preserves raw residual_vote_rate (0.25) while masking residual_vote_rate_clean to NA.
+    assert bool(joined.loc["51059", "residual_vote_outlier_flag"]) is True
+    assert float(joined.loc["51059", "residual_vote_rate"]) == pytest.approx(0.25)
+    assert pd.isna(joined.loc["51059", "residual_vote_rate_clean"])

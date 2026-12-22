@@ -526,6 +526,8 @@ def write_build_manifest(
     executed_steps: Sequence[str] | None = None,
     with_connectors: bool | None = None,
     manifest_tiers: Collection[str] | None = None,
+    skipped_empty_marts: Sequence[Mapping[str, object]] | None = None,
+    companion_tier_summary: Mapping[str, object] | None = None,
 ) -> dict[str, object]:
     """Write deterministic atomic build_manifest.json with SHA-256, git status, and Parquet meta."""
     root = Path(repo_root).resolve() if repo_root is not None else PROJ_ROOT.resolve()
@@ -598,6 +600,10 @@ def write_build_manifest(
         manifest["with_connectors"] = bool(with_connectors)
     if normalized_tiers is not None:
         manifest["manifest_tiers"] = normalized_tiers
+    if skipped_empty_marts is not None:
+        manifest["skipped_empty_marts"] = [dict(item) for item in skipped_empty_marts]
+    if companion_tier_summary is not None:
+        manifest["companion_tier_summary"] = dict(companion_tier_summary)
 
     write_text_atomic(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n",

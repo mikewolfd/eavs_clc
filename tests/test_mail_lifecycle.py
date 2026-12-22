@@ -1470,3 +1470,71 @@ def test_rebuild_usps_spm_county_rollup_offline_strips_00xxx_and_matches_clean_s
             existing_county_rollup_parquet=existing_pq,
             dim_county_parquet=bad_dim_pq,
         )
+
+
+def test_enrich_spm_with_hud_and_modernization_strips_00xxx_pseudo_counties() -> None:
+    """End-to-end SPM enrichment drops HUD 00060/00064/00068/00070 rows in both weight paths."""
+    from companions.state_admin.mail_lifecycle_funnel import USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC
+
+    spm_mod = _load_script_module("fetch_usps_spm_zcta3.py")
+    spm_df = pd.DataFrame(
+        [
+            {
+                "Year": 2026,
+                "week": "2026-W01",
+                "rptg_start_date": "2026-01-01",
+                "rptg_end_date": "2026-01-07",
+                "time_period": "Weekly",
+                "zcta3": z3,
+                "mail_class": "First-Class Mail",
+                "prodt": "Single-Piece Letters/Postcards",
+                "requested_area": "WESTPAC",
+                "requested_district": "PACIFIC",
+                "district_name": "Pacific",
+                "returned_geo_level": "ZCTA3",
+                "returned_geo_id": z3,
+                "geo_widened_flag": False,
+                "on_time_pct": ot,
+                "on_time_plus1_pct": ot + 3.0,
+                "avg_days_to_deliver": days,
+                "overall_moe_pct": 0.5,
+                "low_volume_ind": False,
+                "force_majeure": False,
+            }
+            for z3, ot, days in (("967", 91.0, 3.1), ("969", 90.0, 3.4), ("276", 97.5, 1.8))
+        ]
+    )
+    hud_zip_df = pd.DataFrame(
+        [
+            {"zip": "96799", "county_fips_2022": "00060", "res_ratio": 1.0},
+            {"zip": "96941", "county_fips_2022": "00064", "res_ratio": 1.0},
+            {"zip": "96960", "county_fips_2022": "00068", "res_ratio": 1.0},
+            {"zip": "96940", "county_fips_2022": "00070", "res_ratio": 1.0},
+            {"zip": "27601", "county_fips_2022": "37183", "res_ratio": 1.0},
+        ]
+    )
+    hud_cty_zip_df = pd.DataFrame(
+        [
+            {"geoid": "00060", "zip5": "96799", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00064", "zip5": "96941", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00068", "zip5": "96960", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "00070", "zip5": "96940", "res_ratio": 1.0, "tot_ratio": 1.0},
+            {"geoid": "37183", "zip5": "27601", "res_ratio": 1.0, "tot_ratio": 1.0},
+        ]
+    )
+    mod_df = pd.DataFrame(
+        columns=["facility_id", "zcta3", "county_fips_2022", "facility_type", "status"]
+    )
+
+    _, rollup_with_cty = spm_mod.enrich_spm_with_hud_and_modernization(
+        spm_df, hud_zip_df, mod_df, hud_county_zip_df=hud_cty_zip_df
+    )
+    _, rollup_fallback = spm_mod.enrich_spm_with_hud_and_modernization(
+        spm_df, hud_zip_df, mod_df, hud_county_zip_df=None
+    )
+    for label, rollup in (("county_zip", rollup_with_cty), ("fallback", rollup_fallback)):
+        assert list(rollup["county_fips_2022"].unique()) == ["37183"], label
+        assert not rollup["county_fips_2022"].str.startswith("00").any(), label
+
+    rule_ids = {r["id"] for r in USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC.quality}
+    assert "usps-spm-no-00xxx-pseudo-county" in rule_ids

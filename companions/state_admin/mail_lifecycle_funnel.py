@@ -53,6 +53,7 @@ from companions.common import (
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
+    _sql_zero_rule,
     assert_odcs_arrow_parity,
     build_odcs_contract_from_parquet,
     write_odcs_contract,
@@ -362,38 +363,6 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "taxonomies, and mail-only T-7/T-3/T-1/T-0 arrival curves."
         ),
     ),
-    "usps_spm_county_rollup": DatasetSpec(
-        dataset_id="state_admin_usps_spm_county_rollup",
-        table_name="usps_spm_county_rollup",
-        tier="C",
-        origin="rule",
-        entity_grain="voter_aggregate",
-        visibility="public",
-        primary_key=("Year", "week", "mail_class", "county_fips_2022"),
-        relationships=(),
-        concept_tags={
-            "Year": "election-year",
-            "county_fips_2022": None,
-        },
-        skip_auto_links=("county_fips_2022",),
-        caveats=(
-            "County USPS SPM scores are weighted by HUD 2026 Q3 residential address share "
-            "P(zcta3 | county) with tot_ratio fallback when res_ratio sums to 0.",
-            "Check native_zcta3_weight_share to distinguish native 2026 ZCTA3 coverage from "
-            "2024 district-widened coverage; low_volume_weight_share is null for 2024 rows.",
-            "The current published snapshot retains 64 HUD 00060/00064/00068/00070 Pacific/FAS "
-            "pseudo-county rows outside dim_county_2022 (so county_fips_2022 suppresses the "
-            "RefSpec county-fips-2022 concept tag and opts out of dim_county_2022 auto-linking); "
-            "fetch_usps_spm_zcta3.py filters ^00 pseudo-counties on future rebuilds.",
-        ),
-        description=(
-            "HUD residential-weighted county-level USPS Service Performance Measurement (SPM) "
-            "Election Mail and Single-Piece First-Class weekly (W41-W44) delivery rollup with "
-            "USPS S&DC, MPFR/LPC, and suspended post office modernization counts."
-        ),
-        physical_name="usps_spm_county_rollup.parquet",
-        tags=("usps", "spm", "county_rollup", "mail_lifecycle", "dream4"),
-    ),
     "usps_spm_zcta3": DatasetSpec(
         dataset_id="state_admin_usps_spm_zcta3",
         table_name="usps_spm_zcta3",
@@ -513,6 +482,14 @@ USPS_SPM_COUNTY_ROLLUP_CLEAN_SPEC: DatasetSpec = DatasetSpec(
         "Year": "election-year",
         "county_fips_2022": "county-fips-2022",
     },
+    quality=(
+        _sql_zero_rule(
+            "usps-spm-no-00xxx-pseudo-county",
+            '"county_fips_2022" IS NULL OR "county_fips_2022" LIKE \'00%\'',
+            "usps_spm_county_rollup county_fips_2022 must be non-null and never a HUD 00xxx "
+            "Pacific/FAS pseudo-county.",
+        ),
+    ),
     skip_auto_links=(),
     caveats=(
         "County USPS SPM scores are weighted by HUD 2026 Q3 residential address share "

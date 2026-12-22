@@ -72,6 +72,7 @@ from companions.state_admin._helpers import (
     normalize_county_name,
     parse_int_or_redacted,
     read_excel_calamine,
+    safe_shred_raw_file,
 )
 from eavs.io import apply_arrow_schema, file_sha256
 
@@ -1274,6 +1275,7 @@ def _run_tier_c_stream_artifact(
         frames: list[pd.DataFrame] = []
         shas: dict[str, str] = {}
         src_urls = [str(p) for p in local_paths]
+        local_shredded = False
         for lp in local_paths:
             p = Path(lp)
             shas[p.name] = file_sha256(p)
@@ -1283,9 +1285,12 @@ def _run_tier_c_stream_artifact(
                     frames.append(df_part)
             finally:
                 # Shred only if the file lives inside our transient Tier C raw_dir
-                if shred_raw and p.resolve().is_relative_to(paths_c.raw_dir.resolve()):
-                    p.unlink(missing_ok=True)
-                    shredded_log.append(p.name)
+                if shred_raw and p.parent.resolve(strict=False).is_relative_to(
+                    paths_c.raw_dir.resolve(strict=False)
+                ):
+                    if safe_shred_raw_file(p, allowed_root=paths_c.raw_dir):
+                        shredded_log.append(p.name)
+                        local_shredded = True
         merged = (
             apply_arrow_schema(pd.concat(frames, ignore_index=True), schema)
             if frames
@@ -1298,7 +1303,7 @@ def _run_tier_c_stream_artifact(
             tier="C",
             source_urls=src_urls,
             raw_sha256=shas,
-            extra_meta={"shredded_raw": shred_raw},
+            extra_meta={"shredded_raw": local_shredded},
         )
         return pq_path, rec_path, len(merged)
 
@@ -1334,8 +1339,8 @@ def _run_tier_c_stream_artifact(
                 frames.append(df_part)
         finally:
             if shred_raw and downloaded_path is not None:
-                downloaded_path.unlink(missing_ok=True)
-                shredded_log.append(fname)
+                if safe_shred_raw_file(downloaded_path, allowed_root=paths_c.raw_dir):
+                    shredded_log.append(fname)
 
     merged = (
         apply_arrow_schema(pd.concat(frames, ignore_index=True), schema)

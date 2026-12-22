@@ -684,6 +684,52 @@ def test_race_nc_pii_stream_shred_tier_isolation_and_fail_closed_offline(tmp_pat
             transport=httpx.MockTransport(_handler),
         )
 
+    # Safe shredding: caller-supplied local file outside raw_dir survives even with shred_raw=True;
+    # regular file inside raw_dir is shredded; symlink inside raw_dir pointing out is refused.
+    outside_rep = tmp_path / "outside_repair.csv"
+    outside_rep.write_bytes(repair_bytes)
+    res_keep = race_nc.run_race_nc(
+        data_dir=tmp_path / "nc_keep",
+        absentee_urls=[],
+        provisional_urls=[],
+        deceased_url=None,
+        sample_audit_url=None,
+        raw_repair_path=outside_rep,
+        shred_raw=True,
+    )
+    assert outside_rep.exists() and res_keep.shredded_raw_files == ()
+
+    from companions.common import paths_for
+
+    nc_raw = paths_for(tmp_path / "nc_inroot", tier="C", subdir=race_nc.CONNECTOR_SUBDIR).raw_dir
+    nc_raw.mkdir(parents=True, exist_ok=True)
+    inside_rep = nc_raw / "inside_repair.csv"
+    inside_rep.write_bytes(repair_bytes)
+    res_in = race_nc.run_race_nc(
+        data_dir=tmp_path / "nc_inroot",
+        absentee_urls=[],
+        provisional_urls=[],
+        deceased_url=None,
+        sample_audit_url=None,
+        raw_repair_path=inside_rep,
+        shred_raw=True,
+    )
+    assert not inside_rep.exists() and res_in.shredded_raw_files == ("inside_repair.csv",)
+
+    link_rep = nc_raw / "escape_repair.csv"
+    link_rep.symlink_to(outside_rep)
+    with pytest.raises(ValueError, match="symlink"):
+        race_nc.run_race_nc(
+            data_dir=tmp_path / "nc_inroot",
+            absentee_urls=[],
+            provisional_urls=[],
+            deceased_url=None,
+            sample_audit_url=None,
+            raw_repair_path=link_rep,
+            shred_raw=True,
+        )
+    assert outside_rep.exists() and link_rep.is_symlink()
+
 
 # ---------------------------------------------------------------------------
 # 6. South Carolina (Tier A): SSRS calamine Excel + stripped headers + EV CSV
@@ -961,6 +1007,21 @@ def test_race_wa_mock_end_to_end_quarantine_and_soda_pagination(tmp_path: Path) 
     )
     with pytest.raises(ValueError, match="Quarantined corrupt WA UWED file"):
         race_wa.parse_wa_uwed_voter_county_csv(corrupt_csv)
+
+    # All-NaN / non-numeric / zero-sum / negative / infinite Total_Pop cannot bypass quarantine!
+    for label, pop_rows in (
+        ("all_nan", '2024,"Adams","AD","",\n2024,"","",NA,\n'),
+        ("zero_sum", '2024,"Adams","AD",0,0\n2024,"","",0,0\n'),
+        ("negative", '2024,"Adams","AD",-5,0\n2024,"King","KI",100,60\n'),
+        ("non_finite", '2024,"Adams","AD",inf,0\n'),
+    ):
+        bad_pop = tmp_path / f"wa_uwed_{label}.csv"
+        bad_pop.write_text(
+            f'"Year","CountyName","CountyCode","Total_Pop","White_Pop"\n{pop_rows}',
+            encoding="utf-8",
+        )
+        with pytest.raises(ValueError, match="Quarantined corrupt WA UWED file"):
+            race_wa.parse_wa_uwed_voter_county_csv(bad_pop)
 
     # Tier A refuses residential-address SODA 37cr-k5cr
     with pytest.raises(ValueError, match="37cr-k5cr"):

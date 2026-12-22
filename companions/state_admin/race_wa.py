@@ -23,6 +23,7 @@ import argparse
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
 from typing import Any
@@ -472,17 +473,33 @@ def parse_wa_uwed_voter_county_csv(
     if missing:
         raise ValueError(f"WA UWED CSV {src} missing required column(s): {missing}.")
 
-    # Quarantine guard: reject corrupt Registrant_Population_by_County (99.65% blank county pop)
-    total_pop_num = pd.to_numeric(raw["Total_Pop"], errors="coerce").fillna(0.0)
+    # Quarantine guard: reject corrupt files (all-NaN/non-positive Total_Pop or excess blank county)
+    total_pop_raw = pd.to_numeric(raw["Total_Pop"], errors="coerce")
+    valid_pop = total_pop_raw.dropna()
+    if valid_pop.empty:
+        raise ValueError(
+            f"Quarantined corrupt WA UWED file {src.name}: "
+            "all Total_Pop values are null/non-numeric."
+        )
+    if not all(math.isfinite(float(v)) for v in valid_pop) or (valid_pop < 0.0).any():
+        raise ValueError(
+            f"Quarantined corrupt WA UWED file {src.name}: "
+            "non-finite or negative Total_Pop detected."
+        )
+    total_pop_num = total_pop_raw.fillna(0.0)
     blank_county = raw["CountyName"].astype(str).str.strip().isin({"", "NA", "nan", "None"})
     total_sum = float(total_pop_num.sum())
-    if total_sum > 0:
-        blank_share = float(total_pop_num[blank_county].sum()) / total_sum
-        if blank_share > max_unassigned_pop_share:
-            raise ValueError(
-                f"Quarantined corrupt WA UWED file {src.name}: {blank_share:.2%} of Total_Pop "
-                f"has blank CountyName (exceeds {max_unassigned_pop_share:.0%} threshold)."
-            )
+    if total_sum <= 0.0:
+        raise ValueError(
+            f"Quarantined corrupt WA UWED file {src.name}: "
+            f"Total_Pop sums to {total_sum} (expected > 0)."
+        )
+    blank_share = float(total_pop_num[blank_county].sum()) / total_sum
+    if blank_share > max_unassigned_pop_share:
+        raise ValueError(
+            f"Quarantined corrupt WA UWED file {src.name}: {blank_share:.2%} of Total_Pop "
+            f"has blank CountyName (exceeds {max_unassigned_pop_share:.0%} threshold)."
+        )
 
     records: list[dict[str, Any]] = []
     for row in raw.to_dict(orient="records"):

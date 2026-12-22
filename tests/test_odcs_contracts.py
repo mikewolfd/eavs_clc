@@ -1059,7 +1059,19 @@ def test_law_in_force_events_omits_broken_scalar_supersedes_self_fk() -> None:
             "mart_4_polling_access_voter_exp",
             ("county_fips_2020",),
             "chen_2016_county_wait_times",
-            ("Year", 2016),
+            ("has_chen_2016_wait_times", True),
+        ),
+        (
+            "mart_3_list_maintenance_policy",
+            ("State_Abbr", "Year"),
+            "jansa_dori_2004_2024",
+            ("has_jansa_dori", True),
+        ),
+        (
+            "precinct_block_weights_2020",
+            ("election_year", "precinct_id_canonical"),
+            "precinct_canonical_crosswalk",
+            ("has_canonical_precinct", True),
         ),
         (
             "law_in_force_master_panel",

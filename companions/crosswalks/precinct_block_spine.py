@@ -48,6 +48,8 @@ from companions.common import (
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
+    _sql_zero_rule,
+    _with_not_null_rules,
     assert_odcs_arrow_parity,
     build_odcs_contract,
     write_odcs_contract,
@@ -256,7 +258,7 @@ PRECINCT_CANONICAL_CROSSWALK_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
-PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA: pa.Schema = pa.schema(
+PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA: pa.Schema = pa.schema(
     [
         ("election_year", pa.int64()),
         ("State_Abbr", pa.string()),
@@ -280,6 +282,10 @@ PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA: pa.Schema = pa.schema(
         ("race_taxonomy_vintage", pa.string()),
         ("race_alone_or_in_comb_json", pa.string()),
     ]
+)
+
+PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA: pa.Schema = pa.schema(
+    [*PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA, ("has_canonical_precinct", pa.bool_())]
 )
 
 PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
@@ -325,7 +331,7 @@ PRECINCT_MONOTONE_EI_DIAGNOSTICS_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
-PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA: pa.Schema = PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA
+# Unified 2024 block weights preserve the 21-column schema; 2020 adds has_canonical_precinct.
 
 PRECINCT_CROSSWALK_2024_SCHEMA: pa.Schema = pa.schema(
     [
@@ -408,7 +414,29 @@ PRECINCT_CANONICAL_CROSSWALK_COLUMNS: tuple[str, ...] = tuple(
 PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS: tuple[str, ...] = tuple(
     PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA.names
 )
-PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS: tuple[str, ...] = PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS
+PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS: tuple[str, ...] = tuple(
+    PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA.names
+)
+_WEIGHTS_BASE_NOT_NULL_COLS: tuple[str, ...] = (
+    "election_year",
+    "State_Abbr",
+    "county_fips_2022",
+    "precinct_id_canonical",
+    "block_geoid_2020",
+    "block_to_precinct_weight",
+    "precinct_to_block_vap_weight",
+    "is_straddling_block",
+    "allocation_method",
+    "weight_basis",
+    "das_small_area_risk_flag",
+    "race_taxonomy_vintage",
+)
+_WEIGHTS_BASE_COLUMN_CONSTRAINTS: dict[str, dict[str, Any]] = {
+    "State_Abbr": {"minLength": 2, "maxLength": 2, "pattern": r"^[A-Z]{2}$"},
+    "county_fips_2022": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+    "allocation_method": {"enum": sorted(VALID_ALLOCATION_METHODS)},
+    "race_taxonomy_vintage": {"enum": sorted(VALID_RACE_TAXONOMY_VINTAGES)},
+}
 PRECINCT_CROSSWALK_2024_COLUMNS: tuple[str, ...] = tuple(PRECINCT_CROSSWALK_2024_SCHEMA.names)
 PRECINCT_CROSSWALK_2024_QA_COLUMNS: tuple[str, ...] = tuple(PRECINCT_CROSSWALK_2024_QA_SCHEMA.names)
 PRECINCT_MONOTONE_EI_DIAGNOSTICS_COLUMNS: tuple[str, ...] = tuple(
@@ -499,12 +527,25 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
                 to_dataset="precinct_canonical_crosswalk",
                 to_columns=("election_year", "precinct_id_canonical"),
                 cardinality="many_to_many",
+                when_equals=("has_canonical_precinct", True),
                 description=(
                     "Maps 2020 Census blocks onto the canonical precincts of the same election "
                     "(many_to_many because CA SVPREC pairs and FL decimal sub-precincts share "
-                    "a canonical parent polygon; current snapshot retains 1,092 rows across 26 "
-                    "unmatched GIS/unlabeled :NONE polygons in CA/FL/NC)."
+                    "a canonical parent polygon; scoped via has_canonical_precinct; excludes "
+                    "1,092 rows across 26 unmatched GIS/unlabeled :NONE polygons in CA/FL/NC)."
                 ),
+            ),
+        ),
+        column_constraints=_with_not_null_rules(
+            _WEIGHTS_BASE_COLUMN_CONSTRAINTS,
+            (*_WEIGHTS_BASE_NOT_NULL_COLS, "has_canonical_precinct"),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "pbw2020-has-canonical-precinct-none-gate",
+                '"has_canonical_precinct" IS NULL OR '
+                '("has_canonical_precinct" AND "precinct_id_canonical" LIKE \'%:NONE\')',
+                "has_canonical_precinct must be non-null and False for unmatched :NONE polygons.",
             ),
         ),
         concept_tags={
@@ -944,23 +985,21 @@ def _validate_ct_planning_region_rule(df: pd.DataFrame, *, context: str) -> None
         )
 
 
-def _validate_weights_invariants(df: pd.DataFrame, *, context: str) -> None:
+def _validate_weights_invariants(
+    df: pd.DataFrame,
+    *,
+    context: str,
+    require_has_canonical: bool = False,
+) -> None:
     _validate_race_taxonomy_vintage(df, context=context)
     if df.empty:
         return
-    for req_col in (
-        "election_year",
-        "State_Abbr",
-        "county_fips_2022",
-        "precinct_id_canonical",
-        "block_geoid_2020",
-        "block_to_precinct_weight",
-        "precinct_to_block_vap_weight",
-        "is_straddling_block",
-        "allocation_method",
-        "weight_basis",
-        "das_small_area_risk_flag",
-    ):
+    req_cols = list(_WEIGHTS_BASE_NOT_NULL_COLS)
+    if require_has_canonical or "has_canonical_precinct" in df.columns:
+        req_cols.append("has_canonical_precinct")
+    for req_col in req_cols:
+        if req_col not in df.columns:
+            raise ValueError(f"{context}: missing required column {req_col!r}.")
         if df[req_col].isna().any():
             raise ValueError(f"{context}: null values in required column {req_col!r}.")
 
@@ -1352,8 +1391,47 @@ def _normalize_crosswalk_frame(df: pd.DataFrame) -> pd.DataFrame:
     return typed
 
 
-def _normalize_weights_frame(df: pd.DataFrame) -> pd.DataFrame:
-    projected = project_allowlist_columns(df, PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS, strict=True)
+def _normalize_weights_frame(
+    df: pd.DataFrame,
+    *,
+    schema: pa.Schema = PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+    columns: tuple[str, ...] = PRECINCT_BLOCK_WEIGHTS_2020_COLUMNS,
+    context: str = "precinct_block_weights_2020",
+    crosswalk_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    working = df.copy()
+    expects_flag = "has_canonical_precinct" in columns
+    if expects_flag:
+        if crosswalk_df is not None:
+            if working.empty:
+                working["has_canonical_precinct"] = pd.Series(dtype="bool")
+            else:
+                xw_keys = set(
+                    zip(
+                        pd.to_numeric(crosswalk_df["election_year"], errors="coerce")
+                        .astype("Int64")
+                        .tolist(),
+                        crosswalk_df["precinct_id_canonical"].astype(str).tolist(),
+                        strict=True,
+                    )
+                )
+                yr_vals = (
+                    pd.to_numeric(working["election_year"], errors="coerce")
+                    .astype("Int64")
+                    .tolist()
+                )
+                pid_vals = working["precinct_id_canonical"].astype(str).tolist()
+                working["has_canonical_precinct"] = [
+                    (y, p) in xw_keys for y, p in zip(yr_vals, pid_vals, strict=True)
+                ]
+        elif "has_canonical_precinct" not in working.columns:
+            if working.empty:
+                working["has_canonical_precinct"] = pd.Series(dtype="bool")
+            else:
+                working["has_canonical_precinct"] = ~working["precinct_id_canonical"].astype(
+                    str
+                ).str.endswith(":NONE")
+    projected = project_allowlist_columns(working, columns, strict=True)
     out = projected.copy()
     if not out.empty:
         out["State_Abbr"] = normalize_state_abbr(out["State_Abbr"])
@@ -1369,8 +1447,8 @@ def _normalize_weights_frame(df: pd.DataFrame) -> pd.DataFrame:
             "race_alone_or_in_comb_json",
         ):
             out[str_col] = clean_opt_str(out[str_col])
-    typed = apply_arrow_schema(out, PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA)
-    _validate_weights_invariants(typed, context="precinct_block_weights_2020")
+    typed = apply_arrow_schema(out, schema)
+    _validate_weights_invariants(typed, context=context, require_has_canonical=expects_flag)
     return typed
 
 
@@ -1435,9 +1513,10 @@ def write_precinct_block_weights_2020(
     raw_sha256: str | Mapping[str, str] | None = None,
     extra_meta: Mapping[str, Any] | None = None,
     write_odcs: bool = True,
+    crosswalk_df: pd.DataFrame | None = None,
 ) -> tuple[Path, Path, Path | None]:
     """Normalize, PII-check, and write `precinct_block_weights_2020` Parquet + receipt + ODCS."""
-    clean_df = _normalize_weights_frame(df)
+    clean_df = _normalize_weights_frame(df, crosswalk_df=crosswalk_df)
     spec = DATASET_SPECS["precinct_block_weights_2020"]
     pq_path, rec_path = write_parquet_with_receipt(
         clean_df,
@@ -1495,7 +1574,12 @@ def write_precinct_block_weights_2024(
     write_odcs: bool = True,
 ) -> tuple[Path, Path, Path | None]:
     """Normalize, validate, and write `precinct_block_weights_2024` Parquet + receipt + ODCS."""
-    clean_df = _normalize_weights_frame(df)
+    clean_df = _normalize_weights_frame(
+        df,
+        schema=PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+        columns=PRECINCT_BLOCK_WEIGHTS_2024_COLUMNS,
+        context="precinct_block_weights_2024",
+    )
     spec = DATASET_SPECS["precinct_block_weights_2024"]
     pq_path, rec_path = write_parquet_with_receipt(
         clean_df,
@@ -1660,8 +1744,12 @@ def _load_spine_table(
         _validate_crosswalk_invariants(combined, context=str(path_or_dir))
     elif spec_key == "precinct_crosswalk_2024":
         _validate_precinct_crosswalk_2024_invariants(combined, context=str(path_or_dir))
-    elif spec_key in {"precinct_block_weights_2020", "precinct_block_weights_2024"}:
-        _validate_weights_invariants(combined, context=str(path_or_dir))
+    elif spec_key == "precinct_block_weights_2020":
+        _validate_weights_invariants(combined, context=str(path_or_dir), require_has_canonical=True)
+    elif spec_key == "precinct_block_weights_2024":
+        _validate_weights_invariants(
+            combined, context=str(path_or_dir), require_has_canonical=False
+        )
     elif spec_key == "precinct_crosswalk_2024_qa":
         _validate_precinct_crosswalk_2024_qa_invariants(combined, context=str(path_or_dir))
     else:

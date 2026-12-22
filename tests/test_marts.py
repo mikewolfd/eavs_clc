@@ -7579,6 +7579,8 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     assert int(m3.loc[(2024, "51013"), "lif_pre_election_scotus_shadow_orders_count"]) == 1
     assert int(m3.loc[(2024, "51013"), "lif_pre_election_dd_emergency_count"]) == 2
     assert float(m3.loc[(2024, "51013"), "jansa_dori_score"]) == pytest.approx(0.82)
+    assert bool(m3.loc[(2024, "51013"), "has_jansa_dori"]) is True
+    assert bool(m3.loc[(2026, "51013"), "has_jansa_dori"]) is False
     # ERIC panel: FL county flow summed (300+450=750), MD county stock Nov (612k, NOT summed) &
     # state removals NOT broadcast, VA state status fallback WITHOUT invented county numbers!
     assert float(m3.loc[(2024, "12115"), "eric_panel_removed_total"]) == pytest.approx(750.0)
@@ -7598,8 +7600,11 @@ def test_w7f_marts_2_3_4_6_upgrades_zero_lookahead_and_no_double_counting(tmp_pa
     assert float(m4.loc[(2016, "51013"), "chen_2016_wait_min_ebayes"]) == pytest.approx(14.5)
     assert float(m4.loc[(2016, "51013"), "chen_2016_wait_racial_gap_ebayes"]) == pytest.approx(2.1)
     assert int(m4.loc[(2016, "51013"), "chen_2016_wait_n"]) == 320
+    assert bool(m4.loc[(2016, "51013"), "has_chen_2016_wait_times"]) is True
+    assert bool(m4.loc[(2024, "51013"), "has_chen_2016_wait_times"]) is False
     assert pd.isna(m4.loc[(2024, "51013"), "chen_2016_wait_min_ebayes"])
     assert pd.isna(m4.loc[(2016, "09120"), "chen_2016_wait_min_ebayes"])
+    assert bool(m4.loc[(2016, "09120"), "has_chen_2016_wait_times"]) is True
     # Tenex 2024: FL 12115 ED sum=1500 (excluding early_voting=9000), AZ 04019 flag=True & ED=NULL
     assert bool(m4.loc[(2024, "12115"), "tenex_hourly_telemetry_available_flag"]) is True
     assert int(m4.loc[(2024, "12115"), "tenex_ed_checkins_total"]) == 1500
@@ -8351,3 +8356,63 @@ def test_mart_1_3_5_has_state_rates_and_has_policy_survey_flags(tmp_path: Path) 
     assert (m1_no["has_state_rates"] == False).all()  # noqa: E712
     assert (m5_no["has_state_rates"] == False).all()  # noqa: E712
     assert (m3_no["has_policy_survey"] == False).all()  # noqa: E712
+
+
+def test_build_mart_8_cvr_only_dc_fallback_uses_delegate_1198(tmp_path: Path) -> None:
+    """CVR-only mart_8 state fallback emits canonical CD GEOID '1198' for DC (not '1100')."""
+    from eavs.io import write_parquet_atomic
+
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2020:DC:1100100000",
+                "Year": 2020,
+                "State_Abbr": "DC",
+                "State_Full": "District of Columbia",
+                "FIPSCode": "1100100000",
+                "county_fips": "11001",
+                "county_fips_2022": "11001",
+                "county_fips_2020": "11001",
+                "Jurisdiction_Name": "District of Columbia",
+                "turnout_tot": 340_000.0,
+                "regist_tot": 500_000.0,
+            }
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    cvr_dir = data_dir / "external" / "companions_local" / "cvr"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "DC",
+                    "county_fips_2020": pd.NA,
+                    "county_name": "STATEWIDE",
+                    "ballots_cast": 340_000,
+                    "undervotes": 1_200,
+                    "overvotes": 300,
+                    "residual_votes": 1_500,
+                },
+                {
+                    "Year": 2020,
+                    "State_Abbr": "VA",
+                    "county_fips_2020": pd.NA,
+                    "county_name": "STATEWIDE",
+                    "ballots_cast": 4_400_000,
+                    "undervotes": 10_000,
+                    "overvotes": 2_000,
+                    "residual_votes": 12_000,
+                },
+            ]
+        ),
+        cvr_dir / "kuriwaki_2020_cvr_county.parquet",
+    )
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    assert str(m8.loc[(2020, "DC"), "cd_geoid"]) == "1198"
+    assert str(m8.loc[(2020, "DC"), "metric_name"]) == "cvr_state_summary"
+    assert str(m8.loc[(2020, "VA"), "cd_geoid"]) == "5100"

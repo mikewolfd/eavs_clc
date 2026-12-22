@@ -2438,10 +2438,12 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "excess_removals_above_churn": 20.0,
             "excess_purge_anomaly_flag": False,
             "has_policy_survey": True,
+            "has_jansa_dori": True,
         },
         "mutations": {
             "mart3-year-even": {"Year": 2023},
             "mart3-has-policy-survey-cycle-gate": {"Year": 2006},
+            "mart3-has-jansa-dori-scope-gate": {"State_Abbr": "DC"},
             "mart3-ct-pr-2020-fips-null": {
                 "State_Abbr": "CT",
                 "county_fips_2022": "09110",
@@ -2468,6 +2470,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mrp_kill_gate_passed": True,
             "mrp_wait_minutes_mean": 14.0,
             "tenex_hourly_telemetry_available_flag": False,
+            "has_chen_2016_wait_times": False,
         },
         "mutations": {
             "mart4-year-even": {"Year": 2023},
@@ -2478,6 +2481,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             },
             "mart4-mrp-kill-gate": {"mrp_kill_gate_passed": False},
             "mart4-chen-2016-scope-gate": {"chen_2016_wait_min_ebayes": 12.5},
+            "mart4-has-chen-2016-cycle-gate": {"has_chen_2016_wait_times": True},
             "mart4-tenex-cycle-gate": {
                 "Year": 2022,
                 "tenex_hourly_telemetry_available_flag": True,
@@ -2688,7 +2692,7 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 41
+    assert len(expected_rules) == 43
 
     for table_name, case in _MART_SQL_CASES.items():
         spec = mart.DATASET_SPECS[table_name]
@@ -2965,7 +2969,10 @@ def test_mart_partial_relationships_scoped_join_metrics(tmp_path: Path) -> None:
         marts_dir / "mart_5_tech_audits_certification.parquet",
     )
 
-    m3_base = dict(_MART_SQL_CASES["mart_3_list_maintenance_policy"]["clean"])  # type: ignore[arg-type]
+    m3_base = {
+        **dict(_MART_SQL_CASES["mart_3_list_maintenance_policy"]["clean"]),  # type: ignore[arg-type]
+        "has_jansa_dori": False,
+    }
     m3_rows = [
         {**m3_base, "Year": 2024, "State_Abbr": "VA", "has_policy_survey": True},
         {
@@ -3071,6 +3078,402 @@ def test_mart_partial_relationships_scoped_join_metrics(tmp_path: Path) -> None:
         ("mart-1-turnout-residual-votes", "state-rates"),
         ("mart-5-tech-audits-certification", "state-rates"),
         ("mart-3-list-maintenance-policy", "policy-survey"),
+    ):
+        assert any(
+            v["kind"] == "join_orphan"
+            and v.get("source") == src
+            and v.get("target") == tgt
+            and v["observed"] == 1
+            for v in orphan_rep["violations"]
+        ), (src, tgt, orphan_rep["violations"])
+
+
+_SPINE_SQL_CASES: dict[str, dict[str, object]] = {
+    "precinct_block_weights_2020": {
+        "schema_attr": "PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA",
+        "clean": {
+            "election_year": 2020,
+            "State_Abbr": "NC",
+            "county_fips_2020": "37183",
+            "county_fips_2022": "37183",
+            "precinct_id_canonical": "2020:NC:37183:01-01",
+            "block_geoid_2020": "371830501001000",
+            "block_to_precinct_weight": 1.0,
+            "precinct_to_block_vap_weight": 1.0,
+            "is_straddling_block": False,
+            "allocation_method": "exact_containment",
+            "weight_basis": "block_vap_2020_exact_contain",
+            "block_vap_2020": 300,
+            "block_hvap_2020": 40,
+            "block_bvap_2020": 80,
+            "block_wvap_2020": 150,
+            "block_avap_2020": 20,
+            "block_hu_2020": 120,
+            "precinct_vap_2020_total": 300.0,
+            "das_small_area_risk_flag": False,
+            "race_taxonomy_vintage": "omb_1997",
+            "race_alone_or_in_comb_json": None,
+            "has_canonical_precinct": True,
+        },
+        "extra_clean": {
+            "precinct_id_canonical": "2020:NC:37183:NONE",
+            "has_canonical_precinct": False,
+        },
+        "mutations": {
+            "pbw2020-has-canonical-precinct-none-gate": {
+                "precinct_id_canonical": "2020:NC:37183:NONE",
+            },
+        },
+    },
+}
+
+
+def test_exhaustive_spine_sql_rules_non_null_mutations(tmp_path: Path) -> None:
+    """Every precinct_block_spine SQL rule passes clean rows and fails non-null mutations."""
+    from companions.crosswalks import precinct_block_spine as pbs
+
+    engine = _require_ddk_and_duckdb()
+
+    expected_rules = {
+        (name, rule["id"])
+        for name, spec in pbs.DATASET_SPECS.items()
+        for rule in spec.quality
+        if rule.get("type") == "sql"
+    }
+    registered_rules = {
+        (name, rule_id)
+        for name, case in _SPINE_SQL_CASES.items()
+        for rule_id in case["mutations"]  # type: ignore[attr-defined]
+    }
+    assert registered_rules == expected_rules
+    assert len(expected_rules) == 1
+
+    for table_name, case in _SPINE_SQL_CASES.items():
+        spec = pbs.DATASET_SPECS[table_name]
+        schema = getattr(pbs, str(case["schema_attr"]))
+        clean_row = dict(case["clean"])  # type: ignore[arg-type]
+        clean_rows = [clean_row]
+        if "extra_clean" in case:
+            clean_rows.append({**clean_row, **dict(case["extra_clean"])})  # type: ignore[arg-type]
+
+        clean_pq = tmp_path / f"{table_name}__clean.parquet"
+        write_parquet_atomic(apply_arrow_schema(pd.DataFrame(clean_rows), schema), clean_pq)
+        contract = build_odcs_contract_from_parquet(clean_pq, spec)
+        assert_odcs_arrow_parity(clean_pq, contract)
+        assert compile_contract_quality_counters(contract)["unmapped"] == []
+
+        clean_rep = evaluate_parquet_quality(clean_pq, contract, engine=engine)
+        assert clean_rep["decision"] == "passed", clean_rep
+
+        mutations: dict[str, dict[str, object]] = case["mutations"]  # type: ignore[assignment]
+        for rule_id, patch in mutations.items():
+            _assert_non_null_patch(table_name, rule_id, patch)
+            bad_pq = tmp_path / f"{table_name}__{rule_id}.parquet"
+            write_parquet_atomic(
+                apply_arrow_schema(pd.DataFrame([{**clean_row, **patch}]), schema), bad_pq
+            )
+            bad_rep = evaluate_parquet_quality(bad_pq, contract, engine=engine)
+            assert bad_rep["decision"] == "failed", bad_rep
+            violations_by_id = {v["rule_id"]: v for v in bad_rep["violations"]}
+            assert rule_id in violations_by_id
+            assert violations_by_id[rule_id]["observed"] >= 1
+
+
+def test_mart3_eavs_public_domain_license_and_null_subcount_guards(tmp_path: Path) -> None:
+    """EAVS_PUBLIC_DOMAIN passes mart_3 enum check; NULL sub-counts fail mart_5/mart_7 rules."""
+    from companions import mart
+
+    engine = _require_ddk_and_duckdb()
+
+    # 1. mart_3 with populated eavs_a12_national sentinel row and EAVS_PUBLIC_DOMAIN license
+    m3_base = dict(_MART_SQL_CASES["mart_3_list_maintenance_policy"]["clean"])  # type: ignore[arg-type]
+    m3_row = {
+        **m3_base,
+        "sentinel_data_source_tier": "eavs_a12_national",
+        "sentinel_source_license": "EAVS_PUBLIC_DOMAIN",
+    }
+    m3_pq = tmp_path / "mart3_eavs_public_domain.parquet"
+    write_parquet_atomic(apply_arrow_schema(pd.DataFrame([m3_row]), mart.MART_3_SCHEMA), m3_pq)
+    m3_contract = build_odcs_contract_from_parquet(
+        m3_pq, mart.DATASET_SPECS["mart_3_list_maintenance_policy"]
+    )
+    m3_rep = evaluate_parquet_quality(m3_pq, m3_contract, engine=engine)
+    assert m3_rep["decision"] == "passed", m3_rep
+
+    # 2. mart_5 NULL sub-count fails mart5-vv-dre-bounds when parent count is non-null
+    m5_bad = {
+        **dict(_MART_SQL_CASES["mart_5_tech_audits_certification"]["clean"]),  # type: ignore[arg-type]
+        "vv_all_mail_count": None,
+    }
+    m5_pq = tmp_path / "mart5_null_subcount.parquet"
+    write_parquet_atomic(apply_arrow_schema(pd.DataFrame([m5_bad]), mart.MART_5_SCHEMA), m5_pq)
+    m5_contract = build_odcs_contract_from_parquet(
+        m5_pq, mart.DATASET_SPECS["mart_5_tech_audits_certification"]
+    )
+    m5_rep = evaluate_parquet_quality(m5_pq, m5_contract, engine=engine)
+    assert m5_rep["decision"] == "failed"
+    assert any(v["rule_id"] == "mart5-vv-dre-bounds" for v in m5_rep["violations"])
+
+    # 3. mart_7 NULL sub-count fails mart7-vra-outcome-le-cases when parent count is non-null
+    m7_bad = {
+        **dict(
+            _MART_SQL_CASES["mart_7_equity_disability_tribal_litigation"]["clean"]  # type: ignore[arg-type]
+        ),
+        "vra_violation_found_count": None,
+    }
+    m7_pq = tmp_path / "mart7_null_subcount.parquet"
+    write_parquet_atomic(apply_arrow_schema(pd.DataFrame([m7_bad]), mart.MART_7_SCHEMA), m7_pq)
+    m7_contract = build_odcs_contract_from_parquet(
+        m7_pq, mart.DATASET_SPECS["mart_7_equity_disability_tribal_litigation"]
+    )
+    m7_rep = evaluate_parquet_quality(m7_pq, m7_contract, engine=engine)
+    assert m7_rep["decision"] == "failed"
+    assert any(v["rule_id"] == "mart7-vra-outcome-le-cases" for v in m7_rep["violations"])
+
+
+def test_tier_c_partial_joins_scoped_cleanly(tmp_path: Path) -> None:
+    """Scoped mart_3->jansa_dori, mart_4->chen_2016, and pbw2020->crosswalk pass/fail cleanly."""
+    from companions import mart
+    from companions.common import paths_for
+    from companions.crosswalks import precinct_block_spine as pbs
+
+    engine = _require_ddk_and_duckdb()
+    data_dir = tmp_path / "data"
+    odcs_dir = tmp_path / "odcs"
+    marts_dir = paths_for(data_dir, tier="C", subdir=mart.MART_SUBDIR).enriched_dir
+    ext_dir = data_dir / "external" / "companions_local"
+
+    # Reference targets required for the three scoped Tier-C relationships (and dim_county_2022 FKs)
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "county_fips_2022": pd.Series(["51013", "11001", "09110", "37183"], dtype="string"),
+                "state_fips": pd.Series(["51", "11", "09", "37"], dtype="string"),
+                "State_Abbr": pd.Series(["VA", "DC", "CT", "NC"], dtype="string"),
+                "is_ct_planning_region": pd.Series([False, False, True, False], dtype="bool"),
+            }
+        ),
+        data_dir / "processed" / "dim_county_2022.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "State_Abbr": pd.Series(["VA"], dtype="string"),
+                "Year": pd.Series([2024], dtype="int64"),
+                "fdori": pd.Series([0.82], dtype="float64"),
+            }
+        ),
+        ext_dir / "state_admin" / "eric_exit_panel" / "jansa_dori_2004_2024.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            {
+                "county_fips_2020": pd.Series(["51013"], dtype="string"),
+                "county_waittime_avg_ebayes": pd.Series([14.5], dtype="float64"),
+            }
+        ),
+        ext_dir
+        / "shocks_polls"
+        / "wait_calibration_archives"
+        / "chen_2016_county_wait_times.parquet",
+    )
+
+    # precinct_canonical_crosswalk + precinct_block_weights_2020 with :NONE row scoped False
+    xw_df = pd.DataFrame(
+        [
+            {
+                "election_year": 2020,
+                "State_Abbr": "NC",
+                "county_fips_2020": "37183",
+                "county_fips_2022": "37183",
+                "precinct_raw": "01-01",
+                "precinct_id_canonical": "2020:NC:37183:01-01",
+                "sub_precinct_token": None,
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
+                "canonicalizer_rule": "nc_default",
+                "gis_match_status": "canonical_gis",
+                "gis_source_vintage": "nc_2020",
+                "gis_precinct_key": "01-01",
+                "votes_geographic_only": 100.0,
+                "votes_non_geo_quarantined": 0.0,
+                "votes_mode_reallocated": 100.0,
+                "vap_2020_est": 300.0,
+                "hvap_share_2020": 0.1,
+                "bvap_share_2020": 0.2,
+                "wvap_share_2020": 0.6,
+                "avap_share_2020": 0.05,
+                "racial_entropy_2020": 1.1,
+                "das_vap_se": 15.0,
+                "das_hisp_share_se": 0.02,
+                "das_black_share_se": 0.02,
+                "das_white_share_se": 0.02,
+                "das_small_area_risk_flag": False,
+                "race_taxonomy_vintage": "omb_1997",
+                "race_alone_or_in_comb_json": None,
+                "weight_basis": "block_vap_2020_exact_contain",
+            }
+        ]
+    )
+    spine_base = dict(
+        _SPINE_SQL_CASES["precinct_block_weights_2020"]["clean"]  # type: ignore[arg-type]
+    )
+    wt_rows = [
+        {
+            **spine_base,
+            "precinct_id_canonical": "2020:NC:37183:01-01",
+            "has_canonical_precinct": True,
+        },
+        {
+            **spine_base,
+            "precinct_id_canonical": "2020:NC:37183:NONE",
+            "block_geoid_2020": "371830501001001",
+            "has_canonical_precinct": False,
+        },
+    ]
+    spine_dir = ext_dir / "crosswalks" / "precinct_block_spine"
+    write_parquet_atomic(
+        apply_arrow_schema(xw_df, pbs.PRECINCT_CANONICAL_CROSSWALK_SCHEMA),
+        spine_dir / "precinct_canonical_crosswalk" / "state=NC.parquet",
+    )
+    pbw_pq = spine_dir / "precinct_block_weights_2020" / "state=NC.parquet"
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(wt_rows), pbs.PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA),
+        pbw_pq,
+    )
+
+    m3_base = {
+        **dict(_MART_SQL_CASES["mart_3_list_maintenance_policy"]["clean"]),  # type: ignore[arg-type]
+        "has_policy_survey": False,
+        "eric_member_intercycle": None,
+        "eric_member_election_day": None,
+    }
+    m3_rows = [
+        {**m3_base, "Year": 2024, "State_Abbr": "VA", "has_jansa_dori": True},
+        {
+            **m3_base,
+            "Year": 2024,
+            "State_Abbr": "DC",
+            "county_fips_2022": "11001",
+            "county_fips_2020": "11001",
+            "has_jansa_dori": False,
+        },
+        {**m3_base, "Year": 2026, "State_Abbr": "VA", "has_jansa_dori": False},
+    ]
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(m3_rows), mart.MART_3_SCHEMA),
+        marts_dir / "mart_3_list_maintenance_policy.parquet",
+    )
+
+    m4_base = dict(_MART_SQL_CASES["mart_4_polling_access_voter_exp"]["clean"])  # type: ignore[arg-type]
+    m4_rows = [
+        {**m4_base, "Year": 2016, "State_Abbr": "VA", "has_chen_2016_wait_times": True},
+        {
+            **m4_base,
+            "Year": 2016,
+            "State_Abbr": "CT",
+            "county_fips_2022": "09110",
+            "county_fips_2020": None,
+            "has_chen_2016_wait_times": False,
+        },
+        {**m4_base, "Year": 2024, "State_Abbr": "VA", "has_chen_2016_wait_times": False},
+    ]
+    write_parquet_atomic(
+        apply_arrow_schema(pd.DataFrame(m4_rows), mart.MART_4_SCHEMA),
+        marts_dir / "mart_4_polling_access_voter_exp.parquet",
+    )
+
+    emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=odcs_dir,
+        include_tiers=("core", "tier_c"),
+        strict_quality_columns=False,
+    )
+    clean_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert clean_rep["decision"] == "passed", clean_rep
+
+    for src, tgt in (
+        ("mart-3-list-maintenance-policy", "jansa-dori-2004-2024"),
+        ("mart-4-polling-access-voter-exp", "chen-2016-county-wait-times"),
+        ("precinct-block-weights-2020", "precinct-canonical-crosswalk"),
+    ):
+        rel = next(
+            j
+            for j in clean_rep["join_metrics"]
+            if j.get("source") == src and j.get("target") == tgt
+        )
+        assert rel["status"] == "passed"
+        assert rel["eligible_source_rows"] == 1
+        assert rel["unmatched_rows"] == 0
+
+    # Inject one scoped orphan (has_*=True pointing to absent target key) per relationship.
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *m3_rows,
+                    {
+                        **m3_base,
+                        "Year": 2024,
+                        "State_Abbr": "NC",
+                        "county_fips_2022": "37183",
+                        "county_fips_2020": "37183",
+                        "has_jansa_dori": True,
+                    },
+                ]
+            ),
+            mart.MART_3_SCHEMA,
+        ),
+        marts_dir / "mart_3_list_maintenance_policy.parquet",
+    )
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *m4_rows,
+                    {
+                        **m4_base,
+                        "Year": 2016,
+                        "State_Abbr": "NC",
+                        "county_fips_2022": "37183",
+                        "county_fips_2020": "37183",
+                        "has_chen_2016_wait_times": True,
+                    },
+                ]
+            ),
+            mart.MART_4_SCHEMA,
+        ),
+        marts_dir / "mart_4_polling_access_voter_exp.parquet",
+    )
+    write_parquet_atomic(
+        apply_arrow_schema(
+            pd.DataFrame(
+                [
+                    *wt_rows,
+                    {
+                        **spine_base,
+                        "precinct_id_canonical": "2020:NC:37183:MISSING_ORPHAN",
+                        "block_geoid_2020": "371830501001002",
+                        "has_canonical_precinct": True,
+                    },
+                ]
+            ),
+            pbs.PRECINCT_BLOCK_WEIGHTS_2020_SCHEMA,
+        ),
+        pbw_pq,
+    )
+    emit_catalog_odcs_contracts(
+        data_dir,
+        out_dir=odcs_dir,
+        include_tiers=("core", "tier_c"),
+        strict_quality_columns=False,
+    )
+    orphan_rep = evaluate_catalog_quality(odcs_dir, data_dir=data_dir, engine=engine)
+    assert orphan_rep["decision"] == "failed"
+    for src, tgt in (
+        ("mart-3-list-maintenance-policy", "jansa-dori-2004-2024"),
+        ("mart-4-polling-access-voter-exp", "chen-2016-county-wait-times"),
+        ("precinct-block-weights-2020", "precinct-canonical-crosswalk"),
     ):
         assert any(
             v["kind"] == "join_orphan"

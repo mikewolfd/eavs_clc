@@ -804,8 +804,11 @@ def test_me_results_tier_a_and_pii_stream_shred_tier_c(tmp_path: Path) -> None:
     assert outside_ab.exists()
 
     # Local file strictly inside raw_dir IS shredded when shred_local_raw=True.
-    in_root_dir = tmp_path / "data_inroot" / "companions_local" / "state_admin" / "me_absentee"
-    raw_in_root = in_root_dir / "raw"
+    from companions.common import paths_for
+
+    raw_in_root = paths_for(
+        tmp_path / "data_inroot", tier="C", subdir=direct_em_me.SUBDIR_TIER_C
+    ).raw_dir
     raw_in_root.mkdir(parents=True, exist_ok=True)
     inside_ab = raw_in_root / "transient_me_ab.txt"
     inside_ab.write_text(ab_txt, encoding="utf-8")

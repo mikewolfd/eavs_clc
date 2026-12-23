@@ -19,6 +19,7 @@ import {
   normalizeVcuSearchBaseName,
   resolveWaitTimeEstimate,
   sortEventsNewestFirst,
+  standing,
   toCsv,
   toTitleCaseCounty,
   wilsonInterval,
@@ -2662,28 +2663,30 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
   const sortDir: 'asc' | 'desc' = params.sortDir === 'asc' ? 'asc' : 'desc';
   const dirMul = sortDir === 'asc' ? 1 : -1;
 
+  const sortValue = (r: ExploreRow): number | null => {
+    switch (sortBy) {
+      case 'reportingPct':
+        return r.reportingPct;
+      case 'registeredVoters':
+        return r.registeredVoters;
+      case 'compareValue':
+        return r.compareValue;
+      case 'zScore':
+        return r.zScore;
+      case 'status':
+        return standing(r);
+      case 'margin':
+        // Only a share has a margin of error. For the rest, that column shows the distance from typical.
+        if (spec.unit !== 'percent') return r.zScore;
+        return r.wilsonLow !== null && r.wilsonHigh !== null ? r.wilsonHigh - r.wilsonLow : null;
+      default:
+        return r.value;
+    }
+  };
   rows.sort((a, b) => {
     if (sortBy === 'name') return a.name.localeCompare(b.name) * dirMul;
-    const av =
-      sortBy === 'reportingPct'
-        ? a.reportingPct
-        : sortBy === 'registeredVoters'
-          ? a.registeredVoters
-          : sortBy === 'compareValue'
-            ? a.compareValue
-            : sortBy === 'zScore'
-              ? a.zScore
-              : a.value;
-    const bv =
-      sortBy === 'reportingPct'
-        ? b.reportingPct
-        : sortBy === 'registeredVoters'
-          ? b.registeredVoters
-          : sortBy === 'compareValue'
-            ? b.compareValue
-            : sortBy === 'zScore'
-              ? b.zScore
-              : b.value;
+    const av = sortValue(a);
+    const bv = sortValue(b);
     if (av === null && bv === null) return a.name.localeCompare(b.name);
     if (av === null) return 1;
     if (bv === null) return -1;

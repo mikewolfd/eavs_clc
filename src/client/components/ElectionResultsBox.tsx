@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
+import { SortableTable } from './SortableTable';
 import type { ElectionResultsResponse } from '../../server/types';
 
 const share = (votes: number, total: number) => (total > 0 ? `${((votes / total) * 100).toFixed(1)}%` : 'Not reported');
 
-/** Presidential results as background. Closed until the reader opens it, and never ranked. */
+/** Presidential results as background. Closed until the reader opens it, and in alphabetical order until the reader sorts it. */
 export function ElectionResultsBox() {
   const [open, setOpen] = useState(false);
   const [year, setYear] = useState<number | undefined>();
@@ -85,39 +86,38 @@ export function ElectionResultsBox() {
               role="region"
               aria-label="Presidential results"
             >
-              <table className="dd-table">
-                <thead>
-                  <tr>
-                    <th scope="col">{data.state ? 'County' : 'State'}</th>
-                    <th scope="col">Democrat</th>
-                    <th scope="col">Republican</th>
-                    <th scope="col">Others</th>
-                    <th scope="col">Votes for president</th>
+              <SortableTable
+                columns={[
+                  { key: 'name', label: data.state ? 'County' : 'State', value: (r) => r.name },
+                  { label: 'Democrat', value: (r) => (r.total > 0 ? r.democrat / r.total : null) },
+                  { label: 'Republican', value: (r) => (r.total > 0 ? r.republican / r.total : null) },
+                  { label: 'Others', value: (r) => (r.total > 0 ? r.other / r.total : null) },
+                  { label: 'Votes for president', value: (r) => r.total },
+                ]}
+                rows={data.rows}
+                initialSort={{ key: 'name', dir: 'asc' }}
+              >
+                {(r) => (
+                  <tr key={r.to ?? r.name}>
+                    <td>
+                      {r.to ? (
+                        <Link to={r.to} className="font-medium text-[var(--blue)] hover:underline">
+                          {r.name}
+                        </Link>
+                      ) : (
+                        r.name
+                      )}
+                    </td>
+                    <td className="font-mono-data">{share(r.democrat, r.total)}</td>
+                    <td className="font-mono-data">{share(r.republican, r.total)}</td>
+                    <td className="font-mono-data">{share(r.other, r.total)}</td>
+                    <td className="font-mono-data">{r.total.toLocaleString('en-US')}</td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.rows.map((r) => (
-                    <tr key={r.to ?? r.name}>
-                      <td>
-                        {r.to ? (
-                          <Link to={r.to} className="font-medium text-[var(--blue)] hover:underline">
-                            {r.name}
-                          </Link>
-                        ) : (
-                          r.name
-                        )}
-                      </td>
-                      <td className="font-mono-data">{share(r.democrat, r.total)}</td>
-                      <td className="font-mono-data">{share(r.republican, r.total)}</td>
-                      <td className="font-mono-data">{share(r.other, r.total)}</td>
-                      <td className="font-mono-data">{r.total.toLocaleString('en-US')}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                )}
+              </SortableTable>
             </div>
             <p className="text-[13px] text-[var(--ink-muted)] mt-3 mb-0">
-              Certified results, from MIT Election Lab. In alphabetical order. Alaska reports results for
+              Certified results, from MIT Election Lab. Alaska reports results for
               the whole state only.
             </p>
           </>

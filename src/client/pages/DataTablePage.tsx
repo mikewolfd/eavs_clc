@@ -3,6 +3,7 @@ import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
 import type { TableDetailResponse } from '../../server/types';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
+import { SortableTable } from '../components/SortableTable';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
@@ -142,24 +143,22 @@ export function DataTablePage() {
             role="region"
             aria-label={`Columns of ${data.alias}`}
           >
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">Column</th>
-                  <th scope="col">Kind</th>
-                  {described && <th scope="col">What it holds</th>}
+            <SortableTable
+              columns={[
+                { label: 'Column', value: (col) => col.name },
+                { label: 'Kind', value: (col) => col.type },
+                ...(described ? [{ label: 'What it holds', value: (col: TableDetailResponse['columns'][number]) => col.description || null }] : []),
+              ]}
+              rows={data.columns}
+            >
+              {(c) => (
+                <tr key={c.name}>
+                  <td className="font-mono-data text-[13px]">{c.name}</td>
+                  <td className="text-[14px] text-[var(--ink-soft)]">{c.type}</td>
+                  {described && <td className="text-[14px] text-[var(--ink-soft)]">{c.description || 'No description yet'}</td>}
                 </tr>
-              </thead>
-              <tbody>
-                {data.columns.map((c) => (
-                  <tr key={c.name}>
-                    <td className="font-mono-data text-[13px]">{c.name}</td>
-                    <td className="text-[14px] text-[var(--ink-soft)]">{c.type}</td>
-                    {described && <td className="text-[14px] text-[var(--ink-soft)]">{c.description || 'No description yet'}</td>}
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              )}
+            </SortableTable>
           </div>
         </section>
       </div>

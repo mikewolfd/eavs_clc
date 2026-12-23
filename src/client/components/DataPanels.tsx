@@ -1,6 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import { PlaceText } from './PlaceText';
+import { SortableTable } from './SortableTable';
 import type { DataPanel, TableSummary } from '../../server/types';
 
 function PanelBars({ bars }: { bars: NonNullable<DataPanel['bars']> }) {
@@ -31,37 +32,34 @@ function PanelBars({ bars }: { bars: NonNullable<DataPanel['bars']> }) {
   );
 }
 
+type PanelRow = NonNullable<DataPanel['table']>['rows'][number];
+
 function PanelTable({ table, label }: { table: NonNullable<DataPanel['table']>; label: string }) {
   return (
     <div className="table-scroll" tabIndex={0} role="region" aria-label={label}>
-      <table className="dd-table">
-        <thead>
-          <tr>
-            {table.columns.map((c) => (
-              <th key={c} scope="col">
-                {c}
-              </th>
+      <SortableTable
+        columns={table.columns.map((label, j) => ({
+          label,
+          value: (row: PanelRow) => (row[j]!.sort === undefined ? row[j]!.text : row[j]!.sort),
+        }))}
+        rows={table.rows}
+      >
+        {(row, i) => (
+          <tr key={i}>
+            {row.map((cell, j) => (
+              <td key={j} className={/^\d{4}-\d{2}-\d{2}$/.test(cell.text) ? 'whitespace-nowrap' : undefined}>
+                {cell.to ? (
+                  <Link to={cell.to} className="font-medium text-[var(--blue)] hover:underline">
+                    {cell.text}
+                  </Link>
+                ) : (
+                  cell.text
+                )}
+              </td>
             ))}
           </tr>
-        </thead>
-        <tbody>
-          {table.rows.map((row, i) => (
-            <tr key={i}>
-              {row.map((cell, j) => (
-                <td key={j} className={/^\d{4}-\d{2}-\d{2}$/.test(cell.text) ? 'whitespace-nowrap' : undefined}>
-                  {cell.to ? (
-                    <Link to={cell.to} className="font-medium text-[var(--blue)] hover:underline">
-                      {cell.text}
-                    </Link>
-                  ) : (
-                    cell.text
-                  )}
-                </td>
-              ))}
-            </tr>
-          ))}
-        </tbody>
-      </table>
+        )}
+      </SortableTable>
     </div>
   );
 }

@@ -90,3 +90,51 @@ test('A table cell that names a place with a page is a link', async () => {
     }
   });
 });
+
+/** Every kind of page with a table. Add new ones here. */
+const SORT_PAGES = [
+  ...TABLE_PAGES,
+  '/places/ma/towns/2501711000',
+  '/places/ca/districts/1',
+  '/places/compare?p=PA,06037',
+  '/data/eavs-county',
+];
+
+test('Every table sorts by every column', async () => {
+  await withCleanPage(async (page) => {
+    for (const address of SORT_PAGES) {
+      await page.goto(`${BASE_URL}${address}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('main table tbody td', { timeout: 20_000, state: 'attached' });
+      const problems = await page.locator('main table').evaluateAll(async (tables) => {
+        const found: string[] = [];
+        // Explore asks for its rows again, so give each click a moment.
+        const settled = async (ok: () => boolean) => {
+          for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
+          return ok();
+        };
+        for (const table of tables) {
+          if (table.querySelectorAll('tbody tr').length < 2) continue;
+          const headings = () => [...table.querySelectorAll('thead th')];
+          const rowCount = table.querySelectorAll('tbody tr td:first-child').length;
+          for (const [i, th] of headings().entries()) {
+            const name = (th.textContent ?? '').trim();
+            const seen = new Set<string>();
+            for (let click = 0; click < 2; click++) {
+              const before = headings()[i]!.getAttribute('aria-sort');
+              const button = headings()[i]!.querySelector<HTMLButtonElement>('button.sort-btn');
+              if (!button) break;
+              button.click();
+              await settled(() => (headings()[i]?.getAttribute('aria-sort') ?? null) !== before);
+              seen.add(headings()[i]?.getAttribute('aria-sort') ?? 'none');
+              if (headings().filter((h) => h.hasAttribute('aria-sort')).length !== 1) found.push(`${name}: not the only sorted column`);
+            }
+            if (!(seen.has('ascending') && seen.has('descending'))) found.push(`${name}: does not sort both ways`);
+          }
+          if (table.querySelectorAll('tbody tr td:first-child').length !== rowCount) found.push('sorting changed the number of rows');
+        }
+        return found;
+      });
+      assert.deepEqual(problems, [], address);
+    }
+  });
+});

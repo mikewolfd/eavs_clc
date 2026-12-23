@@ -7,6 +7,7 @@ import { DataPanels, TableCards } from '../components/DataPanels';
 import { ElectionResultsBox } from '../components/ElectionResultsBox';
 import { isFutureDate } from '../components/PlaceSections';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
+import { SortableTable } from '../components/SortableTable';
 import { PlaceText } from '../components/PlaceText';
 import { STATE_NAME_BY_ABBR, statePath } from '../../places';
 import { usePageTitle } from '../site';
@@ -311,70 +312,68 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                     mainly by voters with disabilities, next to paper ballots, are counted separately.
                   </p>
                   <div className="table-scroll" tabIndex={0} role="region" aria-label="Machines without paper, by source">
-                    <table className="dd-table">
-                      <thead>
-                        <tr>
-                          <th scope="col">State</th>
-                          <th scope="col">Federal survey</th>
-                          <th scope="col">Verified Voting</th>
-                          <th scope="col">Next to paper ballots</th>
-                          <th scope="col">Don't match</th>
-                          <th scope="col">Match</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {data.equipmentBreakdown.paperlessDiscrepancies.map((d) => (
-                          <tr key={d.stateAbbr}>
-                            <td>
-                              <Link
-                                to={`/places/${d.stateAbbr.toLowerCase()}`}
-                                className="font-medium text-[var(--blue)] hover:underline"
-                              >
-                                {d.stateName} ({d.stateAbbr})
-                              </Link>
-                            </td>
-                            <td className="font-mono-data">
-                              {d.eavsPaperless !== null ? d.eavsPaperless : (
-                                <span className="text-[var(--ink-muted)]">Not reported</span>
-                              )}
-                            </td>
-                            <td
-                              className={`font-mono-data ${
-                                d.verifiedStandalone > 0
-                                  ? 'font-semibold text-[var(--orange-deep)]'
-                                  : 'text-[var(--ink-soft)]'
-                              }`}
+                    <SortableTable
+                      columns={[
+                        { label: 'State', value: (d) => d.stateName },
+                        { label: 'Federal survey', value: (d) => d.eavsPaperless },
+                        { label: 'Verified Voting', value: (d) => d.verifiedStandalone },
+                        { label: 'Next to paper ballots', value: (d) => d.verifiedHybrid },
+                        { label: "Don't match", value: (d) => (d.comparableJurisdictions === 0 && d.eavsMissing > 0 ? null : d.discrepancyCount) },
+                        { label: 'Match', value: (d) => d.agreementPct },
+                      ]}
+                      rows={data.equipmentBreakdown.paperlessDiscrepancies}
+                    >
+                      {(d) => (
+                        <tr key={d.stateAbbr}>
+                          <td>
+                            <Link
+                              to={`/places/${d.stateAbbr.toLowerCase()}`}
+                              className="font-medium text-[var(--blue)] hover:underline"
                             >
-                              {d.verifiedStandalone}
-                            </td>
-                            <td className="font-mono-data text-[var(--ink-soft)]">
-                              {d.verifiedHybrid}
-                            </td>
-                            <td className="font-mono-data">
-                              {d.comparableJurisdictions === 0 && d.eavsMissing > 0 ? (
-                                <span className="text-[var(--ink-muted)]">
-                                  {d.eavsMissing} left blank
+                              {d.stateName} ({d.stateAbbr})
+                            </Link>
+                          </td>
+                          <td className="font-mono-data">
+                            {d.eavsPaperless !== null ? d.eavsPaperless : (
+                              <span className="text-[var(--ink-muted)]">Not reported</span>
+                            )}
+                          </td>
+                          <td
+                            className={`font-mono-data ${
+                              d.verifiedStandalone > 0
+                                ? 'font-semibold text-[var(--orange-deep)]'
+                                : 'text-[var(--ink-soft)]'
+                            }`}
+                          >
+                            {d.verifiedStandalone}
+                          </td>
+                          <td className="font-mono-data text-[var(--ink-soft)]">
+                            {d.verifiedHybrid}
+                          </td>
+                          <td className="font-mono-data">
+                            {d.comparableJurisdictions === 0 && d.eavsMissing > 0 ? (
+                              <span className="text-[var(--ink-muted)]">
+                                {d.eavsMissing} left blank
+                              </span>
+                            ) : d.discrepancyCount > 0 ? (
+                              <span>
+                                <strong className="text-[var(--ink)]">{d.discrepancyCount}</strong>{' '}
+                                <span className="text-[12px] text-[var(--ink-muted)]">
+                                  ({d.eavsOnly} survey only · {d.verifierOnly} list only)
                                 </span>
-                              ) : d.discrepancyCount > 0 ? (
-                                <span>
-                                  <strong className="text-[var(--ink)]">{d.discrepancyCount}</strong>{' '}
-                                  <span className="text-[12px] text-[var(--ink-muted)]">
-                                    ({d.eavsOnly} survey only · {d.verifierOnly} list only)
-                                  </span>
-                                </span>
-                              ) : (
-                                '0'
-                              )}
-                            </td>
-                            <td className="font-mono-data">
-                              {d.agreementPct !== null ? `${d.agreementPct.toFixed(1)}%` : (
-                                <span className="text-[var(--ink-muted)]">Not comparable</span>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                              </span>
+                            ) : (
+                              '0'
+                            )}
+                          </td>
+                          <td className="font-mono-data">
+                            {d.agreementPct !== null ? `${d.agreementPct.toFixed(1)}%` : (
+                              <span className="text-[var(--ink-muted)]">Not comparable</span>
+                            )}
+                          </td>
+                        </tr>
+                      )}
+                    </SortableTable>
                   </div>
                 </div>
               )}
@@ -508,44 +507,43 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 <p className="text-[var(--ink-muted)]">No rule changes match.</p>
               ) : (
                 <div className="table-scroll" tabIndex={0} role="region" aria-label="Rule changes">
-                  <table className="dd-table">
-                    <thead>
-                      <tr>
-                        <th scope="col">When</th>
-                        <th scope="col">State</th>
-                        <th scope="col">Rule</th>
-                        <th scope="col">Change</th>
-                        <th scope="col">Source or note</th>
+                  <SortableTable
+                    columns={[
+                      { label: 'When', value: (ev) => ev.effectiveDate || null },
+                      { label: 'State', value: (ev) => ev.stateName },
+                      { label: 'Rule', value: (ev) => ev.policy },
+                      { label: 'Change', value: (ev) => ev.value || null },
+                      { label: 'Source or note', value: (ev) => ev.citation || ev.notes || null },
+                    ]}
+                    rows={filteredLawEvents}
+                    initialSort={{ key: 'When', dir: 'desc' }}
+                  >
+                    {(ev) => (
+                      <tr key={ev.id}>
+                        <td className="font-mono-data whitespace-nowrap">{isFutureDate(ev.effectiveDate) ? `Takes effect ${ev.effectiveDate}` : ev.effectiveDate || 'No date'}</td>
+                        <td className="whitespace-nowrap">
+                          <Link
+                            to={`/places/${ev.stateAbbr.toLowerCase()}`}
+                            className="font-medium text-[var(--blue)] hover:underline"
+                          >
+                            {ev.stateName}
+                          </Link>
+                        </td>
+                        <td className="font-medium">{ev.policy}</td>
+                        <td className="font-mono-data text-[13px]">
+                          {ev.value}
+                          {ev.isJudicialOverride && (
+                            <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--orange-soft)] text-[var(--orange-deep)] text-[12px]">
+                              Court order
+                            </span>
+                          )}
+                        </td>
+                        <td className="text-[13px] text-[var(--ink-soft)] max-w-[34ch]">
+                          {ev.citation || ev.notes || '—'}
+                        </td>
                       </tr>
-                    </thead>
-                    <tbody>
-                      {filteredLawEvents.map((ev) => (
-                        <tr key={ev.id}>
-                          <td className="font-mono-data whitespace-nowrap">{isFutureDate(ev.effectiveDate) ? `Takes effect ${ev.effectiveDate}` : ev.effectiveDate || 'No date'}</td>
-                          <td className="whitespace-nowrap">
-                            <Link
-                              to={`/places/${ev.stateAbbr.toLowerCase()}`}
-                              className="font-medium text-[var(--blue)] hover:underline"
-                            >
-                              {ev.stateName}
-                            </Link>
-                          </td>
-                          <td className="font-medium">{ev.policy}</td>
-                          <td className="font-mono-data text-[13px]">
-                            {ev.value}
-                            {ev.isJudicialOverride && (
-                              <span className="ml-2 px-1.5 py-0.5 rounded bg-[var(--orange-soft)] text-[var(--orange-deep)] text-[12px]">
-                                Court order
-                              </span>
-                            )}
-                          </td>
-                          <td className="text-[13px] text-[var(--ink-soft)] max-w-[34ch]">
-                            {ev.citation || ev.notes || '—'}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                    )}
+                  </SortableTable>
                 </div>
               )}
             </section>

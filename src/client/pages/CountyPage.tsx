@@ -12,6 +12,7 @@ import {
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
 import { ZipDetails, ZipNote } from '../components/ZipDetails';
+import { SortableTable } from '../components/SortableTable';
 import { MeasureLink, type MeasureView } from '../components/PlaceText';
 import { countyPath, townPath } from '../../places';
 import { usePageTitle } from '../site';
@@ -256,58 +257,52 @@ export function CountyPage() {
               role="region"
               aria-label={`Cities and towns in ${data.countyName}`}
             >
-              <table className="dd-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Election office</th>
-                    <th scope="col">Type</th>
-                    <th scope="col">Registered</th>
-                    <th scope="col">Ballots cast</th>
-                    <th scope="col">
-                      <MeasureLink measure="mail_rejection_rate" view={townView}>Mail rejected</MeasureLink>
-                    </th>
-                    <th scope="col">
-                      <MeasureLink measure="purge_rate" view={townView}>List removals</MeasureLink>
-                    </th>
+              <SortableTable
+                columns={[
+                  { label: 'Election office', value: (v) => v.jurisdictionName },
+                  { label: 'Type', value: (v) => v.vcuAdminGrain ?? 'municipality' },
+                  { label: 'Registered', value: (v) => v.registeredVoters },
+                  { label: 'Ballots cast', value: (v) => v.turnoutTotal },
+                  { label: 'Mail rejected', value: (v) => v.mailRejectionRate, link: <MeasureLink measure="mail_rejection_rate" view={townView}>Mail rejected</MeasureLink> },
+                  { label: 'List removals', value: (v) => v.purgeRate, link: <MeasureLink measure="purge_rate" view={townView}>List removals</MeasureLink> },
+                ]}
+                rows={data.constituentVcus}
+              >
+                {(v) => (
+                  <tr key={v.canonicalGeoId}>
+                    <td className="font-medium text-[var(--ink)]">
+                      <Link
+                        to={`${townPath(v.stateAbbr, v.canonicalGeoId)}?year=${v.year}`}
+                        className="text-[var(--blue)] hover:underline"
+                      >
+                        {v.jurisdictionName}
+                      </Link>
+                      {v.isMultiCountyVcu && (
+                        <span className="ml-2 inline-block text-[12px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                          {v.vcuAdminGrain === 'city'
+                            ? 'Multi-county city (excluded from county rollup)'
+                            : 'Multi-county municipality (excluded from county rollup)'}
+                        </span>
+                      )}
+                    </td>
+                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)] capitalize">
+                      {v.vcuAdminGrain ?? 'municipality'}
+                    </td>
+                    <td className="font-mono-data">
+                      {v.registeredVoters !== null ? v.registeredVoters.toLocaleString('en-US') : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {v.turnoutTotal !== null ? v.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {v.mailRejectionRate !== null ? `${(v.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {v.purgeRate !== null ? `${(v.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.constituentVcus.map((v) => (
-                    <tr key={v.canonicalGeoId}>
-                      <td className="font-medium text-[var(--ink)]">
-                        <Link
-                          to={`${townPath(v.stateAbbr, v.canonicalGeoId)}?year=${v.year}`}
-                          className="text-[var(--blue)] hover:underline"
-                        >
-                          {v.jurisdictionName}
-                        </Link>
-                        {v.isMultiCountyVcu && (
-                          <span className="ml-2 inline-block text-[12px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
-                            {v.vcuAdminGrain === 'city'
-                              ? 'Multi-county city (excluded from county rollup)'
-                              : 'Multi-county municipality (excluded from county rollup)'}
-                          </span>
-                        )}
-                      </td>
-                      <td className="font-mono-data text-[12px] text-[var(--ink-muted)] capitalize">
-                        {v.vcuAdminGrain ?? 'municipality'}
-                      </td>
-                      <td className="font-mono-data">
-                        {v.registeredVoters !== null ? v.registeredVoters.toLocaleString('en-US') : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {v.turnoutTotal !== null ? v.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {v.mailRejectionRate !== null ? `${(v.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {v.purgeRate !== null ? `${(v.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                )}
+              </SortableTable>
             </div>
           </section>
         )}
@@ -349,46 +344,39 @@ export function CountyPage() {
             </div>
           ) : (
             <div className="table-scroll" tabIndex={0} role="region" aria-label="Past elections">
-              <table className="dd-table">
-                <thead>
-                  <tr>
-                    <th scope="col">Year</th>
-                    <th scope="col">Ballots cast</th>
-                    <th scope="col">
-                      <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink>
-                    </th>
-                    <th scope="col">
-                      <MeasureLink measure="mail_return_rate" view={view}>Mail ballots sent back</MeasureLink>
-                    </th>
-                    <th scope="col">
-                      <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink>
-                    </th>
+              <SortableTable
+                columns={[
+                  { label: 'Year', value: (h) => h.year },
+                  { label: 'Ballots cast', value: (h) => h.turnoutTotal },
+                  { label: 'Mail ballots rejected', value: (h) => h.mailRejectionRate, link: <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink> },
+                  { label: 'Mail ballots sent back', value: (h) => h.mailReturnRate, link: <MeasureLink measure="mail_return_rate" view={view}>Mail ballots sent back</MeasureLink> },
+                  { label: 'Taken off the voter list', value: (h) => h.purgeRate, link: <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink> },
+                ]}
+                rows={data.history}
+                initialSort={{ key: 'Year', dir: 'asc' }}
+              >
+                {(h) => (
+                  <tr key={h.year}>
+                    <td className="font-mono-data font-semibold">
+                      <Link to={`?year=${h.year}${zip ? `&zip=${zip}` : ''}`} className="text-[var(--blue)] hover:underline">
+                        {h.year}
+                      </Link>
+                    </td>
+                    <td className="font-mono-data">
+                      {h.turnoutTotal !== null ? h.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {h.mailRejectionRate !== null ? `${(h.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {h.mailReturnRate !== null ? `${(h.mailReturnRate * 100).toFixed(1)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {h.purgeRate !== null ? `${(h.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {data.history.map((h) => (
-                    <tr key={h.year}>
-                      <td className="font-mono-data font-semibold">
-                        <Link to={`?year=${h.year}${zip ? `&zip=${zip}` : ''}`} className="text-[var(--blue)] hover:underline">
-                          {h.year}
-                        </Link>
-                      </td>
-                      <td className="font-mono-data">
-                        {h.turnoutTotal !== null ? h.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {h.mailRejectionRate !== null ? `${(h.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {h.mailReturnRate !== null ? `${(h.mailReturnRate * 100).toFixed(1)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {h.purgeRate !== null ? `${(h.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                )}
+              </SortableTable>
             </div>
           )}
         </section>

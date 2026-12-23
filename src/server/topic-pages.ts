@@ -642,9 +642,9 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
             columns: ['County', String(y0), String(y1), 'Change', 'Vote centers'],
             rows: drops.map((x) => [
               { text: `${x.c.countyName}, ${x.c.stateAbbr}`, to: countyPath(x.c) },
-              { text: n(x.before) },
-              { text: n(x.after) },
-              { text: `−${n(-x.change)}` },
+              { text: n(x.before), sort: x.before },
+              { text: n(x.after), sort: x.after },
+              { text: `−${n(-x.change)}`, sort: x.change },
               { text: x.c.voteCenters ? 'Likely' : x.c.voteCenters === null ? 'Not known' : 'No sign' },
             ]),
           },
@@ -706,7 +706,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
             rows: payers.map((p) => [
               { text: p.key, to: officePath(store, str(p.rows[0]!.jurisdiction_name), str(p.rows[0]!.State_Abbr)) },
               { text: yearSpan(p.rows.map((r) => Number(r.Year))) },
-              { text: usd(p.sum) },
+              { text: usd(p.sum), sort: p.sum },
               { text: groupSum(p.rows, (r) => str(r.vendor_parent_lineage), (r) => cleanNumeric(r.award_or_paid_usd))[0]?.key ?? 'Not recorded' },
             ]),
           },
@@ -721,8 +721,8 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
             columns: ['Year', 'Offices that got one', 'Total', 'Groups that gave'],
             rows: years.map((y) => [
               { text: y.key },
-              { text: n(officesGranted(y.rows)) },
-              { text: usd(y.sum) },
+              { text: n(officesGranted(y.rows)), sort: officesGranted(y.rows) },
+              { text: usd(y.sum), sort: y.sum },
               { text: joinWords([...new Set(y.rows.map((r) => str(r.funder_name)))].sort()) },
             ]),
           },
@@ -747,9 +747,9 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
               const d = store.disabilityByStateYear.get(`${t.yr}:${s.abbr}`)!;
               return [
                 { text: s.name, to: statePath(s.abbr) },
-                { text: pct(d.withDisability) },
-                { text: pct(d.without) },
-                { text: formatMeasureValue(s.value, 'points') },
+                { text: pct(d.withDisability), sort: d.withDisability },
+                { text: pct(d.without), sort: d.without },
+                { text: formatMeasureValue(s.value, 'points'), sort: s.value },
               ];
             }),
           },
@@ -799,7 +799,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
               { text: str(r.date) },
               is50StateOrDc(store, str(r.State_Abbr))
                 ? { text: nameOf(store, str(r.State_Abbr)), to: statePath(str(r.State_Abbr)) }
-                : { text: 'Not recorded' },
+                : { text: 'Not recorded', sort: null },
               { text: str(r.petitioner) },
               { text: str(r.respondent) },
               { text: outcome(r) },

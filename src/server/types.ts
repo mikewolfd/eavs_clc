@@ -265,7 +265,8 @@ export interface DataPanel {
   heading: string;
   text: string;
   bars?: Array<{ label: string; value: number; formatted: string; to?: string }>;
-  table?: { columns: string[]; rows: Array<Array<{ text: string; to?: string }>> };
+  /** `sort` is what a cell sorts by when its text won't do: the number itself, or null when there is none. */
+  table?: { columns: string[]; rows: Array<Array<{ text: string; to?: string; sort?: number | null }>> };
   /** What the numbers leave out. */
   note?: string;
   link?: { label: string; to: string };

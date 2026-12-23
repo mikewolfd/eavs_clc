@@ -5,6 +5,9 @@ import type { StateMeasureCompare } from '../../server/types';
 import { TOPICS } from '../../server/topics';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { MeasureLink } from '../components/PlaceText';
+import { SortHeader } from '../components/SortableTable';
+import { compareSortValues, nextSort, type SortState } from '../sort';
+import { standing } from '../../server/analytics';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
@@ -69,6 +72,7 @@ export function ComparePage() {
   const latest = useLatest();
   const [pickState, setPickState] = useState('');
   const [counties, setCounties] = useState<CountyOption[]>([]);
+  const [sort, setSort] = useState<SortState | null>(null);
   usePageTitle('Compare places');
 
   const load = () => {
@@ -124,6 +128,22 @@ export function ComparePage() {
     for (const p of places) for (const m of p.measures) if (m.topicSlug === t.slug) labels.set(m.key, m.label);
     return { topic: t, rows: [...labels.entries()] };
   }).filter((g) => g.rows.length > 0);
+  // Measures come in different units, so a place's column sorts by how far each one is from typical there.
+  const sortPlace = places.find((p) => p.id === sort?.key);
+  const sortedRows =
+    sort && (sortPlace || sort.key === 'measure')
+      ? rowsByTopic
+          .flatMap((g) => g.rows)
+          .map(([mk, label]) => {
+            const m = sortPlace?.measures.find((x) => x.key === mk);
+            return { row: [mk, label] as [string, string], by: sortPlace ? (m ? standing(m) : null) : label };
+          })
+          .sort((a, b) => compareSortValues(a.by, b.by, sort.dir))
+          .map((x) => x.row)
+      : null;
+  const groups: Array<{ topic: (typeof TOPICS)[number] | null; rows: Array<[string, string]> }> = sortedRows
+    ? [{ topic: null, rows: sortedRows }]
+    : rowsByTopic;
   const years = new Set(places.map((p) => p.year));
 
   return (
@@ -224,13 +244,38 @@ export function ComparePage() {
                 These places have data for different years. The year is under each name.
               </p>
             )}
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-h-[44px]">
+              <p role="status" className="text-[15px] text-[var(--ink-soft)] m-0">
+                {!sortedRows
+                  ? 'Grouped by topic. Sort by a place to see where it stands out most.'
+                  : sortPlace
+                    ? `Sorted by how ${sortPlace.name} compares with ${sortPlace.comparedWith}, ${sort?.dir === 'asc' ? 'lowest' : 'highest'} first.`
+                    : `Sorted by measure name, ${sort?.dir === 'asc' ? 'A to Z' : 'Z to A'}.`}
+              </p>
+              {sortedRows && (
+                <button type="button" onClick={() => setSort(null)} className="dd-btn dd-btn-secondary">
+                  Group by topic
+                </button>
+              )}
+            </div>
             <div className="table-scroll" tabIndex={0} role="region" aria-label="Places side by side">
               <table className="dd-table">
                 <thead>
                   <tr>
-                    <th scope="col">Measure</th>
+                    <SortHeader
+                      label="Measure"
+                      dir={sort?.key === 'measure' ? sort.dir : null}
+                      onSort={() => setSort(nextSort(sort, 'measure', false))}
+                    />
                     {places.map((p) => (
-                      <th key={p.id} scope="col" className="!whitespace-normal min-w-[132px] sm:min-w-[160px] align-top">
+                      <SortHeader
+                        key={p.id}
+                        label={p.name}
+                        sortName={`how ${p.name} compares with ${p.comparedWith}`}
+                        dir={sort?.key === p.id ? sort.dir : null}
+                        onSort={() => setSort(nextSort(sort, p.id, true))}
+                        className="!whitespace-normal min-w-[132px] sm:min-w-[160px] align-top"
+                      >
                         <Link to={p.to} className="text-[15px] font-semibold text-[var(--blue)] hover:underline normal-case">
                           {p.name}
                         </Link>
@@ -245,19 +290,21 @@ export function ComparePage() {
                         >
                           Remove
                         </button>
-                      </th>
+                      </SortHeader>
                     ))}
                   </tr>
                 </thead>
-                {rowsByTopic.map((g) => (
-                  <tbody key={g.topic.slug}>
-                    <tr>
-                      <th scope="rowgroup" colSpan={places.length + 1} className="text-left bg-[var(--paper-sunk)]">
-                        <Link to={`/topics/${g.topic.slug}`} className="text-[var(--ink)] hover:underline">
-                          {g.topic.name}
-                        </Link>
-                      </th>
-                    </tr>
+                {groups.map((g) => (
+                  <tbody key={g.topic?.slug ?? 'sorted'}>
+                    {g.topic && (
+                      <tr>
+                        <th scope="rowgroup" colSpan={places.length + 1} className="text-left bg-[var(--paper-sunk)]">
+                          <Link to={`/topics/${g.topic.slug}`} className="text-[var(--ink)] hover:underline">
+                            {g.topic.name}
+                          </Link>
+                        </th>
+                      </tr>
+                    )}
                     {g.rows.map(([mk, label]) => (
                       <tr key={mk}>
                         <th

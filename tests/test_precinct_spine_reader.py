@@ -290,6 +290,8 @@ def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: P
             pa.field("state_fips", pa.string(), nullable=False),
             pa.field("State_Abbr", pa.string(), nullable=False),
             pa.field("is_ct_planning_region", pa.bool_(), nullable=False),
+            pa.field("is_statistical_county_rollup", pa.bool_(), nullable=False),
+            pa.field("eavs_reporting_grain", pa.string(), nullable=False),
         ]
     )
     dim_county_spec = CORE_DATASET_SPECS["dim_county_2022"]
@@ -302,6 +304,8 @@ def test_odcs_ddk_catalog_graph_topology_dim_county_and_many_to_many(tmp_path: P
                 pa.array(["37"], type=pa.string()),
                 pa.array(["NC"], type=pa.string()),
                 pa.array([False], type=pa.bool_()),
+                pa.array([False], type=pa.bool_()),
+                pa.array(["county"], type=pa.string()),
             ],
             schema=dim_county_schema,
         ),

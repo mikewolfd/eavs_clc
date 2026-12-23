@@ -1226,15 +1226,18 @@ def _stage_synthetic_companions(data_dir: Path, extra_root: Path) -> None:
 
 
 def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path) -> None:
-    """All 8 marts build cleanly, satisfy kill-list invariants, PII guard, and ODCS parity."""
+    """All 9 marts build cleanly, satisfy kill-list invariants, PII guard, and ODCS parity."""
+    from companions import vcu_mart
+
     data_dir = tmp_path / "data"
     extra_root = tmp_path / "harvest_corpus"
     _stage_core_eavs(data_dir)
     _stage_synthetic_companions(data_dir, extra_root)
 
+    all_specs = {**DATASET_SPECS, **vcu_mart.DATASET_SPECS}
     results = build_all_marts(data_dir, extra_roots=(extra_root,), tier="C")
-    assert len(results) == 8
-    assert set(results.keys()) == set(DATASET_SPECS.keys())
+    assert len(results) == 9
+    assert set(results.keys()) == set(all_specs.keys())
 
     proc_dir = (data_dir / "processed").resolve()
     for key, res in results.items():
@@ -1251,7 +1254,7 @@ def test_build_all_8_marts_with_companions_parity_and_invariants(tmp_path: Path)
         # Verify PII guard + ODCS parity
         df = pd.read_parquet(pq_path)
         assert_entity_grain_pii_clean(df, entity_grain="voter_aggregate", context=key)
-        contract = build_odcs_contract_from_parquet(pq_path, DATASET_SPECS[key])
+        contract = build_odcs_contract_from_parquet(pq_path, all_specs[key])
         assert_odcs_arrow_parity(pq_path, contract)
 
     # Mart 1: UF VEP + MIT EPI + FEC + MEDSL Pres/Senate residual rates
@@ -1404,7 +1407,7 @@ def test_all_8_marts_graceful_core_only_auto_tier_and_processed_guard(tmp_path: 
     _stage_core_eavs(data_dir)
 
     results = build_all_marts(data_dir, tier="auto")
-    assert len(results) == 8
+    assert len(results) == 9
     for key, res in results.items():
         assert res["tier"] == "A", f"Expected pure Tier A for core-only {key}"
         assert "enriched/companions/marts/" in res["parquet_path"].as_posix()
@@ -8571,12 +8574,15 @@ def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: 
     stale_rec = receipt_path_for(stale_pq)
     assert stale_pq.is_file() and stale_rec.is_file()
 
-    # build_all_marts(skip_empty_marts=True) skips empty mart_8 AND removes stale 0-row files!
+    # build_all_marts(skip_empty_marts=True) skips empty mart_8 & mart_9 AND removes stale files!
     results = build_all_marts(data_dir, tier="A", skip_empty_marts=True, verify_odcs=False)
     m8_res = results["mart_8_cd_rollups_cvr_forensics"]
+    m9_res = results["mart_9_vcu_jurisdictions"]
     assert m8_res["skipped_empty"] is True
     assert m8_res["parquet_path"] is None
     assert "crosswalk" in str(m8_res["skip_reason"]).lower()
+    assert m9_res["skipped_empty"] is True
+    assert m9_res["parquet_path"] is None
     assert not stale_pq.exists()
     assert not stale_rec.exists()
 
@@ -8597,7 +8603,12 @@ def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: 
                 "mart_key": "mart_8_cd_rollups_cvr_forensics",
                 "reason": str(m8_res["skip_reason"]),
                 "tier": "A",
-            }
+            },
+            {
+                "mart_key": "mart_9_vcu_jurisdictions",
+                "reason": str(m9_res["skip_reason"]),
+                "tier": "A",
+            },
         ],
         companion_tier_summary={
             "active_tiers": ["core", "tier_a"],
@@ -8616,11 +8627,17 @@ def test_mart_8_honest_empty_skip_stale_cleanup_and_manifest_stamping(tmp_path: 
             "mart_key": "mart_8_cd_rollups_cvr_forensics",
             "reason": str(m8_res["skip_reason"]),
             "tier": "A",
-        }
+        },
+        {
+            "mart_key": "mart_9_vcu_jurisdictions",
+            "reason": str(m9_res["skip_reason"]),
+            "tier": "A",
+        },
     ]
     assert payload["companion_tier_summary"]["marts_built"] == built_marts
     assert payload["companion_tier_summary"]["marts_skipped_empty"] == [
-        "mart_8_cd_rollups_cvr_forensics"
+        "mart_8_cd_rollups_cvr_forensics",
+        "mart_9_vcu_jurisdictions",
     ]
     assert payload["companion_tier_summary"]["mart_tier"] == "A"
 

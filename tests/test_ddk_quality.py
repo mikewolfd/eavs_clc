@@ -577,6 +577,9 @@ def test_join_metrics_compilation_and_orphan_detection(tmp_path: Path) -> None:
                     dtype="string",
                 ),
                 "is_territory": pd.Series([False, False], dtype="bool"),
+                "eavs_reporting_grain": pd.Series(["county", "municipality"], dtype="string"),
+                "admin_authority_grain": pd.Series(["county", "municipality"], dtype="string"),
+                "has_county_election_admin": pd.Series([True, False], dtype="bool"),
             }
         ),
         data_dir / "enriched/companions/dimensions/dim_state.parquet",
@@ -597,6 +600,7 @@ def test_join_metrics_compilation_and_orphan_detection(tmp_path: Path) -> None:
                 "runner_up_votes": pd.Series([50.0, 100.0], dtype="float64"),
                 "margin_votes": pd.Series([50.0, 100.0], dtype="float64"),
                 "margin_pct": pd.Series([50.0 / 150.0, 100.0 / 300.0], dtype="float64"),
+                "medsl_blanks_folded_into_other_flag": pd.Series([False, False], dtype="bool"),
             }
         ),
         data_dir / "external/medsl/medsl_countypres_clean.parquet",
@@ -682,6 +686,9 @@ def test_build_descriptor_run_quality_gates_and_cli(tmp_path: Path) -> None:
                 "state_full": pd.Series(["Virginia"], dtype="string"),
                 "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
                 "is_territory": pd.Series([False], dtype="bool"),
+                "eavs_reporting_grain": pd.Series(["county"], dtype="string"),
+                "admin_authority_grain": pd.Series(["county"], dtype="string"),
+                "has_county_election_admin": pd.Series([True], dtype="bool"),
             }
         ),
         data_dir / "enriched/companions/dimensions/dim_state.parquet",
@@ -734,6 +741,9 @@ def test_build_descriptor_run_quality_gates_and_cli(tmp_path: Path) -> None:
                 "state_full": pd.Series(["Virginia"], dtype="string"),
                 "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
                 "is_territory": pd.Series([False], dtype="bool"),
+                "eavs_reporting_grain": pd.Series(["county"], dtype="string"),
+                "admin_authority_grain": pd.Series(["county"], dtype="string"),
+                "has_county_election_admin": pd.Series([True], dtype="bool"),
             }
         ),
         data_dir / "enriched/companions/dimensions/dim_state.parquet",
@@ -1675,6 +1685,9 @@ def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
                 "state_full": pd.Series(["Virginia"], dtype="string"),
                 "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
                 "is_territory": pd.Series([False], dtype="bool"),
+                "eavs_reporting_grain": pd.Series(["county"], dtype="string"),
+                "admin_authority_grain": pd.Series(["county"], dtype="string"),
+                "has_county_election_admin": pd.Series([True], dtype="bool"),
             }
         ),
         cat_data / "enriched/companions/dimensions/dim_state.parquet",
@@ -1706,6 +1719,7 @@ def test_p1_4_bounded_duckdb_batched_cli_and_scoped_join_views(
                 "runner_up_votes": pd.Series([40.0], dtype="float64"),
                 "margin_votes": pd.Series([20.0], dtype="float64"),
                 "margin_pct": pd.Series([0.2], dtype="float64"),
+                "medsl_blanks_folded_into_other_flag": pd.Series([False], dtype="bool"),
             }
         ),
         cat_data / "external/medsl/medsl_countypres_clean.parquet",
@@ -2000,6 +2014,27 @@ def test_state_rates_to_cvap_scoped_join_metrics(tmp_path: Path) -> None:
 
 
 _CORE_SQL_CASES: dict[str, dict[str, object]] = {
+    "dim_state": {
+        "schema": pa.schema(
+            [
+                ("State_Abbr", pa.string()),
+                ("state_fips", pa.string()),
+                ("eavs_reporting_grain", pa.string()),
+                ("admin_authority_grain", pa.string()),
+                ("has_county_election_admin", pa.bool_()),
+            ]
+        ),
+        "clean": {
+            "State_Abbr": "VA",
+            "state_fips": "51",
+            "eavs_reporting_grain": "county",
+            "admin_authority_grain": "county",
+            "has_county_election_admin": True,
+        },
+        "mutations": {
+            "dim-state-has-county-admin-consistency": {"has_county_election_admin": False},
+        },
+    },
     "dim_cd_118": {
         "schema": pa.schema(
             [
@@ -2086,11 +2121,53 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             [
                 ("county_fips_2022", pa.string()),
                 ("is_ct_planning_region", pa.bool_()),
+                ("is_statistical_county_rollup", pa.bool_()),
+                ("eavs_reporting_grain", pa.string()),
             ]
         ),
-        "clean": {"county_fips_2022": "09110", "is_ct_planning_region": True},
+        "clean": {
+            "county_fips_2022": "09110",
+            "is_ct_planning_region": True,
+            "is_statistical_county_rollup": True,
+            "eavs_reporting_grain": "municipality",
+        },
         "mutations": {
             "ct-planning-region-flag": {"county_fips_2022": "01001"},
+            "dim-county-2022-statistical-rollup-consistency": {
+                "is_statistical_county_rollup": False
+            },
+        },
+    },
+    "dim_vcu_jurisdiction": {
+        "schema": pa.schema(
+            [
+                ("canonical_geo_id", pa.string()),
+                ("State_Abbr", pa.string()),
+                ("county_fips_2022", pa.string()),
+                ("geo_resolution", pa.string()),
+                ("vcu_admin_grain", pa.string()),
+                ("is_multi_county_vcu", pa.bool_()),
+                ("is_sub_county_vcu", pa.bool_()),
+                ("vt_shift_quarantine_flag", pa.bool_()),
+                ("first_eavs_year", pa.int64()),
+                ("last_eavs_year", pa.int64()),
+            ]
+        ),
+        "clean": {
+            "canonical_geo_id": "2501711000",
+            "State_Abbr": "MA",
+            "county_fips_2022": "25017",
+            "geo_resolution": "municipality_single_county",
+            "vcu_admin_grain": "city",
+            "is_multi_county_vcu": False,
+            "is_sub_county_vcu": True,
+            "vt_shift_quarantine_flag": False,
+            "first_eavs_year": 2016,
+            "last_eavs_year": 2024,
+        },
+        "mutations": {
+            "dim-vcu-multi-county-flag-consistency": {"is_multi_county_vcu": True},
+            "dim-vcu-years-ordering": {"first_eavs_year": 2026},
         },
     },
     "bridge_county_2020_2022": {
@@ -2317,6 +2394,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("runner_up_votes", pa.float64()),
                 ("margin_votes", pa.float64()),
                 ("margin_pct", pa.float64()),
+                ("medsl_blanks_folded_into_other_flag", pa.bool_()),
             ]
         ),
         "clean": {
@@ -2330,6 +2408,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "runner_up_votes": 40.0,
             "margin_votes": 15.0,
             "margin_pct": 0.15,
+            "medsl_blanks_folded_into_other_flag": False,
         },
         "mutations": {
             "medsl-vote-total-conservation": {"other_votes": 6.0},
@@ -2344,6 +2423,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
                 ("Year", pa.int64()),
                 ("medsl_join_fips", pa.string()),
                 ("medsl_matched", pa.bool_()),
+                ("medsl_blanks_folded_into_other_flag", pa.bool_()),
                 ("turnout_tot", pa.float64()),
                 ("total_pres_votes", pa.float64()),
                 ("top_candidate_votes", pa.float64()),
@@ -2364,6 +2444,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "Year": 2024,
             "medsl_join_fips": "51013",
             "medsl_matched": True,
+            "medsl_blanks_folded_into_other_flag": False,
             "turnout_tot": 101.0,
             "total_pres_votes": 100.0,
             "top_candidate_votes": 55.0,
@@ -2384,6 +2465,7 @@ _CORE_SQL_CASES: dict[str, dict[str, object]] = {
             "medsl-top-ge-runner": {"top_candidate_votes": 30.0},
             "both-rej-modes-consistency": {"both_rejection_modes_reported": False},
             "medsl-residual-rate-clean-masks-outliers": {"residual_vote_outlier_flag": True},
+            "medsl-blanks-folded-masks-residual": {"medsl_blanks_folded_into_other_flag": True},
             "medsl-material-rejection-lower-bound": {"known_ballots_rejected": 25.0},
             "medsl-negative-residual-flag-null-honest": {"negative_residual_flag": True},
         },
@@ -2506,6 +2588,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "eavs_turnout_rate_cvap": 0.65,
             "uf_vep_turnout_rate": 0.60,
             "eavs_cvap_vs_uf_vep_turnout_gap": 0.05,
+            "medsl_blanks_folded_into_other_flag": False,
             "has_state_rates": True,
             "sources_attached_count": 5,
         },
@@ -2528,6 +2611,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart1-uocava-sdr-flags-null-honest": {"eavs_uocava_rate_exceeds_one_flag": False},
             "mart1-cvap-vep-gap-identity": {"eavs_cvap_vs_uf_vep_turnout_gap": 0.25},
             "mart1-turnout-errata-ratios-masked": {"eavs_vs_uf_ballots_ratio": 2.5},
+            "mart1-medsl-blanks-folded-ratio-masked": {
+                "medsl_blanks_folded_into_other_flag": True,
+                "eavs_vs_medsl_county_ratio": 1.01,
+            },
         },
         "base_overrides": {
             "mart1-turnout-errata-ratios-masked": {
@@ -2552,6 +2639,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "geo_reporting_grain": "county",
+            "is_statistical_county_rollup": False,
+            "excluded_errata_voter_share": 0.0,
             "eavs_mail_trans_tot": 100.0,
             "eavs_mail_ret": 80.0,
             "eavs_mail_rej_tot": 5,
@@ -2574,6 +2664,17 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             },
             "mart2-completeness-tier-consistency": {
                 "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart2-statistical-rollup-grain-consistency": {
+                "is_statistical_county_rollup": True,
+            },
+            "mart2-excluded-errata-share-partial-flag": {
+                "excluded_errata_voter_share": 0.05,
+            },
+            "mart2-vt-shift-quarantined": {
+                "State_Abbr": "VT",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
             },
             "mart2-mail-late-risk-kill-gate": {"mail_late_risk_kill_gate_passed": False},
             "mart2-usps-rto-temporal-gate": {"usps_rto_gt50mi_share": 0.45},
@@ -2609,6 +2710,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "geo_reporting_grain": "county",
+            "is_statistical_county_rollup": False,
+            "excluded_errata_voter_share": 0.0,
             "eavs_regist_tot": 1_000.0,
             "eavs_remov_tot": 120.0,
             "eavs_purge_rate_tot": 0.12,
@@ -2641,6 +2745,23 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart3-completeness-tier-consistency": {
                 "county_rollup_completeness_tier": "partial_intra_county",
             },
+            "mart3-statistical-rollup-grain-consistency": {
+                "is_statistical_county_rollup": True,
+            },
+            "mart3-excluded-errata-share-partial-flag": {
+                "excluded_errata_voter_share": 0.05,
+            },
+            "mart3-vt-shift-quarantined": {
+                "State_Abbr": "VT",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+            },
+            "mart3-sentinel-errata-masked": {
+                "excluded_errata_voter_share": 0.15,
+                "is_partial_county_reporting": True,
+                "county_rollup_completeness_tier": "partial_intra_county",
+                "voter_churn_rate": 0.08,
+            },
             "mart3-a12e-verified-flag": {"eavs_a12e_verified_not_a12d": False},
             "mart3-state-confnotc-exceeds-one-consistent": {
                 "state_confnotc_rate_of_registered": 1.25,
@@ -2667,6 +2788,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "geo_reporting_grain": "county",
+            "is_statistical_county_rollup": False,
+            "excluded_errata_voter_share": 0.0,
+            "eavs_pworker_statutory_floor_flag": False,
             "polling_wait_telemetry_scale_type": "continuous",
             "polling_wait_minutes_live_mean": 12.0,
             "mrp_kill_gate_passed": True,
@@ -2686,6 +2811,25 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             },
             "mart4-completeness-tier-consistency": {
                 "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart4-statistical-rollup-grain-consistency": {
+                "is_statistical_county_rollup": True,
+            },
+            "mart4-excluded-errata-share-partial-flag": {
+                "excluded_errata_voter_share": 0.05,
+            },
+            "mart4-vt-shift-quarantined": {
+                "State_Abbr": "VT",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "eavs_turnout_tot": 1_000.0,
+            },
+            "mart4-pworker-statutory-floor-masked": {
+                "eavs_pworker_statutory_floor_flag": True,
+                "eavs_voters_per_pollworker": 500.0,
+            },
+            "mart4-registry-partial-feed-consistency": {
+                "registry_is_partial_county_feed": True,
             },
             "mart4-ers-rural-flag-consistency": {"ers_rural_flag": True},
             "mart4-mrp-kill-gate": {"mrp_kill_gate_passed": False},
@@ -2758,12 +2902,18 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "geo_reporting_grain": "county",
+            "is_statistical_county_rollup": False,
+            "excluded_errata_voter_share": 0.0,
             "fema_disaster_count": 1,
             "fema_has_pre_election_dr": True,
             "fema_state_has_tribal_decl": False,
             "coa_scope_grade": "election_only",
             "spend_basis": "actual_expenditure",
             "coa_authority_tier": "county_gov_full_authority",
+            "is_admissible_county_budget": True,
+            "alfin_has_county_gov": True,
+            "alfin_unit_scope": "county_gov_only",
             "alfin_code89_general_gov_usd": 5_000_000.0,
             "alfin_total_direct_exp_usd": 100_000_000.0,
             "election_share_of_county_budget": 0.02,
@@ -2780,6 +2930,18 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             },
             "mart6-completeness-tier-consistency": {
                 "county_rollup_completeness_tier": "partial_intra_county",
+            },
+            "mart6-statistical-rollup-grain-consistency": {
+                "is_statistical_county_rollup": True,
+            },
+            "mart6-excluded-errata-share-partial-flag": {
+                "excluded_errata_voter_share": 0.05,
+            },
+            "mart6-vt-shift-quarantined": {
+                "State_Abbr": "VT",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "eavs_turnout_tot": 1_000.0,
             },
             "mart6-fema-dr-consistency": {"fema_has_pre_election_dr": False},
             "mart6-ers-rural-flag-consistency": {"ers_rural_flag": True},
@@ -2808,9 +2970,25 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart6-alfin-survey-kind-requires-dollars": {
                 "alfin_survey_kind": "census_5yr",
             },
+            "mart6-alfin-unit-scope-requires-dollars": {
+                "alfin_unit_scope": "county_gov_only",
+            },
+            "mart6-alfin-scope-mismatch-share-null": {
+                "alfin_unit_scope": "all_local_units_combined",
+                "coa_authority_tier": "county_gov_only",
+            },
         },
         "base_overrides": {
             "mart6-alfin-survey-kind-requires-dollars": {
+                "alfin_has_county_gov": None,
+                "alfin_unit_scope": None,
+                "alfin_code89_general_gov_usd": None,
+                "alfin_total_direct_exp_usd": None,
+                "election_share_of_county_budget": None,
+            },
+            "mart6-alfin-unit-scope-requires-dollars": {
+                "alfin_has_county_gov": None,
+                "alfin_unit_scope": None,
                 "alfin_code89_general_gov_usd": None,
                 "alfin_total_direct_exp_usd": None,
                 "election_share_of_county_budget": None,
@@ -2828,6 +3006,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_partial_county_reporting": False,
             "dropped_muni_voter_share": 0.0,
             "county_rollup_completeness_tier": "complete",
+            "geo_reporting_grain": "county",
+            "is_statistical_county_rollup": False,
+            "excluded_errata_voter_share": 0.0,
             "is_self_reported_race_state": False,
             "ecological_fallacy_guard_flag": True,
             "state_vra_case_count": 3,
@@ -2836,6 +3017,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "vra_sec203_covered": True,
             "vra_sec203_language_count": 2,
             "vra_sec203_determination_year": 2021,
+            "vra_sec203_scope": "county",
+            "vra_sec203_covered_mcd_count": 0,
+            "vra_sec203_covered_vap_share": 1.0,
             "county_cvap_5yr_est": 100_000.0,
             "county_cvap_5yr_moe": 2_000.0,
             "county_cvap_high_moe_flag": False,
@@ -2851,7 +3035,14 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart7-completeness-tier-consistency": {
                 "county_rollup_completeness_tier": "partial_intra_county",
             },
+            "mart7-statistical-rollup-grain-consistency": {
+                "is_statistical_county_rollup": True,
+            },
+            "mart7-excluded-errata-share-partial-flag": {
+                "excluded_errata_voter_share": 0.05,
+            },
             "mart7-vra-sec203-consistency": {"vra_sec203_language_count": 0},
+            "mart7-vra-sec203-scope-consistency": {"vra_sec203_scope": "mcd_subset"},
             "mart7-county-cvap-high-moe-consistency": {"county_cvap_high_moe_flag": True},
             "mart7-ecological-fallacy-guard": {"is_self_reported_race_state": True},
             "mart7-cps-raked-flag-null-honest": {"cps_hur_achen_raked_flag": True},
@@ -2887,6 +3078,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "is_active_congress_boundary": True,
             "precinct_spine_qa_status": "PASS",
             "precinct_spine_canonical_count": 50,
+            "cd_aggregation_grain": "county",
+            "vcu_unit_count": None,
+            "das_small_area_risk_flag": False,
         },
         "mutations": {
             "mart8-congress-valid": {"congress": 117},
@@ -2931,6 +3125,65 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "cvr_ballot_contest_evaluations": 1_000.0,
                 "cvr_residual_vote_rate": 0.02,
             },
+            "mart8-vcu-unit-count-grain-consistency": {"cd_aggregation_grain": "vcu_town"},
+        },
+    },
+    "mart_9_vcu_jurisdictions": {
+        "module": "vcu_mart",
+        "schema_attr": "MART_9_SCHEMA",
+        "clean": {
+            "Year": 2024,
+            "State_Abbr": "MA",
+            "canonical_geo_id": "2501711000",
+            "fips_10_digit": "2501711000",
+            "Jurisdiction_Name": "CAMBRIDGE CITY",
+            "county_fips_2022": "25017",
+            "county_fips_2020": "25017",
+            "geo_resolution": "municipality_single_county",
+            "vcu_admin_grain": "city",
+            "is_multi_county_vcu": False,
+            "has_upstream_errata_flag": False,
+            "vt_shift_quarantine_flag": False,
+            "small_n_suppressed_flag": False,
+            "das_small_area_risk_flag": False,
+            "eavs_pworker_statutory_floor_flag": False,
+            "eavs_regist_tot": 70_000.0,
+            "eavs_regist_actv": 65_000.0,
+            "eavs_turnout_tot": 50_000.0,
+            "eavs_turnout_ed": 25_000.0,
+            "eavs_turnout_ev": 10_000.0,
+            "eavs_turnout_mail": 15_000.0,
+            "eavs_mail_trans_tot": 20_000.0,
+            "eavs_mail_ret": 16_000.0,
+            "eavs_mail_count": 15_800.0,
+            "eavs_mail_rej_tot": 200,
+            "eavs_remov_tot": 2_100.0,
+            "eavs_remov_novote_a12e": 500,
+            "eavs_pworker_tot": 400.0,
+            "eavs_prov_tot": 100.0,
+            "eavs_prov_rej": 10.0,
+            "eavs_turnout_rate_registered": 50_000.0 / 70_000.0,
+            "eavs_mail_return_rate": 16_000.0 / 20_000.0,
+            "eavs_mail_rejection_rate": 200.0 / 16_000.0,
+            "eavs_purge_rate_tot": 2_100.0 / 70_000.0,
+            "eavs_provisional_rejection_rate": 10.0 / 100.0,
+            "eavs_voters_per_pollworker": 35_000.0 / 400.0,
+            "precinct_pres_votes_total": 49_500.0,
+            "precinct_pres_votes_dem": 44_000.0,
+            "precinct_pres_votes_rep": 4_500.0,
+            "precinct_pres_source": "medsl_2024_official",
+            "vra_sec203_mcd_covered": True,
+            "vra_sec203_mcd_language_count": 1,
+        },
+        "mutations": {
+            "mart9-year-even": {"Year": 2023},
+            "mart9-multi-county-flag-consistency": {"is_multi_county_vcu": True},
+            "mart9-vt-shift-quarantined": {"State_Abbr": "VT"},
+            "mart9-small-n-rates-suppressed": {"eavs_regist_tot": 20.0},
+            "mart9-pworker-floor-masked": {"eavs_pworker_statutory_floor_flag": True},
+            "mart9-voters-per-pollworker-positive": {"eavs_voters_per_pollworker": 0.0},
+            "mart9-precinct-pres-source-consistency": {"precinct_pres_source": "invalid_source"},
+            "mart9-vra-sec203-mcd-consistency": {"vra_sec203_mcd_language_count": 0},
         },
     },
 }
@@ -2961,7 +3214,7 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) == 44
+    assert len(expected_rules) == 49
 
     for table_name, case in _CORE_SQL_CASES.items():
         schema = case["schema"]
@@ -3002,14 +3255,15 @@ def test_exhaustive_core_sql_rules_non_null_mutations(tmp_path: Path) -> None:
 
 
 def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
-    """Every mart_1..mart_8 SQL rule passes clean rows, fails non-null mutations, and compiles."""
-    from companions import mart
+    """Every mart_1..mart_9 SQL rule passes clean rows, fails non-null mutations, and compiles."""
+    from companions import mart, vcu_mart
 
     engine = _require_ddk_and_duckdb()
 
+    all_mart_specs = {**mart.DATASET_SPECS, **vcu_mart.DATASET_SPECS}
     expected_rules = {
         (name, rule["id"])
-        for name, spec in mart.DATASET_SPECS.items()
+        for name, spec in all_mart_specs.items()
         for rule in spec.quality
         if rule.get("type") == "sql"
     }
@@ -3019,11 +3273,12 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
         for rule_id in case["mutations"]  # type: ignore[attr-defined]
     }
     assert registered_rules == expected_rules
-    assert len(expected_rules) >= 88
+    assert len(expected_rules) >= 115
 
     for table_name, case in _MART_SQL_CASES.items():
-        spec = mart.DATASET_SPECS[table_name]
-        schema = getattr(mart, str(case["schema_attr"]))
+        spec = all_mart_specs[table_name]
+        mod = vcu_mart if case.get("module") == "vcu_mart" else mart
+        schema = getattr(mod, str(case["schema_attr"]))
         clean_row = dict(case["clean"])  # type: ignore[arg-type]
 
         clean_df = apply_arrow_schema(pd.DataFrame([clean_row]), schema)
@@ -3071,8 +3326,8 @@ def test_exhaustive_mart_sql_rules_and_odcs_contracts(tmp_path: Path) -> None:
 def test_mart_odcs_contracts_emit_and_evaluate_catalog(
     tmp_path: Path,
 ) -> None:
-    """emit_catalog_odcs_contracts emits all mart_1..mart_8 rules and catalog gate runs them."""
-    from companions import mart
+    """emit_catalog_odcs_contracts emits all mart_1..mart_9 rules and catalog gate runs them."""
+    from companions import mart, vcu_mart
     from companions.common import paths_for
     from companions.odcs import discover_registered_dataset_specs
 
@@ -3080,9 +3335,11 @@ def test_mart_odcs_contracts_emit_and_evaluate_catalog(
     data_dir = tmp_path / "data"
     odcs_dir = tmp_path / "odcs"
     marts_dir = paths_for(data_dir, tier="C", subdir=mart.MART_SUBDIR).enriched_dir
+    all_mart_specs = {**mart.DATASET_SPECS, **vcu_mart.DATASET_SPECS}
 
     for mart_key, case in _MART_SQL_CASES.items():
-        schema = getattr(mart, str(case["schema_attr"]))
+        mod = vcu_mart if case.get("module") == "vcu_mart" else mart
+        schema = getattr(mod, str(case["schema_attr"]))
         clean_df = apply_arrow_schema(pd.DataFrame([dict(case["clean"])]), schema)  # type: ignore[arg-type]
         write_parquet_atomic(clean_df, marts_dir / f"{mart_key}.parquet")
 
@@ -3100,15 +3357,15 @@ def test_mart_odcs_contracts_emit_and_evaluate_catalog(
         engine=engine,
     )
     assert rep["decision"] == "passed"
-    assert rep["tables_checked"] == 8
+    assert rep["tables_checked"] == 9
     assert rep["unmapped_count"] == 0
 
     manifest = json.loads((odcs_dir / "manifest.json").read_text(encoding="utf-8"))
     by_table = {e["table_name"]: e for e in manifest["contracts"]}
-    assert set(by_table) == set(mart.DATASET_SPECS)
+    assert set(by_table) == set(all_mart_specs)
 
     registered = discover_registered_dataset_specs()
-    for mart_key, spec in mart.DATASET_SPECS.items():
+    for mart_key, spec in all_mart_specs.items():
         assert mart_key in registered
         contract_path = odcs_dir / by_table[mart_key]["contract_rel_path"]
         assert contract_path.is_file()
@@ -3178,14 +3435,16 @@ def test_ct_pr_2020_fips_one_to_one_and_multi_county_rules(tmp_path: Path) -> No
         schema = getattr(mart, str(case["schema_attr"]))
         base = dict(case["clean"])  # type: ignore[arg-type]
 
-        # 2024|CT|09110 and 2024|CT|09120 are registered Section-A errata masked in mart_3.
+        # 2024|CT|09110 (Windsor) and 2024|CT|09120 (Stratford) keep sentinel_* NULL in mart_3
+        # while allowing partial-county EAVS purge rates after excluding the errata town (<10%).
         errata_m3_patch = (
             {
-                "purge_vs_expected_churn_ratio": None,
-                "excess_removals_above_churn": None,
-                "excess_purge_anomaly_flag": None,
-                "eavs_purge_rate_tot": None,
-                "eavs_a12e_nonvoting_removal_rate": None,
+                "voter_churn_rate": None,
+                "sentinel_expected_churn_rate": None,
+                "sentinel_eb_posterior_churn_rate": None,
+                "sentinel_churn_anomaly_z": None,
+                "sentinel_nmf_residual": None,
+                "sentinel_churn_anomaly_flag": None,
             }
             if mart_key == "mart_3_list_maintenance_policy"
             else {}
@@ -4086,12 +4345,14 @@ def test_county_mart_dropped_muni_requires_partial_flag(tmp_path: Path) -> None:
 
 def test_odcs_all_properties_have_non_empty_descriptions_and_unit_scales() -> None:
     """100% of emitted ODCS properties carry non-empty description, unit_scale, and tier."""
-    from companions import mart
+    from companions import mart, vcu_mart
 
+    all_mart_specs = {**mart.DATASET_SPECS, **vcu_mart.DATASET_SPECS}
     checked_contracts: list[dict[str, object]] = []
-    for mart_key, spec in mart.DATASET_SPECS.items():
-        schema_attr = str(_MART_SQL_CASES[mart_key]["schema_attr"])
-        schema = getattr(mart, schema_attr)
+    for mart_key, spec in all_mart_specs.items():
+        case = _MART_SQL_CASES[mart_key]
+        mod = vcu_mart if case.get("module") == "vcu_mart" else mart
+        schema = getattr(mod, str(case["schema_attr"]))
         checked_contracts.append(build_odcs_contract(schema, spec))
 
     for core_key, case in _CORE_SQL_CASES.items():
@@ -4220,6 +4481,9 @@ def test_verify_catalog_odcs_parity_rejects_lineage_counter_tampering(tmp_path: 
                 "state_full": pd.Series(["Virginia"], dtype="string"),
                 "ocd_id": pd.Series(["ocd-division/country:us/state:va"], dtype="string"),
                 "is_territory": pd.Series([False], dtype="bool"),
+                "eavs_reporting_grain": pd.Series(["county"], dtype="string"),
+                "admin_authority_grain": pd.Series(["county"], dtype="string"),
+                "has_county_election_admin": pd.Series([True], dtype="bool"),
             }
         ),
         data_dir / "enriched/companions/dimensions/dim_state.parquet",

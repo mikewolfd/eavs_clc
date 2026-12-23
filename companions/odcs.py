@@ -149,9 +149,9 @@ ODPS_DOMAIN_PRODUCTS: Mapping[str, ODPSDomainProductSpec] = MappingProxyType(
             name="Analytical Marts (Flagship Answers)",
             domain="election-administration",
             purpose=(
-                "Ready-to-query flagship analytical marts (mart_1-mart_8) joining EAVS with "
+                "Ready-to-query flagship analytical marts (mart_1-mart_9) joining EAVS with "
                 "federal, postal, legal, financial, and redistricting evidence at state, county, "
-                "and congressional-district grains."
+                "sub-county VCU/town, and congressional-district grains."
             ),
         ),
         "eavs-core-administration": ODPSDomainProductSpec(
@@ -171,8 +171,9 @@ ODPS_DOMAIN_PRODUCTS: Mapping[str, ODPSDomainProductSpec] = MappingProxyType(
             domain="civic-geography",
             purpose=(
                 "Single-PK geographic dimension anchors (dim_state, dim_county_2020/2022, "
-                "dim_cd_118/119), bitemporal county bridge, ACS CVAP, USDA ERS, OpenFEMA, VRA "
-                "Sec 203, MEDSL returns, and Verified Voting equipment & DRE audits."
+                "dim_cd_118/119/120, dim_vcu_jurisdiction), bitemporal county bridge, ACS CVAP, "
+                "USDA ERS, OpenFEMA, VRA Sec 203, MEDSL returns, and Verified Voting equipment "
+                "& DRE audits."
             ),
         ),
         "eavs-mail-usps": ODPSDomainProductSpec(
@@ -4777,6 +4778,350 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "Precinct-spine QA certification status (PASS, WARN_DRIFT, or GATED).",
         "category/code",
     ),
+    # --- VCU / New England / Sub-County Governance, Dimensions, MEDSL, Finance & Mart 9 ---
+    "eavs_reporting_grain": (
+        "Primary EAVS reporting-unit grain for the state or county container "
+        "('county', 'municipality', 'county_and_board', 'statewide', or 'territory_statewide').",
+        "category/code",
+    ),
+    "admin_authority_grain": (
+        "Statutory local election administration authority grain ('county', 'municipality', "
+        "'municipality_and_county', 'mixed', 'statewide', or 'territory_statewide').",
+        "category/code",
+    ),
+    "has_county_election_admin": (
+        "True when county governments participate in election administration (False for "
+        "municipality-administered CT/MA/ME/NH/RI/VT/WI, statewide AK, and territories).",
+        "boolean",
+    ),
+    "geo_reporting_grain": (
+        "Underlying EAVS jurisdiction reporting grain rolled into this county container "
+        "('county', 'municipality', 'county_and_board', 'statewide', or 'territory_statewide').",
+        "category/code",
+    ),
+    "is_statistical_county_rollup": (
+        "True when the county row is a statistical Census rollup of municipal/town EAVS "
+        "reporters rather than a single county election board (CT, MA, ME, NH, RI, VT, WI).",
+        "boolean",
+    ),
+    "excluded_errata_voter_share": (
+        "Share of registered voters excluded before county aggregation due to single-municipality "
+        "upstream EAVS errata (0.0 when no errata units were excluded).",
+        "proportion [0, 1]",
+    ),
+    "medsl_blanks_folded_into_other_flag": (
+        "True when upstream MIT MEDSL countypres folded blank/undervotes into OTHER/OTHER "
+        "(e.g. 2020 MA and ME), masking spurious exact-zero residual votes and ratios.",
+        "boolean",
+    ),
+    "eavs_pworker_statutory_floor_flag": (
+        "True when reported EAVS pollworker counts equal a 4x statutory Election Day precinct "
+        "floor (e.g. MA 2022/2024), masking eavs_voters_per_pollworker to NULL.",
+        "boolean",
+    ),
+    "registry_is_partial_county_feed": (
+        "True when the attached live polling-place registry covers only a single municipality "
+        "inside a multi-municipality county (e.g. Boston, Cambridge, Detroit, Milwaukee).",
+        "boolean",
+    ),
+    "registry_covered_jurisdiction_name": (
+        "Name of the single municipality covered when registry_is_partial_county_feed is True; "
+        "NULL for full-county polling registries.",
+        "text/code",
+    ),
+    "is_admissible_county_budget": (
+        "True when the selected county election budget row passed admissibility (preferred "
+        "election_only source or solo-source general_admin_proxy fallback with comparable=False).",
+        "boolean",
+    ),
+    "alfin_has_county_gov": (
+        "True when Census ALFIN reports an active county government in this county (False in "
+        "CT, RI, and the 9 abolished-county-government MA counties).",
+        "boolean",
+    ),
+    "alfin_unit_scope": (
+        "Census ALFIN local-government aggregation scope ('county_gov_only' vs "
+        "'all_local_units_combined' where county government is absent).",
+        "category/code",
+    ),
+    "vra_sec203_scope": (
+        "Geographic coverage scope of VRA Section 203 minority-language determination "
+        "('none', 'statewide', 'county', or 'mcd_subset' for sub-county town/MCD coverage).",
+        "category/code",
+    ),
+    "vra_sec203_covered_mcd_count": (
+        "Count of covered minor civil divisions (towns/cities/townships) inside the county when "
+        "vra_sec203_scope is 'mcd_subset' (0 for county/statewide/none determinations).",
+        "count",
+    ),
+    "vra_sec203_covered_vap_share": (
+        "Share of county voting-age population covered by VRA Section 203 determinations "
+        "(1.0 for county/statewide coverage, 0.0 for none, or covered-MCD VAP share).",
+        "proportion [0, 1]",
+    ),
+    "cd_aggregation_grain": (
+        "Source geographic grain aggregated to Congressional Districts ('vcu_town', 'precinct', "
+        "'county', or 'statewide_at_large').",
+        "category/code",
+    ),
+    "vcu_unit_count": (
+        "Count of sub-county Vote-Counting Units (VCUs/towns) aggregated into the Congressional "
+        "District when cd_aggregation_grain is 'vcu_town'; NULL otherwise.",
+        "count",
+    ),
+    "das_small_area_risk_flag": (
+        "True when small-area Census Disclosure Avoidance System (DAS) noise risk applies "
+        "(e.g. eavs_regist_tot < 100 or flagged block-weight split; Kenny et al. 2021).",
+        "boolean",
+    ),
+    # dim_vcu_jurisdiction & Mart 9 VCU identity / guard columns
+    "normalized_muni_name": (
+        "Upper-cased normalized municipal/jurisdiction name with standardized type suffixes "
+        "stripped for deterministic 1:1 sub-county matching.",
+        "text/code",
+    ),
+    "cousub_geoid_10": (
+        "10-digit U.S. Census County Subdivision (COUSUB) GEOID when available for the VCU.",
+        "identifier",
+    ),
+    "vcu_admin_grain": (
+        "Fine-grained election-authority unit type ('town', 'city', 'township', 'village', "
+        "'ward', 'municipal_board', 'county', 'statewide', or 'territory_statewide').",
+        "category/code",
+    ),
+    "is_multi_county_vcu": (
+        "True when the VCU spans multiple counties (e.g. multi-county WI municipalities), "
+        "keeping county_fips_2022 NULL.",
+        "boolean",
+    ),
+    "is_sub_county_vcu": (
+        "True when the reporting entity is a sub-county VCU (municipality_single_county, "
+        "multi_county, or municipal_board).",
+        "boolean",
+    ),
+    "vt_shift_quarantine_flag": (
+        "True on Vermont sub-county rows affected by EAC's upstream VT_S_TOWN_FIPS_SHIFT "
+        "erratum (2014, 2016, 2020, 2024), quarantining EAVS counts and rates to NULL.",
+        "boolean",
+    ),
+    "first_eavs_year": (
+        "Earliest EAVS federal election cycle year in which this VCU reported.",
+        "year",
+    ),
+    "last_eavs_year": (
+        "Most recent EAVS federal election cycle year in which this VCU reported.",
+        "year",
+    ),
+    "reporting_years_csv": (
+        "Comma-separated sorted list of EAVS federal election cycle years observed for this VCU.",
+        "text/code",
+    ),
+    "small_n_suppressed_flag": (
+        "True when one or more EAVS derived proportion rates were suppressed to NULL because "
+        "their positive denominator was below 30 (Kuriwaki et al. 2023).",
+        "boolean",
+    ),
+    "eavs_prov_tot": (
+        "Total provisional ballots cast/submitted reported in EAVS Section E for the VCU.",
+        "count",
+    ),
+    "eavs_provisional_rejection_rate": (
+        "EAVS provisional ballot rejection rate (rejected provisional ballots divided by total "
+        "provisional ballots cast; masked to NULL on small-N denominators < 30).",
+        "proportion [0, 1]",
+    ),
+    # Mart 9 native state-admin, equipment, polling, 2024 precinct, finance & VRA MCD columns
+    "ma_sec_registered_voters": (
+        "Massachusetts Secretary of the Commonwealth (SEC) official town registered voters.",
+        "count",
+    ),
+    "ma_sec_ballots_cast": (
+        "Massachusetts SEC official town total ballots cast.",
+        "count",
+    ),
+    "ma_sec_mail_ballots_mailed": (
+        "Massachusetts SEC official town mail-in/absentee ballots mailed to voters.",
+        "count",
+    ),
+    "ma_sec_mail_ballots_returned": (
+        "Massachusetts SEC official town mail-in/absentee ballots returned.",
+        "count",
+    ),
+    "ma_sec_mail_ballots_accepted": (
+        "Massachusetts SEC official town mail-in/absentee ballots accepted for counting.",
+        "count",
+    ),
+    "ma_sec_mail_ballots_rejected": (
+        "Massachusetts SEC official town mail-in/absentee ballots rejected.",
+        "count",
+    ),
+    "wi_list_maint_total_deactivated": (
+        "Wisconsin Elections Commission municipal four-year voter list maintenance total "
+        "deactivated registrations (2023 report mapped to 2024 cycle).",
+        "count",
+    ),
+    "wi_list_maint_no_response": (
+        "Wisconsin Elections Commission municipal voter list maintenance deactivations due to "
+        "no response to statutory mailing.",
+        "count",
+    ),
+    "ri_rla_batches_audited": (
+        "Count of Rhode Island Board of Elections post-election risk-limiting audit (RLA) "
+        "ballot batches audited in the municipality.",
+        "count",
+    ),
+    "ri_rla_ballots_audited": (
+        "Count of Rhode Island post-election risk-limiting audit (RLA) ballots hand-examined "
+        "in the municipality.",
+        "count",
+    ),
+    "me_absentee_ballots_accepted": (
+        "Maine Secretary of State municipal absentee ballots accepted (with statewide summary "
+        "footer rows stripped in memory).",
+        "count",
+    ),
+    "me_absentee_ballots_rejected": (
+        "Maine Secretary of State municipal absentee ballots rejected (with statewide summary "
+        "footer rows stripped in memory).",
+        "count",
+    ),
+    "vv_dre_agreement_status": (
+        "Verified Voting vs EAVS 2024 jurisdiction-level paperless DRE agreement status.",
+        "category/code",
+    ),
+    "publici_distinct_site_count": (
+        "Count of distinct Election Day polling places observed for the municipality in the "
+        "Center for Public Integrity polling-place panel.",
+        "count",
+    ),
+    "publici_distinct_precinct_count": (
+        "Count of distinct voting precincts observed for the municipality in the Center for "
+        "Public Integrity polling-place panel.",
+        "count",
+    ),
+    "precinct_pres_votes_total": (
+        "2024 presidential total votes aggregated from precinct returns directly to the VCU.",
+        "count",
+    ),
+    "precinct_pres_votes_dem": (
+        "2024 Democratic presidential candidate votes aggregated from precinct returns to the VCU.",
+        "count",
+    ),
+    "precinct_pres_votes_rep": (
+        "2024 Republican presidential candidate votes aggregated from precinct returns to the VCU.",
+        "count",
+    ),
+    "precinct_pres_source": (
+        "Provenance source for 2024 VCU presidential totals ('medsl_2024_official' primary, or "
+        "'nyt_2024_pres' fallback where MEDSL is absent).",
+        "category/code",
+    ),
+    "mohr_vcu_total_expenditure_usd": (
+        "Annual municipal election administration total expenditure in USD from the Mohr et al. "
+        "sub-county/New England town fiscal panel.",
+        "USD",
+    ),
+    "comptroller_vcu_spend_total_usd": (
+        "Annual municipal election/general-admin expenditure in USD from state comptroller "
+        "disclosures (e.g. CT OPM UCOA, WI DOR CMREB).",
+        "USD",
+    ),
+    "comptroller_vcu_coa_scope_grade": (
+        "Chart-of-accounts scope grade for comptroller_vcu_spend_total_usd (e.g. "
+        "'election_only' vs 'general_admin_proxy').",
+        "category/code",
+    ),
+    "irs990_vcu_grants_usd": (
+        "Philanthropic election-administration grants awarded directly to this municipal "
+        "government grantee in IRS Form 990 Schedule I filings (USD).",
+        "USD",
+    ),
+    "vra_sec203_mcd_covered": (
+        "True when this minor civil division (town/city/township) is directly covered by a "
+        "VRA Section 203 minority-language determination.",
+        "boolean",
+    ),
+    "vra_sec203_mcd_language_count": (
+        "Count of minority languages covered by VRA Section 203 in this minor civil division "
+        "(0 when uncovered, NULL when coverage is unavailable).",
+        "count",
+    ),
+    # county_election_budgets_harmonized columns
+    "authority_coverage_tier": (
+        "Government-tier coverage classification of the harmonized county election budget "
+        "(e.g. 'county_gov_full_authority', 'county_gov_only', 'county_plus_muni_twp_total').",
+        "category/code",
+    ),
+    "cost_class": (
+        "Expenditure cost classification ('operating', 'capital', or 'total') in harmonized "
+        "county election budget records.",
+        "category/code",
+    ),
+    "cycle4_capital_spend_usd": (
+        "Trailing 4-year federal election cycle cumulative capital election expenditure (USD).",
+        "USD",
+    ),
+    "cycle4_operating_spend_per_fed_general_ballot": (
+        "Trailing 4-year cycle operating election expenditure divided by federal general ballots "
+        "cast (USD per ballot).",
+        "USD per ballot",
+    ),
+    "cycle4_operating_spend_usd": (
+        "Trailing 4-year federal election cycle cumulative operating election expenditure (USD).",
+        "USD",
+    ),
+    "cycle4_total_spend_usd": (
+        "Trailing 4-year federal election cycle cumulative total election expenditure (USD).",
+        "USD",
+    ),
+    "cycle4_window_start_year": (
+        "First fiscal year included in the trailing 4-year election cycle budget window.",
+        "year",
+    ),
+    "cycle4_years_observed": (
+        "Count of fiscal years observed within the trailing 4-year election cycle budget window.",
+        "count",
+    ),
+    "data_quality_flag": (
+        "True when a harmonized budget record carries an upstream data-quality caution.",
+        "boolean",
+    ),
+    "eavs_active_voters": (
+        "EAVS active registered voter denominator attached to harmonized county budget rows.",
+        "count",
+    ),
+    "eavs_denominator_anomaly_flag": (
+        "True when the attached EAVS voter or ballot denominator exhibits a coverage or "
+        "reporting anomaly.",
+        "boolean",
+    ),
+    "eavs_fed_general_ballots_4yr": (
+        "Cumulative federal general-election ballots cast over the 4-year cycle window used as "
+        "denominator for per-ballot election spending.",
+        "count",
+    ),
+    "fiscal_year": (
+        "Government fiscal year reported in the harmonized election budget source.",
+        "year",
+    ),
+    "is_preferred_source": (
+        "True on the single preferred election_only budget source selected per county-year "
+        "(False for secondary or general_admin_proxy sources).",
+        "boolean",
+    ),
+    "revenue_source": (
+        "Funding or revenue source category recorded in harmonized election budget filings.",
+        "category/code",
+    ),
+    "source_system": (
+        "Identifier of the upstream state comptroller, academic, or local finance system "
+        "providing the harmonized budget row.",
+        "category/code",
+    ),
+    "sum_check_verified": (
+        "True when operating plus capital budget sub-components reconcile to reported total spend.",
+        "boolean",
+    ),
 }
 
 
@@ -6377,12 +6722,50 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "State_Abbr": {"minLength": 2, "maxLength": 2},
                 "state_fips": {"minLength": 2, "maxLength": 2},
                 "state_full": {"minLength": 2},
+                "eavs_reporting_grain": {
+                    "enum": (
+                        "county",
+                        "municipality",
+                        "county_and_board",
+                        "statewide",
+                        "territory_statewide",
+                    )
+                },
+                "admin_authority_grain": {
+                    "enum": (
+                        "county",
+                        "municipality",
+                        "municipality_and_county",
+                        "mixed",
+                        "statewide",
+                        "territory_statewide",
+                    )
+                },
             },
-            ("State_Abbr", "state_fips"),
+            (
+                "State_Abbr",
+                "state_fips",
+                "eavs_reporting_grain",
+                "admin_authority_grain",
+                "has_county_election_admin",
+            ),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "dim-state-has-county-admin-consistency",
+                '"admin_authority_grain" IS NULL OR "has_county_election_admin" IS NULL '
+                "OR (\"admin_authority_grain\" IN ('county', 'mixed', "
+                "'municipality_and_county') AND NOT \"has_county_election_admin\") "
+                "OR (\"admin_authority_grain\" IN ('municipality', 'statewide', "
+                "'territory_statewide') AND \"has_county_election_admin\")",
+                "has_county_election_admin must be non-null TRUE iff admin_authority_grain is "
+                "county, mixed, or municipality_and_county.",
+            ),
         ),
         description=(
             "Single-PK dimension anchor for the 56 EAVS states, DC, and U.S. territories "
-            "(State_Abbr, state_fips, state_full, ocd_id, is_territory)."
+            "(State_Abbr, state_fips, state_full, ocd_id, is_territory, and NIST SP 1500-100r2 "
+            "governance grain metadata)."
         ),
         physical_name="dim_state.parquet",
         tags=("dimension", "anchor", "eavs", "state"),
@@ -6428,8 +6811,22 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
             {
                 "county_fips_2022": {"minLength": 5, "maxLength": 5},
                 "state_fips": {"minLength": 2, "maxLength": 2},
+                "eavs_reporting_grain": {
+                    "enum": (
+                        "county",
+                        "municipality",
+                        "county_and_board",
+                        "statewide",
+                        "territory_statewide",
+                    )
+                },
             },
-            ("county_fips_2022", "is_ct_planning_region"),
+            (
+                "county_fips_2022",
+                "is_ct_planning_region",
+                "is_statistical_county_rollup",
+                "eavs_reporting_grain",
+            ),
         ),
         quality=(
             _sql_zero_rule(
@@ -6439,10 +6836,20 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR (NOT "is_ct_planning_region" AND "county_fips_2022" LIKE \'091%\')',
                 "is_ct_planning_region must be non-null TRUE iff county_fips_2022 starts with 091.",
             ),
+            _sql_zero_rule(
+                "dim-county-2022-statistical-rollup-consistency",
+                '"eavs_reporting_grain" IS NULL OR "is_statistical_county_rollup" IS NULL '
+                "OR (\"eavs_reporting_grain\" = 'municipality' "
+                'AND NOT "is_statistical_county_rollup") '
+                "OR (\"eavs_reporting_grain\" <> 'municipality' "
+                'AND "is_statistical_county_rollup")',
+                "is_statistical_county_rollup must be non-null TRUE iff eavs_reporting_grain "
+                "is 'municipality'.",
+            ),
         ),
         description=(
             "Single-PK dimension anchor for Census 2022+ county/equivalent FIPS codes "
-            "(uses CT Planning Regions 09110-09190)."
+            "(uses CT Planning Regions 09110-09190 and tags statistical municipal rollups)."
         ),
         physical_name="dim_county_2022.parquet",
         tags=("dimension", "anchor", "eavs", "county", "bitemporal"),
@@ -6607,6 +7014,108 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
         ),
         physical_name="bridge_county_2020_2022.parquet",
         tags=("dimension", "bridge", "eavs", "bitemporal"),
+    ),
+    "dim_vcu_jurisdiction": DatasetSpec(
+        dataset_id="eavs_dim_vcu_jurisdiction",
+        table_name="dim_vcu_jurisdiction",
+        tier="A",
+        origin="rule",
+        entity_grain="voter_aggregate",
+        primary_key=("canonical_geo_id",),
+        relationships=(
+            RelationshipSpec(
+                from_columns=("State_Abbr",),
+                to_dataset="dim_state",
+                to_columns=("State_Abbr",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                description=(
+                    "Foreign key to single-PK dim_state (56 EAVS states, DC, and territories)."
+                ),
+            ),
+            RelationshipSpec(
+                from_columns=("county_fips_2022",),
+                to_dataset="dim_county_2022",
+                to_columns=("county_fips_2022",),
+                relationship_type="foreignKey",
+                cardinality="many_to_one",
+                nulls="skip",
+                when_equals=("is_multi_county_vcu", False),
+                description=(
+                    "Scoped nullable foreign key to single-PK dim_county_2022 (skips multi-county "
+                    "WI VCUs and statewide/territory units)."
+                ),
+            ),
+        ),
+        concept_tags={
+            "canonical_geo_id": "canonical-geo-id",
+            "State_Abbr": "state-abbr",
+            "county_fips_2022": "county-fips-2022",
+            "county_fips_2020": "county-fips-2020",
+        },
+        column_constraints=_with_not_null_rules(
+            {
+                "canonical_geo_id": {"minLength": 1},
+                "State_Abbr": {"minLength": 2, "maxLength": 2, "pattern": r"^[A-Z]{2}$"},
+                "county_fips_2022": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+                "county_fips_2020": {"minLength": 5, "maxLength": 5, "pattern": r"^[0-9]{5}$"},
+                "vcu_admin_grain": {
+                    "enum": (
+                        "town",
+                        "city",
+                        "township",
+                        "village",
+                        "ward",
+                        "municipal_board",
+                        "county",
+                        "statewide",
+                        "territory_statewide",
+                    )
+                },
+            },
+            (
+                "canonical_geo_id",
+                "State_Abbr",
+                "geo_resolution",
+                "vcu_admin_grain",
+                "is_multi_county_vcu",
+                "is_sub_county_vcu",
+                "vt_shift_quarantine_flag",
+            ),
+        ),
+        quality=(
+            _sql_zero_rule(
+                "dim-vcu-multi-county-flag-consistency",
+                '"is_multi_county_vcu" IS NULL '
+                'OR ("geo_resolution" = \'multi_county\' AND NOT "is_multi_county_vcu") '
+                'OR ("geo_resolution" <> \'multi_county\' AND "is_multi_county_vcu") '
+                'OR ("is_multi_county_vcu" AND "county_fips_2022" IS NOT NULL)',
+                "is_multi_county_vcu must match geo_resolution='multi_county' and keep "
+                "county_fips_2022 NULL on multi-county VCUs.",
+            ),
+            _sql_zero_rule(
+                "dim-vcu-years-ordering",
+                '("first_eavs_year" IS NULL) <> ("last_eavs_year" IS NULL) '
+                'OR ("first_eavs_year" IS NOT NULL AND "last_eavs_year" IS NOT NULL '
+                'AND "first_eavs_year" > "last_eavs_year")',
+                "first_eavs_year and last_eavs_year must co-occur with first <= last.",
+            ),
+        ),
+        caveats=(
+            "Separates NIST SP 1500-100r2 ReportingUnits / election-authority VCUs (towns, cities, "
+            "townships, villages, wards, and municipal boards) from statistical county rollup "
+            "containers. Multi-county WI municipalities and statewide units carry NULL "
+            "county_fips_2022.",
+            "vt_shift_quarantine_flag=True marks Vermont sub-county VCUs observed during cycles "
+            "affected by EAC's upstream VT_S_TOWN_FIPS_SHIFT erratum (2014, 2016, 2020, 2024).",
+        ),
+        description=(
+            "Single-PK Vote-Counting Unit (VCU) and reporting-jurisdiction dimension anchor built "
+            "offline from Core eavs_geo_bridge and tracked CT town-to-Planning-Region assets "
+            "(plus optional local CT crosswalk / MI COA local-unit tables when present)."
+        ),
+        physical_name="dim_vcu_jurisdiction.parquet",
+        tags=("dimension", "anchor", "eavs", "vcu", "municipality", "bitemporal"),
     ),
     # --- Core EAVS Cleaned & Processed Tables ---
     "timeseries": DatasetSpec(
@@ -7228,6 +7737,7 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "top_candidate_votes",
                 "runner_up_votes",
                 "margin_votes",
+                "medsl_blanks_folded_into_other_flag",
             ),
         ),
         quality=(
@@ -7308,7 +7818,13 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 "known_ballots_rejected": {"minimum": 0.0},
                 "rejection_to_margin_ratio": {"minimum": 0.0},
             },
-            ("Year", "medsl_join_fips", "medsl_matched", "both_rejection_modes_reported"),
+            (
+                "Year",
+                "medsl_join_fips",
+                "medsl_matched",
+                "both_rejection_modes_reported",
+                "medsl_blanks_folded_into_other_flag",
+            ),
         ),
         quality=(
             _sql_zero_rule(
@@ -7346,10 +7862,23 @@ CORE_DATASET_SPECS: dict[str, DatasetSpec] = {
                 'OR ("residual_vote_outlier_flag" IS NULL AND ('
                 '"residual_vote_rate" IS NOT NULL '
                 'OR "residual_vote_rate_clean" IS NOT NULL '
-                'OR COALESCE("turnout_tot" = 0 AND "total_pres_votes" > 0, FALSE)))',
-                "residual_vote_outlier_flag must be NULL on missing inputs, True iff "
-                "|residual_vote_rate| > 0.05 or turnout_tot=0 with pres votes > 0, and "
-                "residual_vote_rate_clean must mask outlier rows to NULL.",
+                'OR (COALESCE("turnout_tot" = 0 AND "total_pres_votes" > 0, FALSE) '
+                'AND NOT COALESCE("medsl_blanks_folded_into_other_flag", FALSE))))',
+                "residual_vote_outlier_flag must be NULL on missing inputs (or blanks-folded "
+                "rows), True iff |residual_vote_rate| > 0.05 or turnout_tot=0 with pres votes > 0, "
+                "and residual_vote_rate_clean must mask outlier rows to NULL.",
+            ),
+            _sql_zero_rule(
+                "medsl-blanks-folded-masks-residual",
+                '"medsl_blanks_folded_into_other_flag" IS NULL '
+                'OR ("medsl_blanks_folded_into_other_flag" AND ('
+                '"residual_vote_count" IS NOT NULL '
+                'OR "residual_vote_rate" IS NOT NULL '
+                'OR "residual_vote_rate_clean" IS NOT NULL '
+                'OR "negative_residual_flag" IS NOT NULL '
+                'OR "residual_vote_outlier_flag" IS NOT NULL))',
+                "medsl_blanks_folded_into_other_flag must be non-null and mask residual vote "
+                "counts, rates, and flags to NULL when TRUE (e.g. 2020 MA/ME).",
             ),
             _sql_zero_rule(
                 "medsl-material-rejection-lower-bound",
@@ -8161,7 +8690,7 @@ _PRECINCT_SERIES_2026 = DatasetSeriesSpec(
 
 DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
     # =========================================================================
-    # Tier A — L4 answers (8 Flagship Analytical Marts; ONLY role="application")
+    # Tier A — L4 answers (9 Flagship Analytical Marts; ONLY role="application")
     # =========================================================================
     "mart_1_turnout_residual_votes": DDKLayerEntry(
         role="application",
@@ -8355,6 +8884,7 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_cd_119"),
             _local_ref("eavs_dim_cd_120"),
             _local_ref("eavs_dim_state"),
+            _local_ref("eavs_dim_vcu_jurisdiction", optional=True),
             _local_ref("crosswalks_census_rdo_2027_bef_cd120_sld26", optional=True),
             _local_ref("crosswalks_precinct_crosswalk_2024", optional=True),
             _local_ref("crosswalks_precinct_block_weights_2024", optional=True),
@@ -8370,8 +8900,46 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             ),
         ),
     ),
+    "mart_9_vcu_jurisdictions": DDKLayerEntry(
+        role="application",
+        origin="rule",
+        layer="answers",
+        product_alias="eavs-analytical-marts",
+        topics=("geographic-reference", "turnout-benchmarks"),
+        visibility="public",
+        derived_from=(
+            _local_ref("eavs_cleaned_timeseries"),
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("eavs_dim_vcu_jurisdiction"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020", optional=True),
+            _local_ref("eavs_external_verified_voting_2024", optional=True),
+            _local_ref("eavs_enriched_vv_dre_audit_2024_jurisdiction", optional=True),
+            _local_ref("eavs_external_vra_sec203", optional=True),
+            _local_ref("st_ma_sec_registration", optional=True),
+            _local_ref("st_ma_sec_turnout_mail", optional=True),
+            _local_ref("state_admin_wi_list_maintenance_muni", optional=True),
+            _local_ref("state_admin_ri_rla_sampled_batches", optional=True),
+            _local_ref("st_me_absentee_summary", optional=True),
+            _local_ref("shocks_polls_publici_polling_jurisdiction_panel", optional=True),
+            _local_ref("finance_mohr_general", optional=True),
+            _local_ref("finance_state_comptroller_elections", optional=True),
+            _local_ref("finance_irs_990_election_grants_2021_2025", optional=True),
+            _local_ref("crosswalks_precinct_2024_block_weights", optional=True),
+            _ext_ref(
+                "MIT MEDSL 2024 Official Precinct Presidential Returns "
+                "(medsl_2024_official_precinct)",
+                "third_party",
+            ),
+            _ext_ref(
+                "New York Times 2024 Precinct Presidential Results (nyt_2024_pres_precincts)",
+                "third_party",
+            ),
+        ),
+    ),
     # =========================================================================
-    # Tier B — L3 linked (27 Public: 7 dims/bridges + 4 scorecards + 16 panels)
+    # Tier B — L3 linked (28 Public: 8 dims/bridges + 4 scorecards + 16 panels)
     # =========================================================================
     "dim_state": DDKLayerEntry(
         role="derived",
@@ -8452,6 +9020,25 @@ DDK_LAYER_REGISTRY: dict[str, DDKLayerEntry] = {
             _local_ref("eavs_dim_county_2022"),
             _local_ref("eavs_cleaned_timeseries"),
             _local_ref("eavs_cleaned_geo_bridge"),
+        ),
+    ),
+    "dim_vcu_jurisdiction": DDKLayerEntry(
+        role="derived",
+        origin="rule",
+        layer="linked",
+        product_alias="eavs-geographic-reference",
+        topics=("geographic-reference",),
+        visibility="public",
+        derived_from=(
+            _local_ref("eavs_cleaned_geo_bridge"),
+            _local_ref("eavs_dim_state"),
+            _local_ref("eavs_dim_county_2022"),
+            _local_ref("eavs_dim_county_2020", optional=True),
+            _ext_ref(
+                "Census Connecticut Town-to-Planning-Region Crosswalk "
+                "(eavs/assets/ct_town_planning_region_fips.csv)",
+                "publisher",
+            ),
         ),
     ),
     "eavs_geo_bridge": DDKLayerEntry(

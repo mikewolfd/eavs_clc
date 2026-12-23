@@ -14636,8 +14636,19 @@ def build_mart_8_cd_rollups_cvr_forensics(
 
 
 # ---------------------------------------------------------------------------
-# All-8 Mart Orchestrator & CLI Entrypoint
+# All-9 Mart Orchestrator & CLI Entrypoint
 # ---------------------------------------------------------------------------
+
+
+def _build_mart_9_vcu_jurisdictions(
+    data_dir: Path | None = None,
+    **kwargs: Any,
+) -> dict[str, Any]:
+    """Lazy wrapper for Mart 9 (`companions.vcu_mart`) to avoid circular module imports."""
+    from companions.vcu_mart import build_mart_9_vcu_jurisdictions
+
+    return build_mart_9_vcu_jurisdictions(data_dir, **kwargs)
+
 
 MART_BUILDERS: tuple[tuple[str, Any], ...] = (
     ("mart_1_turnout_residual_votes", build_mart_1_turnout_residual_votes),
@@ -14651,6 +14662,7 @@ MART_BUILDERS: tuple[tuple[str, Any], ...] = (
         build_mart_7_equity_disability_tribal_litigation,
     ),
     ("mart_8_cd_rollups_cvr_forensics", build_mart_8_cd_rollups_cvr_forensics),
+    ("mart_9_vcu_jurisdictions", _build_mart_9_vcu_jurisdictions),
 )
 
 
@@ -14666,7 +14678,7 @@ def build_all_marts(
     build_dimensions: bool = True,
     skip_empty_marts: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Build all 8 analytical marts cleanly with receipts and ODCS v3.2.0 Arrow parity checks."""
+    """Build all 9 analytical marts cleanly with receipts and ODCS v3.2.0 Arrow parity checks."""
     base = (resolve_data_dir() if data_dir is None else Path(data_dir)).resolve()
     selected = set(marts) if marts is not None else None
     if selected is not None:
@@ -14695,7 +14707,7 @@ def build_all_marts(
             "verify_odcs": verify_odcs,
             "_preloaded": preloaded_core,
         }
-        if key == "mart_8_cd_rollups_cvr_forensics":
+        if key in {"mart_8_cd_rollups_cvr_forensics", "mart_9_vcu_jurisdictions"}:
             kwargs["skip_if_empty"] = skip_empty_marts
         results[key] = fn(base, **kwargs)
     built_cnt = sum(1 for r in results.values() if not r.get("skipped_empty"))
@@ -14709,7 +14721,7 @@ def build_all_marts(
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Build all 8 cross-pillar EAVS + companion analytical marts with provenance receipts "
+            "Build all 9 cross-pillar EAVS + companion analytical marts with provenance receipts "
             "and ODCS v3.2.0 Arrow schema parity verification."
         )
     )
@@ -14749,7 +14761,7 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="+",
         choices=[k for k, _ in MART_BUILDERS],
         default=None,
-        help="Optional subset of marts to build (default: all 8).",
+        help="Optional subset of marts to build (default: all 9).",
     )
     parser.add_argument(
         "--skip-empty-marts",

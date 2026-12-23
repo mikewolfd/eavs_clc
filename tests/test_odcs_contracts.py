@@ -673,6 +673,7 @@ def test_dimensions_and_odcs_ddk_project_and_main_discovery(tmp_path: Path) -> N
         "dim_cd_119",
         "dim_cd_120",
         "bridge_county_2020_2022",
+        "dim_vcu_jurisdiction",
     }
     assert dim_res["dim_state"]["row_count"] == 56
     bridge_df = pd.read_parquet(dim_res["bridge_county_2020_2022"]["parquet_path"])

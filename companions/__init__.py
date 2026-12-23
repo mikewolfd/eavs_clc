@@ -46,7 +46,7 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         subdir="dimensions",
         description=(
             "Single-column-PK dimension anchors (dim_state, dim_county_2020/2022, "
-            "dim_cd_118/119) and bitemporal county bridge."
+            "dim_cd_118/119/120, dim_vcu_jurisdiction) and bitemporal county bridge."
         ),
     ),
     CompanionModuleEntry(
@@ -953,7 +953,20 @@ COMPANION_REGISTRY: tuple[CompanionModuleEntry, ...] = (
         pillar="marts",
         tier="C",
         subdir="marts",
-        description="All 8 cross-pillar EAVS + companion analytical marts with ODCS parity.",
+        description=(
+            "Cross-pillar EAVS + companion analytical marts (mart_1..mart_8) and all-9 "
+            "orchestrator with ODCS parity."
+        ),
+    ),
+    CompanionModuleEntry(
+        module="companions.vcu_mart",
+        pillar="marts",
+        tier="C",
+        subdir="marts",
+        description=(
+            "Mart 9 native sub-county Vote-Counting Unit (VCU) analytical mart "
+            "(mart_9_vcu_jurisdictions) with ODCS parity."
+        ),
     ),
 )
 

@@ -1329,24 +1329,27 @@ def test_odcs_truthfulness_against_real_data(real_data_dir: Path) -> None:
                 )
                 checked.append((tbl, schema, pq_path))
 
-    # Always cover all 8 marts even when odcs/ directory was not pre-emitted.
+    # Always cover all 9 marts even when odcs/ directory was not pre-emitted.
+    from companions import vcu_mart
+
     seen_tables = {t for t, _, _ in checked}
     marts_dir = real_data_dir / "enriched" / "companions_local" / "marts"
-    for sk, sc_name in (
-        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
-        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
-        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
-        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
-        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
-        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
-        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
-        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    for sk, schema in (
+        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA),
+        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA),
+        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA),
+        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA),
+        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA),
+        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA),
+        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA),
+        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA),
+        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA),
     ):
         if sk not in seen_tables:
             mpq = marts_dir / f"{sk}.parquet"
-            checked.append((sk, getattr(mart, sc_name), mpq if mpq.is_file() else None))
+            checked.append((sk, schema, mpq if mpq.is_file() else None))
 
-    assert len(checked) >= 8
+    assert len(checked) >= 9
     for tbl, schema, pq_path in checked:
         contract = build_odcs_contract(schema, by_table[tbl], enforce_concept_types=False)
         df = pd.read_parquet(pq_path) if pq_path is not None and pq_path.is_file() else None
@@ -1409,10 +1412,13 @@ def test_errata_paths_and_real_mart_truthfulness(real_data_dir: Path) -> None:
         (2020, "IL", "17169"),
         (2020, "IL", "17175"),
         (2022, "IL", "17145"),
-        (2024, "CT", "09110"),
-        (2024, "CT", "09120"),
         (2024, "IL", "17081"),
     } <= err_idx.mart3_mask_counties
+    assert {(2024, "CT", "09110"), (2024, "CT", "09120")} <= err_idx.mart3_sentinel_mask_counties
+    assert {
+        (2024, "CT", "0900387000"),
+        (2024, "CT", "0900174190"),
+    } <= err_idx.mart3_mask_juris_fips10
     assert (2020, "KS", "20091") in err_idx.mail_swap_counties
     assert (2022, "UT", "49053") in err_idx.mail_swap_counties
 

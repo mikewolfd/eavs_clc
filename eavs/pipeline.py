@@ -412,7 +412,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--build-marts",
         action="store_true",
-        help="Build all 8 cross-pillar analytical marts under enriched/companions*/marts/.",
+        help="Build all 9 cross-pillar analytical marts under enriched/companions*/marts/.",
     )
     parser.add_argument(
         "--emit-odcs",

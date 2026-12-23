@@ -66,7 +66,6 @@ from companions.common import (
 from companions.odcs import (
     CORE_DATASET_SPECS,
     DatasetSpec,
-    RelationshipSpec,
     assert_odcs_arrow_parity,
     build_odcs_contract_from_parquet,
 )
@@ -389,73 +388,20 @@ DIM_VCU_JURISDICTION_SCHEMA: pa.Schema = pa.schema(
     ]
 )
 
-_DIM_VCU_JURISDICTION_SPEC = DatasetSpec(
-    dataset_id="eavs_dim_vcu_jurisdiction",
-    table_name="dim_vcu_jurisdiction",
-    tier=CONNECTOR_TIER,
-    origin="rule",
-    entity_grain=ENTITY_GRAIN,
-    primary_key=("canonical_geo_id",),
-    relationships=(
-        RelationshipSpec(
-            from_columns=("State_Abbr",),
-            to_dataset="dim_state",
-            to_columns=("State_Abbr",),
-            relationship_type="foreignKey",
-            cardinality="many_to_one",
-            description="Foreign key to single-PK dim_state (56 EAVS states, DC, and territories).",
-        ),
-        RelationshipSpec(
-            from_columns=("county_fips_2022",),
-            to_dataset="dim_county_2022",
-            to_columns=("county_fips_2022",),
-            relationship_type="foreignKey",
-            cardinality="many_to_one",
-            nulls="skip",
-            when_equals=("is_multi_county_vcu", False),
-            description=(
-                "Scoped nullable foreign key to single-PK dim_county_2022 (skips multi-county "
-                "WI VCUs and statewide/territory units)."
-            ),
-        ),
-    ),
-    concept_tags={
-        "canonical_geo_id": "canonical-geo-id",
-        "State_Abbr": "state-abbr",
-        "county_fips_2022": "county-fips-2022",
-        "county_fips_2020": "county-fips-2020",
-    },
-    caveats=(
-        "Separates NIST SP 1500-100r2 ReportingUnits / election-authority VCUs (towns, cities, "
-        "townships, villages, wards, and municipal boards) from statistical county rollup "
-        "containers. Multi-county WI municipalities and statewide units carry NULL "
-        "county_fips_2022.",
-        "vt_shift_quarantine_flag=True marks Vermont sub-county VCUs observed during cycles "
-        "affected by EAC's upstream VT_S_TOWN_FIPS_SHIFT erratum (2014, 2016, 2020, 2024).",
-    ),
-    description=(
-        "Single-PK Vote-Counting Unit (VCU) and reporting-jurisdiction dimension anchor built "
-        "offline from Core eavs_geo_bridge and tracked CT town-to-Planning-Region assets "
-        "(plus optional local CT crosswalk / MI COA local-unit tables when present)."
-    ),
-    physical_name="dim_vcu_jurisdiction.parquet",
-    tags=("dimension", "anchor", "eavs", "vcu", "municipality", "bitemporal"),
-)
+_DIM_VCU_JURISDICTION_SPEC = CORE_DATASET_SPECS["dim_vcu_jurisdiction"]
 
 DATASET_SPECS: dict[str, DatasetSpec] = {
-    **{
-        key: CORE_DATASET_SPECS[key]
-        for key in (
-            "dim_state",
-            "dim_county_2020",
-            "dim_county_2022",
-            "dim_cd_118",
-            "dim_cd_119",
-            "dim_cd_120",
-            "bridge_county_2020_2022",
-        )
-    },
-    "dim_vcu_jurisdiction": _DIM_VCU_JURISDICTION_SPEC,
+    key: CORE_DATASET_SPECS[key]
+    for key in (
+        "dim_state",
+        "dim_county_2020",
+        "dim_county_2022",
+        "dim_cd_118",
+        "dim_cd_119",
+        "dim_cd_120",
+        "bridge_county_2020_2022",
+        "dim_vcu_jurisdiction",
+    )
 }
 
 

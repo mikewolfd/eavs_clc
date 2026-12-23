@@ -39,6 +39,7 @@ from census_context.sec203 import join_sec203_to_eavs
 from companions.common import (
     ConnectorTier,
     EntityGrain,
+    receipt_path_for,
     write_parquet_with_receipt,
 )
 from companions.finance.budget_harmonizer import export_vcu_mohr_general
@@ -778,12 +779,10 @@ def _load_vcu_spine(
     preloaded: Any = None,
 ) -> tuple[pd.DataFrame, list[Path]]:
     """Load Core EAVS spine filtered to VCU resolutions and deduplicated on PK."""
-    bridge_path = data_dir / "cleaned" / "eavs_geo_bridge.parquet"
-    ts_path = data_dir / "cleaned" / "timeseries.parquet"
-    if not bridge_path.is_file():
-        raise FileNotFoundError(f"Missing required Core geo bridge: {bridge_path}")
-    if not ts_path.is_file():
-        raise FileNotFoundError(f"Missing required Core timeseries: {ts_path}")
+    bridge_path = getattr(preloaded, "geo_bridge_path", None) or (
+        data_dir / "cleaned" / "eavs_geo_bridge.parquet"
+    )
+    ts_path = getattr(preloaded, "ts_path", None) or (data_dir / "cleaned" / "timeseries.parquet")
 
     bridge_cols_wanted = [
         "eavs_row_id",
@@ -796,15 +795,29 @@ def _load_vcu_spine(
         "county_fips_2020",
         "geo_resolution",
     ]
-    bridge_avail = set(pq.ParquetFile(bridge_path).schema_arrow.names)
-    bridge_read_cols = [c for c in bridge_cols_wanted if c in bridge_avail]
-    bridge_df = pd.read_parquet(bridge_path, columns=bridge_read_cols)
+    if preloaded is not None and getattr(preloaded, "ts_raw", None) is not None:
+        pre_bridge = getattr(preloaded, "geo_bridge", None)
+        if pre_bridge is None:
+            return pd.DataFrame(), [p for p in (bridge_path, ts_path) if p and Path(p).is_file()]
+        bridge_read_cols = [c for c in bridge_cols_wanted if c in pre_bridge.columns]
+        bridge_df = pre_bridge.loc[:, bridge_read_cols].copy()
+        pre_ts = preloaded.ts_raw
+        ts_read_cols = ["eavs_row_id"] + [c for c in _EAVS_CORE_NUMERIC_COLS if c in pre_ts.columns]
+        ts_df = pre_ts.loc[:, [c for c in ts_read_cols if c in pre_ts.columns]].copy()
+    else:
+        if not bridge_path.is_file():
+            raise FileNotFoundError(f"Missing required Core geo bridge: {bridge_path}")
+        if not ts_path.is_file():
+            raise FileNotFoundError(f"Missing required Core timeseries: {ts_path}")
+        bridge_avail = set(pq.ParquetFile(bridge_path).schema_arrow.names)
+        bridge_read_cols = [c for c in bridge_cols_wanted if c in bridge_avail]
+        bridge_df = pd.read_parquet(bridge_path, columns=bridge_read_cols)
 
-    ts_avail = set(pq.ParquetFile(ts_path).schema_arrow.names)
-    ts_read_cols = ["eavs_row_id"] + [c for c in _EAVS_CORE_NUMERIC_COLS if c in ts_avail]
-    ts_df = pd.read_parquet(ts_path, columns=ts_read_cols)
+        ts_avail = set(pq.ParquetFile(ts_path).schema_arrow.names)
+        ts_read_cols = ["eavs_row_id"] + [c for c in _EAVS_CORE_NUMERIC_COLS if c in ts_avail]
+        ts_df = pd.read_parquet(ts_path, columns=ts_read_cols)
 
-    if bridge_df.empty:
+    if bridge_df.empty or "geo_resolution" not in bridge_df.columns:
         return pd.DataFrame(), [bridge_path, ts_path]
 
     bridge_df = bridge_df.loc[
@@ -2370,6 +2383,7 @@ def build_mart_9_vcu_jurisdictions(
     out_dir: Path | None = None,
     verify_odcs: bool = True,
     allowed_tiers: Collection[str] | None = None,
+    skip_if_empty: bool = False,
     _preloaded: Any = None,
 ) -> dict[str, Any]:
     """Build Mart 9 (`mart_9_vcu_jurisdictions.parquet`) natively at VCU/town grain.
@@ -2383,7 +2397,6 @@ def build_mart_9_vcu_jurisdictions(
 
     spine, core_paths = _load_vcu_spine(base, preloaded=_preloaded)
     if spine.empty:
-        empty_df = apply_arrow_schema(pd.DataFrame(), MART_9_SCHEMA)
         out_path, resolved_tier = _resolve_output_path(
             base,
             f"{MART_9_KEY}.parquet",
@@ -2391,6 +2404,35 @@ def build_mart_9_vcu_jurisdictions(
             pure_tier_a=tracker.pure_tier_a,
             out_dir=out_dir,
         )
+        if skip_if_empty:
+            reason = f"{MART_9_KEY} produced 0 rows (no sub-county VCU rows in eavs_geo_bridge)."
+            if out_path.is_file():
+                try:
+                    stale_rows = int(pq.read_metadata(out_path).num_rows)
+                except (pa.ArrowInvalid, OSError):
+                    stale_rows = -1
+                if stale_rows == 0:
+                    out_path.unlink()
+                    stale_receipt = receipt_path_for(out_path)
+                    if stale_receipt.is_file():
+                        stale_receipt.unlink()
+                    logger.info(f"Removed stale 0-row {MART_9_KEY} artifact at {out_path.name}.")
+            logger.warning(f"Skipping empty mart {MART_9_KEY}: {reason}")
+            return {
+                "mart_key": MART_9_KEY,
+                "parquet_path": None,
+                "odcs_path": None,
+                "receipt_path": None,
+                "tier": resolved_tier,
+                "row_count": 0,
+                "col_count": int(len(MART_9_SCHEMA.names)),
+                "attached_sources": sorted(tracker.attached.keys()),
+                "source_datasets": sorted(tracker.attached.keys()),
+                "missing_sources": sorted(set(tracker.missing)),
+                "skipped_empty": True,
+                "skip_reason": reason,
+            }
+        empty_df = apply_arrow_schema(pd.DataFrame(), MART_9_SCHEMA)
         source_urls, raw_hashes = tracker.provenance(core_paths)
         pq_path, rec_path = write_parquet_with_receipt(
             empty_df,

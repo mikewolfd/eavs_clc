@@ -1642,16 +1642,17 @@ def test_precinct_tables_are_derived_by_rule() -> None:
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.id == PRECINCT_CROSSWALK_SERIES_ID
     assert _lookup_ddk_layer_entry("precinct_2026_rdh").series.edition == "2026"
 
-    # Consolidated registry: 108 tables = 89 public (8 answers, 27 linked, 54 source) + 19 internal.
-    assert len(DDK_LAYER_REGISTRY) == 108
+    # Consolidated registry: 110 tables = 91 public (9 answers, 28 linked, 54 source) + 19 internal.
+    assert len(DDK_LAYER_REGISTRY) == 110
     assert len(ODPS_DOMAIN_PRODUCTS) == 9
     pub_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "public"]
     int_entries = [e for e in DDK_LAYER_REGISTRY.values() if e.visibility == "internal"]
-    assert len(pub_entries) == 89
+    assert len(pub_entries) == 91
     assert len(int_entries) == 19
-    assert sum(1 for e in pub_entries if e.layer == "answers") == 8
-    assert sum(1 for e in pub_entries if e.layer == "linked") == 27
+    assert sum(1 for e in pub_entries if e.layer == "answers") == 9
+    assert sum(1 for e in pub_entries if e.layer == "linked") == 28
     assert sum(1 for e in pub_entries if e.layer == "source") == 54
+    assert sum(1 for e in DDK_LAYER_REGISTRY.values() if e.origin == "model") == 8
     assert _lookup_ddk_layer_entry("state_rates").role == "derived"
     assert _lookup_ddk_layer_entry("state_rates").visibility == "internal"
     assert _lookup_ddk_layer_entry("election_vendor_checkbooks").role == "derived"
@@ -2193,25 +2194,26 @@ def test_verify_lineage_sidecar_rejects_forged_optional_and_non_bool_optional() 
 
 
 def test_odcs_mart_descriptions_lint_and_wave3_overrides() -> None:
-    """ODCS descriptions on mart_1..mart_8 cite no nonexistent backticked cols and stay honest."""
+    """ODCS descriptions on mart_1..mart_9 cite no nonexistent backticked cols and stay honest."""
     import re
 
-    from companions import mart
+    from companions import mart, vcu_mart
     from companions.odcs import CONCEPT_REGISTRY, _infer_property_description, _infer_unit_scale
 
     backtick_re = re.compile(r"`([A-Za-z_][A-Za-z0-9_]*)`")
-    for spec_key, schema_name in (
-        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
-        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
-        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
-        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
-        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
-        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
-        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
-        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
-    ):
-        spec = mart.DATASET_SPECS[spec_key]
-        schema = getattr(mart, schema_name)
+    mart_entries = (
+        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
+        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
+        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
+        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
+        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
+        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
+        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
+        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
+        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
+    )
+    for spec_key, schema, specs_map in mart_entries:
+        spec = specs_map[spec_key]
         col_set = set(schema.names)
         for field in schema:
             c_key = spec.concept_tags.get(field.name)
@@ -2283,20 +2285,21 @@ def test_odcs_integer_jurisdictions_unit_scale_and_mart_nonadditive_metadata() -
     assert hava_cp["is_additive"] is False
     assert hava_cp["source_grain"] == "state_year"
 
-    # Zero boilerplate descriptions or vague 'numeric' unit_scales across all 8 marts.
-    for sk, sc_name in (
-        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
-        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
-        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
-        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
-        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
-        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
-        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
-        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    # Zero boilerplate descriptions or vague 'numeric' unit_scales across all 9 marts.
+    from companions import vcu_mart
+
+    for sk, schema, specs_map in (
+        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
+        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
+        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
+        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
+        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
+        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
+        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
+        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
+        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
     ):
-        contract = build_odcs_contract(
-            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
-        )
+        contract = build_odcs_contract(schema, specs_map[sk], enforce_concept_types=False)
         for prop in contract["schema"][0]["properties"]:
             assert f"{sk} column '{prop['name']}'" not in prop["description"], (sk, prop["name"])
             us = next(
@@ -2627,22 +2630,23 @@ def test_odcs_round6_unit_scales_and_non_additive_flags() -> None:
     assert _cp_map(m6_p["ferrer_clerk_turnover"])["unit_scale"] == "binary indicator (0/1)"
     assert _cp_map(m6_p["ferrer_clerk_turnover"])["is_additive"] is False
 
-    # F7: every non-additive unit_scale across all 8 marts emits is_additive=False;
+    # F7: every non-additive unit_scale across all 9 marts emits is_additive=False;
     # extensive additive units (count, USD, USD (signed), signed count) stay unset.
+    from companions import vcu_mart
+
     non_additive_flagged = 0
-    for sk, sc_name in (
-        ("mart_1_turnout_residual_votes", "MART_1_SCHEMA"),
-        ("mart_2_mail_rejection_lost_votes", "MART_2_SCHEMA"),
-        ("mart_3_list_maintenance_policy", "MART_3_SCHEMA"),
-        ("mart_4_polling_access_voter_exp", "MART_4_SCHEMA"),
-        ("mart_5_tech_audits_certification", "MART_5_SCHEMA"),
-        ("mart_6_governance_finance_shocks", "MART_6_SCHEMA"),
-        ("mart_7_equity_disability_tribal_litigation", "MART_7_SCHEMA"),
-        ("mart_8_cd_rollups_cvr_forensics", "MART_8_SCHEMA"),
+    for sk, schema, specs_map in (
+        ("mart_1_turnout_residual_votes", mart.MART_1_SCHEMA, mart.DATASET_SPECS),
+        ("mart_2_mail_rejection_lost_votes", mart.MART_2_SCHEMA, mart.DATASET_SPECS),
+        ("mart_3_list_maintenance_policy", mart.MART_3_SCHEMA, mart.DATASET_SPECS),
+        ("mart_4_polling_access_voter_exp", mart.MART_4_SCHEMA, mart.DATASET_SPECS),
+        ("mart_5_tech_audits_certification", mart.MART_5_SCHEMA, mart.DATASET_SPECS),
+        ("mart_6_governance_finance_shocks", mart.MART_6_SCHEMA, mart.DATASET_SPECS),
+        ("mart_7_equity_disability_tribal_litigation", mart.MART_7_SCHEMA, mart.DATASET_SPECS),
+        ("mart_8_cd_rollups_cvr_forensics", mart.MART_8_SCHEMA, mart.DATASET_SPECS),
+        ("mart_9_vcu_jurisdictions", vcu_mart.MART_9_SCHEMA, vcu_mart.DATASET_SPECS),
     ):
-        contract = build_odcs_contract(
-            getattr(mart, sc_name), mart.DATASET_SPECS[sk], enforce_concept_types=False
-        )
+        contract = build_odcs_contract(schema, specs_map[sk], enforce_concept_types=False)
         for prop in contract["schema"][0]["properties"]:
             cp = _cp_map(prop)
             if _is_non_additive_unit_scale(cp["unit_scale"]):

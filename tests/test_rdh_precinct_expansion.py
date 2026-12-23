@@ -1182,6 +1182,8 @@ def test_sentinel_000_county_quarantine_contract_and_ddk_quality(tmp_path: Path)
                     "county_fips_2022": "42001",
                     "county_name": "Adams County",
                     "is_ct_planning_region": False,
+                    "is_statistical_county_rollup": False,
+                    "eavs_reporting_grain": "county",
                 }
             ]
         ),

@@ -1484,6 +1484,7 @@ def test_tier_a_offline_descriptor_preflight_and_cli_federation_anchor_flag(
             names = {t["table_name"] for t in desc["tables"]}
             assert "mart-1-turnout-residual-votes" in names
             assert "dim-cd-118" in names
+            assert "dim-vcu-jurisdiction" in names
 
     # CLI flag wiring test
     captured: list[dict[str, object]] = []

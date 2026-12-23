@@ -6,8 +6,8 @@ Parquet SHA-256, row-count, and partition-label invariants are preflighted; then
 verified for matching size and strong ETag (single-part MD5, or ``If-Match`` streamed raw SHA-256
 readback when R2/S3 returns a multipart ``hex-N`` ETag). Nothing is uploaded here.
 
-Pass ``--public-only`` (or ``public_only=True``) to project the local 107-table workspace catalog
-onto its curated 88-table public surface: internal tables are excluded from local Parquet hashing,
+Pass ``--public-only`` (or ``public_only=True``) to project the local 110-table workspace catalog
+onto its curated 91-table public surface: internal tables are excluded from local Parquet hashing,
 HTTP verification, ODPS domain product ports, identities, and relationships; multi-hop ``hidden+``
 lineage paths are transitively contracted across hidden intermediates with Tarjan SCC acyclicity
 verification; hidden ``external_upstream`` sources are propagated into downstream public tables'
@@ -252,7 +252,7 @@ _GUIDE_AUTHOR: Mapping[str, str] = MappingProxyType(
     }
 )
 
-# Eight "Start with a question" guides mapped 1-to-1 to the 8 analytical Marts.
+# Nine "Start with a question" guides mapped 1-to-1 to the 9 analytical Marts.
 _GUIDE_SPECS: tuple[Mapping[str, Any], ...] = (
     {
         "id": "guide-turnout-benchmarks",
@@ -618,6 +618,50 @@ _GUIDE_SPECS: tuple[Mapping[str, Any], ...] = (
             ),
         ),
     },
+    {
+        "id": "guide-town-vcu-elections",
+        "title": "New England Towns, Multi-County Municipalities & Sub-County VCUs",
+        "question": (
+            "How do sub-county town, city, township, village, ward, and municipal-board "
+            "election authorities perform natively without county-rollup distortion?"
+        ),
+        "summary": (
+            "Start with Mart 9 for native Vote-Counting Unit (VCU) administration across "
+            "New England (CT, MA, ME, NH, RI, VT), Wisconsin municipalities (including "
+            "multi-county towns), and IL/MO municipal boards anchored to dim_vcu_jurisdiction."
+        ),
+        "primary_alias": "mart-9-vcu-jurisdictions",
+        "links": (
+            (
+                "mart-9-vcu-jurisdictions",
+                "Mart 9: Native VCU & Town Elections",
+                "Primary sub-county VCU analytical mart combining Core EAVS with town-level "
+                "state admin, equipment, polling, 2024 precinct returns, municipal finance, "
+                "and VRA Section 203 MCD determinations.",
+            ),
+            (
+                "dim-vcu-jurisdiction",
+                "Vote-Counting Unit (VCU) Jurisdiction Dimension",
+                "Single-PK dimension anchor separating election-authority VCUs from "
+                "statistical county rollup containers.",
+            ),
+            (
+                "timeseries",
+                "Core EAVS Jurisdiction Timeseries",
+                "Underlying 2004-2024 local election jurisdiction EAVS panel.",
+            ),
+        ),
+        "evidence": (
+            (
+                "NIST SP 1500-100r2 Election Results Common Data Format",
+                "https://doi.org/10.6028/nist.sp.1500-100r2",
+            ),
+            (
+                "U.S. EAC EAVS Datasets & Codebooks",
+                "https://www.eac.gov/research-and-data/datasets-codebooks-and-surveys",
+            ),
+        ),
+    },
 )
 
 # High-value scientific guardrails required in urn:ddk:publisher:discovery cautions.
@@ -641,7 +685,11 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "Blind 5-fold county-grouped cross-validation failed empirical kill gates "
                     "(weighted_spearman >= 0.60, ppi90_coverage >= 0.85). All county mrp_wait_* "
                     "point estimates are NULL; state-level MRP benchmarks (state_mrp_wait_*), "
-                    "state_* drop-box context columns, and descriptive shock flags remain valid."
+                    "state_* drop-box context columns, and descriptive shock flags remain valid. "
+                    "In MA 2022/2024, eavs_pworker_statutory_floor_flag=True masks "
+                    "eavs_voters_per_pollworker because reported pollworkers equal the 4x "
+                    "precinct Election Day statutory floor; check registry_is_partial_county_feed "
+                    "for single-city polling registries (Boston, Cambridge, Detroit, Milwaukee)."
                 ),
             ),
         ),
@@ -740,11 +788,14 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                 ),
                 (
                     "Census ALFIN Code 89 is macro general-government context only (never "
-                    "election-only spend). MI county_plus_muni_twp_total leaves "
-                    "election_share_of_county_budget NULL to prevent government-tier mismatch. "
-                    "Vendor cash disbursements are segregated from contract ceilings, Chicago BoEC "
-                    "(1714000000) is separated from Suburban Cook, Liberty Vote rebrand flags are "
-                    "gated to Year >= 2025, and 2020 IRS 990 grants overlap legacy CTCL totals."
+                    "election-only spend); check alfin_has_county_gov and alfin_unit_scope "
+                    "(county_gov_only vs all_local_units_combined in MA/CT/RI) before comparing "
+                    "county fiscal scales. MI county_plus_muni_twp_total and general_admin_proxy "
+                    "fallbacks leave election_share_of_county_budget NULL to prevent tier "
+                    "mismatch. Vendor cash disbursements are segregated from contract ceilings, "
+                    "Chicago BoEC (1714000000) is separated from Suburban Cook, Liberty Vote "
+                    "rebrand flags are gated to Year >= 2025, and 2020 IRS 990 grants overlap "
+                    "legacy CTCL totals."
                 ),
             ),
         ),
@@ -798,6 +849,23 @@ _CURATED_CAUTIONS: Mapping[str, tuple[tuple[str, str], ...]] = MappingProxyType(
                     "[lower, upper] bounds with cd_metric_point_safe masked. Only qa_status == "
                     "'PASS' states enter certified precinct-spine aggregations; 5 WARN_DRIFT "
                     "states (IN, MI, NY, SD, UT) and 1 GATED state (AK) are masked honestly."
+                ),
+            ),
+        ),
+        "mart-9-vcu-jurisdictions": (
+            (
+                (
+                    "Native VCU grain: VT shift quarantine, small-N suppression, "
+                    "and MA statutory pollworker floor"
+                ),
+                (
+                    "Vermont 2014/2016/2020/2024 rows are quarantined under VT_S_TOWN_FIPS_SHIFT "
+                    "(vt_shift_quarantine_flag=True) with all EAVS counts and derived rates "
+                    "masked to NULL. EAVS voter/ballot proportion rates with positive "
+                    "denominator < 30 are suppressed to NULL (small_n_suppressed_flag=True; "
+                    "Kuriwaki et al. 2023), DAS small-area risk is flagged when "
+                    "eavs_regist_tot < 100 (Kenny et al. 2021), and MA 2022/2024 "
+                    "eavs_voters_per_pollworker is masked under the 4x statutory ED-only floor."
                 ),
             ),
         ),

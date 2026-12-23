@@ -1266,5 +1266,54 @@
       "Year",
       "county_fips_2022"
     ]
+  },
+  "county_election_budgets_harmonized": {
+    "schema": {
+      "Year": "int64",
+      "fiscal_year": "int64",
+      "State_Abbr": "string",
+      "county_fips_2022": "string",
+      "county_fips_2020": "string",
+      "county_name": "string",
+      "source_system": "string",
+      "coa_scope_grade": "string",
+      "authority_coverage_tier": "string",
+      "spend_basis": "string",
+      "cost_class": "string",
+      "revenue_source": "string",
+      "election_spend_total_usd": "double",
+      "election_spend_operating_usd": "double",
+      "election_spend_capital_usd": "double",
+      "election_spend_debt_usd": "double",
+      "alfin_code89_general_gov_usd": "double",
+      "alfin_total_direct_exp_usd": "double",
+      "alfin_survey_kind": "string",
+      "alfin_has_county_gov": "bool",
+      "alfin_unit_scope": "string",
+      "election_share_of_county_budget": "double",
+      "eavs_active_voters": "double",
+      "eavs_fed_general_ballots_4yr": "double",
+      "cycle4_window_start_year": "int64",
+      "cycle4_years_observed": "int64",
+      "cycle4_operating_spend_usd": "double",
+      "cycle4_capital_spend_usd": "double",
+      "cycle4_total_spend_usd": "double",
+      "cycle4_operating_spend_per_active_voter": "double",
+      "cycle4_operating_spend_per_fed_general_ballot": "double",
+      "cycle4_total_spend_per_active_voter": "double",
+      "sum_check_verified": "bool",
+      "is_headline_comparable": "bool",
+      "is_preferred_source": "bool",
+      "eavs_denominator_anomaly_flag": "bool",
+      "data_quality_flag": "string"
+    },
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022",
+      "source_system",
+      "coa_scope_grade",
+      "spend_basis"
+    ]
   }
 }

@@ -10,7 +10,7 @@ WITH maine AS (
   SELECT "Year", "State_Abbr", max(county_fips_2022) AS county_fips_2022, code, max(jurisdiction_name) AS name, max(kind) AS kind,
          max(reported(total_expenditure)) AS spent
   FROM (
-    SELECT *, coalesce(jurisdiction_fips_10, ct_town_fips) AS code, upper(jurisdiction_type) AS kind FROM mohr_town_finance
+    SELECT *, coalesce(jurisdiction_fips_10, ct_town_fips) AS code, upper(jurisdiction_type) AS kind FROM mohr_general_finance
   ) m
   WHERE kind IS NULL OR kind NOT IN ('STATE', 'COUNTY')
   GROUP BY "Year", "State_Abbr", code, coalesce(code, concat_ws('|', county_fips_2022, town_key(jurisdiction_name), kind))

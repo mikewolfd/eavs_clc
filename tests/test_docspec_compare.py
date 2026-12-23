@@ -1,7 +1,7 @@
 """The comparison between Python's tables and DocSpec's must not hide a difference."""
 
-import sys
 from pathlib import Path
+import sys
 
 import pandas as pd
 import pytest

@@ -32,10 +32,7 @@ WITH rows AS (
 ), tiered AS (
   SELECT * EXCEPT (authority_coverage_tier),
          coalesce(authority_coverage_tier,
-           CASE WHEN code(coa_scope_grade) = 'county_clerk_partial_authority' OR code(source_system) = 'wi_dor_cmreb' THEN 'county_gov_only'
-                WHEN code(source_system) = 'ct_opm_ucoa' THEN 'planning_region_town_rollup'
-                WHEN code(source_system) = 'va_apa_exhibit_c1' OR "State_Abbr" IN ('VA', 'MO', 'MD', 'NV', 'DC') THEN 'county_or_independent_city_full_authority'
-                ELSE 'county_gov_full_authority' END) AS tier
+           budget_tier(coa_scope_grade, source_system, "State_Abbr")) AS tier
   FROM combined
 ), usable AS (
   SELECT *, coa_scope_grade = 'election_only' AS is_elections_only,
@@ -47,11 +44,7 @@ WITH rows AS (
          CASE WHEN bool_or(is_new) OVER () OR count(is_preferred_source) OVER () = 0
               THEN (is_elections_only AND is_clean AND NOT is_county_only) IS TRUE
                    AND row_number() OVER (PARTITION BY "Year", county_fips_2022, (is_elections_only AND is_clean AND NOT is_county_only) IS TRUE ORDER BY
-                         CASE WHEN source_system IN ('ny_osc_st3', 'wa_sao_fit') THEN 1
-                              WHEN source_system IN ('mi_treasury_f65', 'va_apa_exhibit_c1', 'ca_sco') THEN 2
-                              WHEN source_system = 'wi_dor_cmreb' THEN 3
-                              WHEN source_system = 'mohr_mit_opcap' THEN CASE WHEN cost_class = 'split_op_cap' THEN 4 ELSE 5 END
-                              WHEN source_system = 'mohr_general' THEN 6 ELSE 7 END,
+                         budget_rank(source_system, cost_class),
                          (spend_basis = 'actual_expenditure') IS NOT TRUE, source_system) = 1
               ELSE coalesce(is_preferred_source, false) END AS is_preferred
   FROM usable

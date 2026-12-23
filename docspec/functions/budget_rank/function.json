@@ -1,0 +1,49 @@
+{
+  "name": "budget_rank",
+  "version": "1",
+  "description": "Which source of a county election budget to prefer: state audits first, then the Mohr studies.",
+  "kind": "scalar",
+  "expression": "CASE WHEN source IN ('ny_osc_st3', 'wa_sao_fit') THEN 1 WHEN source IN ('mi_treasury_f65', 'va_apa_exhibit_c1', 'ca_sco') THEN 2 WHEN source = 'wi_dor_cmreb' THEN 3 WHEN source = 'mohr_mit_opcap' THEN CASE WHEN cost_class = 'split_op_cap' THEN 4 ELSE 5 END WHEN source = 'mohr_general' THEN 6 ELSE 7 END",
+  "arguments": [
+    {
+      "name": "source",
+      "type": "Utf8"
+    },
+    {
+      "name": "cost_class",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Int64",
+  "tests": [
+    {
+      "name": "in order",
+      "arguments": [
+        [
+          "ny_osc_st3",
+          "ca_sco",
+          "mohr_mit_opcap",
+          "mohr_mit_opcap",
+          "mohr_general",
+          null
+        ],
+        [
+          "split_op_cap",
+          "unsplit",
+          "split_op_cap",
+          "unsplit",
+          "unsplit",
+          null
+        ]
+      ],
+      "expected": [
+        1,
+        2,
+        4,
+        5,
+        6,
+        7
+      ]
+    }
+  ]
+}

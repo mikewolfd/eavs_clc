@@ -184,7 +184,8 @@
       "county_fips_2022": "county",
       "county_fips_2020": "county",
       "canonical_geo_id": "text",
-      "geo_resolution": "text"
+      "geo_resolution": "text",
+      "regist_tot_jump_flag": "flag"
     }
   },
   "state_rates": {
@@ -2726,12 +2727,24 @@
           "year"
         ]
       },
-      "county_fips_2022": {
-        "rule": "county",
+      "State_Abbr": {
+        "rule": "state",
         "from": [
-          "county_fips_2022",
-          "county_fips",
-          "county_fips_2020"
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "county_fips_2020": "county",
+      "jurisdiction_name": "text",
+      "jurisdiction_type": "text",
+      "ct_town_fips": "text",
+      "jurisdiction_fips_10": {
+        "rule": "text",
+        "from": [
+          "jurisdiction_fips_10",
+          "fips_10_digit"
         ]
       },
       "total_expenditure": "number",
@@ -2739,7 +2752,11 @@
       "registered_voters": "number",
       "cost_per_registered_voter": "number",
       "cost_per_ballot": "number"
-    }
+    },
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ]
   },
   "mohr_mit_opcap": {
     "files": [
@@ -2753,6 +2770,14 @@
           "year"
         ]
       },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
       "county_fips_2022": {
         "rule": "county",
         "from": [
@@ -2761,8 +2786,30 @@
           "county_fips_2020"
         ]
       },
+      "county_fips_2020": "county",
+      "county": "text",
+      "total": {
+        "rule": "number",
+        "from": [
+          "elect_tot_expnd"
+        ]
+      },
       "operating_total": "number",
-      "capital_total": "number"
+      "capital_total": "number",
+      "operating_expenditure": "number",
+      "capital_outlay": "number",
+      "personal_services": "number",
+      "debt_service": "number",
+      "elect_op": "number",
+      "elect_const": "number",
+      "elect_fixed": "number",
+      "salaries_and_wages": "number",
+      "employee_benefits": "number",
+      "services_and_supplies": "number",
+      "capital_outlay_b": "number",
+      "salaries": "number",
+      "operating": "number",
+      "county_clerk_election_no_breakdown": "number"
     }
   },
   "ctcl_grants": {
@@ -2836,8 +2883,28 @@
           "county_fips_2020"
         ]
       },
+      "fiscal_year": {
+        "rule": "year",
+        "from": [
+          "fiscal_year",
+          "Year"
+        ]
+      },
+      "county_fips_2020": {
+        "rule": "county",
+        "from": [
+          "county_fips_2020",
+          "county_fips_2022"
+        ]
+      },
+      "county_name": "text",
       "total_election_expenditure": "number",
-      "expenditure_per_capita": "number"
+      "expenditure_per_capita": "number",
+      "general_fund_expenditure": "number",
+      "special_revenue_expenditure": "number",
+      "capital_projects_expenditure": "number",
+      "debt_service_expenditure": "number",
+      "permanent_fund_expenditure": "number"
     }
   },
   "ferrer_leo": {
@@ -3285,6 +3352,26 @@
         "rule": "yes_no",
         "missing": "true"
       },
+      "fiscal_year": {
+        "rule": "year",
+        "from": [
+          "fiscal_year",
+          "Year"
+        ]
+      },
+      "county_fips_2020": {
+        "rule": "county",
+        "from": [
+          "county_fips_2020",
+          "county_fips_2022"
+        ]
+      },
+      "county_name": "label",
+      "revenue_source": {
+        "rule": "label",
+        "missing": "'unsplit'"
+      },
+      "sum_check_verified": "flag",
       "election_spend_total_usd": "number",
       "election_spend_operating_usd": "number",
       "election_spend_capital_usd": "number",
@@ -5012,44 +5099,6 @@
       "mail_ballots_rejected": "number"
     }
   },
-  "mohr_town_finance": {
-    "files": [
-      "mohr_general_finance*.parquet"
-    ],
-    "columns": {
-      "Year": {
-        "rule": "year",
-        "from": [
-          "Year",
-          "year"
-        ]
-      },
-      "State_Abbr": {
-        "rule": "state",
-        "from": [
-          "State_Abbr",
-          "state_abbr",
-          "state"
-        ]
-      },
-      "county_fips_2022": "county",
-      "jurisdiction_name": "text",
-      "jurisdiction_type": "text",
-      "ct_town_fips": "text",
-      "jurisdiction_fips_10": {
-        "rule": "text",
-        "from": [
-          "jurisdiction_fips_10",
-          "fips_10_digit"
-        ]
-      },
-      "total_expenditure": "number"
-    },
-    "keys": [
-      "Year",
-      "State_Abbr"
-    ]
-  },
   "state_comptroller_spending": {
     "files": [
       "state_comptroller_elections*.parquet"
@@ -5075,7 +5124,13 @@
       "jurisdiction_name": "text",
       "jurisdiction_type": "text",
       "coa_scope_grade": "label",
-      "reported_amount_usd": "number"
+      "source_portal": "label",
+      "cost_class": "label",
+      "county_fips_2020": "county",
+      "jurisdiction_id": "text",
+      "reported_amount_usd": "number",
+      "election_spend_operating_usd": "number",
+      "election_spend_capital_usd": "number"
     },
     "keys": [
       "Year",

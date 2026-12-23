@@ -1,0 +1,57 @@
+{
+  "name": "budget_tier",
+  "version": "1",
+  "description": "Whose elections a budget pays for, worked out from its source when the source does not say.",
+  "kind": "scalar",
+  "expression": "CASE WHEN lower(trim(scope)) = 'county_clerk_partial_authority' OR lower(trim(source)) = 'wi_dor_cmreb' THEN 'county_gov_only' WHEN lower(trim(source)) = 'ct_opm_ucoa' THEN 'planning_region_town_rollup' WHEN lower(trim(source)) = 'va_apa_exhibit_c1' OR state IN ('VA', 'MO', 'MD', 'NV', 'DC') THEN 'county_or_independent_city_full_authority' ELSE 'county_gov_full_authority' END",
+  "arguments": [
+    {
+      "name": "scope",
+      "type": "Utf8"
+    },
+    {
+      "name": "source",
+      "type": "Utf8"
+    },
+    {
+      "name": "state",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Utf8",
+  "tests": [
+    {
+      "name": "each kind",
+      "arguments": [
+        [
+          "county_clerk_partial_authority",
+          "general_admin_proxy",
+          "general_admin_proxy",
+          "election_only",
+          "election_only"
+        ],
+        [
+          "mohr_general",
+          "wi_dor_cmreb",
+          "ct_opm_ucoa",
+          "mohr_general",
+          "ca_sco"
+        ],
+        [
+          "MI",
+          "WI",
+          "CT",
+          "NV",
+          "CA"
+        ]
+      ],
+      "expected": [
+        "county_gov_only",
+        "county_gov_only",
+        "planning_region_town_rollup",
+        "county_or_independent_city_full_authority",
+        "county_gov_full_authority"
+      ]
+    }
+  ]
+}

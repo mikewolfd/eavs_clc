@@ -2895,29 +2895,29 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "count",
     ),
     "eavs_mail_ret": ("Domestic mail/absentee ballots returned by voters (EAVS C1b).", "count"),
-    "eavs_mail_count": ("Domestic mail/absentee ballots counted (EAVS C1e/C4).", "count"),
+    "eavs_mail_count": ("Domestic mail/absentee ballots counted (EAVS 2024 C8a).", "count"),
     "eavs_mail_rej_late": (
-        "Mail/absentee ballots rejected for missing the receipt deadline (EAVS C9a).",
+        "Mail/absentee ballots rejected for missing the receipt deadline (EAVS 2024 C9b).",
         "count",
     ),
     "eavs_mail_rej_novotersign": (
-        "Mail/absentee ballots rejected for missing voter signature (EAVS C9b).",
+        "Mail/absentee ballots rejected for missing voter signature (EAVS 2024 C9c).",
         "count",
     ),
     "eavs_mail_rej_nomatchsign": (
-        "Mail/absentee ballots rejected for non-matching signature (EAVS C9d).",
+        "Mail/absentee ballots rejected for non-matching signature (EAVS 2024 C9e).",
         "count",
     ),
     "eavs_mail_cure_tot": (
-        "Mail/absentee ballots flagged with a curable defect and offered cure (EAVS C10).",
+        "Mail/absentee ballots flagged with a curable defect and offered cure (EAVS 2024 C7a).",
         "count",
     ),
     "eavs_mail_cure_count": (
-        "Defective mail/absentee ballots successfully cured and counted (EAVS C11).",
+        "Defective mail/absentee ballots successfully cured and counted (EAVS 2024 C7b).",
         "count",
     ),
     "eavs_mail_cure_rej": (
-        "Defective mail/absentee ballots offered cure but ultimately rejected (EAVS C12).",
+        "Defective mail/absentee ballots offered cure but ultimately rejected (EAVS 2024 C7c).",
         "count",
     ),
     "eavs_prov_rej": ("Provisional ballots rejected (EAVS Section E).", "count"),
@@ -3388,17 +3388,17 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "(tracks separate reporting of A12e non-voting or A12d felony removals).",
         "boolean",
     ),
-    "eavs_confnotc_tot": ("Total NVRA confirmation notices sent (EAVS A9a).", "count"),
+    "eavs_confnotc_tot": ("Total NVRA confirmation notices sent (EAVS 2024 A10a).", "count"),
     "eavs_confnotc_udeliv": (
-        "NVRA confirmation notices returned undeliverable (EAVS A9b).",
+        "NVRA confirmation notices returned undeliverable (EAVS 2024 A10e).",
         "count",
     ),
     "eavs_confnotc_unret": (
-        "NVRA confirmation notices unreturned with no response (EAVS A9e).",
+        "NVRA confirmation notices unreturned with no response (EAVS 2024 A10f).",
         "count",
     ),
     "eavs_confnotc_nochange": (
-        "NVRA confirmation notices returned confirming no address change (EAVS A9c).",
+        "NVRA confirmation notices returned confirming no address change (EAVS 2024 A10b).",
         "count",
     ),
     "eavs_confnotc_update": (

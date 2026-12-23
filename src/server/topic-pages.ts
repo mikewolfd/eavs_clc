@@ -22,7 +22,9 @@ import {
   str,
   type CoreStore,
   type CountyYearRecord,
+  SURVEY_ITEM_YEAR,
 } from './core-store.js';
+import { MAIL_REASONS, type MailReason } from './mail-reasons.js';
 import { tablesForTopic } from './data-library.js';
 import { loadParquetTable } from './sources.js';
 import { capitalize, countOf, joinWords, perHundred, yearSpan } from './narrative.js';
@@ -406,7 +408,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
             label: 'Ballots cast',
             value: formatCompactNumber(cast),
             detail: `In ${n(t.counties.filter((c) => c.turnoutTot !== null).length)} counties that reported, ${t.yr}`,
-            technical: `${n(cast)} (EAVS F1a)`,
+            technical: `${n(cast)} (EAVS ${SURVEY_ITEM_YEAR} F1a)`,
           },
           {
             label: 'Typical turnout',
@@ -418,7 +420,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
             label: 'Provisional ballots rejected',
             value: formatCompactNumber(t.provisional.numerator),
             detail: `Backup ballots cast at the polls, ${t.yr}`,
-            technical: `${n(t.provisional.numerator)} (EAVS E1d)`,
+            technical: `${n(t.provisional.numerator)} (EAVS ${SURVEY_ITEM_YEAR} E1d)`,
           },
           {
             label: 'No countable vote for president',
@@ -528,7 +530,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
       });
       return {
         ...base,
-        lawLimit: 60,
+        caseLimit: 60,
         intro: `In the two years up to the ${t.yr} election, ${countOf(thisCycle.length, 'voting rule')} changed in ${countOf(new Set(thisCycle.map((e) => str(e.State_Abbr))).size, 'state')}. On Election Day, ${countOf(rules.fix, 'state')} had to let voters fix a mail ballot problem, and ${countOf(rules.sameDay, 'state')} let people register and vote the same day.`,
         kpis: [
           {
@@ -565,6 +567,23 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
 // Panels: one extra look at each topic
 // ---------------------------------------------------------------------------------------------
 
+/** Every survey reason, plus what offices wrote in, as shares of all rejected ballots in counties with a breakdown. */
+function mailReasonShares(counties: CountyYearRecord[]): Array<{ label: string; value: number; formatted: string }> {
+  const answered = counties.filter((c) => c.mailRej && c.mailRejReasons?.length);
+  const rejected = answered.reduce((sum, c) => sum + c.mailRej!, 0);
+  if (rejected === 0) return [];
+  const total = (matches: (r: MailReason) => boolean) =>
+    answered.reduce((sum, c) => sum + c.mailRejReasons!.filter(matches).reduce((s, r) => s + r.count, 0), 0);
+  const known = new Set(MAIL_REASONS.map((r) => r.key));
+  return [
+    ...MAIL_REASONS.map((r) => ({ label: r.label, value: total((x) => x.key === r.key) / rejected })),
+    { label: 'Another reason the office wrote in', value: total((x) => !known.has(x.key)) / rejected },
+  ]
+    .filter((r) => r.value >= 0.005)
+    .sort((a, b) => b.value - a.value)
+    .map((r) => ({ ...r, formatted: `${Math.round(r.value * 100)}%` }));
+}
+
 async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<DataPanel[]> {
   const shares = (items: Array<{ label: string; of: (c: CountyYearRecord) => number | null }>, whole: (c: CountyYearRecord) => number | null) =>
     items
@@ -589,15 +608,8 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
           eyebrow: `Federal election survey, ${t.yr}`,
           heading: 'Why were mail ballots rejected?',
           text: 'Of the mail ballots rejected, the share turned down for each reason.',
-          bars: shares(
-            [
-              { label: 'Signature did not match', of: (c) => c.mailRejMismatch },
-              { label: 'Arrived too late', of: (c) => c.mailRejLate },
-              { label: 'No signature', of: (c) => c.mailRejNoSig },
-            ],
-            (c) => c.mailRej,
-          ),
-          note: 'Each share covers only counties that reported that reason. Other reasons are not shown.',
+          bars: mailReasonShares(t.counties).slice(0, MAX_ROWS),
+          note: 'Covers counties that broke down their rejections. Offices can add reasons of their own, such as a missing or wrong voter ID number.',
         },
         {
           id: 'mail-speed',

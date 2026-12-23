@@ -411,6 +411,11 @@ export function ExplorePage() {
                   </div>
                 </div>
 
+                {year !== undefined && year !== data.year && (
+                  <p role="status" className="mb-4 mt-0 bg-[var(--paper-sunk)] border border-[var(--line-strong)] rounded-[6px] p-3.5 text-[14px] text-[var(--ink-soft)]">
+                    We have no {year} numbers for “{data.measureLabel}” at this level. These are for {data.year}.
+                  </p>
+                )}
                 <YearNotice
                   options={data.measureOptions}
                   measureKey={data.measureKey}

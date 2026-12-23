@@ -1,6 +1,7 @@
 // Where the data code gets its inputs on the static site: files saved when the site was built.
 // Replaces src/server/sources.ts and has the same exports.
 
+import correctionsCsv from '../data/corrections.csv?raw';
 import countyDistrictsCsv from '../data/county_districts.csv?raw';
 import ericCsv from '../data/eric_membership_timeline.csv?raw';
 import errataCsv from '../data/upstream_errata.csv?raw';
@@ -17,6 +18,7 @@ declare const __BUILD_ID__: string;
 export { mockStore } from '../mock-storage';
 export const FEED_REGISTRY = feeds as unknown as FeedRegistry;
 export const loadErrata = () => parseCsv(errataCsv);
+export const loadCorrections = () => parseCsv(correctionsCsv);
 /** The browser never needs the whole list: every group of ZIP codes has a saved answer. */
 export const loadZipPlaces = async (): Promise<Array<Record<string, string>>> => {
   throw new Error('ZIP codes are answered from saved files');
@@ -63,7 +65,7 @@ export function loadParquetTable<T extends Row = Row>(
   columns?: string[],
   options?: LoadParquetOptions,
 ): Promise<T[]> {
-  const file = tableFile(__BUILD_ID__, tableKey(tableName, columns));
+  const file = tableFile(__BUILD_ID__, tableKey(tableName, columns, options?.year));
   return once(file, async () => {
     const saved = await getJson<SavedTable>(file);
     if (columns && columns.length > 0) {

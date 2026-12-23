@@ -5,7 +5,9 @@ import { ApiLink } from '../components/ApiLink';
 import { IS_STATIC } from '../transport';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { SortableTable } from '../components/SortableTable';
-import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
+import { UNUSUAL_SPREAD } from '../../server/analytics';
+import { SURVEY_ITEM_YEAR } from '../../server/thresholds';
+import { CONTACT_EMAIL, ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
 /** The newest year in a list such as "2020;2024". */
@@ -78,7 +80,7 @@ export function MethodPage() {
           <h1 className="font-serif text-[clamp(32px,4.5vw,48px)] font-semibold m-0 mb-4">How do we know?</h1>
           <p className="text-[18px] text-[var(--ink-soft)] m-0 max-w-[70ch] leading-relaxed">
             Here's how a finding reaches the front page. We don't rank findings by the most shocking
-            number. A finding moves up when separate records point the same way. It is left out when
+            number. A finding moves up when more checks point the same way. It is left out when
             the records behind it are thin or known to have errors.
           </p>
         </header>
@@ -123,6 +125,7 @@ export function MethodPage() {
         <UnknownsBox
           heading="How do we avoid getting it wrong?"
           items={[
+            'Many checks compare the same federal survey with other places or other years. They show that a number is unusual, but they cannot rule out a mistake in what an office reported.',
             'A pattern is not proof. Findings say “look here”, never “this was illegal” or “this caused that”.',
             `Small places can swing a lot from one odd year. To be listed, a county needs at least ${n(r.placeMinimums.mailBallots)} mail ballots sent back, ${n(r.placeMinimums.registeredVoters)} registered voters, ${n(r.placeMinimums.votesCast)} votes cast or ${n(r.placeMinimums.pollingPlaces)} polling places, depending on the measure.`,
             `Known reporting errors are left out of findings. We keep a public list of ${data.errata.length}, with the reason for each.`,
@@ -134,6 +137,12 @@ export function MethodPage() {
 
         <section id="measures" aria-labelledby="measures-heading">
           <h2 id="measures-heading" className="font-serif text-[28px] font-semibold m-0 mb-4">What do we measure?</h2>
+          <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[75ch]">
+            Codes like C9a are question numbers in the {SURVEY_ITEM_YEAR} federal survey. The same question can have a
+            different number in other years. “Higher than most” means a place is in the top tenth of
+            the places it is compared with, or at least {UNUSUAL_SPREAD} standard deviations above the middle one, and
+            the gap is more than a rounding difference. “Lower than most” is the reverse. Everything else is “Typical”.
+          </p>
           <div className="dd-card divide-y divide-[var(--line)]">
             {data.measures.map((m) => (
               <div key={m.key} className="p-4 sm:p-5">
@@ -199,12 +208,24 @@ export function MethodPage() {
         <section id="mistakes" aria-labelledby="mistakes-heading" className="night-band rounded-[6px] p-6 sm:p-8">
           <h2 id="mistakes-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">Found a mistake?</h2>
           <p className="text-[16px] text-[var(--on-night-muted)] m-0 mb-5 max-w-[66ch]">
-            First see if it is in the list above. If not, suggest a new line for the list. It is a
-            public file on GitHub, and you need a free account there to send a change.
+            First see if it is in the list above. If not, email{' '}
+            <a href={`mailto:${CONTACT_EMAIL}`} className="text-white underline">
+              {CONTACT_EMAIL}
+            </a>
+            . Say which place, which year and which number, and how you know it is wrong. If you use
+            GitHub, you can also suggest a new line for the list yourself.
           </p>
-          <a href={ERRATA_EDIT_URL} className="dd-btn dd-btn-dark-outline">
-            Suggest a correction on GitHub
-          </a>
+          <div className="flex flex-wrap gap-3">
+            <a
+              href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`Mistake on ${SITE_NAME}`)}`}
+              className="dd-btn dd-btn-dark-outline"
+            >
+              Email a correction
+            </a>
+            <a href={ERRATA_EDIT_URL} className="dd-btn dd-btn-dark-outline">
+              Suggest a correction on GitHub
+            </a>
+          </div>
         </section>
 
         <section aria-labelledby="catalog-heading" id="sources">

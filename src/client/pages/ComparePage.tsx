@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, type CountyOption } from '../api';
 import type { StateMeasureCompare } from '../../server/types';
@@ -74,6 +74,14 @@ export function ComparePage() {
   const [counties, setCounties] = useState<CountyOption[]>([]);
   const [sort, setSort] = useState<SortState | null>(null);
   usePageTitle('Compare places');
+  // The buttons that add or remove a place disappear when used, so focus moves to the list of places.
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [changed, setChanged] = useState('');
+  useEffect(() => {
+    if (!changed || !places) return;
+    heading.current?.focus();
+    setChanged('');
+  }, [places]);
 
   const load = () => {
     setError(null);
@@ -116,6 +124,7 @@ export function ComparePage() {
     const sp = new URLSearchParams(params);
     if (next.length > 0) sp.set('p', next.join(','));
     else sp.delete('p');
+    setChanged(next.join(',') || 'none');
     setParams(sp);
   };
   const add = (id: string) => {
@@ -187,7 +196,8 @@ export function ComparePage() {
         )}
 
         <section aria-labelledby="pick-heading" className="dd-card p-5">
-          <h2 id="pick-heading" className="font-serif text-[20px] font-semibold m-0 mb-3">
+          <h2 id="pick-heading" ref={heading} tabIndex={-1} className="font-serif text-[20px] font-semibold m-0 mb-3">
+            {places.length > 0 && <span className="sr-only">Now comparing {places.map((p) => p.name).join(', ')}. </span>}
             {ids.length === MAX_PLACES ? `That's all ${MAX_PLACES}. Remove one to add another.` : 'Add a place'}
           </h2>
           {ids.length < MAX_PLACES && (

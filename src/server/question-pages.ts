@@ -29,7 +29,9 @@ import {
   MIN_WAIT_RESPONSES,
   str,
   type CoreStore,
+  SURVEY_ITEM_YEAR,
 } from './core-store.js';
+import { caseSummary } from './case-summaries.js';
 import { capitalize, countOf, fractionWords, joinWithLimit, perHundred, perHundredShort, yearSpan } from './narrative.js';
 import { QUESTION_BY_SLUG, QUESTIONS } from './questions.js';
 import type { FindingDetail, QuestionDetailResponse, QuestionOverview } from './types.js';
@@ -157,7 +159,8 @@ export interface PageSpec {
   config: PageConfig;
   findings: FindingDetail[];
   /** How many of the newest rule changes and court cases to list. */
-  lawLimit?: number;
+  /** Court cases sent to the page. Every rule change is. */
+  caseLimit?: number;
 }
 
 /** The national totals each page starts from, over places that reported both numbers. */
@@ -228,7 +231,7 @@ function introFor(slug: string, t: Totals, store: CoreStore): string {
       const load = computeQuantiles(t.counties.map((c) => c.votersPerPollworker))?.median ?? null;
       const names = t.dre.standaloneStates.map((s) => s.stateName);
       return [
-        load !== null ? `In ${t.yr}, the typical county had one poll worker for every ${Math.round(load)} Election Day voters.` : '',
+        load !== null ? `In ${t.yr}, the typical county had one poll worker for every ${Math.round(load)} people who voted in person.` : '',
         t.dre.standaloneTotal > 0
           ? `In ${store.equipmentYear}, ${countOf(t.dre.standaloneTotal, 'place')} in ${joinWithLimit(names, 3)} still used machines that keep no paper record.`
           : `In ${store.equipmentYear}, no place relied on machines that keep no paper record.`,
@@ -296,19 +299,19 @@ function buildKpis(slug: string, t: Totals, store: CoreStore): Kpis {
         label: 'Mail ballots sent back',
         value: formatCompactNumber(t.mail.denominator),
         detail: `In ${n(t.mail.matchedCount)} counties that reported, ${t.yr}`,
-        technical: `${n(t.mail.denominator)} returned (EAVS C1b, where C4a was also reported)`,
+        technical: `${n(t.mail.denominator)} returned (EAVS ${SURVEY_ITEM_YEAR} C1b, where C9a was also reported)`,
       },
       {
         label: 'Mail ballots rejected',
         value: formatCompactNumber(t.mail.numerator),
         detail: t.mail.rate !== null ? `${capitalize(perHundred(t.mail.rate))} sent back` : 'Not reported',
-        technical: `${n(t.mail.numerator)} rejected, ${t.mail.rate !== null ? (t.mail.rate * 100).toFixed(2) : 'n/a'}% (EAVS C4a ÷ C1b)`,
+        technical: `${n(t.mail.numerator)} rejected, ${t.mail.rate !== null ? (t.mail.rate * 100).toFixed(2) : 'n/a'}% (EAVS ${SURVEY_ITEM_YEAR} C9a ÷ C1b)`,
       },
       {
         label: 'Arrived too late',
         value: pct(t.late.rate),
         detail: `Of rejected ballots, in ${n(t.late.matchedCount)} counties that gave reasons`,
-        technical: `${n(t.late.numerator)} of ${n(t.late.denominator)} (EAVS C4b ÷ C4a)`,
+        technical: `${n(t.late.numerator)} of ${n(t.late.denominator)} (EAVS ${SURVEY_ITEM_YEAR} C9b ÷ C9a)`,
       },
       {
         label: 'States that let voters fix a problem',
@@ -330,13 +333,13 @@ function buildKpis(slug: string, t: Totals, store: CoreStore): Kpis {
         label: 'People taken off the list',
         value: formatCompactNumber(t.removed.numerator),
         detail: t.removed.rate !== null ? `${capitalize(perHundred(t.removed.rate))} registered voters` : 'Not reported',
-        technical: `${n(t.removed.numerator)} of ${n(t.removed.denominator)} registered (EAVS A12a ÷ A1a)`,
+        technical: `${n(t.removed.numerator)} of ${n(t.removed.denominator)} registered (EAVS ${SURVEY_ITEM_YEAR} A12a ÷ A1a)`,
       },
       {
         label: 'Removed for not voting',
         value: formatCompactNumber(t.notVoting.numerator),
         detail: t.notVoting.rate !== null ? `${capitalize(perHundredShort(t.notVoting.rate))} people taken off` : 'Not reported',
-        technical: `${n(t.notVoting.numerator)} of ${n(t.notVoting.denominator)} removals (EAVS A12e ÷ A12a)`,
+        technical: `${n(t.notVoting.numerator)} of ${n(t.notVoting.denominator)} removals (EAVS ${SURVEY_ITEM_YEAR} A12e ÷ A12a)`,
       },
       {
         label: 'States that left ERIC',
@@ -359,13 +362,13 @@ function buildKpis(slug: string, t: Totals, store: CoreStore): Kpis {
         label: 'Provisional ballots rejected',
         value: formatCompactNumber(t.provisional.numerator),
         detail: `In ${n(t.provisional.matchedCount)} counties that reported, ${t.yr}`,
-        technical: `${n(t.provisional.numerator)} rejected (EAVS E1d)`,
+        technical: `${n(t.provisional.numerator)} rejected (EAVS ${SURVEY_ITEM_YEAR} E1d)`,
       },
       {
         label: 'Rejected per 1,000 votes',
         value: t.provisional.rate !== null ? (t.provisional.rate * 1000).toFixed(1) : 'Not reported',
         detail: 'Across the country',
-        technical: `${n(t.provisional.numerator)} ÷ ${n(t.provisional.denominator)} votes (EAVS E1d ÷ F1a)`,
+        technical: `${n(t.provisional.numerator)} ÷ ${n(t.provisional.denominator)} votes (EAVS ${SURVEY_ITEM_YEAR} E1d ÷ F1a)`,
       },
       {
         label: 'States with same-day registration',
@@ -387,19 +390,19 @@ function buildKpis(slug: string, t: Totals, store: CoreStore): Kpis {
         label: 'Ballots sent out',
         value: formatCompactNumber(t.abroadReturned.denominator),
         detail: `To military and overseas voters, ${t.yr}`,
-        technical: `${n(t.abroadReturned.denominator)} sent, ${t.abroadReturned.matchedCount} of 51 states and D.C. reported (EAVS B5a)`,
+        technical: `${n(t.abroadReturned.denominator)} sent, ${t.abroadReturned.matchedCount} of 51 states and D.C. reported (EAVS ${SURVEY_ITEM_YEAR} B5a)`,
       },
       {
         label: 'Ballots sent back',
         value: formatCompactNumber(t.abroadReturned.numerator),
         detail: t.abroadReturned.rate !== null ? `${capitalize(perHundred(t.abroadReturned.rate))} sent out` : 'Not reported',
-        technical: `${n(t.abroadReturned.numerator)} returned (EAVS B11a)`,
+        technical: `${n(t.abroadReturned.numerator)} returned (EAVS ${SURVEY_ITEM_YEAR} B11a)`,
       },
       {
         label: 'Rejected',
         value: formatMeasureValue(t.abroadRejected.rate, 'percent'),
         detail: `${formatCompactNumber(t.abroadRejected.numerator)} ballots not counted`,
-        technical: `${n(t.abroadRejected.numerator)} of ${n(t.abroadRejected.denominator)} returned (EAVS B18a ÷ B11a)`,
+        technical: `${n(t.abroadRejected.numerator)} of ${n(t.abroadRejected.denominator)} returned (EAVS ${SURVEY_ITEM_YEAR} B24a ÷ B11a)`,
       },
       {
         label: 'Arrived too late',
@@ -539,7 +542,6 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
   // Laws & court cases filtered from pre-sorted (newest-first) Parquet tables
   const allLawEvents = store.lawEvents.filter((e) => cfg.lawPattern.test(str(e.policy)));
   const lawEvents = allLawEvents
-    .slice(0, page.lawLimit ?? 18)
     .map((e) => {
       const abbr = str(e.State_Abbr).toUpperCase();
       const policyKey = str(e.policy);
@@ -552,6 +554,7 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
         direction: str(e.direction),
         effectiveDate: str(e.effective_date),
         isJudicialOverride: Boolean(e.is_judicial_override),
+        ended: store.endedRules.get(str(e.event_id)) ?? '',
         citation: str(e.citation_normalized) || str(e.citation_raw),
         notes: str(e.notes),
       };
@@ -561,7 +564,7 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
     cfg.courtPattern.test(`${str(c.topics)} ${str(c.case_name)} ${str(c.summary_excerpt)}`),
   );
   const courtCases = allCourtCases
-    .slice(0, page.lawLimit ?? 14)
+    .slice(0, page.caseLimit ?? 14)
     .map((c) => ({
       id: str(c.case_uid),
       stateAbbr: str(c.State_Abbr).toUpperCase(),
@@ -573,7 +576,7 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
       topics: str(c.topics),
       purcellMentioned: Boolean(c.purcell_mentioned_flag),
       emergencyRelief: Boolean(c.emergency_relief_flag),
-      summary: str(c.summary_excerpt).slice(0, 220),
+      ...caseSummary(c),
     }));
 
   // Equipment breakdown if slug === 'equipment' (50 states & D.C. only)

@@ -11,10 +11,12 @@ import {
   VT_SHIFT_YEARS,
 } from './analytics.js';
 import type { DdkCatalogState } from './catalog.js';
-import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from './thresholds.js';
+import type { HeldBack } from './held-back.js';
+import type { MailReason } from './mail-reasons.js';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR } from './thresholds.js';
 import type { FindingDetail, MeasureOption, MeasureUnit, VcuJurisdictionRow } from './types.js';
 
-export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD };
+export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR };
 /** Fewest survey answers a county needs before we show its own wait-time average. */
 export const MIN_WAIT_RESPONSES = 10;
 
@@ -45,8 +47,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'percent',
     topicSlug: 'mail-voting',
     description: 'Of the mail ballots sent back, the share not counted.',
-    formula: 'Rejected mail ballots ÷ Returned mail ballots (C4a ÷ C1b)',
-    eavsItems: 'C1b, C4a, C4b–C4q',
+    formula: 'Rejected mail ballots ÷ Returned mail ballots (C9a ÷ C1b)',
+    eavsItems: 'C1b, C9a, C9b–C9t',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'returned mail ballots',
     levelSupport: 'both',
@@ -72,7 +74,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off in the two years before the election.',
     formula: 'Total removals ÷ Total registered voters (A12a ÷ A1a)',
-    eavsItems: 'A1a, A12a–A12h',
+    eavsItems: 'A1a, A12a–A12k',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -85,7 +87,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off after not answering a mailed address check and not voting in two federal elections.',
     formula: 'Failure-to-respond removals ÷ Total registered voters (A12e ÷ A1a)',
-    eavsItems: 'A1a, A12e, A9a',
+    eavsItems: 'A1a, A12e, A10a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -110,8 +112,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'percent',
     topicSlug: 'votes',
     description: 'Of the ballots sent back by military and overseas voters, the share not counted. Shown for states only.',
-    formula: 'Rejected UOCAVA ballots ÷ Returned UOCAVA ballots (B18a ÷ B11a)',
-    eavsItems: 'B5a, B11a, B18a',
+    formula: 'Rejected UOCAVA ballots ÷ Returned UOCAVA ballots (B24a ÷ B11a)',
+    eavsItems: 'B5a, B11a, B24a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'returned overseas and military ballots',
     levelSupport: 'state',
@@ -135,9 +137,9 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     shortLabel: 'Voters / poll worker',
     unit: 'ratio',
     topicSlug: 'machines',
-    description: 'People who voted in person on Election Day, for each poll worker. Where a county did not report that count, we use everyone who voted. For a state, this is its middle county.',
-    formula: 'Election Day in-person voters, or total turnout if blank ÷ Total poll workers (F1b or F1a ÷ D3a)',
-    eavsItems: 'D3a, F1b, F1a',
+    description: 'People who voted in person, on Election Day or early, for each poll worker. For a state, this is its middle county.',
+    formula: 'In-person voters, Election Day and early ÷ Total poll workers ((F1b + F1f) ÷ D7a)',
+    eavsItems: 'D7a, F1b, F1f',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'voters',
     per: 'poll worker',
@@ -176,8 +178,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'ratio',
     topicSlug: 'polling-places',
     description: 'People who voted in person on Election Day, for each polling place open that day.',
-    formula: 'Election Day in-person voters ÷ Election Day polling places (F1b ÷ D2a)',
-    eavsItems: 'F1b, Election Day polling places',
+    formula: 'Election Day in-person voters ÷ Election Day polling places (F1b ÷ D3a)',
+    eavsItems: 'F1b, D3a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'voters',
     per: 'polling place',
@@ -190,8 +192,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'per100k',
     topicSlug: 'polling-places',
     description: 'Ballot drop boxes for every 100,000 active registered voters. Some states do not allow them.',
-    formula: '(Drop boxes ÷ Active registered voters) × 100,000',
-    eavsItems: 'Drop boxes, A1b',
+    formula: '(Drop boxes ÷ Active registered voters) × 100,000 (C3a ÷ A1b)',
+    eavsItems: 'C3a, A1b',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -256,6 +258,12 @@ export interface CountyYearRecord {
   registryIsPartialCountyFeed: boolean;
   registryCoveredJurisdictionName: string | null;
   vtShiftQuarantineFlag: boolean;
+  /** Set when the federal file's numbers for this county-year are wrong and left out. */
+  heldBack: HeldBack | null;
+  /** Registered voters used to pick similar counties. The nearest election's count when this year's is held back. */
+  groupVoters: number | null;
+  /** Set when a town was moved between this county and another. */
+  townsMovedNote: string | null;
   alfinHasCountyGov: boolean | null;
   alfinUnitScope: string | null;
   // Mart 2
@@ -265,6 +273,8 @@ export interface CountyYearRecord {
   mailRejLate: number | null;
   mailRejNoSig: number | null;
   mailRejMismatch: number | null;
+  /** Every reason the county gave, largest first. Read for the newest election only. */
+  mailRejReasons: MailReason[] | null;
   mailCureTot: number | null;
   mailCureCount: number | null;
   mailReturnRate: number | null;
@@ -400,6 +410,8 @@ export interface CoreStore {
   languageHelp: Array<Record<string, any>>;
   lawPanelByStateYear: Map<string, Record<string, any>>;
   lawEvents: Array<Record<string, any>>;
+  /** When and how each rule stopped, by event id. Rules still in force have no entry. */
+  endedRules: Map<string, string>;
   purcellCases: Array<Record<string, any>>;
   vvInventory: Array<Record<string, any>>;
   vvDreAudit: Array<Record<string, any>>;
@@ -700,7 +712,20 @@ export function buildStateReportingSummary(store: CoreStore, year: number) {
   };
 }
 
-export function getMetricFromCounty(r: CountyYearRecord, key: string): {
+/**
+ * Drops counts that don't give the rate beside them, for example a rate from one source and counts from
+ * another. Shown together they would contradict each other, and so would a margin worked out from them.
+ */
+function withMatchingCounts<T extends MetricValue>(m: T, key: string): T {
+  if (MEASURE_SPECS[key]?.unit !== 'percent' || m.value === null || m.numerator === null || !m.denominator) return m;
+  return Math.abs(m.numerator / m.denominator - m.value) > 0.002 ? { ...m, numerator: null, denominator: null } : m;
+}
+
+export function getMetricFromCounty(c: CountyYearRecord, key: string): MetricValue {
+  return withMatchingCounts(countyMetric(c, key), key);
+}
+
+function countyMetric(r: CountyYearRecord, key: string): {
   value: number | null;
   numerator: number | null;
   denominator: number | null;
@@ -756,7 +781,7 @@ const WHOLE_STATE_MEASURES = new Set([
 ]);
 
 /** A state's number needs counties with at least this share of the state's voters behind it. */
-const MIN_STATE_COVERAGE = 0.5;
+export const MIN_STATE_COVERAGE = 0.5;
 
 /** The share of a state's voters who live in counties that have this measure. */
 function stateCoverage(counties: CountyYearRecord[], key: string): number {
@@ -828,7 +853,7 @@ export function computeStateMetric(
   year: number,
   key: string,
 ): MetricValue & { coverage: number } {
-  const { source, ...metric } = computeWithoutCoverage(store, stateAbbr, year, key);
+  const { source, ...metric } = withMatchingCounts(computeWithoutCoverage(store, stateAbbr, year, key), key);
   if (
     metric.value === null ||
     source === 'whole_state' ||
@@ -878,8 +903,9 @@ function computeWithoutCoverage(
     return {
       source: 'whole_state',
       value: rate,
-      numerator: cleanNumeric(m1?.eavs_turnout_tot),
-      denominator: cleanNumeric(m1?.uf_vep ?? m1?.eavs_cvap_est),
+      ...(m1?.uf_vep_turnout_rate != null
+        ? { numerator: cleanNumeric(m1.uf_total_ballots_counted), denominator: cleanNumeric(m1.uf_vep) }
+        : { numerator: cleanNumeric(m1?.eavs_turnout_tot), denominator: cleanNumeric(m1?.eavs_cvap_est) }),
     };
   }
   if (key === 'no_president_vote_rate') {
@@ -1177,6 +1203,9 @@ export function buildSyntheticCountyRecord(
     registryIsPartialCountyFeed: Boolean(knownPartialFeedCity),
     registryCoveredJurisdictionName: knownPartialFeedCity,
     vtShiftQuarantineFlag: meta.stateAbbr === 'VT' && VT_SHIFT_YEARS.has(year),
+    heldBack: null,
+    groupVoters: null,
+    townsMovedNote: null,
     alfinHasCountyGov: null,
     alfinUnitScope: null,
     mailTrans: null,
@@ -1185,6 +1214,7 @@ export function buildSyntheticCountyRecord(
     mailRejLate: null,
     mailRejNoSig: null,
     mailRejMismatch: null,
+    mailRejReasons: null,
     mailCureTot: null,
     mailCureCount: null,
     mailReturnRate: null,

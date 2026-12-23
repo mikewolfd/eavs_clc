@@ -1,3 +1,5 @@
+import type { HeldBack, HeldCount } from './held-back.js';
+
 /** How a measure's value is written. `points` is a gap between two shares. */
 export type MeasureUnit =
   | 'percent'
@@ -450,6 +452,8 @@ export interface QuestionDetailResponse {
       direction: string;
       effectiveDate: string;
       isJudicialOverride: boolean;
+      /** When and how the rule stopped, or empty while it is in force. */
+      ended: string;
       citation: string;
       notes: string;
     }>;
@@ -465,6 +469,9 @@ export interface QuestionDetailResponse {
       purcellMentioned: boolean;
       emergencyRelief: boolean;
       summary: string;
+      /** Who wrote the summary, and their page about the case. Both empty when there is none. */
+      summaryBy: string;
+      summaryUrl: string;
     }>;
   };
   equipmentBreakdown?: {
@@ -500,6 +507,8 @@ export interface StateMeasureCompare {
   key: string;
   topicSlug: string;
   label: string;
+  /** Who collected the numbers. */
+  source: string;
   unit: MeasureUnit;
   value: number | null;
   formattedValue: string;
@@ -555,6 +564,8 @@ export interface VcuJurisdictionRow {
   reportingTier?: string | null;
   hasUpstreamErrataFlag?: boolean;
   vtShiftQuarantineFlag: boolean;
+  /** Set when the federal file's numbers for this office are wrong and left out. */
+  heldBack: HeldBack | null;
   smallNSuppressedFlag: boolean;
   pworkerStatutoryFloorFlag: boolean;
 }
@@ -580,6 +591,7 @@ export interface TownDetailResponse {
   mailReturned: number | null;
   reportingPct: number | null;
   summarySentence: string;
+  heldBack: HeldBack | null;
   measures: StateMeasureCompare[];
   history: Array<{
     year: number;
@@ -587,6 +599,8 @@ export interface TownDetailResponse {
     turnoutTotal: number | null;
     mailRejectionRate: number | null;
     purgeRate: number | null;
+    /** Counts left out that year because the federal file has them wrong. */
+    heldBack: HeldCount[];
   }>;
 }
 
@@ -629,6 +643,8 @@ export interface StateDetailResponse {
     reportingPct: number | null;
     reportingTier: string;
   };
+  /** Why the registered voter total is left out, when it is. */
+  heldBackNote: string | null;
   districts: DistrictSummary[];
   measures: StateMeasureCompare[];
   findings: FindingCardSummary[];
@@ -640,7 +656,13 @@ export interface StateDetailResponse {
     category: 'law' | 'eric' | 'court';
     title: string;
     detail: string;
+    /** True for a rule set by a court. */
+    byCourt?: boolean;
+    /** When and how the rule stopped. Missing while it is in force. */
+    ended?: string;
   }>;
+  /** Court cases on record. The change list has only the newest. */
+  courtCaseTotal: number;
   errata: Array<{
     year: string;
     item: string;
@@ -680,7 +702,10 @@ export interface CountyDetailResponse {
   registryCoveredJurisdictionName?: string | null;
   pworkerStatutoryFloorFlag?: boolean;
   vtShiftQuarantineFlag?: boolean;
+  heldBack: HeldBack | null;
   unknowns?: string[];
+  /** The largest place whose voters the county's numbers miss, because it crosses county lines. */
+  leftOut: { id: string; name: string; registeredVoters: number; others: number } | null;
   constituentVcus?: VcuJurisdictionRow[];
   /** Set when the reader asked for a year this county has no data for. */
   missingYear: number | null;
@@ -700,6 +725,8 @@ export interface CountyDetailResponse {
     purgeRate: number | null;
     mailReturnRate: number | null;
     turnoutTotal: number | null;
+    /** Counts left out that year because the federal file has them wrong. */
+    heldBack: HeldCount[];
   }>;
   findings: FindingCardSummary[];
   rules: Array<{ label: string; value: string; source: string }>;
@@ -708,7 +735,13 @@ export interface CountyDetailResponse {
     category: 'law' | 'eric' | 'court';
     title: string;
     detail: string;
+    /** True for a rule set by a court. */
+    byCourt?: boolean;
+    /** When and how the rule stopped. Missing while it is in force. */
+    ended?: string;
   }>;
+  /** Court cases on record. The change list has only the newest. */
+  courtCaseTotal: number;
   errata: Array<{
     year: string;
     item: string;

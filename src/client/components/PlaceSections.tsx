@@ -9,6 +9,22 @@ import { MeasureLink, type MeasureView } from './PlaceText';
 
 const FIRST_CHANGES = 6;
 
+export const ELECTION_OFFICE_URL = 'https://www.usa.gov/state-election-office';
+
+/** What a voter may want to do next, which this site can't do. */
+export function VoterLinks() {
+  return (
+    <>
+      <a href="https://www.usa.gov/confirm-voter-registration" className="dd-btn dd-btn-secondary">
+        Check your registration
+      </a>
+      <a href={ELECTION_OFFICE_URL} className="dd-btn dd-btn-secondary">
+        Find your election office
+      </a>
+    </>
+  );
+}
+
 const CHANGE_KIND: Record<StateDetailResponse['changeLog'][number]['category'], { label: string; to: string }> = {
   law: { label: 'State rule', to: '/topics/laws' },
   eric: { label: 'Voter list sharing', to: '/topics/voter-rolls' },
@@ -117,6 +133,12 @@ export function MeasureList({
           ))}
         </section>
       ))}
+      <p className="px-4 sm:px-5 py-3 m-0 text-[13px] text-[var(--ink-muted)]">
+        Sources: {[...new Set(measures.filter((m) => m.value !== null).map((m) => m.source))].join('; ')}.{' '}
+        <Link to="/how-we-know#measures" className="text-[var(--blue)] underline">
+          How each number is worked out
+        </Link>
+      </p>
     </div>
   );
 }
@@ -153,6 +175,11 @@ export function RulesCard({
             <Link to="/topics/laws" className="text-[var(--blue)] underline">
               Rules and court cases in every state
             </Link>
+            . For what counts in your case, such as a reason to vote by mail,{' '}
+            <a href={ELECTION_OFFICE_URL} className="text-[var(--blue)] underline">
+              ask your election office
+            </a>
+            .
           </p>
         </>
       )}
@@ -163,11 +190,14 @@ export function RulesCard({
 export function ChangesCard({
   stateName,
   changes,
+  courtCaseTotal,
 }: {
   stateName: string;
   changes: StateDetailResponse['changeLog'];
+  courtCaseTotal: number;
 }) {
   const [showAll, setShowAll] = useState(false);
+  const cases = changes.filter((c) => c.category === 'court').length;
   return (
     <section aria-labelledby="changes-heading" className="dd-card p-6">
       <h2 id="changes-heading" className="font-serif text-[24px] font-semibold m-0 mb-4">
@@ -184,11 +214,12 @@ export function ChangesCard({
               <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
                 {isFutureDate(ev.date) ? `Takes effect ${ev.date}` : ev.date} ·{' '}
                 <Link to={CHANGE_KIND[ev.category].to} className="text-[var(--blue)] hover:underline">
-                  {CHANGE_KIND[ev.category].label}
+                  {ev.byCourt ? 'Court ruling' : CHANGE_KIND[ev.category].label}
                 </Link>
               </div>
               <div className="font-medium text-[15px] text-[var(--ink)]">{ev.title}</div>
               <div className="text-[13px] text-[var(--ink-soft)] break-words">{ev.detail}</div>
+              {ev.ended && <div className="text-[13px] font-medium text-[var(--orange-deep)] mt-0.5">{ev.ended}.</div>}
             </li>
           ))}
         </ol>
@@ -202,6 +233,11 @@ export function ChangesCard({
         >
           {showAll ? 'Show fewer' : `Show all ${changes.length}`}
         </button>
+      )}
+      {cases < courtCaseTotal && (
+        <p className="text-[13px] text-[var(--ink-muted)] mt-4 mb-0">
+          This list has every rule change on record, but only the {cases} newest of {courtCaseTotal.toLocaleString('en-US')} court cases.
+        </p>
       )}
     </section>
   );

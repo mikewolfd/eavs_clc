@@ -29,9 +29,11 @@ import {
   is50StateOrDc,
   LOW_REPORTING_THRESHOLD,
   MEASURE_SPECS,
+  SURVEY_ITEM_YEAR,
   type CoreStore,
   type CountyYearRecord,
 } from './core-store.js';
+import type { MailReason } from './mail-reasons.js';
 import {
   capitalize,
   changeDirection,
@@ -115,7 +117,7 @@ type Metric = keyof typeof PLACE_LIMITS;
 
 const valueOf = (c: CountyYearRecord, key: string): number | null => getMetricFromCounty(c, key).value;
 const bucketOf = (c: CountyYearRecord) =>
-  computePeerBucket(c.registTot, c.ruralPct, { isStatisticalCountyRollup: c.isStatisticalCountyRollup });
+  computePeerBucket(c.groupVoters, c.ruralPct, { isStatisticalCountyRollup: c.isStatisticalCountyRollup });
 const stateNameOf = (store: CoreStore, abbr: string) => store.statesByAbbr.get(abbr)?.name ?? abbr;
 const isPresent = (v: number | null): v is number => v !== null;
 const median = (vals: Array<number | null>): number | null => computeQuantiles(vals)?.median ?? null;
@@ -243,19 +245,40 @@ function reportingNote(c: CountyYearRecord): ContextNote[] {
   ];
 }
 
-/** Rejection reasons the county itself reported, largest first. */
-function mailReasons(c: CountyYearRecord): Array<{ key: string; label: string; share: number }> {
-  if (!c.mailRej) return [];
-  const rows: Array<[string, string, number | null]> = [
-    ['late', 'arrived too late', c.mailRejLate],
-    ['unsigned', 'had no voter signature', c.mailRejNoSig],
-    ['mismatch', "had a signature that didn't match", c.mailRejMismatch],
-  ];
-  return rows
-    .filter((r): r is [string, string, number] => r[2] !== null && r[2] > 0)
-    .map(([key, label, n]) => ({ key, label, share: Math.min(1, n / c.mailRej!) }))
-    .sort((a, b) => b.share - a.share);
+/** Rejection reasons the county itself gave, largest first, each as a share of its rejected ballots. */
+function mailReasons(c: CountyYearRecord): Array<MailReason & { share: number }> {
+  if (!c.mailRej || !c.mailRejReasons) return [];
+  return c.mailRejReasons.filter((r) => r.count > 0).map((r) => ({ ...r, share: Math.min(1, r.count / c.mailRej!) }));
 }
+
+/** Names the largest reason. When that is a catch-all, says so and gives the largest one that explains something. */
+function topReasonSentence(c: CountyYearRecord): string {
+  const reasons = mailReasons(c);
+  const top = reasons[0];
+  if (!top) return '';
+  if (top.specific) return `The most common reason the county gave: ${perHundred(top.share)} rejected ballots ${top.clause}.`;
+  const named = reasons.find((r) => r.specific);
+  return (
+    `${capitalize(perHundred(top.share))} rejected ballots ${top.clause}.` +
+    (named ? ` The most common single reason: ${perHundred(named.share)} ${named.clause}.` : '')
+  );
+}
+
+/** What a voter can do about the county's largest reason. */
+function mailTip(c: CountyYearRecord): string {
+  const top = mailReasons(c).find((r) => r.specific);
+  if (top?.key === 'late') return 'send it back early, or return it in person';
+  if (top?.key === 'no-document' || /\b(id|identification)\b/i.test(top?.key ?? '')) {
+    return 'fill in every ID number and enclose every document the envelope asks for';
+  }
+  if (!top || top.key === 'unsigned' || top.key === 'mismatch' || /signature/.test(top.key)) {
+    return 'sign the envelope the way you signed your registration';
+  }
+  return 'follow every step on the envelope, and sign it the way you signed your registration';
+}
+
+/** How many reasons a finding lists in a sentence. The numbers below it list them all. */
+const REASONS_LISTED = 4;
 
 function mailRule(store: CoreStore): PlaceRule {
   const latest = store.countiesByYear.get(store.latestYear) ?? [];
@@ -272,10 +295,7 @@ function mailRule(store: CoreStore): PlaceRule {
     sentence: (p) =>
       `In ${p.c.year}, ${perHundred(p.value)} mail ballots returned in ${p.c.countyName}, ${p.stateName} were not counted.` +
       (p.cmp.peerMedian !== null ? ` In similar counties, it was ${perHundred(p.cmp.peerMedian)}.` : ''),
-    detail: ({ c }) => {
-      const top = mailReasons(c)[0];
-      return top ? `The most common reason the county gave: ${perHundred(top.share)} rejected ballots ${top.label}.` : '';
-    },
+    detail: ({ c }) => topReasonSentence(c),
     extraChecks: (p) => {
       const { c } = p;
       const before = (store.countyHistoryByFips.get(c.fips) ?? [])
@@ -345,8 +365,8 @@ function mailRule(store: CoreStore): PlaceRule {
         notes.push({
           id: 'reasons',
           source: 'Reasons the county reported',
-          plainSummary: `Of the rejected ballots, ${joinWords(reasons.map((r) => `${perHundredShort(r.share)} ${r.label}`))}.`,
-          technicalDetail: `Late ${c.mailRejLate ?? 'n/a'}, no signature ${c.mailRejNoSig ?? 'n/a'}, mismatch ${c.mailRejMismatch ?? 'n/a'}, of ${c.mailRej ?? 'n/a'} rejected.`,
+          plainSummary: `Of the rejected ballots, ${joinWords(reasons.slice(0, REASONS_LISTED).map((r) => `${perHundredShort(r.share)} ${r.clause}`))}.`,
+          technicalDetail: `${reasons.map((r) => `${r.item ? `${r.item} ` : ''}${r.key.replace('own:', '')} ${r.count.toLocaleString('en-US')}`).join(', ')}, of ${c.mailRej?.toLocaleString('en-US')} rejected (C9a). EAVS ${SURVEY_ITEM_YEAR} question numbers.`,
         });
       }
       return notes;
@@ -357,20 +377,15 @@ function mailRule(store: CoreStore): PlaceRule {
       'Whether a voter whose ballot was rejected went on to vote another way.',
     ],
     advice: (p) => {
-      const top = mailReasons(p.c)[0]?.key;
       const canFix = hasBallotCuring(lawFor(p.c.stateAbbr)?.tpm_mail_cure);
-      const tip =
-        top === 'late'
-          ? 'send it back early, or return it in person'
-          : 'sign the envelope the way you signed your registration';
       return {
         heading: 'What can I do?',
-        body: `If you vote by mail here: ${tip}, and track your ballot so you hear about a problem ${canFix ? 'in time to fix it' : 'as soon as you can'}. Your election office can tell you how.`,
+        body: `If you vote by mail here: ${mailTip(p.c)}, and track your ballot so you hear about a problem ${canFix ? 'in time to fix it' : 'as soon as you can'}. Your election office can tell you how.`,
         links: [ELECTION_OFFICE_LINK],
       };
     },
     glossary: [
-      { term: 'Rejected', plain: 'The ballot came back but was not counted.', officialCode: 'EAVS C4a ÷ C1b' },
+      { term: 'Rejected', plain: 'The ballot came back but was not counted.', officialCode: `EAVS ${SURVEY_ITEM_YEAR}, C9a ÷ C1b` },
       {
         term: 'Fix a ballot problem',
         plain: 'Some states tell you about a problem, like a missing signature, so you can correct it. Officials call this “curing.”',
@@ -436,12 +451,12 @@ function removalsRule(store: CoreStore): PlaceRule {
       {
         term: 'Taken off the voter list',
         plain: 'No longer registered at that address. The usual reasons are a move, a death, or not voting after a mailed address check.',
-        officialCode: 'EAVS A12a ÷ A1a',
+        officialCode: `EAVS ${SURVEY_ITEM_YEAR}, A12a ÷ A1a`,
       },
       {
         term: 'Removed for not voting',
         plain: 'Taken off after not answering a mailed address check and not voting in two federal elections.',
-        officialCode: 'EAVS A12e',
+        officialCode: `EAVS ${SURVEY_ITEM_YEAR}, A12e`,
       },
     ],
   };
@@ -510,7 +525,7 @@ function provisionalRule(store: CoreStore): PlaceRule {
       {
         term: 'Provisional ballot',
         plain: "The ballot you get when your name or eligibility can't be confirmed at the polls. It is checked after Election Day.",
-        officialCode: 'EAVS E1d ÷ F1a',
+        officialCode: `EAVS ${SURVEY_ITEM_YEAR}, E1d ÷ F1a`,
       },
     ],
   };
@@ -751,7 +766,7 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
           term: 'Similar counties',
           plain: `Counties about as rural or urban, with about as many voters. Here: ${cmp.peerCount.toLocaleString('en-US')} other ${p.bucketLabel} that reported this.`,
         },
-        { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+        { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
       ],
       nextLinks: [
         {
@@ -945,8 +960,11 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
         : `The gap was already there in ${beforeYear}, before most of them left, and it was wider then.`;
   const sentence = `In ${year}, the typical state that left ERIC took ${perHundred(now.groupA)} registered voters off its list. The typical state that stayed took ${perHundredShort(now.groupB)}.`;
   const id = `pattern-eric-removals-${year}`;
-  const title =
-    level === 'about as many'
+  // "More now" would suggest that leaving caused it, so say so when the difference is older than that.
+  const olderGap = level === 'more' && gapBefore > tol && gapNow - gapBefore <= tol;
+  const title = olderGap
+    ? 'States that left a shared voter list program were already taking more people off their lists before most of them left'
+    : level === 'about as many'
       ? 'States that left a shared voter list program took about as many people off their lists as states that stayed'
       : `States that left a shared voter list program took ${level} people off their lists than states that stayed`;
 
@@ -1039,9 +1057,9 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
       {
         term: 'Taken off the voter list',
         plain: 'No longer registered at that address. The usual reasons are a move, a death, or not voting after a mailed address check.',
-        officialCode: 'EAVS A12a ÷ A1a',
+        officialCode: `EAVS ${SURVEY_ITEM_YEAR}, A12a ÷ A1a`,
       },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },
@@ -1231,7 +1249,7 @@ function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
         plain: "Voters pick on a screen and the vote is stored in the machine. Nothing is printed for the voter to check. Officials call it a “paperless DRE.”",
       },
       { term: 'Audit', plain: 'A check of the machine count, often by counting some paper ballots by hand.' },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },
@@ -1410,7 +1428,7 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
     },
     glossary: [
       { term: 'Reporting score', plain: 'Of the federal survey questions that apply to an office, the share it answered with a number.' },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },

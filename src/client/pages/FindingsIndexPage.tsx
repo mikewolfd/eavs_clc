@@ -46,7 +46,7 @@ export function FindingsIndexPage() {
             <p className="eyebrow m-0 mb-2">Where the records agree</p>
             <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">What stands out?</h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Ranked by how many separate records point the same way, not by how big one number is.{' '}
+              Ranked by how many checks agree, not by how big one number is.{' '}
               <Link to="/how-we-know" className="text-[var(--blue)] underline">
                 How this works
               </Link>

@@ -215,6 +215,12 @@ export function computeQuantiles(rawValues: Array<number | null | undefined>): Q
 }
 
 /**
+ * How far from the middle of its group, in robust standard deviations, a place must be to count as higher or
+ * lower than most. Every page uses this one number, so a place can't get two labels for one value.
+ */
+export const UNUSUAL_SPREAD = 1.4;
+
+/**
  * Compares a single jurisdiction's value to its peer group using robust IQR/median
  * and standardized z-score thresholds.
  */
@@ -253,7 +259,7 @@ export function classifyVsPeers(
     };
   }
 
-  const zThreshold = opts.zThreshold ?? 1.5;
+  const zThreshold = opts.zThreshold ?? UNUSUAL_SPREAD;
   const minDiff = opts.minAbsoluteDiff ?? 0.002;
   const robustScale = q.iqr > 1e-9 ? q.iqr / 1.349 : q.sd > 1e-9 ? q.sd : 0;
   const zScore = robustScale > 1e-9 ? (value - q.median) / robustScale : 0;
@@ -916,7 +922,9 @@ export function formatPolicyRuleValue(raw: unknown, daysRaw?: unknown, policyKey
           .replace(/^\w/, (c) => c.toUpperCase());
   const days = cleanNumeric(daysRaw);
   if (days !== null && days > 0) {
-    return `${base} (${Math.round(days)} ${Math.round(days) === 1 ? 'day' : 'days'})`;
+    const count = `${Math.round(days)} ${Math.round(days) === 1 ? 'day' : 'days'}`;
+    // The table counts the days that state law requires. Offices can add more, such as weekends.
+    return `${base} (${pKey === 'early_voting' ? `at least ${count}` : count})`;
   }
   return base;
 }

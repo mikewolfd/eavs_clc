@@ -1,5 +1,6 @@
 import { correctRuleChange, correctStateRules } from './law-corrections.js';
 import { HELD_BACK, heldBackForCounty, heldBackForState, heldBackForTown, onlyTradedRows } from './held-back.js';
+import { moveTownsToOwnCounty, ownCode, type MovedTown } from './town-corrections.js';
 import { rulesNoLongerInForce } from './law-status.js';
 import { MAIL_REASON_COLUMNS, mailReasonsByCounty } from './mail-reasons.js';
 import {
@@ -879,6 +880,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
         vtShiftQuarantineFlag: resolvedState === 'VT' && VT_SHIFT_YEARS.has(year),
         heldBack: null,
         groupVoters: null,
+        townsMovedNote: null,
         alfinHasCountyGov: null,
         alfinUnitScope: null,
         mailTrans: null,
@@ -1196,14 +1198,17 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
   const vcuRows: VcuJurisdictionRow[] = [];
   const vcuByStateYear = new Map<string, VcuJurisdictionRow[]>();
   const vcuByCountyYear = new Map<string, VcuJurisdictionRow[]>();
+  const movedTowns: MovedTown[] = [];
   for (const r of mart9) {
     const yr = cleanNumeric(r.Year);
     const abbr = str(r.State_Abbr).toUpperCase();
-    const geoId = str(r.canonical_geo_id);
-    if (!yr || !abbr || !geoId) continue;
+    const reportedId = str(r.canonical_geo_id);
+    if (!yr || !abbr || !reportedId) continue;
+    const own = ownCode(abbr, str(r.Jurisdiction_Name), reportedId);
+    const geoId = own?.id ?? reportedId;
     const dimRow = dimVcuByGeoId.get(geoId);
-    const countyFipsRaw = normalizeFips(r.county_fips_2022 ?? dimRow?.county_fips_2022);
-    const countyFips = countyFipsRaw || null;
+    const reportedCounty = normalizeFips(r.county_fips_2022 ?? dimVcuByGeoId.get(reportedId)?.county_fips_2022) || null;
+    const countyFips = own?.countyFips ?? reportedCounty;
     const isMultiCountyVcu = Boolean(r.is_multi_county_vcu ?? dimRow?.is_multi_county_vcu);
     const hasUpstreamErrata = Boolean(r.has_upstream_errata_flag);
     const vtQuar = Boolean(r.vt_shift_quarantine_flag) || (abbr === 'VT' && VT_SHIFT_YEARS.has(yr));
@@ -1292,6 +1297,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
       pworkerStatutoryFloorFlag: pwFloor,
     };
     vcuRows.push(row);
+    if (own && reportedCounty) movedTowns.push({ town: row, fromCounty: reportedCounty });
     const syKey = `${yr}:${abbr}`;
     const syList = vcuByStateYear.get(syKey) ?? [];
     syList.push(row);
@@ -1305,6 +1311,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
     }
   }
 
+  moveTownsToOwnCounty(movedTowns, countyYearMap);
   keepTradedRowTotals(stateRatesByStateYear, vcuByStateYear, countyYearMap.values());
   for (const row of vcuRows) holdBackTown(row);
 
@@ -2238,6 +2245,7 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
       `Both county offices and separate city election boards file federal reports in ${st?.name ?? rec.stateAbbr}. County totals here combine reports inside the county area.`,
     );
   }
+  if (rec.townsMovedNote) unknowns.push(rec.townsMovedNote);
   if (rec.pworkerStatutoryFloorFlag) {
     unknowns.push(
       `In ${rec.year}, Massachusetts reported exactly four Election Day poll workers per precinct (the state legal floor) and left out early-voting staff. Voters per poll worker is masked or flagged so it is not read as full staffing.`,

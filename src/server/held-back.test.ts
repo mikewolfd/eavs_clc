@@ -89,3 +89,22 @@ test('No county count is left that is far from the elections on both sides', asy
   }
   assert.deepEqual(off, [], 'check these and add them to held-back.ts and the known-error list');
 });
+
+test('Old Town and Old Orchard Beach are in their own counties, and both county totals follow', async () => {
+  for (const [id, name, fips, registered, ballots, mailBack, removedShare] of [
+    ['2301955225', 'Old Town', '23019', 131_212, 88_276, 21_234, 17_697 / 131_212],
+    ['2303155085', 'Old Orchard Beach', '23031', 192_731, 134_563, 42_767, 17_821 / 192_731],
+  ] as const) {
+    const town = await getTownDetail(id, 2024);
+    assert.equal(town?.name, name);
+    assert.equal(town!.county?.fips, fips);
+    const county = await getCountyDetail(fips, 2024);
+    assert.equal(county?.registeredVoters, registered);
+    assert.equal(county!.turnoutTotal, ballots);
+    assert.equal(county!.measures.find((m) => m.key === 'mail_rejection_rate')?.denominator, mailBack);
+    assert.ok(Math.abs(county!.measures.find((m) => m.key === 'purge_rate')!.value! - removedShare) < 1e-9);
+    const towns = county!.constituentVcus!;
+    assert.ok(towns.some((v) => v.canonicalGeoId === id));
+    assert.equal(towns.reduce((sum, v) => sum + (v.registeredVoters ?? 0), 0), registered);
+  }
+});

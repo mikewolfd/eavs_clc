@@ -262,6 +262,8 @@ export interface CountyYearRecord {
   heldBack: HeldBack | null;
   /** Registered voters used to pick similar counties. The nearest election's count when this year's is held back. */
   groupVoters: number | null;
+  /** Set when a town was moved between this county and another. */
+  townsMovedNote: string | null;
   alfinHasCountyGov: boolean | null;
   alfinUnitScope: string | null;
   // Mart 2
@@ -1203,6 +1205,7 @@ export function buildSyntheticCountyRecord(
     vtShiftQuarantineFlag: meta.stateAbbr === 'VT' && VT_SHIFT_YEARS.has(year),
     heldBack: null,
     groupVoters: null,
+    townsMovedNote: null,
     alfinHasCountyGov: null,
     alfinUnitScope: null,
     mailTrans: null,

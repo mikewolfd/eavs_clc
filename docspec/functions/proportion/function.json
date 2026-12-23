@@ -1,0 +1,52 @@
+{
+  "name": "proportion",
+  "version": "1",
+  "description": "What share a part is of a whole. Empty unless the part is between zero and the whole.",
+  "kind": "scalar",
+  "expression": "CASE WHEN whole > 0 AND part BETWEEN 0 AND whole THEN part / whole END",
+  "arguments": [
+    {
+      "name": "part",
+      "type": "Float64"
+    },
+    {
+      "name": "whole",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Float64",
+  "tests": [
+    {
+      "name": "only real parts",
+      "arguments": [
+        [
+          1,
+          4
+        ],
+        [
+          5,
+          4
+        ],
+        [
+          -1,
+          4
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          null,
+          4
+        ]
+      ],
+      "expected": [
+        0.25,
+        null,
+        null,
+        null,
+        null
+      ]
+    }
+  ]
+}

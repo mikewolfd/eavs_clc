@@ -105,6 +105,10 @@
       "type": "Utf8"
     },
     {
+      "name": "recipient_state",
+      "type": "Utf8"
+    },
+    {
       "name": "total_grant_usd",
       "type": "Float64"
     }

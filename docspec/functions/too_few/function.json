@@ -1,0 +1,43 @@
+{
+  "name": "too_few",
+  "version": "1",
+  "description": "Whether a count is above zero but too small for a stable rate.",
+  "kind": "scalar",
+  "expression": "(count > 0 AND count < 30) IS TRUE",
+  "arguments": [
+    {
+      "name": "count",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Boolean",
+  "tests": [
+    {
+      "name": "under thirty",
+      "arguments": [
+        [
+          0
+        ],
+        [
+          1
+        ],
+        [
+          29
+        ],
+        [
+          30
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        false,
+        true,
+        true,
+        false,
+        false
+      ]
+    }
+  ]
+}

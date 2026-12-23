@@ -30,8 +30,7 @@ WITH rates AS (
          w.* EXCEPT ("Year", "State_Abbr"), e.zero_mail_rejections, e.mail_swap OR x.mail_swap IS TRUE AS mail_swap,
          CASE WHEN c.eavs_mail_trans_tot >= c.eavs_mail_ret THEN c.eavs_mail_trans_tot - c.eavs_mail_ret END AS unreturned,
          -- Rhode Island gave its 2020 counted ballots as its sent ballots. Its rejection rate still holds.
-         (c."Year" = 2020 AND c."State_Abbr" = 'RI' AND c.eavs_mail_trans_tot = c.eavs_mail_count AND c.eavs_mail_rej_tot >= 0
-          AND c.eavs_mail_ret = c.eavs_mail_count + c.eavs_mail_rej_tot) IS TRUE AS counted_as_sent
+         counted_as_sent(c."Year", c."State_Abbr", c.eavs_mail_trans_tot, c.eavs_mail_ret, c.eavs_mail_count, c.eavs_mail_rej_tot) AS counted_as_sent
   FROM county_totals c
   LEFT JOIN rates r ON r."Year" = c."Year" AND r."State_Abbr" = c."State_Abbr" AND r.county_fips_2022 = c.county_fips_2022
   LEFT JOIN cures k ON k."Year" = c."Year" AND k."State_Abbr" = c."State_Abbr" AND k.county_fips_2022 = c.county_fips_2022
@@ -47,9 +46,7 @@ WITH rates AS (
   LEFT JOIN law_in_force w ON w."Year" = c."Year" AND w."State_Abbr" = c."State_Abbr"
 ), tested AS (
   SELECT *,
-         mail_swap OR (eavs_mail_rej_tot > eavs_mail_ret) IS TRUE OR (eavs_mail_ret < eavs_mail_count) IS TRUE
-           OR (eavs_mail_count = eavs_mail_ret AND eavs_mail_rej_tot > 0) IS TRUE
-           OR (eavs_mail_trans_tot = 0 AND eavs_mail_ret = 0 AND eavs_turnout_mail > 0) IS TRUE AS is_impossible,
+         mail_swap OR impossible_mail(eavs_mail_trans_tot, eavs_mail_ret, eavs_mail_count, eavs_mail_rej_tot, eavs_turnout_mail) AS is_impossible,
          (eavs_mail_ret > eavs_mail_trans_tot) IS TRUE OR (unreturned + eavs_mail_rej_tot > eavs_mail_trans_tot) IS TRUE AS is_over_sent,
          (state_admin_mail_accepted + state_admin_mail_rejected > state_admin_mail_returned) IS TRUE AS state_is_impossible,
          coalesce(state_admin_mail_returned, state_admin_mail_sent) AS state_whole,
@@ -76,8 +73,7 @@ SELECT * EXCEPT (state_admin_mail_source, state_admin_mail_channel),
        CASE WHEN has_state_admin_mail_detail THEN state_admin_mail_source END AS state_admin_mail_source,
        CASE WHEN has_state_admin_mail_detail THEN state_admin_mail_channel END AS state_admin_mail_channel,
        CASE WHEN has_state_admin_mail_detail THEN state_is_impossible END AS state_admin_mail_conservation_bad_flag,
-       CASE WHEN NOT state_is_impossible AND state_admin_mail_rejected BETWEEN 0 AND state_whole
-            THEN share(state_admin_mail_rejected, state_whole) END AS state_admin_mail_rejection_rate,
+       unless(state_is_impossible, proportion(state_admin_mail_rejected, state_whole)) AS state_admin_mail_rejection_rate,
        CASE WHEN NOT state_is_impossible AND state_admin_mail_cured >= 0 AND state_admin_mail_rejected >= 0
             THEN share(state_admin_mail_cured, state_admin_mail_cured + state_admin_mail_rejected) END AS state_admin_mail_cure_success_rate,
        coalesce(usps_sdc_active_flag OR usps_mpfr_lpc_affected_flag, has_new_plant) AS usps_mod_has_sdc_or_mpfr,

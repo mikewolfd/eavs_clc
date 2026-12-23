@@ -37,5 +37,10 @@
     "congress",
     "cd_geoid",
     "metric_name"
+  ],
+  "mart_9_vcu_jurisdictions": [
+    "Year",
+    "State_Abbr",
+    "canonical_geo_id"
   ]
 }

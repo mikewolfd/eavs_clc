@@ -38,7 +38,7 @@ SQL_TYPES = {
     "yes_no": "BOOLEAN",
     "date": "DATE",
 }
-READ = re.compile(r"\b(?:FROM|JOIN)\s+([a-z]\w*)")
+READ = re.compile(r"(?<!DISTINCT )\b(?:FROM|JOIN)\s+([a-z]\w*)")
 
 
 def yes_no(column: str, kind: pa.DataType) -> str:
@@ -191,10 +191,10 @@ def table_step(name: str) -> tuple[dict, list[str]]:
 
 def answer_schema(name: str) -> pa.Schema:
     """The column names and types that the project already declares for an answer table."""
-    from companions import mart
+    from companions import mart, vcu_mart
 
-    number = name.split("_")[1]
-    return getattr(mart, f"MART_{number}_SCHEMA")
+    constant = f"MART_{name.split('_')[1]}_SCHEMA"
+    return getattr(mart, constant, None) or getattr(vcu_mart, constant)
 
 
 ARROW_TO_SQL = {

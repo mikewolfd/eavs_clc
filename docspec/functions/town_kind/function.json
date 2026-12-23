@@ -1,0 +1,47 @@
+{
+  "name": "town_kind",
+  "version": "1",
+  "description": "Whether a name says it is a town, city, village or township.",
+  "kind": "scalar",
+  "expression": "replace(replace(coalesce(regexp_match(upper(trim(name)), '^(?:THE\\s+)?(?:CHARTER\\s+)?(TOWNSHIP|TOWN|CITY|VILLAGE|BOROUGH)(?:\\s+OF\\s|$)')[1], regexp_match(upper(trim(name)), '\\s(TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH)$')[1]), 'TWP', 'TOWNSHIP'), 'CHARTER ', '')",
+  "arguments": [
+    {
+      "name": "name",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Utf8",
+  "tests": [
+    {
+      "name": "kinds",
+      "arguments": [
+        [
+          "TOWN OF ADAMS - ADAMS COUNTY"
+        ],
+        [
+          "BOSTON CITY"
+        ],
+        [
+          "charter township"
+        ],
+        [
+          "Village"
+        ],
+        [
+          "ADAMS"
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        "TOWN",
+        "CITY",
+        "TOWNSHIP",
+        "VILLAGE",
+        null,
+        null
+      ]
+    }
+  ]
+}

@@ -34,6 +34,5 @@ def grant_places(tables, parameters):
         ]
     else:
         grants = grants[grants["is_government_grantee"].astype(bool)]
-    return grants[
-        ["Year", "county_fips_2022", "recipient_name", "recipient_irc_section", "total_grant_usd"]
-    ]
+    keep = ["Year", "county_fips_2022", "recipient_name", "recipient_irc_section"]
+    return grants[[*keep, "recipient_state", "total_grant_usd"]]

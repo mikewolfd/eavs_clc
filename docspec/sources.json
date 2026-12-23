@@ -523,7 +523,14 @@
         "from": [
           "change_in_results"
         ]
-      }
+      },
+      "municipality": {
+        "rule": "text",
+        "from": [
+          "municipality_name"
+        ]
+      },
+      "ballots_in_batch": "number"
     }
   },
   "ga_rla_audits": {
@@ -976,7 +983,10 @@
       "is_multi_county": "flag",
       "total_deactivated": "number",
       "no_response": "number"
-    }
+    },
+    "keys": [
+      "Year"
+    ]
   },
   "ut_nvra_monthly": {
     "files": [
@@ -1305,7 +1315,8 @@
         ]
       },
       "distinct_site_count": "number",
-      "distinct_precinct_count": "number"
+      "distinct_precinct_count": "number",
+      "jurisdiction_name": "text"
     }
   },
   "polling_registry": {
@@ -4870,6 +4881,191 @@
         "rule": "number",
         "missing": "2"
       }
+    }
+  },
+  "medsl_2024_precincts": {
+    "files": [
+      "medsl_2024_official_precinct*.parquet"
+    ],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "jurisdiction_fips": "text",
+      "jurisdiction_name": "text",
+      "precinct": "text",
+      "office": "text",
+      "stage": "text",
+      "party_simplified": "text",
+      "votes": "number",
+      "is_mode_total_duplicate": "flag",
+      "special": "flag",
+      "is_residual_or_non_candidate": "flag"
+    },
+    "keys": [
+      "State_Abbr"
+    ]
+  },
+  "nyt_2024_precincts": {
+    "files": [
+      "nyt_2024_pres_precincts*.parquet"
+    ],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "GEOID": "text",
+      "votes_dem": "number",
+      "votes_rep": "number",
+      "votes_total": "number"
+    },
+    "keys": [
+      "State_Abbr"
+    ]
+  },
+  "ma_registration": {
+    "files": [
+      "ma_sec_registration*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "geo_level": "text",
+      "jurisdiction_name": "text",
+      "registered_voters": "number"
+    }
+  },
+  "ma_turnout": {
+    "files": [
+      "ma_sec_turnout_mail*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "town_name": "text",
+      "ballots_cast": "number",
+      "mail_ballots_mailed": "number",
+      "mail_ballots_returned": "number",
+      "mail_ballots_accepted": "number",
+      "mail_ballots_rejected": "number"
+    }
+  },
+  "mohr_town_finance": {
+    "files": [
+      "mohr_general_finance*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "jurisdiction_name": "text",
+      "jurisdiction_type": "text",
+      "ct_town_fips": "text",
+      "jurisdiction_fips_10": {
+        "rule": "text",
+        "from": [
+          "jurisdiction_fips_10",
+          "fips_10_digit"
+        ]
+      },
+      "total_expenditure": "number"
+    },
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "state_comptroller_spending": {
+    "files": [
+      "state_comptroller_elections*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "ct_town_fips": "text",
+      "jurisdiction_name": "text",
+      "jurisdiction_type": "text",
+      "coa_scope_grade": "label",
+      "reported_amount_usd": "number"
+    },
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "town_equipment": {
+    "files": [
+      "verified_voting_dre_audit_2024_jurisdiction*.parquet"
+    ],
+    "columns": {
+      "eavs_row_id": "text",
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "fips_10_digit": "text",
+      "verifier_has_paperless_dre": "yes_no",
+      "dre_agreement_status": "text"
     }
   }
 }

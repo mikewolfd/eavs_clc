@@ -5,7 +5,7 @@ WITH reports AS (
   SELECT CAST((("Year" + 1) / 2) * 2 AS BIGINT) AS "Year", county_fips_2022, 'wi_list_maint' AS source,
          total_deactivated AS removed, no_response AS inactive
   FROM wi_list_maintenance
-  WHERE NOT is_multi_county AND (upper(municipality) LIKE '%MULTIPLE COUNTIES%') IS NOT TRUE
+  WHERE county_fips_2022 IS NOT NULL AND NOT is_multi_county AND (upper(municipality) LIKE '%MULTIPLE COUNTIES%') IS NOT TRUE
   UNION ALL
   SELECT "Year", county_fips_2022, 'ut_nvra', record_count,
          CASE WHEN regexp_like(code(removal_reason), 'inact|no.?vote|confirm|nvra') THEN record_count ELSE 0.0 END

@@ -6,14 +6,19 @@
   "description": "Node.js migration of the EAVS Data & Wait-Time Telemetry Poller (mikewolfd/eavs_clc).",
   "scripts": {
     "dev": "tsx src/server.ts",
-    "build": "vite build && tsc -p tsconfig.server.json && node -e \"const fs=require('node:fs'),path=require('node:path');fs.cpSync('src/data','dist/data',{recursive:true});for(const f of ['upstream_errata.csv','historical_geo_overrides.csv','eric_membership_timeline.csv','ct_town_planning_region_fips.csv']){const src=path.join('eavs','assets',f);if(fs.existsSync(src))fs.copyFileSync(src,path.join('dist','data',f));}\"",
+    "build": "vite build && tsc -p tsconfig.server.json && node -e \"const fs=require('node:fs');fs.cpSync('src/data','dist/data',{recursive:true});\"",
+    "build:static": "tsx src/static/build.ts",
     "start": "NODE_ENV=production node dist/server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test src/normalize-poller.test.ts src/server/analytics.test.ts src/server/data-service.test.ts src/server/reconciliation.test.ts src/server/api-contract.test.ts",
+    "test:static": "tsx --test src/static/static-site.test.ts",
     "test:unit": "tsx --test src/normalize-poller.test.ts src/server/analytics.test.ts",
     "test:contract": "tsx --test src/server/api-contract.test.ts src/server/reconciliation.test.ts",
-    "test:e2e": "tsx --test e2e/app.e2e.ts"
+    "test:e2e": "tsx --test e2e/app.e2e.ts",
+    "serve:static": "tsx src/static/serve.ts",
+    "test:smoke:static": "E2E_STATIC=1 E2E_BASE_URL=${E2E_BASE_URL:-http://localhost:4173} tsx --test e2e/smoke.e2e.ts",
+    "test:e2e:static": "E2E_STATIC=1 E2E_BASE_URL=${E2E_BASE_URL:-http://localhost:4173} tsx --test e2e/app.e2e.ts"
   },
   "dependencies": {
     "@tailwindcss/vite": "^4.3.5",

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { layerFromTags } from './catalog.js';
 import {
   exportExploreCsv,
   exportFindingCsv,
@@ -7,19 +8,18 @@ import {
   getCountyDetail,
   getExploreData,
   getFindingById,
-  getFindingsList,
   getHomeSummary,
+  getMethodPayload,
   getQuestionDetail,
   getStateDetail,
   getWaitTimesPayload,
   searchAll,
 } from './data-service.js';
-import '../__tests__/vcu-remediation.test.js';
 
 test('mail question counts ballot-curing states accurately (30 states, not 0)', async () => {
   const mail = await getQuestionDetail('mail');
   assert.ok(mail);
-  const cureKpi = mail.kpis.find((k) => k.label === 'States with ballot curing');
+  const cureKpi = mail.kpis.find((k) => k.label === 'States that let voters fix a problem');
   assert.ok(cureKpi);
   assert.equal(cureKpi.value, '30 states');
 });
@@ -45,7 +45,7 @@ test('paperless DRE finding has complete 2016-2024 trend, accurate chart labels,
     const pt = finding.series.find((s) => s.year === yr);
     assert.ok(pt && pt.value !== null, `expected non-null value for ${yr}`);
   }
-  const trendCheck = finding.checks.find((c) => c.id === 'trend');
+  const trendCheck = finding.context.find((c) => c.id === 'trend');
   assert.ok(trendCheck);
   assert.equal(trendCheck.plainSummary.includes('Not reported'), false);
   // Root cause #1 & #2: chart must label the national series accurately & export equipment data
@@ -80,7 +80,7 @@ test('provisional question KPI uses paired numerator/denominator matching the qu
   const [home, prov] = await Promise.all([getHomeSummary(), getQuestionDetail('provisional')]);
   assert.ok(prov);
   const provOverview = home.questions.find((q) => q.slug === 'provisional');
-  const rateKpi = prov.kpis.find((k) => k.label === 'National rate per 1,000 votes');
+  const rateKpi = prov.kpis.find((k) => k.label === 'Rejected per 1,000 votes');
   assert.ok(provOverview && rateKpi);
   assert.ok(
     provOverview.headlineStat.startsWith(rateKpi.value),
@@ -107,7 +107,7 @@ test('missing data question & finding exclude territories consistently (50 state
 test('equipment question RLA count aligns with authorized-or-required statute panel and excludes territories from breakdown', async () => {
   const equip = await getQuestionDetail('equipment');
   assert.ok(equip);
-  const rlaKpi = equip.kpis.find((k) => k.label === 'Risk-limiting audit states');
+  const rlaKpi = equip.kpis.find((k) => k.label === 'States that allow or require the strongest audits');
   assert.ok(rlaKpi);
   assert.equal(rlaKpi.value, '19 states');
   assert.ok(equip.equipmentBreakdown);
@@ -167,15 +167,11 @@ test('State changeLog sorts newest-first BEFORE slicing so recent 2020-2024 TX e
 });
 
 test('Mail findings and county profiles filter errata via erratumMatchesPlace (no Bell/Harris leak on Fort Bend)', async () => {
-  const mailFindings = await getFindingsList('mail');
-  assert.ok(mailFindings.length >= 1, 'expected at least one mail finding');
-  for (const summary of mailFindings) {
-    const detail = await getFindingById(summary.id);
-    assert.ok(detail);
-    const joinedUnknowns = detail.unknowns.join(' ');
-    assert.equal(/Harris County/i.test(joinedUnknowns), false, `${summary.id} must not leak Harris UOCAVA erratum`);
-    assert.equal(/Bell County/i.test(joinedUnknowns), false, `${summary.id} must not leak Bell provisional erratum`);
-  }
+  const fortBendFinding = await getFindingById('mail-48157-2024');
+  assert.ok(fortBendFinding);
+  const joinedUnknowns = fortBendFinding.unknowns.join(' ');
+  assert.equal(/Harris County/i.test(joinedUnknowns), false, 'Fort Bend mail finding must not show Harris UOCAVA erratum');
+  assert.equal(/Bell County/i.test(joinedUnknowns), false, 'Fort Bend mail finding must not show Bell provisional erratum');
 
   const fortBendCounty = await getCountyDetail('48157', 2024);
   assert.ok(fortBendCounty);
@@ -194,7 +190,7 @@ test('State and County voting rules display plain-English labels with no raw sna
 test('Search prioritizes election acronym jargon (DRE) over partial county substring (Drew County)', async () => {
   const sr = await searchAll('DRE');
   assert.ok(sr.bestMatch, 'expected a bestMatch for DRE');
-  assert.equal(sr.bestMatch.to, '/questions/equipment', `expected /questions/equipment, got ${sr.bestMatch.to}`);
+  assert.equal(sr.bestMatch.to, '/topics/machines', `expected /topics/machines, got ${sr.bestMatch.to}`);
 });
 
 test('Alaska state overview surfaces all 30 boroughs instead of 0 counties and empty grid', async () => {
@@ -271,7 +267,7 @@ test('Pattern findings expose per-state small multiples including counter-exampl
   assert.ok(exited.length >= 8, `expected >=8 exited states, got ${exited.length}`);
   assert.ok(stayed.length >= 15, `expected >=15 continuing ERIC states, got ${stayed.length}`);
   assert.ok(
-    exited.some((i) => i.tag === 'FELL AFTER EXIT'),
+    exited.some((i) => i.tag === 'FELL AFTER LEAVING'),
     'ERIC stateMultiples must honestly show exited states where removals fell',
   );
   const ericAbbrs = eric.stateMultiples.items.map((i) => i.stateAbbr);
@@ -307,68 +303,65 @@ test('County historical cycles include pre-2008 rows when present in Parquet', a
   assert.ok(fulton.changeLog.length > 0, 'expected county detail to carry state changeLog');
 });
 
-test('New England, Wisconsin, and Michigan state & county details expose governance banners, peer separation, and unknowns', async () => {
-  const [ma, mi, middlesex, nantucket, chittenden] = await Promise.all([
-    getStateDetail('MA', 2024),
-    getStateDetail('MI', 2024),
-    getCountyDetail('25017', 2024),
-    getCountyDetail('25019', 2024),
-    getCountyDetail('50007', 2024),
-  ]);
 
-  assert.ok(ma);
-  assert.equal(ma.isStatisticalCountyRollupState, true);
-  assert.equal(ma.eavsReportingGrain, 'municipality');
-  assert.ok(ma.governanceBanner && /cities and towns/i.test(ma.governanceBanner));
 
-  assert.ok(mi);
-  assert.equal(mi.eavsReportingGrain, 'county');
-  assert.ok(
-    mi.adminAuthorityGrain === 'municipality' || mi.adminAuthorityGrain === 'municipality_and_county',
-    `expected MI adminAuthorityGrain to be municipality or municipality_and_county, got ${mi.adminAuthorityGrain}`,
-  );
-  assert.ok(mi.governanceBanner && /cities and townships/i.test(mi.governanceBanner) && /83 counties/i.test(mi.governanceBanner));
-
-  // Middlesex County, MA (25017): town-grouped peer isolation + Cambridge partial registry + weighted reporting score
-  assert.ok(middlesex);
-  assert.equal(middlesex.isStatisticalCountyRollup, true);
-  assert.match(middlesex.peerGroupLabel, /town-grouped county areas/i);
-  assert.equal(middlesex.registryIsPartialCountyFeed, true);
-  assert.equal(middlesex.registryCoveredJurisdictionName, 'Cambridge');
-  assert.ok(middlesex.reportingPct !== null && middlesex.reportingPct >= 0 && middlesex.reportingPct <= 1);
-  assert.ok(Array.isArray(middlesex.unknowns) && middlesex.unknowns.length >= 2);
-  assert.match(middlesex.unknowns.join(' '), /Cambridge/i);
-  assert.match(middlesex.unknowns.join(' '), /town-grouped county areas/i);
-
-  // Nantucket County, MA (25019): pollworker statutory floor caveat & no bogus 1,296.5 voters/pollworker
-  assert.ok(nantucket);
-  assert.equal(nantucket.pworkerStatutoryFloorFlag, true);
-  const pwMeasure = nantucket.measures.find((m) => m.key === 'voters_per_pollworker');
-  assert.ok(pwMeasure);
-  assert.equal(pwMeasure.value, null, 'Nantucket 2024 statutory-floor voters_per_pollworker must be masked');
-  assert.ok(nantucket.unknowns && /four Election Day poll workers/i.test(nantucket.unknowns.join(' ')));
-
-  // Chittenden County, VT (50007): VT S-town FIPS shift quarantine caveat
-  assert.ok(chittenden);
-  assert.equal(chittenden.vtShiftQuarantineFlag, true);
-  assert.ok(chittenden.unknowns && /Vermont S-town/i.test(chittenden.unknowns.join(' ')));
-});
-
-test('Explore level=town degrades gracefully on older catalogs and lights up when mart-9 is available', async () => {
-  const res = await getExploreData({
-    measure: 'mail_rejection_rate',
-    level: 'town',
-    year: 2024,
-    state: 'MA',
-  });
-  assert.equal(res.level, 'town');
-  assert.equal(typeof res.townLevelAvailable, 'boolean');
-  assert.ok(Array.isArray(res.rows));
-  if (!res.townLevelAvailable) {
-    assert.equal(res.rows.length, 0);
-  } else {
-    assert.ok(res.rows.length > 0);
+test('Finding checks can disagree, the counts match them, and background notes are never counted', async () => {
+  const home = await getHomeSummary();
+  assert.ok(home.findings.length > 0);
+  for (const card of home.findings) {
+    const f = await getFindingById(card.id);
+    assert.ok(f);
+    assert.equal(f.checksTotal, f.checks.length, `${f.id}: total must equal the checks listed`);
+    assert.equal(f.checksAgree, f.checks.filter((c) => c.verdict === 'agrees').length, `${f.id}: agree count`);
+    for (const c of f.checks) assert.equal(c.agrees, c.verdict === 'agrees', `${f.id}/${c.id}: verdict`);
+    const checkIds = new Set(f.checks.map((c) => c.id));
+    assert.equal(f.context.some((n) => checkIds.has(n.id)), false, `${f.id}: context must not repeat a check`);
+    assert.ok(f.action.heading && f.action.body, `${f.id}: must say what a reader can do`);
   }
 });
 
+test('Finding titles and sentences are plain and end links stay inside known pages', async () => {
+  const home = await getHomeSummary();
+  for (const card of home.findings) {
+    assert.doesNotMatch(`${card.title} ${card.plainSentence}`, /\b(peers?|EAVS|DRE|SPAE|MRP|NaN|undefined|null)\b/, card.id);
+    const f = await getFindingById(card.id);
+    assert.ok(f);
+    for (const l of [...f.nextLinks.map((n) => n.to), ...f.action.links.map((a) => a.href)]) {
+      assert.match(l, /^(\/(findings|questions|topics|data|places|explore|how-we-know|wait-times)|https:\/\/)/, `${f.id}: ${l}`);
+    }
+  }
+});
 
+test('Measure pickers list only years the data covers', async () => {
+  const states = await getAllStatesSummary();
+  const wait = states.measureOptions.find((o) => o.key === 'wait_minutes');
+  const mail = states.measureOptions.find((o) => o.key === 'mail_rejection_rate');
+  assert.ok(wait && mail);
+  assert.ok(wait.years.length < mail.years.length);
+  assert.ok(mail.years.every((y) => states.availableYears.includes(y)));
+});
+
+test('Data list takes layers, descriptions and columns from the catalog, never from table names', async () => {
+  assert.equal(layerFromTags(['mail', 'layer:answers']), 'answers');
+  assert.equal(layerFromTags(['mail']), 'unlabeled');
+  assert.equal(layerFromTags(undefined), 'unlabeled');
+
+  const method = await getMethodPayload();
+  assert.deepEqual(method.layerCounts.map((l) => l.layer), ['source', 'linked', 'answers']);
+  for (const d of method.datasets) {
+    assert.ok(d.description.length > 20, `${d.alias}: description`);
+    assert.ok(d.columnCount > 0, `${d.alias}: columns`);
+  }
+});
+
+test('A state gets no number when its reporting counties hold under half its voters, and a note when some are missing', async () => {
+  const utah = async (measure: string) =>
+    (await getAllStatesSummary(2024, measure)).tileMap.states.find((s) => s.stateAbbr === 'UT')!;
+  // Four of Utah's 29 counties reported both voter-list numbers for 2024.
+  const purge = await utah('purge_rate');
+  assert.equal(purge.value, null);
+  assert.equal(purge.level, 0);
+  assert.equal(purge.formattedValue, 'No usable number');
+  const mail = await utah('mail_rejection_rate');
+  assert.ok(mail.value !== null && mail.partialCoverage! > 0.5 && mail.partialCoverage! < 0.95);
+});

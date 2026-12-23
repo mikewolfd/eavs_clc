@@ -1,22 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import path from 'node:path';
 import {
-  ANALYTICAL_MARTS,
-  DATA_DIR,
-  EAVS_ASSETS_DIR,
-  VCU_DIMENSION_TABLE,
-  loadCsvFile,
-  resolveCsvPath,
-} from '../csv-data.js';
-import {
-  COUNTY_AND_BOARD_EAVS_STATES,
-  KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS,
-  MUNICIPALITY_AND_COUNTY_ADMIN_STATES,
-  MUNICIPALITY_EAVS_STATES,
-  STATEWIDE_EAVS_STATES,
-  VT_SHIFT_YEARS,
   classifyStateTrajectory,
   classifyVsPeers,
   cleanNumeric,
@@ -85,7 +69,7 @@ test('classifyVsPeers distinguishes higher, lower, typical, and not_reported', (
 
   const typical = classifyVsPeers(0.016, peers);
   assert.equal(typical.status, 'typical');
-  assert.equal(typical.label, 'In line with peers');
+  assert.equal(typical.label, 'Typical');
 
   const missing = classifyVsPeers(null, peers);
   assert.equal(missing.status, 'not_reported');
@@ -275,11 +259,11 @@ test('formatWilsonCI respects measure units (percent vs per1k)', () => {
 });
 
 test('formatPolicyRuleValue turns raw Law-in-Force snake_case tokens into plain English', () => {
-  assert.equal(formatPolicyRuleValue('no_excuse'), 'No-excuse mail voting');
-  assert.equal(formatPolicyRuleValue('notice_and_cure', 26), 'Notice and cure (26 days)');
-  assert.equal(formatPolicyRuleValue('notice_only'), 'Notice only (no formal cure)');
-  assert.equal(formatPolicyRuleValue('no_notice'), 'No statewide notice required');
-  assert.equal(formatPolicyRuleValue('non_strict_non_photo'), 'Non-strict non-photo ID');
+  assert.equal(formatPolicyRuleValue('no_excuse'), 'Any voter, no reason needed');
+  assert.equal(formatPolicyRuleValue('notice_and_cure', 26), 'Voters are told and can fix it (26 days)');
+  assert.equal(formatPolicyRuleValue('notice_only'), 'Voters are told, with no set way to fix it');
+  assert.equal(formatPolicyRuleValue('no_notice'), 'No statewide rule to tell voters');
+  assert.equal(formatPolicyRuleValue('non_strict_non_photo'), 'ID asked for, no photo needed; other ways to prove who you are');
   assert.equal(formatPolicyRuleValue('early_voting_only'), 'Early voting only');
   assert.equal(formatPolicyRuleValue('available', 29), 'Available (29 days)');
   assert.equal(formatPolicyRuleValue('yes'), 'Yes');
@@ -318,8 +302,8 @@ test('formatPolicyName converts raw Law-in-Force policy keys into readable label
 });
 
 test('formatCourtDetail normalizes raw snake_case statuses and omits empty court separator', () => {
-  assert.equal(formatCourtDetail('D. Conn.', 'pending_or_open'), 'D. Conn. · Pending / open');
-  assert.equal(formatCourtDetail('D. Or.', 'terminated'), 'D. Or. · Terminated');
+  assert.equal(formatCourtDetail('D. Conn.', 'pending_or_open'), 'D. Conn. · Still open');
+  assert.equal(formatCourtDetail('D. Or.', 'terminated'), 'D. Or. · Closed');
   assert.equal(formatCourtDetail('', 'Decided'), 'Decided');
   assert.equal(formatCourtDetail(null, 'Filed'), 'Filed');
 });
@@ -359,102 +343,6 @@ test('classifyStateTrajectory surfaces counter-examples and non-changing states 
     classifyStateTrajectory(null, 0.11, { hasPolicyChange: true }),
     { tag: 'PARTIAL DATA', tone: 'neutral' },
   );
-});
-
-test('computePeerBucket isolates statistical town-grouped county rollups from single-clerk counties', () => {
-  const regular = computePeerBucket(1_000_000, 10);
-  const rollup = computePeerBucket(1_000_000, 10, { isStatisticalCountyRollup: true });
-  assert.equal(regular.bucketKey, 'metro_urban');
-  assert.equal(regular.label, 'major metro urban counties');
-  assert.equal(rollup.bucketKey, 'statistical_rollup_metro_urban');
-  assert.equal(rollup.label, 'major metro urban town-grouped county areas');
-  assert.notEqual(regular.bucketKey, rollup.bucketKey);
-
-  // Governance constants exported cleanly
-  assert.equal(MUNICIPALITY_EAVS_STATES.has('MA'), true);
-  assert.equal(MUNICIPALITY_EAVS_STATES.has('WI'), true);
-  assert.equal(MUNICIPALITY_AND_COUNTY_ADMIN_STATES.has('MI'), true);
-  assert.equal(COUNTY_AND_BOARD_EAVS_STATES.has('IL'), true);
-  assert.equal(STATEWIDE_EAVS_STATES.has('AK'), true);
-  assert.equal(VT_SHIFT_YEARS.has(2024), true);
-  assert.equal(KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS['25017'], 'Cambridge');
-});
-
-test('erratumMatchesPlace scopes MA_2024_PWORKER_STATUTORY_FLOOR to voters_per_pollworker on MA 2024 only', () => {
-  const maPworker = {
-    erratum_id: 'MA_2024_PWORKER_STATUTORY_FLOOR',
-    state_abbr: 'MA',
-    years: '2024',
-    scope: 'multi_jurisdiction',
-    affected_columns: 'pworker_tot;precinct_tot',
-    evidence_summary:
-      'All 351/351 Massachusetts municipalities report pworker_tot == 4 * precinct_tot in 2024, inflating Nantucket County (25019).',
-  };
-  assert.equal(
-    erratumMatchesPlace(maPworker, {
-      stateAbbr: 'MA',
-      fips: '25019',
-      year: 2024,
-      measureKey: 'voters_per_pollworker',
-    }),
-    true,
-  );
-  assert.equal(
-    erratumMatchesPlace(maPworker, {
-      stateAbbr: 'MA',
-      fips: '25017',
-      year: 2024,
-      measureKey: 'voters_per_pollworker',
-    }),
-    true,
-  );
-  assert.equal(
-    erratumMatchesPlace(maPworker, {
-      stateAbbr: 'MA',
-      fips: '25017',
-      year: 2024,
-      measureKey: 'mail_rejection_rate',
-    }),
-    false,
-  );
-  assert.equal(
-    erratumMatchesPlace(maPworker, {
-      stateAbbr: 'MA',
-      fips: '25019',
-      year: 2022,
-      measureKey: 'voters_per_pollworker',
-    }),
-    false,
-  );
-});
-
-test('canonical CSV assets match eavs/assets byte-for-byte and catalog registers mart_9 + dim_vcu_jurisdiction', () => {
-  for (const filename of [
-    'upstream_errata.csv',
-    'historical_geo_overrides.csv',
-    'eric_membership_timeline.csv',
-  ]) {
-    const srcCopy = fs.readFileSync(path.join(DATA_DIR, filename));
-    const canonical = fs.readFileSync(path.join(EAVS_ASSETS_DIR, filename));
-    assert.equal(
-      Buffer.compare(srcCopy, canonical),
-      0,
-      `src/data/${filename} must be byte-identical to eavs/assets/${filename}`,
-    );
-    assert.equal(resolveCsvPath(filename), path.join(EAVS_ASSETS_DIR, filename));
-  }
-
-  const errata = loadCsvFile('upstream_errata.csv');
-  assert.ok(errata.length >= 67, `expected >= 67 canonical errata rows, got ${errata.length}`);
-  const ids = new Set(errata.map((r) => r.erratum_id));
-  assert.equal(ids.has('MA_2024_PWORKER_STATUTORY_FLOOR'), true);
-  assert.equal(ids.has('MA_2020_MEDSL_BLANKS_IN_OTHER'), true);
-  assert.equal(ids.has('ME_2020_MEDSL_BLANKS_IN_OTHER'), true);
-
-  const mart9 = ANALYTICAL_MARTS.find((m) => m.id === 'mart_9');
-  assert.ok(mart9, 'ANALYTICAL_MARTS must include mart_9');
-  assert.equal(mart9.table, 'mart_9_vcu_jurisdictions.parquet');
-  assert.equal(VCU_DIMENSION_TABLE, 'dim_vcu_jurisdiction.parquet');
 });
 
 

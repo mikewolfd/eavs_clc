@@ -1,0 +1,218 @@
+/**
+ * Congressional districts. Election offices report by county, and most districts split at least one
+ * county, so most district numbers are estimates with a range. The page always says which.
+ */
+import { cleanNumeric, computeQuantiles, formatMeasureValue } from './analytics.js';
+import { boolVal, is50StateOrDc, MEASURE_SPECS, str, type CoreStore } from './core-store.js';
+import { loadParquetTable } from './sources.js';
+import { capitalize } from './narrative.js';
+import type { DistrictDetailResponse, DistrictMeasure, DistrictSummary, MeasureUnit, PeerStatus } from './types.js';
+
+const ROLLUP_TABLE = 'mart-8-cd-rollups-cvr-forensics';
+
+/** The rollup's rates. Two of them divide by something other than the site's county measures do. */
+const DISTRICT_MEASURES: Array<{ metric: string; key: string; topicSlug: string; label: string; said: string; unit: MeasureUnit }> = [
+  { metric: 'mail_rejection_rate', key: 'mail_rejection_rate', topicSlug: 'mail-voting', label: MEASURE_SPECS.mail_rejection_rate!.label, said: 'mail ballots sent back were rejected', unit: 'percent' },
+  { metric: 'purge_rate', key: 'purge_rate', topicSlug: 'voter-rolls', label: MEASURE_SPECS.purge_rate!.label, said: 'registered voters were taken off the list', unit: 'percent' },
+  { metric: 'provisional_rejection_rate', key: 'provisional_share_rejected', topicSlug: 'votes', label: 'Provisional ballots rejected', said: 'provisional ballots were rejected', unit: 'percent' },
+  { metric: 'turnout_rate_registered', key: 'turnout_of_registered', topicSlug: 'votes', label: 'Turnout of registered voters', said: 'registered voters cast a ballot', unit: 'percent' },
+];
+
+/** A range of 30 points or more tells a reader nothing, however much districts differ. */
+const MAX_RANGE = 0.3;
+
+interface RollupRow {
+  year: number;
+  geoid: string;
+  metric: string;
+  estimate: number | null;
+  low: number | null;
+  high: number | null;
+  exact: number | null;
+  rangeOnly: boolean;
+  counties: number | null;
+  splitCounties: number | null;
+  laterLines: boolean;
+}
+
+interface DistrictStore {
+  congress: number;
+  byGeoid: Map<string, DistrictSummary>;
+  rollups: RollupRow[];
+}
+
+/** District addresses use the number, or "at-large" where a state has one seat. */
+function districtCode(cd: string): string {
+  return Number(cd) > 0 && Number(cd) < 98 ? String(Number(cd)) : 'at-large';
+}
+
+async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
+  // Use the newest district lines in the catalog.
+  const congress = Math.max(
+    ...store.catalog.datasets.flatMap((d) => {
+      const m = /^dim-cd-(\d+)$/.exec(d.alias);
+      return m ? [Number(m[1])] : [];
+    }),
+  );
+  const [names, rollup] = await Promise.all([
+    loadParquetTable(`dim-cd-${congress}`),
+    loadParquetTable(ROLLUP_TABLE, [
+      'Year', 'congress', 'cd_geoid', 'metric_name', 'n_counties_total', 'n_split_counties',
+      'requires_manski_bounds', 'cd_metric_lower', 'cd_metric_weighted_est', 'cd_metric_upper',
+      'cd_metric_point_safe', 'is_retrojected_boundary',
+    ]),
+  ]);
+  const byGeoid = new Map<string, DistrictSummary>();
+  for (const r of names) {
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!is50StateOrDc(store, abbr)) continue;
+    const geoid = str(r[`cd_geoid_${congress}`]).padStart(4, '0');
+    const stateName = store.statesByAbbr.get(abbr)?.name ?? abbr;
+    // The Census uses letters for water and other areas that belong to no district.
+    if (!/^\d+$/.test(str(r.cd_code))) continue;
+    const code = districtCode(str(r.cd_code));
+    byGeoid.set(geoid, {
+      geoid,
+      stateAbbr: abbr,
+      stateName,
+      code,
+      name: code === 'at-large' ? `${stateName}, at large` : `${stateName} District ${code}`,
+    });
+  }
+  const rate = (v: unknown) => cleanNumeric(v, { maxRate: 1 });
+  const rollups = rollup
+    .filter((r) => Number(r.congress) === congress && byGeoid.has(str(r.cd_geoid).padStart(4, '0')))
+    .map((r) => ({
+      year: Number(r.Year),
+      geoid: str(r.cd_geoid).padStart(4, '0'),
+      metric: str(r.metric_name),
+      estimate: rate(r.cd_metric_weighted_est),
+      low: rate(r.cd_metric_lower),
+      high: rate(r.cd_metric_upper),
+      exact: rate(r.cd_metric_point_safe),
+      rangeOnly: boolVal(r.requires_manski_bounds) === true,
+      counties: cleanNumeric(r.n_counties_total),
+      splitCounties: cleanNumeric(r.n_split_counties),
+      laterLines: boolVal(r.is_retrojected_boundary) === true,
+    }));
+  return { congress, byGeoid, rollups };
+}
+
+const cache = new WeakMap<CoreStore, Promise<DistrictStore>>();
+
+function districtStore(store: CoreStore): Promise<DistrictStore> {
+  let pending = cache.get(store);
+  if (!pending) {
+    pending = loadDistricts(store);
+    pending.catch(() => cache.delete(store));
+    cache.set(store, pending);
+  }
+  return pending;
+}
+
+const byNumber = (a: DistrictSummary, b: DistrictSummary) => a.geoid.localeCompare(b.geoid);
+
+export async function districtsInState(store: CoreStore, stateAbbr: string): Promise<DistrictSummary[]> {
+  const { byGeoid } = await districtStore(store);
+  return [...byGeoid.values()].filter((d) => d.stateAbbr === stateAbbr.toUpperCase()).sort(byNumber);
+}
+
+export async function allDistricts(store: CoreStore): Promise<DistrictSummary[]> {
+  const { byGeoid } = await districtStore(store);
+  return [...byGeoid.values()].sort((a, b) => a.stateName.localeCompare(b.stateName) || byNumber(a, b));
+}
+
+export async function buildDistrictDetail(
+  store: CoreStore,
+  stateAbbr: string,
+  code: string,
+  yearParam?: number,
+): Promise<DistrictDetailResponse | null> {
+  const ds = await districtStore(store);
+  const neighbors = await districtsInState(store, stateAbbr);
+  const district = neighbors.find((d) => d.code === code.toLowerCase());
+  if (!district) return null;
+
+  const own = ds.rollups.filter((r) => r.geoid === district.geoid && (r.exact ?? r.estimate) !== null);
+  const availableYears = [...new Set(own.map((r) => r.year))].sort((a, b) => b - a);
+  const year = yearParam && availableYears.includes(yearParam) ? yearParam : (availableYears[0] ?? store.latestYear);
+  const now = own.filter((r) => r.year === year);
+  const pct = (v: number | null) => formatMeasureValue(v, 'percent');
+
+  const measures: DistrictMeasure[] = DISTRICT_MEASURES.map((m) => {
+    const row = now.find((r) => r.metric === m.metric);
+    const everyone = computeQuantiles(ds.rollups.filter((r) => r.year === year && r.metric === m.metric).map((r) => r.exact ?? r.estimate));
+    const isExact = row?.exact !== null && row?.exact !== undefined;
+    const width = !isExact && row && row.low !== null && row.high !== null ? row.high - row.low : 0;
+    // A range wider than the spread between most districts says nothing about this one.
+    const tooWide = width > MAX_RANGE || (row?.rangeOnly === true && everyone !== null && width > 2 * everyone.iqr);
+    const noSplits = row?.splitCounties === 0;
+    const low = isExact ? row.exact : tooWide ? null : (row?.low ?? null);
+    const high = isExact ? row.exact : tooWide ? null : (row?.high ?? null);
+    const value = isExact ? row.exact : tooWide || row?.rangeOnly ? null : (row?.estimate ?? null);
+    const known = value !== null || (low !== null && high !== null);
+
+    // Only call a district high or low when its whole range is.
+    let status: PeerStatus = 'typical';
+    if (!known) status = 'not_reported';
+    else if (everyone && low !== null && low > everyone.p75) status = 'higher';
+    else if (everyone && high !== null && high < everyone.p25) status = 'lower';
+    const unclear =
+      status === 'typical' && everyone !== null && low !== null && high !== null && (low < everyone.p25 || high > everyone.p75);
+
+    const hasRange = !isExact && low !== null && high !== null;
+    const range = hasRange ? `${pct(low)} to ${pct(high)}` : null;
+    const between = `between ${pct(low)} and ${pct(high)}`;
+    return {
+      key: m.key,
+      topicSlug: m.topicSlug,
+      label: m.label,
+      formattedValue: value !== null ? pct(value) : null,
+      formattedRange: range,
+      isExact,
+      status,
+      statusLabel:
+        status === 'higher'
+          ? 'Higher than most'
+          : status === 'lower'
+            ? 'Lower than most'
+            : status === 'not_reported'
+              ? tooWide
+                ? "Can't tell"
+                : 'Not reported'
+              : unclear
+                ? 'Too wide to tell'
+                : 'Typical',
+      formattedMedian: pct(everyone?.median ?? null),
+      value,
+      low,
+      high,
+      median: everyone?.median ?? null,
+      p25: everyone?.p25 ?? null,
+      p75: everyone?.p75 ?? null,
+      plainSentence: tooWide
+        ? noSplits
+          ? 'Too many counties here left this out of their reports for us to say.'
+          : 'This district shares its counties with others, and offices report by county. The records can\'t say what happened in just this part.'
+        : !known
+        ? `The counties here did not report this for ${year}.`
+        : isExact
+          ? `${pct(value)} of ${m.said}. No county here is split, so this is a count, not an estimate.`
+          : value !== null
+            ? `About ${pct(value)} of ${m.said}. The true figure is ${between}.`
+            : `${capitalize(between)} of ${m.said}. ${noSplits ? 'Some counties here did not report this in full' : 'Some counties here are split between districts'}, so we can't say it more closely.`,
+    };
+  });
+
+  return {
+    ...district,
+    congress: ds.congress,
+    year,
+    availableYears,
+    usesLaterLines: now.some((r) => r.laterLines),
+    countyCount: now[0]?.counties ?? null,
+    splitCountyCount: now[0]?.splitCounties ?? null,
+    measures,
+    neighbors: neighbors.filter((d) => d.geoid !== district.geoid),
+  };
+}

@@ -1,6 +1,7 @@
 import React, { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import type { FindingCardSummary, PeerStatus } from '../../server/types';
+import type { FindingCardSummary, PeerStatus, QuestionOverview, TopicCardData } from '../../server/types';
+import { questionPath } from '../../server/topics';
 
 export function ShowNumbersToggle({
   open,
@@ -85,12 +86,12 @@ export function StatusChip({
         ? 'Lower than most'
         : status === 'not_reported'
           ? 'Not reported'
-          : 'In line with peers');
+          : 'Typical');
 
   if (status === 'higher') {
     return (
       <span
-        className="inline-flex items-center gap-1 font-mono-data text-[12px] font-medium px-2 py-0.5 rounded"
+        className="inline-flex items-center gap-1 whitespace-nowrap font-mono-data text-[12px] font-medium px-2 py-0.5 rounded"
         style={{
           backgroundColor: dark ? 'rgba(251, 146, 60, 0.16)' : 'var(--orange-soft)',
           color: dark ? 'var(--orange-on-night)' : 'var(--orange-deep)',
@@ -104,7 +105,7 @@ export function StatusChip({
   if (status === 'lower') {
     return (
       <span
-        className="inline-flex items-center gap-1 font-mono-data text-[12px] font-medium px-2 py-0.5 rounded"
+        className="inline-flex items-center gap-1 whitespace-nowrap font-mono-data text-[12px] font-medium px-2 py-0.5 rounded"
         style={{
           backgroundColor: dark ? 'rgba(59, 130, 246, 0.18)' : 'var(--blue-soft)',
           color: dark ? '#93c5fd' : 'var(--blue-deep)',
@@ -176,7 +177,7 @@ export function FindingCard({
             {finding.kindLabel}
           </span>
           <span className={`font-mono-data text-[12px] ${dark ? 'text-[var(--on-night-muted)]' : 'text-[var(--ink-muted)]'}`}>
-            {finding.questionTitle} · {finding.year}
+            {finding.placeName} · {finding.year}
           </span>
         </div>
 
@@ -214,10 +215,55 @@ export function FindingCard({
             dark ? 'text-[var(--orange-on-night)]' : 'text-[var(--blue)]'
           }`}
         >
-          Read finding →
+          <span aria-hidden="true">Read this finding →</span>
+          <span className="sr-only">Read: {finding.title}</span>
         </Link>
       </div>
     </article>
+  );
+}
+
+export function TopicCard({ topic, as: Heading = 'h3' }: { topic: TopicCardData; as?: 'h2' | 'h3' }) {
+  return (
+    <Link
+      to={`/topics/${topic.slug}`}
+      className="dd-card p-5 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
+    >
+      <div>
+        <p className="font-mono-data text-[13px] text-[var(--ink-muted)] m-0 mb-2">{topic.name}</p>
+        <Heading className="font-serif text-[22px] leading-snug font-semibold text-[var(--ink)] m-0 mb-2">
+          {topic.title}
+        </Heading>
+        <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-3 leading-relaxed">{topic.shortDesc}</p>
+        <p className="text-[14px] text-[var(--ink-muted)] m-0 mb-4">From {topic.sources}</p>
+      </div>
+      <p className="pt-3 border-t border-[var(--line)] m-0 font-mono-data text-[13px] font-semibold text-[var(--orange-deep)]">
+        {topic.leadsLine}
+      </p>
+    </Link>
+  );
+}
+
+export function QuestionCard({ question, as: Heading = 'h3' }: { question: QuestionOverview; as?: 'h2' | 'h3' }) {
+  const n = question.findingCount;
+  return (
+    <Link
+      to={questionPath(question.slug)}
+      className="dd-card p-5 no-underline hover:border-[var(--ink)] transition-colors flex flex-col justify-between"
+    >
+      <div>
+        <Heading className="font-serif text-[22px] leading-snug font-semibold text-[var(--ink)] m-0 mb-2">
+          {question.title}
+        </Heading>
+        <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 leading-relaxed">{question.shortDesc}</p>
+      </div>
+      <div className="pt-3 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-2 font-mono-data text-[13px]">
+        <span className="font-semibold text-[var(--orange-deep)]">{question.headlineStat}</span>
+        <span className="text-[var(--ink-muted)]">
+          {n === 0 ? 'Nothing stands out' : `${n} ${n === 1 ? 'finding' : 'findings'}`}
+        </span>
+      </div>
+    </Link>
   );
 }
 
@@ -279,7 +325,7 @@ export function AccessibleTabs({
     <div
       role="tablist"
       aria-label={label}
-      className="flex flex-wrap gap-1 border-b border-[var(--line)] bg-[var(--paper)] sticky top-[68px] z-30 pt-2"
+      className="flex flex-wrap gap-1 border-b border-[var(--line)] bg-[var(--paper)] sticky top-[var(--header-height)] z-30 pt-2"
     >
       {tabs.map((tab, idx) => {
         const selected = tab.id === activeId;
@@ -306,7 +352,7 @@ export function AccessibleTabs({
             <span>{tab.label}</span>
             {tab.count !== undefined && (
               <span className="font-mono-data text-[12px] px-1.5 py-0.5 rounded bg-[var(--paper-sunk)] text-[var(--ink-muted)]">
-                {tab.count}
+                {tab.count.toLocaleString('en-US')}
               </span>
             )}
           </button>
@@ -316,14 +362,14 @@ export function AccessibleTabs({
   );
 }
 
-export function LoadingState({ message = 'Loading live public election records...' }: { message?: string }) {
+export function LoadingState({ message = 'Loading election records...' }: { message?: string }) {
   return (
     <div className="dd-container py-16" role="status" aria-live="polite">
       <div className="dd-card p-8 max-w-xl">
-        <p className="eyebrow m-0 mb-2">Loading live data</p>
+        <p className="eyebrow m-0 mb-2">Loading</p>
         <p className="font-serif text-[22px] text-[var(--ink)] m-0 mb-2">{message}</p>
         <p className="text-[14px] text-[var(--ink-muted)] m-0">
-          Reading from the live EAVS-CLC public catalog and Parquet releases.
+          The first visit can take a few seconds while we read the public records.
         </p>
       </div>
     </div>
@@ -334,7 +380,7 @@ export function ErrorState({ message, onRetry }: { message: string; onRetry?: ()
   return (
     <div className="dd-container py-16" role="alert">
       <div className="dd-card p-8 max-w-xl border-l-4 border-l-[var(--orange)]">
-        <p className="eyebrow m-0 mb-2 text-[var(--orange-deep)]">Could not load this record</p>
+        <p className="eyebrow m-0 mb-2 text-[var(--orange-deep)]">We couldn't load this page</p>
         <p className="text-[16px] text-[var(--ink)] m-0 mb-4">{message}</p>
         {onRetry && (
           <button type="button" onClick={onRetry} className="dd-btn dd-btn-primary">

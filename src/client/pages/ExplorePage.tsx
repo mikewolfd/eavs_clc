@@ -2,22 +2,13 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { ExploreResponse } from '../../server/types';
+import { ApiLink } from '../components/ApiLink';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { ScatterPlot, StateTileMap } from '../components/Charts';
+import { YearNotice } from '../components/PlaceSections';
+import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import { formatWilsonCI } from '../../server/analytics';
-
-const MEASURE_OPTIONS = [
-  { key: 'mail_rejection_rate', label: 'Mail ballots rejected (%)', stateOnly: false },
-  { key: 'mail_return_rate', label: 'Mail ballots returned (%)', stateOnly: false },
-  { key: 'purge_rate', label: 'Voters removed from rolls (%)', stateOnly: false },
-  { key: 'nonvoting_removal_rate', label: 'Non-voting removals A12e (%)', stateOnly: false },
-  { key: 'provisional_rejection_per_1k', label: 'Provisional rejected per 1,000', stateOnly: false },
-  { key: 'wait_minutes', label: 'Estimated wait time (min)', stateOnly: false },
-  { key: 'voters_per_pollworker', label: 'Voters per poll worker', stateOnly: false },
-  { key: 'reporting_score', label: 'Reporting completeness score', stateOnly: false },
-  { key: 'uocava_rejection_rate', label: 'Overseas & military rejected (state)', stateOnly: true },
-  { key: 'turnout_rate', label: 'Voter turnout rate (state)', stateOnly: true },
-];
 
 export function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -27,28 +18,25 @@ export function ExplorePage() {
   const view: 'chart' | 'map' | 'table' =
     viewParam === 'chart' || viewParam === 'map' || viewParam === 'table' ? viewParam : 'table';
 
-  const measure = searchParams.get('measure') || 'mail_rejection_rate';
-  const isStateOnlyMeasure = Boolean(MEASURE_OPTIONS.find((o) => o.key === measure)?.stateOnly);
+  const [data, setData] = useState<ExploreResponse | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
+  usePageTitle('Chart and compare');
+
+  const measure = searchParams.get('measure') || data?.measureKey || 'mail_rejection_rate';
+  const options = data?.measureOptions ?? [];
+  const isStateOnlyMeasure = options.find((o) => o.key === measure)?.levelSupport === 'state';
   const compareWith = searchParams.get('compareWith') || '';
-  const rawLevel = searchParams.get('level');
-  const level: 'county' | 'state' | 'town' = isStateOnlyMeasure
-    ? 'state'
-    : rawLevel === 'state'
-      ? 'state'
-      : rawLevel === 'town'
-        ? 'town'
-        : 'county';
-  const year = Number(searchParams.get('year')) || 2024;
+  // The server switches to states for a measure that only exists by state.
+  const level: 'county' | 'state' = searchParams.get('level') === 'state' ? 'state' : 'county';
+  const year = Number(searchParams.get('year')) || undefined;
   const stateFilter = searchParams.get('state') || '';
-  const queryFilter = searchParams.get('q') || '';
   const hideErrata = searchParams.get('hideErrata') === '1';
   const minCoverage80 = searchParams.get('minCoverage80') === '1';
   const sortBy = searchParams.get('sortBy') || 'value';
   const sortDir = (searchParams.get('sortDir') as 'asc' | 'desc') || 'desc';
   const page = Number(searchParams.get('page')) || 1;
 
-  const [data, setData] = useState<ExploreResponse | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const effectiveLevel = data?.level ?? level;
   const effectiveYear = data?.year ?? year;
 
@@ -64,28 +52,24 @@ export function ExplorePage() {
 
   const load = () => {
     setError(null);
-    api
-      .getExplore({
+    latest(api.getExplore({
         measure,
         compareWith: compareWith || undefined,
         level,
         year,
         state: stateFilter || undefined,
-        q: queryFilter || undefined,
         hideErrata,
         minCoverage80,
         sortBy,
         sortDir,
         page,
         pageSize: 50,
-      })
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+      }), setData, setError);
   };
 
   useEffect(() => {
     load();
-  }, [measure, compareWith, level, year, stateFilter, queryFilter, hideErrata, minCoverage80, sortBy, sortDir, page]);
+  }, [measure, compareWith, level, year, stateFilter, hideErrata, minCoverage80, sortBy, sortDir, page]);
 
   const handleCopyLink = () => {
     navigator.clipboard?.writeText(window.location.href).catch(() => {});
@@ -97,9 +81,8 @@ export function ExplorePage() {
     measure,
     ...(compareWith ? { compareWith } : {}),
     level: effectiveLevel,
-    year: String(effectiveYear),
+    ...(effectiveYear !== undefined ? { year: String(effectiveYear) } : {}),
     ...(stateFilter ? { state: stateFilter } : {}),
-    ...(queryFilter ? { q: queryFilter } : {}),
     ...(hideErrata ? { hideErrata: '1' } : {}),
     ...(minCoverage80 ? { minCoverage80: '1' } : {}),
     sortBy,
@@ -119,22 +102,22 @@ export function ExplorePage() {
       <div className="dd-container">
         <div className="flex flex-wrap items-end justify-between gap-4 mb-6">
           <div>
-            <p className="eyebrow m-0 mb-2">Interactive workbench · Live EAVS-CLC Parquet data</p>
+            <p className="eyebrow m-0 mb-2">Every measure, every place</p>
             <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">
-              Explore the data
+              Chart and compare
             </h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Filter every county or state, inspect Wilson 95% confidence intervals and reporting
-              scores, or export the exact CSV table.
+              Pick a measure, compare states or counties, and download the table. Margins of error
+              and reporting scores are included.
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button type="button" onClick={handleCopyLink} className="dd-btn dd-btn-secondary">
-              {copied ? 'Link copied' : 'Copy link'}
+              {copied ? 'Link copied' : 'Copy link to this view'}
             </button>
-            <a href={exportUrl} download className="dd-btn dd-btn-primary">
+            <ApiLink to={exportUrl} className="dd-btn dd-btn-primary">
               Download CSV
-            </a>
+            </ApiLink>
           </div>
         </div>
 
@@ -151,7 +134,7 @@ export function ExplorePage() {
                 onChange={(e) => setParam({ measure: e.target.value })}
                 className="dd-select w-full"
               >
-                {MEASURE_OPTIONS.map((opt) => (
+                {options.map((opt) => (
                   <option key={opt.key} value={opt.key}>
                     {opt.label}
                   </option>
@@ -161,7 +144,7 @@ export function ExplorePage() {
 
             <div>
               <label htmlFor="ex-compare" className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
-                Compare with (optional X-axis)
+                Compare with (optional)
               </label>
               <select
                 id="ex-compare"
@@ -169,8 +152,8 @@ export function ExplorePage() {
                 onChange={(e) => setParam({ compareWith: e.target.value })}
                 className="dd-select w-full"
               >
-                <option value="">Voter roll size (log scale)</option>
-                {MEASURE_OPTIONS.filter((o) => o.key !== measure && (effectiveLevel === 'state' || !o.stateOnly)).map((opt) => (
+                <option value="">Number of registered voters</option>
+                {options.filter((o) => o.key !== measure && (effectiveLevel === 'state' || o.levelSupport === 'both')).map((opt) => (
                   <option key={opt.key} value={opt.key}>
                     {opt.label}
                   </option>
@@ -180,9 +163,9 @@ export function ExplorePage() {
 
             <div>
               <span className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
-                Geographic level
+                Level
               </span>
-              <div className="grid grid-cols-2 gap-2" role="group" aria-label="Geographic level">
+              <div className="grid grid-cols-2 gap-2" role="group" aria-label="Level">
                 <button
                   type="button"
                   disabled={isStateOnlyMeasure}
@@ -190,7 +173,7 @@ export function ExplorePage() {
                   onClick={() => setParam({ level: 'county' })}
                   className={`dd-btn disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'county' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
                 >
-                  County
+                  Counties
                 </button>
                 <button
                   type="button"
@@ -198,26 +181,12 @@ export function ExplorePage() {
                   onClick={() => setParam({ level: 'state' })}
                   className={`dd-btn ${effectiveLevel === 'state' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
                 >
-                  State
-                </button>
-                <button
-                  type="button"
-                  disabled={isStateOnlyMeasure || data?.townLevelAvailable === false}
-                  aria-pressed={effectiveLevel === 'town'}
-                  onClick={() => setParam({ level: 'town' })}
-                  className={`dd-btn col-span-2 disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
-                >
-                  Towns &amp; VCUs
+                  States
                 </button>
               </div>
               {isStateOnlyMeasure && (
-                <p className="font-mono-data text-[11px] text-[var(--ink-muted)] mt-1.5 mb-0">
-                  Reported at the state level only.
-                </p>
-              )}
-              {!isStateOnlyMeasure && data?.townLevelAvailable === false && (
-                <p className="font-mono-data text-[11px] text-[var(--ink-muted)] mt-1.5 mb-0">
-                  Town-level records are not in this catalog release yet.
+                <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-1.5 mb-0">
+                  We have this for whole states only.
                 </p>
               )}
             </div>
@@ -229,11 +198,11 @@ export function ExplorePage() {
                 </label>
                 <select
                   id="ex-year"
-                  value={effectiveYear}
+                  value={effectiveYear ?? ''}
                   onChange={(e) => setParam({ year: e.target.value })}
                   className="dd-select w-full font-mono-data"
                 >
-                  {(data?.availableYears ?? [2024, 2022, 2020, 2018, 2016, 2014, 2012]).map((yr) => (
+                  {(data?.availableYears ?? []).map((yr) => (
                     <option key={yr} value={yr}>
                       {yr}
                     </option>
@@ -242,7 +211,7 @@ export function ExplorePage() {
               </div>
               <div>
                 <label htmlFor="ex-state" className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
-                  State filter
+                  State
                 </label>
                 <input
                   id="ex-state"
@@ -250,28 +219,14 @@ export function ExplorePage() {
                   maxLength={2}
                   value={stateFilter}
                   onChange={(e) => setParam({ state: e.target.value.toUpperCase() })}
-                  placeholder="All (GA)"
+                  placeholder="All"
                   className="dd-input w-full font-mono-data uppercase"
                 />
               </div>
             </div>
 
-            <div>
-              <label htmlFor="ex-place-query" className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
-                Place name filter
-              </label>
-              <input
-                id="ex-place-query"
-                type="search"
-                value={queryFilter}
-                onChange={(e) => setParam({ q: e.target.value || null })}
-                placeholder="e.g. Boston, Milwaukee, Fulton"
-                className="dd-input w-full"
-              />
-            </div>
-
             <fieldset className="border-t border-[var(--line)] pt-4 space-y-3 border-x-0 border-b-0 p-0 m-0">
-              <legend className="eyebrow mb-2">Data quality guards</legend>
+              <legend className="eyebrow mb-2">Data quality</legend>
               <label className="flex items-start gap-2.5 cursor-pointer text-[14px] text-[var(--ink-soft)]">
                 <input
                   type="checkbox"
@@ -279,7 +234,7 @@ export function ExplorePage() {
                   onChange={(e) => setParam({ hideErrata: e.target.checked ? '1' : null })}
                   className="dd-checkbox mt-0.5"
                 />
-                <span>Hide places with known data issues or partial reporting</span>
+                <span>Hide known reporting errors</span>
               </label>
               <label className="flex items-start gap-2.5 cursor-pointer text-[14px] text-[var(--ink-soft)]">
                 <input
@@ -288,7 +243,7 @@ export function ExplorePage() {
                   onChange={(e) => setParam({ minCoverage80: e.target.checked ? '1' : null })}
                   className="dd-checkbox mt-0.5"
                 />
-                <span>Only show places with at least 80% of answers reported</span>
+                <span>Only places that answered {data ? `${data.minCoveragePct}% or more` : 'most'} of the survey</span>
               </label>
             </fieldset>
           </aside>
@@ -296,7 +251,7 @@ export function ExplorePage() {
           {/* Main output panel */}
           <div className="min-w-0 space-y-5">
             {error && <ErrorState message={error} onRetry={load} />}
-            {!data && !error && <LoadingState message="Querying live Parquet table..." />}
+            {!data && !error && <LoadingState message="Loading the table..." />}
             {data && (
               <>
                 {/* View toolbar & live counts */}
@@ -316,14 +271,21 @@ export function ExplorePage() {
                   </div>
                   <div className="font-mono-data text-[13px] text-[var(--ink-soft)]">
                     <strong>{data.reportedCount.toLocaleString('en-US')}</strong> reported ·{' '}
-                    {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% coverage)
+                    {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% reported)
                   </div>
                 </div>
+
+                <YearNotice
+                  options={data.measureOptions}
+                  measureKey={data.measureKey}
+                  year={data.year}
+                  onSwitch={(yr) => setParam({ year: String(yr) })}
+                />
 
                 {view === 'chart' && (
                   <ScatterPlot
                     points={data.scatterPoints}
-                    xLabel={data.compareWithLabel ?? 'Registered voters (log scale)'}
+                    xLabel={data.compareWithLabel ?? 'Registered voters (each step is 10 times more)'}
                     yLabel={data.measureLabel}
                     yUnit={data.measureUnit}
                     xUnit={data.compareWithUnit ?? 'log10'}
@@ -370,68 +332,55 @@ export function ExplorePage() {
                               <th scope="col">{data.compareWithLabel}</th>
                             )}
                             <th scope="col">Status</th>
-                            <th scope="col">95% CI / Z</th>
+                            <th scope="col">Margin of error (95%)</th>
                             <th scope="col">
                               <button
                                 type="button"
                                 onClick={() => toggleSort('reportingPct')}
                                 className="bg-transparent border-0 p-0 font-mono-data text-[12px] uppercase font-semibold cursor-pointer text-inherit"
                               >
-                                Reported % {sortBy === 'reportingPct' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
+                                Reporting score {sortBy === 'reportingPct' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
                               </button>
                             </th>
                           </tr>
                         </thead>
                         <tbody>
-                          {data.rows.map((r) => {
-                            const targetFips = r.countyFips ?? r.primaryCountyFips ?? null;
-                            return (
-                              <tr key={r.id}>
-                                <td>
-                                  <Link
-                                    to={
-                                      targetFips
-                                        ? `/places/${r.stateAbbr.toLowerCase()}/${targetFips}?year=${r.year}`
-                                        : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
-                                    }
-                                    className="font-medium text-[var(--blue)] hover:underline"
-                                  >
-                                    {r.name}
-                                  </Link>
-                                  {r.isStatisticalCountyRollup && (
-                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
-                                      Town-grouped
-                                    </span>
-                                  )}
-                                  {r.isMultiCountyVcu && (
-                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
-                                      Multi-county
-                                    </span>
-                                  )}
-                                </td>
-                                <td className="font-mono-data font-semibold">{r.formattedValue}</td>
-                                {data.compareWithLabel && (
-                                  <td className="font-mono-data">{r.formattedCompareValue ?? '—'}</td>
-                                )}
-                                <td>
-                                  <StatusChip status={r.status} label={r.statusLabel} />
-                                </td>
-                                <td className="font-mono-data text-[12px] text-[var(--ink-muted)] whitespace-nowrap">
-                                  {r.wilsonLow !== null && r.wilsonHigh !== null
-                                    ? formatWilsonCI(
-                                        { rate: 0, low: r.wilsonLow, high: r.wilsonHigh, n: 0 },
-                                        data.measureUnit,
-                                      )
-                                    : r.zScore !== null
-                                      ? `z = ${r.zScore.toFixed(2)}`
-                                      : '—'}
-                                </td>
-                                <td className="font-mono-data">
-                                  {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
-                                </td>
-                              </tr>
-                            );
-                          })}
+                          {data.rows.map((r) => (
+                            <tr key={r.id}>
+                              <td>
+                                <Link
+                                  to={
+                                    r.countyFips
+                                      ? `/places/${r.stateAbbr.toLowerCase()}/${r.countyFips}?year=${r.year}`
+                                      : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
+                                  }
+                                  className="font-medium text-[var(--blue)] hover:underline"
+                                >
+                                  {r.name}
+                                </Link>
+                              </td>
+                              <td className="font-mono-data font-semibold">{r.formattedValue}</td>
+                              {data.compareWithLabel && (
+                                <td className="font-mono-data">{r.formattedCompareValue ?? '—'}</td>
+                              )}
+                              <td>
+                                <StatusChip status={r.status} label={r.statusLabel} />
+                              </td>
+                              <td className="font-mono-data text-[12px] text-[var(--ink-muted)] whitespace-nowrap">
+                                {r.wilsonLow !== null && r.wilsonHigh !== null
+                                  ? formatWilsonCI(
+                                      { rate: 0, low: r.wilsonLow, high: r.wilsonHigh, n: 0 },
+                                      data.measureUnit,
+                                    )
+                                  : r.zScore !== null
+                                    ? `z = ${r.zScore.toFixed(2)}`
+                                    : '—'}
+                              </td>
+                              <td className="font-mono-data">
+                                {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
+                              </td>
+                            </tr>
+                          ))}
                         </tbody>
                       </table>
                     </div>
@@ -466,6 +415,15 @@ export function ExplorePage() {
                     )}
                   </div>
                 )}
+                <p className="font-mono-data text-[12px] text-[var(--ink-muted)] m-0 break-all">
+                  <ApiLink to={exportUrl.replace('/export.csv', '')} className="text-[var(--blue)] underline">
+                    Get this table's data (JSON)
+                  </ApiLink>
+                  {' · '}
+                  <Link to="/how-we-know#measures" className="text-[var(--blue)] underline">
+                    Measure definitions
+                  </Link>
+                </p>
               </>
             )}
           </div>

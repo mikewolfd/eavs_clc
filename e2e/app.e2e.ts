@@ -1,179 +1,66 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createRequire } from 'node:module';
-import test, { after, before } from 'node:test';
+import test from 'node:test';
+import { BASE_URL, IS_STATIC, withCleanPage } from './browser.js';
 
-interface PwLocator {
-  waitFor(opts?: { timeout?: number; state?: string }): Promise<void>;
-  click(): Promise<void>;
-  fill(value: string): Promise<void>;
-  selectOption(value: string): Promise<string[]>;
-  count(): Promise<number>;
-  textContent(): Promise<string | null>;
-  innerText(): Promise<string>;
-  getAttribute(name: string): Promise<string | null>;
-  isDisabled(): Promise<boolean>;
-  first(): PwLocator;
-  nth(index: number): PwLocator;
-  locator(selector: string, opts?: { hasText?: string | RegExp }): PwLocator;
-  evaluateAll<R>(fn: (elements: Element[]) => R): Promise<R>;
-}
-
-interface PwPage {
-  setViewportSize(size: { width: number; height: number }): Promise<void>;
-  goto(url: string, opts?: { waitUntil?: string; timeout?: number }): Promise<unknown>;
-  url(): string;
-  locator(selector: string, opts?: { hasText?: string | RegExp }): PwLocator;
-  getByRole(role: string, opts?: { name?: string | RegExp }): PwLocator;
-  waitForSelector(selector: string, opts?: { timeout?: number }): Promise<unknown>;
-  waitForTimeout(ms: number): Promise<void>;
-  on(event: string, listener: (...args: any[]) => void): void;
-  close(): Promise<void>;
-}
-
-interface PwBrowser {
-  newContext(opts?: { viewport?: { width: number; height: number } }): Promise<{
-    newPage(): Promise<PwPage>;
-    close(): Promise<void>;
-  }>;
-  close(): Promise<void>;
-}
-
-interface PwModule {
-  chromium: {
-    launch(opts?: { headless?: boolean }): Promise<PwBrowser>;
-  };
-}
-
-const BASE_URL = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
-
-async function loadPlaywright(): Promise<PwModule> {
-  const candidates = [
-    process.env.PLAYWRIGHT_MODULE_PATH,
-    'playwright',
-    '/usr/local/share/bun-global/node_modules/playwright/index.mjs',
-    '/usr/local/share/bun-global/node_modules/playwright-core/index.mjs',
-  ].filter((c): c is string => Boolean(c));
-
-  const require = createRequire(import.meta.url);
-  for (const mod of candidates) {
-    if (mod.startsWith('/') && !fs.existsSync(mod)) continue;
-    try {
-      const loaded = (await import(mod)) as PwModule & { default?: PwModule };
-      if (loaded?.chromium) return loaded;
-      if (loaded?.default?.chromium) return loaded.default;
-    } catch {
-      try {
-        const cjs = require(mod) as PwModule;
-        if (cjs?.chromium) return cjs;
-      } catch {
-        // try next candidate
-      }
-    }
-  }
-  throw new Error(
-    'Playwright runtime not found. Install playwright or set PLAYWRIGHT_MODULE_PATH.',
-  );
-}
-
-async function waitForServerReady(timeoutMs = 30_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    try {
-      const res = await fetch(`${BASE_URL}/health`);
-      if (res.ok) return;
-    } catch {
-      // retry until server is ready
-    }
-    await new Promise((r) => setTimeout(r, 400));
-  }
-  throw new Error(`App server at ${BASE_URL} did not become ready within ${timeoutMs}ms`);
-}
-
-let browser: PwBrowser;
-
-before(async () => {
-  await waitForServerReady();
-  const pw = await loadPlaywright();
-  browser = await pw.chromium.launch({ headless: true });
-});
-
-after(async () => {
-  if (browser) {
-    await browser.close();
-  }
-});
-
-/**
- * Opens an isolated browser context, runs the journey, and enforces a strict
- * zero-console-error, zero-pageerror, and zero-failed-API-request gate.
- */
-async function withCleanPage(fn: (page: PwPage) => Promise<void>): Promise<void> {
-  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
-  const page = await ctx.newPage();
-  const consoleErrors: string[] = [];
-  const pageErrors: string[] = [];
-  const failedApiCalls: string[] = [];
-
-  page.on('console', (msg: { type(): string; text(): string }) => {
-    if (msg.type() === 'error') {
-      const text = msg.text();
-      if (/WebSocket|HMR/i.test(text)) return;
-      consoleErrors.push(text);
-    }
-  });
-  page.on('pageerror', (err: Error) => {
-    pageErrors.push(err.message || String(err));
-  });
-  page.on('response', (res: { url(): string; status(): number }) => {
-    const url = res.url();
-    if (url.startsWith(`${BASE_URL}/api/`) && res.status() >= 400) {
-      failedApiCalls.push(`${res.status()} ${url}`);
-    }
-  });
-
-  try {
-    await fn(page);
-    assert.deepEqual(pageErrors, [], `Uncaught page errors detected: ${pageErrors.join(' | ')}`);
-    assert.deepEqual(consoleErrors, [], `Console errors detected: ${consoleErrors.join(' | ')}`);
-    assert.deepEqual(failedApiCalls, [], `Failed API requests detected: ${failedApiCalls.join(' | ')}`);
-  } finally {
-    await ctx.close();
-  }
-}
-
-test('E2E 1: Home page renders canonical 51-state / 3,144-county stats, below-80% summary, and scorecard table toggle', async () => {
+test('E2E 1: Home page shows nine topics and the data layers, and the records topic has the reporting scorecard', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#reporting-heading', { timeout: 15_000 });
+    await page.waitForSelector('#topics-heading', { timeout: 15_000 });
 
     const bodyText = await page.locator('body').innerText();
-    assert.ok(bodyText.includes('51 states & 3,144 counties'), 'Home must show 51 states & 3,144 counties');
-    assert.ok(bodyText.includes('17 fell below 80%'), 'Home must show canonical 17 states below 80%');
-    assert.ok(bodyText.includes('81 standalone DRE places'), 'Home must show canonical 81 standalone DRE places');
+    assert.equal(await page.locator('main a[href^="/topics/"] h3').count(), 9, 'Home must show nine topic cards');
+    assert.ok(bodyText.includes('All 88 tables'), 'Home must count the data library');
+
+    // The map shows one measure at a time. A state without a number is marked, not colored as low.
+    const alaska = page.locator('main a[href="/places/ak"]');
+    await alaska.waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('main a.state-tile').count(), 51, 'The map must link 50 states and D.C.');
+    assert.equal(await alaska.getAttribute('aria-label'), 'Alaska: No usable number');
+    const [hatched, plain] = await page
+      .locator('main a[href="/places/ak"], main a[href="/places/vt"]')
+      .evaluateAll((tiles) => tiles.map((t) => getComputedStyle(t).backgroundImage));
+    assert.ok(hatched!.includes('gradient') && plain === 'none', 'Only a state without a number is hatched');
+    const rejected = await page.locator('main a[href="/places/tx"]').getAttribute('aria-label');
+    await page.locator('#home-map-measure').selectOption('turnout_rate');
+    await page.locator('main a[href="/places/ak"]:not([aria-label*="No usable number"])').waitFor({ timeout: 10_000 });
+    assert.notEqual(await page.locator('main a[href="/places/tx"]').getAttribute('aria-label'), rejected);
+
+    await page.getByRole('button', { name: 'Show as a list' }).click();
+    assert.equal(await page.locator('div[aria-label^="State list for Voter turnout"] tbody tr').count(), 51);
+
+    await page.goto(`${BASE_URL}/places`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#places-map-measure', { timeout: 15_000 });
+    assert.match(await page.locator('body').innerText(), /50 states, D\.C\. and 3,144 counties/i);
+
+    await page.goto(`${BASE_URL}/topics/records`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#reporting-heading', { timeout: 15_000 });
+    assert.ok((await page.locator('body').innerText()).includes('17 states'), 'Records must show canonical 17 states below 80%');
 
     // Toggle "Show the numbers" and verify reporting scorecard table expands
     await page.getByRole('button', { name: /Show the numbers/i }).first().click();
-    await page.waitForSelector('div[aria-label="State reporting completeness table"] tbody tr', { timeout: 10_000 });
-    const rowCount = await page.locator('div[aria-label="State reporting completeness table"] tbody tr').count();
+    await page.waitForSelector('div[aria-label="Reporting score by state"] tbody tr', { timeout: 10_000 });
+    const rowCount = await page.locator('div[aria-label="Reporting score by state"] tbody tr').count();
     assert.equal(rowCount, 51, 'Scorecard table must list all 50 states + D.C.');
   });
 });
 
-test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table, AK wait-time tile, and tabs', async () => {
+test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table, poll worker map, and tabs', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/questions/equipment`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('div[aria-label="Paperless DRE audit table"] tbody tr', { timeout: 15_000 });
+    await page.waitForSelector('div[aria-label="Machines without paper, by source"] tbody tr', { timeout: 15_000 });
 
-    const tableText = await page.locator('div[aria-label="Paperless DRE audit table"]').innerText();
-    assert.ok(tableText.includes('Texas (TX)') && tableText.includes('1 EAVS · 4 VV only'), 'TX must show two-way mismatch');
+    const tableText = await page.locator('div[aria-label="Machines without paper, by source"]').innerText();
+    assert.ok(tableText.includes('Texas (TX)') && tableText.includes('1 survey only · 4 list only'), 'TX must show two-way mismatch');
     assert.ok(tableText.includes('Oklahoma (OK)') && tableText.includes('77') && tableText.includes('100.0%'), 'OK must separate hybrid 77 from standalone 0');
-    assert.ok(tableText.includes('Alabama (AL)') && tableText.includes('67 EAVS blank') && tableText.includes('Not comparable'), 'AL must be shown honestly as unreported');
+    assert.ok(tableText.includes('Alabama (AL)') && tableText.includes('67 left blank') && tableText.includes('Not comparable'), 'AL must be shown honestly as unreported');
 
-    // Alaska wait-time tile must be populated (not "Not reported")
-    const akTile = page.locator('a', { hasText: /^AK/ }).first();
-    const akTileText = await akTile.innerText();
-    assert.match(akTileText, /min/i, `Expected AK tile to show wait minutes, got "${akTileText}"`);
+    // The map shows voters per poll worker: a reporting state has a number, and an all-mail
+    // state with no Election Day voters is "not reported", never 0.
+    const txTileText = await page.locator('a', { hasText: /^TX/ }).first().innerText();
+    assert.match(txTileText, /\d+/, `Expected TX tile to show a number, got "${txTileText}"`);
+    const hiTileText = await page.locator('a', { hasText: /^HI/ }).first().innerText();
+    assert.doesNotMatch(hiTileText, /\d/, `Expected HI tile to have no number, got "${hiTileText}"`);
 
     // Switch to Measures and Laws tabs cleanly
     await page.getByRole('tab', { name: /Measures/i }).click();
@@ -183,16 +70,16 @@ test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table,
   });
 });
 
-test('E2E 3: Pattern findings expand per-state small multiples with zero duplicate-key errors and clean Exit labels', async () => {
+test('E2E 3: Pattern findings expand per-state small multiples with zero duplicate-key errors and clean Left labels', async () => {
   await withCleanPage(async (page) => {
     await page.goto(`${BASE_URL}/findings/pattern-eric-removals-2024`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#state-multiples-heading', { timeout: 15_000 });
 
-    // Confirm Exit 2023 label renders cleanly above the dashed vertical line
+    // Confirm Left 2023 label renders cleanly above the dashed vertical line
     const section = page.locator('section[aria-labelledby="state-multiples-heading"]');
     const initialCards = await section.locator('a').count();
     assert.equal(initialCards, 8);
-    assert.ok((await section.innerText()).includes('Exit 2023'));
+    assert.ok((await section.innerText()).includes('Left 2023'));
 
     // Expand all ERIC states — must show 33 unique cards (VA once, no duplicate key console error)
     await section.locator('button').click();
@@ -230,7 +117,7 @@ test('E2E 4: Places directory displays 51-state national map, switches measures,
     assert.ok(headingText.includes('Mail ballots rejected (2024)'), 'Map title should update to Mail ballots rejected');
 
     // Search filter narrows state table
-    await page.locator('input[type="search"]').fill('Georgia');
+    await page.locator('#places-filter').fill('Georgia');
     await page.waitForTimeout(150);
     assert.equal(await page.locator('table.dd-table tbody tr').count(), 1);
   });
@@ -251,12 +138,12 @@ test('E2E 5: State & County profiles handle year switching, changelog expand, fu
     await page.waitForSelector('table.dd-table tbody tr', { timeout: 15_000 });
     const fultonText = await page.locator('body').innerText();
     assert.ok(fultonText.includes('2004') && fultonText.includes('2024'), 'County profile must include 2004–2024 cycles');
-    assert.ok(fultonText.includes('Recent rule & court log'), 'County profile must render state rule & court log');
+    assert.ok(fultonText.includes('What changed here?'), 'County profile must render state rule & court log');
 
     // Harris County TX scoped EAVS errata
     await page.goto(`${BASE_URL}/places/tx/48201`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
-    assert.ok((await page.locator('body').innerText()).includes('Known EAVS reporting notes'), 'Harris County must render county-scoped EAVS errata');
+    assert.ok((await page.locator('body').innerText()).includes('Known reporting errors'), 'Harris County must render county-scoped EAVS errata');
 
     // Alaska shows all 30 boroughs
     await page.goto(`${BASE_URL}/places/ak`, { waitUntil: 'domcontentloaded' });
@@ -273,19 +160,28 @@ test('E2E 6: Explore workbench displays all 30 Alaska wait-time boroughs, guards
     const akRows = await page.locator('table.dd-table tbody tr').count();
     assert.equal(akRows, 30, `Expected 30 AK borough rows in Explore wait_minutes, got ${akRows}`);
 
-    // Verify Download CSV link works over HTTP
-    const csvHref = await page.getByRole('link', { name: /Download CSV/i }).getAttribute('href');
-    assert.ok(csvHref && csvHref.startsWith('/api/explore/export.csv'));
-    const csvRes = await fetch(`${BASE_URL}${csvHref}`);
-    assert.equal(csvRes.status, 200);
-    assert.match(csvRes.headers.get('content-type') ?? '', /text\/csv/);
+    // The CSV has a header and one row per borough, from the server or made in the browser
+    let csv: string;
+    if (IS_STATIC) {
+      const download = page.waitForEvent('download', { timeout: 15_000 });
+      await page.getByRole('button', { name: /Download CSV/i }).click();
+      csv = fs.readFileSync(await (await download).path(), 'utf-8');
+    } else {
+      const csvHref = await page.getByRole('link', { name: /Download CSV/i }).getAttribute('href');
+      assert.ok(csvHref && csvHref.startsWith('/api/explore/export.csv'));
+      const csvRes = await fetch(`${BASE_URL}${csvHref}`);
+      assert.equal(csvRes.status, 200);
+      assert.match(csvRes.headers.get('content-type') ?? '', /text\/csv/);
+      csv = await csvRes.text();
+    }
+    assert.equal(csv.trim().split('\n').length, 31, 'CSV must have a header and 30 borough rows');
 
     // Switch to state-only turnout_rate — County button disables & notice appears
     await page.locator('#ex-measure').selectOption('turnout_rate');
     await page.waitForTimeout(300);
-    const countyBtn = page.locator('div[aria-label="Geographic level"] button', { hasText: 'County' });
+    const countyBtn = page.locator('div[aria-label="Level"] button', { hasText: 'Counties' });
     assert.equal(await countyBtn.isDisabled(), true, 'County toggle must be disabled for state-only turnout_rate');
-    assert.ok((await page.locator('body').innerText()).includes('Reported at the state level only.'));
+    assert.ok((await page.locator('body').innerText()).includes('We have this for whole states only.'));
   });
 });
 
@@ -296,34 +192,34 @@ test('E2E 7: Question legal tab filters court cases by Purcell pill and keyword 
 
     await page.getByRole('tab', { name: /Laws and court cases/i }).click();
     await page.waitForSelector('#laws-filter-input', { timeout: 10_000 });
-    await page.getByRole('button', { name: /Purcell cited/i }).click();
+    await page.getByRole('button', { name: /Cites the Purcell rule/i }).click();
     await page.waitForTimeout(150);
 
     const bodyText = await page.locator('body').innerText();
-    assert.ok(bodyText.includes('Purcell cited'), 'Purcell filter should remain active');
+    assert.ok(bodyText.includes('Cites the Purcell rule'), 'Purcell filter should remain active');
 
     await page.locator('#laws-filter-input').fill('Pennsylvania');
     await page.waitForTimeout(150);
     const filteredHeading = await page.locator('#courts-sub-heading').innerText();
-    assert.match(filteredHeading, /Election litigation \(\d+\)/);
+    assert.match(filteredHeading, /Court cases \(\d+\)/);
   });
 });
 
-test('E2E 8: Wait Times, Methodology dataset toggle, and Search acronym lookup work end to end', async () => {
+test('E2E 8: Wait Times, the 88-table data library, and Search acronym lookup work end to end', async () => {
   await withCleanPage(async (page) => {
     // Wait Times
     await page.goto(`${BASE_URL}/wait-times`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
     assert.ok((await page.locator('body').innerText()).includes('3,144'), 'Wait times page must show 3,144 counties');
 
-    // Methodology catalog expansion (40 -> >=88 datasets)
-    await page.goto(`${BASE_URL}/how-we-know`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('div[aria-label="Live DDK catalog tables"] tbody tr', { timeout: 15_000 });
-    assert.equal(await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count(), 40);
-    await page.getByRole('button', { name: /Show all \d+ datasets/i }).click();
+    // The data library lists every table and narrows by layer
+    await page.goto(`${BASE_URL}/data`, { waitUntil: 'domcontentloaded' });
+    const tables = page.locator('main li a[href^="/data/"]');
+    await page.waitForSelector('main li a[href^="/data/"]', { timeout: 15_000 });
+    assert.equal(await tables.count(), 88);
+    await page.getByRole('button', { name: /Ready to use/i }).click();
     await page.waitForTimeout(150);
-    const expandedDatasetRows = await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count();
-    assert.ok(expandedDatasetRows >= 88, `Expected >= 88 catalog rows after expand, got ${expandedDatasetRows}`);
+    assert.equal(await tables.count(), 8);
 
     // Search acronym lookup
     await page.goto(`${BASE_URL}/search?q=DRE`, { waitUntil: 'domcontentloaded' });
@@ -331,32 +227,154 @@ test('E2E 8: Wait Times, Methodology dataset toggle, and Search acronym lookup w
     const searchText = await page.locator('body').innerText();
     assert.ok(/paper trails \(VVPAT\)/i.test(searchText), 'Search for DRE must surface jargon translation note');
     const bestMatchText = await page.locator('section[aria-label="Best match"]').innerText();
-    assert.ok(/Voting equipment/i.test(bestMatchText), 'Best match for DRE must be Voting equipment, not Drew County');
+    assert.ok(/poll workers and machines/i.test(bestMatchText), 'Best match for DRE must be the machines question, not Drew County');
   });
 });
 
-test('E2E 9: New England and Michigan governance banners, statistical county areas, and unknowns render cleanly', async () => {
+test('E2E 9: Unknown addresses say so, #links reach their section, and a county can be found from Places', async () => {
   await withCleanPage(async (page) => {
-    // Massachusetts: town-run governance banner + grouped county areas heading
-    await page.goto(`${BASE_URL}/places/ma`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#county-grid-heading', { timeout: 15_000 });
-    const maText = await page.locator('body').innerText();
-    assert.ok(/Cities and towns run elections in Massachusetts/i.test(maText), 'MA page must render town-run governance banner');
-    assert.ok(/grouped from town reports/i.test(maText), 'MA page must label county areas as grouped from town reports');
-
-    // Michigan: local cities/townships + 83 counties governance banner
-    await page.goto(`${BASE_URL}/places/mi`, { waitUntil: 'domcontentloaded' });
-    await page.waitForSelector('#county-grid-heading', { timeout: 15_000 });
-    const miText = await page.locator('body').innerText();
-    assert.ok(/Cities and townships run elections in Michigan/i.test(miText), 'MI page must render local + county governance banner');
-
-    // Middlesex County, MA (25017): statistical county area callout, town-grouped peer label, and UnknownsBox
-    await page.goto(`${BASE_URL}/places/ma/25017`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${BASE_URL}/no-such-page`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
-    const middlesexText = await page.locator('body').innerText();
-    assert.ok(/Statistical county area/i.test(middlesexText), 'Middlesex must render Statistical county area eyebrow');
-    assert.ok(/town-grouped county areas/i.test(middlesexText), 'Middlesex must compare against town-grouped county areas');
-    assert.ok(/What don't we know\?/i.test(middlesexText), 'Middlesex must render UnknownsBox');
-    assert.ok(/Cambridge/i.test(middlesexText), 'Middlesex UnknownsBox must note Cambridge-only polling feed');
+    assert.match(await page.locator('h1').innerText(), /can't find that page/i);
+
+    for (const id of ['mistakes', 'errata', 'measures', 'api', 'cite', 'about']) {
+      await page.goto(`${BASE_URL}/how-we-know#${id}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector(`#${id}`, { timeout: 15_000 });
+    }
+
+    await page.goto(`${BASE_URL}/places#states`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#states', { timeout: 15_000 });
+    await page.locator('#county-search').fill('Fulton County');
+    await page.getByRole('button', { name: /Find county/i }).click();
+    await page.waitForSelector('a[href^="/places/ga/13121"]', { timeout: 15_000 });
+  });
+});
+
+test('E2E 10: Old question addresses lead to topics, and districts, comparisons and results work', async () => {
+  await withCleanPage(async (page) => {
+    await page.goto(`${BASE_URL}/questions/removals`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/topics\/voter-rolls$/);
+    await page.goto(`${BASE_URL}/questions/provisional`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/questions\/provisional$/);
+
+    await page.goto(`${BASE_URL}/places/ca/districts/1`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#district-compare-heading', { timeout: 15_000 });
+    assert.match(await page.locator('body').innerText(), /The true figure is between/);
+
+    await page.goto(`${BASE_URL}/places/compare?p=TX`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('div[aria-label="Places side by side"]', { timeout: 15_000 });
+    await page.locator('#pick-state').selectOption('CA');
+    await page.waitForSelector('#pick-county option[value="06037"]', { state: 'attached', timeout: 10_000 });
+    await page.locator('#pick-county').selectOption('06037');
+    await page.waitForSelector('a:has-text("Los Angeles County, CA")', { timeout: 10_000 });
+
+    // One bad code in a link does not stop the others, and capitals in old addresses still work
+    await page.goto(`${BASE_URL}/places/compare?p=PA,ZZ`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('text=We could not find ZZ', { timeout: 15_000 });
+    await page.waitForSelector('main a:has-text("Pennsylvania")', { timeout: 10_000 });
+    await page.goto(`${BASE_URL}/questions/MAIL`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#panel-stands-out', { timeout: 15_000 });
+    assert.match(page.url(), /\/topics\/mail-voting$/);
+
+    // Results stay closed until asked for
+    await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#results-heading', { timeout: 15_000 });
+    assert.equal(await page.locator('#results-body table').count(), 0);
+    await page.getByRole('button', { name: /Show the results/i }).click();
+    await page.waitForSelector('#results-body tbody tr', { timeout: 10_000 });
+    assert.equal(await page.locator('#results-body tbody tr').count(), 51);
+  });
+});
+
+test('E2E 11: The header credits the makers, links the catalog, and copies a prompt for AI assistants', async () => {
+  await withCleanPage(async (page) => {
+    for (const width of [1280, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('main h1', { timeout: 15_000 });
+      for (const [name, url] of [
+        ['Civic Tech DC', 'https://www.civictechdc.org/'],
+        ['TealWolf Consulting', 'https://tealwolf.consulting/'],
+        ['DDK data catalog', 'https://ddk.spicygov.ai/?catalog=eavs-clc'],
+      ]) {
+        assert.equal(await page.locator(`header a[href="${url}"]:visible`, { hasText: name }).count(), 1, `${name} at ${width}px`);
+      }
+      const logos = await page
+        .locator('header a img:visible')
+        .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
+      assert.deepEqual(logos, [true, true], 'Both logos must load');
+
+      // Stand in for the clipboard: it works on the wide screen and is blocked on the narrow one.
+      await page.locator('html').evaluateAll((_, blocked) => {
+        // The function goes in as an argument because tsx breaks named functions inside a page.
+        Reflect.set(navigator.clipboard, 'writeText', async (text: string) => {
+          if (blocked) throw new Error('blocked');
+          document.documentElement.dataset.copied = text;
+        });
+      }, width === 320);
+      const useWithAi = page.locator('header button:visible', { hasText: 'Use with AI' });
+      await useWithAi.click();
+      const expected = width === 320 ? /^Your browser blocked copying/ : /^Prompt copied/;
+      await page.locator('header p:visible', { hasText: expected }).waitFor({ timeout: 5_000 });
+      const [box] = await page.locator('header textarea:visible').evaluateAll((boxes) =>
+        boxes.map((b) => {
+          const t = b as HTMLTextAreaElement;
+          return { text: t.value, copied: document.documentElement.dataset.copied, selected: t.selectionEnd - t.selectionStart };
+        }),
+      );
+      assert.ok(box.text.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+      if (width === 320) assert.equal(box.selected, box.text.length, 'A blocked copy must leave the prompt selected');
+      else assert.equal(box.copied, box.text, 'One click must copy the whole prompt');
+
+      // The page clips anything too wide, so measure the header's own links and buttons.
+      const cutOff = await page.locator('header :is(a, button, textarea):visible').evaluateAll((els) =>
+        els
+          .filter((e) => e.getBoundingClientRect().right > window.innerWidth || e.getBoundingClientRect().left < 0)
+          .map((e) => e.textContent),
+      );
+      assert.deepEqual(cutOff, [], `Nothing in the header may be cut off at ${width}px`);
+
+      // Moving on to the page closes the panel.
+      await page.locator('main a:visible').first().evaluateAll((links) => (links[0] as HTMLElement).focus());
+      await page.locator('header textarea').first().waitFor({ state: 'detached', timeout: 5_000 });
+    }
+  });
+});
+
+test('E2E 12: The phone menu and search open over the page and close again', async () => {
+  await withCleanPage(async (page) => {
+    for (const width of [320, 360, 412]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+      const heading = page.locator('main h1');
+      await heading.waitFor({ timeout: 15_000 });
+
+      const name = await page.locator('header a:visible span', { hasText: 'Data and Democracy' }).boundingBox();
+      assert.ok(name && name.height < 32, `The site's name must fit on one line at ${width}px`);
+
+      for (const [button, drawer] of [
+        ['Open menu', '#mobile-nav-drawer'],
+        ['Search', '#header-search-bar'],
+      ]) {
+        const opener = page.locator('header').getByRole('button', { name: button, exact: true });
+        // Text moves a little when the site's fonts arrive, so measure after that.
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const before = await heading.boundingBox();
+        await opener.click();
+        await page.locator(drawer).waitFor({ timeout: 5_000 });
+        assert.deepEqual(await heading.boundingBox(), before, `${button} must not push the page down`);
+        await page.keyboard.press('Escape');
+        await page.locator(drawer).waitFor({ state: 'detached', timeout: 5_000 });
+        assert.ok(await opener.evaluate((b) => b === document.activeElement), 'Escape must return to the button');
+      }
+
+      await page.getByRole('button', { name: 'Open menu' }).click();
+      assert.equal(await page.locator('#mobile-nav-drawer a[aria-current="page"]').textContent(), 'Topics');
+      await page.locator('#mobile-nav-drawer a', { hasText: 'Places' }).click();
+      await page.waitForURL('**/places');
+      await page.locator('#mobile-nav-drawer').waitFor({ state: 'detached', timeout: 5_000 });
+    }
   });
 });

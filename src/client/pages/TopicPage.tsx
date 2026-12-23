@@ -1,42 +1,48 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
-import type { QuestionDetailResponse } from '../../server/types';
+import type { QuestionDetailResponse, TopicDetailResponse } from '../../server/types';
+import { TOPICS, topicOfQuestion } from '../../server/topics';
+import { DataPanels, TableCards } from '../components/DataPanels';
+import { ElectionResultsBox } from '../components/ElectionResultsBox';
+import { isFutureDate } from '../components/PlaceSections';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
+import { usePageTitle } from '../site';
+import { useLatest } from '../use-latest';
 import {
   AccessibleTabs,
   ErrorState,
   FindingCard,
   LoadingState,
+  QuestionCard,
   ShowNumbersToggle,
   UnknownsBox,
 } from '../components/UiPrimitives';
-import { StateTileMap } from '../components/Charts';
+import { ReportingBarsChart, StateTileMap } from '../components/Charts';
 
-const QUESTION_NAV = [
-  { slug: 'mail', label: 'Mail ballots' },
-  { slug: 'removals', label: 'Voter list removals' },
-  { slug: 'provisional', label: 'Provisional ballots' },
-  { slug: 'uocava', label: 'Overseas & military' },
-  { slug: 'equipment', label: 'Voting equipment' },
-  { slug: 'missing', label: 'Missing data' },
-];
+const REPORTING_LOW_PCT = Math.round(LOW_REPORTING_THRESHOLD * 100);
+const REPORTING_HIGH_PCT = Math.round(HIGH_REPORTING_THRESHOLD * 100);
 
-export function QuestionDetailPage() {
-  const { slug = 'mail' } = useParams();
-  const [data, setData] = useState<QuestionDetailResponse | null>(null);
+/**
+ * One topic, or one of the narrower questions inside a topic. Both have the same parts. A topic
+ * adds its data panels, its narrower questions and the tables behind it.
+ */
+export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
+  const slug = (useParams().slug ?? '').toLowerCase();
+  const [data, setData] = useState<QuestionDetailResponse | TopicDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useLatest();
   const [activeTab, setActiveTab] = useState('stands-out');
   const [showNumbers, setShowNumbers] = useState(false);
   const [lawSearch, setLawSearch] = useState('');
   const [lawFilter, setLawFilter] = useState<'all' | 'override' | 'purcell' | 'emergency'>('all');
 
+  usePageTitle(data?.title ?? null);
+
   const load = () => {
     setError(null);
     setData(null);
-    api
-      .getQuestion(slug)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : String(e)));
+    latest((kind === 'topic' ? api.getTopic(slug) : api.getQuestion(slug)), setData, setError);
   };
 
   useEffect(() => {
@@ -44,10 +50,10 @@ export function QuestionDetailPage() {
     setLawSearch('');
     setLawFilter('all');
     load();
-  }, [slug]);
+  }, [slug, kind]);
 
   if (error) return <ErrorState message={error} onRetry={load} />;
-  if (!data) return <LoadingState message="Loading question records and state map..." />;
+  if (!data) return <LoadingState message={kind === 'topic' ? 'Loading this topic...' : 'Loading this question...'} />;
 
   const lawQ = lawSearch.trim().toLowerCase();
   const filteredLawEvents = data.lawsAndCourts.lawEvents.filter((ev) => {
@@ -76,15 +82,20 @@ export function QuestionDetailPage() {
     return true;
   });
 
+  const topic = 'panels' in data ? data : null;
+  const topicSlug = topic ? slug : topicOfQuestion(slug).slug;
+  const hasLaws = data.lawsAndCourts.lawEvents.length > 0;
+
   const tabs = [
     { id: 'stands-out', label: 'What stands out', count: data.findings.length },
-    { id: 'measures', label: 'Measures', count: data.measures.length },
+    ...(data.measures.length > 0 ? [{ id: 'measures', label: 'Measures', count: data.measures.length }] : []),
     {
       id: 'laws',
       label: 'Laws and court cases',
-      count: data.lawsAndCourts.lawEvents.length + data.lawsAndCourts.courtCases.length,
+      count: data.lawsAndCourts.lawEventTotal + data.lawsAndCourts.courtCaseTotal,
     },
-    { id: 'about', label: 'About' },
+    ...(topic ? [{ id: 'data', label: 'Data', count: topic.tables.length }] : []),
+    { id: 'about', label: kind === 'topic' ? 'About this topic' : 'About this question' },
   ];
 
   return (
@@ -92,21 +103,21 @@ export function QuestionDetailPage() {
       {/* Night hero */}
       <section className="night-band py-10 sm:py-12">
         <div className="dd-container">
-          <nav aria-label="Switch question" className="flex flex-wrap gap-2 mb-6">
-            {QUESTION_NAV.map((q) => {
-              const current = q.slug === slug;
+          <nav aria-label="Switch topic" className="flex flex-wrap gap-2 mb-6">
+            {TOPICS.map((t) => {
+              const current = t.slug === topicSlug;
               return (
                 <Link
-                  key={q.slug}
-                  to={`/questions/${q.slug}`}
-                  aria-current={current ? 'page' : undefined}
+                  key={t.slug}
+                  to={`/topics/${t.slug}`}
+                  aria-current={current ? (kind === 'topic' ? 'page' : 'true') : undefined}
                   className={`inline-flex items-center min-h-[44px] px-3.5 rounded-[4px] text-[14px] font-medium no-underline transition-colors ${
                     current
                       ? 'bg-[var(--orange)] text-white font-semibold'
                       : 'bg-[var(--night-raised)] text-[var(--on-night-muted)] border border-[var(--night-line)] hover:text-white'
                   }`}
                 >
-                  {q.label}
+                  {t.name}
                 </Link>
               );
             })}
@@ -115,8 +126,9 @@ export function QuestionDetailPage() {
           <div className="flex flex-wrap items-start justify-between gap-4 mb-6">
             <div>
               <p className="eyebrow m-0 mb-2">
-                Question · {data.yearSpan} · Latest cycle {data.latestYear}
+                {data.topic} · {data.yearSpan}
               </p>
+              {topic && <p className="text-[14px] text-[var(--on-night-muted)] m-0 mb-2">From {topic.sources}</p>}
               <h1 className="font-serif text-[clamp(32px,4.5vw,46px)] font-semibold m-0 mb-3">
                 {data.title}
               </h1>
@@ -156,7 +168,7 @@ export function QuestionDetailPage() {
           tabs={tabs}
           activeId={activeTab}
           onChange={setActiveTab}
-          label={`${data.title} sections`}
+          label="Parts of this page"
         />
 
         {/* Tab 1: What stands out */}
@@ -167,14 +179,76 @@ export function QuestionDetailPage() {
           hidden={activeTab !== 'stands-out'}
           className="py-8 space-y-10"
         >
+          <section aria-labelledby="question-findings-heading">
+            <h2 id="question-findings-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
+              What stands out?
+            </h2>
+            {data.findings.length === 0 ? (
+              <p className="dd-card p-6 text-[15px] text-[var(--ink-soft)] m-0">
+                Nothing here has enough separate records behind it to call a finding. What we do know
+                is below.
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                {data.findings.map((f) => (
+                  <FindingCard key={f.id} finding={f} showNumbers={showNumbers} />
+                ))}
+              </div>
+            )}
+          </section>
+
+          {topic && topic.reportingBars.length > 0 && (
+            <section aria-labelledby="reporting-heading">
+              <h2 id="reporting-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
+                What's missing from the record?
+              </h2>
+              <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5 max-w-[70ch]">
+                Every state gets a score for how many survey questions it answered. We never fill in
+                a blank with a guess.
+              </p>
+              <ReportingBarsChart
+                bars={topic.reportingBars}
+                lowPct={REPORTING_LOW_PCT}
+                highPct={REPORTING_HIGH_PCT}
+                showTable={showNumbers}
+              />
+            </section>
+          )}
+
+          {data.tileMap && (
+            <section aria-labelledby="question-where-heading" className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h2 id="question-where-heading" className="font-serif text-[26px] font-semibold m-0">
+                  How do states compare?
+                </h2>
+                <Link
+                  to={`/explore?measure=${data.tileMap.measureKey}&year=${data.tileMap.year}`}
+                  className="dd-btn dd-btn-secondary"
+                >
+                  Chart and compare
+                </Link>
+              </div>
+              <StateTileMap
+                states={data.tileMap.states}
+                legend={data.tileMap.legend}
+                measureLabel={`${data.tileMap.measureLabel} (${data.tileMap.year})`}
+              />
+            </section>
+          )}
+
+          {topic && <DataPanels panels={topic.panels} />}
+
           {data.equipmentBreakdown && (
             <section aria-labelledby="equip-share-heading" className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <div className="dd-card p-5">
-                  <p className="eyebrow m-0 mb-1">Verified Voting {data.equipmentBreakdown.year}</p>
+                  <p className="eyebrow m-0 mb-1">Verified Voting, {data.equipmentBreakdown.year}</p>
                   <h2 id="equip-share-heading" className="font-serif text-[22px] font-semibold m-0 mb-4">
-                    How jurisdictions mark ballots ({data.equipmentBreakdown.totalJurisdictions.toLocaleString('en-US')} local offices)
+                    What did people vote on?
                   </h2>
+                  <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-4">
+                    How most voters mark their ballots in {data.equipmentBreakdown.totalJurisdictions.toLocaleString('en-US')} places.
+                  </p>
                   <div className="space-y-3">
                     {data.equipmentBreakdown.markingMethods.map((m) => (
                       <div key={m.label}>
@@ -196,9 +270,9 @@ export function QuestionDetailPage() {
                 </div>
 
                 <div className="dd-card p-5">
-                  <p className="eyebrow m-0 mb-1">Primary equipment vendors</p>
+                  <p className="eyebrow m-0 mb-1">Verified Voting, {data.equipmentBreakdown.year}</p>
                   <h3 className="font-serif text-[22px] font-semibold m-0 mb-4">
-                    Share of local jurisdictions by manufacturer
+                    Who makes the machines?
                   </h3>
                   <div className="space-y-3">
                     {data.equipmentBreakdown.manufacturers.map((m) => (
@@ -224,24 +298,23 @@ export function QuestionDetailPage() {
               {data.equipmentBreakdown.paperlessDiscrepancies.length > 0 && (
                 <div className="dd-card p-5">
                   <h3 className="font-serif text-[20px] font-semibold m-0 mb-2">
-                    EAVS vs. Verified Voting paperless DRE audit (2024)
+                    Do two sources agree on machines without paper? ({data.equipmentBreakdown.year})
                   </h3>
                   <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-4">
-                    Compares federal EAVS paperless DRE filings against Verified Voting’s{' '}
-                    <strong>standalone</strong> paperless DRE inventory. Hybrid optical-scan/assistive
-                    interfaces (such as Oklahoma’s Hart eScan A/T) and states with missing EAVS
-                    equipment responses are shown separately so every row reconciles cleanly.
+                    We compare what offices told the federal survey with Verified Voting's own list. A
+                    machine without a paper record leaves nothing to check by hand. Machines used
+                    mainly by voters with disabilities, next to paper ballots, are counted separately.
                   </p>
-                  <div className="table-scroll" tabIndex={0} role="region" aria-label="Paperless DRE audit table">
+                  <div className="table-scroll" tabIndex={0} role="region" aria-label="Machines without paper, by source">
                     <table className="dd-table">
                       <thead>
                         <tr>
                           <th scope="col">State</th>
-                          <th scope="col">EAVS paperless DRE</th>
-                          <th scope="col">VV standalone DRE</th>
-                          <th scope="col">VV hybrid assistive</th>
-                          <th scope="col">Discrepancies</th>
-                          <th scope="col">Agreement</th>
+                          <th scope="col">Federal survey</th>
+                          <th scope="col">Verified Voting</th>
+                          <th scope="col">Next to paper ballots</th>
+                          <th scope="col">Don't match</th>
+                          <th scope="col">Match</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -275,13 +348,13 @@ export function QuestionDetailPage() {
                             <td className="font-mono-data">
                               {d.comparableJurisdictions === 0 && d.eavsMissing > 0 ? (
                                 <span className="text-[var(--ink-muted)]">
-                                  — ({d.eavsMissing} EAVS blank)
+                                  {d.eavsMissing} left blank
                                 </span>
                               ) : d.discrepancyCount > 0 ? (
                                 <span>
                                   <strong className="text-[var(--ink)]">{d.discrepancyCount}</strong>{' '}
                                   <span className="text-[12px] text-[var(--ink-muted)]">
-                                    ({d.eavsOnly} EAVS · {d.verifierOnly} VV only)
+                                    ({d.eavsOnly} survey only · {d.verifierOnly} list only)
                                   </span>
                                 </span>
                               ) : (
@@ -303,57 +376,20 @@ export function QuestionDetailPage() {
             </section>
           )}
 
-          <StateTileMap
-            states={data.tileMap.states}
-            legend={data.tileMap.legend}
-            measureLabel={data.tileMap.measureLabel}
-          />
-
-          <section aria-labelledby="question-findings-heading">
-            <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-              <h2 id="question-findings-heading" className="font-serif text-[26px] font-semibold m-0">
-                Ranked findings on {data.title.toLowerCase()}
+          {topic && topic.narrower.length > 0 && (
+            <section aria-labelledby="narrower-heading">
+              <h2 id="narrower-heading" className="font-serif text-[26px] font-semibold m-0 mb-4">
+                Looking for something narrower?
               </h2>
-              <Link
-                to={`/explore?measure=${data.measures[0]?.exploreKey ?? 'mail_rejection_rate'}${
-                  data.measures[0]?.exploreKey === 'uocava_rejection_rate' ||
-                  data.measures[0]?.exploreKey === 'turnout_rate'
-                    ? '&level=state'
-                    : ''
-                }`}
-                className="dd-btn dd-btn-secondary"
-              >
-                {data.measures[0]?.exploreKey === 'uocava_rejection_rate' ||
-                data.measures[0]?.exploreKey === 'turnout_rate'
-                  ? 'Explore all states in this topic →'
-                  : 'Explore all counties in this topic →'}
-              </Link>
-            </div>
-            {data.findings.length === 0 ? (
-              <div className="dd-card p-6 text-[15px] text-[var(--ink-soft)]">
-                No single-county outlier is currently spotlighted for this topic; use the 50-state
-                map above or open{' '}
-                <Link
-                  to={`/explore?measure=${data.measures[0]?.exploreKey ?? 'mail_rejection_rate'}${
-                    data.measures[0]?.exploreKey === 'uocava_rejection_rate' ||
-                    data.measures[0]?.exploreKey === 'turnout_rate'
-                      ? '&level=state'
-                      : ''
-                  }`}
-                  className="text-[var(--blue)] underline"
-                >
-                  Explore the data
-                </Link>{' '}
-                to compare every state and county directly.
-              </div>
-            ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                {data.findings.map((f) => (
-                  <FindingCard key={f.id} finding={f} showNumbers={showNumbers} />
+                {topic.narrower.map((q) => (
+                  <QuestionCard key={q.slug} question={q} />
                 ))}
               </div>
-            )}
-          </section>
+            </section>
+          )}
+
+          {topic?.showElectionResults && <ElectionResultsBox />}
         </div>
 
         {/* Tab 2: Measures */}
@@ -364,36 +400,32 @@ export function QuestionDetailPage() {
           hidden={activeTab !== 'measures'}
           className="py-8 space-y-4"
         >
+          <h2 className="font-serif text-[26px] font-semibold m-0">What do we measure?</h2>
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4">
-            Every measure on this page is computed from official public filings without filling in
-            blank cells as zero.
+            Every measure comes from public records. A blank answer never counts as zero.
           </p>
           {data.measures.map((m) => (
             <div key={m.key} className="dd-card p-5 flex flex-col md:flex-row md:items-center justify-between gap-4">
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="font-serif text-[21px] font-semibold m-0 text-[var(--ink)]">
+                  <h3 className="font-serif text-[21px] font-semibold m-0 text-[var(--ink)]">
                     {m.plainName}
-                  </h2>
+                  </h3>
                   <span className="font-mono-data text-[12px] px-2 py-0.5 rounded bg-[var(--paper-sunk)] text-[var(--ink-soft)]">
-                    {m.coveragePct}% reported ({data.latestYear})
+                    {m.coveragePct}% of places reported in {data.latestYear}
                   </span>
                 </div>
                 <p className="text-[15px] text-[var(--ink-soft)] m-0">{m.description}</p>
                 <div className="font-mono-data text-[12px] text-[var(--ink-muted)] pt-1">
-                  Formula: {m.formula} · Items: {m.eavsItems} · Source: {m.source}
+                  {m.formula} · Survey items: {m.eavsItems} · {m.source}
                 </div>
               </div>
               {m.exploreKey && (
                 <Link
-                  to={`/explore?measure=${m.exploreKey}${
-                    m.exploreKey === 'uocava_rejection_rate' || m.exploreKey === 'turnout_rate'
-                      ? '&level=state'
-                      : ''
-                  }`}
+                  to={`/explore?measure=${m.exploreKey}`}
                   className="dd-btn dd-btn-secondary shrink-0"
                 >
-                  Open in Explore →
+                  Chart and compare
                 </Link>
               )}
             </div>
@@ -408,14 +440,23 @@ export function QuestionDetailPage() {
           hidden={activeTab !== 'laws'}
           className="py-8 space-y-8"
         >
+          <div>
+            <h2 className="font-serif text-[26px] font-semibold m-0 mb-2">
+              Which laws and court cases matter?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0">
+              A change near a finding is a clue, not a cause. Courts often avoid changing rules right
+              before a vote. That is called the Purcell rule, and we mark the cases that cite it.
+            </p>
+          </div>
           <div className="dd-card p-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-2" role="group" aria-label="Filter laws and court cases">
               {(
                 [
-                  { id: 'all', label: 'All records' },
+                  { id: 'all', label: 'All' },
                   { id: 'override', label: 'Court orders' },
-                  { id: 'purcell', label: 'Purcell cited' },
-                  { id: 'emergency', label: 'Emergency relief' },
+                  { id: 'purcell', label: 'Cites the Purcell rule' },
+                  { id: 'emergency', label: 'Urgent requests' },
                 ] as const
               ).map((pill) => (
                 <button
@@ -438,35 +479,38 @@ export function QuestionDetailPage() {
                 type="search"
                 value={lawSearch}
                 onChange={(e) => setLawSearch(e.target.value)}
-                placeholder="Filter by state, rule, or case..."
+                placeholder="State, rule or case"
                 className="dd-input w-full"
               />
             </div>
           </div>
 
-          {lawFilter !== 'purcell' && lawFilter !== 'emergency' && (
+          {hasLaws && lawFilter !== 'purcell' && lawFilter !== 'emergency' && (
             <section aria-labelledby="laws-sub-heading">
               <h2 id="laws-sub-heading" className="font-serif text-[24px] font-semibold m-0 mb-3">
-                State policy changes ({filteredLawEvents.length})
+                Rule changes
               </h2>
+              <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-3">
+                The {data.lawsAndCourts.lawEvents.length} most recent of {data.lawsAndCourts.lawEventTotal.toLocaleString('en-US')} on record.
+              </p>
               {filteredLawEvents.length === 0 ? (
-                <p className="text-[var(--ink-muted)]">No specific law-in-force events matched this filter.</p>
+                <p className="text-[var(--ink-muted)]">No rule changes match.</p>
               ) : (
-                <div className="table-scroll" tabIndex={0} role="region" aria-label="State policy changes">
+                <div className="table-scroll" tabIndex={0} role="region" aria-label="Rule changes">
                   <table className="dd-table">
                     <thead>
                       <tr>
-                        <th scope="col">Effective</th>
+                        <th scope="col">When</th>
                         <th scope="col">State</th>
                         <th scope="col">Rule</th>
                         <th scope="col">Change</th>
-                        <th scope="col">Citation / Note</th>
+                        <th scope="col">Source or note</th>
                       </tr>
                     </thead>
                     <tbody>
                       {filteredLawEvents.map((ev) => (
                         <tr key={ev.id}>
-                          <td className="font-mono-data whitespace-nowrap">{ev.effectiveDate || '—'}</td>
+                          <td className="font-mono-data whitespace-nowrap">{isFutureDate(ev.effectiveDate) ? `Takes effect ${ev.effectiveDate}` : ev.effectiveDate || 'No date'}</td>
                           <td className="whitespace-nowrap">
                             <Link
                               to={`/places/${ev.stateAbbr.toLowerCase()}`}
@@ -499,10 +543,13 @@ export function QuestionDetailPage() {
           {lawFilter !== 'override' && (
             <section aria-labelledby="courts-sub-heading">
               <h2 id="courts-sub-heading" className="font-serif text-[24px] font-semibold m-0 mb-3">
-                Election litigation ({filteredCourtCases.length})
+                Court cases ({filteredCourtCases.length})
               </h2>
+              <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-3">
+                The {data.lawsAndCourts.courtCases.length} most recent of {data.lawsAndCourts.courtCaseTotal.toLocaleString('en-US')} on record.
+              </p>
               {filteredCourtCases.length === 0 ? (
-                <p className="text-[var(--ink-muted)]">No court filings matched this filter.</p>
+                <p className="text-[var(--ink-muted)]">No court cases match.</p>
               ) : (
                 <div className="space-y-3">
                   {filteredCourtCases.map((c) => (
@@ -514,12 +561,12 @@ export function QuestionDetailPage() {
                         <div className="flex gap-2">
                           {c.purcellMentioned && (
                             <span className="font-mono-data text-[12px] px-2 py-0.5 rounded bg-[var(--orange-soft)] text-[var(--orange-deep)]">
-                              Purcell cited
+                              Cites the Purcell rule
                             </span>
                           )}
                           {c.emergencyRelief && (
                             <span className="font-mono-data text-[12px] px-2 py-0.5 rounded bg-[var(--blue-soft)] text-[var(--blue-deep)]">
-                              Emergency relief
+                              Urgent request
                             </span>
                           )}
                         </div>
@@ -538,7 +585,29 @@ export function QuestionDetailPage() {
           )}
         </div>
 
-        {/* Tab 4: About */}
+        {topic && (
+          <div
+            id="panel-data"
+            role="tabpanel"
+            aria-labelledby="tab-data"
+            hidden={activeTab !== 'data'}
+            className="py-8 space-y-6"
+          >
+            <div>
+              <h2 className="font-serif text-[26px] font-semibold m-0 mb-2">Which tables are behind this?</h2>
+              <p className="text-[15px] text-[var(--ink-soft)] m-0">
+                Every table we have on this topic, from ready-made to raw. This page does not use all
+                of them.{' '}
+                <Link to="/data" className="text-[var(--blue)] underline">
+                  Open the data library
+                </Link>
+              </p>
+            </div>
+            <TableCards tables={topic.tables} />
+          </div>
+        )}
+
+        {/* About */}
         <div
           id="panel-about"
           role="tabpanel"
@@ -546,12 +615,20 @@ export function QuestionDetailPage() {
           hidden={activeTab !== 'about'}
           className="py-8 space-y-8"
         >
+          <section aria-labelledby="why-heading">
+            <h2 id="why-heading" className="font-serif text-[26px] font-semibold m-0 mb-3">Why does this matter?</h2>
+            {data.whyItMatters.map((para) => (
+              <p key={para} className="text-[16px] text-[var(--ink-soft)] m-0 mb-3 leading-relaxed max-w-[70ch]">
+                {para}
+              </p>
+            ))}
+          </section>
           <div className="dd-card p-6">
-            <h2 className="font-serif text-[24px] font-semibold m-0 mb-3">How we measure this</h2>
+            <h2 className="font-serif text-[24px] font-semibold m-0 mb-3">How do we measure this?</h2>
             <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 leading-relaxed">
               {data.about.methodNote}
             </p>
-            <h3 className="font-serif text-[19px] font-semibold m-0 mb-2">Primary public sources</h3>
+            <h3 className="font-serif text-[19px] font-semibold m-0 mb-2">Where the numbers come from</h3>
             <ul className="m-0 pl-5 space-y-1 text-[15px] text-[var(--ink-soft)]">
               {data.about.sources.map((s, idx) => (
                 <li key={idx}>{s}</li>

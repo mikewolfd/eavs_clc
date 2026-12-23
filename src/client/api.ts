@@ -1,18 +1,51 @@
 import type {
-  AllStatesSummaryResponse,
   CountyDetailResponse,
-  ExploreQueryParams,
+  DataLibraryResponse,
+  DistrictDetailResponse,
+  DistrictSummary,
+  ElectionResultsResponse,
   ExploreResponse,
   FindingCardSummary,
   FindingDetail,
   HomeSummaryResponse,
+  MeasureOption,
+  MeasureUnit,
   QuestionDetailResponse,
   SearchResponse,
   StateDetailResponse,
-  VcuListResponse,
+  StateTileDatum,
+  TableDetailResponse,
+  TopicDetailResponse,
 } from '../server/types';
+import { fetchJson } from './transport';
 
-export type { AllStatesSummaryResponse, ExploreQueryParams, VcuListResponse };
+export interface AllStatesSummaryResponse {
+  year: number;
+  availableYears: number[];
+  measureKey: string;
+  measureOptions: MeasureOption[];
+  yearSpan: string;
+  countyCount: number;
+  tileMap: {
+    measureKey: string;
+    measureLabel: string;
+    year: number;
+    unit: string;
+    legend: Array<{ level: number; label: string }>;
+    states: StateTileDatum[];
+  };
+  states: Array<{
+    stateAbbr: string;
+    stateName: string;
+    registeredVoters: number | null;
+    turnoutTotal: number | null;
+    turnoutRate: number | null;
+    mailRejectionRate: number | null;
+    purgeRate: number | null;
+    reportingPct: number | null;
+    countyCount: number;
+  }>;
+}
 
 export interface WaitTimesPayload {
   checkedUtc: string;
@@ -33,7 +66,6 @@ export interface WaitTimesPayload {
     stateName: string;
     countyFips: string;
     adapter: string;
-    tier: number;
     pollSchedule: string;
     mrpWaitMeanMinutes: number | null;
     mrpOver30Prob: number | null;
@@ -44,6 +76,8 @@ export interface WaitTimesPayload {
     lastSuccessUtc: string | null;
   }>;
   mrpSummary: {
+    year: number;
+    minResponses: number;
     countiesEstimated: number;
     directSpaeCounties: number;
     countyMrpSuppressed: boolean;
@@ -74,7 +108,6 @@ export interface MethodPayload {
     name: string;
     layer: string;
     description: string;
-    license: string;
     rows: number;
     sizeKb: number;
     columnCount: number;
@@ -85,31 +118,47 @@ export interface MethodPayload {
     key: string;
     label: string;
     shortLabel: string;
-    unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+    unit: MeasureUnit;
     source: string;
     eavsItems: string;
     formula: string;
-    questionSlug: string;
-    higherIsWorse: boolean;
-    stateOnly?: boolean;
+    topicSlug: string;
+    description: string;
+    levelSupport: 'both' | 'state';
   }>;
+  yearSpan: string;
+  latestYear: number;
+  equipmentYear: number;
+  waitYear: number;
+  rules: {
+    historyElections: number;
+    minYearCoverage: number;
+    minPatternChecks: number;
+    placeMinimums: { mailBallots: number; registeredVoters: number; votesCast: number; pollingPlaces: number };
+    lowReportingPct: number;
+    minWaitResponses: number;
+    placesNow: number;
+    patternsNow: number;
+  };
 }
 
-async function fetchJson<T>(url: string): Promise<T> {
-  const res = await fetch(url, {
-    headers: { Accept: 'application/json' },
-  });
-  if (!res.ok) {
-    let message = `Request failed (${res.status})`;
-    try {
-      const body = (await res.json()) as { error?: string };
-      if (body?.error) message = body.error;
-    } catch {
-      // ignore non-JSON error bodies
-    }
-    throw new Error(message);
-  }
-  return (await res.json()) as T;
+export interface CountyOption {
+  fips: string;
+  name: string;
+}
+
+export interface ExploreQueryParams {
+  measure?: string;
+  compareWith?: string;
+  level?: 'county' | 'state';
+  year?: number;
+  state?: string;
+  hideErrata?: boolean;
+  minCoverage80?: boolean;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
 }
 
 export const api = {
@@ -117,8 +166,8 @@ export const api = {
     return fetchJson<HomeSummaryResponse>('/api/ddk/summary');
   },
 
-  getFindings(question?: string): Promise<{ findings: FindingCardSummary[] }> {
-    const qs = question ? `?question=${encodeURIComponent(question)}` : '';
+  getFindings(topic?: string): Promise<{ findings: FindingCardSummary[] }> {
+    const qs = topic ? `?topic=${encodeURIComponent(topic)}` : '';
     return fetchJson<{ findings: FindingCardSummary[] }>(`/api/findings${qs}`);
   },
 
@@ -128,6 +177,45 @@ export const api = {
 
   getQuestion(slug: string): Promise<QuestionDetailResponse> {
     return fetchJson<QuestionDetailResponse>(`/api/questions/${encodeURIComponent(slug)}`);
+  },
+
+  getTopic(slug: string): Promise<TopicDetailResponse> {
+    return fetchJson<TopicDetailResponse>(`/api/topics/${encodeURIComponent(slug)}`);
+  },
+
+  getDataLibrary(): Promise<DataLibraryResponse> {
+    return fetchJson<DataLibraryResponse>('/api/data');
+  },
+
+  getDataTable(alias: string): Promise<TableDetailResponse> {
+    return fetchJson<TableDetailResponse>(`/api/data/${encodeURIComponent(alias)}`);
+  },
+
+  getElectionResults(year?: number, state?: string): Promise<ElectionResultsResponse> {
+    const sp = new URLSearchParams();
+    if (year !== undefined) sp.set('year', String(year));
+    if (state) sp.set('state', state);
+    const qs = sp.toString();
+    return fetchJson<ElectionResultsResponse>(`/api/background/president${qs ? `?${qs}` : ''}`);
+  },
+
+  async getDistricts(): Promise<DistrictSummary[]> {
+    return (await fetchJson<{ districts: DistrictSummary[] }>('/api/places/districts')).districts;
+  },
+
+  getDistrict(state: string, code: string, year?: number): Promise<DistrictDetailResponse> {
+    const qs = year !== undefined ? `?year=${year}` : '';
+    return fetchJson<DistrictDetailResponse>(
+      `/api/places/district/${encodeURIComponent(state)}/${encodeURIComponent(code)}${qs}`,
+    );
+  },
+
+  /** A state's counties, for a menu. */
+  async getCounties(stateAbbr: string): Promise<CountyOption[]> {
+    const state = await api.getStateDetail(stateAbbr);
+    return state.countyGrid
+      .map((c) => ({ fips: c.fips, name: c.countyName }))
+      .sort((a, b) => a.name.localeCompare(b.name));
   },
 
   getAllStates(year?: number, measure?: string): Promise<AllStatesSummaryResponse> {
@@ -152,20 +240,6 @@ export const api = {
     );
   },
 
-  getStateVcus(
-    stateAbbr: string,
-    year?: number,
-    county?: string,
-  ): Promise<VcuListResponse> {
-    const sp = new URLSearchParams();
-    if (year !== undefined) sp.set('year', String(year));
-    if (county) sp.set('county', county);
-    const qs = sp.toString();
-    return fetchJson<VcuListResponse>(
-      `/api/places/state/${encodeURIComponent(stateAbbr)}/vcus${qs ? `?${qs}` : ''}`,
-    );
-  },
-
   getCountyDetail(fips: string, year?: number): Promise<CountyDetailResponse> {
     const qs = year !== undefined ? `?year=${encodeURIComponent(String(year))}` : '';
     return fetchJson<CountyDetailResponse>(`/api/places/county/${encodeURIComponent(fips)}${qs}`);
@@ -178,7 +252,6 @@ export const api = {
     if (params.level) sp.set('level', params.level);
     if (params.year !== undefined) sp.set('year', String(params.year));
     if (params.state) sp.set('state', params.state);
-    if (params.q) sp.set('q', params.q);
     if (params.hideErrata) sp.set('hideErrata', '1');
     if (params.minCoverage80) sp.set('minCoverage80', '1');
     if (params.sortBy) sp.set('sortBy', params.sortBy);

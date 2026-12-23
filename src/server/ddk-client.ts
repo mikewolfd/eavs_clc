@@ -1,31 +1,12 @@
 import { parquetMetadata, parquetReadObjects } from 'hyparquet';
 import { compressors } from 'hyparquet-compressors';
+import { layerFromTags, tableKey, type CatalogDatasetMeta, type DdkCatalogState } from './catalog.js';
 
-const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1';
+// The full catalog, because the compact one leaves out column definitions.
+const CATALOG_URL = 'https://ddk.spicygov.ai/api/catalogs/eavs-clc';
 const CURRENT_POINTER_URL = 'https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json';
 const DAD_BASE_URL = 'https://dad.spicygov.ai/';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
-
-export interface CatalogDatasetMeta {
-  alias: string;
-  name: string;
-  layer: string;
-  description: string;
-  license: string;
-  rows: number;
-  sizeBytes: number;
-  columns: string[];
-  url: string | null;
-}
-
-export interface DdkCatalogState {
-  fetchedAt: number;
-  catalogVersion: string;
-  activeReleaseId: string;
-  releaseManifestUrl: string;
-  datasets: CatalogDatasetMeta[];
-  tableMap: Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>;
-}
 
 type RawRow = Record<string, unknown>;
 
@@ -73,7 +54,7 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
   if (catalogPromise) return catalogPromise;
 
   catalogPromise = (async () => {
-    const [compact, currentPtr] = await Promise.all([
+    const [catalog, currentPtr] = await Promise.all([
       fetchJson<Record<string, any>>(CATALOG_URL),
       fetchJson<Record<string, any>>(CURRENT_POINTER_URL),
     ]);
@@ -88,6 +69,7 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
     const manifest = await fetchJson<Record<string, any>>(releaseManifestUrl);
 
     const tableMap = new Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>();
+    const filesByTable = new Map<string, CatalogDatasetMeta['files']>();
     const logicalTables: Array<Record<string, any>> = Array.isArray(manifest?.logical_tables)
       ? manifest.logical_tables
       : [];
@@ -100,74 +82,51 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
       const totalRows = members.reduce((sum, m) => sum + Number(m.row_count ?? m.rows ?? 0), 0);
       const totalBytes = members.reduce((sum, m) => sum + Number(m.size_bytes ?? m.size ?? 0), 0);
       const sha256 = members[0]?.sha256 ? String(members[0].sha256) : null;
+      filesByTable.set(
+        name,
+        members
+          .filter((m) => m.url)
+          .map((m) => ({
+            name: decodeURIComponent(String(m.url).split('/').pop() ?? ''),
+            url: String(m.url),
+            rows: Number(m.row_count ?? m.rows ?? 0),
+            sizeBytes: Number(m.size_bytes ?? m.size ?? 0),
+          })),
+      );
       tableMap.set(name, { url: firstUrl, rows: totalRows, sizeBytes: totalBytes, sha256 });
     }
 
-    const assembly = compact?.catalog?.extensions?.['urn:ddk:catalog:assembly'] ?? {};
-    const defsObj: Record<string, any> = assembly?.datasetDefinitions ?? {};
-    const catalogDatasets: Array<Record<string, any>> = Array.isArray(compact?.catalog?.datasets)
-      ? compact.catalog.datasets
-      : [];
-
-    const metaByAlias = new Map<string, Record<string, any>>();
-    for (const ds of catalogDatasets) {
-      const alias = String(ds.alias ?? ds.name ?? ds.id ?? '');
-      if (alias) metaByAlias.set(alias, ds);
-    }
+    const defs: Record<string, any> =
+      catalog?.catalog?.extensions?.['urn:ddk:catalog:assembly']?.datasetDefinitions ?? {};
+    const metaByAlias = new Map<string, Record<string, any>>(
+      (catalog?.catalog?.datasets ?? []).map((ds: Record<string, any>) => [String(ds.alias), ds]),
+    );
 
     const datasets: CatalogDatasetMeta[] = [];
-    const seen = new Set<string>();
-    for (const [alias, def] of Object.entries(defsObj)) {
-      seen.add(alias);
-      const entry = tableMap.get(alias);
-      const dsMeta = metaByAlias.get(alias);
-      const props = Array.isArray(def?.properties)
-        ? def.properties
-        : Object.values(def?.properties ?? {});
-      const columns = props
-        .map((p: any) => String(p?.name ?? ''))
-        .filter((c: string) => c.length > 0);
-      const layer = String(
-        dsMeta?.category ??
-          dsMeta?.layer ??
-          (alias.startsWith('mart-')
-            ? 'application'
-            : alias.startsWith('dim-') || alias.startsWith('bridge-')
-              ? 'dimension'
-              : 'derived'),
-      );
-      const description = String(
-        dsMeta?.description ??
-          def?.description ??
-          `Public election administration table (${alias}) in the EAVS-CLC release.`,
-      );
-      const license = String(dsMeta?.license ?? 'Public / Open Research');
-      datasets.push({
-        alias,
-        name: String(dsMeta?.title ?? def?.name ?? alias),
-        layer,
-        description,
-        license,
-        rows: entry?.rows ?? 0,
-        sizeBytes: entry?.sizeBytes ?? 0,
-        columns,
-        url: entry?.url ?? null,
-      });
-    }
-
-    // Ensure any logical_tables not in defsObj are still listed
     for (const [alias, entry] of tableMap.entries()) {
-      if (seen.has(alias)) continue;
+      const meta = metaByAlias.get(alias);
+      const rawProps = defs[alias]?.properties;
+      const columnDetails = (Array.isArray(rawProps) ? rawProps : Object.values(rawProps ?? {}))
+        .map((p: any) => ({
+          name: String(p?.name ?? ''),
+          type: String(p?.logicalType ?? ''),
+          description: String(p?.description ?? ''),
+        }))
+        .filter((p) => p.name);
       datasets.push({
         alias,
-        name: alias,
-        layer: alias.startsWith('mart-') ? 'application' : 'derived',
-        description: `Public Parquet dataset (${alias}).`,
-        license: 'Public / Open Research',
+        name: String(meta?.title ?? alias),
+        layer: layerFromTags(meta?.tags),
+        description: String(meta?.description ?? ''),
         rows: entry.rows,
         sizeBytes: entry.sizeBytes,
-        columns: [],
-        url: entry.url,
+        columns: columnDetails.map((c) => c.name),
+        columnDetails,
+        limitations: String(meta?.contract?.description?.limitations ?? ''),
+        origin: String(meta?.origin ?? ''),
+        subjects: Array.isArray(meta?.contract?.tags) ? meta.contract.tags.map(String) : [],
+        files: filesByTable.get(alias) ?? [],
+        url: entry.url || null,
       });
     }
 
@@ -175,8 +134,8 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
 
     const state: DdkCatalogState = {
       fetchedAt: Date.now(),
-      catalogVersion: String(compact?.catalogVersion ?? compact?.version ?? '0.3.2'),
-      activeReleaseId: String(compact?.activeReleaseId ?? manifest?.release_id ?? 'live'),
+      catalogVersion: String(catalog?.catalogVersion ?? 'unknown'),
+      activeReleaseId: String(catalog?.activeReleaseId ?? manifest?.release_id ?? 'unknown'),
       releaseManifestUrl,
       datasets,
       tableMap,
@@ -192,6 +151,11 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
   }
 }
 
+/** Every table read so far, by the name and columns it was asked for. The static build saves these. */
+export function loadedTables(): Array<{ key: string; rows: RawRow[] }> {
+  return Array.from(tableCache, ([key, { rows }]) => ({ key, rows }));
+}
+
 /**
  * Downloads and decodes a Parquet table from the active DDK release with optional
  * column projection and in-memory caching.
@@ -200,7 +164,7 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
   tableName: string,
   columns?: string[],
 ): Promise<T[]> {
-  const cacheKey = columns && columns.length > 0 ? `${tableName}::${columns.join(',')}` : tableName;
+  const cacheKey = tableKey(tableName, columns);
   const cached = tableCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return cached.rows as T[];
@@ -251,24 +215,5 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
     return (await promise) as T[];
   } finally {
     tableInFlight.delete(cacheKey);
-  }
-}
-
-/**
- * Loads an optional Parquet table from the active DDK release, returning an empty
- * array when the table is absent from an older catalog manifest or fails to fetch.
- */
-export async function loadOptionalParquetTable<T extends RawRow = RawRow>(
-  tableName: string,
-  columns?: string[],
-): Promise<T[]> {
-  try {
-    const catalog = await getDdkCatalog();
-    if (!catalog.tableMap.has(tableName)) {
-      return [];
-    }
-    return await loadParquetTable<T>(tableName, columns);
-  } catch {
-    return [];
   }
 }

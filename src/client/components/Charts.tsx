@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import type {
+  MeasureUnit,
   PeerStatus,
   StateMultiplesSection,
   StateReportingBar,
@@ -15,6 +16,8 @@ function formatAxisVal(v: number, unit: string): string {
   }
   if (unit === 'per1k') return `${v.toFixed(1)}`;
   if (unit === 'minutes') return `${v.toFixed(0)}m`;
+  if (unit === 'dollars') return `$${v.toFixed(0)}`;
+  if (unit === 'points') return `${(v * 100).toFixed(1)}`;
   return `${Math.round(v)}`;
 }
 
@@ -31,7 +34,7 @@ export function BandChart({
   series: TimeSeriesPoint[];
   placeLabel: string;
   peerLabel: string;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   showTable: boolean;
 }) {
   const valid = series.filter((s) => s.value !== null || s.peerMedian !== null);
@@ -109,7 +112,7 @@ export function BandChart({
         {bandPath && (
           <span className="inline-flex items-center gap-2">
             <span className="inline-block w-4 h-3 rounded-xs bg-[var(--paper-sunk)] border border-[var(--line-strong)]" aria-hidden="true" />
-            Middle half of peers (25th–75th)
+            Where the middle half fall
           </span>
         )}
       </div>
@@ -199,8 +202,8 @@ export function BandChart({
               <tr>
                 <th scope="col">Year</th>
                 <th scope="col">{placeLabel}</th>
-                <th scope="col">Peer median</th>
-                <th scope="col">Middle half (IQR)</th>
+                <th scope="col">Typical</th>
+                <th scope="col">Middle half</th>
                 <th scope="col">Counts</th>
               </tr>
             </thead>
@@ -257,7 +260,7 @@ export function BeforeAfterChart({
     groupACount: number;
     groupBCount: number;
   }>;
-  unit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score';
+  unit: MeasureUnit;
   showTable: boolean;
 }) {
   const W = 680;
@@ -269,8 +272,8 @@ export function BeforeAfterChart({
 
   const vals = points.flatMap((p) => [p.groupA, p.groupB]).filter((v): v is number => v !== null);
   const maxY = Math.max(...vals, 0.05) * 1.18;
-  const minYear = points[0]?.year ?? 2016;
-  const maxYear = points[points.length - 1]?.year ?? 2024;
+  const minYear = points[0]?.year ?? eventYear;
+  const maxYear = points[points.length - 1]?.year ?? eventYear;
   const xForYear = (yr: number) =>
     maxYear === minYear
       ? (padL + W - padR) / 2
@@ -424,34 +427,54 @@ const US_TILE_GRID: Array<{ abbr: string; col: number; row: number }> = [
   { abbr: 'HI', col: 1, row: 8 }, { abbr: 'TX', col: 4, row: 8 }, { abbr: 'FL', col: 9, row: 8 },
 ];
 
-const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string }> = {
-  0: { bg: 'var(--paper)', fg: 'var(--ink-muted)', border: '1.5px dashed var(--ink-muted)' },
+/** Missing data is hatched, so that it never looks like a low value. */
+const HATCH = 'repeating-linear-gradient(135deg, transparent 0 4px, rgb(91 95 104 / 0.22) 4px 5px)';
+
+/** Text on every color has a contrast of at least 4.5 to 1. */
+const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string; hatch?: string }> = {
+  0: { bg: 'var(--paper)', fg: 'var(--ink-soft)', border: '1.5px dashed var(--ink-muted)', hatch: HATCH },
   1: { bg: '#ede9df', fg: 'var(--ink)', border: '1px solid var(--line-strong)' },
   2: { bg: '#fed7aa', fg: '#431407', border: '1px solid #f5b97d' },
-  3: { bg: '#ea580c', fg: '#ffffff', border: '1px solid #c2410c' },
-  4: { bg: '#9a3412', fg: '#ffffff', border: '1px solid #7c2d12' },
+  3: { bg: 'var(--orange)', fg: '#ffffff', border: '1px solid var(--orange-deep)' },
+  4: { bg: '#7c2d12', fg: '#ffffff', border: '1px solid #5f210c' },
 };
+
+function coverageNote(s: StateTileDatum): string {
+  return s.partialCoverage ? `, from counties with ${Math.round(s.partialCoverage * 100)}% of its voters` : '';
+}
 
 export function StateTileMap({
   states,
   legend,
   measureLabel,
+  header,
+  note,
+  bare = false,
 }: {
   states: StateTileDatum[];
   legend?: Array<{ level: number; label: string }>;
   measureLabel: string;
+  /** Replaces the measure's name at the top, for example with a menu of measures. */
+  header?: React.ReactNode;
+  /** What the measure counts, in a sentence or two. */
+  note?: string;
+  /** Leaves out the card, and shrinks the map to fit its column instead of scrolling. */
+  bare?: boolean;
 }) {
   const [asList, setAsList] = useState(false);
-  const [hovered, setHovered] = useState<StateTileDatum | null>(null);
+  const [pointedAt, setPointedAt] = useState<string | null>(null);
   const byAbbr = new Map(states.map((s) => [s.stateAbbr, s]));
+  const hovered = pointedAt ? byAbbr.get(pointedAt) : undefined;
 
   return (
-    <div className="dd-card p-5">
+    <div className={bare ? 'state-map-fit' : 'dd-card p-5'}>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <p className="eyebrow m-0 mb-1">50 states and D.C.</p>
-          <h3 className="font-serif text-[20px] font-semibold m-0 text-[var(--ink)]">{measureLabel}</h3>
-        </div>
+        {header ?? (
+          <div>
+            <p className="eyebrow m-0 mb-1">50 states and D.C.</p>
+            <h3 className="font-serif text-[20px] font-semibold m-0 text-[var(--ink)]">{measureLabel}</h3>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => setAsList((v) => !v)}
@@ -462,6 +485,8 @@ export function StateTileMap({
         </button>
       </div>
 
+      {note && <p className="mt-0 mb-3 text-[14px] text-[var(--ink-soft)]">{note}</p>}
+
       {legend && legend.length > 0 && !asList && (
         <div className="flex flex-wrap items-center gap-3 mb-4 text-[12px] font-mono-data text-[var(--ink-soft)]">
           {legend.map((item) => {
@@ -470,7 +495,7 @@ export function StateTileMap({
               <span key={item.level} className="inline-flex items-center gap-1.5">
                 <span
                   className="inline-block w-3.5 h-3.5 rounded-[2px]"
-                  style={{ backgroundColor: st.bg, border: st.border }}
+                  style={{ backgroundColor: st.bg, backgroundImage: st.hatch, border: st.border }}
                   aria-hidden="true"
                 />
                 {item.label}
@@ -485,17 +510,22 @@ export function StateTileMap({
           <div className="min-h-[24px] mb-3 text-[13px] font-mono-data text-[var(--ink-soft)]" aria-live="polite">
             {hovered ? (
               <span>
-                <strong>{hovered.stateName}</strong>: {hovered.formattedValue} ({hovered.statusLabel})
+                <strong>{hovered.stateName}</strong>: {hovered.formattedValue}
+                {hovered.value !== null && ` (${hovered.statusLabel})`}
+                {coverageNote(hovered)}
               </span>
             ) : (
-              <span>Select any state tile to open its full county breakdown.</span>
+              <span>
+                Select a state to see its page.
+                <span className="state-map-hint"> For the numbers, show it as a list.</span>
+              </span>
             )}
           </div>
 
-          <div className="overflow-x-auto pb-1">
+          <div className={bare ? undefined : 'overflow-x-auto pb-1'}>
             <div
-              className="grid gap-1.5 min-w-[540px]"
-              style={{ gridTemplateColumns: 'repeat(11, minmax(44px, 1fr))' }}
+              className={bare ? 'grid gap-[3px] sm:gap-1.5' : 'grid gap-1.5 min-w-[540px]'}
+              style={{ gridTemplateColumns: `repeat(11, minmax(${bare ? 0 : '44px'}, 1fr))` }}
             >
               {US_TILE_GRID.map((cell) => {
                 const datum = byAbbr.get(cell.abbr);
@@ -505,21 +535,23 @@ export function StateTileMap({
                   <Link
                     key={cell.abbr}
                     to={`/places/${cell.abbr.toLowerCase()}`}
-                    onMouseEnter={() => datum && setHovered(datum)}
-                    onFocus={() => datum && setHovered(datum)}
-                    onMouseLeave={() => setHovered(null)}
-                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'Not reported'}`}
-                    className="flex flex-col items-center justify-center min-h-[46px] rounded-[4px] no-underline transition-transform hover:scale-[1.04]"
+                    onMouseEnter={() => setPointedAt(cell.abbr)}
+                    onFocus={() => setPointedAt(cell.abbr)}
+                    onMouseLeave={() => setPointedAt(null)}
+                    onBlur={() => setPointedAt(null)}
+                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'No usable number'}${datum ? coverageNote(datum) : ''}`}
+                    className="flex flex-col items-center justify-center min-h-[46px] rounded-[4px] no-underline state-tile transition-transform hover:scale-[1.04]"
                     style={{
                       gridColumn: cell.col,
                       gridRow: cell.row,
                       backgroundColor: st.bg,
+                      backgroundImage: st.hatch,
                       color: st.fg,
                       border: st.border,
                     }}
                   >
                     <span className="font-mono-data text-[13px] font-semibold leading-none">{cell.abbr}</span>
-                    <span className="font-mono-data text-[12px] leading-tight opacity-90">
+                    <span className="state-tile-value font-mono-data text-[12px] tracking-tighter leading-tight">
                       {datum?.value !== null && datum ? datum.formattedValue.replace(' per 1,000', '') : '—'}
                     </span>
                   </Link>
@@ -529,14 +561,19 @@ export function StateTileMap({
           </div>
         </>
       ) : (
-        <div className="table-scroll" tabIndex={0} role="region" aria-label={`State list for ${measureLabel}`}>
+        <div
+          className={`table-scroll${bare ? ' max-h-[440px] overflow-y-auto' : ''}`}
+          tabIndex={0}
+          role="region"
+          aria-label={`State list for ${measureLabel}`}
+        >
           <table className="dd-table">
             <thead>
               <tr>
                 <th scope="col">State</th>
                 <th scope="col">{measureLabel}</th>
-                <th scope="col">Band</th>
-                <th scope="col">Reporting score</th>
+                {!bare && <th scope="col">Compared with other states</th>}
+                {!bare && <th scope="col">Reporting score</th>}
               </tr>
             </thead>
             <tbody>
@@ -552,13 +589,18 @@ export function StateTileMap({
                         {s.stateName} ({s.stateAbbr})
                       </Link>
                     </td>
-                    <td className="font-mono-data font-semibold">{s.formattedValue}</td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>
-                    <td className="font-mono-data">
-                      {s.reportingPct !== null && s.reportingPct !== undefined
-                        ? `${Math.round(s.reportingPct * 100)}%`
-                        : '—'}
+                    <td className="font-mono-data font-semibold">
+                      {s.formattedValue}
+                      <span className="font-normal text-[12px] text-[var(--ink-muted)]">{coverageNote(s)}</span>
                     </td>
+                    {!bare && <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>}
+                    {!bare && (
+                      <td className="font-mono-data">
+                        {s.reportingPct !== null && s.reportingPct !== undefined
+                          ? `${Math.round(s.reportingPct * 100)}%`
+                          : '—'}
+                      </td>
+                    )}
                   </tr>
                 ))}
             </tbody>
@@ -574,9 +616,13 @@ export function StateTileMap({
 // ============================================================================
 export function ReportingBarsChart({
   bars,
+  lowPct,
+  highPct,
   showTable = false,
 }: {
   bars: StateReportingBar[];
+  lowPct: number;
+  highPct: number;
   showTable?: boolean;
 }) {
   const [active, setActive] = useState<StateReportingBar | null>(null);
@@ -587,24 +633,24 @@ export function ReportingBarsChart({
         <div className="flex flex-wrap items-center gap-4 text-[12px] font-mono-data text-[var(--ink-soft)]">
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-xs bg-[var(--ink)] inline-block" aria-hidden="true" />
-            90%+ reported
+            {highPct}% or more answered
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-xs bg-[var(--blue)] inline-block" aria-hidden="true" />
-            75%–89% reported
+            {lowPct}% to {highPct}%
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-xs bg-[var(--orange)] inline-block" aria-hidden="true" />
-            Under 75% reported
+            Below {lowPct}%
           </span>
         </div>
         <div className="font-mono-data text-[13px] text-[var(--ink)] min-h-[20px]" aria-live="polite">
           {active ? (
             <>
-              <strong>{active.stateName}</strong>: {active.reportedPct.toFixed(1)}% answered ({active.notAvailablePct.toFixed(1)}% unavailable)
+              <strong>{active.stateName}</strong>: {active.reportedPct.toFixed(1)}% answered ({active.notAvailablePct.toFixed(1)}% marked “not available”)
             </>
           ) : (
-            <span className="text-[var(--ink-muted)]">Hover or select any state bar</span>
+            <span className="text-[var(--ink-muted)]">Select a bar to see the state</span>
           )}
         </div>
       </div>
@@ -613,9 +659,9 @@ export function ReportingBarsChart({
         <div className="flex items-end gap-[3px] min-w-[660px] h-[165px] pt-4 border-b border-[var(--line-strong)]">
           {bars.map((b) => {
             const color =
-              b.reportedPct >= 90
+              b.reportedPct >= highPct
                 ? 'var(--ink)'
-                : b.reportedPct >= 75
+                : b.reportedPct >= lowPct
                   ? 'var(--blue)'
                   : 'var(--orange)';
             return (
@@ -625,7 +671,7 @@ export function ReportingBarsChart({
                 onMouseEnter={() => setActive(b)}
                 onFocus={() => setActive(b)}
                 onMouseLeave={() => setActive(null)}
-                aria-label={`${b.stateName}: ${b.reportedPct.toFixed(1)}% of applicable EAVS items reported`}
+                aria-label={`${b.stateName}: ${b.reportedPct.toFixed(1)}% of questions answered`}
                 className="flex-1 flex flex-col items-center justify-end h-full group no-underline min-w-[11px]"
               >
                 <div
@@ -647,15 +693,15 @@ export function ReportingBarsChart({
       </div>
 
       {showTable && (
-        <div className="table-scroll mt-4" tabIndex={0} role="region" aria-label="State reporting completeness table">
+        <div className="table-scroll mt-4" tabIndex={0} role="region" aria-label="Reporting score by state">
           <table className="dd-table">
             <thead>
               <tr>
                 <th scope="col">State</th>
-                <th scope="col">Reported</th>
-                <th scope="col">Not available (-99)</th>
-                <th scope="col">Blank / anomaly</th>
-                <th scope="col">Jurisdictions</th>
+                <th scope="col">Answered</th>
+                <th scope="col">Marked “not available”</th>
+                <th scope="col">Blank or not usable</th>
+                <th scope="col">Election offices</th>
               </tr>
             </thead>
             <tbody>
@@ -810,7 +856,7 @@ export function ScatterPlot({
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[var(--ink-muted)] inline-block" aria-hidden="true" />
-            In line with peers
+            Typical
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-2.5 h-2.5 rounded-full bg-[var(--blue)] inline-block" aria-hidden="true" />
@@ -833,7 +879,7 @@ export function ScatterPlot({
               </Link>
             </span>
           ) : (
-            <span className="text-[var(--ink-muted)]">Click or hover a point to inspect</span>
+            <span className="text-[var(--ink-muted)]">Select a point to see the place</span>
           )}
         </div>
       </div>
@@ -940,8 +986,8 @@ export function StateMultiplesGrid({ section }: { section: StateMultiplesSection
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         {visible.map((item) => {
           const pts = item.points;
-          const minYear = pts[0]?.year ?? 2016;
-          const maxYear = pts[pts.length - 1]?.year ?? 2024;
+          const minYear = Math.min(...pts.map((p) => p.year));
+          const maxYear = Math.max(...pts.map((p) => p.year));
           const xForYear = (yr: number) =>
             maxYear === minYear
               ? (padL + W - padR) / 2
@@ -1028,7 +1074,7 @@ export function StateMultiplesGrid({ section }: { section: StateMultiplesSection
                         fontFamily="IBM Plex Mono, monospace"
                         fill="#5b5f68"
                       >
-                        Exit {item.eventYear}
+                        {section.eventWord ?? 'Changed'} {item.eventYear}
                       </text>
                     </>
                   )}
@@ -1070,7 +1116,7 @@ export function StateMultiplesGrid({ section }: { section: StateMultiplesSection
               </div>
 
               <div className="font-mono-data text-[11px] text-[var(--ink-muted)] pt-2 mt-1 border-t border-[var(--line)] flex justify-between gap-2">
-                <span>Prior: {item.formattedBefore}</span>
+                <span>Before: {item.formattedBefore}</span>
                 <span>Latest: {item.formattedAfter}</span>
               </div>
             </Link>

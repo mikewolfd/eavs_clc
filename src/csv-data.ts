@@ -1,83 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseCsv } from "./csv-parse.js";
+
+export { parseCsv };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 export const DATA_DIR = path.join(__dirname, "data");
-export const EAVS_ASSETS_DIR = path.resolve(__dirname, "..", "eavs", "assets");
-
-/**
- * Resolves a packaged CSV asset, preferring the canonical checkout copy under
- * `eavs/assets/` when available and falling back to bundled `DATA_DIR`.
- */
-export function resolveCsvPath(filename: string): string {
-  const canonicalPath = path.join(EAVS_ASSETS_DIR, filename);
-  if (fs.existsSync(canonicalPath)) {
-    return canonicalPath;
-  }
-  return path.join(DATA_DIR, filename);
-}
-
-/** Minimal RFC-4180 CSV parser handling quoted fields and escaped double quotes. */
-export function parseCsv(content: string): Array<Record<string, string>> {
-  const rows: string[][] = [];
-  let row: string[] = [];
-  let field = "";
-  let inQuotes = false;
-
-  for (let i = 0; i < content.length; i++) {
-    const ch = content[i]!;
-    if (inQuotes) {
-      if (ch === '"') {
-        if (content[i + 1] === '"') {
-          field += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        field += ch;
-      }
-      continue;
-    }
-
-    if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      row.push(field);
-      field = "";
-    } else if (ch === "\n") {
-      row.push(field);
-      rows.push(row);
-      row = [];
-      field = "";
-    } else if (ch === "\r") {
-      // ignore CR in CRLF
-    } else {
-      field += ch;
-    }
-  }
-
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    rows.push(row);
-  }
-
-  const nonEmpty = rows.filter((r) => r.some((cell) => cell.length > 0));
-  if (nonEmpty.length === 0) {
-    return [];
-  }
-
-  const headers = nonEmpty[0]!.map((h) => h.trim());
-  return nonEmpty.slice(1).map((cells) => {
-    const record: Record<string, string> = {};
-    for (let i = 0; i < headers.length; i++) {
-      const header = headers[i]!;
-      record[header] = cells[i] ?? "";
-    }
-    return record;
-  });
-}
 
 export function loadJsonFile<T>(filename: string): T {
   const raw = fs.readFileSync(path.join(DATA_DIR, filename), "utf-8");
@@ -94,16 +23,9 @@ export function loadJsonlFile<T>(filename: string): T[] {
 }
 
 export function loadCsvFile(filename: string): Array<Record<string, string>> {
-  const raw = fs.readFileSync(resolveCsvPath(filename), "utf-8");
+  const raw = fs.readFileSync(path.join(DATA_DIR, filename), "utf-8");
   return parseCsv(raw);
 }
-
-/**
- * Canonical sub-county / vote-counting unit (VCU) dimension table
- * (`dim_vcu_jurisdiction.parquet`) pairing NIST SP 1500-100r2 ReportingUnits
- * with `mart_9_vcu_jurisdictions.parquet`.
- */
-export const VCU_DIMENSION_TABLE = "dim_vcu_jurisdiction.parquet";
 
 export interface MartCatalogEntry {
   id: string;
@@ -167,13 +89,6 @@ export const ANALYTICAL_MARTS: readonly MartCatalogEntry[] = [
     table: "mart_8_cd_rollups_cvr_forensics.parquet",
     domain: "CD Rollups & CVR Forensics",
     description:
-      "CD118/CD119/CD120 county-to-district and direct VCU/precinct-to-district rollups via sharp Manski bounds + bitemporal precinct-to-block spine + Open CVR ballot forensics.",
-  },
-  {
-    id: "mart_9",
-    table: "mart_9_vcu_jurisdictions.parquet",
-    domain: "Town & VCU Jurisdictions",
-    description:
-      "Native town, city, township, and municipal-board EAVS grain for New England (CT/MA/ME/NH/RI/VT), Wisconsin, and IL/MO boards, paired with dim_vcu_jurisdiction.parquet, state portals, Verified Voting equipment, PublicI polling, Mohr/comptroller finance, IRS 990 grants, VRA Section 203 MCD coverage, and VT/small-N guards.",
+      "CD118/CD119/CD120 county-to-district rollups via sharp Manski bounds + bitemporal precinct-to-block spine + Open CVR ballot forensics.",
   },
 ];

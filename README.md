@@ -117,6 +117,15 @@ Or run any connector independently after building the core timeseries and geo br
   - *Live-curated captures:* OpenFEMA v2 (`2024` 95-day pre-election window) and Verified Voting Verifier (`2024` snapshot) query continuously updated upstream databases; both enforce fail-closed structural/schema validation and persist atomic local caches alongside SHA-256 capture receipts instead of brittle static Git hashes. In offline mode (`--skip-downloads`), Verified Voting verifies both the cached ZIP structure and its `.sha256.json` capture receipt fail-closed.
 - **Congressional District Dimensions & `mart_8` Crosswalk Gate:** `dim_cd_118`, `dim_cd_119`, and `dim_cd_120` always seed all 441 canonical statutory 2020-apportionment districts (`435` voting districts including `"00"` at-large codes for `AK, DE, ND, SD, VT, WY` plus `6` non-voting delegate districts `1198, 6098, 6698, 6998, 7298, 7898`) offline and enrich names/crosswalk rows when CD crosswalks are staged. `mart_8_cd_rollups_cvr_forensics` uses direct VCU-to-CD block-VAP aggregation on unchanged `CD118`, `CD119`, and `CD120` boundaries for `CT, MA, ME, NH, RI, WI`, and otherwise requires vintage-matched block-level 18+ VAP weights (`county_to_cd_vap_weights`), MCDC Geocorr (`mcdc_geocorr2022_county_to_cd`), or `rel2020_cd*` crosswalks (or Open CVR streams) and is cleanly skipped in Tier-A offline builds when absent.
 
+## Website
+
+The site at <https://vote.civictechdc.org> (`src/`, React with TypeScript) reads the published catalog. It can run in two ways, with the same code and the same numbers:
+
+- **With a server:** `bun install`, `npm run build`, `npm start`, then open <http://localhost:3000>.
+- **As plain files:** `npm run build:static` writes every page to `dist/site`, and `npm run serve:static` shows it on <http://localhost:4173>. Other years, Explore and downloads are worked out in the browser from saved tables.
+
+The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day, with the newest data and code. Browser tests are in `e2e/`.
+
 ## Publishing the Catalog
 
 The public Data & Democracy catalog (`https://dad.spicygov.ai/ddk-catalogs/eavs-clc/current.json`) is a

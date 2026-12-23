@@ -8,6 +8,7 @@ import type {
   StateTileDatum,
   TimeSeriesPoint,
 } from '../../server/types';
+import { SortableTable } from './SortableTable';
 
 function formatAxisVal(v: number, unit: string): string {
   if (unit === 'percent' || unit === 'score') {
@@ -194,43 +195,44 @@ export function BandChart({
 
       {showTable && (
         <div className="table-scroll mt-4" tabIndex={0} role="region" aria-label={`Data table for ${placeLabel}`}>
-          <table className="dd-table">
-            <caption className="sr-only">
-              Year-by-year values for {placeLabel} compared with {peerLabel}
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Year</th>
-                <th scope="col">{placeLabel}</th>
-                <th scope="col">Typical</th>
-                <th scope="col">Middle half</th>
-                <th scope="col">Counts</th>
+          <SortableTable
+            columns={[
+              { label: 'Year', value: (p) => p.year },
+              { key: 'place', label: placeLabel, value: (p) => p.value },
+              { label: 'Typical', value: (p) => p.peerMedian },
+              { label: 'Middle half', value: (p) => p.peerP25 },
+              { label: 'Counts', value: (p) => (p.denominator ? (p.numerator ?? null) : null) },
+            ]}
+            rows={valid}
+            initialSort={{ key: 'Year', dir: 'asc' }}
+            caption={
+              <>
+                Year-by-year values for {placeLabel} compared with {peerLabel}
+              </>
+            }
+          >
+            {(pt) => (
+              <tr key={pt.year}>
+                <td className="font-mono-data font-medium">{pt.year}</td>
+                <td className="font-mono-data font-semibold text-[var(--orange-deep)]">
+                  {pt.value !== null ? formatAxisVal(pt.value, unit) : 'Not reported'}
+                </td>
+                <td className="font-mono-data">
+                  {pt.peerMedian !== null ? formatAxisVal(pt.peerMedian, unit) : '—'}
+                </td>
+                <td className="font-mono-data text-[var(--ink-muted)]">
+                  {pt.peerP25 !== null && pt.peerP75 !== null
+                    ? `${formatAxisVal(pt.peerP25, unit)} – ${formatAxisVal(pt.peerP75, unit)}`
+                    : '—'}
+                </td>
+                <td className="font-mono-data text-[var(--ink-muted)]">
+                  {pt.numerator !== null && pt.numerator !== undefined && pt.denominator
+                    ? `${pt.numerator.toLocaleString('en-US')} / ${pt.denominator.toLocaleString('en-US')}`
+                    : '—'}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {valid.map((pt) => (
-                <tr key={pt.year}>
-                  <td className="font-mono-data font-medium">{pt.year}</td>
-                  <td className="font-mono-data font-semibold text-[var(--orange-deep)]">
-                    {pt.value !== null ? formatAxisVal(pt.value, unit) : 'Not reported'}
-                  </td>
-                  <td className="font-mono-data">
-                    {pt.peerMedian !== null ? formatAxisVal(pt.peerMedian, unit) : '—'}
-                  </td>
-                  <td className="font-mono-data text-[var(--ink-muted)]">
-                    {pt.peerP25 !== null && pt.peerP75 !== null
-                      ? `${formatAxisVal(pt.peerP25, unit)} – ${formatAxisVal(pt.peerP75, unit)}`
-                      : '—'}
-                  </td>
-                  <td className="font-mono-data text-[var(--ink-muted)]">
-                    {pt.numerator !== null && pt.numerator !== undefined && pt.denominator
-                      ? `${pt.numerator.toLocaleString('en-US')} / ${pt.denominator.toLocaleString('en-US')}`
-                      : '—'}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            )}
+          </SortableTable>
         </div>
       )}
     </div>
@@ -378,35 +380,36 @@ export function BeforeAfterChart({
 
       {showTable && (
         <div className="table-scroll mt-4" tabIndex={0} role="region" aria-label="Group comparison table">
-          <table className="dd-table">
-            <caption className="sr-only">
-              Median values by election year for {groupALabel} and {groupBLabel}
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">Year</th>
-                <th scope="col">{groupALabel}</th>
-                <th scope="col">{groupBLabel}</th>
-                <th scope="col">States reporting</th>
+          <SortableTable
+            columns={[
+              { label: 'Year', value: (p) => p.year },
+              { key: 'a', label: groupALabel, value: (p) => p.groupA },
+              { key: 'b', label: groupBLabel, value: (p) => p.groupB },
+              { label: 'States reporting', value: (p) => p.groupACount + p.groupBCount },
+            ]}
+            rows={points}
+            initialSort={{ key: 'Year', dir: 'asc' }}
+            caption={
+              <>
+                Median values by election year for {groupALabel} and {groupBLabel}
+              </>
+            }
+          >
+            {(p) => (
+              <tr key={p.year}>
+                <td className="font-mono-data font-medium">{p.year}</td>
+                <td className="font-mono-data font-semibold text-[var(--orange-deep)]">
+                  {p.groupA !== null ? formatAxisVal(p.groupA, unit) : 'Not reported'}
+                </td>
+                <td className="font-mono-data font-semibold text-[var(--blue-deep)]">
+                  {p.groupB !== null ? formatAxisVal(p.groupB, unit) : 'Not reported'}
+                </td>
+                <td className="font-mono-data text-[var(--ink-muted)]">
+                  {p.groupACount} / {p.groupBCount}
+                </td>
               </tr>
-            </thead>
-            <tbody>
-              {points.map((p) => (
-                <tr key={p.year}>
-                  <td className="font-mono-data font-medium">{p.year}</td>
-                  <td className="font-mono-data font-semibold text-[var(--orange-deep)]">
-                    {p.groupA !== null ? formatAxisVal(p.groupA, unit) : 'Not reported'}
-                  </td>
-                  <td className="font-mono-data font-semibold text-[var(--blue-deep)]">
-                    {p.groupB !== null ? formatAxisVal(p.groupB, unit) : 'Not reported'}
-                  </td>
-                  <td className="font-mono-data text-[var(--ink-muted)]">
-                    {p.groupACount} / {p.groupBCount}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            )}
+          </SortableTable>
         </div>
       )}
     </div>
@@ -571,44 +574,45 @@ export function StateTileMap({
           role="region"
           aria-label={`State list for ${measureLabel}`}
         >
-          <table className="dd-table">
-            <thead>
-              <tr>
-                <th scope="col">State</th>
-                <th scope="col">{measureLabel}</th>
-                {!bare && <th scope="col">Compared with other states</th>}
-                {!bare && <th scope="col">Reporting score</th>}
+          <SortableTable
+            columns={[
+              { label: 'State', value: (s) => s.stateName },
+              { key: 'value', label: measureLabel, value: (s) => s.value },
+              ...(bare
+                ? []
+                : [
+                    { label: 'Compared with other states', value: (s: StateTileDatum) => s.level || null },
+                    { label: 'Reporting score', value: (s: StateTileDatum) => s.reportingPct ?? null },
+                  ]),
+            ]}
+            rows={states}
+            initialSort={{ key: 'value', dir: 'desc' }}
+          >
+            {(s) => (
+              <tr key={s.stateAbbr}>
+                <td>
+                  <Link
+                    to={pagePath(s.stateAbbr)}
+                    className="font-medium text-[var(--blue)] hover:underline"
+                  >
+                    {s.stateName} ({s.stateAbbr})
+                  </Link>
+                </td>
+                <td className="font-mono-data font-semibold">
+                  {s.formattedValue}
+                  <span className="font-normal text-[12px] text-[var(--ink-muted)]">{coverageNote(s)}</span>
+                </td>
+                {!bare && <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>}
+                {!bare && (
+                  <td className="font-mono-data">
+                    {s.reportingPct !== null && s.reportingPct !== undefined
+                      ? `${Math.round(s.reportingPct * 100)}%`
+                      : '—'}
+                  </td>
+                )}
               </tr>
-            </thead>
-            <tbody>
-              {[...states]
-                .sort((a, b) => (b.value ?? -1) - (a.value ?? -1))
-                .map((s) => (
-                  <tr key={s.stateAbbr}>
-                    <td>
-                      <Link
-                        to={pagePath(s.stateAbbr)}
-                        className="font-medium text-[var(--blue)] hover:underline"
-                      >
-                        {s.stateName} ({s.stateAbbr})
-                      </Link>
-                    </td>
-                    <td className="font-mono-data font-semibold">
-                      {s.formattedValue}
-                      <span className="font-normal text-[12px] text-[var(--ink-muted)]">{coverageNote(s)}</span>
-                    </td>
-                    {!bare && <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>}
-                    {!bare && (
-                      <td className="font-mono-data">
-                        {s.reportingPct !== null && s.reportingPct !== undefined
-                          ? `${Math.round(s.reportingPct * 100)}%`
-                          : '—'}
-                      </td>
-                    )}
-                  </tr>
-                ))}
-            </tbody>
-          </table>
+            )}
+          </SortableTable>
         </div>
       )}
     </div>
@@ -706,32 +710,31 @@ export function ReportingBarsChart({
 
       {showTable && (
         <div className="table-scroll mt-4" tabIndex={0} role="region" aria-label="Reporting score by state">
-          <table className="dd-table">
-            <thead>
-              <tr>
-                <th scope="col">State</th>
-                <th scope="col">Answered</th>
-                <th scope="col">Marked “not available”</th>
-                <th scope="col">Blank or not usable</th>
-                <th scope="col">Election offices</th>
+          <SortableTable
+            columns={[
+              { label: 'State', value: (b) => b.stateName },
+              { label: 'Answered', value: (b) => b.reportedPct },
+              { label: 'Marked “not available”', value: (b) => b.notAvailablePct },
+              { label: 'Blank or not usable', value: (b) => b.blankPct },
+              { label: 'Election offices', value: (b) => b.jurisdictions },
+            ]}
+            rows={bars}
+            initialSort={{ key: 'Answered', dir: 'desc' }}
+          >
+            {(b) => (
+              <tr key={b.stateAbbr}>
+                <td>
+                  <Link to={`/places/${b.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] font-medium hover:underline">
+                    {b.stateName} ({b.stateAbbr})
+                  </Link>
+                </td>
+                <td className="font-mono-data font-semibold">{b.reportedPct.toFixed(1)}%</td>
+                <td className="font-mono-data">{b.notAvailablePct.toFixed(1)}%</td>
+                <td className="font-mono-data">{b.blankPct.toFixed(1)}%</td>
+                <td className="font-mono-data">{b.jurisdictions.toLocaleString('en-US')}</td>
               </tr>
-            </thead>
-            <tbody>
-              {bars.map((b) => (
-                <tr key={b.stateAbbr}>
-                  <td>
-                    <Link to={`/places/${b.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] font-medium hover:underline">
-                      {b.stateName} ({b.stateAbbr})
-                    </Link>
-                  </td>
-                  <td className="font-mono-data font-semibold">{b.reportedPct.toFixed(1)}%</td>
-                  <td className="font-mono-data">{b.notAvailablePct.toFixed(1)}%</td>
-                  <td className="font-mono-data">{b.blankPct.toFixed(1)}%</td>
-                  <td className="font-mono-data">{b.jurisdictions.toLocaleString('en-US')}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+            )}
+          </SortableTable>
         </div>
       )}
     </div>

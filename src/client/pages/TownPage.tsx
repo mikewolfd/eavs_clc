@@ -4,6 +4,7 @@ import { api } from '../api';
 import type { TownDetailResponse } from '../../server/types';
 import { countyPath, statePath } from '../../places';
 import { ApiLink } from '../components/ApiLink';
+import { SortableTable } from '../components/SortableTable';
 import { MeasureLink, type MeasureView } from '../components/PlaceText';
 import { MeasureList } from '../components/PlaceSections';
 import { ErrorState, LoadingState, ShowNumbersToggle } from '../components/UiPrimitives';
@@ -145,36 +146,31 @@ export function TownPage() {
             How has {data.name} changed over time?
           </h2>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Past elections">
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">Year</th>
-                  <th scope="col">Registered</th>
-                  <th scope="col">Ballots cast</th>
-                  <th scope="col">
-                    <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink>
-                  </th>
-                  <th scope="col">
-                    <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink>
-                  </th>
+            <SortableTable
+              columns={[
+                { label: 'Year', value: (h) => h.year },
+                { label: 'Registered', value: (h) => h.registeredVoters },
+                { label: 'Ballots cast', value: (h) => h.turnoutTotal },
+                { label: 'Mail ballots rejected', value: (h) => h.mailRejectionRate, link: <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink> },
+                { label: 'Taken off the voter list', value: (h) => h.purgeRate, link: <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink> },
+              ]}
+              rows={data.history}
+              initialSort={{ key: 'Year', dir: 'asc' }}
+            >
+              {(h) => (
+                <tr key={h.year}>
+                  <td className="font-mono-data font-semibold">
+                    <Link to={`?year=${h.year}`} className={linkClass}>
+                      {h.year}
+                    </Link>
+                  </td>
+                  <td className="font-mono-data">{count(h.registeredVoters)}</td>
+                  <td className="font-mono-data">{count(h.turnoutTotal)}</td>
+                  <td className="font-mono-data">{rate(h.mailRejectionRate, 2)}</td>
+                  <td className="font-mono-data">{rate(h.purgeRate, 1)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {data.history.map((h) => (
-                  <tr key={h.year}>
-                    <td className="font-mono-data font-semibold">
-                      <Link to={`?year=${h.year}`} className={linkClass}>
-                        {h.year}
-                      </Link>
-                    </td>
-                    <td className="font-mono-data">{count(h.registeredVoters)}</td>
-                    <td className="font-mono-data">{count(h.turnoutTotal)}</td>
-                    <td className="font-mono-data">{rate(h.mailRejectionRate, 2)}</td>
-                    <td className="font-mono-data">{rate(h.purgeRate, 1)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              )}
+            </SortableTable>
           </div>
         </section>
 

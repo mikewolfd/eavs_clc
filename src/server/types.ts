@@ -265,7 +265,8 @@ export interface DataPanel {
   heading: string;
   text: string;
   bars?: Array<{ label: string; value: number; formatted: string; to?: string }>;
-  table?: { columns: string[]; rows: Array<Array<{ text: string; to?: string }>> };
+  /** `sort` is the number behind a cell's text. `missing` marks a cell that says there is no value, so it sorts last. */
+  table?: { columns: string[]; rows: Array<Array<{ text: string; to?: string; sort?: number | null; missing?: true }>> };
   /** What the numbers leave out. */
   note?: string;
   link?: { label: string; to: string };

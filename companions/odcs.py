@@ -4346,7 +4346,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "USD",
     ),
     "election_spend_per_reg_voter_usd": (
-        "Harmonized total election expenditure divided by eavs_regist_tot (USD/voter).",
+        "Harmonized total election expenditure divided by eavs_regist_tot (USD/voter); masked "
+        "to NULL whenever is_headline_comparable is False or dropped_muni_voter_share > 0.05.",
         "USD/voter",
     ),
     "cycle4_operating_spend_per_active_voter": (
@@ -4816,7 +4817,8 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
     ),
     "eavs_pworker_statutory_floor_flag": (
         "True when reported EAVS pollworker counts equal a 4x statutory Election Day precinct "
-        "floor (e.g. MA 2022/2024), masking eavs_voters_per_pollworker to NULL.",
+        "floor (e.g. MA 2022/2024), masking eavs_voters_per_pollworker (mart_4/mart_9) and "
+        "eavs_in_person_voters_per_pollworker (mart_5) to NULL while retaining raw pworker_tot.",
         "boolean",
     ),
     "registry_is_partial_county_feed": (
@@ -4830,13 +4832,15 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "text/code",
     ),
     "is_admissible_county_budget": (
-        "True when the selected county election budget row passed admissibility (preferred "
-        "election_only source or solo-source general_admin_proxy fallback with comparable=False).",
+        "True strictly for admissible election-only county budget rows (False for "
+        "general_admin_proxy fallback rows such as ct_opm_ucoa and wi_dor_cmreb).",
         "boolean",
     ),
     "alfin_has_county_gov": (
-        "True when Census ALFIN reports an active county government in this county (False in "
-        "CT, RI, and the 9 abolished-county-government MA counties).",
+        "True when Census ALFIN reports an active county government in this county with "
+        "observed ALFIN expenditure dollars (False in CT, RI, and abolished-county MA counties "
+        "with ALFIN dollars; NULL when county government was unsampled or both ALFIN dollar "
+        "columns are NULL).",
         "boolean",
     ),
     "alfin_unit_scope": (
@@ -4855,8 +4859,10 @@ _COLUMN_DESCRIPTION_AND_UNIT: dict[str, tuple[str, str]] = {
         "count",
     ),
     "vra_sec203_covered_vap_share": (
-        "Share of county voting-age population covered by VRA Section 203 determinations "
-        "(1.0 for county/statewide coverage, 0.0 for none, or covered-MCD VAP share).",
+        "Estimated share of county electorate covered by VRA Section 203 determinations "
+        "(1.0 for county/statewide coverage, 0.0 for none; on MCD-grain CT/MA/RI/WI counties "
+        "computed via EAVS registered-voter proxy allocating multi-county WI municipalities "
+        "by Census 2020 block VAP, and NULL on county-grain MCD states such as MI).",
         "proportion [0, 1]",
     ),
     "cd_aggregation_grain": (

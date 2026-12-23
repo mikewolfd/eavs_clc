@@ -487,3 +487,185 @@ def test_aggregate_county_to_cd_manski_backwards_compatible_wrapper() -> None:
     assert geo_res.loc[0, "cd_aggregation_grain"] == "county"
     assert int(geo_res.loc[0, "vcu_unit_count"]) == 0
     pd.testing.assert_frame_equal(co_res, geo_res.loc[:, MANSKI_AGG_SCHEMA.names])
+
+
+def test_wi_greenville_active_year_and_town_village_unambiguous_fallback() -> None:
+    """WI Greenville maps to active WI_31525 via both exact collision ranking and Town<->Village."""
+    dim_vcu = pd.DataFrame(
+        [
+            # Retired 2004-2022 Greenville code vs active 2024 Village of Greenville WI_31525
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_31525",
+                "Jurisdiction_Name": "VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY",
+                "county_fips_2022": "55087",
+                "first_eavs_year": 2024,
+                "last_eavs_year": 2024,
+                "reporting_years_csv": "2024",
+                "is_multi_county_vcu": False,
+                "is_sub_county_vcu": True,
+            },
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_31550",
+                "Jurisdiction_Name": "VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY",
+                "county_fips_2022": "55087",
+                "first_eavs_year": 2004,
+                "last_eavs_year": 2022,
+                "reporting_years_csv": "2004,2020,2022",
+                "is_multi_county_vcu": False,
+                "is_sub_county_vcu": True,
+            },
+            # Ambiguous same-county pair (both Village & Town of Cottage Grove exist in 55025)
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_17175",
+                "Jurisdiction_Name": "VILLAGE OF COTTAGE GROVE - DANE COUNTY",
+                "county_fips_2022": "55025",
+                "first_eavs_year": 2004,
+                "last_eavs_year": 2024,
+                "reporting_years_csv": "2004,2024",
+                "is_multi_county_vcu": False,
+                "is_sub_county_vcu": True,
+            },
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_17200",
+                "Jurisdiction_Name": "TOWN OF COTTAGE GROVE - DANE COUNTY",
+                "county_fips_2022": "55025",
+                "first_eavs_year": 2004,
+                "last_eavs_year": 2024,
+                "reporting_years_csv": "2004,2024",
+                "is_multi_county_vcu": False,
+                "is_sub_county_vcu": True,
+            },
+        ]
+    )
+    pbw = pd.DataFrame(
+        [
+            # Exact Village label on 2024 pbw -> must select active WI_31525 (NOT WI_31550!)
+            {
+                "election_year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55087",
+                "precinct_id_canonical": "2024:WI:55087:VILLAGE OF GREENVILLE WARDS 1-10",
+                "block_geoid_2020": "550870001001001",
+                "block_vap_2020": 5000.0,
+                "block_to_precinct_weight": 1.0,
+                "cd_geoid_120": "5508",
+            },
+            # Census 2020 Town label (Greenville town, Outagamie County) -> Town<->Village fallback
+            {
+                "election_year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55087",
+                "precinct_id_canonical": "2024:WI:55087:TOWN OF GREENVILLE WARD 1",
+                "block_geoid_2020": "550870001001002",
+                "block_vap_2020": 4000.0,
+                "block_to_precinct_weight": 1.0,
+                "cd_geoid_120": "5508",
+            },
+            # Direct 10-digit COUSUB 5508731525 -> direct match to WI_31525
+            {
+                "election_year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55087",
+                "precinct_raw": "5508731525",
+                "precinct_id_canonical": "2024:WI:55087:31525",
+                "block_geoid_2020": "550870001001003",
+                "block_vap_2020": 271.0,
+                "block_to_precinct_weight": 1.0,
+                "cd_geoid_120": "5508",
+            },
+            # Cottage Grove Town vs Village must remain strictly separated!
+            {
+                "election_year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55025",
+                "precinct_id_canonical": "2024:WI:55025:VILLAGE OF COTTAGE GROVE WARD 1",
+                "block_geoid_2020": "550250001001001",
+                "block_vap_2020": 6000.0,
+                "block_to_precinct_weight": 1.0,
+                "cd_geoid_120": "5502",
+            },
+            {
+                "election_year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55025",
+                "precinct_id_canonical": "2024:WI:55025:TOWN OF COTTAGE GROVE WARD 1",
+                "block_geoid_2020": "550250001001002",
+                "block_vap_2020": 3000.0,
+                "block_to_precinct_weight": 1.0,
+                "cd_geoid_120": "5502",
+            },
+        ]
+    )
+    weights = build_vcu_cd_vap_weights(pbw, dim_vcu, cd_col="cd_geoid_120").set_index(
+        "canonical_geo_id"
+    )
+    assert "WI_31525" in weights.index
+    assert "WI_31550" not in weights.index
+    assert float(weights.loc["WI_31525", "total_vap"]) == pytest.approx(9271.0)
+    assert float(weights.loc["WI_17175", "total_vap"]) == pytest.approx(6000.0)
+    assert float(weights.loc["WI_17200", "total_vap"]) == pytest.approx(3000.0)
+
+
+def test_aggregate_geo_to_cd_manski_treats_verified_zeros_as_observed() -> None:
+    """Verified-zero (denom=0, numer=0) towns must not widen Manski bounds as missing data."""
+    vcu_weights = pd.DataFrame(
+        [
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_00001",
+                "cd_geoid": "5507",
+                "vap20": 2000.0,
+                "total_vap": 2000.0,
+                "geo_to_cd_vap_share": 1.0,
+                "cd_vap_share_from_geo": 0.20,
+                "geo_cd_count": 1,
+                "is_split_geo": False,
+                "das_small_area_risk_flag": False,
+                "weight_basis": WEIGHT_BASIS_VCU_BLOCK_VAP_2020,
+            },
+            {
+                "State_Abbr": "WI",
+                "canonical_geo_id": "WI_00002",
+                "cd_geoid": "5507",
+                "vap20": 8000.0,
+                "total_vap": 8000.0,
+                "geo_to_cd_vap_share": 1.0,
+                "cd_vap_share_from_geo": 0.80,
+                "geo_cd_count": 1,
+                "is_split_geo": False,
+                "das_small_area_risk_flag": False,
+                "weight_basis": WEIGHT_BASIS_VCU_BLOCK_VAP_2020,
+            },
+        ]
+    )
+    # WI_00002 genuinely reported 0 provisional ballots cast & 0 rejected (verified zero!)
+    metrics = pd.DataFrame(
+        [
+            {"canonical_geo_id": "WI_00001", "prov_rej": 7.0, "prov_tot": 10.0},
+            {"canonical_geo_id": "WI_00002", "prov_rej": 0.0, "prov_tot": 0.0},
+        ]
+    )
+    res = aggregate_geo_to_cd_manski(
+        metrics, vcu_weights, metric_col="prov_rej", denom_col="prov_tot"
+    ).set_index("cd_geoid")
+    row = res.loc["5507"]
+    assert float(row["exact_share"]) == pytest.approx(1.0)
+    assert float(row["manski_bound_width"]) == pytest.approx(0.0)
+    assert float(row["cd_metric_point_safe"]) == pytest.approx(0.70)
+    assert bool(row["requires_manski_bounds"]) is False
+
+    # All-zero CD emits 0 rows (no 0/0 NaN rate row)
+    all_zero = pd.DataFrame(
+        [
+            {"canonical_geo_id": "WI_00001", "prov_rej": 0.0, "prov_tot": 0.0},
+            {"canonical_geo_id": "WI_00002", "prov_rej": 0.0, "prov_tot": 0.0},
+        ]
+    )
+    res_zero = aggregate_geo_to_cd_manski(
+        all_zero, vcu_weights, metric_col="prov_rej", denom_col="prov_tot"
+    )
+    assert res_zero.empty

@@ -178,6 +178,7 @@ export const api = {
     if (params.level) sp.set('level', params.level);
     if (params.year !== undefined) sp.set('year', String(params.year));
     if (params.state) sp.set('state', params.state);
+    if (params.q) sp.set('q', params.q);
     if (params.hideErrata) sp.set('hideErrata', '1');
     if (params.minCoverage80) sp.set('minCoverage80', '1');
     if (params.sortBy) sp.set('sortBy', params.sortBy);

@@ -2870,6 +2870,7 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "Year": 2024,
             "State_Abbr": "VA",
             "eavs_jurisdiction_count": 10,
+            "eavs_pworker_statutory_floor_flag": False,
             "eavs_paperless_dre_jurisdictions": 2,
             "eavs_epb_jurisdictions": 5,
             "vv_jurisdiction_count": 10,
@@ -2889,6 +2890,10 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart5-rla-flag-consistency": {"has_state_rla_audit_data": False},
             "mart5-vvsg-2-0-post-2021-only": {"Year": 2020, "eac_vvsg_2_0_systems_total": 7},
             "mart5-dre-epb-cycle-null-gate": {"Year": 2022, "eavs_epb_jurisdictions": 3},
+            "mart5-pworker-floor-masks-vpp": {
+                "eavs_pworker_statutory_floor_flag": True,
+                "eavs_in_person_voters_per_pollworker": 242.0,
+            },
         },
     },
     "mart_6_governance_finance_shocks": {
@@ -2973,6 +2978,9 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart6-alfin-unit-scope-requires-dollars": {
                 "alfin_unit_scope": "county_gov_only",
             },
+            "mart6-alfin-has-county-gov-requires-dollars": {
+                "alfin_has_county_gov": False,
+            },
             "mart6-alfin-scope-mismatch-share-null": {
                 "alfin_unit_scope": "all_local_units_combined",
                 "coa_authority_tier": "county_gov_only",
@@ -2987,6 +2995,13 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
                 "election_share_of_county_budget": None,
             },
             "mart6-alfin-unit-scope-requires-dollars": {
+                "alfin_has_county_gov": None,
+                "alfin_unit_scope": None,
+                "alfin_code89_general_gov_usd": None,
+                "alfin_total_direct_exp_usd": None,
+                "election_share_of_county_budget": None,
+            },
+            "mart6-alfin-has-county-gov-requires-dollars": {
                 "alfin_has_county_gov": None,
                 "alfin_unit_scope": None,
                 "alfin_code89_general_gov_usd": None,
@@ -3049,6 +3064,12 @@ _MART_SQL_CASES: dict[str, dict[str, object]] = {
             "mart7-modern-snapshot-vintage-gate": {"Year": 2018, "svi_rpl_themes": 0.42},
             "mart7-tribal-cvap-vintage-gate": {"Year": 2020, "tribal_total_cvap_est": 5_000},
             "mart7-vra-outcome-le-cases": {"state_vra_plaintiff_success_count": 5},
+            "mart7-vt-shift-quarantined": {
+                "State_Abbr": "VT",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "eavs_regist_tot": 5_000.0,
+            },
         },
     },
     "mart_8_cd_rollups_cvr_forensics": {

@@ -147,7 +147,7 @@ export function CountyPage() {
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
             {data.statewideEavsOnly
               ? `${data.stateName} files EAVS election administration counts statewide rather than by borough. Where borough-level survey or baseline data exists (such as 2024 wait times), it appears below.`
-              : `Shaded bar marks the middle half of ${data.peerCount} peer counties with similar voter base and rural population share.`}
+              : `Shaded bar marks the middle half of ${data.peerCount} ${data.peerGroupLabel} with similar voter base and rural population share.`}
           </p>
 
           <div className="dd-card divide-y divide-[var(--line)]">
@@ -245,7 +245,16 @@ export function CountyPage() {
                 <tbody>
                   {data.constituentVcus.map((v) => (
                     <tr key={v.canonicalGeoId}>
-                      <td className="font-medium text-[var(--ink)]">{v.jurisdictionName}</td>
+                      <td className="font-medium text-[var(--ink)]">
+                        <span>{v.jurisdictionName}</span>
+                        {v.isMultiCountyVcu && (
+                          <span className="ml-2 inline-block text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                            {v.vcuAdminGrain === 'city'
+                              ? 'Multi-county city (excluded from county rollup)'
+                              : 'Multi-county municipality (excluded from county rollup)'}
+                          </span>
+                        )}
+                      </td>
                       <td className="font-mono-data text-[12px] text-[var(--ink-muted)] capitalize">
                         {v.vcuAdminGrain ?? 'municipality'}
                       </td>

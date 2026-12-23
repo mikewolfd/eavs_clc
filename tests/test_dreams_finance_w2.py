@@ -2770,7 +2770,7 @@ def test_alfin_has_county_gov_unit_scope_and_county_gov_only_share_guard() -> No
     assert berk["alfin_code89_general_gov_usd"] == pytest.approx(96_171_000.0)
     assert berk["alfin_total_direct_exp_usd"] == pytest.approx(576_775_000.0)
 
-    assert bool(ala23["alfin_has_county_gov"]) is False
+    assert pd.isna(ala23["alfin_has_county_gov"])
     assert pd.isna(ala23["alfin_unit_scope"])
     assert pd.isna(ala23["alfin_total_direct_exp_usd"])
 
@@ -3088,7 +3088,8 @@ def test_select_mart6_budget_rows_rescues_mi_ct_wi_without_breaking_preferred_in
     assert set(selected["county_fips_2022"]) == {"36001", "09110", "55025", "26163", "53033"}
     assert "34001" not in set(selected["county_fips_2022"])
     assert "26001" not in set(selected["county_fips_2022"])
-    assert bool(selected["is_admissible_county_budget"].all())
+    elec_only_sel = selected[selected["coa_scope_grade"] == "election_only"]
+    assert bool(elec_only_sel["is_admissible_county_budget"].all())
 
     # MI rescued cleanly with NULL budget share on county_plus_muni_twp_total
     mi = selected[selected["county_fips_2022"] == "26163"].iloc[0]
@@ -3106,7 +3107,7 @@ def test_select_mart6_budget_rows_rescues_mi_ct_wi_without_breaking_preferred_in
     assert wa["election_spend_total_usd"] == pytest.approx(22_000_000.0)
     assert wa["election_share_of_county_budget"] == pytest.approx(22_000_000.0 / 2_000_000_000.0)
 
-    # CT & WI fallback rows: admissible, NOT preferred, NOT headline, op/cap/share strictly NULL
+    # CT & WI fallback rows: attached proxy (NOT admissible/preferred/headline; op/cap/share NULL)
     for fips, expected_src, expected_tot in (
         ("09110", "ct_opm_ucoa", 950_000.0),
         ("55025", "wi_dor_cmreb", 1_200_000.0),
@@ -3114,7 +3115,7 @@ def test_select_mart6_budget_rows_rescues_mi_ct_wi_without_breaking_preferred_in
         row = selected[selected["county_fips_2022"] == fips].iloc[0]
         assert row["source_system"] == expected_src
         assert row["coa_scope_grade"] == "general_admin_proxy"
-        assert bool(row["is_admissible_county_budget"]) is True
+        assert bool(row["is_admissible_county_budget"]) is False
         assert bool(row["is_preferred_source"]) is False
         assert bool(row["is_headline_comparable"]) is False
         assert row["election_spend_total_usd"] == pytest.approx(expected_tot)

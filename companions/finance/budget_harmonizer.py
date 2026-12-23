@@ -1060,6 +1060,7 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
     unit_scope = pd.Series(unit_scope_raw, index=df.index, dtype="string").where(
         has_any_alfin_dollars, pd.NA
     )
+    alfin_has_cg = alfin_has_cg.where((~unsampled_cg) & has_any_alfin_dollars, pd.NA)
 
     out = pd.DataFrame(
         {
@@ -2496,12 +2497,14 @@ def select_mart6_budget_rows(
        so audited MI/WA/VA COA actuals (e.g., MI ``county_plus_muni_twp_total`` ``election_only``
        rows from Wave 7-C) take precedence over legacy Mohr rows without editing archived
        ``county_election_budgets_harmonized.parquet``.
-    2. Selects ``is_preferred_source == True`` first per ``(Year, county_fips_2022)``. For keys
-       with NO preferred ``election_only`` row (e.g., CT ``ct_opm_ucoa`` and WI ``wi_dor_cmreb``),
-       selects a single deterministic admissible ``general_admin_proxy`` fallback row with
-       ``is_admissible_county_budget = True``, strictly forcing ``is_preferred_source = False``,
-       ``is_headline_comparable = False``, ``election_spend_operating_usd = np.nan``,
-       ``election_spend_capital_usd = np.nan``, and ``election_share_of_county_budget = np.nan``.
+    2. Selects ``is_preferred_source == True`` first per ``(Year, county_fips_2022)`` with
+       ``is_admissible_county_budget = True``. For keys with NO preferred ``election_only``
+       row (e.g., CT ``ct_opm_ucoa`` and WI ``wi_dor_cmreb``), selects a single deterministic
+       ``general_admin_proxy`` fallback row with ``is_admissible_county_budget = False``,
+       strictly forcing ``is_preferred_source = False``, ``is_headline_comparable = False``,
+       ``election_spend_operating_usd = np.nan``, ``election_spend_capital_usd = np.nan``,
+       and ``election_share_of_county_budget = np.nan`` so ``WHERE is_admissible_county_budget``
+       strictly returns admissible election-only county budgets.
     """
     has_harm = harmonized_df is not None and not harmonized_df.empty
     has_mwv = mi_wa_va_rollup_df is not None and not mi_wa_va_rollup_df.empty
@@ -2825,7 +2828,7 @@ def select_mart6_budget_rows(
             .drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
             .drop(columns=["_basis_rank", "_src_rank"])
         )
-        fallback["is_admissible_county_budget"] = True
+        fallback["is_admissible_county_budget"] = False
         fallback["is_preferred_source"] = False
         fallback["is_headline_comparable"] = False
         fallback["election_spend_operating_usd"] = np.nan

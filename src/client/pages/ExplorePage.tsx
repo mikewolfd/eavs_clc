@@ -40,6 +40,7 @@ export function ExplorePage() {
         : 'county';
   const year = Number(searchParams.get('year')) || 2024;
   const stateFilter = searchParams.get('state') || '';
+  const queryFilter = searchParams.get('q') || '';
   const hideErrata = searchParams.get('hideErrata') === '1';
   const minCoverage80 = searchParams.get('minCoverage80') === '1';
   const sortBy = searchParams.get('sortBy') || 'value';
@@ -70,6 +71,7 @@ export function ExplorePage() {
         level,
         year,
         state: stateFilter || undefined,
+        q: queryFilter || undefined,
         hideErrata,
         minCoverage80,
         sortBy,
@@ -83,7 +85,7 @@ export function ExplorePage() {
 
   useEffect(() => {
     load();
-  }, [measure, compareWith, level, year, stateFilter, hideErrata, minCoverage80, sortBy, sortDir, page]);
+  }, [measure, compareWith, level, year, stateFilter, queryFilter, hideErrata, minCoverage80, sortBy, sortDir, page]);
 
   const handleCopyLink = () => {
     navigator.clipboard?.writeText(window.location.href).catch(() => {});
@@ -97,6 +99,7 @@ export function ExplorePage() {
     level: effectiveLevel,
     year: String(effectiveYear),
     ...(stateFilter ? { state: stateFilter } : {}),
+    ...(queryFilter ? { q: queryFilter } : {}),
     ...(hideErrata ? { hideErrata: '1' } : {}),
     ...(minCoverage80 ? { minCoverage80: '1' } : {}),
     sortBy,
@@ -253,6 +256,20 @@ export function ExplorePage() {
               </div>
             </div>
 
+            <div>
+              <label htmlFor="ex-place-query" className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
+                Place name filter
+              </label>
+              <input
+                id="ex-place-query"
+                type="search"
+                value={queryFilter}
+                onChange={(e) => setParam({ q: e.target.value || null })}
+                placeholder="e.g. Boston, Milwaukee, Fulton"
+                className="dd-input w-full"
+              />
+            </div>
+
             <fieldset className="border-t border-[var(--line)] pt-4 space-y-3 border-x-0 border-b-0 p-0 m-0">
               <legend className="eyebrow mb-2">Data quality guards</legend>
               <label className="flex items-start gap-2.5 cursor-pointer text-[14px] text-[var(--ink-soft)]">
@@ -366,42 +383,55 @@ export function ExplorePage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {data.rows.map((r) => (
-                            <tr key={r.id}>
-                              <td>
-                                <Link
-                                  to={
-                                    r.countyFips
-                                      ? `/places/${r.stateAbbr.toLowerCase()}/${r.countyFips}?year=${r.year}`
-                                      : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
-                                  }
-                                  className="font-medium text-[var(--blue)] hover:underline"
-                                >
-                                  {r.name}
-                                </Link>
-                              </td>
-                              <td className="font-mono-data font-semibold">{r.formattedValue}</td>
-                              {data.compareWithLabel && (
-                                <td className="font-mono-data">{r.formattedCompareValue ?? '—'}</td>
-                              )}
-                              <td>
-                                <StatusChip status={r.status} label={r.statusLabel} />
-                              </td>
-                              <td className="font-mono-data text-[12px] text-[var(--ink-muted)] whitespace-nowrap">
-                                {r.wilsonLow !== null && r.wilsonHigh !== null
-                                  ? formatWilsonCI(
-                                      { rate: 0, low: r.wilsonLow, high: r.wilsonHigh, n: 0 },
-                                      data.measureUnit,
-                                    )
-                                  : r.zScore !== null
-                                    ? `z = ${r.zScore.toFixed(2)}`
-                                    : '—'}
-                              </td>
-                              <td className="font-mono-data">
-                                {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
-                              </td>
-                            </tr>
-                          ))}
+                          {data.rows.map((r) => {
+                            const targetFips = r.countyFips ?? r.primaryCountyFips ?? null;
+                            return (
+                              <tr key={r.id}>
+                                <td>
+                                  <Link
+                                    to={
+                                      targetFips
+                                        ? `/places/${r.stateAbbr.toLowerCase()}/${targetFips}?year=${r.year}`
+                                        : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
+                                    }
+                                    className="font-medium text-[var(--blue)] hover:underline"
+                                  >
+                                    {r.name}
+                                  </Link>
+                                  {r.isStatisticalCountyRollup && (
+                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                      Town-grouped
+                                    </span>
+                                  )}
+                                  {r.isMultiCountyVcu && (
+                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                      Multi-county
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="font-mono-data font-semibold">{r.formattedValue}</td>
+                                {data.compareWithLabel && (
+                                  <td className="font-mono-data">{r.formattedCompareValue ?? '—'}</td>
+                                )}
+                                <td>
+                                  <StatusChip status={r.status} label={r.statusLabel} />
+                                </td>
+                                <td className="font-mono-data text-[12px] text-[var(--ink-muted)] whitespace-nowrap">
+                                  {r.wilsonLow !== null && r.wilsonHigh !== null
+                                    ? formatWilsonCI(
+                                        { rate: 0, low: r.wilsonLow, high: r.wilsonHigh, n: 0 },
+                                        data.measureUnit,
+                                      )
+                                    : r.zScore !== null
+                                      ? `z = ${r.zScore.toFixed(2)}`
+                                      : '—'}
+                                </td>
+                                <td className="font-mono-data">
+                                  {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

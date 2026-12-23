@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import json
+from dataclasses import replace
 from pathlib import Path
 import re
 import shutil
@@ -18,6 +18,7 @@ from companions.odcs import (
     _infer_property_description,
     _infer_unit_scale,
     assert_odcs_arrow_parity,
+    build_odcs_contract_from_parquet,
 )
 from companions.vcu_mart import (
     CONNECTOR_NAME,
@@ -167,12 +168,15 @@ def test_tier_a_offline_build_schema_odcs_and_processed_guard(tmp_path: Path) ->
         ).resolve()
     )
     assert res["receipt_path"].is_file()
-    assert res["odcs_path"].is_file()
+    assert res["odcs_path"] is None
+    assert not res["parquet_path"].with_suffix(".odcs.json").exists()
     assert res["source_datasets"] == []
 
     tbl = pq.read_table(res["parquet_path"])
     assert tbl.schema.equals(MART_9_SCHEMA)
-    contract = json.loads(res["odcs_path"].read_text(encoding="utf-8"))
+    contract = build_odcs_contract_from_parquet(
+        res["parquet_path"], replace(DATASET_SPECS[MART_9_KEY], tier="A")
+    )
     assert_odcs_arrow_parity(res["parquet_path"], contract)
 
     df = tbl.to_pandas()
@@ -287,7 +291,8 @@ def test_safety_guards_vt_quarantine_small_n_das_ri2020_ct2024_and_ma_floor(
             "regist_tot": 352,
             "turnout_tot": 176,
         },
-        # Small-N town (regist_tot = 25 < 30 AND < 100): rates suppressed, raw counts kept
+        # Small-N town (regist_tot = 25 < 30 AND < 100): ALL 6 derived rates suppressed
+        # (even when mail_trans/mail_ret/in-person >= 30!), raw counts kept.
         {
             "Year": 2024,
             "State_Abbr": "ME",
@@ -297,13 +302,46 @@ def test_safety_guards_vt_quarantine_small_n_das_ri2020_ct2024_and_ma_floor(
             "county_fips_2020": "23003",
             "regist_tot": 25,
             "turnout_tot": 20,
-            "mail_trans_tot": 10,
-            "mail_ret": 8,
-            "mail_count": 7,
+            "turnout_ed": 18,
+            "turnout_ev": 2,
+            "pworker_tot": 4,
+            "mail_trans_tot": 40,
+            "mail_ret": 35,
+            "mail_count": 34,
             "mail_rej_tot": 1,
             "remov_tot": 2,
             "prov_tot": 5,
             "prov_rej": 1,
+        },
+        # Medium town with in-person turnout < 30 (regist_tot = 120 >= 30, ed+ev = 24 < 30):
+        # eavs_voters_per_pollworker MUST be suppressed, while turnout_rate_registered stays!
+        {
+            "Year": 2024,
+            "State_Abbr": "ME",
+            "canonical_geo_id": "2300300003",
+            "Jurisdiction_Name": "LOW INPERSON TOWN",
+            "county_fips_2022": "23003",
+            "county_fips_2020": "23003",
+            "regist_tot": 120,
+            "turnout_tot": 90,
+            "turnout_ed": 12,
+            "turnout_ev": 12,
+            "pworker_tot": 6,
+        },
+        # Medium town with 15 pollworkers (< 30) and 1,500 in-person voters (>= 30):
+        # eavs_voters_per_pollworker MUST NOT be suppressed!
+        {
+            "Year": 2024,
+            "State_Abbr": "ME",
+            "canonical_geo_id": "2300300004",
+            "Jurisdiction_Name": "MEDIUM TOWN",
+            "county_fips_2022": "23003",
+            "county_fips_2020": "23003",
+            "regist_tot": 2000,
+            "turnout_tot": 1600,
+            "turnout_ed": 1000,
+            "turnout_ev": 500,
+            "pworker_tot": 15,
         },
         # DAS small-area risk only (regist_tot = 80 >= 30 and < 100)
         {
@@ -405,7 +443,7 @@ def test_safety_guards_vt_quarantine_small_n_das_ri2020_ct2024_and_ma_floor(
     assert vt22["eavs_regist_tot"] == 352.0
     assert vt22["eavs_turnout_rate_registered"] == pytest.approx(0.5)
 
-    # Small-N town (< 30)
+    # Small-N town (< 30): ALL 6 derived rates suppressed, raw count preserved!
     tiny = idx.loc[(2024, "ME", "2300300001")]
     assert bool(tiny["small_n_suppressed_flag"]) is True
     assert bool(tiny["das_small_area_risk_flag"]) is True
@@ -415,6 +453,18 @@ def test_safety_guards_vt_quarantine_small_n_das_ri2020_ct2024_and_ma_floor(
     assert pd.isna(tiny["eavs_mail_rejection_rate"])
     assert pd.isna(tiny["eavs_purge_rate_tot"])
     assert pd.isna(tiny["eavs_provisional_rejection_rate"])
+    assert pd.isna(tiny["eavs_voters_per_pollworker"])
+
+    # In-person turnout < 30 suppresses eavs_voters_per_pollworker but keeps turnout rate
+    low_ip = idx.loc[(2024, "ME", "2300300003")]
+    assert bool(low_ip["small_n_suppressed_flag"]) is True
+    assert low_ip["eavs_turnout_rate_registered"] == pytest.approx(0.75)
+    assert pd.isna(low_ip["eavs_voters_per_pollworker"])
+
+    # Medium town (15 pollworkers, 1500 in-person voters) is NOT suppressed
+    med = idx.loc[(2024, "ME", "2300300004")]
+    assert bool(med["small_n_suppressed_flag"]) is False
+    assert med["eavs_voters_per_pollworker"] == pytest.approx(100.0)
 
     # DAS risk only (< 100, >= 30)
     smallish = idx.loc[(2024, "ME", "2300300002")]
@@ -1019,7 +1069,7 @@ def test_odcs_descriptions_lint_and_cli_entrypoint(tmp_path: Path) -> None:
     assert parsed.tier == "A"
     main(["--data-dir", str(tmp_path), "--tier", "A", "--out-dir", str(out_dir)])
     assert (out_dir / "mart_9_vcu_jurisdictions.parquet").is_file()
-    assert (out_dir / "mart_9_vcu_jurisdictions.odcs.json").is_file()
+    assert not (out_dir / "mart_9_vcu_jurisdictions.odcs.json").exists()
 
 
 def test_duckdb_quality_rules_catch_targeted_mutations(tmp_path: Path) -> None:
@@ -1086,3 +1136,614 @@ def test_duckdb_quality_rules_catch_targeted_mutations(tmp_path: Path) -> None:
         bad.to_parquet(bad_path, index=False)
         counts = _run_duckdb_rules(bad_path)
         assert counts[rule_id] == 1, f"Expected {rule_id} to catch mutation, got {counts}"
+
+    # Verify tightened mart9-small-n-rates-suppressed catches vpp, mail_return, mail_rejection,
+    # and in-person < 30 leaks individually even when small_n_suppressed_flag=True.
+    small_n_leaks: list[dict[str, Any]] = [
+        {
+            "eavs_regist_tot": 20.0,
+            "eavs_voters_per_pollworker": 5.0,
+            "small_n_suppressed_flag": True,
+        },
+        {
+            "eavs_regist_tot": 20.0,
+            "eavs_mail_return_rate": 0.9,
+            "small_n_suppressed_flag": True,
+        },
+        {
+            "eavs_regist_tot": 20.0,
+            "eavs_mail_rejection_rate": 0.05,
+            "small_n_suppressed_flag": True,
+        },
+        {
+            "eavs_regist_tot": 120.0,
+            "eavs_turnout_ed": 12.0,
+            "eavs_turnout_ev": 10.0,
+            "eavs_voters_per_pollworker": 4.4,
+            "small_n_suppressed_flag": True,
+        },
+    ]
+    for idx_leak, patch in enumerate(small_n_leaks):
+        bad = base_df.copy()
+        for col, val in patch.items():
+            bad[col] = val
+        bad_path = tmp_path / f"bad_small_n_leak_{idx_leak}.parquet"
+        bad.to_parquet(bad_path, index=False)
+        counts = _run_duckdb_rules(bad_path)
+        assert counts["mart9-small-n-rates-suppressed"] == 1, (patch, counts)
+
+
+def test_wave4_medsl_nh_wards_me_fallback_mo_kc_wi_greenville_and_chelsea_irs990(
+    tmp_path: Path,
+) -> None:
+    """Verify NH wards, ME name fallback, MO KC, WI Greenville/LaValle/Land O-Lakes, & Chelsea."""
+    data_dir = tmp_path / "data"
+    ext_c = data_dir / "external" / "companions_local"
+    ext_c.mkdir(parents=True, exist_ok=True)
+
+    _write_core_vcu_fixture(
+        data_dir,
+        [
+            # NH city wards
+            {
+                "eavs_row_id": "nh_m01",
+                "Year": 2024,
+                "State_Abbr": "NH",
+                "canonical_geo_id": "3301145141",
+                "Jurisdiction_Name": "MANCHESTER 01",
+                "county_fips_2022": "33011",
+                "county_fips_2020": "33011",
+                "regist_tot": 7000,
+            },
+            {
+                "eavs_row_id": "nh_m12",
+                "Year": 2024,
+                "State_Abbr": "NH",
+                "canonical_geo_id": "3301145152",
+                "Jurisdiction_Name": "MANCHESTER 12",
+                "county_fips_2022": "33011",
+                "county_fips_2020": "33011",
+                "regist_tot": 6000,
+            },
+            {
+                "eavs_row_id": "nh_c10",
+                "Year": 2024,
+                "State_Abbr": "NH",
+                "canonical_geo_id": "3301314210",
+                "Jurisdiction_Name": "CONCORD 10",
+                "county_fips_2022": "33013",
+                "county_fips_2020": "33013",
+                "regist_tot": 4000,
+            },
+            # MO Kansas City municipal board
+            {
+                "eavs_row_id": "mo_kc_2020",
+                "Year": 2020,
+                "State_Abbr": "MO",
+                "canonical_geo_id": "2938000000",
+                "Jurisdiction_Name": "KANSAS CITY CITY",
+                "county_fips_2022": "29095",
+                "county_fips_2020": "29095",
+                "geo_resolution": "municipal_board",
+                "regist_tot": 210000,
+            },
+            {
+                "eavs_row_id": "mo_kc_2024",
+                "Year": 2024,
+                "State_Abbr": "MO",
+                "canonical_geo_id": "2938000000",
+                "Jurisdiction_Name": "KANSAS CITY CITY",
+                "county_fips_2022": "29095",
+                "county_fips_2020": "29095",
+                "geo_resolution": "municipal_board",
+                "regist_tot": 215000,
+            },
+            # ME missing/mismatched COUSUB towns
+            {
+                "eavs_row_id": "me_sanford",
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "canonical_geo_id": "2303165760",
+                "Jurisdiction_Name": "SANFORD",
+                "county_fips_2022": "23031",
+                "county_fips_2020": "23031",
+                "regist_tot": 16000,
+            },
+            {
+                "eavs_row_id": "me_ellsworth",
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "canonical_geo_id": "2300923200",
+                "Jurisdiction_Name": "ELLSWORTH",
+                "county_fips_2022": "23009",
+                "county_fips_2020": "23009",
+                "regist_tot": 6500,
+            },
+            {
+                "eavs_row_id": "me_swans",
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "canonical_geo_id": "2300975455",
+                "Jurisdiction_Name": "SWANS ISLAND",
+                "county_fips_2022": "23009",
+                "county_fips_2020": "23009",
+                "regist_tot": 350,
+            },
+            {
+                "eavs_row_id": "me_stgeorge",
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "canonical_geo_id": "2301365130",
+                "Jurisdiction_Name": "SAINT GEORGE",
+                "county_fips_2022": "23013",
+                "county_fips_2020": "23013",
+                "regist_tot": 2200,
+            },
+            # Monson ME vs Monson MA (MEDSL assigns MA FIPS 2501342145 to ME Monson!)
+            {
+                "eavs_row_id": "me_monson",
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "canonical_geo_id": "2302146580",
+                "Jurisdiction_Name": "MONSON",
+                "county_fips_2022": "23021",
+                "county_fips_2020": "23021",
+                "regist_tot": 600,
+            },
+            {
+                "eavs_row_id": "ma_monson",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "canonical_geo_id": "2501342145",
+                "Jurisdiction_Name": "MONSON TOWN",
+                "county_fips_2022": "25013",
+                "county_fips_2020": "25013",
+                "regist_tot": 6000,
+            },
+            # WI Greenville FIPS change across years (2022 WI_31550 -> 2024 WI_31525),
+            # same-county Town<->Village fallback, LaValle vs La Valle, and Land O-Lakes
+            {
+                "eavs_row_id": "wi_gv_2022",
+                "Year": 2022,
+                "State_Abbr": "WI",
+                "FIPSCode": "31550",
+                "canonical_geo_id": "WI_31550",
+                "Jurisdiction_Name": "VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY",
+                "county_fips_2022": "55087",
+                "county_fips_2020": "55087",
+                "regist_tot": 8549,
+            },
+            {
+                "eavs_row_id": "wi_gv_2024",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "31525",
+                "canonical_geo_id": "WI_31525",
+                "Jurisdiction_Name": "VILLAGE OF GREENVILLE - OUTAGAMIE COUNTY",
+                "county_fips_2022": "55087",
+                "county_fips_2020": "55087",
+                "regist_tot": 9271,
+            },
+            {
+                "eavs_row_id": "wi_tv_2024",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "99901",
+                "canonical_geo_id": "WI_99901",
+                "Jurisdiction_Name": "VILLAGE OF NEWBURG - WASHINGTON COUNTY",
+                "county_fips_2022": "55131",
+                "county_fips_2020": "55131",
+                "regist_tot": 900,
+            },
+            {
+                "eavs_row_id": "wi_lavalle_v",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "42825",
+                "canonical_geo_id": "WI_42825",
+                "Jurisdiction_Name": "VILLAGE OF LAVALLE - SAUK COUNTY",
+                "county_fips_2022": "55111",
+                "county_fips_2020": "55111",
+                "regist_tot": 229,
+            },
+            {
+                "eavs_row_id": "wi_lavalle_t",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "42850",
+                "canonical_geo_id": "WI_42850",
+                "Jurisdiction_Name": "TOWN OF LA VALLE - SAUK COUNTY",
+                "county_fips_2022": "55111",
+                "county_fips_2020": "55111",
+                "regist_tot": 1157,
+            },
+            {
+                "eavs_row_id": "wi_landolakes",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "42325",
+                "canonical_geo_id": "WI_42325",
+                "Jurisdiction_Name": "TOWN OF LAND O-LAKES - VILAS COUNTY",
+                "county_fips_2022": "55125",
+                "county_fips_2020": "55125",
+                "regist_tot": 778,
+            },
+            # MA Suffolk County 25025 (Boston + Revere + Chelsea + Winthrop = $762,947)
+            {
+                "eavs_row_id": "ma_boston_2020",
+                "Year": 2020,
+                "State_Abbr": "MA",
+                "canonical_geo_id": "2502507000",
+                "Jurisdiction_Name": "BOSTON CITY",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "regist_tot": 450000,
+            },
+            {
+                "eavs_row_id": "ma_chelsea_2020",
+                "Year": 2020,
+                "State_Abbr": "MA",
+                "canonical_geo_id": "2502513205",
+                "Jurisdiction_Name": "CHELSEA CITY",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "regist_tot": 18000,
+            },
+            {
+                "eavs_row_id": "ma_revere_2020",
+                "Year": 2020,
+                "State_Abbr": "MA",
+                "canonical_geo_id": "2502556585",
+                "Jurisdiction_Name": "REVERE CITY",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "regist_tot": 32000,
+            },
+            {
+                "eavs_row_id": "ma_winthrop_2020",
+                "Year": 2020,
+                "State_Abbr": "MA",
+                "canonical_geo_id": "2502580930",
+                "Jurisdiction_Name": "WINTHROP TOWN",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "regist_tot": 12000,
+            },
+        ],
+    )
+
+    # MEDSL 2024 rows for NH wards, MO KC (36000), and ME fallback towns
+    pd.DataFrame(
+        [
+            {
+                "State_Abbr": "NH",
+                "county_fips_2022": "33011",
+                "jurisdiction_fips": "3301145140",
+                "jurisdiction_name": "MANCHESTER",
+                "precinct": "MANCHESTER WARD 1",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 3200,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "NH",
+                "county_fips_2022": "33011",
+                "jurisdiction_fips": "3301145140",
+                "jurisdiction_name": "MANCHESTER",
+                "precinct": "MANCHESTER WARD 1",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "REPUBLICAN",
+                "votes": 2489,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "NH",
+                "county_fips_2022": "33011",
+                "jurisdiction_fips": "3301145140",
+                "jurisdiction_name": "MANCHESTER",
+                "precinct": "MANCHESTER WARD 12",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 4590,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "NH",
+                "county_fips_2022": "33013",
+                "jurisdiction_fips": "3301314200",
+                "jurisdiction_name": "CONCORD",
+                "precinct": "CONCORD WD 10",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 3108,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "MO",
+                "county_fips_2022": None,
+                "jurisdiction_fips": "36000",
+                "jurisdiction_name": "KANSAS CITY",
+                "precinct": "WD 1 PCT 1",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 95660,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "MO",
+                "county_fips_2022": None,
+                "jurisdiction_fips": "36000",
+                "jurisdiction_name": "KANSAS CITY",
+                "precinct": "WD 1 PCT 1",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "REPUBLICAN",
+                "votes": 26225,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "ME",
+                "county_fips_2022": "23031",
+                "jurisdiction_fips": "2303165725",
+                "jurisdiction_name": "SANFORD",
+                "precinct": "Sanford",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 11072,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "ME",
+                "county_fips_2022": "23009",
+                "jurisdiction_fips": None,
+                "jurisdiction_name": "ELLSWORTH/FLETCHERS LANDING TWP",
+                "precinct": "Ellsworth/Fletchers Landing Twp",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 4941,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "ME",
+                "county_fips_2022": "23009",
+                "jurisdiction_fips": None,
+                "jurisdiction_name": "SWAN'S ISLAND",
+                "precinct": "Swan's Island",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "REPUBLICAN",
+                "votes": 289,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "ME",
+                "county_fips_2022": "23013",
+                "jurisdiction_fips": None,
+                "jurisdiction_name": "ST. GEORGE",
+                "precinct": "St. George",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "DEMOCRAT",
+                "votes": 1816,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+            {
+                "State_Abbr": "ME",
+                "county_fips_2022": "23021",
+                "jurisdiction_fips": "2501342145",
+                "jurisdiction_name": "MONSON",
+                "precinct": "Monson",
+                "office": "US PRESIDENT",
+                "stage": "GEN",
+                "special": False,
+                "party_simplified": "REPUBLICAN",
+                "votes": 518,
+                "is_mode_total_duplicate": False,
+                "is_residual_or_non_candidate": False,
+            },
+        ]
+    ).to_parquet(ext_c / "medsl_2024_official_precinct.parquet", index=False)
+
+    # NYT 2024 competing row for Sanford ME -> MUST be ignored since MEDSL already matched!
+    pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "ME",
+                "county_fips_2022": None,
+                "GEOID": "2303165760",
+                "votes_dem": 9999,
+                "votes_rep": 9999,
+                "votes_total": 19998,
+            }
+        ]
+    ).to_parquet(ext_c / "nyt_2024_pres_precincts.parquet", index=False)
+
+    # State comptroller WI rows
+    pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55087",
+                "jurisdiction_name": "GREENVILLE",
+                "jurisdiction_type": "village",
+                "reported_amount_usd": 2177679.0,
+                "coa_scope_grade": "general_admin_proxy",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55131",
+                "jurisdiction_name": "NEWBURG",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 150000.0,
+                "coa_scope_grade": "general_admin_proxy",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55111",
+                "jurisdiction_name": "LA VALLE",
+                "jurisdiction_type": "village",
+                "reported_amount_usd": 256578.0,
+                "coa_scope_grade": "general_admin_proxy",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55111",
+                "jurisdiction_name": "LA VALLE",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 190850.0,
+                "coa_scope_grade": "general_admin_proxy",
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55125",
+                "jurisdiction_name": "LAND O LAKES",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 326880.0,
+                "coa_scope_grade": "general_admin_proxy",
+            },
+        ]
+    ).to_parquet(ext_c / "state_comptroller_elections.parquet", index=False)
+
+    # IRS 990 grants including CITY OF CHELSEA MA ($27,112) & Kansas City BoEC
+    pd.DataFrame(
+        [
+            {
+                "tax_year": 2020,
+                "recipient_state": "MA",
+                "county_fips_2022": None,
+                "recipient_name": "CITY OF BOSTON",
+                "recipient_irc_section": "LOCAL GOVERNMENT",
+                "total_grant_usd": 691110.0,
+            },
+            {
+                "tax_year": 2020,
+                "recipient_state": "MA",
+                "county_fips_2022": "25025",
+                "recipient_name": "CITY OF CHELSEA MA",
+                "recipient_irc_section": "LOCAL GOVERNMENT",
+                "total_grant_usd": 27112.0,
+            },
+            {
+                "tax_year": 2020,
+                "recipient_state": "MA",
+                "county_fips_2022": "25025",
+                "recipient_name": "CITY OF REVERE",
+                "recipient_irc_section": "LOCAL GOVERNMENT",
+                "total_grant_usd": 36883.0,
+            },
+            {
+                "tax_year": 2020,
+                "recipient_state": "MA",
+                "county_fips_2022": "25025",
+                "recipient_name": "TOWN OF WINTHROP",
+                "recipient_irc_section": "LOCAL GOVERNMENT",
+                "total_grant_usd": 7842.0,
+            },
+            {
+                "tax_year": 2020,
+                "recipient_state": "MO",
+                "county_fips_2022": "29095",
+                "recipient_name": "KANSAS CITY BOARD OF ELECTION COMMISSIONERS",
+                "recipient_irc_section": "LOCAL GOVERNMENT",
+                "total_grant_usd": 1329775.0,
+            },
+        ]
+    ).to_parquet(ext_c / "irs_990_election_grants_2021_2025.parquet", index=False)
+
+    res = build_mart_9_vcu_jurisdictions(data_dir, tier="C", verify_odcs=True)
+    assert res["odcs_path"] is None
+    assert not res["parquet_path"].with_suffix(".odcs.json").exists()
+
+    df = pd.read_parquet(res["parquet_path"])
+    idx = df.set_index(["Year", "State_Abbr", "canonical_geo_id"])
+
+    # NH wards
+    assert idx.loc[(2024, "NH", "3301145141"), "precinct_pres_votes_total"] == pytest.approx(5689.0)
+    assert idx.loc[(2024, "NH", "3301145141"), "precinct_pres_votes_dem"] == pytest.approx(3200.0)
+    assert idx.loc[(2024, "NH", "3301145141"), "precinct_pres_votes_rep"] == pytest.approx(2489.0)
+    assert idx.loc[(2024, "NH", "3301145152"), "precinct_pres_votes_total"] == pytest.approx(4590.0)
+    assert idx.loc[(2024, "NH", "3301314210"), "precinct_pres_votes_total"] == pytest.approx(3108.0)
+
+    # MO Kansas City MEDSL + IRS 990
+    assert idx.loc[(2024, "MO", "2938000000"), "precinct_pres_source"] == "medsl_2024_official"
+    assert idx.loc[(2024, "MO", "2938000000"), "precinct_pres_votes_total"] == pytest.approx(
+        121885.0
+    )
+    assert idx.loc[(2020, "MO", "2938000000"), "irs990_vcu_grants_usd"] == pytest.approx(1329775.0)
+
+    # ME fallback (no NYT double-count on Sanford!)
+    assert idx.loc[(2024, "ME", "2303165760"), "precinct_pres_source"] == "medsl_2024_official"
+    assert idx.loc[(2024, "ME", "2303165760"), "precinct_pres_votes_total"] == pytest.approx(
+        11072.0
+    )
+    assert idx.loc[(2024, "ME", "2300923200"), "precinct_pres_votes_total"] == pytest.approx(4941.0)
+    assert idx.loc[(2024, "ME", "2300975455"), "precinct_pres_votes_total"] == pytest.approx(289.0)
+    assert idx.loc[(2024, "ME", "2301365130"), "precinct_pres_votes_total"] == pytest.approx(1816.0)
+    assert idx.loc[(2024, "ME", "2302146580"), "precinct_pres_votes_total"] == pytest.approx(518.0)
+    assert pd.isna(idx.loc[(2024, "MA", "2501342145"), "precinct_pres_votes_total"])
+
+    # WI Greenville, Town<->Village fallback, LaValle vs La Valle, and Land O-Lakes
+    assert idx.loc[(2024, "WI", "WI_31525"), "comptroller_vcu_spend_total_usd"] == pytest.approx(
+        2177679.0
+    )
+    assert idx.loc[(2024, "WI", "WI_99901"), "comptroller_vcu_spend_total_usd"] == pytest.approx(
+        150000.0
+    )
+    assert idx.loc[(2024, "WI", "WI_42825"), "comptroller_vcu_spend_total_usd"] == pytest.approx(
+        256578.0
+    )
+    assert idx.loc[(2024, "WI", "WI_42850"), "comptroller_vcu_spend_total_usd"] == pytest.approx(
+        190850.0
+    )
+    assert idx.loc[(2024, "WI", "WI_42325"), "comptroller_vcu_spend_total_usd"] == pytest.approx(
+        326880.0
+    )
+
+    # MA Suffolk County 25025 exact reconciliation ($762,947)
+    assert idx.loc[(2020, "MA", "2502513205"), "irs990_vcu_grants_usd"] == pytest.approx(27112.0)
+    suffolk_sum = df.loc[
+        (df["Year"] == 2020) & (df["county_fips_2022"] == "25025"), "irs990_vcu_grants_usd"
+    ].sum()
+    assert suffolk_sum == pytest.approx(762947.0)
+
+    rule_counts = _run_duckdb_rules(res["parquet_path"])
+    assert all(v == 0 for v in rule_counts.values()), rule_counts

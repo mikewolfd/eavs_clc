@@ -1358,29 +1358,82 @@ def _map_state_pbw_to_vcu(
         return pd.Series(out_ids, index=st_pbw.index, dtype="string")
 
     if st == "WI":
-        wi_co_map: dict[tuple[str, tuple[str, str]], str] = {}
+        target_yr: int | None = None
+        for yr_col in ("election_year", "Year"):
+            if yr_col in st_pbw.columns:
+                yr_vals = pd.to_numeric(st_pbw[yr_col], errors="coerce").dropna()
+                if not yr_vals.empty:
+                    target_yr = int(yr_vals.max())
+                    break
+
+        def _wi_vcu_rank(row_obj: Any) -> tuple[int, int, str]:
+            first_y = pd.to_numeric(getattr(row_obj, "first_eavs_year", None), errors="coerce")
+            last_y = pd.to_numeric(getattr(row_obj, "last_eavs_year", None), errors="coerce")
+            ry_csv = clean_opt_str_scalar(getattr(row_obj, "reporting_years_csv", None)) or ""
+            covers_target = 0
+            if target_yr is not None:
+                if ry_csv:
+                    yrs_set = {tok.strip() for tok in ry_csv.split(",") if tok.strip()}
+                    if str(target_yr) in yrs_set:
+                        covers_target = 1
+                elif pd.notna(first_y) and pd.notna(last_y):
+                    if int(first_y) <= target_yr <= int(last_y):
+                        covers_target = 1
+            last_int = int(last_y) if pd.notna(last_y) else -1
+            return (covers_target, last_int, str(row_obj.canonical_geo_id))
+
+        wi_cousub_map: dict[str, str] = {}
+        wi_co_cands: dict[tuple[str, tuple[str, str]], list[tuple[tuple[int, int, str], str]]] = {}
+        wi_tv_body_kinds: dict[
+            tuple[str, str], dict[str, list[tuple[tuple[int, int, str], str]]]
+        ] = {}
         wi_mc_map: dict[tuple[str, str], str] = {}
         wi_mc_ambig: set[tuple[str, str]] = set()
-        wi_uniq_counts: dict[tuple[str, str], int] = {}
-        wi_uniq_map: dict[tuple[str, str], str] = {}
+        wi_uniq_cands: dict[tuple[str, str], list[tuple[tuple[int, int, str], str]]] = {}
         for row in vcu_st.itertuples(index=False):
             cid = str(row.canonical_geo_id)
+            rank_k = _wi_vcu_rank(row)
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None))
+            cs10 = clean_opt_str_scalar(getattr(row, "cousub_geoid_10", None))
+            if cs10 and len(cs10) == 10 and cs10.isdigit():
+                wi_cousub_map[cs10] = cid
+            if c22 and cid.startswith("WI_") and len(cid) == 8 and cid[3:].isdigit():
+                wi_cousub_map.setdefault(f"{c22}{cid[3:]}", cid)
             tk = _parse_wi_typed_vcu(getattr(row, "Jurisdiction_Name", None))
             if not tk[1]:
                 continue
-            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None))
             is_mc = bool(getattr(row, "is_multi_county_vcu", False)) or not c22
-            wi_uniq_counts[tk] = wi_uniq_counts.get(tk, 0) + 1
-            wi_uniq_map[tk] = cid
+            wi_uniq_cands.setdefault(tk, []).append((rank_k, cid))
             if not is_mc and c22:
-                wi_co_map[(c22, tk)] = cid
+                wi_co_cands.setdefault((c22, tk), []).append((rank_k, cid))
+                if tk[0] in {"TOWN", "VILLAGE"}:
+                    wi_tv_body_kinds.setdefault((c22, tk[1]), {}).setdefault(tk[0], []).append(
+                        (rank_k, cid)
+                    )
             else:
                 if tk in wi_mc_map and wi_mc_map[tk] != cid:
                     del wi_mc_map[tk]
                     wi_mc_ambig.add(tk)
                 elif tk not in wi_mc_ambig:
                     wi_mc_map[tk] = cid
-        wi_uniq_map = {k: v for k, v in wi_uniq_map.items() if wi_uniq_counts.get(k) == 1}
+
+        wi_co_map: dict[tuple[str, tuple[str, str]], str] = {
+            k: max(cands, key=lambda item: item[0])[1] for k, cands in wi_co_cands.items()
+        }
+        wi_uniq_map: dict[tuple[str, str], str] = {}
+        for tk, cands in wi_uniq_cands.items():
+            # Unique across counties if strictly 1 distinct candidate or all share one county.
+            distinct_cids = {cid for _, cid in cands}
+            if len(distinct_cids) == 1:
+                wi_uniq_map[tk] = next(iter(distinct_cids))
+        # Unambiguous same-county Town<->Village fallback (handles municipal incorporations such
+        # as Village of Greenville WI_31525 <-> Census 2020 Greenville town COUSUB 5508731525
+        # without ever conflating counties that have BOTH an active Town and Village of the name).
+        wi_tv_fallback: dict[tuple[str, str], str] = {}
+        for (co_k, body_k), by_kind in wi_tv_body_kinds.items():
+            if len(by_kind) == 1:
+                only_cands = next(iter(by_kind.values()))
+                wi_tv_fallback[(co_k, body_k)] = max(only_cands, key=lambda item: item[0])[1]
 
         out_ids = []
         for d_cid, c22, tail, praw in zip(
@@ -1389,12 +1442,21 @@ def _map_state_pbw_to_vcu(
             if pd.notna(d_cid):
                 out_ids.append(str(d_cid))
                 continue
-            tk = _parse_wi_typed_vcu(tail or praw)
-            hit = wi_co_map.get((c22, tk))
+            hit: str | None = None
+            for cand in (praw, tail):
+                c_s = str(cand).strip()
+                if len(c_s) == 10 and c_s.isdigit() and c_s in wi_cousub_map:
+                    hit = wi_cousub_map[c_s]
+                    break
             if hit is None:
-                hit = wi_mc_map.get(tk)
-            if hit is None:
-                hit = wi_uniq_map.get(tk)
+                tk = _parse_wi_typed_vcu(tail or praw)
+                hit = wi_co_map.get((c22, tk))
+                if hit is None:
+                    hit = wi_mc_map.get(tk)
+                if hit is None:
+                    hit = wi_uniq_map.get(tk)
+                if hit is None and c22 and tk[0] in {"TOWN", "VILLAGE"} and tk[1]:
+                    hit = wi_tv_fallback.get((c22, tk[1]))
             out_ids.append(hit)
         return pd.Series(out_ids, index=st_pbw.index, dtype="string")
 
@@ -2073,7 +2135,10 @@ def aggregate_geo_to_cd_manski(
         eff_mode = "rate_from_counts"
         y_all = left_joined["_y"].to_numpy(dtype="float64")
         d_all = left_joined["_d"].to_numpy(dtype="float64")
-        obs_mask = np.isfinite(d_all) & (d_all > 0.0) & np.isfinite(y_all) & (y_all >= 0.0)
+        # Verified-zero units (d == 0, y == 0) are observed with zero numerator/denominator
+        # contribution rather than missing crosswalk units (preventing spurious [0, 1] Manski
+        # widening in low-volume sub-county metrics such as WI/CT/MA provisional ballots).
+        obs_mask = np.isfinite(d_all) & (d_all >= 0.0) & np.isfinite(y_all) & (y_all >= 0.0)
     elif mode == "rate":
         eff_mode = "bounded_rate"
         obs_mask = left_joined["_y"].notna().to_numpy(dtype=bool)
@@ -2179,6 +2244,11 @@ def aggregate_geo_to_cd_manski(
         }
     )
     grouped = work.groupby("cd_geoid", as_index=False, sort=True).sum(numeric_only=True)
+    if eff_mode == "rate_from_counts":
+        # Drop CDs whose total observed denominator is zero (undefined 0/0 rate).
+        grouped = grouped.loc[grouped["d_part"] > 0.0].copy().reset_index(drop=True)
+        if grouped.empty:
+            return apply_arrow_schema(pd.DataFrame(), MANSKI_GEO_AGG_SCHEMA)
     grouped = grouped.merge(cw_cd_totals, on="cd_geoid", how="left")
 
     cw_n_u = grouped["cw_n_units"].to_numpy(dtype="int64")

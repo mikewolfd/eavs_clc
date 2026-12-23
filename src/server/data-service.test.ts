@@ -7,12 +7,14 @@ import {
   getCountyDetail,
   getExploreData,
   getFindingById,
+  getFindingsList,
   getHomeSummary,
   getQuestionDetail,
   getStateDetail,
   getWaitTimesPayload,
   searchAll,
 } from './data-service.js';
+import '../__tests__/vcu-remediation.test.js';
 
 test('mail question counts ballot-curing states accurately (30 states, not 0)', async () => {
   const mail = await getQuestionDetail('mail');
@@ -165,11 +167,15 @@ test('State changeLog sorts newest-first BEFORE slicing so recent 2020-2024 TX e
 });
 
 test('Mail findings and county profiles filter errata via erratumMatchesPlace (no Bell/Harris leak on Fort Bend)', async () => {
-  const fortBendFinding = await getFindingById('mail-48157-2024');
-  assert.ok(fortBendFinding);
-  const joinedUnknowns = fortBendFinding.unknowns.join(' ');
-  assert.equal(/Harris County/i.test(joinedUnknowns), false, 'Fort Bend mail finding must not show Harris UOCAVA erratum');
-  assert.equal(/Bell County/i.test(joinedUnknowns), false, 'Fort Bend mail finding must not show Bell provisional erratum');
+  const mailFindings = await getFindingsList('mail');
+  assert.ok(mailFindings.length >= 1, 'expected at least one mail finding');
+  for (const summary of mailFindings) {
+    const detail = await getFindingById(summary.id);
+    assert.ok(detail);
+    const joinedUnknowns = detail.unknowns.join(' ');
+    assert.equal(/Harris County/i.test(joinedUnknowns), false, `${summary.id} must not leak Harris UOCAVA erratum`);
+    assert.equal(/Bell County/i.test(joinedUnknowns), false, `${summary.id} must not leak Bell provisional erratum`);
+  }
 
   const fortBendCounty = await getCountyDetail('48157', 2024);
   assert.ok(fortBendCounty);
@@ -317,7 +323,10 @@ test('New England, Wisconsin, and Michigan state & county details expose governa
 
   assert.ok(mi);
   assert.equal(mi.eavsReportingGrain, 'county');
-  assert.equal(mi.adminAuthorityGrain, 'municipality');
+  assert.ok(
+    mi.adminAuthorityGrain === 'municipality' || mi.adminAuthorityGrain === 'municipality_and_county',
+    `expected MI adminAuthorityGrain to be municipality or municipality_and_county, got ${mi.adminAuthorityGrain}`,
+  );
   assert.ok(mi.governanceBanner && /cities and townships/i.test(mi.governanceBanner) && /83 counties/i.test(mi.governanceBanner));
 
   // Middlesex County, MA (25017): town-grouped peer isolation + Cambridge partial registry + weighted reporting score

@@ -38,7 +38,7 @@ def test_upstream_errata_contains_wave1a_entries_without_polluting_all_sy() -> N
 
     ma_pw = by_id.loc["MA_2024_PWORKER_STATUTORY_FLOOR"]
     assert ma_pw["state_abbr"] == "MA"
-    assert ma_pw["years"] == "2024"
+    assert ma_pw["years"] == "2022;2024"
     assert "pworker_tot" in str(ma_pw["affected_columns"]).split(";")
     assert "351/351" in str(ma_pw["evidence_summary"])
     assert "25019" in str(ma_pw["evidence_summary"])
@@ -56,9 +56,11 @@ def test_upstream_errata_contains_wave1a_entries_without_polluting_all_sy() -> N
 
     # None of the three scoped entries may pollute all_state_year_keys on mart_2/3/6/7.
     err_idx = _load_errata_index()
+    assert (2022, "MA") not in err_idx.all_state_year_keys
     assert (2024, "MA") not in err_idx.all_state_year_keys
     assert (2020, "MA") not in err_idx.all_state_year_keys
     assert (2020, "ME") not in err_idx.all_state_year_keys
+    assert {(2022, "MA"), (2024, "MA")}.issubset(err_idx.pollworker_floor_state_years)
 
 
 def test_classify_vcu_admin_grain_covers_all_8_classes_and_preserves_geo_bridge_schema() -> None:

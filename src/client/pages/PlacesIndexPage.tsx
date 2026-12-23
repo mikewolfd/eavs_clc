@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { StateTileMap } from '../components/Charts';
+import { getStateGrainBadge } from '../../server/analytics';
 
 const MAP_MEASURES = [
   { key: 'reporting_score', label: 'Reporting score (2020–2024)' },
@@ -172,50 +173,41 @@ export function PlacesIndexPage() {
                 </tr>
               </thead>
               <tbody>
-                {visible.map((s) => (
-                  <tr key={s.stateAbbr}>
-                    <td>
-                      <Link
-                        to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
-                        className="font-semibold text-[var(--blue)] hover:underline"
-                      >
-                        {s.stateName} ({s.stateAbbr})
-                      </Link>
-                    </td>
-                    <td className="font-mono-data">
-                      <span>{s.countyCount}</span>
-                      {(s.isStatisticalCountyRollupState || s.eavsReportingGrain === 'municipality') && (
-                        <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
-                          Town-run
-                        </span>
-                      )}
-                      {!s.isStatisticalCountyRollupState &&
-                        s.eavsReportingGrain !== 'municipality' &&
-                        s.adminAuthorityGrain === 'municipality' && (
+                {visible.map((s) => {
+                  const grainBadge = getStateGrainBadge(s);
+                  return (
+                    <tr key={s.stateAbbr}>
+                      <td>
+                        <Link
+                          to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
+                          className="font-semibold text-[var(--blue)] hover:underline"
+                        >
+                          {s.stateName} ({s.stateAbbr})
+                        </Link>
+                      </td>
+                      <td className="font-mono-data">
+                        <span>{s.countyCount}</span>
+                        {grainBadge && (
                           <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
-                            Local + county
+                            {grainBadge}
                           </span>
                         )}
-                      {s.eavsReportingGrain === 'statewide' && (
-                        <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
-                          Statewide
-                        </span>
-                      )}
-                    </td>
-                    <td className="font-mono-data">
-                      {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data">
-                      {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data">
-                      {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data font-semibold">
-                      {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : '—'}
-                    </td>
-                  </tr>
-                ))}
+                      </td>
+                      <td className="font-mono-data">
+                        {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data font-semibold">
+                        {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : '—'}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

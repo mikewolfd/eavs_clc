@@ -13362,7 +13362,7 @@ def test_wave2a_errata_index_grain_and_vt_shift_quarantine(tmp_path: Path) -> No
     assert bool(m2.loc[(2024, "17031"), "is_statistical_county_rollup"]) is False
     assert str(m2.loc[(2024, "51059"), "geo_reporting_grain"]) == "county"
     assert bool(m2.loc[(2024, "51059"), "is_statistical_county_rollup"]) is False
-    # Shifted VT 2024 quarantined in mart_2/3/4/6, NOT masked in mart_7.
+    # Shifted VT 2024 quarantined in mart_2/3/4/6/7 (while VT 2022 stays intact).
     assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_ret"])
     assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_rejection_rate"])
     m3 = pd.read_parquet(
@@ -13383,7 +13383,8 @@ def test_wave2a_errata_index_grain_and_vt_shift_quarantine(tmp_path: Path) -> No
     m7 = pd.read_parquet(
         build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
     ).set_index(["Year", "county_fips_2022"])
-    assert float(m7.loc[(2024, "50001"), "eavs_regist_tot"]) == pytest.approx(1_000.0)
+    assert pd.isna(m7.loc[(2024, "50001"), "eavs_regist_tot"])
+    assert float(m7.loc[(2022, "50001"), "eavs_regist_tot"]) == pytest.approx(1_000.0)
 
 
 def test_wave2a_mart1_medsl_blanks_folded_masks_county_ratio_preserves_state_residual(
@@ -14382,14 +14383,15 @@ def test_wave2a_mart6_mi_wa_va_rescue_alfin_scope_and_irs990_vcu_lookup(tmp_path
     # MI rescued from mi_wa_va_county_rollup
     assert float(m6.loc[(2022, "26163"), "election_spend_total_usd"]) == pytest.approx(9_500_000.0)
     assert bool(m6.loc[(2022, "26163"), "is_admissible_county_budget"]) is True
-    # CT general_admin_proxy solo-source fallback rescued with strict NULL op/cap/share
+    # CT general_admin_proxy fallback kept attached with strict NULL op/cap/share/per-voter
     ct = m6.loc[(2022, "09110")]
     assert float(ct["election_spend_total_usd"]) == pytest.approx(1_200_000.0)
-    assert bool(ct["is_admissible_county_budget"]) is True
+    assert bool(ct["is_admissible_county_budget"]) is False
     assert bool(ct["is_headline_comparable"]) is False
     assert pd.isna(ct["election_spend_operating_usd"])
     assert pd.isna(ct["election_spend_capital_usd"])
     assert pd.isna(ct["election_share_of_county_budget"])
+    assert pd.isna(ct["election_spend_per_reg_voter_usd"])
     # ALFIN scope guard: MA 25003 all_local_units_combined x county_gov_only -> share NULL!
     ma_berk = m6.loc[(2022, "25003")]
     assert bool(ma_berk["alfin_has_county_gov"]) is False
@@ -14825,3 +14827,755 @@ def test_wave2a_mart8_direct_vcu_cd_aggregation_and_2006_county_fallback(tmp_pat
     assert str(ma06_05["cd_aggregation_grain"]) == "county"
     assert pd.isna(ma06_05["vcu_unit_count"])
     assert float(ma06_05["exact_share"]) == pytest.approx(0.0)
+
+
+def test_wave4_f1_mart7_vt_shift_and_wi_multicounty_sec203(tmp_path: Path) -> None:
+    """F1 Tasks 1 & 3a: mart_7 quarantines VT shift years & allocates WI multi-county Sec 203."""
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            # VT 2024 (shifted -> quarantined) vs VT 2022 (clean -> intact)
+            {
+                "eavs_row_id": "2024|VT|5000764300",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "regist_tot": 93.0,
+                "regist_actv": 90.0,
+                "turnout_tot": 60.0,
+                "mail_rej_tot": 2.0,
+                "remov_tot": 10.0,
+            },
+            {
+                "eavs_row_id": "2022|VT|5000764300",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "regist_tot": 6_912.0,
+                "regist_actv": 6_500.0,
+                "turnout_tot": 3_461.0,
+                "mail_rej_tot": 5.0,
+                "remov_tot": 400.0,
+            },
+            # WI 2024: West Milwaukee (single-county 55079, covered) + Wauwatosa (55079, uncovered)
+            # + City of Milwaukee (multi-county, county_fips_2022=NA, covered 55-53000!)
+            # + City of Abbotsford (multi-county, county_fips_2022=NA, covered 55-00100!)
+            # + single-county Clark 55019 & Marathon 55073 rows
+            {
+                "eavs_row_id": "2024|WI|85875",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "85875",
+                "Jurisdiction_Name": "VILLAGE OF WEST MILWAUKEE - MILWAUKEE COUNTY",
+                "regist_tot": 2_000.0,
+                "regist_actv": 2_000.0,
+                "turnout_tot": 1_500.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|84675",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "84675",
+                "Jurisdiction_Name": "CITY OF WAUWATOSA - MILWAUKEE COUNTY",
+                "regist_tot": 240_000.0,
+                "regist_actv": 240_000.0,
+                "turnout_tot": 200_000.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|53000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "53000",
+                "Jurisdiction_Name": "CITY OF MILWAUKEE - MULTIPLE COUNTIES",
+                "regist_tot": 320_000.0,
+                "regist_actv": 320_000.0,
+                "turnout_tot": 240_000.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|00100",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "00100",
+                "Jurisdiction_Name": "CITY OF ABBOTSFORD - MULTIPLE COUNTIES",
+                "regist_tot": 1_000.0,
+                "regist_actv": 1_000.0,
+                "turnout_tot": 700.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|14500",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "14500",
+                "Jurisdiction_Name": "TOWN OF CLARK - CLARK COUNTY",
+                "regist_tot": 9_000.0,
+                "regist_actv": 9_000.0,
+                "turnout_tot": 7_000.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|48000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "48000",
+                "Jurisdiction_Name": "CITY OF WAUSAU - MARATHON COUNTY",
+                "regist_tot": 19_000.0,
+                "regist_actv": 19_000.0,
+                "turnout_tot": 15_000.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|VT|5000764300",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "canonical_geo_id": "5000764300",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|VT|5000764300",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "canonical_geo_id": "5000764300",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|85875",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "85875",
+                "Jurisdiction_Name": "VILLAGE OF WEST MILWAUKEE - MILWAUKEE COUNTY",
+                "canonical_geo_id": "WI_85875",
+                "county_fips_2022": "55079",
+                "county_fips_2020": "55079",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|84675",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "84675",
+                "Jurisdiction_Name": "CITY OF WAUWATOSA - MILWAUKEE COUNTY",
+                "canonical_geo_id": "WI_84675",
+                "county_fips_2022": "55079",
+                "county_fips_2020": "55079",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|53000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "53000",
+                "Jurisdiction_Name": "CITY OF MILWAUKEE - MULTIPLE COUNTIES",
+                "canonical_geo_id": "WI_53000",
+                "county_fips_2022": pd.NA,
+                "county_fips_2020": pd.NA,
+                "geo_resolution": "multi_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|00100",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "00100",
+                "Jurisdiction_Name": "CITY OF ABBOTSFORD - MULTIPLE COUNTIES",
+                "canonical_geo_id": "WI_00100",
+                "county_fips_2022": pd.NA,
+                "county_fips_2020": pd.NA,
+                "geo_resolution": "multi_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|14500",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "14500",
+                "Jurisdiction_Name": "TOWN OF CLARK - CLARK COUNTY",
+                "canonical_geo_id": "WI_14500",
+                "county_fips_2022": "55019",
+                "county_fips_2020": "55019",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|48000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "48000",
+                "Jurisdiction_Name": "CITY OF WAUSAU - MARATHON COUNTY",
+                "canonical_geo_id": "WI_48000",
+                "county_fips_2022": "55073",
+                "county_fips_2020": "55073",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "SUMLVL": "060",
+                    "LEVEL": "MCD",
+                    "S203_GEOID": "0600000US5500053000",
+                    "ST": "55",
+                    "CNTY": "000",
+                    "MCD": "53000",
+                    "NAMELSAD": "Milwaukee city",
+                    "LANGUAGE": "Hispanic",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+                {
+                    "SUMLVL": "060",
+                    "LEVEL": "MCD",
+                    "S203_GEOID": "0600000US5500085875",
+                    "ST": "55",
+                    "CNTY": "000",
+                    "MCD": "85875",
+                    "NAMELSAD": "West Milwaukee village",
+                    "LANGUAGE": "Hispanic",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+                {
+                    "SUMLVL": "060",
+                    "LEVEL": "MCD",
+                    "S203_GEOID": "0600000US5500000100",
+                    "ST": "55",
+                    "CNTY": "000",
+                    "MCD": "00100",
+                    "NAMELSAD": "Abbotsford city",
+                    "LANGUAGE": "Hispanic",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+            ]
+        ),
+        data_dir / "external" / "vra_sec203.parquet",
+    )
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+
+    # Task 1: VT 2024 quarantined to NULL, VT 2022 stays intact!
+    for col in (
+        "eavs_regist_tot",
+        "eavs_regist_actv",
+        "eavs_turnout_tot",
+        "eavs_mail_rej_tot",
+        "eavs_remov_tot",
+    ):
+        assert pd.isna(m7.loc[(2024, "50007"), col]), f"VT 2024 {col} should be NULL"
+        assert pd.notna(m7.loc[(2022, "50007"), col]), f"VT 2022 {col} should stay intact"
+
+    # Task 3a: Offline Tier-A fallback allocates Milwaukee (55079) & Abbotsford (55019, 55073)!
+    mke = m7.loc[(2024, "55079")]
+    assert bool(mke["vra_sec203_covered"]) is True
+    assert str(mke["vra_sec203_scope"]) == "mcd_subset"
+    assert int(mke["vra_sec203_covered_mcd_count"]) == 2
+    assert float(mke["vra_sec203_covered_vap_share"]) == pytest.approx(322_000.0 / 562_000.0)
+
+    clark = m7.loc[(2024, "55019")]
+    assert bool(clark["vra_sec203_covered"]) is True
+    assert int(clark["vra_sec203_covered_mcd_count"]) == 1
+    assert float(clark["vra_sec203_covered_vap_share"]) == pytest.approx(
+        (1_000.0 * (1215.0 / 1665.0)) / (9_000.0 + 1_000.0 * (1215.0 / 1665.0))
+    )
+
+    marathon = m7.loc[(2024, "55073")]
+    assert bool(marathon["vra_sec203_covered"]) is True
+    assert int(marathon["vra_sec203_covered_mcd_count"]) == 1
+    assert float(marathon["vra_sec203_covered_vap_share"]) == pytest.approx(
+        (1_000.0 * (450.0 / 1665.0)) / (19_000.0 + 1_000.0 * (450.0 / 1665.0))
+    )
+
+
+def test_wave4_f1_mart5_ma_statutory_floor_and_errata_copy_parity(tmp_path: Path) -> None:
+    """F1 Task 5: mart_5 masks MA 2022/2024 vpp while preserving pworker_tot; errata CSV parity."""
+    repo_root = Path(__file__).resolve().parents[1]
+    assert (repo_root / "eavs" / "assets" / "upstream_errata.csv").read_bytes() == (
+        repo_root / "src" / "data" / "upstream_errata.csv"
+    ).read_bytes()
+
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            # MA 2020 (clean: 6x precincts) -> unmasked!
+            {
+                "eavs_row_id": "2020|MA|2501701605",
+                "Year": 2020,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501701605",
+                "Jurisdiction_Name": "ARLINGTON",
+                "regist_tot": 30_000.0,
+                "turnout_tot": 25_000.0,
+                "turnout_ed": 10_000.0,
+                "turnout_ev": 5_000.0,
+                "pworker_tot": 120.0,
+                "precinct_tot": 20.0,
+            },
+            # MA 2022 & 2024 (statutory floor 4 * precinct_tot -> flag=True, vpp=NULL!)
+            {
+                "eavs_row_id": "2022|MA|2501701605",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501701605",
+                "Jurisdiction_Name": "ARLINGTON",
+                "regist_tot": 30_000.0,
+                "turnout_tot": 20_000.0,
+                "turnout_ed": 8_000.0,
+                "turnout_ev": 4_000.0,
+                "pworker_tot": 80.0,
+                "precinct_tot": 20.0,
+            },
+            {
+                "eavs_row_id": "2024|MA|2501701605",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501701605",
+                "Jurisdiction_Name": "ARLINGTON",
+                "regist_tot": 31_000.0,
+                "turnout_tot": 26_000.0,
+                "turnout_ed": 12_000.0,
+                "turnout_ev": 6_000.0,
+                "pworker_tot": 80.0,
+                "precinct_tot": 20.0,
+            },
+            # VA 2024 (clean control -> flag=False, vpp populated)
+            {
+                "eavs_row_id": "2024|VA|5101300000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5101300000",
+                "Jurisdiction_Name": "ARLINGTON COUNTY",
+                "regist_tot": 150_000.0,
+                "turnout_tot": 120_000.0,
+                "turnout_ed": 60_000.0,
+                "turnout_ev": 30_000.0,
+                "pworker_tot": 900.0,
+                "precinct_tot": 54.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+
+    m5 = pd.read_parquet(
+        build_mart_5_tech_audits_certification(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+
+    assert bool(m5.loc[(2020, "MA"), "eavs_pworker_statutory_floor_flag"]) is False
+    assert float(m5.loc[(2020, "MA"), "eavs_in_person_voters_per_pollworker"]) == pytest.approx(
+        15_000.0 / 120.0
+    )
+    for yr in (2022, 2024):
+        assert bool(m5.loc[(yr, "MA"), "eavs_pworker_statutory_floor_flag"]) is True
+        assert pd.isna(m5.loc[(yr, "MA"), "eavs_in_person_voters_per_pollworker"])
+        assert float(m5.loc[(yr, "MA"), "eavs_pworker_tot"]) == pytest.approx(80.0)
+    assert bool(m5.loc[(2024, "VA"), "eavs_pworker_statutory_floor_flag"]) is False
+    assert float(m5.loc[(2024, "VA"), "eavs_in_person_voters_per_pollworker"]) == pytest.approx(
+        100.0
+    )
+
+
+def test_wave4_f1_mart3_wi_multicounty_excluded_and_mart6_spend_per_voter_guard(
+    tmp_path: Path,
+) -> None:
+    """F1 Tasks 3b, 3c, 4: mart_3 excludes WI multi-county munis; mart_6 masks $/voter & ALFIN."""
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            # Milwaukee County single-county town (55079) + multi-county Milwaukee (>5% drop)
+            {
+                "eavs_row_id": "2024|WI|84675",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "84675",
+                "Jurisdiction_Name": "CITY OF WAUWATOSA - MILWAUKEE COUNTY",
+                "regist_tot": 240_000.0,
+                "turnout_tot": 200_000.0,
+                "remov_tot": 18_000.0,
+            },
+            {
+                "eavs_row_id": "2024|WI|53000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "53000",
+                "Jurisdiction_Name": "CITY OF MILWAUKEE - MULTIPLE COUNTIES",
+                "regist_tot": 320_000.0,
+                "turnout_tot": 240_000.0,
+                "remov_tot": 25_000.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|WI|84675",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "84675",
+                "Jurisdiction_Name": "CITY OF WAUWATOSA - MILWAUKEE COUNTY",
+                "canonical_geo_id": "WI_84675",
+                "county_fips_2022": "55079",
+                "county_fips_2020": "55079",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|53000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "53000",
+                "Jurisdiction_Name": "CITY OF MILWAUKEE - MULTIPLE COUNTIES",
+                "canonical_geo_id": "WI_53000",
+                "county_fips_2022": pd.NA,
+                "county_fips_2020": pd.NA,
+                "geo_resolution": "multi_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "report_year": 2023,
+                    "county_fips_2022": "55079",
+                    "municipality_name": "CITY OF WAUWATOSA - MILWAUKEE COUNTY",
+                    "total_deactivated": 7_198.0,
+                    "no_response": 5_202.0,
+                },
+                {
+                    "report_year": 2023,
+                    "county_fips_2022": "55079",
+                    "municipality_name": "CITY OF MILWAUKEE - MULTIPLE COUNTIES",
+                    "total_deactivated": 18_870.0,
+                    "no_response": 13_443.0,
+                },
+            ]
+        ),
+        ext / "state_admin" / "wi_list_maintenance_muni.parquet",
+        source_urls=["https://example.test/wi-lm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Even an election_only comparable budget on a county with >5% dropped_muni_voter_share
+    # MUST mask election_spend_per_reg_voter_usd to NULL!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "WI",
+                    "county_fips_2022": "55079",
+                    "source_system": "mohr_general",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_only",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 4_800_000.0,
+                    "is_preferred_source": True,
+                    "is_headline_comparable": True,
+                    "alfin_has_county_gov": False,
+                    "alfin_code89_general_gov_usd": float("nan"),
+                    "alfin_total_direct_exp_usd": float("nan"),
+                }
+            ]
+        ),
+        ext / "finance" / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m3.loc[(2024, "55079"), "state_nvra_removals_total"]) == pytest.approx(7_198.0)
+    assert float(m3.loc[(2024, "55079"), "state_nvra_inactive_purge"]) == pytest.approx(5_202.0)
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m6.loc[(2024, "55079"), "dropped_muni_voter_share"]) > 0.05
+    assert pd.isna(m6.loc[(2024, "55079"), "election_spend_per_reg_voter_usd"])
+    assert pd.isna(m6.loc[(2024, "55079"), "alfin_has_county_gov"])
+
+
+def test_wave4_f1_mart8_bef_cd119_propagation_ct_errata_vt_at_large_no_warning(
+    tmp_path: Path,
+) -> None:
+    """F1 Task 2: BEF CD120 propagates to CD118/CD119 for VCU states, CT errata, VT at-large."""
+    import warnings
+
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            # CT 2024: Hartford (clean) + Windsor 0900387000 (excluded in purge_rate)
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD TOWN",
+                "regist_tot": 60_000.0,
+                "turnout_tot": 45_000.0,
+                "remov_tot": 6_000.0,
+                "prov_tot": 20.0,
+                "prov_rej": 4.0,
+            },
+            {
+                "eavs_row_id": "2024|CT|0900387000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900387000",
+                "Jurisdiction_Name": "WINDSOR TOWN",
+                "regist_tot": 10_509.0,
+                "turnout_tot": 16_945.0,
+                "remov_tot": 4_134.0,
+                "prov_tot": 0.0,
+                "prov_rej": 0.0,
+            },
+            # VT 2024 (shifted -> statewide_at_large) & VT 2022 (clean -> county)
+            {
+                "eavs_row_id": "2024|VT|5000764300",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "regist_tot": 10_000.0,
+                "turnout_tot": 7_500.0,
+                "remov_tot": 900.0,
+            },
+            {
+                "eavs_row_id": "2022|VT|5000764300",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "regist_tot": 10_000.0,
+                "turnout_tot": 6_000.0,
+                "remov_tot": 800.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD TOWN",
+                "canonical_geo_id": "0900337000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|CT|0900387000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900387000",
+                "Jurisdiction_Name": "WINDSOR TOWN",
+                "canonical_geo_id": "0900387000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|VT|5000764300",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "canonical_geo_id": "5000764300",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|VT|5000764300",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000764300",
+                "Jurisdiction_Name": "SHELBURNE",
+                "canonical_geo_id": "5000764300",
+                "county_fips_2022": "50007",
+                "county_fips_2020": "50007",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local"
+    # Stage CD118 & CD119 county crosswalks (pbw has NO cd_geoid_118/119; only BEF cd120_geoid!)
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": c,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "cd_geoid": "0901",
+                    "county_vap_share_in_cd": 0.50,
+                    "vap20": 70_000.0,
+                    "is_split_county": True,
+                }
+                for c in (118, 119)
+            ]
+            + [
+                {
+                    "congress": c,
+                    "State_Abbr": "VT",
+                    "county_fips_2022": "50007",
+                    "cd_geoid": "5000",
+                    "county_vap_share_in_cd": 1.0,
+                    "vap20": 100_000.0,
+                    "is_split_county": False,
+                }
+                for c in (118, 119)
+            ]
+        ),
+        ext / "crosswalks" / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/cw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "State_Abbr": "CT",
+                    "block_geoid_2020": "090030001001001",
+                    "cd120_geoid": "0901",
+                },
+                {
+                    "State_Abbr": "CT",
+                    "block_geoid_2020": "090030002001001",
+                    "cd120_geoid": "0901",
+                },
+            ]
+        ),
+        ext / "crosswalks" / "census_rdo_2027_bef_cd120_sld26.parquet",
+        source_urls=["https://example.test/bef"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "precinct_id_canonical": "2024:CT:09110:064-HARTFORD",
+                    "is_geographic_precinct": True,
+                    "qa_status": "PASS",
+                    "votes_geographic_only": 45_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "weight_basis": "precinct_block_vap_nlcd_2020",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "precinct_id_canonical": "2024:CT:09110:164-WINDSOR",
+                    "is_geographic_precinct": True,
+                    "qa_status": "PASS",
+                    "votes_geographic_only": 16_945.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "weight_basis": "precinct_block_vap_nlcd_2020",
+                },
+            ]
+        ),
+        ext / "precinct_crosswalk_2024" / "state=CT.parquet",
+        source_urls=["https://example.test/pcw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "precinct_id_canonical": "2024:CT:09110:064-HARTFORD",
+                    "block_geoid_2020": "090030001001001",
+                    "block_vap_2020": 60_000.0,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "precinct_id_canonical": "2024:CT:09110:164-WINDSOR",
+                    "block_geoid_2020": "090030002001001",
+                    "block_vap_2020": 15_000.0,
+                    "block_to_precinct_weight": 1.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                },
+            ]
+        ),
+        ext / "precinct_block_weights_2024" / "state=CT.parquet",
+        source_urls=["https://example.test/pbw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", FutureWarning)
+        m8 = pd.read_parquet(
+            build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+        )
+    mart8_fw = [w for w in caught if issubclass(w.category, FutureWarning)]
+    assert mart8_fw == [], (
+        f"Unexpected FutureWarning in mart_8: {[str(w.message) for w in mart8_fw]}"
+    )
+
+    idx = m8.set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    # Active CD119 (2024) propagated from BEF cd120_geoid -> vcu_town grain!
+    ct_purge = idx.loc[(2024, 119, "0901", "purge_rate")]
+    assert str(ct_purge["cd_aggregation_grain"]) == "vcu_town"
+    assert bool(ct_purge["is_active_congress_boundary"]) is True
+    # Windsor (0900387000) excluded from purge_rate -> only Hartford 6,000 / 60,000 = 0.10!
+    assert float(ct_purge["cd_denom_weighted_est"]) == pytest.approx(60_000.0)
+    assert float(ct_purge["cd_metric_weighted_est"]) == pytest.approx(0.10)
+
+    # Verified-zero provisional town Windsor (0/0) kept as observed -> exact_share == 1.0!
+    ct_prov = idx.loc[(2024, 119, "0901", "provisional_rejection_rate")]
+    assert float(ct_prov["exact_share"]) == pytest.approx(1.0)
+    assert float(ct_prov["manski_bound_width"]) == pytest.approx(0.0)
+    assert float(ct_prov["cd_metric_point_safe"]) == pytest.approx(4.0 / 20.0)
+
+    # VT 2024 shifted year routes via statewide_at_large; VT 2022 stays county!
+    vt24 = idx.loc[(2024, 119, "5000", "turnout_rate_registered")]
+    assert str(vt24["cd_aggregation_grain"]) == "statewide_at_large"
+    assert str(vt24["weight_basis"]) == "statewide_at_large"
+    assert float(vt24["exact_share"]) == pytest.approx(1.0)
+    assert float(vt24["cd_metric_point_safe"]) == pytest.approx(0.75)
+
+    vt22 = idx.loc[(2022, 118, "5000", "turnout_rate_registered")]
+    assert str(vt22["cd_aggregation_grain"]) == "county"
+    assert float(vt22["cd_metric_point_safe"]) == pytest.approx(0.60)

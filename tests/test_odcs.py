@@ -2938,3 +2938,63 @@ def test_odcs_round6_journalist_fixes() -> None:
     assert _infer_unit_scale("eric_membership_spell", {"logicalType": "integer"}, None) == (
         "ordinal index"
     )
+
+
+def test_wave4_f1_odcs_rules_and_column_descriptions() -> None:
+    """F1 Tasks 1/3/4/5: verify new SQL rules and updated ODCS descriptions/unit_scales."""
+    from typing import Any
+
+    from companions import mart
+    from companions.odcs import _infer_unit_scale, build_odcs_contract
+
+    def _props(contract: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {p["name"]: p for p in contract["schema"][0]["properties"]}
+
+    def _rule_ids(contract: dict[str, Any]) -> set[str]:
+        return {
+            r["id"]
+            for r in contract["schema"][0].get("quality", [])
+            if isinstance(r, dict) and r.get("type") == "sql"
+        }
+
+    m5_c = build_odcs_contract(
+        mart.MART_5_SCHEMA,
+        mart.DATASET_SPECS["mart_5_tech_audits_certification"],
+        enforce_concept_types=False,
+    )
+    assert "mart5-pworker-floor-masks-vpp" in _rule_ids(m5_c)
+    m5_p = _props(m5_c)
+    assert "eavs_pworker_statutory_floor_flag" in m5_p
+    assert (
+        "eavs_in_person_voters_per_pollworker"
+        in m5_p["eavs_pworker_statutory_floor_flag"]["description"]
+    )
+    assert (
+        _infer_unit_scale(
+            "eavs_pworker_statutory_floor_flag",
+            m5_p["eavs_pworker_statutory_floor_flag"],
+            None,
+            table_name="mart_5_tech_audits_certification",
+        )
+        == "boolean"
+    )
+
+    m6_c = build_odcs_contract(
+        mart.MART_6_SCHEMA,
+        mart.DATASET_SPECS["mart_6_governance_finance_shocks"],
+        enforce_concept_types=False,
+    )
+    assert "mart6-alfin-has-county-gov-requires-dollars" in _rule_ids(m6_c)
+    m6_p = _props(m6_c)
+    assert "general_admin_proxy" in m6_p["is_admissible_county_budget"]["description"]
+    assert "dropped_muni_voter_share" in m6_p["election_spend_per_reg_voter_usd"]["description"]
+
+    m7_c = build_odcs_contract(
+        mart.MART_7_SCHEMA,
+        mart.DATASET_SPECS["mart_7_equity_disability_tribal_litigation"],
+        enforce_concept_types=False,
+    )
+    assert "mart7-vt-shift-quarantined" in _rule_ids(m7_c)
+    m7_p = _props(m7_c)
+    assert "registered-voter proxy" in m7_p["vra_sec203_covered_vap_share"]["description"]
+    assert "MI" in m7_p["vra_sec203_covered_vap_share"]["description"]

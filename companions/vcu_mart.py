@@ -52,7 +52,6 @@ from companions.odcs import (
     RelationshipSpec,
     assert_odcs_arrow_parity,
     build_odcs_contract_from_parquet,
-    write_odcs_contract,
 )
 from companions.state_admin.direct_em_me import (
     clean_me_absentee_summary_frame,
@@ -137,10 +136,13 @@ _WI_COUNTY_TRAILER_RE = re.compile(r"\s*-\s*(?:[A-Z\.\s]+COUNTY|MULTIPLE\s+COUNT
 _WI_PREFIX_TYPE_RE = re.compile(r"^(CITY|TOWN|VILLAGE)\s+OF\s+(.+)$", re.IGNORECASE)
 _IL_CITY_OF_RE = re.compile(r"^CITY\s+OF\s+(.+)$", re.IGNORECASE)
 _MEDSL_MA_WARD_RE = re.compile(r"_ward\d+.*$", re.IGNORECASE)
+_MEDSL_NH_WARD_RE = re.compile(r"\b(?:WARD|WD)\s*0*([1-9]\d*)\b", re.IGNORECASE)
+_NH_SPINE_WARD_RE = re.compile(r"^(.+?)\s+0*([1-9]\d*)$")
 _NYT_CT_NH_RI_VT_PREFIX_RE = re.compile(r"^\d{5}-\d{3}-")
 _NYT_PREFIX_5_RE = re.compile(r"^\d{5}-")
 _NYT_MA_PRECINCT_SUFFIX_RE = re.compile(r"\s+(?:Ward\s+\S+\s+)?Precinct\s+.*$", re.IGNORECASE)
 _NYT_WI_WARD_SUFFIX_RE = re.compile(r"\s+WARDS?\s+.*$", re.IGNORECASE)
+_ME_VOTING_DIST_SUFFIX_RE = re.compile(r"\s+VOTING(?:\s+D(?:ISTRICT)?)?$", re.IGNORECASE)
 _ME_SUFFIX_STRIP_RE = re.compile(
     r"\s+(?:CITY|TOWN|PLANTATION|PLT|TOWNSHIP|TWP|UNORG(?:ANIZED)?(?:\s+TERRITORY)?|UT)$",
     re.IGNORECASE,
@@ -158,8 +160,46 @@ _IRS990_NYC_BOE_RE = re.compile(
 _IRS990_MUNI_TYPE_RE = re.compile(
     r"^(CHARTER\s+TOWNSHIP|TOWNSHIP|CITY|TOWN|VILLAGE|BOROUGH)\s+OF\s+", re.IGNORECASE
 )
+_IRS990_STATE_SUFFIX_PATTERNS: dict[str, re.Pattern[str]] = {
+    st: re.compile(rf"(?:\s*[-–—,/]\s*|\s+){pat}\s*$", re.IGNORECASE)
+    for st, pat in (
+        ("CT", r"(?:CT|CONN\.?|CONNECTICUT)"),
+        ("MA", r"(?:MA|MASS\.?|MASSACHUSETTS)"),
+        ("ME", r"(?:ME|MAINE)"),
+        ("NH", r"(?:NH|N\.H\.|NEW\s+HAMPSHIRE)"),
+        ("RI", r"(?:RI|R\.I\.|RHODE\s+ISLAND)"),
+        ("VT", r"(?:VT|VERMONT)"),
+        ("WI", r"(?:WI|WIS\.?|WISCONSIN)"),
+        ("IL", r"(?:IL|ILL\.?|ILLINOIS)"),
+        ("MO", r"(?:MO|MISSOURI)"),
+    )
+}
+_IRS990_OFFICE_TAIL_RE = re.compile(
+    r"(?:\s*[-–—,/]\s*|\s+)(?:"
+    r"(?:DEPARTMENT|DEPT\.?)\s+OF\s+(?:ELECTIONS?|TOWN\s+CLERK|CITY\s+CLERK|FINANCE|"
+    r"VOTER\s+REGISTRATION)|"
+    r"(?:BOARD|COMMISSION)\s+OF\s+(?:ELECTION\s+COMMISSIONERS|ELECTIONS|REGISTRARS)|"
+    r"ELECTION(?:S)?\s+(?:ADMINISTRATION|COMMISSION|DEPARTMENT|DEPT\.?|OFFICE|BOARD|"
+    r"DIVISION|DEVSION|AUTHORITY)|"
+    r"TOWN\s+AND\s+CITY\s+CLERK|"
+    r"(?:CITY|TOWN|TOWNSHIP|VILLAGE|MUNICIPAL)\s+CLERK(?:'?S)?(?:\s+(?:OFFICE|DEPARTMENT|"
+    r"DEPT\.?|ELECTION(?:S)?(?:\s+(?:DIVISION|DEVSION|DEPT\.?))?|OFFICEELECTIONS))?|"
+    r"CLERK(?:'?S)?\s+(?:OFFICE|DEPARTMENT)|"
+    r"REGISTRAR(?:S)?(?:'?S?)?\s+(?:OF\s+VOTERS|OFFICE)|"
+    r"VOTER\s+REGISTRATION|"
+    r"FINANCE\s+(?:DEPARTMENT|DEPT\.?)|"
+    r"ACCOUNTING\s*(?:&|AND)\s*FINANCE|"
+    r"STATE\s+DISBURSEMENT\s+ACCOUNT|"
+    r"GENERAL\s+FUND|"
+    r"TREASURER(?:'?S)?(?:\s+OFFICE)?|"
+    r"ELECTIONS?"
+    r")(?:\s*\([^)]*\))?\s*$",
+    re.IGNORECASE,
+)
+_MO_KANSAS_CITY_CID: str = "2938000000"
 _ERRATA_FIPS10_RE = re.compile(r"\b(\d{4})\|([A-Z]{2})\|(\d{10})\b")
 _NON_ALNUM_SPACE_RE = re.compile(r"[^A-Z0-9\s\-]")
+_NON_ALNUM_COMPACT_RE = re.compile(r"[^A-Z0-9]")
 _MULTI_SPACE_RE = re.compile(r"\s+")
 
 MART_9_SCHEMA: pa.Schema = pa.schema(
@@ -365,7 +405,11 @@ MART_9_QUALITY_RULES: tuple[dict[str, Any], ...] = (
             'WHERE "small_n_suppressed_flag" IS NULL '
             '   OR ("eavs_regist_tot" > 0 AND "eavs_regist_tot" < 30 AND ('
             '         "eavs_turnout_rate_registered" IS NOT NULL '
+            '      OR "eavs_mail_return_rate" IS NOT NULL '
+            '      OR "eavs_mail_rejection_rate" IS NOT NULL '
             '      OR "eavs_purge_rate_tot" IS NOT NULL '
+            '      OR "eavs_provisional_rejection_rate" IS NOT NULL '
+            '      OR "eavs_voters_per_pollworker" IS NOT NULL '
             '      OR "small_n_suppressed_flag" IS NOT TRUE)) '
             '   OR ("eavs_mail_trans_tot" > 0 AND "eavs_mail_trans_tot" < 30 AND ('
             '         "eavs_mail_return_rate" IS NOT NULL '
@@ -375,12 +419,19 @@ MART_9_QUALITY_RULES: tuple[dict[str, Any], ...] = (
             '      OR "small_n_suppressed_flag" IS NOT TRUE)) '
             '   OR ("eavs_prov_tot" > 0 AND "eavs_prov_tot" < 30 AND ('
             '         "eavs_provisional_rejection_rate" IS NOT NULL '
+            '      OR "small_n_suppressed_flag" IS NOT TRUE)) '
+            '   OR ("eavs_turnout_ed" IS NOT NULL AND "eavs_turnout_ev" IS NOT NULL '
+            '       AND ("eavs_turnout_ed" + "eavs_turnout_ev") > 0 '
+            '       AND ("eavs_turnout_ed" + "eavs_turnout_ev") < 30 AND ('
+            '         "eavs_voters_per_pollworker" IS NOT NULL '
             '      OR "small_n_suppressed_flag" IS NOT TRUE))'
         ),
         "mustBe": 0,
         "description": (
-            "Any EAVS voter/ballot proportion rate whose positive denominator is < 30 must "
-            "be masked to NULL and set small_n_suppressed_flag=TRUE (Kuriwaki et al. 2023)."
+            "All 6 derived EAVS rates must be NULL when 0 < eavs_regist_tot < 30, and "
+            "each ballot/voter rate (including eavs_voters_per_pollworker when in-person "
+            "turnout < 30) must be masked to NULL with small_n_suppressed_flag=TRUE "
+            "(Kuriwaki et al. 2023)."
         ),
     },
     {
@@ -701,6 +752,72 @@ def _norm_ne_town(val: object, *, strip_nh_zero: bool = False) -> str:
     up = _MA_TOWN_SUFFIX_RE.sub("", up).strip()
     up = _NON_ALNUM_SPACE_RE.sub(" ", up)
     return _MULTI_SPACE_RE.sub(" ", up).strip()
+
+
+def _norm_me_medsl_town(val: object) -> str:
+    """Normalize Maine municipality names for MEDSL fallback matching (primary town before '/')."""
+    up = _clean_text_upper(val)
+    if not up:
+        return ""
+    if "/" in up:
+        up = up.split("/", 1)[0].strip()
+    up = up.replace("'", "").replace("\u2019", "")
+    up = re.sub(r"^ST\.?\s+", "SAINT ", up)
+    up = _ME_VOTING_DIST_SUFFIX_RE.sub("", up).strip()
+    up = _ME_SUFFIX_STRIP_RE.sub("", up).strip()
+    up = _NON_ALNUM_SPACE_RE.sub(" ", up)
+    return _MULTI_SPACE_RE.sub(" ", up).strip()
+
+
+def _compact_alnum(val: str) -> str:
+    return _NON_ALNUM_COMPACT_RE.sub("", val)
+
+
+def _norm_irs990_st_token(val: str) -> str:
+    return re.sub(r"\bST\.\s+", "ST ", val)
+
+
+def _parse_irs990_vcu_recipient(raw_name: object, state_abbr: str) -> tuple[str, str, str | None]:
+    """Return ``(prefixed_core, stripped_base, muni_type)`` for an IRS 990 VCU recipient name."""
+    s = _clean_text_upper(raw_name)
+    if not s:
+        return "", "", None
+    # Reject explicit county governments (e.g., "COOK COUNTY", "DUPAGE COUNTY CLERK").
+    has_muni_prefix = bool(
+        re.match(
+            r"^(?:THE\s+)?(?:CHARTER\s+TOWNSHIP|TOWNSHIP|CITY|TOWN|VILLAGE|BOROUGH)\s+OF\b",
+            s,
+        )
+    )
+    if re.match(r"^(?:THE\s+)?COUNTY\s+OF\b", s) or (
+        re.search(r"\bCOUNTY\b", s) and not has_muni_prefix
+    ):
+        return "", "", None
+
+    s = re.sub(r"^THE\s+", "", s).strip()
+    st_re = _IRS990_STATE_SUFFIX_PATTERNS.get(state_abbr)
+    prev: str | None = None
+    while prev != s:
+        prev = s
+        s = re.sub(r"\s*\([^)]*\)\s*$", "", s).strip(" ,-/")
+        s = _IRS990_OFFICE_TAIL_RE.sub("", s).strip(" ,-/")
+        if st_re is not None:
+            s = st_re.sub("", s).strip(" ,-/")
+
+    m_type = _IRS990_MUNI_TYPE_RE.match(s)
+    muni_t: str | None = None
+    prefixed_core = s
+    if m_type:
+        raw_t = m_type.group(1).lower()
+        muni_t = "township" if "township" in raw_t else raw_t
+        prefixed_core = s[m_type.end() :].strip(" ,-/")
+
+    prefixed_core = _norm_irs990_st_token(prefixed_core)
+    base = normalize_irs990_muni_name(s)
+    if st_re is not None and base:
+        base = st_re.sub("", base).strip(" ,-/")
+    base = _norm_irs990_st_token(base)
+    return prefixed_core, base, muni_t
 
 
 def _norm_wi_comptroller_name(val: object) -> str:
@@ -1171,7 +1288,11 @@ def _apply_core_eavs_rates_and_guards(
         for col in (*_EAVS_COUNT_OUTPUT_COLS, *_EAVS_RATE_OUTPUT_COLS):
             df[col] = df[col].mask(vt_quarantine, np.nan)
 
-    # 6. Small-N denominator suppression (< 30, Kuriwaki et al. 2023) on non-VT-quarantined rows
+    # 6. Small-N suppression (< 30, Kuriwaki et al. 2023) on non-VT-quarantined rows:
+    # - When 0 < eavs_regist_tot < 30, suppress ALL 6 derived EAVS rates.
+    # - Suppress ballot/provisional rates when their own positive denominator < 30.
+    # - Suppress eavs_voters_per_pollworker when its positive in-person turnout numerator < 30
+    #   (leaving medium towns with e.g. 15 pollworkers and 1,500 in-person voters unsuppressed).
     small_reg = (
         (~vt_quarantine)
         & df["eavs_regist_tot"].notna()
@@ -1196,17 +1317,26 @@ def _apply_core_eavs_rates_and_guards(
         & (df["eavs_prov_tot"] > 0.0)
         & (df["eavs_prov_tot"] < _SMALL_N_DENOM_THRESHOLD)
     )
+    small_in_person = (
+        (~vt_quarantine)
+        & in_person_num.notna()
+        & (in_person_num > 0.0)
+        & (in_person_num < _SMALL_N_DENOM_THRESHOLD)
+    )
 
-    df["eavs_turnout_rate_registered"] = df["eavs_turnout_rate_registered"].mask(small_reg, np.nan)
-    df["eavs_purge_rate_tot"] = df["eavs_purge_rate_tot"].mask(small_reg, np.nan)
+    for rate_col in _EAVS_RATE_OUTPUT_COLS:
+        df[rate_col] = df[rate_col].mask(small_reg, np.nan)
     df["eavs_mail_return_rate"] = df["eavs_mail_return_rate"].mask(small_mtrans, np.nan)
     df["eavs_mail_rejection_rate"] = df["eavs_mail_rejection_rate"].mask(small_mret, np.nan)
     df["eavs_provisional_rejection_rate"] = df["eavs_provisional_rejection_rate"].mask(
         small_prov, np.nan
     )
-    df["small_n_suppressed_flag"] = (small_reg | small_mtrans | small_mret | small_prov).astype(
-        "bool"
+    df["eavs_voters_per_pollworker"] = df["eavs_voters_per_pollworker"].mask(
+        small_in_person, np.nan
     )
+    df["small_n_suppressed_flag"] = (
+        small_reg | small_mtrans | small_mret | small_prov | small_in_person
+    ).astype("bool")
 
     # 7. DAS small-area risk flag (Kenny et al. 2021): eavs_regist_tot < 100 or pbw flag
     das_flag = (
@@ -1630,7 +1760,8 @@ def _attach_state_comptroller(df: pd.DataFrame, tracker: _VcuSourceTracker) -> p
     if sc.empty:
         return df
 
-    # Build CT last-5 MCD map & WI (type, name, county) + (type, name) maps from spine
+    # Build CT last-5 MCD map & year-scoped WI maps from spine (keying by Year prevents
+    # cross-year FIPS change collisions such as WI_31550 -> WI_31525 Village of Greenville).
     ct_last5_map = _build_unambiguous_map(
         [
             (str(cid)[-5:], str(cid))
@@ -1639,23 +1770,43 @@ def _attach_state_comptroller(df: pd.DataFrame, tracker: _VcuSourceTracker) -> p
         ]
     )
     wi_spine = df.loc[
-        df["State_Abbr"] == "WI", ["canonical_geo_id", "Jurisdiction_Name", "county_fips_2022"]
-    ].drop_duplicates("canonical_geo_id")
-    wi_county_pairs: list[tuple[tuple[str | None, str, str], str]] = []
-    wi_fallback_pairs: list[tuple[tuple[str | None, str], str]] = []
+        df["State_Abbr"] == "WI",
+        ["Year", "canonical_geo_id", "Jurisdiction_Name", "county_fips_2022"],
+    ].drop_duplicates(["Year", "canonical_geo_id"])
+    wi_yr_county_pairs: list[tuple[tuple[int, str | None, str, str], str]] = []
+    wi_yr_compact_county_pairs: list[tuple[tuple[int, str | None, str, str], str]] = []
+    wi_yr_fallback_pairs: list[tuple[tuple[int, str | None, str], str]] = []
+    wi_yr_compact_fallback_pairs: list[tuple[tuple[int, str | None, str], str]] = []
+    wi_yr_tv_county_pairs: list[tuple[tuple[int, str, str], str]] = []
+    wi_yr_tv_compact_county_pairs: list[tuple[tuple[int, str, str], str]] = []
     for row in wi_spine.itertuples(index=False):
+        yr = int(row.Year)
         cid = str(row.canonical_geo_id)
         mtype, base = _parse_wi_spine_type_and_name(row.Jurisdiction_Name)
         cfips = clean_opt_str_scalar(row.county_fips_2022)
         if base:
-            wi_fallback_pairs.append(((mtype, base), cid))
+            cbase = _compact_alnum(base)
+            wi_yr_fallback_pairs.append(((yr, mtype, base), cid))
+            if cbase:
+                wi_yr_compact_fallback_pairs.append(((yr, mtype, cbase), cid))
             if cfips:
-                wi_county_pairs.append(((mtype, base, cfips), cid))
-    wi_county_map = _build_unambiguous_map(wi_county_pairs)
-    wi_fallback_map = _build_unambiguous_map(wi_fallback_pairs)
+                wi_yr_county_pairs.append(((yr, mtype, base, cfips), cid))
+                if cbase:
+                    wi_yr_compact_county_pairs.append(((yr, mtype, cbase, cfips), cid))
+                if mtype in {"town", "village"}:
+                    wi_yr_tv_county_pairs.append(((yr, base, cfips), cid))
+                    if cbase:
+                        wi_yr_tv_compact_county_pairs.append(((yr, cbase, cfips), cid))
+    wi_yr_county_map = _build_unambiguous_map(wi_yr_county_pairs)
+    wi_yr_compact_county_map = _build_unambiguous_map(wi_yr_compact_county_pairs)
+    wi_yr_fallback_map = _build_unambiguous_map(wi_yr_fallback_pairs)
+    wi_yr_compact_fallback_map = _build_unambiguous_map(wi_yr_compact_fallback_pairs)
+    wi_yr_tv_county_map = _build_unambiguous_map(wi_yr_tv_county_pairs)
+    wi_yr_tv_compact_county_map = _build_unambiguous_map(wi_yr_tv_compact_county_pairs)
 
     cids: list[str | None] = []
     for row in sc.itertuples(index=False):
+        yr = int(row.Year)
         st = str(getattr(row, "State_Abbr", "") or "").upper()
         portal = str(getattr(row, "source_portal", "") or "").lower()
         hit: str | None = None
@@ -1668,10 +1819,20 @@ def _attach_state_comptroller(df: pd.DataFrame, tracker: _VcuSourceTracker) -> p
             nm = _norm_wi_comptroller_name(getattr(row, "jurisdiction_name", None))
             cf = clean_opt_str_scalar(getattr(row, "county_fips_2022", None))
             if nm:
+                cnm = _compact_alnum(nm)
                 if cf:
-                    hit = wi_county_map.get((jt, nm, cf))
+                    hit = wi_yr_county_map.get((yr, jt, nm, cf))
+                    if hit is None and cnm:
+                        hit = wi_yr_compact_county_map.get((yr, jt, cnm, cf))
                 if hit is None:
-                    hit = wi_fallback_map.get((jt, nm))
+                    hit = wi_yr_fallback_map.get((yr, jt, nm))
+                if hit is None and cnm:
+                    hit = wi_yr_compact_fallback_map.get((yr, jt, cnm))
+                # Unambiguous same-county Town<->Village fallback (e.g., municipal incorporation)
+                if hit is None and cf and jt in {"town", "village"}:
+                    hit = wi_yr_tv_county_map.get((yr, nm, cf))
+                    if hit is None and cnm:
+                        hit = wi_yr_tv_compact_county_map.get((yr, cnm, cf))
         cids.append(hit)
 
     sc["canonical_geo_id"] = pd.Series(cids, index=sc.index, dtype="string")
@@ -1739,51 +1900,84 @@ def _attach_irs990_vcu_grants(df: pd.DataFrame, tracker: _VcuSourceTracker) -> p
 
     gov["Year"] = (((gov["tax_year_num"].astype("int64") + 1) // 2) * 2).astype("Int64")
 
-    # Build unambiguous (State_Abbr, typed_name) and (State_Abbr, bare_name) maps from VCU spine
+    # Build year-scoped unambiguous county+state maps from VCU spine (avoids cross-year FIPS
+    # collisions and disambiguates duplicate WI town names when county_fips_2022 is present).
     spine_unique = df[
-        ["State_Abbr", "canonical_geo_id", "Jurisdiction_Name", "vcu_admin_grain"]
-    ].drop_duplicates(["State_Abbr", "canonical_geo_id"])
-    typed_pairs: list[tuple[tuple[str, str, str], str]] = []
-    bare_pairs: list[tuple[tuple[str, str], str]] = []
+        [
+            "Year",
+            "State_Abbr",
+            "canonical_geo_id",
+            "Jurisdiction_Name",
+            "vcu_admin_grain",
+            "county_fips_2022",
+        ]
+    ].drop_duplicates(["Year", "State_Abbr", "canonical_geo_id"])
+    typed_cf_pairs: list[tuple[tuple[int, str, str, str, str], str]] = []
+    typed_pairs: list[tuple[tuple[int, str, str, str], str]] = []
+    bare_cf_pairs: list[tuple[tuple[int, str, str, str], str]] = []
+    bare_pairs: list[tuple[tuple[int, str, str], str]] = []
     for row in spine_unique.itertuples(index=False):
+        yr = int(row.Year)
         st = str(row.State_Abbr)
         cid = str(row.canonical_geo_id)
+        cf = clean_opt_str_scalar(row.county_fips_2022)
         jname = row.Jurisdiction_Name
-        base = normalize_irs990_muni_name(
-            _NH_WARD_ZERO_RE.sub("", str(jname or "").strip()) if st == "NH" else jname
+        base = _norm_irs990_st_token(
+            normalize_irs990_muni_name(
+                _NH_WARD_ZERO_RE.sub("", str(jname or "").strip()) if st == "NH" else jname
+            )
         )
         if not base:
             continue
-        bare_pairs.append(((st, base), cid))
+        bare_pairs.append(((yr, st, base), cid))
+        if cf:
+            bare_cf_pairs.append(((yr, st, cf, base), cid))
         grain = str(row.vcu_admin_grain or "").lower()
         if grain in {"city", "town", "village", "township"}:
-            typed_pairs.append(((st, grain, base), cid))
+            typed_pairs.append(((yr, st, grain, base), cid))
+            if cf:
+                typed_cf_pairs.append(((yr, st, cf, grain, base), cid))
         # Also allow bare name with MA ' T' stripped
         if st == "MA":
-            ma_base = _norm_ne_town(jname)
+            ma_base = _norm_irs990_st_token(_norm_ne_town(jname))
             if ma_base:
-                bare_pairs.append(((st, ma_base), cid))
+                bare_pairs.append(((yr, st, ma_base), cid))
+                if cf:
+                    bare_cf_pairs.append(((yr, st, cf, ma_base), cid))
 
+    typed_cf_map = _build_unambiguous_map(typed_cf_pairs)
     typed_map = _build_unambiguous_map(typed_pairs)
+    bare_cf_map = _build_unambiguous_map(bare_cf_pairs)
     bare_map = _build_unambiguous_map(bare_pairs)
 
+    cf_col = (
+        gov["county_fips_2022"].tolist() if "county_fips_2022" in gov.columns else [None] * len(gov)
+    )
     matched_cids: list[str | None] = []
-    for st_val, r_name in zip(
-        gov["State_Abbr"].tolist(), gov["recipient_name"].tolist(), strict=True
+    for yr_val, st_val, cf_val, r_name in zip(
+        gov["Year"].tolist(),
+        gov["State_Abbr"].tolist(),
+        cf_col,
+        gov["recipient_name"].tolist(),
+        strict=True,
     ):
+        yr = int(yr_val)
         st = str(st_val)
-        name_up = _clean_text_upper(r_name)
-        base = normalize_irs990_muni_name(name_up)
+        cf = clean_opt_str_scalar(cf_val)
+        prefixed_core, base, muni_t = _parse_irs990_vcu_recipient(r_name, st)
+        cand_keys = [k for k in dict.fromkeys((prefixed_core, base)) if k]
         hit: str | None = None
-        if base:
-            m_type = _IRS990_MUNI_TYPE_RE.match(name_up)
-            if m_type:
-                raw_t = m_type.group(1).lower()
-                if "township" in raw_t:
-                    raw_t = "township"
-                hit = typed_map.get((st, raw_t, base))
+        for key in cand_keys:
+            if cf and muni_t:
+                hit = typed_cf_map.get((yr, st, cf, muni_t, key))
+            if hit is None and muni_t:
+                hit = typed_map.get((yr, st, muni_t, key))
+            if hit is None and cf:
+                hit = bare_cf_map.get((yr, st, cf, key))
             if hit is None:
-                hit = bare_map.get((st, base))
+                hit = bare_map.get((yr, st, key))
+            if hit is not None:
+                break
         matched_cids.append(hit)
 
     gov["canonical_geo_id"] = pd.Series(matched_cids, index=gov.index, dtype="string")
@@ -2070,7 +2264,13 @@ def _attach_2024_precinct_presidential(
         return df
 
     vcu_states_2024 = sorted(spine_2024["State_Abbr"].dropna().unique().tolist())
-    valid_cids_2024 = set(spine_2024["canonical_geo_id"].dropna().astype(str).tolist())
+    valid_st_cids_2024: set[tuple[str, str]] = set(
+        zip(
+            spine_2024["State_Abbr"].astype(str).tolist(),
+            spine_2024["canonical_geo_id"].astype(str).tolist(),
+            strict=True,
+        )
+    )
 
     # MA town map (used by both MEDSL and NYT)
     ma_2024 = spine_2024.loc[
@@ -2087,6 +2287,71 @@ def _attach_2024_precinct_presidential(
         ]
     )
 
+    # NH city-ward maps for MEDSL (e.g., 'MANCHESTER WARD 1' -> 'MANCHESTER 01' 3301145141)
+    nh_ward_cf_pairs: list[tuple[tuple[str, str, int], str]] = []
+    nh_ward_pairs: list[tuple[tuple[str, int], str]] = []
+    for row in (
+        spine_2024.loc[
+            spine_2024["State_Abbr"] == "NH",
+            ["canonical_geo_id", "Jurisdiction_Name", "county_fips_2022"],
+        ]
+        .drop_duplicates("canonical_geo_id")
+        .itertuples(index=False)
+    ):
+        cid = str(row.canonical_geo_id)
+        cf = clean_opt_str_scalar(row.county_fips_2022)
+        nm_up = _clean_text_upper(row.Jurisdiction_Name)
+        m_sp = _NH_SPINE_WARD_RE.match(nm_up)
+        if m_sp:
+            norm_city = _norm_ne_town(m_sp.group(1))
+            ward_num = int(m_sp.group(2))
+            if norm_city:
+                nh_ward_pairs.append(((norm_city, ward_num), cid))
+                if cf:
+                    nh_ward_cf_pairs.append(((cf, norm_city, ward_num), cid))
+    nh_ward_cf_map = _build_unambiguous_map(nh_ward_cf_pairs)
+    nh_ward_map = _build_unambiguous_map(nh_ward_pairs)
+
+    # ME normalized town fallback maps for MEDSL (missing/mismatched COUSUB FIPS, '/' combos)
+    me_cf_pairs: list[tuple[tuple[str, str], str]] = []
+    me_nm_pairs: list[tuple[str, str]] = []
+    for row in (
+        spine_2024.loc[
+            spine_2024["State_Abbr"] == "ME",
+            ["canonical_geo_id", "Jurisdiction_Name", "county_fips_2022"],
+        ]
+        .drop_duplicates("canonical_geo_id")
+        .itertuples(index=False)
+    ):
+        cid = str(row.canonical_geo_id)
+        cf = clean_opt_str_scalar(row.county_fips_2022)
+        norm_me = _norm_me_medsl_town(row.Jurisdiction_Name)
+        if norm_me:
+            me_nm_pairs.append((norm_me, cid))
+            if cf:
+                me_cf_pairs.append(((cf, norm_me), cid))
+    me_cf_map = _build_unambiguous_map(me_cf_pairs)
+    me_nm_map = _build_unambiguous_map(me_nm_pairs)
+
+    # MO municipal-board name map for MEDSL (maps 'KANSAS CITY' -> 2938000000)
+    mo_name_pairs: list[tuple[str, str]] = []
+    for row in (
+        spine_2024.loc[
+            spine_2024["State_Abbr"] == "MO",
+            ["canonical_geo_id", "Jurisdiction_Name"],
+        ]
+        .drop_duplicates("canonical_geo_id")
+        .itertuples(index=False)
+    ):
+        cid = str(row.canonical_geo_id)
+        up = _clean_text_upper(row.Jurisdiction_Name)
+        if up:
+            mo_name_pairs.append((up, cid))
+            stripped = _MA_TOWN_SUFFIX_RE.sub("", up).strip()
+            if stripped:
+                mo_name_pairs.append((stripped, cid))
+    mo_name_map = _build_unambiguous_map(mo_name_pairs)
+
     medsl_agg = pd.DataFrame()
     medsl_path = tracker.find_first(
         "medsl_2024_official_precinct", ("medsl_2024_official_precinct*.parquet",)
@@ -2098,7 +2363,9 @@ def _attach_2024_precinct_presidential(
             c
             for c in (
                 "State_Abbr",
+                "county_fips_2022",
                 "jurisdiction_fips",
+                "jurisdiction_name",
                 "precinct",
                 "office",
                 "stage",
@@ -2135,31 +2402,74 @@ def _attach_2024_precinct_presidential(
 
                 if not mdf.empty:
                     cids: list[str | None] = []
+                    cf_col = (
+                        mdf["county_fips_2022"].tolist()
+                        if "county_fips_2022" in mdf.columns
+                        else [None] * len(mdf)
+                    )
                     jf_col = (
                         mdf["jurisdiction_fips"].tolist()
                         if "jurisdiction_fips" in mdf.columns
                         else [None] * len(mdf)
                     )
+                    jn_col = (
+                        mdf["jurisdiction_name"].tolist()
+                        if "jurisdiction_name" in mdf.columns
+                        else [None] * len(mdf)
+                    )
                     pr_col = (
                         mdf["precinct"].tolist() if "precinct" in mdf.columns else [None] * len(mdf)
                     )
-                    for st_v, jf_v, pr_v in zip(
-                        mdf["State_Abbr"].tolist(), jf_col, pr_col, strict=True
+                    for st_v, cf_v, jf_v, jn_v, pr_v in zip(
+                        mdf["State_Abbr"].tolist(), cf_col, jf_col, jn_col, pr_col, strict=True
                     ):
                         st = str(st_v).upper()
+                        cf = clean_opt_str_scalar(cf_v)
                         jf = clean_opt_str_scalar(jf_v)
+                        jn = clean_opt_str_scalar(jn_v)
+                        pr_s = clean_opt_str_scalar(pr_v) or ""
                         hit: str | None = None
                         if st == "MA":
-                            pr_s = clean_opt_str_scalar(pr_v) or ""
                             town_raw = _MEDSL_MA_WARD_RE.sub("", pr_s).strip()
                             hit = ma_name_to_cid.get(_norm_ne_town(town_raw))
                         elif st == "WI":
                             if jf and len(jf) >= 5 and jf[-5:].isdigit():
                                 cand = f"WI_{jf[-5:]}"
-                                if cand in valid_cids_2024:
+                                if (st, cand) in valid_st_cids_2024:
                                     hit = cand
-                        elif st in {"CT", "ME", "NH", "RI", "VT", "IL", "MO"}:
-                            if jf and _TEN_DIGIT_RE.match(jf) and jf in valid_cids_2024:
+                        elif st == "NH":
+                            if jf and _TEN_DIGIT_RE.match(jf) and (st, jf) in valid_st_cids_2024:
+                                hit = jf
+                            else:
+                                m_wd = _MEDSL_NH_WARD_RE.search(pr_s)
+                                if m_wd:
+                                    ward_num = int(m_wd.group(1))
+                                    city_raw = jn or _MEDSL_NH_WARD_RE.sub("", pr_s).strip()
+                                    norm_city = _norm_ne_town(city_raw, strip_nh_zero=True)
+                                    if norm_city:
+                                        if cf:
+                                            hit = nh_ward_cf_map.get((cf, norm_city, ward_num))
+                                        if hit is None:
+                                            hit = nh_ward_map.get((norm_city, ward_num))
+                        elif st == "ME":
+                            if jf and _TEN_DIGIT_RE.match(jf) and (st, jf) in valid_st_cids_2024:
+                                hit = jf
+                            else:
+                                norm_me = _norm_me_medsl_town(jn or pr_s)
+                                if norm_me:
+                                    if cf:
+                                        hit = me_cf_map.get((cf, norm_me))
+                                    if hit is None:
+                                        hit = me_nm_map.get(norm_me)
+                        elif st == "MO":
+                            if jf and _TEN_DIGIT_RE.match(jf) and (st, jf) in valid_st_cids_2024:
+                                hit = jf
+                            elif jf == "36000" and (st, _MO_KANSAS_CITY_CID) in valid_st_cids_2024:
+                                hit = _MO_KANSAS_CITY_CID
+                            elif jn:
+                                hit = mo_name_map.get(_clean_text_upper(jn))
+                        elif st in {"CT", "RI", "VT", "IL"}:
+                            if jf and _TEN_DIGIT_RE.match(jf) and (st, jf) in valid_st_cids_2024:
                                 hit = jf
                         cids.append(hit)
 
@@ -2268,7 +2578,7 @@ def _attach_2024_precinct_presidential(
                     cf = clean_opt_str_scalar(cf_v)
                     hit: str | None = None
                     if st == "ME":
-                        if _TEN_DIGIT_RE.match(gid) and gid in valid_cids_2024:
+                        if _TEN_DIGIT_RE.match(gid) and (st, gid) in valid_st_cids_2024:
                             hit = gid
                     elif st in {"CT", "NH", "RI", "VT"}:
                         town_raw = _NYT_CT_NH_RI_VT_PREFIX_RE.sub("", gid).strip()
@@ -2443,16 +2753,14 @@ def build_mart_9_vcu_jurisdictions(
             raw_sha256=raw_hashes,
             extra_meta={"mart_key": MART_9_KEY, "pure_tier_a": tracker.pure_tier_a},
         )
-        odcs_path: Path | None = None
         if verify_odcs:
             spec = replace(DATASET_SPECS[MART_9_KEY], tier=resolved_tier)
             contract = build_odcs_contract_from_parquet(pq_path, spec)
             assert_odcs_arrow_parity(pq_path, contract)
-            odcs_path = write_odcs_contract(contract, pq_path.with_suffix(".odcs.json"))
         return {
             "mart_key": MART_9_KEY,
             "parquet_path": pq_path,
-            "odcs_path": odcs_path,
+            "odcs_path": None,
             "receipt_path": rec_path,
             "tier": resolved_tier,
             "row_count": 0,
@@ -2521,12 +2829,10 @@ def build_mart_9_vcu_jurisdictions(
         extra_meta=extra_meta,
     )
 
-    odcs_path = None
     if verify_odcs:
         spec = replace(DATASET_SPECS[MART_9_KEY], tier=resolved_tier)
         contract = build_odcs_contract_from_parquet(pq_path, spec)
         assert_odcs_arrow_parity(pq_path, contract)
-        odcs_path = write_odcs_contract(contract, pq_path.with_suffix(".odcs.json"))
 
     logger.info(
         f"Built {MART_9_KEY}: {pq_path} ({len(typed_df)} rows, {len(typed_df.columns)} cols, "
@@ -2535,7 +2841,7 @@ def build_mart_9_vcu_jurisdictions(
     return {
         "mart_key": MART_9_KEY,
         "parquet_path": pq_path,
-        "odcs_path": odcs_path,
+        "odcs_path": None,
         "receipt_path": rec_path,
         "tier": resolved_tier,
         "row_count": int(len(typed_df)),

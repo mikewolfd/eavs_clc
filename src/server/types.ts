@@ -312,6 +312,7 @@ export interface VcuJurisdictionRow {
   canonicalGeoId: string;
   jurisdictionName: string;
   countyFips: string | null;
+  primaryCountyFips?: string | null;
   vcuAdminGrain: string | null;
   isMultiCountyVcu: boolean;
   registeredVoters: number | null;
@@ -319,6 +320,8 @@ export interface VcuJurisdictionRow {
   mailTrans: number | null;
   mailRet: number | null;
   mailRej: number | null;
+  removTot?: number | null;
+  removA12e?: number | null;
   mailRejectionRate: number | null;
   mailReturnRate: number | null;
   purgeRate: number | null;
@@ -326,6 +329,9 @@ export interface VcuJurisdictionRow {
   votersPerPollworker: number | null;
   provRej: number | null;
   provRejPer1k: number | null;
+  reportingPct?: number | null;
+  reportingTier?: string | null;
+  hasUpstreamErrataFlag?: boolean;
   vtShiftQuarantineFlag: boolean;
   smallNSuppressedFlag: boolean;
   pworkerStatutoryFloorFlag: boolean;
@@ -427,6 +433,8 @@ export interface CountyDetailResponse {
   statewideEavsOnly?: boolean;
   geoReportingGrain?: string | null;
   isStatisticalCountyRollup?: boolean;
+  droppedMuniVoterShare?: number | null;
+  countyRollupCompletenessTier?: string | null;
   eavsJurisdictionCount?: number | null;
   alfinHasCountyGov?: boolean | null;
   alfinUnitScope?: string | null;
@@ -471,6 +479,7 @@ export interface ExploreQueryParams {
   level?: 'county' | 'state' | 'town';
   year?: number;
   state?: string;
+  q?: string;
   hideErrata?: boolean;
   minCoverage80?: boolean;
   sortBy?: string;
@@ -485,6 +494,7 @@ export interface ExploreRow {
   stateAbbr: string;
   stateName: string;
   countyFips: string | null;
+  primaryCountyFips?: string | null;
   year: number;
   value: number | null;
   formattedValue: string;
@@ -502,6 +512,7 @@ export interface ExploreRow {
   statusLabel: string;
   hasErrata: boolean;
   isStatisticalCountyRollup?: boolean;
+  isMultiCountyVcu?: boolean;
   vcuAdminGrain?: string | null;
 }
 

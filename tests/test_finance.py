@@ -1185,3 +1185,96 @@ def test_alfin_unit_scope_ma_split_and_select_mart6_budget_rows_smoke() -> None:
     assert bool(berk["alfin_has_county_gov"]) is False
     assert berk["alfin_unit_scope"] == "all_local_units_combined"
     assert berk["alfin_total_direct_exp_usd"] == pytest.approx(576_775_000.0)
+
+
+def test_alfin_unsampled_county_gov_masks_flag_and_proxy_inadmissible() -> None:
+    """Unsampled/null-dollar ALFIN rows mask alfin_has_county_gov to NA; proxies mark False."""
+    from companions.finance import budget_harmonizer
+
+    alfin = pd.DataFrame(
+        [
+            # 2017 census_5yr proves county 51059 has an active county government
+            {
+                "Year": 2017,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51059",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 100_000_000.0,
+                "total_general_expenditure_usd": 1_000_000_000.0,
+                "county_gov_code_89_total_usd": 95_000_000.0,
+                "county_gov_general_expenditure_usd": 900_000_000.0,
+            },
+            # 2016 annual_sample where 51059 county gov was unsampled -> has_county_gov=False
+            {
+                "Year": 2016,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51059",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "annual_sample",
+                "has_county_gov": False,
+                "code_89_total_usd": 5_000_000.0,
+                "total_general_expenditure_usd": 50_000_000.0,
+                "county_gov_code_89_total_usd": float("nan"),
+                "county_gov_general_expenditure_usd": float("nan"),
+            },
+            # 2022 census_5yr with has_county_gov=True but missing/zero dollar columns
+            {
+                "Year": 2022,
+                "State_Abbr": "TX",
+                "county_fips_2022": "48001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 0.0,
+                "total_general_expenditure_usd": 0.0,
+                "county_gov_code_89_total_usd": 0.0,
+                "county_gov_general_expenditure_usd": 0.0,
+            },
+        ]
+    )
+    denom = budget_harmonizer.prepare_alfin_county_denominator(alfin).set_index(
+        ["Year", "county_fips_2022"]
+    )
+    assert bool(denom.loc[(2017, "51059"), "alfin_has_county_gov"]) is True
+    assert pd.isna(denom.loc[(2016, "51059"), "alfin_has_county_gov"])
+    assert pd.isna(denom.loc[(2016, "51059"), "alfin_unit_scope"])
+    assert pd.isna(denom.loc[(2016, "51059"), "alfin_total_direct_exp_usd"])
+    assert pd.isna(denom.loc[(2022, "48001"), "alfin_has_county_gov"])
+    assert pd.isna(denom.loc[(2022, "48001"), "alfin_unit_scope"])
+
+    # general_admin_proxy fallback rows stay attached with is_admissible_county_budget=False
+    harm = pd.DataFrame(
+        [
+            {
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55079",
+                "source_system": "wi_dor_cmreb",
+                "coa_scope_grade": "general_admin_proxy",
+                "authority_coverage_tier": "county_gov_only",
+                "spend_basis": "actual_expenditure",
+                "election_spend_total_usd": 262_428_949.0,
+                "is_preferred_source": False,
+                "is_headline_comparable": False,
+            },
+            {
+                "Year": 2024,
+                "State_Abbr": "NY",
+                "county_fips_2022": "36001",
+                "source_system": "ny_osc_st3",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_gov_full_authority",
+                "spend_basis": "actual_expenditure",
+                "election_spend_total_usd": 3_500_000.0,
+                "is_preferred_source": True,
+                "is_headline_comparable": True,
+            },
+        ]
+    )
+    sel = budget_harmonizer.select_mart6_budget_rows(harm).set_index("county_fips_2022")
+    assert bool(sel.loc["55079", "is_admissible_county_budget"]) is False
+    assert bool(sel.loc["55079", "is_headline_comparable"]) is False
+    assert pd.isna(sel.loc["55079", "election_spend_operating_usd"])
+    assert bool(sel.loc["36001", "is_admissible_county_budget"]) is True

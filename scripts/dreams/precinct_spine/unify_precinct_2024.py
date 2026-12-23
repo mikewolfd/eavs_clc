@@ -58,6 +58,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="Optional read-only dim_county_2022.parquet for county FK validation.",
     )
     parser.add_argument(
+        "--census-rdo-bef-parquet",
+        type=Path,
+        default=(
+            DEFAULT_DATA_WORKSPACE
+            / "external/companions_local/crosswalks/das_bluedown/"
+            / "census_rdo_2027_bef_cd120_sld26.parquet"
+        ),
+        help=(
+            "Optional Census RDO 2027 BEF Parquet used to prune uninhabited "
+            "non-BEF water blocks (VAP=0, HU=0)."
+        ),
+    )
+    parser.add_argument(
         "--out-dir",
         type=Path,
         required=True,
@@ -85,11 +98,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if args.dim_county_parquet is not None and args.dim_county_parquet.is_file()
         else None
     )
+    bef_path = (
+        args.census_rdo_bef_parquet
+        if args.census_rdo_bef_parquet is not None and args.census_rdo_bef_parquet.is_file()
+        else None
+    )
     receipt = unify_precinct_2024_spine(
         w6_dir=args.w6_dir,
         w7b_dir=args.w7b_dir,
         out_dir=args.out_dir,
         dim_county_parquet=dim_path,
+        census_rdo_bef_parquet=bef_path,
         states=args.states,
         verify_inputs=not args.no_verify_inputs,
         write_odcs=not args.no_odcs,

@@ -253,6 +253,73 @@ def _read_receipt_meta(pq_path: Path) -> tuple[list[str], dict[str, Any], str | 
     return urls, extra_dict, str(pq_sha) if pq_sha else None
 
 
+def load_census_rdo_bef_blocks(census_rdo_bef_parquet: Path | str) -> frozenset[str]:
+    """Read unique non-null 2020 Census block GEOIDs present in a Census RDO BEF Parquet."""
+    bef_path = Path(census_rdo_bef_parquet)
+    if not bef_path.is_file():
+        raise FileNotFoundError(f"Missing Census RDO BEF Parquet at {bef_path}.")
+    tbl = pq.read_table(bef_path, columns=["block_geoid_2020"])
+    blocks = frozenset(v for v in tbl.column("block_geoid_2020").to_pylist() if v is not None)
+    if not blocks:
+        raise ValueError(f"Census RDO BEF Parquet {bef_path} contains zero block_geoid_2020 rows.")
+    return blocks
+
+
+def _filter_uninhabited_bef_unassigned_blocks(
+    wt_table: pa.Table,
+    valid_bef_blocks: frozenset[str] | None,
+    *,
+    state_abbr: str,
+) -> tuple[pa.Table, int]:
+    """Exclude uninhabited BEF-unassigned water blocks (VAP == 0, HU == 0), failing closed else.
+
+    Census 2027 Block Equivalency Files omit unassigned ZZ/ZZZ offshore and coastal water
+    blocks that have zero population, zero housing units, and zero VAP weight. Removing only
+    those verified uninhabited water rows keeps 100% FK integrity against
+    census_rdo_2027_bef_cd120_sld26 without altering votes, VAP, or precinct weight sums.
+    """
+    if valid_bef_blocks is None or wt_table.num_rows == 0:
+        return wt_table, 0
+
+    geoids = wt_table.column("block_geoid_2020").to_pylist()
+    keep_mask = [g in valid_bef_blocks for g in geoids]
+    n_keep = sum(keep_mask)
+    if n_keep == wt_table.num_rows:
+        return wt_table, 0
+
+    dropped = wt_table.filter(pa.array([not k for k in keep_mask]))
+    vaps = [0 if v is None else int(v) for v in dropped.column("block_vap_2020").to_pylist()]
+    hus = [0 if h is None else int(h) for h in dropped.column("block_hu_2020").to_pylist()]
+    p2b_weights = [
+        0.0 if w is None else float(w)
+        for w in dropped.column("precinct_to_block_vap_weight").to_pylist()
+    ]
+    bad_idx = [
+        i
+        for i, (vap, hu, w) in enumerate(zip(vaps, hus, p2b_weights, strict=True))
+        if vap != 0 or hu != 0 or abs(w) > STRICT_BLOCK_WEIGHT_TOL
+    ]
+    if bad_idx:
+        sample = [dropped.column("block_geoid_2020")[i].as_py() for i in bad_idx[:5]]
+        raise ValueError(
+            f"precinct_block_weights_2024[{state_abbr}]: {len(bad_idx)} non-BEF block row(s) "
+            f"have nonzero VAP/HU/weight and cannot be pruned safely: {sample}"
+        )
+
+    kept = wt_table.filter(pa.array(keep_mask))
+    dropped_precs = {
+        str(p) for p in dropped.column("precinct_id_canonical").to_pylist() if p is not None
+    }
+    kept_precs = {str(p) for p in kept.column("precinct_id_canonical").to_pylist() if p is not None}
+    orphaned_precs = sorted(dropped_precs - kept_precs)
+    if orphaned_precs:
+        raise ValueError(
+            f"precinct_block_weights_2024[{state_abbr}]: pruning unassigned blocks would drop "
+            f"all blocks for precinct(s) {orphaned_precs[:5]}."
+        )
+    return kept, int(wt_table.num_rows - n_keep)
+
+
 def _write_arrow_table_single_rg_zstd(
     table: pa.Table,
     out_path: Path,
@@ -607,6 +674,7 @@ def unify_precinct_2024_spine(
     w7b_dir: Path,
     out_dir: Path,
     dim_county_parquet: Path | None = None,
+    census_rdo_bef_parquet: Path | None = None,
     states: Sequence[str] | None = None,
     verify_inputs: bool = True,
     write_odcs: bool = True,
@@ -672,6 +740,10 @@ def unify_precinct_2024_spine(
             for k, v in dim_df.groupby("State_Abbr")["county_fips_2022"].nunique().items()
         }
 
+    valid_bef_blocks: frozenset[str] | None = None
+    if census_rdo_bef_parquet is not None:
+        valid_bef_blocks = load_census_rdo_bef_blocks(census_rdo_bef_parquet)
+
     target_states = (
         tuple(sorted({str(s).strip().upper() for s in states}))
         if states is not None
@@ -691,6 +763,8 @@ def unify_precinct_2024_spine(
     total_pbw_rows = 0
     total_weighted_vap = 0.0
     total_weighted_hu = 0.0
+    total_nonbef_pruned = 0
+    pruned_nonbef_by_state: dict[str, int] = {}
     all_qa_source_urls: set[str] = set()
     qa_input_shas: dict[str, str] = {"precinct_2024_expansion_qa": file_sha256(w7_qa_path)}
 
@@ -736,6 +810,12 @@ def unify_precinct_2024_spine(
         wt_table = pq.read_table(src_pbw)
         if "has_canonical_precinct" in wt_table.schema.names:
             wt_table = wt_table.drop(["has_canonical_precinct"])
+        wt_table, n_bef_dropped = _filter_uninhabited_bef_unassigned_blocks(
+            wt_table, valid_bef_blocks, state_abbr=st
+        )
+        if n_bef_dropped > 0:
+            total_nonbef_pruned += n_bef_dropped
+            pruned_nonbef_by_state[st] = n_bef_dropped
         wt_df, wt_stats = _validate_and_summarize_state_block_weights(
             wt_table, state_abbr=st, valid_county_fips_2022=valid_county_fips
         )
@@ -791,6 +871,15 @@ def unify_precinct_2024_spine(
                 else ""
             )
             st_src_lic = str(w7_qa_row["source_license"]) if w7_qa_row is not None else ""
+            if n_bef_dropped > 0:
+                xw["n_blocks_2020"] = (
+                    xw["precinct_id_canonical"]
+                    .astype(str)
+                    .map(n_blocks_map)
+                    .fillna(0)
+                    .astype("int64")
+                )
+                xw["block_weight_sum_max_err"] = float(state_wt_err)
         else:
             xw = raw_xw.rename(columns={"gis_source_vintage": "geometry_vintage"}).copy()
             non_null_vints = xw["geometry_vintage"].dropna().astype(str).unique().tolist()
@@ -1087,6 +1176,8 @@ def unify_precinct_2024_spine(
         "total_block_weight_rows": total_pbw_rows,
         "total_weighted_vap_2020": round(total_weighted_vap, 4),
         "total_weighted_hu_2020": round(total_weighted_hu, 4),
+        "uninhabited_nonbef_water_blocks_pruned": total_nonbef_pruned,
+        "uninhabited_nonbef_water_blocks_pruned_by_state": pruned_nonbef_by_state,
         "orphan_precinct_id_canonical_count_post_unify": 0,
         "quarantined_unassigned_gis_polygon_count": len(quarantined_orphans),
         "quarantined_unassigned_gis_polygons": quarantined_orphans,
@@ -1108,7 +1199,123 @@ def unify_precinct_2024_spine(
     return audit_receipt
 
 
+def prune_uninhabited_bef_unassigned_from_staged_spine(
+    spine_dir: Path | str,
+    census_rdo_bef_parquet: Path | str,
+    *,
+    dim_county_parquet: Path | str | None = None,
+    states: Sequence[str] | None = None,
+    write_odcs: bool = False,
+) -> dict[str, int]:
+    """Prune uninhabited BEF-unassigned water blocks in existing unified 2024 spine files.
+
+    Leaves states with zero unassigned blocks untouched (preserving symlinks or existing files)
+    and rewrites only affected state partitions atomically with synchronized n_blocks_2020.
+    """
+    spine_root = Path(spine_dir)
+    pbw_dir = spine_root / "precinct_block_weights_2024"
+    pcw_dir = spine_root / "precinct_crosswalk_2024"
+    valid_bef_blocks = load_census_rdo_bef_blocks(census_rdo_bef_parquet)
+
+    valid_county_fips: frozenset[str] | None = None
+    if dim_county_parquet is not None:
+        dim_path = Path(dim_county_parquet)
+        if not dim_path.is_file():
+            raise FileNotFoundError(f"Missing dim_county_2022.parquet at {dim_path}.")
+        dim_df = pd.read_parquet(dim_path, columns=["county_fips_2022"])
+        valid_county_fips = frozenset(dim_df["county_fips_2022"].dropna().astype(str).tolist())
+
+    target_states = (
+        tuple(sorted({str(s).strip().upper() for s in states}))
+        if states is not None
+        else UNIFIED_2024_ALL_STATES
+    )
+    pruned_by_state: dict[str, int] = {}
+    for st in target_states:
+        pbw_path = pbw_dir / f"state={st}.parquet"
+        pcw_path = pcw_dir / f"state={st}.parquet"
+        if not pbw_path.is_file():
+            continue
+        wt_raw = pq.read_table(pbw_path)
+        wt_filtered, n_dropped = _filter_uninhabited_bef_unassigned_blocks(
+            wt_raw, valid_bef_blocks, state_abbr=st
+        )
+        if n_dropped == 0:
+            continue
+        if not pcw_path.is_file():
+            raise FileNotFoundError(f"Missing paired precinct_crosswalk_2024 partition: {pcw_path}")
+
+        wt_df, wt_stats = _validate_and_summarize_state_block_weights(
+            wt_filtered, state_abbr=st, valid_county_fips_2022=valid_county_fips
+        )
+        xw = pq.read_table(pcw_path).to_pandas(types_mapper=pd.ArrowDtype)
+        n_blocks_map: dict[str, int] = wt_stats["n_blocks_by_precinct"]
+        state_wt_err = max(
+            float(wt_stats["max_block_weight_sum_err"]),
+            float(wt_stats["max_precinct_weight_sum_err"]),
+        )
+        xw["n_blocks_2020"] = (
+            xw["precinct_id_canonical"].astype(str).map(n_blocks_map).fillna(0).astype("int64")
+        )
+        xw["block_weight_sum_max_err"] = float(state_wt_err)
+        assert_weights_canonical_ids_in_crosswalk(
+            xw,
+            wt_df,
+            state_abbr=st,
+            weights_label="precinct_block_weights_2024",
+            crosswalk_label="precinct_crosswalk_2024",
+        )
+
+        pbw_urls, pbw_meta, pbw_sha = _read_receipt_meta(pbw_path)
+        pcw_urls, pcw_meta, pcw_sha = _read_receipt_meta(pcw_path)
+        prior_pbw_sha = pbw_sha or file_sha256(pbw_path)
+        prior_pcw_sha = pcw_sha or file_sha256(pcw_path)
+
+        for target in (
+            pbw_path,
+            pcw_path,
+            receipt_path_for(pbw_path),
+            receipt_path_for(pcw_path),
+        ):
+            if target.is_symlink():
+                target.unlink()
+
+        _write_arrow_table_single_rg_zstd(
+            wt_filtered,
+            pbw_path,
+            spec_key="precinct_block_weights_2024",
+            source_urls=pbw_urls or [f"file://{pbw_path.name}"],
+            raw_sha256={"prior_staged_partition": prior_pbw_sha},
+            extra_meta={
+                **pbw_meta,
+                "state_abbr": st,
+                "uninhabited_nonbef_water_blocks_pruned": n_dropped,
+                "max_block_weight_sum_err": float(wt_stats["max_block_weight_sum_err"]),
+                "max_precinct_weight_sum_err": float(wt_stats["max_precinct_weight_sum_err"]),
+            },
+            write_odcs=write_odcs,
+        )
+        write_precinct_crosswalk_2024(
+            xw,
+            pcw_path,
+            source_urls=pcw_urls or [f"file://{pcw_path.name}"],
+            raw_sha256={"prior_staged_partition": prior_pcw_sha},
+            extra_meta={
+                **pcw_meta,
+                "state_abbr": st,
+                "uninhabited_nonbef_water_blocks_pruned": n_dropped,
+                "max_block_weight_sum_err": float(wt_stats["max_block_weight_sum_err"]),
+                "max_precinct_weight_sum_err": float(wt_stats["max_precinct_weight_sum_err"]),
+            },
+            write_odcs=write_odcs,
+        )
+        pruned_by_state[st] = n_dropped
+    return pruned_by_state
+
+
 __all__ = [
     "STATE_ABBR_TO_FIPS",
+    "load_census_rdo_bef_blocks",
+    "prune_uninhabited_bef_unassigned_from_staged_spine",
     "unify_precinct_2024_spine",
 ]

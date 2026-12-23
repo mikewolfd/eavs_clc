@@ -9,7 +9,10 @@ import pandas as pd
 import pyarrow.parquet as pq
 import pytest
 
-from companions.crosswalks._precinct_2024_unify import unify_precinct_2024_spine
+from companions.crosswalks._precinct_2024_unify import (
+    prune_uninhabited_bef_unassigned_from_staged_spine,
+    unify_precinct_2024_spine,
+)
 from companions.crosswalks.precinct_block_spine import (
     DATASET_SPECS,
     NON_GEO_REASON_UNASSIGNED_GIS_POLYGON,
@@ -523,6 +526,192 @@ def test_unify_fails_closed_without_w7b_qa_ledger(tmp_path: Path) -> None:
             out_dir=tmp_path / "out",
             states=["FL"],
         )
+
+
+def test_unify_prunes_uninhabited_nonbef_water_blocks_and_syncs_counts(tmp_path: Path) -> None:
+    """Uninhabited non-BEF water blocks are pruned during unify and staged reconciliation."""
+    w6_dir = tmp_path / "w6"
+    w7_dir = tmp_path / "w7"
+    out_dir = tmp_path / "out"
+
+    # Wave-6 CT fixture: Planning Region 09120 precinct holding 1 land block + 1 water block
+    ca_xw, ca_wt = _make_w6_ca_fixture()
+    ct_xw = ca_xw.iloc[[0]].copy()
+    ct_xw["State_Abbr"] = "CT"
+    ct_xw["county_fips_2020"] = None
+    ct_xw["county_fips_2022"] = "09120"
+    ct_xw["precinct_raw"] = "120-FAIRFIELD"
+    ct_xw["precinct_id_canonical"] = "2024:CT:09120:120-FAIRFIELD"
+    ct_xw["n_blocks_2020"] = 2
+
+    ct_land = ca_wt.iloc[[0]].copy()
+    ct_land["State_Abbr"] = "CT"
+    ct_land["county_fips_2020"] = None
+    ct_land["county_fips_2022"] = "09120"
+    ct_land["precinct_id_canonical"] = "2024:CT:09120:120-FAIRFIELD"
+    ct_land["block_geoid_2020"] = "090010101001000"
+    ct_land["block_to_precinct_weight"] = 1.0
+    ct_land["precinct_to_block_vap_weight"] = 1.0
+    ct_land["is_straddling_block"] = False
+    ct_land["allocation_method"] = "exact_containment"
+    ct_land["weight_basis"] = WEIGHT_BASIS_BLOCK_VAP_EXACT
+
+    ct_water = ct_land.copy()
+    ct_water["block_geoid_2020"] = "090019900000001"
+    ct_water["block_vap_2020"] = 0
+    ct_water["block_hvap_2020"] = 0
+    ct_water["block_bvap_2020"] = 0
+    ct_water["block_wvap_2020"] = 0
+    ct_water["block_avap_2020"] = 0
+    ct_water["block_hu_2020"] = 0
+    ct_water["precinct_to_block_vap_weight"] = 0.0
+    ct_wt = pd.concat([ct_land, ct_water], ignore_index=True)
+
+    write_precinct_canonical_crosswalk(
+        ct_xw,
+        w6_dir / "precinct_canonical_crosswalk" / "state=CT.parquet",
+        source_urls=["https://example.org/ct_xw"],
+    )
+    write_precinct_block_weights_2020(
+        ct_wt,
+        w6_dir / "precinct_block_weights_2020" / "state=CT.parquet",
+        source_urls=["https://example.org/ct_wt"],
+    )
+
+    # Wave-7B IL fixture holding 1 land block + 1 uninhabited water block
+    il_xw, il_land = _make_w7_state_fixture("IL", "17031", "IL_01")
+    il_xw["n_blocks_2020"] = 2
+    il_water = il_land.copy()
+    il_water["block_geoid_2020"] = "170310104003000"
+    il_water["block_vap_2020"] = 0
+    il_water["block_hvap_2020"] = 0
+    il_water["block_bvap_2020"] = 0
+    il_water["block_wvap_2020"] = 0
+    il_water["block_avap_2020"] = 0
+    il_water["block_hu_2020"] = 0
+    il_water["precinct_to_block_vap_weight"] = 0.0
+    il_wt = pd.concat([il_land, il_water], ignore_index=True)
+
+    write_precinct_2024_expansion(
+        il_xw,
+        w7_dir / "precinct_2024_expansion" / "state=IL.parquet",
+        source_urls=["https://example.org/il_xw"],
+    )
+    write_precinct_2024_block_weights(
+        il_wt,
+        w7_dir / "precinct_2024_block_weights" / "state=IL.parquet",
+        source_urls=["https://example.org/il_wt"],
+    )
+    write_precinct_2024_expansion_qa(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "IL",
+                    "state_fips": "17",
+                    "polygon_count": 1,
+                    "precinct_row_count": 1,
+                    "block_crosswalk_count": 2,
+                    "county_count_observed": 1,
+                    "county_count_reference": 102,
+                    "votes_pres_total_observed": 610.0,
+                    "votes_pres_total_reference": 610.0,
+                    "state_vote_drift_pct": 0.0,
+                    "max_county_drift_pct": 0.01,
+                    "median_county_drift_pct": 0.01,
+                    "max_block_weight_sum_err": 0.0,
+                    "max_precinct_weight_sum_err": 0.0,
+                    "benchmark_source": "medsl_2024_official_precinct_certified",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61179",
+                    "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                    "qa_status": "PASS",
+                    "qa_notes": "certified_pass",
+                }
+            ]
+        ),
+        w7_dir / "precinct_2024_expansion_qa.parquet",
+        source_urls=["https://example.org/qa"],
+    )
+
+    dim_pq = tmp_path / "dim_county_2022.parquet"
+    pd.DataFrame(
+        [
+            {"State_Abbr": "CT", "county_fips_2022": "09120"},
+            {"State_Abbr": "IL", "county_fips_2022": "17031"},
+        ]
+    ).to_parquet(dim_pq, index=False)
+
+    bef_pq = tmp_path / "census_rdo_2027_bef_cd120_sld26.parquet"
+    pd.DataFrame({"block_geoid_2020": ["090010101001000", "170310001001001"]}).to_parquet(
+        bef_pq, index=False
+    )
+
+    receipt = unify_precinct_2024_spine(
+        w6_dir=w6_dir,
+        w7b_dir=w7_dir,
+        out_dir=out_dir,
+        dim_county_parquet=dim_pq,
+        census_rdo_bef_parquet=bef_pq,
+        states=["CT", "IL"],
+        verify_inputs=True,
+        write_odcs=True,
+    )
+    assert receipt["uninhabited_nonbef_water_blocks_pruned"] == 2
+    assert receipt["uninhabited_nonbef_water_blocks_pruned_by_state"] == {"CT": 1, "IL": 1}
+
+    for st, kept_block in (("CT", "090010101001000"), ("IL", "170310001001001")):
+        bw = load_precinct_block_weights_2024(
+            out_dir / "precinct_block_weights_2024", state_abbr=st
+        )
+        xw = load_precinct_crosswalk_2024(out_dir / "precinct_crosswalk_2024", state_abbr=st)
+        assert list(bw["block_geoid_2020"]) == [kept_block]
+        assert list(xw["n_blocks_2020"]) == [1]
+
+    # Positive-VAP unassigned block fails closed
+    bad_wt = ct_land.copy()
+    bad_wt["block_geoid_2020"] = "090019900000002"
+    write_precinct_block_weights_2020(
+        bad_wt,
+        w6_dir / "precinct_block_weights_2020" / "state=CT.parquet",
+        source_urls=["https://example.org/ct_wt"],
+    )
+    with pytest.raises(ValueError, match="nonzero VAP/HU/weight"):
+        unify_precinct_2024_spine(
+            w6_dir=w6_dir,
+            w7b_dir=w7_dir,
+            out_dir=tmp_path / "out_fail",
+            census_rdo_bef_parquet=bef_pq,
+            states=["CT"],
+        )
+
+    # Staged reconciliation prunes unpruned outputs cleanly and is idempotent on second run
+    staged_dir = tmp_path / "staged"
+    write_precinct_block_weights_2020(
+        ct_wt,
+        w6_dir / "precinct_block_weights_2020" / "state=CT.parquet",
+        source_urls=["https://example.org/ct_wt"],
+    )
+    unify_precinct_2024_spine(
+        w6_dir=w6_dir,
+        w7b_dir=w7_dir,
+        out_dir=staged_dir,
+        dim_county_parquet=dim_pq,
+        census_rdo_bef_parquet=None,
+        states=["CT", "IL"],
+        write_odcs=False,
+    )
+    pruned = prune_uninhabited_bef_unassigned_from_staged_spine(
+        staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=False
+    )
+    assert pruned == {"CT": 1, "IL": 1}
+    assert (
+        prune_uninhabited_bef_unassigned_from_staged_spine(
+            staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=False
+        )
+        == {}
+    )
 
 
 def test_unified_precinct_files_zero_em_en_dashes_and_zero_host_paths() -> None:

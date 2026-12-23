@@ -820,8 +820,10 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "across all 51 jurisdictions while conserving 100% of block VAP (including CA's 993 "
             ":NONE rows and NC's 10 2024:NC:37063:48 rows matched to quarantined "
             "unassigned_gis_polygon rows in precinct_crosswalk_2024).",
-            "Uninhabited CT (72) and IL (64) ZZ/ZZZ water blocks (block_vap_2020 == 0) are "
-            "omitted from census_rdo_2027_bef_cd120_sld26.",
+            "Uninhabited coastal/water blocks omitted from Census BEF "
+            "census_rdo_2027_bef_cd120_sld26 (block_vap_2020 == 0, block_hu_2020 == 0; "
+            "historically 72 CT and 64 IL ZZ/ZZZ rows) are excluded during unification so "
+            "every row joins unconditionally to census_rdo_2027_bef_cd120_sld26.",
             "Block VAP counts follow 2020 P.L. 94-171 (race_taxonomy_vintage='omb_1997') and "
             "inherit identical precinct-level das_small_area_risk_flag semantics; "
             "race_alone_or_in_comb_json is intentionally null under omb_1997.",

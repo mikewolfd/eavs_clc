@@ -23,6 +23,11 @@
     "State_Abbr",
     "county_fips_2022"
   ],
+  "mart_7_equity_disability_tribal_litigation": [
+    "Year",
+    "State_Abbr",
+    "county_fips_2022"
+  ],
   "mart_5_tech_audits_certification": [
     "Year",
     "State_Abbr"

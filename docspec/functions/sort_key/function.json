@@ -1,0 +1,39 @@
+{
+  "name": "sort_key",
+  "version": "1",
+  "description": "A label or date with every number padded to ten digits, so the latest one sorts last.",
+  "kind": "scalar",
+  "expression": "regexp_replace(regexp_replace(regexp_replace(label, '\\.0$', ''), '([0-9]+)', '0000000000$1', 'g'), '[0-9]+([0-9]{10})', '$1', 'g')",
+  "arguments": [
+    {
+      "name": "label",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Utf8",
+  "tests": [
+    {
+      "name": "pads numbers",
+      "arguments": [
+        [
+          "9.0"
+        ],
+        [
+          "10"
+        ],
+        [
+          "2024-1"
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        "0000000009",
+        "0000000010",
+        "0000002024-0000000001",
+        null
+      ]
+    }
+  ]
+}

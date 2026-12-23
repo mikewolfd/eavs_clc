@@ -1,6 +1,6 @@
 -- Survey rows that have a county. Vermont's town codes were shifted in some years, so its
 -- numbers for those years are dropped.
-SELECT j."Year", j."State_Abbr", j.county_fips_2022, nullif(trim(j.county_fips_2020), '') AS county_fips_2020,
+SELECT j.eavs_row_id, j."Year", j."State_Abbr", j.county_fips_2022, nullif(trim(j.county_fips_2020), '') AS county_fips_2020,
        code(j.geo_resolution) AS geo_resolution,
        length(j."FIPSCode") = 10 AND right(j."FIPSCode", 5) <> '00000' AS has_town_code,
        t.any_error IS TRUE AS any_error,

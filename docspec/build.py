@@ -11,6 +11,7 @@ are dropped where the source has those columns. `tables/` holds one SQL file per
 table, or one JSON file for a table that calls a program. A table reads others by name.
 """
 
+from email.utils import parsedate_to_datetime
 import fnmatch
 from functools import cache
 import json
@@ -77,11 +78,20 @@ def clean(column: str, rule: str, kind: pa.DataType) -> str:
     raise ValueError(f"unknown column rule {rule!r}")
 
 
-def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
+def published_year(path: Path | None) -> str:
+    """The year a file was published, from the download record kept beside it."""
+    record = Path(f"{path}.sha256.json")
+    if not record.is_file():
+        return "NULL"
+    date = json.loads(record.read_text()).get("extra_meta", {}).get("raw_last_modified")
+    return str(parsedate_to_datetime(date).year) if date else "NULL"
+
+
+def source_sql(name: str, files: list[tuple[str, pa.Schema, Path]]) -> str:
     """One SELECT per file. A missing column, or a missing file, gives empty values."""
     columns = SOURCES[name]["columns"]
     selects = []
-    for table, schema in files or [(None, pa.schema([]))]:
+    for table, schema, path in files or [(None, pa.schema([]), None)]:
         parts = []
         for column, spec in columns.items():
             spec = {"rule": spec} if isinstance(spec, str) else spec
@@ -91,6 +101,8 @@ def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
                 continue
             found = next((c for c in spec.get("from", [column]) if c in schema.names), None)
             empty = spec.get("missing", "false" if spec["rule"] == "flag" else "NULL")
+            if empty == "year published":
+                empty = published_year(path)
             value = (
                 clean(f'"{found}"', spec["rule"], schema.field(found).type)
                 if found
@@ -240,7 +252,7 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
                 inputs.append(
                     {"kind": "parquet", "name": f"{name}_file_{i}", "path": str(path.resolve())}
                 )
-                found.append((f"{name}_file_{i}", pq.read_schema(path)))
+                found.append((f"{name}_file_{i}", pq.read_schema(path), path))
             step = {"name": name, "sql": source_sql(name, found)}
         elif name in TABLES:
             step, reads = table_step(name)

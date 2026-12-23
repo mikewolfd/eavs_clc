@@ -608,15 +608,33 @@
     "asset": "historical_geo_overrides.csv",
     "keys": [],
     "columns": {
+      "canonical_geo_id": "text",
+      "geo_resolution": "text",
       "jurisdiction_name": "text",
       "county_fips_2020": "text",
       "county_fips_2022": "text"
     }
   },
   "county_cvap": {
-    "path": "external/county_cvap_5yr.parquet",
+    "files": [
+      "county_cvap_5yr*.parquet"
+    ],
     "columns": {
-      "county_fips_2022": "county"
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "acs_end_year": "number",
+      "cvap_5yr_vintage": {
+        "rule": "label",
+        "missing": "'2020-2024'"
+      },
+      "cvap_5yr_est": "number",
+      "cvap_5yr_moe": "number"
     }
   },
   "openfema_disasters": {
@@ -3375,5 +3393,544 @@
       "county_fips_2022",
       "name"
     ]
+  },
+  "upstream_errata": {
+    "asset": "upstream_errata.csv",
+    "columns": {
+      "erratum_id": "text",
+      "state_abbr": "text",
+      "years": "text",
+      "scope": "text",
+      "affected_columns": "text"
+    }
+  },
+  "al_race_turnout": {
+    "files": [
+      "al_race_turnout_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "election": {
+        "rule": "words",
+        "from": [
+          "election_type",
+          "election_label",
+          "election_code",
+          "election_id",
+          "election_name"
+        ]
+      },
+      "report_type": {
+        "rule": "text",
+        "missing": "'participation_by_race'"
+      },
+      "total_ballots_cast": "number",
+      "registered_voters": "number",
+      "race_black": "number",
+      "race_hispanic": "number",
+      "race_white": "number",
+      "race_asian": "number",
+      "race_american_indian": "number",
+      "race_federal_only": "number",
+      "race_korean": "number",
+      "race_other": "number",
+      "race_not_identified": "number"
+    }
+  },
+  "al_voters_by_race": {
+    "files": [
+      "al_vr_race_monthly*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "registration_status": {
+        "rule": "text",
+        "missing": "'total'"
+      },
+      "race_group": "text",
+      "voters": {
+        "rule": "number",
+        "from": [
+          "voter_count"
+        ]
+      },
+      "report_month": "text",
+      "sheet_name": "text"
+    }
+  },
+  "fl_voters_by_race": {
+    "files": [
+      "fl_bookclosing_race_party*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "election": {
+        "rule": "words",
+        "from": [
+          "election_type",
+          "election_label",
+          "election_code",
+          "election_id",
+          "election_name"
+        ]
+      },
+      "race_group": "text",
+      "voters": {
+        "rule": "number",
+        "from": [
+          "registered_voters"
+        ]
+      },
+      "election_label": "text"
+    }
+  },
+  "la_voters_by_race": {
+    "files": [
+      "la_vr_race_party*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "race_group": "text",
+      "voters": {
+        "rule": "number",
+        "from": [
+          "voter_count"
+        ]
+      },
+      "snapshot_date": "text"
+    }
+  },
+  "sc_voters_by_race": {
+    "files": [
+      "sc_vr_race_demographics*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "race_group": "text",
+      "voters": {
+        "rule": "number",
+        "from": [
+          "registered_voters"
+        ]
+      },
+      "snapshot_date": "text"
+    }
+  },
+  "nc_voters_by_race": {
+    "files": [
+      "nc_voter_roll_county_demo_agg*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year"
+        ],
+        "missing": "year published"
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "status": {
+        "rule": "text",
+        "from": [
+          "status_cd"
+        ],
+        "missing": "'A'"
+      },
+      "race_code": "text",
+      "ethnic_code": "text",
+      "voter_count": "number"
+    }
+  },
+  "cdc_svi": {
+    "files": [
+      "cdc_svi_*county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "rpl_themes": "number",
+      "rpl_theme1": "number",
+      "rpl_theme3": "number",
+      "ep_disabl": "number",
+      "ep_limeng": "number",
+      "ep_noint": "number",
+      "svi_year": {
+        "rule": "year",
+        "from": [
+          "svi_year",
+          "Year"
+        ]
+      }
+    }
+  },
+  "acs_b18101": {
+    "files": [
+      "acs_b18101_county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "adult_disability_rate": "number",
+      "senior_65plus_disability_rate": "number"
+    }
+  },
+  "census_s1810": {
+    "files": [
+      "census_s1810_county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "adult_18plus_disability_share": "number",
+      "ambulatory_difficulty_18plus_share": "number",
+      "vision_difficulty_18plus_share": "number"
+    }
+  },
+  "census_mobility_bb": {
+    "files": [
+      "census_mobility_bb_lep_county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "mobility_rate_1yr": "number",
+      "broadband_any_share": "number",
+      "no_internet_share": "number",
+      "adult_18plus_lep_share": "number"
+    }
+  },
+  "cps_disability_state": {
+    "files": [
+      "cps_voting_disability_state*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "raked_turnout_rate": "number",
+      "raked_disability_turnout_rate": "number",
+      "raked_nondisability_turnout_rate": "number",
+      "raked_disability_turnout_gap": "number"
+    }
+  },
+  "tribal_aiannh": {
+    "files": [
+      "tribal_aiannh_county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "has_aiannh_overlap": "yes_no",
+      "aiannh_land_area_share": "number",
+      "aian_cvap_share": "number",
+      "aiannh_tract_cvap_share": "number",
+      "total_cvap_est": "number",
+      "race_schema_vintage": "label"
+    }
+  },
+  "pdb_county": {
+    "files": [
+      "pdb_*county*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "low_response_score_pop_wtd": "number",
+      "self_response_rate_cen_2020": "number",
+      "pct_rural_pop_cen_2020": "number",
+      "med_hhd_inc_acs_20_24": "number"
+    }
+  },
+  "bls_laus": {
+    "files": [
+      "bls_laus_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "period": "text",
+      "unemployment_rate": "number",
+      "labor_force_count": "number"
+    }
+  },
+  "umich_vra": {
+    "files": [
+      "umich_vra_state_year*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "vra_case_count": "number",
+      "vra_plaintiff_success_count": "number",
+      "vra_violation_found_count": "number"
+    }
+  },
+  "courtlistener": {
+    "files": [
+      "courtlistener_state_year*.parquet",
+      "courtlistener_court_state_year*.parquet",
+      "courtlistener_opinions*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "opinion_count": {
+        "rule": "number",
+        "missing": "1"
+      },
+      "published_opinion_count": {
+        "rule": "number",
+        "missing": "0"
+      }
+    }
+  },
+  "tx_ssvr_county": {
+    "files": [
+      "tx_ssvr_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "election": {
+        "rule": "words",
+        "from": [
+          "election_type",
+          "election_label",
+          "election_code",
+          "election_id",
+          "election_name"
+        ]
+      },
+      "ssvr_share": "number",
+      "ss_turnout_share_weighted": "number",
+      "ss_turnout_share": "number"
+    },
+    "all": true
+  },
+  "urban_education_county": {
+    "files": [
+      "urban_education_county_summary*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "year": {
+        "rule": "year",
+        "from": [
+          "year",
+          "Year"
+        ]
+      },
+      "n_leas": "number",
+      "number_of_schools": "number",
+      "ccd_total_enrollment": "number",
+      "saipe_child_poverty_rate": "number",
+      "enr_locale_rural_share": "number",
+      "enr_locale_city_share": "number"
+    }
+  },
+  "vra_sec203": {
+    "files": [
+      "vra_sec203*.parquet"
+    ],
+    "columns": {
+      "LEVEL": "text",
+      "ST": "text",
+      "CNTY": "text",
+      "MCD": "text",
+      "NAMELSAD": "text",
+      "LANGUAGE": "text",
+      "FLAG_COV": {
+        "rule": "number",
+        "missing": "1"
+      },
+      "determination_year": {
+        "rule": "year",
+        "missing": "2021"
+      }
+    }
   }
 }

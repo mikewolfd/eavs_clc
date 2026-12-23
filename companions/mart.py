@@ -10262,8 +10262,10 @@ def build_mart_5_tech_audits_certification(
         acc_mask = (
             eac_labs.get("accreditation_status", pd.Series("accredited", index=eac_labs.index))
             .astype("string")
+            .str.strip()
             .str.lower()
-            .str.contains("accred|active", na=True)
+            .eq("accredited")  # "Expired Accreditation" is on the same list
+            .fillna(True)
         )
         acc_labs = eac_labs.loc[acc_mask].copy()
         acc_date_col = _first_present_col(

@@ -9672,6 +9672,7 @@ def test_wave2_mart_integrity_blockers_majors_vintage_gates_and_cook_2014(
             [
                 {"State_Abbr": "AL", "accreditation_status": "Accredited"},
                 {"State_Abbr": "CO", "accreditation_status": "Accredited"},
+                {"State_Abbr": "CA", "accreditation_status": "Expired Accreditation"},
             ]
         ),
         extra / "tech" / "eac_testing_labs.parquet",

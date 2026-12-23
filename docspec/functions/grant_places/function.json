@@ -1,0 +1,113 @@
+{
+  "name": "grant_places",
+  "version": "1",
+  "description": "Keeps the election grants that went to governments, and finds each county from the name on the grant.",
+  "kind": "table",
+  "root": "../../..",
+  "command": [
+    "python3",
+    "docspec/functions/grant_places/run.py"
+  ],
+  "files": [
+    "docspec/functions/grant_places/run.py",
+    "eavs/__init__.py",
+    "eavs/assets/ct_town_planning_region_fips.csv",
+    "eavs/assets/historical_geo_overrides.csv",
+    "eavs/assets/upstream_errata.csv",
+    "eavs/config.py",
+    "eavs/fips.py",
+    "eavs/grant_places.py",
+    "eavs/io.py"
+  ],
+  "inputs": {
+    "grants": [
+      {
+        "name": "Year",
+        "type": "Int64"
+      },
+      {
+        "name": "county_fips_2022",
+        "type": "Utf8"
+      },
+      {
+        "name": "recipient_name",
+        "type": "Utf8"
+      },
+      {
+        "name": "recipient_irc_section",
+        "type": "Utf8"
+      },
+      {
+        "name": "recipient_state",
+        "type": "Utf8"
+      },
+      {
+        "name": "recipient_zip5",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_match_method",
+        "type": "Utf8"
+      },
+      {
+        "name": "is_government_grantee",
+        "type": "Boolean"
+      },
+      {
+        "name": "total_grant_usd",
+        "type": "Float64"
+      }
+    ],
+    "counties": [
+      {
+        "name": "State_Abbr",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_name",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_fips_2022",
+        "type": "Utf8"
+      }
+    ],
+    "towns": [
+      {
+        "name": "State_Abbr",
+        "type": "Utf8"
+      },
+      {
+        "name": "Jurisdiction_Name",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_fips_2022",
+        "type": "Utf8"
+      }
+    ]
+  },
+  "returns": [
+    {
+      "name": "Year",
+      "type": "Int64"
+    },
+    {
+      "name": "county_fips_2022",
+      "type": "Utf8"
+    },
+    {
+      "name": "recipient_name",
+      "type": "Utf8"
+    },
+    {
+      "name": "recipient_irc_section",
+      "type": "Utf8"
+    },
+    {
+      "name": "total_grant_usd",
+      "type": "Float64"
+    }
+  ],
+  "tests": []
+}

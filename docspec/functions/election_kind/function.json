@@ -1,0 +1,55 @@
+{
+  "name": "election_kind",
+  "version": "1",
+  "description": "Which election a label names: 1 for a general election, 2 when it doesn't say, 3 for a primary, runoff or special election. Keep the rows with a year's lowest number.",
+  "kind": "scalar",
+  "expression": "CASE WHEN regexp_like(coalesce(label, ''), '(^|[\\s_-])prim(ary)?($|[\\s_-])|\\d{2,4}pe?\\b|\\brunoff\\b|\\bppp\\b|\\bspecial\\b', 'i') THEN 3 WHEN regexp_like(coalesce(label, ''), '(^|[\\s_-])gen(eral)?($|[\\s_-])|\\d{2,4}ge?\\b|\\bnov(ember)?\\b', 'i') THEN 1 ELSE 2 END",
+  "arguments": [
+    {
+      "name": "label",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Int64",
+  "tests": [
+    {
+      "name": "reads labels",
+      "arguments": [
+        [
+          "2024 General"
+        ],
+        [
+          "2022g"
+        ],
+        [
+          "November 2020"
+        ],
+        [
+          "General Primary"
+        ],
+        [
+          "2024p"
+        ],
+        [
+          "special"
+        ],
+        [
+          "2024"
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        1,
+        1,
+        1,
+        3,
+        3,
+        3,
+        2,
+        2
+      ]
+    }
+  ]
+}

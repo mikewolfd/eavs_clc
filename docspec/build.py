@@ -85,6 +85,10 @@ def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
         parts = []
         for column, spec in columns.items():
             spec = {"rule": spec} if isinstance(spec, str) else spec
+            if spec["rule"] == "words":
+                words = [clean(f'"{c}"', "text", None) for c in spec["from"] if c in schema.names]
+                parts.append(f"concat_ws(' ', {', '.join(words) or 'NULL'}) AS \"{column}\"")
+                continue
             found = next((c for c in spec.get("from", [column]) if c in schema.names), None)
             empty = spec.get("missing", "false" if spec["rule"] == "flag" else "NULL")
             value = (

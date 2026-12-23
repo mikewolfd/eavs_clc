@@ -1,0 +1,9 @@
+{
+  "name": "grant_places",
+  "inputs": {
+    "grants": "SELECT \"Year\", \"county_fips_2022\", \"recipient_name\", \"recipient_irc_section\", \"recipient_state\", \"recipient_zip5\", \"county_match_method\", \"is_government_grantee\", \"total_grant_usd\" FROM irs_990_grants",
+    "counties": "SELECT \"State_Abbr\", county_name, county_fips_2022 FROM dim_county_2022",
+    "towns": "SELECT \"State_Abbr\", \"Jurisdiction_Name\", county_fips_2022 FROM jurisdictions UNION SELECT \"State_Abbr\", name, county_fips_2022 FROM mi_wa_va_actuals WHERE \"State_Abbr\" = 'MI'"
+  },
+  "parameters": {}
+}

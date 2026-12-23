@@ -37,5 +37,5 @@ SELECT p.county_fips_2020, p.county_fips_2022, d."State_Abbr", p.bitemporal_rela
        CASE WHEN p.bitemporal_relation_type <> 'split_m2m_ct_towns' THEN 1.0
             ELSE coalesce(s.voter_share, s.town_share) END AS voter_share_of_2020_county
 FROM pairs p
-JOIN state_codes d ON d.state_fips = left(p.county_fips_2022, 2)
+JOIN dim_state d ON d.state_fips = left(p.county_fips_2022, 2)
 LEFT JOIN shares s ON s.county_fips_2020 = p.county_fips_2020 AND s.county_fips_2022 = p.county_fips_2022

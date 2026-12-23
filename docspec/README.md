@@ -31,18 +31,3 @@ uv run docspec test-functions --catalog docspec/functions
 
 Before adding SQL that repeats, look here first. The two Python functions call the project's own
 code, so each rule still has one copy.
-
-## Trial: mail rejection and lost votes (mart 2)
-
-`mail_rejection_lost_votes/` rebuilds that table from 19 SQL files and two calls to
-`covered_rates`:
-
-```sh
-uv run python docspec/mail_rejection_lost_votes/make_spec.py data /tmp/mart_2.parquet /tmp/work > /tmp/job.json
-uv run docspec --limits docspec/limits.json job --spec /tmp/job.json
-```
-
-Checked on 2026-12-23 against the Python version on the same public inputs: 34,172 rows and 80
-columns, with 75 columns identical. The other five are averages of USPS figures and differ only
-after the 13th decimal place. 16 columns are empty here because their sources are not public, so
-the trial does not test them. The published table still comes from the Python version.

@@ -962,7 +962,7 @@ def test_optional_local_finance_harvest_odcs_parity() -> None:
 
 def test_irs990_government_grantee_filter_and_county_name_first_resolution() -> None:
     """Exclude 501(c)/watchdog NGOs and resolve county names before mailing/fiscal-agent ZIPs."""
-    from companions.finance.irs_990_grants import (
+    from eavs.grant_places import (
         build_county_name_lookup,
         classify_irs990_government_grantee,
         resolve_irs990_county_fips,

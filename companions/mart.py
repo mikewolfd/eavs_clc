@@ -90,12 +90,6 @@ from companions.finance.budget_harmonizer import (
     prepare_alfin_county_denominator,
     select_mart6_budget_rows,
 )
-from companions.finance.irs_990_grants import (
-    build_county_name_lookup,
-    build_vcu_name_lookup,
-    classify_irs990_government_grantee,
-    resolve_irs990_county_fips,
-)
 from companions.governance.bpc import MAX_PLAUSIBLE_BPC_ANNUAL_SALARY
 from companions.odcs import (
     DatasetSpec,
@@ -133,6 +127,12 @@ from eavs.fips import (
     STATE_FIPS_TO_ABBR,
     load_ct_planning_region_map,
     load_historical_overrides,
+)
+from eavs.grant_places import (
+    build_county_name_lookup,
+    build_vcu_name_lookup,
+    classify_irs990_government_grantee,
+    resolve_irs990_county_fips,
 )
 from eavs.io import (
     apply_arrow_schema,

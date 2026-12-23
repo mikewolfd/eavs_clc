@@ -6,12 +6,14 @@ import { getAllStatesSummary, getCoreStore, getCountyDetail, getExploreData, get
 import { HELD_BACK } from './held-back.js';
 import { loadErrata } from './sources.js';
 
-test('The site reads the same known-error list that readers can edit', () => {
-  assert.equal(
-    fs.readFileSync('src/data/upstream_errata.csv', 'utf-8'),
-    fs.readFileSync('eavs/assets/upstream_errata.csv', 'utf-8'),
-    'copy eavs/assets/upstream_errata.csv to src/data/upstream_errata.csv',
-  );
+test('The site reads the same lists of errors and corrections as the table build', () => {
+  for (const file of ['upstream_errata.csv', 'corrections.csv']) {
+    assert.equal(
+      fs.readFileSync(`src/data/${file}`, 'utf-8'),
+      fs.readFileSync(`eavs/assets/${file}`, 'utf-8'),
+      `copy eavs/assets/${file} to src/data/${file}`,
+    );
+  }
 });
 
 test('Every group of held-back numbers has a line in the known-error list, and points at real places', async () => {
@@ -22,11 +24,15 @@ test('Every group of held-back numbers has a line in the known-error list, and p
     assert.ok(line, `${rule.erratumId} is not in the known-error list`);
     assert.equal(line.state_abbr, rule.stateAbbr);
     assert.ok(line.years!.split(';').includes(String(rule.year)), rule.erratumId);
-    for (const fips of rule.counties ?? []) {
+    const isCounty = (id: string) => /^\d{5}$/.test(id);
+    for (const fips of [...rule.countyTotals, ...rule.places.filter(isCounty)]) {
       assert.ok(store.countyYearMap.get(`${rule.year}:${fips}`)?.heldBack, `${rule.erratumId}: no county ${fips}`);
     }
-    for (const id of rule.towns ?? []) {
+    for (const id of rule.places) {
+      if (isCounty(id)) continue;
       const town = store.vcuByStateYear.get(`${rule.year}:${rule.stateAbbr}`)?.find((v) => v.canonicalGeoId === id);
+      // A row that the survey gives no code has no page on the site.
+      if (!town && id.includes('_NAME_')) continue;
       assert.ok(town?.heldBack, `${rule.erratumId}: no town ${id}`);
     }
   }
@@ -87,7 +93,7 @@ test('No county count is left that is far from the elections on both sides', asy
       if (ratio > 1.6) off.push(`${r.countyName}, ${r.stateAbbr} ${r.year}: ${before}, ${r.registTot}, ${after}`);
     }
   }
-  assert.deepEqual(off, [], 'check these and add them to held-back.ts and the known-error list');
+  assert.deepEqual(off, [], 'check these and add them to corrections.csv and the known-error list');
 });
 
 test('Old Town and Old Orchard Beach are in their own counties, and both county totals follow', async () => {

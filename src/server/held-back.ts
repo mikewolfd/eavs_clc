@@ -1,6 +1,9 @@
 // Survey counts that sit on the wrong place's row in the federal file, or that can't be right next to the elections
 // before and after. The site leaves them out, with every rate worked out from them, and says why.
-// Each group has a line in eavs/assets/upstream_errata.csv with the evidence. Remove a group once the file is fixed.
+// The list is eavs/assets/corrections.csv. Each error has a line in
+// eavs/assets/upstream_errata.csv with the evidence.
+
+import { loadCorrections } from './sources.js';
 
 /** "polling" covers polling places, poll workers, drop boxes and provisional ballots. */
 export type HeldCount = 'registered' | 'removed' | 'ballots' | 'mail' | 'polling';
@@ -20,71 +23,52 @@ interface HeldBackRule {
   /** "rows": numbers sit on another place's row, so they still add up for the state. "size": the number itself is wrong. */
   cause: 'rows' | 'size';
   counts: HeldCount[];
-  /** Counties by 5-digit code. In states where towns report, the ones the wrong towns move by 1% or more. */
-  counties?: string[];
-  /** Towns by id. */
-  towns?: string[];
-  /** Every town and county from this 10-digit code to the end of the state. */
-  fromCode?: string;
+  /** Towns, and counties that report as one place, by id. */
+  places: string[];
+  /** Counties by 5-digit code whose total is wrong because of the towns above. */
+  countyTotals: string[];
   /** Set when the errors move the state's registered voters by about 1% or more. */
-  stateTotalWrong?: true;
+  stateTotalWrong: boolean;
 }
 
-export const HELD_BACK: HeldBackRule[] = [
-  // Every Maine row from Bridgewater on, and every New Hampshire row from Cambridge on, holds another town's voter list numbers.
-  { erratumId: 'ME_2012_VOTER_LIST_ROW_SHIFT', stateAbbr: 'ME', year: 2012, cause: 'rows', counts: ['registered', 'removed'], fromCode: '2300307065' },
-  { erratumId: 'NH_2012_VOTER_LIST_ROW_SHIFT', stateAbbr: 'NH', year: 2012, cause: 'rows', counts: ['registered', 'removed'], fromCode: '3300708420' },
-
-  // One list sorted by name, the other by code: "Mc", "St.", "La Salle" and "El Paso" land in different places.
-  { erratumId: 'FL_2008_REGIST_ROW_SWAP', stateAbbr: 'FL', year: 2008, cause: 'rows', counts: ['registered'], counties: ['12109', '12111', '12113', '12115', '12117'] },
-  { erratumId: 'GA_2008_REGIST_ROW_SWAP', stateAbbr: 'GA', year: 2008, cause: 'rows', counts: ['registered'], counties: ['13189', '13191', '13193', '13195', '13197'] },
-  { erratumId: 'GA_2014_ROW_SWAP', stateAbbr: 'GA', year: 2014, cause: 'rows', counts: ['registered', 'removed', 'ballots', 'mail', 'polling'], counties: ['13189', '13191', '13193', '13195', '13197'] },
-  { erratumId: 'MN_2006_TURNOUT_ROW_SWAP', stateAbbr: 'MN', year: 2006, cause: 'rows', counts: ['ballots'], counties: ['27085', '27087', '27089', '27091'] },
-  { erratumId: 'MO_2010_ST_LOUIS_REGIST_SWAP', stateAbbr: 'MO', year: 2010, cause: 'rows', counts: ['registered'], counties: ['29189', '29510'] },
-  { erratumId: 'NC_2008_REGIST_ROW_SWAP', stateAbbr: 'NC', year: 2008, cause: 'rows', counts: ['registered'], counties: ['37111', '37113', '37115', '37117'] },
-  { erratumId: 'NE_2008_MADISON_MCPHERSON_REGIST_SWAP', stateAbbr: 'NE', year: 2008, cause: 'rows', counts: ['registered'], counties: ['31117', '31119'] },
-  { erratumId: 'NE_2012_MADISON_MCPHERSON_VOTER_LIST_SWAP', stateAbbr: 'NE', year: 2012, cause: 'rows', counts: ['registered', 'removed'], counties: ['31117', '31119'] },
-  { erratumId: 'NH_2010_HAMPTON_REGIST_SWAP', stateAbbr: 'NH', year: 2010, cause: 'rows', counts: ['registered'], towns: ['3301533060', '3301533460'] },
-  { erratumId: 'CT_2016_REGIST_ROW_SWAP', stateAbbr: 'CT', year: 2016, cause: 'rows', counts: ['registered'], towns: ['0900382590', '0900982870', '0900781680', '0900370550', '0900969640', '0900371390'], counties: ['09110', '09130', '09140', '09170'] },
-  { erratumId: 'TX_2010_LA_SALLE_VOTER_LIST_ROW_SWAP', stateAbbr: 'TX', year: 2010, cause: 'rows', counts: ['registered', 'removed'], counties: ['48277', '48279', '48281', '48283'] },
-  { erratumId: 'TX_2012_LA_SALLE_ROW_SWAP', stateAbbr: 'TX', year: 2012, cause: 'rows', counts: ['registered', 'ballots'], counties: ['48277', '48279', '48281', '48283'] },
-  { erratumId: 'TX_2012_ELLIS_EL_PASO_REGIST_SWAP', stateAbbr: 'TX', year: 2012, cause: 'rows', counts: ['registered'], counties: ['48139', '48141'] },
-  { erratumId: 'TX_2020_REMOVALS_ROW_SWAP', stateAbbr: 'TX', year: 2020, cause: 'rows', counts: ['removed'], counties: ['48139', '48141', '48277', '48279', '48281', '48283'] },
-  { erratumId: 'SD_2018_MCCOOK_MCPHERSON_ROW_ERROR', stateAbbr: 'SD', year: 2018, cause: 'rows', counts: ['registered', 'removed', 'ballots'], counties: ['46087'], stateTotalWrong: true },
-  { erratumId: 'SD_2018_MCCOOK_MCPHERSON_ROW_ERROR', stateAbbr: 'SD', year: 2018, cause: 'rows', counts: ['registered', 'removed'], counties: ['46089'] },
-  { erratumId: 'IL_2020_ST_CLAIR_SECTION_A_SWAP', stateAbbr: 'IL', year: 2020, cause: 'rows', counts: ['registered', 'removed', 'mail', 'polling'], counties: ['17163'] },
-  { erratumId: 'IL_2020_STARK_SECTION_A_SWAP', stateAbbr: 'IL', year: 2020, cause: 'rows', counts: ['registered', 'removed', 'mail', 'polling'], counties: ['17175'] },
-
-  // Numbers that can't be right: far from the elections on both sides, or below the ballots cast.
-  { erratumId: 'IA_2004_CRAWFORD_REGIST_TOO_HIGH', stateAbbr: 'IA', year: 2004, cause: 'size', counts: ['registered'], counties: ['19047'], stateTotalWrong: true },
-  { erratumId: 'MS_2004_FORREST_REGIST_TOO_LOW', stateAbbr: 'MS', year: 2004, cause: 'size', counts: ['registered'], counties: ['28035'], stateTotalWrong: true },
-  { erratumId: 'MS_2006_DESOTO_PEARL_RIVER_REGIST', stateAbbr: 'MS', year: 2006, cause: 'size', counts: ['registered'], counties: ['28033', '28109'], stateTotalWrong: true },
-  { erratumId: 'MO_2006_MILLER_REGIST_TOO_LOW', stateAbbr: 'MO', year: 2006, cause: 'size', counts: ['registered'], counties: ['29131'] },
-  { erratumId: 'NJ_2006_UNION_WARREN_REGIST_DOUBLED', stateAbbr: 'NJ', year: 2006, cause: 'size', counts: ['registered'], counties: ['34039', '34041'], stateTotalWrong: true },
-  { erratumId: 'PA_2006_HUNTINGDON_REGIST_TOO_LOW', stateAbbr: 'PA', year: 2006, cause: 'size', counts: ['registered'], counties: ['42061'] },
-  { erratumId: 'WV_2006_PRESTON_REGIST_TOO_LOW', stateAbbr: 'WV', year: 2006, cause: 'size', counts: ['registered'], counties: ['54077'], stateTotalWrong: true },
-  { erratumId: 'VT_2008_WINHALL_REGIST_TOO_LOW', stateAbbr: 'VT', year: 2008, cause: 'size', counts: ['registered'], towns: ['5000385075'], counties: ['50003'] },
-  { erratumId: 'IN_2010_SHELBY_REGIST_TOO_LOW', stateAbbr: 'IN', year: 2010, cause: 'size', counts: ['registered'], counties: ['18145'] },
-  { erratumId: 'ME_2010_NEW_CANADA_REGIST_TOO_LOW', stateAbbr: 'ME', year: 2010, cause: 'size', counts: ['registered'], towns: ['2300348575'] },
-  { erratumId: 'AR_2012_NEVADA_REGIST_TOO_HIGH', stateAbbr: 'AR', year: 2012, cause: 'size', counts: ['registered'], counties: ['05099'] },
-  { erratumId: 'CA_2012_SAN_BERNARDINO_YOLO_REGIST', stateAbbr: 'CA', year: 2012, cause: 'size', counts: ['registered'], counties: ['06071', '06113'], stateTotalWrong: true },
-  { erratumId: 'NY_2012_NEW_YORK_CITY_TOTAL', stateAbbr: 'NY', year: 2012, cause: 'size', counts: ['registered', 'removed'], counties: ['36061'] },
-  { erratumId: 'IL_2014_REGIST_TOO_HIGH', stateAbbr: 'IL', year: 2014, cause: 'size', counts: ['registered'], counties: ['17055', '17071', '17161', '17189'], stateTotalWrong: true },
-  { erratumId: 'WI_2014_TOWN_REGIST_ERRORS', stateAbbr: 'WI', year: 2014, cause: 'size', counts: ['registered'], towns: ['WI_02350', 'WI_33475', 'WI_37975', 'WI_57325', 'WI_73150', 'WI_73575', 'WI_82525', 'WI_82950'], counties: ['55025', '55075', '55081', '55095', '55113', '55123'], stateTotalWrong: true },
-  { erratumId: 'LA_2016_TENSAS_REGIST_TOO_HIGH', stateAbbr: 'LA', year: 2016, cause: 'size', counts: ['registered'], counties: ['22107'], stateTotalWrong: true },
-  { erratumId: 'IL_2016_DEKALB_REGIST_TOO_HIGH', stateAbbr: 'IL', year: 2016, cause: 'size', counts: ['registered'], counties: ['17037'] },
-  { erratumId: 'WA_2016_CLARK_REGIST_TOO_HIGH', stateAbbr: 'WA', year: 2016, cause: 'size', counts: ['registered'], counties: ['53011'], stateTotalWrong: true },
-  { erratumId: 'NY_2016_NEW_YORK_CITY_REGIST_DOUBLED', stateAbbr: 'NY', year: 2016, cause: 'size', counts: ['registered'], counties: ['36005', '36047', '36061', '36081', '36085'], stateTotalWrong: true },
-  { erratumId: 'TX_2016_CORYELL_REGIST_EQUALS_BALLOTS', stateAbbr: 'TX', year: 2016, cause: 'size', counts: ['registered'], counties: ['48099'] },
-  { erratumId: 'SD_2018_OGLALA_LAKOTA_REGIST_TOO_LOW', stateAbbr: 'SD', year: 2018, cause: 'size', counts: ['registered'], counties: ['46102'] },
-  { erratumId: 'TX_2018_DUVAL_REGIST_TOO_LOW', stateAbbr: 'TX', year: 2018, cause: 'size', counts: ['registered'], counties: ['48131'] },
-  { erratumId: 'IL_2020_KENDALL_SCHUYLER_REGIST_DROP', stateAbbr: 'IL', year: 2020, cause: 'size', counts: ['registered'], counties: ['17093', '17169'], stateTotalWrong: true },
-  { erratumId: 'IL_2020_REGIST_TOO_HIGH', stateAbbr: 'IL', year: 2020, cause: 'size', counts: ['registered'], counties: ['17021', '17057', '17145', '17179'], stateTotalWrong: true },
-  { erratumId: 'IL_2022_PERRY_SECTION_AC_ANOMALY', stateAbbr: 'IL', year: 2022, cause: 'size', counts: ['registered'], counties: ['17145'] },
-  { erratumId: 'IL_2022_SCOTT_REGIST_TOO_HIGH', stateAbbr: 'IL', year: 2022, cause: 'size', counts: ['registered'], counties: ['17171'] },
-  { erratumId: 'CT_2022_SALISBURY_DEEP_RIVER_TOO_HIGH', stateAbbr: 'CT', year: 2022, cause: 'size', counts: ['registered', 'ballots'], towns: ['0900566420', '0900719130'], counties: ['09130', '09160'] },
-  { erratumId: 'CT_2024_WINDSOR_STRATFORD_REGIST_DROP', stateAbbr: 'CT', year: 2024, cause: 'size', counts: ['registered'], towns: ['0900387000', '0900174190'], counties: ['09110', '09120'] },
+/** The survey columns that each count comes from, as the corrections table names them. */
+const COUNT_COLUMNS: Array<[HeldCount, string]> = [
+  ['registered', 'regist_*'],
+  ['removed', 'remov_*'],
+  ['ballots', 'turnout_*'],
+  ['mail', 'mail_*'],
+  ['polling', 'pollplace_*'],
 ];
+
+/** The table has one line per place. Lines for one error that hold back the same counts belong together. */
+function readRules(): HeldBackRule[] {
+  const rules = new Map<string, HeldBackRule>();
+  for (const line of loadCorrections()) {
+    if (line.action !== 'blank') continue;
+    const key = `${line.erratum_id}:${line.columns}`;
+    let rule = rules.get(key);
+    if (!rule) {
+      const columns = line.columns!.split(';');
+      rule = {
+        erratumId: line.erratum_id!,
+        stateAbbr: line.State_Abbr!,
+        year: Number(line.Year),
+        cause: line.cause as HeldBackRule['cause'],
+        counts: COUNT_COLUMNS.filter(([, column]) => columns.includes(column)).map(([count]) => count),
+        places: [],
+        countyTotals: [],
+        stateTotalWrong: false,
+      };
+      rules.set(key, rule);
+    }
+    if (line.level === 'row') rule.places.push(line.canonical_geo_id!);
+    else if (line.level === 'county_total') rule.countyTotals.push(line.canonical_geo_id!);
+    else rule.stateTotalWrong = true;
+  }
+  return [...rules.values()];
+}
+
+export const HELD_BACK: HeldBackRule[] = readRules();
 
 const COUNT_WORDS: Record<HeldCount, string> = {
   registered: 'registered voters',
@@ -106,9 +90,13 @@ function leftOut(counts: HeldCount[]): string {
 }
 
 const HELD_BY_YEAR = new Map<string, HeldBackRule[]>();
+const HELD_BY_PLACE = new Map<string, HeldBackRule>();
+const HELD_BY_COUNTY_TOTAL = new Map<string, HeldBackRule>();
 for (const rule of HELD_BACK) {
   const key = `${rule.year}:${rule.stateAbbr}`;
   HELD_BY_YEAR.set(key, [...(HELD_BY_YEAR.get(key) ?? []), rule]);
+  for (const id of rule.places) HELD_BY_PLACE.set(`${key}:${id}`, rule);
+  for (const fips of rule.countyTotals) HELD_BY_COUNTY_TOTAL.set(`${key}:${fips}`, rule);
 }
 
 function rulesFor(year: number, stateAbbr: string): HeldBackRule[] {
@@ -117,7 +105,7 @@ function rulesFor(year: number, stateAbbr: string): HeldBackRule[] {
 
 /** The numbers to leave out for one town, or null when there are none. */
 export function heldBackForTown(year: number, stateAbbr: string, id: string, name: string): HeldBack | null {
-  const rule = rulesFor(year, stateAbbr).find((r) => r.towns?.includes(id) || (r.fromCode && id >= r.fromCode));
+  const rule = HELD_BY_PLACE.get(`${year}:${stateAbbr}:${id}`);
   if (!rule) return null;
   return {
     erratumId: rule.erratumId,
@@ -131,11 +119,10 @@ export function heldBackForTown(year: number, stateAbbr: string, id: string, nam
 
 /** The numbers to leave out for one county, or null when there are none. */
 export function heldBackForCounty(year: number, stateAbbr: string, fips: string, name: string): HeldBack | null {
-  const rule = rulesFor(year, stateAbbr).find(
-    (r) => r.counties?.includes(fips) || (r.fromCode && fips >= r.fromCode.slice(0, 5)),
-  );
+  const key = `${year}:${stateAbbr}:${fips}`;
+  const fromTowns = HELD_BY_COUNTY_TOTAL.get(key);
+  const rule = fromTowns ?? HELD_BY_PLACE.get(key);
   if (!rule) return null;
-  const fromTowns = Boolean(rule.towns || rule.fromCode);
   const problem = fromTowns
     ? rule.cause === 'rows'
       ? `The federal survey file for ${year} has some towns' numbers on the wrong rows, so the totals for ${name} are wrong.`

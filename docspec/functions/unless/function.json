@@ -1,0 +1,42 @@
+{
+  "name": "unless",
+  "version": "1",
+  "description": "The value, or nothing when the row is flagged. A missing flag is not a flag.",
+  "kind": "scalar",
+  "expression": "CASE WHEN flagged IS NOT TRUE THEN value END",
+  "arguments": [
+    {
+      "name": "flagged",
+      "type": "Boolean"
+    },
+    {
+      "name": "value",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Float64",
+  "tests": [
+    {
+      "name": "drops flagged rows",
+      "arguments": [
+        [
+          true,
+          1
+        ],
+        [
+          false,
+          2
+        ],
+        [
+          null,
+          3
+        ]
+      ],
+      "expected": [
+        null,
+        2,
+        3
+      ]
+    }
+  ]
+}

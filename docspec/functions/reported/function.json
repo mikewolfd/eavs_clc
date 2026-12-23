@@ -1,0 +1,39 @@
+{
+  "name": "reported",
+  "version": "1",
+  "description": "A count as reported. Negative values are EAVS codes for missing answers, so they become empty.",
+  "kind": "scalar",
+  "expression": "CASE WHEN value >= 0 THEN value END",
+  "arguments": [
+    {
+      "name": "value",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Float64",
+  "tests": [
+    {
+      "name": "codes become empty",
+      "arguments": [
+        [
+          5
+        ],
+        [
+          0
+        ],
+        [
+          -99
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        5,
+        0,
+        null,
+        null
+      ]
+    }
+  ]
+}

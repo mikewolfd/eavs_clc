@@ -1,0 +1,56 @@
+{
+  "name": "four_week_mean",
+  "version": "1",
+  "description": "Mean of up to four weekly values, added in week order so every run gives the same last decimal.",
+  "kind": "scalar",
+  "expression": "(((coalesce(w1, 0.0) + coalesce(w2, 0.0)) + coalesce(w3, 0.0)) + coalesce(w4, 0.0)) / nullif(CAST((w1 IS NOT NULL)::INT + (w2 IS NOT NULL)::INT + (w3 IS NOT NULL)::INT + (w4 IS NOT NULL)::INT AS DOUBLE), 0.0)",
+  "arguments": [
+    {
+      "name": "w1",
+      "type": "Float64"
+    },
+    {
+      "name": "w2",
+      "type": "Float64"
+    },
+    {
+      "name": "w3",
+      "type": "Float64"
+    },
+    {
+      "name": "w4",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Float64",
+  "tests": [
+    {
+      "name": "skips missing weeks",
+      "arguments": [
+        [
+          1,
+          2,
+          3,
+          4
+        ],
+        [
+          1,
+          null,
+          3,
+          null
+        ],
+        [
+          null,
+          null,
+          null,
+          null
+        ]
+      ],
+      "expected": [
+        2.5,
+        2,
+        null
+      ]
+    }
+  ]
+}

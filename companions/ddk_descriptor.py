@@ -48,6 +48,7 @@ from companions.odcs import (
     partition_values_for_path,
     verify_lineage_sidecar,
 )
+from companions.plain_language import PLAIN_WORDING
 from eavs.config import resolve_data_dir
 from eavs.io import file_sha256, write_text_atomic
 
@@ -2692,6 +2693,10 @@ def build_descriptor(
             "partition_keys": part_keys,
             **{k: dataset[k] for k in ("role", "origin", "model") if k in dataset},
         }
+        if wording := PLAIN_WORDING.get(entry["table_name"]):
+            table_entry["title"] = wording.title
+            table_entry["description"] = wording.description
+            table_entry["row_meaning"] = wording.row_meaning
         if entry.get("layer") is not None:
             table_entry["layer"] = entry["layer"]
         if "series" in dataset:

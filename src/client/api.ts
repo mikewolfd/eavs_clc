@@ -16,6 +16,8 @@ import type {
   StateTileDatum,
   TableDetailResponse,
   TopicDetailResponse,
+  ZipAreaResponse,
+  ZipPlace,
   VcuListResponse,
 } from '../server/types';
 import { fetchJson } from './transport';
@@ -167,6 +169,8 @@ export interface ExploreQueryParams {
   pageSize?: number;
 }
 
+export type ZipLookup = ZipPlace & Pick<ZipAreaResponse, 'electionMail'>;
+
 export const api = {
   getHomeSummary(): Promise<HomeSummaryResponse> {
     return fetchJson<HomeSummaryResponse>('/api/ddk/summary');
@@ -244,6 +248,13 @@ export const api = {
     return fetchJson<StateDetailResponse>(
       `/api/places/state/${encodeURIComponent(stateAbbr)}${qs ? `?${qs}` : ''}`,
     );
+  },
+
+  /** Null for a number that isn't a ZIP code we know. */
+  async getZip(zip: string): Promise<ZipLookup | null> {
+    const area = await fetchJson<ZipAreaResponse>(`/api/places/zips/${zip.slice(0, 3)}`);
+    const place = area.zips[zip];
+    return place ? { ...place, electionMail: area.electionMail } : null;
   },
 
   getCountyDetail(fips: string, year?: number): Promise<CountyDetailResponse> {

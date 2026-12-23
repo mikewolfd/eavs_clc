@@ -4,8 +4,8 @@ Run after ``companions.crosswalks.hud_zip`` has saved its Parquet files::
 
     uv run python scripts/zip_lookup/build_zip_lookup.py path/to/crosswalks/hud_zip
 
-One row per ZIP code. ``counties`` and ``districts`` hold ``geoid:share`` pairs, largest first, where
-the share is the part of the ZIP code's home addresses in that place. A ZIP code with no home
+One row per ZIP code. ``counties`` and ``districts`` hold ``geoid:share`` pairs, largest first.
+The share is the part of the ZIP code's home addresses in that place. A ZIP code with no home
 addresses (post office boxes, single businesses) uses its share of all addresses instead.
 Districts are those of the 119th Congress, with Census codes (``1198`` for D.C.).
 """

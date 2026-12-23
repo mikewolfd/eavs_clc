@@ -6,6 +6,7 @@ import { ErrorState, FindingCard, LoadingState, ShowNumbersToggle } from '../com
 import { HomeMap } from '../components/HomeMap';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+import { searchAddress } from '../zip';
 
 const SHORTCUTS = [
   { label: 'Check my county', to: '/places' },
@@ -15,7 +16,7 @@ const SHORTCUTS = [
 ];
 
 const PLACE_KINDS = [
-  { title: 'Your county', body: 'Every topic, compared with similar counties.', to: '/places' },
+  { title: 'Your county', body: 'Find it by ZIP code or name. Every topic, compared with similar counties.', to: '/places' },
   { title: 'Your state', body: 'Its counties, its laws and its reporting score.', to: '/places#states' },
   { title: 'Your congressional district', body: 'What county records can say about the area you vote for Congress in.', to: '/places#districts' },
   { title: 'Compare places', body: 'Two to four side by side.', to: '/places/compare' },
@@ -53,8 +54,7 @@ export function HomePage() {
 
   const handleSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = query.trim();
-    navigate(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/search');
+    navigate(searchAddress(query));
   };
 
   return (
@@ -78,18 +78,18 @@ export function HomePage() {
             <form
               onSubmit={handleSearch}
               role="search"
-              aria-label="Search a place or a topic"
+              aria-label="Search a ZIP code, a place or a topic"
               className="flex flex-wrap sm:flex-nowrap gap-2.5 max-w-2xl mb-8"
             >
               <label htmlFor="home-search-input" className="sr-only">
-                Search a place or a topic
+                Search a ZIP code, a place or a topic
               </label>
               <input
                 id="home-search-input"
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Your county, your state, or a topic"
+                placeholder="ZIP code, county or topic"
                 className="dd-input flex-1 min-w-[220px]"
               />
               <button type="submit" className="dd-btn dd-btn-primary px-6">

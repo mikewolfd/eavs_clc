@@ -16,6 +16,10 @@ declare const __BUILD_ID__: string;
 export { mockStore } from '../mock-storage';
 export const FEED_REGISTRY = feeds as unknown as FeedRegistry;
 export const loadErrata = () => parseCsv(errataCsv);
+/** The browser never needs the whole list: every group of ZIP codes has a saved answer. */
+export const loadZipPlaces = async (): Promise<Array<Record<string, string>>> => {
+  throw new Error('ZIP codes are answered from saved files');
+};
 export const loadEricTimeline = () => parseCsv(ericCsv);
 
 type Row = Record<string, unknown>;

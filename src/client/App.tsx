@@ -15,6 +15,7 @@ import { PlacesIndexPage } from './pages/PlacesIndexPage';
 import { StatePage } from './pages/StatePage';
 import { CountyPage } from './pages/CountyPage';
 import { ExplorePage } from './pages/ExplorePage';
+import { ZipPage } from './pages/ZipPage';
 import { WaitTimesPage } from './pages/WaitTimesPage';
 import { MethodPage } from './pages/MethodPage';
 import { NotFoundPage } from './pages/NotFoundPage';
@@ -72,6 +73,7 @@ export function App() {
           <Route path="/questions" element={<Navigate to="/topics" replace />} />
           <Route path="/questions/:slug" element={<QuestionAddress />} />
           <Route path="/places" element={<PlacesIndexPage />} />
+          <Route path="/places/zip" element={<ZipPage />} />
           <Route path="/places/compare" element={<ComparePage />} />
           <Route path="/places/:state/districts/:code" element={<DistrictPage />} />
           <Route path="/places/:state" element={<StatePage />} />

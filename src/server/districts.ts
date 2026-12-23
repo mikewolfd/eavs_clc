@@ -114,6 +114,11 @@ function districtStore(store: CoreStore): Promise<DistrictStore> {
 
 const byNumber = (a: DistrictSummary, b: DistrictSummary) => a.geoid.localeCompare(b.geoid);
 
+/** The Congress whose lines the site's districts use. */
+export async function newestCongress(store: CoreStore): Promise<number> {
+  return (await districtStore(store)).congress;
+}
+
 export async function districtsInState(store: CoreStore, stateAbbr: string): Promise<DistrictSummary[]> {
   const { byGeoid } = await districtStore(store);
   return [...byGeoid.values()].filter((d) => d.stateAbbr === stateAbbr.toUpperCase()).sort(byNumber);

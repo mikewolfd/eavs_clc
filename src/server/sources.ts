@@ -8,4 +8,6 @@ export { FEED_REGISTRY } from '../poller.js';
 export { getDdkCatalog, loadOptionalParquetTable, loadParquetTable } from './ddk-client.js';
 
 export const loadErrata = () => loadCsvFile('upstream_errata.csv');
+/** ZIP codes and the counties and districts they reach. Built by scripts/zip_lookup. */
+export const loadZipPlaces = async () => loadCsvFile('zip_places.csv');
 export const loadEricTimeline = () => loadCsvFile('eric_membership_timeline.csv');

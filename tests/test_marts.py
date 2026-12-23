@@ -10923,8 +10923,12 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
     monkeypatch.undo()
 
     err_idx = mart._load_errata_index()
-    assert (2024, "CT", "09110") in err_idx.mart3_mask_counties
-    assert (2024, "CT", "09120") in err_idx.mart3_mask_counties
+    assert (2024, "CT", "09110") not in err_idx.mart3_mask_counties
+    assert (2024, "CT", "09120") not in err_idx.mart3_mask_counties
+    assert (2024, "CT", "09110") in err_idx.mart3_sentinel_mask_counties
+    assert (2024, "CT", "09120") in err_idx.mart3_sentinel_mask_counties
+    assert (2024, "CT", "0900387000") in err_idx.mart3_mask_juris_fips10
+    assert (2024, "CT", "0900174190") in err_idx.mart3_mask_juris_fips10
     assert (2024, "CT") not in err_idx.all_state_year_keys
     assert (2020, "AL", "01095") in err_idx.mart3_mask_counties
     assert (2020, "IL", "17053") in err_idx.mart3_mask_counties
@@ -10960,6 +10964,7 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
             {"State_Abbr": "NC", "county_fips_2022": "37183"},
             {"State_Abbr": "WA", "county_fips_2022": "53033"},
             {"State_Abbr": "VT", "county_fips_2022": "50001"},
+            {"State_Abbr": "OR", "county_fips_2022": "41001"},
             {"State_Abbr": "CA", "county_fips_2022": "06063"},
             {"State_Abbr": "CA", "county_fips_2022": "06065"},
             {"State_Abbr": "OH", "county_fips_2022": "39001"},
@@ -10969,13 +10974,36 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
         ],
     )
     ts_rows = [
-        # VT 2024 legitimate cured overlap: count(100) + rej(5) > ret(102) <= ret(102) + cure(6)
+        # VT 2024 is quarantined under VT_S_TOWN_FIPS_SHIFT across county marts 2/3/4/6!
         {
             "eavs_row_id": "2024|VT|5000100000",
             "Year": 2024,
             "State_Abbr": "VT",
             "FIPSCode": "5000100000",
             "Jurisdiction_Name": "ADDISON",
+            "regist_tot": 1000,
+            "regist_actv": 950,
+            "turnout_tot": 600,
+            "mail_trans_tot": 200,
+            "mail_ret": 102,
+            "mail_count": 100,
+            "mail_rej_tot": 5,
+            "mail_cure_count": 6,
+            "turnout_mail": 100,
+            "turnout_ed": 400,
+            "turnout_ev": 100,
+            "pworker_tot": 10,
+            "pollplace_ed_tot": 5,
+            "remov_tot": 50,
+            "remov_novote": 10,
+        },
+        # OR 2024 legitimate cured overlap: count(100) + rej(5) > ret(102) <= ret(102) + cure(6)
+        {
+            "eavs_row_id": "2024|OR|4100100000",
+            "Year": 2024,
+            "State_Abbr": "OR",
+            "FIPSCode": "4100100000",
+            "Jurisdiction_Name": "BAKER",
             "regist_tot": 1000,
             "regist_actv": 950,
             "turnout_tot": 600,
@@ -11470,9 +11498,15 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_cured"]) == pytest.approx(50.0)
     assert float(m2.loc[(2024, "37183"), "state_admin_mail_rejected"]) == pytest.approx(50.0)
     # Sub-1% cure overlap with mcnt < ret keeps mail_return_rate/mail_rejection_rate
-    # while masking estimated_unreturned_plus_rejected_mail.
-    assert float(m2.loc[(2024, "50001"), "eavs_mail_return_rate"]) == pytest.approx(102.0 / 200.0)
-    assert float(m2.loc[(2024, "50001"), "eavs_mail_rejection_rate"]) == pytest.approx(5.0 / 102.0)
+    # while masking estimated_unreturned_plus_rejected_mail (tested on clean OR 41001).
+    assert float(m2.loc[(2024, "41001"), "eavs_mail_return_rate"]) == pytest.approx(102.0 / 200.0)
+    assert float(m2.loc[(2024, "41001"), "eavs_mail_rejection_rate"]) == pytest.approx(5.0 / 102.0)
+    assert pd.isna(m2.loc[(2024, "41001"), "estimated_unreturned_plus_rejected_mail"])
+    # VT 2024 is quarantined under VT_S_TOWN_FIPS_SHIFT (all EAVS mail counts/rates NULL).
+    assert bool(m2.loc[(2024, "50001"), "has_upstream_errata_flag"]) is True
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_ret"])
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_return_rate"])
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_rejection_rate"])
     assert pd.isna(m2.loc[(2024, "50001"), "estimated_unreturned_plus_rejected_mail"])
     # OH 2024 ret > sent masked AND empty state_admin_mail_source masked
     assert pd.isna(m2.loc[(2024, "39001"), "eavs_mail_return_rate"])
@@ -11953,8 +11987,12 @@ def test_round6_mart3_f5_errata_va_ne_ct_and_multi_juris_fail_closed(
     import companions.mart as mart_mod
 
     idx = mart_mod._load_errata_index()
-    assert (2024, "CT", "09110") in idx.mart3_mask_counties
-    assert (2024, "CT", "09120") in idx.mart3_mask_counties
+    assert (2024, "CT", "09110") not in idx.mart3_mask_counties
+    assert (2024, "CT", "09120") not in idx.mart3_mask_counties
+    assert (2024, "CT", "09110") in idx.mart3_sentinel_mask_counties
+    assert (2024, "CT", "09120") in idx.mart3_sentinel_mask_counties
+    assert (2024, "CT", "0900387000") in idx.mart3_mask_juris_fips10
+    assert (2024, "CT", "0900174190") in idx.mart3_mask_juris_fips10
     assert (2006, "VA", "51001") in idx.mart3_mask_counties
     assert (2008, "NE", "31119") in idx.mart3_mask_counties
     assert (2006, "SC") in idx.all_state_year_keys
@@ -13076,3 +13114,1697 @@ def test_wave8_integrity_regressions_offline(tmp_path: Path) -> None:
     assert "kuriwaki_2020" in str(tx_fb["cvr_sources"])
     assert pd.isna(tx_fb["cvr_undervotes"])
     assert pd.isna(tx_fb["cvr_overvotes"])
+
+
+# ---------------------------------------------------------------------------
+# Wave 2A: New England & Sub-County VCU Remediation Tests (Seams 1-10)
+# ---------------------------------------------------------------------------
+
+
+def test_wave2a_source_tracker_prefers_data_dir_over_extra_roots(tmp_path: Path) -> None:
+    """Seam 1: _SourceTracker.load_first prefers hits under data_dir over extra_roots."""
+    from companions.mart import _SourceTracker
+
+    data_dir = tmp_path / "a_data"
+    extra_root = tmp_path / "z_extra"
+    write_parquet_atomic(
+        pd.DataFrame([{"src": "data_dir"}]),
+        data_dir / "external" / "companions_local" / "finance" / "sample_table.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame([{"src": "extra_root"}]),
+        extra_root / "z_archive" / "sample_table.parquet",
+    )
+    tracker = _SourceTracker.discover(data_dir, extra_roots=(extra_root,))
+    loaded = tracker.load_first("sample_table", ("sample_table*.parquet",))
+    assert loaded is not None
+    assert str(loaded["src"].iloc[0]) == "data_dir"
+
+
+def test_wave2a_errata_index_grain_and_vt_shift_quarantine(tmp_path: Path) -> None:
+    """Seams 2 & 3: errata scoping, geo_reporting_grain, and VT_S_TOWN_FIPS_SHIFT quarantine."""
+    from companions import mart
+
+    idx = mart._load_errata_index()
+    assert (2024, "MA") in idx.pollworker_floor_state_years
+    assert (2024, "MA") in idx.pollworker_swap_state_years
+    assert (2024, "MA") not in idx.all_state_year_keys
+    assert (2020, "MA") in idx.medsl_blanks_folded_state_years
+    assert (2020, "ME") in idx.medsl_blanks_folded_state_years
+    assert (2020, "MA") not in idx.all_state_year_keys
+    assert (2020, "ME") not in idx.all_state_year_keys
+    assert {(2014, "VT"), (2016, "VT"), (2020, "VT"), (2024, "VT")}.issubset(
+        idx.vt_shift_state_years
+    )
+    assert {(2014, "VT"), (2016, "VT"), (2020, "VT"), (2024, "VT")}.issubset(
+        idx.all_state_year_keys
+    )
+
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "VT", "county_fips_2022": "50001"},
+            {"State_Abbr": "IL", "county_fips_2022": "17031"},
+            {"State_Abbr": "VA", "county_fips_2022": "51059"},
+        ],
+    )
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|VT|5000100100",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON TOWN",
+                "regist_tot": 1_000.0,
+                "regist_actv": 900.0,
+                "turnout_tot": 700.0,
+                "turnout_ed": 400.0,
+                "turnout_ev": 100.0,
+                "mail_trans_tot": 250.0,
+                "mail_ret": 200.0,
+                "mail_count": 195.0,
+                "mail_rej_tot": 5.0,
+                "remov_tot": 50.0,
+                "remov_novote": 10.0,
+                "pworker_tot": 20.0,
+                "precinct_tot": 2.0,
+            },
+            {
+                "eavs_row_id": "2022|VT|5000100100",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON TOWN",
+                "regist_tot": 1_000.0,
+                "regist_actv": 900.0,
+                "turnout_tot": 700.0,
+                "turnout_ed": 400.0,
+                "turnout_ev": 100.0,
+                "mail_trans_tot": 250.0,
+                "mail_ret": 200.0,
+                "mail_count": 195.0,
+                "mail_rej_tot": 5.0,
+                "remov_tot": 50.0,
+                "remov_novote": 10.0,
+                "pworker_tot": 20.0,
+                "precinct_tot": 2.0,
+            },
+            {
+                "eavs_row_id": "2024|IL|1703100000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "Jurisdiction_Name": "COOK COUNTY",
+                "regist_tot": 10_000.0,
+                "regist_actv": 9_000.0,
+                "turnout_tot": 7_000.0,
+                "turnout_ed": 4_000.0,
+                "turnout_ev": 2_000.0,
+                "mail_trans_tot": 1_500.0,
+                "mail_ret": 1_000.0,
+                "mail_count": 990.0,
+                "mail_rej_tot": 10.0,
+                "remov_tot": 200.0,
+                "remov_novote": 50.0,
+                "pworker_tot": 100.0,
+                "precinct_tot": 20.0,
+            },
+            {
+                "eavs_row_id": "2024|IL|1714000000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1714000000",
+                "Jurisdiction_Name": "CHICAGO",
+                "regist_tot": 8_000.0,
+                "regist_actv": 7_000.0,
+                "turnout_tot": 5_000.0,
+                "turnout_ed": 3_000.0,
+                "turnout_ev": 1_500.0,
+                "mail_trans_tot": 800.0,
+                "mail_ret": 500.0,
+                "mail_count": 495.0,
+                "mail_rej_tot": 5.0,
+                "remov_tot": 150.0,
+                "remov_novote": 30.0,
+                "pworker_tot": 80.0,
+                "precinct_tot": 15.0,
+            },
+            {
+                "eavs_row_id": "2024|VA|5105900000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5105900000",
+                "Jurisdiction_Name": "FAIRFAX COUNTY",
+                "regist_tot": 5_000.0,
+                "regist_actv": 4_500.0,
+                "turnout_tot": 3_500.0,
+                "turnout_ed": 2_000.0,
+                "turnout_ev": 1_000.0,
+                "mail_trans_tot": 600.0,
+                "mail_ret": 500.0,
+                "mail_count": 490.0,
+                "mail_rej_tot": 10.0,
+                "remov_tot": 100.0,
+                "remov_novote": 20.0,
+                "pworker_tot": 50.0,
+                "precinct_tot": 10.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|VT|5000100100",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON TOWN",
+                "canonical_geo_id": "VT:5000100100",
+                "county_fips_2022": "50001",
+                "county_fips_2020": "50001",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|VT|5000100100",
+                "Year": 2022,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON TOWN",
+                "canonical_geo_id": "VT:5000100100",
+                "county_fips_2022": "50001",
+                "county_fips_2020": "50001",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|IL|1703100000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1703100000",
+                "Jurisdiction_Name": "COOK COUNTY",
+                "canonical_geo_id": "IL:1703100000",
+                "county_fips_2022": "17031",
+                "county_fips_2020": "17031",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2024|IL|1714000000",
+                "Year": 2024,
+                "State_Abbr": "IL",
+                "FIPSCode": "1714000000",
+                "Jurisdiction_Name": "CHICAGO",
+                "canonical_geo_id": "IL:1714000000",
+                "county_fips_2022": "17031",
+                "county_fips_2020": "17031",
+                "geo_resolution": "municipal_board",
+            },
+            {
+                "eavs_row_id": "2024|VA|5105900000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5105900000",
+                "Jurisdiction_Name": "FAIRFAX COUNTY",
+                "canonical_geo_id": "VA:5105900000",
+                "county_fips_2022": "51059",
+                "county_fips_2020": "51059",
+                "geo_resolution": "county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert str(m2.loc[(2022, "50001"), "geo_reporting_grain"]) == "municipality"
+    assert bool(m2.loc[(2022, "50001"), "is_statistical_county_rollup"]) is True
+    assert float(m2.loc[(2022, "50001"), "eavs_mail_ret"]) == pytest.approx(200.0)
+    assert str(m2.loc[(2024, "17031"), "geo_reporting_grain"]) == "county_and_board"
+    assert bool(m2.loc[(2024, "17031"), "is_statistical_county_rollup"]) is False
+    assert str(m2.loc[(2024, "51059"), "geo_reporting_grain"]) == "county"
+    assert bool(m2.loc[(2024, "51059"), "is_statistical_county_rollup"]) is False
+    # Shifted VT 2024 quarantined in mart_2/3/4/6, NOT masked in mart_7.
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_ret"])
+    assert pd.isna(m2.loc[(2024, "50001"), "eavs_mail_rejection_rate"])
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m3.loc[(2024, "50001"), "eavs_regist_tot"])
+    assert pd.isna(m3.loc[(2024, "50001"), "eavs_purge_rate_tot"])
+    assert float(m3.loc[(2022, "50001"), "eavs_purge_rate_tot"]) == pytest.approx(0.05)
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m4.loc[(2024, "50001"), "eavs_turnout_tot"])
+    assert pd.isna(m4.loc[(2024, "50001"), "eavs_voters_per_pollworker"])
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert pd.isna(m6.loc[(2024, "50001"), "eavs_regist_tot"])
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert float(m7.loc[(2024, "50001"), "eavs_regist_tot"]) == pytest.approx(1_000.0)
+
+
+def test_wave2a_mart1_medsl_blanks_folded_masks_county_ratio_preserves_state_residual(
+    tmp_path: Path,
+) -> None:
+    """Seam 4: Mart 1 flags 2020 MA/ME blank absorption and masks only county ratio."""
+    data_dir = tmp_path / "data"
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2020|MA|2502507000",
+                "Year": 2020,
+                "State_Full": "MASSACHUSETTS",
+                "State_Abbr": "MA",
+                "FIPSCode": "2502507000",
+                "county_fips": "25025",
+                "Jurisdiction_Name": "BOSTON",
+                "regist_tot": 400_000.0,
+                "regist_actv": 350_000.0,
+                "turnout_tot": 300_000.0,
+            },
+            {
+                "eavs_row_id": "2020|VA|5105900000",
+                "Year": 2020,
+                "State_Full": "VIRGINIA",
+                "State_Abbr": "VA",
+                "FIPSCode": "5105900000",
+                "county_fips": "51059",
+                "Jurisdiction_Name": "FAIRFAX COUNTY",
+                "regist_tot": 700_000.0,
+                "regist_actv": 650_000.0,
+                "turnout_tot": 500_000.0,
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    ext = data_dir / "external" / "companions"
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "MA",
+                    "office": "US PRESIDENT",
+                    "stage": "GEN",
+                    "special": False,
+                    "total_votes": 298_000.0,
+                    "residual_votes": 2_000.0,
+                    "residual_vote_rate": 2_000.0 / 300_000.0,
+                    "margin_pct": 0.30,
+                },
+                {
+                    "Year": 2020,
+                    "State_Abbr": "VA",
+                    "office": "US PRESIDENT",
+                    "stage": "GEN",
+                    "special": False,
+                    "total_votes": 495_000.0,
+                    "residual_votes": 5_000.0,
+                    "residual_vote_rate": 5_000.0 / 500_000.0,
+                    "margin_pct": 0.10,
+                },
+            ]
+        ),
+        ext / "medsl" / "medsl_state_summary.parquet",
+    )
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2020,
+                    "State_Abbr": "MA",
+                    "medsl_matched": True,
+                    "total_pres_votes": 300_000.0,
+                    "medsl_blanks_folded_into_other_flag": True,
+                },
+                {
+                    "Year": 2020,
+                    "State_Abbr": "VA",
+                    "medsl_matched": True,
+                    "total_pres_votes": 495_000.0,
+                    "medsl_blanks_folded_into_other_flag": False,
+                },
+            ]
+        ),
+        data_dir / "enriched" / "eavs_medsl_presidential.parquet",
+    )
+    m1 = pd.read_parquet(
+        build_mart_1_turnout_residual_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "State_Abbr"])
+    ma20 = m1.loc[(2020, "MA")]
+    assert bool(ma20["medsl_blanks_folded_into_other_flag"]) is True
+    assert bool(ma20["has_upstream_errata_flag"]) is False
+    assert pd.isna(ma20["eavs_vs_medsl_county_ratio"])
+    # medsl_state_summary exact residual votes must NOT be masked!
+    assert float(ma20["medsl_pres_residual_votes"]) == pytest.approx(2_000.0)
+    assert float(ma20["medsl_pres_residual_vote_rate"]) == pytest.approx(2_000.0 / 300_000.0)
+    va20 = m1.loc[(2020, "VA")]
+    assert bool(va20["medsl_blanks_folded_into_other_flag"]) is False
+    assert float(va20["eavs_vs_medsl_county_ratio"]) == pytest.approx(500_000.0 / 495_000.0)
+
+
+def test_wave2a_mart2_ri2020_split_and_me_absentee_footer_town_match(tmp_path: Path) -> None:
+    """Seam 5: RI 2020 rejection rate split + Maine absentee footer strip, town map & CVR codes."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "RI", "county_fips_2022": "44007"},
+            {"State_Abbr": "KS", "county_fips_2022": "20143"},
+            {"State_Abbr": "ME", "county_fips_2022": "23005"},
+        ],
+    )
+    ts_df = pd.DataFrame(
+        [
+            # RI 2020: mail_trans_tot == mail_count and mail_ret == mail_count + mail_rej_tot
+            {
+                "eavs_row_id": "2020|RI|4400759000",
+                "Year": 2020,
+                "State_Abbr": "RI",
+                "FIPSCode": "4400759000",
+                "Jurisdiction_Name": "PROVIDENCE",
+                "regist_tot": 100_000.0,
+                "turnout_tot": 60_000.0,
+                "turnout_mail": 20_000.0,
+                "mail_trans_tot": 19_900.0,
+                "mail_ret": 20_000.0,
+                "mail_count": 19_900.0,
+                "mail_rej_tot": 100.0,
+            },
+            # KS 2022: mcnt == ret with rej > 0 MUST stay strictly masked!
+            {
+                "eavs_row_id": "2022|KS|2014300000",
+                "Year": 2022,
+                "State_Abbr": "KS",
+                "FIPSCode": "2014300000",
+                "Jurisdiction_Name": "OTTAWA COUNTY",
+                "regist_tot": 5_000.0,
+                "turnout_tot": 2_500.0,
+                "turnout_mail": 500.0,
+                "mail_trans_tot": 600.0,
+                "mail_ret": 500.0,
+                "mail_count": 500.0,
+                "mail_rej_tot": 10.0,
+            },
+            # ME 2026: town Portland -> Cumberland County 23005
+            {
+                "eavs_row_id": "2026|ME|2300560545",
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "FIPSCode": "2300560545",
+                "Jurisdiction_Name": "PORTLAND CITY",
+                "regist_tot": 50_000.0,
+                "turnout_tot": 35_000.0,
+                "turnout_mail": 10_000.0,
+                "mail_trans_tot": 11_000.0,
+                "mail_ret": 10_000.0,
+                "mail_count": 9_900.0,
+                "mail_rej_tot": 100.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2020|RI|4400759000",
+                "Year": 2020,
+                "State_Abbr": "RI",
+                "FIPSCode": "4400759000",
+                "Jurisdiction_Name": "PROVIDENCE",
+                "canonical_geo_id": "RI:4400759000",
+                "county_fips_2022": "44007",
+                "county_fips_2020": "44007",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|KS|2014300000",
+                "Year": 2022,
+                "State_Abbr": "KS",
+                "FIPSCode": "2014300000",
+                "Jurisdiction_Name": "OTTAWA COUNTY",
+                "canonical_geo_id": "KS:2014300000",
+                "county_fips_2022": "20143",
+                "county_fips_2020": "20143",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2026|ME|2300560545",
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "FIPSCode": "2300560545",
+                "Jurisdiction_Name": "PORTLAND CITY",
+                "canonical_geo_id": "ME:2300560545",
+                "county_fips_2022": "23005",
+                "county_fips_2020": "23005",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local" / "state_admin" / "me_absentee"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                # Real ME codes (ACT/ACU/REJ/RNC) + numeric commissioner code '1' + NULL county_fips
+                {
+                    "Year": 2026,
+                    "municipality": "PORTLAND",
+                    "county_code": "1",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "ACT",
+                    "ballot_count": 900,
+                },
+                {
+                    "Year": 2026,
+                    "municipality": "PORTLAND",
+                    "county_code": "1",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "ACU",
+                    "ballot_count": 50,
+                },
+                {
+                    "Year": 2026,
+                    "municipality": "PORTLAND",
+                    "county_code": "1",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "REJ",
+                    "ballot_count": 30,
+                },
+                {
+                    "Year": 2026,
+                    "municipality": "PORTLAND",
+                    "county_code": "1",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "RNC",
+                    "ballot_count": 20,
+                },
+                {
+                    "Year": 2026,
+                    "municipality": "PORTLAND",
+                    "county_code": "1",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "ISS",
+                    "ballot_count": 100,
+                },
+                # Statewide footer row that MUST be stripped before summing!
+                {
+                    "Year": 2026,
+                    "municipality": "Total Issued: 325586",
+                    "county_code": "",
+                    "county_fips_2022": pd.NA,
+                    "ballot_status": "ACT",
+                    "ballot_count": 325_586,
+                },
+            ]
+        ),
+        ext / "me_absentee_summary.parquet",
+        source_urls=["https://example.test/me-ab"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # RI 2020: exact rejection rate emitted, return/unreturned/estimated_lost stay NULL
+    ri20 = m2.loc[(2020, "44007")]
+    assert float(ri20["eavs_mail_rejection_rate"]) == pytest.approx(100.0 / 20_000.0)
+    assert pd.isna(ri20["eavs_mail_return_rate"])
+    assert pd.isna(ri20["eavs_unreturned_mail_count"])
+    assert pd.isna(ri20["eavs_unreturned_mail_rate"])
+    assert pd.isna(ri20["estimated_unreturned_plus_rejected_mail"])
+    # KS 2022: mcnt == ret & rej > 0 remains strictly masked
+    ks22 = m2.loc[(2022, "20143")]
+    assert pd.isna(ks22["eavs_mail_rejection_rate"])
+    assert pd.isna(ks22["eavs_mail_return_rate"])
+    # ME 2026: footer stripped, PORTLAND mapped to 23005, ACT+ACU=950, REJ+RNC=50, ret=1000
+    me26 = m2.loc[(2026, "23005")]
+    assert str(me26["state_admin_mail_source"]) == "me_absentee"
+    assert float(me26["state_admin_mail_sent"]) == pytest.approx(1_100.0)
+    assert float(me26["state_admin_mail_returned"]) == pytest.approx(1_000.0)
+    assert float(me26["state_admin_mail_accepted"]) == pytest.approx(950.0)
+    assert float(me26["state_admin_mail_rejected"]) == pytest.approx(50.0)
+    assert float(me26["state_admin_mail_rejection_rate"]) == pytest.approx(50.0 / 1_000.0)
+    assert bool(me26["state_admin_mail_conservation_bad_flag"]) is False
+
+
+def test_wave2a_mart3_ct_town_exclusion_sentinel_mask_and_wi_2023_cycle_map(
+    tmp_path: Path,
+) -> None:
+    """Seam 6: CT 2024 town exclusion (<10%), sentinel masking, and WI 2023->2024 cycle map."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "CT", "county_fips_2022": "09110"},
+            {"State_Abbr": "WI", "county_fips_2022": "55025"},
+            {"State_Abbr": "VT", "county_fips_2022": "50001"},
+        ],
+    )
+    ts_df = pd.DataFrame(
+        [
+            # CT 2024 09110: Hartford (190k) + erratum Windsor 0900387000 (10k = 5% < 10%)
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "regist_tot": 190_000.0,
+                "regist_actv": 171_000.0,
+                "remov_tot": 19_000.0,
+                "remov_novote": 3_800.0,
+            },
+            {
+                "eavs_row_id": "2024|CT|0900387000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900387000",
+                "Jurisdiction_Name": "WINDSOR",
+                "regist_tot": 10_000.0,
+                "regist_actv": 8_000.0,
+                "remov_tot": 4_134.0,
+                "remov_novote": 500.0,
+            },
+            # WI 2024 Dane County 55025
+            {
+                "eavs_row_id": "2024|WI|5502548000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "5502548000",
+                "Jurisdiction_Name": "MADISON CITY",
+                "regist_tot": 200_000.0,
+                "regist_actv": 190_000.0,
+                "remov_tot": 10_000.0,
+                "remov_novote": 2_000.0,
+            },
+            # VT 2024 shifted cycle (sentinel_* must be masked too!)
+            {
+                "eavs_row_id": "2024|VT|5000100100",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON",
+                "regist_tot": 1_000.0,
+                "regist_actv": 900.0,
+                "remov_tot": 50.0,
+                "remov_novote": 10.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "canonical_geo_id": "CT:0900337000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|CT|0900387000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900387000",
+                "Jurisdiction_Name": "WINDSOR",
+                "canonical_geo_id": "CT:0900387000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|WI|5502548000",
+                "Year": 2024,
+                "State_Abbr": "WI",
+                "FIPSCode": "5502548000",
+                "Jurisdiction_Name": "MADISON CITY",
+                "canonical_geo_id": "WI:5502548000",
+                "county_fips_2022": "55025",
+                "county_fips_2020": "55025",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|VT|5000100100",
+                "Year": 2024,
+                "State_Abbr": "VT",
+                "FIPSCode": "5000100100",
+                "Jurisdiction_Name": "ADDISON",
+                "canonical_geo_id": "VT:5000100100",
+                "county_fips_2022": "50001",
+                "county_fips_2020": "50001",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "report_year": 2023,
+                    "county_fips_2022": "55025",
+                    "total_deactivated": 4_200.0,
+                    "no_response": 3_100.0,
+                }
+            ]
+        ),
+        ext / "state_admin" / "wi_list_maintenance_muni.parquet",
+        source_urls=["https://example.test/wi-lm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "09110",
+                    "migration_outflow_count": 4_000.0,
+                    "adult_deaths_count": 1_000.0,
+                    "expected_natural_churn_count": 5_000.0,
+                    "expected_natural_churn_rate": 0.05,
+                    "churn_components_complete": True,
+                }
+            ]
+        ),
+        ext / "expected_churn" / "expected_churn_county_year.parquet",
+        source_urls=["https://example.test/churn"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "voter_churn_rate": 0.12,
+                    "expected_churn_rate": 0.05,
+                    "eb_posterior_churn_rate": 0.11,
+                    "churn_anomaly_z": 3.01,
+                    "nmf_residual": 0.04,
+                    "churn_anomaly_flag": True,
+                    "data_source_tier": "EAVS_BIENNIAL_AGGREGATE",
+                    "eric_status": "MEMBER",
+                    "source_license": "EAVS_PUBLIC_DOMAIN",
+                },
+                {
+                    "Year": 2024,
+                    "State_Abbr": "VT",
+                    "county_fips_2022": "50001",
+                    "voter_churn_rate": 0.09,
+                    "expected_churn_rate": 0.04,
+                    "eb_posterior_churn_rate": 0.08,
+                    "churn_anomaly_z": 2.5,
+                    "nmf_residual": 0.02,
+                    "churn_anomaly_flag": True,
+                    "data_source_tier": "EAVS_BIENNIAL_AGGREGATE",
+                    "eric_status": "MEMBER",
+                    "source_license": "EAVS_PUBLIC_DOMAIN",
+                },
+            ]
+        ),
+        ext / "sentinel" / "sentinel_churn_anomaly_scores.parquet",
+        source_urls=["https://example.test/sentinel"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m3 = pd.read_parquet(
+        build_mart_3_list_maintenance_policy(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    ct = m3.loc[(2024, "09110")]
+    assert bool(ct["has_upstream_errata_flag"]) is True
+    assert bool(ct["is_partial_county_reporting"]) is True
+    assert str(ct["county_rollup_completeness_tier"]) == "partial_intra_county"
+    assert float(ct["excluded_errata_voter_share"]) == pytest.approx(10_000.0 / 200_000.0)
+    # Clean town rate (19k / 190k = 0.10) emitted while Windsor (4,134/10k) is excluded!
+    assert float(ct["eavs_purge_rate_tot"]) == pytest.approx(0.10)
+    assert float(ct["purge_vs_expected_churn_ratio"]) == pytest.approx(0.10 / (0.05 * 1.95))
+    # All 6 pre-baked sentinel_* columns MUST stay strictly NULL on CT 09110 AND VT 50001!
+    for scol in (
+        "voter_churn_rate",
+        "sentinel_expected_churn_rate",
+        "sentinel_eb_posterior_churn_rate",
+        "sentinel_churn_anomaly_z",
+        "sentinel_nmf_residual",
+        "sentinel_churn_anomaly_flag",
+    ):
+        assert pd.isna(ct[scol]), f"CT 09110 {scol} should be NULL"
+        assert pd.isna(m3.loc[(2024, "50001"), scol]), f"VT 50001 {scol} should be NULL"
+    # WI 2023 list maintenance mapped cleanly onto Year=2024!
+    wi = m3.loc[(2024, "55025")]
+    assert float(wi["state_nvra_removals_total"]) == pytest.approx(4_200.0)
+    assert float(wi["state_nvra_inactive_purge"]) == pytest.approx(3_100.0)
+    assert str(wi["state_nvra_source"]) == "wi_list_maint"
+
+
+def test_wave2a_mart4_ma_pworker_statutory_floor_and_partial_county_feeds(tmp_path: Path) -> None:
+    """Seam 7: MA 2022/2024 statutory floor (mart_4-only errata), partial feeds, and VT shocks."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "MA", "county_fips_2022": "25017"},
+            {"State_Abbr": "MA", "county_fips_2022": "25019"},
+            {"State_Abbr": "MI", "county_fips_2022": "26163"},
+            {"State_Abbr": "VA", "county_fips_2022": "51059"},
+            {"State_Abbr": "VT", "county_fips_2022": "50001"},
+        ],
+    )
+    ts_rows: list[dict[str, Any]] = []
+    br_rows: list[dict[str, Any]] = []
+    # 10 MA towns in 2022 (triggers heuristic >=10 units with pworker_tot == 4 * precinct_tot)
+    # plus 2 MA towns in 2024 (triggers errata MA_2024_PWORKER_STATUTORY_FLOOR, incl. Nantucket!)
+    for idx_t in range(10):
+        fid = f"25017{10000 + idx_t:05d}"
+        pcts = idx_t + 1
+        ts_rows.append(
+            {
+                "eavs_row_id": f"2022|MA|{fid}",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": fid,
+                "Jurisdiction_Name": f"TOWN_{idx_t}",
+                "regist_tot": 2_000.0,
+                "regist_actv": 1_800.0,
+                "turnout_tot": 1_200.0,
+                "turnout_ed": 700.0,
+                "turnout_ev": 300.0,
+                "turnout_mail": 200.0,
+                "mail_trans_tot": 250.0,
+                "mail_ret": 200.0,
+                "mail_count": 195.0,
+                "mail_rej_tot": 5.0,
+                "remov_tot": 40.0,
+                "remov_novote": 10.0,
+                "precinct_tot": float(pcts),
+                "pworker_tot": float(4 * pcts),
+            }
+        )
+        br_rows.append(
+            {
+                "eavs_row_id": f"2022|MA|{fid}",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": fid,
+                "Jurisdiction_Name": f"TOWN_{idx_t}",
+                "canonical_geo_id": f"MA:{fid}",
+                "county_fips_2022": "25017",
+                "county_fips_2020": "25017",
+                "geo_resolution": "municipality_single_county",
+            }
+        )
+    for row_id, yr, st, fid, name, co22, res, pw, pct in (
+        (
+            "2024|MA|2501943790",
+            2024,
+            "MA",
+            "2501943790",
+            "NANTUCKET",
+            "25019",
+            "municipality_single_county",
+            4.0,
+            1.0,
+        ),
+        (
+            "2024|MA|2501711000",
+            2024,
+            "MA",
+            "2501711000",
+            "CAMBRIDGE",
+            "25017",
+            "municipality_single_county",
+            140.0,
+            35.0,
+        ),
+        (
+            "2024|MI|2616300000",
+            2024,
+            "MI",
+            "2616300000",
+            "WAYNE COUNTY",
+            "26163",
+            "county",
+            3_000.0,
+            500.0,
+        ),
+        (
+            "2024|VA|5105900000",
+            2024,
+            "VA",
+            "5105900000",
+            "FAIRFAX COUNTY",
+            "51059",
+            "county",
+            2_500.0,
+            250.0,
+        ),
+        (
+            "2024|VT|5000100100",
+            2024,
+            "VT",
+            "5000100100",
+            "ADDISON",
+            "50001",
+            "municipality_single_county",
+            20.0,
+            2.0,
+        ),
+    ):
+        ts_rows.append(
+            {
+                "eavs_row_id": row_id,
+                "Year": yr,
+                "State_Abbr": st,
+                "FIPSCode": fid,
+                "Jurisdiction_Name": name,
+                "regist_tot": 10_000.0,
+                "regist_actv": 9_000.0,
+                "turnout_tot": 6_000.0,
+                "turnout_ed": 3_000.0,
+                "turnout_ev": 2_186.0,
+                "turnout_mail": 814.0,
+                "mail_trans_tot": 900.0,
+                "mail_ret": 814.0,
+                "mail_count": 800.0,
+                "mail_rej_tot": 14.0,
+                "remov_tot": 200.0,
+                "remov_novote": 40.0,
+                "precinct_tot": pct,
+                "pworker_tot": pw,
+            }
+        )
+        br_rows.append(
+            {
+                "eavs_row_id": row_id,
+                "Year": yr,
+                "State_Abbr": st,
+                "FIPSCode": fid,
+                "Jurisdiction_Name": name,
+                "canonical_geo_id": f"{st}:{fid}",
+                "county_fips_2022": co22,
+                "county_fips_2020": co22,
+                "geo_resolution": res,
+            }
+        )
+    write_parquet_atomic(pd.DataFrame(ts_rows), data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(pd.DataFrame(br_rows), data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local"
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "county_fips_2022": "25017",
+                    "feed_id": "ma_cambridge_ed",
+                    "site_type": "election_day",
+                    "ada_accessible": True,
+                },
+                {
+                    "county_fips_2022": "26163",
+                    "feed_id": "mi_detroit_ed",
+                    "site_type": "election_day",
+                    "ada_accessible": True,
+                },
+                {
+                    "county_fips_2022": "51059",
+                    "feed_id": "va_state_gis_ed",
+                    "site_type": "election_day",
+                    "ada_accessible": True,
+                },
+            ]
+        ),
+        ext / "shocks_polls" / "polling_places_national_registry.parquet",
+        source_urls=["https://example.test/reg"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2024,
+                    "county_fips_2022": "50001",
+                    "site_load_spike_pct": 125.0,
+                    "consolidation_load_spike_gt100pct": True,
+                    "consolidation_shock_source": "eavs_2020_2024",
+                }
+            ]
+        ),
+        ext / "shocks_polls" / "county_polling_shock_features.parquet",
+        source_urls=["https://example.test/shocks"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m4 = pd.read_parquet(
+        build_mart_4_polling_access_voter_exp(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # Both MA 2022 (heuristic) and MA 2024 (erratum) masked + flagged on mart_4 ONLY!
+    for key in ((2022, "25017"), (2024, "25019"), (2024, "25017")):
+        assert bool(m4.loc[key, "eavs_pworker_statutory_floor_flag"]) is True
+        assert bool(m4.loc[key, "has_upstream_errata_flag"]) is True
+        assert pd.isna(m4.loc[key, "eavs_voters_per_pollworker"])
+    assert bool(m4.loc[(2024, "51059"), "eavs_pworker_statutory_floor_flag"]) is False
+    assert float(m4.loc[(2024, "51059"), "eavs_voters_per_pollworker"]) > 0.0
+    # Clean MA 2024 rows in mart_2 & mart_3 MUST NOT inherit MA_2024_PWORKER_STATUTORY_FLOOR!
+    m2 = pd.read_parquet(
+        build_mart_2_mail_rejection_lost_votes(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    assert bool(m2.loc[(2024, "25019"), "has_upstream_errata_flag"]) is False
+    # Single-city polling feeds flagged on Year >= 2024 and NULL on Year < 2024!
+    assert bool(m4.loc[(2024, "25017"), "registry_is_partial_county_feed"]) is True
+    assert str(m4.loc[(2024, "25017"), "registry_covered_jurisdiction_name"]) == "Cambridge"
+    assert bool(m4.loc[(2024, "26163"), "registry_is_partial_county_feed"]) is True
+    assert str(m4.loc[(2024, "26163"), "registry_covered_jurisdiction_name"]) == "Detroit"
+    assert bool(m4.loc[(2024, "51059"), "registry_is_partial_county_feed"]) is False
+    assert pd.isna(m4.loc[(2024, "51059"), "registry_covered_jurisdiction_name"])
+    assert pd.isna(m4.loc[(2022, "25017"), "registry_is_partial_county_feed"])
+    assert pd.isna(m4.loc[(2022, "25017"), "registry_covered_jurisdiction_name"])
+    # VT 2024 EAVS consolidation shocks quarantined
+    assert pd.isna(m4.loc[(2024, "50001"), "site_load_spike_pct"])
+    assert pd.isna(m4.loc[(2024, "50001"), "consolidation_load_spike_gt100pct"])
+
+
+def test_wave2a_mart6_mi_wa_va_rescue_alfin_scope_and_irs990_vcu_lookup(tmp_path: Path) -> None:
+    """Seam 8: MI rollup rescue, CT/WI proxy fallback, ALFIN scope guard, and IRS 990 VCU match."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "MI", "county_fips_2022": "26163"},
+            {"State_Abbr": "CT", "county_fips_2022": "09110"},
+            {"State_Abbr": "MA", "county_fips_2022": "25003"},
+            {"State_Abbr": "MA", "county_fips_2022": "25025"},
+            {"State_Abbr": "WI", "county_fips_2022": "55059"},
+        ],
+    )
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2022|MI|2616300000",
+                "Year": 2022,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300000",
+                "Jurisdiction_Name": "WAYNE COUNTY",
+                "regist_tot": 1_000_000.0,
+                "turnout_tot": 600_000.0,
+            },
+            {
+                "eavs_row_id": "2022|CT|0900337000",
+                "Year": 2022,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "regist_tot": 100_000.0,
+                "turnout_tot": 50_000.0,
+            },
+            {
+                "eavs_row_id": "2022|MA|2500353960",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": "2500353960",
+                "Jurisdiction_Name": "PITTSFIELD",
+                "regist_tot": 30_000.0,
+                "turnout_tot": 18_000.0,
+            },
+            {
+                "eavs_row_id": "2022|MA|2502507000",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": "2502507000",
+                "Jurisdiction_Name": "BOSTON",
+                "regist_tot": 400_000.0,
+                "turnout_tot": 200_000.0,
+            },
+            {
+                "eavs_row_id": "2022|WI|5505939225",
+                "Year": 2022,
+                "State_Abbr": "WI",
+                "FIPSCode": "5505939225",
+                "Jurisdiction_Name": "KENOSHA CITY",
+                "regist_tot": 60_000.0,
+                "turnout_tot": 40_000.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2022|MI|2616300000",
+                "Year": 2022,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300000",
+                "Jurisdiction_Name": "WAYNE COUNTY",
+                "canonical_geo_id": "MI:2616300000",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2022|CT|0900337000",
+                "Year": 2022,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "canonical_geo_id": "CT:0900337000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|MA|2500353960",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": "2500353960",
+                "Jurisdiction_Name": "PITTSFIELD",
+                "canonical_geo_id": "MA:2500353960",
+                "county_fips_2022": "25003",
+                "county_fips_2020": "25003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|MA|2502507000",
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "FIPSCode": "2502507000",
+                "Jurisdiction_Name": "BOSTON",
+                "canonical_geo_id": "MA:2502507000",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2022|WI|5505939225",
+                "Year": 2022,
+                "State_Abbr": "WI",
+                "FIPSCode": "5505939225",
+                "Jurisdiction_Name": "KENOSHA CITY",
+                "canonical_geo_id": "WI:5505939225",
+                "county_fips_2022": "55059",
+                "county_fips_2020": "55059",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local" / "finance"
+    # Harmonized table has CT general_admin_proxy (is_preferred_source=False) and MA county_gov_only
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2022,
+                    "State_Abbr": "CT",
+                    "county_fips_2022": "09110",
+                    "source_system": "ct_opm_ucoa",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "authority_coverage_tier": "planning_region_town_rollup",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 1_200_000.0,
+                    "election_spend_operating_usd": 1_000_000.0,
+                    "election_spend_capital_usd": 200_000.0,
+                    "is_preferred_source": False,
+                    "is_headline_comparable": False,
+                },
+                {
+                    "Year": 2022,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25003",
+                    "source_system": "mohr_general",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_gov_only",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 500_000.0,
+                    "is_preferred_source": True,
+                    "is_headline_comparable": False,
+                },
+            ]
+        ),
+        ext / "county_election_budgets_harmonized.parquet",
+        source_urls=["https://example.test/harm"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # MI Wave 7-C rollup staged separately -> rescued by select_mart6_budget_rows!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2022,
+                    "State_Abbr": "MI",
+                    "county_fips_2022": "26163",
+                    "source_system": "mi_treasury_f65",
+                    "coa_scope_grade": "election_only",
+                    "authority_coverage_tier": "county_plus_muni_twp_total",
+                    "spend_basis": "actual_expenditure",
+                    "election_spend_total_usd": 9_500_000.0,
+                    "election_spend_operating_usd": 8_500_000.0,
+                    "election_spend_capital_usd": 1_000_000.0,
+                    "is_headline_comparable": True,
+                }
+            ]
+        ),
+        ext / "mi_wa_va_county_rollup.parquet",
+        source_urls=["https://example.test/mwv"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # ALFIN: Berkshire MA 25003 has_county_gov=False -> all_local_units_combined!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "Year": 2022,
+                    "county_fips_2022": "25003",
+                    "has_county_gov": False,
+                    "alfin_survey_kind": "census_5yr",
+                    "coa_scope_grade": "general_admin_proxy",
+                    "code_89_total_usd": 96_000_000.0,
+                    "total_general_expenditure_usd": 576_000_000.0,
+                    "county_gov_code_89_total_usd": float("nan"),
+                    "county_gov_general_expenditure_usd": float("nan"),
+                }
+            ]
+        ),
+        ext / "alfin_county_units.parquet",
+        source_urls=["https://example.test/alfin"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # IRS 990: Boston (NULL fips), Kenosha (zip typo 05314), plus statewide agencies to exclude!
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "tax_year": 2021,
+                    "recipient_name": "CITY OF BOSTON",
+                    "recipient_state": "MA",
+                    "recipient_zip5": "02201",
+                    "recipient_irc_section": "GOVERNMENT",
+                    "county_fips_2022": pd.NA,
+                    "total_grant_usd": 691_110.0,
+                },
+                {
+                    "tax_year": 2021,
+                    "recipient_name": "CITY OF KENOSHA",
+                    "recipient_state": "WI",
+                    "recipient_zip5": "05314",
+                    "recipient_irc_section": "GOVERNMENT",
+                    "county_fips_2022": pd.NA,
+                    "total_grant_usd": 862_779.0,
+                },
+                {
+                    "tax_year": 2021,
+                    "recipient_name": "OFFICE OF THE SECRETARY OF THE STATE",
+                    "recipient_state": "CT",
+                    "recipient_zip5": "06106",
+                    "recipient_irc_section": "GOVERNMENT",
+                    "county_fips_2022": "09110",
+                    "total_grant_usd": 2_000_000.0,
+                },
+                {
+                    "tax_year": 2021,
+                    "recipient_name": "RHODE ISLAND DEPARTMENT OF STATE",
+                    "recipient_state": "RI",
+                    "recipient_zip5": "02903",
+                    "recipient_irc_section": "GOVERNMENT",
+                    "county_fips_2022": "25025",
+                    "total_grant_usd": 1_000_000.0,
+                },
+            ]
+        ),
+        ext / "irs_990_election_grants_2021_2025.parquet",
+        source_urls=["https://example.test/irs990"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m6 = pd.read_parquet(
+        build_mart_6_governance_finance_shocks(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # MI rescued from mi_wa_va_county_rollup
+    assert float(m6.loc[(2022, "26163"), "election_spend_total_usd"]) == pytest.approx(9_500_000.0)
+    assert bool(m6.loc[(2022, "26163"), "is_admissible_county_budget"]) is True
+    # CT general_admin_proxy solo-source fallback rescued with strict NULL op/cap/share
+    ct = m6.loc[(2022, "09110")]
+    assert float(ct["election_spend_total_usd"]) == pytest.approx(1_200_000.0)
+    assert bool(ct["is_admissible_county_budget"]) is True
+    assert bool(ct["is_headline_comparable"]) is False
+    assert pd.isna(ct["election_spend_operating_usd"])
+    assert pd.isna(ct["election_spend_capital_usd"])
+    assert pd.isna(ct["election_share_of_county_budget"])
+    # ALFIN scope guard: MA 25003 all_local_units_combined x county_gov_only -> share NULL!
+    ma_berk = m6.loc[(2022, "25003")]
+    assert bool(ma_berk["alfin_has_county_gov"]) is False
+    assert str(ma_berk["alfin_unit_scope"]) == "all_local_units_combined"
+    assert pd.isna(ma_berk["election_share_of_county_budget"])
+    # IRS 990 VCU lookup recovered Boston ($691k) & Kenosha ($863k); state agencies dropped!
+    assert float(m6.loc[(2022, "25025"), "irs990_election_grants_usd"]) == pytest.approx(691_110.0)
+    assert float(m6.loc[(2022, "55059"), "irs990_election_grants_usd"]) == pytest.approx(862_779.0)
+    assert pd.isna(m6.loc[(2022, "09110"), "irs990_election_grants_usd"])
+
+
+def test_wave2a_mart7_vra_sec203_scope_mcd_count_and_vap_share(tmp_path: Path) -> None:
+    """Seam 9: VRA Sec 203 emits scope, covered_mcd_count, and regist_tot proxy share."""
+    data_dir = tmp_path / "data"
+    _stage_minimal_counties(
+        data_dir,
+        [
+            {"State_Abbr": "CA", "county_fips_2022": "06001"},
+            {"State_Abbr": "VA", "county_fips_2022": "51059"},
+            {"State_Abbr": "CT", "county_fips_2022": "09110"},
+            {"State_Abbr": "MI", "county_fips_2022": "26163"},
+            {"State_Abbr": "OH", "county_fips_2022": "39049"},
+        ],
+    )
+    ts_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|CA|0600100000",
+                "Year": 2024,
+                "State_Abbr": "CA",
+                "FIPSCode": "0600100000",
+                "Jurisdiction_Name": "ALAMEDA COUNTY",
+                "regist_tot": 500_000.0,
+            },
+            {
+                "eavs_row_id": "2024|VA|5105900000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5105900000",
+                "Jurisdiction_Name": "FAIRFAX COUNTY",
+                "regist_tot": 700_000.0,
+            },
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "regist_tot": 60_000.0,
+            },
+            {
+                "eavs_row_id": "2024|CT|0900302060",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900302060",
+                "Jurisdiction_Name": "AVON",
+                "regist_tot": 40_000.0,
+            },
+            {
+                "eavs_row_id": "2024|MI|2616300000",
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300000",
+                "Jurisdiction_Name": "WAYNE COUNTY",
+                "regist_tot": 1_000_000.0,
+            },
+            {
+                "eavs_row_id": "2024|OH|3904900000",
+                "Year": 2024,
+                "State_Abbr": "OH",
+                "FIPSCode": "3904900000",
+                "Jurisdiction_Name": "FRANKLIN COUNTY",
+                "regist_tot": 800_000.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|CA|0600100000",
+                "Year": 2024,
+                "State_Abbr": "CA",
+                "FIPSCode": "0600100000",
+                "Jurisdiction_Name": "ALAMEDA COUNTY",
+                "canonical_geo_id": "CA:0600100000",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2024|VA|5105900000",
+                "Year": 2024,
+                "State_Abbr": "VA",
+                "FIPSCode": "5105900000",
+                "Jurisdiction_Name": "FAIRFAX COUNTY",
+                "canonical_geo_id": "VA:5105900000",
+                "county_fips_2022": "51059",
+                "county_fips_2020": "51059",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2024|CT|0900337000",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900337000",
+                "Jurisdiction_Name": "HARTFORD",
+                "canonical_geo_id": "CT:0900337000",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|CT|0900302060",
+                "Year": 2024,
+                "State_Abbr": "CT",
+                "FIPSCode": "0900302060",
+                "Jurisdiction_Name": "AVON",
+                "canonical_geo_id": "CT:0900302060",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|MI|2616300000",
+                "Year": 2024,
+                "State_Abbr": "MI",
+                "FIPSCode": "2616300000",
+                "Jurisdiction_Name": "WAYNE COUNTY",
+                "canonical_geo_id": "MI:2616300000",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "geo_resolution": "county",
+            },
+            {
+                "eavs_row_id": "2024|OH|3904900000",
+                "Year": 2024,
+                "State_Abbr": "OH",
+                "FIPSCode": "3904900000",
+                "Jurisdiction_Name": "FRANKLIN COUNTY",
+                "canonical_geo_id": "OH:3904900000",
+                "county_fips_2022": "39049",
+                "county_fips_2020": "39049",
+                "geo_resolution": "county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    write_parquet_atomic(
+        pd.DataFrame(
+            [
+                {
+                    "LEVEL": "STATE",
+                    "ST": "06",
+                    "CNTY": "000",
+                    "MCD": "00000",
+                    "NAMELSAD": "California",
+                    "LANGUAGE": "Spanish",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+                {
+                    "LEVEL": "COUNTY",
+                    "ST": "51",
+                    "CNTY": "059",
+                    "MCD": "00000",
+                    "NAMELSAD": "Fairfax County",
+                    "LANGUAGE": "Spanish",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+                {
+                    "LEVEL": "MCD",
+                    "ST": "09",
+                    "CNTY": "000",
+                    "MCD": "37000",
+                    "NAMELSAD": "Hartford town",
+                    "LANGUAGE": "Spanish",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+                {
+                    "LEVEL": "MCD",
+                    "ST": "26",
+                    "CNTY": "000",
+                    "MCD": "36280",
+                    "NAMELSAD": "Hamtramck city",
+                    "LANGUAGE": "Bengali",
+                    "FLAG_COV": "1",
+                    "determination_year": 2021,
+                },
+            ]
+        ),
+        data_dir / "external" / "vra_sec203_2021.parquet",
+    )
+
+    m7 = pd.read_parquet(
+        build_mart_7_equity_disability_tribal_litigation(data_dir, verify_odcs=True)["parquet_path"]
+    ).set_index(["Year", "county_fips_2022"])
+    # Statewide
+    assert str(m7.loc[(2024, "06001"), "vra_sec203_scope"]) == "statewide"
+    assert int(m7.loc[(2024, "06001"), "vra_sec203_covered_mcd_count"]) == 0
+    assert float(m7.loc[(2024, "06001"), "vra_sec203_covered_vap_share"]) == pytest.approx(1.0)
+    # County
+    assert str(m7.loc[(2024, "51059"), "vra_sec203_scope"]) == "county"
+    assert int(m7.loc[(2024, "51059"), "vra_sec203_covered_mcd_count"]) == 0
+    assert float(m7.loc[(2024, "51059"), "vra_sec203_covered_vap_share"]) == pytest.approx(1.0)
+    # MCD-grain CT: 1 covered town (60k of 100k = 0.60)
+    assert str(m7.loc[(2024, "09110"), "vra_sec203_scope"]) == "mcd_subset"
+    assert int(m7.loc[(2024, "09110"), "vra_sec203_covered_mcd_count"]) == 1
+    assert float(m7.loc[(2024, "09110"), "vra_sec203_covered_vap_share"]) == pytest.approx(0.60)
+    # County-grain MI partial_county_mcd: mcd_subset, count=1, vap_share=NULL
+    assert str(m7.loc[(2024, "26163"), "vra_sec203_scope"]) == "mcd_subset"
+    assert int(m7.loc[(2024, "26163"), "vra_sec203_covered_mcd_count"]) == 1
+    assert pd.isna(m7.loc[(2024, "26163"), "vra_sec203_covered_vap_share"])
+    # Uncovered OH: none, count=0, vap_share=0.0
+    assert str(m7.loc[(2024, "39049"), "vra_sec203_scope"]) == "none"
+    assert int(m7.loc[(2024, "39049"), "vra_sec203_covered_mcd_count"]) == 0
+    assert float(m7.loc[(2024, "39049"), "vra_sec203_covered_vap_share"]) == pytest.approx(0.0)
+
+
+def test_wave2a_mart8_direct_vcu_cd_aggregation_and_2006_county_fallback(tmp_path: Path) -> None:
+    """Seam 10: Mart 8 uses direct VCU->CD block-VAP for MA 2024 and county grain for MA 2006."""
+    data_dir = tmp_path / "data"
+    # Middlesex County MA (25017) split across CD 2505 and CD 2503 at county level,
+    # whereas town Arlington sits 100% in 2505 and town Lowell sits 100% in 2503!
+    ts_df = pd.DataFrame(
+        [
+            # 2024 town-grain rows
+            {
+                "eavs_row_id": "2024|MA|2501701605",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501701605",
+                "Jurisdiction_Name": "ARLINGTON",
+                "regist_tot": 30_000.0,
+                "turnout_tot": 24_000.0,
+                "mail_ret": 10_000.0,
+                "mail_rej_tot": 100.0,
+            },
+            {
+                "eavs_row_id": "2024|MA|2501737000",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501737000",
+                "Jurisdiction_Name": "LOWELL",
+                "regist_tot": 50_000.0,
+                "turnout_tot": 30_000.0,
+                "mail_ret": 8_000.0,
+                "mail_rej_tot": 200.0,
+            },
+            # 2006 county-only EAC row -> must cleanly fall back to county grain!
+            {
+                "eavs_row_id": "2006|MA|2501700000",
+                "Year": 2006,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501700000",
+                "Jurisdiction_Name": "MIDDLESEX COUNTY",
+                "regist_tot": 80_000.0,
+                "turnout_tot": 40_000.0,
+                "mail_ret": 4_000.0,
+                "mail_rej_tot": 40.0,
+            },
+        ]
+    )
+    bridge_df = pd.DataFrame(
+        [
+            {
+                "eavs_row_id": "2024|MA|2501701605",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501701605",
+                "Jurisdiction_Name": "ARLINGTON",
+                "canonical_geo_id": "MA:2501701605",
+                "county_fips_2022": "25017",
+                "county_fips_2020": "25017",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2024|MA|2501737000",
+                "Year": 2024,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501737000",
+                "Jurisdiction_Name": "LOWELL",
+                "canonical_geo_id": "MA:2501737000",
+                "county_fips_2022": "25017",
+                "county_fips_2020": "25017",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "eavs_row_id": "2006|MA|2501700000",
+                "Year": 2006,
+                "State_Abbr": "MA",
+                "FIPSCode": "2501700000",
+                "Jurisdiction_Name": "MIDDLESEX COUNTY",
+                "canonical_geo_id": "MA:2501700000",
+                "county_fips_2022": "25017",
+                "county_fips_2020": "25017",
+                "geo_resolution": "county",
+            },
+        ]
+    )
+    write_parquet_atomic(ts_df, data_dir / "cleaned" / "timeseries.parquet")
+    write_parquet_atomic(bridge_df, data_dir / "cleaned" / "eavs_geo_bridge.parquet")
+
+    ext = data_dir / "external" / "companions_local"
+    # County-level CD119 crosswalk splits county 25017 50/50 across 2505 and 2503
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "congress": 119,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "cd_geoid": "2505",
+                    "county_vap_share_in_cd": 0.50,
+                    "vap20": 35_000.0,
+                    "is_split_county": True,
+                },
+                {
+                    "congress": 119,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "cd_geoid": "2503",
+                    "county_vap_share_in_cd": 0.50,
+                    "vap20": 35_000.0,
+                    "is_split_county": True,
+                },
+            ]
+        ),
+        ext / "crosswalks" / "county_to_cd_vap_weights.parquet",
+        source_urls=["https://example.test/cw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    # Certified PASS MA 2024 precinct crosswalk + block weights: Arlington->2505, Lowell->2503
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "precinct_id_canonical": "2024:MA:25017:ARLINGTON 1",
+                    "is_geographic_precinct": True,
+                    "qa_status": "PASS",
+                    "votes_geographic_only": 24_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "weight_basis": "precinct_block_vap_nlcd_2020",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "precinct_id_canonical": "2024:MA:25017:LOWELL 1",
+                    "is_geographic_precinct": True,
+                    "qa_status": "PASS",
+                    "votes_geographic_only": 30_000.0,
+                    "votes_non_geo_quarantined": 0.0,
+                    "das_small_area_risk_flag": True,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "weight_basis": "precinct_block_vap_nlcd_2020",
+                },
+            ]
+        ),
+        ext / "precinct_crosswalk_2024" / "state=MA.parquet",
+        source_urls=["https://example.test/pcw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+    write_parquet_with_receipt(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "precinct_id_canonical": "2024:MA:25017:ARLINGTON 1",
+                    "precinct_raw": "ARLINGTON 1",
+                    "block_geoid_2020": "250173561001001",
+                    "block_vap_2020": 35_000.0,
+                    "block_to_precinct_weight": 1.0,
+                    "block_vap20_allocated": 35_000.0,
+                    "das_small_area_risk_flag": False,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "cd_geoid_119": "2505",
+                },
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "MA",
+                    "county_fips_2022": "25017",
+                    "precinct_id_canonical": "2024:MA:25017:LOWELL 1",
+                    "precinct_raw": "LOWELL 1",
+                    "block_geoid_2020": "250173101001001",
+                    "block_vap_2020": 35_000.0,
+                    "block_to_precinct_weight": 1.0,
+                    "block_vap20_allocated": 35_000.0,
+                    "das_small_area_risk_flag": True,
+                    "race_taxonomy_vintage": "omb_1997_census_2020_pl94",
+                    "cd_geoid_119": "2503",
+                },
+            ]
+        ),
+        ext / "precinct_block_weights_2024" / "state=MA.parquet",
+        source_urls=["https://example.test/pbw"],
+        entity_grain="voter_aggregate",
+        tier="C",
+    )
+
+    m8 = pd.read_parquet(
+        build_mart_8_cd_rollups_cvr_forensics(data_dir, verify_odcs=True)["parquet_path"]
+    )
+    # ZERO duplicate PKs!
+    assert not m8.duplicated(subset=["Year", "congress", "cd_geoid", "metric_name"]).any()
+    idx_m8 = m8.set_index(["Year", "congress", "cd_geoid", "metric_name"])
+    # 2024 MA-05 & MA-03 ran natively on vcu_town grain with exact_share == 1.0!
+    ma24_05 = idx_m8.loc[(2024, 119, "2505", "turnout_rate_registered")]
+    assert str(ma24_05["cd_aggregation_grain"]) == "vcu_town"
+    assert str(ma24_05["weight_basis"]) == "vcu_block_vap_2020"
+    assert int(ma24_05["vcu_unit_count"]) == 1
+    assert float(ma24_05["exact_share"]) == pytest.approx(1.0)
+    assert float(ma24_05["cd_metric_point_safe"]) == pytest.approx(24_000.0 / 30_000.0)
+    assert bool(ma24_05["das_small_area_risk_flag"]) is False
+    ma24_03 = idx_m8.loc[(2024, 119, "2503", "turnout_rate_registered")]
+    assert str(ma24_03["cd_aggregation_grain"]) == "vcu_town"
+    assert float(ma24_03["cd_metric_point_safe"]) == pytest.approx(30_000.0 / 50_000.0)
+    assert bool(ma24_03["das_small_area_risk_flag"]) is True
+    # 2006 county-only MA fell back cleanly to county grain (vcu_unit_count == NULL)!
+    ma06_05 = idx_m8.loc[(2006, 119, "2505", "turnout_rate_registered")]
+    assert str(ma06_05["cd_aggregation_grain"]) == "county"
+    assert pd.isna(ma06_05["vcu_unit_count"])
+    assert float(ma06_05["exact_share"]) == pytest.approx(0.0)

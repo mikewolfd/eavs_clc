@@ -4,15 +4,12 @@
  */
 import { cleanNumeric } from './analytics.js';
 import { str, type CoreStore } from './core-store.js';
-import { allDistricts, newestCongress } from './districts.js';
+import { allDistricts, MATCHED_CONGRESS, newestCongress } from './districts.js';
 import { loadOptionalParquetTable, loadZipPlaces } from './sources.js';
 import type { ZipAreaResponse, ZipPlace } from './types.js';
 
 export const ROUTING_TABLE = 'usps-fast-facility-routing-2026';
 export const DELIVERY_TABLE = 'usps-spm-zcta3';
-
-/** The Congress whose district lines the ZIP code list uses. Another Congress's districts can't be matched to it. */
-const ZIP_LIST_CONGRESS = 120;
 
 /** "48113:0.93 48085:0.07", largest first. */
 function parseShares(packed: string): Array<{ geoid: string; share: number }> {
@@ -38,7 +35,7 @@ async function loadZipAreas(store: CoreStore): Promise<Map<string, ZipAreaRespon
     ]),
   ]);
 
-  const districtByGeoid = new Map(congress === ZIP_LIST_CONGRESS ? districts.map((d) => [d.geoid, d]) : []);
+  const districtByGeoid = new Map(congress === MATCHED_CONGRESS ? districts.map((d) => [d.geoid, d]) : []);
   const statesWithDistricts = new Set(districts.map((d) => d.stateAbbr));
 
   const mailByZip = new Map<string, ZipPlace['mail']>();

@@ -297,6 +297,11 @@ test('E2E 10: Old question addresses lead to topics, and districts, comparisons 
     await page.goto(`${BASE_URL}/places/ca/districts/1`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#district-compare-heading', { timeout: 15_000 });
     assert.match(await page.locator('body').innerText(), /The true figure is between/);
+    // The district lists its counties, and each county leads back to it
+    await page.locator('main table tbody a').first().click();
+    await page.waitForSelector('#county-districts-heading', { timeout: 15_000 });
+    await page.locator('#districts a', { hasText: /^California District 1$/ }).click();
+    await page.waitForSelector('#district-counties-heading', { timeout: 15_000 });
 
     await page.goto(`${BASE_URL}/places/compare?p=TX`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('div[aria-label="Places side by side"]', { timeout: 15_000 });

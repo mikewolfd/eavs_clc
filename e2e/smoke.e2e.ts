@@ -57,6 +57,7 @@ const TABLE_PAGES = [
   '/places',
   '/places/ma/25017',
   '/places/wi/55079',
+  '/places/ca/districts/1',
   '/explore',
   '/explore?level=state',
   '/explore?level=town',

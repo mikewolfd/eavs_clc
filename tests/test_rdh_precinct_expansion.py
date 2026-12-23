@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import importlib.util
+import os
 from pathlib import Path
+import shutil
 
 from loguru import logger
 import pandas as pd
@@ -50,6 +53,33 @@ from companions.crosswalks.rdh_precinct_expansion import (
 )
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _require_ddk_and_duckdb() -> str:
+    try:
+        has_ddk = (
+            importlib.util.find_spec("ddk") is not None
+            and importlib.util.find_spec("ddk.odcs_sql_counters") is not None
+        )
+    except ModuleNotFoundError:
+        has_ddk = False
+    require_env = os.environ.get("EAVS_REQUIRE_DDK_QUALITY", "").strip() == "1"
+    if not has_ddk:
+        msg = "ddk.odcs_sql_counters not installed / not on PYTHONPATH"
+        if require_env:
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
+    engines: list[str] = []
+    if importlib.util.find_spec("duckdb") is not None:
+        engines.append("duckdb-python")
+    if shutil.which("duckdb"):
+        engines.append("duckdb-cli")
+    if not engines:
+        msg = "Neither duckdb Python package nor duckdb CLI is available"
+        if require_env:
+            pytest.fail(f"EAVS_REQUIRE_DDK_QUALITY=1: {msg}")
+        pytest.skip(msg)
+    return engines[0]
 
 
 def _sample_2024_expansion_df(
@@ -1209,11 +1239,12 @@ def test_sentinel_000_county_quarantine_contract_and_ddk_quality(tmp_path: Path)
         include_tiers=("tier_a", "tier_c"),
         strict_quality_columns=True,
     )
+    engine = _require_ddk_and_duckdb()
     rep = evaluate_catalog_quality(
         odcs_dir,
         data_dir=out_dir,
         include_join_metrics=True,
-        engine="duckdb-cli",
+        engine=engine,
     )
     assert rep["decision"] == "passed", rep
     assert rep.get("summary", {}).get("orphan_violations", 0) == 0

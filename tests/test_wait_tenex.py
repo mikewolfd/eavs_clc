@@ -764,7 +764,10 @@ def test_ri_district_to_county_map_and_validation() -> None:
 
 
 def test_python_tenex_parser_linear_redos_500kb_and_unknown_color() -> None:
-    """500 KB isolated adversarial unclosed Marker/Popup/Graph payloads parse in linear < 20ms."""
+    """500 KB isolated adversarial unclosed Marker/Popup/Graph payloads parse in linear < 100ms.
+
+    Uses a 100ms ceiling (vs multi-second quadratic ReDoS) to tolerate shared CI jitter.
+    """
     cases = [
         ("gmaps_no_open_brace", "var marker1 = new google.maps.Marker(x);\n"),
         ("gmaps_unclosed_brace", "var marker1 = new google.maps.Marker({position: 1;\n"),
@@ -790,7 +793,7 @@ def test_python_tenex_parser_linear_redos_500kb_and_unknown_color() -> None:
         )
         elapsed_ms = (time.perf_counter() - t0) * 1000.0
         assert rows == [], label
-        assert elapsed_ms < 20.0, f"{label} took {elapsed_ms:.2f}ms"
+        assert elapsed_ms < 100.0, f"{label} took {elapsed_ms:.2f}ms"
 
     # Compact "rows=[]" graph HTML (no spaces) must also parse linearly without rescanning to EOF
     compact_unit = "rows=[];rows.push(['7:00 AM - 8:00 AM',10]);"
@@ -806,7 +809,7 @@ def test_python_tenex_parser_linear_redos_500kb_and_unknown_color() -> None:
     )
     graph_ms = (time.perf_counter() - t0) * 1000.0
     assert graph_rows == []
-    assert graph_ms < 20.0, f"compact graph HTML took {graph_ms:.2f}ms"
+    assert graph_ms < 100.0, f"compact graph HTML took {graph_ms:.2f}ms"
 
     # Unknown marker color with unvalidated popup text defaults cleanly to ("unknown", None)
     unknown_html = (

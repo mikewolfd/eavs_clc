@@ -265,6 +265,72 @@ def load_census_rdo_bef_blocks(census_rdo_bef_parquet: Path | str) -> frozenset[
     return blocks
 
 
+def _prune_uninhabited_bef_unassigned_blocks(
+    wt_table: pa.Table,
+    valid_bef_blocks: frozenset[str] | None,
+    *,
+    state_abbr: str,
+) -> tuple[pa.Table, int, frozenset[str]]:
+    """Exclude uninhabited BEF-unassigned water blocks, returning pruned canonical precinct IDs.
+
+    Requires ``block_vap_2020 == 0``, ``block_hu_2020 == 0``, zero race VAP
+    (``block_hvap_2020``, ``block_bvap_2020``, ``block_wvap_2020``, ``block_avap_2020`` when
+    present), and ``abs(precinct_to_block_vap_weight) <= STRICT_BLOCK_WEIGHT_TOL`` before
+    pruning any non-BEF block, failing closed with ValueError otherwise.
+    """
+    if valid_bef_blocks is None or wt_table.num_rows == 0:
+        return wt_table, 0, frozenset()
+
+    geoids = wt_table.column("block_geoid_2020").to_pylist()
+    keep_mask = [g in valid_bef_blocks for g in geoids]
+    n_keep = sum(keep_mask)
+    if n_keep == wt_table.num_rows:
+        return wt_table, 0, frozenset()
+
+    dropped = wt_table.filter(pa.array([not k for k in keep_mask]))
+    vaps = [0 if v is None else int(v) for v in dropped.column("block_vap_2020").to_pylist()]
+    hus = [0 if h is None else int(h) for h in dropped.column("block_hu_2020").to_pylist()]
+    p2b_weights = [
+        0.0 if w is None else float(w)
+        for w in dropped.column("precinct_to_block_vap_weight").to_pylist()
+    ]
+    race_vap_cols = tuple(
+        c
+        for c in ("block_hvap_2020", "block_bvap_2020", "block_wvap_2020", "block_avap_2020")
+        if c in dropped.schema.names
+    )
+    race_vap_lists = [
+        [0 if v is None else int(v) for v in dropped.column(c).to_pylist()] for c in race_vap_cols
+    ]
+    bad_idx = [
+        i
+        for i, (vap, hu, w) in enumerate(zip(vaps, hus, p2b_weights, strict=True))
+        if vap != 0
+        or hu != 0
+        or abs(w) > STRICT_BLOCK_WEIGHT_TOL
+        or any(vals[i] != 0 for vals in race_vap_lists)
+    ]
+    if bad_idx:
+        sample = [dropped.column("block_geoid_2020")[i].as_py() for i in bad_idx[:5]]
+        raise ValueError(
+            f"precinct_block_weights_2024[{state_abbr}]: {len(bad_idx)} non-BEF block row(s) "
+            f"have nonzero VAP/HU/weight or race VAP and cannot be pruned safely: {sample}"
+        )
+
+    kept = wt_table.filter(pa.array(keep_mask))
+    dropped_precs = frozenset(
+        str(p) for p in dropped.column("precinct_id_canonical").to_pylist() if p is not None
+    )
+    kept_precs = {str(p) for p in kept.column("precinct_id_canonical").to_pylist() if p is not None}
+    orphaned_precs = sorted(dropped_precs - kept_precs)
+    if orphaned_precs:
+        raise ValueError(
+            f"precinct_block_weights_2024[{state_abbr}]: pruning unassigned blocks would drop "
+            f"all blocks for precinct(s) {orphaned_precs[:5]}."
+        )
+    return kept, int(wt_table.num_rows - n_keep), dropped_precs
+
+
 def _filter_uninhabited_bef_unassigned_blocks(
     wt_table: pa.Table,
     valid_bef_blocks: frozenset[str] | None,
@@ -278,46 +344,140 @@ def _filter_uninhabited_bef_unassigned_blocks(
     those verified uninhabited water rows keeps 100% FK integrity against
     census_rdo_2027_bef_cd120_sld26 without altering votes, VAP, or precinct weight sums.
     """
-    if valid_bef_blocks is None or wt_table.num_rows == 0:
-        return wt_table, 0
+    kept, n_dropped, _ = _prune_uninhabited_bef_unassigned_blocks(
+        wt_table, valid_bef_blocks, state_abbr=state_abbr
+    )
+    return kept, n_dropped
 
-    geoids = wt_table.column("block_geoid_2020").to_pylist()
-    keep_mask = [g in valid_bef_blocks for g in geoids]
-    n_keep = sum(keep_mask)
-    if n_keep == wt_table.num_rows:
-        return wt_table, 0
 
-    dropped = wt_table.filter(pa.array([not k for k in keep_mask]))
-    vaps = [0 if v is None else int(v) for v in dropped.column("block_vap_2020").to_pylist()]
-    hus = [0 if h is None else int(h) for h in dropped.column("block_hu_2020").to_pylist()]
-    p2b_weights = [
-        0.0 if w is None else float(w)
-        for w in dropped.column("precinct_to_block_vap_weight").to_pylist()
-    ]
-    bad_idx = [
-        i
-        for i, (vap, hu, w) in enumerate(zip(vaps, hus, p2b_weights, strict=True))
-        if vap != 0 or hu != 0 or abs(w) > STRICT_BLOCK_WEIGHT_TOL
-    ]
-    if bad_idx:
-        sample = [dropped.column("block_geoid_2020")[i].as_py() for i in bad_idx[:5]]
-        raise ValueError(
-            f"precinct_block_weights_2024[{state_abbr}]: {len(bad_idx)} non-BEF block row(s) "
-            f"have nonzero VAP/HU/weight and cannot be pruned safely: {sample}"
+_DAS_FLOAT_COLS: tuple[str, ...] = (
+    "racial_entropy_2020",
+    "das_vap_se",
+    "das_hisp_share_se",
+    "das_black_share_se",
+    "das_white_share_se",
+)
+
+
+def _weighted_block_sum(grp: pd.DataFrame, col: str, weights: np.ndarray) -> float:
+    vals = pd.to_numeric(grp[col], errors="coerce").fillna(0.0).to_numpy(dtype=np.float64)
+    return float((vals * weights).sum())
+
+
+def _compute_precinct_block_das_summary(
+    grp: pd.DataFrame,
+) -> tuple[float, float, float, float, float, float, float, bool]:
+    """Aggregate weighted VAP/HU and compute DAS uncertainty from a precinct's block rows."""
+    w = (
+        pd.to_numeric(grp["block_to_precinct_weight"], errors="coerce")
+        .fillna(0.0)
+        .to_numpy(dtype=np.float64)
+    )
+    w_vap = _weighted_block_sum(grp, "block_vap_2020", w)
+    w_hu = _weighted_block_sum(grp, "block_hu_2020", w)
+    if w_vap > 0.0:
+        hv_sh, bv_sh, wv_sh, av_sh = (
+            _weighted_block_sum(grp, col, w) / w_vap
+            for col in (
+                "block_hvap_2020",
+                "block_bvap_2020",
+                "block_wvap_2020",
+                "block_avap_2020",
+            )
         )
+    else:
+        hv_sh = bv_sh = wv_sh = av_sh = 0.0
+    entropy, vap_se, h_se, b_se, w_se, risk_flag = _estimate_das_uncertainty(
+        w_vap, hv_sh, bv_sh, wv_sh, av_sh, n_blocks=int(len(grp))
+    )
+    return w_vap, w_hu, entropy, vap_se, h_se, b_se, w_se, risk_flag
 
-    kept = wt_table.filter(pa.array(keep_mask))
-    dropped_precs = {
-        str(p) for p in dropped.column("precinct_id_canonical").to_pylist() if p is not None
+
+def _sync_pruned_das_uncertainty(
+    wt_table: pa.Table,
+    wt_df: pd.DataFrame,
+    xw: pd.DataFrame,
+    pruned_precincts: frozenset[str],
+) -> tuple[pa.Table, pd.DataFrame, pd.DataFrame, dict[str, bool]]:
+    """Recompute DAS uncertainty via remaining blocks and sync onto weights and crosswalk."""
+    if not pruned_precincts or wt_df.empty:
+        return wt_table, wt_df, xw, {}
+
+    sub = wt_df.loc[wt_df["precinct_id_canonical"].astype(str).isin(pruned_precincts)]
+    if sub.empty:
+        return wt_table, wt_df, xw, {}
+
+    col_maps: dict[str, dict[str, float | bool]] = {
+        col: {} for col in (*_DAS_FLOAT_COLS, "das_small_area_risk_flag")
     }
-    kept_precs = {str(p) for p in kept.column("precinct_id_canonical").to_pylist() if p is not None}
-    orphaned_precs = sorted(dropped_precs - kept_precs)
-    if orphaned_precs:
-        raise ValueError(
-            f"precinct_block_weights_2024[{state_abbr}]: pruning unassigned blocks would drop "
-            f"all blocks for precinct(s) {orphaned_precs[:5]}."
+    updated_flags: dict[str, bool] = {}
+
+    for cid, grp in sub.groupby("precinct_id_canonical", sort=False):
+        cid_str = str(cid)
+        _, _, entropy, vap_se, h_se, b_se, w_se, risk_flag = _compute_precinct_block_das_summary(
+            grp
         )
-    return kept, int(wt_table.num_rows - n_keep)
+        col_maps["racial_entropy_2020"][cid_str] = entropy
+        col_maps["das_vap_se"][cid_str] = vap_se
+        col_maps["das_hisp_share_se"][cid_str] = h_se
+        col_maps["das_black_share_se"][cid_str] = b_se
+        col_maps["das_white_share_se"][cid_str] = w_se
+        col_maps["das_small_area_risk_flag"][cid_str] = risk_flag
+        updated_flags[cid_str] = risk_flag
+
+    def _apply_to_df(df: pd.DataFrame) -> pd.DataFrame:
+        out = df.copy()
+        if out.empty:
+            return out
+        cids = out["precinct_id_canonical"].astype(str)
+        mask = cids.isin(updated_flags)
+        if not mask.any():
+            return out
+        target_cids = cids.loc[mask]
+        for col, mapping in col_maps.items():
+            if col not in out.columns:
+                continue
+            np_dtype = "bool" if col == "das_small_area_risk_flag" else "float64"
+            out.loc[mask, col] = target_cids.map(mapping).to_numpy(dtype=np_dtype)
+        return out
+
+    wt_df_out = _apply_to_df(wt_df)
+    xw_out = _apply_to_df(xw)
+
+    wt_table_out = wt_table
+    for col in (*_DAS_FLOAT_COLS, "das_small_area_risk_flag"):
+        if col in wt_table_out.schema.names and col in wt_df_out.columns:
+            idx = wt_table_out.schema.get_field_index(col)
+            field = wt_table_out.schema.field(idx)
+            arr = pa.array(wt_df_out[col].tolist(), type=field.type)
+            wt_table_out = wt_table_out.set_column(idx, field, arr)
+
+    return wt_table_out, wt_df_out, xw_out, updated_flags
+
+
+def _assert_cross_table_das_flag_parity(
+    xw: pd.DataFrame,
+    *,
+    wt_ids: set[str],
+    das_flag_map: Mapping[str, bool],
+    state_abbr: str,
+) -> None:
+    """Fail closed if precinct_crosswalk_2024 disagrees on das_small_area_risk_flag."""
+    xw_das = (
+        xw.loc[xw["precinct_id_canonical"].isin(wt_ids)]
+        .drop_duplicates("precinct_id_canonical")
+        .set_index("precinct_id_canonical")["das_small_area_risk_flag"]
+    )
+    das_disagreements = sum(
+        1
+        for cid, flag in xw_das.items()
+        if str(cid) in das_flag_map and bool(flag) != das_flag_map[str(cid)]
+    )
+    if das_disagreements > 0:
+        raise ValueError(
+            f"precinct_crosswalk_2024[{state_abbr}]: {das_disagreements} cross-table "
+            "das_small_area_risk_flag disagreement(s) against precinct_block_weights_2024."
+        )
 
 
 def _write_arrow_table_single_rg_zstd(
@@ -540,29 +700,31 @@ def _build_quarantined_orphan_rows(
         grp = sub.loc[sub["precinct_id_canonical"] == cid]
         if grp.empty:
             continue
-        w = grp["block_to_precinct_weight"].to_numpy(dtype=np.float64)
+        w = (
+            pd.to_numeric(grp["block_to_precinct_weight"], errors="coerce")
+            .fillna(0.0)
+            .to_numpy(dtype=np.float64)
+        )
         raw_vap = int(grp["block_vap_2020"].astype("int64").sum())
         raw_hu = int(grp["block_hu_2020"].astype("int64").sum())
-        w_vap = float((grp["block_vap_2020"].to_numpy(dtype=np.float64) * w).sum())
-        w_hu = float((grp["block_hu_2020"].to_numpy(dtype=np.float64) * w).sum())
-        w_hvap = float((grp["block_hvap_2020"].to_numpy(dtype=np.float64) * w).sum())
-        w_bvap = float((grp["block_bvap_2020"].to_numpy(dtype=np.float64) * w).sum())
-        w_wvap = float((grp["block_wvap_2020"].to_numpy(dtype=np.float64) * w).sum())
-        w_avap = float((grp["block_avap_2020"].to_numpy(dtype=np.float64) * w).sum())
-
+        w_vap, w_hu, entropy, vap_se, h_se, b_se, w_se, computed_risk = (
+            _compute_precinct_block_das_summary(grp)
+        )
         if w_vap > 0.0:
-            hv_sh = w_hvap / w_vap
-            bv_sh = w_bvap / w_vap
-            wv_sh = w_wvap / w_vap
-            av_sh = w_avap / w_vap
+            hv_sh, bv_sh, wv_sh, av_sh = (
+                _weighted_block_sum(grp, col, w) / w_vap
+                for col in (
+                    "block_hvap_2020",
+                    "block_bvap_2020",
+                    "block_wvap_2020",
+                    "block_avap_2020",
+                )
+            )
         else:
             hv_sh = bv_sh = wv_sh = av_sh = 0.0
 
         n_blocks = int(len(grp))
         n_straddling = int(grp["is_straddling_block"].astype(bool).sum())
-        entropy, vap_se, h_se, b_se, w_se, computed_risk = _estimate_das_uncertainty(
-            w_vap, hv_sh, bv_sh, wv_sh, av_sh, n_blocks=n_blocks
-        )
         # Preserve exact parity with the block-weight partition's das_small_area_risk_flag
         wt_risk = bool(grp["das_small_area_risk_flag"].iloc[0])
         if wt_risk != computed_risk:
@@ -810,7 +972,7 @@ def unify_precinct_2024_spine(
         wt_table = pq.read_table(src_pbw)
         if "has_canonical_precinct" in wt_table.schema.names:
             wt_table = wt_table.drop(["has_canonical_precinct"])
-        wt_table, n_bef_dropped = _filter_uninhabited_bef_unassigned_blocks(
+        wt_table, n_bef_dropped, pruned_precs = _prune_uninhabited_bef_unassigned_blocks(
             wt_table, valid_bef_blocks, state_abbr=st
         )
         if n_bef_dropped > 0:
@@ -823,27 +985,8 @@ def unify_precinct_2024_spine(
         max_prec_err = float(wt_stats["max_precinct_weight_sum_err"])
         state_wt_err = max(max_blk_err, max_prec_err)
         n_blocks_map: dict[str, int] = wt_stats["n_blocks_by_precinct"]
-        das_flag_map: dict[str, bool] = wt_stats["das_flag_by_precinct"]
+        das_flag_map: dict[str, bool] = dict(wt_stats["das_flag_by_precinct"])
         wt_ids: set[str] = wt_stats["unique_precinct_ids"]
-
-        # Write unified block weights partition (1 row group ZSTD-3 + receipt + ODCS)
-        _write_arrow_table_single_rg_zstd(
-            wt_table,
-            out_pbw_dir / f"state={st}.parquet",
-            spec_key="precinct_block_weights_2024",
-            source_urls=st_urls,
-            raw_sha256=st_raw_shas,
-            extra_meta={
-                "state_abbr": st,
-                "spine_wave": spine_wave,
-                "qa_status": qa_status,
-                "max_block_weight_sum_err": max_blk_err,
-                "max_precinct_weight_sum_err": max_prec_err,
-                "weighted_vap_2020_total": round(float(wt_stats["total_weighted_vap"]), 6),
-                "weighted_hu_2020_total": round(float(wt_stats["total_weighted_hu"]), 6),
-            },
-            write_odcs=write_odcs,
-        )
 
         # 2. Align state crosswalk to unified 41-column PRECINCT_CROSSWALK_2024_SCHEMA
         raw_xw = pq.read_table(src_pcw).to_pandas(types_mapper=pd.ArrowDtype)
@@ -910,6 +1053,12 @@ def unify_precinct_2024_spine(
                 xw["precinct_id_canonical"].astype(str).map(n_blocks_map).fillna(0).astype("int64")
             )
             xw["block_weight_sum_max_err"] = float(state_wt_err)
+
+        if n_bef_dropped > 0:
+            wt_table, wt_df, xw, updated_flags = _sync_pruned_das_uncertainty(
+                wt_table, wt_df, xw, pruned_precs
+            )
+            das_flag_map.update(updated_flags)
 
         # 3. Fail-closed orphan reconciliation (CA 18 :NONE + NC 1 37063:48 -> zero FK orphans)
         xw_ids = set(xw["precinct_id_canonical"].dropna().astype(str).tolist())
@@ -988,23 +1137,28 @@ def unify_precinct_2024_spine(
                 )
 
         # Cross-table DAS small-area risk flag parity (every polygon present in block weights)
-        xw_das = (
-            xw.loc[xw["precinct_id_canonical"].isin(wt_ids)]
-            .drop_duplicates("precinct_id_canonical")
-            .set_index("precinct_id_canonical")["das_small_area_risk_flag"]
+        _assert_cross_table_das_flag_parity(
+            xw, wt_ids=wt_ids, das_flag_map=das_flag_map, state_abbr=st
         )
-        das_disagreements = sum(
-            1
-            for cid, flag in xw_das.items()
-            if str(cid) in das_flag_map and bool(flag) != das_flag_map[str(cid)]
-        )
-        if das_disagreements > 0:
-            raise ValueError(
-                f"precinct_crosswalk_2024[{st}]: {das_disagreements} cross-table "
-                "das_small_area_risk_flag disagreement(s) against precinct_block_weights_2024."
-            )
 
-        # Write unified state crosswalk partition (1 row group ZSTD-3 + receipt + ODCS)
+        # Write unified block weights & state crosswalk partitions (1 row group ZSTD-3 + ODCS)
+        _write_arrow_table_single_rg_zstd(
+            wt_table,
+            out_pbw_dir / f"state={st}.parquet",
+            spec_key="precinct_block_weights_2024",
+            source_urls=st_urls,
+            raw_sha256=st_raw_shas,
+            extra_meta={
+                "state_abbr": st,
+                "spine_wave": spine_wave,
+                "qa_status": qa_status,
+                "max_block_weight_sum_err": max_blk_err,
+                "max_precinct_weight_sum_err": max_prec_err,
+                "weighted_vap_2020_total": round(float(wt_stats["total_weighted_vap"]), 6),
+                "weighted_hu_2020_total": round(float(wt_stats["total_weighted_hu"]), 6),
+            },
+            write_odcs=write_odcs,
+        )
         write_precinct_crosswalk_2024(
             xw,
             out_pcw_dir / f"state={st}.parquet",
@@ -1320,7 +1474,7 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
         if not pbw_path.is_file():
             continue
         wt_raw = pq.read_table(pbw_path)
-        wt_filtered, n_dropped = _filter_uninhabited_bef_unassigned_blocks(
+        wt_filtered, n_dropped, pruned_precs = _prune_uninhabited_bef_unassigned_blocks(
             wt_raw, valid_bef_blocks, state_abbr=st
         )
         if n_dropped == 0:
@@ -1341,12 +1495,23 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
             xw["precinct_id_canonical"].astype(str).map(n_blocks_map).fillna(0).astype("int64")
         )
         xw["block_weight_sum_max_err"] = float(state_wt_err)
+        wt_filtered, wt_df, xw, updated_flags = _sync_pruned_das_uncertainty(
+            wt_filtered, wt_df, xw, pruned_precs
+        )
+        das_flag_map = dict(wt_stats["das_flag_by_precinct"])
+        das_flag_map.update(updated_flags)
         assert_weights_canonical_ids_in_crosswalk(
             xw,
             wt_df,
             state_abbr=st,
             weights_label="precinct_block_weights_2024",
             crosswalk_label="precinct_crosswalk_2024",
+        )
+        _assert_cross_table_das_flag_parity(
+            xw,
+            wt_ids=wt_stats["unique_precinct_ids"],
+            das_flag_map=das_flag_map,
+            state_abbr=st,
         )
 
         pbw_urls, pbw_meta, pbw_sha = _read_receipt_meta(pbw_path)

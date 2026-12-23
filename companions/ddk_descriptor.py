@@ -239,6 +239,7 @@ PINNED_FEDERATION_ANCHORS: frozenset[str] = frozenset(
         "dim-state",
         "dim-county-2022",
         "dim-cd-119",
+        "dim-cd-120",
         "courtlistener-purcell-citations",
         "irs-990-election-grants-2021-2025",
         "irs-990-funder-filings-summary",

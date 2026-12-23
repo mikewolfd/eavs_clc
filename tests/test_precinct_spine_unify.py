@@ -6,10 +6,13 @@ import json
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
 from companions.crosswalks._precinct_2024_unify import (
+    _estimate_das_uncertainty,
+    _filter_uninhabited_bef_unassigned_blocks,
     prune_uninhabited_bef_unassigned_from_staged_spine,
     unify_precinct_2024_spine,
 )
@@ -744,6 +747,509 @@ def test_unify_prunes_uninhabited_nonbef_water_blocks_and_syncs_counts(tmp_path:
         ]
         == 2
     )
+
+
+def _make_das_cliff_fixture(
+    tmp_path: Path,
+) -> tuple[Path, Path, Path, Path, dict[str, tuple[float, float, float, float, float, bool]]]:
+    """Build Wave-7B IL fixture spanning small (3->1, 2->1) and saturated (>=98) precincts."""
+    w6_dir = tmp_path / "w6"
+    w7_dir = tmp_path / "w7"
+    w6_dir.mkdir(parents=True, exist_ok=True)
+
+    # Small precinct: 1 land block (600 VAP) + 2 uninhabited non-BEF water blocks (3 -> 1)
+    # Mixed risk precinct: 1 land block (300 VAP, high entropy) + 1 water block (2 -> 1)
+    # Large precinct: 99 land blocks (990 VAP) + 1 water block (100 -> 99, >= 98 cliff)
+    pre_small = _estimate_das_uncertainty(600.0, 0.2, 0.2, 0.5, 0.1, n_blocks=3)
+    pre_risk = _estimate_das_uncertainty(300.0, 0.30, 0.30, 0.30, 0.10, n_blocks=2)
+    pre_large = _estimate_das_uncertainty(990.0, 0.2, 0.2, 0.5, 0.1, n_blocks=100)
+
+    xw = pd.DataFrame(
+        [
+            {
+                "election_year": 2024,
+                "State_Abbr": "IL",
+                "county_fips_2020": "17031",
+                "county_fips_2022": "17031",
+                "precinct_raw": "SMALL_01",
+                "precinct_id_canonical": "2024:IL:17031:SMALL_01",
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
+                "gis_match_status": "exact_gis",
+                "geometry_vintage": "2024_rdh_precinct",
+                "source_name": "rdh_2024_gen_prec",
+                "source_dataset_id": "61179",
+                "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                "votes_pres_dem": 200.0,
+                "votes_pres_rep": 150.0,
+                "votes_pres_other": 10.0,
+                "votes_pres_total": 360.0,
+                "votes_geographic_only": 360.0,
+                "votes_non_geo_quarantined": 0.0,
+                "votes_mode_reallocated": 360.0,
+                "vap_2020_est": 600.0,
+                "hvap_share_2020": 0.2,
+                "bvap_share_2020": 0.2,
+                "wvap_share_2020": 0.5,
+                "avap_share_2020": 0.1,
+                "racial_entropy_2020": pre_small[0],
+                "das_vap_se": pre_small[1],
+                "das_hisp_share_se": pre_small[2],
+                "das_black_share_se": pre_small[3],
+                "das_white_share_se": pre_small[4],
+                "das_small_area_risk_flag": pre_small[5],
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                "n_blocks_2020": 3,
+                "block_weight_sum_max_err": 0.0,
+            },
+            {
+                "election_year": 2024,
+                "State_Abbr": "IL",
+                "county_fips_2020": "17031",
+                "county_fips_2022": "17031",
+                "precinct_raw": "RISK_01",
+                "precinct_id_canonical": "2024:IL:17031:RISK_01",
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
+                "gis_match_status": "exact_gis",
+                "geometry_vintage": "2024_rdh_precinct",
+                "source_name": "rdh_2024_gen_prec",
+                "source_dataset_id": "61179",
+                "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                "votes_pres_dem": 110.0,
+                "votes_pres_rep": 90.0,
+                "votes_pres_other": 5.0,
+                "votes_pres_total": 205.0,
+                "votes_geographic_only": 205.0,
+                "votes_non_geo_quarantined": 0.0,
+                "votes_mode_reallocated": 205.0,
+                "vap_2020_est": 300.0,
+                "hvap_share_2020": 0.30,
+                "bvap_share_2020": 0.30,
+                "wvap_share_2020": 0.30,
+                "avap_share_2020": 0.10,
+                "racial_entropy_2020": pre_risk[0],
+                "das_vap_se": pre_risk[1],
+                "das_hisp_share_se": pre_risk[2],
+                "das_black_share_se": pre_risk[3],
+                "das_white_share_se": pre_risk[4],
+                # Intentionally stale False pre-prune to verify risk flag sync onto both tables
+                "das_small_area_risk_flag": False,
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                "n_blocks_2020": 2,
+                "block_weight_sum_max_err": 0.0,
+            },
+            {
+                "election_year": 2024,
+                "State_Abbr": "IL",
+                "county_fips_2020": "17031",
+                "county_fips_2022": "17031",
+                "precinct_raw": "LARGE_01",
+                "precinct_id_canonical": "2024:IL:17031:LARGE_01",
+                "is_geographic_precinct": True,
+                "non_geo_bucket_reason": None,
+                "gis_match_status": "exact_gis",
+                "geometry_vintage": "2024_rdh_precinct",
+                "source_name": "rdh_2024_gen_prec",
+                "source_dataset_id": "61179",
+                "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                "votes_pres_dem": 400.0,
+                "votes_pres_rep": 350.0,
+                "votes_pres_other": 20.0,
+                "votes_pres_total": 770.0,
+                "votes_geographic_only": 770.0,
+                "votes_non_geo_quarantined": 0.0,
+                "votes_mode_reallocated": 770.0,
+                "vap_2020_est": 990.0,
+                "hvap_share_2020": 0.2,
+                "bvap_share_2020": 0.2,
+                "wvap_share_2020": 0.5,
+                "avap_share_2020": 0.1,
+                "racial_entropy_2020": pre_large[0],
+                "das_vap_se": pre_large[1],
+                "das_hisp_share_se": pre_large[2],
+                "das_black_share_se": pre_large[3],
+                "das_white_share_se": pre_large[4],
+                "das_small_area_risk_flag": pre_large[5],
+                "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+                "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+                "n_blocks_2020": 100,
+                "block_weight_sum_max_err": 0.0,
+            },
+        ]
+    )
+
+    def _blk_row(
+        cid: str,
+        geoid: str,
+        *,
+        vap: int,
+        hvap: int,
+        bvap: int,
+        wvap: int,
+        avap: int,
+        hu: int,
+        p2b: float,
+        prec_vap: float,
+        risk: bool,
+    ) -> dict[str, object]:
+        return {
+            "election_year": 2024,
+            "State_Abbr": "IL",
+            "county_fips_2020": "17031",
+            "county_fips_2022": "17031",
+            "precinct_id_canonical": cid,
+            "block_geoid_2020": geoid,
+            "block_to_precinct_weight": 1.0,
+            "precinct_to_block_vap_weight": p2b,
+            "is_straddling_block": False,
+            "allocation_method": "exact_containment",
+            "weight_basis": WEIGHT_BASIS_BLOCK_VAP_EXACT,
+            "block_vap_2020": vap,
+            "block_hvap_2020": hvap,
+            "block_bvap_2020": bvap,
+            "block_wvap_2020": wvap,
+            "block_avap_2020": avap,
+            "block_hu_2020": hu,
+            "precinct_vap_2020_total": prec_vap,
+            "das_small_area_risk_flag": risk,
+            "race_taxonomy_vintage": RACE_TAXONOMY_VINTAGE_OMB_1997,
+            "race_alone_or_in_comb_json": None,
+        }
+
+    wt_rows: list[dict[str, object]] = [
+        _blk_row(
+            "2024:IL:17031:SMALL_01",
+            "170310001001001",
+            vap=600,
+            hvap=120,
+            bvap=120,
+            wvap=300,
+            avap=60,
+            hu=250,
+            p2b=1.0,
+            prec_vap=600.0,
+            risk=False,
+        ),
+        _blk_row(
+            "2024:IL:17031:SMALL_01",
+            "170319900000001",
+            vap=0,
+            hvap=0,
+            bvap=0,
+            wvap=0,
+            avap=0,
+            hu=0,
+            p2b=0.0,
+            prec_vap=600.0,
+            risk=False,
+        ),
+        _blk_row(
+            "2024:IL:17031:SMALL_01",
+            "170319900000002",
+            vap=0,
+            hvap=0,
+            bvap=0,
+            wvap=0,
+            avap=0,
+            hu=0,
+            p2b=0.0,
+            prec_vap=600.0,
+            risk=False,
+        ),
+        _blk_row(
+            "2024:IL:17031:RISK_01",
+            "170310002001001",
+            vap=300,
+            hvap=90,
+            bvap=90,
+            wvap=90,
+            avap=30,
+            hu=120,
+            p2b=1.0,
+            prec_vap=300.0,
+            risk=False,
+        ),
+        _blk_row(
+            "2024:IL:17031:RISK_01",
+            "170319900000003",
+            vap=0,
+            hvap=0,
+            bvap=0,
+            wvap=0,
+            avap=0,
+            hu=0,
+            p2b=0.0,
+            prec_vap=300.0,
+            risk=False,
+        ),
+    ]
+    land_large_blocks = [f"170310003001{i:03d}" for i in range(99)]
+    for geoid in land_large_blocks:
+        wt_rows.append(
+            _blk_row(
+                "2024:IL:17031:LARGE_01",
+                geoid,
+                vap=10,
+                hvap=2,
+                bvap=2,
+                wvap=5,
+                avap=1,
+                hu=4,
+                p2b=10.0 / 990.0,
+                prec_vap=990.0,
+                risk=False,
+            )
+        )
+    wt_rows.append(
+        _blk_row(
+            "2024:IL:17031:LARGE_01",
+            "170319900000004",
+            vap=0,
+            hvap=0,
+            bvap=0,
+            wvap=0,
+            avap=0,
+            hu=0,
+            p2b=0.0,
+            prec_vap=990.0,
+            risk=False,
+        )
+    )
+
+    write_precinct_2024_expansion(
+        xw,
+        w7_dir / "precinct_2024_expansion" / "state=IL.parquet",
+        source_urls=["https://example.org/il_xw"],
+    )
+    write_precinct_2024_block_weights(
+        pd.DataFrame(wt_rows),
+        w7_dir / "precinct_2024_block_weights" / "state=IL.parquet",
+        source_urls=["https://example.org/il_wt"],
+    )
+    write_precinct_2024_expansion_qa(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "IL",
+                    "state_fips": "17",
+                    "polygon_count": 3,
+                    "precinct_row_count": 3,
+                    "block_crosswalk_count": len(wt_rows),
+                    "county_count_observed": 1,
+                    "county_count_reference": 102,
+                    "votes_pres_total_observed": 1335.0,
+                    "votes_pres_total_reference": 1335.0,
+                    "state_vote_drift_pct": 0.0,
+                    "max_county_drift_pct": 0.01,
+                    "median_county_drift_pct": 0.01,
+                    "max_block_weight_sum_err": 0.0,
+                    "max_precinct_weight_sum_err": 0.0,
+                    "benchmark_source": "medsl_2024_official_precinct_certified",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61179",
+                    "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                    "qa_status": "PASS",
+                    "qa_notes": "certified_pass",
+                }
+            ]
+        ),
+        w7_dir / "precinct_2024_expansion_qa.parquet",
+        source_urls=["https://example.org/qa"],
+    )
+    dim_pq = tmp_path / "dim_county_2022.parquet"
+    pd.DataFrame([{"State_Abbr": "IL", "county_fips_2022": "17031"}]).to_parquet(
+        dim_pq, index=False
+    )
+    bef_pq = tmp_path / "census_rdo_2027_bef_cd120_sld26.parquet"
+    pd.DataFrame(
+        {"block_geoid_2020": ["170310001001001", "170310002001001", *land_large_blocks]}
+    ).to_parquet(bef_pq, index=False)
+    return (
+        w6_dir,
+        w7_dir,
+        dim_pq,
+        bef_pq,
+        {"SMALL_01": pre_small, "RISK_01": pre_risk, "LARGE_01": pre_large},
+    )
+
+
+def test_unify_and_staged_prune_recompute_das_uncertainty_around_block_cliff(
+    tmp_path: Path,
+) -> None:
+    """Pruning below n_blocks=98 updates DAS SEs and syncs risk flags; >=98 stays invariant."""
+    w6_dir, w7_dir, dim_pq, bef_pq, pre_das = _make_das_cliff_fixture(tmp_path)
+    exp_small = _estimate_das_uncertainty(600.0, 0.2, 0.2, 0.5, 0.1, n_blocks=1)
+    exp_risk = _estimate_das_uncertainty(300.0, 0.30, 0.30, 0.30, 0.10, n_blocks=1)
+    exp_large = _estimate_das_uncertainty(990.0, 0.2, 0.2, 0.5, 0.1, n_blocks=99)
+
+    assert exp_small[1] < pre_das["SMALL_01"][1]
+    assert exp_small[2] < pre_das["SMALL_01"][2]
+    assert exp_risk[5] is True
+    # Saturated above 2.5^5 = 97.66: 100 and 99 produce identical SEs
+    assert exp_large == pytest.approx(pre_das["LARGE_01"])
+
+    def _assert_post_prune(root: Path) -> None:
+        xw = load_precinct_crosswalk_2024(
+            root / "precinct_crosswalk_2024", state_abbr="IL"
+        ).set_index("precinct_raw")
+        bw = load_precinct_block_weights_2024(root / "precinct_block_weights_2024", state_abbr="IL")
+        assert int(xw.loc["SMALL_01", "n_blocks_2020"]) == 1
+        assert int(xw.loc["RISK_01", "n_blocks_2020"]) == 1
+        assert int(xw.loc["LARGE_01", "n_blocks_2020"]) == 99
+
+        for label, exp in (
+            ("SMALL_01", exp_small),
+            ("RISK_01", exp_risk),
+            ("LARGE_01", pre_das["LARGE_01"]),
+        ):
+            row = xw.loc[label]
+            assert float(row["racial_entropy_2020"]) == pytest.approx(exp[0])
+            assert float(row["das_vap_se"]) == pytest.approx(exp[1])
+            assert float(row["das_hisp_share_se"]) == pytest.approx(exp[2])
+            assert float(row["das_black_share_se"]) == pytest.approx(exp[3])
+            assert float(row["das_white_share_se"]) == pytest.approx(exp[4])
+            assert bool(row["das_small_area_risk_flag"]) is exp[5]
+
+        # Cross-table das_small_area_risk_flag parity on block weights (RISK_01 updated to True)
+        bw_flags = (
+            bw[["precinct_id_canonical", "das_small_area_risk_flag"]]
+            .drop_duplicates("precinct_id_canonical")
+            .set_index("precinct_id_canonical")["das_small_area_risk_flag"]
+        )
+        assert bool(bw_flags["2024:IL:17031:SMALL_01"]) is False
+        assert bool(bw_flags["2024:IL:17031:RISK_01"]) is True
+        assert bool(bw_flags["2024:IL:17031:LARGE_01"]) is False
+
+    # 1. Direct unify with BEF pruning
+    direct_out = tmp_path / "direct_out"
+    receipt = unify_precinct_2024_spine(
+        w6_dir=w6_dir,
+        w7b_dir=w7_dir,
+        out_dir=direct_out,
+        dim_county_parquet=dim_pq,
+        census_rdo_bef_parquet=bef_pq,
+        states=["IL"],
+        verify_inputs=True,
+        write_odcs=True,
+    )
+    assert receipt["uninhabited_nonbef_water_blocks_pruned_by_state"] == {"IL": 4}
+    _assert_post_prune(direct_out)
+
+    # 2. Staged unify without BEF followed by prune_uninhabited_bef_unassigned_from_staged_spine
+    staged_out = tmp_path / "staged_out"
+    unify_precinct_2024_spine(
+        w6_dir=w6_dir,
+        w7b_dir=w7_dir,
+        out_dir=staged_out,
+        dim_county_parquet=dim_pq,
+        census_rdo_bef_parquet=None,
+        states=["IL"],
+        verify_inputs=True,
+        write_odcs=True,
+    )
+    xw_before = load_precinct_crosswalk_2024(
+        staged_out / "precinct_crosswalk_2024", state_abbr="IL"
+    ).set_index("precinct_raw")
+    assert int(xw_before.loc["SMALL_01", "n_blocks_2020"]) == 3
+    assert int(xw_before.loc["LARGE_01", "n_blocks_2020"]) == 100
+    assert float(xw_before.loc["SMALL_01", "das_vap_se"]) == pytest.approx(pre_das["SMALL_01"][1])
+
+    pruned = prune_uninhabited_bef_unassigned_from_staged_spine(
+        staged_out, bef_pq, dim_county_parquet=dim_pq, states=["IL"], write_odcs=True
+    )
+    assert pruned == {"IL": 4}
+    _assert_post_prune(staged_out)
+
+
+@pytest.mark.parametrize(
+    "race_col",
+    ["block_hvap_2020", "block_bvap_2020", "block_wvap_2020", "block_avap_2020"],
+)
+def test_uninhabited_nonbef_nonzero_race_vap_fails_closed(tmp_path: Path, race_col: str) -> None:
+    """Non-BEF block with nonzero race VAP fails closed even when block_vap_2020 == 0."""
+    _, il_land = _make_w7_state_fixture("IL", "17031", "IL_01")
+    il_bad = il_land.copy()
+    il_bad["block_geoid_2020"] = "170319900000999"
+    il_bad["block_vap_2020"] = 0
+    il_bad["block_hvap_2020"] = 0
+    il_bad["block_bvap_2020"] = 0
+    il_bad["block_wvap_2020"] = 0
+    il_bad["block_avap_2020"] = 0
+    il_bad["block_hu_2020"] = 0
+    il_bad["precinct_to_block_vap_weight"] = 0.0
+    il_bad[race_col] = 2
+
+    wt_tbl = pa.Table.from_pandas(
+        pd.concat([il_land, il_bad], ignore_index=True),
+        schema=PRECINCT_BLOCK_WEIGHTS_2024_SCHEMA,
+        preserve_index=False,
+    )
+    valid_bef = frozenset({"170310001001001"})
+    with pytest.raises(ValueError, match="nonzero VAP/HU/weight"):
+        _filter_uninhabited_bef_unassigned_blocks(wt_tbl, valid_bef, state_abbr="IL")
+
+    # End-to-end unify also fails closed on nonzero race VAP
+    w6_dir = tmp_path / "w6"
+    w7_dir = tmp_path / "w7"
+    w6_dir.mkdir(parents=True)
+    il_xw, _ = _make_w7_state_fixture("IL", "17031", "IL_01")
+    write_precinct_2024_expansion(
+        il_xw,
+        w7_dir / "precinct_2024_expansion" / "state=IL.parquet",
+        source_urls=["https://example.org/il_xw"],
+    )
+    write_precinct_2024_block_weights(
+        pd.concat([il_land, il_bad], ignore_index=True),
+        w7_dir / "precinct_2024_block_weights" / "state=IL.parquet",
+        source_urls=["https://example.org/il_wt"],
+    )
+    write_precinct_2024_expansion_qa(
+        pd.DataFrame(
+            [
+                {
+                    "election_year": 2024,
+                    "State_Abbr": "IL",
+                    "state_fips": "17",
+                    "polygon_count": 1,
+                    "precinct_row_count": 1,
+                    "block_crosswalk_count": 2,
+                    "county_count_observed": 1,
+                    "county_count_reference": 102,
+                    "votes_pres_total_observed": 610.0,
+                    "votes_pres_total_reference": 610.0,
+                    "state_vote_drift_pct": 0.0,
+                    "max_county_drift_pct": 0.01,
+                    "median_county_drift_pct": 0.01,
+                    "max_block_weight_sum_err": 0.0,
+                    "max_precinct_weight_sum_err": 0.0,
+                    "benchmark_source": "medsl_2024_official_precinct_certified",
+                    "geometry_vintage": "2024_rdh_precinct",
+                    "source_name": "rdh_2024_gen_prec",
+                    "source_dataset_id": "61179",
+                    "source_license": "RDH Non-Commercial / VEST CC BY 4.0",
+                    "qa_status": "PASS",
+                    "qa_notes": "certified_pass",
+                }
+            ]
+        ),
+        w7_dir / "precinct_2024_expansion_qa.parquet",
+        source_urls=["https://example.org/qa"],
+    )
+    bef_pq = tmp_path / "bef.parquet"
+    pd.DataFrame({"block_geoid_2020": ["170310001001001"]}).to_parquet(bef_pq, index=False)
+    with pytest.raises(ValueError, match="nonzero VAP/HU/weight"):
+        unify_precinct_2024_spine(
+            w6_dir=w6_dir,
+            w7b_dir=w7_dir,
+            out_dir=tmp_path / "out_fail",
+            census_rdo_bef_parquet=bef_pq,
+            states=["IL"],
+        )
 
 
 def test_unified_precinct_files_zero_em_en_dashes_and_zero_host_paths() -> None:

@@ -525,7 +525,8 @@ def test_public_only_enforces_pinned_federation_anchors_fail_closed(data_dir: Pa
                 public_only=True,
             )
     assert http_calls == 0
-    assert len(PINNED_FEDERATION_ANCHORS) == 6
+    assert len(PINNED_FEDERATION_ANCHORS) == 7
+    assert {"dim-cd-119", "dim-cd-120"} <= PINNED_FEDERATION_ANCHORS
 
 
 def test_public_only_projection_skips_internal_http_severs_fks_and_contracts_lineage(

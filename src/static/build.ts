@@ -186,6 +186,8 @@ async function savePages(pages: Page[]): Promise<void> {
   // The host sends this for any other address. The site then finds the page, or says there isn't one.
   await write('/404.html', shell);
   await write('/.nojekyll', '');
+  // The rest of public/ isn't for visitors, so only the icons are copied.
+  for (const icon of ['favicon.svg', 'favicon.ico', 'apple-touch-icon.png']) await write(`/${icon}`, await fs.readFile(path.join('public', icon)));
   if (SITE_URL) {
     await write('/CNAME', `${new URL(SITE_URL).host}\n`);
     await write('/robots.txt', `User-agent: *\nAllow: /\nSitemap: ${SITE_URL}/sitemap.xml\n`);

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { api } from '../api';
+import { api, type ZipLookup } from '../api';
 import type { CountyDetailResponse } from '../../server/types';
 import { ApiLink } from '../components/ApiLink';
 import {
@@ -11,14 +11,18 @@ import {
   UnknownsBox,
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
+import { ZipDetails, ZipNote } from '../components/ZipDetails';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+import { zipIn } from '../zip';
 
 export function CountyPage() {
   const { fips = '' } = useParams();
   const [searchParams, setSearchParams] = useSearchParams();
   const yearParam = Number(searchParams.get('year')) || undefined;
 
+  const zip = zipIn(searchParams.get('zip') ?? '');
+  const [zipFound, setZipFound] = useState<ZipLookup | null>(null);
   const [data, setData] = useState<CountyDetailResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useLatest();
@@ -34,8 +38,22 @@ export function CountyPage() {
     load();
   }, [fips, yearParam]);
 
+  useEffect(() => {
+    if (!zip) return;
+    let current = true;
+    // The county page works without the ZIP code, so a failure only hides that part.
+    api.getZip(zip).then((place) => current && setZipFound(place)).catch(() => undefined);
+    return () => {
+      current = false;
+    };
+  }, [zip]);
+
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!data || data.fips !== fips.padStart(5, '0')) return <LoadingState message="Loading this county..." />;
+
+  const county = { fips: data.fips, name: data.countyName, stateAbbr: data.stateAbbr, stateName: data.stateName };
+  // Only say something about a ZIP code that really reaches this county.
+  const place = zipFound?.zip === zip && zipFound.counties.some((c) => c.fips === data.fips) ? zipFound : null;
 
   return (
     <div>
@@ -68,6 +86,7 @@ export function CountyPage() {
               <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[66ch]">
                 {data.summarySentence}
               </p>
+              {place && <ZipNote place={place} county={county} />}
               {data.missingYear !== null && (
                 <p className="text-[15px] text-[var(--ink-soft)] mt-3 mb-0" role="status">
                   We have no data for {data.countyName} in {data.missingYear}. This is {data.year}.
@@ -82,7 +101,7 @@ export function CountyPage() {
               <select
                 id="county-year"
                 value={data.year}
-                onChange={(e) => setSearchParams({ year: e.target.value })}
+                onChange={(e) => setSearchParams({ year: e.target.value, ...(zip ? { zip } : {}) })}
                 className="dd-select font-mono-data"
               >
                 {data.availableYears.map((yr) => (
@@ -142,6 +161,8 @@ export function CountyPage() {
       </header>
 
       <div className="dd-container py-10 space-y-12">
+        {place && <ZipDetails place={place} county={county} />}
+
         <section aria-labelledby="county-compare-heading">
           <h2 id="county-compare-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
             How does {data.countyName} compare in {data.year}?

@@ -23,6 +23,7 @@ import {
   getTopicDetail,
   getVcuList,
   getWaitTimesPayload,
+  getZipArea,
   searchAll,
 } from './data-service.js';
 
@@ -80,6 +81,7 @@ const ROUTES: Array<[pattern: string, handler: Handler]> = [
     '/api/background/president',
     async (_, q) => orNotFound(await getElectionResults(int(q, 'year'), text(q, 'state')), 'Results'),
   ],
+  ['/api/places/zips/:prefix', async ([prefix]) => orNotFound(await getZipArea(prefix!), 'ZIP code area')],
   ['/api/places/districts', async () => ok({ districts: await getDistricts() })],
   [
     '/api/places/district/:state/:code',

@@ -23,6 +23,8 @@ const PAGES = [
   '/places/pr/72001',
   '/places/ca/districts/1',
   '/places/compare?p=PA,06037',
+  '/places/zip?code=75287',
+  '/places/dc/11001?zip=20001',
   '/data',
   '/explore',
   '/wait-times',

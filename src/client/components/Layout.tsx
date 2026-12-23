@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { SITE_NAME } from '../site';
+import { searchAddress } from '../zip';
 import { useDismiss } from '../use-dismiss';
 import { Byline, CatalogLinks, Icon } from './Masthead';
 
@@ -77,9 +78,8 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
   const handleHeaderSearch = (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = searchText.trim();
     closeDrawer();
-    navigate(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/search');
+    navigate(searchAddress(searchText));
   };
 
   return (
@@ -181,14 +181,14 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
               <div className="dd-container">
                 <form onSubmit={handleHeaderSearch} role="search" className="flex gap-2 max-w-2xl lg:ml-9">
                   <label htmlFor="header-search-input" className="sr-only">
-                    Search a county, state or topic
+                    Search a ZIP code, county, state or topic
                   </label>
                   <input
                     id="header-search-input"
                     type="search"
                     value={searchText}
                     onChange={(e) => setSearchText(e.target.value)}
-                    placeholder="County, state or topic"
+                    placeholder="ZIP code, county or topic"
                     className="dd-input flex-1 min-w-0"
                     autoFocus
                   />

@@ -340,7 +340,7 @@ export function StatePage() {
         </section>
 
         {data.districts.length > 0 && (
-          <section aria-labelledby="state-districts-heading">
+          <section id="districts" aria-labelledby="state-districts-heading">
             <h2 id="state-districts-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
               Which congressional district are you in?
             </h2>

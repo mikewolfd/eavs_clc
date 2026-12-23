@@ -69,6 +69,7 @@ import { capitalize, fractionWords, joinWords, perHundred, perHundredShort, year
 import { buildQuestionDetail, buildQuestionOverviews } from './question-pages.js';
 import { buildDataLibrary, buildTableDetail } from './data-library.js';
 import { allDistricts, buildDistrictDetail, districtsInState } from './districts.js';
+import { buildZipArea } from './zip-codes.js';
 import { buildElectionResults } from './election-results.js';
 import { buildTopicCards, buildTopicDetail, plainLanguage, reportingBars } from './topic-pages.js';
 import { questionPath, topicOfQuestion } from './topics.js';
@@ -99,6 +100,7 @@ import type {
   StateReportingBar,
   VcuJurisdictionRow,
   VcuListResponse,
+  ZipAreaResponse,
 } from './types.js';
 
 /** Highest year among catalog tables whose name matches `pattern` (first group = year). */
@@ -1467,6 +1469,10 @@ export async function getDataLibrary(): Promise<DataLibraryResponse> {
 
 export async function getTableDetail(alias: string): Promise<TableDetailResponse | null> {
   return buildTableDetail((await getCoreStore()).catalog, alias);
+}
+
+export async function getZipArea(prefix: string): Promise<ZipAreaResponse | null> {
+  return buildZipArea(await getCoreStore(), prefix);
 }
 
 export async function getDistricts(): Promise<DistrictSummary[]> {

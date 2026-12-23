@@ -371,3 +371,24 @@ test('VCU routes, level=town explore, and canonical >=67-row /api/errata contrac
   assert.equal(ids.has('MA_2020_MEDSL_BLANKS_IN_OTHER'), true);
   assert.equal(ids.has('ME_2020_MEDSL_BLANKS_IN_OTHER'), true);
 });
+
+test('GET /api/places/zips groups ZIP codes by first three digits and lists every county they reach', async () => {
+  const dallas = await getJson('/api/places/zips/752');
+  assert.equal(dallas.status, 200);
+  const split = dallas.body.zips['75287'];
+  assert.ok(split.counties.length > 1, '75287 crosses county lines');
+  assert.ok(split.counties.every((c: any, i: number) => i === 0 || c.share <= split.counties[i - 1].share), 'largest share first');
+  assert.ok(split.districts.every((d: any) => d.redrawn), 'Texas changed its lines for the 120th Congress');
+  assert.ok(dallas.body.electionMail.lowPct <= dallas.body.electionMail.highPct);
+
+  const dc = (await getJson('/api/places/zips/200')).body.zips['20001'];
+  assert.deepEqual(dc.counties.map((c: any) => c.fips), ['11001']);
+  assert.equal(dc.districts[0].code, 'at-large');
+  assert.equal(dc.mail.stateAbbr, 'DC');
+
+  const ct = (await getJson('/api/places/zips/065')).body.zips['06511'];
+  assert.equal(ct.counties[0].fips, '09170', 'Connecticut uses its 2022 planning regions');
+
+  assert.deepEqual((await getJson('/api/places/zips/000')).body.zips, {});
+  assert.equal((await getJson('/api/places/zips/20001')).status, 404);
+});

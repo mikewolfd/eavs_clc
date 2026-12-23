@@ -330,6 +330,27 @@ export interface DistrictSummary {
   code: string;
 }
 
+export interface ZipPlace {
+  zip: string;
+  /** The post office's name for the area, which may not be the town the reader lives in. */
+  city: string;
+  stateAbbr: string;
+  /** Counties with homes in this ZIP code, largest share of its homes first. */
+  counties: Array<{ fips: string; name: string; stateAbbr: string; share: number }>;
+  /** `redrawn` districts got new lines after the ZIP code list was made, so the match may be wrong. */
+  districts: Array<{ name: string; code: string; stateAbbr: string; redrawn: boolean }>;
+  /** Where the area's letters are sorted. */
+  mail: { city: string; stateAbbr: string; miles: number | null } | null;
+}
+
+/** ZIP codes are answered in groups that share their first three digits. */
+export interface ZipAreaResponse {
+  prefix: string;
+  /** Lowest and highest weekly share of election mail delivered on time, in percent. */
+  electionMail: { from: string; to: string; weeks: number; lowPct: number; highPct: number } | null;
+  zips: Record<string, ZipPlace>;
+}
+
 export interface DistrictMeasure {
   key: string;
   topicSlug: string;

@@ -448,3 +448,36 @@ test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Ex
     assert.match(await page.locator('section[aria-label="Best match"]').innerText(), /City or town/i);
   });
 });
+
+test('E2E 14: A ZIP code leads to its county, and one that crosses county lines asks which county first', async () => {
+  await withCleanPage(async (page) => {
+    // One county: straight to its page, with what we know about the ZIP code itself.
+    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#home-search-input', { timeout: 15_000 });
+    await page.locator('#home-search-input').fill('20001-1234');
+    await page.locator('main form button[type="submit"]').first().click();
+    await page.waitForSelector('#zip-heading', { timeout: 15_000 });
+    assert.match(page.url(), /\/places\/dc\/11001\?zip=20001$/);
+    assert.match(await page.locator('main').innerText(), /District of Columbia, at large/);
+
+    // Several counties: the reader picks, and can change their mind.
+    await page.goto(`${BASE_URL}/places`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#county-search', { timeout: 15_000 });
+    await page.locator('#county-search').fill('75287');
+    await page.getByRole('button', { name: /Find county/i }).click();
+    await page.waitForSelector('a[href="/places/tx/48113?zip=75287"]', { timeout: 15_000 });
+    assert.match(await page.locator('h1').innerText(), /Which county do you live in/);
+    await page.locator('a[href="/places/tx/48113?zip=75287"]').click();
+    await page.waitForSelector('#zip-heading', { timeout: 15_000 });
+    assert.match(await page.locator('main').innerText(), /new district lines/);
+    await page.locator('#county-year').selectOption('2020');
+    await page.waitForSelector('main h1', { timeout: 15_000 });
+    assert.match(page.url(), /zip=75287/, 'changing the year keeps the ZIP code');
+    await page.locator('a[href="/places/zip?code=75287"]').click();
+    await page.waitForSelector('a[href="/places/tx/48085?zip=75287"]', { timeout: 15_000 });
+
+    await page.goto(`${BASE_URL}/places/zip?code=00000`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#zip-input', { timeout: 15_000 });
+    assert.match(await page.locator('h1').innerText(), /don't know the ZIP code 00000/);
+  });
+});

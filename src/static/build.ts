@@ -74,6 +74,7 @@ async function saveAnswers(): Promise<Page[]> {
     { path: '/findings', title: 'Findings' },
     { path: '/topics', title: 'Topics' },
     { path: '/places', title: 'Places' },
+    { path: '/places/zip', title: 'Find your ZIP code' },
     { path: '/places/compare', title: 'Compare places' },
     { path: '/data', title: 'Data library' },
     { path: '/explore', title: 'Chart and compare' },
@@ -136,6 +137,9 @@ async function saveAnswers(): Promise<Page[]> {
     await save(`/api/places/district/${place}`);
     pages.push({ path: `/places/${place.replace('/', '/districts/')}`, title: d.name });
   }
+  // One small file for each first three digits, so looking up a ZIP code downloads only its neighbors.
+  for (let n = 0; n < 1000; n++) await save(`/api/places/zips/${String(n).padStart(3, '0')}`);
+
   // The map shows the 50 states and D.C. Search also finds places in the territories, so they need pages too.
   const index = await save<SearchIndex>('/api/search-index');
   const allStates = [...new Set([...map.states.map((s) => s.stateAbbr), ...index.counties.map((c) => c.stateAbbr)])];

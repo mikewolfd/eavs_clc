@@ -7,6 +7,7 @@ import { StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+import { searchAddress } from '../zip';
 import { getStateGrainBadge } from '../../server/analytics';
 
 export function PlacesIndexPage() {
@@ -58,7 +59,7 @@ export function PlacesIndexPage() {
 
   const findCounty = (e: React.FormEvent) => {
     e.preventDefault();
-    if (county.trim()) navigate(`/search?q=${encodeURIComponent(county.trim())}`);
+    if (county.trim()) navigate(searchAddress(county));
   };
 
   return (
@@ -69,7 +70,7 @@ export function PlacesIndexPage() {
             <p className="eyebrow m-0 mb-2">50 states, D.C. and {data.countyCount.toLocaleString('en-US')} counties · {data.yearSpan}</p>
             <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">What happened where you live?</h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Find your county by name, or pick a state to see its counties, its voting rules and
+              Enter your ZIP code or county, or pick a state to see its counties, its voting rules and
               what stands out.
             </p>
           </div>
@@ -102,7 +103,7 @@ export function PlacesIndexPage() {
               type="search"
               value={county}
               onChange={(e) => setCounty(e.target.value)}
-              placeholder="County name"
+              placeholder="ZIP code or county name"
               className="dd-input flex-1 min-w-[200px]"
             />
             <button type="submit" className="dd-btn dd-btn-primary">

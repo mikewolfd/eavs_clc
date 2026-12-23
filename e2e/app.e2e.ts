@@ -291,13 +291,10 @@ test('E2E 11: The header credits the makers, links the catalog, and copies a pro
 
       // Stand in for the clipboard: it works on the wide screen and is blocked on the narrow one.
       await page.locator('html').evaluateAll((_, blocked) => {
-        Object.defineProperty(navigator, 'clipboard', {
-          value: {
-            writeText: async (text: string) => {
-              if (blocked) throw new Error('blocked');
-              document.documentElement.dataset.copied = text;
-            },
-          },
+        // The function goes in as an argument because tsx breaks named functions inside a page.
+        Reflect.set(navigator.clipboard, 'writeText', async (text: string) => {
+          if (blocked) throw new Error('blocked');
+          document.documentElement.dataset.copied = text;
         });
       }, width === 320);
       const useWithAi = page.locator('header button:visible', { hasText: 'Use with AI' });

@@ -30,8 +30,8 @@ jobs:
 
       - name: Lint and check formatting
         run: |
-          uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
-          uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+          uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
+          uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
 
       - name: Build wheel and run non-editable import smoke test
         run: |

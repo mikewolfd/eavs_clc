@@ -1,8 +1,0 @@
-{
-  "name": "precinct_towns",
-  "inputs": {
-    "precincts": "SELECT DISTINCT \"Year\", \"State_Abbr\", \"county_fips_2022\", \"precinct\" FROM precinct_areas WHERE \"State_Abbr\" IN ('CT', 'MA', 'ME', 'NH', 'RI', 'WI')",
-    "towns": "SELECT \"State_Abbr\", \"canonical_geo_id\", \"cousub_geoid_10\", \"Jurisdiction_Name\", \"county_fips_2022\", \"is_multi_county_vcu\", \"first_eavs_year\", \"last_eavs_year\", \"reporting_years_csv\" FROM dim_vcu_jurisdiction WHERE is_sub_county_vcu"
-  },
-  "parameters": {}
-}

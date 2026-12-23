@@ -325,7 +325,7 @@ export function AccessibleTabs({
     <div
       role="tablist"
       aria-label={label}
-      className="flex flex-wrap gap-1 border-b border-[var(--line)] bg-[var(--paper)] sticky top-[68px] z-30 pt-2"
+      className="flex flex-wrap gap-1 border-b border-[var(--line)] bg-[var(--paper)] sticky top-[var(--header-height)] z-30 pt-2"
     >
       {tabs.map((tab, idx) => {
         const selected = tab.id === activeId;

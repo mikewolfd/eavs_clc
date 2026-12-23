@@ -534,6 +534,16 @@
   background: var(--surface);
 }
 
+/* A message in a table stays in view while a wide table scrolls under it. */
+.table-scroll:has(.table-scroll-message) {
+  container-type: inline-size;
+}
+.table-scroll-message {
+  position: sticky;
+  left: 0;
+  width: 100cqw;
+}
+
 .dd-table {
   width: 100%;
   border-collapse: collapse;

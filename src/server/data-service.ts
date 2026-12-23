@@ -81,6 +81,7 @@ import type {
   DistrictSummary,
   ElectionResultsResponse,
   CountyGridTile,
+  ExploreLevel,
   ExploreResponse,
   ExploreRow,
   FindingCardSummary,
@@ -2231,7 +2232,7 @@ export async function getStateVcus(
 export interface ExploreQueryParams {
   measure?: string;
   compareWith?: string;
-  level?: 'county' | 'state' | 'town';
+  level?: ExploreLevel;
   year?: number;
   state?: string;
   q?: string;
@@ -2243,17 +2244,12 @@ export interface ExploreQueryParams {
   pageSize?: number;
 }
 
+const EXPLORE_LEVELS: ExploreLevel[] = ['county', 'state', 'town'];
+
 function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
   const measureKey = params.measure && MEASURE_SPECS[params.measure] ? params.measure : 'mail_rejection_rate';
   const spec = MEASURE_SPECS[measureKey]!;
-  const level: 'county' | 'state' | 'town' =
-    spec.levelSupport === 'state'
-      ? 'state'
-      : params.level === 'state'
-        ? 'state'
-        : params.level === 'town'
-          ? 'town'
-          : 'county';
+  const level: ExploreLevel = params.level === 'state' || params.level === 'town' ? params.level : 'county';
   const compareWithKey =
     params.compareWith && MEASURE_SPECS[params.compareWith] && MEASURE_SPECS[params.compareWith]!.key !== measureKey
       ? params.compareWith
@@ -2558,6 +2554,15 @@ export async function getExploreData(params: ExploreQueryParams): Promise<Explor
 
   const reportedRows = rows.filter((r) => r.value !== null);
   const summaryQ = computeQuantiles(reportedRows.map((r) => r.value));
+  const otherLevels =
+    reportedRows.length > 0
+      ? []
+      : EXPLORE_LEVELS.filter((l) => l !== level)
+          .map((l) => ({
+            level: l,
+            reportedCount: queryExploreRows(store, { ...params, level: l, year }).rows.filter((r) => r.value !== null).length,
+          }))
+          .filter((l) => l.reportedCount > 0);
 
   // Build balanced scatter points across higher, typical, and lower bands
   const scatterCandidates = reportedRows.filter((r) =>
@@ -2607,6 +2612,7 @@ export async function getExploreData(params: ExploreQueryParams): Promise<Explor
     compareWithLabel: compareSpec?.label ?? null,
     compareWithUnit: compareSpec?.unit ?? null,
     level,
+    otherLevels,
     townLevelAvailable: store.vcuRows.length > 0,
     year,
     availableYears,

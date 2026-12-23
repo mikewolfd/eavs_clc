@@ -180,12 +180,23 @@ test('E2E 6: Explore workbench displays all 30 Alaska wait-time boroughs, guards
     }
     assert.equal(csv.trim().split('\n').length, 31, 'CSV must have a header and 30 borough rows');
 
-    // Switch to state-only turnout_rate — County button disables & notice appears
+    // A state-only measure keeps the chosen level: an empty table leads to the level that has the numbers
     await page.locator('#ex-measure').selectOption('turnout_rate');
-    await page.waitForTimeout(300);
-    const countyBtn = page.locator('div[aria-label="Level"] button', { hasText: 'Counties' });
-    assert.equal(await countyBtn.isDisabled(), true, 'County toggle must be disabled for state-only turnout_rate');
-    assert.ok((await page.locator('body').innerText()).includes('We have this for whole states only.'));
+    const toStates = page.getByRole('button', { name: /^Switch to states/ });
+    await toStates.waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator('table.dd-table tbody tr').count(), 1, 'Only the message may be in the table');
+    assert.match(await page.locator('table.dd-table tbody').innerText(), /no county numbers for “Voter turnout” in AK in 2024/);
+    await toStates.click();
+    await page.locator('table.dd-table tbody a', { hasText: 'Alaska' }).waitFor({ timeout: 15_000 });
+
+    // Texas counties run its elections, so its towns have no numbers
+    await page.goto(`${BASE_URL}/explore?level=town&state=TX`, { waitUntil: 'domcontentloaded' });
+    await page.getByRole('button', { name: /^Switch to counties/ }).click();
+    await page.locator('table.dd-table tbody a', { hasText: 'County, TX' }).first().waitFor({ timeout: 15_000 });
+
+    // A link that names no level opens on one with numbers
+    await page.goto(`${BASE_URL}/explore?measure=turnout_rate`, { waitUntil: 'domcontentloaded' });
+    await page.locator('table.dd-table tbody a', { hasText: 'Minnesota' }).waitFor({ timeout: 15_000 });
   });
 });
 

@@ -365,3 +365,17 @@ test('A state gets no number when its reporting counties hold under half its vot
   const mail = await utah('mail_rejection_rate');
   assert.ok(mail.value !== null && mail.partialCoverage! > 0.5 && mail.partialCoverage! < 0.95);
 });
+
+test('getExploreData keeps the asked level and names the levels that have numbers', async () => {
+  const turnout = await getExploreData({ measure: 'turnout_rate', level: 'county', year: 2024 });
+  assert.equal(turnout.level, 'county');
+  assert.equal(turnout.reportedCount, 0);
+  assert.deepEqual(turnout.otherLevels.map((l) => l.level), ['state']);
+
+  const texasTowns = await getExploreData({ measure: 'mail_rejection_rate', level: 'town', state: 'TX', year: 2024 });
+  assert.equal(texasTowns.totalMatched, 0);
+  assert.deepEqual(texasTowns.otherLevels.map((l) => l.level), ['county', 'state']);
+
+  const counties = await getExploreData({ measure: 'mail_rejection_rate', level: 'county', year: 2024 });
+  assert.deepEqual(counties.otherLevels, []);
+});

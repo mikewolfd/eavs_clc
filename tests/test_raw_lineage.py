@@ -10,13 +10,18 @@ import pytest
 
 from companions.odcs import DatasetSpec, DDKLayerEntry
 from scripts.provenance import (
+    CONTROL_PLANE_KEYS,
     R2ObjectInfo,
     StreamVerificationResult,
     assert_no_private_leaks,
+    derive_category_and_source_group,
+    is_control_plane_key,
     verify_etag_and_size,
 )
 from scripts.provenance.build_parquet_to_raw_lineage import build_parquet_to_raw_lineage
 from scripts.provenance.reconcile_raw_archive import (
+    EXCLUDED_SCRATCH_JSONS,
+    load_fetch_report_items,
     reconcile_raw_archive,
     verify_reconciliation,
 )
@@ -812,3 +817,36 @@ def test_assert_no_private_leaks_rejects_synthetic_host_paths() -> None:
         assert_no_private_leaks({"path": leaked_home}, label="test")
     with pytest.raises(ValueError, match="Private path"):
         assert_no_private_leaks({"scratch": leaked_tmp}, label="test")
+
+
+def test_mirror_audit_control_plane_and_tier8_source_group(tmp_path: Path) -> None:
+    assert "manifests/votedatabase_mirror_audit.json" in CONTROL_PLANE_KEYS
+    assert is_control_plane_key("manifests/votedatabase_mirror_audit.json") is True
+    assert "votedatabase_mirror_audit.json" in EXCLUDED_SCRATCH_JSONS
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (scratch / "votedatabase_mirror_audit.json").write_text(
+        json.dumps(
+            {
+                "all_files": [
+                    {
+                        "r2_key": "raw/fetched-tier-bc/votedatabase_cvr_mirror/dc/xyz.csv.gz",
+                        "status": "uploaded",
+                        "url": "https://votedatabase.com/cvr/dc/xyz.csv",
+                    }
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    _, items = load_fetch_report_items(None, scratch)
+    assert items == {}
+
+    assert derive_category_and_source_group("raw/fetched-tier-bc/tier8_w3_ks/subdir/file.xlsx") == (
+        "raw_tier_bc_fetched",
+        "tier8_w3_ks",
+    )
+    assert derive_category_and_source_group(
+        "raw/fetched-tier-bc/tier7_hcr_gov_cvr/tx/file.zip"
+    ) == ("raw_tier_bc_fetched", "tier7_hcr_gov_cvr")

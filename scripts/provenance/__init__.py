@@ -27,6 +27,7 @@ CONTROL_PLANE_KEYS = frozenset(
         "manifests/parquet_to_raw_lineage.v1.json",
         "manifests/raw_archive_manifest.v1.json",
         "manifests/raw_fetch_report.json",
+        "manifests/votedatabase_mirror_audit.json",
     }
 )
 
@@ -285,7 +286,9 @@ def derive_category_and_source_group(
         parts = rest.split("/")
         if parts[0] == "p2" and len(parts) >= 3:
             return "raw_tier_bc_fetched", f"{parts[1]}/{parts[2]}"
-        if parts[0].startswith(("tier1_", "tier2_", "tier3_", "tier4_", "tier5_", "tier6_")):
+        if parts[0].startswith(
+            ("tier1_", "tier2_", "tier3_", "tier4_", "tier5_", "tier6_", "tier7_", "tier8_")
+        ):
             return "raw_tier_bc_fetched", parts[0]
         if len(parts) >= 3 and parts[0] != "votedatabase_cvr_mirror":
             return "raw_tier_bc_fetched", f"{parts[0]}/{parts[1]}"

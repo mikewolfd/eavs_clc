@@ -38,6 +38,7 @@ EXCLUDED_SCRATCH_JSONS = frozenset(
         "raw_archive_manifest.v1.json",
         "raw_fetch_report.json",
         "parquet_to_raw_lineage.v1.json",
+        "votedatabase_mirror_audit.json",
     }
 )
 

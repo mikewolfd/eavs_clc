@@ -316,6 +316,18 @@ def test_dim_county_2022_statistical_rollup_flags(tmp_path: Path) -> None:
     )
 
 
+def test_city_election_boards_do_not_name_their_county(tmp_path: Path) -> None:
+    """Cook County was published as "Chicago City", because the first override for its code won."""
+    results = build_all_dimensions(tmp_path, verify_odcs=False)
+    names = pd.read_parquet(results["dim_county_2020"]["parquet_path"]).set_index(
+        "county_fips_2020"
+    )["county_name"]
+    assert "Chicago City" not in set(names.dropna())
+    assert "Kansas City City" not in set(names.dropna())
+    assert names["51515"] == "Bedford City"
+    assert names["46113"] == "Shannon County"
+
+
 def test_build_dim_vcu_jurisdiction_offline_and_lookup(tmp_path: Path) -> None:
     """Offline Tier-A build creates PK-unique dim_vcu_jurisdiction and 1:1 name lookup."""
     _stage_synthetic_geo_bridge(tmp_path)

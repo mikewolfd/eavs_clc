@@ -235,24 +235,31 @@
   display: flex;
   flex-direction: column;
 }
-/* Logo and gap are as wide as the site's mark and gap, so that every line starts at the same edge. */
+/* A quiet line under the name. Logo and margins are as wide as the site's mark and gap, so that every line starts at the same edge. */
 .dd-byline-credit {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
+  padding-left: 4px;
   min-height: 44px;
-  font-size: 14px;
-  line-height: 1.25;
+  font-size: 12px;
+  line-height: 1.35;
   color: var(--ink-muted);
   text-decoration: none;
 }
 .dd-byline-role {
   display: block;
-  font-size: 12px;
+}
+@media (min-width: 640px) {
+  .dd-byline-role {
+    display: inline;
+  }
 }
 .dd-byline-name {
+  color: var(--ink-soft);
+}
+.dd-byline-credit:hover .dd-byline-name {
   color: var(--ink);
-  font-weight: 500;
 }
 .dd-byline-credit:hover .dd-byline-name {
   text-decoration: underline;
@@ -260,8 +267,8 @@
 }
 /* The logos sit in the page's own ink until the reader points at them. */
 .dd-byline-credit img {
-  width: 26px;
-  height: 26px;
+  width: 18px;
+  height: 18px;
   object-fit: contain;
   filter: grayscale(1) contrast(1.5) brightness(0.62);
   transition: filter 140ms ease;
@@ -312,15 +319,8 @@
   }
   .dd-byline-credit {
     min-height: 36px;
-    gap: 8px;
-  }
-  .dd-byline-credit img {
-    width: 24px;
-    height: 24px;
-  }
-  .dd-byline-role {
-    display: inline;
-    font-size: 14px;
+    gap: 6px;
+    padding-left: 0;
   }
   .dd-masthead-actions {
     position: relative;

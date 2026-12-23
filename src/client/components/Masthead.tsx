@@ -15,7 +15,7 @@ export function Byline() {
     <p className="dd-byline">
       {CREDITS.map((c) => (
         <a key={c.name} href={c.url} className="dd-byline-credit">
-          <img src={c.logo} alt="" width={26} height={26} />
+          <img src={c.logo} alt="" width={18} height={18} />
           <span>
             <span className="dd-byline-role">{c.role} </span>
             <span className="dd-byline-name">{c.name}</span>

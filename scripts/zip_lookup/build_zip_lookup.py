@@ -4,10 +4,10 @@ Run after ``companions.crosswalks.hud_zip`` has saved its Parquet files::
 
     uv run python scripts/zip_lookup/build_zip_lookup.py path/to/crosswalks/hud_zip
 
-One row per ZIP code. ``counties`` and ``districts`` hold ``geoid:share`` pairs, largest first.
+One row per ZIP code. ``counties`` holds ``geoid:share`` pairs, largest first.
 The share is the part of the ZIP code's home addresses in that place. A ZIP code with no home
 addresses (post office boxes, single businesses) uses its share of all addresses instead.
-Districts are those of the 119th Congress, with Census codes (``1198`` for D.C.).
+``districts`` is left empty for ``match_districts.py`` to fill in.
 """
 
 from __future__ import annotations
@@ -16,8 +16,6 @@ import argparse
 from pathlib import Path
 
 import pandas as pd
-
-from companions.crosswalks.hud_zip import NONVOTING_DELEGATE_HUD_TO_CENSUS
 
 OUTPUT: Path = Path(__file__).resolve().parents[2] / "src" / "data" / "zip_places.csv"
 
@@ -36,17 +34,16 @@ def pack_shares(crosswalk: pd.DataFrame) -> pd.Series:
 
 
 def build(hud_dir: Path, tag: str) -> pd.DataFrame:
-    """Combine the county and district crosswalks into one row per ZIP code."""
+    """Turn the county crosswalk into one row per ZIP code."""
     counties = pd.read_parquet(hud_dir / f"hud_zip_county_{tag}.parquet")
-    districts = pd.read_parquet(hud_dir / f"hud_zip_cd119_{tag}.parquet")
-    districts["geoid"] = districts["geoid"].replace(NONVOTING_DELEGATE_HUD_TO_CENSUS)
     names = counties.sort_values(["zip5", "tot_ratio"], ascending=[True, False]).drop_duplicates(
         "zip5"
     )
     out = names.set_index("zip5")[["city", "State_Abbr"]].rename(columns={"State_Abbr": "state"})
     out["city"] = out["city"].fillna("").str.title()
     out["counties"] = pack_shares(counties)
-    out["districts"] = pack_shares(districts)
+    out["districts"] = ""
+    out["county_districts"] = ""
     out = out.dropna(subset=["counties"]).fillna("").sort_index()
     if out.empty or not out.index.str.fullmatch(r"\d{5}").all():
         raise ValueError("ZIP crosswalk is empty or has malformed ZIP codes")

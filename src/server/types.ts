@@ -336,9 +336,16 @@ export interface ZipPlace {
   city: string;
   stateAbbr: string;
   /** Counties with homes in this ZIP code, largest share of its homes first. */
-  counties: Array<{ fips: string; name: string; stateAbbr: string; share: number }>;
-  /** `redrawn` districts got new lines after the ZIP code list was made, so the match may be wrong. */
-  districts: Array<{ name: string; code: string; stateAbbr: string; redrawn: boolean }>;
+  counties: Array<{
+    fips: string;
+    name: string;
+    stateAbbr: string;
+    share: number;
+    /** Congressional districts in this county's part of the ZIP code, most homes first. Empty when we can't tell. */
+    districts: Array<{ name: string; code: string }>;
+    /** Whether the site has pages for this state's districts. */
+    hasDistricts: boolean;
+  }>;
   /** Where the area's letters are sorted. */
   mail: { city: string; stateAbbr: string; miles: number | null } | null;
 }

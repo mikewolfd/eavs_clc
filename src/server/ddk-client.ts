@@ -8,11 +8,15 @@ const CURRENT_POINTER_URL = 'https://dad.spicygov.ai/ddk-catalogs/eavs-clc/curre
 const DAD_BASE_URL = 'https://dad.spicygov.ai/';
 const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
+export interface LoadParquetOptions {
+  optionalColumns?: string[];
+}
+
 type RawRow = Record<string, unknown>;
 
 let catalogCache: DdkCatalogState | null = null;
 let catalogPromise: Promise<DdkCatalogState> | null = null;
-const tableCache = new Map<string, { fetchedAt: number; rows: RawRow[] }>();
+const tableCache = new Map<string, { fetchedAt: number; rows: RawRow[]; columns: string[] }>();
 const tableInFlight = new Map<string, Promise<RawRow[]>>();
 
 function sanitizeValue(v: unknown): unknown {
@@ -152,17 +156,49 @@ export async function getDdkCatalog(): Promise<DdkCatalogState> {
 }
 
 /** Every table read so far, by the name and columns it was asked for. The static build saves these. */
-export function loadedTables(): Array<{ key: string; rows: RawRow[] }> {
-  return Array.from(tableCache, ([key, { rows }]) => ({ key, rows }));
+export function loadedTables(): Array<{ key: string; rows: RawRow[]; columns: string[] }> {
+  return Array.from(tableCache, ([key, { rows, columns }]) => ({ key, rows, columns }));
+}
+
+/** Clears cached catalog and Parquet tables (for isolated unit tests). */
+export function clearDdkCacheForTest(): void {
+  catalogCache = null;
+  catalogPromise = null;
+  tableCache.clear();
+  tableInFlight.clear();
+}
+
+/**
+ * Validates requested Parquet column projections against the schema, failing closed
+ * when any required column (not listed in `options?.optionalColumns`) is missing.
+ */
+export function validateParquetColumns(
+  tableName: string,
+  availableColumns: Iterable<string>,
+  requestedColumns?: string[],
+  options?: LoadParquetOptions,
+): string[] | undefined {
+  if (!requestedColumns || requestedColumns.length === 0) return undefined;
+  const available = new Set(availableColumns);
+  const optional = new Set(options?.optionalColumns ?? []);
+  const missing = requestedColumns.filter((c) => !available.has(c) && !optional.has(c));
+  if (missing.length > 0) {
+    throw new Error(
+      `Parquet table "${tableName}" is missing required column(s): ${missing.join(', ')}`,
+    );
+  }
+  return requestedColumns.filter((c) => available.has(c));
 }
 
 /**
  * Downloads and decodes a Parquet table from the active DDK release with optional
- * column projection and in-memory caching.
+ * column projection and in-memory caching. Fails closed when any required column
+ * is missing from the Parquet schema.
  */
 export async function loadParquetTable<T extends RawRow = RawRow>(
   tableName: string,
   columns?: string[],
+  options?: LoadParquetOptions,
 ): Promise<T[]> {
   const cacheKey = tableKey(tableName, columns);
   const cached = tableCache.get(cacheKey);
@@ -191,11 +227,13 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
         throw new Error(`HTTP ${res.status} downloading ${tableName}`);
       }
       const buffer = await res.arrayBuffer();
-      let safeColumns: string[] | undefined;
-      if (columns && columns.length > 0) {
-        const meta = parquetMetadata(buffer);
-        const available = new Set(meta.schema.map((s) => s.name));
-        safeColumns = columns.filter((c) => available.has(c));
+      const meta = parquetMetadata(buffer);
+      const schemaColumns = meta.schema.map((s) => s.name);
+      const safeColumns = validateParquetColumns(tableName, schemaColumns, columns, options);
+      if (columns && columns.length > 0 && safeColumns && safeColumns.length === 0) {
+        const emptyRows = Array.from({ length: Number(meta.num_rows) }, () => ({}));
+        tableCache.set(cacheKey, { fetchedAt: Date.now(), rows: emptyRows, columns: [] });
+        return emptyRows;
       }
       const rawRows = (await parquetReadObjects({
         file: buffer,
@@ -203,7 +241,11 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
         ...(safeColumns && safeColumns.length > 0 ? { columns: safeColumns } : {}),
       })) as RawRow[];
       const clean = sanitizeRows(rawRows);
-      tableCache.set(cacheKey, { fetchedAt: Date.now(), rows: clean });
+      const savedColumns =
+        safeColumns && safeColumns.length > 0
+          ? safeColumns
+          : Object.keys(clean[0] ?? {});
+      tableCache.set(cacheKey, { fetchedAt: Date.now(), rows: clean, columns: savedColumns });
       return clean;
     } finally {
       clearTimeout(timer);
@@ -216,4 +258,21 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
   } finally {
     tableInFlight.delete(cacheKey);
   }
+}
+
+/**
+ * Loads an optional Parquet table from the active DDK release, returning `[]` cleanly
+ * if the table is absent from the release manifest while still validating required columns
+ * whenever the table is present.
+ */
+export async function loadOptionalParquetTable<T extends RawRow = RawRow>(
+  tableName: string,
+  columns?: string[],
+  options?: LoadParquetOptions,
+): Promise<T[]> {
+  const catalog = await getDdkCatalog();
+  if (!catalog.tableMap.has(tableName)) {
+    return [];
+  }
+  return loadParquetTable<T>(tableName, columns, options);
 }

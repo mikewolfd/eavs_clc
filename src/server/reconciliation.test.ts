@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   exportFindingCsv,
   getAllStatesSummary,
+  getCountyDetail,
   getExploreData,
   getFindingById,
   getFindingsList,
@@ -224,4 +225,52 @@ test('Invariant 4: Cross-view reporting thresholds, scorecard sums, and catalog 
   const layerSum = method.layerCounts.reduce((acc, l) => acc + l.count, 0);
   assert.equal(method.datasetCount, method.datasets.length);
   assert.equal(method.datasetCount, layerSum);
+});
+
+test('Invariant 5: Statistical town-grouped county rollups are isolated from single-clerk county peer groups and WI includes multi-county cities', async () => {
+  const [middlesex, losAngeles, exploreCounties, wi, mke] = await Promise.all([
+    getCountyDetail('25017', 2024),
+    getCountyDetail('06037', 2024),
+    getExploreData({ measure: 'mail_rejection_rate', level: 'county', year: 2024, pageSize: 200 }),
+    getStateDetail('WI', 2024),
+    getCountyDetail('55079', 2024),
+  ]);
+
+  assert.ok(middlesex && losAngeles && wi && mke);
+  assert.equal(middlesex.isStatisticalCountyRollup, true);
+  assert.match(middlesex.peerGroupLabel, /town-grouped county areas/i);
+  assert.equal(losAngeles.isStatisticalCountyRollup, false);
+  assert.equal(losAngeles.peerGroupLabel, 'major metro urban counties');
+  assert.notEqual(middlesex.peerGroupLabel, losAngeles.peerGroupLabel);
+
+  // Middlesex peer count must remain bounded inside the NE+WI statistical county areas,
+  // never inflated by single-clerk metro counties nationwide.
+  assert.ok(
+    middlesex.peerCount < 50,
+    `expected Middlesex statistical-rollup peerCount < 50, got ${middlesex.peerCount}`,
+  );
+  assert.ok(exploreCounties.rows.some((r) => typeof r.isStatisticalCountyRollup === 'boolean'));
+
+  // Wisconsin state rollup includes multi-county City of Milwaukee and Milwaukee County surfaces it
+  assert.ok(wi.vcuAvailable, 'WI must report vcuAvailable=true');
+  const cityMke = mke.constituentVcus?.find((v) => v.canonicalGeoId === 'WI_53000');
+  assert.ok(cityMke && cityMke.isMultiCountyVcu, 'Milwaukee County must surface multi-county City of Milwaukee');
+  assert.match((mke.unknowns ?? []).join(' '), /City of Milwaukee/i);
+});
+
+test('Invariant 6: Vermont 2024 keeps statewide rates intact via timeseries fallback while sub-state shift rows stay quarantined', async () => {
+  const [vt, chittenden] = await Promise.all([
+    getStateDetail('VT', 2024),
+    getCountyDetail('50007', 2024),
+  ]);
+  assert.ok(vt && chittenden);
+  const mail = vt.measures.find((m) => m.key === 'mail_rejection_rate');
+  const purge = vt.measures.find((m) => m.key === 'purge_rate');
+  assert.ok(mail && mail.value !== null && mail.value > 0, 'VT 2024 statewide mail_rejection_rate must be populated');
+  assert.ok(purge && purge.value !== null && purge.value > 0, 'VT 2024 statewide purge_rate must be populated');
+
+  assert.equal(chittenden.vtShiftQuarantineFlag, true);
+  assert.equal(chittenden.registeredVoters, null);
+  assert.equal(chittenden.turnoutTotal, null);
+  assert.match((chittenden.unknowns ?? []).join(' '), /VT_S_TOWN_FIPS_SHIFT/);
 });

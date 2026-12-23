@@ -1,11 +1,18 @@
 import {
   cleanNumeric,
   computeQuantiles,
+  COUNTY_AND_BOARD_EAVS_STATES,
+  KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS,
+  MUNICIPALITY_AND_COUNTY_ADMIN_STATES,
+  MUNICIPALITY_EAVS_STATES,
   resolveWaitTimeEstimate,
+  STATEWIDE_EAVS_STATES,
+  sumPairedRatio,
+  VT_SHIFT_YEARS,
 } from './analytics.js';
 import type { DdkCatalogState } from './catalog.js';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from './thresholds.js';
-import type { FindingDetail, MeasureOption, MeasureUnit } from './types.js';
+import type { FindingDetail, MeasureOption, MeasureUnit, VcuJurisdictionRow } from './types.js';
 
 export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD };
 /** Fewest survey answers a county needs before we show its own wait-time average. */
@@ -239,6 +246,18 @@ export interface CountyYearRecord {
   fips: string;
   countyName: string;
   isPartial: boolean;
+  droppedMuniVoterShare: number | null;
+  countyRollupCompletenessTier: string | null;
+  eavsJurisdictionCount: number | null;
+  geoReportingGrain: string | null;
+  isStatisticalCountyRollup: boolean;
+  excludedErrataVoterShare: number | null;
+  pworkerStatutoryFloorFlag: boolean;
+  registryIsPartialCountyFeed: boolean;
+  registryCoveredJurisdictionName: string | null;
+  vtShiftQuarantineFlag: boolean;
+  alfinHasCountyGov: boolean | null;
+  alfinUnitScope: string | null;
   // Mart 2
   mailTrans: number | null;
   mailRet: number | null;
@@ -318,14 +337,54 @@ export const NO_LOCAL_DETAIL = {
   disasterCount: null,
 } satisfies Partial<CountyYearRecord>;
 
+export interface StateMeta {
+  abbr: string;
+  name: string;
+  fips: string;
+  isTerritory: boolean;
+  eavsReportingGrain: string;
+  adminAuthorityGrain: string;
+  hasCountyElectionAdmin: boolean;
+}
+
+export interface CountyMeta {
+  fips: string;
+  stateAbbr: string;
+  name: string;
+  eavsReportingGrain?: string | null;
+  isStatisticalCountyRollup?: boolean | null;
+}
+
+export interface VtRawStateCounts {
+  mailTrans: number;
+  mailRetForReturn: number;
+  mailRetForRej: number;
+  mailRej: number;
+  removTot: number;
+  registForPurge: number;
+  removA12e: number;
+  registForA12e: number;
+  provRej: number;
+  turnoutForProv: number;
+  turnoutEd: number;
+  pollplaceEd: number;
+  dropboxes: number;
+  registActvForDropbox: number;
+}
+
 export interface CoreStore {
   loadedAt: number;
   catalog: DdkCatalogState;
-  statesByAbbr: Map<string, { abbr: string; name: string; fips: string; isTerritory: boolean }>;
-  countiesByFips: Map<string, { fips: string; stateAbbr: string; name: string }>;
+  statesByAbbr: Map<string, StateMeta>;
+  countiesByFips: Map<string, CountyMeta>;
   countyYearMap: Map<string, CountyYearRecord>; // key = `${year}:${fips}`
   countiesByYear: Map<number, CountyYearRecord[]>;
   countyHistoryByFips: Map<string, CountyYearRecord[]>;
+  vcuRows: VcuJurisdictionRow[];
+  vcuByStateYear: Map<string, VcuJurisdictionRow[]>;
+  vcuByCountyYear: Map<string, VcuJurisdictionRow[]>;
+  stateRatesByStateYear: Map<string, Record<string, any>>;
+  vtRawStateFallback: Map<string, VtRawStateCounts>;
   mart1ByStateYear: Map<string, Record<string, any>>;
   mart5ByStateYear: Map<string, Record<string, any>>;
   scoreStateByStateYear: Map<string, Record<string, any>>;
@@ -369,6 +428,102 @@ export function normalizeFips(raw: unknown): string {
   const s = str(raw).replace(/\.0$/, '');
   if (!s) return '';
   return s.padStart(5, '0');
+}
+
+export function inferStateGrain(abbr: string): {
+  eavsReportingGrain: string;
+  adminAuthorityGrain: string;
+  hasCountyElectionAdmin: boolean;
+} {
+  if (STATEWIDE_EAVS_STATES.has(abbr)) {
+    return {
+      eavsReportingGrain: 'statewide',
+      adminAuthorityGrain: 'statewide',
+      hasCountyElectionAdmin: false,
+    };
+  }
+  if (MUNICIPALITY_EAVS_STATES.has(abbr)) {
+    return {
+      eavsReportingGrain: 'municipality',
+      adminAuthorityGrain: 'municipality',
+      hasCountyElectionAdmin: false,
+    };
+  }
+  if (MUNICIPALITY_AND_COUNTY_ADMIN_STATES.has(abbr)) {
+    return {
+      eavsReportingGrain: 'county',
+      adminAuthorityGrain: 'municipality_and_county',
+      hasCountyElectionAdmin: true,
+    };
+  }
+  if (COUNTY_AND_BOARD_EAVS_STATES.has(abbr)) {
+    return {
+      eavsReportingGrain: 'county_and_board',
+      adminAuthorityGrain: 'mixed',
+      hasCountyElectionAdmin: true,
+    };
+  }
+  return {
+    eavsReportingGrain: 'county',
+    adminAuthorityGrain: 'county',
+    hasCountyElectionAdmin: true,
+  };
+}
+
+export function inferStatisticalCountyRollup(stateAbbr: string, year: number): boolean {
+  if (!MUNICIPALITY_EAVS_STATES.has(stateAbbr)) return false;
+  if (year === 2006) return false;
+  if (stateAbbr === 'WI' && (year === 2008 || year === 2010)) return false;
+  return true;
+}
+
+export function buildStateGovernanceBanner(st: StateMeta): string | null {
+  if (MUNICIPALITY_EAVS_STATES.has(st.abbr)) {
+    if (st.abbr === 'MA') {
+      return 'Cities and towns run elections in Massachusetts and file separate federal reports. County areas below group town totals for comparison; 9 of 14 counties have no county government.';
+    }
+    if (st.abbr === 'CT') {
+      return "Cities and towns run elections in Connecticut and file separate federal reports. The 9 areas below group town totals using Connecticut's 2022 planning regions.";
+    }
+    if (st.abbr === 'WI') {
+      return 'Cities, villages, and towns run elections in Wisconsin and file separate federal reports. County areas below group municipal totals for comparison.';
+    }
+    return `Cities and towns run elections in ${st.name} and file separate federal reports. County areas below group town totals for comparison.`;
+  }
+  if (MUNICIPALITY_AND_COUNTY_ADMIN_STATES.has(st.abbr)) {
+    return 'Cities and townships run elections in Michigan, while the state rolls up federal EAVS reports to 83 counties. County figures below combine local clerk offices.';
+  }
+  if (COUNTY_AND_BOARD_EAVS_STATES.has(st.abbr)) {
+    return `Elections in ${st.name} are run by county offices plus separate city election boards. County areas below combine county and municipal board reports.`;
+  }
+  if (STATEWIDE_EAVS_STATES.has(st.abbr)) {
+    return 'Alaska runs elections statewide and files federal EAVS counts for the whole state rather than by borough. Local 2024 wait-time baselines appear by borough below.';
+  }
+  return null;
+}
+
+export function getMetricFromVcu(
+  v: VcuJurisdictionRow,
+  key: string,
+): { value: number | null; numerator: number | null; denominator: number | null } {
+  switch (key) {
+    case 'mail_rejection_rate':
+      return { value: v.mailRejectionRate, numerator: v.mailRej, denominator: v.mailRet };
+    case 'mail_return_rate':
+      return { value: v.mailReturnRate, numerator: v.mailRet, denominator: v.mailTrans };
+    case 'purge_rate':
+      return { value: v.purgeRate, numerator: v.removTot ?? null, denominator: v.registeredVoters };
+    case 'nonvoting_removal_rate':
+      return { value: v.nonvotingRemovalRate, numerator: v.removA12e ?? null, denominator: v.registeredVoters };
+    case 'provisional_rejection_per_1k':
+      return { value: v.provRejPer1k, numerator: v.provRej, denominator: v.turnoutTotal };
+    case 'voters_per_pollworker':
+      return { value: v.votersPerPollworker, numerator: v.turnoutTotal, denominator: null };
+    case 'reporting_score':
+      return { value: v.reportingPct ?? null, numerator: null, denominator: null };
+    default:
+      return { value: null, numerator: null, denominator: null };
+  }
 }
 
 export function is50StateOrDc(store: CoreStore, stateAbbr: string): boolean {
@@ -582,6 +737,8 @@ interface MetricValue {
   denominator: number | null;
 }
 
+type MetricSource = 'whole_state' | 'state_rates' | 'vt_fallback' | 'vcu' | 'county';
+
 /** Measures that come as one number per state, or as an estimate for every county. The rest are added up from counties. */
 const WHOLE_STATE_MEASURES = new Set([
   'uocava_rejection_rate',
@@ -603,6 +760,35 @@ function stateCoverage(counties: CountyYearRecord[], key: string): number {
   return all > 0 ? voters(counties.filter((c) => getMetricFromCounty(c, key).value !== null)) / all : 1;
 }
 
+function hasVcuMetricForCoverage(v: VcuJurisdictionRow, key: string): boolean {
+  switch (key) {
+    case 'mail_rejection_rate':
+      return (v.mailRej !== null && v.mailRet !== null && v.mailRet > 0) || v.mailRejectionRate !== null;
+    case 'mail_return_rate':
+      return (v.mailRet !== null && v.mailTrans !== null && v.mailTrans > 0) || v.mailReturnRate !== null;
+    case 'purge_rate':
+      return (v.removTot !== null && v.registeredVoters !== null && v.registeredVoters > 0) || v.purgeRate !== null;
+    case 'nonvoting_removal_rate':
+      return (
+        (!v.hasUpstreamErrataFlag && v.removA12e !== null && v.registeredVoters !== null && v.registeredVoters > 0) ||
+        v.nonvotingRemovalRate !== null
+      );
+    case 'provisional_rejection_per_1k':
+      return (v.provRej !== null && v.turnoutTotal !== null && v.turnoutTotal > 0) || v.provRejPer1k !== null;
+    case 'voters_per_pollworker':
+      return v.votersPerPollworker !== null;
+    default:
+      return false;
+  }
+}
+
+function vcuCoverage(vcus: VcuJurisdictionRow[], key: string): number {
+  const size = vcus.some((v) => v.turnoutTotal) ? 'turnoutTotal' : 'registeredVoters';
+  const voters = (list: VcuJurisdictionRow[]) => list.reduce((sum, v) => sum + (v[size] ?? 0), 0);
+  const all = voters(vcus);
+  return all > 0 ? voters(vcus.filter((v) => hasVcuMetricForCoverage(v, key))) / all : 1;
+}
+
 /** A state's number for one measure, with the share of its voters it covers. Null when it covers too few. */
 export function computeStateMetric(
   store: CoreStore,
@@ -610,21 +796,43 @@ export function computeStateMetric(
   year: number,
   key: string,
 ): MetricValue & { coverage: number } {
-  const metric = computeWithoutCoverage(store, stateAbbr, year, key);
-  if (metric.value === null || WHOLE_STATE_MEASURES.has(key)) return { ...metric, coverage: 1 };
-  const counties = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === stateAbbr);
-  const coverage = stateCoverage(counties, key);
+  const { source, ...metric } = computeWithoutCoverage(store, stateAbbr, year, key);
+  if (
+    metric.value === null ||
+    source === 'whole_state' ||
+    source === 'state_rates' ||
+    source === 'vt_fallback' ||
+    WHOLE_STATE_MEASURES.has(key)
+  ) {
+    return { ...metric, coverage: 1 };
+  }
+  let coverage: number;
+  if (source === 'vcu') {
+    const validVcus = (store.vcuByStateYear.get(`${year}:${stateAbbr}`) ?? []).filter(
+      (v) => !v.vtShiftQuarantineFlag,
+    );
+    coverage = vcuCoverage(validVcus, key);
+  } else {
+    const counties = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === stateAbbr);
+    coverage = stateCoverage(counties, key);
+  }
   return coverage < MIN_STATE_COVERAGE
     ? { value: null, numerator: null, denominator: null, coverage }
     : { ...metric, coverage };
 }
 
-function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: number, key: string): MetricValue {
+function computeWithoutCoverage(
+  store: CoreStore,
+  stateAbbr: string,
+  year: number,
+  key: string,
+): MetricValue & { source: MetricSource } {
   const m1 = store.mart1ByStateYear.get(`${year}:${stateAbbr}`);
   const sc = store.scoreStateByStateYear.get(`${year}:${stateAbbr}`);
   if (key === 'uocava_rejection_rate') {
     const rate = cleanNumeric(m1?.eavs_uocava_rejection_rate, { maxRate: 1 });
     return {
+      source: 'whole_state',
       value: rate,
       numerator: cleanNumeric(m1?.eavs_uocava_rej_tot),
       denominator: cleanNumeric(m1?.eavs_uocava_retrn_tot),
@@ -635,6 +843,7 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
       cleanNumeric(m1?.uf_vep_turnout_rate, { maxRate: 1 }) ??
       cleanNumeric(m1?.eavs_turnout_rate_cvap, { maxRate: 1 });
     return {
+      source: 'whole_state',
       value: rate,
       numerator: cleanNumeric(m1?.eavs_turnout_tot),
       denominator: cleanNumeric(m1?.uf_vep ?? m1?.eavs_cvap_est),
@@ -644,20 +853,27 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
     const lost = cleanNumeric(m1?.medsl_pres_residual_votes);
     const votes = cleanNumeric(m1?.medsl_pres_total_votes);
     return {
+      source: 'whole_state',
       value: cleanNumeric(m1?.medsl_pres_residual_vote_rate, { maxRate: 1 }),
       numerator: lost,
       denominator: lost !== null ? votes : null,
     };
   }
   if (key === 'disability_turnout_gap') {
-    return { value: store.disabilityByStateYear.get(`${year}:${stateAbbr}`)?.gap ?? null, numerator: null, denominator: null };
+    return {
+      source: 'whole_state',
+      value: store.disabilityByStateYear.get(`${year}:${stateAbbr}`)?.gap ?? null,
+      numerator: null,
+      denominator: null,
+    };
   }
   if (key === 'reporting_score') {
     const rate = cleanNumeric(sc?.reported_of_applicable_share, { maxRate: 1 });
     return {
+      source: 'whole_state',
       value: rate,
-      numerator: cleanNumeric(sc?.reported),
-      denominator: cleanNumeric(sc?.applicable_cells),
+      numerator: cleanNumeric(sc?.n_reported ?? sc?.reported),
+      denominator: cleanNumeric(sc?.n_applicable ?? sc?.applicable_cells),
     };
   }
 
@@ -667,12 +883,146 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
     );
     const vals = waitCounties.map((c) => c.waitMinutes).filter((v): v is number => v !== null);
     const q = computeQuantiles(vals);
-    return { value: q?.median ?? null, numerator: null, denominator: null };
+    return { source: 'whole_state', value: q?.median ?? null, numerator: null, denominator: null };
   }
 
-  // Aggregate county rows for this state & year
+  // 1) Prefer authoritative full-state `state-rates` when available for this state-year
+  //    (covers all multi-county VCUs in WI and statewide totals in VT shift years).
+  const sr = store.stateRatesByStateYear.get(`${year}:${stateAbbr}`);
+  if (sr) {
+    if (key === 'mail_rejection_rate') {
+      const rate = cleanNumeric(sr.mail_rejection_rate, { maxRate: 1 });
+      const rej = cleanNumeric(sr.mail_rej_tot);
+      const ret = cleanNumeric(sr.mail_ret);
+      if (rate !== null) return { source: 'state_rates', value: rate, numerator: rej, denominator: ret };
+    } else if (key === 'mail_return_rate') {
+      const ret = cleanNumeric(sr.mail_ret);
+      const trans = cleanNumeric(sr.mail_trans_tot);
+      if (ret !== null && trans !== null && trans > 0) {
+        return { source: 'state_rates', value: Math.min(1, ret / trans), numerator: ret, denominator: trans };
+      }
+    } else if (key === 'purge_rate') {
+      const rate = cleanNumeric(sr.purge_rate, { maxRate: 1 });
+      const rem = cleanNumeric(sr.remov_tot);
+      const reg = cleanNumeric(sr.regist_tot);
+      if (rate !== null) return { source: 'state_rates', value: rate, numerator: rem, denominator: reg };
+    } else if (key === 'nonvoting_removal_rate') {
+      const rem = cleanNumeric(sr.remov_novote);
+      const remTot = cleanNumeric(sr.remov_tot);
+      const reg = cleanNumeric(sr.regist_tot);
+      if (rem !== null && reg !== null && reg > 0 && (remTot === null || rem <= remTot)) {
+        return { source: 'state_rates', value: Math.min(1, rem / reg), numerator: rem, denominator: reg };
+      }
+    } else if (key === 'provisional_rejection_per_1k') {
+      const rej = cleanNumeric(sr.prov_rej);
+      const turn = cleanNumeric(sr.turnout_tot);
+      if (rej !== null && turn !== null && turn > 0) {
+        return { source: 'state_rates', value: (rej / turn) * 1000, numerator: rej, denominator: turn };
+      }
+    }
+  }
+
+  // 2) For municipality-reporting states (WI, MA, CT, ME, NH, RI, VT), aggregate directly from
+  //    VCU rows when available (captures all 58 WI multi-county cities omitted from county rollups).
+  if (MUNICIPALITY_EAVS_STATES.has(stateAbbr)) {
+    const validVcus = (store.vcuByStateYear.get(`${year}:${stateAbbr}`) ?? []).filter(
+      (v) => !v.vtShiftQuarantineFlag,
+    );
+    if (validVcus.length > 0) {
+      if (key === 'mail_rejection_rate') {
+        const pair = sumPairedRatio(validVcus, (v) => v.mailRej, (v) => v.mailRet);
+        if (pair.denominator > 0) {
+          return {
+            source: 'vcu',
+            value: Math.min(1, pair.numerator / pair.denominator),
+            numerator: pair.numerator,
+            denominator: pair.denominator,
+          };
+        }
+      } else if (key === 'mail_return_rate') {
+        const pair = sumPairedRatio(validVcus, (v) => v.mailRet, (v) => v.mailTrans);
+        if (pair.denominator > 0) {
+          return {
+            source: 'vcu',
+            value: Math.min(1, pair.numerator / pair.denominator),
+            numerator: pair.numerator,
+            denominator: pair.denominator,
+          };
+        }
+      } else if (key === 'purge_rate') {
+        const pair = sumPairedRatio(validVcus, (v) => v.removTot ?? null, (v) => v.registeredVoters);
+        if (pair.denominator > 0) {
+          return {
+            source: 'vcu',
+            value: Math.min(1, pair.numerator / pair.denominator),
+            numerator: pair.numerator,
+            denominator: pair.denominator,
+          };
+        }
+      } else if (key === 'nonvoting_removal_rate') {
+        const pair = sumPairedRatio(
+          validVcus.filter((v) => !v.hasUpstreamErrataFlag),
+          (v) => v.removA12e ?? null,
+          (v) => v.registeredVoters,
+        );
+        if (pair.denominator > 0) {
+          return {
+            source: 'vcu',
+            value: Math.min(1, pair.numerator / pair.denominator),
+            numerator: pair.numerator,
+            denominator: pair.denominator,
+          };
+        }
+      } else if (key === 'provisional_rejection_per_1k') {
+        const pair = sumPairedRatio(validVcus, (v) => v.provRej, (v) => v.turnoutTotal);
+        if (pair.denominator > 0) {
+          return {
+            source: 'vcu',
+            value: (pair.numerator / pair.denominator) * 1000,
+            numerator: pair.numerator,
+            denominator: pair.denominator,
+          };
+        }
+      } else if (key === 'voters_per_pollworker') {
+        const vals = validVcus.map((v) => v.votersPerPollworker).filter((v): v is number => v !== null);
+        const q = computeQuantiles(vals);
+        if (q) return { source: 'vcu', value: q.median, numerator: null, denominator: null };
+      }
+    }
+  }
+
+  // 3) For VT S-town shift years when `state-rates` is absent/internal, use timeseries
+  //    statewide sums (intra-state county shift still sums cleanly at state level).
+  if (stateAbbr === 'VT' && VT_SHIFT_YEARS.has(year)) {
+    const fb = store.vtRawStateFallback.get(`${year}:VT`);
+    if (fb) {
+      if (key === 'mail_rejection_rate' && fb.mailRetForRej > 0) {
+        return { source: 'vt_fallback', value: Math.min(1, fb.mailRej / fb.mailRetForRej), numerator: fb.mailRej, denominator: fb.mailRetForRej };
+      }
+      if (key === 'mail_return_rate' && fb.mailTrans > 0) {
+        return { source: 'vt_fallback', value: Math.min(1, fb.mailRetForReturn / fb.mailTrans), numerator: fb.mailRetForReturn, denominator: fb.mailTrans };
+      }
+      if (key === 'purge_rate' && fb.registForPurge > 0) {
+        return { source: 'vt_fallback', value: Math.min(1, fb.removTot / fb.registForPurge), numerator: fb.removTot, denominator: fb.registForPurge };
+      }
+      if (key === 'nonvoting_removal_rate' && fb.registForA12e > 0) {
+        return { source: 'vt_fallback', value: Math.min(1, fb.removA12e / fb.registForA12e), numerator: fb.removA12e, denominator: fb.registForA12e };
+      }
+      if (key === 'provisional_rejection_per_1k' && fb.turnoutForProv > 0) {
+        return { source: 'vt_fallback', value: (fb.provRej / fb.turnoutForProv) * 1000, numerator: fb.provRej, denominator: fb.turnoutForProv };
+      }
+      if (key === 'voters_per_polling_place' && fb.pollplaceEd > 0) {
+        return { source: 'vt_fallback', value: fb.turnoutEd / fb.pollplaceEd, numerator: fb.turnoutEd, denominator: fb.pollplaceEd };
+      }
+      if (key === 'dropboxes_per_100k' && fb.registActvForDropbox > 0) {
+        return { source: 'vt_fallback', value: (fb.dropboxes / fb.registActvForDropbox) * 100_000, numerator: fb.dropboxes, denominator: fb.registActvForDropbox };
+      }
+    }
+  }
+
+  // 4) Fallback: aggregate county rows for this state & year
   const counties = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === stateAbbr);
-  if (counties.length === 0) return { value: null, numerator: null, denominator: null };
+  if (counties.length === 0) return { source: 'county', value: null, numerator: null, denominator: null };
 
   if (key === 'mail_rejection_rate') {
     let rej = 0;
@@ -683,7 +1033,9 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
         ret += c.mailRet;
       }
     }
-    return ret > 0 ? { value: Math.min(1, rej / ret), numerator: rej, denominator: ret } : { value: null, numerator: null, denominator: null };
+    return ret > 0
+      ? { source: 'county', value: Math.min(1, rej / ret), numerator: rej, denominator: ret }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'mail_return_rate') {
     let ret = 0;
@@ -694,7 +1046,9 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
         trans += c.mailTrans;
       }
     }
-    return trans > 0 ? { value: Math.min(1, ret / trans), numerator: ret, denominator: trans } : { value: null, numerator: null, denominator: null };
+    return trans > 0
+      ? { source: 'county', value: Math.min(1, ret / trans), numerator: ret, denominator: trans }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'purge_rate') {
     let rem = 0;
@@ -705,7 +1059,9 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
         reg += c.registTot;
       }
     }
-    return reg > 0 ? { value: Math.min(1, rem / reg), numerator: rem, denominator: reg } : { value: null, numerator: null, denominator: null };
+    return reg > 0
+      ? { source: 'county', value: Math.min(1, rem / reg), numerator: rem, denominator: reg }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'nonvoting_removal_rate') {
     let rem = 0;
@@ -716,7 +1072,9 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
         reg += c.registTot;
       }
     }
-    return reg > 0 ? { value: Math.min(1, rem / reg), numerator: rem, denominator: reg } : { value: null, numerator: null, denominator: null };
+    return reg > 0
+      ? { source: 'county', value: Math.min(1, rem / reg), numerator: rem, denominator: reg }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'provisional_rejection_per_1k') {
     let rej = 0;
@@ -727,7 +1085,9 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
         turn += c.turnoutTot;
       }
     }
-    return turn > 0 ? { value: (rej / turn) * 1000, numerator: rej, denominator: turn } : { value: null, numerator: null, denominator: null };
+    return turn > 0
+      ? { source: 'county', value: (rej / turn) * 1000, numerator: rej, denominator: turn }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'voters_per_polling_place' || key === 'dropboxes_per_100k') {
     let num = 0;
@@ -740,19 +1100,19 @@ function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: numbe
     }
     const scale = key === 'dropboxes_per_100k' ? 100_000 : 1;
     return den > 0
-      ? { value: (num / den) * scale, numerator: num, denominator: den }
-      : { value: null, numerator: null, denominator: null };
+      ? { source: 'county', value: (num / den) * scale, numerator: num, denominator: den }
+      : { source: 'county', value: null, numerator: null, denominator: null };
   }
   if (key === 'spending_per_voter') {
     const q = computeQuantiles(counties.map((c) => c.spendingPerVoter));
-    return { value: q?.median ?? null, numerator: null, denominator: null };
+    return { source: 'county', value: q?.median ?? null, numerator: null, denominator: null };
   }
   if (key === 'voters_per_pollworker') {
     const vals = counties.map((c) => c.votersPerPollworker).filter((v): v is number => v !== null);
     const q = computeQuantiles(vals);
-    return { value: q?.median ?? null, numerator: null, denominator: null };
+    return { source: 'county', value: q?.median ?? null, numerator: null, denominator: null };
   }
-  return { value: null, numerator: null, denominator: null };
+  return { source: 'county', value: null, numerator: null, denominator: null };
 }
 
 export function buildSyntheticCountyRecord(
@@ -762,12 +1122,30 @@ export function buildSyntheticCountyRecord(
 ): CountyYearRecord {
   const mrpRow = year === store.waitYear ? store.waitMrpByFips.get(meta.fips) : undefined;
   const waitEst = mrpRow ? resolveWaitTimeEstimate(mrpRow) : null;
+  const stMeta = store.statesByAbbr.get(meta.stateAbbr);
+  const defaultRollup = inferStatisticalCountyRollup(meta.stateAbbr, year);
+  const knownPartialFeedCity = KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS[meta.fips] ?? null;
   return {
     year,
     stateAbbr: meta.stateAbbr,
     fips: meta.fips,
     countyName: meta.name,
     isPartial: false,
+    droppedMuniVoterShare: null,
+    countyRollupCompletenessTier: null,
+    eavsJurisdictionCount: null,
+    geoReportingGrain: defaultRollup
+      ? 'municipality_rollup'
+      : (stMeta?.eavsReportingGrain ?? 'county'),
+    isStatisticalCountyRollup: defaultRollup,
+    excludedErrataVoterShare: null,
+    pworkerStatutoryFloorFlag:
+      meta.stateAbbr === 'MA' && (year === 2022 || year === 2024),
+    registryIsPartialCountyFeed: Boolean(knownPartialFeedCity),
+    registryCoveredJurisdictionName: knownPartialFeedCity,
+    vtShiftQuarantineFlag: meta.stateAbbr === 'VT' && VT_SHIFT_YEARS.has(year),
+    alfinHasCountyGov: null,
+    alfinUnitScope: null,
     mailTrans: null,
     mailRet: null,
     mailRej: null,
@@ -817,7 +1195,17 @@ export function buildSyntheticCountyRecord(
 
 
 /** Years, newest first, with at least one reported value for the measure in the 50 states and D.C. */
-export function getAvailableYearsForMeasure(store: CoreStore, measureKey: string): number[] {
+export function getAvailableYearsForMeasure(
+  store: CoreStore,
+  measureKey: string,
+  level?: 'county' | 'state' | 'town',
+): number[] {
+  if (level === 'town' && store.vcuRows.length > 0) {
+    const townYears = Array.from(new Set(store.vcuRows.map((r) => r.year))).sort((a, b) => b - a);
+    if (measureKey === 'wait_minutes') return [store.waitYear];
+    if (measureKey === 'reporting_score') return townYears.filter((yr) => yr >= 2020);
+    return townYears;
+  }
   const cached = store.measureYears.get(measureKey);
   if (cached) return cached;
   const states = Array.from(store.statesByAbbr.values()).filter((s) => !s.isTerritory);

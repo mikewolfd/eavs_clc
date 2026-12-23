@@ -18,8 +18,10 @@ import {
   getQuestionDetail,
   getSearchIndex,
   getStateDetail,
+  getStateVcus,
   getTableDetail,
   getTopicDetail,
+  getVcuList,
   getWaitTimesPayload,
   searchAll,
 } from './data-service.js';
@@ -45,9 +47,10 @@ function int(q: URLSearchParams, key: string): number | undefined {
 const exploreFilters = (q: URLSearchParams) => ({
   measure: text(q, 'measure'),
   compareWith: text(q, 'compareWith'),
-  level: q.get('level') === 'state' ? ('state' as const) : ('county' as const),
+  level: q.get('level') === 'state' ? ('state' as const) : q.get('level') === 'town' ? ('town' as const) : ('county' as const),
   year: int(q, 'year'),
   state: text(q, 'state'),
+  q: text(q, 'q'),
   hideErrata: flag(q, 'hideErrata'),
   minCoverage80: flag(q, 'minCoverage80'),
   sortBy: text(q, 'sortBy'),
@@ -84,10 +87,19 @@ const ROUTES: Array<[pattern: string, handler: Handler]> = [
   ],
   ['/api/places/states', async (_, q) => ok(await getAllStatesSummary(int(q, 'year'), text(q, 'measure')))],
   [
+    '/api/places/state/:abbr/vcus',
+    async ([abbr], q) => orNotFound(await getStateVcus(abbr!, int(q, 'year'), text(q, 'county')), 'State'),
+  ],
+  [
     '/api/places/state/:abbr',
     async ([abbr], q) => orNotFound(await getStateDetail(abbr!, int(q, 'year'), text(q, 'measure')), 'State'),
   ],
   ['/api/places/county/:fips', async ([fips], q) => orNotFound(await getCountyDetail(fips!, int(q, 'year')), 'County')],
+  [
+    '/api/vcu',
+    async (_, q) =>
+      ok(await getVcuList({ state: text(q, 'state'), county: text(q, 'county'), year: int(q, 'year') })),
+  ],
   [
     '/api/explore',
     async (_, q) => ok(await getExploreData({ ...exploreFilters(q), page: int(q, 'page'), pageSize: int(q, 'pageSize') })),

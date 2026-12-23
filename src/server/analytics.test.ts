@@ -26,10 +26,11 @@ import {
   wilsonInterval,
 } from './analytics.js';
 
-test('cleanNumeric treats EAVS sentinels (-99, -88, -77) and blank/NaN as null, never zero', () => {
+test('cleanNumeric treats EAVS sentinels (-99, -88, -77, -66) and blank/NaN as null, never zero', () => {
   assert.equal(cleanNumeric(-99), null);
   assert.equal(cleanNumeric(-88), null);
   assert.equal(cleanNumeric(-77), null);
+  assert.equal(cleanNumeric(-66), null);
   assert.equal(cleanNumeric(null), null);
   assert.equal(cleanNumeric(undefined), null);
   assert.equal(cleanNumeric(''), null);
@@ -91,6 +92,10 @@ test('computePeerBucket treats pdb_pct_rural_pop_cen_2020 strictly as 0-100 perc
 
   const suburbanMid = computePeerBucket(45_000, 40);
   assert.equal(suburbanMid.bucketKey, 'mid_mixed');
+
+  const rollupMetro = computePeerBucket(900_000, 4.5, { isStatisticalCountyRollup: true });
+  assert.equal(rollupMetro.bucketKey, 'statistical_rollup_metro_urban');
+  assert.match(rollupMetro.label, /town-grouped county areas/i);
 });
 
 test('hasBallotCuring and hasSameDayRegistration accurately parse Law-in-Force codes', () => {

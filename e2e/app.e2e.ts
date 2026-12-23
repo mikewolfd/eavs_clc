@@ -60,11 +60,11 @@ test('E2E 2: Voting Equipment question renders self-reconciling DRE audit table,
     assert.ok(tableText.includes('Alabama (AL)') && tableText.includes('67 left blank') && tableText.includes('Not comparable'), 'AL must be shown honestly as unreported');
 
     // The map shows voters per poll worker: a reporting state has a number, and an all-mail
-    // state with no Election Day voters is "not reported", never 0.
+    // state with no Election Day voters (Oregon) is "not reported", never 0.
     const txTileText = await page.locator('a', { hasText: /^TX/ }).first().innerText();
     assert.match(txTileText, /\d+/, `Expected TX tile to show a number, got "${txTileText}"`);
-    const hiTileText = await page.locator('a', { hasText: /^HI/ }).first().innerText();
-    assert.doesNotMatch(hiTileText, /\d/, `Expected HI tile to have no number, got "${hiTileText}"`);
+    const orTileText = await page.locator('a', { hasText: /^OR/ }).first().innerText();
+    assert.doesNotMatch(orTileText, /\d/, `Expected OR tile to have no number, got "${orTileText}"`);
 
     // Switch to Measures and Laws tabs cleanly
     await page.getByRole('tab', { name: /Measures/i }).click();
@@ -392,5 +392,38 @@ test('E2E 12: The phone menu and search open over the page and close again', asy
       await page.waitForURL('**/places');
       await page.locator('#mobile-nav-drawer').waitFor({ state: 'detached', timeout: 5_000 });
     }
+  });
+});
+
+test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Explore Towns & VCUs, and VCU search work end to end', async () => {
+  await withCleanPage(async (page) => {
+    // Middlesex County MA: statistical county rollup note, UnknownsBox caveats, and Cities & towns table
+    await page.goto(`${BASE_URL}/places/ma/25017`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('div[aria-label="Statistical county rollup note"]', { timeout: 15_000 });
+    await page.waitForSelector('#county-vcus-heading', { timeout: 15_000 });
+    const middlesexText = await page.locator('main').innerText();
+    assert.match(middlesexText, /grouped from town reports/i);
+    assert.match(middlesexText, /Cities and towns in Middlesex County/i);
+    assert.match(middlesexText, /Cambridge/i);
+
+    // Milwaukee County WI: surfaces multi-county City of Milwaukee and UnknownsBox share caveat
+    await page.goto(`${BASE_URL}/places/wi/55079`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#county-vcus-heading', { timeout: 15_000 });
+    const mkeText = await page.locator('main').innerText();
+    assert.match(mkeText, /City of Milwaukee/i);
+    assert.match(mkeText, /Multi-county city/i);
+
+    // Explore -> Towns & VCUs filters by place name & state
+    await page.goto(`${BASE_URL}/explore?level=town&measure=mail_rejection_rate&state=MA&q=Boston`, {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForSelector('table.dd-table tbody tr', { timeout: 20_000 });
+    const bostonRow = await page.locator('table.dd-table tbody').innerText();
+    assert.match(bostonRow, /Boston/i);
+
+    // Search -> Boston finds Town / VCU office
+    await page.goto(`${BASE_URL}/search?q=Boston`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('section[aria-label="Best match"]', { timeout: 15_000 });
+    assert.match(await page.locator('section[aria-label="Best match"]').innerText(), /Town \/ VCU/i);
   });
 });

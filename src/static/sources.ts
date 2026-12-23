@@ -7,6 +7,7 @@ import feeds from '../data/feeds.json';
 import { parseCsv } from '../csv-parse';
 import type { FeedRegistry } from '../normalize';
 import { tableKey, type DdkCatalogState } from '../server/catalog';
+import type { LoadParquetOptions } from '../server/ddk-client';
 import { catalogFile, tableFile, type SavedTable } from './files';
 import { loadNewVersion } from './new-version';
 
@@ -51,10 +52,24 @@ export function getDdkCatalog(): Promise<DdkCatalogState> {
   });
 }
 
-export function loadParquetTable<T extends Row = Row>(tableName: string, columns?: string[]): Promise<T[]> {
+export function loadParquetTable<T extends Row = Row>(
+  tableName: string,
+  columns?: string[],
+  options?: LoadParquetOptions,
+): Promise<T[]> {
   const file = tableFile(__BUILD_ID__, tableKey(tableName, columns));
   return once(file, async () => {
     const saved = await getJson<SavedTable>(file);
+    if (columns && columns.length > 0) {
+      const available = new Set(Object.keys(saved.columns));
+      const optional = new Set(options?.optionalColumns ?? []);
+      const missing = columns.filter((c) => !available.has(c) && !optional.has(c));
+      if (missing.length > 0) {
+        throw new Error(
+          `Parquet table "${tableName}" is missing required column(s): ${missing.join(', ')}`,
+        );
+      }
+    }
     const cols = Object.entries(saved.columns);
     return Array.from({ length: saved.rowCount }, (_, i) => {
       const row: Row = {};
@@ -62,4 +77,16 @@ export function loadParquetTable<T extends Row = Row>(tableName: string, columns
       return row as T;
     });
   });
+}
+
+export async function loadOptionalParquetTable<T extends Row = Row>(
+  tableName: string,
+  columns?: string[],
+  options?: LoadParquetOptions,
+): Promise<T[]> {
+  const catalog = await getDdkCatalog();
+  if (!catalog.tableMap.has(tableName)) {
+    return [];
+  }
+  return loadParquetTable<T>(tableName, columns, options);
 }

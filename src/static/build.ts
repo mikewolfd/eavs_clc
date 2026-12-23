@@ -110,11 +110,19 @@ async function saveAnswers(): Promise<Page[]> {
     await save(`/api/places/states?year=${year}`);
     for (const m of map.measureOptions) await save(`/api/places/states?year=${year}&measure=${m.key}`);
   }
-  const explore = await save<{ measureOptions: Array<{ key: string }> }>('/api/explore');
-  for (const m of [...map.measureOptions, ...explore.measureOptions]) {
+  const explore = await save<{ measureOptions: Array<{ key: string; levelSupport?: 'both' | 'state' }> }>('/api/explore');
+  await save('/api/explore?level=town');
+  const uniqueMeasures = new Map<string, { key: string; levelSupport?: 'both' | 'state' }>();
+  for (const m of [...(map.measureOptions as Array<{ key: string; levelSupport?: 'both' | 'state' }>), ...explore.measureOptions]) {
+    uniqueMeasures.set(m.key, m);
+  }
+  for (const m of uniqueMeasures.values()) {
     await save(`/api/places/states?measure=${m.key}`);
     await save(`/api/explore?measure=${m.key}`);
     await save(`/api/explore?measure=${m.key}&level=state`);
+    if (m.levelSupport !== 'state') {
+      await save(`/api/explore?measure=${m.key}&level=town`);
+    }
   }
 
   const results = await save<{ years: number[]; states: Array<{ abbr: string }> }>('/api/background/president');
@@ -136,6 +144,7 @@ async function saveAnswers(): Promise<Page[]> {
   for (const stateAbbr of allStates) {
     const abbr = stateAbbr.toLowerCase();
     const state = await save<StateDetailResponse>(`/api/places/state/${abbr}`);
+    await save(`/api/places/state/${abbr}/vcus`);
     pages.push({ path: `/places/${abbr}`, title: state.stateName, description: state.summarySentence });
     for (const c of state.countyGrid) {
       const county = await save<{ summarySentence: string }>(`/api/places/county/${c.fips}`);
@@ -146,8 +155,8 @@ async function saveAnswers(): Promise<Page[]> {
 }
 
 async function saveTables(buildId: string): Promise<void> {
-  for (const { key, rows } of loadedTables()) {
-    const names = Object.keys(rows[0] ?? {});
+  for (const { key, rows, columns } of loadedTables()) {
+    const names = rows.length > 0 ? Object.keys(rows[0] ?? {}) : columns;
     const table: SavedTable = { rowCount: rows.length, columns: Object.fromEntries(names.map((c) => [c, rows.map((r) => r[c] ?? null)])) };
     await write(tableFile(buildId, key), JSON.stringify(table));
   }

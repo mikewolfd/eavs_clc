@@ -17,6 +17,7 @@ import {
   formatWilsonCI,
   hasBallotCuring,
   hasSameDayRegistration,
+  isMaterialPartialCounty,
   resolveWaitTimeEstimate,
   wilsonInterval,
 } from './analytics.js';
@@ -113,7 +114,8 @@ function pageOf(slug: string): { slug: string; title: string; shortDesc: string;
 type Metric = keyof typeof PLACE_LIMITS;
 
 const valueOf = (c: CountyYearRecord, key: string): number | null => getMetricFromCounty(c, key).value;
-const bucketOf = (c: CountyYearRecord) => computePeerBucket(c.registTot, c.ruralPct);
+const bucketOf = (c: CountyYearRecord) =>
+  computePeerBucket(c.registTot, c.ruralPct, { isStatisticalCountyRollup: c.isStatisticalCountyRollup });
 const stateNameOf = (store: CoreStore, abbr: string) => store.statesByAbbr.get(abbr)?.name ?? abbr;
 const isPresent = (v: number | null): v is number => v !== null;
 const median = (vals: Array<number | null>): number | null => computeQuantiles(vals)?.median ?? null;
@@ -622,7 +624,7 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
     .flatMap((c) => {
       const m = getMetricFromCounty(c, rule.measure);
       if (
-        c.isPartial ||
+        isMaterialPartialCounty(c) ||
         m.value === null ||
         (m.denominator ?? 0) < rule.minBase ||
         (m.numerator ?? 0) < rule.minEvents ||

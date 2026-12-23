@@ -88,7 +88,21 @@
       "reg_rej": "number",
       "prov_countfull": "number",
       "prov_countpart": "number",
-      "prov_oth": "number"
+      "prov_oth": "number",
+      "mail_inperprov": "number",
+      "mail_undel": "number",
+      "mail_spoil": "number",
+      "mail_unret": "number",
+      "mail_rej_postmark": "number",
+      "mail_rej_nowitnsign": "number",
+      "mail_rej_unofenvel": "number",
+      "mail_rej_missballot": "number",
+      "mail_rej_nosecrenvel": "number",
+      "mail_rej_multballot": "number",
+      "mail_rej_unsealenvel": "number",
+      "mail_rej_noaddress": "number",
+      "mail_rej_noreqdoc": "number",
+      "mail_rej_noeosign": "number"
     }
   },
   "timeseries_sentinels": {
@@ -5367,6 +5381,166 @@
       "dest_zip3": "text",
       "fcm_service_standard": "number",
       "is_same_zip3": "flag"
+    }
+  },
+  "washoe_mail_ballots": {
+    "files": [
+      "nv_washoe_mail_panel.parquet"
+    ],
+    "columns": {
+      "voter_hmac": "text",
+      "election": "text",
+      "report_type": "text",
+      "last_snapshot_date": "text",
+      "voting_method": "text",
+      "ballot_status": "text",
+      "cure_status": "text",
+      "status_reason": "text",
+      "uocava_flag": "flag",
+      "ballot_mail_date": "date",
+      "ballot_returned_date": "date"
+    }
+  },
+  "maine_mail_ballots": {
+    "files": [
+      "me_absentee_summary.parquet"
+    ],
+    "keys": [
+      "Year"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "municipality": "text",
+      "rec_type": "text",
+      "issued_type": "text",
+      "req_type": "text",
+      "ballot_type": "text",
+      "ballot_status": "text",
+      "rejection_reason": "text",
+      "ballot_count": "number"
+    }
+  },
+  "georgia_mail_ballots": {
+    "files": [
+      "ga_absentee_2026g_county_summary.parquet"
+    ],
+    "keys": [
+      "Year"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "ballot_style": "text",
+      "ballot_status": "text",
+      "status_reason": "text",
+      "voter_count": "number"
+    }
+  },
+  "pennsylvania_mail_ballots": {
+    "files": [
+      "pa_sure_mail_status_reasons.parquet"
+    ],
+    "keys": [
+      "Year"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "ballot_application_disposition": "text",
+      "ballot_status": "text",
+      "ballot_status_reason": "text",
+      "ballot_count": "number"
+    }
+  },
+  "pennsylvania_primary_mail_ballots": {
+    "files": [
+      "pa_dos_mail_summary_county.parquet"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "election_type": "text",
+      "total_ballots": "number",
+      "returned_ballots": "number",
+      "recorded_ballots": "number",
+      "cancelled_ballots": "number"
+    }
+  },
+  "florida_mail_ballots": {
+    "files": [
+      "fl_daily_vbm_ev.parquet"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "election_number": "text",
+      "election_date": "text",
+      "stat_type": "text",
+      "grand_total": "number"
+    }
+  },
+  "california_mail_ballots": {
+    "files": [
+      "ca_votecal_vbm_rejections.parquet"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "election_label": "text",
+      "report_as_of_date": "text",
+      "vbm_issued": "number",
+      "vbm_returned": "number",
+      "vbm_accepted": "number",
+      "vbm_rejected": "number",
+      "rej_not_received_on_time": "number",
+      "rej_non_matching_signature": "number",
+      "rej_no_voter_signature": "number",
+      "rej_ballot_missing_from_envelope": "number",
+      "rej_multiple_ballots_in_envelope": "number",
+      "rej_missing_or_incorrect_address": "number",
+      "rej_no_id_provided": "number",
+      "rej_voter_already_voted": "number",
+      "rej_contact_county_other": "number"
+    }
+  },
+  "north_carolina_mail_ballots": {
+    "files": [
+      "nc_mail_arrival_county_agg.parquet"
+    ],
+    "columns": {
+      "Year": "year",
+      "county_fips_2022": "county",
+      "county_name": "text",
+      "mail_channel": "text",
+      "election_date": "text",
+      "ballots_requested": "number",
+      "ballots_sent": "number",
+      "ballots_returned": "number",
+      "ballots_accepted": "number",
+      "ballots_cured": "number",
+      "ballots_flagged_defect": "number",
+      "ballots_rejected_total": "number",
+      "ballots_undeliverable": "number",
+      "ballots_spoiled_or_cancelled": "number",
+      "ballots_substituted_in_person": "number",
+      "rej_postal_late": "number",
+      "rej_signature_mismatch": "number",
+      "rej_signature_missing": "number",
+      "rej_envelope_objective": "number",
+      "rej_other_admin": "number",
+      "returned_with_dates": "number",
+      "share_arrived_by_t7": "number",
+      "share_arrived_by_t3": "number",
+      "share_arrived_by_t1": "number",
+      "share_arrived_by_t0": "number",
+      "share_arrived_post_eday": "number",
+      "median_send_to_return_days": "number"
     }
   },
   "precinct_2024_expansion": {

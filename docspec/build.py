@@ -16,7 +16,6 @@ from collections import Counter
 from email.utils import parsedate_to_datetime
 import fnmatch
 from functools import cache
-from importlib import import_module
 import json
 from pathlib import Path
 import re
@@ -191,15 +190,6 @@ def table_step(name: str) -> tuple[dict, list[str]]:
     return {"name": name, "function": call}, reads
 
 
-def declared_columns(name: str) -> dict[str, str]:
-    """The columns and types of a published table: listed here, or in the project's schema."""
-    schema = OUTPUTS[name]["schema"]
-    if isinstance(schema, dict):
-        return schema
-    module, constant = schema.split(":")
-    return {field.name: str(field.type) for field in getattr(import_module(module), constant)}
-
-
 ARROW_TO_SQL = {
     "int32": "INT",
     "int64": "BIGINT",
@@ -210,7 +200,7 @@ ARROW_TO_SQL = {
 
 
 def output(name: str, folder: Path) -> dict:
-    declared = declared_columns(name)
+    declared = OUTPUTS[name]["schema"]
     columns = [
         f'CAST("{column}" AS {ARROW_TO_SQL[kind]}) AS "{column}"'
         for column, kind in declared.items()

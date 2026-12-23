@@ -10,35 +10,78 @@
       "Jurisdiction_Name": "text",
       "county_fips": "county",
       "pworker_recruit": "text",
-      "count_tot": "number",
       "drenovvpat_use": "number",
       "epb_use": "number",
-      "fpca_rej_tot": "number",
-      "fpca_tot": "number",
-      "fwab_count_tot": "number",
-      "fwab_rec_tot": "number",
-      "fwab_rej_tot": "number",
+      "turnout_tot": "number",
+      "regist_tot": "number",
+      "regist_actv": "number",
       "mail_trans_tot": "number",
-      "precinct_tot": "number",
+      "trans_tot": "number",
+      "retrn_tot": "number",
+      "count_tot": "number",
+      "rej_tot": "number",
+      "rej_late_tot": "number",
+      "rej_sign_tot": "number",
+      "rej_postmark_tot": "number",
+      "rej_oth_tot": "number",
+      "fpca_tot": "number",
+      "fpca_rej_tot": "number",
+      "fwab_rec_tot": "number",
+      "fwab_count_tot": "number",
+      "fwab_rej_tot": "number",
+      "sdr_tot": "number",
+      "sdr_ed": "number",
+      "sdr_noed": "number",
+      "turnout_mail": "number",
+      "mail_ret": "number",
+      "mail_cure_tot": "number",
+      "mail_cure_count": "number",
+      "mail_cure_rej": "number",
+      "confnotc_tot": "number",
+      "confnotc_udeliv": "number",
+      "confnotc_unret": "number",
+      "confnotc_nochange": "number",
+      "confnotc_update": "number",
+      "confnotc_invalid": "number",
+      "confrsn_undeliv": "number",
+      "confrsn_moved": "number",
+      "confrsn_novote": "number",
+      "confrsn_convic": "number",
+      "confrsn_voterreq": "number",
+      "confrsn_incomp": "number",
+      "confrsn_death": "number",
+      "confrsn_license": "number",
+      "confrsn_nocontct": "number",
+      "confrsn_routine": "number",
+      "confrsn_duplicate": "number",
+      "confrsn_oth1": "number",
+      "confrsn_oth2": "number",
+      "confrsn_oth3": "number",
+      "dropbox_tot": "number",
+      "dropbox_ed_tot": "number",
+      "dropbox_ev_tot": "number",
+      "mail_ret_dropbox_tot": "number",
+      "turnout_ed": "number",
+      "turnout_ev": "number",
+      "pworker_tot": "number",
       "pworker_ed": "number",
       "pworker_ev": "number",
       "pworker_new": "number",
-      "pworker_tot": "number",
-      "regist_actv": "number",
-      "regist_tot": "number",
-      "rej_late_tot": "number",
-      "rej_oth_tot": "number",
-      "rej_postmark_tot": "number",
-      "rej_sign_tot": "number",
-      "rej_tot": "number",
-      "retrn_tot": "number",
-      "sdr_ed": "number",
-      "sdr_noed": "number",
-      "sdr_tot": "number",
-      "trans_tot": "number",
-      "turnout_ed": "number",
-      "turnout_ev": "number",
-      "turnout_tot": "number"
+      "precinct_tot": "number",
+      "mail_count": "number",
+      "mail_rej_tot": "number",
+      "mail_rej_late": "number",
+      "mail_rej_novotersign": "number",
+      "mail_rej_nomatchsign": "number",
+      "regist_inctv": "number",
+      "remov_tot": "number",
+      "remov_moved": "number",
+      "remov_death": "number",
+      "remov_convic": "number",
+      "remov_novote": "number",
+      "prov_tot": "number",
+      "prov_rej": "number",
+      "pollplace_ed_tot": "number"
     }
   },
   "timeseries_sentinels": {
@@ -49,29 +92,56 @@
       "State_Abbr": "state",
       "FIPSCode": "text",
       "Jurisdiction_Name": "text",
+      "trans_tot": "number",
+      "retrn_tot": "number",
       "count_tot": "number",
-      "drenovvpat_use": "number",
-      "epb_use": "number",
-      "fpca_rej_tot": "number",
-      "fpca_tot": "number",
-      "pworker_new": "number",
-      "pworker_tot": "number",
-      "regist_tot": "number",
+      "rej_tot": "number",
       "rej_late_tot": "number",
       "rej_sign_tot": "number",
-      "rej_tot": "number",
-      "retrn_tot": "number",
+      "fpca_tot": "number",
+      "fpca_rej_tot": "number",
+      "sdr_tot": "number",
       "sdr_ed": "number",
       "sdr_noed": "number",
-      "sdr_tot": "number",
-      "trans_tot": "number",
+      "turnout_tot": "number",
+      "mail_ret": "number",
+      "mail_cure_tot": "number",
+      "mail_cure_count": "number",
+      "mail_cure_rej": "number",
+      "regist_tot": "number",
+      "regist_actv": "number",
+      "confnotc_tot": "number",
+      "confnotc_udeliv": "number",
+      "confnotc_unret": "number",
+      "confnotc_nochange": "number",
+      "confnotc_update": "number",
+      "confrsn_undeliv": "number",
+      "confrsn_moved": "number",
+      "confrsn_novote": "number",
+      "confrsn_convic": "number",
+      "confrsn_voterreq": "number",
+      "confrsn_incomp": "number",
+      "confrsn_death": "number",
+      "confrsn_license": "number",
+      "confrsn_nocontct": "number",
+      "confrsn_routine": "number",
+      "confrsn_duplicate": "number",
+      "confrsn_oth1": "number",
+      "confrsn_oth2": "number",
+      "confrsn_oth3": "number",
+      "dropbox_tot": "number",
+      "mail_ret_dropbox_tot": "number",
       "turnout_ed": "number",
       "turnout_ev": "number",
-      "turnout_tot": "number"
+      "pworker_tot": "number",
+      "pworker_new": "number",
+      "drenovvpat_use": "number",
+      "epb_use": "number"
     }
   },
   "eavs_geo_bridge": {
     "path": "cleaned/eavs_geo_bridge.parquet",
+    "keys": [],
     "columns": {
       "eavs_row_id": "text",
       "county_fips_2022": "county",
@@ -225,7 +295,7 @@
       },
       "medsl_matched": {
         "rule": "flag",
-        "missing": true
+        "missing": "true"
       },
       "votes": {
         "rule": "number",
@@ -516,6 +586,1206 @@
       "audit_contests_checked": "number",
       "audit_precincts_checked": "number",
       "audit_abs_variance_total": "number"
+    }
+  },
+  "policy_survey": {
+    "path": "cleaned/policy_survey.parquet",
+    "columns": {
+      "Year": "year",
+      "State_Abbr": "state",
+      "eric_member_election_day": "yes_no",
+      "eric_member_intercycle": "text"
+    }
+  },
+  "ct_towns": {
+    "asset": "ct_town_planning_region_fips.csv",
+    "columns": {
+      "legacy_cousub_fips": "text",
+      "planning_region_fips": "text"
+    }
+  },
+  "historical_places": {
+    "asset": "historical_geo_overrides.csv",
+    "keys": [],
+    "columns": {
+      "jurisdiction_name": "text",
+      "county_fips_2020": "text",
+      "county_fips_2022": "text"
+    }
+  },
+  "county_cvap": {
+    "path": "external/county_cvap_5yr.parquet",
+    "columns": {
+      "county_fips_2022": "county"
+    }
+  },
+  "openfema_disasters": {
+    "path": "external/openfema_disasters.parquet",
+    "columns": {
+      "county_fips_2020": "county"
+    }
+  },
+  "usda_rucc": {
+    "files": [
+      "rucc/2023.parquet",
+      "*rucc*2023*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips",
+          "county_fips_2022",
+          "ers_fips_code",
+          "FIPS"
+        ]
+      },
+      "name": {
+        "rule": "label",
+        "from": [
+          "jurisdiction_name"
+        ]
+      },
+      "code": {
+        "rule": "number",
+        "from": [
+          "rural_urban_continuum_code_2023",
+          "RUCC_2023"
+        ]
+      }
+    }
+  },
+  "usda_uic": {
+    "files": [
+      "uic/2024.parquet",
+      "*uic*2024*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips",
+          "county_fips_2022",
+          "ers_fips_code",
+          "FIPS"
+        ]
+      },
+      "name": {
+        "rule": "label",
+        "from": [
+          "jurisdiction_name"
+        ]
+      },
+      "code": {
+        "rule": "number",
+        "from": [
+          "urban_influence_code_2024",
+          "UIC_2024"
+        ]
+      }
+    }
+  },
+  "county_to_cd_vap_weights": {
+    "files": [
+      "county_to_cd_vap_weights.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": "county",
+      "county_name": "label"
+    }
+  },
+  "county_to_cd_census": {
+    "files": [
+      "rel2020_cd119_county_2020.parquet",
+      "rel2020_cd118_county_2020.parquet"
+    ],
+    "columns": {
+      "county_fips_2020": "county",
+      "county_name": "label"
+    }
+  },
+  "covi": {
+    "files": [
+      "covi_values*.parquet",
+      "covi_master*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "covi_final_score": {
+        "rule": "number",
+        "from": [
+          "final_covi"
+        ]
+      },
+      "covi_final_rank": {
+        "rule": "number",
+        "from": [
+          "final_rank"
+        ]
+      },
+      "covi_2022_irt": "number"
+    }
+  },
+  "sdi_2_0": {
+    "files": [
+      "sdi_2_0_scores*.parquet",
+      "sdi_2_0_panel*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "sdi_democracy_mcmc": {
+        "rule": "number",
+        "from": [
+          "democracy_mcmc"
+        ]
+      },
+      "sdi_democracy_additive": {
+        "rule": "number",
+        "from": [
+          "democracy_additive"
+        ]
+      }
+    }
+  },
+  "map_scores": {
+    "files": [
+      "map_scores_2*.parquet"
+    ],
+    "keys": [
+      "State_Abbr"
+    ],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "map_overall_score": {
+        "rule": "number",
+        "from": [
+          "overall_score"
+        ]
+      },
+      "map_overall_score_pct": {
+        "rule": "number",
+        "from": [
+          "overall_score_pct"
+        ]
+      },
+      "map_score_year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      }
+    }
+  },
+  "jloffredo": {
+    "files": [
+      "jloffredo_state_year_summary*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "jloffredo_ncsl_bill_count": {
+        "rule": "number",
+        "from": [
+          "ncsl_bill_count"
+        ]
+      },
+      "jloffredo_ncsl_enacted_count": {
+        "rule": "number",
+        "from": [
+          "ncsl_enacted_count"
+        ]
+      },
+      "jloffredo_vrl_bill_count": {
+        "rule": "number",
+        "from": [
+          "vrl_bill_count"
+        ]
+      },
+      "jloffredo_vrl_expansive_count": {
+        "rule": "number",
+        "from": [
+          "vrl_expansive_count"
+        ]
+      },
+      "jloffredo_vrl_restrictive_count": {
+        "rule": "number",
+        "from": [
+          "vrl_restrictive_count"
+        ]
+      }
+    }
+  },
+  "legiscan": {
+    "files": [
+      "legiscan_session_summary*.parquet"
+    ],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "year_start": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year_start"
+        ]
+      },
+      "year_end": "year",
+      "bills": {
+        "rule": "number",
+        "from": [
+          "election_bills",
+          "election_bills_count"
+        ]
+      },
+      "enacted": {
+        "rule": "number",
+        "from": [
+          "election_enacted_bills",
+          "enacted_election_bills"
+        ]
+      }
+    }
+  },
+  "openstates": {
+    "files": [
+      "openstates_bills*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      }
+    }
+  },
+  "ky_removals_monthly": {
+    "files": [
+      "ky_removals_monthly*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "report_year",
+          "Year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "total_removals": "number"
+    }
+  },
+  "wi_list_maintenance": {
+    "files": [
+      "wi_list_maintenance_muni*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "report_year",
+          "Year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "municipality": {
+        "rule": "text",
+        "from": [
+          "municipality_name",
+          "Jurisdiction_Name"
+        ]
+      },
+      "is_multi_county": "flag",
+      "total_deactivated": "number",
+      "no_response": "number"
+    }
+  },
+  "ut_nvra_monthly": {
+    "files": [
+      "ut_nvra_monthly_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "record_category": {
+        "rule": "text",
+        "missing": "'voters_removed'"
+      },
+      "record_count": "number",
+      "removal_reason": "text"
+    }
+  },
+  "tn_sixmonth_purge": {
+    "files": [
+      "tn_sixmonth_reg_purge*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "purge_total": "number",
+      "purge_inactive": "number"
+    }
+  },
+  "expected_churn_file": {
+    "files": [
+      "expected_churn_county_year*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "migration_outflow_count": "number",
+      "adult_deaths_count": "number",
+      "denominator_population": "number",
+      "expected_natural_churn_count": "number",
+      "expected_natural_churn_rate": "number",
+      "churn_components_complete": "yes_no",
+      "is_mortality_suppressed": "flag"
+    }
+  },
+  "sentinel_scores": {
+    "files": [
+      "sentinel_churn_anomaly_scores*.parquet"
+    ],
+    "keys": [
+      "county_fips_2022"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "election_year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "snapshot_t0_date": "label",
+      "snapshot_t1_date": "label",
+      "data_source_tier": {
+        "rule": "label",
+        "missing": "'sentinel_roll_panel'"
+      },
+      "eric_status": {
+        "rule": "label",
+        "from": [
+          "eric_status",
+          "eric_regime_at_cycle"
+        ]
+      },
+      "license": {
+        "rule": "label",
+        "from": [
+          "data_license",
+          "sentinel_source_license"
+        ]
+      },
+      "race_disparity_source": "label",
+      "birdie_gate_passed": "flag",
+      "is_churn_anomaly_flag": "yes_no",
+      "window_days": "number",
+      "interval_days": "number",
+      "observed_removal_rate": "number",
+      "voter_churn_rate": "number",
+      "expected_demographic_churn_rate": "number",
+      "expected_churn_rate": "number",
+      "excess_churn_zscore": "number",
+      "sentinel_churn_anomaly_z": "number",
+      "eb_posterior_churn_rate": "number",
+      "nmf_reconstruction_residual": "number",
+      "black_vs_white_removal_gap_pp": "number",
+      "sentinel_black_vs_white_removal_gap_pp": "number",
+      "hisp_vs_white_removal_gap_pp": "number",
+      "sentinel_hisp_vs_white_removal_gap_pp": "number"
+    }
+  },
+  "sentinel_transitions": {
+    "files": [
+      "sentinel_voter_churn_k11*.parquet",
+      "county_status_transitions*.parquet"
+    ],
+    "keys": [
+      "county_fips_2022"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "election_year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "snapshot_t0_date": "label",
+      "snapshot_t1_date": "label",
+      "cohort_group": {
+        "rule": "text",
+        "missing": "'t0_panel'"
+      },
+      "stratification_dim": {
+        "rule": "text",
+        "missing": "'overall'"
+      },
+      "stratum_value": "text",
+      "status_transition": "text",
+      "is_suppressed": "flag",
+      "voter_churn_rate": "number",
+      "voter_count": "number",
+      "race_taxonomy_vintage": "text",
+      "data_license": "label"
+    }
+  },
+  "law_in_force_master_panel": {
+    "files": [
+      "law_in_force_master_panel*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "has_tpm_election_row": "flag",
+      "has_covi_covid_snapshot": "flag",
+      "is_covid": {
+        "rule": "flag",
+        "from": [
+          "is_covid_emergency_snapshot",
+          "has_covi_covid_snapshot"
+        ]
+      },
+      "tpm_mail_cure": "text",
+      "tpm_mail_receipt_deadline": "text",
+      "tpm_mail_automatic": "text",
+      "tpm_mail_eligibility": "text",
+      "tpm_voter_identification": "text",
+      "covi_voter_identification_tier": "text",
+      "tpm_same_day_registration": "text",
+      "tpm_automatic_registration": "text",
+      "covi_no_all_mail_voting": "number",
+      "covi_covid_absentee_excuse_req": "number",
+      "covi_absentee_excuse_req": "number",
+      "covi_no_same_day_reg": "number",
+      "covi_no_automatic_reg": "number",
+      "pre_election_judicial_events_count": "number",
+      "pre_election_scotus_shadow_orders_count": "number",
+      "pre_election_dd_emergency_count": "number"
+    }
+  },
+  "jansa_dori": {
+    "files": [
+      "jansa_dori_2004_2024*.parquet",
+      "jansa_dori*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "jansa_dori_score": {
+        "rule": "number",
+        "from": [
+          "fdori",
+          "odori",
+          "jansa_dori_score"
+        ]
+      }
+    }
+  },
+  "eric_panel": {
+    "files": [
+      "eric_exit_multistate_panel*.parquet"
+    ],
+    "keys": [
+      "Year"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "geo_level": {
+        "rule": "label",
+        "missing": "'county'"
+      },
+      "Month": "number",
+      "active_registered": "number",
+      "removed_total": "number",
+      "eric_membership_status": "label"
+    }
+  },
+  "publici_polling": {
+    "files": [
+      "publici_polling_jurisdiction_panel*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "distinct_site_count": "number",
+      "distinct_precinct_count": "number"
+    }
+  },
+  "polling_registry": {
+    "files": [
+      "polling_places_national_registry*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "site_type": "text",
+      "ada_accessible": "number",
+      "feed": {
+        "rule": "label",
+        "from": [
+          "feed_id",
+          "source_feed"
+        ]
+      }
+    }
+  },
+  "fl_ev_dropbox_pdf": {
+    "files": [
+      "fl_ev_dropbox_locations*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "has_drop_box": "flag",
+      "election_type": "text",
+      "election_label": "text",
+      "election_code": "text",
+      "election_id": "text",
+      "election_name": "text"
+    }
+  },
+  "md_dropbox_pdf": {
+    "files": [
+      "md_dropbox_locations*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      }
+    }
+  },
+  "spae_state": {
+    "files": [
+      "spae_*_state.parquet"
+    ],
+    "all": true,
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "spae_state_wait_mean_minutes": {
+        "rule": "number",
+        "from": [
+          "wait_mean_minutes"
+        ]
+      },
+      "spae_state_wait_over_30m_share": {
+        "rule": "number",
+        "from": [
+          "wait_over_30m_share"
+        ]
+      },
+      "spae_state_polling_difficult_share": {
+        "rule": "number",
+        "from": [
+          "polling_place_difficult_share"
+        ]
+      },
+      "spae_state_reg_problem_rate": {
+        "rule": "number",
+        "from": [
+          "reg_problem_rate"
+        ]
+      },
+      "spae_state_confidence_own_share": {
+        "rule": "number",
+        "from": [
+          "confidence_own_share"
+        ]
+      }
+    }
+  },
+  "spae_county": {
+    "files": [
+      "spae_*_county_hud.parquet"
+    ],
+    "all": true,
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "unweighted_n": "number",
+      "wait_mean_minutes": "number",
+      "wait_over_30m_share": "number",
+      "polling_place_difficult_share": "number",
+      "equipment_problem_rate": "number"
+    }
+  },
+  "ces_county": {
+    "files": [
+      "ces_county_year*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips_2020",
+          "county_fips"
+        ]
+      },
+      "unweighted_n": "number",
+      "vv_turnout_rate": "number",
+      "self_turnout_rate": "number",
+      "mode_mail_absentee_share": "number"
+    }
+  },
+  "ces_state": {
+    "files": [
+      "ces_state_year*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "ces_state_vv_turnout_rate": {
+        "rule": "number",
+        "from": [
+          "vv_turnout_rate"
+        ]
+      },
+      "ces_state_mode_mail_share": {
+        "rule": "number",
+        "from": [
+          "mode_mail_absentee_share"
+        ]
+      }
+    }
+  },
+  "noaa_weather": {
+    "files": [
+      "noaa_ghcn_election_day_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "ghcn_ed_station_count": {
+        "rule": "number",
+        "from": [
+          "ed_station_count"
+        ]
+      },
+      "ghcn_ed_prcp_mean_mm": {
+        "rule": "number",
+        "from": [
+          "ed_prcp_mean_mm"
+        ]
+      },
+      "ghcn_ed_snow_mean_mm": {
+        "rule": "number",
+        "from": [
+          "ed_snow_mean_mm"
+        ]
+      },
+      "ghcn_ed_tmax_mean_c": {
+        "rule": "number",
+        "from": [
+          "ed_tmax_mean_c"
+        ]
+      },
+      "ghcn_ed_tmin_mean_c": {
+        "rule": "number",
+        "from": [
+          "ed_tmin_mean_c"
+        ]
+      },
+      "ghcn_ev_prcp_mean_daily_mm": {
+        "rule": "number",
+        "from": [
+          "ev_prcp_mean_daily_mm"
+        ]
+      },
+      "ghcn_ev_rainy_day_share": {
+        "rule": "number",
+        "from": [
+          "ev_rainy_day_share"
+        ]
+      },
+      "ghcn_ev_snow_day_share": {
+        "rule": "number",
+        "from": [
+          "ev_snow_day_share"
+        ]
+      },
+      "ed_rain_any_flag": "yes_no",
+      "ed_heavy_rain_flag": "yes_no",
+      "ed_freeze_flag": "yes_no"
+    }
+  },
+  "census_commuting": {
+    "files": [
+      "census_lodes8_county_commuting*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "rac_total_jobs": "number",
+      "wac_total_jobs": "number",
+      "jobs_to_resident_workers_ratio": "number",
+      "od_res_cross_county_commute_share": "number",
+      "od_res_out_of_state_commute_share": "number",
+      "od_work_cross_county_inflow_share": "number",
+      "rac_year": "year",
+      "wac_year": "year",
+      "lodes_od_year": {
+        "rule": "year",
+        "from": [
+          "od_year",
+          "wac_year",
+          "rac_year",
+          "Year"
+        ]
+      }
+    }
+  },
+  "county_polling_shock_features": {
+    "files": [
+      "county_polling_shock_features*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "consolidation_shock_source": "label",
+      "consolidation_load_spike_gt100pct": "yes_no",
+      "distance_jump_gt025mi": "yes_no",
+      "vote_center_indicator": "yes_no",
+      "ces_geo_bridged_ct_flag": "yes_no",
+      "catchment_radius_jump_miles": "number",
+      "site_load_spike_pct": "number",
+      "density_calibrated_site_load": "number"
+    }
+  },
+  "polling_wait_times_telemetry": {
+    "files": [
+      "polling_wait_times_telemetry*.parquet",
+      "live_10_feeds_canary_snapshot*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": "county",
+      "election_year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "election_id": "label",
+      "polled_utc": "label",
+      "site_id": "label",
+      "wait_category": "label",
+      "wait_measurement_type": "label",
+      "wait_minutes": "number"
+    }
+  },
+  "polling_wait_times_mrp_county": {
+    "files": [
+      "polling_wait_times_mrp_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "mrp_point_estimates_killed": "flag",
+      "mrp_kill_gate_passed": "yes_no",
+      "mrp_wait_mean_minutes": "number",
+      "mrp_wait_minutes_mean": "number",
+      "wait_model_mode": "label"
+    }
+  },
+  "chen_wait_times": {
+    "files": [
+      "chen_2016_county_wait_times*.parquet"
+    ],
+    "keys": [
+      "county_fips_2020"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "county_fips_2020": {
+        "rule": "county",
+        "from": [
+          "county_fips_2020",
+          "county_fips"
+        ]
+      },
+      "chen_2016_wait_min_ebayes": {
+        "rule": "number",
+        "from": [
+          "county_waittime_avg_ebayes"
+        ]
+      },
+      "chen_2016_wait_racial_gap_ebayes": {
+        "rule": "number",
+        "from": [
+          "county_coef_ebayes"
+        ]
+      },
+      "chen_2016_wait_n": {
+        "rule": "number",
+        "from": [
+          "county_waittime_n"
+        ]
+      }
+    }
+  },
+  "tenex_checkins": {
+    "files": [
+      "tenex_hourly_checkins_2024_2026*.parquet"
+    ],
+    "keys": [
+      "county_fips_2022"
+    ],
+    "columns": {
+      "county_fips_2022": "county",
+      "election_date": "text",
+      "election_year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "voting_phase": "label",
+      "checkins_count": "number"
+    }
+  },
+  "nc_polling_places": {
+    "files": [
+      "nc_2020_2026_polling_places*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "county_fips_2022": "county",
+      "site_key_norm": "label",
+      "polling_place_id": "label",
+      "site_present_next_cycle": "yes_no"
     }
   }
 }

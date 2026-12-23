@@ -1,0 +1,55 @@
+{
+  "name": "eric_membership",
+  "version": "1",
+  "description": "Whether each state was in the ERIC voter-list exchange on each election day.",
+  "kind": "table",
+  "root": "../../..",
+  "command": [
+    "python3",
+    "docspec/functions/eric_membership/run.py"
+  ],
+  "files": [
+    "docspec/functions/eric_membership/run.py",
+    "eavs/__init__.py",
+    "eavs/assets/ct_town_planning_region_fips.csv",
+    "eavs/assets/eric_membership_timeline.csv",
+    "eavs/assets/historical_geo_overrides.csv",
+    "eavs/assets/upstream_errata.csv",
+    "eavs/config.py",
+    "eavs/download.py",
+    "eavs/fips.py",
+    "eavs/io.py",
+    "eavs/policy_survey.py"
+  ],
+  "inputs": {
+    "state_years": [
+      {
+        "name": "Year",
+        "type": "Int64"
+      },
+      {
+        "name": "State_Abbr",
+        "type": "Utf8"
+      }
+    ]
+  },
+  "returns": [
+    {
+      "name": "Year",
+      "type": "Int64"
+    },
+    {
+      "name": "State_Abbr",
+      "type": "Utf8"
+    },
+    {
+      "name": "eric_member_election_day",
+      "type": "Boolean"
+    },
+    {
+      "name": "eric_member_intercycle",
+      "type": "Utf8"
+    }
+  ],
+  "tests": []
+}

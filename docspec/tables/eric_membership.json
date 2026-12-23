@@ -1,0 +1,7 @@
+{
+  "name": "eric_membership",
+  "inputs": {
+    "state_years": "SELECT DISTINCT \"Year\", \"State_Abbr\" FROM timeseries WHERE \"Year\" % 2 = 0"
+  },
+  "parameters": {}
+}

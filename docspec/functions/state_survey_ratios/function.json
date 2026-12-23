@@ -60,10 +60,6 @@
         "type": "Utf8"
       },
       {
-        "name": "count_tot",
-        "type": "Float64"
-      },
-      {
         "name": "drenovvpat_use",
         "type": "Float64"
       },
@@ -72,23 +68,15 @@
         "type": "Float64"
       },
       {
-        "name": "fpca_rej_tot",
+        "name": "turnout_tot",
         "type": "Float64"
       },
       {
-        "name": "fpca_tot",
+        "name": "regist_tot",
         "type": "Float64"
       },
       {
-        "name": "fwab_count_tot",
-        "type": "Float64"
-      },
-      {
-        "name": "fwab_rec_tot",
-        "type": "Float64"
-      },
-      {
-        "name": "fwab_rej_tot",
+        "name": "regist_actv",
         "type": "Float64"
       },
       {
@@ -96,7 +84,195 @@
         "type": "Float64"
       },
       {
-        "name": "precinct_tot",
+        "name": "trans_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "retrn_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "count_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "rej_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "rej_late_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "rej_sign_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "rej_postmark_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "rej_oth_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "fpca_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "fpca_rej_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "fwab_rec_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "fwab_count_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "fwab_rej_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "sdr_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "sdr_ed",
+        "type": "Float64"
+      },
+      {
+        "name": "sdr_noed",
+        "type": "Float64"
+      },
+      {
+        "name": "turnout_mail",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_ret",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_count",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_rej",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_udeliv",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_unret",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_nochange",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_update",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_invalid",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_undeliv",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_moved",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_novote",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_convic",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_voterreq",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_incomp",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_death",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_license",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_nocontct",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_routine",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_duplicate",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth1",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth2",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth3",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_ed_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_ev_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_ret_dropbox_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "turnout_ed",
+        "type": "Float64"
+      },
+      {
+        "name": "turnout_ev",
+        "type": "Float64"
+      },
+      {
+        "name": "pworker_tot",
         "type": "Float64"
       },
       {
@@ -112,67 +288,63 @@
         "type": "Float64"
       },
       {
-        "name": "pworker_tot",
+        "name": "precinct_tot",
         "type": "Float64"
       },
       {
-        "name": "regist_actv",
+        "name": "mail_count",
         "type": "Float64"
       },
       {
-        "name": "regist_tot",
+        "name": "mail_rej_tot",
         "type": "Float64"
       },
       {
-        "name": "rej_late_tot",
+        "name": "mail_rej_late",
         "type": "Float64"
       },
       {
-        "name": "rej_oth_tot",
+        "name": "mail_rej_novotersign",
         "type": "Float64"
       },
       {
-        "name": "rej_postmark_tot",
+        "name": "mail_rej_nomatchsign",
         "type": "Float64"
       },
       {
-        "name": "rej_sign_tot",
+        "name": "regist_inctv",
         "type": "Float64"
       },
       {
-        "name": "rej_tot",
+        "name": "remov_tot",
         "type": "Float64"
       },
       {
-        "name": "retrn_tot",
+        "name": "remov_moved",
         "type": "Float64"
       },
       {
-        "name": "sdr_ed",
+        "name": "remov_death",
         "type": "Float64"
       },
       {
-        "name": "sdr_noed",
+        "name": "remov_convic",
         "type": "Float64"
       },
       {
-        "name": "sdr_tot",
+        "name": "remov_novote",
         "type": "Float64"
       },
       {
-        "name": "trans_tot",
+        "name": "prov_tot",
         "type": "Float64"
       },
       {
-        "name": "turnout_ed",
+        "name": "prov_rej",
         "type": "Float64"
       },
       {
-        "name": "turnout_ev",
-        "type": "Float64"
-      },
-      {
-        "name": "turnout_tot",
+        "name": "pollplace_ed_tot",
         "type": "Float64"
       }
     ],
@@ -198,35 +370,19 @@
         "type": "Utf8"
       },
       {
+        "name": "trans_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "retrn_tot",
+        "type": "Float64"
+      },
+      {
         "name": "count_tot",
         "type": "Float64"
       },
       {
-        "name": "drenovvpat_use",
-        "type": "Float64"
-      },
-      {
-        "name": "epb_use",
-        "type": "Float64"
-      },
-      {
-        "name": "fpca_rej_tot",
-        "type": "Float64"
-      },
-      {
-        "name": "fpca_tot",
-        "type": "Float64"
-      },
-      {
-        "name": "pworker_new",
-        "type": "Float64"
-      },
-      {
-        "name": "pworker_tot",
-        "type": "Float64"
-      },
-      {
-        "name": "regist_tot",
+        "name": "rej_tot",
         "type": "Float64"
       },
       {
@@ -238,11 +394,15 @@
         "type": "Float64"
       },
       {
-        "name": "rej_tot",
+        "name": "fpca_tot",
         "type": "Float64"
       },
       {
-        "name": "retrn_tot",
+        "name": "fpca_rej_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "sdr_tot",
         "type": "Float64"
       },
       {
@@ -254,11 +414,115 @@
         "type": "Float64"
       },
       {
-        "name": "sdr_tot",
+        "name": "turnout_tot",
         "type": "Float64"
       },
       {
-        "name": "trans_tot",
+        "name": "mail_ret",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_count",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_cure_rej",
+        "type": "Float64"
+      },
+      {
+        "name": "regist_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "regist_actv",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_udeliv",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_unret",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_nochange",
+        "type": "Float64"
+      },
+      {
+        "name": "confnotc_update",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_undeliv",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_moved",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_novote",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_convic",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_voterreq",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_incomp",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_death",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_license",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_nocontct",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_routine",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_duplicate",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth1",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth2",
+        "type": "Float64"
+      },
+      {
+        "name": "confrsn_oth3",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_ret_dropbox_tot",
         "type": "Float64"
       },
       {
@@ -270,7 +534,19 @@
         "type": "Float64"
       },
       {
-        "name": "turnout_tot",
+        "name": "pworker_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "pworker_new",
+        "type": "Float64"
+      },
+      {
+        "name": "drenovvpat_use",
+        "type": "Float64"
+      },
+      {
+        "name": "epb_use",
         "type": "Float64"
       }
     ]
@@ -383,6 +659,54 @@
     {
       "name": "pworker_recruit_response_share",
       "type": "Float64"
+    },
+    {
+      "name": "mail_cure_success_rate",
+      "type": "Float64"
+    },
+    {
+      "name": "mail_cure_rejection_rate",
+      "type": "Float64"
+    },
+    {
+      "name": "cured_share_of_returned_mail",
+      "type": "Float64"
+    },
+    {
+      "name": "dropbox_mail_return_share",
+      "type": "Float64"
+    },
+    {
+      "name": "dropboxes_per_100k_registered",
+      "type": "Float64"
+    },
+    {
+      "name": "confnotc_rate_of_registered",
+      "type": "Float64"
+    },
+    {
+      "name": "confnotc_unreturned_share",
+      "type": "Float64"
+    },
+    {
+      "name": "confnotc_undeliverable_share",
+      "type": "Float64"
+    },
+    {
+      "name": "confnotc_update_share",
+      "type": "Float64"
+    },
+    {
+      "name": "confnotc_nochange_share",
+      "type": "Float64"
+    },
+    {
+      "name": "mail_cure_share_sum_exceeds_one_flag",
+      "type": "Boolean"
+    },
+    {
+      "name": "confnotc_share_sum_exceeds_one_flag",
+      "type": "Boolean"
     },
     {
       "name": "uocava_structural_quarantine_flag",

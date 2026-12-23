@@ -6,7 +6,8 @@ DATA_FOLDER is the project's `data` folder and WORK_FOLDER holds temporary files
 TABLE, the job builds every answer table. The job holds only the steps those tables need.
 
 `sources.json` lists the source files and the type of each column the SQL reads. Every source
-becomes one cleaned step, empty when its file is missing. `tables/` holds one SQL file per
+becomes one cleaned step, empty when its file is missing. Rows without a year, state or county
+are dropped where the source has those columns. `tables/` holds one SQL file per
 table, or one JSON file for a table that calls a program. A table reads others by name.
 """
 
@@ -17,6 +18,7 @@ from pathlib import Path
 import re
 import sys
 
+import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
@@ -32,6 +34,7 @@ SQL_TYPES = {
     "number": "DOUBLE",
     "flag": "BOOLEAN",
     "yes_no": "BOOLEAN",
+    "date": "DATE",
 }
 READ = re.compile(r"\b(?:FROM|JOIN)\s+([a-z]\w*)")
 
@@ -56,12 +59,21 @@ def clean(column: str, rule: str, kind: pa.DataType) -> str:
         return f"TRY_CAST({column} AS {SQL_TYPES[rule]})"
     text = f"CAST({column} AS VARCHAR)"
     if rule == "state":
-        return f"CASE WHEN regexp_like(upper(trim({text})), '^[A-Z]{{2}}$') THEN upper(trim({text})) END"
+        code = f"upper(trim({text}))"
+        return f"CASE WHEN regexp_like({code}, '^[A-Z]{{2}}$') THEN {code} END"
     if rule == "county":
         digits = f"regexp_replace(regexp_replace(trim({text}), '\\.0$', ''), '\\D', '', 'g')"
-        return f"CASE WHEN length({digits}) BETWEEN 1 AND 5 THEN lpad({digits}, 5, '0') WHEN length({digits}) = 10 THEN left({digits}, 5) END"
+        return (
+            f"CASE WHEN length({digits}) BETWEEN 1 AND 5 THEN lpad({digits}, 5, '0') "
+            f"WHEN length({digits}) = 10 THEN left({digits}, 5) END"
+        )
     if rule == "text":
         return f"nullif(trim({text}), '')"
+    if rule == "label":
+        blank = "('', 'nan', 'none', '<na>')"
+        return f"CASE WHEN lower(trim({text})) NOT IN {blank} THEN trim({text}) END"
+    if rule == "date":
+        return f"TRY_CAST(left(trim({text}), 10) AS DATE)"
     raise ValueError(f"unknown column rule {rule!r}")
 
 
@@ -74,7 +86,7 @@ def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
         for column, spec in columns.items():
             spec = {"rule": spec} if isinstance(spec, str) else spec
             found = next((c for c in spec.get("from", [column]) if c in schema.names), None)
-            empty = "true" if spec.get("missing") else "false" if spec["rule"] == "flag" else "NULL"
+            empty = spec.get("missing", "false" if spec["rule"] == "flag" else "NULL")
             value = (
                 clean(f'"{found}"', spec["rule"], schema.field(found).type)
                 if found
@@ -83,32 +95,45 @@ def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
             parts.append(f'{value} AS "{column}"')
         select = "SELECT " + ",\n  ".join(parts)
         selects.append(f"{select}\nFROM {table}" if table else f"{select}\nWHERE false")
-    keys = [
-        c for c in ("Year", "State_Abbr", "county") if columns.get(c) in ("year", "state", "county")
-    ]
+    keys = [c for c in ("Year", "State_Abbr", "county_fips_2022") if c in columns]
     keep = " AND ".join(f'"{key}" IS NOT NULL' for key in SOURCES[name].get("keys", keys))
     body = "\nUNION ALL\n".join(selects)
     return f"SELECT * FROM (\n{body}\n) s WHERE {keep}" if keep else body
 
 
-def source_files(name: str, data: Path) -> list[Path]:
-    """The newest file for the first name pattern that matches, or all of them."""
-    source = SOURCES[name]
-    if "path" in source:
-        path = data / source["path"]
-        return [path] if path.is_file() else []
+def matches(path: Path, pattern: str) -> bool:
+    return fnmatch.fnmatch(f"/{path.as_posix().lower()}", f"*/{pattern}")
+
+
+def newest(source: dict, paths: list[Path]) -> list[Path]:
+    """The last file, by name, for the first pattern that matches, or all of them."""
     skip = source.get("except", [])
     for pattern in source["files"]:
         found = [
             path
-            for path in data_files(data)
-            if fnmatch.fnmatch(path.name.lower(), pattern)
-            and not any(fnmatch.fnmatch(path.name.lower(), bad) for bad in skip)
+            for path in paths
+            if matches(path, pattern) and not any(matches(path, bad) for bad in skip)
         ]
         if found:
             found.sort(key=lambda path: (path.name.lower(), path.as_posix()))
             return found if source.get("all") else found[-1:]
     return []
+
+
+def source_files(name: str, data: Path) -> list[Path]:
+    source = SOURCES[name]
+    if "path" in source:
+        path = data / source["path"]
+        return [path] if path.is_file() else []
+    return newest(source, data_files(data))
+
+
+def asset_file(name: str, work: Path) -> Path:
+    """A reference list kept in the repository as CSV, copied to Parquet for DocSpec."""
+    path = work / f"{name}.parquet"
+    asset = HERE.parent / "eavs" / "assets" / SOURCES[name]["asset"]
+    pq.write_table(pa.Table.from_pandas(pd.read_csv(asset, dtype=str)), path)
+    return path
 
 
 @cache
@@ -197,7 +222,11 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
             raise ValueError(f"tables read each other in a loop: {' > '.join((*above, name))}")
         if name in SOURCES:
             found = []
-            for i, path in enumerate(files(name, data)):
+            if "asset" in SOURCES[name]:
+                paths = [asset_file(name, work)]
+            else:
+                paths = files(name, data)
+            for i, path in enumerate(paths):
                 inputs.append(
                     {"kind": "parquet", "name": f"{name}_file_{i}", "path": str(path.resolve())}
                 )

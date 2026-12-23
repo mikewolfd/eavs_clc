@@ -14,8 +14,8 @@ SELECT s."Year", s."State_Abbr",
        q.in_person_turnout AS eavs_in_person_turnout,
        q.pworker_tot AS eavs_pworker_tot,
        q.pworker_new AS eavs_pworker_new,
-       unless(p."Year" IS NOT NULL, q.in_person_voters_per_pollworker) AS eavs_in_person_voters_per_pollworker,
-       p."Year" IS NOT NULL AS eavs_pworker_statutory_floor_flag,
+       unless(e.pollworker_floor, q.in_person_voters_per_pollworker) AS eavs_in_person_voters_per_pollworker,
+       e.pollworker_floor IS TRUE AS eavs_pworker_statutory_floor_flag,
        q.new_pollworker_share AS eavs_new_pollworker_share,
        s.paperless_dre AS eavs_paperless_dre_jurisdictions,
        q.paperless_dre_voter_share AS eavs_paperless_dre_voter_share,
@@ -52,4 +52,4 @@ LEFT JOIN certified_equipment c ON c."Year" = s."Year"
 LEFT JOIN test_labs l ON l."Year" = s."Year" AND l."State_Abbr" = s."State_Abbr"
 LEFT JOIN state_recount_audits r ON r."Year" = s."Year" AND r."State_Abbr" = s."State_Abbr"
 LEFT JOIN state_survey_ratios q ON q."Year" = s."Year" AND q."State_Abbr" = s."State_Abbr"
-LEFT JOIN pollworker_floor p ON p."Year" = s."Year" AND p."State_Abbr" = s."State_Abbr"
+LEFT JOIN state_errors e ON e."Year" = s."Year" AND e."State_Abbr" = s."State_Abbr"

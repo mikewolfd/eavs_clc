@@ -3,6 +3,21 @@
     "Year",
     "State_Abbr"
   ],
+  "mart_2_mail_rejection_lost_votes": [
+    "Year",
+    "State_Abbr",
+    "county_fips_2022"
+  ],
+  "mart_3_list_maintenance_policy": [
+    "Year",
+    "State_Abbr",
+    "county_fips_2022"
+  ],
+  "mart_4_polling_access_voter_exp": [
+    "Year",
+    "State_Abbr",
+    "county_fips_2022"
+  ],
   "mart_5_tech_audits_certification": [
     "Year",
     "State_Abbr"

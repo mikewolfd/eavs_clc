@@ -47,6 +47,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from companions.common import ConnectorTier, EntityGrain, receipt_path_for
+from companions.plain_language import PLAIN_WORDING
 from eavs.config import resolve_data_dir
 from eavs.fips import GEO_RESOLUTIONS
 from eavs.io import file_sha256, write_text_atomic
@@ -6392,6 +6393,7 @@ def build_odcs_contract(
             )
         properties.append(prop)
 
+    wording = PLAIN_WORDING.get(table_name)
     schema_obj: dict[str, Any] = {
         "id": table_name,
         "name": table_name,
@@ -6401,6 +6403,10 @@ def build_odcs_contract(
         "description": spec.description or f"Normalized {table_name} Parquet table.",
         "properties": properties,
     }
+    if wording:
+        schema_obj["businessName"] = wording.title
+        schema_obj["description"] = wording.description
+        schema_obj["dataGranularityDescription"] = wording.row_meaning
     if spec.quality:
         validated_quality = _validate_odcs_quality_rules(
             spec.quality,
@@ -6472,10 +6478,15 @@ def build_odcs_contract(
     )
 
     description_obj: dict[str, str] = {
-        "purpose": spec.description
+        "purpose": wording.description
+        if wording
+        else spec.description
         or f"Deterministic ODCS {ODCS_API_VERSION} DataContract for {spec.dataset_id}.",
-        "usage": "Verify Parquet Arrow schema parity under urn:ddk:odcs:arrow-declaration:3.",
     }
+    if wording and spec.description:
+        contract_custom_props.append(
+            {"vendor": "eavs", "property": "technicalNotes", "value": spec.description}
+        )
     if spec.caveats:
         description_obj["limitations"] = " ".join(spec.caveats)
 
@@ -6484,7 +6495,7 @@ def build_odcs_contract(
         "kind": "DataContract",
         "id": f"urn:eavs-clc:odcs:{spec.dataset_id}",
         "version": ODCS_CONTRACT_VERSION,
-        "name": f"eavs_clc {table_name}",
+        "name": wording.title if wording else f"eavs_clc {table_name}",
         "status": "active",
         "domain": spec.domain,
         "dataProduct": spec.domain,

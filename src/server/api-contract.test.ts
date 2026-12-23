@@ -407,6 +407,8 @@ test('GET /api/places/zips groups ZIP codes by first three digits and lists ever
   assert.ok(dallasPart.districts.length > 0 && dallasPart.districts.every((d: any) => /^Texas District \d+$/.test(d.name)));
   const austin = (await getJson('/api/places/zips/787')).body.zips['78704'];
   assert.equal(austin.counties[0].districts[0].name, 'Texas District 37', 'not District 21, which left Austin in 2023');
+  const rockefeller = (await getJson('/api/places/zips/100')).body.zips['10020'];
+  assert.equal(rockefeller.counties[0].districts[0].name, 'New York District 12', 'no homes, so matched by land');
   assert.ok(dallas.body.electionMail.lowPct <= dallas.body.electionMail.highPct);
 
   const dc = (await getJson('/api/places/zips/200')).body.zips['20001'];

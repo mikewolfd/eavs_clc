@@ -4,8 +4,14 @@ import { api } from '../api';
 import { ApiLink } from '../components/ApiLink';
 import { IS_STATIC } from '../transport';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
+import { SortableTable } from '../components/SortableTable';
 import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+
+/** The newest year in a list such as "2020;2024". */
+function lastYear(years: string | undefined): number | null {
+  return Number(years?.match(/\d{4}/g)?.at(-1)) || null;
+}
 
 export function MethodPage() {
   const [data, setData] = useState<Awaited<ReturnType<typeof api.getMethod>> | null>(null);
@@ -157,38 +163,36 @@ export function MethodPage() {
             .
           </p>
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Known reporting errors">
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">Year</th>
-                  <th scope="col">State</th>
-                  <th scope="col">What is wrong</th>
-                  <th scope="col">Survey item</th>
+            <SortableTable
+              columns={[
+                { label: 'Year', value: (row) => lastYear(row.years) },
+                { label: 'State', value: (row) => row.state_abbr || null },
+                { label: 'What is wrong', value: (row) => row.evidence_summary || row.pipeline_handling || null },
+                { label: 'Survey item', value: (row) => row.affected_columns || row.erratum_id || null },
+              ]}
+              rows={data.errata}
+            >
+              {(row, idx) => (
+                <tr key={row.erratum_id || idx}>
+                  <td className="font-mono-data whitespace-nowrap">{row.years || 'All years'}</td>
+                  <td className="font-mono-data font-semibold">
+                    {row.state_abbr ? (
+                      <Link to={`/places/${row.state_abbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
+                        {row.state_abbr}
+                      </Link>
+                    ) : (
+                      'All'
+                    )}
+                  </td>
+                  <td className="text-[14px] text-[var(--ink-soft)]">
+                    {row.evidence_summary || row.pipeline_handling || 'No description'}
+                  </td>
+                  <td className="font-mono-data text-[12px] max-w-[26ch] break-words">
+                    {(row.affected_columns || row.erratum_id || '').replace(/[;,]\s*/g, ', ')}
+                  </td>
                 </tr>
-              </thead>
-              <tbody>
-                {data.errata.map((row, idx) => (
-                  <tr key={row.erratum_id || idx}>
-                    <td className="font-mono-data whitespace-nowrap">{row.years || 'All years'}</td>
-                    <td className="font-mono-data font-semibold">
-                      {row.state_abbr ? (
-                        <Link to={`/places/${row.state_abbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
-                          {row.state_abbr}
-                        </Link>
-                      ) : (
-                        'All'
-                      )}
-                    </td>
-                    <td className="text-[14px] text-[var(--ink-soft)]">
-                      {row.evidence_summary || row.pipeline_handling || 'No description'}
-                    </td>
-                    <td className="font-mono-data text-[12px] max-w-[26ch] break-words">
-                      {(row.affected_columns || row.erratum_id || '').replace(/[;,]\s*/g, ', ')}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+              )}
+            </SortableTable>
           </div>
         </section>
 

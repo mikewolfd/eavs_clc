@@ -562,6 +562,54 @@
   border-bottom: 1.5px solid var(--line-strong);
   white-space: nowrap;
 }
+.sort-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin: -5px -6px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  text-align: left;
+  white-space: inherit;
+  cursor: pointer;
+}
+.sort-btn:hover {
+  background: rgb(22 24 29 / 0.08);
+}
+.sort-btn-icon {
+  justify-content: center;
+  min-width: 28px;
+  margin: -5px -6px -5px 2px;
+  vertical-align: middle;
+}
+@media (pointer: coarse) {
+  .sort-btn {
+    min-height: 44px;
+    margin-block: -10px;
+  }
+  .sort-btn-icon {
+    min-width: 44px;
+  }
+}
+.sort-icon {
+  flex: none;
+  fill: var(--ink-muted);
+  opacity: 0.6;
+}
+[aria-sort] .sort-icon {
+  opacity: 1;
+  fill: var(--line-strong);
+}
+.sort-icon .on {
+  fill: var(--ink);
+}
 /* The name of a row reads as text, not as a column label. */
 .dd-table th[scope="row"] {
   font-family: inherit;

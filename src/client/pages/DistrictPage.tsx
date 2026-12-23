@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { DistrictDetailResponse } from '../../server/types';
+import { SortableTable } from '../components/SortableTable';
 import { MeasureLink, type MeasureView } from '../components/PlaceText';
 import { countyPath } from '../../places';
 import { roughShare } from '../zip';
@@ -149,44 +150,39 @@ export function DistrictPage() {
               {hasRates && ` The rates are each county's own for ${data.year}, and cover the whole county, not just the part in this district.`}
             </p>
             <div className="table-scroll" tabIndex={0} role="region" aria-label={`Counties in ${data.name}`}>
-              <table className="dd-table">
-                <thead>
-                  <tr>
-                    <th scope="col">County</th>
-                    <th scope="col">Share of the district</th>
-                    <th scope="col">How much of the county is in it</th>
+              <SortableTable
+                columns={[
+                  { label: 'County', value: (county) => county.name },
+                  { label: 'Share of the district', value: (county) => county.shareOfDistrict },
+                  { label: 'How much of the county is in it', value: (county) => county.shareOfCounty },
+                  ...(hasRates
+                    ? [
+                        { label: 'Mail ballots rejected', value: (county: DistrictDetailResponse['counties'][number]) => county.mailRejectionRate, link: <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink> },
+                        { label: 'Taken off the voter list', value: (county: DistrictDetailResponse['counties'][number]) => county.purgeRate, link: <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink> },
+                      ]
+                    : []),
+                ]}
+                rows={data.counties}
+                initialSort={{ key: 'Share of the district', dir: 'desc' }}
+              >
+                {(c) => (
+                  <tr key={c.fips}>
+                    <td className="font-medium">
+                      <Link to={`${countyPath(data.stateAbbr, c.fips)}?year=${data.year}`} className="text-[var(--blue)] hover:underline">
+                        {c.name}
+                      </Link>
+                    </td>
+                    <td className="font-mono-data">{sharePart(c.shareOfDistrict)}</td>
+                    <td className="font-mono-data">{sharePart(c.shareOfCounty)}</td>
                     {hasRates && (
                       <>
-                        <th scope="col">
-                          <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink>
-                        </th>
-                        <th scope="col">
-                          <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink>
-                        </th>
+                        <td className="font-mono-data">{rate(c.mailRejectionRate, 2)}</td>
+                        <td className="font-mono-data">{rate(c.purgeRate, 1)}</td>
                       </>
                     )}
                   </tr>
-                </thead>
-                <tbody>
-                  {data.counties.map((c) => (
-                    <tr key={c.fips}>
-                      <td className="font-medium">
-                        <Link to={`${countyPath(data.stateAbbr, c.fips)}?year=${data.year}`} className="text-[var(--blue)] hover:underline">
-                          {c.name}
-                        </Link>
-                      </td>
-                      <td className="font-mono-data">{sharePart(c.shareOfDistrict)}</td>
-                      <td className="font-mono-data">{sharePart(c.shareOfCounty)}</td>
-                      {hasRates && (
-                        <>
-                          <td className="font-mono-data">{rate(c.mailRejectionRate, 2)}</td>
-                          <td className="font-mono-data">{rate(c.purgeRate, 1)}</td>
-                        </>
-                      )}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                )}
+              </SortableTable>
             </div>
           </section>
         )}

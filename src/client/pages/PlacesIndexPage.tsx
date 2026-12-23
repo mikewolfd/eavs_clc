@@ -5,6 +5,7 @@ import { api } from '../api';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
+import { SortableTable } from '../components/SortableTable';
 import { MeasureLink } from '../components/PlaceText';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
@@ -215,61 +216,52 @@ export function PlacesIndexPage() {
           </div>
 
           <div className="table-scroll" tabIndex={0} role="region" aria-label="States summary table">
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">State</th>
-                  <th scope="col">Counties</th>
-                  <th scope="col">
-                    <MeasureLink measure="turnout_rate" view={{ level: 'state', year: data.year }}>Turnout of eligible voters</MeasureLink>
-                  </th>
-                  <th scope="col">
-                    <MeasureLink measure="mail_rejection_rate" view={{ level: 'state', year: data.year }}>Mail ballots rejected</MeasureLink>
-                  </th>
-                  <th scope="col">
-                    <MeasureLink measure="purge_rate" view={{ level: 'state', year: data.year }}>Taken off the voter list</MeasureLink>
-                  </th>
-                  <th scope="col">
-                    <MeasureLink measure="reporting_score" view={{ level: 'state', year: data.year }}>Reporting score</MeasureLink>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {visible.map((s) => {
-                  const grainBadge = getStateGrainBadge(s);
-                  return (
-                    <tr key={s.stateAbbr}>
-                      <td>
-                        <Link
-                          to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
-                          className="font-semibold text-[var(--blue)] hover:underline"
-                        >
-                          {s.stateName} ({s.stateAbbr})
-                        </Link>
-                        {grainBadge && (
-                          <span className="ml-2 text-[12px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
-                            {grainBadge}
-                          </span>
-                        )}
-                      </td>
-                      <td className="font-mono-data">{s.countyCount}</td>
-                      <td className="font-mono-data">
-                        {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data">
-                        {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
-                      </td>
-                      <td className="font-mono-data font-semibold">
-                        {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : 'Not scored'}
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
+            <SortableTable
+              columns={[
+                { label: 'State', value: (s) => s.stateName },
+                { label: 'Counties', value: (s) => s.countyCount },
+                { label: 'Turnout of eligible voters', value: (s) => s.turnoutRate, link: <MeasureLink measure="turnout_rate" view={{ level: 'state', year: data.year }}>Turnout of eligible voters</MeasureLink> },
+                { label: 'Mail ballots rejected', value: (s) => s.mailRejectionRate, link: <MeasureLink measure="mail_rejection_rate" view={{ level: 'state', year: data.year }}>Mail ballots rejected</MeasureLink> },
+                { label: 'Taken off the voter list', value: (s) => s.purgeRate, link: <MeasureLink measure="purge_rate" view={{ level: 'state', year: data.year }}>Taken off the voter list</MeasureLink> },
+                { label: 'Reporting score', value: (s) => s.reportingPct, link: <MeasureLink measure="reporting_score" view={{ level: 'state', year: data.year }}>Reporting score</MeasureLink> },
+              ]}
+              rows={visible}
+              initialSort={{ key: 'State', dir: 'asc' }}
+            >
+              {(s) => {
+                const grainBadge = getStateGrainBadge(s);
+                return (
+                  <tr key={s.stateAbbr}>
+                    <td>
+                      <Link
+                        to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
+                        className="font-semibold text-[var(--blue)] hover:underline"
+                      >
+                        {s.stateName} ({s.stateAbbr})
+                      </Link>
+                      {grainBadge && (
+                        <span className="ml-2 text-[12px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                          {grainBadge}
+                        </span>
+                      )}
+                    </td>
+                    <td className="font-mono-data">{s.countyCount}</td>
+                    <td className="font-mono-data">
+                      {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data">
+                      {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                    </td>
+                    <td className="font-mono-data font-semibold">
+                      {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : 'Not scored'}
+                    </td>
+                  </tr>
+                );
+              }}
+            </SortableTable>
           </div>
         </section>
       </div>

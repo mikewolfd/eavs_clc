@@ -1062,3 +1062,14 @@ export function toCsv(headers: string[], rows: Array<Array<string | number | boo
   }
   return lines.join('\r\n') + '\r\n';
 }
+
+/**
+ * Where a place stands against its peers, as one number to sort by. Everything tagged "higher" comes above
+ * everything "typical", and that above everything "lower". Inside a tag, the distance from typical decides.
+ */
+export function standing(m: { status: PeerStatus; zScore: number | null }): number | null {
+  if (m.status === 'not_reported') return null;
+  const z = m.zScore ?? 0;
+  const tag = m.status === 'higher' ? 1 : m.status === 'lower' ? -1 : 0;
+  return tag * 2 + z / (1 + Math.abs(z));
+}

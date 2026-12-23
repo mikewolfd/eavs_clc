@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
+import { SortableTable } from '../components/SortableTable';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
@@ -117,52 +118,46 @@ export function WaitTimesPage() {
           </div>
 
           <div className="table-scroll" tabIndex={0} role="region" aria-label="Counties that post wait times">
-            <table className="dd-table">
-              <thead>
-                <tr>
-                  <th scope="col">County</th>
-                  <th scope="col">State</th>
-                  <th scope="col">Average wait in {past.year}</th>
-                  <th scope="col">Waited over 30 minutes</th>
-                  <th scope="col">Where that comes from</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleFeeds.map((f) => (
-                  <tr key={f.feedId}>
-                    <td>
-                      {f.countyFips ? (
-                        <Link
-                          to={`/places/${f.stateAbbr.toLowerCase()}/${f.countyFips}`}
-                          className="font-medium text-[var(--blue)] hover:underline"
-                        >
-                          {f.displayName}
-                        </Link>
-                      ) : (
-                        <span className="font-medium">{f.displayName}</span>
-                      )}
-                    </td>
-                    <td>
-                      <Link to={`/places/${f.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
-                        {f.stateName}
+            <SortableTable
+              columns={[
+                { label: 'County', value: (f) => f.displayName },
+                { label: 'State', value: (f) => f.stateName },
+                { key: 'wait', label: `Average wait in ${past.year}`, value: (f) => f.mrpWaitMeanMinutes },
+                { label: 'Waited over 30 minutes', value: (f) => f.mrpOver30Prob },
+                { label: 'Where that comes from', value: (f) => f.baselineSourceLabel },
+              ]}
+              rows={visibleFeeds}
+              empty={<>No county on this list matches “{query}”.</>}
+            >
+              {(f) => (
+                <tr key={f.feedId}>
+                  <td>
+                    {f.countyFips ? (
+                      <Link
+                        to={`/places/${f.stateAbbr.toLowerCase()}/${f.countyFips}`}
+                        className="font-medium text-[var(--blue)] hover:underline"
+                      >
+                        {f.displayName}
                       </Link>
-                    </td>
-                    <td className="font-mono-data font-semibold">
-                      {f.mrpWaitMeanMinutes !== null ? `${f.mrpWaitMeanMinutes.toFixed(1)} min` : 'No estimate'}
-                    </td>
-                    <td className="font-mono-data">
-                      {f.mrpOver30Prob !== null ? `${Math.round(f.mrpOver30Prob * 100)}%` : 'No estimate'}
-                    </td>
-                    <td className="text-[13px] text-[var(--ink-soft)]">{f.baselineSourceLabel}</td>
-                  </tr>
-                ))}
-                {visibleFeeds.length === 0 && (
-                  <tr>
-                    <td colSpan={5}>No county on this list matches “{query}”.</td>
-                  </tr>
-                )}
-              </tbody>
-            </table>
+                    ) : (
+                      <span className="font-medium">{f.displayName}</span>
+                    )}
+                  </td>
+                  <td>
+                    <Link to={`/places/${f.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
+                      {f.stateName}
+                    </Link>
+                  </td>
+                  <td className="font-mono-data font-semibold">
+                    {f.mrpWaitMeanMinutes !== null ? `${f.mrpWaitMeanMinutes.toFixed(1)} min` : 'No estimate'}
+                  </td>
+                  <td className="font-mono-data">
+                    {f.mrpOver30Prob !== null ? `${Math.round(f.mrpOver30Prob * 100)}%` : 'No estimate'}
+                  </td>
+                  <td className="text-[13px] text-[var(--ink-soft)]">{f.baselineSourceLabel}</td>
+                </tr>
+              )}
+            </SortableTable>
           </div>
         </section>
 

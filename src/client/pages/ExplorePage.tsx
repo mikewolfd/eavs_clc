@@ -5,8 +5,10 @@ import type { ExploreLevel, ExploreResponse } from '../../server/types';
 import { ApiLink } from '../components/ApiLink';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { ScatterPlot, StateTileMap } from '../components/Charts';
+import { SortHeader } from '../components/SortableTable';
 import { YearNotice } from '../components/PlaceSections';
 import { countyPath, statePath, townPath } from '../../places';
+import { nextSort } from '../sort';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import { formatWilsonCI } from '../../server/analytics';
@@ -195,11 +197,8 @@ export function ExplorePage() {
   }).toString()}`;
 
   const toggleSort = (col: string) => {
-    if (sortBy === col) {
-      setParam({ sortDir: sortDir === 'desc' ? 'asc' : 'desc' });
-    } else {
-      setParam({ sortBy: col, sortDir: 'desc' });
-    }
+    const next = nextSort({ key: sortBy, dir: sortDir }, col, col !== 'name');
+    setParam({ sortBy: next.key, sortDir: next.dir });
   };
 
   return (
@@ -450,38 +449,14 @@ export function ExplorePage() {
                       <table className="dd-table">
                         <thead>
                           <tr>
-                            <th scope="col">
-                              <button
-                                type="button"
-                                onClick={() => toggleSort('name')}
-                                className="bg-transparent border-0 p-0 font-mono-data text-[12px] uppercase font-semibold cursor-pointer text-inherit"
-                              >
-                                Place {sortBy === 'name' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                              </button>
-                            </th>
-                            <th scope="col">
-                              <button
-                                type="button"
-                                onClick={() => toggleSort('value')}
-                                className="bg-transparent border-0 p-0 font-mono-data text-[12px] uppercase font-semibold cursor-pointer text-inherit"
-                              >
-                                {data.measureLabel} {sortBy === 'value' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                              </button>
-                            </th>
+                            <SortHeader label="Place" dir={sortBy === 'name' ? sortDir : null} onSort={() => toggleSort('name')} />
+                            <SortHeader label={data.measureLabel} dir={sortBy === 'value' ? sortDir : null} onSort={() => toggleSort('value')} />
                             {data.compareWithLabel && (
-                              <th scope="col">{data.compareWithLabel}</th>
+                              <SortHeader label={data.compareWithLabel} dir={sortBy === 'compareValue' ? sortDir : null} onSort={() => toggleSort('compareValue')} />
                             )}
-                            <th scope="col">Status</th>
-                            <th scope="col">Margin of error (95%)</th>
-                            <th scope="col">
-                              <button
-                                type="button"
-                                onClick={() => toggleSort('reportingPct')}
-                                className="bg-transparent border-0 p-0 font-mono-data text-[12px] uppercase font-semibold cursor-pointer text-inherit"
-                              >
-                                Reporting score {sortBy === 'reportingPct' ? (sortDir === 'asc' ? '↑' : '↓') : ''}
-                              </button>
-                            </th>
+                            <SortHeader label="Status" dir={sortBy === 'status' ? sortDir : null} onSort={() => toggleSort('status')} />
+                            <SortHeader label="Margin of error (95%)" dir={sortBy === 'margin' ? sortDir : null} onSort={() => toggleSort('margin')} />
+                            <SortHeader label="Reporting score" dir={sortBy === 'reportingPct' ? sortDir : null} onSort={() => toggleSort('reportingPct')} />
                           </tr>
                         </thead>
                         <tbody>

@@ -13,9 +13,10 @@ Run it after ``build_zip_lookup.py``::
 
     uv run python scripts/zip_lookup/match_districts.py path/to/download/folder
 
-A ZIP code's share in a district is its share of 2020 homes. ZCTAs are the Census Bureau's version
-of ZIP codes and leave out post office boxes. Those get a district only when their whole county is
-in one. The rest get none, and the site says so.
+A ZIP code's share in a district is its share of 2020 homes, or of land where it has no homes, such
+as an office tower with its own ZIP code. ZCTAs are the Census Bureau's version of ZIP codes and
+leave out post office boxes. Those get a district only when their whole county is in one. The rest
+get none, and the site says so.
 
 For ZIP codes that cross both county and district lines, ``county_districts`` lists the districts in
 each county's part (``48085:4804,4826``), so a reader who picks a county sees fewer wrong ones.
@@ -139,16 +140,21 @@ def block_districts(folder: Path) -> pd.Series:
         return pd.read_csv(f, dtype=str, usecols=["GEOID", "CDFP"]).set_index("GEOID")["CDFP"]
 
 
-def load_homes(folder: Path) -> pd.DataFrame:
-    """Number of homes for each ZCTA, county and district, in the 50 states and D.C."""
-    cds = block_districts(folder)
-    zctas = pd.read_csv(
+def block_zctas(folder: Path) -> pd.DataFrame:
+    """The ZCTA of each block, empty where it has none, and the block's land area."""
+    table = pd.read_csv(
         fetch(ZCTA_BLOCK_URL, folder),
         sep="|",
         dtype=str,
         encoding="utf-8-sig",
-        usecols=["GEOID_ZCTA5_20", "GEOID_TABBLOCK_20"],
-    ).set_index("GEOID_TABBLOCK_20")["GEOID_ZCTA5_20"]
+        usecols=["GEOID_ZCTA5_20", "GEOID_TABBLOCK_20", "AREALAND_PART"],
+    ).set_index("GEOID_TABBLOCK_20")
+    table.columns = ["zcta", "land"]
+    return table.fillna({"zcta": ""})
+
+
+def load_homes(folder: Path, cds: pd.Series, zctas: pd.Series) -> pd.DataFrame:
+    """Number of homes for each ZCTA, county and district, in the 50 states and D.C."""
     parts = []
     for state, name in STATE_FOLDERS.items():
         abbr = state.lower()
@@ -168,13 +174,40 @@ def load_homes(folder: Path) -> pd.DataFrame:
     return out
 
 
+def load_land(cds: pd.Series, blocks: pd.DataFrame, homes: pd.DataFrame) -> pd.DataFrame:
+    """Land area for each ZCTA, county and district, where the ZCTA has no homes in that state."""
+    blocks = blocks.loc[blocks["zcta"] != ""]
+    geoids = blocks.index
+    out = pd.DataFrame(
+        {
+            "land": blocks["land"].astype("int64").to_numpy(),
+            "zcta": blocks["zcta"].to_numpy(),
+            "county": geoids.str[:5],
+            "state": geoids.str[:2],
+            "district": geoids.str[:2] + cds.reindex(geoids).to_numpy(),
+        }
+    )
+    has_homes = pd.MultiIndex.from_frame(homes[["zcta", "state"]])
+    out = out.loc[
+        (out["land"] > 0)
+        & out["district"].notna()
+        & out["state"].isin(homes["state"].unique())
+        & ~pd.MultiIndex.from_frame(out[["zcta", "state"]]).isin(has_homes)
+    ]
+    return out.groupby(["zcta", "county", "state", "district"], as_index=False)["land"].sum()
+
+
 def parse(packed: str) -> list[tuple[str, float]]:
     return [(g, float(s)) for g, s in (pair.split(":") for pair in packed.split())]
 
 
-def rematch(table: pd.DataFrame, homes: pd.DataFrame) -> pd.DataFrame:
-    """The new ``districts`` and ``county_districts`` columns, largest share of homes first."""
-    by_zip = homes.groupby(["zcta", "state", "district"])["homes"].sum()
+def rematch(table: pd.DataFrame, homes: pd.DataFrame, land: pd.DataFrame) -> pd.DataFrame:
+    """The new ``districts`` and ``county_districts`` columns, largest share first."""
+    # No ZIP code is in both tables for the same state, so homes and land never add up together.
+    sizes = pd.concat(
+        [homes.rename(columns={"homes": "size"}), land.rename(columns={"land": "size"})]
+    )
+    by_zip = sizes.groupby(["zcta", "state", "district"])["size"].sum()
     shares = by_zip / by_zip.groupby(level=[0, 1]).transform("sum")
     zip_shares: dict[tuple[str, str], list[tuple[str, float]]] = {}
     for (zcta, state, district), share in shares.items():
@@ -183,7 +216,7 @@ def rematch(table: pd.DataFrame, homes: pd.DataFrame) -> pd.DataFrame:
     state_districts = homes.groupby("state")["district"].agg(set).to_dict()
 
     in_part: dict[tuple[str, str], list[str]] = {}
-    for row in homes.sort_values(["homes", "district"], ascending=[False, True]).itertuples():
+    for row in sizes.sort_values(["size", "district"], ascending=[False, True]).itertuples():
         in_part.setdefault((row.zcta, row.county), []).append(row.district)
 
     column, part_column = [], []
@@ -220,7 +253,11 @@ def main() -> None:
     args = parser.parse_args()
     args.folder.mkdir(parents=True, exist_ok=True)
     table = pd.read_csv(OUTPUT, dtype=str, keep_default_na=False)
-    table[["districts", "county_districts"]] = rematch(table, load_homes(args.folder))
+    cds = block_districts(args.folder)
+    blocks = block_zctas(args.folder)
+    homes = load_homes(args.folder, cds, blocks["zcta"])
+    land = load_land(cds, blocks, homes)
+    table[["districts", "county_districts"]] = rematch(table, homes, land)
     table.to_csv(OUTPUT, index=False, lineterminator="\n")
     print(f"Updated {OUTPUT}")
 

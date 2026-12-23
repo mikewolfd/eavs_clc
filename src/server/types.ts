@@ -643,8 +643,8 @@ export interface StateDetailResponse {
     reportingPct: number | null;
     reportingTier: string;
   };
-  /** Why the registered voter total is left out, when it is. */
-  heldBackNote: string | null;
+  /** The totals that are left out, and why. */
+  heldBack: { counts: HeldCount[]; note: string } | null;
   districts: DistrictSummary[];
   measures: StateMeasureCompare[];
   findings: FindingCardSummary[];

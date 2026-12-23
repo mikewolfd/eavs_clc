@@ -1673,8 +1673,7 @@ export async function getAllStatesSummary(yearParam?: number, measureParam?: str
       return {
         stateAbbr: st.abbr,
         stateName: st.name,
-        registeredVoters: stateRegistered(m1, st.abbr, year),
-        turnoutTotal: cleanNumeric(m1?.eavs_turnout_tot) || null,
+        ...stateTotals(m1, st.abbr, year),
         turnoutRate: turnout.value,
         mailRejectionRate: mailRej.value,
         purgeRate: purge.value,
@@ -1702,9 +1701,13 @@ export async function getAllStatesSummary(yearParam?: number, measureParam?: str
   };
 }
 
-/** A state's registered voters, unless wrong local numbers throw the total off. */
-function stateRegistered(m1: Record<string, any> | undefined, stateAbbr: string, year: number): number | null {
-  return heldBackForState(year, stateAbbr, stateAbbr) ? null : cleanNumeric(m1?.eavs_regist_tot) || null;
+/** A state's registered voters and ballots cast, unless wrong local numbers throw the total off. */
+function stateTotals(m1: Record<string, any> | undefined, stateAbbr: string, year: number) {
+  const held = new Set(heldBackForState(year, stateAbbr, stateAbbr)?.counts);
+  return {
+    registeredVoters: held.has('registered') ? null : cleanNumeric(m1?.eavs_regist_tot) || null,
+    turnoutTotal: held.has('ballots') ? null : cleanNumeric(m1?.eavs_turnout_tot) || null,
+  };
 }
 
 /** Counties in the same year, in any state, with about as many voters and about as rural or urban. */
@@ -2036,14 +2039,13 @@ export async function getStateDetail(
     vcuAvailable: stateVcus.length > 0,
     vcuCount: stateVcus.length,
     kpis: {
-      registeredVoters: stateRegistered(m1, st.abbr, year),
-      turnoutTotal: cleanNumeric(m1?.eavs_turnout_tot) || null,
+      ...stateTotals(m1, st.abbr, year),
       turnoutRateCvap: cleanNumeric(m1?.uf_vep_turnout_rate ?? m1?.eavs_turnout_rate_cvap, { maxRate: 1 }),
       countyCount: stateCounties.length,
       reportingPct,
       reportingTier: str(sc?.completeness_tier) || 'unscored',
     },
-    heldBackNote: heldBackForState(year, abbr, st.name),
+    heldBack: heldBackForState(year, abbr, st.name),
     districts: await districtsInState(store, abbr),
     measures,
     findings: store.findings
@@ -2674,7 +2676,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         wilsonHigh: wilson?.high ?? null,
         numerator: mv.numerator,
         denominator: mv.denominator,
-        registeredVoters: stateRegistered(m1, st.abbr, year),
+        registeredVoters: stateTotals(m1, st.abbr, year).registeredVoters,
         reportingPct: repPct,
         status: cmp.status,
         statusLabel: cmp.label,

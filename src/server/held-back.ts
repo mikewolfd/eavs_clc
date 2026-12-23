@@ -27,7 +27,7 @@ interface HeldBackRule {
   places: string[];
   /** Counties by 5-digit code whose total is wrong because of the towns above. */
   countyTotals: string[];
-  /** Set when the errors move the state's registered voters by about 1% or more. */
+  /** Set when the errors move the state's totals of these counts by about 1% or more. */
   stateTotalWrong: boolean;
 }
 
@@ -90,58 +90,70 @@ function leftOut(counts: HeldCount[]): string {
 }
 
 const HELD_BY_YEAR = new Map<string, HeldBackRule[]>();
-const HELD_BY_PLACE = new Map<string, HeldBackRule>();
-const HELD_BY_COUNTY_TOTAL = new Map<string, HeldBackRule>();
+const HELD_BY_PLACE = new Map<string, HeldBackRule[]>();
+const HELD_BY_COUNTY_TOTAL = new Map<string, HeldBackRule[]>();
+const add = (map: Map<string, HeldBackRule[]>, key: string, rule: HeldBackRule) => map.set(key, [...(map.get(key) ?? []), rule]);
 for (const rule of HELD_BACK) {
   const key = `${rule.year}:${rule.stateAbbr}`;
-  HELD_BY_YEAR.set(key, [...(HELD_BY_YEAR.get(key) ?? []), rule]);
-  for (const id of rule.places) HELD_BY_PLACE.set(`${key}:${id}`, rule);
-  for (const fips of rule.countyTotals) HELD_BY_COUNTY_TOTAL.set(`${key}:${fips}`, rule);
+  add(HELD_BY_YEAR, key, rule);
+  for (const id of new Set(rule.places)) add(HELD_BY_PLACE, `${key}:${id}`, rule);
+  for (const fips of rule.countyTotals) add(HELD_BY_COUNTY_TOTAL, `${key}:${fips}`, rule);
 }
 
 function rulesFor(year: number, stateAbbr: string): HeldBackRule[] {
   return HELD_BY_YEAR.get(`${year}:${stateAbbr}`) ?? [];
 }
 
+/** One place can have several errors in a year, such as wrong registered voters and wrong ballots. */
+function combine(errors: Array<{ rule: HeldBackRule; problem: string }>): HeldBack | null {
+  if (!errors.length) return null;
+  return {
+    erratumId: errors[0]!.rule.erratumId,
+    counts: [...new Set(errors.flatMap((e) => e.rule.counts))],
+    note: errors.map((e) => `${e.problem} ${leftOut(e.rule.counts)}`).join(' '),
+  };
+}
+
+function rowProblem(rule: HeldBackRule, kind: 'town' | 'county', name: string): string {
+  return rule.cause === 'rows'
+    ? `The federal survey file for ${rule.year} puts another ${kind}'s numbers on ${name}'s row.`
+    : `The federal survey file's numbers for ${name} in ${rule.year} can't be right next to its other elections.`;
+}
+
 /** The numbers to leave out for one town, or null when there are none. */
 export function heldBackForTown(year: number, stateAbbr: string, id: string, name: string): HeldBack | null {
-  const rule = HELD_BY_PLACE.get(`${year}:${stateAbbr}:${id}`);
-  if (!rule) return null;
-  return {
-    erratumId: rule.erratumId,
-    counts: rule.counts,
-    note:
-      rule.cause === 'rows'
-        ? `The federal survey file for ${year} puts another town's numbers on ${name}'s row. ${leftOut(rule.counts)}`
-        : `The federal survey file's numbers for ${name} in ${year} can't be right next to its other elections. ${leftOut(rule.counts)}`,
-  };
+  const rules = HELD_BY_PLACE.get(`${year}:${stateAbbr}:${id}`) ?? [];
+  return combine(rules.map((rule) => ({ rule, problem: rowProblem(rule, 'town', name) })));
 }
 
 /** The numbers to leave out for one county, or null when there are none. */
 export function heldBackForCounty(year: number, stateAbbr: string, fips: string, name: string): HeldBack | null {
   const key = `${year}:${stateAbbr}:${fips}`;
-  const fromTowns = HELD_BY_COUNTY_TOTAL.get(key);
-  const rule = fromTowns ?? HELD_BY_PLACE.get(key);
-  if (!rule) return null;
-  const problem = fromTowns
-    ? rule.cause === 'rows'
-      ? `The federal survey file for ${year} has some towns' numbers on the wrong rows, so the totals for ${name} are wrong.`
-      : `The federal survey file has numbers for ${year} that can't be right for at least one town in ${name}, so its totals are wrong.`
-    : rule.cause === 'rows'
-      ? `The federal survey file for ${year} puts another county's numbers on ${name}'s row.`
-      : `The federal survey file's numbers for ${name} in ${year} can't be right next to its other elections.`;
-  return { erratumId: rule.erratumId, counts: rule.counts, note: `${problem} ${leftOut(rule.counts)}` };
+  const fromTowns = (HELD_BY_COUNTY_TOTAL.get(key) ?? []).map((rule) => ({
+    rule,
+    problem:
+      rule.cause === 'rows'
+        ? `The federal survey file for ${year} has some towns' numbers on the wrong rows, so the totals for ${name} are wrong.`
+        : `The federal survey file has numbers for ${year} that can't be right for at least one town in ${name}, so its totals are wrong.`,
+  }));
+  const own = (HELD_BY_PLACE.get(key) ?? []).map((rule) => ({ rule, problem: rowProblem(rule, 'county', name) }));
+  return combine([...fromTowns, ...own]);
 }
 
-/** Why a state's registered voter total is left out, or null when it can stand. */
-export function heldBackForState(year: number, stateAbbr: string, stateName: string): string | null {
-  return rulesFor(year, stateAbbr).some((r) => r.stateTotalWrong)
-    ? `Some local numbers in the federal survey file for ${year} are so far off that they change ${stateName}'s total of registered voters. We left the total out.`
-    : null;
+/** The state totals that local errors throw off, with the reason, or null when they all stand. */
+export function heldBackForState(year: number, stateAbbr: string, stateName: string): Omit<HeldBack, 'erratumId'> | null {
+  const wrong = new Set(rulesFor(year, stateAbbr).filter((r) => r.stateTotalWrong).flatMap((r) => r.counts));
+  const counts = (['registered', 'ballots'] as const).filter((count) => wrong.has(count));
+  if (!counts.length) return null;
+  const totals = `total${counts.length > 1 ? 's' : ''} of ${listOf(counts.map((c) => COUNT_WORDS[c]))}`;
+  return {
+    counts,
+    note: `Some local numbers in the federal survey file for ${year} are missing or so far off that they change ${stateName}'s ${totals}. We left the total${counts.length > 1 ? 's' : ''} out.`,
+  };
 }
 
-/** True when numbers only traded rows inside the state that year, so its own total and rates still hold. */
+/** True when registration numbers only traded rows inside the state that year, so its own total and rates still hold. */
 export function onlyTradedRows(year: number, stateAbbr: string): boolean {
-  const rules = rulesFor(year, stateAbbr);
+  const rules = rulesFor(year, stateAbbr).filter((r) => r.counts.includes('registered') || r.counts.includes('removed'));
   return rules.length > 0 && rules.every((r) => r.cause === 'rows' && !r.stateTotalWrong);
 }

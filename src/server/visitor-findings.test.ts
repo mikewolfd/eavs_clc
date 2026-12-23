@@ -167,7 +167,8 @@ test('a county is compared with the same kind of county in every year', async ()
   assert.match(now.peerGroupLabel, /major metro urban/);
   assert.equal(then.peerGroupLabel, now.peerGroupLabel);
   // It reported more ballots than voters that year.
-  assert.match((then.unknowns ?? []).join(' '), /more ballots cast \(543,787\) than registered voters \(524,642\)/);
+  assert.equal(then.turnoutTotal, null);
+  assert.match(then.heldBack!.note, /left out its count of ballots cast/);
 });
 
 test('Milwaukee County says that it leaves out Milwaukee', async () => {

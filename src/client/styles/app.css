@@ -308,7 +308,7 @@
 /* Hangs from the header on wide screens. On phones it is as wide as the page. */
 .dd-prompt-panel {
   position: absolute;
-  z-index: 50;
+  z-index: 35;
   top: calc(100% + 8px);
   right: clamp(16px, 3vw, 32px);
   left: clamp(16px, 3vw, 32px);
@@ -323,6 +323,7 @@
 }
 @media (min-width: 1024px) {
   .dd-prompt-panel {
+    z-index: 50;
     top: calc(100% + 4px);
     right: 0;
     left: auto;

@@ -49,6 +49,7 @@ export function CatalogLinks() {
   const promptBox = useRef<HTMLTextAreaElement>(null);
 
   const copyPrompt = async () => {
+    setCopyResult(null);
     try {
       await navigator.clipboard.writeText(AI_PROMPT);
       setCopyResult('copied');
@@ -78,7 +79,15 @@ export function CatalogLinks() {
       if (!root.current?.contains(e.target as Node)) close();
     };
     document.addEventListener('pointerdown', closeOutside);
-    return () => document.removeEventListener('pointerdown', closeOutside);
+    // Once the button has scrolled away, the panel would only cover the menu.
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.at(-1)?.isIntersecting === false) close();
+    });
+    if (root.current) observer.observe(root.current);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      observer.disconnect();
+    };
   }, [open]);
 
   const message = {
@@ -90,6 +99,9 @@ export function CatalogLinks() {
     <div
       ref={root}
       className="lg:relative flex flex-col items-start gap-1 shrink-0"
+      onBlur={(e) => {
+        if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close();
+      }}
       onKeyDown={(e) => {
         if (e.key !== 'Escape' || !open) return;
         close();

@@ -289,13 +289,30 @@ test('E2E 11: The header credits the makers, links the catalog, and copies a pro
         .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
       assert.deepEqual(logos, [true, true], 'Both logos must load');
 
-      // Opening the panel copies the prompt. A browser may refuse, and then the reader is told to copy it.
-      await page.locator('header button:visible', { hasText: 'Use with AI' }).click();
-      await page.locator('header p:visible', { hasText: /^(Prompt copied|Your browser blocked copying)/ }).waitFor({ timeout: 5_000 });
-      const [prompt] = await page
-        .locator('header textarea:visible')
-        .evaluateAll((boxes) => boxes.map((b) => (b as HTMLTextAreaElement).value));
-      assert.ok(prompt.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+      // Stand in for the clipboard: it works on the wide screen and is blocked on the narrow one.
+      await page.locator('html').evaluateAll((_, blocked) => {
+        Object.defineProperty(navigator, 'clipboard', {
+          value: {
+            writeText: async (text: string) => {
+              if (blocked) throw new Error('blocked');
+              document.documentElement.dataset.copied = text;
+            },
+          },
+        });
+      }, width === 320);
+      const useWithAi = page.locator('header button:visible', { hasText: 'Use with AI' });
+      await useWithAi.click();
+      const expected = width === 320 ? /^Your browser blocked copying/ : /^Prompt copied/;
+      await page.locator('header p:visible', { hasText: expected }).waitFor({ timeout: 5_000 });
+      const [box] = await page.locator('header textarea:visible').evaluateAll((boxes) =>
+        boxes.map((b) => {
+          const t = b as HTMLTextAreaElement;
+          return { text: t.value, copied: document.documentElement.dataset.copied, selected: t.selectionEnd - t.selectionStart };
+        }),
+      );
+      assert.ok(box.text.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+      if (width === 320) assert.equal(box.selected, box.text.length, 'A blocked copy must leave the prompt selected');
+      else assert.equal(box.copied, box.text, 'One click must copy the whole prompt');
 
       // The page clips anything too wide, so measure the header's own links and buttons.
       const cutOff = await page.locator('header :is(a, button, textarea):visible').evaluateAll((els) =>
@@ -304,6 +321,10 @@ test('E2E 11: The header credits the makers, links the catalog, and copies a pro
           .map((e) => e.textContent),
       );
       assert.deepEqual(cutOff, [], `Nothing in the header may be cut off at ${width}px`);
+
+      // Moving on to the page closes the panel.
+      await page.locator('main a:visible').first().evaluateAll((links) => (links[0] as HTMLElement).focus());
+      await page.locator('header textarea').first().waitFor({ state: 'detached', timeout: 5_000 });
     }
   });
 });

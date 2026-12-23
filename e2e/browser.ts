@@ -16,7 +16,8 @@ interface PwLocator {
   first(): PwLocator;
   nth(index: number): PwLocator;
   locator(selector: string, opts?: { hasText?: string | RegExp }): PwLocator;
-  evaluateAll<R>(fn: (elements: Element[]) => R): Promise<R>;
+  evaluateAll<R>(fn: (elements: Element[]) => R): Promise<Awaited<R>>;
+  evaluateAll<R, A>(fn: (elements: Element[], arg: A) => R, arg: A): Promise<Awaited<R>>;
 }
 
 interface PwPage {

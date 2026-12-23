@@ -922,7 +922,9 @@ export function formatPolicyRuleValue(raw: unknown, daysRaw?: unknown, policyKey
           .replace(/^\w/, (c) => c.toUpperCase());
   const days = cleanNumeric(daysRaw);
   if (days !== null && days > 0) {
-    return `${base} (${Math.round(days)} ${Math.round(days) === 1 ? 'day' : 'days'})`;
+    const count = `${Math.round(days)} ${Math.round(days) === 1 ? 'day' : 'days'}`;
+    // The table counts the days that state law requires. Offices can add more, such as weekends.
+    return `${base} (${pKey === 'early_voting' ? `at least ${count}` : count})`;
   }
   return base;
 }

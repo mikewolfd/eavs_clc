@@ -10,7 +10,7 @@ import {
   ShowNumbersToggle,
   StatusChip,
 } from '../components/UiPrimitives';
-import { ChangesCard, KnownErrors, MeasureList, RulesCard, YearNotice } from '../components/PlaceSections';
+import { ChangesCard, KnownErrors, MeasureList, RulesCard, VoterLinks, YearNotice } from '../components/PlaceSections';
 import { TOPIC_BY_SLUG } from '../../server/topics';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
@@ -169,7 +169,7 @@ export function StatePage() {
           {data.findings.length > 0 ? (
             <>
               <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
-                Ranked by how many separate records point the same way.{' '}
+                Ranked by how many checks agree.{' '}
                 <Link to="/how-we-know" className="text-[var(--blue)] underline">
                   How this works
                 </Link>
@@ -371,7 +371,7 @@ export function StatePage() {
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-start">
           <RulesCard stateName={data.stateName} rules={data.rules} rulesYear={data.rulesYear} />
-          <ChangesCard stateName={data.stateName} changes={data.changeLog} />
+          <ChangesCard stateName={data.stateName} changes={data.changeLog} courtCaseTotal={data.courtCaseTotal} />
         </div>
 
         <KnownErrors place={data.stateName} errata={data.errata} />
@@ -390,6 +390,7 @@ export function StatePage() {
             <Link to={`/places/compare?p=${data.stateAbbr}&year=${data.year}`} className="dd-btn dd-btn-secondary">
               Compare {data.stateName} with other places
             </Link>
+            <VoterLinks />
             <ApiLink
               to={`/api/explore/export.csv?measure=${data.measureKey}&level=county&state=${data.stateAbbr}&year=${data.year}`}
               className="dd-btn dd-btn-secondary"

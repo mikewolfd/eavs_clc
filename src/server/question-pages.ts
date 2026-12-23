@@ -159,7 +159,8 @@ export interface PageSpec {
   config: PageConfig;
   findings: FindingDetail[];
   /** How many of the newest rule changes and court cases to list. */
-  lawLimit?: number;
+  /** Court cases sent to the page. Every rule change is. */
+  caseLimit?: number;
 }
 
 /** The national totals each page starts from, over places that reported both numbers. */
@@ -541,7 +542,6 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
   // Laws & court cases filtered from pre-sorted (newest-first) Parquet tables
   const allLawEvents = store.lawEvents.filter((e) => cfg.lawPattern.test(str(e.policy)));
   const lawEvents = allLawEvents
-    .slice(0, page.lawLimit ?? 18)
     .map((e) => {
       const abbr = str(e.State_Abbr).toUpperCase();
       const policyKey = str(e.policy);
@@ -564,7 +564,7 @@ export function buildPage(store: CoreStore, page: PageSpec): QuestionDetailRespo
     cfg.courtPattern.test(`${str(c.topics)} ${str(c.case_name)} ${str(c.summary_excerpt)}`),
   );
   const courtCases = allCourtCases
-    .slice(0, page.lawLimit ?? 14)
+    .slice(0, page.caseLimit ?? 14)
     .map((c) => ({
       id: str(c.case_uid),
       stateAbbr: str(c.State_Abbr).toUpperCase(),

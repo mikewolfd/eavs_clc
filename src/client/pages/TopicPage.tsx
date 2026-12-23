@@ -30,6 +30,9 @@ const REPORTING_HIGH_PCT = Math.round(HIGH_REPORTING_THRESHOLD * 100);
  * One topic, or one of the narrower questions inside a topic. Both have the same parts. A topic
  * adds its data panels, its narrower questions and the tables behind it.
  */
+/** Rule changes shown before the reader asks for all of them. */
+const RULES_AT_FIRST = 60;
+
 export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
   const slug = (useParams().slug ?? '').toLowerCase();
   const [data, setData] = useState<QuestionDetailResponse | TopicDetailResponse | null>(null);
@@ -38,6 +41,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
   const [activeTab, setActiveTab] = useState('stands-out');
   const [showNumbers, setShowNumbers] = useState(false);
   const [lawSearch, setLawSearch] = useState('');
+  const [allRules, setAllRules] = useState(false);
   const [lawFilter, setLawFilter] = useState<'all' | 'override' | 'purcell' | 'emergency'>('all');
 
   usePageTitle(data?.title ?? null);
@@ -72,6 +76,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
     }
     return true;
   });
+  const shownLawEvents = allRules ? filteredLawEvents : filteredLawEvents.slice(0, RULES_AT_FIRST);
   const filteredCourtCases = data.lawsAndCourts.courtCases.filter((c) => {
     if (lawFilter === 'override') return false;
     if (lawFilter === 'purcell' && !c.purcellMentioned) return false;
@@ -190,7 +195,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
             </h2>
             {data.findings.length === 0 ? (
               <p className="dd-card p-6 text-[15px] text-[var(--ink-soft)] m-0">
-                Nothing here has enough separate records behind it to call a finding. What we do know
+                Nothing here has enough checks behind it to call a finding. What we do know
                 is below.
               </p>
             ) : (
@@ -501,7 +506,10 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 Rule changes
               </h2>
               <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-3">
-                The {data.lawsAndCourts.lawEvents.length} most recent of {data.lawsAndCourts.lawEventTotal.toLocaleString('en-US')} on record.
+                {filteredLawEvents.length === data.lawsAndCourts.lawEventTotal
+                  ? `All ${data.lawsAndCourts.lawEventTotal.toLocaleString('en-US')} on record.`
+                  : `${filteredLawEvents.length.toLocaleString('en-US')} of ${data.lawsAndCourts.lawEventTotal.toLocaleString('en-US')} on record match.`}
+                {shownLawEvents.length < filteredLawEvents.length && ` These are the ${shownLawEvents.length} newest.`}
               </p>
               {filteredLawEvents.length === 0 ? (
                 <p className="text-[var(--ink-muted)]">No rule changes match.</p>
@@ -515,7 +523,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                       { label: 'Change', value: (ev) => ev.value || null },
                       { label: 'Source or note', value: (ev) => ev.citation || ev.notes || null },
                     ]}
-                    rows={filteredLawEvents}
+                    rows={shownLawEvents}
                     initialSort={{ key: 'When', dir: 'desc' }}
                   >
                     {(ev) => (
@@ -549,6 +557,11 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                   </SortableTable>
                 </div>
               )}
+              {filteredLawEvents.length > RULES_AT_FIRST && (
+                <button type="button" onClick={() => setAllRules((v) => !v)} aria-expanded={allRules} className="dd-btn dd-btn-secondary mt-3">
+                  {allRules ? 'Show fewer' : `Show all ${filteredLawEvents.length.toLocaleString('en-US')}`}
+                </button>
+              )}
             </section>
           )}
 
@@ -558,7 +571,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 Court cases ({filteredCourtCases.length})
               </h2>
               <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-3">
-                The {data.lawsAndCourts.courtCases.length} most recent of {data.lawsAndCourts.courtCaseTotal.toLocaleString('en-US')} on record. Many summaries come from{' '}
+                The {data.lawsAndCourts.courtCases.length} most recent of {data.lawsAndCourts.courtCaseTotal.toLocaleString('en-US')} on record. The filters search only these. Many summaries come from{' '}
                 <a href="https://www.democracydocket.com/about/" target="_blank" rel="noopener noreferrer" className="text-[var(--blue)] underline">
                   Democracy Docket
                 </a>

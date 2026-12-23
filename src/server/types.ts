@@ -505,6 +505,8 @@ export interface StateMeasureCompare {
   key: string;
   topicSlug: string;
   label: string;
+  /** Who collected the numbers. */
+  source: string;
   unit: MeasureUnit;
   value: number | null;
   formattedValue: string;
@@ -650,6 +652,8 @@ export interface StateDetailResponse {
     /** When and how the rule stopped. Missing while it is in force. */
     ended?: string;
   }>;
+  /** Court cases on record. The change list has only the newest. */
+  courtCaseTotal: number;
   errata: Array<{
     year: string;
     item: string;
@@ -690,6 +694,8 @@ export interface CountyDetailResponse {
   pworkerStatutoryFloorFlag?: boolean;
   vtShiftQuarantineFlag?: boolean;
   unknowns?: string[];
+  /** The largest place whose voters the county's numbers miss, because it crosses county lines. */
+  leftOut: { id: string; name: string; registeredVoters: number; others: number } | null;
   constituentVcus?: VcuJurisdictionRow[];
   /** Set when the reader asked for a year this county has no data for. */
   missingYear: number | null;
@@ -722,6 +728,8 @@ export interface CountyDetailResponse {
     /** When and how the rule stopped. Missing while it is in force. */
     ended?: string;
   }>;
+  /** Court cases on record. The change list has only the newest. */
+  courtCaseTotal: number;
   errata: Array<{
     year: string;
     item: string;

@@ -85,7 +85,7 @@ export function buildTableDetail(catalog: DdkCatalogState, alias: string): Table
     limitations: d.limitations,
     origin: ORIGIN_LABELS[d.origin] ?? '',
     columns: d.columnDetails,
-    hasLicenseColumn: d.columns.some((c) => /license/i.test(c)),
+    hasLicenseColumn: d.columns.some((c) => /^(data|(\w+_)?source)_license$/.test(c)),
     files: d.files,
   };
 }

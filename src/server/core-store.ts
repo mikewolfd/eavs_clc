@@ -11,10 +11,11 @@ import {
   VT_SHIFT_YEARS,
 } from './analytics.js';
 import type { DdkCatalogState } from './catalog.js';
-import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from './thresholds.js';
+import type { MailReason } from './mail-reasons.js';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR } from './thresholds.js';
 import type { FindingDetail, MeasureOption, MeasureUnit, VcuJurisdictionRow } from './types.js';
 
-export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD };
+export { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR };
 /** Fewest survey answers a county needs before we show its own wait-time average. */
 export const MIN_WAIT_RESPONSES = 10;
 
@@ -45,8 +46,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'percent',
     topicSlug: 'mail-voting',
     description: 'Of the mail ballots sent back, the share not counted.',
-    formula: 'Rejected mail ballots ÷ Returned mail ballots (C4a ÷ C1b)',
-    eavsItems: 'C1b, C4a, C4b–C4q',
+    formula: 'Rejected mail ballots ÷ Returned mail ballots (C9a ÷ C1b)',
+    eavsItems: 'C1b, C9a, C9b–C9t',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'returned mail ballots',
     levelSupport: 'both',
@@ -72,7 +73,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off in the two years before the election.',
     formula: 'Total removals ÷ Total registered voters (A12a ÷ A1a)',
-    eavsItems: 'A1a, A12a–A12h',
+    eavsItems: 'A1a, A12a–A12k',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -85,7 +86,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     topicSlug: 'voter-rolls',
     description: 'Of the people on the voter list, the share taken off after not answering a mailed address check and not voting in two federal elections.',
     formula: 'Failure-to-respond removals ÷ Total registered voters (A12e ÷ A1a)',
-    eavsItems: 'A1a, A12e, A9a',
+    eavsItems: 'A1a, A12e, A10a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -110,8 +111,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'percent',
     topicSlug: 'votes',
     description: 'Of the ballots sent back by military and overseas voters, the share not counted. Shown for states only.',
-    formula: 'Rejected UOCAVA ballots ÷ Returned UOCAVA ballots (B18a ÷ B11a)',
-    eavsItems: 'B5a, B11a, B18a',
+    formula: 'Rejected UOCAVA ballots ÷ Returned UOCAVA ballots (B24a ÷ B11a)',
+    eavsItems: 'B5a, B11a, B24a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'returned overseas and military ballots',
     levelSupport: 'state',
@@ -135,9 +136,9 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     shortLabel: 'Voters / poll worker',
     unit: 'ratio',
     topicSlug: 'machines',
-    description: 'People who voted in person on Election Day, for each poll worker. Where a county did not report that count, we use everyone who voted. For a state, this is its middle county.',
-    formula: 'Election Day in-person voters, or total turnout if blank ÷ Total poll workers (F1b or F1a ÷ D3a)',
-    eavsItems: 'D3a, F1b, F1a',
+    description: 'People who voted in person, on Election Day or early, for each poll worker. For a state, this is its middle county.',
+    formula: 'In-person voters, Election Day and early ÷ Total poll workers ((F1b + F1f) ÷ D7a)',
+    eavsItems: 'D7a, F1b, F1f',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'voters',
     per: 'poll worker',
@@ -176,8 +177,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'ratio',
     topicSlug: 'polling-places',
     description: 'People who voted in person on Election Day, for each polling place open that day.',
-    formula: 'Election Day in-person voters ÷ Election Day polling places (F1b ÷ D2a)',
-    eavsItems: 'F1b, Election Day polling places',
+    formula: 'Election Day in-person voters ÷ Election Day polling places (F1b ÷ D3a)',
+    eavsItems: 'F1b, D3a',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'voters',
     per: 'polling place',
@@ -190,8 +191,8 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     unit: 'per100k',
     topicSlug: 'polling-places',
     description: 'Ballot drop boxes for every 100,000 active registered voters. Some states do not allow them.',
-    formula: '(Drop boxes ÷ Active registered voters) × 100,000',
-    eavsItems: 'Drop boxes, A1b',
+    formula: '(Drop boxes ÷ Active registered voters) × 100,000 (C3a ÷ A1b)',
+    eavsItems: 'C3a, A1b',
     source: 'Federal election survey (EAVS)',
     nounPlural: 'registered voters',
     levelSupport: 'both',
@@ -265,6 +266,8 @@ export interface CountyYearRecord {
   mailRejLate: number | null;
   mailRejNoSig: number | null;
   mailRejMismatch: number | null;
+  /** Every reason the county gave, largest first. Read for the newest election only. */
+  mailRejReasons: MailReason[] | null;
   mailCureTot: number | null;
   mailCureCount: number | null;
   mailReturnRate: number | null;
@@ -400,6 +403,8 @@ export interface CoreStore {
   languageHelp: Array<Record<string, any>>;
   lawPanelByStateYear: Map<string, Record<string, any>>;
   lawEvents: Array<Record<string, any>>;
+  /** When and how each rule stopped, by event id. Rules still in force have no entry. */
+  endedRules: Map<string, string>;
   purcellCases: Array<Record<string, any>>;
   vvInventory: Array<Record<string, any>>;
   vvDreAudit: Array<Record<string, any>>;
@@ -1185,6 +1190,7 @@ export function buildSyntheticCountyRecord(
     mailRejLate: null,
     mailRejNoSig: null,
     mailRejMismatch: null,
+    mailRejReasons: null,
     mailCureTot: null,
     mailCureCount: null,
     mailReturnRate: null,

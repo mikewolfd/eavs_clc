@@ -449,11 +449,13 @@ test('Explore county peer isolation separates statistical rollups from single-cl
     assert.ok(middlesexRow && laRow);
     assert.equal(middlesexRow.isStatisticalCountyRollup, true);
     assert.equal(laRow.isStatisticalCountyRollup, false);
-    assert.ok(Math.abs((middlesexRow.peerMedian ?? 0) - 0.011) < 1e-6, `expected MA rollup peerMedian=0.011, got ${middlesexRow.peerMedian}`);
-    assert.ok(Math.abs((laRow.peerMedian ?? 0) - 0.062) < 1e-6, `expected CA single-clerk peerMedian=0.062, got ${laRow.peerMedian}`);
+    // The middle of the two other counties of its kind, as on the county's own page.
+    assert.ok(Math.abs((middlesexRow.peerMedian ?? 0) - 0.0115) < 1e-6, `expected MA rollup peerMedian=0.0115, got ${middlesexRow.peerMedian}`);
+    assert.ok(Math.abs((laRow.peerMedian ?? 0) - 0.063) < 1e-6, `expected CA single-clerk peerMedian=0.063, got ${laRow.peerMedian}`);
 
     const middlesexDetail = await getCountyDetail('25017', 2024);
     assert.ok(middlesexDetail);
+    assert.equal(middlesexDetail.measures.find((m) => m.key === 'mail_rejection_rate')?.peerMedian, middlesexRow.peerMedian);
     assert.equal(middlesexDetail.alfinHasCountyGov, false);
     assert.equal(middlesexDetail.alfinUnitScope, 'all_local_units_combined');
     assert.match((middlesexDetail.unknowns ?? []).join(' '), /no separate county government budget/i);

@@ -450,6 +450,8 @@ export interface QuestionDetailResponse {
       direction: string;
       effectiveDate: string;
       isJudicialOverride: boolean;
+      /** When and how the rule stopped, or empty while it is in force. */
+      ended: string;
       citation: string;
       notes: string;
     }>;
@@ -465,6 +467,9 @@ export interface QuestionDetailResponse {
       purcellMentioned: boolean;
       emergencyRelief: boolean;
       summary: string;
+      /** Who wrote the summary, and their page about the case. Both empty when there is none. */
+      summaryBy: string;
+      summaryUrl: string;
     }>;
   };
   equipmentBreakdown?: {
@@ -640,6 +645,10 @@ export interface StateDetailResponse {
     category: 'law' | 'eric' | 'court';
     title: string;
     detail: string;
+    /** True for a rule set by a court. */
+    byCourt?: boolean;
+    /** When and how the rule stopped. Missing while it is in force. */
+    ended?: string;
   }>;
   errata: Array<{
     year: string;
@@ -708,6 +717,10 @@ export interface CountyDetailResponse {
     category: 'law' | 'eric' | 'court';
     title: string;
     detail: string;
+    /** True for a rule set by a court. */
+    byCourt?: boolean;
+    /** When and how the rule stopped. Missing while it is in force. */
+    ended?: string;
   }>;
   errata: Array<{
     year: string;

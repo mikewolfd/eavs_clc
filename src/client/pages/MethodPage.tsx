@@ -5,6 +5,8 @@ import { ApiLink } from '../components/ApiLink';
 import { IS_STATIC } from '../transport';
 import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitives';
 import { SortableTable } from '../components/SortableTable';
+import { UNUSUAL_SPREAD } from '../../server/analytics';
+import { SURVEY_ITEM_YEAR } from '../../server/thresholds';
 import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
@@ -134,6 +136,12 @@ export function MethodPage() {
 
         <section id="measures" aria-labelledby="measures-heading">
           <h2 id="measures-heading" className="font-serif text-[28px] font-semibold m-0 mb-4">What do we measure?</h2>
+          <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[75ch]">
+            Codes like C9a are question numbers in the {SURVEY_ITEM_YEAR} federal survey. The same question can have a
+            different number in other years. “Higher than most” means a place is in the top tenth of
+            the places it is compared with, or at least {UNUSUAL_SPREAD} standard deviations above the middle one, and
+            the gap is more than a rounding difference. “Lower than most” is the reverse. Everything else is “Typical”.
+          </p>
           <div className="dd-card divide-y divide-[var(--line)]">
             {data.measures.map((m) => (
               <div key={m.key} className="p-4 sm:p-5">

@@ -35,6 +35,8 @@
   --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
   --header-height: 60px;
+  /* As wide as "DDK data catalog" with its icon, so that Search lines up under it. */
+  --masthead-actions-width: 141px;
 
   --radius-sm: 4px;
   --radius-md: 6px;
@@ -223,19 +225,24 @@
   border-color: var(--on-night-muted);
 }
 
+.dd-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
 .dd-byline {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 4px;
 }
+/* Logo and gap are as wide as the site's mark and gap, so that every line starts at the same edge. */
 .dd-byline-credit {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-height: 36px;
-  font-size: 13px;
-  line-height: 1.3;
+  gap: 10px;
+  min-height: 44px;
+  font-size: 14px;
+  line-height: 1.25;
   color: var(--ink-muted);
   text-decoration: none;
 }
@@ -253,35 +260,28 @@
 }
 /* The logos sit in the page's own ink until the reader points at them. */
 .dd-byline-credit img {
-  width: 24px;
-  height: 24px;
+  width: 26px;
+  height: 26px;
   object-fit: contain;
-  filter: grayscale(1) brightness(0.55);
+  filter: grayscale(1) contrast(1.5) brightness(0.62);
   transition: filter 140ms ease;
 }
 .dd-byline-credit:hover img,
 .dd-byline-credit:focus-visible img {
   filter: none;
 }
-@media (min-width: 640px) {
-  .dd-byline {
-    flex-direction: row;
-    gap: 20px;
-  }
-  .dd-byline-credit {
-    min-height: 28px;
-  }
-  .dd-byline-role {
-    display: inline;
-    font-size: 13px;
-  }
-}
 
+.dd-masthead-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  flex-shrink: 0;
+}
 .dd-masthead-action {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  min-height: 36px;
+  min-height: 44px;
   padding: 0;
   background: none;
   border: 0;
@@ -298,11 +298,112 @@
   text-decoration: underline;
   text-underline-offset: 4px;
 }
-
 @media (max-width: 359px) {
   .dd-masthead-action svg {
     display: none;
   }
+}
+
+/* Two lines on each side: the name beside the catalog, the credits beside the AI prompt. */
+@media (min-width: 1024px) {
+  .dd-byline {
+    flex-direction: row;
+    gap: 24px;
+  }
+  .dd-byline-credit {
+    min-height: 36px;
+    gap: 8px;
+  }
+  .dd-byline-credit img {
+    width: 24px;
+    height: 24px;
+  }
+  .dd-byline-role {
+    display: inline;
+    font-size: 14px;
+  }
+  .dd-masthead-actions {
+    position: relative;
+    min-width: var(--masthead-actions-width);
+  }
+  .dd-masthead-action {
+    min-height: 36px;
+  }
+}
+
+.dd-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--ink);
+  cursor: pointer;
+}
+.dd-icon-btn svg {
+  width: 22px;
+  height: 22px;
+}
+.dd-icon-btn:hover {
+  background: var(--paper-sunk);
+}
+@media (min-width: 1024px) {
+  .dd-search-btn {
+    width: auto;
+    gap: 8px;
+    color: var(--ink-soft);
+    font-size: 14px;
+    font-weight: 500;
+  }
+  .dd-search-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .dd-search-btn:hover,
+  .dd-search-btn[aria-expanded="true"] {
+    background: none;
+    color: var(--ink);
+    text-decoration: underline;
+    text-underline-offset: 4px;
+  }
+}
+
+/* Search and the phone menu open over the page, so nothing below them moves. */
+.dd-drawer {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  max-height: calc(100dvh - var(--header-height));
+  overflow-y: auto;
+  background: var(--paper);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-strong);
+  box-shadow: 0 12px 24px rgb(22 24 29 / 0.1);
+}
+.dd-drawer-link {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  padding-left: 36px;
+  border-bottom: 1px solid var(--line);
+  color: var(--ink-soft);
+  font-size: 17px;
+  font-weight: 500;
+  text-decoration: none;
+}
+.dd-drawer-link:last-child {
+  border-bottom: 0;
+}
+.dd-drawer-link[aria-current="page"] {
+  color: var(--ink);
+  font-weight: 600;
+  background: linear-gradient(var(--orange), var(--orange)) 0 50% / 3px 24px no-repeat;
 }
 
 /* Hangs from the header on wide screens. On phones it is as wide as the page. */
@@ -316,6 +417,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
+  /* In a short window the panel scrolls by itself. */
+  max-height: max(200px, calc(100dvh - 180px));
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
@@ -331,6 +435,40 @@
   }
 }
 
+.dd-prompt-panel .dd-icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+.dd-prompt-frame {
+  padding-top: 12px;
+  flex-shrink: 0;
+  overflow: hidden;
+  background: var(--paper);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
+.dd-prompt-frame:focus-within {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--blue);
+}
+.dd-prompt-frame textarea:focus-visible {
+  box-shadow: none;
+}
+.dd-prompt-frame textarea {
+  display: block;
+  width: 100%;
+  padding: 0 12px;
+  border: 0;
+  /* A shadow at the bottom edge while there is more to scroll. The first layer moves with the text and hides it at the end. */
+  background:
+    linear-gradient(transparent, var(--paper) 70%) 0 100% / 100% 28px no-repeat local,
+    linear-gradient(transparent, rgb(22 24 29 / 0.12)) 0 100% / 100% 8px no-repeat scroll;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: 13px;
+  line-height: 20px;
+  resize: none;
+}
+
 .dd-nav-link {
   display: inline-flex;
   align-items: center;
@@ -341,6 +479,12 @@
   color: var(--ink-soft);
   text-decoration: none;
   border-bottom: 2px solid transparent;
+}
+/* The marker of the current page sits on the bar's own edge. */
+@media (min-width: 1024px) {
+  .dd-nav-link {
+    margin-bottom: -1px;
+  }
 }
 .dd-nav-link:hover {
   color: var(--ink);

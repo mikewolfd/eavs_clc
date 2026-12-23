@@ -11,17 +11,8 @@ import type { ZipAreaResponse, ZipPlace } from './types.js';
 export const ROUTING_TABLE = 'usps-fast-facility-routing-2026';
 export const DELIVERY_TABLE = 'usps-spm-zcta3';
 
-/** The Congress whose district lines the ZIP code list uses. */
-const ZIP_LIST_CONGRESS = 119;
-
-/**
- * States that changed their lines after that Congress, by the Congress the new lines began with.
- * Found by comparing the Census Bureau's block files for the 119th and 120th Congresses.
- */
-const REDRAWN: Record<number, string[]> = {
-  119: [],
-  120: ['AL', 'CA', 'FL', 'LA', 'NC', 'OH', 'TN', 'TX', 'UT'],
-};
+/** The Congress whose district lines the ZIP code list uses. Another Congress's districts can't be matched to it. */
+const ZIP_LIST_CONGRESS = 120;
 
 /** "48113:0.93 48085:0.07", largest first. */
 function parseShares(packed: string): Array<{ geoid: string; share: number }> {
@@ -47,8 +38,8 @@ async function loadZipAreas(store: CoreStore): Promise<Map<string, ZipAreaRespon
     ]),
   ]);
 
-  const districtByGeoid = new Map(districts.map((d) => [d.geoid, d]));
-  const redrawn = REDRAWN[congress];
+  const districtByGeoid = new Map(congress === ZIP_LIST_CONGRESS ? districts.map((d) => [d.geoid, d]) : []);
+  const statesWithDistricts = new Set(districts.map((d) => d.stateAbbr));
 
   const mailByZip = new Map<string, ZipPlace['mail']>();
   for (const r of routing) {
@@ -99,23 +90,35 @@ async function loadZipAreas(store: CoreStore): Promise<Map<string, ZipAreaRespon
       };
       areas.set(prefix, area);
     }
-    const districtShares = parseShares(str(row.districts));
-    const known = districtShares.flatMap(({ geoid }) => districtByGeoid.get(geoid) ?? []);
+    const inCounty = new Map(
+      str(row.county_districts)
+        .split(' ')
+        .filter(Boolean)
+        .map((part): [string, string[]] => {
+          const [fips = '', geoids = ''] = part.split(':');
+          return [fips, geoids.split(',')];
+        }),
+    );
+    const all = parseShares(str(row.districts)).map(({ geoid }) => geoid);
     area.zips[zip] = {
       zip,
       city: str(row.city),
       stateAbbr: str(row.state),
-      counties: parseShares(str(row.counties)).flatMap(({ geoid, share }) => {
-        const county = store.countiesByFips.get(geoid);
-        return county ? [{ fips: geoid, name: county.name, stateAbbr: county.stateAbbr, share }] : [];
+      counties: parseShares(str(row.counties)).flatMap(({ geoid: fips, share }) => {
+        const county = store.countiesByFips.get(fips);
+        if (!county) return [];
+        const known = (inCounty.get(fips) ?? all).flatMap((geoid) => districtByGeoid.get(geoid) ?? []);
+        return [
+          {
+            fips,
+            name: county.name,
+            stateAbbr: county.stateAbbr,
+            share,
+            districts: known.filter((d) => d.stateAbbr === county.stateAbbr).map(({ name, code }) => ({ name, code })),
+            hasDistricts: statesWithDistricts.has(county.stateAbbr),
+          },
+        ];
       }),
-      districts: known.map(({ name, code, stateAbbr }) => ({
-        name,
-        code,
-        stateAbbr,
-        // With lines we can't compare, no state's district is safe to name.
-        redrawn: redrawn === undefined || redrawn.includes(stateAbbr),
-      })),
       mail: mailByZip.get(zip) ?? null,
     };
   }

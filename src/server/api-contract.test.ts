@@ -378,12 +378,15 @@ test('GET /api/places/zips groups ZIP codes by first three digits and lists ever
   const split = dallas.body.zips['75287'];
   assert.ok(split.counties.length > 1, '75287 crosses county lines');
   assert.ok(split.counties.every((c: any, i: number) => i === 0 || c.share <= split.counties[i - 1].share), 'largest share first');
-  assert.ok(split.districts.every((d: any) => d.redrawn), 'Texas changed its lines for the 120th Congress');
+  const dallasPart = split.counties.find((c: any) => c.fips === '48113');
+  assert.ok(dallasPart.districts.length > 0 && dallasPart.districts.every((d: any) => /^Texas District \d+$/.test(d.name)));
+  const austin = (await getJson('/api/places/zips/787')).body.zips['78704'];
+  assert.equal(austin.counties[0].districts[0].name, 'Texas District 37', 'not District 21, which left Austin in 2023');
   assert.ok(dallas.body.electionMail.lowPct <= dallas.body.electionMail.highPct);
 
   const dc = (await getJson('/api/places/zips/200')).body.zips['20001'];
   assert.deepEqual(dc.counties.map((c: any) => c.fips), ['11001']);
-  assert.equal(dc.districts[0].code, 'at-large');
+  assert.equal(dc.counties[0].districts[0].code, 'at-large');
   assert.equal(dc.mail.stateAbbr, 'DC');
 
   const ct = (await getJson('/api/places/zips/065')).body.zips['06511'];

@@ -126,7 +126,7 @@ The site at <https://vote.civictechdc.org> (`src/`, React with TypeScript) reads
 
 The live site is the second kind. [civictechdc/vote_dad](https://github.com/civictechdc/vote_dad) builds it from this repository every day, with the newest data and code. Browser tests are in `e2e/`.
 
-The ZIP code search uses `src/data/zip_places.csv`, built from HUD's ZIP crosswalks. To update it after `companions.crosswalks.hud_zip` has downloaded a new quarter, run `uv run python scripts/zip_lookup/build_zip_lookup.py <hud_zip folder> --tag 2026q3`. The list uses the district lines of the 119th Congress; when the lines or the list change, update `REDRAWN` in `src/server/zip-codes.ts`.
+The ZIP code search uses `src/data/zip_places.csv`, built from HUD's ZIP crosswalks. To update it after `companions.crosswalks.hud_zip` has downloaded a new quarter, run `uv run python scripts/zip_lookup/build_zip_lookup.py <hud_zip folder> --tag 2026q3`. Then run `scripts/zip_lookup/match_districts.py`, which adds the congressional districts of the 120th Congress from Census files. When the lines change, update that script and `ZIP_LIST_CONGRESS` in `src/server/zip-codes.ts`.
 
 ## Publishing the Catalog
 

@@ -53,13 +53,13 @@ const Detail = ({ children }: { children: React.ReactNode }) => (
 
 /** What we know about the ZIP code itself, next to what the page says about its county. */
 export function ZipDetails({ place, county }: ZipDetailsProps) {
-  const districts = place.districts.filter((d) => d.stateAbbr === county.stateAbbr);
+  const here = place.counties.find((c) => c.fips === county.fips);
+  const districts = here?.districts ?? [];
   const statePath = `/places/${county.stateAbbr.toLowerCase()}`;
   const mail = place.mail;
   const onTime = place.electionMail;
-  if (districts.length === 0 && !mail && !onTime) return null;
+  if (!here?.hasDistricts && !mail && !onTime) return null;
 
-  const redrawn = districts.some((d) => d.redrawn);
   const pct = (v: number) => `${Math.round(v)}%`;
   const spread = onTime ? onTime.highPct - onTime.lowPct : 0;
 
@@ -69,32 +69,29 @@ export function ZipDetails({ place, county }: ZipDetailsProps) {
         What do we know about ZIP code {place.zip}?
       </h2>
       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        {districts.length > 0 && (
+        {here?.hasDistricts && (
           <Fact label="Congressional district">
-            {redrawn ? (
+            {districts.map((d) => (
+              <Value key={d.code}>
+                <Link to={`${statePath}/districts/${d.code}`} className={linkClass}>
+                  {d.name}
+                </Link>
+              </Value>
+            ))}
+            {districts.length > 1 && (
+              <Detail>
+                {place.counties.length > 1 ? `The ${county.name} part of ${place.zip}` : 'This ZIP code'} is split between{' '}
+                {districts.length} districts. The one with the most homes is first.
+              </Detail>
+            )}
+            {districts.length === 0 && (
               <>
                 <Value>
                   <Link to={`${statePath}#districts`} className={linkClass}>
                     See the districts in {county.stateName}
                   </Link>
                 </Value>
-                <Detail>
-                  {county.stateName} drew new district lines for 2026. Our ZIP code list uses the old ones, so we
-                  can't say which district you are in.
-                </Detail>
-              </>
-            ) : (
-              <>
-                {districts.map((d) => (
-                  <Value key={d.code}>
-                    <Link to={`${statePath}/districts/${d.code}`} className={linkClass}>
-                      {d.name}
-                    </Link>
-                  </Value>
-                ))}
-                {districts.length > 1 && (
-                  <Detail>This ZIP code is split between {districts.length} districts. The one with the most addresses is first.</Detail>
-                )}
+                <Detail>The Census Bureau does not map this ZIP code, so we can't say which one it is in. It may be for post office boxes.</Detail>
               </>
             )}
           </Fact>
@@ -129,7 +126,8 @@ export function ZipDetails({ place, county }: ZipDetailsProps) {
         )}
       </div>
       <p className="text-[13px] text-[var(--ink-muted)] mt-3 mb-0">
-        Sources: U.S. Department of Housing and Urban Development ZIP code list, and Postal Service tables for{' '}
+        Sources: U.S. Department of Housing and Urban Development ZIP code list, Census Bureau files
+        for the districts of the 120th Congress, and Postal Service tables for{' '}
         <Link to="/data/usps-fast-facility-routing-2026" className={linkClass}>
           mail sorting
         </Link>{' '}

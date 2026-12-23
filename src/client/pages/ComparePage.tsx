@@ -275,21 +275,25 @@ export function ComparePage() {
                         dir={sort?.key === p.id ? sort.dir : null}
                         onSort={() => setSort(nextSort(sort, p.id, true))}
                         className="!whitespace-normal min-w-[132px] sm:min-w-[160px] align-top"
+                        below={
+                          <>
+                            <span className="block font-normal text-[var(--ink-muted)] normal-case">
+                              {p.year}, against {p.comparedWith}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setIds(ids.filter((x) => x !== p.id))}
+                              className="bg-transparent border-0 p-0 min-h-[32px] text-[13px] text-[var(--ink-soft)] underline cursor-pointer normal-case"
+                              aria-label={`Remove ${p.name}`}
+                            >
+                              Remove
+                            </button>
+                          </>
+                        }
                       >
                         <Link to={p.to} className="text-[15px] font-semibold text-[var(--blue)] hover:underline normal-case">
                           {p.name}
                         </Link>
-                        <span className="block font-normal text-[var(--ink-muted)] normal-case">
-                          {p.year}, against {p.comparedWith}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setIds(ids.filter((x) => x !== p.id))}
-                          className="bg-transparent border-0 p-0 min-h-[32px] text-[13px] text-[var(--ink-soft)] underline cursor-pointer normal-case"
-                          aria-label={`Remove ${p.name}`}
-                        >
-                          Remove
-                        </button>
                       </SortHeader>
                     ))}
                   </tr>

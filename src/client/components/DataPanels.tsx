@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { PlaceText } from './PlaceText';
 import { SortableTable } from './SortableTable';
+import type { SortValue } from '../sort';
 import type { DataPanel, TableSummary } from '../../server/types';
 
 function PanelBars({ bars }: { bars: NonNullable<DataPanel['bars']> }) {
@@ -34,13 +35,18 @@ function PanelBars({ bars }: { bars: NonNullable<DataPanel['bars']> }) {
 
 type PanelRow = NonNullable<DataPanel['table']>['rows'][number];
 
+function cellValue(cell: PanelRow[number]): SortValue {
+  if (cell.missing) return null;
+  return cell.sort === undefined ? cell.text : cell.sort;
+}
+
 function PanelTable({ table, label }: { table: NonNullable<DataPanel['table']>; label: string }) {
   return (
     <div className="table-scroll" tabIndex={0} role="region" aria-label={label}>
       <SortableTable
         columns={table.columns.map((label, j) => ({
           label,
-          value: (row: PanelRow) => (row[j]!.sort === undefined ? row[j]!.text : row[j]!.sort),
+          value: (row: PanelRow) => cellValue(row[j]!),
         }))}
         rows={table.rows}
       >

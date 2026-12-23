@@ -21,6 +21,7 @@ export function SortHeader({
   className,
   sortName,
   children,
+  below,
 }: {
   label: string;
   /** How the table is sorted by this column now, or null when it is not. */
@@ -30,6 +31,8 @@ export function SortHeader({
   /** What the arrows sort by, when that is not simply the label. */
   sortName?: string;
   children?: React.ReactNode;
+  /** Anything more to show under the heading. */
+  below?: React.ReactNode;
 }) {
   return (
     <th scope="col" className={className} aria-sort={dir ? (dir === 'asc' ? 'ascending' : 'descending') : undefined}>
@@ -46,6 +49,7 @@ export function SortHeader({
           <SortIcon dir={dir} />
         </button>
       )}
+      {below}
     </th>
   );
 }

@@ -98,7 +98,7 @@ const SORT_PAGES = [
   '/places/ma/towns/2501711000',
   '/places/ca/districts/1',
   '/places/compare?p=PA,06037',
-  '/data/eavs-county',
+  '/data/dim-county-2022',
 ];
 
 test('Every table sorts by every column', async () => {
@@ -106,36 +106,52 @@ test('Every table sorts by every column', async () => {
     for (const address of SORT_PAGES) {
       await page.goto(`${BASE_URL}${address}`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('main table tbody td', { timeout: 20_000, state: 'attached' });
+      // No named functions in here: the test runner's compiler breaks them inside the browser.
       const problems = await page.locator('main table').evaluateAll(async (tables) => {
         const found: string[] = [];
-        // Explore asks for its rows again, so give each click a moment.
-        const settled = async (ok: () => boolean) => {
-          for (let i = 0; i < 100 && !ok(); i++) await new Promise((r) => setTimeout(r, 50));
-          return ok();
-        };
         for (const table of tables) {
-          if (table.querySelectorAll('tbody tr').length < 2) continue;
-          const headings = () => [...table.querySelectorAll('thead th')];
-          const rowCount = table.querySelectorAll('tbody tr td:first-child').length;
-          for (const [i, th] of headings().entries()) {
-            const name = (th.textContent ?? '').trim();
-            const seen = new Set<string>();
+          const rowCount = table.querySelectorAll('tbody tr').length;
+          if (rowCount < 2) continue;
+          const columnCount = table.querySelectorAll('thead th').length;
+          for (let i = 0; i < columnCount; i++) {
+            const seen: string[] = [];
             for (let click = 0; click < 2; click++) {
-              const before = headings()[i]!.getAttribute('aria-sort');
-              const button = headings()[i]!.querySelector<HTMLButtonElement>('button.sort-btn');
-              if (!button) break;
-              button.click();
-              await settled(() => (headings()[i]?.getAttribute('aria-sort') ?? null) !== before);
-              seen.add(headings()[i]?.getAttribute('aria-sort') ?? 'none');
-              if (headings().filter((h) => h.hasAttribute('aria-sort')).length !== 1) found.push(`${name}: not the only sorted column`);
+              const before = table.querySelectorAll('thead th')[i]!.getAttribute('aria-sort');
+              table.querySelectorAll('thead th')[i]!.querySelector<HTMLButtonElement>('button.sort-btn')?.click();
+              // Explore works its rows out again, so give each click a moment.
+              for (let t = 0; t < 400 && table.querySelectorAll('thead th')[i]!.getAttribute('aria-sort') === before; t++) {
+                await new Promise((r) => setTimeout(r, 25));
+              }
+              seen.push(table.querySelectorAll('thead th')[i]!.getAttribute('aria-sort') ?? 'not sorted');
             }
-            if (!(seen.has('ascending') && seen.has('descending'))) found.push(`${name}: does not sort both ways`);
+            const name = (table.querySelectorAll('thead th')[i]!.textContent ?? '').trim();
+            if (!(seen.includes('ascending') && seen.includes('descending'))) found.push(`${name}: ${seen.join(', then ')}`);
+            if (table.querySelectorAll('thead th[aria-sort]').length !== 1) found.push(`${name}: not the only sorted column`);
           }
-          if (table.querySelectorAll('tbody tr td:first-child').length !== rowCount) found.push('sorting changed the number of rows');
+          // Compare drops its topic headings once it is sorted.
+          if (!table.querySelector('th[scope="row"]') && table.querySelectorAll('tbody tr').length !== rowCount) {
+            found.push('sorting changed the number of rows');
+          }
         }
         return found;
       });
       assert.deepEqual(problems, [], address);
+    }
+  });
+});
+
+test('Sorting puts numbers in order and places without one last', async () => {
+  await withCleanPage(async (page) => {
+    await page.goto(`${BASE_URL}/places`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('main table tbody td', { timeout: 20_000 });
+    for (const way of ['descending', 'ascending']) {
+      await page.getByRole('button', { name: 'Sort by Mail ballots rejected' }).click();
+      await page.waitForSelector(`main th[aria-sort="${way}"]`, { timeout: 5_000 });
+      const cells = await page.locator('main table tbody td:nth-child(4)').evaluateAll((tds) => tds.map((td) => td.textContent ?? ''));
+      const numbers = cells.filter((c) => c.endsWith('%')).map(parseFloat);
+      assert.ok(numbers.length > 10);
+      assert.ok(cells.slice(0, numbers.length).every((c) => c.endsWith('%')), 'places without a number come last');
+      assert.deepEqual(numbers, [...numbers].sort((a, b) => (way === 'ascending' ? a - b : b - a)));
     }
   });
 });

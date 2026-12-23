@@ -799,7 +799,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
               { text: str(r.date) },
               is50StateOrDc(store, str(r.State_Abbr))
                 ? { text: nameOf(store, str(r.State_Abbr)), to: statePath(str(r.State_Abbr)) }
-                : { text: 'Not recorded', sort: null },
+                : { text: 'Not recorded', missing: true as const },
               { text: str(r.petitioner) },
               { text: str(r.respondent) },
               { text: outcome(r) },

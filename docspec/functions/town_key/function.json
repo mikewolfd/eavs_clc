@@ -3,7 +3,7 @@
   "version": "1",
   "description": "A town's name as one word without its kind, so that lists that write it differently still match. A ward keeps its number.",
   "kind": "scalar",
-  "expression": "nullif(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(upper(trim(name)), '\\s*/.*$', ''), '\\s+-\\s+.*$', ''), '^THE\\s+', ''), '^(CHARTER TOWNSHIP|TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH|MUNICIPALITY)\\s+OF\\s+', ''), '\\s*\\([^)]*\\)', ' ', 'g'), '\\s+00$', ''), '\\s+(?:(?:WARD|WD)\\s*)?0*([1-9][0-9]*)$', ' $1'), '(\\s+(CHARTER TOWNSHIP|TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH|T|PLANTATION|PLT|UNORG(ANIZED)?|TERRITORY|UT|VOTING(\\s+D(ISTRICT)?)?))+$', ''), '\\bSAINT\\b', 'ST', 'g'), '\\bMOUNT\\b', 'MT', 'g'), '[^A-Z0-9]', '', 'g'), '')",
+  "expression": "nullif(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(regexp_replace(upper(trim(name)), '[ *]+$', ''), '\\s*/.*$', ''), '\\s+-\\s+.*$', ''), '^THE\\s+', ''), '^(CHARTER TOWNSHIP|TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH|MUNICIPALITY)\\s+OF\\s+', ''), '\\s*\\([^)]*\\)', ' ', 'g'), '\\s+00$', ''), '\\s+(?:(?:WARD|WD)\\s*)?0*([1-9][0-9]*)$', ' $1'), '(\\s+(CHARTER TOWNSHIP|TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH|T|PLANTATION|PLT|UNORG(ANIZED)?|TERRITORY|UT|VOTING(\\s+D(ISTRICT)?)?))+$', ''), '\\bSAINT\\b', 'ST', 'g'), '\\bMOUNT\\b', 'MT', 'g'), '[^A-Z0-9]', '', 'g'), '')",
   "arguments": [
     {
       "name": "name",
@@ -49,6 +49,9 @@
           "City"
         ],
         [
+          "RANGELEY PLT *"
+        ],
+        [
           null
         ]
       ],
@@ -64,6 +67,7 @@
         "SWANSISLAND",
         "LAVALLE",
         "CITY",
+        "RANGELEY",
         null
       ]
     }

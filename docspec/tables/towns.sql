@@ -15,10 +15,10 @@ WITH asked AS (
   JOIN offices o ON o."Year" = a."Year" AND o."State_Abbr" = a."State_Abbr" AND o.code = a.code
   UNION ALL
   SELECT "Year", "State_Abbr", county_fips_2022, code, town, kind, county, canonical_geo_id,
-         1 + CASE WHEN same_kind THEN 0 WHEN same_kind IS NULL THEN 3 ELSE 6 END
+         1 + CASE WHEN is_same_kind THEN 0 WHEN same_kind IS NULL THEN 3 ELSE 6 END
            + CASE WHEN same_county THEN 0 WHEN same_county IS NULL THEN 1 ELSE 2 END
   FROM (
-    SELECT a.*, o.canonical_geo_id, a.kind = o.kind AS same_kind,
+    SELECT a.*, o.canonical_geo_id, a.kind = o.kind AS same_kind, a.kind IS NOT DISTINCT FROM o.kind AS is_same_kind,
            (o.is_multi_county AND a.kind IS NULL) OR coalesce(a.county_fips_2022 = o.county_fips_2022, a.county = o.county) AS same_county,
            'TOWNSHIP' IN (a.kind, o.kind) AND a."State_Abbr" <> 'WI' AS is_township
     FROM asked a

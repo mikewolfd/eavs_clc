@@ -3,7 +3,7 @@ WITH blocks AS (
   SELECT w.*, w."State_Abbr" IN ('CT', 'MA', 'ME', 'NH', 'RI', 'WI') AS has_same_districts,
          coalesce(w.block_vap20_allocated, w.block_vap_2020 * w.block_to_precinct_weight) AS adults,
          district_code(coalesce(w.cd_geoid_120, d.cd120_geoid)) AS cd_120
-  FROM precinct_block_weights_2024 w
+  FROM precinct_blocks w
   JOIN precinct_quality q ON q."State_Abbr" = w."State_Abbr" AND q.status = 'PASS'
   LEFT JOIN (
     SELECT block_geoid_2020, min(cd120_geoid) AS cd120_geoid FROM census_block_districts_2027 GROUP BY block_geoid_2020

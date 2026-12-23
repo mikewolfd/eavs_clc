@@ -315,5 +315,64 @@
       "Year",
       "State_Abbr"
     ]
+  },
+  "usps_spm_county_rollup": {
+    "schema": {
+      "Year": "int64",
+      "week": "string",
+      "rptg_start_date": "string",
+      "rptg_end_date": "string",
+      "county_fips_2022": "string",
+      "mail_class": "string",
+      "zcta3_count": "int64",
+      "native_zcta3_weight_share": "double",
+      "low_volume_weight_share": "double",
+      "weighted_on_time_pct": "double",
+      "weighted_on_time_plus1_pct": "double",
+      "weighted_avg_days_to_deliver": "double",
+      "usps_mod_suspended_po_count": "int64",
+      "usps_mod_active_sdc_count": "int64",
+      "usps_mod_active_scf_count": "int64",
+      "usps_mod_mpfr_lpc_count": "int64",
+      "usps_mod_has_sdc_or_mpfr": "bool"
+    },
+    "order": [
+      "Year",
+      "week",
+      "mail_class",
+      "county_fips_2022"
+    ]
+  },
+  "usps_rto_county_exposure_2026": {
+    "schema": {
+      "county_fips_2022": "string",
+      "State_Abbr": "string",
+      "county_name": "string",
+      "is_ct_planning_region": "bool",
+      "zip5_count_mapped": "int64",
+      "res_weighted_dist_to_hub_miles": "double",
+      "max_zip_dist_to_hub_miles": "double",
+      "min_zip_dist_to_hub_miles": "double",
+      "rto_gt50mi_res_share": "double",
+      "is_rto_gt50mi_majority_county": "bool",
+      "is_rto_gt50mi_any_corridor_county": "bool",
+      "cross_state_processing_res_share": "double",
+      "rpdc_served_res_share": "double",
+      "lpc_served_res_share": "double",
+      "sdc_delivery_res_share": "double",
+      "primary_processing_facility_name": "string",
+      "primary_processing_facility_state": "string",
+      "primary_processing_facility_tier": "string",
+      "fcm_local_same_zip3_days": "double",
+      "fcm_instate_inbound_mean_days": "double",
+      "fcm_instate_inbound_max_days": "double",
+      "fcm_instate_inbound_gt3d_share": "double",
+      "fcm_national_inbound_mean_days": "double",
+      "imb_probe_sampling_stratum": "string",
+      "rto_postmark_lag_risk_tier": "string"
+    },
+    "order": [
+      "county_fips_2022"
+    ]
   }
 }

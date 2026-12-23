@@ -1,9 +1,9 @@
 {
   "name": "town_kind",
   "version": "1",
-  "description": "Whether a name says it is a town, city, village or township.",
+  "description": "Whether a name says it is a town, city, village, township or plantation.",
   "kind": "scalar",
-  "expression": "replace(replace(coalesce(regexp_match(upper(trim(name)), '^(?:THE\\s+)?(?:CHARTER\\s+)?(TOWNSHIP|TOWN|CITY|VILLAGE|BOROUGH)(?:\\s+OF\\s|$)')[1], regexp_match(upper(trim(name)), '\\s(TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH)$')[1]), 'TWP', 'TOWNSHIP'), 'CHARTER ', '')",
+  "expression": "replace(replace(coalesce(regexp_match(upper(trim(name)), '^(?:THE\\s+)?(?:CHARTER\\s+)?(TOWNSHIP|TOWN|CITY|VILLAGE|BOROUGH)(?:\\s+OF\\s|$)')[1], regexp_match(upper(trim(name)), '\\s(TOWNSHIP|TWP|TOWN|CITY|VILLAGE|BOROUGH|PLT|PLANTATION)[ *]*$')[1]), 'TWP', 'TOWNSHIP'), 'PLT', 'PLANTATION')",
   "arguments": [
     {
       "name": "name",
@@ -28,6 +28,9 @@
           "Village"
         ],
         [
+          "RANGELEY PLT *"
+        ],
+        [
           "ADAMS"
         ],
         [
@@ -39,6 +42,7 @@
         "CITY",
         "TOWNSHIP",
         "VILLAGE",
+        "PLANTATION",
         null,
         null
       ]

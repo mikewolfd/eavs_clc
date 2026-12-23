@@ -4,7 +4,7 @@
 WITH results AS (
   SELECT *, CASE WHEN is_geographic_precinct IS NOT FALSE THEN coalesce(votes_geographic_only, 0.0) ELSE 0.0 END AS votes,
          coalesce(votes_non_geo_quarantined, 0.0) AS other_votes
-  FROM precinct_crosswalk_2024 r
+  FROM precinct_results r
   JOIN (SELECT "State_Abbr" AS passed FROM precinct_quality WHERE status = 'PASS') q ON q.passed = r."State_Abbr"
 ), precinct_votes AS (
   SELECT "Year", precinct, sum(votes) AS votes, sum(other_votes) AS other_votes FROM results WHERE precinct IS NOT NULL GROUP BY "Year", precinct

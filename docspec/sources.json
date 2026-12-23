@@ -5242,5 +5242,324 @@
       "effective_date": "text",
       "is_purcell_citation": "flag"
     }
+  },
+  "hud_county_zip": {
+    "files": [
+      "hud_county_zip_*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "geoid",
+          "county_fips_2022"
+        ]
+      },
+      "zip5": {
+        "rule": "text",
+        "from": [
+          "zip5",
+          "zip"
+        ]
+      },
+      "res_ratio": "number",
+      "tot_ratio": "number"
+    },
+    "keys": [
+      "county_fips_2022"
+    ]
+  },
+  "hud_zip_county": {
+    "files": [
+      "hud_zip_county_*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "geoid",
+          "county_fips_2022"
+        ]
+      },
+      "zip5": {
+        "rule": "text",
+        "from": [
+          "zip5",
+          "zip"
+        ]
+      },
+      "res_ratio": "number",
+      "tot_ratio": "number"
+    },
+    "keys": [
+      "county_fips_2022"
+    ]
+  },
+  "hud_zcta3_county": {
+    "files": [
+      "zcta3_to_county_*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": "county",
+      "State_Abbr": "state",
+      "zcta3": "text",
+      "res_ratio": "number",
+      "tot_ratio": "number"
+    },
+    "keys": [
+      "county_fips_2022"
+    ]
+  },
+  "usps_modernization_facilities": {
+    "files": [
+      "usps_modernization_facilities_*.parquet"
+    ],
+    "columns": {
+      "county_fips_2022": "county",
+      "facility_type": "text",
+      "status": "text"
+    },
+    "keys": [
+      "county_fips_2022"
+    ]
+  },
+  "usps_spm_zcta3": {
+    "files": [
+      "usps_spm_zcta3.parquet"
+    ],
+    "columns": {
+      "Year": "year",
+      "week": "text",
+      "rptg_start_date": "text",
+      "rptg_end_date": "text",
+      "zcta3": "text",
+      "mail_class": "text",
+      "geo_widened_flag": {
+        "rule": "yes_no"
+      },
+      "low_volume_ind": "yes_no",
+      "on_time_pct": "number",
+      "on_time_plus1_pct": "number",
+      "avg_days_to_deliver": "number"
+    }
+  },
+  "usps_fast_facility_routing": {
+    "files": [
+      "usps_fast_facility_routing_2026.parquet"
+    ],
+    "columns": {
+      "zip5": "text",
+      "processing_facility_name": "text",
+      "processing_facility_state": "text",
+      "processing_facility_tier": "text",
+      "distance_to_processing_miles": "number",
+      "is_rto_gt50mi_corridor": "flag",
+      "is_cross_state_processing": "flag",
+      "is_sdc_delivery_unit": "flag"
+    }
+  },
+  "usps_service_standards": {
+    "files": [
+      "usps_3d_base_service_standards_*.parquet"
+    ],
+    "columns": {
+      "origin_zip3": "text",
+      "dest_zip3": "text",
+      "fcm_service_standard": "number",
+      "is_same_zip3": "flag"
+    }
+  },
+  "precinct_2024_expansion": {
+    "files": [
+      "precinct_2024_expansion/state=*.parquet"
+    ],
+    "all": true,
+    "keys": [
+      "State_Abbr"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "precinct": {
+        "rule": "text",
+        "from": [
+          "precinct_id_canonical"
+        ]
+      },
+      "is_geographic_precinct": {
+        "rule": "yes_no",
+        "missing": "true"
+      },
+      "qa_status": "text",
+      "votes_geographic_only": "number",
+      "votes_non_geo_quarantined": "number",
+      "das_small_area_risk_flag": "flag",
+      "race_taxonomy_vintage": "text"
+    }
+  },
+  "precinct_canonical_crosswalk": {
+    "files": [
+      "precinct_canonical_crosswalk/state=*.parquet"
+    ],
+    "all": true,
+    "keys": [
+      "State_Abbr"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "precinct": {
+        "rule": "text",
+        "from": [
+          "precinct_id_canonical"
+        ]
+      },
+      "is_geographic_precinct": {
+        "rule": "yes_no",
+        "missing": "true"
+      },
+      "qa_status": "text",
+      "votes_geographic_only": "number",
+      "votes_non_geo_quarantined": "number",
+      "das_small_area_risk_flag": "flag",
+      "race_taxonomy_vintage": "text"
+    }
+  },
+  "precinct_2024_block_weights": {
+    "files": [
+      "precinct_2024_block_weights/state=*.parquet"
+    ],
+    "all": true,
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "precinct": {
+        "rule": "text",
+        "from": [
+          "precinct_id_canonical"
+        ]
+      },
+      "precinct_raw": "text",
+      "block_geoid_2020": "text",
+      "block_vap20_allocated": "number",
+      "block_vap_2020": "number",
+      "block_to_precinct_weight": "number",
+      "das_small_area_risk_flag": "flag",
+      "race_taxonomy_vintage": "text",
+      "cd_geoid_118": "text",
+      "cd_geoid_119": "text",
+      "cd_geoid_120": "text",
+      "cd_geoid": "text"
+    }
+  },
+  "precinct_block_weights_2020": {
+    "files": [
+      "precinct_block_weights_2020/state=*.parquet"
+    ],
+    "all": true,
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "county_fips_2022": "county",
+      "precinct": {
+        "rule": "text",
+        "from": [
+          "precinct_id_canonical"
+        ]
+      },
+      "precinct_raw": "text",
+      "block_geoid_2020": "text",
+      "block_vap20_allocated": "number",
+      "block_vap_2020": "number",
+      "block_to_precinct_weight": "number",
+      "das_small_area_risk_flag": "flag",
+      "race_taxonomy_vintage": "text",
+      "cd_geoid_118": "text",
+      "cd_geoid_119": "text",
+      "cd_geoid_120": "text",
+      "cd_geoid": "text"
+    }
+  },
+  "precinct_2024_expansion_qa": {
+    "files": [
+      "precinct_2024_expansion_qa*.parquet"
+    ],
+    "keys": [
+      "State_Abbr"
+    ],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "qa_status": "text"
+    }
   }
 }

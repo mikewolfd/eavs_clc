@@ -14,10 +14,10 @@ import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/
 import { ZipDetails, ZipNote } from '../components/ZipDetails';
 import { SortableTable } from '../components/SortableTable';
 import { MeasureLink, type MeasureView } from '../components/PlaceText';
-import { countyPath, townPath } from '../../places';
+import { countyPath, districtPath, townPath } from '../../places';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
-import { zipIn } from '../zip';
+import { roughShare, zipIn } from '../zip';
 
 export function CountyPage() {
   const { fips = '' } = useParams();
@@ -304,6 +304,28 @@ export function CountyPage() {
                 )}
               </SortableTable>
             </div>
+          </section>
+        )}
+
+        {data.districts.length > 0 && (
+          <section id="districts" aria-labelledby="county-districts-heading">
+            <h2 id="county-districts-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">
+              Which congressional {data.districts.length > 1 ? 'districts' : 'district'} is {data.countyName} in?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[72ch]">
+              {data.districts.length > 1 && "Shares are of the county's people 18 and older in the 2020 Census. "}
+              The district lines are those of the {data.districtCongress}th Congress, elected in {1788 + 2 * (data.districtCongress - 1)}.
+            </p>
+            <ul className="list-none m-0 p-0 flex flex-wrap gap-x-6 gap-y-3">
+              {data.districts.map((d) => (
+                <li key={d.code} className="text-[15px] text-[var(--ink-soft)]">
+                  <Link to={districtPath(data.stateAbbr, d.code)} className="text-[var(--blue)] underline font-semibold">
+                    {d.name}
+                  </Link>{' '}
+                  {data.districts.length > 1 && roughShare(d.share).toLowerCase()}
+                </li>
+              ))}
+            </ul>
           </section>
         )}
 

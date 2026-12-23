@@ -69,7 +69,7 @@ import { buildFindings, FINDING_RULES, PLACE_LIMITS } from './findings.js';
 import { capitalize, fractionWords, joinWords, perHundred, perHundredShort, yearSpan } from './narrative.js';
 import { buildQuestionDetail, buildQuestionOverviews } from './question-pages.js';
 import { buildDataLibrary, buildTableDetail } from './data-library.js';
-import { allDistricts, buildDistrictDetail, districtsInState } from './districts.js';
+import { allDistricts, buildDistrictDetail, districtsInCounty, districtsInState, newestCongress } from './districts.js';
 import { buildZipArea } from './zip-codes.js';
 import { buildElectionResults } from './election-results.js';
 import { buildTopicCards, buildTopicDetail, plainLanguage, reportingBars } from './topic-pages.js';
@@ -2158,6 +2158,8 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
           .sort((a, b) => Math.abs(a.registTot! - rec.registTot!) - Math.abs(b.registTot! - rec.registTot!))
           .slice(0, SIMILAR_SHOWN)
           .map((p) => ({ fips: p.fips, name: p.countyName, stateAbbr: p.stateAbbr })),
+    districts: await districtsInCounty(store, fips),
+    districtCongress: await newestCongress(store),
     registeredVoters: rec.registTot,
     turnoutTotal: rec.turnoutTot,
     ruralPct: rec.ruralPct,

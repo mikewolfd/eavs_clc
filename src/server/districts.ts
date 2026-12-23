@@ -3,10 +3,13 @@
  * county, so most district numbers are estimates with a range. The page always says which.
  */
 import { cleanNumeric, computeQuantiles, formatMeasureValue } from './analytics.js';
-import { boolVal, is50StateOrDc, MEASURE_SPECS, str, type CoreStore } from './core-store.js';
-import { loadParquetTable } from './sources.js';
+import { boolVal, getMetricFromCounty, is50StateOrDc, MEASURE_SPECS, str, type CoreStore } from './core-store.js';
+import { loadCountyDistricts, loadParquetTable } from './sources.js';
 import { capitalize } from './narrative.js';
 import type { DistrictDetailResponse, DistrictMeasure, DistrictSummary, MeasureUnit, PeerStatus } from './types.js';
+
+/** The Congress whose lines the ZIP code and county lists use. Another Congress's districts can't be matched to them. */
+export const MATCHED_CONGRESS = 120;
 
 const ROLLUP_TABLE = 'mart-8-cd-rollups-cvr-forensics';
 
@@ -39,6 +42,33 @@ interface DistrictStore {
   congress: number;
   byGeoid: Map<string, DistrictSummary>;
   rollups: RollupRow[];
+  /** One entry for each county's part of each district. */
+  parts: CountyPart[];
+}
+
+interface CountyPart {
+  fips: string;
+  geoid: string;
+  shareOfDistrict: number;
+  shareOfCounty: number;
+}
+
+async function loadCountyParts(): Promise<CountyPart[]> {
+  const rows = (await loadCountyDistricts()).map((r) => ({ fips: str(r.county), geoid: str(r.district), adults: Number(r.adults) }));
+  const inCounty = new Map<string, number>();
+  const inDistrict = new Map<string, number>();
+  for (const { fips, geoid, adults } of rows) {
+    inCounty.set(fips, (inCounty.get(fips) ?? 0) + adults);
+    inDistrict.set(geoid, (inDistrict.get(geoid) ?? 0) + adults);
+  }
+  return rows
+    .sort((a, b) => b.adults - a.adults)
+    .map(({ fips, geoid, adults }) => ({
+      fips,
+      geoid,
+      shareOfDistrict: adults / inDistrict.get(geoid)!,
+      shareOfCounty: adults / inCounty.get(fips)!,
+    }));
 }
 
 /** District addresses use the number, or "at-large" where a state has one seat. */
@@ -53,7 +83,7 @@ async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
     return m ? [Number(m[1])] : [];
   });
   if (congressNums.length === 0) {
-    return { congress: 0, byGeoid: new Map(), rollups: [] };
+    return { congress: 0, byGeoid: new Map(), rollups: [], parts: [] };
   }
   const congress = Math.max(...congressNums);
   const [names, rollup] = await Promise.all([
@@ -97,7 +127,7 @@ async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
       splitCounties: cleanNumeric(r.n_split_counties),
       laterLines: boolVal(r.is_retrojected_boundary) === true,
     }));
-  return { congress, byGeoid, rollups };
+  return { congress, byGeoid, rollups, parts: congress === MATCHED_CONGRESS ? await loadCountyParts() : [] };
 }
 
 const cache = new WeakMap<CoreStore, Promise<DistrictStore>>();
@@ -129,6 +159,17 @@ export async function allDistricts(store: CoreStore): Promise<DistrictSummary[]>
   return [...byGeoid.values()].sort((a, b) => a.stateName.localeCompare(b.stateName) || byNumber(a, b));
 }
 
+/** The districts a county is in, the one with most of its adults first. */
+export async function districtsInCounty(store: CoreStore, fips: string): Promise<Array<{ name: string; code: string; share: number }>> {
+  const { parts, byGeoid } = await districtStore(store);
+  return parts
+    .filter((p) => p.fips === fips)
+    .flatMap((p) => {
+      const d = byGeoid.get(p.geoid);
+      return d ? [{ name: d.name, code: d.code, share: p.shareOfCounty }] : [];
+    });
+}
+
 export async function buildDistrictDetail(
   store: CoreStore,
   stateAbbr: string,
@@ -145,6 +186,24 @@ export async function buildDistrictDetail(
   const year = yearParam && availableYears.includes(yearParam) ? yearParam : (availableYears[0] ?? store.latestYear);
   const now = own.filter((r) => r.year === year);
   const pct = (v: number | null) => formatMeasureValue(v, 'percent');
+
+  const counties = ds.parts
+    .filter((p) => p.geoid === district.geoid)
+    .map(({ fips, shareOfDistrict, shareOfCounty }) => {
+      const rec = store.countyYearMap.get(`${year}:${fips}`);
+      return {
+        fips,
+        name: store.countiesByFips.get(fips)?.name ?? fips,
+        shareOfDistrict,
+        shareOfCounty,
+        mailRejectionRate: rec ? getMetricFromCounty(rec, 'mail_rejection_rate').value : null,
+        purgeRate: rec ? getMetricFromCounty(rec, 'purge_rate').value : null,
+      };
+    });
+  // In some states the offices are cities and towns, and the counties here are groups of them.
+  const byTown = counties.some((c) => store.countyYearMap.get(`${year}:${c.fips}`)?.isStatisticalCountyRollup);
+  const kind = district.code === 'at-large' ? 'whole' : byTown ? 'town' : 'county';
+  const [place, places] = byTown ? ['city or town', 'cities and towns'] : ['county', 'counties'];
 
   const measures: DistrictMeasure[] = DISTRICT_MEASURES.map((m) => {
     const row = now.find((r) => r.metric === m.metric);
@@ -199,15 +258,15 @@ export async function buildDistrictDetail(
       p75: everyone?.p75 ?? null,
       plainSentence: tooWide
         ? noSplits
-          ? 'Too many counties here left this out of their reports for us to say.'
-          : 'This district shares its counties with others, and offices report by county. The records can\'t say what happened in just this part.'
+          ? `Too many ${places} here left this out of their reports for us to say.`
+          : `This district shares its ${places} with others, and offices report by ${place}. The records can't say what happened in just this part.`
         : !known
-        ? `The counties here did not report this for ${year}.`
+        ? `The ${places} here did not report this for ${year}.`
         : isExact
-          ? `${pct(value)} of ${m.said}. No county here is split, so this is a count, not an estimate.`
+          ? `${pct(value)} of ${m.said}. ${kind === 'whole' ? 'The district is the whole state' : `No ${place} here is split`}, so this is a count, not an estimate.`
           : value !== null
             ? `About ${pct(value)} of ${m.said}. The true figure is ${between}.`
-            : `${capitalize(between)} of ${m.said}. ${noSplits ? 'Some counties here did not report this in full' : 'Some counties here are split between districts'}, so we can't say it more closely.`,
+            : `${capitalize(between)} of ${m.said}. ${noSplits ? `Some ${places} here did not report this in full` : `Some ${places} here are split between districts`}, so we can't say it more closely.`,
     };
   });
 
@@ -217,8 +276,8 @@ export async function buildDistrictDetail(
     year,
     availableYears,
     usesLaterLines: now.some((r) => r.laterLines),
-    countyCount: now[0]?.counties ?? null,
-    splitCountyCount: now[0]?.splitCounties ?? null,
+    offices: { kind, count: now[0]?.counties ?? null, splitCount: now[0]?.splitCounties ?? null },
+    counties,
     measures,
     neighbors: neighbors.filter((d) => d.geoid !== district.geoid),
   };

@@ -132,18 +132,23 @@ def block_homes(path: Path, abbr: str) -> pd.Series:
     return pd.Series(homes.loc[geo[GEO_LOGRECNO]].to_numpy(), index=geo[GEO_GEOCODE].to_numpy())
 
 
+def block_districts(folder: Path) -> pd.Series:
+    """The 120th Congress district of each block."""
+    with ZipFile(fetch(CD120_URL, folder)) as z, z.open("NationalCD120.txt") as f:
+        # ``index_col`` would drop the leading zeros: pandas 2 ignores ``dtype`` for it.
+        return pd.read_csv(f, dtype=str, usecols=["GEOID", "CDFP"]).set_index("GEOID")["CDFP"]
+
+
 def load_homes(folder: Path) -> pd.DataFrame:
     """Number of homes for each ZCTA, county and district, in the 50 states and D.C."""
-    with ZipFile(fetch(CD120_URL, folder)) as z, z.open("NationalCD120.txt") as f:
-        cds = pd.read_csv(f, dtype=str, usecols=["GEOID", "CDFP"], index_col="GEOID")["CDFP"]
+    cds = block_districts(folder)
     zctas = pd.read_csv(
         fetch(ZCTA_BLOCK_URL, folder),
         sep="|",
         dtype=str,
         encoding="utf-8-sig",
         usecols=["GEOID_ZCTA5_20", "GEOID_TABBLOCK_20"],
-        index_col="GEOID_TABBLOCK_20",
-    )["GEOID_ZCTA5_20"]
+    ).set_index("GEOID_TABBLOCK_20")["GEOID_ZCTA5_20"]
     parts = []
     for state, name in STATE_FOLDERS.items():
         abbr = state.lower()

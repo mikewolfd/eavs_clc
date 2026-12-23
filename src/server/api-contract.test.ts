@@ -180,6 +180,31 @@ test('District routes show an estimate with its range, and never a number the re
   assert.equal((await getJson('/api/places/district/ca/99')).status, 404);
 });
 
+test('Districts and counties name each other, and offices are called what they are', async () => {
+  const { body } = await getJson('/api/places/districts');
+  for (const d of body.districts) {
+    const { body: page } = await getJson(`/api/places/district/${d.stateAbbr}/${d.code}`);
+    const total = page.counties.reduce((sum: number, c: any) => sum + c.shareOfDistrict, 0);
+    assert.ok(Math.abs(total - 1) < 1e-9, `${d.name}: counties add up to ${total}`);
+    assert.ok(page.counties.every((c: any) => /[a-z]/.test(c.name)), `${d.name} has a county with no name`);
+  }
+
+  const ma1 = (await getJson('/api/places/district/ma/1')).body;
+  assert.equal(ma1.offices.kind, 'town', 'Massachusetts has 14 counties, so its 83 offices are cities and towns');
+  assert.ok(ma1.counties.length < 14);
+  assert.ok(ma1.measures.every((m: any) => !/count(y|ies)/.test(m.plainSentence)));
+  assert.equal((await getJson('/api/places/district/ga/1')).body.offices.kind, 'county');
+  assert.equal((await getJson('/api/places/district/wy/at-large')).body.offices.kind, 'whole');
+
+  const la = (await getJson('/api/places/county/06037')).body;
+  assert.ok(la.districts.length > 10);
+  assert.ok(Math.abs(la.districts.reduce((sum: number, d: any) => sum + d.share, 0) - 1) < 1e-9);
+  const back = (await getJson(`/api/places/district/ca/${la.districts[0].code}`)).body;
+  assert.ok(back.counties.some((c: any) => c.fips === '06037'));
+  // Connecticut's planning regions replaced its counties after the 2020 Census.
+  assert.ok((await getJson('/api/places/county/09110')).body.districts.length > 1);
+});
+
 test('Presidential results list every state, and a state\'s counties, in alphabetical order', async () => {
   const all = await getJson('/api/background/president');
   assert.equal(all.body.rows.length, 51);

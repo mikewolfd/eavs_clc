@@ -1,6 +1,7 @@
 // Where the data code gets its inputs on the static site: files saved when the site was built.
 // Replaces src/server/sources.ts and has the same exports.
 
+import countyDistrictsCsv from '../data/county_districts.csv?raw';
 import ericCsv from '../data/eric_membership_timeline.csv?raw';
 import errataCsv from '../data/upstream_errata.csv?raw';
 import feeds from '../data/feeds.json';
@@ -20,6 +21,7 @@ export const loadErrata = () => parseCsv(errataCsv);
 export const loadZipPlaces = async (): Promise<Array<Record<string, string>>> => {
   throw new Error('ZIP codes are answered from saved files');
 };
+export const loadCountyDistricts = () => parseCsv(countyDistrictsCsv);
 export const loadEricTimeline = () => parseCsv(ericCsv);
 
 type Row = Record<string, unknown>;

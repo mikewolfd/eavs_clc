@@ -384,8 +384,19 @@ export interface DistrictDetailResponse extends DistrictSummary {
   availableYears: number[];
   /** True when the election was held under older district lines. */
   usesLaterLines: boolean;
-  countyCount: number | null;
-  splitCountyCount: number | null;
+  /** The offices whose reports make up the numbers. `whole` is a state with one district. */
+  offices: { kind: 'county' | 'town' | 'whole'; count: number | null; splitCount: number | null };
+  /** Counties with adults in the district, most adults first. Rates are for the whole county. */
+  counties: Array<{
+    fips: string;
+    name: string;
+    /** The share of the district's adults who live in this county. */
+    shareOfDistrict: number;
+    /** The share of the county's adults who live in this district. */
+    shareOfCounty: number;
+    mailRejectionRate: number | null;
+    purgeRate: number | null;
+  }>;
   measures: DistrictMeasure[];
   neighbors: DistrictSummary[];
 }
@@ -648,6 +659,10 @@ export interface CountyDetailResponse {
   peerCount: number;
   /** The similar counties nearest in number of voters, nearest first. */
   similarCounties: Array<{ fips: string; name: string; stateAbbr: string }>;
+  /** Congressional districts with adults in this county, and the share of its adults in each, largest first. */
+  districts: Array<{ name: string; code: string; share: number }>;
+  /** The Congress those districts elect. */
+  districtCongress: number;
   registeredVoters: number | null;
   turnoutTotal: number | null;
   ruralPct: number | null;

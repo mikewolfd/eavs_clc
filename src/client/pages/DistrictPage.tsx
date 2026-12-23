@@ -2,11 +2,18 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { DistrictDetailResponse } from '../../server/types';
+import { MeasureLink, type MeasureView } from '../components/PlaceText';
+import { countyPath } from '../../places';
+import { roughShare } from '../zip';
 import { MeasureRangeBar } from '../components/Charts';
 import { ErrorState, LoadingState, StatusChip, UnknownsBox } from '../components/UiPrimitives';
 import { TOPIC_BY_SLUG } from '../../server/topics';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+
+/** A county wholly in one district has a share of exactly 1. */
+const sharePart = (share: number) => (share === 1 ? 'All' : roughShare(share));
+const rate = (v: number | null, digits: number) => (v !== null ? `${(v * 100).toFixed(digits)}%` : 'Not reported');
 
 export function DistrictPage() {
   const { state = '', code = '' } = useParams();
@@ -32,7 +39,14 @@ export function DistrictPage() {
   }
 
   const statePath = `/places/${data.stateAbbr.toLowerCase()}`;
-  const split = data.splitCountyCount ?? 0;
+  const { kind, count } = data.offices;
+  const split = data.offices.splitCount ?? 0;
+  const [place, places] = kind === 'town' ? ['city or town', 'cities and towns'] : ['county', 'counties'];
+  const exactness = data.measures.every((m) => m.isExact || m.value === null)
+    ? 'So these numbers are counts.'
+    : `Where some ${places} left a number out, we estimate and show how far off we could be.`;
+  const view: MeasureView = { level: 'county', state: data.stateAbbr, year: data.year };
+  const hasRates = data.counties.some((c) => c.mailRejectionRate !== null || c.purgeRate !== null);
 
   return (
     <div>
@@ -54,15 +68,13 @@ export function DistrictPage() {
               <p className="eyebrow m-0 mb-2">Congressional district · {data.stateName}</p>
               <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">{data.name}</h1>
               <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[68ch]">
-                {split === 0
-                  ? `Election offices report by county, and no county here is split between districts. ${
-                      data.measures.every((m) => m.isExact || m.value === null)
-                        ? 'So these numbers are counts.'
-                        : 'Where some counties left a number out, we estimate and show how far off we could be.'
-                    }`
-                  : `Election offices report by county, not by district. This district includes ${
-                      data.countyCount === 1 ? 'part of 1 county' : `all or part of ${data.countyCount} counties`
-                    }, and ${split === 1 ? '1 is' : `${split} are`} split with other districts. So we estimate, and show how far off we could be.`}
+                {kind === 'whole'
+                  ? `${data.stateName} has one district, so it covers the whole state. ${exactness}`
+                  : split === 0
+                    ? `Election offices report by ${place}, and no ${place} here is split between districts. ${exactness}`
+                    : `Election offices report by ${place}, not by district. This district includes ${
+                        count === 1 ? `part of 1 ${place}` : `all or part of ${count} ${places}`
+                      }, and ${split === 1 ? '1 is' : `${split} are`} split with other districts. So we estimate, and show how far off we could be.`}
               </p>
             </div>
             {data.availableYears.length > 0 && (
@@ -127,11 +139,63 @@ export function DistrictPage() {
           </div>
         </section>
 
+        {data.counties.length > 0 && (
+          <section aria-labelledby="district-counties-heading">
+            <h2 id="district-counties-heading" className="font-serif text-[28px] font-semibold m-0 mb-2">
+              Which counties is it in?
+            </h2>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5 max-w-[72ch]">
+              Shares are of people 18 and older in the 2020 Census.
+              {hasRates && ` The rates are each county's own for ${data.year}, and cover the whole county, not just the part in this district.`}
+            </p>
+            <div className="table-scroll" tabIndex={0} role="region" aria-label={`Counties in ${data.name}`}>
+              <table className="dd-table">
+                <thead>
+                  <tr>
+                    <th scope="col">County</th>
+                    <th scope="col">Share of the district</th>
+                    <th scope="col">How much of the county is in it</th>
+                    {hasRates && (
+                      <>
+                        <th scope="col">
+                          <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink>
+                        </th>
+                        <th scope="col">
+                          <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink>
+                        </th>
+                      </>
+                    )}
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.counties.map((c) => (
+                    <tr key={c.fips}>
+                      <td className="font-medium">
+                        <Link to={`${countyPath(data.stateAbbr, c.fips)}?year=${data.year}`} className="text-[var(--blue)] hover:underline">
+                          {c.name}
+                        </Link>
+                      </td>
+                      <td className="font-mono-data">{sharePart(c.shareOfDistrict)}</td>
+                      <td className="font-mono-data">{sharePart(c.shareOfCounty)}</td>
+                      {hasRates && (
+                        <>
+                          <td className="font-mono-data">{rate(c.mailRejectionRate, 2)}</td>
+                          <td className="font-mono-data">{rate(c.purgeRate, 1)}</td>
+                        </>
+                      )}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
+
         <UnknownsBox
           items={[
             'Only four measures can be worked out for districts. For the other topics, see the counties in your state.',
             ...(split > 0
-              ? ['We share out a split county by where its adults live. Voters in one part of a county may have had a different experience from the rest.']
+              ? [`We share out a split ${place} by where its adults live. Voters in one part of it may have had a different experience from the rest.`]
               : []),
             ...(data.usesLaterLines
               ? [`We use the district lines of the ${data.congress}th Congress for every year. In ${data.year}, this area may have been in a different district.`]

@@ -2,6 +2,7 @@
 
 export const statePath = (stateAbbr: string) => `/places/${stateAbbr.toLowerCase()}`;
 export const countyPath = (stateAbbr: string, fips: string) => `${statePath(stateAbbr)}/${fips}`;
+export const districtPath = (stateAbbr: string, code: string) => `${statePath(stateAbbr)}/districts/${code}`;
 /** A city, town or other local election office. The id is the one its records carry in every year. */
 export const townPath = (stateAbbr: string, id: string) => `${statePath(stateAbbr)}/towns/${encodeURIComponent(id)}`;
 

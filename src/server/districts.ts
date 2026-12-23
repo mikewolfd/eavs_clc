@@ -4,6 +4,7 @@
  */
 import { cleanNumeric, computeQuantiles, formatMeasureValue } from './analytics.js';
 import { boolVal, getMetricFromCounty, is50StateOrDc, MEASURE_SPECS, str, type CoreStore } from './core-store.js';
+import { heldBackForState, listOf, type HeldCount } from './held-back.js';
 import { loadCountyDistricts, loadParquetTable } from './sources.js';
 import { capitalize } from './narrative.js';
 import type { DistrictDetailResponse, DistrictMeasure, DistrictSummary, MeasureUnit, PeerStatus } from './types.js';
@@ -14,15 +15,18 @@ export const MATCHED_CONGRESS = 120;
 const ROLLUP_TABLE = 'mart-8-cd-rollups-cvr-forensics';
 
 /** The rollup's rates. Two of them divide by something other than the site's county measures do. */
-const DISTRICT_MEASURES: Array<{ metric: string; key: string; topicSlug: string; label: string; said: string; unit: MeasureUnit }> = [
-  { metric: 'mail_rejection_rate', key: 'mail_rejection_rate', topicSlug: 'mail-voting', label: MEASURE_SPECS.mail_rejection_rate!.label, said: 'mail ballots sent back were rejected', unit: 'percent' },
-  { metric: 'purge_rate', key: 'purge_rate', topicSlug: 'voter-rolls', label: MEASURE_SPECS.purge_rate!.label, said: 'registered voters were taken off the list', unit: 'percent' },
-  { metric: 'provisional_rejection_rate', key: 'provisional_share_rejected', topicSlug: 'votes', label: 'Provisional ballots rejected', said: 'provisional ballots were rejected', unit: 'percent' },
-  { metric: 'turnout_rate_registered', key: 'turnout_of_registered', topicSlug: 'votes', label: 'Turnout of registered voters', said: 'registered voters cast a ballot', unit: 'percent' },
+const DISTRICT_MEASURES: Array<{ metric: string; key: string; topicSlug: string; label: string; said: string; unit: MeasureUnit; counts: HeldCount[] }> = [
+  { metric: 'mail_rejection_rate', key: 'mail_rejection_rate', topicSlug: 'mail-voting', label: MEASURE_SPECS.mail_rejection_rate!.label, said: 'mail ballots sent back were rejected', unit: 'percent', counts: ['mail'] },
+  { metric: 'purge_rate', key: 'purge_rate', topicSlug: 'voter-rolls', label: MEASURE_SPECS.purge_rate!.label, said: 'registered voters were taken off the list', unit: 'percent', counts: ['removed', 'registered'] },
+  { metric: 'provisional_rejection_rate', key: 'provisional_share_rejected', topicSlug: 'votes', label: 'Provisional ballots rejected', said: 'provisional ballots were rejected', unit: 'percent', counts: ['polling'] },
+  { metric: 'turnout_rate_registered', key: 'turnout_of_registered', topicSlug: 'votes', label: 'Turnout of registered voters', said: 'registered voters cast a ballot', unit: 'percent', counts: ['ballots', 'registered'] },
 ];
 
 /** A range of 30 points or more tells a reader nothing, however much districts differ. */
 const MAX_RANGE = 0.3;
+
+/** A county with less of the district's adults than this can't move the district's numbers much. */
+const SMALL_PART = 0.01;
 
 interface RollupRow {
   year: number;
@@ -44,6 +48,7 @@ interface DistrictStore {
   rollups: RollupRow[];
   /** One entry for each county's part of each district. */
   parts: CountyPart[];
+  partsByGeoid: Map<string, CountyPart[]>;
 }
 
 interface CountyPart {
@@ -83,7 +88,7 @@ async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
     return m ? [Number(m[1])] : [];
   });
   if (congressNums.length === 0) {
-    return { congress: 0, byGeoid: new Map(), rollups: [], parts: [] };
+    return { congress: 0, byGeoid: new Map(), rollups: [], parts: [], partsByGeoid: new Map() };
   }
   const congress = Math.max(...congressNums);
   const [names, rollup] = await Promise.all([
@@ -127,7 +132,10 @@ async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
       splitCounties: cleanNumeric(r.n_split_counties),
       laterLines: boolVal(r.is_retrojected_boundary) === true,
     }));
-  return { congress, byGeoid, rollups, parts: congress === MATCHED_CONGRESS ? await loadCountyParts() : [] };
+  const parts = congress === MATCHED_CONGRESS ? await loadCountyParts() : [];
+  const partsByGeoid = new Map<string, CountyPart[]>();
+  for (const part of parts) partsByGeoid.set(part.geoid, [...(partsByGeoid.get(part.geoid) ?? []), part]);
+  return { congress, byGeoid, rollups, parts, partsByGeoid };
 }
 
 const cache = new WeakMap<CoreStore, Promise<DistrictStore>>();
@@ -170,6 +178,34 @@ export async function districtsInCounty(store: CoreStore, fips: string): Promise
     });
 }
 
+/**
+ * The rollups add up every county's numbers, including those the site leaves out. Returns the names of the
+ * counties, or of the state for a district that is the whole state, whose wrong counts are in this measure.
+ */
+function wrongCountsIn(store: CoreStore, ds: DistrictStore, geoid: string, year: number, needs: HeldCount[]): string[] {
+  const district = ds.byGeoid.get(geoid)!;
+  if (district.code === 'at-large') {
+    const held = heldBackForState(year, district.stateAbbr, district.stateName);
+    return held?.counts.some((c) => needs.includes(c)) ? [district.stateName] : [];
+  }
+  return (ds.partsByGeoid.get(geoid) ?? [])
+    .filter((p) => p.shareOfDistrict >= SMALL_PART)
+    .filter((p) => store.countyYearMap.get(`${year}:${p.fips}`)?.heldBack?.counts.some((c) => needs.includes(c)))
+    .map((p) => store.countiesByFips.get(p.fips)?.name ?? p.fips);
+}
+
+/**
+ * An office that wrote 0 for its ballots left the question blank, but the rollups count it as nobody voting.
+ * True when a real part of the district did that and the rollup still gives one figure for it.
+ */
+function blankBallotsIn(store: CoreStore, ds: DistrictStore, row: RollupRow): boolean {
+  if (row.metric !== 'turnout_rate_registered' || row.rangeOnly) return false;
+  return (ds.partsByGeoid.get(row.geoid) ?? []).some((p) => {
+    const county = store.countyYearMap.get(`${row.year}:${p.fips}`);
+    return p.shareOfDistrict >= SMALL_PART && Boolean(county?.registTot) && !county!.turnoutTot;
+  });
+}
+
 export async function buildDistrictDetail(
   store: CoreStore,
   stateAbbr: string,
@@ -206,8 +242,14 @@ export async function buildDistrictDetail(
   const [place, places] = byTown ? ['city or town', 'cities and towns'] : ['county', 'counties'];
 
   const measures: DistrictMeasure[] = DISTRICT_MEASURES.map((m) => {
-    const row = now.find((r) => r.metric === m.metric);
-    const everyone = computeQuantiles(ds.rollups.filter((r) => r.year === year && r.metric === m.metric).map((r) => r.exact ?? r.estimate));
+    const wrong = wrongCountsIn(store, ds, district.geoid, year, m.counts);
+    const row = wrong.length ? undefined : now.find((r) => r.metric === m.metric && !blankBallotsIn(store, ds, r));
+    const everyone = computeQuantiles(
+      ds.rollups
+        .filter((r) => r.year === year && r.metric === m.metric && !wrongCountsIn(store, ds, r.geoid, year, m.counts).length)
+        .filter((r) => !blankBallotsIn(store, ds, r))
+        .map((r) => r.exact ?? r.estimate),
+    );
     const isExact = row?.exact !== null && row?.exact !== undefined;
     const width = !isExact && row && row.low !== null && row.high !== null ? row.high - row.low : 0;
     // A range wider than the spread between most districts says nothing about this one.
@@ -243,7 +285,9 @@ export async function buildDistrictDetail(
           : status === 'lower'
             ? 'Lower than most'
             : status === 'not_reported'
-              ? tooWide
+              ? wrong.length
+                ? 'Left out'
+                : tooWide
                 ? "Can't tell"
                 : 'Not reported'
               : unclear
@@ -256,12 +300,14 @@ export async function buildDistrictDetail(
       median: everyone?.median ?? null,
       p25: everyone?.p25 ?? null,
       p75: everyone?.p75 ?? null,
-      plainSentence: tooWide
+      plainSentence: wrong.length
+        ? `The federal survey file has numbers for ${wrong.length > 3 ? `${wrong.length} counties here` : listOf(wrong)} in ${year} that can't be right, so we left this out.`
+        : tooWide
         ? noSplits
           ? `Too many ${places} here left this out of their reports for us to say.`
           : `This district shares its ${places} with others, and offices report by ${place}. The records can't say what happened in just this part.`
         : !known
-        ? `The ${places} here did not report this for ${year}.`
+        ? `Some or all of the ${places} here did not report this for ${year}.`
         : isExact
           ? `${pct(value)} of ${m.said}. ${kind === 'whole' ? 'The district is the whole state' : `No ${place} here is split`}, so this is a count, not an estimate.`
           : value !== null

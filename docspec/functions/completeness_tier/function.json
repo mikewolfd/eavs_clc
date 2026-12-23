@@ -1,0 +1,39 @@
+{
+  "name": "completeness_tier",
+  "version": "1",
+  "description": "Whether answers are nearly complete, mostly complete or neither, from the share given.",
+  "kind": "scalar",
+  "expression": "CASE WHEN share >= 0.85 THEN 'high' WHEN share >= 0.7 THEN 'moderate' WHEN share < 0.7 THEN 'low' END",
+  "arguments": [
+    {
+      "name": "share",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Utf8",
+  "tests": [
+    {
+      "name": "names each level",
+      "arguments": [
+        [
+          0.85
+        ],
+        [
+          0.7
+        ],
+        [
+          0.69
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        "high",
+        "moderate",
+        "low",
+        null
+      ]
+    }
+  ]
+}

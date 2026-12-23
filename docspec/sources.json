@@ -81,7 +81,14 @@
       "remov_novote": "number",
       "prov_tot": "number",
       "prov_rej": "number",
-      "pollplace_ed_tot": "number"
+      "pollplace_ed_tot": "number",
+      "reg_tot": "number",
+      "reg_valid": "number",
+      "reg_updt": "number",
+      "reg_rej": "number",
+      "prov_countfull": "number",
+      "prov_countpart": "number",
+      "prov_oth": "number"
     }
   },
   "timeseries_sentinels": {
@@ -136,7 +143,21 @@
       "pworker_tot": "number",
       "pworker_new": "number",
       "drenovvpat_use": "number",
-      "epb_use": "number"
+      "epb_use": "number",
+      "reg_tot": "number",
+      "reg_valid": "number",
+      "reg_updt": "number",
+      "reg_rej": "number",
+      "remov_tot": "number",
+      "mail_trans_tot": "number",
+      "mail_rej_tot": "number",
+      "prov_tot": "number",
+      "prov_countfull": "number",
+      "prov_countpart": "number",
+      "prov_rej": "number",
+      "prov_oth": "number",
+      "dropbox_ed_tot": "number",
+      "dropbox_ev_tot": "number"
     }
   },
   "eavs_geo_bridge": {
@@ -386,7 +407,10 @@
       "verifier_has_paperless_dre": "flag",
       "verifier_has_standalone_paperless_dre": "flag",
       "verifier_has_hybrid_paperless_dre": "flag",
-      "verifier_all_mail_ballot": "flag"
+      "verifier_all_mail_ballot": "flag",
+      "fips_10_digit": "text",
+      "verifier_jurisdiction": "text",
+      "verifier_dre_models": "text"
     }
   },
   "verified_voting_audit_laws": {
@@ -5066,6 +5090,22 @@
       "fips_10_digit": "text",
       "verifier_has_paperless_dre": "yes_no",
       "dre_agreement_status": "text"
+    }
+  },
+  "timeseries_missingness": {
+    "path": "cleaned/timeseries_missingness.parquet",
+    "columns": {
+      "Year": "year",
+      "State_Abbr": "state",
+      "variable": "text",
+      "total_jurisdictions": "number",
+      "reported": "number",
+      "not_available": "number",
+      "not_applicable": "number",
+      "valid_skip": "number",
+      "not_asked": "number",
+      "negative_anomaly": "number",
+      "blank": "number"
     }
   }
 }

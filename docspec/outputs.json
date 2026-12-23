@@ -118,5 +118,116 @@
       "State_Abbr",
       "canonical_geo_id"
     ]
+  },
+  "transparency_scorecard_state": {
+    "schema": {
+      "State_Abbr": "string",
+      "Year": "int64",
+      "variables_evaluated": "int64",
+      "jurisdictions": "int64",
+      "total_cells": "int64",
+      "reported": "int64",
+      "not_available": "int64",
+      "not_applicable": "int64",
+      "valid_skip": "int64",
+      "not_asked": "int64",
+      "negative_anomaly": "int64",
+      "blank": "int64",
+      "asked_cells": "int64",
+      "applicable_cells": "int64",
+      "reported_share": "double",
+      "not_available_share": "double",
+      "not_applicable_share": "double",
+      "valid_skip_share": "double",
+      "blank_and_anomaly_share": "double",
+      "reported_of_applicable_share": "double",
+      "not_available_of_applicable_share": "double",
+      "blank_and_anomaly_of_applicable_share": "double",
+      "completeness_tier": "string"
+    },
+    "order": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "verified_voting_dre_audit_2024_state": {
+    "schema": {
+      "Year": "int64",
+      "State_Abbr": "string",
+      "eavs_jurisdictions": "int64",
+      "matched_jurisdictions": "int64",
+      "comparable_jurisdictions": "int64",
+      "eavs_paperless_dre_count": "int64",
+      "verifier_standalone_paperless_dre_count": "int64",
+      "verifier_hybrid_paperless_dre_count": "int64",
+      "agree_paperless_dre": "int64",
+      "agree_no_paperless_dre": "int64",
+      "verifier_only_paperless_dre": "int64",
+      "eavs_only_paperless_dre": "int64",
+      "eavs_missing": "int64",
+      "verifier_unmatched": "int64",
+      "discrepancy_count": "int64",
+      "overall_agreement_rate": "double",
+      "eavs_positive_agreement_rate": "double"
+    },
+    "order": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "transparency_scorecard_jurisdiction": {
+    "schema": {
+      "eavs_row_id": "string",
+      "Year": "int64",
+      "State_Full": "string",
+      "State_Abbr": "string",
+      "FIPSCode": "string",
+      "county_fips": "string",
+      "Jurisdiction_Name": "string",
+      "n_asked": "int64",
+      "n_applicable": "int64",
+      "n_reported": "int64",
+      "n_not_available": "int64",
+      "n_not_applicable": "int64",
+      "n_valid_skip": "int64",
+      "n_not_asked": "int64",
+      "n_blank": "int64",
+      "reported_share": "double",
+      "not_available_share": "double",
+      "not_applicable_share": "double",
+      "valid_skip_share": "double",
+      "blank_and_anomaly_share": "double",
+      "reported_of_applicable_share": "double",
+      "not_available_of_applicable_share": "double",
+      "blank_and_anomaly_of_applicable_share": "double",
+      "completeness_tier": "string"
+    },
+    "order": [
+      "Year",
+      "eavs_row_id"
+    ]
+  },
+  "verified_voting_dre_audit_2024_jurisdiction": {
+    "schema": {
+      "eavs_row_id": "string",
+      "Year": "int64",
+      "State_Abbr": "string",
+      "FIPSCode": "string",
+      "Jurisdiction_Name": "string",
+      "fips_10_digit": "string",
+      "verifier_jurisdiction": "string",
+      "verifier_join_method": "string",
+      "drenovvpat_use": "int64",
+      "verifier_has_paperless_dre": "bool",
+      "verifier_has_standalone_paperless_dre": "bool",
+      "verifier_has_hybrid_paperless_dre": "bool",
+      "verifier_dre_models": "string",
+      "hybrid_only_paperless_dre": "bool",
+      "dre_agreement_status": "string"
+    },
+    "order": [
+      "Year",
+      "eavs_row_id"
+    ]
   }
 }

@@ -346,6 +346,34 @@
       {
         "name": "pollplace_ed_tot",
         "type": "Float64"
+      },
+      {
+        "name": "reg_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_valid",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_updt",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_rej",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_countfull",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_countpart",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_oth",
+        "type": "Float64"
       }
     ],
     "answer_codes": [
@@ -547,6 +575,62 @@
       },
       {
         "name": "epb_use",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_valid",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_updt",
+        "type": "Float64"
+      },
+      {
+        "name": "reg_rej",
+        "type": "Float64"
+      },
+      {
+        "name": "remov_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_trans_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "mail_rej_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_countfull",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_countpart",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_rej",
+        "type": "Float64"
+      },
+      {
+        "name": "prov_oth",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_ed_tot",
+        "type": "Float64"
+      },
+      {
+        "name": "dropbox_ev_tot",
         "type": "Float64"
       }
     ]

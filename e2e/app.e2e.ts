@@ -354,12 +354,14 @@ test('E2E 12: The phone menu and search open over the page and close again', asy
       const name = await page.locator('header a:visible span', { hasText: 'Data and Democracy' }).boundingBox();
       assert.ok(name && name.height < 32, `The site's name must fit on one line at ${width}px`);
 
-      const before = await heading.boundingBox();
       for (const [button, drawer] of [
         ['Open menu', '#mobile-nav-drawer'],
         ['Search', '#header-search-bar'],
       ]) {
         const opener = page.locator('header').getByRole('button', { name: button, exact: true });
+        // Text moves a little when the site's fonts arrive, so measure after that.
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
+        const before = await heading.boundingBox();
         await opener.click();
         await page.locator(drawer).waitFor({ timeout: 5_000 });
         assert.deepEqual(await heading.boundingBox(), before, `${button} must not push the page down`);

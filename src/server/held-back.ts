@@ -78,7 +78,7 @@ const COUNT_WORDS: Record<HeldCount, string> = {
   polling: 'polling places',
 };
 
-function listOf(words: string[]): string {
+export function listOf(words: string[]): string {
   return words.length < 2 ? (words[0] ?? '') : `${words.slice(0, -1).join(', ')} and ${words[words.length - 1]!}`;
 }
 

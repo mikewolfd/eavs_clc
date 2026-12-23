@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
 import { computeStateMetric } from './core-store.js';
-import { getAllStatesSummary, getCoreStore, getCountyDetail, getExploreData, getStateDetail, getTownDetail } from './data-service.js';
+import { getAllStatesSummary, getCoreStore, getCountyDetail, getDistrictDetail, getExploreData, getStateDetail, getTownDetail } from './data-service.js';
 import { HELD_BACK } from './held-back.js';
 import { loadErrata } from './sources.js';
 
@@ -148,4 +148,21 @@ test('Old Town and Old Orchard Beach are in their own counties, and both county 
     assert.ok(towns.some((v) => v.canonicalGeoId === id));
     assert.equal(towns.reduce((sum, v) => sum + (v.registeredVoters ?? 0), 0), registered);
   }
+});
+
+test('District pages leave out rates built on a county count that the site leaves out', async () => {
+  const ny3 = await getDistrictDetail('NY', '3', 2016);
+  const turnout = ny3!.measures.find((m) => m.key === 'turnout_of_registered')!;
+  assert.equal(turnout.value, null);
+  assert.equal(turnout.statusLabel, 'Left out');
+  assert.match(turnout.plainSentence, /Nassau County.*in 2016/);
+  const later = await getDistrictDetail('NY', '3', 2022);
+  assert.notEqual(later!.measures.find((m) => m.key === 'turnout_of_registered')!.statusLabel, 'Left out');
+});
+
+test('A district whose counties left ballots blank does not show 0% turnout', async () => {
+  const wi2 = await getDistrictDetail('WI', '2', 2006);
+  const turnout = wi2!.measures.find((m) => m.key === 'turnout_of_registered')!;
+  assert.equal(turnout.value, null);
+  assert.equal(turnout.statusLabel, 'Not reported');
 });

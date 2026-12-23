@@ -46,6 +46,7 @@ import pytest
 from companions.common import assert_entity_grain_pii_clean
 from companions.finance import irs_990_grants, mi_wa_va_coa, vendor_checkbooks_v2
 from companions.odcs import assert_odcs_arrow_parity, build_odcs_contract_from_parquet
+from eavs import grant_places
 from eavs.io import write_parquet_atomic
 
 
@@ -1104,7 +1105,7 @@ def test_irs_990_vcu_lookup_boston_kenosha_zip_typo_and_mi_townships() -> None:
             },
         ]
     )
-    vcu_lookup = irs_990_grants.build_vcu_name_lookup(vcu_df)
+    vcu_lookup = grant_places.build_vcu_name_lookup(vcu_df)
 
     # 1. City of Boston (ambiguous/unmapped ZIP 02201) resolves to Suffolk County 25025.
     assert irs_990_grants.resolve_irs990_county_fips(

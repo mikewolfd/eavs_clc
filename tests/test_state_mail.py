@@ -1040,6 +1040,18 @@ def test_pa_67_counties_p0_pii_soda_guard_and_dos_bulk(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
+def test_ut_master_keeps_grand_county_and_drops_totals(tmp_path: Path) -> None:
+    path = tmp_path / "G24.csv"
+    path.write_text(
+        "COUNTY,Active voters,Counted (Mail / Drop Box)\n"
+        "Garfield,3000,2500\nGrand,6000,4000\nGrand Total,9000,6500\nStatewide,9000,6500\n",
+        encoding="utf-8",
+    )
+    rows = mail_ut.parse_ut_master_aggregated(path)
+    assert rows["county_fips_2022"].tolist() == ["49017", "49019"]
+    assert rows["counted_mail_dropbox"].tolist() == [2500, 4000]
+
+
 def test_ut_29_counties_master_and_pii_stream_immediate_shredding(tmp_path: Path) -> None:
     assert len(mail_ut.UT_COUNTY_NAME_TO_FIPS) == 29
     assert mail_ut.map_ut_county_to_fips("Salt Lake County") == "49035"

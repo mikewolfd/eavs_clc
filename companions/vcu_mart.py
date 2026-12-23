@@ -43,10 +43,6 @@ from companions.common import (
     write_parquet_with_receipt,
 )
 from companions.finance.budget_harmonizer import export_vcu_mohr_general
-from companions.finance.irs_990_grants import (
-    classify_irs990_government_grantee,
-    normalize_irs990_muni_name,
-)
 from companions.odcs import (
     DatasetSpec,
     RelationshipSpec,
@@ -59,6 +55,10 @@ from companions.state_admin.direct_em_me import (
 )
 from eavs.config import resolve_data_dir
 from eavs.geo_bridge import VCU_ADMIN_GRAINS, classify_vcu_admin_grain_series
+from eavs.grant_places import (
+    classify_irs990_government_grantee,
+    normalize_irs990_muni_name,
+)
 from eavs.io import apply_arrow_schema, clean_opt_str_scalar, file_sha256
 from eavs.provenance import load_upstream_errata
 from verified_voting.audit import DRE_AGREEMENT_STATUSES

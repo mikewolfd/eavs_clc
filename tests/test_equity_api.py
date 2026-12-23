@@ -1363,8 +1363,8 @@ def test_ipums_summarize_handles_missing_age_and_citizen_columns() -> None:
 
 
 def test_ct_town_table_loads_canonical_town_names() -> None:
-    """Regression: _load_ct_town_table resolves eavs/assets/ct_town_planning_region_fips.csv."""
-    tbl = cd_sld_manski._load_ct_town_table()
+    """Regression: load_ct_town_table resolves eavs/assets/ct_town_planning_region_fips.csv."""
+    tbl = cd_sld_manski.load_ct_town_table()
     assert len(tbl) == 169
     assert all(bool(town_name) for _, town_name in tbl.values())
     assert tbl["0900304300"] == ("09110", "BERLIN TOWN")

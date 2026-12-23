@@ -271,34 +271,57 @@ test('E2E 10: Old question addresses lead to topics, and districts, comparisons 
   });
 });
 
-test('E2E 11: The header credits the makers and hands an AI assistant a prompt with the catalog address', async () => {
+test('E2E 11: The header credits the makers, links the catalog, and copies a prompt for AI assistants', async () => {
   await withCleanPage(async (page) => {
-    await page.goto(`${BASE_URL}/`, { waitUntil: 'domcontentloaded' });
-    const credits = page.locator('section[aria-label="Credits and data catalog"]');
-    await credits.waitFor({ timeout: 15_000 });
-    assert.equal(await credits.locator('a[href="https://www.civictechdc.org/"]', { hasText: 'Civic Tech DC' }).count(), 1);
-    assert.equal(await credits.locator('a[href="https://tealwolf.consulting/"]', { hasText: 'TealWolf Consulting' }).count(), 1);
-    assert.equal(await credits.locator('a[href="https://ddk.spicygov.ai/?catalog=eavs-clc"]', { hasText: 'DDK data catalog' }).count(), 1);
-    const loaded = await credits
-      .locator('img')
-      .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
-    assert.deepEqual(loaded, [true, true], 'Both logos must load');
+    for (const width of [1280, 320]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('main h1', { timeout: 15_000 });
+      for (const [name, url] of [
+        ['Civic Tech DC', 'https://www.civictechdc.org/'],
+        ['TealWolf Consulting', 'https://tealwolf.consulting/'],
+        ['DDK data catalog', 'https://ddk.spicygov.ai/?catalog=eavs-clc'],
+      ]) {
+        assert.equal(await page.locator(`header a[href="${url}"]:visible`, { hasText: name }).count(), 1, `${name} at ${width}px`);
+      }
+      const logos = await page
+        .locator('header a img:visible')
+        .evaluateAll((imgs) => Promise.all(imgs.map((i) => (i as HTMLImageElement).decode().then(() => true, () => false))));
+      assert.deepEqual(logos, [true, true], 'Both logos must load');
 
-    await page.getByRole('button', { name: 'Use with AI' }).click();
-    const [prompt] = await page
-      .locator('#ai-prompt')
-      .evaluateAll((boxes) => boxes.map((b) => (b as HTMLTextAreaElement).value));
-    assert.ok(prompt.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+      // Stand in for the clipboard: it works on the wide screen and is blocked on the narrow one.
+      await page.locator('html').evaluateAll((_, blocked) => {
+        // The function goes in as an argument because tsx breaks named functions inside a page.
+        Reflect.set(navigator.clipboard, 'writeText', async (text: string) => {
+          if (blocked) throw new Error('blocked');
+          document.documentElement.dataset.copied = text;
+        });
+      }, width === 320);
+      const useWithAi = page.locator('header button:visible', { hasText: 'Use with AI' });
+      await useWithAi.click();
+      const expected = width === 320 ? /^Your browser blocked copying/ : /^Prompt copied/;
+      await page.locator('header p:visible', { hasText: expected }).waitFor({ timeout: 5_000 });
+      const [box] = await page.locator('header textarea:visible').evaluateAll((boxes) =>
+        boxes.map((b) => {
+          const t = b as HTMLTextAreaElement;
+          return { text: t.value, copied: document.documentElement.dataset.copied, selected: t.selectionEnd - t.selectionStart };
+        }),
+      );
+      assert.ok(box.text.includes('https://ddk.spicygov.ai/api/catalogs/eavs-clc?compact=1'));
+      if (width === 320) assert.equal(box.selected, box.text.length, 'A blocked copy must leave the prompt selected');
+      else assert.equal(box.copied, box.text, 'One click must copy the whole prompt');
 
-    // A browser may refuse the clipboard. Either way the reader is told what happened.
-    await page.getByRole('button', { name: 'Copy the prompt' }).click();
-    await credits.locator('[role="status"]', { hasText: /^Copied$|so you can copy it yourself/ }).waitFor({ timeout: 5_000 });
+      // The page clips anything too wide, so measure the header's own links and buttons.
+      const cutOff = await page.locator('header :is(a, button, textarea):visible').evaluateAll((els) =>
+        els
+          .filter((e) => e.getBoundingClientRect().right > window.innerWidth || e.getBoundingClientRect().left < 0)
+          .map((e) => e.textContent),
+      );
+      assert.deepEqual(cutOff, [], `Nothing in the header may be cut off at ${width}px`);
 
-    await page.setViewportSize({ width: 320, height: 700 });
-    // The page clips anything too wide, so measure the header's own links and buttons.
-    const cutOff = await page
-      .locator('header a, header button, section[aria-label="Credits and data catalog"] :is(a, button, textarea)')
-      .evaluateAll((els) => els.filter((e) => e.getBoundingClientRect().right > window.innerWidth).map((e) => e.textContent));
-    assert.deepEqual(cutOff, [], 'Nothing in the header may be cut off on a small phone');
+      // Moving on to the page closes the panel.
+      await page.locator('main a:visible').first().evaluateAll((links) => (links[0] as HTMLElement).focus());
+      await page.locator('header textarea').first().waitFor({ state: 'detached', timeout: 5_000 });
+    }
   });
 });

@@ -26,7 +26,9 @@ WITH rates AS (
          q.cured_share_of_returned_mail AS state_cured_share_of_returned_mail,
          q.mail_cure_share_sum_exceeds_one_flag AS state_mail_cure_share_sum_exceeds_one_flag,
          s.* EXCEPT ("Year", county_fips_2022), u.* EXCEPT ("Year", county_fips_2022), u."Year" IS NOT NULL AS usps_spm_bridged_flag,
-         f.* EXCEPT ("Year", county_fips_2022), l.* EXCEPT ("Year", county_fips_2022), o.* EXCEPT (county_fips_2022),
+         f.* EXCEPT ("Year", county_fips_2022), l.* EXCEPT ("Year", county_fips_2022), o.rto_gt50mi_res_share AS usps_rto_gt50mi_share,
+         o.res_weighted_dist_to_hub_miles AS usps_rto_mean_hub_distance_miles, o.is_rto_gt50mi_majority_county AS usps_rto_majority_gt50mi_flag,
+         o.imb_probe_sampling_stratum AS usps_rto_imb_probe_stratum,
          w.* EXCEPT ("Year", "State_Abbr"), e.zero_mail_rejections, e.mail_swap OR x.mail_swap IS TRUE AS mail_swap,
          CASE WHEN c.eavs_mail_trans_tot >= c.eavs_mail_ret THEN c.eavs_mail_trans_tot - c.eavs_mail_ret END AS unreturned,
          -- Rhode Island gave its 2020 counted ballots as its sent ballots. Its rejection rate still holds.
@@ -42,7 +44,7 @@ WITH rates AS (
   LEFT JOIN postal_service u ON u."Year" = c."Year" AND u.county_fips_2022 = c.county_fips_2022
   LEFT JOIN mail_ballot_tracking f ON f."Year" = c."Year" AND f.county_fips_2022 = c.county_fips_2022
   LEFT JOIN mail_late_risk l ON l."Year" = c."Year" AND l.county_fips_2022 = c.county_fips_2022
-  LEFT JOIN usps_rto_county_exposure o ON c."Year" >= 2026 AND o.county_fips_2022 = c.county_fips_2022
+  LEFT JOIN usps_rto_county_exposure_2026 o ON c."Year" >= 2026 AND o.county_fips_2022 = c.county_fips_2022
   LEFT JOIN law_in_force w ON w."Year" = c."Year" AND w."State_Abbr" = c."State_Abbr"
 ), tested AS (
   SELECT *,

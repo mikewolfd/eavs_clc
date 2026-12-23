@@ -36,7 +36,7 @@ SELECT "Year", concat("Year", '_', lower(coalesce(election_type, 'primary'))), C
        concat('pa_dos_mail_summary_', "Year", '_', lower(coalesce(election_type, 'primary'))), total_ballots, total_ballots AS issued, total_ballots AS mailed, returned_ballots, NULL, NULL, NULL,
        recorded_ballots, greatest(0.0, returned_ballots - recorded_ballots), NULL, cancelled_ballots, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
        NULL, NULL, NULL, NULL, NULL, NULL, NULL
-FROM pennsylvania_primary_mail_ballots
+FROM pennsylvania_mail_totals
 UNION ALL
 SELECT "Year", concat("Year", '_general'), CAST(election_day("Year") AS VARCHAR), 'FL', left("FIPSCode", 5), trim(replace("Jurisdiction_Name", ' COUNTY', '')), 'mail_combined_unsplit',
        'no_excuse_absentee', 'eavs_section_c_county', concat('eavs_section_c_fl_', "Year", 'g'), reported(mail_trans_tot), reported(mail_trans_tot) AS issued, reported(mail_trans_tot) AS mailed,

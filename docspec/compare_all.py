@@ -3,7 +3,7 @@
     python docspec/compare_all.py DATA_FOLDER WORK_FOLDER DOCSPEC [TABLE ...]
 
 DATA_FOLDER must be a copy, since the Python side writes its tables into it. DOCSPEC is the
-docspec program. Tables that Python did not write are skipped.
+docspec program. It builds every table in one job, as a real build does.
 """
 
 from collections import defaultdict
@@ -40,22 +40,20 @@ def main() -> None:
     data, work = (Path(value).resolve() for value in sys.argv[1:3])
     work.mkdir(parents=True, exist_ok=True)
     python = built_by_python(data, work)
-    for name in sys.argv[4:] or list(build.OUTPUTS):
+    names = sys.argv[4:] or list(build.OUTPUTS)
+    folder = work / "docspec"
+    (folder / "tmp").mkdir(parents=True)
+    spec = folder / "job.json"
+    spec.write_text(json.dumps(build.job(data, folder / "out", folder / "tmp", names)))
+    subprocess.run(
+        [sys.argv[3], "--limits", str(build.HERE / "limits.json"), "job", "--spec", str(spec)],
+        cwd=ROOT,
+        stdout=subprocess.DEVNULL,
+        check=True,
+    )
+    for name in names:
         if name not in python:
-            print(f"{name}: skipped, Python did not write it", flush=True)
-            continue
-        folder = work / f"docspec-{name}"
-        (folder / "tmp").mkdir(parents=True)
-        spec = folder / "job.json"
-        spec.write_text(json.dumps(build.job(data, folder / "out", folder / "tmp", [name])))
-        run = subprocess.run(
-            [sys.argv[3], "--limits", str(build.HERE / "limits.json"), "job", "--spec", str(spec)],
-            cwd=ROOT,
-            capture_output=True,
-            text=True,
-        )
-        if run.returncode:
-            print(f"{name}: failed\n  {run.stderr[-1500:]}", flush=True)
+            print(f"{name}: not compared, Python did not write it", flush=True)
             continue
         files = python[name], folder / "out" / f"{name}.parquet", build.OUTPUTS[name]["order"]
         found, empty = compare.differences(*files), compare.empty_columns(*files)

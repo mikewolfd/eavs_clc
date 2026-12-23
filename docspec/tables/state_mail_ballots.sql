@@ -1,10 +1,10 @@
 -- Mail ballots from the states' own files: sent, returned, accepted, rejected and fixed by the
 -- voter. Primaries are left out when the file also has the general election.
 WITH maine AS (
-  SELECT m."Year", m.election, m.ballots, upper(m.status) AS status,
+  SELECT m."Year", m.election, m.ballot_count AS ballots, upper(m.ballot_status) AS status,
          CASE WHEN m.county_fips_2022 BETWEEN '23001' AND '23031' THEN m.county_fips_2022
               ELSE coalesce(t.county_fips_2022, b.county_fips_2022) END AS county_fips_2022
-  FROM me_mail m
+  FROM maine_mail_ballots m
   LEFT JOIN maine_towns t ON t.town = town_name(m.municipality)
   LEFT JOIN maine_towns b
     ON b.town = regexp_replace(town_name(m.municipality), '\s+(CITY|TOWN|PLT|TWP|UNORG(ANIZED)?(\s+TERRITORY)?|UT)$', '')
@@ -24,15 +24,17 @@ WITH maine AS (
     WHERE NOT is_statewide_total
   ) w
 ), files AS (
-  SELECT 'ca_votecal' AS source, 'ca_votecal_vbm' AS channel, "Year", county_fips_2022, election, sent, returned, accepted, rejected,
-         CAST(NULL AS DOUBLE) AS cured
-  FROM ca_mail
-  UNION ALL SELECT 'pa_dos_mail', 'pa_dos_mail', "Year", county_fips_2022, election, sent, returned, accepted, NULL, NULL FROM pa_mail
+  SELECT 'ca_votecal' AS source, 'ca_votecal_vbm' AS channel, "Year", county_fips_2022, election, vbm_issued AS sent, vbm_returned AS returned,
+         vbm_accepted AS accepted, vbm_rejected AS rejected, CAST(NULL AS DOUBLE) AS cured
+  FROM california_mail_ballots
+  UNION ALL
+  SELECT 'pa_dos_mail', 'pa_dos_mail', "Year", county_fips_2022, election, total_ballots, returned_ballots, recorded_ballots, NULL, NULL
+  FROM pennsylvania_mail_totals
   UNION ALL
   -- Pennsylvania's other file, for the years that its results file doesn't have. It counts requests
   -- and returned ballots, not ballots sent.
   SELECT 'pa_sure_mail', 'pa_sure_mail', r."Year", r.county_fips_2022, NULL, NULL, r.returned, NULL, NULL, NULL
-  FROM pa_mail_requests r LEFT ANTI JOIN pa_mail p ON p."Year" = r."Year"
+  FROM pennsylvania_mail_requests r LEFT ANTI JOIN pennsylvania_mail_totals p ON p."Year" = r."Year"
   UNION ALL SELECT 'nv_vivid', 'nv_vivid_mail_cure', "Year", county_fips_2022, NULL, sent, returned, accepted, rejected, cured FROM nv_mail
   UNION ALL SELECT 'ut_master', 'counted_mail_dropbox', "Year", county_fips_2022, election, NULL, NULL, accepted,
          CASE WHEN coalesce(not_cured, not_curable) IS NOT NULL THEN coalesce(not_cured, 0.0) + coalesce(not_curable, 0.0) END,
@@ -49,10 +51,10 @@ WITH maine AS (
              OR regexp_like(status, 'UNDELIVERABLE|SPOILED|CANCELLED|CANCELED|NOT VOTED|DUPLICATE')) AS is_returned
     FROM north_carolina
   ) n
-  UNION ALL SELECT 'ga_absentee', 'ga_absentee_summary', "Year", county_fips_2022, NULL, coalesce(ballots, 0.0), NULL,
-         CASE WHEN regexp_like(upper(status), 'ACCEPT|^A$') THEN coalesce(ballots, 0.0) ELSE 0.0 END,
-         CASE WHEN regexp_like(upper(status), 'REJECT|^R$') THEN coalesce(ballots, 0.0) ELSE 0.0 END, NULL
-  FROM ga_mail
+  UNION ALL SELECT 'ga_absentee', 'ga_absentee_summary', "Year", county_fips_2022, NULL, coalesce(voter_count, 0.0), NULL,
+         CASE WHEN regexp_like(upper(ballot_status), 'ACCEPT|^A$') THEN coalesce(voter_count, 0.0) ELSE 0.0 END,
+         CASE WHEN regexp_like(upper(ballot_status), 'REJECT|^R$') THEN coalesce(voter_count, 0.0) ELSE 0.0 END, NULL
+  FROM georgia_mail_ballots WHERE county_fips_2022 IS NOT NULL
   UNION ALL SELECT 'oh_absentee', 'oh_absentee_summary', "Year", county_fips_2022, NULL,
          CAST(is_sent AS INT) * ballots, CAST(is_returned AS INT) * ballots, NULL, NULL, NULL
   FROM oh_mail

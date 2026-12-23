@@ -33,13 +33,14 @@ WITH names AS (
   FROM counts
   WINDOW years AS (PARTITION BY county_fips_2022 ORDER BY "Year")
 ), precincts AS (
-  SELECT "Year", county_fips_2022, precinct, first_value(address ORDER BY address) AS address, first_value(zip5 ORDER BY address) AS zip5
+  -- Some precincts have several addresses. One has moved only if none of them stayed.
+  SELECT "Year", county_fips_2022, precinct, array_agg(DISTINCT address) AS addresses, array_agg(DISTINCT zip5) FILTER (WHERE zip5 IS NOT NULL) AS zips
   FROM placed
   WHERE precinct IS NOT NULL
   GROUP BY "Year", county_fips_2022, precinct
 ), moves AS (
-  SELECT e."Year", e.county_fips_2022, CASE WHEN count(*) >= 3 THEN avg(CASE WHEN a.address <> b.address THEN 1.0 ELSE 0.0 END) END AS moved,
-         CASE WHEN count(*) >= 3 AND count(a.zip5 <> b.zip5) >= 3 THEN avg(CAST(a.zip5 <> b.zip5 AS INT)) END AS zip_changed
+  SELECT e."Year", e.county_fips_2022, CASE WHEN count(*) >= 3 THEN avg(CASE WHEN array_has_any(a.addresses, b.addresses) THEN 0.0 ELSE 1.0 END) END AS moved,
+         CASE WHEN count(array_has_any(a.zips, b.zips)) >= 3 THEN avg(CASE WHEN array_has_any(a.zips, b.zips) THEN 0.0 WHEN NOT array_has_any(a.zips, b.zips) THEN 1.0 END) END AS zip_changed
   FROM elections e
   JOIN precincts a ON a.county_fips_2022 = e.county_fips_2022 AND a."Year" = e."Year"
   JOIN precincts b ON b.county_fips_2022 = e.county_fips_2022 AND b."Year" = e.year_before AND b.precinct = a.precinct

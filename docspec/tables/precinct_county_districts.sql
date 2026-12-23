@@ -17,4 +17,4 @@ SELECT p.*, p.weight / sum(p.weight) OVER (PARTITION BY p."Year", p.congress, p.
        m.cd_geoid IS NULL AND k.congress IS NOT NULL AS is_complete
 FROM parts p
 LEFT JOIN missed m ON m."Year" = p."Year" AND m.congress = p.congress AND m.cd_geoid = p.cd_geoid
-LEFT JOIN (SELECT DISTINCT congress FROM county_districts WHERE unit_kind = 'county') k ON k.congress = p.congress
+LEFT JOIN (SELECT DISTINCT congress FROM county_districts) k ON k.congress = p.congress

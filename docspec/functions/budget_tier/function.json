@@ -25,23 +25,27 @@
       "arguments": [
         [
           "county_clerk_partial_authority",
-          "general_admin_proxy",
-          "general_admin_proxy",
-          "election_only",
-          "election_only"
+          "mohr_general",
+          "MI"
         ],
         [
-          "mohr_general",
+          "general_admin_proxy",
           "wi_dor_cmreb",
-          "ct_opm_ucoa",
-          "mohr_general",
-          "ca_sco"
+          "WI"
         ],
         [
-          "MI",
-          "WI",
-          "CT",
-          "NV",
+          "general_admin_proxy",
+          "ct_opm_ucoa",
+          "CT"
+        ],
+        [
+          "election_only",
+          "mohr_general",
+          "NV"
+        ],
+        [
+          "election_only",
+          "ca_sco",
           "CA"
         ]
       ],

@@ -1,5 +1,9 @@
 -- Towns and cities that run their own elections, one row per office and election year.
-WITH numbers AS (
+WITH reports AS (
+  SELECT "Year", "State_Abbr", county_fips_2022, code, town, kind, county, measure, sum(value) AS value
+  FROM town_reports
+  GROUP BY "Year", "State_Abbr", county_fips_2022, code, town, kind, county, measure
+), numbers AS (
   SELECT t."Year", t."State_Abbr", t.canonical_geo_id,
          sum(value) FILTER (WHERE measure = 'ma_sec_registered_voters') AS ma_sec_registered_voters,
          sum(value) FILTER (WHERE measure = 'ma_sec_ballots_cast') AS ma_sec_ballots_cast,
@@ -24,8 +28,9 @@ WITH numbers AS (
          sum(value) FILTER (WHERE measure = 'nyt_votes') AS nyt_votes,
          sum(value) FILTER (WHERE measure = 'nyt_votes_dem') AS nyt_votes_dem,
          sum(value) FILTER (WHERE measure = 'nyt_votes_rep') AS nyt_votes_rep
-  FROM town_reports r
-  JOIN towns t ON t."Year" = r."Year" AND t."State_Abbr" = r."State_Abbr"
+  FROM reports r
+  -- The join is only fast when every column is compared in the same way.
+  JOIN towns t ON t."Year" IS NOT DISTINCT FROM r."Year" AND t."State_Abbr" IS NOT DISTINCT FROM r."State_Abbr"
     AND t.county_fips_2022 IS NOT DISTINCT FROM r.county_fips_2022 AND t.code IS NOT DISTINCT FROM r.code
     AND t.town IS NOT DISTINCT FROM r.town AND t.kind IS NOT DISTINCT FROM r.kind AND t.county IS NOT DISTINCT FROM r.county
   GROUP BY t."Year", t."State_Abbr", t.canonical_geo_id
@@ -52,8 +57,8 @@ WITH numbers AS (
   LEFT JOIN office_errors f ON f."Year" = o."Year" AND f."State_Abbr" = o."State_Abbr" AND f.fips_10_digit = o.fips_10_digit
   LEFT JOIN county_errors c ON c."Year" = o."Year" AND c."State_Abbr" = o."State_Abbr" AND c.county_fips_2022 = o.county_fips_2022
   LEFT JOIN timeseries_sentinels a ON a.eavs_row_id = o.eavs_row_id
-  LEFT JOIN town_equipment v ON v.eavs_row_id = o.eavs_row_id
-  LEFT JOIN town_equipment w ON w."Year" = o."Year" AND w."State_Abbr" = o."State_Abbr" AND w.fips_10_digit = o.fips_10_digit
+  LEFT JOIN verified_voting_dre_audit_2024_jurisdiction v ON v.eavs_row_id = o.eavs_row_id
+  LEFT JOIN verified_voting_dre_audit_2024_jurisdiction w ON w."Year" = o."Year" AND w."State_Abbr" = o."State_Abbr" AND w.fips_10_digit = o.fips_10_digit
   LEFT JOIN languages l ON l.eavs_row_id = o.eavs_row_id
   LEFT JOIN numbers n ON n."Year" = o."Year" AND n."State_Abbr" = o."State_Abbr" AND n.canonical_geo_id = o.canonical_geo_id
   LEFT JOIN grades g ON g."State_Abbr" = o."State_Abbr"

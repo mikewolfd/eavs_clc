@@ -7,9 +7,6 @@ WITH places AS (
          eavs_remov_tot AS remov_tot
   FROM county_totals
   UNION ALL
-  SELECT "Year", 'county_2020', county_fips_2020, sum(turnout_tot), sum(regist_tot), sum(mail_ret), sum(mail_rej_tot), sum(prov_tot), sum(prov_rej), sum(remov_tot)
-  FROM county_rows WHERE county_fips_2020 IS NOT NULL GROUP BY "Year", county_fips_2020
-  UNION ALL
   SELECT "Year", 'state', "State_Abbr", sum(turnout_tot), sum(regist_tot), sum(mail_ret), sum(mail_rej_tot), sum(prov_tot), sum(prov_rej), sum(remov_tot)
   FROM jurisdictions GROUP BY "Year", "State_Abbr"
   UNION ALL
@@ -51,7 +48,7 @@ WITH places AS (
   SELECT 2, 'county', 'precinct_block_vap_nlcd_2020', 'county', "Year", congress, cd_geoid, county, share, weight, is_split, false
   FROM precinct_county_districts WHERE is_complete
   UNION ALL
-  SELECT 3, 'county', c.weight_basis, c.unit_kind, y."Year", c.congress, c.cd_geoid, c.county, c.share, c.weight, c.is_split, false
+  SELECT 3, 'county', c.weight_basis, 'county', y."Year", c.congress, c.cd_geoid, c.county, c.share, c.weight, c.is_split, false
   FROM county_districts c
   CROSS JOIN years y
   LEFT ANTI JOIN (SELECT DISTINCT "Year", congress, cd_geoid FROM precinct_county_districts WHERE is_complete) p

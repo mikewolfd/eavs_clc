@@ -113,5 +113,78 @@
       "type": "Float64"
     }
   ],
-  "tests": []
+  "tests": [
+    {
+      "name": "governments only, placed by name",
+      "inputs": {
+        "grants": [
+          {
+            "Year": 2020,
+            "county_fips_2022": null,
+            "recipient_irc_section": "115",
+            "recipient_state": "WI",
+            "recipient_zip5": "53703",
+            "county_match_method": null,
+            "is_government_grantee": true,
+            "total_grant_usd": 5000.0,
+            "recipient_name": "DANE COUNTY"
+          },
+          {
+            "Year": 2020,
+            "county_fips_2022": null,
+            "recipient_irc_section": "115",
+            "recipient_state": "WI",
+            "recipient_zip5": "53703",
+            "county_match_method": null,
+            "is_government_grantee": true,
+            "total_grant_usd": 5000.0,
+            "recipient_name": "CITY OF MADISON"
+          },
+          {
+            "Year": 2020,
+            "county_fips_2022": null,
+            "recipient_irc_section": "501(C)(3)",
+            "recipient_state": "WI",
+            "recipient_zip5": "53703",
+            "county_match_method": null,
+            "is_government_grantee": false,
+            "total_grant_usd": 5000.0,
+            "recipient_name": "FRIENDS OF VOTING INC"
+          }
+        ],
+        "counties": [
+          {
+            "State_Abbr": "WI",
+            "county_name": "Dane County",
+            "county_fips_2022": "55025"
+          }
+        ],
+        "towns": [
+          {
+            "State_Abbr": "WI",
+            "Jurisdiction_Name": "CITY OF MADISON - DANE COUNTY",
+            "county_fips_2022": "55025"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "Year": 2020,
+          "county_fips_2022": "55025",
+          "recipient_irc_section": "115",
+          "recipient_name": "DANE COUNTY",
+          "recipient_state": "WI",
+          "total_grant_usd": 5000.0
+        },
+        {
+          "Year": 2020,
+          "county_fips_2022": "55025",
+          "recipient_irc_section": "115",
+          "recipient_name": "CITY OF MADISON",
+          "recipient_state": "WI",
+          "total_grant_usd": 5000.0
+        }
+      ]
+    }
+  ]
 }

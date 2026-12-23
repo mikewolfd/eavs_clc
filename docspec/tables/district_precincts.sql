@@ -46,7 +46,6 @@ WITH results AS (
   JOIN counties c ON c.county = d.county
   JOIN (SELECT congress, cd_geoid, count(*) AS counties FROM county_districts GROUP BY congress, cd_geoid) t
     ON t.congress = d.congress AND t.cd_geoid = d.cd_geoid
-  WHERE d.unit_kind = 'county'
   GROUP BY c."Year", d.congress, d.cd_geoid
 )
 SELECT * FROM direct

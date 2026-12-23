@@ -3,7 +3,7 @@ WITH steps AS (
   SELECT *, coalesce("Year", TRY_CAST(left(election_id, 4) AS BIGINT)) AS cycle, code(mail_channel) AS channel,
          coalesce(stage_3_mailed, stage_2_issued) AS sent,
          (stage_7_counted > stage_4_returned) IS TRUE AS is_impossible
-  FROM mail_lifecycle_funnel
+  FROM mail_lifecycle_funnel_7state
   WHERE code(election_id) LIKE '%\_general' AND code(mail_channel) NOT IN ('uocava_mail', 'electronic_accessible_other')
 ), ranked AS (
   SELECT *, row_number() OVER (PARTITION BY cycle, county_fips_2022 ORDER BY

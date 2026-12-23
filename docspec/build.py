@@ -6,12 +6,15 @@ DATA_FOLDER is the project's `data` folder and WORK_FOLDER holds temporary files
 TABLE, the job builds every table in `outputs.json`. The job holds only the steps those tables need.
 
 `sources.json` lists the source files and the type of each column the SQL reads. Every source
-becomes one cleaned step, empty when its file is missing. Rows without a year, state or county
-are dropped where the source has those columns. `tables/` holds one SQL file per
-table, or one JSON file for a table that calls a program. A table reads others by name. A name in
-both places is read from its file, unless the job was asked to build it.
+becomes one cleaned step. Rows without a year, state or county are dropped where the source has
+those columns. A missing file stops the build, unless the source says why it is `optional` or
+--allow-missing is given. Its columns are then empty.
+
+`tables/` holds one SQL file per table, or one JSON file for a table that calls a program. A table
+reads sources and other tables by name.
 """
 
+import argparse
 from collections import Counter
 from email.utils import parsedate_to_datetime
 import fnmatch
@@ -31,7 +34,6 @@ sys.path.insert(0, str(HERE.parent))
 SOURCES = json.loads((HERE / "sources.json").read_text())
 TABLES = {path.stem: path for path in (HERE / "tables").rglob("*.*")}
 OUTPUTS = json.loads((HERE / "outputs.json").read_text())
-SEARCH = ("cleaned", "processed", "external", "enriched")
 SQL_TYPES = {
     "year": "BIGINT",
     "number": "DOUBLE",
@@ -225,19 +227,27 @@ def output(name: str, folder: Path) -> dict:
     }
 
 
-def job(data: Path, folder: Path, work: Path, names: list[str], files=source_files) -> dict:
+def job(
+    data: Path,
+    folder: Path,
+    work: Path,
+    names: list[str],
+    files=source_files,
+    allow_missing: bool = False,
+) -> dict:
     """`files` finds a source's files, so a check can supply its own."""
+    if both := SOURCES.keys() & TABLES.keys():
+        raise ValueError(f"both a source and a table: {', '.join(sorted(both))}")
     folder.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    inputs, steps, done, uses = [], [], set(), Counter()
+    inputs, steps, done, uses, missing = [], [], set(), Counter(), []
 
     def add(name: str, above: tuple[str, ...] = ()) -> None:
         if name in done:
             return
         if name in above:
             raise ValueError(f"tables read each other in a loop: {' > '.join((*above, name))}")
-        # A table this job builds is read from the job, not from the last published file.
-        if name in SOURCES and not (name in TABLES and name in names):
+        if name in SOURCES:
             found = []
             if "asset" in SOURCES[name]:
                 paths = [asset_file(name, work)]
@@ -249,7 +259,7 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
                 )
                 found.append((f"{name}_file_{i}", pq.read_schema(path), path))
             if not found:
-                print(f"no file for {name}: its columns will be empty", file=sys.stderr)
+                missing.append(name)
             step = {"name": name, "sql": source_sql(name, found)}
         elif name in TABLES:
             step, reads = table_step(name)
@@ -265,6 +275,14 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
 
     for name in names:
         add(name)
+    needed = [name for name in missing if "optional" not in SOURCES[name]]
+    if needed and not allow_missing:
+        wanted = [
+            f"{name} ({SOURCES[name].get('files') or SOURCES[name]['path']})" for name in needed
+        ]
+        raise FileNotFoundError("no file for " + ", ".join(sorted(wanted)))
+    if missing:
+        print("empty, since the file is missing:", *sorted(missing), file=sys.stderr)
     # A step is worked out again each time it is read, so keep the result of those read twice.
     for step in steps:
         reads = uses[step["name"]] + (step["name"] in names)
@@ -281,5 +299,12 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
 
 
 if __name__ == "__main__":
-    data, folder, work = map(Path, sys.argv[1:4])
-    print(json.dumps(job(data, folder, work, sys.argv[4:] or list(OUTPUTS)), indent=1))
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    for folder in ("data", "output", "work"):
+        parser.add_argument(folder, type=Path)
+    parser.add_argument("tables", nargs="*", help="every table, if left out")
+    parser.add_argument("--allow-missing", action="store_true", help="leave out missing files")
+    args = parser.parse_args()
+    names = args.tables or list(OUTPUTS)
+    built = job(args.data, args.output, args.work, names, allow_missing=args.allow_missing)
+    print(json.dumps(built, indent=1))

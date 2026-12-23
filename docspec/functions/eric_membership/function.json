@@ -51,5 +51,75 @@
       "type": "Utf8"
     }
   ],
-  "tests": []
+  "tests": [
+    {
+      "name": "joined, left and never joined",
+      "inputs": {
+        "state_years": [
+          {
+            "Year": 2020,
+            "State_Abbr": "CA"
+          },
+          {
+            "Year": 2020,
+            "State_Abbr": "PA"
+          },
+          {
+            "Year": 2020,
+            "State_Abbr": "TX"
+          },
+          {
+            "Year": 2024,
+            "State_Abbr": "CA"
+          },
+          {
+            "Year": 2024,
+            "State_Abbr": "PA"
+          },
+          {
+            "Year": 2024,
+            "State_Abbr": "TX"
+          }
+        ]
+      },
+      "expected": [
+        {
+          "State_Abbr": "CA",
+          "Year": 2020,
+          "eric_member_election_day": false,
+          "eric_member_intercycle": "non_member"
+        },
+        {
+          "State_Abbr": "PA",
+          "Year": 2020,
+          "eric_member_election_day": true,
+          "eric_member_intercycle": "full_cycle_member"
+        },
+        {
+          "State_Abbr": "TX",
+          "Year": 2020,
+          "eric_member_election_day": true,
+          "eric_member_intercycle": "joined_mid_cycle"
+        },
+        {
+          "State_Abbr": "CA",
+          "Year": 2024,
+          "eric_member_election_day": false,
+          "eric_member_intercycle": "non_member"
+        },
+        {
+          "State_Abbr": "PA",
+          "Year": 2024,
+          "eric_member_election_day": true,
+          "eric_member_intercycle": "full_cycle_member"
+        },
+        {
+          "State_Abbr": "TX",
+          "Year": 2024,
+          "eric_member_election_day": false,
+          "eric_member_intercycle": "exited_mid_cycle"
+        }
+      ]
+    }
+  ]
 }

@@ -5,31 +5,17 @@ WITH joined AS (
   FROM county_totals c
 ), money AS (
   SELECT c.*, m.* EXCEPT ("Year", "State_Abbr", county_fips_2022), b.* EXCEPT ("Year", county_fips_2022),
-         share(b.election_spend_total_usd, c.eavs_regist_tot) AS spend_per_voter,
-         -- The combined budget file once dropped the study's operating and capital parts.
-         (b.finance_harmonized_source = 'mohr_mit_opcap' AND b.election_spend_operating_usd IS NULL AND b.election_spend_capital_usd IS NULL
-          AND m.mohr_operating_total >= 0
-          AND abs(m.mohr_operating_total + m.mohr_capital_total - b.election_spend_total_usd)
-              <= greatest(1.0, 0.01 * abs(b.election_spend_total_usd))) IS TRUE AS use_study_parts,
-         (code(b.coa_authority_tier) IN ('county_gov_full_authority', 'county_or_independent_city_full_authority', 'county_gov_only')
-          AND NOT (code(b.coa_authority_tier) = 'county_gov_only' AND (code(b.alfin_unit_scope) = 'all_local_units_combined') IS TRUE)
-          AND (code(b.coa_scope_grade) = 'general_admin_proxy') IS NOT TRUE
-          AND b.alfin_code89_general_gov_usd > 0 AND b.alfin_total_direct_exp_usd > 0) IS TRUE AS share_is_comparable,
-         share(b.election_spend_total_usd, b.alfin_total_direct_exp_usd) AS spend_share
+         share(b.election_spend_total_usd, c.eavs_regist_tot) AS spend_per_voter
   FROM joined c
   LEFT JOIN election_costs_study m
     ON m."Year" = c."Year" AND m."State_Abbr" = c."State_Abbr" AND m.county_fips_2022 = c.county_fips_2022
   LEFT JOIN election_budgets b ON b."Year" = c."Year" AND b.county_fips_2022 = c.county_fips_2022
 )
-SELECT c.* EXCEPT (election_spend_operating_usd, election_spend_capital_usd, is_headline_comparable),
+SELECT c.* EXCEPT (is_headline_comparable),
        array_has_any(partly, make_array('turnout_tot', 'regist_tot', 'mail_ret', 'mail_rej_tot')) OR dropped_muni_voter_share > 0 AS is_partial_county_reporting,
        county_completeness(dropped_muni_voter_share, array_has_any(partly, make_array('turnout_tot', 'regist_tot', 'mail_ret', 'mail_rej_tot')))
          AS county_rollup_completeness_tier,
        0.0 AS excluded_errata_voter_share,
-       CASE WHEN use_study_parts THEN mohr_operating_total ELSE election_spend_operating_usd END AS election_spend_operating_usd,
-       CASE WHEN use_study_parts THEN mohr_capital_total ELSE election_spend_capital_usd END AS election_spend_capital_usd,
-       CASE WHEN share_is_comparable THEN coalesce(published_share, CASE WHEN spend_share BETWEEN 0 AND 1 AND spend_share < 1 THEN spend_share END)
-            END AS election_share_of_county_budget,
        is_headline_comparable AND (election_spend_total_usd < 500 OR spend_per_voter < 0.25) IS NOT TRUE AS is_headline_comparable,
        CASE WHEN is_headline_comparable AND (election_spend_total_usd < 500 OR spend_per_voter < 0.25 OR dropped_muni_voter_share > 0.05) IS NOT TRUE
             THEN spend_per_voter END AS election_spend_per_reg_voter_usd,

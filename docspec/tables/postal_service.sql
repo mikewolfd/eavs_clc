@@ -11,12 +11,12 @@ WITH weeks AS (
   SELECT "Year", county_fips_2022, max(zcta3_count) AS areas,
          CASE WHEN "Year" >= 2026 THEN CASE WHEN bool_or(usps_mod_has_sdc_or_mpfr) THEN true
               WHEN count(usps_mod_has_sdc_or_mpfr) = count(*) THEN false END END AS has_new_plant,
-         avg(on_time) FILTER (WHERE is_election_mail) AS election_on_time,
-         avg(on_time_plus1) FILTER (WHERE is_election_mail) AS election_on_time_plus1,
-         avg(days) FILTER (WHERE is_election_mail) AS election_days,
-         avg(on_time) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_on_time,
-         avg(on_time_plus1) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_on_time_plus1,
-         avg(days) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_days
+         avg(weighted_on_time_pct) FILTER (WHERE is_election_mail) AS election_on_time,
+         avg(weighted_on_time_plus1_pct) FILTER (WHERE is_election_mail) AS election_on_time_plus1,
+         avg(weighted_avg_days_to_deliver) FILTER (WHERE is_election_mail) AS election_days,
+         avg(weighted_on_time_pct) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_on_time,
+         avg(weighted_on_time_plus1_pct) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_on_time_plus1,
+         avg(weighted_avg_days_to_deliver) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_days
   FROM weeks
   WHERE near_election OR NOT year_has_election_weeks
   GROUP BY "Year", county_fips_2022
@@ -33,7 +33,7 @@ WITH weeks AS (
          CASE WHEN sum(greatest(coalesce(res_ratio, 0.0), 0.0)) OVER (PARTITION BY county_fips_2022) > 0 THEN res_ratio ELSE tot_ratio END AS w
   FROM (
     SELECT *, row_number() OVER (PARTITION BY zcta3, county_fips_2022 ORDER BY year DESC NULLS LAST, quarter DESC NULLS LAST) AS choice
-    FROM zcta3_to_county
+    FROM hud_zcta3_county
   ) z
   WHERE choice = 1
 ), averaged AS (

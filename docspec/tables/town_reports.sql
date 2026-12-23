@@ -1,8 +1,8 @@
 -- Every number that a state, a survey or a tax filing gives for a town or city, one row each, with
 -- the place as that source writes it. `towns` finds the office.
 WITH maine AS (
-  SELECT "Year", municipality, ballots, upper(status) AS status
-  FROM me_mail
+  SELECT "Year", municipality, ballot_count AS ballots, upper(ballot_status) AS status
+  FROM maine_mail_ballots
   WHERE NOT regexp_like(municipality, '^total\b', 'i')
     AND NOT (county_code IS NULL AND regexp_like(municipality, ':\s*\d+'))
 ), mohr AS (

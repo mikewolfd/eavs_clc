@@ -21,18 +21,26 @@
       "arguments": [
         [
           "ny_osc_st3",
-          "ca_sco",
-          "mohr_mit_opcap",
-          "mohr_mit_opcap",
-          "mohr_general",
-          null
+          "split_op_cap"
         ],
         [
-          "split_op_cap",
-          "unsplit",
-          "split_op_cap",
-          "unsplit",
-          "unsplit",
+          "ca_sco",
+          "unsplit"
+        ],
+        [
+          "mohr_mit_opcap",
+          "split_op_cap"
+        ],
+        [
+          "mohr_mit_opcap",
+          "unsplit"
+        ],
+        [
+          "mohr_general",
+          "unsplit"
+        ],
+        [
+          null,
           null
         ]
       ],

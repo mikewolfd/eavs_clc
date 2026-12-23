@@ -1,33 +1,54 @@
-# Data steps that run in DocSpec
+# Tables built in DocSpec
 
-[DocSpec](https://github.com/Formspec-Labs/docspec-rs) runs SQL jobs and records exactly what each
-one read, ran and wrote. The Python pipeline is still the one that builds the published tables.
-This folder is a trial of moving that work over one table at a time.
+This folder builds every published answer table, and the tables between them and the source files,
+as one [DocSpec](https://github.com/Formspec-Labs/docspec-rs) job. DocSpec runs the SQL and records
+exactly what each step read, ran and wrote. The Python pipeline still downloads and cleans the
+source files, and still publishes the tables until every one here is checked against it.
 
-## The function catalog
+| Path | What it holds |
+| --- | --- |
+| `sources.json` | Each source file: where to find it, and the type of every column the SQL reads |
+| `tables/` | One SQL file per table. Its first lines say what the table is for |
+| `functions/` | Calculations that several tables share, each with its own tests |
+| `outputs.json` | The tables to write, with their columns and sort order |
+| `build.py` | Writes the job from the files above |
+| `compare.py`, `compare_all.py` | List every difference between Python's tables and these |
+| `limits.json` | Memory and size limits for a run |
 
-`functions/` holds one folder per reusable calculation. Each has a `function.json` with its
-description, columns and tests, and is either SQL or a program.
+A name is either a source or a table, never both. No source may read a file that a table here
+writes, so one job always builds everything from the same source files.
 
-| Function | Kind | What it does |
-| --- | --- | --- |
-| `share` | SQL | Part of a whole, empty when the whole is zero or missing |
-| `reported` | SQL | A reported count, empty when the source gave a negative code |
-| `weight` | SQL | A count to weight by, zero when it is missing |
-| `unless` | SQL | A value, empty when a condition rules it out |
-| `partly_reported` | SQL | Whether some but not all rows reported |
-| `code` | SQL | A text code without outer spaces or capital letters |
-| `four_week_mean` | SQL | The mean of up to four weekly values |
-| `covered_rates` | SQL | One rate per state, year and measure, only where enough voters are covered |
-| `registration_jumps` | Python | Calls `flag_regist_tot_jumps` from `eavs/geo_bridge.py` |
-| `vcu_admin_grain` | Python | Calls `classify_vcu_admin_grain` from `eavs/geo_bridge.py` |
+## Build the tables
 
-Build DocSpec (`cargo build --release` in its repository) and put `target/release` on your `PATH`.
-Then test every function, without any election data:
+Build DocSpec with `cargo build --release` in its repository, and put `target/release` on your
+`PATH`. A debug build gives the same tables but takes many times longer. Then:
 
 ```sh
-uv run docspec test-functions --catalog docspec/functions
+uv run python docspec/build.py data out work > job.json
+uv run docspec --limits docspec/limits.json job --spec job.json
 ```
 
-Before adding SQL that repeats, look here first. The two Python functions call the project's own
-code, so each rule still has one copy.
+Name tables after `work` to build only those. A missing source file stops the build. If a file
+often can't be had, give its source an `optional` reason. Pass `--allow-missing` to build from
+whatever files you have, with the rest left empty.
+
+## Add or change a table
+
+1. Put new source files in `sources.json`. A column is a type (`year`, `state`, `county`, `number`,
+   `text`, `label`, `flag`, `yes_no`, `date`), or a type with the names it goes by in the file.
+2. Write `tables/NAME.sql`. Read sources and other tables by name.
+3. Look in `functions/` before writing a calculation that another table may already have.
+4. For a table to publish, add its columns and sort order to `outputs.json`.
+
+Keep the short list on the left of a join, since DocSpec holds that side in memory. When a join
+compares some columns with `IS NOT DISTINCT FROM`, use it for all of them, or the join is slow.
+
+## Check your work
+
+```sh
+uv run pytest tests/test_docspec_build.py tests/test_docspec_compare.py
+uv run docspec test-functions --catalog docspec/functions
+uv run python docspec/compare_all.py COPY_OF_DATA WORK $(which docspec)
+```
+
+The last one builds every table twice, in Python and in DocSpec, and lists every difference.

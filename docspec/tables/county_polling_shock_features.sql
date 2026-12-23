@@ -23,7 +23,7 @@ WITH offices AS (
   GROUP BY o.county_fips_2022
 ), machines AS (
   SELECT j.county_fips_2022, bool_or(t.verifier_has_paperless_dre) AS has_paperless_dre
-  FROM town_equipment t
+  FROM verified_voting_dre_audit_2024_jurisdiction t
   JOIN jurisdictions j ON j.eavs_row_id = t.eavs_row_id AND j."Year" = 2024
   WHERE j.county_fips_2022 IS NOT NULL
   GROUP BY j.county_fips_2022

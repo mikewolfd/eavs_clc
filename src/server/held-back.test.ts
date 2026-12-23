@@ -62,7 +62,7 @@ test('A state keeps its totals when numbers only traded rows, and loses them whe
   for (const abbr of ['ME', 'NH']) assert.ok(computeStateMetric(store, abbr, 2012, 'purge_rate').value !== null, abbr);
   const ny = await getStateDetail('NY', 2016);
   assert.equal(ny?.kpis.registeredVoters, null);
-  assert.match(ny!.heldBackNote!, /New York's total of registered voters/);
+  assert.match(ny!.heldBack!.note, /New York's total of registered voters/);
   const summary = await getAllStatesSummary(2016);
   assert.equal(summary.states.find((s) => s.stateAbbr === 'NY')?.registeredVoters, null);
 });
@@ -91,6 +91,41 @@ test('No county count is left that is far from the elections on both sides', asy
       if (!r.registTot || !before || !after || Math.max(before, after) / Math.min(before, after) > 1.35) continue;
       const ratio = Math.min(...[before, after].map((v) => Math.max(v / r.registTot!, r.registTot! / v)));
       if (ratio > 1.6) off.push(`${r.countyName}, ${r.stateAbbr} ${r.year}: ${before}, ${r.registTot}, ${after}`);
+    }
+  }
+  assert.deepEqual(off, [], 'check these and add them to corrections.csv and the known-error list');
+});
+
+test('Ballot counts that cannot be right are left out, and the numbers next to them stay', async () => {
+  const faulkner = await getCountyDetail('05045', 2008);
+  assert.equal(faulkner?.turnoutTotal, null);
+  assert.ok(faulkner!.registeredVoters);
+  assert.equal((await getTownDetail('4400377720', 2020))?.turnoutTotal, null);
+  assert.equal((await getCountyDetail('01003', 2014))?.turnoutTotal, null);
+  const alabama = await getStateDetail('AL', 2014);
+  assert.equal(alabama?.kpis.turnoutTotal, null);
+  assert.ok(alabama!.kpis.registeredVoters);
+  assert.match(alabama!.heldBack!.note, /Alabama's total of ballots cast/);
+  assert.ok((await getStateDetail('RI', 2020))?.kpis.turnoutTotal, 'towns that traded rows still add up');
+});
+
+test('A place with two errors in one year leaves out both numbers', async () => {
+  const region = await getCountyDetail('09110', 2024);
+  assert.equal(region?.registeredVoters, null);
+  assert.equal(region!.turnoutTotal, null);
+  assert.match(region!.heldBack!.note, /registered voters.*ballots cast/);
+});
+
+test('No county ballot count is left that is far from the same kind of election on both sides', async () => {
+  const store = await getCoreStore();
+  const off: string[] = [];
+  for (const list of store.countyHistoryByFips.values()) {
+    const ballots = new Map(list.map((r) => [r.year, r.turnoutTot]));
+    for (const r of list) {
+      const [before, after] = [ballots.get(r.year - 4), ballots.get(r.year + 4)];
+      if (!r.turnoutTot || !before || !after || Math.max(before, after, r.turnoutTot) < 1000) continue;
+      const ratio = Math.min(...[before, after].map((v) => Math.max(v / r.turnoutTot!, r.turnoutTot! / v)));
+      if (ratio > 3) off.push(`${r.countyName}, ${r.stateAbbr} ${r.year}: ${before}, ${r.turnoutTot}, ${after}`);
     }
   }
   assert.deepEqual(off, [], 'check these and add them to corrections.csv and the known-error list');

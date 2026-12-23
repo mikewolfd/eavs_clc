@@ -29,23 +29,22 @@ export function HomeMap() {
 
   useEffect(load, [measure]);
 
-  if (error) {
-    return (
-      <div>
-        <p className="m-0 mb-3">The map couldn't load.</p>
-        <button type="button" onClick={load} className="dd-btn dd-btn-secondary">
-          Try again
-        </button>
-      </div>
-    );
-  }
-  if (!data) return <div className="min-h-[520px]" aria-busy="true" />;
+  const problem = error && (
+    <p role="alert" className="mt-0 mb-4 text-[15px]">
+      This map couldn't load.{' '}
+      <button type="button" onClick={load} className="p-0 bg-transparent border-0 text-[var(--blue)] underline cursor-pointer">
+        Try again
+      </button>
+    </p>
+  );
+  // As tall as the finished map, so that the page below it stays put.
+  if (!data) return <div className="min-h-[779px] sm:min-h-[709px]">{problem}</div>;
 
   const { tileMap, year } = data;
   const reported = tileMap.states.filter((s) => s.value !== null).sort((a, b) => b.value! - a.value!);
   const highest = reported[0];
   const lowest = reported.at(-1);
-  const missing = tileMap.states.filter((s) => s.value === null).map((s) => s.stateName);
+  const missing = tileMap.states.filter((s) => s.value === null).map((s) => s.stateName).sort();
 
   return (
     <section
@@ -55,6 +54,7 @@ export function HomeMap() {
       <h2 id="home-map-heading" className="font-serif text-[24px] leading-snug font-semibold m-0 mb-3">
         How did states compare in {year}?
       </h2>
+      {problem}
       <StateTileMap
         bare
         states={tileMap.states}
@@ -79,6 +79,7 @@ export function HomeMap() {
             </select>
           </div>
         }
+        note={data.measureOptions.find((o) => o.key === tileMap.measureKey)?.description}
       />
       <p className="mt-4 mb-0 text-[14px] text-[var(--ink-soft)]">
         {highest && lowest && (

@@ -438,11 +438,16 @@ const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string; hat
   4: { bg: '#9a3412', fg: '#ffffff', border: '1px solid #7c2d12' },
 };
 
+function coverageNote(s: StateTileDatum): string {
+  return s.partialCoverage ? `, from counties with ${Math.round(s.partialCoverage * 100)}% of its voters` : '';
+}
+
 export function StateTileMap({
   states,
   legend,
   measureLabel,
   header,
+  note,
   bare = false,
 }: {
   states: StateTileDatum[];
@@ -450,12 +455,15 @@ export function StateTileMap({
   measureLabel: string;
   /** Replaces the measure's name at the top, for example with a menu of measures. */
   header?: React.ReactNode;
+  /** What the measure counts, in a sentence or two. */
+  note?: string;
   /** Leaves out the card, and shrinks the map to fit its column instead of scrolling. */
   bare?: boolean;
 }) {
   const [asList, setAsList] = useState(false);
-  const [hovered, setHovered] = useState<StateTileDatum | null>(null);
+  const [pointedAt, setPointedAt] = useState<string | null>(null);
   const byAbbr = new Map(states.map((s) => [s.stateAbbr, s]));
+  const hovered = pointedAt ? byAbbr.get(pointedAt) : undefined;
 
   return (
     <div className={bare ? 'state-map-fit' : 'dd-card p-5'}>
@@ -475,6 +483,8 @@ export function StateTileMap({
           {asList ? 'Show as a map' : 'Show as a list'}
         </button>
       </div>
+
+      {note && <p className="mt-0 mb-3 text-[14px] text-[var(--ink-soft)]">{note}</p>}
 
       {legend && legend.length > 0 && !asList && (
         <div className="flex flex-wrap items-center gap-3 mb-4 text-[12px] font-mono-data text-[var(--ink-soft)]">
@@ -499,10 +509,15 @@ export function StateTileMap({
           <div className="min-h-[24px] mb-3 text-[13px] font-mono-data text-[var(--ink-soft)]" aria-live="polite">
             {hovered ? (
               <span>
-                <strong>{hovered.stateName}</strong>: {hovered.formattedValue} ({hovered.statusLabel})
+                <strong>{hovered.stateName}</strong>: {hovered.formattedValue}
+                {hovered.value !== null && ` (${hovered.statusLabel})`}
+                {coverageNote(hovered)}
               </span>
             ) : (
-              <span>Select a state to see its page.</span>
+              <span>
+                Select a state to see its page.
+                <span className="state-map-hint"> For the numbers, show it as a list.</span>
+              </span>
             )}
           </div>
 
@@ -519,10 +534,11 @@ export function StateTileMap({
                   <Link
                     key={cell.abbr}
                     to={`/places/${cell.abbr.toLowerCase()}`}
-                    onMouseEnter={() => datum && setHovered(datum)}
-                    onFocus={() => datum && setHovered(datum)}
-                    onMouseLeave={() => setHovered(null)}
-                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'Not reported'}`}
+                    onMouseEnter={() => setPointedAt(cell.abbr)}
+                    onFocus={() => setPointedAt(cell.abbr)}
+                    onMouseLeave={() => setPointedAt(null)}
+                    onBlur={() => setPointedAt(null)}
+                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'No usable number'}${datum ? coverageNote(datum) : ''}`}
                     className="flex flex-col items-center justify-center min-h-[46px] rounded-[4px] no-underline state-tile transition-transform hover:scale-[1.04]"
                     style={{
                       gridColumn: cell.col,
@@ -572,7 +588,10 @@ export function StateTileMap({
                         {s.stateName} ({s.stateAbbr})
                       </Link>
                     </td>
-                    <td className="font-mono-data font-semibold">{s.formattedValue}</td>
+                    <td className="font-mono-data font-semibold">
+                      {s.formattedValue}
+                      <span className="font-normal text-[12px] text-[var(--ink-muted)]">{coverageNote(s)}</span>
+                    </td>
                     {!bare && <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>}
                     {!bare && (
                       <td className="font-mono-data">

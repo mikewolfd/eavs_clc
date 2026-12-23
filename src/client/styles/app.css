@@ -355,6 +355,11 @@
 .state-map-fit {
   container-type: inline-size;
 }
+@container (min-width: 480px) {
+  .state-map-hint {
+    display: none;
+  }
+}
 @container (max-width: 479px) {
   .state-tile-value {
     display: none;

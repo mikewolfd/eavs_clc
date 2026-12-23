@@ -115,7 +115,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     shortLabel: 'Wait at the polls',
     unit: 'minutes',
     topicSlug: 'polling-places',
-    description: 'Estimated average wait to vote in person, from a national voter survey. Where too few people in a county answered, we show the state estimate.',
+    description: 'Estimated average wait to vote in person, from a national voter survey. Where too few people in a county answered, we show the state estimate. For a state, this is its middle county.',
     formula: `Direct SPAE county mean (n ≥ ${MIN_WAIT_RESPONSES}) or state MRP baseline`,
     eavsItems: 'MIT SPAE + State MRP',
     source: 'Survey of the Performance of American Elections (MIT)',
@@ -128,7 +128,7 @@ export const MEASURE_SPECS: Record<string, MeasureSpec> = {
     shortLabel: 'Voters / poll worker',
     unit: 'ratio',
     topicSlug: 'machines',
-    description: 'People who voted in person on Election Day, for each poll worker. Where a county did not report that count, we use everyone who voted.',
+    description: 'People who voted in person on Election Day, for each poll worker. Where a county did not report that count, we use everyone who voted. For a state, this is its middle county.',
     formula: 'Election Day in-person voters, or total turnout if blank ÷ Total poll workers (F1b or F1a ÷ D3a)',
     eavsItems: 'D3a, F1b, F1a',
     source: 'Federal election survey (EAVS)',
@@ -576,12 +576,50 @@ export function getMetricFromCounty(r: CountyYearRecord, key: string): {
   }
 }
 
+interface MetricValue {
+  value: number | null;
+  numerator: number | null;
+  denominator: number | null;
+}
+
+/** Measures that come as one number per state, or as an estimate for every county. The rest are added up from counties. */
+const WHOLE_STATE_MEASURES = new Set([
+  'uocava_rejection_rate',
+  'turnout_rate',
+  'no_president_vote_rate',
+  'disability_turnout_gap',
+  'reporting_score',
+  'wait_minutes',
+]);
+
+/** A state's number needs counties with at least this share of the state's voters behind it. */
+const MIN_STATE_COVERAGE = 0.5;
+
+/** The share of a state's voters who live in counties that have this measure. */
+function stateCoverage(counties: CountyYearRecord[], key: string): number {
+  const size = counties.some((c) => c.turnoutTot) ? 'turnoutTot' : 'registTot';
+  const voters = (list: CountyYearRecord[]) => list.reduce((sum, c) => sum + (c[size] ?? 0), 0);
+  const all = voters(counties);
+  return all > 0 ? voters(counties.filter((c) => getMetricFromCounty(c, key).value !== null)) / all : 1;
+}
+
+/** A state's number for one measure, with the share of its voters it covers. Null when it covers too few. */
 export function computeStateMetric(
   store: CoreStore,
   stateAbbr: string,
   year: number,
   key: string,
-): { value: number | null; numerator: number | null; denominator: number | null } {
+): MetricValue & { coverage: number } {
+  const metric = computeWithoutCoverage(store, stateAbbr, year, key);
+  if (metric.value === null || WHOLE_STATE_MEASURES.has(key)) return { ...metric, coverage: 1 };
+  const counties = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === stateAbbr);
+  const coverage = stateCoverage(counties, key);
+  return coverage < MIN_STATE_COVERAGE
+    ? { value: null, numerator: null, denominator: null, coverage }
+    : { ...metric, coverage };
+}
+
+function computeWithoutCoverage(store: CoreStore, stateAbbr: string, year: number, key: string): MetricValue {
   const m1 = store.mart1ByStateYear.get(`${year}:${stateAbbr}`);
   const sc = store.scoreStateByStateYear.get(`${year}:${stateAbbr}`);
   if (key === 'uocava_rejection_rate') {
@@ -798,6 +836,7 @@ export function buildMeasureOptions(store: CoreStore, keys: string[] = Object.ke
     return {
       key,
       label: spec.label,
+      description: spec.description,
       unit: spec.unit,
       topicSlug: spec.topicSlug,
       levelSupport: spec.levelSupport,

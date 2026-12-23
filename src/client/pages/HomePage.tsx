@@ -151,7 +151,7 @@ export function HomePage() {
       <section className="py-14 border-b border-[var(--line)]" aria-labelledby="topics-heading">
         <div className="dd-container">
           <p className="eyebrow m-0 mb-2">Topics</p>
-          <h2 id="topics-heading" className="font-serif text-[32px] font-semibold m-0">
+          <h2 id="topics-heading" className="font-serif text-[32px] leading-tight font-semibold m-0">
             What do you want to know?
           </h2>
           <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-8 max-w-[68ch]">
@@ -188,7 +188,7 @@ export function HomePage() {
         <div className="dd-container grid gap-x-14 gap-y-8 lg:grid-cols-2">
           <div>
             <p className="eyebrow m-0 mb-2">Places</p>
-            <h2 id="places-heading" className="font-serif text-[32px] font-semibold m-0">
+            <h2 id="places-heading" className="font-serif text-[32px] leading-tight font-semibold m-0">
               What does it look like where you live?
             </h2>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0 max-w-[52ch]">
@@ -218,7 +218,7 @@ export function HomePage() {
           <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
             <div>
               <p className="eyebrow m-0 mb-2">Data</p>
-              <h2 id="data-heading" className="font-serif text-[32px] font-semibold m-0">
+              <h2 id="data-heading" className="font-serif text-[32px] leading-tight font-semibold m-0">
                 Want the data itself?
               </h2>
               <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0 max-w-[68ch]">

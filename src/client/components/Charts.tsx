@@ -430,12 +430,13 @@ const US_TILE_GRID: Array<{ abbr: string; col: number; row: number }> = [
 /** Missing data is hatched, so that it never looks like a low value. */
 const HATCH = 'repeating-linear-gradient(135deg, transparent 0 4px, rgb(91 95 104 / 0.22) 4px 5px)';
 
+/** Text on every color has a contrast of at least 4.5 to 1. */
 const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string; hatch?: string }> = {
-  0: { bg: 'var(--paper)', fg: 'var(--ink-muted)', border: '1.5px dashed var(--ink-muted)', hatch: HATCH },
+  0: { bg: 'var(--paper)', fg: 'var(--ink-soft)', border: '1.5px dashed var(--ink-muted)', hatch: HATCH },
   1: { bg: '#ede9df', fg: 'var(--ink)', border: '1px solid var(--line-strong)' },
   2: { bg: '#fed7aa', fg: '#431407', border: '1px solid #f5b97d' },
-  3: { bg: '#ea580c', fg: '#ffffff', border: '1px solid #c2410c' },
-  4: { bg: '#9a3412', fg: '#ffffff', border: '1px solid #7c2d12' },
+  3: { bg: 'var(--orange)', fg: '#ffffff', border: '1px solid var(--orange-deep)' },
+  4: { bg: '#7c2d12', fg: '#ffffff', border: '1px solid #5f210c' },
 };
 
 function coverageNote(s: StateTileDatum): string {
@@ -550,7 +551,7 @@ export function StateTileMap({
                     }}
                   >
                     <span className="font-mono-data text-[13px] font-semibold leading-none">{cell.abbr}</span>
-                    <span className="state-tile-value font-mono-data text-[12px] tracking-tighter leading-tight opacity-90">
+                    <span className="state-tile-value font-mono-data text-[12px] tracking-tighter leading-tight">
                       {datum?.value !== null && datum ? datum.formattedValue.replace(' per 1,000', '') : '—'}
                     </span>
                   </Link>

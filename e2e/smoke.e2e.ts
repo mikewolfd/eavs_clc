@@ -52,6 +52,17 @@ for (const address of [...PAGES, ...WORKED_OUT]) {
   });
 }
 
+test('The browser tab shows the site icon, on inner pages too', async () => {
+  const html = await (await fetch(`${BASE_URL}/places/ma/25017`)).text();
+  const icons = [...html.matchAll(/<link rel="(?:icon|apple-touch-icon)" href="([^"]+)"/g)].map((m) => m[1]);
+  assert.equal(icons.length, 3);
+  for (const icon of icons) {
+    const res = await fetch(new URL(icon, `${BASE_URL}/places/ma/25017`));
+    assert.equal(res.status, 200, `${icon} is missing`);
+    assert.match(res.headers.get('content-type') ?? '', /^image\//, `${icon} is not an image`);
+  }
+});
+
 /** Tables where a place that has its own page must be a link. */
 const TABLE_PAGES = [
   '/places',

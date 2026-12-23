@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <!-- The bars from the header, on paper so that the black one shows on a dark tab. -->
+  <rect width="32" height="32" rx="6" fill="#f6f4ee" />
+  <rect x="4" y="16" width="6" height="12" rx="1" fill="#16181d" />
+  <rect x="13" y="10" width="6" height="18" rx="1" fill="#1d4ed8" />
+  <rect x="22" y="4" width="6" height="24" rx="1" fill="#c2410c" />
+</svg>

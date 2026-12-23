@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { StateDetailResponse } from '../../server/types';
+import { HeldBackNote } from '../components/HeldBack';
 import { ApiLink } from '../components/ApiLink';
 import {
   ErrorState,
@@ -113,7 +114,9 @@ export function StatePage() {
               <div className="font-serif text-[28px] font-semibold text-[var(--ink)] mt-1">
                 {data.kpis.registeredVoters !== null
                   ? data.kpis.registeredVoters.toLocaleString('en-US')
-                  : 'Not reported'}
+                  : data.heldBackNote
+                    ? 'Left out'
+                    : 'Not reported'}
               </div>
               <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">On the list in {data.year}</div>
             </div>
@@ -140,6 +143,8 @@ export function StatePage() {
               </div>
             </div>
           </div>
+
+          {data.heldBackNote && <HeldBackNote note={data.heldBackNote} />}
 
           {data.governanceBanner && (
             <div

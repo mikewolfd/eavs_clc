@@ -11,7 +11,7 @@
     "start": "NODE_ENV=production node dist/server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test src/normalize-poller.test.ts src/server/analytics.test.ts src/server/ddk-client.test.ts src/server/data-service.test.ts src/server/reconciliation.test.ts src/server/api-contract.test.ts src/__tests__/vcu-remediation.test.ts src/server/visitor-findings.test.ts src/client/sort.test.ts",
+    "test": "tsx --test src/normalize-poller.test.ts src/server/analytics.test.ts src/server/ddk-client.test.ts src/server/data-service.test.ts src/server/reconciliation.test.ts src/server/api-contract.test.ts src/__tests__/vcu-remediation.test.ts src/server/visitor-findings.test.ts src/server/held-back.test.ts src/client/sort.test.ts",
     "test:static": "tsx --test src/static/static-site.test.ts",
     "test:unit": "tsx --test src/normalize-poller.test.ts src/server/analytics.test.ts",
     "test:contract": "tsx --test src/server/api-contract.test.ts src/server/reconciliation.test.ts",

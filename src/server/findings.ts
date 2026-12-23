@@ -117,7 +117,7 @@ type Metric = keyof typeof PLACE_LIMITS;
 
 const valueOf = (c: CountyYearRecord, key: string): number | null => getMetricFromCounty(c, key).value;
 const bucketOf = (c: CountyYearRecord) =>
-  computePeerBucket(c.registTot, c.ruralPct, { isStatisticalCountyRollup: c.isStatisticalCountyRollup });
+  computePeerBucket(c.groupVoters, c.ruralPct, { isStatisticalCountyRollup: c.isStatisticalCountyRollup });
 const stateNameOf = (store: CoreStore, abbr: string) => store.statesByAbbr.get(abbr)?.name ?? abbr;
 const isPresent = (v: number | null): v is number => v !== null;
 const median = (vals: Array<number | null>): number | null => computeQuantiles(vals)?.median ?? null;

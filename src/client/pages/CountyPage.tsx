@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { api, type ZipLookup } from '../api';
 import type { CountyDetailResponse } from '../../server/types';
+import { HeldBackNote, missing } from '../components/HeldBack';
 import { ApiLink } from '../components/ApiLink';
 import {
   ErrorState,
@@ -128,13 +129,13 @@ export function CountyPage() {
             <div className="dd-card p-4">
               <div className="eyebrow">Registered voters</div>
               <div className="font-serif text-[26px] font-semibold mt-1">
-                {data.registeredVoters !== null ? data.registeredVoters.toLocaleString('en-US') : 'Not reported'}
+                {data.registeredVoters !== null ? data.registeredVoters.toLocaleString('en-US') : missing(data.heldBack?.counts, 'registered')}
               </div>
             </div>
             <div className="dd-card p-4">
               <div className="eyebrow">Ballots cast</div>
               <div className="font-serif text-[26px] font-semibold mt-1">
-                {data.turnoutTotal !== null ? data.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                {data.turnoutTotal !== null ? data.turnoutTotal.toLocaleString('en-US') : missing(data.heldBack?.counts, 'ballots')}
               </div>
             </div>
             <div className="dd-card p-4">
@@ -150,6 +151,8 @@ export function CountyPage() {
               </div>
             </div>
           </div>
+
+          {data.heldBack && <HeldBackNote note={data.heldBack.note} />}
 
           {data.leftOut && (
             <div role="note" aria-label="What these numbers leave out" className="mt-5 bg-[var(--orange-soft)] border-l-4 border-[var(--orange)] p-4 rounded-r-[6px] text-[15px] text-[var(--ink)]">
@@ -301,16 +304,16 @@ export function CountyPage() {
                       {v.vcuAdminGrain ?? 'municipality'}
                     </td>
                     <td className="font-mono-data">
-                      {v.registeredVoters !== null ? v.registeredVoters.toLocaleString('en-US') : 'Not reported'}
+                      {v.registeredVoters !== null ? v.registeredVoters.toLocaleString('en-US') : missing(v.heldBack?.counts, 'registered')}
                     </td>
                     <td className="font-mono-data">
-                      {v.turnoutTotal !== null ? v.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                      {v.turnoutTotal !== null ? v.turnoutTotal.toLocaleString('en-US') : missing(v.heldBack?.counts, 'ballots')}
                     </td>
                     <td className="font-mono-data">
                       {v.mailRejectionRate !== null ? `${(v.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
                     </td>
                     <td className="font-mono-data">
-                      {v.purgeRate !== null ? `${(v.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                      {v.purgeRate !== null ? `${(v.purgeRate * 100).toFixed(1)}%` : missing(v.heldBack?.counts, 'registered', 'removed')}
                     </td>
                   </tr>
                 )}
@@ -397,16 +400,16 @@ export function CountyPage() {
                       </Link>
                     </td>
                     <td className="font-mono-data">
-                      {h.turnoutTotal !== null ? h.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                      {h.turnoutTotal !== null ? h.turnoutTotal.toLocaleString('en-US') : missing(h.heldBack, 'ballots')}
                     </td>
                     <td className="font-mono-data">
-                      {h.mailRejectionRate !== null ? `${(h.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                      {h.mailRejectionRate !== null ? `${(h.mailRejectionRate * 100).toFixed(2)}%` : missing(h.heldBack, 'mail')}
                     </td>
                     <td className="font-mono-data">
-                      {h.mailReturnRate !== null ? `${(h.mailReturnRate * 100).toFixed(1)}%` : 'Not reported'}
+                      {h.mailReturnRate !== null ? `${(h.mailReturnRate * 100).toFixed(1)}%` : missing(h.heldBack, 'mail')}
                     </td>
                     <td className="font-mono-data">
-                      {h.purgeRate !== null ? `${(h.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                      {h.purgeRate !== null ? `${(h.purgeRate * 100).toFixed(1)}%` : missing(h.heldBack, 'registered', 'removed')}
                     </td>
                   </tr>
                 )}

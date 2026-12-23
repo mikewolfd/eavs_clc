@@ -7,7 +7,7 @@ import { ErrorState, LoadingState, UnknownsBox } from '../components/UiPrimitive
 import { SortableTable } from '../components/SortableTable';
 import { UNUSUAL_SPREAD } from '../../server/analytics';
 import { SURVEY_ITEM_YEAR } from '../../server/thresholds';
-import { ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
+import { CONTACT_EMAIL, ERRATA_EDIT_URL, REPO_URL, SITE_NAME, usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
 /** The newest year in a list such as "2020;2024". */
@@ -208,12 +208,24 @@ export function MethodPage() {
         <section id="mistakes" aria-labelledby="mistakes-heading" className="night-band rounded-[6px] p-6 sm:p-8">
           <h2 id="mistakes-heading" className="font-serif text-[26px] font-semibold m-0 mb-2">Found a mistake?</h2>
           <p className="text-[16px] text-[var(--on-night-muted)] m-0 mb-5 max-w-[66ch]">
-            First see if it is in the list above. If not, suggest a new line for the list. It is a
-            public file on GitHub, and you need a free account there to send a change.
+            First see if it is in the list above. If not, email{' '}
+            <a href={`mailto:${CONTACT_EMAIL}`} className="text-white underline">
+              {CONTACT_EMAIL}
+            </a>
+            . Say which place, which year and which number, and how you know it is wrong. If you use
+            GitHub, you can also suggest a new line for the list yourself.
           </p>
-          <a href={ERRATA_EDIT_URL} className="dd-btn dd-btn-dark-outline">
-            Suggest a correction on GitHub
-          </a>
+          <div className="flex flex-wrap gap-3">
+            <a
+              href={`mailto:${CONTACT_EMAIL}?subject=${encodeURIComponent(`Mistake on ${SITE_NAME}`)}`}
+              className="dd-btn dd-btn-dark-outline"
+            >
+              Email a correction
+            </a>
+            <a href={ERRATA_EDIT_URL} className="dd-btn dd-btn-dark-outline">
+              Suggest a correction on GitHub
+            </a>
+          </div>
         </section>
 
         <section aria-labelledby="catalog-heading" id="sources">

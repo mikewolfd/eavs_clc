@@ -1,7 +1,9 @@
 -- One election budget per county and year. Budgets for elections alone come first. A county with
 -- none gets its whole clerk or administration budget, marked as not comparable.
 WITH rows AS (
-  SELECT *, false AS is_new FROM county_election_budgets_harmonized
+  SELECT * EXCEPT (coa_scope_grade),
+         coalesce(coa_scope_grade, CASE WHEN is_preferred_source THEN 'election_only' END) AS coa_scope_grade
+  FROM county_election_budgets_harmonized
 ), new_rows AS (
   -- Michigan, Washington and Virginia audits that the combined file doesn't have yet.
   SELECT m.*, m.election_spend_operating_usd IS NOT NULL AND m.election_spend_capital_usd IS NOT NULL
@@ -17,7 +19,7 @@ WITH rows AS (
          election_spend_total_usd, election_spend_operating_usd, election_spend_capital_usd, election_spend_debt_usd,
          cycle4_operating_spend_per_active_voter, cycle4_total_spend_per_active_voter,
          alfin_code89_general_gov_usd, alfin_total_direct_exp_usd, alfin_survey_kind, alfin_has_county_gov, alfin_unit_scope,
-         election_share_of_county_budget, is_new
+         election_share_of_county_budget, false AS is_new
   FROM rows
   UNION ALL
   SELECT "Year", "State_Abbr", county_fips_2022, source_system, coa_scope_grade, authority_coverage_tier, spend_basis, NULL,

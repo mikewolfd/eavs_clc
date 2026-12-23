@@ -3166,11 +3166,14 @@
       "source_system": "label",
       "coa_scope_grade": "label",
       "authority_coverage_tier": "label",
-      "spend_basis": "label",
       "cost_class": "label",
       "data_quality_flag": "label",
       "alfin_survey_kind": "label",
       "alfin_unit_scope": "label",
+      "spend_basis": {
+        "rule": "label",
+        "missing": "'actual_expenditure'"
+      },
       "is_preferred_source": "yes_no",
       "is_headline_comparable": "yes_no",
       "alfin_has_county_gov": "yes_no",

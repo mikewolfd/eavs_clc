@@ -5,6 +5,9 @@ export const REPO_URL = 'https://github.com/mikewolfd/eavs_clc';
 /** The public list of known reporting errors. GitHub opens it as an edit the reader can propose. */
 export const ERRATA_EDIT_URL = `${REPO_URL}/edit/main/eavs/assets/upstream_errata.csv`;
 
+/** Where readers send mistakes they find. The only place this address is written. */
+export const CONTACT_EMAIL = 'mdeeb@civictechdc.org';
+
 /** Names the browser tab after the page. Pass null while the page is still loading. */
 export function usePageTitle(title: string | null): void {
   useEffect(() => {

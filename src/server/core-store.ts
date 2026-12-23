@@ -11,6 +11,7 @@ import {
   VT_SHIFT_YEARS,
 } from './analytics.js';
 import type { DdkCatalogState } from './catalog.js';
+import type { HeldBack } from './held-back.js';
 import type { MailReason } from './mail-reasons.js';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR } from './thresholds.js';
 import type { FindingDetail, MeasureOption, MeasureUnit, VcuJurisdictionRow } from './types.js';
@@ -257,6 +258,12 @@ export interface CountyYearRecord {
   registryIsPartialCountyFeed: boolean;
   registryCoveredJurisdictionName: string | null;
   vtShiftQuarantineFlag: boolean;
+  /** Set when the federal file's numbers for this county-year are wrong and left out. */
+  heldBack: HeldBack | null;
+  /** Registered voters used to pick similar counties. The nearest election's count when this year's is held back. */
+  groupVoters: number | null;
+  /** Set when a town was moved between this county and another. */
+  townsMovedNote: string | null;
   alfinHasCountyGov: boolean | null;
   alfinUnitScope: string | null;
   // Mart 2
@@ -774,7 +781,7 @@ const WHOLE_STATE_MEASURES = new Set([
 ]);
 
 /** A state's number needs counties with at least this share of the state's voters behind it. */
-const MIN_STATE_COVERAGE = 0.5;
+export const MIN_STATE_COVERAGE = 0.5;
 
 /** The share of a state's voters who live in counties that have this measure. */
 function stateCoverage(counties: CountyYearRecord[], key: string): number {
@@ -1196,6 +1203,9 @@ export function buildSyntheticCountyRecord(
     registryIsPartialCountyFeed: Boolean(knownPartialFeedCity),
     registryCoveredJurisdictionName: knownPartialFeedCity,
     vtShiftQuarantineFlag: meta.stateAbbr === 'VT' && VT_SHIFT_YEARS.has(year),
+    heldBack: null,
+    groupVoters: null,
+    townsMovedNote: null,
     alfinHasCountyGov: null,
     alfinUnitScope: null,
     mailTrans: null,

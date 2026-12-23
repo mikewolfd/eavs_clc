@@ -23,7 +23,7 @@ from eavs.geo_bridge import (
 
 def test_load_historical_overrides_integrity_and_validation(tmp_path: Path) -> None:
     overrides = load_historical_overrides()
-    assert len(overrides) == 92
+    assert len(overrides) == 94
     assert set(overrides["geo_resolution"]).issubset(GEO_RESOLUTIONS)
 
     # Verify all 67 New England 2006 county rows are present.
@@ -756,3 +756,22 @@ def test_r8_pre_recoded_10digit_county_overrides_remain_compatible() -> None:
     assert bridge.loc["2012|VA|5151500000|BEDFORD CITY|1", "county_fips_2022"] == "51019"
     assert bridge.loc["2006|CT|0900100000|FAIRFIELD COUNTY|1", "county_fips_2020"] == "09001"
     assert pd.isna(bridge.loc["2006|CT|0900100000|FAIRFIELD COUNTY|1", "county_fips_2022"])
+
+
+def test_swapped_maine_town_codes_go_to_the_named_town() -> None:
+    rows = pd.DataFrame(
+        {
+            "eavs_row_id": ["a", "b", "c"],
+            "Year": [2024, 2024, 2024],
+            "State_Abbr": ["ME", "ME", "ME"],
+            "FIPSCode": ["2301955225", "2303155085", "2300560545"],
+            "Jurisdiction_Name": ["OLD ORCHARD BEACH", "OLD TOWN", "PORTLAND"],
+            "regist_tot": [9265, 7215, 60000],
+        }
+    )
+    bridge = build_geo_bridge(rows, out_path=None).set_index("Jurisdiction_Name")
+    assert bridge.loc["OLD ORCHARD BEACH", "canonical_geo_id"] == "2303155085"
+    assert bridge.loc["OLD ORCHARD BEACH", "county_fips_2022"] == "23031"
+    assert bridge.loc["OLD TOWN", "canonical_geo_id"] == "2301955225"
+    assert bridge.loc["OLD TOWN", "county_fips_2022"] == "23019"
+    assert bridge.loc["PORTLAND", "canonical_geo_id"] == "2300560545"

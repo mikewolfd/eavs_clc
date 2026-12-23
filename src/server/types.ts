@@ -1,3 +1,5 @@
+import type { HeldBack, HeldCount } from './held-back.js';
+
 /** How a measure's value is written. `points` is a gap between two shares. */
 export type MeasureUnit =
   | 'percent'
@@ -562,6 +564,8 @@ export interface VcuJurisdictionRow {
   reportingTier?: string | null;
   hasUpstreamErrataFlag?: boolean;
   vtShiftQuarantineFlag: boolean;
+  /** Set when the federal file's numbers for this office are wrong and left out. */
+  heldBack: HeldBack | null;
   smallNSuppressedFlag: boolean;
   pworkerStatutoryFloorFlag: boolean;
 }
@@ -587,6 +591,7 @@ export interface TownDetailResponse {
   mailReturned: number | null;
   reportingPct: number | null;
   summarySentence: string;
+  heldBack: HeldBack | null;
   measures: StateMeasureCompare[];
   history: Array<{
     year: number;
@@ -594,6 +599,8 @@ export interface TownDetailResponse {
     turnoutTotal: number | null;
     mailRejectionRate: number | null;
     purgeRate: number | null;
+    /** Counts left out that year because the federal file has them wrong. */
+    heldBack: HeldCount[];
   }>;
 }
 
@@ -636,6 +643,8 @@ export interface StateDetailResponse {
     reportingPct: number | null;
     reportingTier: string;
   };
+  /** Why the registered voter total is left out, when it is. */
+  heldBackNote: string | null;
   districts: DistrictSummary[];
   measures: StateMeasureCompare[];
   findings: FindingCardSummary[];
@@ -693,6 +702,7 @@ export interface CountyDetailResponse {
   registryCoveredJurisdictionName?: string | null;
   pworkerStatutoryFloorFlag?: boolean;
   vtShiftQuarantineFlag?: boolean;
+  heldBack: HeldBack | null;
   unknowns?: string[];
   /** The largest place whose voters the county's numbers miss, because it crosses county lines. */
   leftOut: { id: string; name: string; registeredVoters: number; others: number } | null;
@@ -715,6 +725,8 @@ export interface CountyDetailResponse {
     purgeRate: number | null;
     mailReturnRate: number | null;
     turnoutTotal: number | null;
+    /** Counts left out that year because the federal file has them wrong. */
+    heldBack: HeldCount[];
   }>;
   findings: FindingCardSummary[];
   rules: Array<{ label: string; value: string; source: string }>;

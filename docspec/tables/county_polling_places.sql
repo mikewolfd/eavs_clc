@@ -5,8 +5,8 @@ WITH offices AS (
          reported(turnout_ev) AS early, reported(turnout_mail) AS mail, reported(turnout_allmail) AS all_mail, reported(precinct_tot) AS precincts,
          reported(pollplace_ev_tot) AS early_sites, reported(pworker_tot) AS workers,
          unless(impossible_sites(reported(pollplace_ed_tot), reported(regist_actv), reported(precinct_tot)), reported(pollplace_ed_tot)) AS sites
-  FROM jurisdictions
-  WHERE "Year" IN (2020, 2024) AND county_fips_2022 IS NOT NULL
+  FROM county_rows
+  WHERE "Year" IN (2020, 2024)
 ), counties AS (
   SELECT "Year", county_fips_2022, sum(active) AS active, sum(turnout) AS turnout, sum(election_day) AS election_day, sum(early) AS early,
          -- Some offices count all-mail voters inside their mail voters. Then only the larger number counts.

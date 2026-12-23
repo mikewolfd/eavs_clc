@@ -7,23 +7,28 @@ WITH towns AS (
 ), voters AS (
   SELECT "Year", county_fips_2020, county_fips_2022, count(DISTINCT eavs_row_id) AS towns, sum(regist_tot) AS voters
   FROM jurisdictions
-  WHERE "State_Abbr" = 'CT' AND regist_tot > 0 AND county_fips_2020 IS NOT NULL AND county_fips_2022 IS NOT NULL
+  WHERE "State_Abbr" = 'CT' AND regist_tot > 0 AND regexp_like('regist_tot', wrong_row) IS NOT TRUE
+    AND county_fips_2020 IS NOT NULL AND county_fips_2022 IS NOT NULL
   GROUP BY "Year", county_fips_2020, county_fips_2022
-), latest AS (
-  SELECT * FROM voters WHERE "Year" = (SELECT max("Year") FROM voters)
 ), complete AS (
-  SELECT coalesce(t.county_fips_2020, v.county_fips_2020) AS county_fips_2020
-  FROM towns t
-  FULL JOIN latest v ON v.county_fips_2020 = t.county_fips_2020 AND v.county_fips_2022 = t.county_fips_2022
-  GROUP BY 1
-  HAVING count(*) = count(t.towns) AND count(*) = count(v.towns) AND sum(v.towns) >= sum(t.towns)
+  -- The newest year in which every town of the old county gave a number that can be right.
+  SELECT county_fips_2020, max("Year") AS year
+  FROM (
+    SELECT v."Year", v.county_fips_2020
+    FROM voters v
+    LEFT JOIN towns t ON t.county_fips_2020 = v.county_fips_2020 AND t.county_fips_2022 = v.county_fips_2022
+    JOIN (SELECT county_fips_2020, count(*) AS regions, sum(towns) AS towns FROM towns GROUP BY county_fips_2020) a
+      ON a.county_fips_2020 = v.county_fips_2020
+    GROUP BY v."Year", v.county_fips_2020
+    HAVING count(*) = count(t.towns) AND count(*) = max(a.regions) AND sum(v.towns) >= max(a.towns)
+  )
+  GROUP BY county_fips_2020
 ), shares AS (
   SELECT t.*, CAST(t.towns AS DOUBLE) / sum(t.towns) OVER (PARTITION BY t.county_fips_2020) AS town_share,
-         CASE WHEN c.county_fips_2020 IS NOT NULL
-              THEN v.voters / sum(v.voters) OVER (PARTITION BY t.county_fips_2020) END AS voter_share
+         v.voters / sum(v.voters) OVER (PARTITION BY t.county_fips_2020) AS voter_share
   FROM towns t
-  LEFT JOIN latest v ON v.county_fips_2020 = t.county_fips_2020 AND v.county_fips_2022 = t.county_fips_2022
   LEFT JOIN complete c ON c.county_fips_2020 = t.county_fips_2020
+  LEFT JOIN voters v ON v."Year" = c.year AND v.county_fips_2020 = t.county_fips_2020 AND v.county_fips_2022 = t.county_fips_2022
 ), pairs AS (
   SELECT p.*, CASE WHEN p.county_fips_2020 = '51515' AND p.county_fips_2022 = '51019' THEN 'merged_bedford'
                    WHEN p.county_fips_2020 = p.county_fips_2022 THEN 'unchanged'

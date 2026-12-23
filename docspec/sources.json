@@ -5205,5 +5205,18 @@
         ]
       }
     }
+  },
+  "corrections": {
+    "asset": "corrections.csv",
+    "columns": {
+      "Year": "year",
+      "State_Abbr": "state",
+      "level": "text",
+      "FIPSCode": "text",
+      "Jurisdiction_Name": "text",
+      "canonical_geo_id": "text",
+      "action": "text",
+      "columns": "text"
+    }
   }
 }

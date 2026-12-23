@@ -152,8 +152,7 @@ WITH general AS (
   FROM (
     SELECT "Year", county_fips_2022, bool_or(regist_tot_jump_flag) IS TRUE AS has_jump,
            nullif(sum(regist_actv) FILTER (WHERE regist_actv >= 0), 0) AS active, nullif(sum(turnout_tot) FILTER (WHERE turnout_tot >= 0), 0) AS turnout
-    FROM jurisdictions
-    WHERE county_fips_2022 IS NOT NULL
+    FROM county_rows
     GROUP BY "Year", county_fips_2022
   ) v
 ), surveyed AS (

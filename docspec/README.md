@@ -32,6 +32,18 @@ Name tables after `work` to build only those. A missing source file stops the bu
 often can't be had, give its source an `optional` reason. Pass `--allow-missing` to build from
 whatever files you have, with the rest left empty.
 
+## Known wrong survey numbers
+
+`eavs/assets/corrections.csv` lists survey numbers that can't be right. To leave one out, add a line
+there. No SQL changes. `jurisdictions` keeps every number as filed and marks the wrong ones, so read
+the table that fits what you are adding up:
+
+- `town_offices` for one office
+- `county_rows` for a county
+- `state_rows` for a state
+
+They differ because two towns' swapped numbers are wrong for each town but still add up for the county.
+
 ## Add or change a table
 
 1. Put new source files in `sources.json`. A column is a type (`year`, `state`, `county`, `number`,
@@ -51,4 +63,5 @@ uv run docspec test-functions --catalog docspec/functions
 uv run python docspec/compare_all.py COPY_OF_DATA WORK $(which docspec)
 ```
 
-The last one builds every table twice, in Python and in DocSpec, and lists every difference.
+The last one builds every table twice, in Python and in DocSpec, and lists every difference. Python
+doesn't leave out the known wrong numbers, so each of them is listed as empty only in DocSpec.

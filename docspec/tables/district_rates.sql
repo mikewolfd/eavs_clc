@@ -8,11 +8,11 @@ WITH places AS (
   FROM county_totals
   UNION ALL
   SELECT "Year", 'state', "State_Abbr", sum(turnout_tot), sum(regist_tot), sum(mail_ret), sum(mail_rej_tot), sum(prov_tot), sum(prov_rej), sum(remov_tot)
-  FROM jurisdictions GROUP BY "Year", "State_Abbr"
+  FROM state_rows GROUP BY "Year", "State_Abbr"
   UNION ALL
   SELECT j."Year", 'town', j.canonical_geo_id, sum(turnout_tot), sum(regist_tot), sum(mail_ret), sum(mail_rej_tot), sum(prov_tot), sum(prov_rej),
          CASE WHEN bool_or(e.place IS NOT NULL) IS NOT TRUE THEN sum(remov_tot) END
-  FROM jurisdictions j
+  FROM (SELECT * REPLACE ({each number in timeseries: unless(regexp_like('$c', wrong_row), $c) AS $c}) FROM jurisdictions) j
   LEFT JOIN known_errors e ON e.rule = 'mart3_mask_juris_fips10' AND e."Year" = j."Year" AND e."State_Abbr" = j."State_Abbr" AND e.place = j."FIPSCode"
   WHERE j."State_Abbr" IN ('CT', 'MA', 'ME', 'NH', 'RI', 'WI') AND code(j.geo_resolution) IN ('municipality_single_county', 'multi_county', 'municipal_board')
   GROUP BY j."Year", j.canonical_geo_id

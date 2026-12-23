@@ -342,7 +342,7 @@ export interface ZipPlace {
     name: string;
     stateAbbr: string;
     share: number;
-    /** Congressional districts in this county's part of the ZIP code, most homes first. Empty when we can't tell. */
+    /** Congressional districts in this county's part of the ZIP code, main one first. Empty when we can't tell. */
     districts: Array<{ name: string; code: string }>;
     /** Whether the site has pages for this state's districts. */
     hasDistricts: boolean;

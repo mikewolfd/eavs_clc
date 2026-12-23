@@ -39,13 +39,13 @@ WITH rates AS (
   -- Modeled waits are shown only when the model passed its own test.
   SELECT "Year", county_fips_2022,
          CASE WHEN mrp_kill_gate_passed AND NOT mrp_point_estimates_killed
-              THEN coalesce(mrp_wait_mean_minutes, mrp_wait_minutes_mean) END AS mrp_wait_minutes_mean,
+              THEN mrp_wait_mean_minutes END AS mrp_wait_minutes_mean,
          coalesce(mrp_kill_gate_passed, NOT mrp_point_estimates_killed) AS mrp_kill_gate_passed,
-         coalesce(wait_model_mode, CASE WHEN mrp_kill_gate_passed AND NOT mrp_point_estimates_killed
-                                        THEN 'mrp_validated' ELSE 'descriptive_shock_and_telemetry_only' END) AS model_mode
+         CASE WHEN mrp_kill_gate_passed AND NOT mrp_point_estimates_killed
+              THEN 'mrp_validated' ELSE 'descriptive_shock_and_telemetry_only' END AS model_mode
   FROM polling_wait_times_mrp_county
 ), checkins AS (
-  SELECT coalesce(TRY_CAST(left(election_date, 4) AS BIGINT), election_year) AS "Year", county_fips_2022,
+  SELECT TRY_CAST(left(election_date, 4) AS BIGINT) AS "Year", county_fips_2022,
          sum(checkins_count) FILTER (WHERE code(voting_phase) = 'election_day') AS tenex_ed_checkins_total
   FROM tenex_checkins
   GROUP BY 1, 2

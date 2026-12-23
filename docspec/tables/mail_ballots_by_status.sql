@@ -40,13 +40,12 @@ WITH nevada AS (
   FROM nevada_channels
   WHERE channel IS NOT NULL
 ), maine AS (
-  SELECT m."Year", coalesce(t.county_fips_2022, m.county_fips_2022, '23000') AS county_fips_2022, coalesce(m.ballot_count, 0.0) AS ballots,
+  SELECT "Year", coalesce(county_fips_2022, '23000') AS county_fips_2022, coalesce(ballot_count, 0.0) AS ballots,
          upper(coalesce(rec_type, '')) AS returned_by, upper(coalesce(issued_type, '')) AS issued_by, upper(coalesce(ballot_status, '')) AS status,
          upper(coalesce(rejection_reason, '')) AS reason,
          upper(coalesce(rec_type, '')) = 'EL' OR upper(coalesce(issued_type, '')) IN ('EL', 'FWAB') OR upper(coalesce(req_type, '')) = 'FPCA'
            OR upper(coalesce(ballot_type, '')) = 'FW' AS is_uocava
-  FROM maine_mail_ballots m
-  LEFT JOIN maine_towns t ON t.town = town_name(m.municipality)
+  FROM maine_ballots_by_county
 ), maine_ballots AS (
   SELECT m.*, regexp_replace(c.county_name, '(?i) County$', '') AS county_name, returned_by IN ('MA', 'EL') AS came_back,
          returned_by IN ('MA', 'EL') AND status IN ('REJ', 'RNC') AND reason NOT IN ('BRU', 'VIP', 'SBR', 'LDB') AS was_rejected

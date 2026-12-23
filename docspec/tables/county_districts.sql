@@ -3,7 +3,7 @@
 WITH lists AS (
   SELECT 1 AS list, 'block_vap_2020' AS weight_basis, congress, "State_Abbr", county_fips_2022 AS county, county_name, district, cd_code, share, weight, is_split_county, is_zero_pop_sliver
   FROM county_to_cd_vap_weights WHERE congress IN (118, 119)
-  UNION ALL SELECT 2, 'pop_2020_geocorr', congress, "State_Abbr", county_fips_2022, county_name, district, cd_code, share, weight, is_split_county, is_zero_pop_sliver
+  UNION ALL SELECT 2, 'pop_2020_geocorr', congress, "State_Abbr", county_fips_2022, county_name, district, cd_code, share, weight, NULL, false
   FROM mcdc_geocorr2022_county_to_cd WHERE congress IN (118, 119, 120)
 ), best AS (
   SELECT *, list = min(list) OVER (PARTITION BY congress) AS is_best, district_code(district) AS cd_geoid FROM lists

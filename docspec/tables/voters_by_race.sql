@@ -43,7 +43,7 @@ WITH alabama_ballots AS (
   UNION ALL
   SELECT 'nc_voter_roll', "Year", county_fips_2022, sum(coalesce(voter_count, 0.0)),
          sum(CASE WHEN upper(race_code) = 'B' THEN coalesce(voter_count, 0.0) ELSE 0.0 END),
-         sum(CASE WHEN upper(ethnic_code) = 'HL' THEN coalesce(voter_count, 0.0) ELSE 0.0 END),
+         CAST(NULL AS DOUBLE), -- The public file leaves out who is Hispanic.
          sum(CASE WHEN upper(race_code) = 'W' THEN coalesce(voter_count, 0.0) ELSE 0.0 END),
          sum(CASE WHEN upper(race_code) = 'A' THEN coalesce(voter_count, 0.0) ELSE 0.0 END)
   FROM nc_voters_by_race

@@ -6,7 +6,7 @@ WITH matched AS (
   FROM precinct_districts d
   JOIN precinct_towns t
     ON t."Year" = d."Year" AND t."State_Abbr" = d."State_Abbr" AND t.county_fips_2022 = d.county_fips_2022
-   AND t.precinct = d.precinct AND t.precinct_raw = d.precinct_raw
+   AND t.precinct = d.precinct
 ), maine AS (
   SELECT "Year", congress FROM matched WHERE "State_Abbr" = 'ME' GROUP BY "Year", congress
   HAVING coalesce(sum(adults) FILTER (WHERE canonical_geo_id IS NOT NULL), 0.0) < 0.5 * sum(adults)

@@ -1,17 +1,7 @@
 -- Mail ballots from the states' own files: sent, returned, accepted, rejected and fixed by the
 -- voter. Primaries are left out when the file also has the general election.
-WITH maine AS (
-  SELECT m."Year", m.election, m.ballot_count AS ballots, upper(m.ballot_status) AS status,
-         CASE WHEN m.county_fips_2022 BETWEEN '23001' AND '23031' THEN m.county_fips_2022
-              ELSE coalesce(t.county_fips_2022, b.county_fips_2022) END AS county_fips_2022
-  FROM maine_mail_ballots m
-  LEFT JOIN maine_towns t ON t.town = town_name(m.municipality)
-  LEFT JOIN maine_towns b
-    ON b.town = regexp_replace(town_name(m.municipality), '\s+(CITY|TOWN|PLT|TWP|UNORG(ANIZED)?(\s+TERRITORY)?|UT)$', '')
-  WHERE m.municipality IS NOT NULL AND NOT regexp_like(m.municipality, '^total\b', 'i')
-    AND NOT (m.county_code IS NULL AND regexp_like(m.municipality, ':\s*\d+'))
-), north_carolina AS (
-  SELECT "Year", county_fips_2022, election, coalesce(ballots, 0.0) AS ballots, upper(coalesce(status, '')) AS status
+WITH north_carolina AS (
+  SELECT "Year", county_fips_2022, coalesce(ballots, 0.0) AS ballots, upper(coalesce(status, '')) AS status
   FROM nc_mail
   WHERE upper(request) = 'MAIL'
 ), wisconsin AS (
@@ -19,7 +9,7 @@ WITH maine AS (
   SELECT *, row_number() OVER (PARTITION BY year, county_fips_2022 ORDER BY kind, coalesce(as_of_date, '') DESC) AS choice
   FROM (
     SELECT *, election_kind(election) AS kind,
-           coalesce("Year", TRY_CAST(substr(election, strpos(election, '20'), 4) AS BIGINT), TRY_CAST(left(as_of_date, 4) AS BIGINT)) AS year
+           coalesce(TRY_CAST(substr(election, strpos(election, '20'), 4) AS BIGINT), TRY_CAST(left(as_of_date, 4) AS BIGINT)) AS year
     FROM wi_mail
     WHERE NOT is_statewide_total
   ) w
@@ -41,7 +31,7 @@ WITH maine AS (
          CASE WHEN challenged IS NOT NULL AND not_cured IS NOT NULL THEN greatest(challenged - not_cured, 0.0) END
   FROM ut_mail
   UNION ALL SELECT 'or_multnomah', 'or_multnomah_returns', "Year", county_fips_2022, NULL, NULL, returned, NULL, NULL, NULL FROM or_mail
-  UNION ALL SELECT 'nc_absentee', 'mail_incl_uocava', "Year", county_fips_2022, election, ballots,
+  UNION ALL SELECT 'nc_absentee', 'mail_incl_uocava', "Year", county_fips_2022, NULL, ballots,
          CASE WHEN is_returned THEN ballots ELSE 0.0 END, CASE WHEN is_accepted THEN ballots ELSE 0.0 END,
          CASE WHEN is_returned AND NOT is_accepted THEN ballots ELSE 0.0 END,
          CASE WHEN is_accepted AND status LIKE '%CURED%' THEN ballots ELSE 0.0 END
@@ -60,11 +50,11 @@ WITH maine AS (
   FROM oh_mail
   UNION ALL SELECT 'wi_absentee', 'wi_absentee_county', year, county_fips_2022, election, sent, returned, NULL, NULL, NULL
   FROM wisconsin WHERE choice = 1
-  UNION ALL SELECT 'me_absentee', 'me_absentee_summary', "Year", county_fips_2022, NULL, coalesce(ballots, 0.0),
-         CASE WHEN regexp_like(status, '^(ACT|ACU|ACH|REJ|RNC)$|ACC|REJ') THEN coalesce(ballots, 0.0) ELSE 0.0 END,
-         CASE WHEN regexp_like(status, '^(ACT|ACU|ACH)$|ACC') THEN coalesce(ballots, 0.0) ELSE 0.0 END,
-         CASE WHEN regexp_like(status, 'REJ|^RNC$') THEN coalesce(ballots, 0.0) ELSE 0.0 END, NULL
-  FROM maine WHERE county_fips_2022 IS NOT NULL
+  UNION ALL SELECT 'me_absentee', 'me_absentee_summary', "Year", county_fips_2022, NULL, coalesce(ballot_count, 0.0),
+         CASE WHEN regexp_like(upper(ballot_status), '^(ACT|ACU|ACH|REJ|RNC)$|ACC|REJ') THEN coalesce(ballot_count, 0.0) ELSE 0.0 END,
+         CASE WHEN regexp_like(upper(ballot_status), '^(ACT|ACU|ACH)$|ACC') THEN coalesce(ballot_count, 0.0) ELSE 0.0 END,
+         CASE WHEN regexp_like(upper(ballot_status), 'REJ|^RNC$') THEN coalesce(ballot_count, 0.0) ELSE 0.0 END, NULL
+  FROM maine_ballots_by_county WHERE county_fips_2022 IS NOT NULL
   UNION ALL SELECT 'wa_sos', 'wa_sos_all_mail_reconciliation', "Year", county_fips_2022, election, NULL, returned, accepted, rejected, NULL
   FROM wa_mail
 ), ranked AS (
@@ -87,6 +77,6 @@ SELECT "Year", county_fips_2022, 'nj_periodic_pdf', first_value(code(report_type
        first_value(sent ORDER BY choice) FILTER (WHERE sent IS NOT NULL),
        first_value(returned ORDER BY choice) FILTER (WHERE returned IS NOT NULL),
        first_value(accepted ORDER BY choice) FILTER (WHERE accepted IS NOT NULL),
-       first_value(rejected ORDER BY choice) FILTER (WHERE rejected IS NOT NULL), NULL
+       NULL, NULL
 FROM new_jersey
 GROUP BY "Year", county_fips_2022

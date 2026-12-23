@@ -2,9 +2,8 @@
 -- the place as that source writes it. `towns` finds the office.
 WITH maine AS (
   SELECT "Year", municipality, ballot_count AS ballots, upper(ballot_status) AS status
-  FROM maine_mail_ballots
-  WHERE NOT regexp_like(municipality, '^total\b', 'i')
-    AND NOT (county_code IS NULL AND regexp_like(municipality, ':\s*\d+'))
+  FROM maine_ballots_by_county
+  WHERE municipality IS NOT NULL
 ), mohr AS (
   -- The survey lists some towns twice.
   SELECT "Year", "State_Abbr", max(county_fips_2022) AS county_fips_2022, code, max(jurisdiction_name) AS name, max(kind) AS kind,

@@ -29,7 +29,7 @@ WITH county_lookup AS (
   UNION ALL
   -- The ranked-choice file covers primaries, so where a general election is on file it adds only ranked ballots.
   SELECT 'nyc_rcv_cvr', 'county', r."Year", r."State_Abbr", r.county, r.ballots, r.under, r.over, r.residual,
-         CASE WHEN r.is_rcv AND r.rcv_rounds > 1 THEN r.exhausted END, g.county IS NOT NULL
+         CASE WHEN r.rcv_rounds > 1 THEN r.exhausted END, g.county IS NOT NULL
   FROM nyc_ranked_ballots r
   LEFT JOIN (SELECT DISTINCT "Year", county FROM nyc_ballots) g ON g."Year" = r."Year" AND g.county = r.county
   UNION ALL
@@ -43,7 +43,7 @@ WITH county_lookup AS (
   UNION ALL SELECT 'wi_dane_2026g_cvr', 'county', "Year", "State_Abbr", county, ballots, under, over, residual, NULL, false FROM dane_wi_ballots
   UNION ALL
   -- Minneapolis lies inside one district, the 5th.
-  SELECT 'minneapolis_rcv_cvr', 'district', "Year", 'MN', '2705', ballots, under, over, residual, CASE WHEN is_rcv AND rcv_rounds > 1 THEN exhausted END, false
+  SELECT 'minneapolis_rcv_cvr', 'district', "Year", 'MN', '2705', ballots, under, over, NULL, NULL, false
   FROM minneapolis_ballots
 ), totals AS (
   SELECT source, kind, "Year", coalesce(r."State_Abbr", s."State_Abbr") AS "State_Abbr", CASE kind WHEN 'state' THEN coalesce(r."State_Abbr", s."State_Abbr") ELSE county END AS place,

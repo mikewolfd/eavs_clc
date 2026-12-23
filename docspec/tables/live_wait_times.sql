@@ -1,7 +1,7 @@
 -- Wait times that counties posted while people were voting. Some post minutes, and some post only
 -- a range that stops at "over an hour", so the two are never mixed.
 WITH posted AS (
-  SELECT *, coalesce(election_year, TRY_CAST(left(election_id, 4) AS BIGINT), TRY_CAST(left(polled_utc, 4) AS BIGINT)) AS "Year",
+  SELECT *, TRY_CAST(left(polled_utc, 4) AS BIGINT) AS "Year",
          code(wait_measurement_type) AS kind,
          CASE WHEN wait_minutes BETWEEN 0 AND 1440 THEN wait_minutes END AS possible_minutes
   FROM polling_wait_times_telemetry

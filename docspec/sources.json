@@ -485,16 +485,7 @@
           "state"
         ]
       },
-      "accreditation_status": "text",
-      "accredited": {
-        "rule": "text",
-        "from": [
-          "initial_accreditation_date",
-          "accreditation_date",
-          "accredited_date",
-          "date_accredited"
-        ]
-      }
+      "accreditation_status": "text"
     }
   },
   "fedreg_documents": {
@@ -677,7 +668,6 @@
           "county_fips_2020"
         ]
       },
-      "acs_end_year": "number",
       "cvap_5yr_vintage": {
         "rule": "label",
         "missing": "'2020-2024'"
@@ -1022,7 +1012,6 @@
           "Jurisdiction_Name"
         ]
       },
-      "is_multi_county": "flag",
       "total_deactivated": "number",
       "no_response": "number"
     },
@@ -1134,8 +1123,6 @@
           "county_fips_2020"
         ]
       },
-      "snapshot_t0_date": "label",
-      "snapshot_t1_date": "label",
       "data_source_tier": {
         "rule": "label",
         "missing": "'sentinel_roll_panel'"
@@ -1147,30 +1134,13 @@
           "eric_regime_at_cycle"
         ]
       },
-      "license": {
-        "rule": "label",
-        "from": [
-          "data_license",
-          "sentinel_source_license"
-        ]
-      },
-      "race_disparity_source": "label",
-      "birdie_gate_passed": "flag",
       "is_churn_anomaly_flag": "yes_no",
       "window_days": "number",
-      "interval_days": "number",
       "observed_removal_rate": "number",
-      "voter_churn_rate": "number",
       "expected_demographic_churn_rate": "number",
-      "expected_churn_rate": "number",
       "excess_churn_zscore": "number",
-      "sentinel_churn_anomaly_z": "number",
       "eb_posterior_churn_rate": "number",
-      "nmf_reconstruction_residual": "number",
-      "black_vs_white_removal_gap_pp": "number",
-      "sentinel_black_vs_white_removal_gap_pp": "number",
-      "hisp_vs_white_removal_gap_pp": "number",
-      "sentinel_hisp_vs_white_removal_gap_pp": "number"
+      "nmf_reconstruction_residual": "number"
     }
   },
   "sentinel_transitions": {
@@ -1182,13 +1152,6 @@
       "county_fips_2022"
     ],
     "columns": {
-      "Year": {
-        "rule": "year",
-        "from": [
-          "Year",
-          "election_year"
-        ]
-      },
       "State_Abbr": {
         "rule": "state",
         "from": [
@@ -1650,14 +1613,6 @@
     ],
     "columns": {
       "county_fips_2022": "county",
-      "election_year": {
-        "rule": "year",
-        "from": [
-          "election_year",
-          "Year"
-        ]
-      },
-      "election_id": "label",
       "polled_utc": "label",
       "site_id": "label",
       "wait_category": "label",
@@ -1687,9 +1642,7 @@
       },
       "mrp_point_estimates_killed": "flag",
       "mrp_kill_gate_passed": "yes_no",
-      "mrp_wait_mean_minutes": "number",
-      "mrp_wait_minutes_mean": "number",
-      "wait_model_mode": "label"
+      "mrp_wait_mean_minutes": "number"
     }
   },
   "chen_wait_times": {
@@ -1744,13 +1697,6 @@
     "columns": {
       "county_fips_2022": "county",
       "election_date": "text",
-      "election_year": {
-        "rule": "year",
-        "from": [
-          "election_year",
-          "Year"
-        ]
-      },
       "voting_phase": "label",
       "checkins_count": "number"
     }
@@ -1791,16 +1737,6 @@
           "county_fips_2022",
           "county_fips",
           "county_fips_2020"
-        ]
-      },
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
         ]
       },
       "sent": {
@@ -1911,16 +1847,6 @@
           "county_fips_2020"
         ]
       },
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
-        ]
-      },
       "returned": {
         "rule": "number",
         "from": [
@@ -1947,16 +1873,6 @@
           "county_fips_2022",
           "county_fips",
           "county_fips_2020"
-        ]
-      },
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
         ]
       },
       "ballots": {
@@ -2000,16 +1916,6 @@
           "county_fips_2020"
         ]
       },
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
-        ]
-      },
       "ballots": {
         "rule": "number",
         "from": [
@@ -2035,13 +1941,6 @@
       "wi_absentee_*county*.parquet"
     ],
     "columns": {
-      "Year": {
-        "rule": "year",
-        "from": [
-          "Year",
-          "year"
-        ]
-      },
       "county_fips_2022": {
         "rule": "county",
         "from": [
@@ -2178,12 +2077,6 @@
           "vbm_ballots_tallied"
         ]
       },
-      "rejected": {
-        "rule": "number",
-        "from": [
-          "vbm_ballots_rejected"
-        ]
-      },
       "report_type": {
         "rule": "text",
         "missing": "'nj_periodic_pdf'"
@@ -2230,10 +2123,6 @@
           "county_fips_2020"
         ]
       },
-      "election_id": {
-        "rule": "text",
-        "missing": "'_general'"
-      },
       "return_channel_scope": {
         "rule": "label",
         "missing": "'eavs_usps_only'"
@@ -2252,8 +2141,7 @@
       "usps_mpfr_lpc_affected_flag": "yes_no",
       "usps_suspended_po_count": "number",
       "predicted_late_rejection_rate": "number",
-      "predicted_late_rej_share": "number",
-      "mail_predicted_late_rate": "number"
+      "predicted_late_rej_share": "number"
     }
   },
   "mohr_general_finance": {
@@ -2624,7 +2512,6 @@
       },
       "disaster_number": "number",
       "is_tribal_noncounty_declaration": "flag",
-      "state_has_tribal_noncounty_declaration": "flag",
       "incident_begin_date": "text",
       "declaration_date": "text"
     },
@@ -2818,50 +2705,6 @@
       "code_89_total_usd": "number",
       "county_gov_general_expenditure_usd": "number",
       "total_general_expenditure_usd": "number"
-    }
-  },
-  "election_vendor_checkbooks": {
-    "files": [
-      "election_vendor_checkbooks*.parquet"
-    ],
-    "columns": {
-      "Year": {
-        "rule": "year",
-        "from": [
-          "Year",
-          "fiscal_year"
-        ]
-      },
-      "county_fips_2022": {
-        "rule": "county",
-        "from": [
-          "county_fips_2022",
-          "county_fips",
-          "county_fips_2020"
-        ]
-      },
-      "is_multi_county_jurisdiction": "flag",
-      "jurisdiction_fips": {
-        "rule": "label",
-        "missing": "''"
-      },
-      "jurisdiction_scope": "label",
-      "vendor_canonical": "label",
-      "basis": {
-        "rule": "label",
-        "from": [
-          "award_or_paid_basis",
-          "usd_basis"
-        ]
-      },
-      "usd": {
-        "rule": "number",
-        "from": [
-          "award_or_paid_usd",
-          "vendor_contract_usd"
-        ]
-      },
-      "rebrand_post_oct2025_flag": "flag"
     }
   },
   "irs_990_grants": {
@@ -3160,7 +3003,6 @@
         "missing": "'A'"
       },
       "race_code": "text",
-      "ethnic_code": "text",
       "voter_count": "number"
     }
   },
@@ -3291,8 +3133,7 @@
       "aiannh_land_area_share": "number",
       "aian_cvap_share": "number",
       "aiannh_tract_cvap_share": "number",
-      "total_cvap_est": "number",
-      "race_schema_vintage": "label"
+      "total_cvap_est": "number"
     }
   },
   "pdb_county": {
@@ -3427,8 +3268,7 @@
         ]
       },
       "ssvr_share": "number",
-      "ss_turnout_share_weighted": "number",
-      "ss_turnout_share": "number"
+      "ss_turnout_share_weighted": "number"
     },
     "all": true
   },
@@ -3558,7 +3398,6 @@
         ]
       },
       "cd_code": "text",
-      "cd_name": "label",
       "share": {
         "rule": "number",
         "from": [
@@ -3570,9 +3409,7 @@
         "from": [
           "pop20"
         ]
-      },
-      "is_split_county": "yes_no",
-      "is_zero_pop_sliver": "flag"
+      }
     }
   },
   "precinct_crosswalk_2024": {
@@ -3671,17 +3508,11 @@
           "precinct_id_canonical"
         ]
       },
-      "precinct_raw": "text",
       "block_geoid_2020": "text",
-      "block_vap20_allocated": "number",
       "block_vap_2020": "number",
       "block_to_precinct_weight": "number",
       "das_small_area_risk_flag": "flag",
-      "race_taxonomy_vintage": "text",
-      "cd_geoid_118": "text",
-      "cd_geoid_119": "text",
-      "cd_geoid_120": "text",
-      "cd_geoid": "text"
+      "race_taxonomy_vintage": "text"
     }
   },
   "census_block_districts_2027": {
@@ -3715,13 +3546,6 @@
           "State_Abbr",
           "state_abbr",
           "state"
-        ]
-      },
-      "county": {
-        "rule": "county",
-        "from": [
-          "county_fips_2022",
-          "county_fips_2020"
         ]
       },
       "under": {
@@ -4024,10 +3848,6 @@
           "exhausted_ballots"
         ]
       },
-      "is_rcv": {
-        "rule": "yes_no",
-        "missing": "true"
-      },
       "rcv_rounds": {
         "rule": "number",
         "missing": "2"
@@ -4237,14 +4057,6 @@
           "election_year"
         ]
       },
-      "State_Abbr": {
-        "rule": "state",
-        "from": [
-          "State_Abbr",
-          "state_abbr",
-          "state"
-        ]
-      },
       "county": {
         "rule": "county",
         "from": [
@@ -4268,33 +4080,12 @@
           "overvote_ballots"
         ]
       },
-      "residual": {
-        "rule": "number",
-        "from": [
-          "residual_votes"
-        ]
-      },
       "ballots": {
         "rule": "number",
         "from": [
           "ballots_cast",
           "ballots"
         ]
-      },
-      "exhausted": {
-        "rule": "number",
-        "from": [
-          "rcv_exhausted_ballots",
-          "exhausted_ballots"
-        ]
-      },
-      "is_rcv": {
-        "rule": "yes_no",
-        "missing": "true"
-      },
-      "rcv_rounds": {
-        "rule": "number",
-        "missing": "2"
       }
     }
   },
@@ -4906,17 +4697,11 @@
           "precinct_id_canonical"
         ]
       },
-      "precinct_raw": "text",
       "block_geoid_2020": "text",
-      "block_vap20_allocated": "number",
       "block_vap_2020": "number",
       "block_to_precinct_weight": "number",
       "das_small_area_risk_flag": "flag",
-      "race_taxonomy_vintage": "text",
-      "cd_geoid_118": "text",
-      "cd_geoid_119": "text",
-      "cd_geoid_120": "text",
-      "cd_geoid": "text"
+      "race_taxonomy_vintage": "text"
     }
   },
   "precinct_block_weights_2020": {
@@ -4951,17 +4736,11 @@
           "precinct_id_canonical"
         ]
       },
-      "precinct_raw": "text",
       "block_geoid_2020": "text",
-      "block_vap20_allocated": "number",
       "block_vap_2020": "number",
       "block_to_precinct_weight": "number",
       "das_small_area_risk_flag": "flag",
-      "race_taxonomy_vintage": "text",
-      "cd_geoid_118": "text",
-      "cd_geoid_119": "text",
-      "cd_geoid_120": "text",
-      "cd_geoid": "text"
+      "race_taxonomy_vintage": "text"
     }
   },
   "precinct_2024_expansion_qa": {
@@ -5131,17 +4910,16 @@
       "ballot_status": "text",
       "rejection_reason": "text",
       "ballot_count": "number",
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
-        ]
-      },
       "county_code": "text"
+    }
+  },
+  "maine_election_results": {
+    "files": [
+      "me_election_results*.parquet"
+    ],
+    "columns": {
+      "municipality": "text",
+      "county_fips_2022": "county"
     }
   },
   "hud_zcta3_county": {
@@ -5188,16 +4966,6 @@
           "county_fips_2020"
         ]
       },
-      "election": {
-        "rule": "words",
-        "from": [
-          "election_type",
-          "election_label",
-          "election_code",
-          "election_id",
-          "election_name"
-        ]
-      },
       "returned": {
         "rule": "number",
         "from": [
@@ -5217,6 +4985,94 @@
       "canonical_geo_id": "text",
       "action": "text",
       "columns": "text"
+    }
+  },
+  "vendor_payments_5_places": {
+    "files": [
+      "election_vendor_checkbooks*.parquet"
+    ],
+    "columns": {
+      "record_uid": "text",
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "fiscal_year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "jurisdiction_fips": {
+        "rule": "label",
+        "missing": "''"
+      },
+      "source_portal": "text",
+      "vendor_canonical": "label",
+      "vendor_raw": "text",
+      "basis": {
+        "rule": "label",
+        "from": [
+          "award_or_paid_basis",
+          "usd_basis"
+        ]
+      },
+      "usd": {
+        "rule": "number",
+        "from": [
+          "award_or_paid_usd",
+          "vendor_contract_usd"
+        ]
+      }
+    }
+  },
+  "vendor_payments_11_places": {
+    "files": [
+      "vendor_checkbooks_expanded_v2*.parquet"
+    ],
+    "columns": {
+      "record_uid": "text",
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "fiscal_year"
+        ]
+      },
+      "county_fips_2022": {
+        "rule": "county",
+        "from": [
+          "county_fips_2022",
+          "county_fips",
+          "county_fips_2020"
+        ]
+      },
+      "jurisdiction_fips": {
+        "rule": "label",
+        "missing": "''"
+      },
+      "source_portal": "text",
+      "vendor_canonical": "label",
+      "vendor_raw": "text",
+      "basis": {
+        "rule": "label",
+        "from": [
+          "award_or_paid_basis",
+          "usd_basis"
+        ]
+      },
+      "usd": {
+        "rule": "number",
+        "from": [
+          "award_or_paid_usd",
+          "vendor_contract_usd"
+        ]
+      }
     }
   }
 }

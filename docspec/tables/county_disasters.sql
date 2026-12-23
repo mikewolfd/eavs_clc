@@ -23,7 +23,7 @@ WITH versions AS (
   SELECT DISTINCT year FROM declarations WHERE year IS NOT NULL
 ), tribes AS (
   SELECT DISTINCT year, "State_Abbr" FROM declarations
-  WHERE is_tribal_noncounty_declaration OR state_has_tribal_noncounty_declaration
+  WHERE is_tribal_noncounty_declaration
 )
 SELECT c."Year", c."State_Abbr", c.county_fips_2022,
        CASE WHEN y.year IS NOT NULL THEN coalesce(d.disasters, 0) END AS fema_disaster_count,

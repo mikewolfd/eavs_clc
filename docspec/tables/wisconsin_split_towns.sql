@@ -5,7 +5,7 @@ WITH counted AS (
   FROM precinct_areas a
   JOIN precinct_towns t
     ON t."Year" = a."Year" AND t."State_Abbr" = a."State_Abbr" AND t.county_fips_2022 = a.county_fips_2022
-   AND t.precinct = a.precinct AND t.precinct_raw = a.precinct_raw
+   AND t.precinct = a.precinct
   JOIN dim_vcu_jurisdiction d ON d.canonical_geo_id = t.canonical_geo_id AND d.is_multi_county_vcu
   WHERE a."State_Abbr" = 'WI' AND a.adults > 0 AND a.county_fips_2022 <> ''
   GROUP BY t.canonical_geo_id, a.county_fips_2022

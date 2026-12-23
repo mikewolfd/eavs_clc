@@ -36,10 +36,6 @@
       {
         "name": "precinct",
         "type": "Utf8"
-      },
-      {
-        "name": "precinct_raw",
-        "type": "Utf8"
       }
     ],
     "towns": [
@@ -96,10 +92,6 @@
     },
     {
       "name": "precinct",
-      "type": "Utf8"
-    },
-    {
-      "name": "precinct_raw",
       "type": "Utf8"
     },
     {

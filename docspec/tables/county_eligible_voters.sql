@@ -1,7 +1,7 @@
 -- Census estimates of voting-age citizens, matched to the closest survey year within two years,
 -- and why a county's voting rates can't be worked out from them.
 WITH estimates AS (
-  SELECT *, coalesce(CAST(acs_end_year AS BIGINT), CAST(regexp_match(cvap_5yr_vintage, '^\d{4}-(\d{4})$')[1] AS BIGINT)) AS end_year,
+  SELECT *, CAST(regexp_match(cvap_5yr_vintage, '^\d{4}-(\d{4})$')[1] AS BIGINT) AS end_year,
          CASE WHEN cvap_5yr_moe >= 0 THEN cvap_5yr_moe END AS moe
   FROM county_cvap
 ), choices AS (

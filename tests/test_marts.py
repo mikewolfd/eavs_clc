@@ -1695,7 +1695,14 @@ def test_companion_registry_completeness_and_new_cli_help_zero_warnings() -> Non
         p.relative_to(repo_root).with_suffix("").as_posix().replace("/", ".")
         for p in comp_root.rglob("*.py")
         if not p.name.startswith("_")
-        and p.name not in {"common.py", "ddk_descriptor.py", "ddk_quality.py", "odcs.py"}
+        and p.name
+        not in {
+            "common.py",
+            "ddk_descriptor.py",
+            "ddk_quality.py",
+            "odcs.py",
+            "plain_language.py",
+        }
     )
     reg_modules = [entry.module for entry in COMPANION_REGISTRY]
     assert len(reg_modules) == len(set(reg_modules)), "Duplicate module in COMPANION_REGISTRY"

@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Place page: a state</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,700&amp;family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#F6F4EE}
+:focus-visible{outline:2px solid transparent;outline-offset:2px;box-shadow:0 0 0 2px #F6F4EE,0 0 0 4px #1D4ED8 !important}
+main p{max-width:75ch}
+footer nav a{display:inline-block;padding:12px 0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+.mono{font-family:'IBM Plex Mono',monospace}
+</style>
+</helmet>
+<div style="font-family:Inter,system-ui,sans-serif;color:#16181D;background:#F6F4EE;min-height:100vh">
+<header style="border-bottom:1px solid #D9D5CA;background:#F6F4EE">
+<div style="max-width:1240px;margin:0 auto;padding:12px 32px;display:flex;flex-wrap:wrap;align-items:center;gap:12px 28px">
+<a href="Main.dc.html" style="display:flex;align-items:center;gap:10px;color:#16181D;text-decoration:none"><svg width="26" height="26" viewBox="0 0 28 28" aria-hidden="true"><rect x="3" y="14" width="5" height="11" fill="#16181D"></rect><rect x="11.5" y="8" width="5" height="17" fill="#1D4ED8"></rect><rect x="20" y="3" width="5" height="22" fill="#C2410C"></rect></svg><span style="font-family:'Source Serif 4',serif;font-weight:700;font-size:20px">Data and Democracy</span></a>
+<nav aria-label="Main" style="flex:1 1 auto;display:flex;flex-wrap:wrap;gap:4px 22px;font-size:15px;font-weight:500">
+<a href="Main.dc.html#insights" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Findings</a>
+<a href="Investigation.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Questions</a>
+<a href="Place.dc.html" aria-current="page" style="color:#16181D;text-decoration:none;padding:11px 0;border-bottom:2px solid #C2410C">Places</a>
+<a href="Explore.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">Explore the data</a>
+<a href="Method.dc.html" style="color:#3A3D45;text-decoration:none;padding:11px 0;border-bottom:2px solid transparent">How we know</a>
+</nav>
+<div style="display:flex;align-items:center;gap:10px">
+<a href="Search.dc.html" aria-label="Search" style="width:44px;height:44px;box-sizing:border-box;display:flex;align-items:center;justify-content:center;border:1px solid #D9D5CA;border-radius:10px;background:#FFFFFF"><svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true"><circle cx="8.5" cy="8.5" r="6" fill="none" stroke="#16181D" stroke-width="2"></circle><path d="M13 13l5 5" stroke="#16181D" stroke-width="2"></path></svg></a>
+
+</div>
+</div>
+</header>
+
+<main style="max-width:1240px;margin:0 auto;padding:40px 32px 72px">
+<nav aria-label="Breadcrumb" style="font-size:14px;color:#5B5F68;margin-bottom:16px"><a href="Place.dc.html">Places</a> / [STATE]</nav>
+<p class="mono" style="margin:0 0 10px;font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:#C2410C">State · [C] counties · [REG] registered voters</p>
+<h1 style="font-family:'Source Serif 4',serif;font-weight:700;font-size:clamp(36px,4.5vw,56px);line-height:1.05;margin:0 0 12px">[STATE]</h1>
+<p style="font-size:18px;line-height:1.55;margin:0 0 28px;max-width:760px;color:#3A3D45">In {{year}}, [K] of [C] counties stood out on at least one measure, compared with similar counties in other states. Most looked typical.</p>
+
+<div role="group" aria-label="Election year" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:40px">
+<sc-for list="{{years}}" as="y" hint-placeholder-count="6">
+<button type="button" onClick="{{y.pick}}" aria-pressed="{{y.on}}" style="min-width:64px;height:44px;border-radius:8px;border:1px solid #16181D;font:600 14px 'IBM Plex Mono',monospace;cursor:pointer;background:{{y.bg}};color:{{y.fg}}">{{y.label}}</button>
+</sc-for>
+</div>
+
+<section style="margin-bottom:48px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:26px;margin:0 0 6px">What stands out in [STATE]?</h2>
+<p style="margin:0 0 18px;font-size:15px;color:#5B5F68">Ranked by how many separate records point the same way. <a href="Method.dc.html">How this works</a></p>
+<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(220px,100%),1fr));gap:16px">
+<sc-for list="{{finds}}" as="f" hint-placeholder-count="3">
+<a href="{{f.href}}" style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:20px;text-decoration:none;color:#16181D;display:flex;flex-direction:column;gap:10px">
+<span class="mono" style="font-size:12px;letter-spacing:.06em;color:#C2410C">{{f.kind}}</span>
+<span style="font-family:'Source Serif 4',serif;font-size:19px;font-weight:700;line-height:1.3">{{f.title}}</span>
+<span style="font-size:14px;line-height:1.5;color:#3A3D45">{{f.body}}</span>
+<span style="display:flex;align-items:center;gap:8px;font-size:12px;color:#3A3D45;margin-top:auto"><span aria-hidden="true" style="display:flex;gap:3px"><sc-for list="{{f.dots}}" as="d" hint-placeholder-count="5"><span style="width:14px;height:5px;border-radius:2px;background:{{d.c}}"></span></sc-for></span>{{f.agree}}</span>
+</a>
+</sc-for>
+</div>
+</section>
+
+<div style="display:flex;flex-wrap:wrap;gap:40px;align-items:flex-start">
+<section style="flex:999 1 560px;min-width:0">
+<h2 style="font-family:'Source Serif 4',serif;font-size:26px;margin:0 0 6px">Which counties stand out?</h2>
+<p style="margin:0 0 16px;font-size:15px;color:#5B5F68">Each square is a county, compared with similar counties anywhere in the country. Pick a measure.</p>
+<div role="group" aria-label="Measure" style="display:flex;flex-wrap:wrap;gap:8px;margin-bottom:18px">
+<sc-for list="{{tabs}}" as="t" hint-placeholder-count="4">
+<button type="button" onClick="{{t.pick}}" aria-pressed="{{t.on}}" style="min-height:40px;padding:0 14px;border-radius:999px;border:1px solid #16181D;font:600 14px Inter,sans-serif;cursor:pointer;background:{{t.bg}};color:{{t.fg}}">{{t.label}}</button>
+</sc-for>
+</div>
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:22px">
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(36px,1fr));gap:6px" role="group" aria-label="Counties in [STATE], shape only">
+<sc-for list="{{tiles}}" as="c" hint-placeholder-count="60">
+<a href="Place.dc.html" title="{{c.tip}}" aria-label="{{c.tip}}" style="aspect-ratio:1.4;display:flex;align-items:center;justify-content:center;box-sizing:border-box;border:{{c.bd}};border-radius:5px;background:{{c.bg}};color:{{c.fg}};font:500 12px 'IBM Plex Mono',monospace;text-decoration:none"><span aria-hidden="true">{{c.mark}}</span>{{c.label}}</a>
+</sc-for>
+</div>
+<div style="display:flex;flex-wrap:wrap;gap:8px 18px;margin-top:16px;font-size:13px;color:#3A3D45">
+<span style="display:flex;align-items:center;gap:6px"><span style="width:14px;height:14px;border-radius:3px;background:#C2410C"></span>↑ Higher than most similar counties</span>
+<span style="display:flex;align-items:center;gap:6px"><span style="width:14px;height:14px;border-radius:3px;background:#E7E5DE"></span>Typical</span>
+<span style="display:flex;align-items:center;gap:6px"><span style="width:14px;height:14px;border-radius:3px;background:#1D4ED8"></span>↓ Lower than most</span>
+<span style="display:flex;align-items:center;gap:6px"><span style="width:14px;height:14px;border-radius:3px;background:#FFFFFF;border:1px dashed #5B5F68;box-sizing:border-box"></span>Not reported</span>
+</div>
+</div>
+
+<div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px 14px;margin:28px 0 12px">
+<h3 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0">Furthest from similar counties</h3>
+<div style="display:flex;align-items:center;gap:12px"><button type="button" onClick="{{toggleNums}}" aria-expanded="{{isAnalyst}}" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 18px;border:1px solid #16181D;border-radius:999px;background:#FFFFFF;color:#16181D;font:600 14px Inter,sans-serif;cursor:pointer"><span aria-hidden="true" style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#C2410C">#</span>{{numsLabel}}</button></div>
+</div>
+<ol style="margin:0;padding:0;list-style:none;background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px">
+<sc-for list="{{ranked}}" as="r" hint-placeholder-count="5">
+<li style="display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;padding:14px 20px;border-top:{{r.line}}">
+<span class="mono" style="width:24px;color:#5B5F68">{{r.n}}</span>
+<div style="flex:1 1 260px;min-width:0">
+<a href="Place.dc.html" style="font-weight:600">{{r.name}}</a>
+<div style="font-size:13px;color:#5B5F68;margin-top:2px">{{r.plain}}</div>
+<sc-if value="{{isAnalyst}}" hint-placeholder-val="{{false}}"><div style="font-family:'IBM Plex Mono',monospace;font-size:12px;color:#1E3A8A;margin-top:6px">{{r.tech}}</div></sc-if>
+</div>
+<span class="mono" style="font-size:12px;padding:6px 8px;border-radius:6px;background:{{r.tagBg}};color:{{r.tagFg}}">{{r.tag}}</span>
+</li>
+</sc-for>
+</ol>
+<p style="margin:12px 0 0;font-size:13px;color:#5B5F68">Small counties are pulled toward similar places, so one odd year doesn't put them at the top. <a href="Explore.dc.html">See every county in Explore</a></p>
+</section>
+
+<aside style="flex:1 1 300px;min-width:0;display:flex;flex-direction:column;gap:16px">
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:22px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 4px">How much did [STATE] report?</h2>
+<p style="margin:0 0 14px;font-size:14px;color:#5B5F68">Reporting score: how many of the federal report's questions its counties answered.</p>
+<div class="mono" style="font-size:44px">[SCORE]<span style="font-size:18px;color:#5B5F68"> / 100</span></div>
+<div style="height:10px;background:#ECE9E0;border-radius:5px;margin:12px 0 10px"><div style="width:64%;height:10px;background:#1D4ED8;border-radius:5px"></div></div>
+<p style="margin:0;font-size:13px;color:#3A3D45">Rank [R] of 50 states and DC. [B] counties left most questions blank.</p>
+</div>
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:22px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 12px">What are the rules here?</h2>
+<dl style="margin:0;display:grid;grid-template-columns:1fr auto;gap:10px 12px;font-size:14px">
+<sc-for list="{{rules}}" as="r" hint-placeholder-count="6">
+<dt style="color:#3A3D45">{{r.k}}</dt><dd class="mono" style="margin:0;font-size:12px;text-align:right;color:#16181D">{{r.v}}</dd>
+</sc-for>
+</dl>
+<p style="margin:14px 0 0;font-size:12px;color:#5B5F68">Rules in effect for the {{year}} general election. Sources: state law and court records.</p>
+</div>
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:22px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 12px">What changed here?</h2>
+<ol style="margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:12px;font-size:14px">
+<li style="display:flex;gap:12px"><span class="mono" style="color:#C2410C">[YEAR]</span><span>Began telling voters about signature problems so they could fix them</span></li>
+<li style="display:flex;gap:12px"><span class="mono" style="color:#C2410C">[YEAR]</span><span>Joined ERIC, a group of states that share voter list records</span></li>
+<li style="display:flex;gap:12px"><span class="mono" style="color:#C2410C">[YEAR]</span><span>Court case over drop boxes decided</span></li>
+<li style="display:flex;gap:12px"><span class="mono" style="color:#C2410C">[YEAR]</span><span>Every county uses voting machines with a paper record</span></li>
+</ol>
+</div>
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:22px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 12px">Where next?</h2>
+<ul style="margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:14px">
+<li><a href="Place.dc.html">Find your county</a></li>
+<li><a href="WaitTimes.dc.html">Live wait times on election day</a></li>
+<li><a href="Place.dc.html">Compare [STATE] with similar states</a></li>
+<li><a href="Investigation.dc.html">Did mail ballots count?</a></li>
+<li><a href="Explore.dc.html">Download [STATE]'s data</a></li>
+</ul>
+</div>
+</aside>
+</div>
+</main>
+<footer style="background:#ECE9E0;border-top:1px solid #D9D5CA">
+<div style="max-width:1240px;margin:0 auto;padding:32px;display:flex;flex-wrap:wrap;gap:16px 40px;justify-content:space-between;font-size:14px;line-height:1.5;color:#3A3D45">
+<p style="margin:0;max-width:620px">Main source: the Election Administration and Voting Survey, 2004 to 2024, from the U.S. Election Assistance Commission, plus census, court and voting equipment records. Found a mistake? <a href="#">Tell us</a>.</p>
+<nav aria-label="Footer" style="display:flex;flex-wrap:wrap;gap:8px 20px"><a href="Method.dc.html">How we know</a><a href="Explore.dc.html">Download data</a><a href="Explore.dc.html">API</a><a href="#">Cite this site</a><a href="#">About us</a></nav>
+</div>
+</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":2180}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { year: 2024, lens: 'citizen', tab: 0 }; }
+  renderVals() {
+    const yr = this.state.year, a = this.state.lens === 'analyst', tab = this.state.tab;
+    const dots = n => [0,1,2,3,4].map(i => ({ c: i < n ? '#C2410C' : '#D9D5CA' }));
+    const T = { high: ['HIGHER THAN MOST', '#FFEDD5', '#9A3412'], low: ['LOWER THAN MOST', '#DBEAFE', '#1E3A8A'] };
+    const tabNames = ['Mail ballots rejected', 'Removed for not voting', 'Provisional ballots not counted', 'Poll workers hard to recruit'];
+    const tiles = [];
+    for (let i = 0; i < 60; i++) {
+      const h = (i * 37 + tab * 11 + (yr - 2014) * 3) % 23;
+      const k = h === 0 || h === 7 || h === 15 ? 'high' : h === 4 || h === 19 ? 'low' : h === 11 ? 'na' : 'typ';
+      const st = { high: ['#C2410C', '#FFFFFF', 'higher than most similar counties'], low: ['#1D4ED8', '#FFFFFF', 'lower than most similar counties'], typ: ['#E7E5DE', '#5B5F68', 'typical'], na: ['#FFFFFF', '#5B5F68', 'not reported'] }[k];
+      const lab = 'C' + String(i + 1).padStart(2, '0');
+      tiles.push({ label: lab, mark: { high: '↑', low: '↓', na: '', typ: '' }[k], bd: k === 'na' ? '1px dashed #5B5F68' : '0', bg: st[0], fg: st[1], tip: '[' + lab + '] County: ' + st[2] });
+    }
+    const r = (n, name, plain, k) => ({ n: String(n), name, plain, tag: T[k][0], tagBg: T[k][1], tagFg: T[k][2], line: n === 1 ? '0' : '1px solid #ECE9E0', tech: '[RATE] · 95% CI [LO]–[HI] · similar-county median [PEER] · z = [Z] · coverage [C]%' });
+    return {
+      year: yr,
+      isAnalyst: a, isCitizen: true,
+      toggleNums: () => this.setState({ lens: a ? 'citizen' : 'analyst' }),
+      numsLabel: a ? 'Hide the numbers' : 'Show the numbers',
+      years: [2014, 2016, 2018, 2020, 2022, 2024].map(y => ({ label: String(y), on: y === yr, bg: y === yr ? '#16181D' : '#FFFFFF', fg: y === yr ? '#FFFFFF' : '#16181D', pick: () => this.setState({ year: y }) })),
+      tabs: tabNames.map((l, i) => ({ label: l, on: i === tab, bg: i === tab ? '#16181D' : '#FFFFFF', fg: i === tab ? '#FFFFFF' : '#16181D', pick: () => this.setState({ tab: i }) })),
+      tiles,
+      finds: [
+        { href: 'Insight.dc.html', kind: 'ONE PLACE STANDS OUT · [COUNTY]', title: '[COUNTY] rejected mail ballots about [X] times as often as similar counties', body: 'About [N] in every 100 mail ballots returned there were not counted.', dots: dots(4), agree: '4 of 5 checks agree' },
+        { href: 'Pattern.dc.html', kind: 'SEEN ACROSS STATES · INCLUDES [STATE]', title: 'After [STATE] let voters fix ballot mistakes, fewer mail ballots were rejected', body: 'The drop matched [K] other states that made the same change.', dots: dots(4), agree: '4 of 5 checks agree' },
+        { href: 'Insight.dc.html', kind: 'ONE PLACE STANDS OUT · [STATE]', title: '[B] counties left most of the federal survey blank in [YEAR]', body: 'That is more than in any year since [YEAR2]. Blank answers hide how those elections ran.', dots: dots(3), agree: '3 of 5 checks agree' }
+      ],
+      ranked: [
+        r(1, '[COUNTY A]', 'About [X] times the rate of similar counties', 'high'),
+        r(2, '[COUNTY B]', 'About [X] times the rate of similar counties', 'high'),
+        r(3, '[COUNTY C]', 'Higher in each of the last [Y] elections', 'high'),
+        r(4, '[COUNTY D]', 'About half the rate of similar counties', 'low'),
+        r(5, '[COUNTY E]', 'Lower than similar counties since [YEAR]', 'low')
+      ],
+      rules: [
+        { k: 'Mail ballot for any voter', v: '[YES/NO]' },
+        { k: 'Voters told about signature problems', v: 'Since [YEAR]' },
+        { k: 'Mail ballots count if they arrive late', v: 'Up to [D] days' },
+        { k: 'Same-day registration', v: '[YES/NO]' },
+        { k: 'Shares voter list records (ERIC)', v: 'Since [YEAR]' },
+        { k: 'Every machine has a paper record', v: '[YES/NO]' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

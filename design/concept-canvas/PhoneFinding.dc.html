@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Phone: finding page</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,500;8..60,700&amp;family=Inter:wght@400;500;600&amp;family=IBM+Plex+Mono:wght@500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+:focus-visible{outline:2px solid transparent;outline-offset:2px;box-shadow:0 0 0 2px #F6F4EE,0 0 0 4px #1D4ED8 !important}
+main p{max-width:75ch}
+footer nav a{display:inline-block;padding:12px 0}
+a{color:#1D4ED8}a:hover{color:#1E3A8A}
+.mono{font-family:'IBM Plex Mono',monospace}
+</style>
+</helmet>
+<div style="width:390px;background:#F6F4EE;font-family:Inter,system-ui,sans-serif;color:#16181D">
+<header style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:10px 16px;border-bottom:1px solid #D9D5CA">
+<a href="PhoneCounty.dc.html" aria-label="Back" style="width:44px;height:44px;display:flex;align-items:center;justify-content:center;border-radius:10px;color:#16181D"><svg width="10" height="16" viewBox="0 0 10 16" aria-hidden="true"><path d="M8 2L2 8l6 6" fill="none" stroke="#16181D" stroke-width="2"></path></svg></a>
+<span style="font-family:'Source Serif 4',serif;font-weight:700;font-size:17px">Data and Democracy</span>
+<button type="button" aria-label="Open menu" style="width:44px;height:44px;border:1px solid #D9D5CA;border-radius:10px;background:#FFFFFF;display:flex;align-items:center;justify-content:center"><svg width="18" height="14" viewBox="0 0 18 14" aria-hidden="true"><path d="M0 1h18M0 7h18M0 13h18" stroke="#16181D" stroke-width="2"></path></svg></button>
+</header>
+<main>
+<section style="padding:20px 16px 8px">
+<nav aria-label="Breadcrumb" style="font-size:14px;color:#5B5F68;margin-bottom:12px"><a href="#">Did mail ballots count?</a> / [COUNTY]</nav>
+<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:12px"><span class="mono" style="font-size:12px;padding:5px 8px;border-radius:6px;background:#FFEDD5;color:#9A3412">ONE COUNTY STANDS OUT</span><span class="mono" style="font-size:12px;padding:5px 8px;border-radius:6px;background:#DBEAFE;color:#1E3A8A">4 OF 5 CHECKS AGREE</span></div>
+<h1 style="font-family:'Source Serif 4',serif;font-size:30px;line-height:1.12;margin:0 0 12px">[COUNTY] rejected mail ballots about [X] times as often as similar counties</h1>
+<p style="margin:0 0 10px;font-size:17px;line-height:1.55;color:#3A3D45">In 2024, about <strong>[N] in every 100</strong> mail ballots returned in [COUNTY] were not counted. In similar counties, it was about <strong>[PEER] in 100</strong>.</p>
+<p style="margin:0;font-size:17px;line-height:1.55;color:#3A3D45">Most had a problem with the signature. Fewer voters here got the chance to fix that problem than in 2022.</p>
+<div style="margin:16px 0 0">
+<button type="button" onClick="{{toggleNums}}" aria-expanded="{{isAnalyst}}" style="display:flex;align-items:center;gap:10px;min-height:44px;padding:0 18px;border:1px solid #16181D;border-radius:999px;background:#FFFFFF;color:#16181D;font:600 15px Inter,sans-serif;cursor:pointer"><span aria-hidden="true" style="font-family:'IBM Plex Mono',monospace;font-size:13px;color:#C2410C">#</span>{{numsLabel}}</button>
+<p style="margin:6px 0 0;font-size:13px;color:#5B5F68">Exact rates, margins of error and sources</p>
+</div>
+<sc-if value="{{isAnalyst}}" hint-placeholder-val="{{false}}">
+<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
+<sc-for list="{{stats}}" as="s" hint-placeholder-count="4"><div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:10px;padding:12px"><div class="mono" style="font-size:12px;color:#5B5F68;text-transform:uppercase">{{s.k}}</div><div class="mono" style="font-size:20px;margin:4px 0 2px">{{s.v}}</div><div style="font-size:12px;color:#5B5F68">{{s.n}}</div></div></sc-for>
+</div>
+</sc-if>
+</section>
+<section style="padding:16px">
+<div style="background:#16181D;color:#F6F4EE;border-radius:12px;padding:16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 8px">What can I do?</h2>
+<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#C9CCD3">If you vote by mail here: sign the envelope the way you signed your registration, and track your ballot so you hear about a problem in time to fix it.</p>
+<a href="#" style="display:flex;align-items:center;justify-content:center;min-height:48px;border-radius:10px;background:#F6F4EE;color:#16181D;font-weight:600;text-decoration:none">Find your county's ballot tracker</a>
+</div>
+</section>
+<section style="padding:8px 16px 16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:22px;margin:0 0 4px">How does this compare?</h2>
+<p style="margin:0 0 10px;font-size:13px;color:#5B5F68">2010 to 2024. Blue band: where most similar counties fall. Shape only.</p>
+<div style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:16px;padding:12px">
+<svg viewBox="0 0 340 170" width="100%" role="img" aria-label="Line chart: this county's rejection rate rises above the range of similar counties after 2020">
+<g stroke="#ECE9E0"><line x1="10" y1="30" x2="330" y2="30"></line><line x1="10" y1="80" x2="330" y2="80"></line><line x1="10" y1="130" x2="330" y2="130"></line></g>
+<path d="M10,124 L56,121 L102,123 L148,117 L194,110 L240,116 L286,114 L330,117 L330,88 L286,86 L240,89 L194,80 L148,93 L102,95 L56,93 L10,96 Z" fill="#DBEAFE"></path>
+<polyline points="10,110 56,108 102,111 148,102 194,93 240,66 286,51 330,35" fill="none" stroke="#C2410C" stroke-width="3"></polyline>
+<g font-family="IBM Plex Mono" font-size="12" fill="#5B5F68"><text x="10" y="160">2010</text><text x="150" y="160">2016</text><text x="296" y="160">2024</text></g>
+<text x="232" y="24" font-family="Inter" font-size="12" fill="#9A3412" font-weight="600">[COUNTY]</text>
+<text x="180" y="108" font-family="Inter" font-size="12" fill="#1E3A8A">Similar counties</text>
+</svg>
+<sc-if value="{{isAnalyst}}" hint-placeholder-val="{{false}}">
+<div tabindex="0" role="region" aria-label="Chart values" style="overflow-x:auto;margin-top:14px">
+<table style="width:100%;border-collapse:collapse;font-size:13px">
+<caption style="text-align:left;font-weight:600;padding-bottom:6px">Chart values: mail ballot rejection rate</caption>
+<thead><tr><th scope="col" style="text-align:left;padding:6px 8px;border-bottom:1px solid #16181D">Year</th><th scope="col" style="text-align:right;padding:6px 8px;border-bottom:1px solid #16181D">[COUNTY]</th><th scope="col" style="text-align:right;padding:6px 8px;border-bottom:1px solid #16181D">Similar counties (most fall between)</th></tr></thead>
+<tbody>
+<tr><th scope="row" style="text-align:left;padding:6px 8px;font-weight:400">2010</th><td style="text-align:right;padding:6px 8px">[RATE]</td><td style="text-align:right;padding:6px 8px">[LO]–[HI]</td></tr>
+<tr><th scope="row" style="text-align:left;padding:6px 8px;font-weight:400">…</th><td style="text-align:right;padding:6px 8px">…</td><td style="text-align:right;padding:6px 8px">…</td></tr>
+<tr><th scope="row" style="text-align:left;padding:6px 8px;font-weight:400">2024</th><td style="text-align:right;padding:6px 8px">[RATE]</td><td style="text-align:right;padding:6px 8px">[LO]–[HI]</td></tr>
+</tbody></table></div>
+</sc-if>
+</div>
+</section>
+<section style="padding:8px 16px 16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:22px;margin:0 0 4px">How sure are we?</h2>
+<p style="margin:0 0 10px;font-size:14px;line-height:1.5;color:#3A3D45">One odd number can be a reporting mistake, so we check it against records kept by other groups. Here, 4 of 5 point the same way.</p>
+<ul style="list-style:none;margin:0;padding:0;background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;overflow:hidden">
+<sc-for list="{{signals}}" as="g" hint-placeholder-count="5">
+<li style="padding:12px 14px;border-bottom:1px solid #ECE9E0;display:flex;flex-direction:column;gap:6px">
+<span class="mono" style="align-self:flex-start;font-size:12px;padding:4px 7px;border-radius:6px;background:{{g.bg}};color:{{g.fg}}">{{g.verdict}}</span>
+<span style="font-weight:600;font-size:15px">{{g.what}}</span>
+<span style="font-size:13px;color:#5B5F68">{{g.src}}</span>
+<sc-if value="{{isAnalyst}}" hint-placeholder-val="{{false}}"><span class="mono" style="font-size:12px;color:#3A3D45">{{g.tech}}</span></sc-if>
+</li>
+</sc-for>
+</ul>
+</section>
+<section style="padding:8px 16px 16px">
+<div style="background:#ECE9E0;border-radius:12px;padding:16px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:20px;margin:0 0 8px">What don’t we know?</h2>
+<ul style="margin:0;padding-left:18px;font-size:15px;line-height:1.55;color:#3A3D45">
+<li>Why each ballot was rejected, beyond the reasons the county reported.</li>
+<li>Every lost vote. Some voters who ask for a mail ballot never send it back, and they aren't counted here.</li>
+<li>Exact rates in small counties, which can swing a lot from one election to the next.</li>
+</ul>
+</div>
+</section>
+<section style="padding:8px 16px 16px">
+<details style="background:#FFFFFF;border:1px solid #D9D5CA;border-radius:12px;padding:16px;padding:0">
+<summary style="min-height:48px;display:flex;align-items:center;padding:0 16px;font-family:'Source Serif 4',serif;font-weight:700;font-size:18px;cursor:pointer">Words on this page</summary>
+<dl style="margin:0;padding:0 16px 16px;display:flex;flex-direction:column;gap:10px;font-size:14px;line-height:1.45">
+<div><dt style="font-weight:600">Rejected</dt><dd style="margin:0;color:#3A3D45">The ballot came back but was not counted.</dd></div>
+<div><dt style="font-weight:600">Fix a ballot</dt><dd style="margin:0;color:#3A3D45">Some states tell you about a problem, like a missing signature, so you can correct it. Officials call this “curing.”</dd></div>
+<div><dt style="font-weight:600">Similar counties</dt><dd style="margin:0;color:#3A3D45">Counties about as rural or urban, with about as many mail voters.</dd></div>
+<div><dt style="font-weight:600">Checks agree</dt><dd style="margin:0;color:#3A3D45">Separate records, kept by different groups, show the same thing.</dd></div>
+</dl>
+</details>
+</section>
+<section style="padding:8px 16px 24px">
+<h2 style="font-family:'Source Serif 4',serif;font-size:22px;margin:0 0 4px;margin-bottom:8px">Where next?</h2>
+<ul style="list-style:none;margin:0;padding:0;border-top:1px solid #D9D5CA">
+<li><a href="PhoneCounty.dc.html" style="display:flex;justify-content:space-between;align-items:center;min-height:48px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:15px">Everything about [COUNTY]<span aria-hidden="true">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:48px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:15px">Other counties with the same pattern ([K])<span aria-hidden="true">›</span></a></li>
+<li><a href="#" style="display:flex;justify-content:space-between;align-items:center;min-height:48px;border-bottom:1px solid #D9D5CA;color:#16181D;text-decoration:none;font-size:15px">Download or cite this finding<span aria-hidden="true">›</span></a></li>
+</ul>
+</section>
+</main>
+<footer style="background:#ECE9E0;padding:20px 16px;font-size:13px;line-height:1.5;color:#3A3D45">Main source: U.S. Election Assistance Commission survey, 2004 to 2024. Found a mistake? <a href="#">Tell us</a>.</footer>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":2340}}'>
+class Component extends DCLogic {
+  constructor(p){ super(p); this.state = { lens: 'citizen' }; }
+  renderVals() {
+    const a = this.state.lens === 'analyst';
+    const v = (k) => ({ agree: { verdict: 'AGREES', bg: '#FFEDD5', fg: '#9A3412' }, none: { verdict: 'NO DATA', bg: '#ECE9E0', fg: '#5B5F68' } })[k];
+    return {
+      isAnalyst: a,
+      toggleNums: () => this.setState({ lens: a ? 'citizen' : 'analyst' }),
+      numsLabel: a ? 'Hide the numbers' : 'Show the numbers',
+      stats: [
+        { k: 'Rejection rate', v: '[RATE]', n: '95% CI [LO]–[HI]' },
+        { k: 'Similar counties', v: '[PEER]', n: 'Median of [P]' },
+        { k: 'Distance', v: 'z = [Z]', n: 'Top [PCT] nationally' },
+        { k: 'Coverage', v: '[C]%', n: 'No known errors' }
+      ],
+      signals: [
+        { ...v('agree'), what: 'Rejection rate is well above similar counties', src: 'Federal election survey, county report', tech: 'mail_rejection_rate' },
+        { ...v('agree'), what: 'Fewer voters fixed a rejected ballot than in 2022', src: 'Federal election survey, ballot-fixing questions', tech: 'mail_cure_share · 2022/2024' },
+        { ...v('agree'), what: 'State records show the same rise', src: 'State mail ballot files', tech: 'state admin join' },
+        { ...v('agree'), what: 'Mail took longer than usual to arrive in this area', src: 'U.S. Postal Service delivery times', tech: 'USPS SPM · ZCTA3 to county' },
+        { ...v('none'), what: 'Rejections by voter age or race', src: 'Not reported by this state', tech: 'no source' }
+      ]
+    };
+  }
+}
+</script>
+</body>
+</html>

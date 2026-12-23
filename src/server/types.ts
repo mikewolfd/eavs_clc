@@ -678,7 +678,7 @@ export interface ExploreResponse {
   compareWithLabel: string | null;
   compareWithUnit: MeasureUnit | null;
   level: ExploreLevel;
-  /** When no place at this level has a number: the levels where the same filters do find some. */
+  /** When no place at this level has a number: the levels where the same year and filters do find some. */
   otherLevels: Array<{ level: ExploreLevel; reportedCount: number }>;
   townLevelAvailable?: boolean;
   year: number;

@@ -378,4 +378,8 @@ test('getExploreData keeps the asked level and names the levels that have number
 
   const counties = await getExploreData({ measure: 'mail_rejection_rate', level: 'county', year: 2024 });
   assert.deepEqual(counties.otherLevels, []);
+
+  const noSuchYear = await getExploreData({ measure: 'voters_per_polling_place', level: 'town', year: 2022 });
+  assert.equal(noSuchYear.year, 2022);
+  assert.deepEqual(noSuchYear.otherLevels, [], 'Counties have this for 2024, not 2022');
 });

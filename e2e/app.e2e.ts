@@ -197,6 +197,16 @@ test('E2E 6: Explore workbench displays all 30 Alaska wait-time boroughs, guards
     // A link that names no level opens on one with numbers
     await page.goto(`${BASE_URL}/explore?measure=turnout_rate`, { waitUntil: 'domcontentloaded' });
     await page.locator('table.dd-table tbody a', { hasText: 'Minnesota' }).waitFor({ timeout: 15_000 });
+
+    // Back returns to the counties the page opened on, not to the level of the last empty answer
+    await page.goto(`${BASE_URL}/explore`, { waitUntil: 'domcontentloaded' });
+    const counties = page.locator('table.dd-table tbody a', { hasText: 'County, ' }).first();
+    await counties.waitFor({ timeout: 15_000 });
+    await page.locator('#ex-measure').selectOption('turnout_rate');
+    await toStates.waitFor({ timeout: 15_000 });
+    await page.goBack();
+    await counties.waitFor({ timeout: 15_000 });
+    assert.equal(await page.locator('#ex-measure').inputValue(), 'mail_rejection_rate');
   });
 });
 

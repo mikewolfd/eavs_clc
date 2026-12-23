@@ -2558,10 +2558,11 @@ export async function getExploreData(params: ExploreQueryParams): Promise<Explor
     reportedRows.length > 0
       ? []
       : EXPLORE_LEVELS.filter((l) => l !== level)
-          .map((l) => ({
-            level: l,
-            reportedCount: queryExploreRows(store, { ...params, level: l, year }).rows.filter((r) => r.value !== null).length,
-          }))
+          .map((l) => {
+            const other = queryExploreRows(store, { ...params, level: l, year });
+            // A level without this year answers with its latest one, which is not what was asked.
+            return { level: l, reportedCount: other.year === year ? other.rows.filter((r) => r.value !== null).length : 0 };
+          })
           .filter((l) => l.reportedCount > 0);
 
   // Build balanced scatter points across higher, typical, and lower bands

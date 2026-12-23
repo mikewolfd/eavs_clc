@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import type { ExploreLevel, ExploreResponse } from '../../server/types';
@@ -77,11 +77,14 @@ export function ExplorePage() {
     viewParam === 'chart' || viewParam === 'map' || viewParam === 'table' ? viewParam : 'table';
 
   const [data, setData] = useState<ExploreResponse | null>(null);
+  // The filters behind the numbers on screen. While new ones load, the address is already ahead of them.
+  const [answered, setAnswered] = useState({ place: '', state: '', quality: false });
+  const results = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useLatest();
   usePageTitle('Chart and compare');
 
-  const measure = searchParams.get('measure') || data?.measureKey || 'mail_rejection_rate';
+  const measure = searchParams.get('measure') || 'mail_rejection_rate';
   const options = data?.measureOptions ?? [];
   const isStateOnlyMeasure = options.find((o) => o.key === measure)?.levelSupport === 'state';
   const compareWith = searchParams.get('compareWith') || '';
@@ -126,22 +129,23 @@ export function ExplorePage() {
         sortDir,
         page,
         pageSize: 50,
-      }), setData, setError);
+      }), (answer) => {
+        // A link that names no level opens on one that has numbers.
+        const levelWithNumbers = levelParam ? undefined : answer.otherLevels[0]?.level;
+        if (levelWithNumbers) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.set('level', levelWithNumbers);
+          setSearchParams(sp, { replace: true });
+          return;
+        }
+        setData(answer);
+        setAnswered({ place: placeQuery, state: stateFilter, quality: hideErrata || minCoverage80 });
+      }, setError);
   };
 
   useEffect(() => {
     load();
   }, [measure, compareWith, level, year, stateFilter, placeQuery, hideErrata, minCoverage80, sortBy, sortDir, page]);
-
-  // A link that names no level opens on one that has numbers.
-  const firstLevelWithData =
-    !levelParam && data?.level === level && data.measureKey === measure ? data.otherLevels[0]?.level : undefined;
-  useEffect(() => {
-    if (!firstLevelWithData) return;
-    const sp = new URLSearchParams(searchParams);
-    sp.set('level', firstLevelWithData);
-    setSearchParams(sp, { replace: true });
-  }, [firstLevelWithData]);
 
   const handleCopyLink = () => {
     navigator.clipboard?.writeText(window.location.href).catch(() => {});
@@ -154,10 +158,14 @@ export function ExplorePage() {
   const noNumbers = data && isEmpty && (
     <NoNumbersHere
       data={data}
-      place={placeQuery}
-      stateFilter={stateFilter}
-      qualityFilters={hideErrata || minCoverage80}
-      onSwitch={(l) => setParam({ level: l })}
+      place={answered.place}
+      stateFilter={answered.state}
+      qualityFilters={answered.quality}
+      onSwitch={(l) => {
+        // The button goes away with the message, so keyboard focus moves to the results.
+        results.current?.focus();
+        setParam({ level: l });
+      }}
     />
   );
 
@@ -360,7 +368,7 @@ export function ExplorePage() {
           </aside>
 
           {/* Main output panel */}
-          <div className="min-w-0 space-y-5">
+          <div ref={results} tabIndex={-1} aria-label="Results" role="region" className="min-w-0 space-y-5">
             {error && <ErrorState message={error} onRetry={load} />}
             {!data && !error && <LoadingState message="Loading the table..." />}
             {data && (
@@ -380,12 +388,16 @@ export function ExplorePage() {
                       </button>
                     ))}
                   </div>
-                  {!isEmpty && (
-                    <div className="font-mono-data text-[13px] text-[var(--ink-soft)]">
-                      <strong>{data.reportedCount.toLocaleString('en-US')}</strong> reported ·{' '}
-                      {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% reported)
-                    </div>
-                  )}
+                  <div role="status" className="font-mono-data text-[13px] text-[var(--ink-soft)]">
+                    {isEmpty ? (
+                      <span className="sr-only">No numbers for these choices.</span>
+                    ) : (
+                      <>
+                        <strong>{data.reportedCount.toLocaleString('en-US')}</strong> reported ·{' '}
+                        {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% reported)
+                      </>
+                    )}
+                  </div>
                 </div>
 
                 <YearNotice

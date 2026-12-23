@@ -180,7 +180,13 @@ def answer_schema(name: str) -> pa.Schema:
     return getattr(mart, f"MART_{number}_SCHEMA")
 
 
-ARROW_TO_SQL = {"int64": "BIGINT", "double": "DOUBLE", "bool": "BOOLEAN", "string": "VARCHAR"}
+ARROW_TO_SQL = {
+    "int32": "INT",
+    "int64": "BIGINT",
+    "double": "DOUBLE",
+    "bool": "BOOLEAN",
+    "string": "VARCHAR",
+}
 
 
 def output(name: str, folder: Path) -> dict:

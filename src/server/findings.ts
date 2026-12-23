@@ -766,7 +766,7 @@ function buildPlaceFindings(store: CoreStore, rule: PlaceRule): FindingDetail[] 
           term: 'Similar counties',
           plain: `Counties about as rural or urban, with about as many voters. Here: ${cmp.peerCount.toLocaleString('en-US')} other ${p.bucketLabel} that reported this.`,
         },
-        { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+        { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
       ],
       nextLinks: [
         {
@@ -960,8 +960,11 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
         : `The gap was already there in ${beforeYear}, before most of them left, and it was wider then.`;
   const sentence = `In ${year}, the typical state that left ERIC took ${perHundred(now.groupA)} registered voters off its list. The typical state that stayed took ${perHundredShort(now.groupB)}.`;
   const id = `pattern-eric-removals-${year}`;
-  const title =
-    level === 'about as many'
+  // "More now" would suggest that leaving caused it, so say so when the difference is older than that.
+  const olderGap = level === 'more' && gapBefore > tol && gapNow - gapBefore <= tol;
+  const title = olderGap
+    ? 'States that left a shared voter list program were already taking more people off their lists before most of them left'
+    : level === 'about as many'
       ? 'States that left a shared voter list program took about as many people off their lists as states that stayed'
       : `States that left a shared voter list program took ${level} people off their lists than states that stayed`;
 
@@ -1056,7 +1059,7 @@ function buildEricFinding(store: CoreStore): FindingDetail | null {
         plain: 'No longer registered at that address. The usual reasons are a move, a death, or not voting after a mailed address check.',
         officialCode: `EAVS ${SURVEY_ITEM_YEAR}, A12a ÷ A1a`,
       },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },
@@ -1246,7 +1249,7 @@ function buildPaperlessFinding(store: CoreStore): FindingDetail | null {
         plain: "Voters pick on a screen and the vote is stored in the machine. Nothing is printed for the voter to check. Officials call it a “paperless DRE.”",
       },
       { term: 'Audit', plain: 'A check of the machine count, often by counting some paper ballots by hand.' },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },
@@ -1425,7 +1428,7 @@ function buildMissingFinding(store: CoreStore): FindingDetail | null {
     },
     glossary: [
       { term: 'Reporting score', plain: 'Of the federal survey questions that apply to an office, the share it answered with a number.' },
-      { term: 'Checks agree', plain: 'Separate records or comparisons point the same way.' },
+      { term: 'Checks agree', plain: 'Comparisons with other places, other years or other records point the same way. Many use the same federal survey, so they cannot rule out a mistake in what an office reported.' },
     ],
     nextLinks: [
       { label: question.title, description: question.shortDesc, to: question.path },

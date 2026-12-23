@@ -2,13 +2,16 @@
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { computeStateMetric, getMetricFromCounty, MEASURE_SPECS } from './core-store.js';
 import { withoutSideLabels } from './case-summaries.js';
 import {
+  getCoreStore,
   getCountyDetail,
   getExploreData,
   getFindingsList,
   getFindingById,
   getStateDetail,
+  getTableDetail,
   getTopicDetail,
   getTownDetail,
 } from './data-service.js';
@@ -147,4 +150,82 @@ test('a place gets the same label in Explore as on its own page', async () => {
     await check('town', abbr, row.id, town.year, town.measures);
   }
   assert.ok(compared > 40, `only ${compared} labels compared`);
+});
+
+test('a blank count is never shown as zero voters or zero ballots', async () => {
+  const store = await getCoreStore();
+  for (const rows of store.countiesByYear.values()) {
+    for (const c of rows) assert.ok(c.turnoutTot !== 0 && c.registTot !== 0, `${c.fips} ${c.year}`);
+  }
+  for (const v of store.vcuRows) assert.ok(v.turnoutTotal !== 0 && v.registeredVoters !== 0, `${v.canonicalGeoId} ${v.year}`);
+  assert.equal((await getCountyDetail('42133', 2006))!.turnoutTotal, null);
+});
+
+test('a county is compared with the same kind of county in every year', async () => {
+  const now = (await getCountyDetail('06081', 2024))!;
+  const then = (await getCountyDetail('06081', 2018))!;
+  assert.match(now.peerGroupLabel, /major metro urban/);
+  assert.equal(then.peerGroupLabel, now.peerGroupLabel);
+  // It reported more ballots than voters that year.
+  assert.match((then.unknowns ?? []).join(' '), /more ballots cast \(543,787\) than registered voters \(524,642\)/);
+});
+
+test('Milwaukee County says that it leaves out Milwaukee', async () => {
+  const county = (await getCountyDetail('55079', 2024))!;
+  assert.match(county.leftOut!.name, /Milwaukee/);
+  assert.ok(county.leftOut!.registeredVoters > county.registeredVoters!);
+  assert.equal((await getCountyDetail('06081', 2024))!.leftOut, null);
+});
+
+test('counts shown beside a percentage give that percentage', async () => {
+  const store = await getCoreStore();
+  let withCounts = 0;
+  const check = (m: { value: number | null; numerator: number | null; denominator: number | null }, where: string) => {
+    if (m.value === null || m.numerator === null || !m.denominator) return;
+    withCounts += 1;
+    assert.ok(Math.abs(m.numerator / m.denominator - m.value) <= 0.002, where);
+  };
+  for (const key of Object.keys(MEASURE_SPECS).filter((k) => MEASURE_SPECS[k]!.unit === 'percent')) {
+    for (const year of store.availableYears) {
+      for (const abbr of store.statesByAbbr.keys()) check(computeStateMetric(store, abbr, year, key), `${abbr} ${year} ${key}`);
+      for (const c of store.countiesByYear.get(year) ?? []) check(getMetricFromCounty(c, key), `${c.fips} ${year} ${key}`);
+    }
+  }
+  assert.ok(withCounts > 10_000);
+  const arkansas = computeStateMetric(store, 'AR', 2024, 'turnout_rate');
+  assert.ok(arkansas.numerator! > 1_180_000, 'turnout uses the count that goes with its rate');
+});
+
+test('every rule change is listed, and a cut list of cases says so', async () => {
+  const nc = (await getStateDetail('NC'))!;
+  const store = await getCoreStore();
+  assert.equal(nc.changeLog.filter((e) => e.category === 'law').length, store.lawEvents.filter((e) => e.State_Abbr === 'NC').length);
+  assert.ok(nc.courtCaseTotal > nc.changeLog.filter((e) => e.category === 'court').length);
+  const laws = (await getTopicDetail('laws'))!.lawsAndCourts;
+  assert.equal(laws.lawEvents.length, laws.lawEventTotal);
+});
+
+test('North Carolina drop boxes and early voting days match state law', async () => {
+  const rules = new Map((await getStateDetail('NC'))!.rules.map((r) => [r.label, r.value]));
+  assert.equal(rules.get('Drop boxes'), 'Prohibited');
+  assert.match(rules.get('Early in-person voting')!, /at least 13 days/);
+  // If this fails, the source table was fixed: remove the entry from law-corrections.ts.
+  const { loadParquetTable } = await import('./ddk-client.js');
+  const raw = await loadParquetTable('law-in-force-master-panel', ['State_Abbr', 'Year', 'tpm_drop_boxes']);
+  assert.equal(raw.find((r) => r.State_Abbr === 'NC' && Number(r.Year) === 2024)?.tpm_drop_boxes, 'local_option');
+});
+
+test('only a real license column is called one', async () => {
+  assert.equal((await getTableDetail('law-in-force-events'))?.hasLicenseColumn, true);
+  assert.equal((await getTableDetail('timeseries'))?.hasLicenseColumn, false);
+});
+
+test('the voter list headline does not suggest that leaving ERIC came first', async () => {
+  const eric = (await getFindingsList()).find((f) => f.id.startsWith('pattern-eric'));
+  if (eric) assert.match(eric.title, /already taking more|about as many|fewer/);
+});
+
+test('a sudden fall in polling places comes with a caution', async () => {
+  const sullivan = (await getCountyDetail('36105', 2024))!;
+  assert.match((sullivan.unknowns ?? []).join(' '), /reported 2 polling places in 2024, down from 32 in 2020/);
 });

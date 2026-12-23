@@ -705,7 +705,20 @@ export function buildStateReportingSummary(store: CoreStore, year: number) {
   };
 }
 
-export function getMetricFromCounty(r: CountyYearRecord, key: string): {
+/**
+ * Drops counts that don't give the rate beside them, for example a rate from one source and counts from
+ * another. Shown together they would contradict each other, and so would a margin worked out from them.
+ */
+function withMatchingCounts<T extends MetricValue>(m: T, key: string): T {
+  if (MEASURE_SPECS[key]?.unit !== 'percent' || m.value === null || m.numerator === null || !m.denominator) return m;
+  return Math.abs(m.numerator / m.denominator - m.value) > 0.002 ? { ...m, numerator: null, denominator: null } : m;
+}
+
+export function getMetricFromCounty(c: CountyYearRecord, key: string): MetricValue {
+  return withMatchingCounts(countyMetric(c, key), key);
+}
+
+function countyMetric(r: CountyYearRecord, key: string): {
   value: number | null;
   numerator: number | null;
   denominator: number | null;
@@ -833,7 +846,7 @@ export function computeStateMetric(
   year: number,
   key: string,
 ): MetricValue & { coverage: number } {
-  const { source, ...metric } = computeWithoutCoverage(store, stateAbbr, year, key);
+  const { source, ...metric } = withMatchingCounts(computeWithoutCoverage(store, stateAbbr, year, key), key);
   if (
     metric.value === null ||
     source === 'whole_state' ||
@@ -883,8 +896,9 @@ function computeWithoutCoverage(
     return {
       source: 'whole_state',
       value: rate,
-      numerator: cleanNumeric(m1?.eavs_turnout_tot),
-      denominator: cleanNumeric(m1?.uf_vep ?? m1?.eavs_cvap_est),
+      ...(m1?.uf_vep_turnout_rate != null
+        ? { numerator: cleanNumeric(m1.uf_total_ballots_counted), denominator: cleanNumeric(m1.uf_vep) }
+        : { numerator: cleanNumeric(m1?.eavs_turnout_tot), denominator: cleanNumeric(m1?.eavs_cvap_est) }),
     };
   }
   if (key === 'no_president_vote_rate') {

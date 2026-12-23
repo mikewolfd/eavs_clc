@@ -530,7 +530,7 @@ async function newTopicSpec(store: CoreStore, slug: string, t: Totals): Promise<
       });
       return {
         ...base,
-        lawLimit: 60,
+        caseLimit: 60,
         intro: `In the two years up to the ${t.yr} election, ${countOf(thisCycle.length, 'voting rule')} changed in ${countOf(new Set(thisCycle.map((e) => str(e.State_Abbr))).size, 'state')}. On Election Day, ${countOf(rules.fix, 'state')} had to let voters fix a mail ballot problem, and ${countOf(rules.sameDay, 'state')} let people register and vote the same day.`,
         kpis: [
           {

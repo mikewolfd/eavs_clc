@@ -80,7 +80,7 @@ export function MethodPage() {
           <h1 className="font-serif text-[clamp(32px,4.5vw,48px)] font-semibold m-0 mb-4">How do we know?</h1>
           <p className="text-[18px] text-[var(--ink-soft)] m-0 max-w-[70ch] leading-relaxed">
             Here's how a finding reaches the front page. We don't rank findings by the most shocking
-            number. A finding moves up when separate records point the same way. It is left out when
+            number. A finding moves up when more checks point the same way. It is left out when
             the records behind it are thin or known to have errors.
           </p>
         </header>
@@ -125,6 +125,7 @@ export function MethodPage() {
         <UnknownsBox
           heading="How do we avoid getting it wrong?"
           items={[
+            'Many checks compare the same federal survey with other places or other years. They show that a number is unusual, but they cannot rule out a mistake in what an office reported.',
             'A pattern is not proof. Findings say “look here”, never “this was illegal” or “this caused that”.',
             `Small places can swing a lot from one odd year. To be listed, a county needs at least ${n(r.placeMinimums.mailBallots)} mail ballots sent back, ${n(r.placeMinimums.registeredVoters)} registered voters, ${n(r.placeMinimums.votesCast)} votes cast or ${n(r.placeMinimums.pollingPlaces)} polling places, depending on the measure.`,
             `Known reporting errors are left out of findings. We keep a public list of ${data.errata.length}, with the reason for each.`,

@@ -1,0 +1,43 @@
+{
+  "name": "known_errors",
+  "version": "1",
+  "description": "The places and years that each known error in the published survey data affects.",
+  "kind": "table",
+  "root": "../../..",
+  "command": [
+    "python3",
+    "docspec/functions/known_errors/run.py"
+  ],
+  "files": [
+    "docspec/functions/known_errors/run.py",
+    "eavs/__init__.py",
+    "eavs/assets/ct_town_planning_region_fips.csv",
+    "eavs/assets/historical_geo_overrides.csv",
+    "eavs/assets/upstream_errata.csv",
+    "eavs/config.py",
+    "eavs/fips.py",
+    "eavs/io.py",
+    "eavs/known_errors.py",
+    "eavs/provenance.py"
+  ],
+  "inputs": {},
+  "returns": [
+    {
+      "name": "rule",
+      "type": "Utf8"
+    },
+    {
+      "name": "Year",
+      "type": "Int64"
+    },
+    {
+      "name": "State_Abbr",
+      "type": "Utf8"
+    },
+    {
+      "name": "place",
+      "type": "Utf8"
+    }
+  ],
+  "tests": []
+}

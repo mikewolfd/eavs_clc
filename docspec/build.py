@@ -1,0 +1,231 @@
+"""Write the DocSpec job that builds the project's tables.
+
+    python docspec/build.py DATA_FOLDER OUTPUT_FOLDER WORK_FOLDER [TABLE ...] > job.json
+
+DATA_FOLDER is the project's `data` folder and WORK_FOLDER holds temporary files. Without a
+TABLE, the job builds every answer table. The job holds only the steps those tables need.
+
+`sources.json` lists the source files and the type of each column the SQL reads. Every source
+becomes one cleaned step, empty when its file is missing. `tables/` holds one SQL file per
+table, or one JSON file for a table that calls a program. A table reads others by name.
+"""
+
+import fnmatch
+from functools import cache
+import json
+from pathlib import Path
+import re
+import sys
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+
+SOURCES = json.loads((HERE / "sources.json").read_text())
+TABLES = {path.stem: path for path in (HERE / "tables").rglob("*.*")}
+ANSWERS = json.loads((HERE / "answers.json").read_text())
+SEARCH = ("cleaned", "processed", "external", "enriched")
+SQL_TYPES = {
+    "year": "BIGINT",
+    "number": "DOUBLE",
+    "flag": "BOOLEAN",
+    "yes_no": "BOOLEAN",
+}
+READ = re.compile(r"\b(?:FROM|JOIN)\s+([a-z]\w*)")
+
+
+def yes_no(column: str, kind: pa.DataType) -> str:
+    if pa.types.is_boolean(kind):
+        return column
+    if pa.types.is_integer(kind) or pa.types.is_floating(kind):
+        return f"({column} <> 0)"
+    return (
+        f"CASE WHEN code({column}) IN ('true', 't', 'yes', 'y', '1') THEN true "
+        f"WHEN code({column}) IN ('false', 'f', 'no', 'n', '0') THEN false END"
+    )
+
+
+def clean(column: str, rule: str, kind: pa.DataType) -> str:
+    """The SQL that turns a source column into a standard one."""
+    if rule in ("flag", "yes_no"):
+        value = yes_no(column, kind)
+        return f"coalesce({value}, false)" if rule == "flag" else value
+    if rule in ("year", "number"):
+        return f"TRY_CAST({column} AS {SQL_TYPES[rule]})"
+    text = f"CAST({column} AS VARCHAR)"
+    if rule == "state":
+        return f"CASE WHEN regexp_like(upper(trim({text})), '^[A-Z]{{2}}$') THEN upper(trim({text})) END"
+    if rule == "county":
+        digits = f"regexp_replace(regexp_replace(trim({text}), '\\.0$', ''), '\\D', '', 'g')"
+        return f"CASE WHEN length({digits}) BETWEEN 1 AND 5 THEN lpad({digits}, 5, '0') WHEN length({digits}) = 10 THEN left({digits}, 5) END"
+    if rule == "text":
+        return f"nullif(trim({text}), '')"
+    raise ValueError(f"unknown column rule {rule!r}")
+
+
+def source_sql(name: str, files: list[tuple[str, pa.Schema]]) -> str:
+    """One SELECT per file. A missing column, or a missing file, gives empty values."""
+    columns = SOURCES[name]["columns"]
+    selects = []
+    for table, schema in files or [(None, pa.schema([]))]:
+        parts = []
+        for column, spec in columns.items():
+            spec = {"rule": spec} if isinstance(spec, str) else spec
+            found = next((c for c in spec.get("from", [column]) if c in schema.names), None)
+            empty = "true" if spec.get("missing") else "false" if spec["rule"] == "flag" else "NULL"
+            value = (
+                clean(f'"{found}"', spec["rule"], schema.field(found).type)
+                if found
+                else f"CAST({empty} AS {SQL_TYPES.get(spec['rule'], 'VARCHAR')})"
+            )
+            parts.append(f'{value} AS "{column}"')
+        select = "SELECT " + ",\n  ".join(parts)
+        selects.append(f"{select}\nFROM {table}" if table else f"{select}\nWHERE false")
+    keys = [
+        c for c in ("Year", "State_Abbr", "county") if columns.get(c) in ("year", "state", "county")
+    ]
+    keep = " AND ".join(f'"{key}" IS NOT NULL' for key in SOURCES[name].get("keys", keys))
+    body = "\nUNION ALL\n".join(selects)
+    return f"SELECT * FROM (\n{body}\n) s WHERE {keep}" if keep else body
+
+
+def source_files(name: str, data: Path) -> list[Path]:
+    """The newest file for the first name pattern that matches, or all of them."""
+    source = SOURCES[name]
+    if "path" in source:
+        path = data / source["path"]
+        return [path] if path.is_file() else []
+    skip = source.get("except", [])
+    for pattern in source["files"]:
+        found = [
+            path
+            for path in data_files(data)
+            if fnmatch.fnmatch(path.name.lower(), pattern)
+            and not any(fnmatch.fnmatch(path.name.lower(), bad) for bad in skip)
+        ]
+        if found:
+            found.sort(key=lambda path: (path.name.lower(), path.as_posix()))
+            return found if source.get("all") else found[-1:]
+    return []
+
+
+@cache
+def data_files(data: Path) -> list[Path]:
+    return [
+        path
+        for folder in ("external", "enriched")
+        for path in sorted((data / folder).rglob("*.parquet"))
+        if not path.name.startswith("mart_")
+        and not any(part.startswith(".") for part in path.relative_to(data).parts)
+    ]
+
+
+def expand(sql: str) -> str:
+    """`{each RULE in SOURCE: text}` repeats the text for each column with that rule."""
+
+    def repeat(match: re.Match) -> str:
+        rule, source, text = match.groups()
+        names = [c for c, r in SOURCES[source]["columns"].items() if r == rule]
+        return ", ".join(text.replace("$c", name) for name in names)
+
+    return re.sub(r"\{each (\w+) in (\w+): (.*?)\}", repeat, sql, flags=re.DOTALL)
+
+
+def table_step(name: str) -> tuple[dict, set[str]]:
+    """A table's job step, and the names it reads."""
+    path = TABLES[name]
+    if path.suffix == ".sql":
+        sql = expand(path.read_text())
+        # Skip names the query defines itself.
+        own = set(re.findall(r"\b([a-z]\w*)\s+AS\s*\(", sql))
+        return {"name": name, "sql": sql}, set(READ.findall(sql)) - own
+    call = json.loads(path.read_text())
+    call["inputs"] = {key: expand(sql) for key, sql in call["inputs"].items()}
+    reads = {found for sql in call["inputs"].values() for found in READ.findall(sql)}
+    return {"name": name, "function": call}, reads
+
+
+def answer_schema(name: str) -> pa.Schema:
+    """The column names and types that the project already declares for an answer table."""
+    from companions import mart
+
+    number = name.split("_")[1]
+    return getattr(mart, f"MART_{number}_SCHEMA")
+
+
+ARROW_TO_SQL = {"int64": "BIGINT", "double": "DOUBLE", "bool": "BOOLEAN", "string": "VARCHAR"}
+
+
+def output(name: str, folder: Path) -> dict:
+    schema = answer_schema(name)
+    columns = [
+        f'CAST("{field.name}" AS {ARROW_TO_SQL[str(field.type)]}) AS "{field.name}"'
+        for field in schema
+    ]
+    # DocSpec lowercases the names it sorts by, so sort by lowercase copies.
+    order = [f'"{column}" AS sort_{i}' for i, column in enumerate(ANSWERS[name])]
+    return {
+        "name": name,
+        "path": str((folder / f"{name}.parquet").resolve()),
+        "sql": f"SELECT {', '.join(columns + order)} FROM {name}",
+        "settings": {
+            "profile": "whole",
+            "row_group_rows": 65536,
+            "order_by": [f"sort_{i}" for i in range(len(order))],
+            "columns": schema.names,
+            "dictionary_columns": [],
+            "delta_columns": [],
+            "key_column": None,
+            "created_by": "eavs_clc docspec",
+            "footer_limit": 1 << 20,
+        },
+    }
+
+
+def job(data: Path, folder: Path, work: Path, names: list[str], files=source_files) -> dict:
+    """`files` finds a source's files, so a check can supply its own."""
+    folder.mkdir(parents=True, exist_ok=True)
+    work.mkdir(parents=True, exist_ok=True)
+    inputs, steps, done = [], [], set()
+
+    def add(name: str, above: tuple[str, ...] = ()) -> None:
+        if name in done:
+            return
+        if name in above:
+            raise ValueError(f"tables read each other in a loop: {' > '.join((*above, name))}")
+        if name in SOURCES:
+            found = []
+            for i, path in enumerate(files(name, data)):
+                inputs.append(
+                    {"kind": "parquet", "name": f"{name}_file_{i}", "path": str(path.resolve())}
+                )
+                found.append((f"{name}_file_{i}", pq.read_schema(path)))
+            step = {"name": name, "sql": source_sql(name, found)}
+        elif name in TABLES:
+            step, reads = table_step(name)
+            for read in sorted(reads):
+                add(read, (*above, name))
+        else:
+            raise ValueError(
+                f"{above[-1] if above else 'the request'} reads unknown table {name!r}"
+            )
+        steps.append(step)
+        done.add(name)
+
+    for name in names:
+        add(name)
+    return {
+        "id": "eavs_tables",
+        "scratch": str(work.resolve()),
+        "functions": [{"path": str(HERE / "functions")}],
+        "inputs": inputs,
+        "steps": steps,
+        "outputs": [output(name, folder) for name in names],
+    }
+
+
+if __name__ == "__main__":
+    data, folder, work = map(Path, sys.argv[1:4])
+    print(json.dumps(job(data, folder, work, sys.argv[4:] or list(ANSWERS)), indent=1))

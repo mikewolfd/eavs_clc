@@ -1,0 +1,521 @@
+{
+  "timeseries": {
+    "path": "cleaned/timeseries.parquet",
+    "columns": {
+      "eavs_row_id": "text",
+      "Year": "year",
+      "State_Abbr": "state",
+      "State_Full": "text",
+      "FIPSCode": "text",
+      "Jurisdiction_Name": "text",
+      "county_fips": "county",
+      "pworker_recruit": "text",
+      "count_tot": "number",
+      "drenovvpat_use": "number",
+      "epb_use": "number",
+      "fpca_rej_tot": "number",
+      "fpca_tot": "number",
+      "fwab_count_tot": "number",
+      "fwab_rec_tot": "number",
+      "fwab_rej_tot": "number",
+      "mail_trans_tot": "number",
+      "precinct_tot": "number",
+      "pworker_ed": "number",
+      "pworker_ev": "number",
+      "pworker_new": "number",
+      "pworker_tot": "number",
+      "regist_actv": "number",
+      "regist_tot": "number",
+      "rej_late_tot": "number",
+      "rej_oth_tot": "number",
+      "rej_postmark_tot": "number",
+      "rej_sign_tot": "number",
+      "rej_tot": "number",
+      "retrn_tot": "number",
+      "sdr_ed": "number",
+      "sdr_noed": "number",
+      "sdr_tot": "number",
+      "trans_tot": "number",
+      "turnout_ed": "number",
+      "turnout_ev": "number",
+      "turnout_tot": "number"
+    }
+  },
+  "timeseries_sentinels": {
+    "path": "cleaned/timeseries_sentinels.parquet",
+    "columns": {
+      "eavs_row_id": "text",
+      "Year": "year",
+      "State_Abbr": "state",
+      "FIPSCode": "text",
+      "Jurisdiction_Name": "text",
+      "count_tot": "number",
+      "drenovvpat_use": "number",
+      "epb_use": "number",
+      "fpca_rej_tot": "number",
+      "fpca_tot": "number",
+      "pworker_new": "number",
+      "pworker_tot": "number",
+      "regist_tot": "number",
+      "rej_late_tot": "number",
+      "rej_sign_tot": "number",
+      "rej_tot": "number",
+      "retrn_tot": "number",
+      "sdr_ed": "number",
+      "sdr_noed": "number",
+      "sdr_tot": "number",
+      "trans_tot": "number",
+      "turnout_ed": "number",
+      "turnout_ev": "number",
+      "turnout_tot": "number"
+    }
+  },
+  "eavs_geo_bridge": {
+    "path": "cleaned/eavs_geo_bridge.parquet",
+    "columns": {
+      "eavs_row_id": "text",
+      "county_fips_2022": "county",
+      "county_fips_2020": "county",
+      "canonical_geo_id": "text",
+      "geo_resolution": "text"
+    }
+  },
+  "state_rates": {
+    "path": "processed/state_rates.parquet",
+    "columns": {
+      "Year": "year",
+      "State_Abbr": "state",
+      "cvap_est": "number",
+      "registration_rate": "number",
+      "turnout_rate": "number",
+      "turnout_rate_coverage_share": "number",
+      "turnout_rate_cvap": "number",
+      "turnout_rate_cvap_coverage_share": "number",
+      "active_registration_rate": "number"
+    }
+  },
+  "uf_vep": {
+    "files": [
+      "uf_vep_turnout*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "vep": "number",
+      "vap": "number",
+      "total_ballots_counted": "number",
+      "highest_office_votes": "number",
+      "vep_turnout_rate": "number",
+      "vap_turnout_rate": "number",
+      "ineligible_felons_total": "number"
+    }
+  },
+  "mit_epi": {
+    "files": [
+      "mit_epi_indicators*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "epi_index": "number",
+      "epi_release_year": "number"
+    }
+  },
+  "fec_state_summary": {
+    "files": [
+      "fec_state_summary*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "fec_pres_total_votes": "number",
+      "fec_senate_total_votes": "number",
+      "fec_house_total_votes": "number",
+      "fec_highest_office_votes": "number",
+      "margin_pct": "number"
+    }
+  },
+  "medsl_state_summary": {
+    "files": [
+      "medsl_state_summary*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "office": "text",
+      "stage": "text",
+      "special": "flag",
+      "total_votes": "number",
+      "residual_votes": "number",
+      "residual_vote_rate": "number",
+      "margin_pct": "number"
+    }
+  },
+  "eavs_medsl_presidential": {
+    "files": [
+      "eavs_medsl_presidential.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "medsl_matched": {
+        "rule": "flag",
+        "missing": true
+      },
+      "votes": {
+        "rule": "number",
+        "from": [
+          "total_pres_votes",
+          "medsl_totalvotes",
+          "totalvotes",
+          "pres_total_votes"
+        ]
+      },
+      "medsl_blanks_folded_into_other_flag": "flag"
+    }
+  },
+  "sentencing_project_locked_out": {
+    "files": [
+      "sentencing_project_locked_out*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "state_name": "text",
+      "demographic_group": "text",
+      "disenfranchisement_category": "text",
+      "total_disenfranchised": "number",
+      "pct_disenfranchised": "number"
+    }
+  },
+  "fvap_pevs_uocava": {
+    "files": [
+      "fvap_pevs_uocava*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "fvap_cycle_year",
+          "Year",
+          "year"
+        ]
+      },
+      "fvap_survey_series": "text",
+      "table_scope": "text",
+      "fvap_source_table": "text",
+      "state_raw": "text",
+      "record_count": "number"
+    }
+  },
+  "verified_voting_equipment": {
+    "files": [
+      "verified_voting_panel.parquet",
+      "verified_voting_2*.parquet",
+      "verifier_*.parquet"
+    ],
+    "except": [
+      "*audit_laws*",
+      "*dre_audit*"
+    ],
+    "all": true,
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "verifier_has_paperless_dre": "flag",
+      "verifier_has_standalone_paperless_dre": "flag",
+      "verifier_has_hybrid_paperless_dre": "flag",
+      "verifier_all_mail_ballot": "flag"
+    }
+  },
+  "verified_voting_audit_laws": {
+    "files": [
+      "*audit_laws*.parquet"
+    ],
+    "all": true,
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "has_audit_law": "yes_no",
+      "has_rla": "yes_no",
+      "is_binding": "yes_no",
+      "all_ballots_audited": "yes_no",
+      "audit_main_text": "text"
+    }
+  },
+  "eac_voting_systems": {
+    "files": [
+      "eac_voting_systems*.parquet"
+    ],
+    "columns": {
+      "certification_date": "text",
+      "certification_status": "text",
+      "testing_standard": "text",
+      "rescinded_date": "text",
+      "terminated_date": "text",
+      "withdrawn_decertified_date": "text"
+    }
+  },
+  "eac_testing_labs": {
+    "files": [
+      "eac_testing_labs*.parquet"
+    ],
+    "keys": [],
+    "columns": {
+      "State_Abbr": {
+        "rule": "state",
+        "from": [
+          "State_Abbr",
+          "state_abbr",
+          "state"
+        ]
+      },
+      "accreditation_status": "text",
+      "accredited": {
+        "rule": "text",
+        "from": [
+          "initial_accreditation_date",
+          "accreditation_date",
+          "accredited_date",
+          "date_accredited"
+        ]
+      }
+    }
+  },
+  "fedreg_documents": {
+    "files": [
+      "fedreg_documents*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "publication_year",
+          "Year"
+        ]
+      }
+    }
+  },
+  "co_rla_contests": {
+    "files": [
+      "co_rla_contest_list*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "contest_name": "text"
+    }
+  },
+  "co_rla_batches": {
+    "files": [
+      "co_rla_batch_comparison*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "variance": {
+        "rule": "number",
+        "from": [
+          "difference"
+        ]
+      }
+    }
+  },
+  "ri_rla_batches": {
+    "files": [
+      "ri_rla_sampled_batches*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "election_year",
+          "Year"
+        ]
+      },
+      "contest_name": "text",
+      "variance": {
+        "rule": "number",
+        "from": [
+          "change_in_results"
+        ]
+      }
+    }
+  },
+  "ga_rla_audits": {
+    "files": [
+      "ga_rla_audit_comparisons*.parquet",
+      "ga_05_discrepancy_report*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "contest_name": "text",
+      "variance": {
+        "rule": "number",
+        "from": [
+          "difference",
+          "total_discrepancies"
+        ]
+      }
+    }
+  },
+  "nc_sample_audit": {
+    "files": [
+      "nc_sample_audit*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "contest_name": "text",
+      "variance": {
+        "rule": "number",
+        "from": [
+          "difference"
+        ]
+      }
+    }
+  },
+  "nm_vr_audits": {
+    "files": [
+      "nm_vr_audits_county*.parquet"
+    ],
+    "columns": {
+      "Year": {
+        "rule": "year",
+        "from": [
+          "Year",
+          "year"
+        ]
+      },
+      "record_type": "text",
+      "audit_contests_checked": "number",
+      "audit_precincts_checked": "number",
+      "audit_abs_variance_total": "number"
+    }
+  }
+}

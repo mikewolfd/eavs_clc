@@ -10941,7 +10941,7 @@ def test_wave5_errata_mail_svra_polling_finance_and_cvr_scope(
             }
         ]
     )
-    monkeypatch.setattr(mart, "load_upstream_errata", lambda: bad_err)
+    monkeypatch.setattr("eavs.known_errors.load_upstream_errata", lambda: bad_err)
     with pytest.raises(ValueError, match="YYYY\\|ST\\|FIPS10"):
         mart._load_errata_index()
     monkeypatch.undo()
@@ -12037,7 +12037,7 @@ def test_round6_mart3_f5_errata_va_ne_ct_and_multi_juris_fail_closed(
             }
         ]
     )
-    monkeypatch.setattr(mart_mod, "load_upstream_errata", lambda: bad_errata)
+    monkeypatch.setattr("eavs.known_errors.load_upstream_errata", lambda: bad_errata)
     with pytest.raises(ValueError, match="no canonical"):
         mart_mod._load_errata_index()
 

@@ -395,7 +395,8 @@ def _parse_ut_master_frame(
         raw_co = clean_opt_str_scalar(row[co_col])
         if raw_co is None:
             continue
-        if raw_co.lower().startswith(("statewide", "total", "grand", "note", "utah total")):
+        # "Grand" alone is Grand County, not a total.
+        if raw_co.lower().startswith(("statewide", "total", "grand total", "note", "utah total")):
             continue
         fips = map_ut_county_to_fips(raw_co)
         cname = normalize_county_name(raw_co, state_abbr="UT")

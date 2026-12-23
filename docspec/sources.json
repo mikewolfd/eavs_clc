@@ -5107,5 +5107,140 @@
       "negative_anomaly": "number",
       "blank": "number"
     }
+  },
+  "law_in_force_events": {
+    "files": [
+      "law_in_force_events.parquet"
+    ],
+    "columns": {
+      "event_id": "text",
+      "State_Abbr": "state",
+      "policy": "text",
+      "effective_date": "text",
+      "end_date": "text",
+      "is_temporary": "flag",
+      "is_judicial_override": "flag",
+      "source_type": "text",
+      "supersedes_event_id": "text"
+    }
+  },
+  "law_in_force_context": {
+    "files": [
+      "law_in_force_context.parquet"
+    ],
+    "columns": {
+      "event_id": "text",
+      "State_Abbr": "state",
+      "layer": "text",
+      "value": "text",
+      "effective_date": "text",
+      "end_date": "text",
+      "is_temporary": "flag",
+      "supersedes_event_id": "text"
+    }
+  },
+  "law_in_force_elections": {
+    "files": [
+      "law_in_force_elections.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "Year": "year",
+      "election": "text",
+      "election_date": "text",
+      "options_offered": "number",
+      "temporary_rules": "text",
+      "mail_eligibility": "text",
+      "mail_automatic": "text",
+      "mail_receipt_deadline": "text",
+      "mail_receipt_deadline_days": "number",
+      "drop_boxes": "text",
+      "ballot_return_assistance": "text",
+      "voter_identification": "text",
+      "student_id": "text",
+      "early_voting": "text",
+      "early_voting_days": "number",
+      "same_day_registration": "text",
+      "automatic_registration": "text",
+      "online_registration": "text",
+      "felony_restoration": "text",
+      "no_dpoc": "text",
+      "mail_cure": "text",
+      "mail_cure_days": "number",
+      "no_witness": "text",
+      "permanent_mail_list": "text"
+    }
+  },
+  "covi_raw_statutory": {
+    "files": [
+      "covi_raw_statutory_1996_2024.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "Year": "year",
+      "is_covid_emergency_snapshot": "flag",
+      "absenteeexcusereq": "number",
+      "noallmailvoting": "number",
+      "nosamedayreg": "number",
+      "noonlineregistration": "number",
+      "noautomaticreg": "number",
+      "noearlyvote": "number",
+      "earlyvotingdays": "number",
+      "nopermanentabsentee": "number",
+      "strictphoto": "number",
+      "strictid": "number",
+      "nonstrictphoto": "number",
+      "nonstrictid": "number",
+      "novoterid": "number"
+    }
+  },
+  "verified_voting_audit_recount_laws": {
+    "files": [
+      "verified_voting_audit_recount_laws.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "audit_statute_required_flag": "yes_no",
+      "rla_authorized_or_required_flag": "yes_no",
+      "recount_automatic_close_margin_flag": "yes_no",
+      "recount_candidate_initiated_flag": "yes_no",
+      "recount_voter_initiated_flag": "yes_no"
+    }
+  },
+  "purcell_litigation_cases": {
+    "files": [
+      "purcell_litigation_cases.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "source_feed": "text",
+      "case_name": "text",
+      "date_filed": "text",
+      "date_decided": "text",
+      "effective_date": "text",
+      "purcell_mentioned_flag": "flag",
+      "emergency_relief_flag": "flag"
+    }
+  },
+  "scotus_shadow_docket_elections": {
+    "files": [
+      "scotus_shadow_docket_elections.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "date": "text",
+      "effective_date": "text"
+    }
+  },
+  "courtlistener_purcell_citations": {
+    "files": [
+      "courtlistener_purcell_citations.parquet"
+    ],
+    "columns": {
+      "State_Abbr": "state",
+      "date_filed": "text",
+      "effective_date": "text",
+      "is_purcell_citation": "flag"
+    }
   }
 }

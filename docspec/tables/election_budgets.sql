@@ -2,7 +2,7 @@
 -- none gets its whole clerk or administration budget, marked as not comparable.
 WITH rows AS (
   SELECT * EXCEPT (coa_scope_grade),
-         coalesce(coa_scope_grade, CASE WHEN is_preferred_source THEN 'election_only' END) AS coa_scope_grade
+         coalesce(coa_scope_grade, CASE WHEN is_preferred_source IS NOT FALSE THEN 'election_only' END) AS coa_scope_grade
   FROM county_election_budgets_harmonized
 ), new_rows AS (
   -- Michigan, Washington and Virginia audits that the combined file doesn't have yet.

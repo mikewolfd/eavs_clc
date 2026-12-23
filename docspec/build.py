@@ -8,7 +8,8 @@ TABLE, the job builds every table in `outputs.json`. The job holds only the step
 `sources.json` lists the source files and the type of each column the SQL reads. Every source
 becomes one cleaned step, empty when its file is missing. Rows without a year, state or county
 are dropped where the source has those columns. `tables/` holds one SQL file per
-table, or one JSON file for a table that calls a program. A table reads others by name.
+table, or one JSON file for a table that calls a program. A table reads others by name. A name in
+both places is read from its file, unless the job was asked to build it.
 """
 
 from collections import Counter
@@ -245,7 +246,8 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
             return
         if name in above:
             raise ValueError(f"tables read each other in a loop: {' > '.join((*above, name))}")
-        if name in SOURCES:
+        # A table this job builds is read from the job, not from the last published file.
+        if name in SOURCES and not (name in TABLES and name in names):
             found = []
             if "asset" in SOURCES[name]:
                 paths = [asset_file(name, work)]
@@ -273,7 +275,8 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
         add(name)
     # A step is worked out again each time it is read, so keep the result of those read twice.
     for step in steps:
-        if step["name"] in TABLES and "sql" in step and uses[step["name"]] > 1:
+        reads = uses[step["name"]] + (step["name"] in names)
+        if step["name"] in TABLES and "sql" in step and reads > 1:
             step["materialize"] = True
     return {
         "id": "eavs_tables",

@@ -184,11 +184,12 @@ export function ChangesCard({
               <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
                 {isFutureDate(ev.date) ? `Takes effect ${ev.date}` : ev.date} ·{' '}
                 <Link to={CHANGE_KIND[ev.category].to} className="text-[var(--blue)] hover:underline">
-                  {CHANGE_KIND[ev.category].label}
+                  {ev.byCourt ? 'Court ruling' : CHANGE_KIND[ev.category].label}
                 </Link>
               </div>
               <div className="font-medium text-[15px] text-[var(--ink)]">{ev.title}</div>
               <div className="text-[13px] text-[var(--ink-soft)] break-words">{ev.detail}</div>
+              {ev.ended && <div className="text-[13px] font-medium text-[var(--orange-deep)] mt-0.5">{ev.ended}.</div>}
             </li>
           ))}
         </ol>

@@ -40,7 +40,8 @@ export interface DdkCatalogState {
   tableMap: Map<string, { url: string; rows: number; sizeBytes: number; sha256: string | null }>;
 }
 
-/** Names one read of a table: the table and the columns asked for. */
-export function tableKey(tableName: string, columns?: string[]): string {
-  return columns && columns.length > 0 ? `${tableName}::${columns.join(',')}` : tableName;
+/** Names one read of a table: the table, the columns and, if only one was asked for, the year. */
+export function tableKey(tableName: string, columns?: string[], year?: number): string {
+  const key = columns && columns.length > 0 ? `${tableName}::${columns.join(',')}` : tableName;
+  return year === undefined ? key : `${key}::${year}`;
 }

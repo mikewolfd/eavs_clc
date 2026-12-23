@@ -1,3 +1,5 @@
+import { rulesNoLongerInForce } from './law-status.js';
+import { MAIL_REASON_COLUMNS, mailReasonsByCounty } from './mail-reasons.js';
 import {
   COUNTY_AND_BOARD_EAVS_STATES,
   KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS,
@@ -399,6 +401,9 @@ export const PARQUET_TABLE_COLUMNS = {
     'value',
     'effective_date',
     'effective_precision',
+    'end_date',
+    'ends_kind',
+    'is_temporary',
     'is_judicial_override',
     'citation_normalized',
     'citation_raw',
@@ -424,6 +429,8 @@ export const PARQUET_TABLE_COLUMNS = {
   ],
   'purcell-litigation-cases': [
     'case_uid',
+    'source_feed',
+    'source_url',
     'State_Abbr',
     'court_name',
     'case_name',
@@ -506,6 +513,9 @@ export interface CoreStoreTableInputs {
   waitMrp?: Array<Record<string, any>>;
   pollShocks?: Array<Record<string, any>>;
   languageHelp?: Array<Record<string, any>>;
+  /** Rows of the survey table with every rejection reason, for `mailReasonsYear`. */
+  mailReasonRows?: Array<Record<string, any>>;
+  mailReasonsYear?: number;
   errataRows?: Array<Record<string, string>>;
   ericTimeline?: Array<Record<string, string>>;
 }
@@ -788,6 +798,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
         mailRejLate: null,
         mailRejNoSig: null,
         mailRejMismatch: null,
+        mailRejReasons: null,
         mailCureTot: null,
         mailCureCount: null,
         mailReturnRate: null,
@@ -893,6 +904,12 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
     rec.postalRiskTier = str(r.postal_delay_risk_tier) || null;
     rec.lifMailCure = boolVal(r.lif_mail_cure_flag);
     rec.lifAllMail = boolVal(r.lif_all_mail_voting_flag);
+  }
+
+  for (const [fips, { total, reasons }] of mailReasonsByCounty(inputs.mailReasonRows ?? [])) {
+    const rec = countyYearMap.get(`${inputs.mailReasonsYear}:${fips}`);
+    // Rows that add up to another total are from a county the answer table corrected or put together differently.
+    if (rec && rec.mailRej === total) rec.mailRejReasons = reasons;
   }
 
   for (const r of mart3) {
@@ -1271,6 +1288,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
     languageHelp,
     lawPanelByStateYear,
     lawEvents: sortEventsNewestFirst(lawEvents.filter(isRuleChange), (e) => str(e.effective_date)),
+    endedRules: rulesNoLongerInForce(lawEvents),
     purcellCases: sortEventsNewestFirst(
       purcellCases,
       (c) => str(c.date_filed) || `${String(cleanNumeric(c.Year) ?? 0).padStart(4, '0')}-01-01`,
@@ -1370,6 +1388,8 @@ export async function getCoreStore(): Promise<CoreStore> {
         .map((r) => cleanNumeric(r.Year))
         .filter((y): y is number => y !== null),
     );
+    const mailReasonsYear = Math.max(...mart2.map((r) => cleanNumeric(r.Year) ?? 0));
+    const mailReasonRows = await loadParquetTable('timeseries', MAIL_REASON_COLUMNS, { year: mailReasonsYear });
     const needsTimeseriesForVt = Array.from(VT_SHIFT_YEARS).some((yr) => !coveredVtYears.has(yr));
     const timeseries = needsTimeseriesForVt
       ? await loadParquetTable('timeseries', [...PARQUET_TABLE_COLUMNS['timeseries']])
@@ -1401,6 +1421,8 @@ export async function getCoreStore(): Promise<CoreStore> {
       waitMrp,
       pollShocks,
       languageHelp,
+      mailReasonRows,
+      mailReasonsYear,
     });
     if (store.availableYears.length === 0) {
       throw new Error('No election years found in the county tables');
@@ -1613,13 +1635,13 @@ function minGapFor(unit: MeasureUnit): number {
   }
 }
 
-/** One rule for "higher than most", so the state grid and the county page never disagree. */
+/** One comparison for every page that shows a county, so no two pages label the same number differently. */
 function compareWithSimilar(store: CoreStore, rec: CountyYearRecord, measureKey: string): PeerComparison {
   const unit = MEASURE_SPECS[measureKey]!.unit;
   return classifyVsPeers(
     getMetricFromCounty(rec, measureKey).value,
     similarCounties(store, rec).map((p) => getMetricFromCounty(p, measureKey).value),
-    { zThreshold: 1.4, minAbsoluteDiff: minGapFor(unit) },
+    { minAbsoluteDiff: minGapFor(unit) },
   );
 }
 
@@ -1712,7 +1734,6 @@ export async function getStateDetail(
       .filter((s) => s.abbr !== abbr)
       .map((s) => computeStateMetric(store, s.abbr, year, mk).value);
     const cmp = classifyVsPeers(stVal.value, peerVals, {
-      zThreshold: 1.4,
       minAbsoluteDiff: minGapFor(ms.unit),
     });
     const wilson = ms.unit === 'percent' ? wilsonInterval(stVal.numerator, stVal.denominator) : null;
@@ -1814,6 +1835,8 @@ export async function getStateDetail(
       date: str(e.effective_date) || 'Recorded',
       category: 'law',
       title: `${formatPolicyName(pKey)}: ${formatPolicyRuleValue(e.value, undefined, pKey)}`,
+      byCourt: Boolean(e.is_judicial_override),
+      ended: store.endedRules.get(str(e.event_id)),
       detail: str(e.notes) || str(e.citation_normalized) || 'A change to state voting rules.',
     });
   }
@@ -2273,6 +2296,24 @@ const TOWN_MEASURES = [
 /** With fewer offices than this in a state, "higher than most" would mean little. */
 const MIN_TOWN_PEERS = 10;
 
+const townValuesCache = new WeakMap<CoreStore, Map<string, Array<number | null>>>();
+
+/** One comparison for every page that shows a city or town: the other offices in its state that year. */
+function compareWithState(store: CoreStore, town: VcuJurisdictionRow, measureKey: string): PeerComparison {
+  const cache = townValuesCache.get(store) ?? new Map<string, Array<number | null>>();
+  townValuesCache.set(store, cache);
+  const place = `${town.year}:${town.stateAbbr}`;
+  let values = cache.get(`${place}:${measureKey}`);
+  if (!values) {
+    const reported = (store.vcuByStateYear.get(place) ?? []).map((o) => getMetricFromVcu(o, measureKey).value).filter((v) => v !== null);
+    values = reported.length >= MIN_TOWN_PEERS ? reported : [];
+    cache.set(`${place}:${measureKey}`, values);
+  }
+  const { value } = getMetricFromVcu(town, measureKey);
+  const cmp = classifyVsPeers(value, values, { minAbsoluteDiff: minGapFor(MEASURE_SPECS[measureKey]!.unit) });
+  return value !== null && values.length === 0 ? { ...cmp, label: 'Too few to compare' } : cmp;
+}
+
 const townHistoryCache = new WeakMap<CoreStore, Map<string, VcuJurisdictionRow[]>>();
 
 /** Every year on record for each city, town or other local election office, newest first. */
@@ -2308,9 +2349,7 @@ export async function getTownDetail(idParam: string, yearParam?: number): Promis
   const measures: StateMeasureCompare[] = TOWN_MEASURES.map((key) => {
     const spec = MEASURE_SPECS[key]!;
     const mv = getMetricFromVcu(town, key);
-    const values = canCompare ? offices.map((o) => getMetricFromVcu(o, key).value) : [];
-    const enough = values.filter((v) => v !== null).length >= MIN_TOWN_PEERS;
-    const cmp = classifyVsPeers(mv.value, enough ? values : [], { minAbsoluteDiff: minGapFor(spec.unit) });
+    const cmp = compareWithState(store, town, key);
     return {
       key,
       topicSlug: spec.topicSlug,
@@ -2323,7 +2362,7 @@ export async function getTownDetail(idParam: string, yearParam?: number): Promis
       peerP75: cmp.peerP75,
       formattedPeerMedian: formatMeasureValue(cmp.peerMedian, spec.unit),
       status: cmp.status,
-      statusLabel: mv.value !== null && !enough ? 'Too few to compare' : cmp.label,
+      statusLabel: cmp.label,
       plainSentence:
         mv.value !== null
           ? describeMeasure(spec, mv.value, cmp, 'town')
@@ -2436,7 +2475,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
 
   if (level === 'state') {
     const states = Array.from(store.statesByAbbr.values()).filter((s) => !s.isTerritory);
-    const allVals = states.map((s) => computeStateMetric(store, s.abbr, year, measureKey).value);
+    const allVals = states.map((s) => ({ abbr: s.abbr, value: computeStateMetric(store, s.abbr, year, measureKey).value }));
     for (const st of states) {
       if (stateFilter && st.abbr !== stateFilter) continue;
       if (qFilter && !`${st.name} ${st.abbr}`.toLowerCase().includes(qFilter)) continue;
@@ -2451,8 +2490,8 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
       if (hideErrata && hasErrata) continue;
       if (minCoverage80 && (repPct === null || repPct < LOW_REPORTING_THRESHOLD)) continue;
 
-      const cmp = classifyVsPeers(mv.value, allVals, {
-        zThreshold: 1.4,
+      // Compared with the other states, as on the state's own page.
+      const cmp = classifyVsPeers(mv.value, allVals.filter((s) => s.abbr !== st.abbr).map((s) => s.value), {
         minAbsoluteDiff: minGapFor(spec.unit),
       });
       const wilson = spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null;
@@ -2484,9 +2523,6 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
     const vcus = store.vcuRows.filter(
       (v) => v.year === year && is50StateOrDc(store, v.stateAbbr) && (!stateFilter || v.stateAbbr === stateFilter),
     );
-    const allVals = vcus.map((v) => getMetricFromVcu(v, measureKey).value);
-    const q = computeQuantiles(allVals);
-    const scale = q && q.iqr > 1e-9 ? q.iqr / 1.349 : q?.sd ?? 0;
 
     for (const v of vcus) {
       if (
@@ -2529,23 +2565,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         continue;
       }
 
-      let status: PeerStatus = 'not_reported';
-      let statusLabel = 'Not reported';
-      let zScore: number | null = null;
-      if (mv.value !== null && q) {
-        zScore = scale > 1e-9 ? (mv.value - q.median) / scale : 0;
-        const minDiff = minGapFor(spec.unit);
-        if ((zScore >= 1.5 || mv.value > q.p90) && mv.value - q.median >= minDiff) {
-          status = 'higher';
-          statusLabel = 'Higher than most';
-        } else if ((zScore <= -1.5 || mv.value < q.p10) && q.median - mv.value >= minDiff) {
-          status = 'lower';
-          statusLabel = 'Lower than most';
-        } else {
-          status = 'typical';
-          statusLabel = 'Typical';
-        }
-      }
+      const cmp = compareWithState(store, v, measureKey);
       const wilson = spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null;
       rows.push({
         id: v.canonicalGeoId,
@@ -2559,16 +2579,16 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         formattedValue: formatMeasureValue(mv.value, spec.unit),
         compareValue: cv?.value ?? null,
         formattedCompareValue: compareSpec ? formatMeasureValue(cv?.value ?? null, compareSpec.unit) : null,
-        peerMedian: q?.median ?? null,
-        zScore,
+        peerMedian: cmp.peerMedian,
+        zScore: cmp.zScore,
         wilsonLow: wilson?.low ?? null,
         wilsonHigh: wilson?.high ?? null,
         numerator: mv.numerator,
         denominator: mv.denominator,
         registeredVoters: v.registeredVoters,
         reportingPct: v.reportingPct ?? null,
-        status,
-        statusLabel,
+        status: cmp.status,
+        statusLabel: cmp.label,
         hasErrata,
         isStatisticalCountyRollup: false,
         isMultiCountyVcu: v.isMultiCountyVcu,
@@ -2577,30 +2597,6 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
     }
   } else {
     const counties = getCountyUniverseForMeasure(store, year, measureKey);
-
-    // Isolate statistical town-grouped county rollups (NE/WI) into dedicated peer buckets
-    // via computePeerBucket(..., { isStatisticalCountyRollup }) so they are never scored in
-    // one mixed pool against single-clerk administrative counties.
-    const bucketVals = new Map<string, Array<number | null>>();
-    const rollupVals: Array<number | null> = [];
-    const singleClerkVals: Array<number | null> = [];
-    for (const c of counties) {
-      const val = getMetricFromCounty(c, measureKey).value;
-      const { bucketKey } = computePeerBucket(c.registTot, c.ruralPct, {
-        isStatisticalCountyRollup: c.isStatisticalCountyRollup,
-      });
-      const arr = bucketVals.get(bucketKey) ?? [];
-      arr.push(val);
-      bucketVals.set(bucketKey, arr);
-      if (c.isStatisticalCountyRollup) rollupVals.push(val);
-      else singleClerkVals.push(val);
-    }
-    const bucketQuantiles = new Map<string, ReturnType<typeof computeQuantiles>>();
-    for (const [k, vals] of bucketVals.entries()) {
-      bucketQuantiles.set(k, computeQuantiles(vals));
-    }
-    const rollupFallbackQ = computeQuantiles(rollupVals);
-    const singleClerkFallbackQ = computeQuantiles(singleClerkVals);
 
     const filtered = stateFilter ? counties.filter((c) => c.stateAbbr === stateFilter) : counties;
 
@@ -2618,35 +2614,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
 
       const mv = getMetricFromCounty(c, measureKey);
       const cv = compareWithKey ? getMetricFromCounty(c, compareWithKey) : null;
-      const { bucketKey } = computePeerBucket(c.registTot, c.ruralPct, {
-        isStatisticalCountyRollup: c.isStatisticalCountyRollup,
-      });
-      const rawBucketQ = bucketQuantiles.get(bucketKey) ?? null;
-      const q =
-        rawBucketQ && rawBucketQ.count >= 3
-          ? rawBucketQ
-          : c.isStatisticalCountyRollup
-            ? rollupFallbackQ
-            : singleClerkFallbackQ;
-      const scale = q && q.iqr > 1e-9 ? q.iqr / 1.349 : q?.sd ?? 0;
-
-      let status: PeerStatus = 'not_reported';
-      let statusLabel = 'Not reported';
-      let zScore: number | null = null;
-      if (mv.value !== null && q) {
-        zScore = scale > 1e-9 ? (mv.value - q.median) / scale : 0;
-        const minDiff = minGapFor(spec.unit);
-        if ((zScore >= 1.5 || mv.value > q.p90) && mv.value - q.median >= minDiff) {
-          status = 'higher';
-          statusLabel = 'Higher than most';
-        } else if ((zScore <= -1.5 || mv.value < q.p10) && q.median - mv.value >= minDiff) {
-          status = 'lower';
-          statusLabel = 'Lower than most';
-        } else {
-          status = 'typical';
-          statusLabel = 'Typical';
-        }
-      }
+      const cmp = compareWithSimilar(store, c, measureKey);
       const wilson = spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null;
       rows.push({
         id: c.fips,
@@ -2659,16 +2627,16 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         formattedValue: formatMeasureValue(mv.value, spec.unit),
         compareValue: cv?.value ?? null,
         formattedCompareValue: compareSpec ? formatMeasureValue(cv?.value ?? null, compareSpec.unit) : null,
-        peerMedian: q?.median ?? null,
-        zScore,
+        peerMedian: cmp.peerMedian,
+        zScore: cmp.zScore,
         wilsonLow: wilson?.low ?? null,
         wilsonHigh: wilson?.high ?? null,
         numerator: mv.numerator,
         denominator: mv.denominator,
         registeredVoters: c.registTot,
         reportingPct: c.reportingPct,
-        status,
-        statusLabel,
+        status: cmp.status,
+        statusLabel: cmp.label,
         hasErrata,
         isStatisticalCountyRollup: c.isStatisticalCountyRollup,
         vcuAdminGrain: c.geoReportingGrain,

@@ -6,7 +6,7 @@ import { TOPICS, topicOfQuestion } from '../../server/topics';
 import { DataPanels, TableCards } from '../components/DataPanels';
 import { ElectionResultsBox } from '../components/ElectionResultsBox';
 import { isFutureDate } from '../components/PlaceSections';
-import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
+import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD, SURVEY_ITEM_YEAR } from '../../server/thresholds';
 import { SortableTable } from '../components/SortableTable';
 import { PlaceText } from '../components/PlaceText';
 import { STATE_NAME_BY_ABBR, statePath } from '../../places';
@@ -64,7 +64,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
     if (lawFilter === 'purcell' || lawFilter === 'emergency') return false;
     if (
       lawQ &&
-      !`${ev.stateName} ${ev.stateAbbr} ${ev.policy} ${ev.value} ${ev.citation} ${ev.notes}`
+      !`${ev.stateName} ${ev.stateAbbr} ${ev.policy} ${ev.value} ${ev.citation} ${ev.notes} ${ev.ended}`
         .toLowerCase()
         .includes(lawQ)
     ) {
@@ -427,7 +427,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 </div>
                 <p className="text-[15px] text-[var(--ink-soft)] m-0">{m.description}</p>
                 <div className="font-mono-data text-[12px] text-[var(--ink-muted)] pt-1">
-                  {m.formula} · Survey items: {m.eavsItems} · {m.source}
+                  {m.formula} · {SURVEY_ITEM_YEAR} survey items: {m.eavsItems} · {m.source}
                 </div>
               </div>
               {m.exploreKey && (
@@ -537,6 +537,9 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                               Court order
                             </span>
                           )}
+                          {ev.ended && (
+                            <div className="font-sans font-medium text-[var(--orange-deep)] mt-1">{ev.ended}.</div>
+                          )}
                         </td>
                         <td className="text-[13px] text-[var(--ink-soft)] max-w-[34ch]">
                           {ev.citation || ev.notes || '—'}
@@ -555,7 +558,12 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 Court cases ({filteredCourtCases.length})
               </h2>
               <p className="text-[14px] text-[var(--ink-soft)] m-0 mb-3">
-                The {data.lawsAndCourts.courtCases.length} most recent of {data.lawsAndCourts.courtCaseTotal.toLocaleString('en-US')} on record.
+                The {data.lawsAndCourts.courtCases.length} most recent of {data.lawsAndCourts.courtCaseTotal.toLocaleString('en-US')} on record. Many summaries come from{' '}
+                <a href="https://www.democracydocket.com/about/" target="_blank" rel="noopener noreferrer" className="text-[var(--blue)] underline">
+                  Democracy Docket
+                </a>
+                , a news site founded by Marc Elias, a lawyer for the Democratic Party. It labels cases “pro-voting” or
+                “anti-voting”. We take those labels out.
               </p>
               {filteredCourtCases.length === 0 ? (
                 <p className="text-[var(--ink-muted)]">No court cases match.</p>
@@ -592,7 +600,20 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                         {c.caseName}
                       </h3>
                       {c.summary && (
-                        <p className="text-[14px] text-[var(--ink-soft)] m-0">{c.summary}</p>
+                        <p className="text-[14px] text-[var(--ink-soft)] m-0">
+                          {c.summary}{' '}
+                          <span className="text-[var(--ink-muted)]">
+                            Summary by{' '}
+                            {c.summaryUrl ? (
+                              <a href={c.summaryUrl} target="_blank" rel="noopener noreferrer" className="text-[var(--blue)] underline">
+                                {c.summaryBy}
+                              </a>
+                            ) : (
+                              c.summaryBy
+                            )}
+                            .
+                          </span>
+                        </p>
                       )}
                     </div>
                   ))}

@@ -10,6 +10,8 @@ const CACHE_TTL_MS = 60 * 60 * 1000; // 1 hour
 
 export interface LoadParquetOptions {
   optionalColumns?: string[];
+  /** Keep only this year's rows. The columns must include `Year`. */
+  year?: number;
 }
 
 type RawRow = Record<string, unknown>;
@@ -200,7 +202,7 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
   columns?: string[],
   options?: LoadParquetOptions,
 ): Promise<T[]> {
-  const cacheKey = tableKey(tableName, columns);
+  const cacheKey = tableKey(tableName, columns, options?.year);
   const cached = tableCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
     return cached.rows as T[];
@@ -240,7 +242,8 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
         compressors,
         ...(safeColumns && safeColumns.length > 0 ? { columns: safeColumns } : {}),
       })) as RawRow[];
-      const clean = sanitizeRows(rawRows);
+      const allRows = sanitizeRows(rawRows);
+      const clean = options?.year === undefined ? allRows : allRows.filter((r) => Number(r.Year) === options.year);
       const savedColumns =
         safeColumns && safeColumns.length > 0
           ? safeColumns

@@ -35,7 +35,7 @@ whatever files you have, with the rest left empty.
 ## Known wrong survey numbers
 
 `eavs/assets/corrections.csv` lists survey numbers that can't be right. To leave one out, add a line
-there. No SQL changes. `jurisdictions` keeps every number as filed and marks the wrong ones, so read
+there. No SQL changes. `jurisdictions` keeps the listed numbers as filed and marks them, so read
 the table that fits what you are adding up:
 
 - `town_offices` for one office
@@ -43,6 +43,16 @@ the table that fits what you are adding up:
 - `state_rows` for a state
 
 They differ because two towns' swapped numbers are wrong for each town but still add up for the county.
+
+One rule covers what no list could: zero ballots from a place with 30 or more registered voters is
+an unanswered question, so `jurisdictions` leaves it empty.
+
+## Where Maine's townships are
+
+Maine reports absentee ballots for hundreds of townships that no survey row names.
+`eavs/assets/maine_places.csv` gives the county of each one. It comes from the state's own map of
+[towns and townships](https://services1.arcgis.com/RbMX0mRVOFNTdLzd/arcgis/rest/services/Maine_Town_and_Townships_Boundary_Polygons/FeatureServer/0)
+(`METWP24P`), read on 2026-12-23, plus two names from the U.S. Geological Survey's place names (`GNIS`).
 
 ## Add or change a table
 

@@ -5,7 +5,7 @@ import { useDismiss } from '../use-dismiss';
 import { AI_PROMPT, CATALOG_JSON_URL, CATALOG_PAGE_URL } from '../site';
 
 const CREDITS = [
-  { role: 'Made by', name: 'Civic Tech DC', url: 'https://www.civictechdc.org/', logo: civicTechDcLogo },
+  { role: 'Made by', name: 'Civic Tech DC', url: 'https://www.civictechdc.org/projects/data-and-democracy.html', logo: civicTechDcLogo },
   { role: 'Sponsored by', name: 'TealWolf Consulting', url: 'https://tealwolf.consulting/', logo: tealWolfLogo },
 ];
 

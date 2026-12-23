@@ -332,7 +332,7 @@ test('E2E 11: The header credits the makers, links the catalog, and copies a pro
       await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('main h1', { timeout: 15_000 });
       for (const [name, url] of [
-        ['Civic Tech DC', 'https://www.civictechdc.org/'],
+        ['Civic Tech DC', 'https://www.civictechdc.org/projects/data-and-democracy.html'],
         ['TealWolf Consulting', 'https://tealwolf.consulting/'],
         ['DDK data catalog', 'https://ddk.spicygov.ai/?catalog=eavs-clc'],
       ]) {

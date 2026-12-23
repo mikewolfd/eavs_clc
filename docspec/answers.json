@@ -31,5 +31,11 @@
   "mart_5_tech_audits_certification": [
     "Year",
     "State_Abbr"
+  ],
+  "mart_8_cd_rollups_cvr_forensics": [
+    "Year",
+    "congress",
+    "cd_geoid",
+    "metric_name"
   ]
 }

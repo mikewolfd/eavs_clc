@@ -1,0 +1,43 @@
+{
+  "name": "district_code",
+  "version": "1",
+  "description": "A congressional district's four-digit code. Empty for the ZZ codes, which cover only water.",
+  "kind": "scalar",
+  "expression": "CASE WHEN upper(right(trim(district), 2)) <> 'ZZ' THEN lpad(nullif(trim(district), ''), 4, '0') END",
+  "arguments": [
+    {
+      "name": "district",
+      "type": "Utf8"
+    }
+  ],
+  "returns": "Utf8",
+  "tests": [
+    {
+      "name": "codes",
+      "arguments": [
+        [
+          "601"
+        ],
+        [
+          "0601"
+        ],
+        [
+          "06ZZ"
+        ],
+        [
+          ""
+        ],
+        [
+          null
+        ]
+      ],
+      "expected": [
+        "0601",
+        "0601",
+        null,
+        null,
+        null
+      ]
+    }
+  ]
+}

@@ -21,7 +21,8 @@ WITH renamed AS (
   UNION ALL SELECT county_fips_2022, name, false, 3 FROM usda_uic
   UNION ALL SELECT county_fips_2022, trim(replace(county_name, ' (part)', '')), false, 4 FROM county_to_cd_vap_weights
   UNION ALL SELECT county_fips_2020, NULL, true, 9 FROM openfema_disasters WHERE county_fips_2020 IS NOT NULL
-  UNION ALL SELECT county_fips_2020, trim(replace(county_name, ' (part)', '')), true, 5 FROM county_to_cd_census
+  UNION ALL SELECT county_fips_2020, trim(replace(county_name, ' (part)', '')), true, 5 FROM rel2020_cd119_county_2020
+  UNION ALL SELECT county_fips_2020, trim(replace(county_name, ' (part)', '')), true, 5 FROM rel2020_cd118_county_2020
 ), codes AS (
   SELECT code, name, is_2020 AS in_2020, NOT is_2020 AS in_2022, 0 AS list FROM connecticut
   UNION ALL SELECT county_fips_2020, initcap(jurisdiction_name), true, false, 1 FROM historical_places

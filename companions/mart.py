@@ -67,7 +67,6 @@ from companions.crosswalks.cd_sld_manski import (
     WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
     WEIGHT_BASIS_STATEWIDE_AT_LARGE,
     WEIGHT_BASIS_VCU_BLOCK_VAP_2020,
-    _map_state_pbw_to_vcu,
     aggregate_county_to_cd_manski,
     aggregate_geo_to_cd_manski,
     build_county_cd_vap_from_precinct_weights,
@@ -151,6 +150,7 @@ from eavs.known_errors import (
     load_errata_index as _load_errata_index,
 )
 from eavs.policy_survey import ERIC_INTERCYCLE_STATUSES, derive_eric_cycle_membership
+from eavs.precinct_towns import match_precincts_to_towns
 from eavs.provenance import (
     A12E_NONVOTING_REMOVALS_NOTE,
     CONGRESSIONAL_MANSKI_BOUNDS_NOTE,
@@ -5556,7 +5556,7 @@ def _load_wi_multicounty_county_vap_shares(
     else:
         return shares
 
-    mapped_cids = _map_state_pbw_to_vcu("WI", wi_pbw, vcu_wi)
+    mapped_cids = match_precincts_to_towns("WI", wi_pbw, vcu_wi)
     co_norm = normalize_county_fips(wi_pbw[co_col])
     ok = mapped_cids.isin(mc_cids) & co_norm.notna() & np.isfinite(vap_s) & (vap_s > 0.0)
     if not ok.any():

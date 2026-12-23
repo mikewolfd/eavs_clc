@@ -11,6 +11,7 @@ are dropped where the source has those columns. `tables/` holds one SQL file per
 table, or one JSON file for a table that calls a program. A table reads others by name.
 """
 
+from collections import Counter
 from email.utils import parsedate_to_datetime
 import fnmatch
 from functools import cache
@@ -174,17 +175,17 @@ def expand(sql: str) -> str:
     return re.sub(r"\{each (\w+) in (\w+): (.*?)\}", repeat, sql, flags=re.DOTALL)
 
 
-def table_step(name: str) -> tuple[dict, set[str]]:
-    """A table's job step, and the names it reads."""
+def table_step(name: str) -> tuple[dict, list[str]]:
+    """A table's job step, and each name it reads, once per use."""
     path = TABLES[name]
     if path.suffix == ".sql":
         sql = expand(path.read_text())
         # Skip names the query defines itself.
         own = set(re.findall(r"\b([a-z]\w*)\s+AS\s*\(", sql))
-        return {"name": name, "sql": sql}, set(READ.findall(sql)) - own
+        return {"name": name, "sql": sql}, [read for read in READ.findall(sql) if read not in own]
     call = json.loads(path.read_text())
     call["inputs"] = {key: expand(sql) for key, sql in call["inputs"].items()}
-    reads = {found for sql in call["inputs"].values() for found in READ.findall(sql)}
+    reads = [found for sql in call["inputs"].values() for found in READ.findall(sql)]
     return {"name": name, "function": call}, reads
 
 
@@ -235,7 +236,7 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
     """`files` finds a source's files, so a check can supply its own."""
     folder.mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
-    inputs, steps, done = [], [], set()
+    inputs, steps, done, uses = [], [], set(), Counter()
 
     def add(name: str, above: tuple[str, ...] = ()) -> None:
         if name in done:
@@ -256,7 +257,8 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
             step = {"name": name, "sql": source_sql(name, found)}
         elif name in TABLES:
             step, reads = table_step(name)
-            for read in sorted(reads):
+            uses.update(reads)
+            for read in sorted(set(reads)):
                 add(read, (*above, name))
         else:
             raise ValueError(
@@ -267,6 +269,10 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
 
     for name in names:
         add(name)
+    # A step is worked out again each time it is read, so keep the result of those read twice.
+    for step in steps:
+        if step["name"] in TABLES and "sql" in step and uses[step["name"]] > 1:
+            step["materialize"] = True
     return {
         "id": "eavs_tables",
         "scratch": str(work.resolve()),

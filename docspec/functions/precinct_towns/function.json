@@ -1,0 +1,111 @@
+{
+  "name": "precinct_towns",
+  "version": "1",
+  "description": "Finds the town of each precinct from its name or code, in the states where towns run elections.",
+  "kind": "table",
+  "root": "../../..",
+  "command": [
+    "python3",
+    "docspec/functions/precinct_towns/run.py"
+  ],
+  "files": [
+    "docspec/functions/precinct_towns/run.py",
+    "eavs/__init__.py",
+    "eavs/assets/ct_town_planning_region_fips.csv",
+    "eavs/assets/historical_geo_overrides.csv",
+    "eavs/assets/upstream_errata.csv",
+    "eavs/config.py",
+    "eavs/fips.py",
+    "eavs/io.py",
+    "eavs/precinct_towns.py"
+  ],
+  "inputs": {
+    "precincts": [
+      {
+        "name": "Year",
+        "type": "Int64"
+      },
+      {
+        "name": "State_Abbr",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_fips_2022",
+        "type": "Utf8"
+      },
+      {
+        "name": "precinct",
+        "type": "Utf8"
+      },
+      {
+        "name": "precinct_raw",
+        "type": "Utf8"
+      }
+    ],
+    "towns": [
+      {
+        "name": "State_Abbr",
+        "type": "Utf8"
+      },
+      {
+        "name": "canonical_geo_id",
+        "type": "Utf8"
+      },
+      {
+        "name": "cousub_geoid_10",
+        "type": "Utf8"
+      },
+      {
+        "name": "Jurisdiction_Name",
+        "type": "Utf8"
+      },
+      {
+        "name": "county_fips_2022",
+        "type": "Utf8"
+      },
+      {
+        "name": "is_multi_county_vcu",
+        "type": "Boolean"
+      },
+      {
+        "name": "first_eavs_year",
+        "type": "Int64"
+      },
+      {
+        "name": "last_eavs_year",
+        "type": "Int64"
+      },
+      {
+        "name": "reporting_years_csv",
+        "type": "Utf8"
+      }
+    ]
+  },
+  "returns": [
+    {
+      "name": "Year",
+      "type": "Int64"
+    },
+    {
+      "name": "State_Abbr",
+      "type": "Utf8"
+    },
+    {
+      "name": "county_fips_2022",
+      "type": "Utf8"
+    },
+    {
+      "name": "precinct",
+      "type": "Utf8"
+    },
+    {
+      "name": "precinct_raw",
+      "type": "Utf8"
+    },
+    {
+      "name": "canonical_geo_id",
+      "type": "Utf8"
+    }
+  ],
+  "tests": []
+}

@@ -52,7 +52,7 @@ an unanswered question, so `jurisdictions` leaves it empty.
 Maine reports absentee ballots for hundreds of townships that no survey row names.
 `eavs/assets/maine_places.csv` gives the county of each one. It comes from the state's own map of
 [towns and townships](https://services1.arcgis.com/RbMX0mRVOFNTdLzd/arcgis/rest/services/Maine_Town_and_Townships_Boundary_Polygons/FeatureServer/0)
-(`METWP24P`), read on 2026-12-23, plus two names from the U.S. Geological Survey's place names (`GNIS`).
+(`METWP24P`), read on 2026-12-23, plus six names from the U.S. Geological Survey's place names (`GNIS`).
 
 ## Add or change a table
 

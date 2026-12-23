@@ -11,8 +11,8 @@ WITH places AS (
   FROM jurisdictions
   WHERE "State_Abbr" = 'ME' AND county_fips_2022 BETWEEN '23001' AND '23031'
 ), names AS (
-  SELECT *, town_name(name) AS full_name, trim(regexp_replace(town_name(name), '\s*\b(TWP|PLT|BPP)\b', '', 'g')) AS short_name
-  FROM places
+  SELECT *, trim(regexp_replace(full_name, '\s*\b(TWP|PLT|BPP)\b', '', 'g')) AS short_name
+  FROM (SELECT *, town_name(replace(name, '''', '')) AS full_name FROM places) p
 ), matches AS (
   SELECT b.name AS municipality, p.county,
          CASE WHEN p.full_name <> b.full_name THEN 2 ELSE 0 END + CASE WHEN p.list = 'survey' THEN 1 ELSE 0 END AS choice

@@ -81,7 +81,7 @@ export function ZipDetails({ place, county }: ZipDetailsProps) {
             {districts.length > 1 && (
               <Detail>
                 {place.counties.length > 1 ? `The ${county.name} part of ${place.zip}` : 'This ZIP code'} is split between{' '}
-                {districts.length} districts. The one with the most homes is first.
+                {districts.length} districts. The main one is first.
               </Detail>
             )}
             {districts.length === 0 && (
@@ -91,7 +91,7 @@ export function ZipDetails({ place, county }: ZipDetailsProps) {
                     See the districts in {county.stateName}
                   </Link>
                 </Value>
-                <Detail>The Census Bureau does not map this ZIP code, so we can't say which one it is in. It may be for post office boxes.</Detail>
+                <Detail>The Census Bureau's ZIP code map does not show {place.zip} in {county.name}, so we can't say which district it is in. It may be for post office boxes.</Detail>
               </>
             )}
           </Fact>

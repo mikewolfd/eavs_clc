@@ -25,7 +25,7 @@ WITH renamed AS (
   UNION ALL SELECT county_fips_2020, trim(replace(county_name, ' (part)', '')), true, 5 FROM rel2020_cd118_county_2020
 ), codes AS (
   SELECT code, name, is_2020 AS in_2020, NOT is_2020 AS in_2022, 0 AS list FROM connecticut
-  UNION ALL SELECT county_fips_2020, initcap(jurisdiction_name), true, false, 1 FROM historical_places
+  UNION ALL SELECT county_fips_2020, CASE WHEN geo_resolution = 'county' THEN initcap(jurisdiction_name) END, true, false, 1 FROM historical_places
   UNION ALL SELECT county_fips_2022, NULL, false, true, 9 FROM historical_places
   UNION ALL SELECT county_fips_2020, NULL, true, false, 9 FROM eavs_geo_bridge
   UNION ALL SELECT county_fips_2022, NULL, false, true, 9 FROM eavs_geo_bridge

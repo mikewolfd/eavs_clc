@@ -3,7 +3,7 @@
     python docspec/build.py DATA_FOLDER OUTPUT_FOLDER WORK_FOLDER [TABLE ...] > job.json
 
 DATA_FOLDER is the project's `data` folder and WORK_FOLDER holds temporary files. Without a
-TABLE, the job builds every answer table. The job holds only the steps those tables need.
+TABLE, the job builds every table in `outputs.json`. The job holds only the steps those tables need.
 
 `sources.json` lists the source files and the type of each column the SQL reads. Every source
 becomes one cleaned step, empty when its file is missing. Rows without a year, state or county
@@ -15,6 +15,7 @@ from collections import Counter
 from email.utils import parsedate_to_datetime
 import fnmatch
 from functools import cache
+from importlib import import_module
 import json
 from pathlib import Path
 import re
@@ -29,7 +30,7 @@ sys.path.insert(0, str(HERE.parent))
 
 SOURCES = json.loads((HERE / "sources.json").read_text())
 TABLES = {path.stem: path for path in (HERE / "tables").rglob("*.*")}
-ANSWERS = json.loads((HERE / "answers.json").read_text())
+OUTPUTS = json.loads((HERE / "outputs.json").read_text())
 SEARCH = ("cleaned", "processed", "external", "enriched")
 SQL_TYPES = {
     "year": "BIGINT",
@@ -189,12 +190,13 @@ def table_step(name: str) -> tuple[dict, list[str]]:
     return {"name": name, "function": call}, reads
 
 
-def answer_schema(name: str) -> pa.Schema:
-    """The column names and types that the project already declares for an answer table."""
-    from companions import mart, vcu_mart
-
-    constant = f"MART_{name.split('_')[1]}_SCHEMA"
-    return getattr(mart, constant, None) or getattr(vcu_mart, constant)
+def declared_columns(name: str) -> dict[str, str]:
+    """The columns and types of a published table: listed here, or in the project's schema."""
+    schema = OUTPUTS[name]["schema"]
+    if isinstance(schema, dict):
+        return schema
+    module, constant = schema.split(":")
+    return {field.name: str(field.type) for field in getattr(import_module(module), constant)}
 
 
 ARROW_TO_SQL = {
@@ -207,13 +209,13 @@ ARROW_TO_SQL = {
 
 
 def output(name: str, folder: Path) -> dict:
-    schema = answer_schema(name)
+    declared = declared_columns(name)
     columns = [
-        f'CAST("{field.name}" AS {ARROW_TO_SQL[str(field.type)]}) AS "{field.name}"'
-        for field in schema
+        f'CAST("{column}" AS {ARROW_TO_SQL[kind]}) AS "{column}"'
+        for column, kind in declared.items()
     ]
     # DocSpec lowercases the names it sorts by, so sort by lowercase copies.
-    order = [f'"{column}" AS sort_{i}' for i, column in enumerate(ANSWERS[name])]
+    order = [f'"{column}" AS sort_{i}' for i, column in enumerate(OUTPUTS[name]["order"])]
     return {
         "name": name,
         "path": str((folder / f"{name}.parquet").resolve()),
@@ -222,7 +224,7 @@ def output(name: str, folder: Path) -> dict:
             "profile": "whole",
             "row_group_rows": 65536,
             "order_by": [f"sort_{i}" for i in range(len(order))],
-            "columns": schema.names,
+            "columns": list(declared),
             "dictionary_columns": [],
             "delta_columns": [],
             "key_column": None,
@@ -285,4 +287,4 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
 
 if __name__ == "__main__":
     data, folder, work = map(Path, sys.argv[1:4])
-    print(json.dumps(job(data, folder, work, sys.argv[4:] or list(ANSWERS)), indent=1))
+    print(json.dumps(job(data, folder, work, sys.argv[4:] or list(OUTPUTS)), indent=1))

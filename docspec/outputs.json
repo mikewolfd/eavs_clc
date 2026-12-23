@@ -1,0 +1,122 @@
+{
+  "dim_state": {
+    "schema": "companions.dimensions:DIM_STATE_SCHEMA",
+    "order": [
+      "State_Abbr"
+    ]
+  },
+  "dim_county_2020": {
+    "schema": "companions.dimensions:DIM_COUNTY_2020_SCHEMA",
+    "order": [
+      "county_fips_2020"
+    ]
+  },
+  "dim_county_2022": {
+    "schema": "companions.dimensions:DIM_COUNTY_2022_SCHEMA",
+    "order": [
+      "county_fips_2022"
+    ]
+  },
+  "bridge_county_2020_2022": {
+    "schema": "companions.dimensions:BRIDGE_COUNTY_2020_2022_SCHEMA",
+    "order": [
+      "county_fips_2020",
+      "county_fips_2022"
+    ]
+  },
+  "dim_vcu_jurisdiction": {
+    "schema": "companions.dimensions:DIM_VCU_JURISDICTION_SCHEMA",
+    "order": [
+      "canonical_geo_id"
+    ]
+  },
+  "dim_cd_118": {
+    "schema": "companions.dimensions:DIM_CD_118_SCHEMA",
+    "order": [
+      "cd_geoid_118"
+    ]
+  },
+  "dim_cd_119": {
+    "schema": "companions.dimensions:DIM_CD_119_SCHEMA",
+    "order": [
+      "cd_geoid_119"
+    ]
+  },
+  "dim_cd_120": {
+    "schema": "companions.dimensions:DIM_CD_120_SCHEMA",
+    "order": [
+      "cd_geoid_120"
+    ]
+  },
+  "mart_1_turnout_residual_votes": {
+    "schema": "companions.mart:MART_1_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "mart_2_mail_rejection_lost_votes": {
+    "schema": "companions.mart:MART_2_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022"
+    ]
+  },
+  "mart_3_list_maintenance_policy": {
+    "schema": "companions.mart:MART_3_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022"
+    ]
+  },
+  "mart_4_polling_access_voter_exp": {
+    "schema": "companions.mart:MART_4_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022"
+    ]
+  },
+  "mart_5_tech_audits_certification": {
+    "schema": "companions.mart:MART_5_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr"
+    ]
+  },
+  "mart_6_governance_finance_shocks": {
+    "schema": "companions.mart:MART_6_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022"
+    ]
+  },
+  "mart_7_equity_disability_tribal_litigation": {
+    "schema": "companions.mart:MART_7_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "county_fips_2022"
+    ]
+  },
+  "mart_8_cd_rollups_cvr_forensics": {
+    "schema": "companions.mart:MART_8_SCHEMA",
+    "order": [
+      "Year",
+      "congress",
+      "cd_geoid",
+      "metric_name"
+    ]
+  },
+  "mart_9_vcu_jurisdictions": {
+    "schema": "companions.vcu_mart:MART_9_SCHEMA",
+    "order": [
+      "Year",
+      "State_Abbr",
+      "canonical_geo_id"
+    ]
+  }
+}

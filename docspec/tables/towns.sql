@@ -1,6 +1,7 @@
 -- The election office for each town or city as written in `town_reports`. A code decides it. If
 -- there is none, the name does: first with the same kind of place, then with the same county.
--- A name that fits two offices equally well gets neither.
+-- A name that fits two offices equally well gets neither, and a bare name such as RIVER FALLS
+-- could be the city there that spans counties.
 WITH asked AS (
   SELECT DISTINCT "Year", "State_Abbr", county_fips_2022, code, town, kind, county FROM town_reports
 ), offices AS (
@@ -18,7 +19,7 @@ WITH asked AS (
            + CASE WHEN same_county THEN 0 WHEN same_county IS NULL THEN 1 ELSE 2 END
   FROM (
     SELECT a.*, o.canonical_geo_id, a.kind = o.kind AS same_kind,
-           o.is_multi_county OR coalesce(a.county_fips_2022 = o.county_fips_2022, a.county = o.county) AS same_county,
+           (o.is_multi_county AND a.kind IS NULL) OR coalesce(a.county_fips_2022 = o.county_fips_2022, a.county = o.county) AS same_county,
            'TOWNSHIP' IN (a.kind, o.kind) AND a."State_Abbr" <> 'WI' AS is_township
     FROM asked a
     JOIN offices o ON o."Year" = a."Year" AND o."State_Abbr" = a."State_Abbr" AND o.town = a.town

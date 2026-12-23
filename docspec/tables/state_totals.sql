@@ -11,6 +11,7 @@ WITH totals AS (
          -- Empty when no jurisdiction answered the question.
          CASE WHEN count(drenovvpat_use) > 0 THEN count(*) FILTER (WHERE drenovvpat_use > 0) END AS paperless_dre,
          CASE WHEN count(epb_use) > 0 THEN count(*) FILTER (WHERE epb_use > 0) END AS electronic_poll_books,
+         bool_or(ballots_unanswered) AND count(turnout_tot) = 0 AND bool_or(regexp_like('turnout_tot', wrong_state)) IS NOT TRUE AS is_turnout_all_zero,
          bool_or(regexp_like('regist_tot', wrong_state)) AS is_regist_wrong, bool_or(regexp_like('turnout_tot', wrong_state)) AS is_turnout_wrong
   FROM state_rows
   GROUP BY "Year", "State_Abbr"

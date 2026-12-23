@@ -41,7 +41,8 @@ WITH reports AS (
 ), grades AS (
   SELECT "State_Abbr", min(coa_scope_grade) AS comptroller_vcu_coa_scope_grade FROM state_comptroller_spending GROUP BY "State_Abbr"
 ), joined AS (
-  SELECT o.*, n.* EXCEPT ("Year", "State_Abbr", canonical_geo_id), l.vra_sec203_mcd_language_count, g.comptroller_vcu_coa_scope_grade,
+  -- Where the number of registered voters is missing or left out, the ballots cast show how small the place is.
+  SELECT o.*, coalesce(eavs_regist_tot, eavs_turnout_tot) AS voters, n.* EXCEPT ("Year", "State_Abbr", canonical_geo_id), l.vra_sec203_mcd_language_count, g.comptroller_vcu_coa_scope_grade,
          coalesce(e.pollworker_floor, false) AS pollworker_floor,
          f.any_error IS TRUE OR e.any_error IS TRUE OR e.pollworker_floor IS TRUE AS has_upstream_errata_flag,
          f.registration_error IS TRUE AS registration_error, f.any_error IS TRUE AND c.pollworker_swap IS TRUE AS pollworker_swap,
@@ -63,22 +64,22 @@ WITH reports AS (
   LEFT JOIN numbers n ON n."Year" = o."Year" AND n."State_Abbr" = o."State_Abbr" AND n.canonical_geo_id = o.canonical_geo_id
   LEFT JOIN grades g ON g."State_Abbr" = o."State_Abbr"
 )
-SELECT * EXCEPT (comptroller_vcu_coa_scope_grade),
+SELECT * EXCEPT (comptroller_vcu_coa_scope_grade, voters),
        vcu_admin_grain("State_Abbr", "Jurisdiction_Name", geo_resolution) AS vcu_admin_grain,
        geo_resolution = 'multi_county' AS is_multi_county_vcu,
        pollworker_floor AS eavs_pworker_statutory_floor_flag,
        eavs_remov_novote AS eavs_remov_novote_a12e,
-       (eavs_regist_tot < 100) IS TRUE AS das_small_area_risk_flag,
-       too_few(eavs_regist_tot) OR too_few(eavs_mail_trans_tot) OR too_few(eavs_mail_ret) OR too_few(eavs_prov_tot)
+       (voters < 100) IS TRUE AS das_small_area_risk_flag,
+       too_few(voters) OR too_few(eavs_mail_trans_tot) OR too_few(eavs_mail_ret) OR too_few(eavs_prov_tot)
          OR too_few(in_person) AS small_n_suppressed_flag,
-       unless(too_few(eavs_regist_tot), proportion(eavs_turnout_tot, eavs_regist_tot)) AS eavs_turnout_rate_registered,
-       unless(too_few(eavs_regist_tot) OR too_few(eavs_mail_trans_tot) OR is_impossible OR is_over_sent OR counted_as_sent,
+       unless(too_few(voters), proportion(eavs_turnout_tot, eavs_regist_tot)) AS eavs_turnout_rate_registered,
+       unless(too_few(voters) OR too_few(eavs_mail_trans_tot) OR is_impossible OR is_over_sent OR counted_as_sent,
               proportion(eavs_mail_ret, eavs_mail_trans_tot)) AS eavs_mail_return_rate,
-       unless(too_few(eavs_regist_tot) OR too_few(eavs_mail_ret) OR is_impossible OR (is_over_sent AND NOT counted_as_sent),
+       unless(too_few(voters) OR too_few(eavs_mail_ret) OR is_impossible OR (is_over_sent AND NOT counted_as_sent),
               proportion(eavs_mail_rej_tot, eavs_mail_ret)) AS eavs_mail_rejection_rate,
-       unless(too_few(eavs_regist_tot) OR registration_error, proportion(eavs_remov_tot, eavs_regist_tot)) AS eavs_purge_rate_tot,
-       unless(too_few(eavs_regist_tot) OR too_few(eavs_prov_tot), proportion(eavs_prov_rej, eavs_prov_tot)) AS eavs_provisional_rejection_rate,
-       unless(too_few(eavs_regist_tot) OR too_few(in_person) OR pollworker_floor OR pollworker_swap OR eavs_pworker_tot < 1,
+       unless(too_few(voters) OR registration_error, proportion(eavs_remov_tot, eavs_regist_tot)) AS eavs_purge_rate_tot,
+       unless(too_few(voters) OR too_few(eavs_prov_tot), proportion(eavs_prov_rej, eavs_prov_tot)) AS eavs_provisional_rejection_rate,
+       unless(too_few(voters) OR too_few(in_person) OR pollworker_floor OR pollworker_swap OR eavs_pworker_tot < 1,
               share(in_person, eavs_pworker_tot)) AS eavs_voters_per_pollworker,
        CASE WHEN comptroller_vcu_spend_total_usd IS NOT NULL THEN comptroller_vcu_coa_scope_grade END AS comptroller_vcu_coa_scope_grade,
        vra_sec203_mcd_language_count > 0 AS vra_sec203_mcd_covered,

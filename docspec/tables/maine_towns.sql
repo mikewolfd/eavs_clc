@@ -1,23 +1,29 @@
--- The county of each Maine town, township and plantation. The survey's own name comes first, then
--- the state's election results, which also list places that vote with a neighbor, such as
--- "Machias/Trescott Twp". A name without words like TWP is used only when neither list has the
--- full name: Lincoln is the town in Penobscot County, not Lincoln Plantation. A name found in two
+-- The county of each place name in Maine's absentee ballots. The state's own list of towns and
+-- townships comes first, then the survey. A full name comes before one without words like TWP, so
+-- Lincoln is the town in Penobscot County, not Lincoln Plantation in Oxford. A name that fits two
 -- counties is left out.
-WITH listed AS (
-  SELECT town_name("Jurisdiction_Name") AS town, county_fips_2022, 1 AS list
+WITH places AS (
+  SELECT 'ballots' AS list, municipality AS name, CAST(NULL AS VARCHAR) AS county FROM maine_mail_ballots
+  UNION
+  SELECT 'state', town, county_fips_2022 FROM maine_places
+  UNION
+  SELECT 'survey', "Jurisdiction_Name", county_fips_2022
   FROM jurisdictions
   WHERE "State_Abbr" = 'ME' AND county_fips_2022 BETWEEN '23001' AND '23031'
-  UNION
-  SELECT town_name(place), county_fips_2022, 2
-  FROM (SELECT unnest(string_to_array(municipality, '/')) AS place, county_fips_2022 FROM maine_election_results) r
-  WHERE county_fips_2022 BETWEEN '23001' AND '23031'
 ), names AS (
-  SELECT * FROM listed UNION SELECT place_name(town), county_fips_2022, 3 FROM listed
+  SELECT *, town_name(name) AS full_name, trim(regexp_replace(town_name(name), '\s*\b(TWP|PLT|BPP)\b', '', 'g')) AS short_name
+  FROM places
+), matches AS (
+  SELECT b.name AS municipality, p.county,
+         CASE WHEN p.full_name <> b.full_name THEN 2 ELSE 0 END + CASE WHEN p.list = 'survey' THEN 1 ELSE 0 END AS choice
+  FROM names b
+  JOIN names p ON p.short_name = b.short_name
+  WHERE b.list = 'ballots' AND p.list <> 'ballots'
 ), best AS (
-  SELECT *, min(list) OVER (PARTITION BY town) AS best FROM names
+  SELECT *, min(choice) OVER (PARTITION BY municipality) AS best FROM matches
 )
-SELECT town, min(county_fips_2022) AS county_fips_2022
+SELECT municipality, min(county) AS county_fips_2022
 FROM best
-WHERE list = best AND town NOT IN ('', 'UOCAVA', 'UOCAVA ME', 'STATEWIDE')
-GROUP BY town
-HAVING count(*) = 1
+WHERE choice = best
+GROUP BY municipality
+HAVING count(DISTINCT county) = 1

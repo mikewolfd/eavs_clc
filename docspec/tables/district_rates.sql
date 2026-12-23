@@ -1,6 +1,7 @@
 -- Survey rates by congressional district. Counties that cross a district line are shared out by
 -- population, and the lowest and highest rates possible are given beside the estimate. Each rate
--- uses the finest places that cover the district: towns, then counties, then the whole state.
+-- uses the finest places that cover the district: towns, then counties, then the whole state. A
+-- district gets no estimate when the places that answered hold under half its people.
 WITH places AS (
   SELECT "Year", 'county' AS unit_kind, county_fips_2022 AS unit, eavs_turnout_tot AS turnout_tot, eavs_regist_tot AS regist_tot,
          eavs_mail_ret AS mail_ret, eavs_mail_rej_tot AS mail_rej_tot, eavs_prov_tot AS prov_tot, eavs_prov_rej AS prov_rej,
@@ -93,7 +94,7 @@ WITH places AS (
 SELECT "Year", congress, cd_geoid, metric_name, CASE WHEN choice = 4 THEN grain ELSE 'rate_from_counts' END AS aggregation_mode, weight_basis,
        all_units AS n_counties_total, all_units - split_units AS n_unsplit_counties, split_units AS n_split_counties, exact_share,
        split_units > 0 AS has_split_counties, exact_share < 0.5 OR has_missing AS requires_manski_bounds,
-       low AS cd_metric_lower, CASE WHEN whole >= 10 THEN rate END AS cd_metric_weighted_est, high AS cd_metric_upper,
+       low AS cd_metric_lower, CASE WHEN whole >= 10 AND covered >= 0.5 THEN rate END AS cd_metric_weighted_est, high AS cd_metric_upper,
        greatest(high - low, 0.0) AS manski_bound_width, whole AS cd_denom_weighted_est,
        CASE WHEN split_units = 0 AND NOT has_missing THEN rate END AS cd_metric_point_safe, grain AS cd_aggregation_grain,
        CASE WHEN choice = 1 THEN all_units END AS vcu_unit_count, CASE WHEN choice = 1 THEN is_small END AS das_small_area_risk_flag

@@ -4913,12 +4913,10 @@
       "county_code": "text"
     }
   },
-  "maine_election_results": {
-    "files": [
-      "me_election_results*.parquet"
-    ],
+  "maine_places": {
+    "asset": "maine_places.csv",
     "columns": {
-      "municipality": "text",
+      "town": "text",
       "county_fips_2022": "county"
     }
   },

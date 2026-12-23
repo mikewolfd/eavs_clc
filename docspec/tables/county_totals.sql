@@ -18,9 +18,10 @@ WITH dropped AS (
                    AND "State_Abbr" IN ('CT', 'MA', 'ME', 'NH', 'RI', 'VT', 'WI') THEN 'municipality'
               ELSE 'county' END AS grain,
          bool_or(any_error) AS any_error,
-         -- Rows with a known registration error are left out of registration rates.
-         CASE WHEN sum(weight(regist_tot)) > 0
-              THEN coalesce(sum(weight(regist_tot)) FILTER (WHERE registration_error), 0.0) / sum(weight(regist_tot))
+         -- Rows with a known registration error are left out of registration rates. Their share of the
+         -- county uses the numbers as filed, even when those are left out of the total.
+         CASE WHEN sum(weight(regist_tot_filed)) > 0
+              THEN coalesce(sum(weight(regist_tot_filed)) FILTER (WHERE registration_error), 0.0) / sum(weight(regist_tot_filed))
               ELSE CAST(count(*) FILTER (WHERE registration_error) AS DOUBLE) / count(*) END AS excluded_share,
          make_array({each number in timeseries: CASE WHEN partly_reported(count($c), count(*)) THEN '$c' END}) AS partly,
          {each number in timeseries: sum($c) AS eavs_$c}

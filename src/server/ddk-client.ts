@@ -253,3 +253,22 @@ export async function loadParquetTable<T extends RawRow = RawRow>(
     tableInFlight.delete(cacheKey);
   }
 }
+
+/**
+ * Loads an optional Parquet table from the active DDK release, returning an empty
+ * array when the table is absent from an older catalog manifest or fails to fetch.
+ */
+export async function loadOptionalParquetTable<T extends RawRow = RawRow>(
+  tableName: string,
+  columns?: string[],
+): Promise<T[]> {
+  try {
+    const catalog = await getDdkCatalog();
+    if (!catalog.tableMap.has(tableName)) {
+      return [];
+    }
+    return await loadParquetTable<T>(tableName, columns);
+  } catch {
+    return [];
+  }
+}

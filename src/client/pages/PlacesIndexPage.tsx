@@ -182,7 +182,26 @@ export function PlacesIndexPage() {
                         {s.stateName} ({s.stateAbbr})
                       </Link>
                     </td>
-                    <td className="font-mono-data">{s.countyCount}</td>
+                    <td className="font-mono-data">
+                      <span>{s.countyCount}</span>
+                      {(s.isStatisticalCountyRollupState || s.eavsReportingGrain === 'municipality') && (
+                        <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                          Town-run
+                        </span>
+                      )}
+                      {!s.isStatisticalCountyRollupState &&
+                        s.eavsReportingGrain !== 'municipality' &&
+                        s.adminAuthorityGrain === 'municipality' && (
+                          <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                            Local + county
+                          </span>
+                        )}
+                      {s.eavsReportingGrain === 'statewide' && (
+                        <span className="ml-2 text-[11px] text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                          Statewide
+                        </span>
+                      )}
+                    </td>
                     <td className="font-mono-data">
                       {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
                     </td>

@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   exportFindingCsv,
   getAllStatesSummary,
+  getCountyDetail,
   getExploreData,
   getFindingById,
   getFindingsList,
@@ -224,4 +225,27 @@ test('Invariant 4: Cross-view reporting thresholds, scorecard sums, and catalog 
   const layerSum = method.layerCounts.reduce((acc, l) => acc + l.count, 0);
   assert.equal(method.datasetCount, method.datasets.length);
   assert.equal(method.datasetCount, layerSum);
+});
+
+test('Invariant 5: Statistical town-grouped county rollups are isolated from single-clerk county peer groups', async () => {
+  const [middlesex, losAngeles, exploreCounties] = await Promise.all([
+    getCountyDetail('25017', 2024),
+    getCountyDetail('06037', 2024),
+    getExploreData({ measure: 'mail_rejection_rate', level: 'county', year: 2024, pageSize: 200 }),
+  ]);
+
+  assert.ok(middlesex && losAngeles);
+  assert.equal(middlesex.isStatisticalCountyRollup, true);
+  assert.match(middlesex.peerGroupLabel, /town-grouped county areas/i);
+  assert.equal(losAngeles.isStatisticalCountyRollup, false);
+  assert.equal(losAngeles.peerGroupLabel, 'major metro urban counties');
+  assert.notEqual(middlesex.peerGroupLabel, losAngeles.peerGroupLabel);
+
+  // Middlesex peer count must remain bounded inside the ~140 NE+WI statistical county areas,
+  // never inflated by single-clerk metro counties nationwide.
+  assert.ok(
+    middlesex.peerCount < 50,
+    `expected Middlesex statistical-rollup peerCount < 50, got ${middlesex.peerCount}`,
+  );
+  assert.ok(exploreCounties.rows.some((r) => typeof r.isStatisticalCountyRollup === 'boolean'));
 });

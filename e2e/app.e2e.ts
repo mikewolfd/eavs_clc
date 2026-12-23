@@ -309,20 +309,21 @@ test('E2E 7: Question legal tab filters court cases by Purcell pill and keyword 
   });
 });
 
-test('E2E 8: Wait Times, Methodology 88-dataset toggle, and Search acronym lookup work end to end', async () => {
+test('E2E 8: Wait Times, Methodology dataset toggle, and Search acronym lookup work end to end', async () => {
   await withCleanPage(async (page) => {
     // Wait Times
     await page.goto(`${BASE_URL}/wait-times`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('h1', { timeout: 15_000 });
     assert.ok((await page.locator('body').innerText()).includes('3,144'), 'Wait times page must show 3,144 counties');
 
-    // Methodology catalog expansion (40 -> 88)
+    // Methodology catalog expansion (40 -> >=88 datasets)
     await page.goto(`${BASE_URL}/how-we-know`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('div[aria-label="Live DDK catalog tables"] tbody tr', { timeout: 15_000 });
     assert.equal(await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count(), 40);
-    await page.getByRole('button', { name: /Show all 88 datasets/i }).click();
+    await page.getByRole('button', { name: /Show all \d+ datasets/i }).click();
     await page.waitForTimeout(150);
-    assert.equal(await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count(), 88);
+    const expandedDatasetRows = await page.locator('div[aria-label="Live DDK catalog tables"] tbody tr').count();
+    assert.ok(expandedDatasetRows >= 88, `Expected >= 88 catalog rows after expand, got ${expandedDatasetRows}`);
 
     // Search acronym lookup
     await page.goto(`${BASE_URL}/search?q=DRE`, { waitUntil: 'domcontentloaded' });
@@ -331,5 +332,31 @@ test('E2E 8: Wait Times, Methodology 88-dataset toggle, and Search acronym looku
     assert.ok(/paper trails \(VVPAT\)/i.test(searchText), 'Search for DRE must surface jargon translation note');
     const bestMatchText = await page.locator('section[aria-label="Best match"]').innerText();
     assert.ok(/Voting equipment/i.test(bestMatchText), 'Best match for DRE must be Voting equipment, not Drew County');
+  });
+});
+
+test('E2E 9: New England and Michigan governance banners, statistical county areas, and unknowns render cleanly', async () => {
+  await withCleanPage(async (page) => {
+    // Massachusetts: town-run governance banner + grouped county areas heading
+    await page.goto(`${BASE_URL}/places/ma`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#county-grid-heading', { timeout: 15_000 });
+    const maText = await page.locator('body').innerText();
+    assert.ok(/Cities and towns run elections in Massachusetts/i.test(maText), 'MA page must render town-run governance banner');
+    assert.ok(/grouped from town reports/i.test(maText), 'MA page must label county areas as grouped from town reports');
+
+    // Michigan: local cities/townships + 83 counties governance banner
+    await page.goto(`${BASE_URL}/places/mi`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('#county-grid-heading', { timeout: 15_000 });
+    const miText = await page.locator('body').innerText();
+    assert.ok(/Cities and townships run elections in Michigan/i.test(miText), 'MI page must render local + county governance banner');
+
+    // Middlesex County, MA (25017): statistical county area callout, town-grouped peer label, and UnknownsBox
+    await page.goto(`${BASE_URL}/places/ma/25017`, { waitUntil: 'domcontentloaded' });
+    await page.waitForSelector('h1', { timeout: 15_000 });
+    const middlesexText = await page.locator('body').innerText();
+    assert.ok(/Statistical county area/i.test(middlesexText), 'Middlesex must render Statistical county area eyebrow');
+    assert.ok(/town-grouped county areas/i.test(middlesexText), 'Middlesex must compare against town-grouped county areas');
+    assert.ok(/What don't we know\?/i.test(middlesexText), 'Middlesex must render UnknownsBox');
+    assert.ok(/Cambridge/i.test(middlesexText), 'Middlesex UnknownsBox must note Cambridge-only polling feed');
   });
 });

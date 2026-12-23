@@ -301,4 +301,65 @@ test('County historical cycles include pre-2008 rows when present in Parquet', a
   assert.ok(fulton.changeLog.length > 0, 'expected county detail to carry state changeLog');
 });
 
+test('New England, Wisconsin, and Michigan state & county details expose governance banners, peer separation, and unknowns', async () => {
+  const [ma, mi, middlesex, nantucket, chittenden] = await Promise.all([
+    getStateDetail('MA', 2024),
+    getStateDetail('MI', 2024),
+    getCountyDetail('25017', 2024),
+    getCountyDetail('25019', 2024),
+    getCountyDetail('50007', 2024),
+  ]);
+
+  assert.ok(ma);
+  assert.equal(ma.isStatisticalCountyRollupState, true);
+  assert.equal(ma.eavsReportingGrain, 'municipality');
+  assert.ok(ma.governanceBanner && /cities and towns/i.test(ma.governanceBanner));
+
+  assert.ok(mi);
+  assert.equal(mi.eavsReportingGrain, 'county');
+  assert.equal(mi.adminAuthorityGrain, 'municipality');
+  assert.ok(mi.governanceBanner && /cities and townships/i.test(mi.governanceBanner) && /83 counties/i.test(mi.governanceBanner));
+
+  // Middlesex County, MA (25017): town-grouped peer isolation + Cambridge partial registry + weighted reporting score
+  assert.ok(middlesex);
+  assert.equal(middlesex.isStatisticalCountyRollup, true);
+  assert.match(middlesex.peerGroupLabel, /town-grouped county areas/i);
+  assert.equal(middlesex.registryIsPartialCountyFeed, true);
+  assert.equal(middlesex.registryCoveredJurisdictionName, 'Cambridge');
+  assert.ok(middlesex.reportingPct !== null && middlesex.reportingPct >= 0 && middlesex.reportingPct <= 1);
+  assert.ok(Array.isArray(middlesex.unknowns) && middlesex.unknowns.length >= 2);
+  assert.match(middlesex.unknowns.join(' '), /Cambridge/i);
+  assert.match(middlesex.unknowns.join(' '), /town-grouped county areas/i);
+
+  // Nantucket County, MA (25019): pollworker statutory floor caveat & no bogus 1,296.5 voters/pollworker
+  assert.ok(nantucket);
+  assert.equal(nantucket.pworkerStatutoryFloorFlag, true);
+  const pwMeasure = nantucket.measures.find((m) => m.key === 'voters_per_pollworker');
+  assert.ok(pwMeasure);
+  assert.equal(pwMeasure.value, null, 'Nantucket 2024 statutory-floor voters_per_pollworker must be masked');
+  assert.ok(nantucket.unknowns && /four Election Day poll workers/i.test(nantucket.unknowns.join(' ')));
+
+  // Chittenden County, VT (50007): VT S-town FIPS shift quarantine caveat
+  assert.ok(chittenden);
+  assert.equal(chittenden.vtShiftQuarantineFlag, true);
+  assert.ok(chittenden.unknowns && /Vermont S-town/i.test(chittenden.unknowns.join(' ')));
+});
+
+test('Explore level=town degrades gracefully on older catalogs and lights up when mart-9 is available', async () => {
+  const res = await getExploreData({
+    measure: 'mail_rejection_rate',
+    level: 'town',
+    year: 2024,
+    state: 'MA',
+  });
+  assert.equal(res.level, 'town');
+  assert.equal(typeof res.townLevelAvailable, 'boolean');
+  assert.ok(Array.isArray(res.rows));
+  if (!res.townLevelAvailable) {
+    assert.equal(res.rows.length, 0);
+  } else {
+    assert.ok(res.rows.length > 0);
+  }
+});
+
 

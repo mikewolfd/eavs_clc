@@ -1,5 +1,7 @@
 import type {
+  AllStatesSummaryResponse,
   CountyDetailResponse,
+  ExploreQueryParams,
   ExploreResponse,
   FindingCardSummary,
   FindingDetail,
@@ -7,31 +9,11 @@ import type {
   QuestionDetailResponse,
   SearchResponse,
   StateDetailResponse,
-  StateTileDatum,
+  VcuListResponse,
 } from '../../server/types';
 
-export interface AllStatesSummaryResponse {
-  year: number;
-  availableYears: number[];
-  measureKey: string;
-  tileMap: {
-    measureLabel: string;
-    unit: string;
-    legend: Array<{ level: number; label: string }>;
-    states: StateTileDatum[];
-  };
-  states: Array<{
-    stateAbbr: string;
-    stateName: string;
-    registeredVoters: number | null;
-    turnoutTotal: number | null;
-    turnoutRate: number | null;
-    mailRejectionRate: number | null;
-    purgeRate: number | null;
-    reportingPct: number | null;
-    countyCount: number;
-  }>;
-}
+export type { AllStatesSummaryResponse, VcuListResponse };
+export type ExploreRequestParams = ExploreQueryParams;
 
 export interface WaitTimesPayload {
   checkedUtc: string;
@@ -113,20 +95,6 @@ export interface MethodPayload {
   }>;
 }
 
-export interface ExploreRequestParams {
-  measure?: string;
-  compareWith?: string;
-  level?: 'county' | 'state';
-  year?: number;
-  state?: string;
-  hideErrata?: boolean;
-  minCoverage80?: boolean;
-  sortBy?: string;
-  sortDir?: 'asc' | 'desc';
-  page?: number;
-  pageSize?: number;
-}
-
 async function fetchJson<T>(url: string): Promise<T> {
   const res = await fetch(url);
   if (!res.ok) {
@@ -175,6 +143,16 @@ export const api = {
     const qs = params.toString();
     return fetchJson<StateDetailResponse>(
       `/api/places/state/${encodeURIComponent(abbr)}${qs ? `?${qs}` : ''}`,
+    );
+  },
+
+  getStateVcus(abbr: string, year?: number, county?: string): Promise<VcuListResponse> {
+    const params = new URLSearchParams();
+    if (year !== undefined) params.set('year', String(year));
+    if (county) params.set('county', county);
+    const qs = params.toString();
+    return fetchJson<VcuListResponse>(
+      `/api/places/state/${encodeURIComponent(abbr)}/vcus${qs ? `?${qs}` : ''}`,
     );
   },
 

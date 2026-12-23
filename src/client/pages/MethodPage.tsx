@@ -72,7 +72,8 @@ export function MethodPage() {
               <p className="text-[15px] text-[var(--ink-soft)] m-0">
                 Counties are compared against peer counties with similar registered-voter size and
                 Census rural population share using robust medians and interquartile ranges — not
-                raw statewide averages dominated by one metro county.
+                raw statewide averages dominated by one metro county. Town-administered New England
+                and Wisconsin county rollups are grouped separately from single-clerk county boards.
               </p>
             </div>
             <div className="dd-card p-5">

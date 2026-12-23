@@ -306,6 +306,68 @@ export interface CountyGridTile {
   hasErrata: boolean;
 }
 
+export interface VcuJurisdictionRow {
+  year: number;
+  stateAbbr: string;
+  canonicalGeoId: string;
+  jurisdictionName: string;
+  countyFips: string | null;
+  vcuAdminGrain: string | null;
+  isMultiCountyVcu: boolean;
+  registeredVoters: number | null;
+  turnoutTotal: number | null;
+  mailTrans: number | null;
+  mailRet: number | null;
+  mailRej: number | null;
+  mailRejectionRate: number | null;
+  mailReturnRate: number | null;
+  purgeRate: number | null;
+  nonvotingRemovalRate: number | null;
+  votersPerPollworker: number | null;
+  provRej: number | null;
+  provRejPer1k: number | null;
+  vtShiftQuarantineFlag: boolean;
+  smallNSuppressedFlag: boolean;
+  pworkerStatutoryFloorFlag: boolean;
+}
+
+export interface VcuListResponse {
+  stateAbbr?: string;
+  stateName?: string;
+  year: number;
+  availableYears: number[];
+  townLevelAvailable: boolean;
+  totalCount: number;
+  rows: VcuJurisdictionRow[];
+}
+
+export interface AllStatesSummaryResponse {
+  year: number;
+  availableYears: number[];
+  measureKey: string;
+  tileMap: {
+    measureLabel: string;
+    unit: string;
+    legend: Array<{ level: number; label: string }>;
+    states: StateTileDatum[];
+  };
+  states: Array<{
+    stateAbbr: string;
+    stateName: string;
+    registeredVoters: number | null;
+    turnoutTotal: number | null;
+    turnoutRate: number | null;
+    mailRejectionRate: number | null;
+    purgeRate: number | null;
+    reportingPct: number | null;
+    countyCount: number;
+    eavsReportingGrain?: string;
+    adminAuthorityGrain?: string;
+    hasCountyElectionAdmin?: boolean;
+    isStatisticalCountyRollupState?: boolean;
+  }>;
+}
+
 export interface StateDetailResponse {
   stateAbbr: string;
   stateName: string;
@@ -315,6 +377,13 @@ export interface StateDetailResponse {
   measureKey: string;
   measureLabel: string;
   summarySentence: string;
+  eavsReportingGrain?: string;
+  adminAuthorityGrain?: string;
+  hasCountyElectionAdmin?: boolean;
+  isStatisticalCountyRollupState?: boolean;
+  governanceBanner?: string | null;
+  vcuAvailable?: boolean;
+  vcuCount?: number;
   kpis: {
     registeredVoters: number | null;
     turnoutTotal: number | null;
@@ -356,6 +425,17 @@ export interface CountyDetailResponse {
   ruralPct: number | null;
   formattedRuralPct: string;
   statewideEavsOnly?: boolean;
+  geoReportingGrain?: string | null;
+  isStatisticalCountyRollup?: boolean;
+  eavsJurisdictionCount?: number | null;
+  alfinHasCountyGov?: boolean | null;
+  alfinUnitScope?: string | null;
+  registryIsPartialCountyFeed?: boolean;
+  registryCoveredJurisdictionName?: string | null;
+  pworkerStatutoryFloorFlag?: boolean;
+  vtShiftQuarantineFlag?: boolean;
+  unknowns?: string[];
+  constituentVcus?: VcuJurisdictionRow[];
   reportingPct: number | null;
   reportingTier: string;
   hasLiveWaitFeed: boolean;
@@ -385,6 +465,20 @@ export interface CountyDetailResponse {
   }>;
 }
 
+export interface ExploreQueryParams {
+  measure?: string;
+  compareWith?: string;
+  level?: 'county' | 'state' | 'town';
+  year?: number;
+  state?: string;
+  hideErrata?: boolean;
+  minCoverage80?: boolean;
+  sortBy?: string;
+  sortDir?: 'asc' | 'desc';
+  page?: number;
+  pageSize?: number;
+}
+
 export interface ExploreRow {
   id: string;
   name: string;
@@ -407,6 +501,8 @@ export interface ExploreRow {
   status: PeerStatus;
   statusLabel: string;
   hasErrata: boolean;
+  isStatisticalCountyRollup?: boolean;
+  vcuAdminGrain?: string | null;
 }
 
 export interface ExploreResponse {
@@ -416,7 +512,8 @@ export interface ExploreResponse {
   compareWithKey: string | null;
   compareWithLabel: string | null;
   compareWithUnit: 'percent' | 'per1k' | 'minutes' | 'ratio' | 'score' | null;
-  level: 'county' | 'state';
+  level: 'county' | 'state' | 'town';
+  townLevelAvailable?: boolean;
   year: number;
   availableYears: number[];
   totalMatched: number;

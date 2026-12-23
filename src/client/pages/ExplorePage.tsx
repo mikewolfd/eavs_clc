@@ -30,11 +30,14 @@ export function ExplorePage() {
   const measure = searchParams.get('measure') || 'mail_rejection_rate';
   const isStateOnlyMeasure = Boolean(MEASURE_OPTIONS.find((o) => o.key === measure)?.stateOnly);
   const compareWith = searchParams.get('compareWith') || '';
-  const level: 'county' | 'state' = isStateOnlyMeasure
+  const rawLevel = searchParams.get('level');
+  const level: 'county' | 'state' | 'town' = isStateOnlyMeasure
     ? 'state'
-    : searchParams.get('level') === 'state'
+    : rawLevel === 'state'
       ? 'state'
-      : 'county';
+      : rawLevel === 'town'
+        ? 'town'
+        : 'county';
   const year = Number(searchParams.get('year')) || 2024;
   const stateFilter = searchParams.get('state') || '';
   const hideErrata = searchParams.get('hideErrata') === '1';
@@ -194,10 +197,24 @@ export function ExplorePage() {
                 >
                   State
                 </button>
+                <button
+                  type="button"
+                  disabled={isStateOnlyMeasure || data?.townLevelAvailable === false}
+                  aria-pressed={effectiveLevel === 'town'}
+                  onClick={() => setParam({ level: 'town' })}
+                  className={`dd-btn col-span-2 disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
+                >
+                  Towns &amp; VCUs
+                </button>
               </div>
               {isStateOnlyMeasure && (
                 <p className="font-mono-data text-[11px] text-[var(--ink-muted)] mt-1.5 mb-0">
                   Reported at the state level only.
+                </p>
+              )}
+              {!isStateOnlyMeasure && data?.townLevelAvailable === false && (
+                <p className="font-mono-data text-[11px] text-[var(--ink-muted)] mt-1.5 mb-0">
+                  Town-level records are not in this catalog release yet.
                 </p>
               )}
             </div>

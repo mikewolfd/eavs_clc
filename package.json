@@ -6,7 +6,7 @@
   "description": "Node.js migration of the EAVS Data & Wait-Time Telemetry Poller (mikewolfd/eavs_clc).",
   "scripts": {
     "dev": "tsx src/server.ts",
-    "build": "vite build && tsc -p tsconfig.server.json && node -e \"const fs=require('node:fs');fs.cpSync('src/data','dist/data',{recursive:true});\"",
+    "build": "vite build && tsc -p tsconfig.server.json && node -e \"const fs=require('node:fs'),path=require('node:path');fs.cpSync('src/data','dist/data',{recursive:true});for(const f of ['upstream_errata.csv','historical_geo_overrides.csv','eric_membership_timeline.csv','ct_town_planning_region_fips.csv']){const src=path.join('eavs','assets',f);if(fs.existsSync(src))fs.copyFileSync(src,path.join('dist','data',f));}\"",
     "start": "NODE_ENV=production node dist/server.js",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",

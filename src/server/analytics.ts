@@ -1,5 +1,17 @@
 import type { PeerComparison, PeerStatus, QuantileSummary, WilsonCI } from './types.js';
 
+export const MUNICIPALITY_EAVS_STATES = new Set(['CT', 'MA', 'ME', 'NH', 'RI', 'VT', 'WI']);
+export const COUNTY_AND_BOARD_EAVS_STATES = new Set(['IL', 'MO']);
+export const MUNICIPALITY_AND_COUNTY_ADMIN_STATES = new Set(['MI']);
+export const STATEWIDE_EAVS_STATES = new Set(['AK']);
+export const VT_SHIFT_YEARS = new Set([2014, 2016, 2020, 2024]);
+export const KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS: Readonly<Record<string, string>> = {
+  '25017': 'Cambridge',
+  '25025': 'Boston',
+  '26163': 'Detroit',
+  '55079': 'Milwaukee',
+};
+
 const EAVS_SENTINELS = new Set([-99, -88, -77, -999, -888, -777, -9999]);
 
 /**
@@ -159,10 +171,14 @@ export function classifyVsPeers(
 
 /**
  * Assigns a county to a reproducible size x rural-share peer bucket.
+ * Town-grouped statistical county areas (New England & Wisconsin) are isolated
+ * into dedicated rollup buckets so they are never compared head-to-head against
+ * single-clerk administrative counties.
  */
 export function computePeerBucket(
   registeredVoters: number | null,
   ruralPct: number | null,
+  options?: { isStatisticalCountyRollup?: boolean },
 ): { bucketKey: string; label: string } {
   let sizeKey = 'mid';
   let sizeLabel = 'mid-sized';
@@ -197,6 +213,13 @@ export function computePeerBucket(
       ruralKey = 'urban';
       ruralLabel = 'urban';
     }
+  }
+
+  if (options?.isStatisticalCountyRollup) {
+    return {
+      bucketKey: `statistical_rollup_${sizeKey}_${ruralKey}`,
+      label: `${sizeLabel} ${ruralLabel} town-grouped county areas`,
+    };
   }
 
   return {
@@ -417,7 +440,7 @@ const MEASURE_ERRATA_PATTERNS: Record<string, RegExp> = {
   provisional_rejection_per_1k: /\b(prov_|turnout_tot)\b/i,
   uocava_rejection_rate: /\b(uocava|trans_tot|retrn_tot|count_tot|rej_tot|rej_late_tot)\b/i,
   turnout_rate: /\b(turnout_tot|regist_tot|cvap)\b/i,
-  voters_per_pollworker: /\b(turnout_tot|pollworker)\b/i,
+  voters_per_pollworker: /\b(turnout_tot|pollworker|pworker_tot)\b|\bpollplace_/i,
 };
 
 /**

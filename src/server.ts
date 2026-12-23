@@ -30,6 +30,8 @@ import {
   getMethodPayload,
   getQuestionDetail,
   getStateDetail,
+  getStateVcus,
+  getVcuList,
   getWaitTimesPayload,
   searchAll,
   warmCoreData,
@@ -71,6 +73,12 @@ function parseIntQuery(val: unknown): number | undefined {
 
 function parseBoolQuery(val: unknown): boolean {
   return val === '1' || val === 'true' || val === 'yes';
+}
+
+function parseLevelQuery(val: unknown): 'county' | 'state' | 'town' {
+  if (val === 'state') return 'state';
+  if (val === 'town') return 'town';
+  return 'county';
 }
 
 export async function createApp(options?: { attachFrontend?: boolean }) {
@@ -155,6 +163,34 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
     }
   });
 
+  app.get('/api/places/state/:abbr/vcus', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const abbr = String(req.params.abbr ?? '');
+      const year = parseIntQuery(req.query.year);
+      const county = typeof req.query.county === 'string' ? req.query.county.trim() : undefined;
+      const data = await getStateVcus(abbr, year, county);
+      if (!data) {
+        res.status(404).json({ error: 'State not found' });
+        return;
+      }
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  app.get('/api/vcu', async (req: Request, res: Response, next: NextFunction) => {
+    try {
+      const state = typeof req.query.state === 'string' ? req.query.state.trim() : undefined;
+      const county = typeof req.query.county === 'string' ? req.query.county.trim() : undefined;
+      const year = parseIntQuery(req.query.year);
+      const data = await getVcuList({ state, county, year });
+      res.json(data);
+    } catch (err) {
+      next(err);
+    }
+  });
+
   app.get('/api/places/state/:abbr', async (req: Request, res: Response, next: NextFunction) => {
     try {
       const abbr = String(req.params.abbr ?? '');
@@ -191,7 +227,7 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
       const data = await getExploreData({
         measure: typeof req.query.measure === 'string' ? req.query.measure : undefined,
         compareWith: typeof req.query.compareWith === 'string' ? req.query.compareWith : undefined,
-        level: req.query.level === 'state' ? 'state' : 'county',
+        level: parseLevelQuery(req.query.level),
         year: parseIntQuery(req.query.year),
         state: typeof req.query.state === 'string' ? req.query.state : undefined,
         hideErrata: parseBoolQuery(req.query.hideErrata),
@@ -212,7 +248,7 @@ export async function createApp(options?: { attachFrontend?: boolean }) {
       const { filename, csv } = await exportExploreCsv({
         measure: typeof req.query.measure === 'string' ? req.query.measure : undefined,
         compareWith: typeof req.query.compareWith === 'string' ? req.query.compareWith : undefined,
-        level: req.query.level === 'state' ? 'state' : 'county',
+        level: parseLevelQuery(req.query.level),
         year: parseIntQuery(req.query.year),
         state: typeof req.query.state === 'string' ? req.query.state : undefined,
         hideErrata: parseBoolQuery(req.query.hideErrata),

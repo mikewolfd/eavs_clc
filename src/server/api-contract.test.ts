@@ -227,3 +227,35 @@ test('Registry, normalize preview, election calendar validation, canary auth, an
   assert.equal(unknownApi.status, 404);
   assert.equal(unknownApi.body.error, 'Not found');
 });
+
+test('VCU routes, level=town explore, and canonical >=67-row /api/errata contracts', async () => {
+  const maVcus = await getJson('/api/places/state/ma/vcus?year=2024');
+  assert.equal(maVcus.status, 200);
+  assert.equal(maVcus.body.stateAbbr, 'MA');
+  assert.equal(typeof maVcus.body.townLevelAvailable, 'boolean');
+  assert.ok(Array.isArray(maVcus.body.rows));
+
+  const badVcuState = await getJson('/api/places/state/ZZ/vcus');
+  assert.equal(badVcuState.status, 404);
+
+  const vcuQuery = await getJson('/api/vcu?state=MA&year=2024');
+  assert.equal(vcuQuery.status, 200);
+  assert.equal(typeof vcuQuery.body.townLevelAvailable, 'boolean');
+  assert.ok(Array.isArray(vcuQuery.body.rows));
+
+  const townExplore = await getJson('/api/explore?measure=mail_rejection_rate&level=town&year=2024&state=MA');
+  assert.equal(townExplore.status, 200);
+  assert.equal(townExplore.body.level, 'town');
+  assert.equal(typeof townExplore.body.townLevelAvailable, 'boolean');
+
+  const allErrata = await getJson('/api/errata');
+  assert.equal(allErrata.status, 200);
+  assert.ok(
+    allErrata.body.total_count >= 67,
+    `expected >= 67 canonical errata rows from /api/errata, got ${allErrata.body.total_count}`,
+  );
+  const ids = new Set(allErrata.body.rows.map((r: any) => r.erratum_id));
+  assert.equal(ids.has('MA_2024_PWORKER_STATUTORY_FLOOR'), true);
+  assert.equal(ids.has('MA_2020_MEDSL_BLANKS_IN_OTHER'), true);
+  assert.equal(ids.has('ME_2020_MEDSL_BLANKS_IN_OTHER'), true);
+});

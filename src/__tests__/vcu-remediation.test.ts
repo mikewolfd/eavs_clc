@@ -211,6 +211,45 @@ test('VT shift quarantine guards mart_7 and marts while preserving intact statew
     assert.equal(vtMail.denominator, 237565);
     assert.ok(vtPurge && vtPurge.value !== null && Math.abs(vtPurge.value - 45202 / 500986) < 1e-6);
   });
+
+  // Case C: VT shift-year fallback coverage < 50% must fail closed (value: null)
+  const storeC = buildCoreStoreFromTables({
+    ...baseTables,
+    stateRates: [],
+    timeseries: [
+      { Year: 2024, State_Abbr: 'VT', mail_ret: 20000, mail_rej_tot: 100 },
+      { Year: 2024, State_Abbr: 'VT', mail_ret: 80000, mail_rej_tot: -99 },
+    ],
+  });
+
+  await withCoreStoreForTest(storeC, async () => {
+    const vt = await getStateDetail('VT', 2024);
+    assert.ok(vt);
+    const vtMail = vt.measures.find((m) => m.key === 'mail_rejection_rate');
+    assert.equal(vtMail?.value, null, 'VT fallback with 20% paired coverage must fail closed');
+  });
+
+  // Case D: stateRates present WITHOUT polling/dropbox cols + timeseries supplied -> both survive
+  const storeD = buildCoreStoreFromTables({
+    ...baseTables,
+    stateRates: [
+      { Year: 2024, State_Abbr: 'VT', regist_tot: 500986, turnout_tot: 361604, mail_ret: 237565, mail_rej_tot: 467, mail_rejection_rate: 467 / 237565, remov_tot: 45202, purge_rate: 45202 / 500986 },
+    ],
+    timeseries: [
+      { Year: 2024, State_Abbr: 'VT', turnout_ed: 120000, pollplace_ed_tot: 250, dropbox_tot: 150, regist_actv: 450000 },
+    ],
+  });
+
+  await withCoreStoreForTest(storeD, async () => {
+    const vt = await getStateDetail('VT', 2024);
+    assert.ok(vt);
+    const vtMail = vt.measures.find((m) => m.key === 'mail_rejection_rate');
+    const vtPoll = vt.measures.find((m) => m.key === 'voters_per_polling_place');
+    const vtDrop = vt.measures.find((m) => m.key === 'dropboxes_per_100k');
+    assert.ok(vtMail && vtMail.value !== null && Math.abs(vtMail.value - 467 / 237565) < 1e-6);
+    assert.ok(vtPoll && vtPoll.value !== null && Math.abs(vtPoll.value - 480) < 1e-6);
+    assert.ok(vtDrop && vtDrop.value !== null && Math.abs(vtDrop.value - (150 / 450000) * 100_000) < 1e-6);
+  });
 });
 
 test('WI statewide metrics include multi-county cities, Milwaukee surfaces City of Milwaukee, and partial_intra_county is not hidden', async () => {
@@ -296,12 +335,14 @@ test('Explore level=town minCoverage80 joins jurisdiction scorecard, metric-spec
     ],
     scoreJuris: [
       { Year: 2024, State_Abbr: 'NH', FIPSCode: '3301517940', county_fips: '33015', Jurisdiction_Name: 'DERRY 00', n_reported: 90, n_applicable: 100, reported_of_applicable_share: 0.90, completeness_tier: 'high' },
+      { Year: 2024, State_Abbr: 'NH', FIPSCode: '3301599999', county_fips: '33015', Jurisdiction_Name: 'PARENT HIGH SCORE', n_reported: 95, n_applicable: 100, reported_of_applicable_share: 0.95, completeness_tier: 'high' },
       { Year: 2024, State_Abbr: 'CT', FIPSCode: '0900108070', county_fips: '09120', Jurisdiction_Name: 'BRIDGEPORT TOWN', n_reported: 69, n_applicable: 100, reported_of_applicable_share: 0.69, completeness_tier: 'low' },
       { Year: 2024, State_Abbr: 'WI', FIPSCode: '39225', county_fips: '55059', Jurisdiction_Name: 'CITY OF KENOSHA - KENOSHA COUNTY', n_reported: 84, n_applicable: 100, reported_of_applicable_share: 0.84, completeness_tier: 'medium' },
       { Year: 2024, State_Abbr: 'MA', FIPSCode: '2500937995', county_fips: '25009', Jurisdiction_Name: 'MANCHESTER-BY-THE-SEA T', n_reported: 85, n_applicable: 100, reported_of_applicable_share: 0.85, completeness_tier: 'medium' },
     ],
     mart9: [
       { Year: 2024, State_Abbr: 'NH', canonical_geo_id: '3301517940', fips_10_digit: '3301517940', Jurisdiction_Name: 'DERRY 00', county_fips_2022: '33015', vcu_admin_grain: 'town', is_multi_county_vcu: false, has_upstream_errata_flag: false, vt_shift_quarantine_flag: false, small_n_suppressed_flag: false, eavs_pworker_statutory_floor_flag: false, eavs_regist_tot: 21871, eavs_turnout_tot: 17000, eavs_mail_ret: 2000, eavs_mail_rej_tot: 20, eavs_mail_rejection_rate: 0.01, eavs_remov_tot: 1500, eavs_remov_novote_a12e: 400, eavs_purge_rate_tot: 1500 / 21871 },
+      { Year: 2024, State_Abbr: 'NH', canonical_geo_id: '3301500001', fips_10_digit: '3301500001', Jurisdiction_Name: 'UNSCORED TOWN', county_fips_2022: '33015', vcu_admin_grain: 'town', is_multi_county_vcu: false, has_upstream_errata_flag: false, vt_shift_quarantine_flag: false, small_n_suppressed_flag: false, eavs_pworker_statutory_floor_flag: false, eavs_regist_tot: 5000, eavs_turnout_tot: 4000, eavs_mail_ret: 400, eavs_mail_rej_tot: 4, eavs_mail_rejection_rate: 0.01, eavs_remov_tot: 200, eavs_purge_rate_tot: 200 / 5000 },
       { Year: 2024, State_Abbr: 'CT', canonical_geo_id: '0900108070', fips_10_digit: '0900108070', Jurisdiction_Name: 'BRIDGEPORT TOWN', county_fips_2022: '09120', vcu_admin_grain: 'town', is_multi_county_vcu: false, has_upstream_errata_flag: false, vt_shift_quarantine_flag: false, small_n_suppressed_flag: true, eavs_pworker_statutory_floor_flag: false, eavs_regist_tot: 82917, eavs_turnout_tot: 35000, eavs_mail_ret: null, eavs_mail_rej_tot: null, eavs_mail_rejection_rate: null, eavs_remov_tot: 6218, eavs_remov_novote_a12e: 1200, eavs_purge_rate_tot: 6218 / 82917 },
       { Year: 2024, State_Abbr: 'CT', canonical_geo_id: '0900387000', fips_10_digit: '0900387000', Jurisdiction_Name: 'WINDSOR TOWN', county_fips_2022: '09110', vcu_admin_grain: 'town', is_multi_county_vcu: false, has_upstream_errata_flag: true, vt_shift_quarantine_flag: false, small_n_suppressed_flag: false, eavs_pworker_statutory_floor_flag: false, eavs_regist_tot: 10509, eavs_turnout_tot: 9000, eavs_remov_tot: 4134, eavs_remov_novote_a12e: 800, eavs_purge_rate_tot: null },
       { Year: 2024, State_Abbr: 'WI', canonical_geo_id: 'WI_39225', fips_10_digit: null, Jurisdiction_Name: 'CITY OF KENOSHA - KENOSHA COUNTY', county_fips_2022: '55059', vcu_admin_grain: 'city', is_multi_county_vcu: false, has_upstream_errata_flag: false, vt_shift_quarantine_flag: false, small_n_suppressed_flag: true, eavs_pworker_statutory_floor_flag: false, eavs_regist_tot: 54035, eavs_turnout_tot: 46000, eavs_mail_ret: 8911, eavs_mail_rej_tot: 19, eavs_mail_rejection_rate: 19 / 8911, eavs_remov_tot: 6639, eavs_purge_rate_tot: 6639 / 54035 },
@@ -319,12 +360,13 @@ test('Explore level=town minCoverage80 joins jurisdiction scorecard, metric-spec
     assert.equal(covIds.has('WI_39225'), true, 'WI Kenosha (84%, joined via 5-digit FIPSCode/name) must pass minCoverage80');
     assert.equal(covIds.has('2500937995'), true, 'MA Manchester-by-the-Sea (85%) must pass minCoverage80');
     assert.equal(covIds.has('0900108070'), false, 'CT Bridgeport (69%) must be excluded by minCoverage80');
+    assert.equal(covIds.has('3301500001'), false, 'Unscored 2024 VCU must not borrow parent county score >=80%');
     assert.equal(cov80.rows.find((r) => r.id === '3301517940')?.reportingPct, 0.90);
     assert.equal(cov80.rows.find((r) => r.id === '2500937995')?.name, 'Manchester-by-the-Sea Town, MA');
     assert.equal(cov80.rows.find((r) => r.id === '3301517940')?.name, 'Derry, NH');
 
     const unscored = await getExploreData({ measure: 'mail_rejection_rate', level: 'town', year: 2018, minCoverage80: true });
-    assert.equal(unscored.rows.length, 1);
+    assert.equal(unscored.rows.length, 0, 'Pre-2020 unscored VCUs must not bypass minCoverage80');
 
     const purgeClean = await getExploreData({ measure: 'purge_rate', level: 'town', year: 2024, hideErrata: true });
     const purgeIds = new Set(purgeClean.rows.map((r) => r.id));

@@ -370,6 +370,12 @@ export interface VtRawStateCounts {
   pollplaceEd: number;
   dropboxes: number;
   registActvForDropbox: number;
+  totalMailTrans: number;
+  totalMailRet: number;
+  totalRegistTot: number;
+  totalRegistActv: number;
+  totalTurnoutTot: number;
+  totalTurnoutEd: number;
 }
 
 export interface CoreStore {
@@ -789,6 +795,32 @@ function vcuCoverage(vcus: VcuJurisdictionRow[], key: string): number {
   return all > 0 ? voters(vcus.filter((v) => hasVcuMetricForCoverage(v, key))) / all : 1;
 }
 
+function vtFallbackCoverage(fb: VtRawStateCounts | undefined, key: string): number {
+  if (!fb) return 1;
+  switch (key) {
+    case 'mail_rejection_rate':
+      return fb.totalMailRet > 0 ? fb.mailRetForRej / fb.totalMailRet : 1;
+    case 'mail_return_rate':
+      return fb.totalMailTrans > 0 ? fb.mailTrans / fb.totalMailTrans : 1;
+    case 'purge_rate':
+      return fb.totalRegistTot > 0 ? fb.registForPurge / fb.totalRegistTot : 1;
+    case 'nonvoting_removal_rate':
+      return fb.totalRegistTot > 0 ? fb.registForA12e / fb.totalRegistTot : 1;
+    case 'provisional_rejection_per_1k':
+      return fb.totalTurnoutTot > 0 ? fb.turnoutForProv / fb.totalTurnoutTot : 1;
+    case 'voters_per_polling_place':
+      return fb.totalTurnoutEd > 0
+        ? fb.turnoutEd / fb.totalTurnoutEd
+        : fb.totalTurnoutTot > 0
+          ? fb.turnoutEd / fb.totalTurnoutTot
+          : 1;
+    case 'dropboxes_per_100k':
+      return fb.totalRegistActv > 0 ? fb.registActvForDropbox / fb.totalRegistActv : 1;
+    default:
+      return 1;
+  }
+}
+
 /** A state's number for one measure, with the share of its voters it covers. Null when it covers too few. */
 export function computeStateMetric(
   store: CoreStore,
@@ -801,13 +833,14 @@ export function computeStateMetric(
     metric.value === null ||
     source === 'whole_state' ||
     source === 'state_rates' ||
-    source === 'vt_fallback' ||
     WHOLE_STATE_MEASURES.has(key)
   ) {
     return { ...metric, coverage: 1 };
   }
   let coverage: number;
-  if (source === 'vcu') {
+  if (source === 'vt_fallback') {
+    coverage = vtFallbackCoverage(store.vtRawStateFallback.get(`${year}:${stateAbbr}`), key);
+  } else if (source === 'vcu') {
     const validVcus = (store.vcuByStateYear.get(`${year}:${stateAbbr}`) ?? []).filter(
       (v) => !v.vtShiftQuarantineFlag,
     );

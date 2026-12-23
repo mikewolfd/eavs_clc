@@ -671,6 +671,12 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
         pollplaceEd: 0,
         dropboxes: 0,
         registActvForDropbox: 0,
+        totalMailTrans: 0,
+        totalMailRet: 0,
+        totalRegistTot: 0,
+        totalRegistActv: 0,
+        totalTurnoutTot: 0,
+        totalTurnoutEd: 0,
       };
       vtRawStateFallback.set(key, fb);
     }
@@ -698,6 +704,12 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
     const turnEd = cleanNumeric(r.turnout_ed);
     const pollEd = cleanNumeric(r.pollplace_ed_tot);
     const db = cleanNumeric(r.dropbox_tot);
+    if (mTrans !== null && mTrans > 0) fb.totalMailTrans += mTrans;
+    if (mRet !== null && mRet > 0) fb.totalMailRet += mRet;
+    if (reg !== null && reg > 0) fb.totalRegistTot += reg;
+    if (regActv !== null && regActv > 0) fb.totalRegistActv += regActv;
+    if (turn !== null && turn > 0) fb.totalTurnoutTot += turn;
+    if (turnEd !== null && turnEd > 0) fb.totalTurnoutEd += turnEd;
     if (mRet !== null && mTrans !== null && mTrans > 0) {
       fb.mailRetForReturn += mRet;
       fb.mailTrans += mTrans;
@@ -850,6 +862,8 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
         const mRet = cleanNumeric(r.eavs_mail_ret);
         const mRej = cleanNumeric(r.eavs_mail_rej_tot);
         const fb = ensureVtFallback(yr);
+        if (mTrans !== null && mTrans > 0) fb.totalMailTrans += mTrans;
+        if (mRet !== null && mRet > 0) fb.totalMailRet += mRet;
         if (mRet !== null && mTrans !== null && mTrans > 0) {
           fb.mailRetForReturn += mRet;
           fb.mailTrans += mTrans;
@@ -913,6 +927,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
         const rem = cleanNumeric(r.eavs_remov_tot);
         const a12e = cleanNumeric(r.eavs_remov_novote_a12e);
         const fb = ensureVtFallback(yr);
+        if (reg !== null && reg > 0) fb.totalRegistTot += reg;
         if (rem !== null && reg !== null && reg > 0) {
           fb.removTot += rem;
           fb.registForPurge += reg;
@@ -1028,6 +1043,7 @@ export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStor
       if (!vtTimeseriesYears.has(yr)) {
         const pRej = cleanNumeric(r.eavs_prov_rej);
         const tTot = cleanNumeric(r.eavs_turnout_tot);
+        if (tTot !== null && tTot > 0) ensureVtFallback(yr).totalTurnoutTot += tTot;
         if (pRej !== null && tTot !== null && tTot > 0) {
           const fb = ensureVtFallback(yr);
           fb.provRej += pRej;
@@ -1345,7 +1361,12 @@ export async function getCoreStore(): Promise<CoreStore> {
 
     const coveredVtYears = new Set(
       stateRates
-        .filter((r) => str(r.State_Abbr).toUpperCase() === 'VT')
+        .filter(
+          (r) =>
+            str(r.State_Abbr).toUpperCase() === 'VT' &&
+            cleanNumeric(r.pollplace_ed_tot) !== null &&
+            cleanNumeric(r.dropbox_tot) !== null,
+        )
         .map((r) => cleanNumeric(r.Year))
         .filter((y): y is number => y !== null),
     );
@@ -2466,7 +2487,6 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
     const allVals = vcus.map((v) => getMetricFromVcu(v, measureKey).value);
     const q = computeQuantiles(allVals);
     const scale = q && q.iqr > 1e-9 ? q.iqr / 1.349 : q?.sd ?? 0;
-    const anyVcuHasScore = vcus.some((v) => v.reportingPct !== null);
 
     for (const v of vcus) {
       if (
@@ -2505,12 +2525,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         );
       if (hideErrata && hasErrata) continue;
 
-      const effectiveReportingPct =
-        v.reportingPct ??
-        (v.countyFips
-          ? (store.countyYearMap.get(`${year}:${v.countyFips}`)?.reportingPct ?? null)
-          : null);
-      if (minCoverage80 && anyVcuHasScore && effectiveReportingPct !== null && effectiveReportingPct < LOW_REPORTING_THRESHOLD) {
+      if (minCoverage80 && (v.reportingPct == null || v.reportingPct < LOW_REPORTING_THRESHOLD)) {
         continue;
       }
 

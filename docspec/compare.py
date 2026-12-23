@@ -25,7 +25,8 @@ def read_both(old_path, new_path, keys: list[str]) -> tuple[pd.DataFrame, pd.Dat
 
 def label(frame: pd.DataFrame, keys: list[str]) -> pd.Series:
     """Each row's key as text, with a number for repeated keys."""
-    text = frame[keys].astype(str).agg(", ".join, axis=1)
+    rows = zip(*(frame[key].astype(str) for key in keys), strict=True)
+    text = pd.Series([", ".join(row) for row in rows], index=frame.index, dtype=str)
     return text + text.groupby(text).cumcount().map(lambda n: f" (copy {n + 1})" if n else "")
 
 

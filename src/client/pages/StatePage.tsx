@@ -64,7 +64,9 @@ export function StatePage() {
           <div className="flex flex-wrap items-start justify-between gap-4 mb-5">
             <div>
               <p className="eyebrow m-0 mb-2">
-                State · {data.kpis.countyCount} county areas · {data.year}
+                {data.isStatisticalCountyRollupState
+                  ? `State · ${data.kpis.countyCount} county areas (grouped from town reports) · ${data.year}`
+                  : `State · ${data.kpis.countyCount} county areas · ${data.year}`}
               </p>
               <h1 className="font-serif text-[clamp(32px,4.5vw,46px)] font-semibold m-0 mb-3">
                 {data.stateName}
@@ -138,6 +140,24 @@ export function StatePage() {
               </div>
             </div>
           </div>
+
+          {data.governanceBanner && (
+            <div
+              role="note"
+              aria-label="How elections are administered"
+              className="mt-5 bg-[var(--paper-sunk)] border-l-4 border-[var(--blue)] p-4 rounded-r-[6px] text-[14px] text-[var(--ink-soft)] flex flex-wrap items-center justify-between gap-3"
+            >
+              <p className="m-0 max-w-[74ch]">{data.governanceBanner}</p>
+              {data.vcuAvailable && (
+                <Link
+                  to={`/explore?level=town&state=${data.stateAbbr}&year=${data.year}`}
+                  className="dd-btn dd-btn-secondary !py-1.5 text-[13px] whitespace-nowrap"
+                >
+                  Explore cities and towns →
+                </Link>
+              )}
+            </div>
+          )}
         </div>
       </header>
 
@@ -184,13 +204,23 @@ export function StatePage() {
           <div className="flex flex-wrap items-end justify-between gap-4 mb-4">
             <div>
               <h2 id="county-grid-heading" className="font-serif text-[28px] font-semibold m-0">
-                Which counties stand out?
+                {data.isStatisticalCountyRollupState
+                  ? `County areas in ${data.stateName} (grouped from town reports)`
+                  : 'Which counties stand out?'}
               </h2>
               <p className="text-[15px] text-[var(--ink-soft)] mt-1 mb-0">
                 Each square is a county. {data.gridSentence}
               </p>
             </div>
-            <div>
+            <div className="flex flex-wrap items-center gap-2">
+              {data.vcuAvailable && (
+                <Link
+                  to={`/explore?level=town&state=${data.stateAbbr}&year=${data.year}`}
+                  className="dd-btn dd-btn-secondary !py-1.5 text-[13px]"
+                >
+                  View towns in Explore →
+                </Link>
+              )}
               <label htmlFor="county-grid-measure" className="sr-only">
                 Measure for the county squares
               </label>

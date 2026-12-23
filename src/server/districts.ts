@@ -48,12 +48,14 @@ function districtCode(cd: string): string {
 
 async function loadDistricts(store: CoreStore): Promise<DistrictStore> {
   // Use the newest district lines in the catalog.
-  const congress = Math.max(
-    ...store.catalog.datasets.flatMap((d) => {
-      const m = /^dim-cd-(\d+)$/.exec(d.alias);
-      return m ? [Number(m[1])] : [];
-    }),
-  );
+  const congressNums = store.catalog.datasets.flatMap((d) => {
+    const m = /^dim-cd-(\d+)$/.exec(d.alias);
+    return m ? [Number(m[1])] : [];
+  });
+  if (congressNums.length === 0) {
+    return { congress: 0, byGeoid: new Map(), rollups: [] };
+  }
+  const congress = Math.max(...congressNums);
   const [names, rollup] = await Promise.all([
     loadParquetTable(`dim-cd-${congress}`),
     loadParquetTable(ROLLUP_TABLE, [

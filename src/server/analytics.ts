@@ -1,6 +1,133 @@
 import type { MeasureUnit, PeerComparison, PeerStatus, QuantileSummary, WilsonCI } from './types.js';
 
-const EAVS_SENTINELS = new Set([-99, -88, -77, -999, -888, -777, -9999]);
+export const MUNICIPALITY_EAVS_STATES = new Set(['CT', 'MA', 'ME', 'NH', 'RI', 'VT', 'WI']);
+export const STATISTICAL_COUNTY_ROLLUP_STATES = MUNICIPALITY_EAVS_STATES;
+export const COUNTY_AND_BOARD_EAVS_STATES = new Set(['IL', 'MO']);
+export const MUNICIPALITY_AND_COUNTY_ADMIN_STATES = new Set(['MI']);
+export const STATEWIDE_EAVS_STATES = new Set(['AK']);
+export const STATEWIDE_EAVS_ONLY_STATES = STATEWIDE_EAVS_STATES;
+export const VT_SHIFT_YEARS = new Set([2014, 2016, 2020, 2024]);
+export const KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS: Readonly<Record<string, string>> = {
+  '25017': 'Cambridge',
+  '25025': 'Boston',
+  '26163': 'Detroit',
+  '55079': 'Milwaukee',
+};
+
+/**
+ * Primary county FIPS (largest resident population share) for Wisconsin's 58 multi-county
+ * municipalities whose EAVS filings carry `county_fips_2022 = null` and are excluded from
+ * single-county rollups. Used only to display multi-county cities on their primary county's
+ * town table with an explicit "excluded from county rollup" badge — never folded into county sums.
+ */
+export const WI_MULTI_COUNTY_PRIMARY_COUNTY: Readonly<Record<string, string>> = {
+  WI_53000: '55079', // City of Milwaukee -> Milwaukee County
+  WI_05450: '55079', // Village of Bayside -> Milwaukee County
+  WI_02375: '55087', // City of Appleton -> Outagamie County
+  WI_22300: '55035', // City of Eau Claire -> Eau Claire County
+  WI_35950: '55009', // Village of Howard -> Brown County
+  WI_83975: '55055', // City of Watertown -> Jefferson County
+  WI_26982: '55139', // Village of Fox Crossing -> Winnebago County
+  WI_38800: '55087', // City of Kaukauna -> Outagamie County
+  WI_49675: '55141', // City of Marshfield -> Wood County
+  WI_50825: '55139', // City of Menasha -> Winnebago County
+  WI_33000: '55131', // City of Hartford -> Washington County
+  WI_68275: '55093', // City of River Falls -> Pierce County
+  WI_32790: '55015', // Village of Harrison -> Calumet County
+  WI_11200: '55101', // City of Burlington -> Racine County
+  WI_86925: '55127', // City of Whitewater -> Walworth County
+  WI_55050: '55133', // Village of Mukwonago -> Waukesha County
+  WI_84425: '55027', // City of Waupun -> Dodge County
+  WI_03225: '55003', // City of Ashland -> Ashland County
+  WI_41525: '55017', // Village of Lake Hallie -> Chippewa County
+  WI_56925: '55135', // City of New London -> Waupaca County
+  WI_22575: '55105', // City of Edgerton -> Rock County
+  WI_16450: '55021', // City of Columbus -> Columbia County
+  WI_06925: '55047', // City of Berlin -> Green Lake County
+  WI_39300: '55131', // Village of Kewaskum -> Washington County
+  WI_39525: '55071', // City of Kiel -> Manitowoc County
+  WI_65675: '55009', // Village of Pulaski -> Brown County
+  WI_89150: '55009', // Village of Wrightstown -> Brown County
+  WI_06300: '55025', // Village of Belleville -> Dane County
+  WI_09925: '55045', // City of Brodhead -> Green County
+  WI_28675: '55127', // Village of Genoa City -> Walworth County
+  WI_88150: '55021', // City of Wisconsin Dells -> Columbia County
+  WI_12225: '55025', // Village of Cambridge -> Dane County
+  WI_17950: '55043', // City of Cuba City -> Grant County
+  WI_76625: '55017', // City of Stanley -> Chippewa County
+  WI_66150: '55027', // Village of Randolph -> Dodge County
+  WI_10075: '55025', // Village of Brooklyn -> Dane County
+  WI_76300: '55093', // Village of Spring Valley -> Pierce County
+  WI_16150: '55019', // City of Colby -> Clark County
+  WI_00100: '55019', // City of Abbotsford -> Clark County
+  WI_56450: '55131', // Village of Newburg -> Washington County
+  WI_49400: '55135', // City of Marion -> Waupaca County
+  WI_55200: '55043', // Village of Muscoda -> Grant County
+  WI_33500: '55043', // Village of Hazel Green -> Grant County
+  WI_81075: '55005', // Village of Turtle Lake -> Barron County
+  WI_08125: '55065', // Village of Blanchardville -> Lafayette County
+  WI_68900: '55063', // Village of Rockland -> La Crosse County
+  WI_07600: '55115', // Village of Birnamwood -> Shawano County
+  WI_82900: '55103', // Village of Viola -> Richland County
+  WI_53950: '55043', // Village of Montfort -> Grant County
+  WI_45325: '55043', // Village of Livingston -> Grant County
+  WI_20450: '55019', // Village of Dorchester -> Clark County
+  WI_56350: '55017', // Village of New Auburn -> Chippewa County
+  WI_60075: '55123', // Village of Ontario -> Vernon County
+  WI_40750: '55133', // Village of Lac La Belle -> Waukesha County
+  WI_13300: '55103', // Village of Cazenovia -> Richland County
+  WI_19850: '55123', // Village of De Soto -> Vernon County
+  WI_81850: '55073', // Village of Unity -> Marathon County
+  WI_51875: '55141', // Village of Milladore -> Wood County
+};
+
+/**
+ * Distinguishes material missing-population partial county rollups (e.g., Wisconsin's
+ * `partial_dropped_mcds_material` where 15.5% of voters live in excluded multi-county cities)
+ * from minor intra-county sub-item NAs (`partial_intra_county` with `droppedMuniVoterShare === 0`,
+ * such as Cook County IL or Jackson County MO) so healthy major counties are not hidden from
+ * Explore `hideErrata` or `buildFindings`.
+ */
+export function isMaterialPartialCounty(rec: {
+  isPartial: boolean;
+  droppedMuniVoterShare?: number | null;
+  countyRollupCompletenessTier?: string | null;
+}): boolean {
+  if (!rec.isPartial) return false;
+  if (rec.countyRollupCompletenessTier === 'partial_dropped_mcds_material') return true;
+  if (rec.countyRollupCompletenessTier === 'partial_intra_county') return false;
+  if (rec.droppedMuniVoterShare !== null && rec.droppedMuniVoterShare !== undefined) {
+    return rec.droppedMuniVoterShare > 0.01;
+  }
+  return true;
+}
+
+/**
+ * Returns the concise governance badge for PlacesIndexPage state rows.
+ * Supports both legacy (`municipality`) and Tier-C `dim_state` (`municipality_and_county`)
+ * admin-authority grains for Michigan.
+ */
+export function getStateGrainBadge(s: {
+  isStatisticalCountyRollupState?: boolean;
+  eavsReportingGrain?: string;
+  adminAuthorityGrain?: string;
+}): 'Town-run' | 'Local + county' | 'Statewide' | null {
+  if (s.isStatisticalCountyRollupState || s.eavsReportingGrain === 'municipality') {
+    return 'Town-run';
+  }
+  if (
+    s.adminAuthorityGrain === 'municipality' ||
+    s.adminAuthorityGrain === 'municipality_and_county'
+  ) {
+    return 'Local + county';
+  }
+  if (s.eavsReportingGrain === 'statewide') {
+    return 'Statewide';
+  }
+  return null;
+}
+
+const EAVS_SENTINELS = new Set([-99, -88, -77, -66, -999, -888, -777, -9999]);
 
 /**
  * Normalizes raw Parquet numeric values (including BigInt) and treats EAVS
@@ -159,10 +286,14 @@ export function classifyVsPeers(
 
 /**
  * Assigns a county to a reproducible size x rural-share peer bucket.
+ * Town-grouped statistical county areas (New England & Wisconsin) are isolated
+ * into dedicated rollup buckets so they are never compared head-to-head against
+ * single-clerk administrative counties.
  */
 export function computePeerBucket(
   registeredVoters: number | null,
   ruralPct: number | null,
+  options?: { isStatisticalCountyRollup?: boolean },
 ): { bucketKey: string; label: string } {
   let sizeKey = 'mid';
   let sizeLabel = 'mid-sized';
@@ -197,6 +328,13 @@ export function computePeerBucket(
       ruralKey = 'urban';
       ruralLabel = 'urban';
     }
+  }
+
+  if (options?.isStatisticalCountyRollup) {
+    return {
+      bucketKey: `statistical_rollup_${sizeKey}_${ruralKey}`,
+      label: `${sizeLabel} ${ruralLabel} town-grouped county areas`,
+    };
   }
 
   return {
@@ -417,7 +555,7 @@ const MEASURE_ERRATA_PATTERNS: Record<string, RegExp> = {
   provisional_rejection_per_1k: /\b(prov_|turnout_tot)\b/i,
   uocava_rejection_rate: /\b(uocava|trans_tot|retrn_tot|count_tot|rej_tot|rej_late_tot)\b/i,
   turnout_rate: /\b(turnout_tot|regist_tot|cvap)\b/i,
-  voters_per_pollworker: /\b(turnout_tot|pollworker)\b/i,
+  voters_per_pollworker: /\b(turnout_tot|pollworker|pworker_tot)\b|\bpollplace_/i,
 };
 
 /**
@@ -521,6 +659,21 @@ export function formatMeasureValue(
   }
 }
 
+const PRESERVED_GEO_ACRONYMS = new Set([
+  'NBPP',
+  'WELS',
+  'BKP',
+  'MD',
+  'ED',
+  'SD',
+  'CD',
+  'ND',
+  'TS',
+  'IP',
+  'US',
+  'DC',
+]);
+
 export function toTitleCaseCounty(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return '';
@@ -528,11 +681,15 @@ export function toTitleCaseCounty(raw: string): string {
   if (trimmed !== trimmed.toUpperCase() && trimmed !== trimmed.toLowerCase()) {
     return trimmed;
   }
-  const smallWords = new Set(['of', 'and', 'the', 'in', 'on', 'de', 'la', 'du']);
+  const smallWords = new Set(['of', 'and', 'the', 'in', 'on', 'by', 'de', 'la', 'du']);
   const parts = trimmed.toLowerCase().split(/(\s+|-|')/);
   return parts
     .map((part, idx) => {
       if (!part || /^[\s\-']+$/.test(part)) return part;
+      const upper = part.toUpperCase();
+      if (PRESERVED_GEO_ACRONYMS.has(upper) || /^[tr]\d+[a-z]?$/i.test(part)) {
+        return upper;
+      }
       if (part === 's' && parts[idx - 1] === "'") return 's';
       if (idx > 0 && smallWords.has(part)) return part;
       if (part.startsWith('mc') && part.length > 2) {
@@ -541,6 +698,70 @@ export function toTitleCaseCounty(raw: string): string {
       return part[0]!.toUpperCase() + part.slice(1);
     })
     .join('');
+}
+
+/**
+ * Cleans truncated and coded EAVS VCU jurisdiction names into readable editorial labels
+ * (e.g. `MANCHESTER-BY-THE-SEA T` -> `Manchester-by-the-Sea Town`, `DERRY 00` -> `Derry`,
+ * `CONCORD 01` -> `Concord Ward 1`, `KANSAS CITY CITY` -> `Kansas City`,
+ * `CITY OF MILWAUKEE - MULTIPLE COUNTIES` -> `City of Milwaukee`) without mangling
+ * legitimate Maine township acronyms (`PRENTISS TWP T7 R3 NBPP`).
+ */
+export function formatVcuDisplayName(
+  raw: string,
+  opts?: { stateAbbr?: string | null; vcuAdminGrain?: string | null },
+): string {
+  let s = raw.trim().replace(/\s+/g, ' ');
+  if (!s) return '';
+
+  const state = (opts?.stateAbbr ?? '').trim().toUpperCase();
+  const grain = (opts?.vcuAdminGrain ?? '').trim().toLowerCase();
+
+  // Strip Wisconsin "- MULTIPLE COUNTIES" trailer (multi-county pill carries the caveat)
+  s = s.replace(/\s*-\s*MULTIPLE\s+COUNTIES$/i, '');
+
+  // Expand EAVS 23-char truncated voting district names (Maine Passamaquoddy / Penobscot)
+  s = s.replace(/\bVOTING\s+D$/i, 'VOTING DISTRICT');
+  s = s.replace(/\bVOTING$/i, 'VOTING DISTRICT');
+
+  // Fix duplicated municipal suffix (e.g. MO "KANSAS CITY CITY" -> "KANSAS CITY")
+  s = s.replace(/\b(CITY)\s+CITY$/i, '$1');
+  s = s.replace(/\b(TOWN)\s+TOWN$/i, '$1');
+
+  // Normalize NH ward codes: "DERRY 00" -> "DERRY"; "CONCORD 01" -> "CONCORD WARD 1"
+  if (state === 'NH' || grain === 'ward') {
+    if (/\s+00$/.test(s)) {
+      s = s.replace(/\s+00$/, '');
+    } else if (state === 'NH' && /\s+(\d{2})$/.test(s)) {
+      s = s.replace(/\s+(\d{2})$/, (_, digits: string) => ` WARD ${Number.parseInt(digits, 10)}`);
+    }
+  }
+
+  // Expand truncated single-letter municipal suffixes (e.g. "MANCHESTER-BY-THE-SEA T" -> "... TOWN")
+  if (/\s+T$/i.test(s) && (!grain || grain === 'town' || grain === 'municipality')) {
+    s = s.replace(/\s+T$/i, ' TOWN');
+  } else if (/\s+C$/i.test(s) && grain === 'city') {
+    s = s.replace(/\s+C$/i, ' CITY');
+  } else if (/\s+V$/i.test(s) && grain === 'village') {
+    s = s.replace(/\s+V$/i, ' VILLAGE');
+  }
+
+  return toTitleCaseCounty(s);
+}
+
+/**
+ * Extracts a normalized municipal base name for exact-match VCU search ranking
+ * (e.g., "Boston City" -> "boston", "City of Milwaukee" -> "milwaukee",
+ * "Bridgeport Town" -> "bridgeport").
+ */
+export function normalizeVcuSearchBaseName(displayName: string): string {
+  return displayName
+    .trim()
+    .toLowerCase()
+    .replace(/\s*-\s*.*county$/i, '')
+    .replace(/^(city|town|village|borough)\s+of\s+/i, '')
+    .replace(/\s+(city|town|village|township|borough|plantation|ward\s+\d+)$/i, '')
+    .trim();
 }
 
 export function formatCompactNumber(n: number | null): string {

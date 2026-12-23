@@ -10,6 +10,16 @@ export interface SearchIndex {
   yearSpan: string;
   states: Array<{ name: string; abbr: string }>;
   counties: Array<{ name: string; stateAbbr: string; fips: string }>;
+  vcus?: Array<{
+    name: string;
+    base: string;
+    stateAbbr: string;
+    geoId: string;
+    grain: string | null;
+    parentCounty: string | null;
+    isMultiCounty: boolean;
+    voters: number | null;
+  }>;
   findings: Array<{ card: FindingCardSummary; text: string }>;
   questions: QuestionOverview[];
   datasets: Array<{ alias: string; name: string; layer: string; rows: number; description: string }>;
@@ -55,7 +65,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
     return tokens.length > 0 && tokens.every((t) => h.includes(t));
   };
 
-  // Places: states first, then counties
+  // Places: states, counties, and latest-year VCUs (towns, cities, election boards)
   const stateMatches = index.states
     .filter((s) => (s.abbr.toLowerCase() === qLower || matchesText(`${s.name} ${s.abbr}`)))
     .map((s) => ({
@@ -68,7 +78,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
 
   const countyMatches = index.counties
     .filter((c) => matchesText(`${c.name} ${c.stateAbbr} ${c.fips}`))
-    .slice(0, 14)
+    .slice(0, 12)
     .map((c) => ({
       title: `${c.name}, ${c.stateAbbr}`,
       subtitle: `County profile · FIPS ${c.fips}`,
@@ -77,7 +87,48 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
       exact: c.name.toLowerCase() === qLower,
     }));
 
-  const places = [...stateMatches, ...countyMatches].slice(0, 16).map(({ exact: _e, ...rest }) => rest);
+  const vcuMatches = (index.vcus ?? [])
+    .filter((v) => matchesText(`${v.name} ${v.base} ${v.stateAbbr} ${v.geoId}`))
+    .map((v) => {
+      const exact =
+        v.name.toLowerCase() === qLower ||
+        v.base === qLower ||
+        `${v.base}, ${v.stateAbbr.toLowerCase()}` === qLower ||
+        `${v.base} ${v.stateAbbr.toLowerCase()}` === qLower;
+      const grainLabel = v.grain
+        ? v.grain.replace(/_/g, ' ').replace(/^\w/, (ch) => ch.toUpperCase())
+        : 'Municipality';
+      const detailParts = [
+        `${grainLabel} election office`,
+        v.isMultiCounty ? 'Multi-county municipality' : v.parentCounty,
+        v.voters !== null ? `${v.voters.toLocaleString('en-US')} registered voters` : null,
+      ].filter(Boolean);
+      return {
+        title: `${v.name}, ${v.stateAbbr}`,
+        subtitle: detailParts.join(' · '),
+        to: `/explore?level=town&state=${encodeURIComponent(v.stateAbbr)}&q=${encodeURIComponent(v.name)}`,
+        badge: `Town / VCU · ${v.stateAbbr}`,
+        exact,
+        voters: v.voters ?? -1,
+      };
+    })
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.voters - a.voters || a.title.localeCompare(b.title))
+    .slice(0, 12);
+
+  const seenPlaceUrls = new Set<string>();
+  const combinedPlaces: Array<{ title: string; subtitle: string; to: string; badge: string }> = [];
+  const pushPlace = (p: { title: string; subtitle: string; to: string; badge: string }) => {
+    if (seenPlaceUrls.has(p.to)) return;
+    seenPlaceUrls.add(p.to);
+    combinedPlaces.push({ title: p.title, subtitle: p.subtitle, to: p.to, badge: p.badge });
+  };
+  for (const s of stateMatches.filter((x) => x.exact)) pushPlace(s);
+  for (const c of countyMatches.filter((x) => x.exact)) pushPlace(c);
+  for (const v of vcuMatches.filter((x) => x.exact)) pushPlace(v);
+  for (const s of stateMatches) pushPlace(s);
+  for (const c of countyMatches.slice(0, 8)) pushPlace(c);
+  for (const v of vcuMatches.slice(0, 8)) pushPlace(v);
+  const places = combinedPlaces.slice(0, 18);
 
   const findings = index.findings
     .filter((f) => matchesText(f.text) || (jargon && f.card.questionSlug === jargon.questionSlug))
@@ -112,7 +163,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
       description: d.description.slice(0, 180),
     }));
 
-  // Choose Best Match: exact state -> exact county -> election jargon/acronym -> partial county -> finding -> place -> measure
+  // Choose Best Match: exact state -> exact county -> exact VCU -> election jargon/acronym -> partial county -> partial VCU -> finding -> place -> measure
   const jargonQuestion = jargon ? questions.find((q) => q.slug === jargon.questionSlug) : undefined;
   let bestMatch: SearchResponse['bestMatch'] = null;
   if (stateMatches[0]?.exact) {
@@ -131,6 +182,14 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
       to: countyMatches[0].to,
       badge: 'County',
     };
+  } else if (vcuMatches[0]?.exact) {
+    bestMatch = {
+      kind: 'Town / VCU office',
+      title: vcuMatches[0].title,
+      subtitle: vcuMatches[0].subtitle,
+      to: vcuMatches[0].to,
+      badge: vcuMatches[0].badge,
+    };
   } else if (jargonQuestion) {
     bestMatch = {
       kind: 'Big question',
@@ -146,6 +205,14 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
       subtitle: `Compare ${countyMatches[0].title} against similar counties across mail ballots, removals, and wait times.`,
       to: countyMatches[0].to,
       badge: 'County',
+    };
+  } else if (vcuMatches[0]) {
+    bestMatch = {
+      kind: 'Town / VCU office',
+      title: vcuMatches[0].title,
+      subtitle: vcuMatches[0].subtitle,
+      to: vcuMatches[0].to,
+      badge: vcuMatches[0].badge,
     };
   } else if (findings[0]) {
     bestMatch = {

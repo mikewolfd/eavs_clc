@@ -488,6 +488,47 @@ export interface CountyGridTile {
   hasErrata: boolean;
 }
 
+export interface VcuJurisdictionRow {
+  year: number;
+  stateAbbr: string;
+  canonicalGeoId: string;
+  jurisdictionName: string;
+  countyFips: string | null;
+  primaryCountyFips?: string | null;
+  vcuAdminGrain: string | null;
+  isMultiCountyVcu: boolean;
+  registeredVoters: number | null;
+  turnoutTotal: number | null;
+  mailTrans: number | null;
+  mailRet: number | null;
+  mailRej: number | null;
+  removTot?: number | null;
+  removA12e?: number | null;
+  mailRejectionRate: number | null;
+  mailReturnRate: number | null;
+  purgeRate: number | null;
+  nonvotingRemovalRate: number | null;
+  votersPerPollworker: number | null;
+  provRej: number | null;
+  provRejPer1k: number | null;
+  reportingPct?: number | null;
+  reportingTier?: string | null;
+  hasUpstreamErrataFlag?: boolean;
+  vtShiftQuarantineFlag: boolean;
+  smallNSuppressedFlag: boolean;
+  pworkerStatutoryFloorFlag: boolean;
+}
+
+export interface VcuListResponse {
+  stateAbbr?: string;
+  stateName?: string;
+  year: number;
+  availableYears: number[];
+  townLevelAvailable: boolean;
+  totalCount: number;
+  rows: VcuJurisdictionRow[];
+}
+
 export interface StateDetailResponse {
   stateAbbr: string;
   stateName: string;
@@ -502,6 +543,13 @@ export interface StateDetailResponse {
   /** What was found for the chosen measure, against similar counties. */
   gridSentence: string;
   summarySentence: string;
+  eavsReportingGrain?: string;
+  adminAuthorityGrain?: string;
+  hasCountyElectionAdmin?: boolean;
+  isStatisticalCountyRollupState?: boolean;
+  governanceBanner?: string | null;
+  vcuAvailable?: boolean;
+  vcuCount?: number;
   kpis: {
     registeredVoters: number | null;
     turnoutTotal: number | null;
@@ -544,6 +592,19 @@ export interface CountyDetailResponse {
   ruralPct: number | null;
   formattedRuralPct: string;
   statewideEavsOnly?: boolean;
+  geoReportingGrain?: string | null;
+  isStatisticalCountyRollup?: boolean;
+  droppedMuniVoterShare?: number | null;
+  countyRollupCompletenessTier?: string | null;
+  eavsJurisdictionCount?: number | null;
+  alfinHasCountyGov?: boolean | null;
+  alfinUnitScope?: string | null;
+  registryIsPartialCountyFeed?: boolean;
+  registryCoveredJurisdictionName?: string | null;
+  pworkerStatutoryFloorFlag?: boolean;
+  vtShiftQuarantineFlag?: boolean;
+  unknowns?: string[];
+  constituentVcus?: VcuJurisdictionRow[];
   /** Set when the reader asked for a year this county has no data for. */
   missingYear: number | null;
   rulesYear: number | null;
@@ -585,6 +646,7 @@ export interface ExploreRow {
   stateAbbr: string;
   stateName: string;
   countyFips: string | null;
+  primaryCountyFips?: string | null;
   year: number;
   value: number | null;
   formattedValue: string;
@@ -601,6 +663,9 @@ export interface ExploreRow {
   status: PeerStatus;
   statusLabel: string;
   hasErrata: boolean;
+  isStatisticalCountyRollup?: boolean;
+  isMultiCountyVcu?: boolean;
+  vcuAdminGrain?: string | null;
 }
 
 export interface ExploreResponse {
@@ -610,7 +675,8 @@ export interface ExploreResponse {
   compareWithKey: string | null;
   compareWithLabel: string | null;
   compareWithUnit: MeasureUnit | null;
-  level: 'county' | 'state';
+  level: 'county' | 'state' | 'town';
+  townLevelAvailable?: boolean;
   year: number;
   availableYears: number[];
   measureOptions: MeasureOption[];

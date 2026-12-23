@@ -7,6 +7,7 @@ import { StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
+import { getStateGrainBadge } from '../../server/analytics';
 
 export function PlacesIndexPage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -223,31 +224,39 @@ export function PlacesIndexPage() {
                 </tr>
               </thead>
               <tbody>
-                {visible.map((s) => (
-                  <tr key={s.stateAbbr}>
-                    <td>
-                      <Link
-                        to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
-                        className="font-semibold text-[var(--blue)] hover:underline"
-                      >
-                        {s.stateName} ({s.stateAbbr})
-                      </Link>
-                    </td>
-                    <td className="font-mono-data">{s.countyCount}</td>
-                    <td className="font-mono-data">
-                      {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data">
-                      {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data">
-                      {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
-                    </td>
-                    <td className="font-mono-data font-semibold">
-                      {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : 'Not scored'}
-                    </td>
-                  </tr>
-                ))}
+                {visible.map((s) => {
+                  const grainBadge = getStateGrainBadge(s);
+                  return (
+                    <tr key={s.stateAbbr}>
+                      <td>
+                        <Link
+                          to={`/places/${s.stateAbbr.toLowerCase()}?year=${data.year}`}
+                          className="font-semibold text-[var(--blue)] hover:underline"
+                        >
+                          {s.stateName} ({s.stateAbbr})
+                        </Link>
+                        {grainBadge && (
+                          <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                            {grainBadge}
+                          </span>
+                        )}
+                      </td>
+                      <td className="font-mono-data">{s.countyCount}</td>
+                      <td className="font-mono-data">
+                        {s.turnoutRate !== null ? `${(s.turnoutRate * 100).toFixed(1)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {s.mailRejectionRate !== null ? `${(s.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {s.purgeRate !== null ? `${(s.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data font-semibold">
+                        {s.reportingPct !== null ? `${Math.round(s.reportingPct * 100)}%` : 'Not scored'}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

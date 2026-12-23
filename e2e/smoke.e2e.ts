@@ -14,7 +14,11 @@ const PAGES = [
   '/topics/laws',
   '/places',
   '/places/ga',
+  '/places/ma',
+  '/places/ma/25017',
   '/places/tx/48201',
+  '/places/wi/55079',
+  '/places/vt/50007',
   '/places/pr',
   '/places/pr/72001',
   '/places/ca/districts/1',
@@ -27,7 +31,7 @@ const PAGES = [
 ];
 
 /** These have no saved answer, so the static site works them out in the browser. */
-const WORKED_OUT = ['/places/tx/48201?year=2016', '/places/ga?year=2020&measure=purge_rate', '/explore?measure=purge_rate&state=TX&page=2'];
+const WORKED_OUT = ['/places/tx/48201?year=2016', '/places/ga?year=2020&measure=purge_rate', '/explore?measure=purge_rate&state=TX&page=2', '/explore?level=town&state=MA'];
 
 for (const address of [...PAGES, ...WORKED_OUT]) {
   test(`${address} opens`, async () => {

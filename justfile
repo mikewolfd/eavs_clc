@@ -6,15 +6,15 @@ help:
 sync:
     uv sync --group dev --group tests
 
-# Run linting across core, connectors, companions, and offline PDF scripts (matches CI)
+# Run linting across core, connectors, companions, and offline PDF/provenance scripts (matches CI)
 lint:
-    uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
-    uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+    uv run ruff check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
+    uv run ruff format --check eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
 
-# Run formatting across core, connectors, companions, and offline PDF scripts
+# Run formatting across core, connectors, companions, and offline PDF/provenance scripts
 format:
-    uv run ruff format eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
-    uv run ruff check --fix eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ tests/ run_pipeline.py
+    uv run ruff format eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
+    uv run ruff check --fix eavs/ usda_ers/ medsl/ verified_voting/ census_context/ companions/ scripts/pdf_extract/ scripts/provenance/ tests/ run_pipeline.py
 
 # Run offline pytest regression suite
 test:

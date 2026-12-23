@@ -28,9 +28,15 @@ export function ExplorePage() {
   const isStateOnlyMeasure = options.find((o) => o.key === measure)?.levelSupport === 'state';
   const compareWith = searchParams.get('compareWith') || '';
   // The server switches to states for a measure that only exists by state.
-  const level: 'county' | 'state' = searchParams.get('level') === 'state' ? 'state' : 'county';
+  const level: 'county' | 'state' | 'town' =
+    searchParams.get('level') === 'state'
+      ? 'state'
+      : searchParams.get('level') === 'town'
+        ? 'town'
+        : 'county';
   const year = Number(searchParams.get('year')) || undefined;
   const stateFilter = searchParams.get('state') || '';
+  const placeQuery = searchParams.get('q') || '';
   const hideErrata = searchParams.get('hideErrata') === '1';
   const minCoverage80 = searchParams.get('minCoverage80') === '1';
   const sortBy = searchParams.get('sortBy') || 'value';
@@ -58,6 +64,7 @@ export function ExplorePage() {
         level,
         year,
         state: stateFilter || undefined,
+        q: placeQuery || undefined,
         hideErrata,
         minCoverage80,
         sortBy,
@@ -69,7 +76,7 @@ export function ExplorePage() {
 
   useEffect(() => {
     load();
-  }, [measure, compareWith, level, year, stateFilter, hideErrata, minCoverage80, sortBy, sortDir, page]);
+  }, [measure, compareWith, level, year, stateFilter, placeQuery, hideErrata, minCoverage80, sortBy, sortDir, page]);
 
   const handleCopyLink = () => {
     navigator.clipboard?.writeText(window.location.href).catch(() => {});
@@ -83,6 +90,7 @@ export function ExplorePage() {
     level: effectiveLevel,
     ...(effectiveYear !== undefined ? { year: String(effectiveYear) } : {}),
     ...(stateFilter ? { state: stateFilter } : {}),
+    ...(placeQuery ? { q: placeQuery } : {}),
     ...(hideErrata ? { hideErrata: '1' } : {}),
     ...(minCoverage80 ? { minCoverage80: '1' } : {}),
     sortBy,
@@ -183,10 +191,24 @@ export function ExplorePage() {
                 >
                   States
                 </button>
+                <button
+                  type="button"
+                  disabled={isStateOnlyMeasure || data?.townLevelAvailable === false}
+                  aria-pressed={effectiveLevel === 'town'}
+                  onClick={() => setParam({ level: 'town' })}
+                  className={`dd-btn col-span-2 disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
+                >
+                  Towns &amp; VCUs
+                </button>
               </div>
               {isStateOnlyMeasure && (
                 <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-1.5 mb-0">
                   We have this for whole states only.
+                </p>
+              )}
+              {!isStateOnlyMeasure && data?.townLevelAvailable === false && (
+                <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-1.5 mb-0">
+                  Town-level records are not in this catalog release yet.
                 </p>
               )}
             </div>
@@ -223,6 +245,20 @@ export function ExplorePage() {
                   className="dd-input w-full font-mono-data uppercase"
                 />
               </div>
+            </div>
+
+            <div>
+              <label htmlFor="ex-place-query" className="block text-[13px] font-semibold text-[var(--ink)] mb-1.5">
+                Place name
+              </label>
+              <input
+                id="ex-place-query"
+                type="search"
+                value={placeQuery}
+                onChange={(e) => setParam({ q: e.target.value })}
+                placeholder="Boston, Milwaukee, Cook..."
+                className="dd-input w-full"
+              />
             </div>
 
             <fieldset className="border-t border-[var(--line)] pt-4 space-y-3 border-x-0 border-b-0 p-0 m-0">
@@ -345,20 +381,32 @@ export function ExplorePage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {data.rows.map((r) => (
-                            <tr key={r.id}>
-                              <td>
-                                <Link
-                                  to={
-                                    r.countyFips
-                                      ? `/places/${r.stateAbbr.toLowerCase()}/${r.countyFips}?year=${r.year}`
-                                      : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
-                                  }
-                                  className="font-medium text-[var(--blue)] hover:underline"
-                                >
-                                  {r.name}
-                                </Link>
-                              </td>
+                          {data.rows.map((r) => {
+                            const targetFips = r.countyFips ?? r.primaryCountyFips ?? null;
+                            return (
+                              <tr key={r.id}>
+                                <td>
+                                  <Link
+                                    to={
+                                      targetFips
+                                        ? `/places/${r.stateAbbr.toLowerCase()}/${targetFips}?year=${r.year}`
+                                        : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
+                                    }
+                                    className="font-medium text-[var(--blue)] hover:underline"
+                                  >
+                                    {r.name}
+                                  </Link>
+                                  {r.isStatisticalCountyRollup && (
+                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                      Town-grouped
+                                    </span>
+                                  )}
+                                  {r.isMultiCountyVcu && (
+                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                      Multi-county
+                                    </span>
+                                  )}
+                                </td>
                               <td className="font-mono-data font-semibold">{r.formattedValue}</td>
                               {data.compareWithLabel && (
                                 <td className="font-mono-data">{r.formattedCompareValue ?? '—'}</td>
@@ -376,11 +424,12 @@ export function ExplorePage() {
                                     ? `z = ${r.zScore.toFixed(2)}`
                                     : '—'}
                               </td>
-                              <td className="font-mono-data">
-                                {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
-                              </td>
-                            </tr>
-                          ))}
+                                <td className="font-mono-data">
+                                  {r.reportingPct !== null ? `${Math.round(r.reportingPct * 100)}%` : '—'}
+                                </td>
+                              </tr>
+                            );
+                          })}
                         </tbody>
                       </table>
                     </div>

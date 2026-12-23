@@ -8,6 +8,7 @@ import {
   FindingCard,
   LoadingState,
   ShowNumbersToggle,
+  UnknownsBox,
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
@@ -57,7 +58,9 @@ export function CountyPage() {
               <p className="eyebrow m-0 mb-2">
                 {data.statewideEavsOnly
                   ? `Borough or county area · ${data.stateName}`
-                  : `County · ${data.stateName} · compared with ${data.peerCount.toLocaleString('en-US')} similar counties`}
+                  : data.isStatisticalCountyRollup
+                    ? `Statistical county area · ${data.stateName} · grouped from town reports · compared with ${data.peerCount.toLocaleString('en-US')} similar ${data.peerGroupLabel}`
+                    : `County · ${data.stateName} · compared with ${data.peerCount.toLocaleString('en-US')} similar counties`}
               </p>
               <h1 className="font-serif text-[clamp(30px,4.5vw,44px)] font-semibold m-0 mb-3">
                 {data.countyName}, {data.stateAbbr}
@@ -123,6 +126,18 @@ export function CountyPage() {
               </div>
             </div>
           </div>
+
+          {data.isStatisticalCountyRollup && (
+            <div
+              role="note"
+              aria-label="Statistical county rollup note"
+              className="mt-5 bg-[var(--paper-sunk)] border-l-4 border-[var(--blue)] p-4 rounded-r-[6px] text-[14px] text-[var(--ink-soft)]"
+            >
+              Cities and towns run elections in {data.stateName} and file separate federal reports.
+              Numbers on this page group local reports inside {data.countyName} and compare them
+              only with other town-grouped county areas.
+            </div>
+          )}
         </div>
       </header>
 
@@ -149,6 +164,82 @@ export function CountyPage() {
               {data.findings.map((f) => (
                 <FindingCard key={f.id} finding={f} showNumbers={showNumbers} />
               ))}
+            </div>
+          </section>
+        )}
+
+        {data.unknowns && data.unknowns.length > 0 && (
+          <UnknownsBox items={data.unknowns} />
+        )}
+
+        {data.constituentVcus && data.constituentVcus.length > 0 && (
+          <section aria-labelledby="county-vcus-heading">
+            <div className="flex flex-wrap items-end justify-between gap-3 mb-4">
+              <div>
+                <h2 id="county-vcus-heading" className="font-serif text-[26px] font-semibold m-0">
+                  Cities and towns in {data.countyName} ({data.year})
+                </h2>
+                <p className="text-[14px] text-[var(--ink-soft)] mt-1 mb-0">
+                  Local election offices reporting separately inside {data.countyName}. Rates for
+                  very small towns or shifted records are held back rather than estimated.
+                </p>
+              </div>
+              <Link
+                to={`/explore?level=town&state=${data.stateAbbr}&year=${data.year}`}
+                className="dd-btn dd-btn-secondary !py-1.5 text-[13px]"
+              >
+                Open in Explore →
+              </Link>
+            </div>
+            <div
+              className="table-scroll"
+              tabIndex={0}
+              role="region"
+              aria-label={`Cities and towns in ${data.countyName}`}
+            >
+              <table className="dd-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Election office</th>
+                    <th scope="col">Type</th>
+                    <th scope="col">Registered</th>
+                    <th scope="col">Ballots cast</th>
+                    <th scope="col">Mail rejected</th>
+                    <th scope="col">List removals</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {data.constituentVcus.map((v) => (
+                    <tr key={v.canonicalGeoId}>
+                      <td className="font-medium text-[var(--ink)]">
+                        <span>{v.jurisdictionName}</span>
+                        {v.isMultiCountyVcu && (
+                          <span className="ml-2 inline-block text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                            {v.vcuAdminGrain === 'city'
+                              ? 'Multi-county city (excluded from county rollup)'
+                              : 'Multi-county municipality (excluded from county rollup)'}
+                          </span>
+                        )}
+                      </td>
+                      <td className="font-mono-data text-[12px] text-[var(--ink-muted)] capitalize">
+                        {v.vcuAdminGrain ?? 'municipality'}
+                      </td>
+                      <td className="font-mono-data">
+                        {v.registeredVoters !== null ? v.registeredVoters.toLocaleString('en-US') : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {v.turnoutTotal !== null ? v.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {v.mailRejectionRate !== null ? `${(v.mailRejectionRate * 100).toFixed(2)}%` : 'Not reported'}
+                      </td>
+                      <td className="font-mono-data">
+                        {v.purgeRate !== null ? `${(v.purgeRate * 100).toFixed(1)}%` : 'Not reported'}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </section>
         )}

@@ -1,4 +1,9 @@
 import {
+  COUNTY_AND_BOARD_EAVS_STATES,
+  KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS,
+  MUNICIPALITY_AND_COUNTY_ADMIN_STATES,
+  VT_SHIFT_YEARS,
+  WI_MULTI_COUNTY_PRIMARY_COUNTY,
   classifyVsPeers,
   cleanNumeric,
   computePeerBucket,
@@ -9,6 +14,9 @@ import {
   formatPolicyName,
   formatPolicyRuleValue,
   formatRuralPercent,
+  formatVcuDisplayName,
+  isMaterialPartialCounty,
+  normalizeVcuSearchBaseName,
   resolveWaitTimeEstimate,
   sortEventsNewestFirst,
   toCsv,
@@ -16,9 +24,18 @@ import {
   wilsonInterval,
 } from './analytics.js';
 import { CATALOG_LAYERS, type DdkCatalogState } from './catalog.js';
-import { FEED_REGISTRY, getDdkCatalog, loadErrata, loadEricTimeline, loadParquetTable, mockStore } from './sources.js';
+import {
+  FEED_REGISTRY,
+  getDdkCatalog,
+  loadErrata,
+  loadEricTimeline,
+  loadOptionalParquetTable,
+  loadParquetTable,
+  mockStore,
+} from './sources.js';
 import {
   buildDreAuditSummary,
+  buildStateGovernanceBanner,
   buildStateReportingSummary,
   buildSyntheticCountyRecord,
   boolVal,
@@ -27,6 +44,8 @@ import {
   getMetricFromCounty,
   getNonTerritoryCountyCount,
   HIGH_REPORTING_THRESHOLD,
+  inferStateGrain,
+  inferStatisticalCountyRollup,
   is50StateOrDc,
   LOW_REPORTING_THRESHOLD,
   MEASURE_SPECS,
@@ -37,9 +56,13 @@ import {
   str,
   buildMeasureOptions,
   getAvailableYearsForMeasure,
+  getMetricFromVcu,
   type CoreStore,
+  type CountyMeta,
   type CountyYearRecord,
   type MeasureSpec,
+  type StateMeta,
+  type VtRawStateCounts,
 } from './core-store.js';
 import { buildFindings, FINDING_RULES, PLACE_LIMITS } from './findings.js';
 import { capitalize, fractionWords, joinWords, perHundred, perHundredShort, yearSpan } from './narrative.js';
@@ -73,6 +96,8 @@ import type {
   TopicDetailResponse,
   StateMeasureCompare,
   StateReportingBar,
+  VcuJurisdictionRow,
+  VcuListResponse,
 } from './types.js';
 
 /** Highest year among catalog tables whose name matches `pattern` (first group = year). */
@@ -86,6 +111,7 @@ function newestTableYear(catalog: DdkCatalogState, pattern: RegExp): number {
 
 let storeCache: CoreStore | null = null;
 let storePromise: Promise<CoreStore> | null = null;
+let testStoreOverride: CoreStore | null = null;
 
 /**
  * The law table opens with the rules each state already had in 2016. Those rows are a starting
@@ -95,404 +121,740 @@ export function isRuleChange(e: Record<string, unknown>): boolean {
   return !str(e.event_id).includes('-baseline') && str(e.effective_precision) !== 'on_or_before';
 }
 
-export async function getCoreStore(): Promise<CoreStore> {
-  if (storeCache && Date.now() - storeCache.loadedAt < 60 * 60 * 1000) {
-    return storeCache;
+/**
+ * Runs a test callback against an injected CoreStore without touching live DDK
+ * or mutating the production store cache.
+ */
+export async function withCoreStoreForTest<T>(
+  store: CoreStore,
+  fn: () => Promise<T> | T,
+): Promise<T> {
+  const prev = testStoreOverride;
+  testStoreOverride = store;
+  try {
+    return await fn();
+  } finally {
+    testStoreOverride = prev;
   }
-  if (storePromise) return storePromise;
+}
 
-  storePromise = (async () => {
-    const catalog = await getDdkCatalog();
-    // The newest Verified Voting release sets the equipment year, so a new release needs no code change.
-    const equipmentYear = newestTableYear(catalog, /^verified-voting-(\d{4})$/);
-    const [
-      dimStates,
-      dimCounties,
-      mart1,
-      mart2,
-      mart3,
-      mart4,
-      mart5,
-      mart7,
-      scoreState,
-      scoreJuris,
-      lawEvents,
-      lawPanel,
-      purcellCases,
-      vvInventory,
-      vvDreAudit,
-      waitMrp,
-      mart6,
-      pollShocks,
-      languageHelp,
-    ] = await Promise.all([
-      loadParquetTable('dim-state', ['State_Abbr', 'state_fips', 'state_full', 'is_territory']),
-      loadParquetTable('dim-county-2022', ['county_fips_2022', 'state_fips', 'State_Abbr', 'county_name']),
-      loadParquetTable('mart-1-turnout-residual-votes', [
-        'Year',
-        'State_Abbr',
-        'eavs_jurisdiction_count',
-        'eavs_county_count',
-        'eavs_turnout_tot',
-        'eavs_regist_tot',
-        'eavs_regist_actv',
-        'eavs_cvap_est',
-        'eavs_turnout_rate_cvap',
-        'uf_vep',
-        'uf_vep_turnout_rate',
-        'medsl_pres_total_votes',
-        'medsl_pres_residual_votes',
-        'medsl_pres_residual_vote_rate',
-        'eavs_uocava_trans_tot',
-        'eavs_uocava_retrn_tot',
-        'eavs_uocava_count_tot',
-        'eavs_uocava_rej_tot',
-        'eavs_uocava_return_rate',
-        'eavs_uocava_rejection_rate',
-        'eavs_uocava_late_rejection_share',
-      ]),
-      loadParquetTable('mart-2-mail-rejection-lost-votes', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'is_partial_county_reporting',
-        'eavs_mail_trans_tot',
-        'eavs_mail_ret',
-        'eavs_mail_rej_tot',
-        'eavs_mail_rej_late',
-        'eavs_mail_rej_novotersign',
-        'eavs_mail_rej_nomatchsign',
-        'eavs_mail_cure_tot',
-        'eavs_mail_cure_count',
-        'eavs_mail_return_rate',
-        'eavs_mail_rejection_rate',
-        'eavs_mail_cure_success_rate',
-        'state_admin_mail_rejection_rate',
-        'usps_spm_on_time_pct',
-        'usps_spm_avg_days_to_deliver',
-        'postal_delay_risk_tier',
-        'lif_mail_cure_flag',
-        'lif_all_mail_voting_flag',
-      ]),
-      loadParquetTable('mart-3-list-maintenance-policy', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'is_partial_county_reporting',
-        'eavs_regist_tot',
-        'eavs_regist_actv',
-        'eavs_remov_tot',
-        'eavs_remov_moved',
-        'eavs_remov_death',
-        'eavs_remov_novote_a12e',
-        'eavs_confnotc_tot',
-        'eavs_purge_rate_tot',
-        'eavs_a12e_nonvoting_removal_rate',
-        'eric_member_election_day',
-        'expected_natural_churn_rate',
-        'purge_vs_expected_churn_ratio',
-        'excess_purge_anomaly_flag',
-      ]),
-      loadParquetTable('mart-4-polling-access-voter-exp', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'eavs_turnout_tot',
-        'eavs_turnout_ed',
-        'eavs_dropbox_tot',
-        'eavs_dropboxes_per_100k_registered',
-        'eavs_dropbox_mail_return_share',
-        'eavs_voters_per_pollworker',
-        'spae_county_wait_mean_minutes',
-        'mrp_wait_minutes_mean',
-        'site_load_spike_pct',
-      ]),
-      loadParquetTable('mart-5-tech-audits-certification', [
-        'Year',
-        'State_Abbr',
-        'eavs_jurisdiction_count',
-        'eavs_paperless_dre_jurisdictions',
-        'eavs_paperless_dre_voter_share',
-        'eavs_epb_voter_share',
-        'vv_jurisdiction_count',
-        'vv_paperless_dre_count',
-        'vv_has_audit_law',
-        'vv_has_rla',
-        'vv_audit_is_binding',
-        'vv_all_ballots_audited',
-        'vv_audit_main_text',
-        'state_rla_contests_audited',
-      ]),
-      loadParquetTable('mart-7-equity-disability-tribal-litigation', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'eavs_turnout_tot',
-        'eavs_regist_tot',
-        'eavs_prov_rej',
-        'pdb_pct_rural_pop_cen_2020',
-        'svi_rpl_themes',
-        'acs_b18101_adult_disability_rate',
-        'state_vra_case_count',
-        'acs_adult_18plus_lep_share',
-        'acs_no_internet_share',
-        'has_aiannh_overlap',
-        'cps_raked_disability_turnout_rate',
-        'cps_raked_nondisability_turnout_rate',
-      ]),
-      loadParquetTable('transparency-scorecard-state', [
-        'State_Abbr',
-        'Year',
-        'jurisdictions',
-        'reported',
-        'applicable_cells',
-        'reported_of_applicable_share',
-        'not_available_of_applicable_share',
-        'blank_and_anomaly_of_applicable_share',
-        'completeness_tier',
-      ]),
-      loadParquetTable('transparency-scorecard-jurisdiction', [
-        'Year',
-        'State_Abbr',
-        'county_fips',
-        'n_reported',
-        'n_applicable',
-        'reported_of_applicable_share',
-        'completeness_tier',
-      ]),
-      loadParquetTable('law-in-force-events', [
-        'event_id',
-        'State_Abbr',
-        'policy',
-        'value',
-        'effective_date',
-        'effective_precision',
-        'is_judicial_override',
-        'citation_normalized',
-        'citation_raw',
-        'direction',
-        'notes',
-        'source_name',
-      ]),
-      loadParquetTable('law-in-force-master-panel', [
-        'State_Abbr',
-        'Year',
-        'tpm_mail_eligibility',
-        'tpm_mail_cure',
-        'tpm_mail_cure_days',
-        'tpm_voter_identification',
-        'tpm_early_voting',
-        'tpm_early_voting_days',
-        'tpm_same_day_registration',
-        'tpm_automatic_registration',
-        'tpm_drop_boxes',
-        'tpm_ctx_eric_member',
-        'vv_audit_statute_required_flag',
-        'vv_rla_authorized_or_required_flag',
-      ]),
-      loadParquetTable('purcell-litigation-cases', [
-        'case_uid',
-        'State_Abbr',
-        'court_name',
-        'case_name',
-        'Year',
-        'date_filed',
-        'status',
-        'topics',
-        'purcell_mentioned_flag',
-        'emergency_relief_flag',
-        'summary_excerpt',
-      ]),
-      loadParquetTable(`verified-voting-${equipmentYear}`, [
-        'State_Abbr',
-        'verifier_ed_marking_method',
-        'verifier_primary_manufacturer',
-        'verifier_has_paperless_dre',
-        'verifier_all_mail_ballot',
-      ]),
-      loadParquetTable(`verified-voting-dre-audit-${equipmentYear}-state`, [
-        'State_Abbr',
-        'comparable_jurisdictions',
-        'eavs_paperless_dre_count',
-        'verifier_standalone_paperless_dre_count',
-        'verifier_hybrid_paperless_dre_count',
-        'agree_paperless_dre',
-        'eavs_only_paperless_dre',
-        'verifier_only_paperless_dre',
-        'eavs_missing',
-        'discrepancy_count',
-        'overall_agreement_rate',
-      ]),
-      loadParquetTable('polling-wait-times-mrp-county', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'polling_wait_minutes',
-        'polling_wait_source',
-        'mrp_point_estimates_killed',
-        'mrp_wait_mean_minutes',
-        'mrp_wait_over_30m_prob',
-        'state_mrp_wait_mean_minutes',
-        'state_mrp_wait_over_30m_prob',
-        'spae_direct_wait_mean_minutes',
-        'spae_direct_wait_valid_n',
-        'spae_direct_wait_over_30m_share',
-        'site_load_change_pct',
-      ]),
-      loadParquetTable('mart-6-governance-finance-shocks', [
-        'Year',
-        'State_Abbr',
-        'county_fips_2022',
-        'is_headline_comparable',
-        'cycle4_total_spend_per_active_voter',
-        'fema_disaster_count',
-      ]),
-      loadParquetTable('county-polling-shock-features', [
-        'county_fips_2022',
-        ...POLLING_PLACE_YEARS.map((y) => `eavs_pollplace_ed_${y}`),
-        'vote_center_indicator',
-      ]),
-      loadParquetTable('vra-sec203', ['LEVEL', 'ST', 'CNTY', 'NAMELSAD', 'LANGUAGE', 'determination_year']),
-    ]);
+export const PARQUET_TABLE_COLUMNS = {
+  'dim-state': [
+    'State_Abbr',
+    'state_fips',
+    'state_full',
+    'is_territory',
+    'eavs_reporting_grain',
+    'admin_authority_grain',
+    'has_county_election_admin',
+  ],
+  'dim-county-2022': [
+    'county_fips_2022',
+    'state_fips',
+    'State_Abbr',
+    'county_name',
+    'is_statistical_county_rollup',
+    'eavs_reporting_grain',
+  ],
+  'dim-vcu-jurisdiction': [
+    'canonical_geo_id',
+    'State_Abbr',
+    'Jurisdiction_Name',
+    'normalized_muni_name',
+    'fips_10_digit',
+    'county_fips_2022',
+    'vcu_admin_grain',
+    'is_multi_county_vcu',
+  ],
+  'state-rates': [
+    'Year',
+    'State_Abbr',
+    'turnout_tot',
+    'regist_tot',
+    'mail_trans_tot',
+    'mail_ret',
+    'mail_rej_tot',
+    'mail_rejection_rate',
+    'remov_tot',
+    'remov_novote',
+    'purge_rate',
+    'prov_rej',
+    'provisional_rejection_rate',
+  ],
+  timeseries: [
+    'Year',
+    'State_Abbr',
+    'regist_tot',
+    'regist_actv',
+    'turnout_tot',
+    'turnout_ed',
+    'mail_trans_tot',
+    'mail_ret',
+    'mail_rej_tot',
+    'remov_tot',
+    'remov_novote',
+    'prov_rej',
+    'dropbox_tot',
+    'pollplace_ed_tot',
+  ],
+  'mart-1-turnout-residual-votes': [
+    'Year',
+    'State_Abbr',
+    'eavs_jurisdiction_count',
+    'eavs_county_count',
+    'eavs_turnout_tot',
+    'eavs_regist_tot',
+    'eavs_regist_actv',
+    'eavs_cvap_est',
+    'eavs_turnout_rate_cvap',
+    'uf_vep',
+    'uf_vep_turnout_rate',
+    'medsl_pres_total_votes',
+    'medsl_pres_residual_votes',
+    'medsl_pres_residual_vote_rate',
+    'eavs_uocava_trans_tot',
+    'eavs_uocava_retrn_tot',
+    'eavs_uocava_count_tot',
+    'eavs_uocava_rej_tot',
+    'eavs_uocava_return_rate',
+    'eavs_uocava_rejection_rate',
+    'eavs_uocava_late_rejection_share',
+  ],
+  'mart-2-mail-rejection-lost-votes': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'is_partial_county_reporting',
+    'dropped_muni_voter_share',
+    'county_rollup_completeness_tier',
+    'has_upstream_errata_flag',
+    'eavs_jurisdiction_count',
+    'geo_reporting_grain',
+    'is_statistical_county_rollup',
+    'eavs_mail_trans_tot',
+    'eavs_mail_ret',
+    'eavs_mail_rej_tot',
+    'eavs_mail_rej_late',
+    'eavs_mail_rej_novotersign',
+    'eavs_mail_rej_nomatchsign',
+    'eavs_mail_cure_tot',
+    'eavs_mail_cure_count',
+    'eavs_mail_return_rate',
+    'eavs_mail_rejection_rate',
+    'eavs_mail_cure_success_rate',
+    'state_admin_mail_rejection_rate',
+    'usps_spm_on_time_pct',
+    'usps_spm_avg_days_to_deliver',
+    'postal_delay_risk_tier',
+    'lif_mail_cure_flag',
+    'lif_all_mail_voting_flag',
+  ],
+  'mart-3-list-maintenance-policy': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'is_partial_county_reporting',
+    'dropped_muni_voter_share',
+    'county_rollup_completeness_tier',
+    'has_upstream_errata_flag',
+    'eavs_jurisdiction_count',
+    'geo_reporting_grain',
+    'is_statistical_county_rollup',
+    'excluded_errata_voter_share',
+    'eavs_regist_tot',
+    'eavs_regist_actv',
+    'eavs_remov_tot',
+    'eavs_remov_moved',
+    'eavs_remov_death',
+    'eavs_remov_novote_a12e',
+    'eavs_confnotc_tot',
+    'eavs_purge_rate_tot',
+    'eavs_a12e_nonvoting_removal_rate',
+    'eric_member_election_day',
+    'expected_natural_churn_rate',
+    'purge_vs_expected_churn_ratio',
+    'excess_purge_anomaly_flag',
+  ],
+  'mart-4-polling-access-voter-exp': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'has_upstream_errata_flag',
+    'eavs_jurisdiction_count',
+    'geo_reporting_grain',
+    'is_statistical_county_rollup',
+    'eavs_pworker_statutory_floor_flag',
+    'registry_is_partial_county_feed',
+    'registry_covered_jurisdiction_name',
+    'eavs_turnout_tot',
+    'eavs_turnout_ed',
+    'eavs_dropbox_tot',
+    'eavs_dropboxes_per_100k_registered',
+    'eavs_dropbox_mail_return_share',
+    'eavs_voters_per_pollworker',
+    'spae_county_wait_mean_minutes',
+    'mrp_wait_minutes_mean',
+    'site_load_spike_pct',
+  ],
+  'mart-5-tech-audits-certification': [
+    'Year',
+    'State_Abbr',
+    'eavs_jurisdiction_count',
+    'eavs_paperless_dre_jurisdictions',
+    'eavs_paperless_dre_voter_share',
+    'eavs_epb_voter_share',
+    'vv_jurisdiction_count',
+    'vv_paperless_dre_count',
+    'vv_has_audit_law',
+    'vv_has_rla',
+    'vv_audit_is_binding',
+    'vv_all_ballots_audited',
+    'vv_audit_main_text',
+    'state_rla_contests_audited',
+  ],
+  'mart-6-governance-finance-shocks': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'is_headline_comparable',
+    'cycle4_total_spend_per_active_voter',
+    'fema_disaster_count',
+    'alfin_has_county_gov',
+    'alfin_unit_scope',
+  ],
+  'mart-7-equity-disability-tribal-litigation': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'eavs_turnout_tot',
+    'eavs_regist_tot',
+    'eavs_prov_rej',
+    'pdb_pct_rural_pop_cen_2020',
+    'svi_rpl_themes',
+    'acs_b18101_adult_disability_rate',
+    'state_vra_case_count',
+    'acs_adult_18plus_lep_share',
+    'acs_no_internet_share',
+    'has_aiannh_overlap',
+    'cps_raked_disability_turnout_rate',
+    'cps_raked_nondisability_turnout_rate',
+  ],
+  'mart-9-vcu-jurisdictions': [
+    'Year',
+    'State_Abbr',
+    'canonical_geo_id',
+    'fips_10_digit',
+    'Jurisdiction_Name',
+    'county_fips_2022',
+    'vcu_admin_grain',
+    'is_multi_county_vcu',
+    'has_upstream_errata_flag',
+    'eavs_regist_tot',
+    'eavs_turnout_tot',
+    'eavs_mail_trans_tot',
+    'eavs_mail_ret',
+    'eavs_mail_rej_tot',
+    'eavs_remov_tot',
+    'eavs_mail_rejection_rate',
+    'eavs_mail_return_rate',
+    'eavs_purge_rate_tot',
+    'eavs_remov_novote_a12e',
+    'eavs_voters_per_pollworker',
+    'eavs_prov_rej',
+    'vt_shift_quarantine_flag',
+    'small_n_suppressed_flag',
+    'eavs_pworker_statutory_floor_flag',
+  ],
+  'transparency-scorecard-state': [
+    'State_Abbr',
+    'Year',
+    'jurisdictions',
+    'reported',
+    'applicable_cells',
+    'reported_of_applicable_share',
+    'not_available_of_applicable_share',
+    'blank_and_anomaly_of_applicable_share',
+    'completeness_tier',
+  ],
+  'transparency-scorecard-jurisdiction': [
+    'Year',
+    'State_Abbr',
+    'FIPSCode',
+    'county_fips',
+    'Jurisdiction_Name',
+    'n_reported',
+    'n_applicable',
+    'reported_of_applicable_share',
+    'completeness_tier',
+  ],
+  'law-in-force-events': [
+    'event_id',
+    'State_Abbr',
+    'policy',
+    'value',
+    'effective_date',
+    'effective_precision',
+    'is_judicial_override',
+    'citation_normalized',
+    'citation_raw',
+    'direction',
+    'notes',
+    'source_name',
+  ],
+  'law-in-force-master-panel': [
+    'State_Abbr',
+    'Year',
+    'tpm_mail_eligibility',
+    'tpm_mail_cure',
+    'tpm_mail_cure_days',
+    'tpm_voter_identification',
+    'tpm_early_voting',
+    'tpm_early_voting_days',
+    'tpm_same_day_registration',
+    'tpm_automatic_registration',
+    'tpm_drop_boxes',
+    'tpm_ctx_eric_member',
+    'vv_audit_statute_required_flag',
+    'vv_rla_authorized_or_required_flag',
+  ],
+  'purcell-litigation-cases': [
+    'case_uid',
+    'State_Abbr',
+    'court_name',
+    'case_name',
+    'Year',
+    'date_filed',
+    'status',
+    'topics',
+    'purcell_mentioned_flag',
+    'emergency_relief_flag',
+    'summary_excerpt',
+  ],
+  'verified-voting-2024': [
+    'State_Abbr',
+    'verifier_ed_marking_method',
+    'verifier_primary_manufacturer',
+    'verifier_has_paperless_dre',
+    'verifier_all_mail_ballot',
+  ],
+  'verified-voting-dre-audit-2024-state': [
+    'State_Abbr',
+    'comparable_jurisdictions',
+    'eavs_paperless_dre_count',
+    'verifier_standalone_paperless_dre_count',
+    'verifier_hybrid_paperless_dre_count',
+    'agree_paperless_dre',
+    'eavs_only_paperless_dre',
+    'verifier_only_paperless_dre',
+    'eavs_missing',
+    'discrepancy_count',
+    'overall_agreement_rate',
+  ],
+  'polling-wait-times-mrp-county': [
+    'Year',
+    'State_Abbr',
+    'county_fips_2022',
+    'polling_wait_minutes',
+    'polling_wait_source',
+    'mrp_point_estimates_killed',
+    'mrp_wait_mean_minutes',
+    'mrp_wait_over_30m_prob',
+    'state_mrp_wait_mean_minutes',
+    'state_mrp_wait_over_30m_prob',
+    'spae_direct_wait_mean_minutes',
+    'spae_direct_wait_valid_n',
+    'spae_direct_wait_over_30m_share',
+    'site_load_change_pct',
+  ],
+  'county-polling-shock-features': [
+    'county_fips_2022',
+    ...POLLING_PLACE_YEARS.map((y) => `eavs_pollplace_ed_${y}`),
+    'vote_center_indicator',
+  ],
+  'vra-sec203': ['LEVEL', 'ST', 'CNTY', 'NAMELSAD', 'LANGUAGE', 'determination_year'],
+} as const;
 
-    const statesByAbbr = new Map<string, { abbr: string; name: string; fips: string; isTerritory: boolean }>();
-    for (const s of dimStates) {
-      const abbr = str(s.State_Abbr).toUpperCase();
-      if (!abbr) continue;
-      statesByAbbr.set(abbr, {
-        abbr,
-        name: str(s.state_full) || abbr,
-        fips: str(s.state_fips).padStart(2, '0'),
-        isTerritory: Boolean(s.is_territory),
-      });
+export interface CoreStoreTableInputs {
+  catalog?: DdkCatalogState;
+  equipmentYear?: number;
+  dimStates?: Array<Record<string, any>>;
+  dimCounties?: Array<Record<string, any>>;
+  dimVcu?: Array<Record<string, any>>;
+  stateRates?: Array<Record<string, any>>;
+  timeseries?: Array<Record<string, any>>;
+  mart1?: Array<Record<string, any>>;
+  mart2?: Array<Record<string, any>>;
+  mart3?: Array<Record<string, any>>;
+  mart4?: Array<Record<string, any>>;
+  mart5?: Array<Record<string, any>>;
+  mart6?: Array<Record<string, any>>;
+  mart7?: Array<Record<string, any>>;
+  mart9?: Array<Record<string, any>>;
+  scoreState?: Array<Record<string, any>>;
+  scoreJuris?: Array<Record<string, any>>;
+  lawEvents?: Array<Record<string, any>>;
+  lawPanel?: Array<Record<string, any>>;
+  purcellCases?: Array<Record<string, any>>;
+  vvInventory?: Array<Record<string, any>>;
+  vv2024?: Array<Record<string, any>>;
+  vvDreAudit?: Array<Record<string, any>>;
+  waitMrp?: Array<Record<string, any>>;
+  pollShocks?: Array<Record<string, any>>;
+  languageHelp?: Array<Record<string, any>>;
+  errataRows?: Array<Record<string, string>>;
+  ericTimeline?: Array<Record<string, string>>;
+}
+
+export function buildCoreStoreFromTables(inputs: CoreStoreTableInputs): CoreStore {
+  const catalog: DdkCatalogState = inputs.catalog ?? {
+    fetchedAt: Date.now(),
+    catalogVersion: 'test',
+    activeReleaseId: 'test',
+    releaseManifestUrl: '',
+    datasets: [],
+    tableMap: new Map(),
+  };
+  const dimStates = inputs.dimStates ?? [];
+  const dimCounties = inputs.dimCounties ?? [];
+  const dimVcu = inputs.dimVcu ?? [];
+  const stateRates = inputs.stateRates ?? [];
+  const timeseries = inputs.timeseries ?? [];
+  const mart1 = inputs.mart1 ?? [];
+  const mart2 = inputs.mart2 ?? [];
+  const mart3 = inputs.mart3 ?? [];
+  const mart4 = inputs.mart4 ?? [];
+  const mart5 = inputs.mart5 ?? [];
+  const mart6 = inputs.mart6 ?? [];
+  const mart7 = inputs.mart7 ?? [];
+  const mart9 = inputs.mart9 ?? [];
+  const scoreState = inputs.scoreState ?? [];
+  const scoreJuris = inputs.scoreJuris ?? [];
+  const lawEvents = inputs.lawEvents ?? [];
+  const lawPanel = inputs.lawPanel ?? [];
+  const purcellCases = inputs.purcellCases ?? [];
+  const vvInventory = inputs.vvInventory ?? inputs.vv2024 ?? [];
+  const vvDreAudit = inputs.vvDreAudit ?? [];
+  const waitMrp = inputs.waitMrp ?? [];
+  const pollShocks = inputs.pollShocks ?? [];
+  const languageHelp = inputs.languageHelp ?? [];
+  const equipmentYear = inputs.equipmentYear ?? 2024;
+
+  const statesByAbbr = new Map<string, StateMeta>();
+  for (const s of dimStates) {
+    const abbr = str(s.State_Abbr).toUpperCase();
+    if (!abbr) continue;
+    const inferred = inferStateGrain(abbr);
+    statesByAbbr.set(abbr, {
+      abbr,
+      name: str(s.state_full) || abbr,
+      fips: str(s.state_fips).padStart(2, '0'),
+      isTerritory: Boolean(s.is_territory),
+      eavsReportingGrain: str(s.eavs_reporting_grain) || inferred.eavsReportingGrain,
+      adminAuthorityGrain: str(s.admin_authority_grain) || inferred.adminAuthorityGrain,
+      hasCountyElectionAdmin:
+        boolVal(s.has_county_election_admin) ?? inferred.hasCountyElectionAdmin,
+    });
+  }
+
+  const countiesByFips = new Map<string, CountyMeta>();
+  const countyFipsByStateAndBaseName = new Map<string, string>();
+  for (const c of dimCounties) {
+    const fips = normalizeFips(c.county_fips_2022);
+    const stateAbbr = str(c.State_Abbr).toUpperCase();
+    if (!fips || !stateAbbr) continue;
+    const displayName = toTitleCaseCounty(str(c.county_name)) || fips;
+    countiesByFips.set(fips, {
+      fips,
+      stateAbbr,
+      name: displayName,
+      eavsReportingGrain: str(c.eavs_reporting_grain) || null,
+      isStatisticalCountyRollup: boolVal(c.is_statistical_county_rollup),
+    });
+    const baseName = displayName
+      .replace(/\s+(County|Parish|Borough|Census Area|Municipality|Planning Region)$/i, '')
+      .trim()
+      .toUpperCase();
+    if (baseName) {
+      countyFipsByStateAndBaseName.set(`${stateAbbr}:${baseName}`, fips);
     }
+  }
 
-    const countiesByFips = new Map<string, { fips: string; stateAbbr: string; name: string }>();
-    for (const c of dimCounties) {
-      const fips = normalizeFips(c.county_fips_2022);
-      const stateAbbr = str(c.State_Abbr).toUpperCase();
-      if (!fips || !stateAbbr) continue;
-      countiesByFips.set(fips, {
-        fips,
-        stateAbbr,
-        name: toTitleCaseCounty(str(c.county_name)) || fips,
-      });
-    }
+  const dimVcuByGeoId = new Map<string, Record<string, any>>();
+  for (const d of dimVcu) {
+    const geoId = str(d.canonical_geo_id);
+    if (geoId) dimVcuByGeoId.set(geoId, d);
+  }
 
-    const waitMrpByFips = new Map<string, Record<string, any>>();
-    const waitYear = Math.max(...waitMrp.map((w) => cleanNumeric(w.Year) ?? 0));
-    for (const w of waitMrp) {
-      if (cleanNumeric(w.Year) !== waitYear) continue;
-      const fips = normalizeFips(w.county_fips_2022);
-      if (fips) waitMrpByFips.set(fips, w);
-    }
+  const stateRatesByStateYear = new Map<string, Record<string, any>>();
+  for (const r of stateRates) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (yr && abbr) stateRatesByStateYear.set(`${yr}:${abbr}`, r);
+  }
 
-    // Aggregate jurisdiction scorecard to county-year weighted by applicable cells
-    const jurisScoreAgg = new Map<
-      string,
-      { reportedSum: number; applicableSum: number; shareSum: number; count: number; tier: string }
-    >();
-    for (const r of scoreJuris) {
-      const yr = cleanNumeric(r.Year);
-      const fips = normalizeFips(r.county_fips);
-      const val = cleanNumeric(r.reported_of_applicable_share, { maxRate: 1 });
-      const repCells = cleanNumeric(r.n_reported ?? r.reported);
-      const appCells = cleanNumeric(r.n_applicable ?? r.applicable_cells);
-      if (!yr || !fips || val === null) continue;
-      const key = `${yr}:${fips}`;
-      const cur = jurisScoreAgg.get(key) ?? {
-        reportedSum: 0,
-        applicableSum: 0,
-        shareSum: 0,
-        count: 0,
-        tier: str(r.completeness_tier),
-      };
-      if (repCells !== null && appCells !== null && appCells > 0) {
-        cur.reportedSum += repCells;
-        cur.applicableSum += appCells;
+  const waitMrpByFips = new Map<string, Record<string, any>>();
+  const waitYear = waitMrp.length > 0 ? Math.max(...waitMrp.map((w) => cleanNumeric(w.Year) ?? 0)) : 2024;
+  for (const w of waitMrp) {
+    if (cleanNumeric(w.Year) !== waitYear) continue;
+    const fips = normalizeFips(w.county_fips_2022);
+    if (fips) waitMrpByFips.set(fips, w);
+  }
+
+  // Aggregate jurisdiction scorecard to county-year weighted by applicable cells,
+  // AND index jurisdiction-level scores by (Year, State_Abbr, FIPSCode) and
+  // (Year, State_Abbr, Jurisdiction_Name) so every VCU receives its true reportingPct.
+  const jurisScoreAgg = new Map<
+    string,
+    { reportedSum: number; applicableSum: number; shareSum: number; count: number; tier: string }
+  >();
+  const vcuScoreByFips = new Map<string, { reportingPct: number; reportingTier: string | null }>();
+  const vcuScoreByName = new Map<string, { reportingPct: number; reportingTier: string | null }>();
+  for (const r of scoreJuris) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    const val = cleanNumeric(r.reported_of_applicable_share, { maxRate: 1 });
+    if (!yr || val === null) continue;
+    const tier = str(r.completeness_tier) || null;
+    if (abbr) {
+      const fipsCode = str(r.FIPSCode);
+      if (fipsCode) {
+        vcuScoreByFips.set(`${yr}:${abbr}:${fipsCode}`, { reportingPct: val, reportingTier: tier });
       }
-      cur.shareSum += val;
-      cur.count += 1;
-      jurisScoreAgg.set(key, cur);
-    }
-
-    const countyYearMap = new Map<string, CountyYearRecord>();
-    const ensureCountyYear = (year: number, stateAbbr: string, fips: string): CountyYearRecord => {
-      const key = `${year}:${fips}`;
-      let rec = countyYearMap.get(key);
-      if (!rec) {
-        const meta = countiesByFips.get(fips);
-        const sc = jurisScoreAgg.get(key);
-        const mrp = year === waitYear ? waitMrpByFips.get(fips) : undefined;
-        const waitEst = mrp ? resolveWaitTimeEstimate(mrp) : null;
-        const reportingPct = sc
-          ? sc.applicableSum > 0
-            ? Math.min(1, sc.reportedSum / sc.applicableSum)
-            : sc.shareSum / sc.count
-          : null;
-        rec = {
-          year,
-          stateAbbr: stateAbbr || meta?.stateAbbr || '',
-          fips,
-          countyName: meta?.name ?? `County ${fips}`,
-          isPartial: false,
-          mailTrans: null,
-          mailRet: null,
-          mailRej: null,
-          mailRejLate: null,
-          mailRejNoSig: null,
-          mailRejMismatch: null,
-          mailCureTot: null,
-          mailCureCount: null,
-          mailReturnRate: null,
-          mailRejRate: null,
-          mailCureSuccess: null,
-          stateAdminMailRejRate: null,
-          uspsOnTimePct: null,
-          uspsAvgDays: null,
-          postalRiskTier: null,
-          lifMailCure: null,
-          lifAllMail: null,
-          registTot: null,
-          registActv: null,
-          removTot: null,
-          removMoved: null,
-          removDeath: null,
-          removA12e: null,
-          confNotcTot: null,
-          purgeRate: null,
-          a12eRate: null,
-          ericMember: null,
-          expectedChurnRate: null,
-          purgeChurnRatio: null,
-          excessPurgeFlag: false,
-          turnoutTot: null,
-          votersPerPollworker: null,
-          dropboxShare: null,
-          siteLoadSpikePct: waitEst?.siteLoadChangePct ?? null,
-          waitMinutes: waitEst?.minutes ?? null,
-          provRej: null,
-          provRejPer1k: null,
-          ruralPct: null,
-          sviThemes: null,
-          disabilityRate: null,
-          vraCaseCount: null,
-          reportingPct,
-          reportingTier: sc?.tier || null,
-          ...NO_LOCAL_DETAIL,
-        };
-        countyYearMap.set(key, rec);
+      const rawName = str(r.Jurisdiction_Name).toUpperCase();
+      if (rawName) {
+        vcuScoreByName.set(`${yr}:${abbr}:${rawName}`, { reportingPct: val, reportingTier: tier });
       }
-      return rec;
+    }
+    const fips = normalizeFips(r.county_fips ?? r.county_fips_2022);
+    const repCells = cleanNumeric(r.n_reported ?? r.reported);
+    const appCells = cleanNumeric(r.n_applicable ?? r.applicable_cells);
+    if (!fips) continue;
+    const key = `${yr}:${fips}`;
+    const cur = jurisScoreAgg.get(key) ?? {
+      reportedSum: 0,
+      applicableSum: 0,
+      shareSum: 0,
+      count: 0,
+      tier: tier ?? '',
     };
+    if (repCells !== null && appCells !== null && appCells > 0) {
+      cur.reportedSum += repCells;
+      cur.applicableSum += appCells;
+    }
+    cur.shareSum += val;
+    cur.count += 1;
+    jurisScoreAgg.set(key, cur);
+  }
 
-    for (const r of mart2) {
-      const yr = cleanNumeric(r.Year);
-      const fips = normalizeFips(r.county_fips_2022);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (!yr || !fips || !abbr) continue;
-      const rec = ensureCountyYear(yr, abbr, fips);
-      rec.isPartial = rec.isPartial || Boolean(r.is_partial_county_reporting);
+  const vtRawStateFallback = new Map<string, VtRawStateCounts>();
+  const ensureVtFallback = (year: number): VtRawStateCounts => {
+    const key = `${year}:VT`;
+    let fb = vtRawStateFallback.get(key);
+    if (!fb) {
+      fb = {
+        mailTrans: 0,
+        mailRetForReturn: 0,
+        mailRetForRej: 0,
+        mailRej: 0,
+        removTot: 0,
+        registForPurge: 0,
+        removA12e: 0,
+        registForA12e: 0,
+        provRej: 0,
+        turnoutForProv: 0,
+        turnoutEd: 0,
+        pollplaceEd: 0,
+        dropboxes: 0,
+        registActvForDropbox: 0,
+      };
+      vtRawStateFallback.set(key, fb);
+    }
+    return fb;
+  };
+
+  // Build VT shift-year statewide totals directly from `timeseries` when available
+  // (upstream VT_S_TOWN_FIPS_SHIFT leaves statewide totals intact while shifting sub-state FIPS).
+  const vtTimeseriesYears = new Set<number>();
+  for (const r of timeseries) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!yr || abbr !== 'VT' || !VT_SHIFT_YEARS.has(yr)) continue;
+    vtTimeseriesYears.add(yr);
+    const fb = ensureVtFallback(yr);
+    const mTrans = cleanNumeric(r.mail_trans_tot);
+    const mRet = cleanNumeric(r.mail_ret);
+    const mRej = cleanNumeric(r.mail_rej_tot);
+    const reg = cleanNumeric(r.regist_tot);
+    const regActv = cleanNumeric(r.regist_actv);
+    const rem = cleanNumeric(r.remov_tot);
+    const a12e = cleanNumeric(r.remov_novote);
+    const pRej = cleanNumeric(r.prov_rej);
+    const turn = cleanNumeric(r.turnout_tot);
+    const turnEd = cleanNumeric(r.turnout_ed);
+    const pollEd = cleanNumeric(r.pollplace_ed_tot);
+    const db = cleanNumeric(r.dropbox_tot);
+    if (mRet !== null && mTrans !== null && mTrans > 0) {
+      fb.mailRetForReturn += mRet;
+      fb.mailTrans += mTrans;
+    }
+    if (mRej !== null && mRet !== null && mRet > 0) {
+      fb.mailRej += mRej;
+      fb.mailRetForRej += mRet;
+    }
+    if (rem !== null && reg !== null && reg > 0) {
+      fb.removTot += rem;
+      fb.registForPurge += reg;
+    }
+    if (a12e !== null && reg !== null && reg > 0 && (rem === null || a12e <= rem)) {
+      fb.removA12e += a12e;
+      fb.registForA12e += reg;
+    }
+    if (pRej !== null && turn !== null && turn > 0) {
+      fb.provRej += pRej;
+      fb.turnoutForProv += turn;
+    }
+    if (turnEd !== null && pollEd !== null && pollEd > 0) {
+      fb.turnoutEd += turnEd;
+      fb.pollplaceEd += pollEd;
+    }
+    if (db !== null && regActv !== null && regActv > 0) {
+      fb.dropboxes += db;
+      fb.registActvForDropbox += regActv;
+    }
+  }
+
+  const countyYearMap = new Map<string, CountyYearRecord>();
+  const ensureCountyYear = (year: number, stateAbbr: string, fips: string): CountyYearRecord => {
+    const key = `${year}:${fips}`;
+    let rec = countyYearMap.get(key);
+    if (!rec) {
+      const meta = countiesByFips.get(fips);
+      const resolvedState = stateAbbr || meta?.stateAbbr || '';
+      const stMeta = statesByAbbr.get(resolvedState);
+      const sc = jurisScoreAgg.get(key);
+      const mrp = year === waitYear ? waitMrpByFips.get(fips) : undefined;
+      const waitEst = mrp ? resolveWaitTimeEstimate(mrp) : null;
+      const reportingPct = sc
+        ? sc.applicableSum > 0
+          ? Math.min(1, sc.reportedSum / sc.applicableSum)
+          : sc.shareSum / sc.count
+        : null;
+      const defaultRollup =
+        meta?.isStatisticalCountyRollup !== undefined && meta.isStatisticalCountyRollup !== null
+          ? meta.isStatisticalCountyRollup && inferStatisticalCountyRollup(resolvedState, year)
+          : inferStatisticalCountyRollup(resolvedState, year);
+      const knownPartialFeedCity = KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS[fips] ?? null;
+      rec = {
+        year,
+        stateAbbr: resolvedState,
+        fips,
+        countyName: meta?.name ?? `County ${fips}`,
+        isPartial: false,
+        droppedMuniVoterShare: null,
+        countyRollupCompletenessTier: null,
+        eavsJurisdictionCount: sc && sc.count > 1 ? sc.count : null,
+        geoReportingGrain: defaultRollup
+          ? 'municipality_rollup'
+          : (stMeta?.eavsReportingGrain ?? 'county'),
+        isStatisticalCountyRollup: defaultRollup,
+        excludedErrataVoterShare: null,
+        pworkerStatutoryFloorFlag:
+          resolvedState === 'MA' && (year === 2022 || year === 2024),
+        registryIsPartialCountyFeed: Boolean(knownPartialFeedCity),
+        registryCoveredJurisdictionName: knownPartialFeedCity,
+        vtShiftQuarantineFlag: resolvedState === 'VT' && VT_SHIFT_YEARS.has(year),
+        alfinHasCountyGov: null,
+        alfinUnitScope: null,
+        mailTrans: null,
+        mailRet: null,
+        mailRej: null,
+        mailRejLate: null,
+        mailRejNoSig: null,
+        mailRejMismatch: null,
+        mailCureTot: null,
+        mailCureCount: null,
+        mailReturnRate: null,
+        mailRejRate: null,
+        mailCureSuccess: null,
+        stateAdminMailRejRate: null,
+        uspsOnTimePct: null,
+        uspsAvgDays: null,
+        postalRiskTier: null,
+        lifMailCure: null,
+        lifAllMail: null,
+        registTot: null,
+        registActv: null,
+        removTot: null,
+        removMoved: null,
+        removDeath: null,
+        removA12e: null,
+        confNotcTot: null,
+        purgeRate: null,
+        a12eRate: null,
+        ericMember: null,
+        expectedChurnRate: null,
+        purgeChurnRatio: null,
+        excessPurgeFlag: false,
+        turnoutTot: null,
+        votersPerPollworker: null,
+        dropboxShare: null,
+        siteLoadSpikePct: waitEst?.siteLoadChangePct ?? null,
+        waitMinutes: waitEst?.minutes ?? null,
+        provRej: null,
+        provRejPer1k: null,
+        ruralPct: null,
+        sviThemes: null,
+        disabilityRate: null,
+        vraCaseCount: null,
+        reportingPct,
+        reportingTier: sc?.tier || null,
+        ...NO_LOCAL_DETAIL,
+      };
+      countyYearMap.set(key, rec);
+    }
+    return rec;
+  };
+
+  for (const r of mart2) {
+    const yr = cleanNumeric(r.Year);
+    const fips = normalizeFips(r.county_fips_2022);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!yr || !fips || !abbr) continue;
+    const rec = ensureCountyYear(yr, abbr, fips);
+    rec.isPartial = rec.isPartial || Boolean(r.is_partial_county_reporting);
+    const droppedShare = cleanNumeric(r.dropped_muni_voter_share, { maxRate: 1 });
+    if (droppedShare !== null) {
+      rec.droppedMuniVoterShare =
+        rec.droppedMuniVoterShare !== null
+          ? Math.max(rec.droppedMuniVoterShare, droppedShare)
+          : droppedShare;
+    }
+    const tier = str(r.county_rollup_completeness_tier);
+    if (tier && (!rec.countyRollupCompletenessTier || tier === 'partial_dropped_mcds_material')) {
+      rec.countyRollupCompletenessTier = tier;
+    }
+    const jurisCount = cleanNumeric(r.eavs_jurisdiction_count);
+    if (jurisCount !== null) rec.eavsJurisdictionCount = jurisCount;
+    const grain = str(r.geo_reporting_grain);
+    if (grain) rec.geoReportingGrain = grain;
+    const rollupFlag = boolVal(r.is_statistical_county_rollup);
+    if (rollupFlag !== null) rec.isStatisticalCountyRollup = rollupFlag;
+    if (rec.vtShiftQuarantineFlag) {
+      if (!vtTimeseriesYears.has(yr)) {
+        const mTrans = cleanNumeric(r.eavs_mail_trans_tot);
+        const mRet = cleanNumeric(r.eavs_mail_ret);
+        const mRej = cleanNumeric(r.eavs_mail_rej_tot);
+        const fb = ensureVtFallback(yr);
+        if (mRet !== null && mTrans !== null && mTrans > 0) {
+          fb.mailRetForReturn += mRet;
+          fb.mailTrans += mTrans;
+        }
+        if (mRej !== null && mRet !== null && mRet > 0) {
+          fb.mailRej += mRej;
+          fb.mailRetForRej += mRet;
+        }
+      }
+    } else {
       rec.mailTrans = cleanNumeric(r.eavs_mail_trans_tot);
       rec.mailRet = cleanNumeric(r.eavs_mail_ret);
       rec.mailRej = cleanNumeric(r.eavs_mail_rej_tot);
@@ -505,21 +867,57 @@ export async function getCoreStore(): Promise<CoreStore> {
       rec.mailRejRate = cleanNumeric(r.eavs_mail_rejection_rate, { maxRate: 1 });
       rec.mailCureSuccess = cleanNumeric(r.eavs_mail_cure_success_rate, { maxRate: 1 });
       rec.stateAdminMailRejRate = cleanNumeric(r.state_admin_mail_rejection_rate, { maxRate: 1 });
-      const rawUsps = cleanNumeric(r.usps_spm_on_time_pct);
-      rec.uspsOnTimePct = rawUsps !== null ? (rawUsps > 1 ? rawUsps / 100 : rawUsps) : null;
-      rec.uspsAvgDays = cleanNumeric(r.usps_spm_avg_days_to_deliver);
-      rec.postalRiskTier = str(r.postal_delay_risk_tier) || null;
-      rec.lifMailCure = boolVal(r.lif_mail_cure_flag);
-      rec.lifAllMail = boolVal(r.lif_all_mail_voting_flag);
     }
+    const rawUsps = cleanNumeric(r.usps_spm_on_time_pct);
+    rec.uspsOnTimePct = rawUsps !== null ? (rawUsps > 1 ? rawUsps / 100 : rawUsps) : null;
+    rec.uspsAvgDays = cleanNumeric(r.usps_spm_avg_days_to_deliver);
+    rec.postalRiskTier = str(r.postal_delay_risk_tier) || null;
+    rec.lifMailCure = boolVal(r.lif_mail_cure_flag);
+    rec.lifAllMail = boolVal(r.lif_all_mail_voting_flag);
+  }
 
-    for (const r of mart3) {
-      const yr = cleanNumeric(r.Year);
-      const fips = normalizeFips(r.county_fips_2022);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (!yr || !fips || !abbr) continue;
-      const rec = ensureCountyYear(yr, abbr, fips);
-      rec.isPartial = rec.isPartial || Boolean(r.is_partial_county_reporting);
+  for (const r of mart3) {
+    const yr = cleanNumeric(r.Year);
+    const fips = normalizeFips(r.county_fips_2022);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!yr || !fips || !abbr) continue;
+    const rec = ensureCountyYear(yr, abbr, fips);
+    rec.isPartial = rec.isPartial || Boolean(r.is_partial_county_reporting);
+    const droppedShare = cleanNumeric(r.dropped_muni_voter_share, { maxRate: 1 });
+    if (droppedShare !== null) {
+      rec.droppedMuniVoterShare =
+        rec.droppedMuniVoterShare !== null
+          ? Math.max(rec.droppedMuniVoterShare, droppedShare)
+          : droppedShare;
+    }
+    const tier = str(r.county_rollup_completeness_tier);
+    if (tier && (!rec.countyRollupCompletenessTier || tier === 'partial_dropped_mcds_material')) {
+      rec.countyRollupCompletenessTier = tier;
+    }
+    const jurisCount = cleanNumeric(r.eavs_jurisdiction_count);
+    if (jurisCount !== null) rec.eavsJurisdictionCount = rec.eavsJurisdictionCount ?? jurisCount;
+    const grain = str(r.geo_reporting_grain);
+    if (grain) rec.geoReportingGrain = grain;
+    const rollupFlag = boolVal(r.is_statistical_county_rollup);
+    if (rollupFlag !== null) rec.isStatisticalCountyRollup = rollupFlag;
+    const excludedShare = cleanNumeric(r.excluded_errata_voter_share, { maxRate: 1 });
+    if (excludedShare !== null) rec.excludedErrataVoterShare = excludedShare;
+    if (rec.vtShiftQuarantineFlag) {
+      if (!vtTimeseriesYears.has(yr)) {
+        const reg = cleanNumeric(r.eavs_regist_tot);
+        const rem = cleanNumeric(r.eavs_remov_tot);
+        const a12e = cleanNumeric(r.eavs_remov_novote_a12e);
+        const fb = ensureVtFallback(yr);
+        if (rem !== null && reg !== null && reg > 0) {
+          fb.removTot += rem;
+          fb.registForPurge += reg;
+        }
+        if (a12e !== null && reg !== null && reg > 0) {
+          fb.removA12e += a12e;
+          fb.registForA12e += reg;
+        }
+      }
+    } else {
       rec.registTot = cleanNumeric(r.eavs_regist_tot);
       rec.registActv = cleanNumeric(r.eavs_regist_actv);
       rec.removTot = cleanNumeric(r.eavs_remov_tot);
@@ -529,176 +927,458 @@ export async function getCoreStore(): Promise<CoreStore> {
       rec.confNotcTot = cleanNumeric(r.eavs_confnotc_tot);
       rec.purgeRate = cleanNumeric(r.eavs_purge_rate_tot, { maxRate: 1 });
       rec.a12eRate = cleanNumeric(r.eavs_a12e_nonvoting_removal_rate, { maxRate: 1 });
-      rec.ericMember = boolVal(r.eric_member_election_day);
-      rec.expectedChurnRate = cleanNumeric(r.expected_natural_churn_rate, { maxRate: 1 });
       rec.purgeChurnRatio = cleanNumeric(r.purge_vs_expected_churn_ratio);
       rec.excessPurgeFlag = Boolean(r.excess_purge_anomaly_flag);
     }
+    rec.ericMember = boolVal(r.eric_member_election_day);
+    rec.expectedChurnRate = cleanNumeric(r.expected_natural_churn_rate, { maxRate: 1 });
+  }
 
-    for (const r of mart4) {
-      const yr = cleanNumeric(r.Year);
-      const fips = normalizeFips(r.county_fips_2022);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (!yr || !fips || !abbr) continue;
-      const rec = ensureCountyYear(yr, abbr, fips);
+  for (const r of mart4) {
+    const yr = cleanNumeric(r.Year);
+    const fips = normalizeFips(r.county_fips_2022);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!yr || !fips || !abbr) continue;
+    const rec = ensureCountyYear(yr, abbr, fips);
+    const jurisCount = cleanNumeric(r.eavs_jurisdiction_count);
+    if (jurisCount !== null) rec.eavsJurisdictionCount = rec.eavsJurisdictionCount ?? jurisCount;
+    const grain = str(r.geo_reporting_grain);
+    if (grain) rec.geoReportingGrain = grain;
+    const rollupFlag = boolVal(r.is_statistical_county_rollup);
+    if (rollupFlag !== null) rec.isStatisticalCountyRollup = rollupFlag;
+    const pwFloor = boolVal(r.eavs_pworker_statutory_floor_flag);
+    if (pwFloor !== null) rec.pworkerStatutoryFloorFlag = pwFloor;
+    const partialReg = boolVal(r.registry_is_partial_county_feed);
+    if (partialReg !== null) rec.registryIsPartialCountyFeed = partialReg;
+    const coveredName = str(r.registry_covered_jurisdiction_name);
+    if (coveredName) rec.registryCoveredJurisdictionName = coveredName;
+    if (!rec.vtShiftQuarantineFlag) {
       rec.turnoutTot = cleanNumeric(r.eavs_turnout_tot) ?? rec.turnoutTot;
       rec.dropboxShare = cleanNumeric(r.eavs_dropbox_mail_return_share, { maxRate: 1 });
       // Zero means the county recorded no Election Day voters (all-mail places), not that workers stood idle.
-      rec.votersPerPollworker = cleanNumeric(r.eavs_voters_per_pollworker) || null;
-      rec.siteLoadSpikePct = cleanNumeric(r.site_load_spike_pct, { allowNegative: true }) ?? rec.siteLoadSpikePct;
+      const rawVotersPerPw = cleanNumeric(r.eavs_voters_per_pollworker) || null;
+      // Mask MA 2022/2024 statutory-floor voters_per_pollworker even on pre-VCU catalogs
+      rec.votersPerPollworker =
+        pwFloor === true || (pwFloor === null && rec.pworkerStatutoryFloorFlag && (yr === 2022 || yr === 2024) && abbr === 'MA')
+          ? null
+          : rawVotersPerPw;
       rec.electionDayVoters = cleanNumeric(r.eavs_turnout_ed);
       rec.dropboxes = cleanNumeric(r.eavs_dropbox_tot);
       rec.dropboxesPer100k = cleanNumeric(r.eavs_dropboxes_per_100k_registered);
-      // Preserve kill-gate-resolved wait baselines (direct SPAE n>=10 or state MRP) instead of overwriting with un-gated n=1 SPAE
-      if (rec.waitMinutes === null) {
-        const w = cleanNumeric(r.mrp_wait_minutes_mean ?? r.spae_county_wait_mean_minutes);
-        if (w !== null) rec.waitMinutes = w;
-      }
     }
-
-    for (const r of pollShocks) {
-      const fips = normalizeFips(r.county_fips_2022);
-      for (const y of POLLING_PLACE_YEARS) {
-        const rec = countyYearMap.get(`${y}:${fips}`);
-        if (!rec) continue;
-        // Zero polling places means an all-mail county, not a county nobody could vote in.
-        rec.pollingPlaces = cleanNumeric(r[`eavs_pollplace_ed_${y}`]) || null;
-        rec.voteCenters = boolVal(r.vote_center_indicator);
-      }
+    rec.siteLoadSpikePct = cleanNumeric(r.site_load_spike_pct, { allowNegative: true }) ?? rec.siteLoadSpikePct;
+    // Preserve kill-gate-resolved wait baselines (direct SPAE n>=10 or state MRP) instead of overwriting with un-gated n=1 SPAE
+    if (rec.waitMinutes === null) {
+      const w = cleanNumeric(r.mrp_wait_minutes_mean ?? r.spae_county_wait_mean_minutes);
+      if (w !== null) rec.waitMinutes = w;
     }
+  }
 
-    for (const r of mart6) {
-      const rec = countyYearMap.get(`${cleanNumeric(r.Year)}:${normalizeFips(r.county_fips_2022)}`);
-      if (!rec) continue;
-      // Other budgets mix elections with a clerk's other work, so they can't be compared.
-      if (boolVal(r.is_headline_comparable)) {
-        rec.spendingPerVoter = cleanNumeric(r.cycle4_total_spend_per_active_voter);
-      }
-      rec.disasterCount = cleanNumeric(r.fema_disaster_count);
+  for (const r of pollShocks) {
+    const fips = normalizeFips(r.county_fips_2022);
+    for (const y of POLLING_PLACE_YEARS) {
+      const rec = countyYearMap.get(`${y}:${fips}`);
+      if (!rec || rec.vtShiftQuarantineFlag) continue;
+      // Zero polling places means an all-mail county, not a county nobody could vote in.
+      rec.pollingPlaces = cleanNumeric(r[`eavs_pollplace_ed_${y}`]) || null;
+      rec.voteCenters = boolVal(r.vote_center_indicator);
     }
+  }
 
-    const disabilityByStateYear: CoreStore['disabilityByStateYear'] = new Map();
-    for (const r of mart7) {
-      const yr = cleanNumeric(r.Year);
-      const fips = normalizeFips(r.county_fips_2022);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (!yr || !fips || !abbr) continue;
-      const rec = ensureCountyYear(yr, abbr, fips);
+  const alfinHistoryByFips = new Map<
+    string,
+    Array<{ year: number; hasCountyGov: boolean | null; unitScope: string | null }>
+  >();
+  for (const r of mart6) {
+    const yr = cleanNumeric(r.Year);
+    const fips = normalizeFips(r.county_fips_2022);
+    if (!yr || !fips) continue;
+    const hasCountyGov = boolVal(r.alfin_has_county_gov);
+    const unitScope = str(r.alfin_unit_scope) || null;
+    if (hasCountyGov !== null || unitScope !== null) {
+      const list = alfinHistoryByFips.get(fips) ?? [];
+      list.push({ year: yr, hasCountyGov, unitScope });
+      alfinHistoryByFips.set(fips, list);
+    }
+    const rec = countyYearMap.get(`${yr}:${fips}`);
+    if (!rec) continue;
+    // Other budgets mix elections with a clerk's other work, so they can't be compared.
+    if (boolVal(r.is_headline_comparable)) {
+      rec.spendingPerVoter = cleanNumeric(r.cycle4_total_spend_per_active_voter);
+    }
+    rec.disasterCount = cleanNumeric(r.fema_disaster_count);
+    if (hasCountyGov !== null) rec.alfinHasCountyGov = hasCountyGov;
+    if (unitScope) rec.alfinUnitScope = unitScope;
+  }
+
+  const disabilityByStateYear: CoreStore['disabilityByStateYear'] = new Map();
+  for (const r of mart7) {
+    const yr = cleanNumeric(r.Year);
+    const fips = normalizeFips(r.county_fips_2022);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (!yr || !fips || !abbr) continue;
+    const rec = ensureCountyYear(yr, abbr, fips);
+    // Guard against VT S-town FIPS shift leak from mart_7 (even on older R2 catalogs)
+    if (rec.vtShiftQuarantineFlag) {
+      if (!vtTimeseriesYears.has(yr)) {
+        const pRej = cleanNumeric(r.eavs_prov_rej);
+        const tTot = cleanNumeric(r.eavs_turnout_tot);
+        if (pRej !== null && tTot !== null && tTot > 0) {
+          const fb = ensureVtFallback(yr);
+          fb.provRej += pRej;
+          fb.turnoutForProv += tTot;
+        }
+      }
+    } else {
       rec.turnoutTot = rec.turnoutTot ?? cleanNumeric(r.eavs_turnout_tot);
       rec.registTot = rec.registTot ?? cleanNumeric(r.eavs_regist_tot);
       rec.provRej = cleanNumeric(r.eavs_prov_rej);
       if (rec.provRej !== null && rec.turnoutTot !== null && rec.turnoutTot > 0) {
         rec.provRejPer1k = (rec.provRej / rec.turnoutTot) * 1000;
       }
-      rec.ruralPct = cleanNumeric(r.pdb_pct_rural_pop_cen_2020);
-      rec.sviThemes = cleanNumeric(r.svi_rpl_themes, { maxRate: 1 });
-      rec.disabilityRate = cleanNumeric(r.acs_b18101_adult_disability_rate, { maxRate: 1 });
-      rec.vraCaseCount = cleanNumeric(r.state_vra_case_count ?? r.vra_case_count);
-      rec.limitedEnglishRate = cleanNumeric(r.acs_adult_18plus_lep_share, { maxRate: 1 });
-      rec.noInternetRate = cleanNumeric(r.acs_no_internet_share, { maxRate: 1 });
-      rec.hasTribalLand = boolVal(r.has_aiannh_overlap);
-      // A state figure, repeated on each of the state's counties.
-      const withDisability = cleanNumeric(r.cps_raked_disability_turnout_rate, { maxRate: 1 });
-      const without = cleanNumeric(r.cps_raked_nondisability_turnout_rate, { maxRate: 1 });
-      if (withDisability !== null && without !== null) {
-        disabilityByStateYear.set(`${yr}:${abbr}`, { withDisability, without, gap: without - withDisability });
-      }
+    }
+    rec.ruralPct = cleanNumeric(r.pdb_pct_rural_pop_cen_2020);
+    rec.sviThemes = cleanNumeric(r.svi_rpl_themes, { maxRate: 1 });
+    rec.disabilityRate = cleanNumeric(r.acs_b18101_adult_disability_rate, { maxRate: 1 });
+    rec.vraCaseCount = cleanNumeric(r.state_vra_case_count ?? r.vra_case_count);
+    rec.limitedEnglishRate = cleanNumeric(r.acs_adult_18plus_lep_share, { maxRate: 1 });
+    rec.noInternetRate = cleanNumeric(r.acs_no_internet_share, { maxRate: 1 });
+    rec.hasTribalLand = boolVal(r.has_aiannh_overlap);
+    // A state figure, repeated on each of the state's counties.
+    const withDisability = cleanNumeric(r.cps_raked_disability_turnout_rate, { maxRate: 1 });
+    const without = cleanNumeric(r.cps_raked_nondisability_turnout_rate, { maxRate: 1 });
+    if (withDisability !== null && without !== null) {
+      disabilityByStateYear.set(`${yr}:${abbr}`, { withDisability, without, gap: without - withDisability });
+    }
+  }
+
+  // Carry forward the latest available Census of Governments ALFIN scope (e.g., 2022 -> 2024)
+  // onto county records whose active year has null so MA/CT/RI 2024 CountyPages show budget caveats.
+  for (const list of alfinHistoryByFips.values()) {
+    list.sort((a, b) => b.year - a.year);
+  }
+  for (const rec of countyYearMap.values()) {
+    if (rec.alfinHasCountyGov !== null || rec.alfinUnitScope !== null) continue;
+    const entries = alfinHistoryByFips.get(rec.fips);
+    if (!entries || entries.length === 0) continue;
+    const chosen = entries.find((e) => e.year <= rec.year) ?? entries[0]!;
+    rec.alfinHasCountyGov = chosen.hasCountyGov;
+    rec.alfinUnitScope = chosen.unitScope;
+  }
+
+  const vcuRows: VcuJurisdictionRow[] = [];
+  const vcuByStateYear = new Map<string, VcuJurisdictionRow[]>();
+  const vcuByCountyYear = new Map<string, VcuJurisdictionRow[]>();
+  for (const r of mart9) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    const geoId = str(r.canonical_geo_id);
+    if (!yr || !abbr || !geoId) continue;
+    const dimRow = dimVcuByGeoId.get(geoId);
+    const countyFipsRaw = normalizeFips(r.county_fips_2022 ?? dimRow?.county_fips_2022);
+    const countyFips = countyFipsRaw || null;
+    const isMultiCountyVcu = Boolean(r.is_multi_county_vcu ?? dimRow?.is_multi_county_vcu);
+    const hasUpstreamErrata = Boolean(r.has_upstream_errata_flag);
+    const vtQuar = Boolean(r.vt_shift_quarantine_flag) || (abbr === 'VT' && VT_SHIFT_YEARS.has(yr));
+    const smallN = Boolean(r.small_n_suppressed_flag);
+    const pwFloor = Boolean(r.eavs_pworker_statutory_floor_flag);
+    const regTot = vtQuar ? null : cleanNumeric(r.eavs_regist_tot);
+    const turnTot = vtQuar ? null : cleanNumeric(r.eavs_turnout_tot);
+    const removTot = vtQuar ? null : cleanNumeric(r.eavs_remov_tot);
+    const removA12e = vtQuar ? null : cleanNumeric(r.eavs_remov_novote_a12e);
+    // Guard removA12e / regTot fallback on !hasUpstreamErrata && !vtQuar so CT Windsor/Stratford
+    // and VT 2024 are never unmasked when mart_9 omits eavs_a12e_nonvoting_removal_rate.
+    const nonvotingRemovalRate =
+      !hasUpstreamErrata &&
+      !vtQuar &&
+      removA12e !== null &&
+      regTot !== null &&
+      regTot >= 30 &&
+      (removTot === null || removA12e <= removTot)
+        ? Math.min(1, removA12e / regTot)
+        : null;
+    const provRej = vtQuar ? null : cleanNumeric(r.eavs_prov_rej);
+    const provRejPer1k =
+      !vtQuar && provRej !== null && turnTot !== null && turnTot >= 30
+        ? (provRej / turnTot) * 1000
+        : null;
+
+    const rawName = str(r.Jurisdiction_Name) || str(dimRow?.Jurisdiction_Name);
+    const vcuAdminGrain = str(r.vcu_admin_grain) || str(dimRow?.vcu_admin_grain) || null;
+    const displayName =
+      formatVcuDisplayName(rawName, { stateAbbr: abbr, vcuAdminGrain }) || geoId;
+
+    // Join jurisdiction-level transparency scorecard by (Year, State_Abbr, FIPSCode/geoId) or name
+    const fips10 = str(r.fips_10_digit) || str(dimRow?.fips_10_digit);
+    const geoSuffix = geoId.replace(/^[A-Z]{2}_/, '');
+    const vcuScore =
+      (fips10 ? vcuScoreByFips.get(`${yr}:${abbr}:${fips10}`) : undefined) ??
+      vcuScoreByFips.get(`${yr}:${abbr}:${geoId}`) ??
+      (geoSuffix !== geoId ? vcuScoreByFips.get(`${yr}:${abbr}:${geoSuffix}`) : undefined) ??
+      (rawName ? vcuScoreByName.get(`${yr}:${abbr}:${rawName.toUpperCase()}`) : undefined);
+
+    // Resolve primaryCountyFips for multi-county cities (display-only on primary county's town table;
+    // countyFips stays null so multi-county cities are never folded into single-county sums)
+    let primaryCountyFips: string | null = countyFips;
+    if (!primaryCountyFips && isMultiCountyVcu) {
+      const explicitPrimary = normalizeFips(r.primary_county_fips);
+      const baseMuni = (
+        str(dimRow?.normalized_muni_name) || normalizeVcuSearchBaseName(displayName)
+      ).toUpperCase();
+      primaryCountyFips =
+        explicitPrimary ||
+        WI_MULTI_COUNTY_PRIMARY_COUNTY[geoId] ||
+        countyFipsByStateAndBaseName.get(`${abbr}:${baseMuni}`) ||
+        null;
     }
 
-    const countiesByYear = new Map<number, CountyYearRecord[]>();
-    const countyHistoryByFips = new Map<string, CountyYearRecord[]>();
-    for (const rec of countyYearMap.values()) {
-      const yrList = countiesByYear.get(rec.year) ?? [];
-      yrList.push(rec);
-      countiesByYear.set(rec.year, yrList);
-
-      const hList = countyHistoryByFips.get(rec.fips) ?? [];
-      hList.push(rec);
-      countyHistoryByFips.set(rec.fips, hList);
+    const row: VcuJurisdictionRow = {
+      year: yr,
+      stateAbbr: abbr,
+      canonicalGeoId: geoId,
+      jurisdictionName: displayName,
+      countyFips,
+      primaryCountyFips,
+      vcuAdminGrain,
+      isMultiCountyVcu,
+      registeredVoters: regTot,
+      turnoutTotal: turnTot,
+      mailTrans: vtQuar ? null : cleanNumeric(r.eavs_mail_trans_tot),
+      mailRet: vtQuar ? null : cleanNumeric(r.eavs_mail_ret),
+      mailRej: vtQuar ? null : cleanNumeric(r.eavs_mail_rej_tot),
+      removTot,
+      removA12e,
+      mailRejectionRate: vtQuar ? null : cleanNumeric(r.eavs_mail_rejection_rate, { maxRate: 1 }),
+      mailReturnRate: vtQuar ? null : cleanNumeric(r.eavs_mail_return_rate, { maxRate: 1 }),
+      purgeRate: vtQuar ? null : cleanNumeric(r.eavs_purge_rate_tot, { maxRate: 1 }),
+      nonvotingRemovalRate,
+      votersPerPollworker: vtQuar || pwFloor ? null : (cleanNumeric(r.eavs_voters_per_pollworker) || null),
+      provRej,
+      provRejPer1k,
+      reportingPct: vcuScore?.reportingPct ?? null,
+      reportingTier: vcuScore?.reportingTier ?? null,
+      hasUpstreamErrataFlag: hasUpstreamErrata,
+      vtShiftQuarantineFlag: vtQuar,
+      smallNSuppressedFlag: smallN,
+      pworkerStatutoryFloorFlag: pwFloor,
+    };
+    vcuRows.push(row);
+    const syKey = `${yr}:${abbr}`;
+    const syList = vcuByStateYear.get(syKey) ?? [];
+    syList.push(row);
+    vcuByStateYear.set(syKey, syList);
+    const attachCountyFips = countyFips ?? primaryCountyFips;
+    if (attachCountyFips) {
+      const cyKey = `${yr}:${attachCountyFips}`;
+      const cyList = vcuByCountyYear.get(cyKey) ?? [];
+      cyList.push(row);
+      vcuByCountyYear.set(cyKey, cyList);
     }
+  }
 
-    const mart1ByStateYear = new Map<string, Record<string, any>>();
-    for (const r of mart1) {
-      const yr = cleanNumeric(r.Year);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (yr && abbr) mart1ByStateYear.set(`${yr}:${abbr}`, r);
-    }
+  const countiesByYear = new Map<number, CountyYearRecord[]>();
+  const countyHistoryByFips = new Map<string, CountyYearRecord[]>();
+  for (const rec of countyYearMap.values()) {
+    const yrList = countiesByYear.get(rec.year) ?? [];
+    yrList.push(rec);
+    countiesByYear.set(rec.year, yrList);
 
-    const mart5ByStateYear = new Map<string, Record<string, any>>();
-    for (const r of mart5) {
-      const yr = cleanNumeric(r.Year);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (yr && abbr) mart5ByStateYear.set(`${yr}:${abbr}`, r);
-    }
+    const hList = countyHistoryByFips.get(rec.fips) ?? [];
+    hList.push(rec);
+    countyHistoryByFips.set(rec.fips, hList);
+  }
 
-    const scoreStateByStateYear = new Map<string, Record<string, any>>();
-    for (const r of scoreState) {
-      const yr = cleanNumeric(r.Year);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (yr && abbr) scoreStateByStateYear.set(`${yr}:${abbr}`, r);
-    }
+  const mart1ByStateYear = new Map<string, Record<string, any>>();
+  for (const r of mart1) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (yr && abbr) mart1ByStateYear.set(`${yr}:${abbr}`, r);
+  }
 
-    const lawPanelByStateYear = new Map<string, Record<string, any>>();
-    for (const r of lawPanel) {
-      const yr = cleanNumeric(r.Year);
-      const abbr = str(r.State_Abbr).toUpperCase();
-      if (yr && abbr) lawPanelByStateYear.set(`${yr}:${abbr}`, r);
-    }
+  const mart5ByStateYear = new Map<string, Record<string, any>>();
+  for (const r of mart5) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (yr && abbr) mart5ByStateYear.set(`${yr}:${abbr}`, r);
+  }
 
-    const errataRows = loadErrata();
-    const errataByState = new Map<string, Array<Record<string, string>>>();
-    for (const e of errataRows) {
-      const abbr = (e.state_abbr ?? '').trim().toUpperCase();
-      if (!abbr) continue;
-      const list = errataByState.get(abbr) ?? [];
-      list.push(e);
-      errataByState.set(abbr, list);
-    }
-    const ericTimeline = loadEricTimeline();
+  const scoreStateByStateYear = new Map<string, Record<string, any>>();
+  for (const r of scoreState) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (yr && abbr) scoreStateByStateYear.set(`${yr}:${abbr}`, r);
+  }
 
-    const availableYears = Array.from(countiesByYear.keys()).sort((a, b) => b - a);
-    const latestYear = availableYears[0];
-    if (latestYear === undefined) throw new Error('No election years found in the county tables');
+  const lawPanelByStateYear = new Map<string, Record<string, any>>();
+  for (const r of lawPanel) {
+    const yr = cleanNumeric(r.Year);
+    const abbr = str(r.State_Abbr).toUpperCase();
+    if (yr && abbr) lawPanelByStateYear.set(`${yr}:${abbr}`, r);
+  }
 
-    const store: CoreStore = {
-      loadedAt: Date.now(),
-      catalog,
-      statesByAbbr,
-      countiesByFips,
-      countyYearMap,
-      countiesByYear,
-      countyHistoryByFips,
-      mart1ByStateYear,
-      mart5ByStateYear,
-      scoreStateByStateYear,
-      disabilityByStateYear,
-      languageHelp,
-      lawPanelByStateYear,
-      lawEvents: sortEventsNewestFirst(lawEvents.filter(isRuleChange), (e) => str(e.effective_date)),
-      purcellCases: sortEventsNewestFirst(
-        purcellCases,
-        (c) => str(c.date_filed) || `${String(cleanNumeric(c.Year) ?? 0).padStart(4, '0')}-01-01`,
-      ),
+  const errataRows = inputs.errataRows ?? loadErrata();
+  const errataByState = new Map<string, Array<Record<string, string>>>();
+  for (const e of errataRows) {
+    const abbr = (e.state_abbr ?? '').trim().toUpperCase();
+    if (!abbr) continue;
+    const list = errataByState.get(abbr) ?? [];
+    list.push(e);
+    errataByState.set(abbr, list);
+  }
+  const ericTimeline = inputs.ericTimeline ?? loadEricTimeline();
+
+  const availableYears = Array.from(countiesByYear.keys()).sort((a, b) => b - a);
+  const latestYear = availableYears[0] ?? 2024;
+
+  const store: CoreStore = {
+    loadedAt: Date.now(),
+    catalog,
+    statesByAbbr,
+    countiesByFips,
+    countyYearMap,
+    countiesByYear,
+    countyHistoryByFips,
+    vcuRows,
+    vcuByStateYear,
+    vcuByCountyYear,
+    stateRatesByStateYear,
+    vtRawStateFallback,
+    mart1ByStateYear,
+    mart5ByStateYear,
+    scoreStateByStateYear,
+    disabilityByStateYear,
+    languageHelp,
+    lawPanelByStateYear,
+    lawEvents: sortEventsNewestFirst(lawEvents.filter(isRuleChange), (e) => str(e.effective_date)),
+    purcellCases: sortEventsNewestFirst(
+      purcellCases,
+      (c) => str(c.date_filed) || `${String(cleanNumeric(c.Year) ?? 0).padStart(4, '0')}-01-01`,
+    ),
+    vvInventory,
+    vvDreAudit,
+    waitMrpByFips,
+    waitYear,
+    equipmentYear,
+    measureYears: new Map(),
+    errataRows,
+    errataByState,
+    ericTimeline,
+    findings: [],
+    findingsById: new Map(),
+    latestYear,
+    availableYears,
+  };
+
+  store.findings = buildFindings(store);
+  for (const f of store.findings) {
+    store.findingsById.set(f.id, f);
+  }
+
+  return store;
+}
+
+export async function getCoreStore(): Promise<CoreStore> {
+  if (testStoreOverride) {
+    return testStoreOverride;
+  }
+  if (storeCache && Date.now() - storeCache.loadedAt < 60 * 60 * 1000) {
+    return storeCache;
+  }
+  if (storePromise) return storePromise;
+
+  storePromise = (async () => {
+    const catalog = await getDdkCatalog();
+    // The newest Verified Voting release sets the equipment year, so a new release needs no code change.
+    const equipmentYear = newestTableYear(catalog, /^verified-voting-(\d{4})$/);
+    const [
+      dimStates,
+      dimCounties,
+      dimVcu,
+      stateRates,
+      mart1,
+      mart2,
+      mart3,
+      mart4,
+      mart5,
+      mart7,
+      mart9,
+      scoreState,
+      scoreJuris,
+      lawEvents,
+      lawPanel,
+      purcellCases,
       vvInventory,
       vvDreAudit,
-      waitMrpByFips,
-      waitYear,
+      waitMrp,
+      mart6,
+      pollShocks,
+      languageHelp,
+    ] = await Promise.all([
+      loadParquetTable('dim-state', [...PARQUET_TABLE_COLUMNS['dim-state']]),
+      loadParquetTable('dim-county-2022', [...PARQUET_TABLE_COLUMNS['dim-county-2022']]),
+      loadOptionalParquetTable('dim-vcu-jurisdiction', [...PARQUET_TABLE_COLUMNS['dim-vcu-jurisdiction']]),
+      loadOptionalParquetTable('state-rates', [...PARQUET_TABLE_COLUMNS['state-rates']]),
+      loadParquetTable('mart-1-turnout-residual-votes', [...PARQUET_TABLE_COLUMNS['mart-1-turnout-residual-votes']]),
+      loadParquetTable('mart-2-mail-rejection-lost-votes', [...PARQUET_TABLE_COLUMNS['mart-2-mail-rejection-lost-votes']]),
+      loadParquetTable('mart-3-list-maintenance-policy', [...PARQUET_TABLE_COLUMNS['mart-3-list-maintenance-policy']]),
+      loadParquetTable('mart-4-polling-access-voter-exp', [...PARQUET_TABLE_COLUMNS['mart-4-polling-access-voter-exp']]),
+      loadParquetTable('mart-5-tech-audits-certification', [...PARQUET_TABLE_COLUMNS['mart-5-tech-audits-certification']]),
+      loadParquetTable('mart-7-equity-disability-tribal-litigation', [...PARQUET_TABLE_COLUMNS['mart-7-equity-disability-tribal-litigation']]),
+      loadOptionalParquetTable('mart-9-vcu-jurisdictions', [...PARQUET_TABLE_COLUMNS['mart-9-vcu-jurisdictions']]),
+      loadParquetTable('transparency-scorecard-state', [...PARQUET_TABLE_COLUMNS['transparency-scorecard-state']]),
+      loadParquetTable('transparency-scorecard-jurisdiction', [...PARQUET_TABLE_COLUMNS['transparency-scorecard-jurisdiction']]),
+      loadParquetTable('law-in-force-events', [...PARQUET_TABLE_COLUMNS['law-in-force-events']]),
+      loadParquetTable('law-in-force-master-panel', [...PARQUET_TABLE_COLUMNS['law-in-force-master-panel']]),
+      loadParquetTable('purcell-litigation-cases', [...PARQUET_TABLE_COLUMNS['purcell-litigation-cases']]),
+      loadParquetTable(`verified-voting-${equipmentYear}`, [...PARQUET_TABLE_COLUMNS['verified-voting-2024']]),
+      loadParquetTable(`verified-voting-dre-audit-${equipmentYear}-state`, [...PARQUET_TABLE_COLUMNS['verified-voting-dre-audit-2024-state']]),
+      loadParquetTable('polling-wait-times-mrp-county', [...PARQUET_TABLE_COLUMNS['polling-wait-times-mrp-county']]),
+      loadOptionalParquetTable('mart-6-governance-finance-shocks', [...PARQUET_TABLE_COLUMNS['mart-6-governance-finance-shocks']]),
+      loadParquetTable('county-polling-shock-features', [...PARQUET_TABLE_COLUMNS['county-polling-shock-features']]),
+      loadParquetTable('vra-sec203', [...PARQUET_TABLE_COLUMNS['vra-sec203']]),
+    ]);
+
+    const coveredVtYears = new Set(
+      stateRates
+        .filter((r) => str(r.State_Abbr).toUpperCase() === 'VT')
+        .map((r) => cleanNumeric(r.Year))
+        .filter((y): y is number => y !== null),
+    );
+    const needsTimeseriesForVt = Array.from(VT_SHIFT_YEARS).some((yr) => !coveredVtYears.has(yr));
+    const timeseries = needsTimeseriesForVt
+      ? await loadParquetTable('timeseries', [...PARQUET_TABLE_COLUMNS['timeseries']])
+      : [];
+
+    const store = buildCoreStoreFromTables({
+      catalog,
       equipmentYear,
-      measureYears: new Map(),
-      errataRows,
-      errataByState,
-      ericTimeline,
-      findings: [],
-      findingsById: new Map(),
-      latestYear,
-      availableYears,
-    };
-
-    store.findings = buildFindings(store);
-    for (const f of store.findings) {
-      store.findingsById.set(f.id, f);
+      dimStates,
+      dimCounties,
+      dimVcu,
+      stateRates,
+      timeseries,
+      mart1,
+      mart2,
+      mart3,
+      mart4,
+      mart5,
+      mart6,
+      mart7,
+      mart9,
+      scoreState,
+      scoreJuris,
+      lawEvents,
+      lawPanel,
+      purcellCases,
+      vvInventory,
+      vvDreAudit,
+      waitMrp,
+      pollShocks,
+      languageHelp,
+    });
+    if (store.availableYears.length === 0) {
+      throw new Error('No election years found in the county tables');
     }
-
     storeCache = store;
     return store;
   })();
@@ -815,11 +1495,16 @@ export async function getAllStatesSummary(yearParam?: number, measureParam?: str
       const mailRej = computeStateMetric(store, st.abbr, year, 'mail_rejection_rate');
       const purge = computeStateMetric(store, st.abbr, year, 'purge_rate');
       const turnout = computeStateMetric(store, st.abbr, year, 'turnout_rate');
-      const eavsCountyCount = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === st.abbr).length;
+      const stateCountiesYear = (store.countiesByYear.get(year) ?? []).filter((c) => c.stateAbbr === st.abbr);
+      const eavsCountyCount = stateCountiesYear.length;
       const dimBoroughCount =
         eavsCountyCount > 0
           ? eavsCountyCount
           : Array.from(store.countiesByFips.values()).filter((c) => c.stateAbbr === st.abbr).length;
+      const isStatisticalCountyRollupState =
+        stateCountiesYear.length > 0
+          ? stateCountiesYear.every((c) => c.isStatisticalCountyRollup)
+          : inferStatisticalCountyRollup(st.abbr, year);
       return {
         stateAbbr: st.abbr,
         stateName: st.name,
@@ -830,6 +1515,10 @@ export async function getAllStatesSummary(yearParam?: number, measureParam?: str
         purgeRate: purge.value,
         reportingPct: cleanNumeric(sc?.reported_of_applicable_share, { maxRate: 1 }),
         countyCount: dimBoroughCount,
+        eavsReportingGrain: st.eavsReportingGrain,
+        adminAuthorityGrain: st.adminAuthorityGrain,
+        hasCountyElectionAdmin: st.hasCountyElectionAdmin,
+        isStatisticalCountyRollupState,
       };
     })
     .sort((a, b) => a.stateName.localeCompare(b.stateName));
@@ -850,7 +1539,9 @@ export async function getAllStatesSummary(yearParam?: number, measureParam?: str
 
 /** Counties in the same year, in any state, with about as many voters and about as rural or urban. */
 function similarCounties(store: CoreStore, rec: CountyYearRecord): CountyYearRecord[] {
-  const key = computePeerBucket(rec.registTot, rec.ruralPct).bucketKey;
+  const key = computePeerBucket(rec.registTot, rec.ruralPct, {
+    isStatisticalCountyRollup: rec.isStatisticalCountyRollup,
+  }).bucketKey;
   return similarGroups(store, rec.year).get(key)?.filter((p) => p.fips !== rec.fips) ?? [];
 }
 
@@ -864,7 +1555,9 @@ function similarGroups(store: CoreStore, year: number): Map<string, CountyYearRe
   const groups = new Map<string, CountyYearRecord[]>();
   for (const c of store.countiesByYear.get(year) ?? []) {
     if (!is50StateOrDc(store, c.stateAbbr)) continue;
-    const key = computePeerBucket(c.registTot, c.ruralPct).bucketKey;
+    const key = computePeerBucket(c.registTot, c.ruralPct, {
+      isStatisticalCountyRollup: c.isStatisticalCountyRollup,
+    }).bucketKey;
     groups.set(key, [...(groups.get(key) ?? []), c]);
   }
   byYear.set(year, groups);
@@ -1029,7 +1722,7 @@ export async function getStateDetail(
     registeredVoters: c.registTot,
     reportingPct: c.reportingPct,
     hasErrata:
-      c.isPartial ||
+      isMaterialPartialCounty(c) ||
       stateErrata.some((e) => erratumMatchesPlace(e, { stateAbbr: abbr, fips: c.fips, year, measureKey })),
   }));
   const furthestCounties = gridRows
@@ -1117,6 +1810,12 @@ export async function getStateDetail(
   changeLog.sort((a, b) => b.date.localeCompare(a.date));
 
   const reportingPct = cleanNumeric(sc?.reported_of_applicable_share, { maxRate: 1 });
+  const isStatisticalCountyRollupState =
+    eavsStateCounties.length > 0
+      ? eavsStateCounties.every((c) => c.isStatisticalCountyRollup)
+      : inferStatisticalCountyRollup(abbr, year);
+  const stateVcus = store.vcuByStateYear.get(`${year}:${abbr}`) ?? [];
+  const governanceBanner = buildStateGovernanceBanner(st);
   const answered =
     reportingPct !== null
       ? `${st.name} answered ${Math.round(reportingPct * 100)} in every 100 federal survey questions that apply to it.`
@@ -1148,6 +1847,13 @@ export async function getStateDetail(
     rulesYear,
     gridSentence,
     summarySentence,
+    eavsReportingGrain: st.eavsReportingGrain,
+    adminAuthorityGrain: st.adminAuthorityGrain,
+    hasCountyElectionAdmin: st.hasCountyElectionAdmin,
+    isStatisticalCountyRollupState,
+    governanceBanner,
+    vcuAvailable: stateVcus.length > 0,
+    vcuCount: stateVcus.length,
     kpis: {
       registeredVoters: cleanNumeric(m1?.eavs_regist_tot),
       turnoutTotal: cleanNumeric(m1?.eavs_turnout_tot),
@@ -1244,7 +1950,9 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
   const waitEst = mrpRow ? resolveWaitTimeEstimate(mrpRow) : null;
 
   const st = store.statesByAbbr.get(rec.stateAbbr);
-  const bucket = computePeerBucket(rec.registTot, rec.ruralPct);
+  const bucket = computePeerBucket(rec.registTot, rec.ruralPct, {
+    isStatisticalCountyRollup: rec.isStatisticalCountyRollup,
+  });
   const peers = similarCounties(store, rec);
 
   const measureKeys = [
@@ -1320,6 +2028,86 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
       source: e.source_reference || 'Our list of known reporting errors',
     }));
 
+  const constituentVcus = (store.vcuByCountyYear.get(`${rec.year}:${fips}`) ?? [])
+    .slice()
+    .sort(
+      (a, b) =>
+        (b.registeredVoters ?? -1) - (a.registeredVoters ?? -1) ||
+        a.jurisdictionName.localeCompare(b.jurisdictionName),
+    );
+
+  const unknowns: string[] = [];
+  if (rec.isStatisticalCountyRollup) {
+    const officeCount = constituentVcus.length > 0 ? constituentVcus.length : rec.eavsJurisdictionCount;
+    unknowns.push(
+      officeCount && officeCount > 1
+        ? `Cities and towns run elections in ${st?.name ?? rec.stateAbbr}, not a single county office. This page groups ${officeCount} local election offices inside ${rec.countyName} and compares it only with other town-grouped county areas.`
+        : `Cities and towns run elections in ${st?.name ?? rec.stateAbbr}, not a single county office. This page groups town reports inside ${rec.countyName} and compares it only with other town-grouped county areas.`,
+    );
+  } else if (MUNICIPALITY_AND_COUNTY_ADMIN_STATES.has(rec.stateAbbr)) {
+    unknowns.push(
+      'Cities and townships run elections in Michigan. Federal EAVS combines local clerk reports into county totals, so individual city and township differences do not show separately here.',
+    );
+  } else if (COUNTY_AND_BOARD_EAVS_STATES.has(rec.stateAbbr)) {
+    unknowns.push(
+      `Both county offices and separate city election boards file federal reports in ${st?.name ?? rec.stateAbbr}. County totals here combine reports inside the county area.`,
+    );
+  }
+  if (rec.pworkerStatutoryFloorFlag) {
+    unknowns.push(
+      `In ${rec.year}, Massachusetts reported exactly four Election Day poll workers per precinct (the state legal floor) and left out early-voting staff. Voters per poll worker is masked or flagged so it is not read as full staffing.`,
+    );
+  }
+  if (rec.registryIsPartialCountyFeed) {
+    const coveredCity =
+      rec.registryCoveredJurisdictionName ?? KNOWN_PARTIAL_COUNTY_REGISTRY_FEEDS[fips] ?? 'one city';
+    unknowns.push(
+      `Public polling-place registry feeds for this county area cover only ${coveredCity}, not every city or town in ${rec.countyName}.`,
+    );
+  }
+  if (rec.vtShiftQuarantineFlag) {
+    unknowns.push(
+      `Upstream federal survey files for ${rec.year} shifted several Vermont town records into the wrong county codes (VT_S_TOWN_FIPS_SHIFT). County totals for this cycle are held back and should be checked against Vermont's statewide figures.`,
+    );
+  }
+  if (rec.alfinUnitScope === 'all_local_units_combined') {
+    unknowns.push(
+      `Local budget denominators for ${rec.countyName} combine all municipal budgets because there is no separate county government budget here.`,
+    );
+  }
+  if (rec.excludedErrataVoterShare !== null && rec.excludedErrataVoterShare > 0) {
+    unknowns.push(
+      `Town records covering ${(rec.excludedErrataVoterShare * 100).toFixed(1)}% of registered voters in ${rec.countyName} were excluded from list-removal rates due to known filing errors.`,
+    );
+  }
+  if (
+    rec.isPartial &&
+    ((rec.droppedMuniVoterShare ?? 0) > 0.01 ||
+      rec.countyRollupCompletenessTier === 'partial_dropped_mcds_material')
+  ) {
+    const multiCountyHere = constituentVcus.filter((v) => v.isMultiCountyVcu);
+    const stateDroppedPct =
+      rec.droppedMuniVoterShare !== null ? `${(rec.droppedMuniVoterShare * 100).toFixed(1)}%` : null;
+    if (multiCountyHere.length > 0) {
+      const lead = multiCountyHere[0]!;
+      const multiVoters = multiCountyHere.reduce((s, v) => s + (v.registeredVoters ?? 0), 0);
+      const combinedVoters = (rec.registTot ?? 0) + multiVoters;
+      const localShareText =
+        lead.registeredVoters !== null && combinedVoters > 0
+          ? ` (${lead.registeredVoters.toLocaleString('en-US')} registered voters, ~${Math.round((lead.registeredVoters / combinedVoters) * 100)}% of combined voters here)`
+          : lead.registeredVoters !== null
+            ? ` (${lead.registeredVoters.toLocaleString('en-US')} registered voters)`
+            : '';
+      unknowns.push(
+        `County totals here exclude multi-county municipalities that cross county lines and report separately at the city/town level — including ${lead.jurisdictionName}${localShareText}.${stateDroppedPct ? ` Statewide in ${st?.name ?? rec.stateAbbr}, multi-county municipalities represent ${stateDroppedPct} of registered voters.` : ''} See the Cities and towns table below or open Towns & VCUs in Explore for municipal figures.`,
+      );
+    } else {
+      unknowns.push(
+        `County totals here exclude municipalities that cross county lines and are reported separately at the city/town level${stateDroppedPct ? ` (${stateDroppedPct} of registered voters statewide in ${st?.name ?? rec.stateAbbr})` : ''}. Open Towns & VCUs in Explore to see those municipalities directly.`,
+      );
+    }
+  }
+
   const reported = measures.filter((m) => m.status !== 'not_reported');
   const sayList = (status: PeerStatus) => joinWords(measures.filter((m) => m.status === status).map((m) => m.label.toLowerCase()));
   const higherList = sayList('higher');
@@ -1354,6 +2142,19 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     ruralPct: rec.ruralPct,
     formattedRuralPct: formatRuralPercent(rec.ruralPct),
     statewideEavsOnly,
+    geoReportingGrain: rec.geoReportingGrain,
+    isStatisticalCountyRollup: rec.isStatisticalCountyRollup,
+    droppedMuniVoterShare: rec.droppedMuniVoterShare,
+    countyRollupCompletenessTier: rec.countyRollupCompletenessTier,
+    eavsJurisdictionCount: rec.eavsJurisdictionCount,
+    alfinHasCountyGov: rec.alfinHasCountyGov,
+    alfinUnitScope: rec.alfinUnitScope,
+    registryIsPartialCountyFeed: rec.registryIsPartialCountyFeed,
+    registryCoveredJurisdictionName: rec.registryCoveredJurisdictionName,
+    pworkerStatutoryFloorFlag: rec.pworkerStatutoryFloorFlag,
+    vtShiftQuarantineFlag: rec.vtShiftQuarantineFlag,
+    unknowns,
+    constituentVcus,
     reportingPct: rec.reportingPct,
     reportingTier: rec.reportingTier ?? 'unscored',
     hasLiveWaitFeed: Boolean(matchingFeed),
@@ -1369,12 +2170,71 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
   };
 }
 
+export async function getVcuList(params: {
+  state?: string;
+  county?: string;
+  year?: number;
+}): Promise<VcuListResponse> {
+  const store = await getCoreStore();
+  const stateAbbr = params.state ? params.state.trim().toUpperCase() : undefined;
+  const countyFips = params.county ? normalizeFips(params.county) : undefined;
+  const vcuYears = Array.from(new Set(store.vcuRows.map((r) => r.year))).sort((a, b) => b - a);
+  const availableYears = vcuYears.length > 0 ? vcuYears : store.availableYears;
+  const year =
+    params.year && availableYears.includes(params.year)
+      ? params.year
+      : (availableYears[0] ?? store.latestYear);
+
+  let rows: VcuJurisdictionRow[];
+  if (countyFips) {
+    rows = store.vcuByCountyYear.get(`${year}:${countyFips}`) ?? [];
+    if (stateAbbr) {
+      rows = rows.filter((r) => r.stateAbbr === stateAbbr);
+    }
+  } else if (stateAbbr) {
+    rows = store.vcuByStateYear.get(`${year}:${stateAbbr}`) ?? [];
+  } else {
+    rows = store.vcuRows.filter((r) => r.year === year);
+  }
+
+  const sorted = rows
+    .slice()
+    .sort(
+      (a, b) =>
+        (b.registeredVoters ?? -1) - (a.registeredVoters ?? -1) ||
+        a.jurisdictionName.localeCompare(b.jurisdictionName),
+    );
+
+  const stMeta = stateAbbr ? store.statesByAbbr.get(stateAbbr) : undefined;
+  return {
+    ...(stateAbbr ? { stateAbbr } : {}),
+    ...(stMeta ? { stateName: stMeta.name } : {}),
+    year,
+    availableYears,
+    townLevelAvailable: store.vcuRows.length > 0,
+    totalCount: sorted.length,
+    rows: sorted,
+  };
+}
+
+export async function getStateVcus(
+  stateParam: string,
+  yearParam?: number,
+  countyParam?: string,
+): Promise<VcuListResponse | null> {
+  const store = await getCoreStore();
+  const abbr = stateParam.trim().toUpperCase();
+  if (!store.statesByAbbr.has(abbr)) return null;
+  return getVcuList({ state: abbr, county: countyParam, year: yearParam });
+}
+
 export interface ExploreQueryParams {
   measure?: string;
   compareWith?: string;
-  level?: 'county' | 'state';
+  level?: 'county' | 'state' | 'town';
   year?: number;
   state?: string;
+  q?: string;
   hideErrata?: boolean;
   minCoverage80?: boolean;
   sortBy?: string;
@@ -1386,16 +2246,23 @@ export interface ExploreQueryParams {
 function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
   const measureKey = params.measure && MEASURE_SPECS[params.measure] ? params.measure : 'mail_rejection_rate';
   const spec = MEASURE_SPECS[measureKey]!;
-  const level: 'county' | 'state' =
-    spec.levelSupport === 'state' ? 'state' : params.level === 'state' ? 'state' : 'county';
+  const level: 'county' | 'state' | 'town' =
+    spec.levelSupport === 'state'
+      ? 'state'
+      : params.level === 'state'
+        ? 'state'
+        : params.level === 'town'
+          ? 'town'
+          : 'county';
   const compareWithKey =
-    params.compareWith && MEASURE_SPECS[params.compareWith] && params.compareWith !== measureKey
+    params.compareWith && MEASURE_SPECS[params.compareWith] && MEASURE_SPECS[params.compareWith]!.key !== measureKey
       ? params.compareWith
       : null;
   const compareSpec = compareWithKey ? MEASURE_SPECS[compareWithKey]! : null;
-  const availableYears = getAvailableYearsForMeasure(store, measureKey);
+  const availableYears = getAvailableYearsForMeasure(store, measureKey, level);
   const year = params.year && availableYears.includes(params.year) ? params.year : availableYears[0] ?? store.latestYear;
   const stateFilter = params.state ? params.state.trim().toUpperCase() : '';
+  const qFilter = params.q ? params.q.trim().toLowerCase() : '';
   const hideErrata = Boolean(params.hideErrata);
   const minCoverage80 = Boolean(params.minCoverage80);
 
@@ -1406,6 +2273,7 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
     const allVals = states.map((s) => computeStateMetric(store, s.abbr, year, measureKey).value);
     for (const st of states) {
       if (stateFilter && st.abbr !== stateFilter) continue;
+      if (qFilter && !`${st.name} ${st.abbr}`.toLowerCase().includes(qFilter)) continue;
       const mv = computeStateMetric(store, st.abbr, year, measureKey);
       const cv = compareWithKey ? computeStateMetric(store, st.abbr, year, compareWithKey) : null;
       const sc = store.scoreStateByStateYear.get(`${year}:${st.abbr}`);
@@ -1446,16 +2314,142 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         hasErrata,
       });
     }
-  } else {
-    const counties = getCountyUniverseForMeasure(store, year, measureKey);
-    const filtered = stateFilter ? counties.filter((c) => c.stateAbbr === stateFilter) : counties;
-    const allVals = filtered.map((c) => getMetricFromCounty(c, measureKey).value);
+  } else if (level === 'town') {
+    const vcus = store.vcuRows.filter(
+      (v) => v.year === year && is50StateOrDc(store, v.stateAbbr) && (!stateFilter || v.stateAbbr === stateFilter),
+    );
+    const allVals = vcus.map((v) => getMetricFromVcu(v, measureKey).value);
     const q = computeQuantiles(allVals);
     const scale = q && q.iqr > 1e-9 ? q.iqr / 1.349 : q?.sd ?? 0;
+    const anyVcuHasScore = vcus.some((v) => v.reportingPct !== null);
+
+    for (const v of vcus) {
+      if (
+        qFilter &&
+        !`${v.jurisdictionName} ${normalizeVcuSearchBaseName(v.jurisdictionName)} ${v.stateAbbr} ${v.canonicalGeoId}`
+          .toLowerCase()
+          .includes(qFilter)
+      ) {
+        continue;
+      }
+
+      const mv = getMetricFromVcu(v, measureKey);
+      const cv = compareWithKey ? getMetricFromVcu(v, compareWithKey) : null;
+
+      // Metric-specific small-N guard: do not hide large cities on mail/purge metrics just
+      // because row-level smallNSuppressedFlag fired for <30 provisional ballots.
+      const measureSmallNSuppressed =
+        (mv.value === null && v.smallNSuppressedFlag) ||
+        (mv.denominator !== null && mv.denominator < 30);
+      const removalErrataSuppressed =
+        (measureKey === 'purge_rate' || measureKey === 'nonvoting_removal_rate') &&
+        Boolean(v.hasUpstreamErrataFlag) &&
+        mv.value === null;
+      const hasErrata =
+        v.vtShiftQuarantineFlag ||
+        measureSmallNSuppressed ||
+        removalErrataSuppressed ||
+        (measureKey === 'voters_per_pollworker' && v.pworkerStatutoryFloorFlag) ||
+        (store.errataByState.get(v.stateAbbr) ?? []).some((e) =>
+          erratumMatchesPlace(e, {
+            stateAbbr: v.stateAbbr,
+            fips: v.countyFips,
+            year,
+            measureKey,
+          }),
+        );
+      if (hideErrata && hasErrata) continue;
+
+      const effectiveReportingPct =
+        v.reportingPct ??
+        (v.countyFips
+          ? (store.countyYearMap.get(`${year}:${v.countyFips}`)?.reportingPct ?? null)
+          : null);
+      if (minCoverage80 && anyVcuHasScore && effectiveReportingPct !== null && effectiveReportingPct < LOW_REPORTING_THRESHOLD) {
+        continue;
+      }
+
+      let status: PeerStatus = 'not_reported';
+      let statusLabel = 'Not reported';
+      let zScore: number | null = null;
+      if (mv.value !== null && q) {
+        zScore = scale > 1e-9 ? (mv.value - q.median) / scale : 0;
+        const minDiff = minGapFor(spec.unit);
+        if ((zScore >= 1.5 || mv.value > q.p90) && mv.value - q.median >= minDiff) {
+          status = 'higher';
+          statusLabel = 'Higher than most';
+        } else if ((zScore <= -1.5 || mv.value < q.p10) && q.median - mv.value >= minDiff) {
+          status = 'lower';
+          statusLabel = 'Lower than most';
+        } else {
+          status = 'typical';
+          statusLabel = 'Typical';
+        }
+      }
+      const wilson = spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null;
+      rows.push({
+        id: v.canonicalGeoId,
+        name: `${v.jurisdictionName}, ${v.stateAbbr}`,
+        stateAbbr: v.stateAbbr,
+        stateName: store.statesByAbbr.get(v.stateAbbr)?.name ?? v.stateAbbr,
+        countyFips: v.countyFips,
+        primaryCountyFips: v.primaryCountyFips ?? null,
+        year,
+        value: mv.value,
+        formattedValue: formatMeasureValue(mv.value, spec.unit),
+        compareValue: cv?.value ?? null,
+        formattedCompareValue: compareSpec ? formatMeasureValue(cv?.value ?? null, compareSpec.unit) : null,
+        peerMedian: q?.median ?? null,
+        zScore,
+        wilsonLow: wilson?.low ?? null,
+        wilsonHigh: wilson?.high ?? null,
+        numerator: mv.numerator,
+        denominator: mv.denominator,
+        registeredVoters: v.registeredVoters,
+        reportingPct: v.reportingPct ?? null,
+        status,
+        statusLabel,
+        hasErrata,
+        isStatisticalCountyRollup: false,
+        isMultiCountyVcu: v.isMultiCountyVcu,
+        vcuAdminGrain: v.vcuAdminGrain,
+      });
+    }
+  } else {
+    const counties = getCountyUniverseForMeasure(store, year, measureKey);
+
+    // Isolate statistical town-grouped county rollups (NE/WI) into dedicated peer buckets
+    // via computePeerBucket(..., { isStatisticalCountyRollup }) so they are never scored in
+    // one mixed pool against single-clerk administrative counties.
+    const bucketVals = new Map<string, Array<number | null>>();
+    const rollupVals: Array<number | null> = [];
+    const singleClerkVals: Array<number | null> = [];
+    for (const c of counties) {
+      const val = getMetricFromCounty(c, measureKey).value;
+      const { bucketKey } = computePeerBucket(c.registTot, c.ruralPct, {
+        isStatisticalCountyRollup: c.isStatisticalCountyRollup,
+      });
+      const arr = bucketVals.get(bucketKey) ?? [];
+      arr.push(val);
+      bucketVals.set(bucketKey, arr);
+      if (c.isStatisticalCountyRollup) rollupVals.push(val);
+      else singleClerkVals.push(val);
+    }
+    const bucketQuantiles = new Map<string, ReturnType<typeof computeQuantiles>>();
+    for (const [k, vals] of bucketVals.entries()) {
+      bucketQuantiles.set(k, computeQuantiles(vals));
+    }
+    const rollupFallbackQ = computeQuantiles(rollupVals);
+    const singleClerkFallbackQ = computeQuantiles(singleClerkVals);
+
+    const filtered = stateFilter ? counties.filter((c) => c.stateAbbr === stateFilter) : counties;
 
     for (const c of filtered) {
+      if (qFilter && !`${c.countyName} ${c.stateAbbr} ${c.fips}`.toLowerCase().includes(qFilter)) {
+        continue;
+      }
       const hasErrata =
-        c.isPartial ||
+        isMaterialPartialCounty(c) ||
         (store.errataByState.get(c.stateAbbr) ?? []).some((e) =>
           erratumMatchesPlace(e, { stateAbbr: c.stateAbbr, fips: c.fips, year, measureKey }),
         );
@@ -1464,6 +2458,18 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
 
       const mv = getMetricFromCounty(c, measureKey);
       const cv = compareWithKey ? getMetricFromCounty(c, compareWithKey) : null;
+      const { bucketKey } = computePeerBucket(c.registTot, c.ruralPct, {
+        isStatisticalCountyRollup: c.isStatisticalCountyRollup,
+      });
+      const rawBucketQ = bucketQuantiles.get(bucketKey) ?? null;
+      const q =
+        rawBucketQ && rawBucketQ.count >= 3
+          ? rawBucketQ
+          : c.isStatisticalCountyRollup
+            ? rollupFallbackQ
+            : singleClerkFallbackQ;
+      const scale = q && q.iqr > 1e-9 ? q.iqr / 1.349 : q?.sd ?? 0;
+
       let status: PeerStatus = 'not_reported';
       let statusLabel = 'Not reported';
       let zScore: number | null = null;
@@ -1504,6 +2510,8 @@ function queryExploreRows(store: CoreStore, params: ExploreQueryParams) {
         status,
         statusLabel,
         hasErrata,
+        isStatisticalCountyRollup: c.isStatisticalCountyRollup,
+        vcuAdminGrain: c.geoReportingGrain,
       });
     }
   }
@@ -1580,7 +2588,7 @@ export async function getExploreData(params: ExploreQueryParams): Promise<Explor
     id: r.id,
     name: r.name,
     stateAbbr: r.stateAbbr,
-    countyFips: r.countyFips,
+    countyFips: r.countyFips ?? r.primaryCountyFips ?? null,
     x: compareWithKey ? (r.compareValue as number) : Math.log10(Math.max(100, r.registeredVoters ?? 100)),
     y: r.value as number,
     status: r.status,
@@ -1599,6 +2607,7 @@ export async function getExploreData(params: ExploreQueryParams): Promise<Explor
     compareWithLabel: compareSpec?.label ?? null,
     compareWithUnit: compareSpec?.unit ?? null,
     level,
+    townLevelAvailable: store.vcuRows.length > 0,
     year,
     availableYears,
     measureOptions: buildMeasureOptions(store),
@@ -1906,12 +2915,35 @@ export async function getMethodPayload() {
 
 export async function getSearchIndex(): Promise<SearchIndex> {
   const store = await getCoreStore();
+  const latestVcuByGeoId = new Map<string, VcuJurisdictionRow>();
+  for (const v of store.vcuRows) {
+    if (!is50StateOrDc(store, v.stateAbbr)) continue;
+    const prev = latestVcuByGeoId.get(v.canonicalGeoId);
+    if (!prev || v.year > prev.year) {
+      latestVcuByGeoId.set(v.canonicalGeoId, v);
+    }
+  }
+  const vcus = Array.from(latestVcuByGeoId.values()).map((v) => {
+    const parentFips = v.countyFips ?? v.primaryCountyFips ?? null;
+    const parentCounty = parentFips ? store.countiesByFips.get(parentFips)?.name ?? null : null;
+    return {
+      name: v.jurisdictionName,
+      base: normalizeVcuSearchBaseName(v.jurisdictionName),
+      stateAbbr: v.stateAbbr,
+      geoId: v.canonicalGeoId,
+      grain: v.vcuAdminGrain,
+      parentCounty,
+      isMultiCounty: v.isMultiCountyVcu,
+      voters: v.registeredVoters,
+    };
+  });
   return {
     yearSpan: yearSpan(store.availableYears),
     states: Array.from(store.statesByAbbr.values())
       .filter((st) => !st.isTerritory)
       .map((st) => ({ name: st.name, abbr: st.abbr })),
     counties: Array.from(store.countiesByFips.values()).map((c) => ({ name: c.name, stateAbbr: c.stateAbbr, fips: c.fips })),
+    vcus,
     findings: store.findings.map((f) => ({
       card: toCardSummary(f),
       text: `${f.title} ${f.subtitle} ${f.placeName} ${f.questionTitle}`,

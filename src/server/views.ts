@@ -27,6 +27,12 @@ export function toCardSummary(f: FindingDetail): FindingCardSummary {
   };
 }
 
+/** The state left it out, it doesn't apply there, or too few of its counties reported it. */
+const NO_NUMBER = 'No usable number';
+
+/** Below this share of a state's voters, the map says how much of the state its number covers. */
+const FULL_COVERAGE = 0.95;
+
 export function buildStateTileMap(
   store: CoreStore,
   year: number,
@@ -50,7 +56,7 @@ export function buildStateTileMap(
   const q = computeQuantiles(raw.map((r) => r.value));
   const states: StateTileDatum[] = raw.map((r) => {
     let level: 0 | 1 | 2 | 3 | 4 = 0;
-    let statusLabel = 'Not reported';
+    let statusLabel = NO_NUMBER;
     if (r.value !== null && q) {
       if (r.value <= q.p25) {
         level = 1;
@@ -70,12 +76,13 @@ export function buildStateTileMap(
       stateAbbr: r.st.abbr,
       stateName: r.st.name,
       value: r.value,
-      formattedValue: formatMeasureValue(r.value, spec.unit),
+      formattedValue: r.value === null ? NO_NUMBER : formatMeasureValue(r.value, spec.unit),
       level,
       statusLabel,
       numerator: r.numerator,
       denominator: r.denominator,
       reportingPct: r.reportingPct,
+      partialCoverage: r.value !== null && r.coverage < FULL_COVERAGE ? r.coverage : null,
     };
   });
 
@@ -85,9 +92,9 @@ export function buildStateTileMap(
         { level: 2, label: `${formatMeasureValue(q.p25, spec.unit)} – ${formatMeasureValue(q.median, spec.unit)}` },
         { level: 3, label: `${formatMeasureValue(q.median, spec.unit)} – ${formatMeasureValue(q.p75, spec.unit)}` },
         { level: 4, label: `Above ${formatMeasureValue(q.p75, spec.unit)}` },
-        { level: 0, label: 'Not reported' },
+        { level: 0, label: NO_NUMBER },
       ]
-    : [{ level: 0, label: 'Not reported' }];
+    : [{ level: 0, label: NO_NUMBER }];
 
   return {
     measureKey: spec.key,

@@ -171,6 +171,8 @@ export interface FindingDetail extends FindingCardSummary {
 export interface MeasureOption {
   key: string;
   label: string;
+  /** What the measure counts, in a sentence or two. */
+  description: string;
   unit: MeasureUnit;
   topicSlug: string;
   levelSupport: 'both' | 'state';
@@ -242,6 +244,8 @@ export interface StateTileDatum {
   numerator?: number | null;
   denominator?: number | null;
   reportingPct?: number | null;
+  /** Share of the state's voters behind the number, when some counties are missing from it. */
+  partialCoverage?: number | null;
 }
 
 export interface StateTileMapData {

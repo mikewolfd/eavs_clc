@@ -427,34 +427,53 @@ const US_TILE_GRID: Array<{ abbr: string; col: number; row: number }> = [
   { abbr: 'HI', col: 1, row: 8 }, { abbr: 'TX', col: 4, row: 8 }, { abbr: 'FL', col: 9, row: 8 },
 ];
 
-const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string }> = {
-  0: { bg: 'var(--paper)', fg: 'var(--ink-muted)', border: '1.5px dashed var(--ink-muted)' },
+/** Missing data is hatched, so that it never looks like a low value. */
+const HATCH = 'repeating-linear-gradient(135deg, transparent 0 4px, rgb(91 95 104 / 0.22) 4px 5px)';
+
+const LEVEL_STYLES: Record<number, { bg: string; fg: string; border: string; hatch?: string }> = {
+  0: { bg: 'var(--paper)', fg: 'var(--ink-muted)', border: '1.5px dashed var(--ink-muted)', hatch: HATCH },
   1: { bg: '#ede9df', fg: 'var(--ink)', border: '1px solid var(--line-strong)' },
   2: { bg: '#fed7aa', fg: '#431407', border: '1px solid #f5b97d' },
   3: { bg: '#ea580c', fg: '#ffffff', border: '1px solid #c2410c' },
   4: { bg: '#9a3412', fg: '#ffffff', border: '1px solid #7c2d12' },
 };
 
+function coverageNote(s: StateTileDatum): string {
+  return s.partialCoverage ? `, from counties with ${Math.round(s.partialCoverage * 100)}% of its voters` : '';
+}
+
 export function StateTileMap({
   states,
   legend,
   measureLabel,
+  header,
+  note,
+  bare = false,
 }: {
   states: StateTileDatum[];
   legend?: Array<{ level: number; label: string }>;
   measureLabel: string;
+  /** Replaces the measure's name at the top, for example with a menu of measures. */
+  header?: React.ReactNode;
+  /** What the measure counts, in a sentence or two. */
+  note?: string;
+  /** Leaves out the card, and shrinks the map to fit its column instead of scrolling. */
+  bare?: boolean;
 }) {
   const [asList, setAsList] = useState(false);
-  const [hovered, setHovered] = useState<StateTileDatum | null>(null);
+  const [pointedAt, setPointedAt] = useState<string | null>(null);
   const byAbbr = new Map(states.map((s) => [s.stateAbbr, s]));
+  const hovered = pointedAt ? byAbbr.get(pointedAt) : undefined;
 
   return (
-    <div className="dd-card p-5">
+    <div className={bare ? 'state-map-fit' : 'dd-card p-5'}>
       <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-        <div>
-          <p className="eyebrow m-0 mb-1">50 states and D.C.</p>
-          <h3 className="font-serif text-[20px] font-semibold m-0 text-[var(--ink)]">{measureLabel}</h3>
-        </div>
+        {header ?? (
+          <div>
+            <p className="eyebrow m-0 mb-1">50 states and D.C.</p>
+            <h3 className="font-serif text-[20px] font-semibold m-0 text-[var(--ink)]">{measureLabel}</h3>
+          </div>
+        )}
         <button
           type="button"
           onClick={() => setAsList((v) => !v)}
@@ -465,6 +484,8 @@ export function StateTileMap({
         </button>
       </div>
 
+      {note && <p className="mt-0 mb-3 text-[14px] text-[var(--ink-soft)]">{note}</p>}
+
       {legend && legend.length > 0 && !asList && (
         <div className="flex flex-wrap items-center gap-3 mb-4 text-[12px] font-mono-data text-[var(--ink-soft)]">
           {legend.map((item) => {
@@ -473,7 +494,7 @@ export function StateTileMap({
               <span key={item.level} className="inline-flex items-center gap-1.5">
                 <span
                   className="inline-block w-3.5 h-3.5 rounded-[2px]"
-                  style={{ backgroundColor: st.bg, border: st.border }}
+                  style={{ backgroundColor: st.bg, backgroundImage: st.hatch, border: st.border }}
                   aria-hidden="true"
                 />
                 {item.label}
@@ -488,17 +509,22 @@ export function StateTileMap({
           <div className="min-h-[24px] mb-3 text-[13px] font-mono-data text-[var(--ink-soft)]" aria-live="polite">
             {hovered ? (
               <span>
-                <strong>{hovered.stateName}</strong>: {hovered.formattedValue} ({hovered.statusLabel})
+                <strong>{hovered.stateName}</strong>: {hovered.formattedValue}
+                {hovered.value !== null && ` (${hovered.statusLabel})`}
+                {coverageNote(hovered)}
               </span>
             ) : (
-              <span>Select a state to see its page.</span>
+              <span>
+                Select a state to see its page.
+                <span className="state-map-hint"> For the numbers, show it as a list.</span>
+              </span>
             )}
           </div>
 
-          <div className="overflow-x-auto pb-1">
+          <div className={bare ? undefined : 'overflow-x-auto pb-1'}>
             <div
-              className="grid gap-1.5 min-w-[540px]"
-              style={{ gridTemplateColumns: 'repeat(11, minmax(44px, 1fr))' }}
+              className={bare ? 'grid gap-[3px] sm:gap-1.5' : 'grid gap-1.5 min-w-[540px]'}
+              style={{ gridTemplateColumns: `repeat(11, minmax(${bare ? 0 : '44px'}, 1fr))` }}
             >
               {US_TILE_GRID.map((cell) => {
                 const datum = byAbbr.get(cell.abbr);
@@ -508,21 +534,23 @@ export function StateTileMap({
                   <Link
                     key={cell.abbr}
                     to={`/places/${cell.abbr.toLowerCase()}`}
-                    onMouseEnter={() => datum && setHovered(datum)}
-                    onFocus={() => datum && setHovered(datum)}
-                    onMouseLeave={() => setHovered(null)}
-                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'Not reported'}`}
-                    className="flex flex-col items-center justify-center min-h-[46px] rounded-[4px] no-underline transition-transform hover:scale-[1.04]"
+                    onMouseEnter={() => setPointedAt(cell.abbr)}
+                    onFocus={() => setPointedAt(cell.abbr)}
+                    onMouseLeave={() => setPointedAt(null)}
+                    onBlur={() => setPointedAt(null)}
+                    aria-label={`${datum?.stateName ?? cell.abbr}: ${datum?.formattedValue ?? 'No usable number'}${datum ? coverageNote(datum) : ''}`}
+                    className="flex flex-col items-center justify-center min-h-[46px] rounded-[4px] no-underline state-tile transition-transform hover:scale-[1.04]"
                     style={{
                       gridColumn: cell.col,
                       gridRow: cell.row,
                       backgroundColor: st.bg,
+                      backgroundImage: st.hatch,
                       color: st.fg,
                       border: st.border,
                     }}
                   >
                     <span className="font-mono-data text-[13px] font-semibold leading-none">{cell.abbr}</span>
-                    <span className="font-mono-data text-[12px] leading-tight opacity-90">
+                    <span className="state-tile-value font-mono-data text-[12px] tracking-tighter leading-tight opacity-90">
                       {datum?.value !== null && datum ? datum.formattedValue.replace(' per 1,000', '') : '—'}
                     </span>
                   </Link>
@@ -532,14 +560,19 @@ export function StateTileMap({
           </div>
         </>
       ) : (
-        <div className="table-scroll" tabIndex={0} role="region" aria-label={`State list for ${measureLabel}`}>
+        <div
+          className={`table-scroll${bare ? ' max-h-[440px] overflow-y-auto' : ''}`}
+          tabIndex={0}
+          role="region"
+          aria-label={`State list for ${measureLabel}`}
+        >
           <table className="dd-table">
             <thead>
               <tr>
                 <th scope="col">State</th>
                 <th scope="col">{measureLabel}</th>
-                <th scope="col">Compared with other states</th>
-                <th scope="col">Reporting score</th>
+                {!bare && <th scope="col">Compared with other states</th>}
+                {!bare && <th scope="col">Reporting score</th>}
               </tr>
             </thead>
             <tbody>
@@ -555,13 +588,18 @@ export function StateTileMap({
                         {s.stateName} ({s.stateAbbr})
                       </Link>
                     </td>
-                    <td className="font-mono-data font-semibold">{s.formattedValue}</td>
-                    <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>
-                    <td className="font-mono-data">
-                      {s.reportingPct !== null && s.reportingPct !== undefined
-                        ? `${Math.round(s.reportingPct * 100)}%`
-                        : '—'}
+                    <td className="font-mono-data font-semibold">
+                      {s.formattedValue}
+                      <span className="font-normal text-[12px] text-[var(--ink-muted)]">{coverageNote(s)}</span>
                     </td>
+                    {!bare && <td className="font-mono-data text-[12px] text-[var(--ink-muted)]">{s.statusLabel}</td>}
+                    {!bare && (
+                      <td className="font-mono-data">
+                        {s.reportingPct !== null && s.reportingPct !== undefined
+                          ? `${Math.round(s.reportingPct * 100)}%`
+                          : '—'}
+                      </td>
+                    )}
                   </tr>
                 ))}
             </tbody>

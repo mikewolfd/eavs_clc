@@ -990,7 +990,9 @@ export async function getStateDetail(
     const wilson = ms.unit === 'percent' ? wilsonInterval(stVal.numerator, stVal.denominator) : null;
     const plainSentence =
       stVal.value === null
-        ? `Not reported for ${year}.`
+        ? stVal.coverage > 0 && stVal.coverage < 1
+          ? `Too few counties reported this for ${year} to give a state number.`
+          : `Not reported for ${year}.`
         : describeMeasure(ms, stVal.value, cmp, 'state');
 
     return {

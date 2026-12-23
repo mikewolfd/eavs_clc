@@ -351,6 +351,37 @@
   border-bottom-color: var(--orange);
 }
 
+/* In a narrow column the tiles keep the state's letters and color, and drop the number. */
+.state-map-fit {
+  container-type: inline-size;
+}
+@container (min-width: 480px) {
+  .state-map-hint {
+    display: none;
+  }
+}
+@container (max-width: 479px) {
+  .state-tile-value {
+    display: none;
+  }
+}
+
+/* A row in a ruled list that leads to a page. */
+.dd-row-link {
+  border-top: 1px solid var(--line-strong);
+  color: var(--ink);
+  text-decoration: none;
+  transition: background-color 140ms ease;
+}
+.dd-row-link:hover {
+  background: rgb(22 24 29 / 0.04);
+}
+.dd-row-link:hover h3 {
+  text-decoration: underline;
+  text-decoration-thickness: 2px;
+  text-underline-offset: 5px;
+}
+
 .table-scroll {
   width: 100%;
   overflow-x: auto;

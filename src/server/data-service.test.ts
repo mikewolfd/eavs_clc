@@ -353,3 +353,15 @@ test('Data list takes layers, descriptions and columns from the catalog, never f
     assert.ok(d.columnCount > 0, `${d.alias}: columns`);
   }
 });
+
+test('A state gets no number when its reporting counties hold under half its voters, and a note when some are missing', async () => {
+  const utah = async (measure: string) =>
+    (await getAllStatesSummary(2024, measure)).tileMap.states.find((s) => s.stateAbbr === 'UT')!;
+  // Four of Utah's 29 counties reported both voter-list numbers for 2024.
+  const purge = await utah('purge_rate');
+  assert.equal(purge.value, null);
+  assert.equal(purge.level, 0);
+  assert.equal(purge.formattedValue, 'No usable number');
+  const mail = await utah('mail_rejection_rate');
+  assert.ok(mail.value !== null && mail.partialCoverage! > 0.5 && mail.partialCoverage! < 0.95);
+});

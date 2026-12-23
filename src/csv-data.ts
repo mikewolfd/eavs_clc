@@ -91,4 +91,11 @@ export const ANALYTICAL_MARTS: readonly MartCatalogEntry[] = [
     description:
       "CD118/CD119/CD120 county-to-district rollups via sharp Manski bounds + bitemporal precinct-to-block spine + Open CVR ballot forensics.",
   },
+  {
+    id: "mart_9",
+    table: "mart_9_vcu_jurisdictions.parquet",
+    domain: "VCU & Town Jurisdictions",
+    description:
+      "Native Vote-Counting Unit (town/municipality/board) EAVS & companion analytics across NE, WI, IL, MO, and NYC with statistical-county rollup isolation.",
+  },
 ];

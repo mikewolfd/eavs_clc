@@ -10,7 +10,11 @@ test('E2E 1: Home page shows nine topics and the data layers, and the records to
 
     const bodyText = await page.locator('body').innerText();
     assert.equal(await page.locator('main a[href^="/topics/"] h3').count(), 9, 'Home must show nine topic cards');
-    assert.ok(bodyText.includes('All 88 tables'), 'Home must count the data library');
+    const homeTableMatch = bodyText.match(/All (\d+) tables/);
+    assert.ok(
+      homeTableMatch && Number(homeTableMatch[1]) >= 91,
+      `Home must count the data library (>= 91 tables), got: ${homeTableMatch?.[0] ?? 'missing'}`,
+    );
 
     // The map shows one measure at a time. A state without a number is marked, not colored as low.
     const alaska = page.locator('main a[href="/places/ak"]');
@@ -205,7 +209,7 @@ test('E2E 7: Question legal tab filters court cases by Purcell pill and keyword 
   });
 });
 
-test('E2E 8: Wait Times, the 88-table data library, and Search acronym lookup work end to end', async () => {
+test('E2E 8: Wait Times, the data library, and Search acronym lookup work end to end', async () => {
   await withCleanPage(async (page) => {
     // Wait Times
     await page.goto(`${BASE_URL}/wait-times`, { waitUntil: 'domcontentloaded' });
@@ -216,10 +220,22 @@ test('E2E 8: Wait Times, the 88-table data library, and Search acronym lookup wo
     await page.goto(`${BASE_URL}/data`, { waitUntil: 'domcontentloaded' });
     const tables = page.locator('main li a[href^="/data/"]');
     await page.waitForSelector('main li a[href^="/data/"]', { timeout: 15_000 });
-    assert.equal(await tables.count(), 88);
-    await page.getByRole('button', { name: /Ready to use/i }).click();
-    await page.waitForTimeout(150);
-    assert.equal(await tables.count(), 8);
+    const headerMatch = (await page.locator('main header').innerText()).match(/All (\d+) tables/);
+    assert.ok(headerMatch, 'Data library header must show total table count');
+    const totalTables = Number(headerMatch[1]);
+    assert.ok(totalTables >= 91, `Expected at least 91 catalog tables, got ${totalTables}`);
+    assert.equal(await tables.count(), totalTables);
+
+    const readyButton = page.getByRole('button', { name: /Ready to use/i });
+    const readyMatch = (await readyButton.innerText()).match(/(\d+) tables/);
+    assert.ok(readyMatch, 'Ready to use layer card must show table count');
+    const readyTables = Number(readyMatch[1]);
+    assert.ok(readyTables >= 9, `Expected at least 9 Ready to use tables, got ${readyTables}`);
+    await readyButton.click();
+    await page
+      .locator('main p[role="status"]', { hasText: `${readyTables} of ${totalTables} tables` })
+      .waitFor({ timeout: 5_000 });
+    assert.equal(await tables.count(), readyTables);
 
     // Search acronym lookup
     await page.goto(`${BASE_URL}/search?q=DRE`, { waitUntil: 'domcontentloaded' });

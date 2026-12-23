@@ -700,17 +700,49 @@ def test_unify_prunes_uninhabited_nonbef_water_blocks_and_syncs_counts(tmp_path:
         dim_county_parquet=dim_pq,
         census_rdo_bef_parquet=None,
         states=["CT", "IL"],
-        write_odcs=False,
+        write_odcs=True,
     )
+    qa_before = load_precinct_crosswalk_2024_qa(
+        staged_dir / "precinct_crosswalk_2024_qa.parquet", verify_receipt=True, verify_odcs=True
+    )
+    assert dict(zip(qa_before["State_Abbr"], qa_before["block_crosswalk_count"], strict=True)) == {
+        "CT": 2,
+        "IL": 2,
+    }
+    audit_before = json.loads(
+        (staged_dir / "unification_audit_receipt.json").read_text(encoding="utf-8")
+    )
+    assert audit_before["total_block_weight_rows"] == 4
+    assert audit_before["uninhabited_nonbef_water_blocks_pruned"] == 0
+
     pruned = prune_uninhabited_bef_unassigned_from_staged_spine(
-        staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=False
+        staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=True
     )
     assert pruned == {"CT": 1, "IL": 1}
+    qa_after = load_precinct_crosswalk_2024_qa(
+        staged_dir / "precinct_crosswalk_2024_qa.parquet", verify_receipt=True, verify_odcs=True
+    )
+    assert dict(zip(qa_after["State_Abbr"], qa_after["block_crosswalk_count"], strict=True)) == {
+        "CT": 1,
+        "IL": 1,
+    }
+    audit_after = json.loads(
+        (staged_dir / "unification_audit_receipt.json").read_text(encoding="utf-8")
+    )
+    assert audit_after["total_block_weight_rows"] == 2
+    assert audit_after["uninhabited_nonbef_water_blocks_pruned"] == 2
+    assert audit_after["uninhabited_nonbef_water_blocks_pruned_by_state"] == {"CT": 1, "IL": 1}
     assert (
         prune_uninhabited_bef_unassigned_from_staged_spine(
-            staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=False
+            staged_dir, bef_pq, dim_county_parquet=dim_pq, states=["CT", "IL"], write_odcs=True
         )
         == {}
+    )
+    assert (
+        json.loads((staged_dir / "unification_audit_receipt.json").read_text(encoding="utf-8"))[
+            "total_block_weight_rows"
+        ]
+        == 2
     )
 
 

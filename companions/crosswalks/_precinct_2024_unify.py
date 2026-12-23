@@ -1199,6 +1199,88 @@ def unify_precinct_2024_spine(
     return audit_receipt
 
 
+def _merge_pruned_state_counts(
+    existing: Any,
+    pruned_by_state: Mapping[str, int],
+) -> tuple[dict[str, int], int]:
+    merged = {str(k): int(v) for k, v in existing.items()} if isinstance(existing, Mapping) else {}
+    for st, cnt in pruned_by_state.items():
+        merged[st] = merged.get(st, 0) + int(cnt)
+    ordered = dict(sorted(merged.items()))
+    return ordered, sum(ordered.values())
+
+
+def _reconcile_staged_spine_qa_and_audit(
+    spine_root: Path,
+    *,
+    pruned_by_state: Mapping[str, int],
+    updated_state_metrics: Mapping[str, Mapping[str, Any]],
+    write_odcs: bool,
+) -> None:
+    """Sync staged QA Parquet and JSON audit receipt counts after block pruning."""
+    qa_path = spine_root / "precinct_crosswalk_2024_qa.parquet"
+    qa_rec_out: Path | None = None
+    qa_odcs_out: Path | None = None
+    if qa_path.is_file():
+        qa_urls, qa_meta, qa_sha = _read_receipt_meta(qa_path)
+        prior_qa_sha = qa_sha or file_sha256(qa_path)
+        qa_df = pq.read_table(qa_path).to_pandas(types_mapper=pd.ArrowDtype)
+        state_series = qa_df["State_Abbr"].astype(str)
+        for st, metrics in updated_state_metrics.items():
+            mask = state_series == st
+            if mask.any():
+                qa_df.loc[mask, "precinct_row_count"] = int(metrics["precinct_row_count"])
+                qa_df.loc[mask, "block_crosswalk_count"] = int(metrics["block_crosswalk_count"])
+                qa_df.loc[mask, "max_block_weight_sum_err"] = float(
+                    metrics["max_block_weight_sum_err"]
+                )
+                qa_df.loc[mask, "max_precinct_weight_sum_err"] = float(
+                    metrics["max_precinct_weight_sum_err"]
+                )
+        for target in (qa_path, receipt_path_for(qa_path), odcs_path_for(qa_path)):
+            if target.is_symlink():
+                target.unlink()
+        qa_by_state, qa_total_pruned = _merge_pruned_state_counts(
+            qa_meta.get("uninhabited_nonbef_water_blocks_pruned_by_state"),
+            pruned_by_state,
+        )
+        qa_extra = dict(qa_meta)
+        qa_extra["uninhabited_nonbef_water_blocks_pruned_by_state"] = qa_by_state
+        qa_extra["uninhabited_nonbef_water_blocks_pruned"] = qa_total_pruned
+        _, qa_rec_out, qa_odcs_out = write_precinct_crosswalk_2024_qa(
+            qa_df,
+            qa_path,
+            source_urls=qa_urls or [f"file://{qa_path.name}"],
+            raw_sha256={"prior_staged_qa": prior_qa_sha},
+            extra_meta=qa_extra,
+            write_odcs=write_odcs,
+        )
+
+    audit_path = spine_root / "unification_audit_receipt.json"
+    if audit_path.is_file():
+        audit = json.loads(audit_path.read_text(encoding="utf-8"))
+        if audit_path.is_symlink():
+            audit_path.unlink()
+        audit_by_state, audit_total_pruned = _merge_pruned_state_counts(
+            audit.get("uninhabited_nonbef_water_blocks_pruned_by_state"),
+            pruned_by_state,
+        )
+        audit["uninhabited_nonbef_water_blocks_pruned_by_state"] = audit_by_state
+        audit["uninhabited_nonbef_water_blocks_pruned"] = audit_total_pruned
+        if audit.get("total_block_weight_rows") is not None:
+            newly_dropped = sum(int(v) for v in pruned_by_state.values())
+            audit["total_block_weight_rows"] = max(
+                0, int(audit["total_block_weight_rows"]) - newly_dropped
+            )
+        if qa_rec_out is not None and isinstance(audit.get("outputs"), dict):
+            audit["outputs"]["precinct_crosswalk_2024_qa"] = str(qa_path)
+            audit["outputs"]["precinct_crosswalk_2024_qa_receipt"] = str(qa_rec_out)
+            audit["outputs"]["precinct_crosswalk_2024_qa_odcs"] = (
+                str(qa_odcs_out) if qa_odcs_out else None
+            )
+        audit_path.write_text(json.dumps(audit, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
 def prune_uninhabited_bef_unassigned_from_staged_spine(
     spine_dir: Path | str,
     census_rdo_bef_parquet: Path | str,
@@ -1210,7 +1292,7 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
     """Prune uninhabited BEF-unassigned water blocks in existing unified 2024 spine files.
 
     Leaves states with zero unassigned blocks untouched (preserving symlinks or existing files)
-    and rewrites only affected state partitions atomically with synchronized n_blocks_2020.
+    and rewrites affected state partitions, QA scorecard, and audit receipt atomically.
     """
     spine_root = Path(spine_dir)
     pbw_dir = spine_root / "precinct_block_weights_2024"
@@ -1231,6 +1313,7 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
         else UNIFIED_2024_ALL_STATES
     )
     pruned_by_state: dict[str, int] = {}
+    updated_state_metrics: dict[str, dict[str, Any]] = {}
     for st in target_states:
         pbw_path = pbw_dir / f"state={st}.parquet"
         pcw_path = pcw_dir / f"state={st}.parquet"
@@ -1276,6 +1359,8 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
             pcw_path,
             receipt_path_for(pbw_path),
             receipt_path_for(pcw_path),
+            odcs_path_for(pbw_path),
+            odcs_path_for(pcw_path),
         ):
             if target.is_symlink():
                 target.unlink()
@@ -1310,6 +1395,20 @@ def prune_uninhabited_bef_unassigned_from_staged_spine(
             write_odcs=write_odcs,
         )
         pruned_by_state[st] = n_dropped
+        updated_state_metrics[st] = {
+            "precinct_row_count": int(len(xw)),
+            "block_crosswalk_count": int(len(wt_df)),
+            "max_block_weight_sum_err": float(wt_stats["max_block_weight_sum_err"]),
+            "max_precinct_weight_sum_err": float(wt_stats["max_precinct_weight_sum_err"]),
+        }
+
+    if pruned_by_state:
+        _reconcile_staged_spine_qa_and_audit(
+            spine_root,
+            pruned_by_state=pruned_by_state,
+            updated_state_metrics=updated_state_metrics,
+            write_odcs=write_odcs,
+        )
     return pruned_by_state
 
 

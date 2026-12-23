@@ -90,4 +90,6 @@ ME,CHEBEAGUE ISLAND,2004,2030,2309999902,23005,23005,municipality_single_county,
 ME,EDMUNDS TWP,2004,2030,2309999903,23029,23029,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Edmunds Township (Washington County 23029)"
 ME,INDIAN TOWNSHIP,2004,2030,2309999904,23029,23029,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Indian Township (Washington County 23029)"
 ME,ROCKWOOD STRIP TWP,2004,2030,2309999905,23025,23025,municipality_single_county,"EAC synthetic county prefix 23099 placeholder for Rockwood Strip Township (Somerset County 23025)"
+ME,OLD ORCHARD BEACH,2004,2030,2303155085,23031,23031,municipality_single_county,"EAC lists this town under Old Town's code 2301955225; it is in York County (Census national_cousub2020.txt)"
+ME,OLD TOWN,2004,2030,2301955225,23019,23019,municipality_single_county,"EAC lists this city under Old Orchard Beach's code 2303155085; it is in Penobscot County (Census national_cousub2020.txt)"
 NH,LOW & BURBANKS GRANT 00,2004,2030,3300743620,33007,33007,municipality_single_county,"Unincorporated location in Coos County (33007); null FIPSCode in pre-2024 EAVS cycles (3300743620 in 2024)"

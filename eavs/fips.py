@@ -231,6 +231,14 @@ def _override_code_compatible(override: GeoOverride, code: str | None) -> bool:
         return True
     if override.geo_resolution == "municipal_board" and code_str == override.canonical_geo_id[:5]:
         return True
+    # A town's own entry corrects a town code that belongs to another town in the state.
+    if (
+        override.geo_resolution == "municipality_single_county"
+        and len(code_str) == 10
+        and code_str[:2] == override.canonical_geo_id[:2]
+        and not code_str.endswith("00000")
+    ):
+        return True
     if (
         override.geo_resolution in {"statewide", "territory_statewide"}
         and code_str == f"{override.canonical_geo_id}00000"

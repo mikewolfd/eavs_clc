@@ -225,6 +225,11 @@
   border-color: var(--on-night-muted);
 }
 
+.dd-input::placeholder {
+  color: var(--ink-muted);
+  opacity: 1;
+}
+
 .dd-byline {
   margin: 0;
   display: flex;
@@ -319,7 +324,7 @@
   }
   .dd-masthead-actions {
     position: relative;
-    width: var(--masthead-actions-width);
+    min-width: var(--masthead-actions-width);
   }
   .dd-masthead-action {
     min-height: 36px;
@@ -412,6 +417,9 @@
   flex-direction: column;
   gap: 12px;
   padding: 16px;
+  /* In a short window the panel scrolls by itself. */
+  max-height: max(200px, calc(100dvh - 180px));
+  overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-md);
@@ -433,10 +441,17 @@
 }
 .dd-prompt-frame {
   padding-top: 12px;
+  flex-shrink: 0;
   overflow: hidden;
   background: var(--paper);
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
+}
+.dd-prompt-frame:focus-within {
+  box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--blue);
+}
+.dd-prompt-frame textarea:focus-visible {
+  box-shadow: none;
 }
 .dd-prompt-frame textarea {
   display: block;

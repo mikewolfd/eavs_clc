@@ -61,18 +61,18 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
   // On wide screens the site's mark takes the empty place beside the menu once the name has scrolled away.
   // On phones the bar gets a bottom edge once the credits have scrolled under it.
   useEffect(() => {
-    const observer = new IntersectionObserver(
-      (entries) => {
-        for (const e of entries) {
-          if (e.target === masthead.current) setNameInView(e.isIntersecting);
-          else setCreditsInView(e.isIntersecting);
-        }
-      },
+    const nameObserver = new IntersectionObserver((entries) => setNameInView(entries.at(-1)?.isIntersecting ?? true));
+    const creditsObserver = new IntersectionObserver(
+      (entries) => setCreditsInView(entries.at(-1)?.isIntersecting ?? true),
+      // The bar covers the top 60px of the screen.
       { rootMargin: '-60px 0px 0px 0px' },
     );
-    if (masthead.current) observer.observe(masthead.current);
-    if (credits.current) observer.observe(credits.current);
-    return () => observer.disconnect();
+    if (masthead.current) nameObserver.observe(masthead.current);
+    if (credits.current) creditsObserver.observe(credits.current);
+    return () => {
+      nameObserver.disconnect();
+      creditsObserver.disconnect();
+    };
   }, []);
 
   const handleHeaderSearch = (e: React.FormEvent) => {
@@ -116,11 +116,11 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
           <div className="dd-container flex items-center justify-between gap-2 lg:gap-0 min-h-[var(--header-height)]">
             <Link
               to="/"
-              className="lg:hidden inline-flex items-center gap-2.5 min-h-[44px] no-underline text-[var(--ink)]"
+              className="lg:hidden inline-flex items-center gap-2.5 min-w-0 min-h-[44px] no-underline text-[var(--ink)]"
               onClick={closeDrawer}
             >
               <BrandMark />
-              <span className="font-serif text-[clamp(17px,5.3vw,21px)] font-semibold tracking-tight leading-none whitespace-nowrap">
+              <span className="font-serif text-[clamp(17px,5.3vw,21px)] font-semibold tracking-tight leading-none min-w-0">
                 {SITE_NAME}
               </span>
             </Link>
@@ -149,7 +149,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
             </nav>
 
             {/* On wide screens Search sits right under the data links, in the same column. */}
-            <div className="flex items-center shrink-0 -mr-3 lg:mr-0 lg:w-[var(--masthead-actions-width)]">
+            <div className="flex items-center shrink-0 -mr-3 lg:mr-0 lg:min-w-[var(--masthead-actions-width)]">
               <button
                 ref={searchButton}
                 type="button"
@@ -221,8 +221,11 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
         {/* On phones and tablets this scrolls away, so that only the name, search and menu stay. */}
         <div ref={credits} className="lg:hidden border-b border-[var(--line)]">
-          <div className="dd-container relative flex items-center justify-between gap-3 pb-2">
-            <Byline />
+          <div className="dd-container relative flex flex-wrap items-center justify-between gap-x-3 pb-2">
+            {/* With enlarged text the data links move under the credits. */}
+            <div className="flex-1 basis-[120px]">
+              <Byline />
+            </div>
             <CatalogLinks />
           </div>
         </div>

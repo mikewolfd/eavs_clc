@@ -668,6 +668,8 @@ export interface ExploreRow {
   vcuAdminGrain?: string | null;
 }
 
+export type ExploreLevel = 'county' | 'state' | 'town';
+
 export interface ExploreResponse {
   measureKey: string;
   measureLabel: string;
@@ -675,7 +677,9 @@ export interface ExploreResponse {
   compareWithKey: string | null;
   compareWithLabel: string | null;
   compareWithUnit: MeasureUnit | null;
-  level: 'county' | 'state' | 'town';
+  level: ExploreLevel;
+  /** When no place at this level has a number: the levels where the same year and filters do find some. */
+  otherLevels: Array<{ level: ExploreLevel; reportedCount: number }>;
   townLevelAvailable?: boolean;
   year: number;
   availableYears: number[];

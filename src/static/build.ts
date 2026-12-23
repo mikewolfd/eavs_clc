@@ -120,9 +120,7 @@ async function saveAnswers(): Promise<Page[]> {
     await save(`/api/places/states?measure=${m.key}`);
     await save(`/api/explore?measure=${m.key}`);
     await save(`/api/explore?measure=${m.key}&level=state`);
-    if (m.levelSupport !== 'state') {
-      await save(`/api/explore?measure=${m.key}&level=town`);
-    }
+    await save(`/api/explore?measure=${m.key}&level=town`);
   }
 
   const results = await save<{ years: number[]; states: Array<{ abbr: string }> }>('/api/background/president');

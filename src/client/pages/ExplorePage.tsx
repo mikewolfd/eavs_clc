@@ -1,7 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
-import type { ExploreResponse } from '../../server/types';
+import type { ExploreLevel, ExploreResponse } from '../../server/types';
 import { ApiLink } from '../components/ApiLink';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { ScatterPlot, StateTileMap } from '../components/Charts';
@@ -9,6 +9,64 @@ import { YearNotice } from '../components/PlaceSections';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import { formatWilsonCI } from '../../server/analytics';
+
+const LEVEL_WORDS: Record<ExploreLevel, { adjective: string; places: string }> = {
+  county: { adjective: 'county', places: 'counties' },
+  state: { adjective: 'state', places: 'states' },
+  town: { adjective: 'city or town', places: 'cities and towns' },
+};
+
+/** Stands in for rows when no place at the chosen level has a number, and leads to the levels that do. */
+function NoNumbersHere({
+  data,
+  place,
+  stateFilter,
+  qualityFilters,
+  onSwitch,
+}: {
+  data: ExploreResponse;
+  place: string;
+  stateFilter: string;
+  qualityFilters: boolean;
+  onSwitch: (level: ExploreLevel) => void;
+}) {
+  const where = [
+    stateFilter && `in ${stateFilter.toUpperCase()}`,
+    place && `for places named “${place}”`,
+    `in ${data.year}`,
+    qualityFilters && 'with the data quality filters on',
+  ].filter(Boolean);
+  return (
+    <div className="px-5 py-10 text-center">
+      <p className="m-0 mx-auto text-[16px] font-medium text-[var(--ink)] text-balance">
+        We have no {LEVEL_WORDS[data.level].adjective} numbers for “{data.measureLabel}” {where.join(' ')}.
+      </p>
+      {data.otherLevels.length > 0 ? (
+        <>
+          <p className="mt-1 mb-4 mx-auto text-[14px] text-[var(--ink-soft)]">
+            We do have them for {data.otherLevels.map((l) => LEVEL_WORDS[l.level].places).join(', and for ')}.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2">
+            {data.otherLevels.map((l, i) => (
+              <button
+                key={l.level}
+                type="button"
+                onClick={() => onSwitch(l.level)}
+                className={`dd-btn ${i === 0 ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
+              >
+                Switch to {LEVEL_WORDS[l.level].places} ({l.reportedCount.toLocaleString('en-US')})
+              </button>
+            ))}
+          </div>
+        </>
+      ) : (
+        <p className="mt-1 mb-0 mx-auto text-[14px] text-[var(--ink-soft)]">
+          The other levels have none either. Try another year, or remove a filter.
+        </p>
+      )}
+    </div>
+  );
+}
 
 export function ExplorePage() {
   const [searchParams, setSearchParams] = useSearchParams();
@@ -19,21 +77,19 @@ export function ExplorePage() {
     viewParam === 'chart' || viewParam === 'map' || viewParam === 'table' ? viewParam : 'table';
 
   const [data, setData] = useState<ExploreResponse | null>(null);
+  // The filters behind the numbers on screen. While new ones load, the address is already ahead of them.
+  const [answered, setAnswered] = useState({ place: '', state: '', quality: false });
+  const results = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const latest = useLatest();
   usePageTitle('Chart and compare');
 
-  const measure = searchParams.get('measure') || data?.measureKey || 'mail_rejection_rate';
+  const measure = searchParams.get('measure') || 'mail_rejection_rate';
   const options = data?.measureOptions ?? [];
   const isStateOnlyMeasure = options.find((o) => o.key === measure)?.levelSupport === 'state';
   const compareWith = searchParams.get('compareWith') || '';
-  // The server switches to states for a measure that only exists by state.
-  const level: 'county' | 'state' | 'town' =
-    searchParams.get('level') === 'state'
-      ? 'state'
-      : searchParams.get('level') === 'town'
-        ? 'town'
-        : 'county';
+  const levelParam = searchParams.get('level');
+  const level: ExploreLevel = levelParam === 'state' || levelParam === 'town' ? levelParam : 'county';
   const year = Number(searchParams.get('year')) || undefined;
   const stateFilter = searchParams.get('state') || '';
   const placeQuery = searchParams.get('q') || '';
@@ -53,6 +109,8 @@ export function ExplorePage() {
       else sp.set(k, v);
     }
     if (!('page' in updates)) sp.delete('page');
+    // From the first choice on, the level only changes when the reader changes it.
+    if (!sp.has('level')) sp.set('level', effectiveLevel);
     setSearchParams(sp);
   };
 
@@ -71,7 +129,18 @@ export function ExplorePage() {
         sortDir,
         page,
         pageSize: 50,
-      }), setData, setError);
+      }), (answer) => {
+        // A link that names no level opens on one that has numbers.
+        const levelWithNumbers = levelParam ? undefined : answer.otherLevels[0]?.level;
+        if (levelWithNumbers) {
+          const sp = new URLSearchParams(window.location.search);
+          sp.set('level', levelWithNumbers);
+          setSearchParams(sp, { replace: true });
+          return;
+        }
+        setData(answer);
+        setAnswered({ place: placeQuery, state: stateFilter, quality: hideErrata || minCoverage80 });
+      }, setError);
   };
 
   useEffect(() => {
@@ -83,6 +152,22 @@ export function ExplorePage() {
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
   };
+
+  // Places that all say "Not reported" are still worth listing, unless another level has the numbers.
+  const isEmpty = data !== null && (data.totalMatched === 0 || data.otherLevels.length > 0);
+  const noNumbers = data && isEmpty && (
+    <NoNumbersHere
+      data={data}
+      place={answered.place}
+      stateFilter={answered.state}
+      qualityFilters={answered.quality}
+      onSwitch={(l) => {
+        // The button goes away with the message, so keyboard focus moves to the results.
+        results.current?.focus();
+        setParam({ level: l });
+      }}
+    />
+  );
 
   const exportUrl = `/api/explore/export.csv?${new URLSearchParams({
     measure,
@@ -176,10 +261,9 @@ export function ExplorePage() {
               <div className="grid grid-cols-2 gap-2" role="group" aria-label="Level">
                 <button
                   type="button"
-                  disabled={isStateOnlyMeasure}
                   aria-pressed={effectiveLevel === 'county'}
                   onClick={() => setParam({ level: 'county' })}
-                  className={`dd-btn disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'county' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
+                  className={`dd-btn ${effectiveLevel === 'county' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
                 >
                   Counties
                 </button>
@@ -193,10 +277,9 @@ export function ExplorePage() {
                 </button>
                 <button
                   type="button"
-                  disabled={isStateOnlyMeasure || data?.townLevelAvailable === false}
                   aria-pressed={effectiveLevel === 'town'}
                   onClick={() => setParam({ level: 'town' })}
-                  className={`dd-btn col-span-2 disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
+                  className={`dd-btn col-span-2 ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
                 >
                   Cities and towns
                 </button>
@@ -285,7 +368,7 @@ export function ExplorePage() {
           </aside>
 
           {/* Main output panel */}
-          <div className="min-w-0 space-y-5">
+          <div ref={results} tabIndex={-1} aria-label="Results" role="region" className="min-w-0 space-y-5">
             {error && <ErrorState message={error} onRetry={load} />}
             {!data && !error && <LoadingState message="Loading the table..." />}
             {data && (
@@ -305,9 +388,15 @@ export function ExplorePage() {
                       </button>
                     ))}
                   </div>
-                  <div className="font-mono-data text-[13px] text-[var(--ink-soft)]">
-                    <strong>{data.reportedCount.toLocaleString('en-US')}</strong> reported ·{' '}
-                    {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% reported)
+                  <div role="status" className="font-mono-data text-[13px] text-[var(--ink-soft)]">
+                    {isEmpty ? (
+                      <span className="sr-only">No numbers for these choices.</span>
+                    ) : (
+                      <>
+                        <strong>{data.reportedCount.toLocaleString('en-US')}</strong> reported ·{' '}
+                        {data.notReportedCount.toLocaleString('en-US')} not reported ({data.summary.coveragePct}% reported)
+                      </>
+                    )}
                   </div>
                 </div>
 
@@ -318,7 +407,8 @@ export function ExplorePage() {
                   onSwitch={(yr) => setParam({ year: String(yr) })}
                 />
 
-                {view === 'chart' && (
+                {view === 'chart' && isEmpty && <div className="dd-card">{noNumbers}</div>}
+                {view === 'chart' && !isEmpty && (
                   <ScatterPlot
                     points={data.scatterPoints}
                     xLabel={data.compareWithLabel ?? 'Registered voters (each step is 10 times more)'}
@@ -381,7 +471,14 @@ export function ExplorePage() {
                           </tr>
                         </thead>
                         <tbody>
-                          {data.rows.map((r) => {
+                          {isEmpty && (
+                            <tr>
+                              <td colSpan={data.compareWithLabel ? 6 : 5} className="!p-0">
+                                <div className="table-scroll-message">{noNumbers}</div>
+                              </td>
+                            </tr>
+                          )}
+                          {!isEmpty && data.rows.map((r) => {
                             const targetFips = r.countyFips ?? r.primaryCountyFips ?? null;
                             return (
                               <tr key={r.id}>
@@ -435,7 +532,7 @@ export function ExplorePage() {
                     </div>
 
                     {/* Pagination */}
-                    {data.totalMatched > data.pageSize && (
+                    {!isEmpty && data.totalMatched > data.pageSize && (
                       <div className="flex flex-wrap items-center justify-between gap-3">
                         <span className="font-mono-data text-[13px] text-[var(--ink-muted)]">
                           Showing {(data.page - 1) * data.pageSize + 1}–

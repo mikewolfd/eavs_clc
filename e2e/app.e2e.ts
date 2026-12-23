@@ -12,6 +12,16 @@ test('E2E 1: Home page shows nine topics and the data layers, and the records to
     assert.equal(await page.locator('main a[href^="/topics/"] h3').count(), 9, 'Home must show nine topic cards');
     assert.ok(bodyText.includes('All 88 tables'), 'Home must count the data library');
 
+    // The map shows one measure at a time. A state without a number is marked, not colored as low.
+    const alaska = page.locator('main a[href="/places/ak"]');
+    await alaska.waitFor({ timeout: 10_000 });
+    assert.equal(await page.locator('main a.state-tile').count(), 51, 'The map must link 50 states and D.C.');
+    assert.equal(await alaska.getAttribute('aria-label'), 'Alaska: Not reported');
+    const rejected = await page.locator('main a[href="/places/tx"]').getAttribute('aria-label');
+    await page.locator('#home-map-measure').selectOption('turnout_rate');
+    await page.locator('main a[href="/places/ak"]:not([aria-label*="Not reported"])').waitFor({ timeout: 10_000 });
+    assert.notEqual(await page.locator('main a[href="/places/tx"]').getAttribute('aria-label'), rejected);
+
     await page.goto(`${BASE_URL}/places`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('#places-map-measure', { timeout: 15_000 });
     assert.match(await page.locator('body').innerText(), /50 states, D\.C\. and 3,144 counties/i);

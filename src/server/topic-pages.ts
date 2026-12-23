@@ -222,6 +222,15 @@ function stateValues(store: CoreStore, key: string, year = store.latestYear) {
 
 const statePath = (abbr: string) => `/places/${abbr.toLowerCase()}`;
 const countyPath = (c: CountyYearRecord) => `${statePath(c.stateAbbr)}/${c.fips}`;
+/** The page for the place whose office this is: a state, a county, or a city that is its own county. */
+function officePath(store: CoreStore, office: string, stateAbbr: string): string | undefined {
+  if (/^state of /i.test(office)) return statePath(stateAbbr);
+  const bare = (s: string) => s.toLowerCase().replace(/^(city and county|city|county) of /, '').replace(/ (county|city)$/, '');
+  const same = [...store.countiesByFips.values()].filter((c) => c.stateAbbr === stateAbbr && bare(c.name) === bare(office));
+  // "Fairfax" could be the city or the county. Without a clear match there is no link.
+  const [county] = same.length === 1 ? same : same.filter((c) => c.name.toLowerCase() === office.toLowerCase());
+  return county && `${statePath(stateAbbr)}/${county.fips}`;
+}
 const nameOf = (store: CoreStore, abbr: string) => store.statesByAbbr.get(abbr)?.name ?? abbr;
 
 interface MoneyTables {
@@ -695,7 +704,7 @@ async function panelsFor(store: CoreStore, slug: string, t: Totals): Promise<Dat
           table: {
             columns: ['Office', 'Budget years', 'Total paid', 'Paid the most to'],
             rows: payers.map((p) => [
-              { text: p.key },
+              { text: p.key, to: officePath(store, str(p.rows[0]!.jurisdiction_name), str(p.rows[0]!.State_Abbr)) },
               { text: yearSpan(p.rows.map((r) => Number(r.Year))) },
               { text: usd(p.sum) },
               { text: groupSum(p.rows, (r) => str(r.vendor_parent_lineage), (r) => cleanNumeric(r.award_or_paid_usd))[0]?.key ?? 'Not recorded' },

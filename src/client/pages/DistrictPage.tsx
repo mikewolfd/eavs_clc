@@ -101,7 +101,11 @@ export function DistrictPage() {
             {data.measures.map((m) => (
               <div key={m.key} className="p-4 sm:p-5 grid grid-cols-1 md:grid-cols-[1.4fr_1fr_auto] gap-4 items-center">
                 <div>
-                  <p className="eyebrow m-0 mb-1">{TOPIC_BY_SLUG[m.topicSlug]?.name}</p>
+                  <p className="eyebrow m-0 mb-1">
+                    <Link to={`/topics/${m.topicSlug}`} className="text-inherit hover:underline">
+                      {TOPIC_BY_SLUG[m.topicSlug]?.name}
+                    </Link>
+                  </p>
                   <div className="flex flex-wrap items-center gap-2 mb-1">
                     <h3 className="font-semibold text-[15px] text-[var(--ink)] m-0">{m.label}</h3>
                     <StatusChip status={m.status} label={m.statusLabel} />

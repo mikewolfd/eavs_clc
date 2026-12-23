@@ -6,9 +6,21 @@ import { ApiLink } from '../components/ApiLink';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
 import { ScatterPlot, StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
+import { countyPath, statePath, townPath } from '../../places';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import { formatWilsonCI } from '../../server/analytics';
+
+/** The page of a place in the results, for the year on screen. */
+function pagePath(place: { id: string; stateAbbr: string; countyFips: string | null }, data: ExploreResponse): string {
+  const path =
+    data.level === 'town'
+      ? townPath(place.stateAbbr, place.id)
+      : place.countyFips
+        ? countyPath(place.stateAbbr, place.countyFips)
+        : statePath(place.stateAbbr);
+  return `${path}?year=${data.year}`;
+}
 
 const LEVEL_WORDS: Record<ExploreLevel, { adjective: string; places: string }> = {
   county: { adjective: 'county', places: 'counties' },
@@ -415,6 +427,7 @@ export function ExplorePage() {
                     yLabel={data.measureLabel}
                     yUnit={data.measureUnit}
                     xUnit={data.compareWithUnit ?? 'log10'}
+                    pagePath={(p) => pagePath(p, data)}
                   />
                 )}
 
@@ -422,6 +435,7 @@ export function ExplorePage() {
                   <StateTileMap
                     states={data.stateMap}
                     measureLabel={`${data.measureLabel} (${data.year})`}
+                    year={data.year}
                   />
                 )}
 
@@ -479,16 +493,11 @@ export function ExplorePage() {
                             </tr>
                           )}
                           {!isEmpty && data.rows.map((r) => {
-                            const targetFips = r.countyFips ?? r.primaryCountyFips ?? null;
                             return (
                               <tr key={r.id}>
                                 <td>
                                   <Link
-                                    to={
-                                      targetFips
-                                        ? `/places/${r.stateAbbr.toLowerCase()}/${targetFips}?year=${r.year}`
-                                        : `/places/${r.stateAbbr.toLowerCase()}?year=${r.year}`
-                                    }
+                                    to={pagePath(r, data)}
                                     className="font-medium text-[var(--blue)] hover:underline"
                                   >
                                     {r.name}

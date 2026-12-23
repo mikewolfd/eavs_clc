@@ -4,6 +4,7 @@ import { api, type CountyOption } from '../api';
 import type { StateMeasureCompare } from '../../server/types';
 import { TOPICS } from '../../server/topics';
 import { ErrorState, LoadingState, StatusChip } from '../components/UiPrimitives';
+import { MeasureLink } from '../components/PlaceText';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 
@@ -263,7 +264,12 @@ export function ComparePage() {
                           scope="row"
                           className="min-w-[116px] sm:min-w-[200px]"
                         >
-                          {label}
+                          <MeasureLink
+                            measure={mk}
+                            view={{ level: places.every((p) => /^\d/.test(p.id) && p.measures.some((m) => m.key === mk)) ? 'county' : 'state', year }}
+                          >
+                            {label}
+                          </MeasureLink>
                         </th>
                         {places.map((p) => {
                           const m = p.measures.find((x) => x.key === mk);

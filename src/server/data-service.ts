@@ -100,6 +100,7 @@ import type {
   StateReportingBar,
   VcuJurisdictionRow,
   VcuListResponse,
+  TownDetailResponse,
   ZipAreaResponse,
 } from './types.js';
 
@@ -1571,6 +1572,9 @@ function similarGroups(store: CoreStore, year: number): Map<string, CountyYearRe
   return groups;
 }
 
+/** How many similar counties a county page names. */
+const SIMILAR_SHOWN = 9;
+
 /** The smallest gap worth calling different, in the measure's own unit. */
 function minGapFor(unit: MeasureUnit): number {
   switch (unit) {
@@ -1598,7 +1602,7 @@ function compareWithSimilar(store: CoreStore, rec: CountyYearRecord, measureKey:
 }
 
 /** Says one measure in a sentence and compares it with the typical place. */
-function describeMeasure(spec: MeasureSpec, value: number, cmp: PeerComparison, level: 'state' | 'county'): string {
+function describeMeasure(spec: MeasureSpec, value: number, cmp: PeerComparison, level: 'state' | 'county' | 'town'): string {
   const say = (v: number, short = false): string => {
     switch (spec.unit) {
       case 'percent':
@@ -1626,7 +1630,9 @@ function describeMeasure(spec: MeasureSpec, value: number, cmp: PeerComparison, 
       ? ''
       : level === 'state'
         ? ` The typical state: ${say(cmp.peerMedian, true)}.`
-        : ` The typical similar county: ${say(cmp.peerMedian, true)}.`;
+        : level === 'town'
+          ? ` The typical office in the state: ${say(cmp.peerMedian, true)}.`
+          : ` The typical similar county: ${say(cmp.peerMedian, true)}.`;
   return `${say(value)}.${typical}`;
 }
 
@@ -2106,11 +2112,11 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
             ? ` (${lead.registeredVoters.toLocaleString('en-US')} registered voters)`
             : '';
       unknowns.push(
-        `County totals here exclude multi-county municipalities that cross county lines and report separately at the city/town level — including ${lead.jurisdictionName}${localShareText}.${stateDroppedPct ? ` Statewide in ${st?.name ?? rec.stateAbbr}, multi-county municipalities represent ${stateDroppedPct} of registered voters.` : ''} See the Cities and towns table below or open Towns & VCUs in Explore for municipal figures.`,
+        `County totals here exclude multi-county municipalities that cross county lines and report separately at the city/town level — including ${lead.jurisdictionName}${localShareText}.${stateDroppedPct ? ` Statewide in ${st?.name ?? rec.stateAbbr}, multi-county municipalities represent ${stateDroppedPct} of registered voters.` : ''} The Cities and towns table below has their own numbers.`,
       );
     } else {
       unknowns.push(
-        `County totals here exclude municipalities that cross county lines and are reported separately at the city/town level${stateDroppedPct ? ` (${stateDroppedPct} of registered voters statewide in ${st?.name ?? rec.stateAbbr})` : ''}. Open Towns & VCUs in Explore to see those municipalities directly.`,
+        `County totals here exclude municipalities that cross county lines and are reported separately at the city/town level${stateDroppedPct ? ` (${stateDroppedPct} of registered voters statewide in ${st?.name ?? rec.stateAbbr})` : ''}. Chart and compare lists each of them under Cities and towns.`,
       );
     }
   }
@@ -2144,6 +2150,13 @@ export async function getCountyDetail(fipsParam: string, yearParam?: number): Pr
     waitYear: store.waitYear,
     peerGroupLabel: bucket.label,
     peerCount: peers.length,
+    similarCounties: statewideEavsOnly || rec.registTot === null
+      ? []
+      : peers
+          .filter((p) => p.registTot !== null)
+          .sort((a, b) => Math.abs(a.registTot! - rec.registTot!) - Math.abs(b.registTot! - rec.registTot!))
+          .slice(0, SIMILAR_SHOWN)
+          .map((p) => ({ fips: p.fips, name: p.countyName, stateAbbr: p.stateAbbr })),
     registeredVoters: rec.registTot,
     turnoutTotal: rec.turnoutTot,
     ruralPct: rec.ruralPct,
@@ -2221,6 +2234,133 @@ export async function getVcuList(params: {
     townLevelAvailable: store.vcuRows.length > 0,
     totalCount: sorted.length,
     rows: sorted,
+  };
+}
+
+const TOWN_MEASURES = [
+  'mail_rejection_rate',
+  'mail_return_rate',
+  'purge_rate',
+  'nonvoting_removal_rate',
+  'voters_per_pollworker',
+  'provisional_rejection_per_1k',
+  'reporting_score',
+];
+/** With fewer offices than this in a state, "higher than most" would mean little. */
+const MIN_TOWN_PEERS = 10;
+
+const townHistoryCache = new WeakMap<CoreStore, Map<string, VcuJurisdictionRow[]>>();
+
+/** Every year on record for each city, town or other local election office, newest first. */
+function townHistories(store: CoreStore): Map<string, VcuJurisdictionRow[]> {
+  let byId = townHistoryCache.get(store);
+  if (!byId) {
+    byId = new Map();
+    for (const v of store.vcuRows) {
+      const id = v.canonicalGeoId.toUpperCase();
+      byId.set(id, [...(byId.get(id) ?? []), v]);
+    }
+    for (const rows of byId.values()) rows.sort((a, b) => b.year - a.year);
+    townHistoryCache.set(store, byId);
+  }
+  return byId;
+}
+
+/** One city or town, compared with the others in its state, which follow the same rules. */
+export async function getTownDetail(idParam: string, yearParam?: number): Promise<TownDetailResponse | null> {
+  const store = await getCoreStore();
+  const years = townHistories(store).get(idParam.trim().toUpperCase());
+  if (!years || !is50StateOrDc(store, years[0]!.stateAbbr)) return null;
+
+  const availableYears = years.map((v) => v.year);
+  // Some years are held back whole, so open on the newest one with numbers.
+  const latest = years.find((v) => v.registeredVoters !== null || v.turnoutTotal !== null) ?? years[0]!;
+  const town = years.find((v) => v.year === yearParam) ?? latest;
+  const { year, stateAbbr } = town;
+  const stateName = store.statesByAbbr.get(stateAbbr)?.name ?? stateAbbr;
+  const offices = store.vcuByStateYear.get(`${year}:${stateAbbr}`) ?? [];
+  const canCompare = offices.length >= MIN_TOWN_PEERS;
+
+  const measures: StateMeasureCompare[] = TOWN_MEASURES.map((key) => {
+    const spec = MEASURE_SPECS[key]!;
+    const mv = getMetricFromVcu(town, key);
+    const values = canCompare ? offices.map((o) => getMetricFromVcu(o, key).value) : [];
+    const enough = values.filter((v) => v !== null).length >= MIN_TOWN_PEERS;
+    const cmp = classifyVsPeers(mv.value, enough ? values : [], { minAbsoluteDiff: minGapFor(spec.unit) });
+    return {
+      key,
+      topicSlug: spec.topicSlug,
+      label: spec.label,
+      unit: spec.unit,
+      value: mv.value,
+      formattedValue: formatMeasureValue(mv.value, spec.unit),
+      peerMedian: cmp.peerMedian,
+      peerP25: cmp.peerP25,
+      peerP75: cmp.peerP75,
+      formattedPeerMedian: formatMeasureValue(cmp.peerMedian, spec.unit),
+      status: cmp.status,
+      statusLabel: mv.value !== null && !enough ? 'Too few to compare' : cmp.label,
+      plainSentence:
+        mv.value !== null
+          ? describeMeasure(spec, mv.value, cmp, 'town')
+          : key === 'voters_per_pollworker' && town.pworkerStatutoryFloorFlag
+            ? `Held back. ${stateName} reported the legal minimum number of poll workers, not how many really worked.`
+            : `No usable number for ${year}.`,
+      numerator: mv.numerator,
+      denominator: mv.denominator,
+      wilsonCI: spec.unit === 'percent' ? wilsonInterval(mv.numerator, mv.denominator) : null,
+      zScore: cmp.zScore,
+    };
+  });
+
+  const countyFips = town.countyFips ?? town.primaryCountyFips ?? null;
+  const name = town.jurisdictionName;
+  const sayList = (status: PeerStatus) => joinWords(measures.filter((m) => m.status === status).map((m) => m.label.toLowerCase()));
+  const [higher, lower] = [sayList('higher'), sayList('lower')];
+  const summarySentence = town.vtShiftQuarantineFlag
+    ? `The federal survey file for ${year} put some ${stateName} towns' numbers on the wrong rows, so we show none for ${year}. Pick another year.`
+    : measures.every((m) => m.value === null || m.key === 'reporting_score')
+      ? `We have no usable rates for ${name} in ${year}.`
+      : !canCompare
+        ? `${name} reports to the federal survey on its own, apart from its county. Too few other places in ${stateName} do that to compare it with them.`
+        : higher || lower
+          ? [
+              higher ? `In ${year}, ${name} was higher than most ${stateName} offices on: ${higher}.` : '',
+              lower ? `${higher ? 'It' : `In ${year}, ${name}`} was lower than most on: ${lower}.` : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+          : `In ${year}, ${name} looked typical next to other ${stateName} offices on everything it reported.`;
+
+  return {
+    id: town.canonicalGeoId,
+    name,
+    kind: town.vcuAdminGrain === 'municipal_board' ? 'city election board' : (town.vcuAdminGrain ?? 'municipality').replace(/_/g, ' '),
+    stateAbbr,
+    stateName,
+    county: countyFips
+      ? { fips: countyFips, name: store.countiesByFips.get(countyFips)?.name ?? countyFips, crossesCountyLines: town.isMultiCountyVcu }
+      : null,
+    year,
+    availableYears,
+    missingYear: yearParam && yearParam !== year ? yearParam : null,
+    officeCount: offices.length,
+    canCompare,
+    registeredVoters: town.registeredVoters,
+    turnoutTotal: town.turnoutTotal,
+    mailReturned: town.mailRet,
+    reportingPct: town.reportingPct ?? null,
+    summarySentence,
+    measures,
+    history: years
+      .map((v) => ({
+        year: v.year,
+        registeredVoters: v.registeredVoters,
+        turnoutTotal: v.turnoutTotal,
+        mailRejectionRate: v.mailRejectionRate,
+        purgeRate: v.purgeRate,
+      }))
+      .reverse(),
   };
 }
 

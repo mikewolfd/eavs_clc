@@ -142,7 +142,11 @@ export function WaitTimesPage() {
                         <span className="font-medium">{f.displayName}</span>
                       )}
                     </td>
-                    <td>{f.stateName}</td>
+                    <td>
+                      <Link to={`/places/${f.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
+                        {f.stateName}
+                      </Link>
+                    </td>
                     <td className="font-mono-data font-semibold">
                       {f.mrpWaitMeanMinutes !== null ? `${f.mrpWaitMeanMinutes.toFixed(1)} min` : 'No estimate'}
                     </td>

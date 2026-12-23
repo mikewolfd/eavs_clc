@@ -540,6 +540,37 @@ export interface VcuJurisdictionRow {
   pworkerStatutoryFloorFlag: boolean;
 }
 
+/** One city, town or other local election office that reports to the federal survey on its own. */
+export interface TownDetailResponse {
+  id: string;
+  name: string;
+  kind: string;
+  stateAbbr: string;
+  stateName: string;
+  /** The county it is in, or the main one when it crosses county lines. */
+  county: { fips: string; name: string; crossesCountyLines: boolean } | null;
+  year: number;
+  availableYears: number[];
+  /** Set when the reader asked for a year this place has no record for. */
+  missingYear: number | null;
+  /** Offices in the state with a record that year, this one included. */
+  officeCount: number;
+  canCompare: boolean;
+  registeredVoters: number | null;
+  turnoutTotal: number | null;
+  mailReturned: number | null;
+  reportingPct: number | null;
+  summarySentence: string;
+  measures: StateMeasureCompare[];
+  history: Array<{
+    year: number;
+    registeredVoters: number | null;
+    turnoutTotal: number | null;
+    mailRejectionRate: number | null;
+    purgeRate: number | null;
+  }>;
+}
+
 export interface VcuListResponse {
   stateAbbr?: string;
   stateName?: string;
@@ -608,6 +639,8 @@ export interface CountyDetailResponse {
   availableYears: number[];
   peerGroupLabel: string;
   peerCount: number;
+  /** The similar counties nearest in number of voters, nearest first. */
+  similarCounties: Array<{ fips: string; name: string; stateAbbr: string }>;
   registeredVoters: number | null;
   turnoutTotal: number | null;
   ruralPct: number | null;

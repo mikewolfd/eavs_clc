@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
+import { countyPath } from '../../places';
+import { PlaceText } from '../components/PlaceText';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import type { CheckVerdict, FindingDetail } from '../../server/types';
@@ -64,7 +66,13 @@ export function FindingDetailPage() {
               {finding.topicName}
             </Link>
             <span aria-hidden="true">/</span>
-            <span>{finding.placeName}</span>
+            {finding.countyFips && finding.stateAbbr ? (
+              <Link to={countyPath(finding.stateAbbr, finding.countyFips)} className="text-[var(--blue)] hover:underline">
+                {finding.placeName}
+              </Link>
+            ) : (
+              <span>{finding.placeName}</span>
+            )}
           </nav>
 
           <div className="flex flex-wrap items-center gap-3 mb-3">
@@ -77,7 +85,7 @@ export function FindingDetailPage() {
             {finding.title}
           </h1>
           <p className="text-[18px] leading-relaxed text-[var(--ink-soft)] m-0 mb-6 max-w-[68ch]">
-            {finding.subtitle}
+            <PlaceText text={finding.subtitle} />
           </p>
 
           <div className="flex flex-wrap items-center gap-3">
@@ -213,7 +221,7 @@ export function FindingDetailPage() {
                     {chk.source}
                   </div>
                   <p className="text-[15px] text-[var(--ink)] m-0 leading-relaxed">
-                    {chk.plainSummary}
+                    <PlaceText text={chk.plainSummary} except={finding.stateAbbr} />
                   </p>
                   {showNumbers && (
                     <p className="font-mono-data text-[12px] text-[var(--ink-muted)] mt-2 mb-0">
@@ -241,7 +249,7 @@ export function FindingDetailPage() {
                     {n.source}
                   </dt>
                   <dd className="m-0 text-[15px] leading-relaxed">
-                    {n.plainSummary}
+                    <PlaceText text={n.plainSummary} except={finding.stateAbbr} />
                     {showNumbers && (
                       <span className="block font-mono-data text-[12px] text-[var(--ink-muted)] mt-2">
                         {n.technicalDetail}
@@ -255,7 +263,7 @@ export function FindingDetailPage() {
         )}
 
         {/* What don't we know? */}
-        <UnknownsBox items={finding.unknowns} />
+        <UnknownsBox items={finding.unknowns} except={finding.stateAbbr} />
 
         {/* What can I do? */}
         <section aria-labelledby="do-heading" className="night-band rounded-[6px] p-6 sm:p-8">

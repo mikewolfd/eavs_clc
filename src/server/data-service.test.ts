@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { findStates } from '../places.js';
 import { layerFromTags } from './catalog.js';
 import {
   exportExploreCsv,
@@ -12,6 +13,7 @@ import {
   getMethodPayload,
   getQuestionDetail,
   getStateDetail,
+  getTownDetail,
   getWaitTimesPayload,
   searchAll,
 } from './data-service.js';
@@ -382,4 +384,41 @@ test('getExploreData keeps the asked level and names the levels that have number
   const noSuchYear = await getExploreData({ measure: 'voters_per_polling_place', level: 'town', year: 2022 });
   assert.equal(noSuchYear.year, 2022);
   assert.deepEqual(noSuchYear.otherLevels, [], 'Counties have this for 2024, not 2022');
+});
+
+test('A city or town page compares a place with its own state, and knows its county', async () => {
+  const boston = (await getTownDetail('2502507000'))!;
+  assert.equal(boston.stateAbbr, 'MA');
+  assert.equal(boston.county?.fips, '25025');
+  assert.ok(boston.canCompare && boston.officeCount > 300);
+  const inExplore = (await getExploreData({ measure: 'mail_rejection_rate', level: 'town', state: 'MA', year: boston.year, q: 'Boston' })).rows.find(
+    (r) => r.id === boston.id,
+  )!;
+  const mail = boston.measures.find((m) => m.key === 'mail_rejection_rate')!;
+  assert.deepEqual([mail.value, mail.status, mail.peerMedian], [inExplore.value, inExplore.status, inExplore.peerMedian]);
+
+  // The ids work in any case, because saved files have lowercase names.
+  const milwaukee = (await getTownDetail('wi_53000'))!;
+  assert.equal(milwaukee.county?.fips, '55079');
+  assert.equal(milwaukee.county?.crossesCountyLines, true);
+
+  // Only a few Illinois cities report on their own, so there is nothing fair to compare Chicago with.
+  const chicago = (await getTownDetail('1714000000'))!;
+  assert.equal(chicago.canCompare, false);
+  assert.ok(chicago.measures.every((m) => m.status !== 'higher' && m.status !== 'lower'));
+
+  // Vermont's 2024 file is held back, so its towns open on the newest year with numbers.
+  const burlington = (await getTownDetail('5000710675'))!;
+  assert.ok(burlington.registeredVoters !== null);
+  assert.ok(burlington.year < burlington.availableYears[0]!);
+  assert.equal(await getTownDetail('nowhere'), null);
+});
+
+test('Sentences link the states they name, not counties or cities that share the name', () => {
+  const linked = (text: string, except?: string) => findStates(text, except).flatMap((p) => p.stateAbbr ?? []);
+  assert.deepEqual(linked('West Virginia and Virginia left; Virginia came back.'), ['WV', 'VA']);
+  assert.deepEqual(linked('Washington County, Utah and Kansas City, Missouri'), ['UT', 'MO']);
+  assert.deepEqual(linked('Washington, D.C. and New York City'), []);
+  assert.deepEqual(linked('Texas and Ohio', 'TX'), ['OH']);
+  assert.equal(findStates('In Ohio, 2024').map((p) => p.text).join(''), 'In Ohio, 2024');
 });

@@ -17,18 +17,18 @@ test('E2E 1: Home page shows nine topics and the data layers, and the records to
     );
 
     // The map shows one measure at a time. A state without a number is marked, not colored as low.
-    const alaska = page.locator('main a[href="/places/ak"]');
+    const alaska = page.locator('main a.state-tile[href="/places/ak"]');
     await alaska.waitFor({ timeout: 10_000 });
     assert.equal(await page.locator('main a.state-tile').count(), 51, 'The map must link 50 states and D.C.');
     assert.equal(await alaska.getAttribute('aria-label'), 'Alaska: No usable number');
     const [hatched, plain] = await page
-      .locator('main a[href="/places/ak"], main a[href="/places/vt"]')
+      .locator('main a.state-tile[href="/places/ak"], main a.state-tile[href="/places/vt"]')
       .evaluateAll((tiles) => tiles.map((t) => getComputedStyle(t).backgroundImage));
     assert.ok(hatched!.includes('gradient') && plain === 'none', 'Only a state without a number is hatched');
-    const rejected = await page.locator('main a[href="/places/tx"]').getAttribute('aria-label');
+    const rejected = await page.locator('main a.state-tile[href="/places/tx"]').getAttribute('aria-label');
     await page.locator('#home-map-measure').selectOption('turnout_rate');
-    await page.locator('main a[href="/places/ak"]:not([aria-label*="No usable number"])').waitFor({ timeout: 10_000 });
-    assert.notEqual(await page.locator('main a[href="/places/tx"]').getAttribute('aria-label'), rejected);
+    await page.locator('main a.state-tile[href="/places/ak"]:not([aria-label*="No usable number"])').waitFor({ timeout: 10_000 });
+    assert.notEqual(await page.locator('main a.state-tile[href="/places/tx"]').getAttribute('aria-label'), rejected);
 
     await page.getByRole('button', { name: 'Show as a list' }).click();
     assert.equal(await page.locator('div[aria-label^="State list for Voter turnout"] tbody tr').count(), 51);
@@ -116,9 +116,7 @@ test('E2E 4: Places directory displays 51-state national map, switches measures,
 
     // Switch national map measure to Mail ballots rejected
     await page.locator('#places-map-measure').selectOption('mail_rejection_rate');
-    await page.waitForTimeout(300);
-    const headingText = await page.locator('body').innerText();
-    assert.ok(headingText.includes('Mail ballots rejected (2024)'), 'Map title should update to Mail ballots rejected');
+    await page.getByText('Mail ballots rejected (2024)').first().waitFor({ timeout: 15_000 });
 
     // Search filter narrows state table
     await page.locator('#places-filter').fill('Georgia');
@@ -441,6 +439,14 @@ test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Ex
     await page.waitForSelector('table.dd-table tbody tr', { timeout: 20_000 });
     const bostonRow = await page.locator('table.dd-table tbody').innerText();
     assert.match(bostonRow, /Boston/i);
+
+    // A town's name leads to its own page, and that page back to its county
+    await page.locator('table.dd-table tbody a', { hasText: /Boston/ }).first().click();
+    await page.waitForSelector('#town-compare-heading', { timeout: 20_000 });
+    assert.match(page.url(), /\/places\/ma\/towns\/2502507000\?year=\d{4}$/);
+    await page.locator('nav[aria-label="Breadcrumb"] a[href^="/places/ma/25025"]').click();
+    await page.waitForSelector('#county-vcus-heading', { timeout: 20_000 });
+    assert.ok((await page.locator('a[href^="/places/ma/towns/2502507000"]').count()) > 0, 'the county page links to the town');
 
     // Search -> Boston finds its city election office
     await page.goto(`${BASE_URL}/search?q=Boston`, { waitUntil: 'domcontentloaded' });

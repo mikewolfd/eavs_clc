@@ -89,7 +89,7 @@ export function HomePage() {
                 type="search"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="ZIP code, county or topic"
+                placeholder="ZIP code, county, town or topic"
                 className="dd-input flex-1 min-w-[220px]"
               />
               <button type="submit" className="dd-btn dd-btn-primary px-6">

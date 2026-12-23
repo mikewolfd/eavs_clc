@@ -267,7 +267,7 @@ test('WI statewide metrics include multi-county cities, Milwaukee surfaces City 
     assert.match(unknownsText, /City of Milwaukee/i);
     assert.match(unknownsText, /57%/);
     assert.match(unknownsText, /15\.5%/);
-    assert.match(unknownsText, /Towns & VCUs/i);
+    assert.match(unknownsText, /Cities and towns table below/i);
 
     const vcuByCounty = await getVcuList({ county: '55079', year: 2024 });
     assert.ok(vcuByCounty.rows.some((r) => r.canonicalGeoId === 'WI_53000'));
@@ -419,7 +419,7 @@ test('Explore county peer isolation separates statistical rollups from single-cl
     const bostonRes = await searchAll('Boston');
     assert.ok(bostonRes.bestMatch);
     assert.equal(bostonRes.bestMatch.badge, 'City or town · MA');
-    assert.equal(bostonRes.bestMatch.to, '/explore?level=town&state=MA&q=Boston%20City');
+    assert.equal(bostonRes.bestMatch.to, '/places/ma/towns/2502507000');
     assert.ok(bostonRes.groups.places.some((p) => p.badge === 'City or town · MA' && /Boston/i.test(p.title)));
 
     const hartfordRes = await searchAll('Hartford');
@@ -571,7 +571,7 @@ test('End-to-end verification against local Tier-C Parquets (when EAVS_VERIFY_TI
     for (const city of ['Boston', 'Cambridge', 'Lowell', 'Bridgeport', 'Hartford', 'Milwaukee', 'Burlington']) {
       const sr = await searchAll(city);
       assert.ok(
-        sr.groups.places.some((p) => p.badge.startsWith('City or town ·') && p.to.startsWith('/explore?level=town&state=')),
+        sr.groups.places.some((p) => p.badge.startsWith('City or town ·') && /^\/places\/[a-z]{2}\/towns\/\w+$/.test(p.to)),
         `searchAll("${city}") must include a city or town result`,
       );
     }

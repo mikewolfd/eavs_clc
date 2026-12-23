@@ -449,6 +449,7 @@ export function StateTileMap({
   measureLabel,
   header,
   note,
+  year,
   bare = false,
 }: {
   states: StateTileDatum[];
@@ -458,10 +459,13 @@ export function StateTileMap({
   header?: React.ReactNode;
   /** What the measure counts, in a sentence or two. */
   note?: string;
+  /** Keeps the reader in this year when they open a state. */
+  year?: number;
   /** Leaves out the card, and shrinks the map to fit its column instead of scrolling. */
   bare?: boolean;
 }) {
   const [asList, setAsList] = useState(false);
+  const pagePath = (abbr: string) => `/places/${abbr.toLowerCase()}${year ? `?year=${year}` : ''}`;
   const [pointedAt, setPointedAt] = useState<string | null>(null);
   const byAbbr = new Map(states.map((s) => [s.stateAbbr, s]));
   const hovered = pointedAt ? byAbbr.get(pointedAt) : undefined;
@@ -534,7 +538,7 @@ export function StateTileMap({
                 return (
                   <Link
                     key={cell.abbr}
-                    to={`/places/${cell.abbr.toLowerCase()}`}
+                    to={pagePath(cell.abbr)}
                     onMouseEnter={() => setPointedAt(cell.abbr)}
                     onFocus={() => setPointedAt(cell.abbr)}
                     onMouseLeave={() => setPointedAt(null)}
@@ -583,7 +587,7 @@ export function StateTileMap({
                   <tr key={s.stateAbbr}>
                     <td>
                       <Link
-                        to={`/places/${s.stateAbbr.toLowerCase()}`}
+                        to={pagePath(s.stateAbbr)}
                         className="font-medium text-[var(--blue)] hover:underline"
                       >
                         {s.stateName} ({s.stateAbbr})
@@ -614,6 +618,14 @@ export function StateTileMap({
 // ============================================================================
 // 4) ReportingBarsChart — 51-state reporting completeness bar strip
 // ============================================================================
+function BarState({ bar }: { bar: StateReportingBar }) {
+  return (
+    <Link to={`/places/${bar.stateAbbr.toLowerCase()}`} className="text-[var(--blue)] underline">
+      {bar.stateName}
+    </Link>
+  );
+}
+
 export function ReportingBarsChart({
   bars,
   lowPct,
@@ -686,9 +698,9 @@ export function ReportingBarsChart({
           })}
         </div>
         <div className="flex justify-between font-mono-data text-[12px] text-[var(--ink-muted)] mt-2 min-w-[660px]">
-          <span>Highest: {bars[0]?.stateAbbr} ({bars[0]?.reportedPct.toFixed(0)}%)</span>
+          <span>Highest: {bars[0] && <BarState bar={bars[0]} />} ({bars[0]?.reportedPct.toFixed(0)}%)</span>
           <span>50 states and D.C. sorted highest to lowest</span>
-          <span>Lowest: {bars[bars.length - 1]?.stateAbbr} ({bars[bars.length - 1]?.reportedPct.toFixed(0)}%)</span>
+          <span>Lowest: {bars.length > 0 && <BarState bar={bars[bars.length - 1]!} />} ({bars[bars.length - 1]?.reportedPct.toFixed(0)}%)</span>
         </div>
       </div>
 
@@ -792,6 +804,7 @@ export function ScatterPlot({
   yLabel,
   yUnit,
   xUnit,
+  pagePath,
 }: {
   points: Array<{
     id: string;
@@ -807,6 +820,7 @@ export function ScatterPlot({
   yLabel: string;
   yUnit: string;
   xUnit: string;
+  pagePath: (point: { id: string; stateAbbr: string; countyFips: string | null }) => string;
 }) {
   const [selected, setSelected] = useState<(typeof points)[number] | null>(null);
   if (points.length === 0) {
@@ -866,17 +880,10 @@ export function ScatterPlot({
         <div className="font-mono-data text-[12px]" aria-live="polite">
           {selected ? (
             <span>
-              <strong>{selected.name}</strong>: {formatAxisVal(selected.y, yUnit)}{' '}
-              <Link
-                to={
-                  selected.countyFips
-                    ? `/places/${selected.stateAbbr.toLowerCase()}/${selected.countyFips}`
-                    : `/places/${selected.stateAbbr.toLowerCase()}`
-                }
-                className="text-[var(--blue)] underline ml-1"
-              >
-                Open place →
+              <Link to={pagePath(selected)} className="font-semibold text-[var(--blue)] underline">
+                {selected.name}
               </Link>
+              : {formatAxisVal(selected.y, yUnit)}
             </span>
           ) : (
             <span className="text-[var(--ink-muted)]">Select a point to see the place</span>

@@ -13,6 +13,7 @@ import { DataTablePage } from './pages/DataTablePage';
 import { DistrictPage } from './pages/DistrictPage';
 import { PlacesIndexPage } from './pages/PlacesIndexPage';
 import { StatePage } from './pages/StatePage';
+import { TownPage } from './pages/TownPage';
 import { CountyPage } from './pages/CountyPage';
 import { ExplorePage } from './pages/ExplorePage';
 import { ZipPage } from './pages/ZipPage';
@@ -76,6 +77,7 @@ export function App() {
           <Route path="/places/zip" element={<ZipPage />} />
           <Route path="/places/compare" element={<ComparePage />} />
           <Route path="/places/:state/districts/:code" element={<DistrictPage />} />
+          <Route path="/places/:state/towns/:id" element={<TownPage />} />
           <Route path="/places/:state" element={<StatePage />} />
           <Route path="/places/:state/:fips" element={<CountyPage />} />
           <Route path="/data" element={<DataLibraryPage />} />

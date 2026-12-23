@@ -18,6 +18,7 @@ import type {
   TopicDetailResponse,
   ZipAreaResponse,
   ZipPlace,
+  TownDetailResponse,
   VcuListResponse,
 } from '../server/types';
 import { fetchJson } from './transport';
@@ -262,6 +263,8 @@ export const api = {
     return fetchJson<CountyDetailResponse>(`/api/places/county/${encodeURIComponent(fips)}${qs}`);
   },
 
+  getTown: (id: string, year?: number) =>
+    fetchJson<TownDetailResponse>(`/api/places/town/${encodeURIComponent(id)}${year ? `?year=${year}` : ''}`),
   getStateVcus(stateAbbr: string, year?: number, county?: string): Promise<VcuListResponse> {
     const sp = new URLSearchParams();
     if (year !== undefined) sp.set('year', String(year));

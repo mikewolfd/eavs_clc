@@ -5,13 +5,14 @@ import type { MeasureOption, StateDetailResponse, StateMeasureCompare } from '..
 import { formatWilsonCI } from '../../server/analytics';
 import { MeasureRangeBar } from './Charts';
 import { StatusChip } from './UiPrimitives';
+import { MeasureLink, type MeasureView } from './PlaceText';
 
 const FIRST_CHANGES = 6;
 
-const CHANGE_KIND: Record<StateDetailResponse['changeLog'][number]['category'], string> = {
-  law: 'State rule',
-  eric: 'Voter list sharing',
-  court: 'Court case',
+const CHANGE_KIND: Record<StateDetailResponse['changeLog'][number]['category'], { label: string; to: string }> = {
+  law: { label: 'State rule', to: '/topics/laws' },
+  eric: { label: 'Voter list sharing', to: '/topics/voter-rolls' },
+  court: { label: 'Court case', to: '/topics/laws' },
 };
 
 function todayIso(): string {
@@ -56,10 +57,13 @@ export function MeasureList({
   measures,
   showNumbers,
   typicalLabel,
+  view,
 }: {
   measures: StateMeasureCompare[];
   showNumbers: boolean;
   typicalLabel: string;
+  /** Which places a measure's name leads to. */
+  view: MeasureView;
 }) {
   const groups = TOPICS.map((t) => ({ topic: t, measures: measures.filter((m) => m.topicSlug === t.slug) })).filter(
     (g) => g.measures.length > 0,
@@ -83,7 +87,9 @@ export function MeasureList({
         >
           <div>
             <div className="flex flex-wrap items-center gap-2 mb-1">
-              <h3 className="font-semibold text-[15px] text-[var(--ink)] m-0">{m.label}</h3>
+              <h3 className="font-semibold text-[15px] text-[var(--ink)] m-0">
+                <MeasureLink measure={m.key} view={view}>{m.label}</MeasureLink>
+              </h3>
               <StatusChip status={m.status} label={m.statusLabel} />
             </div>
             <p className="text-[14px] text-[var(--ink-soft)] m-0">{m.plainSentence}</p>
@@ -143,7 +149,10 @@ export function RulesCard({
           </dl>
           <p className="text-[13px] text-[var(--ink-muted)] mt-4 mb-0">
             {stateName} rules in effect for the {rulesYear} general election. Sources:{' '}
-            {[...new Set(rules.map((r) => r.source))].join(', ')}.
+            {[...new Set(rules.map((r) => r.source))].join(', ')}.{' '}
+            <Link to="/topics/laws" className="text-[var(--blue)] underline">
+              Rules and court cases in every state
+            </Link>
           </p>
         </>
       )}
@@ -173,7 +182,10 @@ export function ChangesCard({
           {(showAll ? changes : changes.slice(0, FIRST_CHANGES)).map((ev, idx) => (
             <li key={idx} className="py-3">
               <div className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                {isFutureDate(ev.date) ? `Takes effect ${ev.date}` : ev.date} · {CHANGE_KIND[ev.category]}
+                {isFutureDate(ev.date) ? `Takes effect ${ev.date}` : ev.date} ·{' '}
+                <Link to={CHANGE_KIND[ev.category].to} className="text-[var(--blue)] hover:underline">
+                  {CHANGE_KIND[ev.category].label}
+                </Link>
               </div>
               <div className="font-medium text-[15px] text-[var(--ink)]">{ev.title}</div>
               <div className="text-[13px] text-[var(--ink-soft)] break-words">{ev.detail}</div>

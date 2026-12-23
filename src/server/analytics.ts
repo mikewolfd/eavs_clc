@@ -724,6 +724,8 @@ export function formatVcuDisplayName(
   s = s.replace(/\bVOTING\s+D$/i, 'VOTING DISTRICT');
   s = s.replace(/\bVOTING$/i, 'VOTING DISTRICT');
 
+  s = s.replace(/^SOUTH BURLINGTO$/i, 'SOUTH BURLINGTON');
+
   // Fix duplicated municipal suffix (e.g. MO "KANSAS CITY CITY" -> "KANSAS CITY")
   s = s.replace(/\b(CITY)\s+CITY$/i, '$1');
   s = s.replace(/\b(TOWN)\s+TOWN$/i, '$1');

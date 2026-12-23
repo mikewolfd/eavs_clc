@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { SITE_NAME } from '../site';
-import { Byline, CatalogLinks } from './Masthead';
+import { useDismiss } from '../use-dismiss';
+import { Byline, CatalogLinks, Icon } from './Masthead';
 
 function BrandMark() {
   return (
@@ -28,6 +29,8 @@ const NAV_ITEMS = [
   { label: 'How we know', to: '/how-we-know', match: /^\/how-we-know/ },
 ];
 
+const WAIT_TIMES_ITEM = { label: 'Live wait times', to: '/wait-times', match: /^\/wait-times/ };
+
 const FOOTER_LINKS = [
   { label: 'How we know', to: '/how-we-know' },
   { label: 'Data library', to: '/data' },
@@ -40,24 +43,42 @@ const FOOTER_LINKS = [
 export function SiteLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const navigate = useNavigate();
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [drawer, setDrawer] = useState<'search' | 'menu' | null>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const searchButton = useRef<HTMLButtonElement>(null);
+  const menuButton = useRef<HTMLButtonElement>(null);
+  const closeDrawer = () => setDrawer(null);
+  useDismiss(drawer !== null, closeDrawer, bar, drawer === 'search' ? searchButton : menuButton);
+  // Also after the browser's Back button.
+  useEffect(() => setDrawer(null), [location]);
+
   const masthead = useRef<HTMLDivElement>(null);
+  const credits = useRef<HTMLDivElement>(null);
   const [nameInView, setNameInView] = useState(true);
+  const [creditsInView, setCreditsInView] = useState(true);
   const [searchText, setSearchText] = useState('');
 
-  // Once the site's name has scrolled away, its mark takes the empty place beside the menu.
+  // On wide screens the site's mark takes the empty place beside the menu once the name has scrolled away.
+  // On phones the bar gets a bottom edge once the credits have scrolled under it.
   useEffect(() => {
-    const observer = new IntersectionObserver((entries) => setNameInView(entries.at(-1)?.isIntersecting ?? true));
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.target === masthead.current) setNameInView(e.isIntersecting);
+          else setCreditsInView(e.isIntersecting);
+        }
+      },
+      { rootMargin: '-60px 0px 0px 0px' },
+    );
     if (masthead.current) observer.observe(masthead.current);
+    if (credits.current) observer.observe(credits.current);
     return () => observer.disconnect();
   }, []);
 
   const handleHeaderSearch = (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = searchText.trim();
-    setSearchOpen(false);
-    setMobileMenuOpen(false);
+    closeDrawer();
     navigate(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/search');
   };
 
@@ -69,13 +90,13 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
 
       <header className="contents">
         <div ref={masthead} className="hidden lg:block">
-          <div className="dd-container flex items-center justify-between gap-6 pt-5 pb-3">
+          <div className="dd-container flex items-start justify-between gap-6 pt-6 pb-2">
             <div>
               <Link to="/" className="inline-flex items-center gap-2.5 min-h-[36px] no-underline text-[var(--ink)]">
                 <BrandMark />
                 <span className="font-serif text-[28px] font-semibold tracking-tight leading-none">{SITE_NAME}</span>
               </Link>
-              <div className="pl-9 pt-1">
+              <div className="pl-9">
                 <Byline />
               </div>
             </div>
@@ -83,15 +104,25 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
           </div>
         </div>
 
-        <div className="bg-[var(--paper)] lg:border-b border-[var(--line)] sticky top-0 z-40">
-          <div className="dd-container flex items-center justify-between gap-4 lg:gap-0 min-h-[var(--header-height)]">
+        <div
+          ref={bar}
+          onBlur={(e) => {
+            if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) closeDrawer();
+          }}
+          className={`bg-[var(--paper)] border-b sticky top-0 z-40 transition-colors lg:border-[var(--line)] ${
+            creditsInView && !drawer ? 'border-transparent' : 'border-[var(--line)]'
+          }`}
+        >
+          <div className="dd-container flex items-center justify-between gap-2 lg:gap-0 min-h-[var(--header-height)]">
             <Link
               to="/"
               className="lg:hidden inline-flex items-center gap-2.5 min-h-[44px] no-underline text-[var(--ink)]"
-              onClick={() => setMobileMenuOpen(false)}
+              onClick={closeDrawer}
             >
               <BrandMark />
-              <span className="font-serif text-[20px] font-semibold tracking-tight leading-none">{SITE_NAME}</span>
+              <span className="font-serif text-[clamp(17px,5.3vw,21px)] font-semibold tracking-tight leading-none whitespace-nowrap">
+                {SITE_NAME}
+              </span>
             </Link>
             <Link
               to="/"
@@ -101,7 +132,7 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
               <BrandMark />
             </Link>
 
-            <nav aria-label="Main navigation" className="hidden lg:flex flex-1 items-center gap-1">
+            <nav aria-label="Main navigation" className="hidden lg:flex flex-1 self-stretch gap-1">
               {NAV_ITEMS.map((item) => {
                 const active = item.match.test(location.pathname);
                 return (
@@ -117,45 +148,38 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
               })}
             </nav>
 
-            <div className="flex items-center gap-2 ">
+            {/* On wide screens Search sits right under the data links, in the same column. */}
+            <div className="flex items-center shrink-0 -mr-3 lg:mr-0 lg:w-[var(--masthead-actions-width)]">
               <button
+                ref={searchButton}
                 type="button"
-                onClick={() => setSearchOpen((v) => !v)}
-                aria-expanded={searchOpen}
+                onClick={() => setDrawer(drawer === 'search' ? null : 'search')}
+                aria-expanded={drawer === 'search'}
                 aria-controls="header-search-bar"
-                className="dd-btn dd-btn-secondary !px-3.5"
+                className="dd-icon-btn dd-search-btn"
               >
-                <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  <circle cx="9" cy="9" r="6.5" stroke="currentColor" strokeWidth="1.8" />
-                  <path d="M14 14L18 18" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
-                </svg>
-                <span className="max-[419px]:sr-only">Search</span>
+                <Icon name="search" />
+                <span className="max-lg:sr-only">Search</span>
               </button>
 
               <button
+                ref={menuButton}
                 type="button"
-                onClick={() => setMobileMenuOpen((v) => !v)}
-                aria-expanded={mobileMenuOpen}
+                onClick={() => setDrawer(drawer === 'menu' ? null : 'menu')}
+                aria-expanded={drawer === 'menu'}
                 aria-controls="mobile-nav-drawer"
-                className="lg:hidden dd-btn dd-btn-secondary !px-3"
-                aria-label={mobileMenuOpen ? 'Close menu' : 'Open menu'}
+                className="lg:hidden dd-icon-btn"
+                aria-label={drawer === 'menu' ? 'Close menu' : 'Open menu'}
               >
-                <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                  {mobileMenuOpen ? (
-                    <path d="M4 4L16 16M16 4L4 16" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  ) : (
-                    <path d="M3 5H17M3 10H17M3 15H17" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                  )}
-                </svg>
-                <span className="text-[14px] max-[419px]:sr-only">Menu</span>
+                <Icon name={drawer === 'menu' ? 'close' : 'menu'} />
               </button>
             </div>
           </div>
 
-          {searchOpen && (
-            <div id="header-search-bar" className="border-t border-[var(--line)] bg-[var(--paper-sunk)] py-3">
+          {drawer === 'search' && (
+            <div id="header-search-bar" className="dd-drawer py-4">
               <div className="dd-container">
-                <form onSubmit={handleHeaderSearch} role="search" className="flex flex-wrap sm:flex-nowrap gap-2 max-w-2xl">
+                <form onSubmit={handleHeaderSearch} role="search" className="flex gap-2 max-w-2xl lg:ml-9">
                   <label htmlFor="header-search-input" className="sr-only">
                     Search a county, state or topic
                   </label>
@@ -164,8 +188,8 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
                     type="search"
                     value={searchText}
                     onChange={(e) => setSearchText(e.target.value)}
-                    placeholder="Search a county, state or topic"
-                    className="dd-input flex-1 min-w-[200px]"
+                    placeholder="County, state or topic"
+                    className="dd-input flex-1 min-w-0"
                     autoFocus
                   />
                   <button type="submit" className="dd-btn dd-btn-primary">
@@ -176,43 +200,28 @@ export function SiteLayout({ children }: { children: React.ReactNode }) {
             </div>
           )}
 
-          {mobileMenuOpen && (
-            <nav
-              id="mobile-nav-drawer"
-              aria-label="Mobile navigation"
-              className="lg:hidden border-t border-[var(--line)] bg-[var(--paper)] py-2"
-            >
+          {drawer === 'menu' && (
+            <nav id="mobile-nav-drawer" aria-label="Mobile navigation" className="lg:hidden dd-drawer pb-2">
               <div className="dd-container flex flex-col">
-                {NAV_ITEMS.map((item) => {
-                  const active = item.match.test(location.pathname);
-                  return (
-                    <Link
-                      key={item.to}
-                      to={item.to}
-                      className="dd-nav-link border-b border-[var(--line)] last:border-b-0"
-                      aria-current={active ? 'page' : undefined}
-                      onClick={() => setMobileMenuOpen(false)}
-                    >
-                      {item.label}
-                    </Link>
-                  );
-                })}
-                <Link
-                  to="/wait-times"
-                  className="dd-nav-link"
-                  aria-current={location.pathname === '/wait-times' ? 'page' : undefined}
-                  onClick={() => setMobileMenuOpen(false)}
-                >
-                  Live wait times
-                </Link>
+                {[...NAV_ITEMS, WAIT_TIMES_ITEM].map((item) => (
+                  <Link
+                    key={item.to}
+                    to={item.to}
+                    className="dd-drawer-link"
+                    aria-current={item.match.test(location.pathname) ? 'page' : undefined}
+                    onClick={closeDrawer}
+                  >
+                    {item.label}
+                  </Link>
+                ))}
               </div>
             </nav>
           )}
         </div>
 
         {/* On phones and tablets this scrolls away, so that only the name, search and menu stay. */}
-        <div className="lg:hidden border-b border-[var(--line)]">
-          <div className="dd-container relative flex items-center justify-between gap-3 pt-1 pb-3">
+        <div ref={credits} className="lg:hidden border-b border-[var(--line)]">
+          <div className="dd-container relative flex items-center justify-between gap-3 pb-2">
             <Byline />
             <CatalogLinks />
           </div>

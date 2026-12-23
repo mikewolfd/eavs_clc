@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import civicTechDcLogo from '../assets/civic-tech-dc.png';
 import tealWolfLogo from '../assets/tealwolf.png';
+import { useDismiss } from '../use-dismiss';
 import { AI_PROMPT, CATALOG_JSON_URL, CATALOG_PAGE_URL } from '../site';
 
 const CREDITS = [
@@ -14,7 +15,7 @@ export function Byline() {
     <p className="dd-byline">
       {CREDITS.map((c) => (
         <a key={c.name} href={c.url} className="dd-byline-credit">
-          <img src={c.logo} alt="" width={24} height={24} />
+          <img src={c.logo} alt="" width={26} height={26} />
           <span>
             <span className="dd-byline-role">{c.role} </span>
             <span className="dd-byline-name">{c.name}</span>
@@ -29,9 +30,12 @@ const ICONS = {
   open: 'M7 4H4v12h12v-3M10.5 4H16v5.5M16 4l-7 7',
   copy: 'M7 7V4h9v9h-3M4 7h9v9H4z',
   done: 'M4 10.5l4 4 8-9',
+  search: 'M9 3.5a5.5 5.5 0 1 0 0 11a5.5 5.5 0 0 0 0-11M13 13l4 4',
+  menu: 'M3 5.5h14M3 10h14M3 14.5h14',
+  close: 'M4.5 4.5l11 11M15.5 4.5l-11 11',
 };
 
-function Icon({ name }: { name: keyof typeof ICONS }) {
+export function Icon({ name }: { name: keyof typeof ICONS }) {
   return (
     <svg width="16" height="16" viewBox="0 0 20 20" fill="none" aria-hidden="true" className="shrink-0">
       <path d={ICONS[name]} stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" />
@@ -73,21 +77,16 @@ export function CatalogLinks() {
     if (open && copyResult === 'failed') promptBox.current?.select();
   }, [open, copyResult]);
 
+  useDismiss(open, close, root, button);
+
+  // Once the button has scrolled away, the panel would only cover the menu.
   useEffect(() => {
-    if (!open) return;
-    const closeOutside = (e: PointerEvent) => {
-      if (!root.current?.contains(e.target as Node)) close();
-    };
-    document.addEventListener('pointerdown', closeOutside);
-    // Once the button has scrolled away, the panel would only cover the menu.
+    if (!open || !root.current) return;
     const observer = new IntersectionObserver((entries) => {
       if (entries.at(-1)?.isIntersecting === false) close();
     });
-    if (root.current) observer.observe(root.current);
-    return () => {
-      document.removeEventListener('pointerdown', closeOutside);
-      observer.disconnect();
-    };
+    observer.observe(root.current);
+    return () => observer.disconnect();
   }, [open]);
 
   const message = {
@@ -98,14 +97,9 @@ export function CatalogLinks() {
   return (
     <div
       ref={root}
-      className="lg:relative flex flex-col items-start gap-1 shrink-0"
+      className="dd-masthead-actions"
       onBlur={(e) => {
         if (e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) close();
-      }}
-      onKeyDown={(e) => {
-        if (e.key !== 'Escape' || !open) return;
-        close();
-        button.current?.focus();
       }}
     >
       <a href={CATALOG_PAGE_URL} className="dd-masthead-action">
@@ -131,22 +125,31 @@ export function CatalogLinks() {
 
       {open && (
         <div id={panelId} className="dd-prompt-panel">
-          <p aria-hidden="true" className="m-0 flex items-start gap-2 min-h-[44px] text-[14px] font-medium text-[var(--ink)]">
+          <div className="flex items-start gap-2 min-h-[44px]">
             {copyResult === 'copied' && (
               <span className="mt-0.5 inline-flex p-0.5 rounded-full bg-[var(--live-soft)] text-[var(--live-ink)]">
                 <Icon name="done" />
               </span>
             )}
-            <span>{copyResult && message[copyResult]}</span>
-          </p>
-          <textarea
-            ref={promptBox}
-            aria-label="Prompt for an AI assistant"
-            readOnly
-            rows={8}
-            value={AI_PROMPT}
-            className="dd-input w-full !h-auto !py-2.5 text-[13px] leading-normal resize-y"
-          />
+            <p aria-hidden="true" className="m-0 flex-1 text-[14px] font-medium text-[var(--ink)]">
+              {copyResult && message[copyResult]}
+            </p>
+            <button
+              type="button"
+              aria-label="Close"
+              onClick={() => {
+                close();
+                button.current?.focus();
+              }}
+              className="dd-icon-btn -mt-3 -mr-3"
+            >
+              <Icon name="close" />
+            </button>
+          </div>
+          {/* The frame holds the padding, so that the prompt never shows half a line. */}
+          <div className="dd-prompt-frame">
+            <textarea ref={promptBox} aria-label="Prompt for an AI assistant" readOnly rows={8} value={AI_PROMPT} />
+          </div>
           <div className="flex flex-wrap items-center gap-x-4">
             <button type="button" onClick={() => void copyPrompt()} className="dd-btn dd-btn-secondary">
               Copy again
@@ -158,7 +161,7 @@ export function CatalogLinks() {
               Open the catalog as JSON
             </a>
           </div>
-          <p className="m-0 text-[13px] text-[var(--ink-muted)]">
+          <p className="m-0 text-[13px] text-[var(--ink-muted)] text-balance">
             AI assistants make mistakes. Check an answer against the tables it names.
           </p>
         </div>

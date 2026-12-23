@@ -342,3 +342,37 @@ test('E2E 11: The header credits the makers, links the catalog, and copies a pro
     }
   });
 });
+
+test('E2E 12: The phone menu and search open over the page and close again', async () => {
+  await withCleanPage(async (page) => {
+    for (const width of [320, 360, 412]) {
+      await page.setViewportSize({ width, height: 800 });
+      await page.goto(`${BASE_URL}/topics/votes`, { waitUntil: 'domcontentloaded' });
+      const heading = page.locator('main h1');
+      await heading.waitFor({ timeout: 15_000 });
+
+      const name = await page.locator('header a:visible span', { hasText: 'Data and Democracy' }).boundingBox();
+      assert.ok(name && name.height < 32, `The site's name must fit on one line at ${width}px`);
+
+      const before = await heading.boundingBox();
+      for (const [button, drawer] of [
+        ['Open menu', '#mobile-nav-drawer'],
+        ['Search', '#header-search-bar'],
+      ]) {
+        const opener = page.locator('header').getByRole('button', { name: button, exact: true });
+        await opener.click();
+        await page.locator(drawer).waitFor({ timeout: 5_000 });
+        assert.deepEqual(await heading.boundingBox(), before, `${button} must not push the page down`);
+        await page.keyboard.press('Escape');
+        await page.locator(drawer).waitFor({ state: 'detached', timeout: 5_000 });
+        assert.ok(await opener.evaluate((b) => b === document.activeElement), 'Escape must return to the button');
+      }
+
+      await page.getByRole('button', { name: 'Open menu' }).click();
+      assert.equal(await page.locator('#mobile-nav-drawer a[aria-current="page"]').textContent(), 'Topics');
+      await page.locator('#mobile-nav-drawer a', { hasText: 'Places' }).click();
+      await page.waitForURL('**/places');
+      await page.locator('#mobile-nav-drawer').waitFor({ state: 'detached', timeout: 5_000 });
+    }
+  });
+});

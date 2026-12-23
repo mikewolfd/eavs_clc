@@ -418,12 +418,12 @@ test('Explore county peer isolation separates statistical rollups from single-cl
 
     const bostonRes = await searchAll('Boston');
     assert.ok(bostonRes.bestMatch);
-    assert.equal(bostonRes.bestMatch.badge, 'Town / VCU · MA');
+    assert.equal(bostonRes.bestMatch.badge, 'City or town · MA');
     assert.equal(bostonRes.bestMatch.to, '/explore?level=town&state=MA&q=Boston%20City');
-    assert.ok(bostonRes.groups.places.some((p) => p.badge === 'Town / VCU · MA' && /Boston/i.test(p.title)));
+    assert.ok(bostonRes.groups.places.some((p) => p.badge === 'City or town · MA' && /Boston/i.test(p.title)));
 
     const hartfordRes = await searchAll('Hartford');
-    assert.ok(hartfordRes.groups.places.some((p) => p.badge === 'Town / VCU · CT' && /Hartford/i.test(p.title)));
+    assert.ok(hartfordRes.groups.places.some((p) => p.badge === 'City or town · CT' && /Hartford/i.test(p.title)));
 
     const bostonExplore = await getExploreData({ measure: 'mail_rejection_rate', level: 'town', year: 2024, state: 'MA', q: 'Boston' });
     assert.equal(bostonExplore.rows.length, 1);
@@ -571,8 +571,8 @@ test('End-to-end verification against local Tier-C Parquets (when EAVS_VERIFY_TI
     for (const city of ['Boston', 'Cambridge', 'Lowell', 'Bridgeport', 'Hartford', 'Milwaukee', 'Burlington']) {
       const sr = await searchAll(city);
       assert.ok(
-        sr.groups.places.some((p) => p.badge.startsWith('Town / VCU ·') && p.to.startsWith('/explore?level=town&state=')),
-        `searchAll("${city}") must include a Town / VCU result`,
+        sr.groups.places.some((p) => p.badge.startsWith('City or town ·') && p.to.startsWith('/explore?level=town&state=')),
+        `searchAll("${city}") must include a city or town result`,
       );
     }
 

@@ -395,7 +395,7 @@ test('E2E 12: The phone menu and search open over the page and close again', asy
   });
 });
 
-test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Explore Towns & VCUs, and VCU search work end to end', async () => {
+test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Explore cities and towns, and town search work end to end', async () => {
   await withCleanPage(async (page) => {
     // Middlesex County MA: statistical county rollup note, UnknownsBox caveats, and Cities & towns table
     await page.goto(`${BASE_URL}/places/ma/25017`, { waitUntil: 'domcontentloaded' });
@@ -413,7 +413,7 @@ test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Ex
     assert.match(mkeText, /City of Milwaukee/i);
     assert.match(mkeText, /Multi-county city/i);
 
-    // Explore -> Towns & VCUs filters by place name & state
+    // Explore -> Cities and towns filters by place name & state
     await page.goto(`${BASE_URL}/explore?level=town&measure=mail_rejection_rate&state=MA&q=Boston`, {
       waitUntil: 'domcontentloaded',
     });
@@ -421,9 +421,9 @@ test('E2E 13: Statistical-county rollups, Milwaukee multi-county VCU caveats, Ex
     const bostonRow = await page.locator('table.dd-table tbody').innerText();
     assert.match(bostonRow, /Boston/i);
 
-    // Search -> Boston finds Town / VCU office
+    // Search -> Boston finds its city election office
     await page.goto(`${BASE_URL}/search?q=Boston`, { waitUntil: 'domcontentloaded' });
     await page.waitForSelector('section[aria-label="Best match"]', { timeout: 15_000 });
-    assert.match(await page.locator('section[aria-label="Best match"]').innerText(), /Town \/ VCU/i);
+    assert.match(await page.locator('section[aria-label="Best match"]').innerText(), /City or town/i);
   });
 });

@@ -236,7 +236,7 @@ export function PlacesIndexPage() {
                           {s.stateName} ({s.stateAbbr})
                         </Link>
                         {grainBadge && (
-                          <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                          <span className="ml-2 text-[12px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
                             {grainBadge}
                           </span>
                         )}

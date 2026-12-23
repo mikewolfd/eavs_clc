@@ -153,6 +153,7 @@ VALID_COST_CLASSES: frozenset[str] = frozenset(
 VALID_REVENUE_SOURCES: frozenset[str] = frozenset(
     {"county_general", "state_reimbursement", "hava_federal", "private_grant", "unsplit"}
 )
+VALID_ALFIN_UNIT_SCOPES: frozenset[str] = frozenset({"county_gov_only", "all_local_units_combined"})
 VALID_USD_BASES: frozenset[str] = frozenset(
     {"annual_cash_disbursement", "contract_ceiling_award", "purchase_order_encumbrance"}
 )
@@ -280,9 +281,45 @@ CT_PLANNING_REGION_FIPS: frozenset[str] = frozenset(
     {"09110", "09120", "09130", "09140", "09150", "09160", "09170", "09180", "09190"}
 )
 NEW_ENGLAND_MUNI_STATES: frozenset[str] = frozenset({"CT", "MA", "ME", "NH", "RI", "VT"})
+VCU_MUNI_STATES: frozenset[str] = frozenset(NEW_ENGLAND_MUNI_STATES | {"WI"})
 INDEPENDENT_CITY_COUNTY_EQUIV_STATES: frozenset[str] = frozenset({"VA", "MO", "MD", "NV", "DC"})
+_VCU_SUBCOUNTY_JTYPES: frozenset[str] = frozenset(
+    {
+        "city",
+        "town",
+        "township",
+        "village",
+        "borough",
+        "municipality",
+        "county subdivision",
+        "cdp",
+        "ward",
+        "municipal_board",
+    }
+)
+_MART6_NON_ADMISSIBLE_DQ_FLAGS: frozenset[str] = frozenset(
+    _CYCLE4_EXCLUDED_DQ_FLAGS
+    | {
+        "mi_county_clerk_partial_authority_excludes_munis",
+        "nyc_five_borough_consolidated",
+    }
+)
+_MART6_SOURCE_PRIORITY: dict[str, int] = {
+    "ny_osc_st3": 1,
+    "wa_sao_fit": 2,
+    "mi_treasury_f65": 3,
+    "va_apa_exhibit_c1": 4,
+    "ca_sco": 5,
+    "mohr_mit_opcap": 6,
+    "mohr_general": 7,
+    "wi_dor_cmreb": 8,
+    "ct_opm_ucoa": 9,
+}
 
 _FIVE_DIGIT_FIPS_RE = re.compile(r"^\d{5}$")
+_TEN_DIGIT_FIPS_RE = re.compile(r"^\d{10}$")
+_VCU_MUNI_PREFIX_RE = re.compile(r"^(?:TOWN|CITY|VILLAGE|TOWNSHIP|BOROUGH|PLANTATION)\s+OF\s+")
+_VCU_ST_ABBR_RE = re.compile(r"\bST\.?\s+")
 _ISO_DATE_ONLY_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 _EPB_RE = re.compile(r"\b(?:POLL\s*BOOKS?|POLLBOOKS?|POLLPAD|EPBS?)\b", re.IGNORECASE)
 _BALLOT_TRACK_RE = re.compile(
@@ -330,6 +367,8 @@ COUNTY_ELECTION_BUDGETS_HARMONIZED_SCHEMA: tuple[tuple[str, pa.DataType], ...] =
     ("alfin_code89_general_gov_usd", pa.float64()),
     ("alfin_total_direct_exp_usd", pa.float64()),
     ("alfin_survey_kind", pa.string()),
+    ("alfin_has_county_gov", pa.bool_()),
+    ("alfin_unit_scope", pa.string()),
     ("election_share_of_county_budget", pa.float64()),
     ("eavs_active_voters", pa.float64()),
     ("eavs_fed_general_ballots_4yr", pa.float64()),
@@ -538,9 +577,12 @@ DATASET_SPECS: dict[str, DatasetSpec] = {
             "CT OPM) into election_only rankings.",
             "Census ALFIN pools elections inside Function Code 89 (General Government NEC) and "
             "serves strictly as a county fiscal-capacity denominator with zero imputed national "
-            "county election dollars. Unsampled county governments in annual_sample years, $0.00 "
-            "Code 89 non-reports, and impossible election_share_of_county_budget >= 1.0 ratios "
-            "are nulled.",
+            "county election dollars. alfin_has_county_gov and alfin_unit_scope explicitly "
+            "distinguish 'county_gov_only' denominators from 'all_local_units_combined' "
+            "denominators in states with abolished or partial county governments (e.g., MA, CT, "
+            "RI). Unsampled county governments in annual_sample years, $0.00 Code 89 non-reports, "
+            "mismatched county_gov_only / all_local_units_combined ratios, and impossible "
+            "election_share_of_county_budget >= 1.0 ratios are nulled.",
             "eavs_fed_general_ballots_4yr sums 2 biennial federal-general EAVS F1a cycles in "
             "[Year-3, Year] and omits odd-year local and primary ballots. County-years flagged "
             "by eavs_denominator_anomaly_flag (EAVS regist_tot_jump_flag or active voters below "
@@ -676,6 +718,30 @@ def _clean_fips5(val: Any) -> str | None:
     if text.isdigit() and 1 <= len(text) <= 5:
         return text.zfill(5)
     return None
+
+
+def _clean_fips10(val: Any) -> str | None:
+    text = clean_opt_str_scalar(val)
+    if text is None:
+        return None
+    if _TEN_DIGIT_FIPS_RE.match(text):
+        return text
+    if text.isdigit() and 1 <= len(text) <= 10:
+        return text.zfill(10)
+    return None
+
+
+def _normalize_vcu_muni_name(val: Any) -> str | None:
+    """Deterministically normalize a sub-county municipal/town name while preserving City/Town."""
+    text = clean_opt_str_scalar(val)
+    if text is None:
+        return None
+    norm = text.upper().replace("'", "")
+    norm = _VCU_MUNI_PREFIX_RE.sub("", norm)
+    norm = _VCU_ST_ABBR_RE.sub("SAINT ", norm)
+    norm = re.sub(r"[^A-Z0-9\s]", " ", norm)
+    norm = re.sub(r"\s+", " ", norm).strip()
+    return norm or None
 
 
 def _to_float_series(s: pd.Series) -> pd.Series:
@@ -895,16 +961,23 @@ def attach_eavs_cycle_denominators(
 
 
 def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
-    """Normalize ALFIN county fiscal-capacity denominator (strictly general_admin_proxy)."""
+    """Normalize ALFIN county fiscal-capacity denominator (strictly general_admin_proxy).
+
+    Preserves ``alfin_has_county_gov`` (nullable boolean) and ``alfin_unit_scope``
+    (``"county_gov_only"`` vs ``"all_local_units_combined"``) so callers never silently mix
+    county-government-only totals with all-local-units-combined totals inside the same state.
+    """
     if alfin_df.empty:
         return pd.DataFrame(
-            columns=[
-                "Year",
-                "county_fips_2022",
-                "alfin_code89_general_gov_usd",
-                "alfin_total_direct_exp_usd",
-                "alfin_survey_kind",
-            ]
+            {
+                "Year": pd.Series(dtype="Int64"),
+                "county_fips_2022": pd.Series(dtype="object"),
+                "alfin_code89_general_gov_usd": pd.Series(dtype="float64"),
+                "alfin_total_direct_exp_usd": pd.Series(dtype="float64"),
+                "alfin_survey_kind": pd.Series(dtype="object"),
+                "alfin_has_county_gov": pd.Series(dtype="boolean"),
+                "alfin_unit_scope": pd.Series(dtype="string"),
+            }
         )
 
     if "coa_scope_grade" in alfin_df.columns:
@@ -920,11 +993,12 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
     df["county_fips_2022"] = df["county_fips_2022"].map(_clean_fips5)
     df = df[df["Year"].notna() & df["county_fips_2022"].notna()].copy()
 
-    has_cg = (
-        df["has_county_gov"].fillna(False).astype(bool)
-        if "has_county_gov" in df.columns
-        else pd.Series(False, index=df.index)
-    )
+    if "has_county_gov" in df.columns:
+        alfin_has_cg = df["has_county_gov"].astype("boolean")
+        has_cg = alfin_has_cg.fillna(False).astype(bool)
+    else:
+        alfin_has_cg = pd.Series(pd.NA, index=df.index, dtype="boolean")
+        has_cg = pd.Series(False, index=df.index, dtype=bool)
     survey_kind = (
         df["alfin_survey_kind"].map(clean_opt_str_scalar)
         if "alfin_survey_kind" in df.columns
@@ -978,6 +1052,14 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
     survey_kind = pd.Series(survey_kind, index=df.index, dtype="object").where(
         has_any_alfin_dollars, None
     )
+    unit_scope_raw = np.where(
+        has_cg,
+        "county_gov_only",
+        np.where(allow_all_units_fallback, "all_local_units_combined", None),
+    )
+    unit_scope = pd.Series(unit_scope_raw, index=df.index, dtype="string").where(
+        has_any_alfin_dollars, pd.NA
+    )
 
     out = pd.DataFrame(
         {
@@ -986,6 +1068,8 @@ def prepare_alfin_county_denominator(alfin_df: pd.DataFrame) -> pd.DataFrame:
             "alfin_code89_general_gov_usd": c89,
             "alfin_total_direct_exp_usd": tot,
             "alfin_survey_kind": survey_kind,
+            "alfin_has_county_gov": alfin_has_cg,
+            "alfin_unit_scope": unit_scope,
         }
     )
     return out.drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
@@ -1121,6 +1205,195 @@ def harmonize_mohr_general(
             "data_quality_flag": None,
         }
     )
+
+
+def harmonize_mohr_general_vcu(mohr_general_df: pd.DataFrame) -> pd.DataFrame:
+    """Preserve and normalize sub-county VCU/town/municipal rows from Mohr General Finance.
+
+    County-level ``harmonize_mohr_general`` filters strictly to counties and independent
+    county-equivalent cities, dropping 24,407 New England town rows (ME, MA, CT, VT, NH, RI)
+    plus sub-county municipal boards (e.g., IL cities). This helper preserves all sub-county
+    municipal/town rows cleanly for ``mart_9_vcu_jurisdictions`` without altering county-level
+    harmonization.
+    """
+    out_cols = [
+        "Year",
+        "State_Abbr",
+        "jurisdiction_name",
+        "normalized_muni_name",
+        "jurisdiction_type",
+        "fips_10_digit",
+        "county_fips_2022",
+        "county_fips_2020",
+        "ct_town_fips",
+        "total_expenditure",
+        "operating_expenditure",
+        "capital_expenditure",
+        "coa_scope_grade",
+        "source_system",
+    ]
+    if mohr_general_df.empty:
+        return pd.DataFrame(
+            {
+                "Year": pd.Series(dtype="Int64"),
+                "State_Abbr": pd.Series(dtype="string"),
+                "jurisdiction_name": pd.Series(dtype="string"),
+                "normalized_muni_name": pd.Series(dtype="string"),
+                "jurisdiction_type": pd.Series(dtype="string"),
+                "fips_10_digit": pd.Series(dtype="string"),
+                "county_fips_2022": pd.Series(dtype="string"),
+                "county_fips_2020": pd.Series(dtype="string"),
+                "ct_town_fips": pd.Series(dtype="string"),
+                "total_expenditure": pd.Series(dtype="float64"),
+                "operating_expenditure": pd.Series(dtype="float64"),
+                "capital_expenditure": pd.Series(dtype="float64"),
+                "coa_scope_grade": pd.Series(dtype="string"),
+                "source_system": pd.Series(dtype="string"),
+            }
+        )
+
+    df = mohr_general_df.copy()
+    df["Year"] = _to_int64_nullable(df["Year"])
+    df["State_Abbr"] = df["State_Abbr"].map(clean_opt_str_scalar)
+    df["State_Abbr"] = df["State_Abbr"].map(lambda s: s.upper() if s is not None else None)
+    jtype_raw = (
+        df["jurisdiction_type"].map(clean_opt_str_scalar)
+        if "jurisdiction_type" in df.columns
+        else pd.Series(None, index=df.index, dtype="object")
+    )
+    jtype_low = jtype_raw.fillna("").str.strip().str.lower()
+
+    is_state_total = jtype_low == "state"
+    is_county = jtype_low == "county"
+    is_indep_city = (jtype_low == "city") & df["State_Abbr"].isin(
+        INDEPENDENT_CITY_COUNTY_EQUIV_STATES
+    )
+    is_vcu_state_subcounty = df["State_Abbr"].isin(VCU_MUNI_STATES) & (~is_state_total & ~is_county)
+    is_explicit_subcounty_muni = jtype_low.isin(_VCU_SUBCOUNTY_JTYPES) & (~is_indep_city)
+
+    keep = (
+        df["Year"].notna()
+        & df["State_Abbr"].notna()
+        & (~is_state_total)
+        & (~is_county)
+        & (~is_indep_city)
+        & (is_vcu_state_subcounty | is_explicit_subcounty_muni)
+    )
+    sub = df.loc[keep].copy()
+    if sub.empty:
+        return pd.DataFrame(columns=out_cols)
+
+    if "jurisdiction_fips_10" in sub.columns:
+        f10 = sub["jurisdiction_fips_10"].map(_clean_fips10)
+    else:
+        f10 = pd.Series(None, index=sub.index, dtype="object")
+    if "fips_10_digit" in sub.columns:
+        f10_alt = sub["fips_10_digit"].map(_clean_fips10)
+        f10 = f10.where(f10.notna(), f10_alt)
+    ct_tfips = (
+        sub["ct_town_fips"].map(_clean_fips10)
+        if "ct_town_fips" in sub.columns
+        else pd.Series(None, index=sub.index, dtype="object")
+    )
+    f10 = f10.where(f10.notna(), ct_tfips)
+
+    fips22 = (
+        sub["county_fips_2022"].map(_clean_fips5)
+        if "county_fips_2022" in sub.columns
+        else pd.Series(None, index=sub.index, dtype="object")
+    )
+    fips20 = (
+        sub["county_fips_2020"].map(_clean_fips5)
+        if "county_fips_2020" in sub.columns
+        else pd.Series(None, index=sub.index, dtype="object")
+    )
+    fips20 = fips20.where(~fips22.isin(CT_PLANNING_REGION_FIPS), None)
+
+    jname = (
+        sub["jurisdiction_name"].map(clean_opt_str_scalar)
+        if "jurisdiction_name" in sub.columns
+        else pd.Series(None, index=sub.index, dtype="object")
+    )
+    norm_name = jname.map(_normalize_vcu_muni_name)
+
+    tot = (
+        _to_float_series(sub["total_expenditure"])
+        if "total_expenditure" in sub.columns
+        else pd.Series(np.nan, index=sub.index, dtype="float64")
+    )
+    tot = tot.where(tot >= 0.0, np.nan)
+
+    op_col = next(
+        (c for c in ("operating_expenditure", "operating_total") if c in sub.columns), None
+    )
+    op = (
+        _to_float_series(sub[op_col]).where(lambda s: s >= 0.0, np.nan)
+        if op_col is not None
+        else pd.Series(np.nan, index=sub.index, dtype="float64")
+    )
+    cap_col = next(
+        (c for c in ("capital_expenditure", "capital_outlay", "capital_total") if c in sub.columns),
+        None,
+    )
+    cap = (
+        _to_float_series(sub[cap_col]).where(lambda s: s >= 0.0, np.nan)
+        if cap_col is not None
+        else pd.Series(np.nan, index=sub.index, dtype="float64")
+    )
+
+    if "coa_scope_grade" in sub.columns:
+        raw_grade = sub["coa_scope_grade"].map(clean_opt_str_scalar)
+        coa_grade = raw_grade.where(raw_grade.isin(VALID_COA_SCOPE_GRADES), "election_only")
+    else:
+        coa_grade = pd.Series("election_only", index=sub.index, dtype="object")
+
+    out = pd.DataFrame(
+        {
+            "Year": sub["Year"].astype("Int64"),
+            "State_Abbr": sub["State_Abbr"].astype("string"),
+            "jurisdiction_name": pd.Series(jname, index=sub.index, dtype="string"),
+            "normalized_muni_name": pd.Series(norm_name, index=sub.index, dtype="string"),
+            "jurisdiction_type": pd.Series(
+                jtype_raw.loc[sub.index], index=sub.index, dtype="string"
+            ),
+            "fips_10_digit": pd.Series(f10, index=sub.index, dtype="string"),
+            "county_fips_2022": pd.Series(fips22, index=sub.index, dtype="string"),
+            "county_fips_2020": pd.Series(fips20, index=sub.index, dtype="string"),
+            "ct_town_fips": pd.Series(ct_tfips, index=sub.index, dtype="string"),
+            "total_expenditure": tot.astype("float64"),
+            "operating_expenditure": op.astype("float64"),
+            "capital_expenditure": cap.astype("float64"),
+            "coa_scope_grade": pd.Series(coa_grade, index=sub.index, dtype="string"),
+            "source_system": pd.Series("mohr_general", index=sub.index, dtype="string"),
+        }
+    )
+
+    # Deduplicate deterministically, preferring rows with observed expenditure and names.
+    fallback_id = (
+        out["county_fips_2022"].fillna("")
+        + "|"
+        + out["normalized_muni_name"].fillna("")
+        + "|"
+        + out["jurisdiction_type"].fillna("")
+    )
+    out["_dedup_key"] = out["fips_10_digit"].where(out["fips_10_digit"].notna(), fallback_id)
+    out["_has_exp"] = out["total_expenditure"].notna().astype(int)
+    out["_has_name"] = out["jurisdiction_name"].notna().astype(int)
+    out = (
+        out.sort_values(
+            ["Year", "State_Abbr", "_dedup_key", "_has_exp", "_has_name"],
+            ascending=[True, True, True, False, False],
+            kind="mergesort",
+            na_position="last",
+        )
+        .drop_duplicates(subset=["Year", "State_Abbr", "_dedup_key"], keep="first")
+        .drop(columns=["_dedup_key", "_has_exp", "_has_name"])
+        .reset_index(drop=True)
+    )
+    return out.loc[:, out_cols]
+
+
+export_vcu_mohr_general = harmonize_mohr_general_vcu
 
 
 def harmonize_mohr_mit_opcap(
@@ -2208,6 +2481,400 @@ def assign_preferred_source(df: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
+def select_mart6_budget_rows(
+    harmonized_df: pd.DataFrame,
+    *,
+    mi_wa_va_rollup_df: pd.DataFrame | None = None,
+) -> pd.DataFrame:
+    """Select one admissible county-year budget row for ``mart_6`` per ``(Year, county_fips_2022)``.
+
+    Preserves the strict harmonizer invariant that ``is_preferred_source == True`` is reserved
+    exclusively for ``coa_scope_grade == "election_only"`` rows, while enabling two Wave 2A
+    rescues without mutating archived harvest files:
+
+    1. Overlays ``mi_wa_va_rollup_df`` (if provided, normalized via ``harmonize_mi_wa_va_coa``)
+       so audited MI/WA/VA COA actuals (e.g., MI ``county_plus_muni_twp_total`` ``election_only``
+       rows from Wave 7-C) take precedence over legacy Mohr rows without editing archived
+       ``county_election_budgets_harmonized.parquet``.
+    2. Selects ``is_preferred_source == True`` first per ``(Year, county_fips_2022)``. For keys
+       with NO preferred ``election_only`` row (e.g., CT ``ct_opm_ucoa`` and WI ``wi_dor_cmreb``),
+       selects a single deterministic admissible ``general_admin_proxy`` fallback row with
+       ``is_admissible_county_budget = True``, strictly forcing ``is_preferred_source = False``,
+       ``is_headline_comparable = False``, ``election_spend_operating_usd = np.nan``,
+       ``election_spend_capital_usd = np.nan``, and ``election_share_of_county_budget = np.nan``.
+    """
+    has_harm = harmonized_df is not None and not harmonized_df.empty
+    has_mwv = mi_wa_va_rollup_df is not None and not mi_wa_va_rollup_df.empty
+    if not has_harm and not has_mwv:
+        empty = pd.DataFrame(
+            columns=[*COUNTY_ELECTION_BUDGETS_HARMONIZED_ALLOWLIST, "is_admissible_county_budget"]
+        )
+        empty["is_admissible_county_budget"] = pd.Series(dtype=bool)
+        return empty
+
+    frames: list[pd.DataFrame] = []
+    base_alfin_context: pd.DataFrame | None = None
+    existing_mwv_pks: set[tuple[int, str, str, str, str]] = set()
+
+    if has_harm:
+        base = harmonized_df.copy()
+        base["Year"] = _to_int64_nullable(base["Year"])
+        base["county_fips_2022"] = base["county_fips_2022"].map(_clean_fips5)
+        base = base[base["Year"].notna() & base["county_fips_2022"].notna()].copy()
+        if not base.empty:
+            for col in (
+                "State_Abbr",
+                "source_system",
+                "coa_scope_grade",
+                "spend_basis",
+                "cost_class",
+                "data_quality_flag",
+            ):
+                if col in base.columns:
+                    base[col] = base[col].map(clean_opt_str_scalar)
+                else:
+                    base[col] = None
+            if "authority_coverage_tier" in base.columns:
+                raw_tiers = [
+                    clean_opt_str_scalar(v) for v in base["authority_coverage_tier"].tolist()
+                ]
+            else:
+                raw_tiers = [None] * len(base)
+            base["authority_coverage_tier"] = [
+                t
+                if t is not None
+                else _default_authority_coverage_tier(
+                    str(s or ""), str(g or ""), clean_opt_str_scalar(st)
+                )
+                for t, s, g, st in zip(
+                    raw_tiers,
+                    base["source_system"].tolist(),
+                    base["coa_scope_grade"].tolist(),
+                    base["State_Abbr"].tolist(),
+                    strict=True,
+                )
+            ]
+            if "election_spend_total_usd" in base.columns:
+                base["election_spend_total_usd"] = _to_float_series(
+                    base["election_spend_total_usd"]
+                )
+            else:
+                base["election_spend_total_usd"] = np.nan
+            for col in (
+                "election_spend_operating_usd",
+                "election_spend_capital_usd",
+                "election_spend_debt_usd",
+                "election_share_of_county_budget",
+            ):
+                if col in base.columns:
+                    base[col] = _to_float_series(base[col])
+                else:
+                    base[col] = np.nan
+            if "is_headline_comparable" not in base.columns:
+                base["is_headline_comparable"] = False
+            else:
+                base["is_headline_comparable"] = (
+                    base["is_headline_comparable"].fillna(False).astype(bool)
+                )
+
+            alfin_ctx_cols = [
+                c
+                for c in (
+                    "alfin_code89_general_gov_usd",
+                    "alfin_total_direct_exp_usd",
+                    "alfin_survey_kind",
+                    "alfin_has_county_gov",
+                    "alfin_unit_scope",
+                )
+                if c in base.columns
+            ]
+            if alfin_ctx_cols:
+                ctx_sub = base[["Year", "county_fips_2022", *alfin_ctx_cols]].copy()
+                has_ctx = (
+                    ctx_sub["alfin_total_direct_exp_usd"].notna()
+                    if "alfin_total_direct_exp_usd" in ctx_sub.columns
+                    else pd.Series(True, index=ctx_sub.index)
+                )
+                base_alfin_context = (
+                    ctx_sub.loc[has_ctx]
+                    .drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
+                    .reset_index(drop=True)
+                )
+
+            mwv_in_base = base[base["source_system"].isin(MI_WA_VA_SOURCE_SYSTEMS)]
+            if not mwv_in_base.empty:
+                existing_mwv_pks = set(
+                    zip(
+                        mwv_in_base["Year"].astype(int),
+                        mwv_in_base["county_fips_2022"].astype(str),
+                        mwv_in_base["source_system"].astype(str),
+                        mwv_in_base["coa_scope_grade"].astype(str),
+                        mwv_in_base["spend_basis"].astype(str),
+                        strict=True,
+                    )
+                )
+            frames.append(base)
+
+    overlaid_mwv = False
+    if has_mwv:
+        assert mi_wa_va_rollup_df is not None
+        mwv_stage = harmonize_mi_wa_va_coa(mi_wa_va_rollup_df)
+        if not mwv_stage.empty:
+            if existing_mwv_pks:
+                pk_series = [
+                    (int(y), str(f), str(s), str(g), str(b))
+                    for y, f, s, g, b in zip(
+                        mwv_stage["Year"],
+                        mwv_stage["county_fips_2022"],
+                        mwv_stage["source_system"],
+                        mwv_stage["coa_scope_grade"],
+                        mwv_stage["spend_basis"],
+                        strict=True,
+                    )
+                ]
+                keep_new = [k not in existing_mwv_pks for k in pk_series]
+                mwv_stage = mwv_stage.loc[keep_new].copy()
+        if not mwv_stage.empty:
+            overlaid_mwv = True
+            # Carry upstream rollup headline flag only on clean election_only full-authority rows.
+            hl_lookup: dict[tuple[int, str, str, str, str], bool] = {}
+            if "is_headline_comparable" in mi_wa_va_rollup_df.columns:
+                raw_m = mi_wa_va_rollup_df.copy()
+                raw_m["Year"] = _to_int64_nullable(raw_m["Year"])
+                raw_m["county_fips_2022"] = raw_m["county_fips_2022"].map(_clean_fips5)
+                for r in raw_m.itertuples(index=False):
+                    if pd.isna(r.Year) or pd.isna(r.county_fips_2022):
+                        continue
+                    key = (
+                        int(r.Year),
+                        str(r.county_fips_2022),
+                        str(clean_opt_str_scalar(getattr(r, "source_system", None)) or ""),
+                        str(
+                            clean_opt_str_scalar(getattr(r, "coa_scope_grade", None))
+                            or "election_only"
+                        ),
+                        str(
+                            clean_opt_str_scalar(getattr(r, "spend_basis", None))
+                            or "actual_expenditure"
+                        ),
+                    )
+                    hl_val = getattr(r, "is_headline_comparable", False)
+                    hl_lookup[key] = bool(hl_val) if pd.notna(hl_val) else False
+
+            clean_elig = (
+                (mwv_stage["coa_scope_grade"] == "election_only")
+                & (mwv_stage["spend_basis"] == "actual_expenditure")
+                & (mwv_stage["authority_coverage_tier"].str.lower() != "county_gov_only")
+                & mwv_stage["data_quality_flag"].isna()
+                & mwv_stage["election_spend_total_usd"].notna()
+                & (mwv_stage["election_spend_total_usd"] > 0.0)
+            )
+            mwv_hl = [
+                bool(ok)
+                and hl_lookup.get(
+                    (int(y), str(f), str(s), str(g), str(b)),
+                    True,
+                )
+                for ok, y, f, s, g, b in zip(
+                    clean_elig.tolist(),
+                    mwv_stage["Year"],
+                    mwv_stage["county_fips_2022"],
+                    mwv_stage["source_system"],
+                    mwv_stage["coa_scope_grade"],
+                    mwv_stage["spend_basis"],
+                    strict=True,
+                )
+            ]
+            mwv_stage["is_headline_comparable"] = np.array(mwv_hl, dtype=bool)
+
+            if base_alfin_context is not None and not base_alfin_context.empty:
+                mwv_stage = mwv_stage.merge(
+                    base_alfin_context, on=["Year", "county_fips_2022"], how="left"
+                )
+            else:
+                mwv_stage["alfin_code89_general_gov_usd"] = np.nan
+                mwv_stage["alfin_total_direct_exp_usd"] = np.nan
+                mwv_stage["alfin_survey_kind"] = None
+                mwv_stage["alfin_has_county_gov"] = pd.Series(
+                    pd.NA, index=mwv_stage.index, dtype="boolean"
+                )
+                mwv_stage["alfin_unit_scope"] = pd.Series(
+                    pd.NA, index=mwv_stage.index, dtype="string"
+                )
+
+            tier_low_m = (
+                mwv_stage["authority_coverage_tier"].astype("string").str.strip().str.lower()
+            )
+            scope_low_m = (
+                mwv_stage["alfin_unit_scope"].astype("string").str.strip().str.lower()
+                if "alfin_unit_scope" in mwv_stage.columns
+                else pd.Series(pd.NA, index=mwv_stage.index, dtype="string")
+            )
+            c89_m = _to_float_series(mwv_stage["alfin_code89_general_gov_usd"])
+            tot_m = _to_float_series(mwv_stage["alfin_total_direct_exp_usd"]).where(
+                lambda s: s > 0.0, np.nan
+            )
+            share_ok_m = (
+                clean_elig
+                & (tier_low_m != "county_plus_muni_twp_total").fillna(True)
+                & ~(
+                    (scope_low_m == "all_local_units_combined").fillna(False)
+                    & (tier_low_m == "county_gov_only").fillna(False)
+                )
+                & c89_m.notna()
+                & (c89_m > 0.0)
+            )
+            raw_share_m = (_to_float_series(mwv_stage["election_spend_total_usd"]) / tot_m).where(
+                share_ok_m, np.nan
+            )
+            mwv_stage["election_share_of_county_budget"] = raw_share_m.where(
+                (raw_share_m >= 0.0) & (raw_share_m < 1.0), np.nan
+            )
+            frames.append(mwv_stage)
+
+    if not frames:
+        empty = pd.DataFrame(
+            columns=[*COUNTY_ELECTION_BUDGETS_HARMONIZED_ALLOWLIST, "is_admissible_county_budget"]
+        )
+        empty["is_admissible_county_budget"] = pd.Series(dtype=bool)
+        return empty
+
+    combined = pd.concat(frames, ignore_index=True)
+
+    # Re-resolve preferred election_only source when mi_wa_va_rollup_df overlaid or flag missing.
+    if overlaid_mwv or "is_preferred_source" not in combined.columns:
+        combined = assign_preferred_source(combined)
+    else:
+        combined["is_preferred_source"] = combined["is_preferred_source"].fillna(False).astype(bool)
+
+    dq_low = combined["data_quality_flag"].map(
+        lambda v: v.lower() if isinstance(v, str) and v.strip() else None
+    )
+    admissible_dq = dq_low.isna() | (~dq_low.isin(_MART6_NON_ADMISSIBLE_DQ_FLAGS))
+    st_up = combined["State_Abbr"].astype("string").str.strip().str.upper()
+    tier_low = combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
+    not_mi_county_only = ~(
+        (st_up == "MI").fillna(False) & (tier_low == "county_gov_only").fillna(False)
+    )
+
+    # 1. Select preferred election_only rows first (strictly unique on (Year, county_fips_2022)).
+    pref_mask = (
+        combined["is_preferred_source"].fillna(False).astype(bool)
+        & (combined["coa_scope_grade"] == "election_only")
+        & admissible_dq
+        & not_mi_county_only
+    )
+    pref = combined.loc[pref_mask].copy()
+    if not pref.empty:
+        pref["_hl_rank"] = np.where(pref["is_headline_comparable"].fillna(False), 0, 1)
+        pref["_basis_rank"] = np.where(pref["spend_basis"] == "actual_expenditure", 0, 1)
+        pref["_src_rank"] = pref["source_system"].map(
+            lambda s: _MART6_SOURCE_PRIORITY.get(str(s), 99)
+        )
+        pref = (
+            pref.sort_values(
+                [
+                    "Year",
+                    "county_fips_2022",
+                    "_hl_rank",
+                    "_basis_rank",
+                    "_src_rank",
+                    "source_system",
+                ],
+                kind="mergesort",
+            )
+            .drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
+            .drop(columns=["_hl_rank", "_basis_rank", "_src_rank"])
+        )
+        pref["is_admissible_county_budget"] = True
+
+    covered_keys: set[tuple[int, str]] = (
+        set(zip(pref["Year"].astype(int), pref["county_fips_2022"].astype(str), strict=True))
+        if not pref.empty
+        else set()
+    )
+
+    # 2. Deterministic solo-source general_admin_proxy fallback ONLY for uncovered keys.
+    uncovered = pd.Series(
+        [
+            (int(y), str(f)) not in covered_keys
+            for y, f in zip(combined["Year"], combined["county_fips_2022"], strict=True)
+        ],
+        index=combined.index,
+        dtype=bool,
+    )
+    proxy_mask = (
+        uncovered
+        & (combined["coa_scope_grade"] == "general_admin_proxy")
+        & combined["data_quality_flag"].isna()
+        & not_mi_county_only
+        & combined["election_spend_total_usd"].notna()
+        & (combined["election_spend_total_usd"] > 0.0)
+    )
+    fallback = combined.loc[proxy_mask].copy()
+    if not fallback.empty:
+        fallback["_basis_rank"] = np.where(fallback["spend_basis"] == "actual_expenditure", 0, 1)
+        fallback["_src_rank"] = fallback["source_system"].map(
+            lambda s: _MART6_SOURCE_PRIORITY.get(str(s), 99)
+        )
+        fallback = (
+            fallback.sort_values(
+                ["Year", "county_fips_2022", "_basis_rank", "_src_rank", "source_system"],
+                kind="mergesort",
+            )
+            .drop_duplicates(subset=["Year", "county_fips_2022"], keep="first")
+            .drop(columns=["_basis_rank", "_src_rank"])
+        )
+        fallback["is_admissible_county_budget"] = True
+        fallback["is_preferred_source"] = False
+        fallback["is_headline_comparable"] = False
+        fallback["election_spend_operating_usd"] = np.nan
+        fallback["election_spend_capital_usd"] = np.nan
+        fallback["election_share_of_county_budget"] = np.nan
+        for c4_col in (
+            "cycle4_operating_spend_usd",
+            "cycle4_capital_spend_usd",
+            "cycle4_operating_spend_per_active_voter",
+            "cycle4_operating_spend_per_fed_general_ballot",
+            "cycle4_total_spend_per_active_voter",
+        ):
+            if c4_col in fallback.columns:
+                fallback[c4_col] = np.nan
+
+    selected_parts = [p for p in (pref, fallback) if not p.empty]
+    if not selected_parts:
+        empty = combined.iloc[0:0].copy()
+        empty["is_admissible_county_budget"] = pd.Series(dtype=bool)
+        return empty
+
+    selected = (
+        pd.concat(selected_parts, ignore_index=True)
+        .sort_values(["Year", "county_fips_2022"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+
+    # Enforce budget-share government-tier & ALFIN unit-scope guard on output.
+    sel_tier = selected["authority_coverage_tier"].astype("string").str.strip().str.lower()
+    sel_scope = (
+        selected["alfin_unit_scope"].astype("string").str.strip().str.lower()
+        if "alfin_unit_scope" in selected.columns
+        else pd.Series(pd.NA, index=selected.index, dtype="string")
+    )
+    bad_share = (sel_tier == "county_plus_muni_twp_total").fillna(False) | (
+        (sel_scope == "all_local_units_combined").fillna(False)
+        & (sel_tier == "county_gov_only").fillna(False)
+    )
+    if bad_share.any() and "election_share_of_county_budget" in selected.columns:
+        selected.loc[bad_share, "election_share_of_county_budget"] = np.nan
+
+    dups = int(selected.duplicated(subset=["Year", "county_fips_2022"]).sum())
+    if dups > 0:
+        raise ValueError(
+            f"select_mart6_budget_rows produced {dups} duplicate (Year, county_fips_2022) keys."
+        )
+    return selected
+
+
 def compute_cycle4_metrics(df: pd.DataFrame) -> pd.DataFrame:
     """Compute rolling 4-year cycle sums and per-voter / per-ballot metrics per series."""
     out = df.copy()
@@ -2432,23 +3099,35 @@ def build_county_election_budgets_harmonized(
         combined["alfin_code89_general_gov_usd"] = np.nan
         combined["alfin_total_direct_exp_usd"] = np.nan
         combined["alfin_survey_kind"] = None
+        combined["alfin_has_county_gov"] = pd.Series(pd.NA, index=combined.index, dtype="boolean")
+        combined["alfin_unit_scope"] = pd.Series(pd.NA, index=combined.index, dtype="string")
 
     # Compute election_share_of_county_budget ONLY for clean county-government-grain election_only
     # rows with complete non-stub Census ALFIN general-government denominators (Code 89 > 0 AND
-    # total direct expenditure > 0); strictly NULL on MI county_plus_muni_twp_total and guard
-    # impossible shares >= 1.0.
+    # total direct expenditure > 0); strictly NULL on MI county_plus_muni_twp_total, strictly NULL
+    # whenever alfin_unit_scope == 'all_local_units_combined' & authority_coverage_tier ==
+    # 'county_gov_only', and guard impossible shares >= 1.0.
     tier_low = (
         combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
         if not combined.empty
         else pd.Series(dtype="string")
     )
     county_gov_tier_ok = (tier_low != "county_plus_muni_twp_total").fillna(True)
+    alfin_scope_low = (
+        combined["alfin_unit_scope"].astype("string").str.strip().str.lower()
+        if not combined.empty
+        else pd.Series(dtype="string")
+    )
+    alfin_scope_mismatch = (alfin_scope_low == "all_local_units_combined").fillna(False) & (
+        tier_low == "county_gov_only"
+    ).fillna(False)
     alfin_c89 = _to_float_series(combined["alfin_code89_general_gov_usd"])
     alfin_non_stub_ok = alfin_c89.notna() & (alfin_c89 > 0.0)
     elec_only = (
         (combined["coa_scope_grade"] == "election_only")
         & combined["data_quality_flag"].isna()
         & county_gov_tier_ok
+        & (~alfin_scope_mismatch)
         & alfin_non_stub_ok
     )
     alfin_tot = _to_float_series(combined["alfin_total_direct_exp_usd"]).where(
@@ -2475,6 +3154,7 @@ def build_county_election_budgets_harmonized(
             ("spend_basis", VALID_SPEND_BASES),
             ("cost_class", VALID_COST_CLASSES),
             ("revenue_source", VALID_REVENUE_SOURCES),
+            ("alfin_unit_scope", VALID_ALFIN_UNIT_SCOPES),
         ):
             bad = set(combined[col].dropna().unique()) - valid
             if bad:
@@ -2492,6 +3172,22 @@ def build_county_election_budgets_harmonized(
             raise ValueError(
                 "Government-tier mismatch: election_share_of_county_budget must be NULL "
                 "on county_plus_muni_twp_total rows."
+            )
+        scope_tier_mismatch = (
+            combined["alfin_unit_scope"].astype("string").str.strip().str.lower()
+            == "all_local_units_combined"
+        ).fillna(False) & (
+            combined["authority_coverage_tier"].astype("string").str.strip().str.lower()
+            == "county_gov_only"
+        ).fillna(False)
+        if (
+            scope_tier_mismatch.any()
+            and combined.loc[scope_tier_mismatch, "election_share_of_county_budget"].notna().any()
+        ):
+            raise ValueError(
+                "ALFIN unit-scope mismatch: election_share_of_county_budget must be NULL "
+                "when alfin_unit_scope=='all_local_units_combined' and "
+                "authority_coverage_tier=='county_gov_only'."
             )
         if combined[pk_cols].isna().any().any():
             raise ValueError(f"Null primary key values detected in {pk_cols}.")

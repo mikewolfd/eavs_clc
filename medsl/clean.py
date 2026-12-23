@@ -53,6 +53,12 @@ from medsl.download import MANIFEST_PATH, load_manifest
 NON_CANDIDATE_LABELS = frozenset({"TOTAL VOTES CAST", "UNDERVOTES", "OVERVOTES", "SPOILED"})
 DEFAULT_JOIN_YEARS: tuple[int, ...] = (2020, 2024)
 RESIDUAL_VOTE_OUTLIER_THRESHOLD: float = 0.05
+# Upstream MIT MEDSL countypres_2000-2024.tab folds 2020 blank/undervotes into OTHER/OTHER
+# in MA (26,603 blanks across 14/14 counties) and ME (8,844 blanks across 11/16 counties)
+# with zero raw BLANK/UNDERVOTES rows, producing spurious exact-zero residual votes.
+MEDSL_BLANKS_FOLDED_STATE_YEARS: frozenset[tuple[int, str]] = frozenset(
+    {(2020, "MA"), (2020, "ME")}
+)
 
 _AGGREGATE_CANDIDATE_BUCKETS = frozenset({"OTHER"})
 _MO_KC_RAW_CODES = frozenset({"2938000", "36000", "29380"})
@@ -86,6 +92,7 @@ _CLEAN_SCHEMA: pa.Schema = pa.schema(
         ("county_name", pa.string()),
         ("medsl_unit_count", pa.int64()),
         *((col, pa.float64()) for col in _MEDSL_FLOAT_COLS),
+        ("medsl_blanks_folded_into_other_flag", pa.bool_()),
     ]
 )
 _JOIN_SCHEMA: pa.Schema = pa.schema(
@@ -97,6 +104,7 @@ _JOIN_SCHEMA: pa.Schema = pa.schema(
         ("eavs_jurisdiction_count", pa.int64()),
         ("medsl_unit_count", pa.int64()),
         ("medsl_matched", pa.bool_()),
+        ("medsl_blanks_folded_into_other_flag", pa.bool_()),
         *((col, pa.int64()) for col in _EAVS_SUM_COLS),
         *((col, pa.float64()) for col in _MEDSL_FLOAT_COLS),
         ("residual_vote_count", pa.float64()),
@@ -111,6 +119,17 @@ _JOIN_SCHEMA: pa.Schema = pa.schema(
         ("material_rejection_flag", pa.bool_()),
     ]
 )
+
+
+def _is_blanks_folded_into_other(years: pd.Series, states: pd.Series) -> np.ndarray:
+    """Return non-null bool mask for state-years where MEDSL folds blanks into OTHER."""
+    out = np.zeros(len(years), dtype=bool)
+    for i, (yr_val, st_val) in enumerate(zip(years.tolist(), states.tolist(), strict=True)):
+        if yr_val is None or pd.isna(yr_val) or st_val is None or pd.isna(st_val):
+            continue
+        if (int(yr_val), str(st_val).strip().upper()) in MEDSL_BLANKS_FOLDED_STATE_YEARS:
+            out[i] = True
+    return out
 
 
 def _require_cols(df: pd.DataFrame, required: Sequence[str], label: str) -> None:
@@ -277,6 +296,9 @@ def _clean_medsl_frame(raw_df: pd.DataFrame, *, years: Sequence[int] | None = No
         with np.errstate(divide="ignore", invalid="ignore"):
             out["margin_pct"] = np.where((~np.isnan(mv)) & (tot > 0.0), mv / tot, np.nan)
 
+    out["medsl_blanks_folded_into_other_flag"] = _is_blanks_folded_into_other(
+        out["year"], out["state_po"]
+    )
     out = out.sort_values(keys, kind="mergesort", na_position="last").reset_index(drop=True)
     return apply_arrow_schema(out, _CLEAN_SCHEMA)
 
@@ -440,7 +462,10 @@ def join_medsl_to_eavs(
         raise ValueError(
             f"medsl_df contains duplicate (Year, State_Abbr, medsl_join_fips) keys: {dups}"
         )
-    m_right = m.reindex(columns=[*join_keys, *_MEDSL_VALUE_COLS])
+    m_cols = [*join_keys, *_MEDSL_VALUE_COLS]
+    if "medsl_blanks_folded_into_other_flag" in m.columns:
+        m_cols.append("medsl_blanks_folded_into_other_flag")
+    m_right = m.reindex(columns=m_cols)
     joined = eavs_agg.merge(
         m_right.assign(_matched=1),
         on=join_keys,
@@ -448,12 +473,19 @@ def join_medsl_to_eavs(
         validate="many_to_one",
     )
     joined["medsl_matched"] = joined.pop("_matched").notna().to_numpy(dtype=bool)
+    blanks_folded = _is_blanks_folded_into_other(joined["Year"], joined["State_Abbr"])
+    if "medsl_blanks_folded_into_other_flag" in joined.columns:
+        upstream_flag = (
+            joined["medsl_blanks_folded_into_other_flag"].fillna(False).to_numpy(dtype=bool)
+        )
+        blanks_folded = blanks_folded | upstream_flag
+    joined["medsl_blanks_folded_into_other_flag"] = blanks_folded
 
     turnout, pres_tot, margin, mail_rej, prov_rej = (
         pd.to_numeric(joined[c], errors="coerce").to_numpy(dtype=np.float64, na_value=np.nan)
         for c in ("turnout_tot", "total_pres_votes", "margin_votes", "mail_rej_tot", "prov_rej")
     )
-    resid_ok = (~np.isnan(turnout)) & (~np.isnan(pres_tot))
+    resid_ok = (~np.isnan(turnout)) & (~np.isnan(pres_tot)) & (~blanks_folded)
     resid_cnt = np.where(resid_ok, turnout - pres_tot, np.nan)
     both_rej = (~np.isnan(mail_rej)) & (~np.isnan(prov_rej))
     any_rej = (~np.isnan(mail_rej)) | (~np.isnan(prov_rej))

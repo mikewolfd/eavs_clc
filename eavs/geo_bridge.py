@@ -60,10 +60,101 @@ DEFAULT_BRIDGE_ATTACH_COLS: tuple[str, ...] = (
 
 _SLUG_RE = re.compile(r"[^A-Z0-9]+")
 
+VCU_ADMIN_GRAINS: frozenset[str] = frozenset(
+    {
+        "town",
+        "city",
+        "township",
+        "village",
+        "ward",
+        "municipal_board",
+        "county",
+        "statewide",
+    }
+)
+_NEW_ENGLAND_TOWN_STATES: frozenset[str] = frozenset({"CT", "MA", "ME", "NH", "RI", "VT"})
+_WARD_RE = re.compile(r"\bWARD\s*\d+\b", re.IGNORECASE)
+_NH_WARD_CODE_RE = re.compile(r"(?:\s|^)(?:0[1-9]|[1-9]\d)$")
+_VILLAGE_RE = re.compile(r"(?:^VILLAGE\s+OF\s+|\bVILLAGE\b)", re.IGNORECASE)
+_TOWNSHIP_RE = re.compile(
+    r"(?:^(?:CHARTER\s+)?TOWNSHIP\s+OF\s+|\b(?:TOWNSHIP|TWP)\b)", re.IGNORECASE
+)
+_CITY_RE = re.compile(r"(?:^CITY\s+OF\s+|\bCITY\b)", re.IGNORECASE)
+_TOWN_RE = re.compile(r"(?:^TOWN\s+OF\s+|\bTOWN\b)", re.IGNORECASE)
+_COUNTY_NAME_RE = re.compile(r"\b(?:COUNTY|PARISH|BOROUGH)\b", re.IGNORECASE)
+
 # Official Census mapping from Connecticut's 169 town names to 10-digit legacy COUSUB GEOIDs
 # loaded from `eavs/assets/ct_town_planning_region_fips.csv`. Used as a fallback ONLY when a
 # legacy input file truncated CT town FIPSCode to 5 digits (`09001–09015`).
 CT_TOWN_NAME_TO_COUSUB_FIPS: dict[str, str] = load_ct_town_name_map()
+
+
+def classify_vcu_admin_grain(
+    state_abbr: object,
+    jurisdiction_name: object,
+    geo_resolution: object,
+) -> str:
+    """Classify a jurisdiction into the 8-value VCU administrative grain vocabulary.
+
+    Returns one of ``VCU_ADMIN_GRAINS``: ``town``, ``city``, ``township``, ``village``,
+    ``ward``, ``municipal_board``, ``county``, or ``statewide``. Shared across
+    ``dim_vcu_jurisdiction`` and ``mart_9_vcu_jurisdictions`` without mutating the
+    ``eavs_geo_bridge.parquet`` schema.
+    """
+    st = "" if state_abbr is None or pd.isna(state_abbr) else str(state_abbr).strip().upper()
+    name = (
+        ""
+        if jurisdiction_name is None or pd.isna(jurisdiction_name)
+        else re.sub(r"\s+", " ", str(jurisdiction_name).strip().upper())
+    )
+    res = (
+        ""
+        if geo_resolution is None or pd.isna(geo_resolution)
+        else str(geo_resolution).strip().lower()
+    )
+
+    if res == "municipal_board":
+        return "municipal_board"
+    if res in {"statewide", "territory_statewide"}:
+        return "statewide"
+    if res == "county":
+        return "county"
+
+    if _WARD_RE.search(name) or (st == "NH" and bool(_NH_WARD_CODE_RE.search(name))):
+        return "ward"
+    if _VILLAGE_RE.search(name):
+        return "village"
+    if _TOWNSHIP_RE.search(name):
+        return "township"
+    if _CITY_RE.search(name):
+        return "city"
+    if _TOWN_RE.search(name) or st in _NEW_ENGLAND_TOWN_STATES:
+        return "town"
+    if res in {"municipality_single_county", "multi_county"}:
+        return "town"
+    if _COUNTY_NAME_RE.search(name):
+        return "county"
+    return "town"
+
+
+def classify_vcu_admin_grain_series(
+    df: pd.DataFrame,
+    *,
+    state_col: str = "State_Abbr",
+    name_col: str = "Jurisdiction_Name",
+    resolution_col: str = "geo_resolution",
+) -> pd.Series:
+    """Vectorized wrapper returning an Arrow string Series of ``VCU_ADMIN_GRAINS`` values."""
+    if df.empty:
+        return pd.Series([], index=df.index, dtype=pd.ArrowDtype(pa.string()))
+    states = df[state_col].tolist() if state_col in df.columns else [None] * len(df)
+    names = df[name_col].tolist() if name_col in df.columns else [None] * len(df)
+    resolutions = df[resolution_col].tolist() if resolution_col in df.columns else [None] * len(df)
+    vals = [
+        classify_vcu_admin_grain(st, nm, res)
+        for st, nm, res in zip(states, names, resolutions, strict=True)
+    ]
+    return pd.Series(vals, index=df.index, dtype=pd.ArrowDtype(pa.string()))
 
 
 def _name_slug(jname_upper: str) -> str:

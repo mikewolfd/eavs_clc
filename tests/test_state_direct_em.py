@@ -1459,3 +1459,146 @@ def test_optional_real_harvest_dir_tier_c_builders(tmp_path: Path) -> None:
             _assert_parquet_odcs_and_receipt(res_nyoh.ny_enrollment_parquet, "companions_local")
         if res_nyoh.oh_absentee_parquet is not None:
             _assert_parquet_odcs_and_receipt(res_nyoh.oh_absentee_parquet, "companions_local")
+
+
+def test_me_absentee_strips_total_footers_maps_towns_and_ignores_district_codes(
+    tmp_path: Path,
+) -> None:
+    """ME absentee cleaner drops Total footers, maps towns, and never maps district '1'..'7'."""
+    # Numeric commissioner district codes ('1'..'7') MUST NEVER map to counties.
+    for dist_code in ("", "1", "2", "3", "4", "5", "6", "7"):
+        assert direct_em_me.map_me_county_fips(dist_code) is None
+
+    town_to_county = {
+        "AUBURN": "23001",
+        "PORTLAND": "23005",
+        "ALBANY TWP": "23017",
+        "BARING PLT": "23029",
+        "CROSS LAKE TWP": "23003",
+        "ST. AGATHA": "23003",
+    }
+
+    # 1. Direct read-time cleaning on a pre-existing summary DataFrame (like archived Tier-C).
+    raw_summary = pd.DataFrame(
+        [
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Auburn",
+                "county_code": "1",
+                "county_fips_2022": None,
+                "party": "D",
+                "ballot_status": "ACC",
+                "ballot_count": 1200,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Portland",
+                "county_code": "3",
+                "county_fips_2022": None,
+                "party": "D",
+                "ballot_status": "ACC",
+                "ballot_count": 4500,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Cross Lake Twp (T17 R5)",
+                "county_code": "2",
+                "county_fips_2022": None,
+                "party": "U",
+                "ballot_status": "ACC",
+                "ballot_count": 40,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Saint Agatha",
+                "county_code": "2",
+                "county_fips_2022": None,
+                "party": "D",
+                "ballot_status": "ACC",
+                "ballot_count": 110,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "UOCAVA",
+                "county_code": "7",
+                "county_fips_2022": None,
+                "party": "U",
+                "ballot_status": "ACC",
+                "ballot_count": 25,
+            },
+            # Statewide summary footer rows with county_code == '' MUST be stripped!
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Total Issued: 325586",
+                "county_code": "",
+                "county_fips_2022": None,
+                "party": "",
+                "ballot_status": "",
+                "ballot_count": 1,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "Total Returned & Accepted: 316580",
+                "county_code": "",
+                "county_fips_2022": None,
+                "party": "",
+                "ballot_status": "",
+                "ballot_count": 1,
+            },
+            {
+                "Year": 2026,
+                "State_Abbr": "ME",
+                "municipality": "total number of records: 325586",
+                "county_code": "",
+                "county_fips_2022": None,
+                "party": "",
+                "ballot_status": "",
+                "ballot_count": 1,
+            },
+        ]
+    )
+    cleaned = direct_em_me.clean_me_absentee_summary_frame(
+        raw_summary, town_to_county=town_to_county
+    )
+    assert len(cleaned) == 5
+    assert not cleaned["municipality"].str.lower().str.startswith("total").any()
+    by_muni = cleaned.set_index("municipality")
+    assert by_muni.loc["Auburn", "county_fips_2022"] == "23001"
+    assert by_muni.loc["Portland", "county_fips_2022"] == "23005"
+    assert by_muni.loc["Cross Lake Twp (T17 R5)", "county_fips_2022"] == "23003"
+    assert by_muni.loc["Saint Agatha", "county_fips_2022"] == "23003"
+    assert pd.isna(by_muni.loc["UOCAVA", "county_fips_2022"])
+
+    # Without town_to_county, district codes '1'..'7' MUST remain null (never mapped to counties).
+    cleaned_no_map = direct_em_me.clean_me_absentee_summary_frame(raw_summary)
+    assert len(cleaned_no_map) == 5
+    assert cleaned_no_map["county_fips_2022"].isna().all()
+
+    # 2. Stream builder drops Total footers at ingest time and maps towns via town_to_county.
+    ab_txt = (
+        "RES MUNICIPALITY|DES|Voter Record #|Last Name|Res Address|P|IB|W-P|CG|SS|SR|DA|CC|"
+        "Ballot Type|Req Type|Req Date|Issued Type|Issued Date|Rec Type|Rec Date|Rec Time|"
+        "DUP|Status|CH|REJ\n"
+        "Auburn||V1|DOE|1 MAIN|D|||||||1|REG|MAIL|10/01/2026|MAIL|"
+        "10/05/2026|MAIL|10/15/2026|12:00|N|ACC|N|\n"
+        "Portland||V2|ROE|2 ELM|R|||||||3|REG|MAIL|10/01/2026|MAIL|"
+        "10/05/2026|MAIL|10/16/2026|12:00|N|REJ|N|NO SIG\n"
+        "Total Issued: 325586||||||||||||||||||||||||\n"
+        "Total Returned & Accepted: 316580||||||||||||||||||||||||\n"
+    )
+    ab_file = tmp_path / "me_ab_with_footers.txt"
+    ab_file.write_text(ab_txt, encoding="utf-8")
+    agg_df, raw_rows = direct_em_me.stream_aggregate_me_absentee_file(
+        ab_file, year=2026, town_to_county=town_to_county
+    )
+    assert raw_rows == 2
+    assert len(agg_df) == 2
+    assert set(agg_df["municipality"].tolist()) == {"Auburn", "Portland"}
+    assert set(agg_df["county_fips_2022"].tolist()) == {"23001", "23005"}

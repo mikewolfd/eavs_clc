@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 import csv
 from dataclasses import dataclass
 from hashlib import sha256
@@ -111,6 +111,15 @@ ME_COUNTY_NAME_TO_FIPS: dict[str, str] = {
 
 _FINAL_XLSX_RE = re.compile(r"href=['\"]([^'\"]*FINAL\.xlsx?)['\"]", re.IGNORECASE)
 _AB_LINK_RE = re.compile(r"href=['\"]([^'\"]*AB[^'\"]*\.txt)['\"]", re.IGNORECASE)
+_ME_ABSENTEE_FOOTER_RE = re.compile(r"^\s*total\b", re.IGNORECASE)
+_ME_ABSENTEE_COLON_TOTAL_RE = re.compile(r":\s*\d+")
+_ME_MUNI_PAREN_RE = re.compile(r"\s*\([^)]*\)\s*")
+_ME_MUNI_SUFFIX_RE = re.compile(
+    r"\s+(?:CITY|TOWN|PLANTATION|PLT|TOWNSHIP|TWP|UNORG(?:ANIZED)?(?:\s+TERRITORY)?|UT)$",
+    re.IGNORECASE,
+)
+_ME_VALID_COUNTY_FIPS: frozenset[str] = frozenset(ME_COUNTY_CODE_TO_FIPS.values())
+_ME_NON_COUNTY_MUNICIPALITIES: frozenset[str] = frozenset({"UOCAVA", "UOCAVA ME", "STATEWIDE"})
 _ME_PII_COLS: frozenset[str] = frozenset(
     {
         "voter record #",
@@ -229,11 +238,16 @@ class MeAbsenteeBuildResult:
 
 
 def map_me_county_fips(code_or_name: object) -> str | None:
-    """Map 3-letter Maine county code (`AND`..`YOR`) or full name to 5-digit FIPS."""
+    """Map 3-letter Maine county code (`AND`..`YOR`) or full name to 5-digit FIPS.
+
+    Numeric commissioner district codes (`'1'`..`'7'`) and blank tokens return ``None``.
+    """
     cleaned = clean_opt_str_scalar(code_or_name)
     if not cleaned:
         return None
     up = cleaned.upper().strip()
+    if up.isdigit():
+        return None
     if up in ME_COUNTY_CODE_TO_FIPS:
         return ME_COUNTY_CODE_TO_FIPS[up]
     if up in ME_COUNTY_NAME_TO_FIPS:
@@ -241,6 +255,131 @@ def map_me_county_fips(code_or_name: object) -> str | None:
     if len(up) >= 3 and up[:3] in ME_COUNTY_CODE_TO_FIPS:
         return ME_COUNTY_CODE_TO_FIPS[up[:3]]
     return None
+
+
+def normalize_me_municipality_name(name: object) -> str:
+    """Normalize a Maine municipality/township name for deterministic county matching."""
+    cleaned = clean_opt_str_scalar(name)
+    if not cleaned:
+        return ""
+    up = _ME_MUNI_PAREN_RE.sub(" ", cleaned.upper())
+    up = re.sub(r"[^A-Z0-9\s]", " ", up)
+    up = re.sub(r"\s+", " ", up).strip()
+    up = re.sub(r"^SAINT\s+", "ST ", up)
+    up = re.sub(r"^MOUNT\s+", "MT ", up)
+    up = re.sub(r"\bPLANTATION\b", "PLT", up)
+    up = re.sub(r"\bTOWNSHIP\b", "TWP", up)
+    return re.sub(r"\s+", " ", up).strip()
+
+
+def _build_normalized_me_town_map(
+    town_to_county: Mapping[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Build exact-normalized and unambiguous suffix-stripped Maine town -> FIPS maps."""
+    exact_map: dict[str, str] = {}
+    exact_ambig: set[str] = set()
+    bare_map: dict[str, str] = {}
+    bare_ambig: set[str] = set()
+    for raw_name, raw_fips in town_to_county.items():
+        fips = clean_opt_str_scalar(raw_fips)
+        if not fips or fips not in _ME_VALID_COUNTY_FIPS:
+            continue
+        norm = normalize_me_municipality_name(raw_name)
+        if not norm or norm in _ME_NON_COUNTY_MUNICIPALITIES:
+            continue
+        if norm not in exact_ambig:
+            prev = exact_map.get(norm)
+            if prev is not None and prev != fips:
+                del exact_map[norm]
+                exact_ambig.add(norm)
+            else:
+                exact_map[norm] = fips
+        bare = _ME_MUNI_SUFFIX_RE.sub("", norm).strip()
+        if bare and bare != norm and bare not in bare_ambig:
+            prev_b = bare_map.get(bare)
+            if prev_b is not None and prev_b != fips:
+                del bare_map[bare]
+                bare_ambig.add(bare)
+            else:
+                bare_map[bare] = fips
+    return exact_map, bare_map
+
+
+def clean_me_absentee_summary_frame(
+    df: pd.DataFrame,
+    *,
+    town_to_county: Mapping[str, str] | None = None,
+) -> pd.DataFrame:
+    """Strip Maine absentee summary footer rows and fill missing ``county_fips_2022`` by town.
+
+    Guards two verified defects in Maine's pipe-delimited AB Voter File:
+    1. Drops statewide summary footer lines (``county_code == ""`` or ``municipality`` matching
+       ``^Total\\b`` case-insensitive, such as ``'Total Issued: 325586'`` and
+       ``'Total Returned & Accepted: 316580'``) so downstream rollups never double-count.
+    2. Maps ``municipality -> county_fips_2022`` deterministically via ``town_to_county`` when
+       ``county_fips_2022`` is null, NEVER mapping numeric ``county_code`` (``'1'..'7'``
+       commissioner districts) to counties.
+    """
+    if df.empty:
+        return df.copy()
+
+    work = df.copy()
+    muni_s = (
+        work["municipality"].astype("string").str.strip().fillna("")
+        if "municipality" in work.columns
+        else pd.Series("", index=work.index, dtype="string")
+    )
+    cc_s = (
+        work["county_code"].astype("string").str.strip().fillna("")
+        if "county_code" in work.columns
+        else pd.Series("", index=work.index, dtype="string")
+    )
+
+    is_total_footer = muni_s.str.match(_ME_ABSENTEE_FOOTER_RE, na=False)
+    is_blank_cc_footer = (cc_s == "") & (
+        (muni_s == "") | muni_s.str.contains(_ME_ABSENTEE_COLON_TOTAL_RE, na=False)
+    )
+    is_blank_muni = muni_s == ""
+    keep_mask = ~(is_total_footer | is_blank_cc_footer | is_blank_muni)
+    work = work.loc[keep_mask].reset_index(drop=True)
+
+    if work.empty:
+        return work
+
+    if "county_fips_2022" not in work.columns:
+        work["county_fips_2022"] = pd.Series(
+            [None] * len(work), index=work.index, dtype=pd.ArrowDtype(pa.string())
+        )
+
+    # Clear any invalid non-Maine county FIPS values without ever mapping numeric commissioner
+    # district codes ('1'..'7') to counties.
+    cur_fips = [
+        v if (v := clean_opt_str_scalar(raw)) in _ME_VALID_COUNTY_FIPS else None
+        for raw in work["county_fips_2022"].tolist()
+    ]
+
+    if town_to_county and "municipality" in work.columns:
+        exact_map, bare_map = _build_normalized_me_town_map(town_to_county)
+        filled: list[str | None] = []
+        for fips_val, raw_muni in zip(cur_fips, work["municipality"].tolist(), strict=True):
+            if fips_val is not None:
+                filled.append(fips_val)
+                continue
+            norm = normalize_me_municipality_name(raw_muni)
+            if not norm or norm in _ME_NON_COUNTY_MUNICIPALITIES:
+                filled.append(None)
+                continue
+            hit = exact_map.get(norm)
+            if hit is None:
+                bare = _ME_MUNI_SUFFIX_RE.sub("", norm).strip()
+                hit = exact_map.get(bare) or bare_map.get(bare)
+            filled.append(hit)
+        cur_fips = filled
+
+    work["county_fips_2022"] = pd.Series(
+        cur_fips, index=work.index, dtype=pd.ArrowDtype(pa.string())
+    )
+    return work
 
 
 def discover_me_final_xlsx_links(html: str, *, base_url: str = ME_RESULTS_INDEX_URL) -> list[str]:
@@ -417,6 +556,7 @@ def stream_aggregate_me_absentee_file(
     raw_txt_path: Path,
     *,
     year: int = 2026,
+    town_to_county: Mapping[str, str] | None = None,
     voter_record_callback: Callable[[dict[str, str]], None] | None = None,
 ) -> tuple[pd.DataFrame, int]:
     """Stream pipe-delimited ME AB Voter File, dropping all PII columns on the fly."""
@@ -441,9 +581,16 @@ def stream_aggregate_me_absentee_file(
         for row in reader:
             if not row:
                 continue
-            raw_rows += 1
             muni = _col(row, "res municipality", "municipality")
             ccode = _col(row, "cc", "county")
+            # Skip statewide summary footer rows (e.g., 'Total Issued: 325586') before counting.
+            if (
+                not muni
+                or _ME_ABSENTEE_FOOTER_RE.match(muni)
+                or (ccode == "" and _ME_ABSENTEE_COLON_TOTAL_RE.search(muni))
+            ):
+                continue
+            raw_rows += 1
             party = _col(row, "p", "party")
             btype = _col(row, "ballot type")
             req_t = _col(row, "req type")
@@ -489,7 +636,8 @@ def stream_aggregate_me_absentee_file(
         }
         for k, cnt in sorted(counts.items())
     ]
-    return apply_arrow_schema(pd.DataFrame(records), ME_ABSENTEE_SUMMARY_SCHEMA), raw_rows
+    cleaned = clean_me_absentee_summary_frame(pd.DataFrame(records), town_to_county=town_to_county)
+    return apply_arrow_schema(cleaned, ME_ABSENTEE_SUMMARY_SCHEMA), raw_rows
 
 
 def build_me_results(
@@ -613,6 +761,7 @@ def build_me_absentee_stream(
     local_raw_path: Path | None = None,
     shred_local_raw: bool = False,
     year: int = 2026,
+    town_to_county: Mapping[str, str] | None = None,
     voter_record_callback: Callable[[dict[str, str]], None] | None = None,
     transport: httpx.BaseTransport | None = None,
     offline: bool = False,
@@ -684,7 +833,10 @@ def build_me_absentee_stream(
             src_urls = [ab_url]
 
         agg_df, raw_rows = stream_aggregate_me_absentee_file(
-            src_path, year=year, voter_record_callback=voter_record_callback
+            src_path,
+            year=year,
+            town_to_county=town_to_county,
+            voter_record_callback=voter_record_callback,
         )
     finally:
         # Shred transient downloaded raw PII file unconditionally; gate local_raw_path to raw_dir.
@@ -759,10 +911,12 @@ __all__ = [
     "MeResultsBuildResult",
     "build_me_absentee_stream",
     "build_me_results",
+    "clean_me_absentee_summary_frame",
     "discover_me_ab_voter_file_url",
     "discover_me_final_xlsx_links",
     "main",
     "map_me_county_fips",
+    "normalize_me_municipality_name",
     "parse_me_final_xlsx",
     "stream_aggregate_me_absentee_file",
 ]

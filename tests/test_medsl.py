@@ -1676,3 +1676,118 @@ def test_residual_vote_rate_clean_masks_outliers_and_preserves_raw_rate(tmp_path
     assert bool(joined.loc["51059", "residual_vote_outlier_flag"]) is True
     assert float(joined.loc["51059", "residual_vote_rate"]) == pytest.approx(0.25)
     assert pd.isna(joined.loc["51059", "residual_vote_rate_clean"])
+
+
+def test_medsl_2020_ma_me_blanks_folded_into_other_flag_and_residual_mask(tmp_path: Path) -> None:
+    """2020 MA & ME flag blanks-in-OTHER and mask spurious 0.0 residuals while keeping raw votes."""
+    rows = [
+        # 2020 MA (Suffolk 25025): blanks folded into OTHER -> total_pres_votes == turnout_tot.
+        _r("MA", "SUFFOLK", 2020, "25025", "JOSEPH R BIDEN JR", "DEMOCRAT", 270_000, 340_000),
+        _r("MA", "SUFFOLK", 2020, "25025", "DONALD J TRUMP", "REPUBLICAN", 60_000, 340_000),
+        _r("MA", "SUFFOLK", 2020, "25025", "OTHER", "OTHER", 10_000, 340_000),
+        # 2020 ME (Cumberland 23005): blanks folded into OTHER.
+        _r("ME", "CUMBERLAND", 2020, "23005", "JOSEPH R BIDEN JR", "DEMOCRAT", 120_000, 185_000),
+        _r("ME", "CUMBERLAND", 2020, "23005", "DONALD J TRUMP", "REPUBLICAN", 60_000, 185_000),
+        _r("ME", "CUMBERLAND", 2020, "23005", "OTHER", "OTHER", 5_000, 185_000),
+        # 2020 VA (Arlington 51013): NOT folded -> residual computed normally.
+        _r("VA", "ARLINGTON", 2020, "51013", "JOSEPH R BIDEN JR", "DEMOCRAT", 100_000, 125_000),
+        _r("VA", "ARLINGTON", 2020, "51013", "DONALD J TRUMP", "REPUBLICAN", 22_000, 125_000),
+        _r("VA", "ARLINGTON", 2020, "51013", "OTHER", "OTHER", 3_000, 125_000),
+        # 2024 MA (Suffolk 25025) & 2024 ME (Cumberland 23005): NOT 2020 -> flag False & unmasked.
+        _r("MA", "SUFFOLK", 2024, "25025", "KAMALA D HARRIS", "DEMOCRAT", 250_000, 320_000),
+        _r("MA", "SUFFOLK", 2024, "25025", "DONALD J TRUMP", "REPUBLICAN", 65_000, 320_000),
+        _r("MA", "SUFFOLK", 2024, "25025", "OTHER", "OTHER", 5_000, 320_000),
+        _r("ME", "CUMBERLAND", 2024, "23005", "KAMALA D HARRIS", "DEMOCRAT", 115_000, 180_000),
+        _r("ME", "CUMBERLAND", 2024, "23005", "DONALD J TRUMP", "REPUBLICAN", 60_000, 180_000),
+        _r("ME", "CUMBERLAND", 2024, "23005", "OTHER", "OTHER", 5_000, 180_000),
+    ]
+    medsl_tsv = _write_tsv(tmp_path / "medsl_blanks_folded.tab", rows)
+    cleaned = clean_medsl_countypres(medsl_tsv, years=(2020, 2024))
+    assert cleaned["medsl_blanks_folded_into_other_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    c_idx = cleaned.set_index(["year", "medsl_join_fips"])
+    assert bool(c_idx.loc[(2020, "25025"), "medsl_blanks_folded_into_other_flag"]) is True
+    assert bool(c_idx.loc[(2020, "23005"), "medsl_blanks_folded_into_other_flag"]) is True
+    assert bool(c_idx.loc[(2020, "51013"), "medsl_blanks_folded_into_other_flag"]) is False
+    assert bool(c_idx.loc[(2024, "25025"), "medsl_blanks_folded_into_other_flag"]) is False
+    assert bool(c_idx.loc[(2024, "23005"), "medsl_blanks_folded_into_other_flag"]) is False
+
+    ts = pd.DataFrame(
+        {
+            "Year": [2020, 2020, 2020, 2024, 2024],
+            "State_Abbr": ["MA", "ME", "VA", "MA", "ME"],
+            "FIPSCode": [
+                "2502507000",
+                "2300560545",
+                "5101300000",
+                "2502507000",
+                "2300560545",
+            ],
+            "Jurisdiction_Name": [
+                "BOSTON CITY",
+                "PORTLAND",
+                "ARLINGTON COUNTY",
+                "BOSTON CITY",
+                "PORTLAND",
+            ],
+            "turnout_tot": [340_000, 185_000, 127_000, 323_000, 182_000],
+            "regist_tot": [450_000, 230_000, 160_000, 460_000, 235_000],
+            "mail_ret": [150_000, 90_000, 50_000, 120_000, 80_000],
+            "mail_rej_tot": [400, 150, 100, 300, 120],
+            "prov_rej": [50, -88, 25, 40, -88],
+            "prov_tot": [500, -88, 200, 400, -88],
+        }
+    )
+    joined = join_medsl_to_eavs(cleaned, ts, years=(2020, 2024))
+    assert joined["medsl_blanks_folded_into_other_flag"].dtype == pd.ArrowDtype(pa.bool_())
+    j_idx = joined.set_index(["Year", "medsl_join_fips"])
+
+    for yr, fips, exp_dem, exp_rep, exp_oth, exp_tot, exp_turn in (
+        (2020, "25025", 270_000.0, 60_000.0, 10_000.0, 340_000.0, 340_000),
+        (2020, "23005", 120_000.0, 60_000.0, 5_000.0, 185_000.0, 185_000),
+    ):
+        row = j_idx.loc[(yr, fips)]
+        assert bool(row["medsl_blanks_folded_into_other_flag"]) is True
+        # Raw counts remain intact and transparent.
+        assert row["dem_votes"] == pytest.approx(exp_dem)
+        assert row["rep_votes"] == pytest.approx(exp_rep)
+        assert row["other_votes"] == pytest.approx(exp_oth)
+        assert row["total_pres_votes"] == pytest.approx(exp_tot)
+        assert int(row["turnout_tot"]) == exp_turn
+        # Spurious zero residual metrics and flags are masked to NULL (<NA>).
+        assert pd.isna(row["residual_vote_count"])
+        assert pd.isna(row["residual_vote_rate"])
+        assert pd.isna(row["residual_vote_rate_clean"])
+        assert pd.isna(row["negative_residual_flag"])
+        assert pd.isna(row["residual_vote_outlier_flag"])
+
+    # Non-affected rows (2020 VA, 2024 MA, 2024 ME) retain exact residual metrics.
+    for yr, fips, exp_resid in (
+        (2020, "51013", 2_000.0),
+        (2024, "25025", 3_000.0),
+        (2024, "23005", 2_000.0),
+    ):
+        row = j_idx.loc[(yr, fips)]
+        assert bool(row["medsl_blanks_folded_into_other_flag"]) is False
+        assert row["residual_vote_count"] == pytest.approx(exp_resid)
+        assert not pd.isna(row["residual_vote_rate"])
+        assert bool(row["residual_vote_outlier_flag"]) is False
+        assert bool(row["negative_residual_flag"]) is False
+
+    # Verify ODCS Arrow parity and SQL quality rules pass on both output Parquets.
+    from companions.odcs import (
+        CORE_DATASET_SPECS,
+        assert_odcs_arrow_parity,
+        build_odcs_contract_from_parquet,
+    )
+    from eavs.io import write_parquet_atomic
+
+    clean_pq = write_parquet_atomic(cleaned, tmp_path / "medsl_countypres_clean.parquet")
+    assert_odcs_arrow_parity(
+        clean_pq,
+        build_odcs_contract_from_parquet(clean_pq, CORE_DATASET_SPECS["medsl_countypres_clean"]),
+    )
+    join_pq = write_parquet_atomic(joined, tmp_path / "eavs_medsl_presidential.parquet")
+    assert_odcs_arrow_parity(
+        join_pq,
+        build_odcs_contract_from_parquet(join_pq, CORE_DATASET_SPECS["eavs_medsl_presidential"]),
+    )

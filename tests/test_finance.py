@@ -1010,3 +1010,178 @@ def test_irs990_government_grantee_filter_and_county_name_first_resolution() -> 
         "21204",
         county_lookup=lk,
     ) == ("24005", "exact_county_gov_name")
+
+
+def test_harmonize_mohr_general_vcu_preserves_subcounty_towns_without_altering_county_filter() -> (
+    None
+):
+    """Verify harmonize_mohr_general_vcu preserves NE/WI/IL sub-county rows cleanly."""
+    from companions.finance import budget_harmonizer
+
+    assert budget_harmonizer.export_vcu_mohr_general is budget_harmonizer.harmonize_mohr_general_vcu
+
+    raw = pd.DataFrame(
+        [
+            # County row: kept by harmonize_mohr_general, excluded from VCU helper
+            {
+                "Year": 2016,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "jurisdiction_fips_10": None,
+                "jurisdiction_name": "Alameda County",
+                "jurisdiction_type": "County",
+                "total_expenditure": 12_000_000.0,
+            },
+            # Statewide row: excluded from both
+            {
+                "Year": 2016,
+                "State_Abbr": "AK",
+                "county_fips_2022": None,
+                "county_fips_2020": None,
+                "jurisdiction_fips_10": None,
+                "jurisdiction_name": "Alaska",
+                "jurisdiction_type": "State",
+                "total_expenditure": 5_000_000.0,
+            },
+            # Independent VA city: kept by harmonize_mohr_general, excluded from VCU helper
+            {
+                "Year": 2016,
+                "State_Abbr": "VA",
+                "county_fips_2022": "51510",
+                "county_fips_2020": "51510",
+                "jurisdiction_fips_10": "5151000000",
+                "jurisdiction_name": "Alexandria",
+                "jurisdiction_type": "city",
+                "total_expenditure": 900_000.0,
+            },
+            # NE town with <NA> jurisdiction_type (common in MA/ME/NH Mohr General Finance)
+            {
+                "Year": 2016,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25025",
+                "county_fips_2020": "25025",
+                "jurisdiction_fips_10": "2502507000",
+                "jurisdiction_name": "City of Boston",
+                "jurisdiction_type": None,
+                "total_expenditure": 2_500_000.0,
+            },
+            # CT town (Planning Region 09110 -> county_fips_2020 must be masked to NA)
+            {
+                "Year": 2016,
+                "State_Abbr": "CT",
+                "county_fips_2022": "09110",
+                "county_fips_2020": "09003",
+                "jurisdiction_fips_10": "0900337000",
+                "ct_town_fips": "0900337000",
+                "jurisdiction_name": "Hartford",
+                "jurisdiction_type": "city",
+                "total_expenditure": 850_000.0,
+            },
+            # VT City vs Town distinction preserved in normalized_muni_name
+            {
+                "Year": 2016,
+                "State_Abbr": "VT",
+                "county_fips_2022": "50011",
+                "county_fips_2020": "50011",
+                "jurisdiction_fips_10": "5001161675",
+                "jurisdiction_name": "St. Albans City",
+                "jurisdiction_type": "city",
+                "total_expenditure": 15_000.0,
+            },
+            {
+                "Year": 2016,
+                "State_Abbr": "VT",
+                "county_fips_2022": "50011",
+                "county_fips_2020": "50011",
+                "jurisdiction_fips_10": "5001161750",
+                "jurisdiction_name": "St. Albans Town",
+                "jurisdiction_type": "city",
+                "total_expenditure": None,
+            },
+            # WI town & IL municipal board preserved
+            {
+                "Year": 2016,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55079",
+                "county_fips_2020": "55079",
+                "jurisdiction_fips_10": "5507953000",
+                "jurisdiction_name": "City of Milwaukee",
+                "jurisdiction_type": "city",
+                "total_expenditure": 1_800_000.0,
+            },
+            {
+                "Year": 2016,
+                "State_Abbr": "IL",
+                "county_fips_2022": "17140",
+                "county_fips_2020": "17031",
+                "jurisdiction_fips_10": None,
+                "jurisdiction_name": "Chicago",
+                "jurisdiction_type": "City",
+                "total_expenditure": 4_200_000.0,
+            },
+        ]
+    )
+
+    county_out = budget_harmonizer.harmonize_mohr_general(raw)
+    assert set(county_out["county_fips_2022"]) == {"06001", "51510"}
+
+    vcu_out = budget_harmonizer.harmonize_mohr_general_vcu(raw)
+    assert len(vcu_out) == 6
+    assert set(vcu_out["State_Abbr"]) == {"MA", "CT", "VT", "WI", "IL"}
+    assert set(vcu_out["coa_scope_grade"]) == {"election_only"}
+
+    ma_row = vcu_out[vcu_out["State_Abbr"] == "MA"].iloc[0]
+    assert ma_row["normalized_muni_name"] == "BOSTON"
+    assert ma_row["fips_10_digit"] == "2502507000"
+    assert ma_row["total_expenditure"] == pytest.approx(2_500_000.0)
+
+    ct_row = vcu_out[vcu_out["State_Abbr"] == "CT"].iloc[0]
+    assert pd.isna(ct_row["county_fips_2020"])
+    assert ct_row["fips_10_digit"] == "0900337000"
+
+    vt_names = set(vcu_out[vcu_out["State_Abbr"] == "VT"]["normalized_muni_name"])
+    assert vt_names == {"SAINT ALBANS CITY", "SAINT ALBANS TOWN"}
+
+
+def test_alfin_unit_scope_ma_split_and_select_mart6_budget_rows_smoke() -> None:
+    """Verify MA ALFIN unit-scope split and mart6 CT/WI fallback + MI rescue."""
+    from companions.finance import budget_harmonizer
+
+    alfin = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 264_971_000.0,
+                "total_general_expenditure_usd": 1_287_496_000.0,
+                "county_gov_code_89_total_usd": 5_217_000.0,
+                "county_gov_general_expenditure_usd": 21_875_000.0,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25003",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": False,
+                "code_89_total_usd": 96_171_000.0,
+                "total_general_expenditure_usd": 576_775_000.0,
+                "county_gov_code_89_total_usd": float("nan"),
+                "county_gov_general_expenditure_usd": float("nan"),
+            },
+        ]
+    )
+    denom = budget_harmonizer.prepare_alfin_county_denominator(alfin)
+    barn = denom[denom["county_fips_2022"] == "25001"].iloc[0]
+    berk = denom[denom["county_fips_2022"] == "25003"].iloc[0]
+    assert bool(barn["alfin_has_county_gov"]) is True
+    assert barn["alfin_unit_scope"] == "county_gov_only"
+    assert barn["alfin_total_direct_exp_usd"] == pytest.approx(21_875_000.0)
+    assert bool(berk["alfin_has_county_gov"]) is False
+    assert berk["alfin_unit_scope"] == "all_local_units_combined"
+    assert berk["alfin_total_direct_exp_usd"] == pytest.approx(576_775_000.0)

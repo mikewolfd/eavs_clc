@@ -26,10 +26,11 @@ Key methodological capabilities:
 from __future__ import annotations
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 import csv
 import json
 from pathlib import Path
+import re
 from typing import Any, Literal
 
 import httpx
@@ -49,7 +50,7 @@ from companions.common import (
 )
 from companions.odcs import DatasetSpec, RelationshipSpec
 from eavs.fips import STATE_FIPS_TO_ABBR, load_ct_planning_region_map
-from eavs.io import apply_arrow_schema, clean_opt_str
+from eavs.io import apply_arrow_schema, clean_opt_str, clean_opt_str_scalar
 
 CONNECTOR_NAME: str = "crosswalks_cd_sld_manski"
 CONNECTOR_TIER: ConnectorTier = "A"
@@ -72,17 +73,24 @@ REL2020_URLS: dict[str, str] = {
 
 DEFAULT_EXACT_SHARE_THRESHOLD: float = 0.50
 
+WEIGHT_BASIS_VCU_BLOCK_VAP_2020: str = "vcu_block_vap_2020"
 WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020: str = "precinct_block_vap_nlcd_2020"
 WEIGHT_BASIS_BLOCK_VAP_2020: str = "block_vap_2020"
 WEIGHT_BASIS_POP_2020_GEOCORR: str = "pop_2020_geocorr"
 WEIGHT_BASIS_AREALAND_2020_FALLBACK: str = "arealand_2020_fallback"
 WEIGHT_BASIS_STATEWIDE_AT_LARGE: str = "statewide_at_large"
 
+VCU_CD_STATES: frozenset[str] = frozenset({"CT", "MA", "ME", "NH", "RI", "VT", "WI"})
+VALID_CD_AGGREGATION_GRAINS: frozenset[str] = frozenset(
+    {"precinct", "vcu_town", "county", "statewide_at_large"}
+)
+
 VALID_MANSKI_AGGREGATION_MODES: frozenset[str] = frozenset(
     {"rate_from_counts", "bounded_rate", "count"}
 )
 
 _SHARE_COL_PRIORITY: tuple[tuple[str, str, str], ...] = (
+    ("geo_to_cd_vap_share", "vap20", WEIGHT_BASIS_VCU_BLOCK_VAP_2020),
     ("precinct_block_vap_share_in_cd", "vap20", WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020),
     ("county_vap_share_in_cd", "vap20", WEIGHT_BASIS_BLOCK_VAP_2020),
     ("afact_county_to_cd", "pop20", WEIGHT_BASIS_POP_2020_GEOCORR),
@@ -94,6 +102,44 @@ _SHARE_COL_TO_BASIS: dict[str, str] = {
 _SHARE_COL_TO_PART_WEIGHT: dict[str, str] = {
     share_col: part_col for share_col, part_col, _basis in _SHARE_COL_PRIORITY
 }
+
+# Statutory 21-A M.R.S. section 1206 (P.L. 2021, ch. 488) split of Kennebec County (23011)
+# across Maine's two Congressional Districts (unchanged across 118th, 119th, and 120th Congresses).
+# Used strictly when Maine pbw files carry Maine SOS numeric codes rather than 10-digit Census
+# COUSUBs AND pbw confirms 23011 splits cleanly across 2301/2302 with zero split precincts.
+_ME_KENNEBEC_STATUTORY_CD: dict[str, str] = {
+    "2301100590": "2301",  # ALBION
+    "2301102100": "2302",  # AUGUSTA
+    "2301104020": "2302",  # BELGRADE
+    "2301104475": "2301",  # BENTON
+    "2301112350": "2302",  # CHELSEA
+    "2301112735": "2301",  # CHINA
+    "2301113470": "2301",  # CLINTON
+    "2301124670": "2302",  # FARMINGDALE
+    "2301124950": "2302",  # FAYETTE
+    "2301127085": "2302",  # GARDINER
+    "2301130550": "2302",  # HALLOWELL
+    "2301140175": "2301",  # LITCHFIELD
+    "2301143080": "2302",  # MANCHESTER
+    "2301146405": "2302",  # MONMOUTH
+    "2301147770": "2302",  # MOUNT VERNON
+    "2301154560": "2302",  # OAKLAND
+    "2301159110": "2301",  # PITTSTON
+    "2301161700": "2302",  # RANDOLPH
+    "2301162190": "2302",  # READFIELD
+    "2301163835": "2302",  # ROME
+    "2301168385": "2302",  # SIDNEY
+    "2301178745": "2301",  # VASSALBORO
+    "2301179025": "2302",  # VIENNA
+    "2301180740": "2301",  # WATERVILLE
+    "2301180880": "2302",  # WAYNE
+    "2301182945": "2301",  # WEST GARDINER
+    "2301186165": "2301",  # WINDSOR
+    "2301186515": "2301",  # WINSLOW
+    "2301186970": "2302",  # WINTHROP
+}
+
+_DAS_SMALL_AREA_VAP_THRESHOLD: float = 500.0
 
 CD_COUNTY_2020_SCHEMA: pa.Schema = pa.schema(
     [
@@ -197,6 +243,31 @@ MANSKI_AGG_SCHEMA: pa.Schema = pa.schema(
         ("manski_bound_width", pa.float64()),
         ("cd_denom_weighted_est", pa.float64()),
         ("cd_metric_point_safe", pa.float64()),
+    ]
+)
+
+MANSKI_GEO_AGG_SCHEMA: pa.Schema = pa.schema(
+    [
+        *MANSKI_AGG_SCHEMA,
+        ("cd_aggregation_grain", pa.string()),
+        ("vcu_unit_count", pa.int64()),
+        ("das_small_area_risk_flag", pa.bool_()),
+    ]
+)
+
+VCU_CD_VAP_WEIGHTS_SCHEMA: pa.Schema = pa.schema(
+    [
+        ("State_Abbr", pa.string()),
+        ("canonical_geo_id", pa.string()),
+        ("cd_geoid", pa.string()),
+        ("vap20", pa.float64()),
+        ("total_vap", pa.float64()),
+        ("geo_to_cd_vap_share", pa.float64()),
+        ("cd_vap_share_from_geo", pa.float64()),
+        ("geo_cd_count", pa.int64()),
+        ("is_split_geo", pa.bool_()),
+        ("das_small_area_risk_flag", pa.bool_()),
+        ("weight_basis", pa.string()),
     ]
 )
 
@@ -938,6 +1009,731 @@ def build_county_cd_vap_from_precinct_weights(
     return agg.reset_index(drop=True)
 
 
+def _norm_vcu_token(raw: str | None, *, expand_dirs: bool = False) -> str:
+    """Normalize a town/VCU name for deterministic block-to-VCU matching."""
+    text = clean_opt_str_scalar(raw)
+    if not text:
+        return ""
+    up = text.upper().strip()
+    up = re.sub(r"\s+-\s+.*$", "", up).strip()
+    if expand_dirs:
+        up = re.sub(r"^N\.?\s+", "NORTH ", up)
+        up = re.sub(r"^S\.?\s+", "SOUTH ", up)
+        up = re.sub(r"^E\.?\s+", "EAST ", up)
+        up = re.sub(r"^W\.?\s+", "WEST ", up)
+        up = re.sub(r"^MT\.?\s+", "MOUNT ", up)
+    up = re.sub(
+        r"^(?:CHARTER\s+TOWNSHIP|TOWNSHIP|TOWN|CITY|VILLAGE|BOROUGH|PLANTATION|MUNICIPALITY)\s+OF\s+",
+        "",
+        up,
+    ).strip()
+    up = re.sub(r"\s+(?:TOWN|CITY|VILLAGE|BOROUGH|PLANTATION|PLT|TOWNSHIP|TWP)$", "", up).strip()
+    up = re.sub(r"['’`]", "", up)
+    up = re.sub(r"\bSAINT\b", "ST", up)
+    up = re.sub(r"\bMOUNT\b", "MT", up)
+    up = re.sub(r"[^A-Z0-9]+", " ", up).strip()
+    return up
+
+
+def _parse_wi_typed_vcu(raw: str | None) -> tuple[str, str]:
+    """Extract ``(TOWN|CITY|VILLAGE|'', normalized_body)`` for Wisconsin MCDs/wards."""
+    up = (clean_opt_str_scalar(raw) or "").upper().strip()
+    up = re.sub(r"\s+-\s+.*$", "", up).strip()
+    match = re.match(r"^(TOWN|CITY|VILLAGE)\s+OF\s+(.+)$", up)
+    if match:
+        kind = match.group(1)
+        body = match.group(2)
+    else:
+        kind = ""
+        body = up
+    body = re.sub(r"\bWARD[S]?\b.*$", "", body).strip()
+    body = re.sub(r"\bWD[S]?\b.*$", "", body).strip()
+    body = re.sub(r"['’`]", "", body)
+    body = re.sub(r"\bSAINT\b", "ST", body)
+    body = re.sub(r"\bMOUNT\b", "MT", body)
+    body = re.sub(r"[^A-Z0-9]+", " ", body).strip()
+    return kind, body
+
+
+def _extract_precinct_tail(series: pd.Series) -> pd.Series:
+    """Extract trailing precinct label from ``YYYY:ST:COUNTY:TOKEN`` or raw precinct strings."""
+    s = series.astype("string").fillna("")
+    has_3_colons = s.str.count(":") >= 3
+    split_tail = s.str.split(":", n=3).str[3].fillna("")
+    return split_tail.where(has_3_colons, s).str.strip()
+
+
+def _map_state_pbw_to_vcu(
+    st: str,
+    st_pbw: pd.DataFrame,
+    vcu_st: pd.DataFrame,
+    *,
+    ct_town_bridge: pd.DataFrame | None = None,
+) -> pd.Series:
+    """Deterministically map rows of a single VCU state's ``pbw_df`` to ``canonical_geo_id``."""
+    valid_cids = set(vcu_st["canonical_geo_id"].dropna().astype(str).tolist())
+    if "canonical_geo_id" in st_pbw.columns and st_pbw["canonical_geo_id"].notna().any():
+        direct = clean_opt_str(st_pbw["canonical_geo_id"])
+        if direct.isin(valid_cids).any():
+            direct_matched = direct.where(direct.isin(valid_cids), pd.NA)
+            if direct_matched.notna().all():
+                return direct_matched
+    else:
+        direct_matched = pd.Series(pd.NA, index=st_pbw.index, dtype="string")
+
+    co_col = (
+        "county_fips_2022"
+        if "county_fips_2022" in st_pbw.columns
+        else ("county_fips_2020" if "county_fips_2020" in st_pbw.columns else None)
+    )
+    co_vals = (
+        normalize_county_fips(st_pbw[co_col]).fillna("").tolist()
+        if co_col is not None
+        else [""] * len(st_pbw)
+    )
+    tails = (
+        _extract_precinct_tail(st_pbw["precinct_id_canonical"]).tolist()
+        if "precinct_id_canonical" in st_pbw.columns
+        else [""] * len(st_pbw)
+    )
+    raw_vals = (
+        clean_opt_str(st_pbw["precinct_raw"]).fillna("").tolist()
+        if "precinct_raw" in st_pbw.columns
+        else [""] * len(st_pbw)
+    )
+
+    if st == "ME":
+        cousub_to_cid: dict[str, str] = {}
+        name_co_map: dict[tuple[str, str], str] = {}
+        name_counts: dict[str, int] = {}
+        name_uniq_map: dict[str, str] = {}
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            if len(cid) == 10 and cid.isdigit():
+                cousub_to_cid[cid] = cid
+            cs10 = clean_opt_str_scalar(getattr(row, "cousub_geoid_10", None))
+            if cs10 and len(cs10) == 10 and cs10.isdigit():
+                cousub_to_cid[cs10] = cid
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None))
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            if nm:
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+                if c22:
+                    name_co_map[(c22, nm)] = cid
+        for row in vcu_st.itertuples(index=False):
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None))
+            if nm and name_counts.get(nm) == 1:
+                name_uniq_map[nm] = str(row.canonical_geo_id)
+
+        out_ids: list[str | None] = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            hit: str | None = None
+            for cand in (praw, tail):
+                c_s = str(cand).strip()
+                if len(c_s) == 10 and c_s.isdigit() and c_s in cousub_to_cid:
+                    hit = cousub_to_cid[c_s]
+                    break
+                if c22 and c_s.isdigit() and len(c_s) <= 5:
+                    full10 = f"{c22}{c_s.zfill(5)}"
+                    if full10 in cousub_to_cid:
+                        hit = cousub_to_cid[full10]
+                        break
+            if hit is None:
+                nm = _norm_vcu_token(praw or tail)
+                hit = name_co_map.get((c22, nm)) or name_uniq_map.get(nm)
+            out_ids.append(hit)
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "CT":
+        co_map: dict[tuple[str, str], str] = {}
+        uniq_map: dict[str, str] = {}
+        # Seed from packaged CT town table + optional ct_town_bridge + dim_vcu_jurisdiction.
+        for legacy_fips, (pr_fips, tname) in _load_ct_town_table().items():
+            nm = _norm_vcu_token(tname)
+            if nm and legacy_fips in valid_cids:
+                co_map[(pr_fips, nm)] = legacy_fips
+                co_map[(legacy_fips[:5], nm)] = legacy_fips
+                uniq_map[nm] = legacy_fips
+        if ct_town_bridge is not None and not ct_town_bridge.empty:
+            for rec in ct_town_bridge.to_dict(orient="records"):
+                tfips = clean_opt_str_scalar(rec.get("ct_town_fips") or rec.get("town_fips_2020"))
+                tname = clean_opt_str_scalar(rec.get("town_name"))
+                pr = clean_opt_str_scalar(rec.get("county_fips_2022"))
+                if tfips and tname and tfips in valid_cids:
+                    nm = _norm_vcu_token(tname)
+                    if pr:
+                        co_map[(pr, nm)] = tfips
+                    uniq_map[nm] = tfips
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None))
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            if nm:
+                if c22:
+                    co_map[(c22, nm)] = cid
+                uniq_map[nm] = cid
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            token = tail or praw
+            token = re.sub(r"^\d+-", "", token.upper().strip())
+            token = re.sub(r"\s+(?:DIST|DISTRICT|PCT|PRECINCT|WARD|WD)\b.*$", "", token)
+            nm = _norm_vcu_token(token)
+            out_ids.append(co_map.get((c22, nm)) or uniq_map.get(nm))
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "RI":
+        uniq_map = {}
+        co_map = {}
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None))
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            if nm:
+                if c22:
+                    co_map[(c22, nm)] = cid
+                uniq_map[nm] = cid
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            token = re.sub(r"\s+\d+[A-Z0-9-]*$", "", (tail or praw).upper().strip())
+            nm = _norm_vcu_token(token)
+            out_ids.append(co_map.get((c22, nm)) or uniq_map.get(nm))
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "MA":
+        co_map = {}
+        name_counts = {}
+        uniq_map = {}
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None), expand_dirs=True)
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            if nm:
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+                if c22:
+                    co_map[(c22, nm)] = cid
+        for row in vcu_st.itertuples(index=False):
+            nm = _norm_vcu_token(getattr(row, "Jurisdiction_Name", None), expand_dirs=True)
+            if nm and name_counts.get(nm) == 1:
+                uniq_map[nm] = str(row.canonical_geo_id)
+        # EAVS legacy column width truncates "MANCHESTER-BY-THE-SEA TOWN" -> "... T".
+        for alias_key in ("MANCHESTER BY THE SEA T", "MANCHESTER"):
+            if ("25009", alias_key) in co_map:
+                cid_m = co_map[("25009", alias_key)]
+                co_map.setdefault(("25009", "MANCHESTER BY THE SEA"), cid_m)
+                uniq_map.setdefault("MANCHESTER BY THE SEA", cid_m)
+                break
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            token = (tail or praw).upper().strip()
+            token = re.sub(r"\s+(?:PCT|PRECINCT|WARD|WD|DIST|DISTRICT)\b.*$", "", token)
+            token = re.sub(r"\s+\d+[A-Z0-9-]*$", "", token)
+            nm = _norm_vcu_token(token, expand_dirs=True)
+            out_ids.append(co_map.get((c22, nm)) or uniq_map.get(nm))
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "NH":
+        ward_co_map: dict[tuple[str, str, int], str] = {}
+        ward_uniq_counts: dict[tuple[str, int], int] = {}
+        ward_uniq_map: dict[tuple[str, int], str] = {}
+        town_co_map: dict[tuple[str, str], str] = {}
+        town_uniq_counts: dict[str, int] = {}
+        town_uniq_map: dict[str, str] = {}
+        single_vcu_by_base: dict[tuple[str, str], list[str]] = {}
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            jn = (clean_opt_str_scalar(getattr(row, "Jurisdiction_Name", None)) or "").upper()
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            m_num = re.match(r"^(.+?)\s+(\d{2})$", jn)
+            if m_num:
+                base = _norm_vcu_token(m_num.group(1), expand_dirs=True)
+                wnum = int(m_num.group(2))
+            else:
+                base = _norm_vcu_token(jn, expand_dirs=True)
+                wnum = 0
+            if not base:
+                continue
+            single_vcu_by_base.setdefault((c22, base), []).append(cid)
+            if wnum == 0:
+                if c22:
+                    town_co_map[(c22, base)] = cid
+                town_uniq_counts[base] = town_uniq_counts.get(base, 0) + 1
+                town_uniq_map[base] = cid
+            else:
+                if c22:
+                    ward_co_map[(c22, base, wnum)] = cid
+                ward_uniq_counts[(base, wnum)] = ward_uniq_counts.get((base, wnum), 0) + 1
+                ward_uniq_map[(base, wnum)] = cid
+        town_uniq_map = {k: v for k, v in town_uniq_map.items() if town_uniq_counts.get(k) == 1}
+        ward_uniq_map = {k: v for k, v in ward_uniq_map.items() if ward_uniq_counts.get(k) == 1}
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            token = (tail or praw).upper().strip()
+            mw = re.match(r"^(.+?)\s+WARD\s+0*(\d+)$", token)
+            if mw:
+                base = _norm_vcu_token(mw.group(1), expand_dirs=True)
+                wnum = int(mw.group(2))
+                out_ids.append(
+                    ward_co_map.get((c22, base, wnum)) or ward_uniq_map.get((base, wnum))
+                )
+                continue
+            base = _norm_vcu_token(token, expand_dirs=True)
+            hit = town_co_map.get((c22, base)) or town_uniq_map.get(base)
+            if hit is None:
+                cands = single_vcu_by_base.get((c22, base), [])
+                if len(cands) == 1:
+                    hit = cands[0]
+            out_ids.append(hit)
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "VT":
+        co_map = {}
+        name_counts = {}
+        uniq_map = {}
+
+        def _vt_key(val: str | None) -> str:
+            k = _norm_vcu_token(val, expand_dirs=True)
+            return re.sub(r"BURGH$", "BURG", k)
+
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            nm = _vt_key(getattr(row, "Jurisdiction_Name", None))
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None)) or ""
+            if nm:
+                name_counts[nm] = name_counts.get(nm, 0) + 1
+                if c22:
+                    co_map[(c22, nm)] = cid
+        for row in vcu_st.itertuples(index=False):
+            nm = _vt_key(getattr(row, "Jurisdiction_Name", None))
+            if nm and name_counts.get(nm) == 1:
+                uniq_map[nm] = str(row.canonical_geo_id)
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            token = re.sub(r"\s+-\s+.*$", "", (tail or praw).upper().strip())
+            nm = _vt_key(token)
+            hit = co_map.get((c22, nm)) or uniq_map.get(nm)
+            if hit is None:
+                # Guard EAVS 15-character legacy truncation (e.g. "SOUTH BURLINGTO").
+                expanded = re.sub(r"^S\.?\s+", "SOUTH ", token)
+                expanded = re.sub(r"^N\.?\s+", "NORTH ", expanded)
+                expanded = re.sub(r"^E\.?\s+", "EAST ", expanded)
+                expanded = re.sub(r"^W\.?\s+", "WEST ", expanded)
+                nm15 = _vt_key(expanded[:15])
+                hit = co_map.get((c22, nm15)) or uniq_map.get(nm15)
+            out_ids.append(hit)
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    if st == "WI":
+        wi_co_map: dict[tuple[str, tuple[str, str]], str] = {}
+        wi_mc_map: dict[tuple[str, str], str] = {}
+        wi_mc_ambig: set[tuple[str, str]] = set()
+        wi_uniq_counts: dict[tuple[str, str], int] = {}
+        wi_uniq_map: dict[tuple[str, str], str] = {}
+        for row in vcu_st.itertuples(index=False):
+            cid = str(row.canonical_geo_id)
+            tk = _parse_wi_typed_vcu(getattr(row, "Jurisdiction_Name", None))
+            if not tk[1]:
+                continue
+            c22 = clean_opt_str_scalar(getattr(row, "county_fips_2022", None))
+            is_mc = bool(getattr(row, "is_multi_county_vcu", False)) or not c22
+            wi_uniq_counts[tk] = wi_uniq_counts.get(tk, 0) + 1
+            wi_uniq_map[tk] = cid
+            if not is_mc and c22:
+                wi_co_map[(c22, tk)] = cid
+            else:
+                if tk in wi_mc_map and wi_mc_map[tk] != cid:
+                    del wi_mc_map[tk]
+                    wi_mc_ambig.add(tk)
+                elif tk not in wi_mc_ambig:
+                    wi_mc_map[tk] = cid
+        wi_uniq_map = {k: v for k, v in wi_uniq_map.items() if wi_uniq_counts.get(k) == 1}
+
+        out_ids = []
+        for d_cid, c22, tail, praw in zip(
+            direct_matched.tolist(), co_vals, tails, raw_vals, strict=True
+        ):
+            if pd.notna(d_cid):
+                out_ids.append(str(d_cid))
+                continue
+            tk = _parse_wi_typed_vcu(tail or praw)
+            hit = wi_co_map.get((c22, tk))
+            if hit is None:
+                hit = wi_mc_map.get(tk)
+            if hit is None:
+                hit = wi_uniq_map.get(tk)
+            out_ids.append(hit)
+        return pd.Series(out_ids, index=st_pbw.index, dtype="string")
+
+    return direct_matched
+
+
+def build_vcu_cd_vap_weights(
+    pbw_df: pd.DataFrame,
+    dim_vcu_df: pd.DataFrame,
+    *,
+    bef_df: pd.DataFrame | None = None,
+    ct_town_bridge: pd.DataFrame | None = None,
+    cousub_cd_df: pd.DataFrame | None = None,
+    cd_col: str | None = None,
+    states: Collection[str] | None = None,
+) -> pd.DataFrame:
+    """Build direct sub-county VCU/town-to-CD 2020 block-VAP allocation weights (100% offline).
+
+    Eliminates destructive two-hop ``VCU -> county -> CD`` contiguity loss in New England and
+    Wisconsin (CT, MA, ME, NH, RI, VT, WI) by mapping local precinct block weights directly to
+    ``dim_vcu_jurisdiction.canonical_geo_id`` and intersecting 2020 Census blocks directly with
+    congressional districts (from ``bef_df`` for CD120 or ``pbw_df`` CD columns for CD118/CD119).
+    Optional ``cousub_cd_df`` is used when provided and never required during offline runs.
+    """
+    if pbw_df.empty or dim_vcu_df.empty:
+        return apply_arrow_schema(pd.DataFrame(), VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+    work = pbw_df.copy()
+    if "State_Abbr" in work.columns:
+        work["State_Abbr"] = normalize_state_abbr(work["State_Abbr"])
+    elif "county_fips_2022" in work.columns:
+        work["State_Abbr"] = normalize_state_abbr(
+            normalize_county_fips(work["county_fips_2022"]).str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+        )
+    elif "county_fips_2020" in work.columns:
+        work["State_Abbr"] = normalize_state_abbr(
+            normalize_county_fips(work["county_fips_2020"]).str.slice(0, 2).map(STATE_FIPS_TO_ABBR)
+        )
+    else:
+        raise ValueError("pbw_df missing State_Abbr and county_fips_* columns.")
+
+    target_states = (
+        frozenset(str(s).strip().upper() for s in states) if states is not None else VCU_CD_STATES
+    )
+    work = work.loc[work["State_Abbr"].isin(target_states)].copy()
+    if work.empty:
+        return apply_arrow_schema(pd.DataFrame(), VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+    # Attach CD assignment from optional BEF DataFrame (e.g. Census RDO 2027 CD120 BEF).
+    resolved_cd_col = cd_col
+    if bef_df is not None and not bef_df.empty and "block_geoid_2020" in work.columns:
+        bef_cd_col = resolved_cd_col
+        if bef_cd_col is None or bef_cd_col not in bef_df.columns:
+            for cand in ("cd120_geoid", "cd_geoid_120", "cd_geoid_119", "cd_geoid_118", "cd_geoid"):
+                if cand in bef_df.columns:
+                    bef_cd_col = cand
+                    break
+        if bef_cd_col is not None and "block_geoid_2020" in bef_df.columns:
+            bef_sub = bef_df.loc[:, ["block_geoid_2020", bef_cd_col]].copy()
+            bef_sub["block_geoid_2020"] = clean_opt_str(bef_sub["block_geoid_2020"])
+            bef_sub["_bef_cd"] = clean_opt_str(bef_sub[bef_cd_col]).str.pad(
+                4, side="left", fillchar="0"
+            )
+            bef_sub = bef_sub.dropna(subset=["block_geoid_2020", "_bef_cd"]).drop_duplicates(
+                subset=["block_geoid_2020"], keep="first"
+            )
+            work["block_geoid_2020"] = clean_opt_str(work["block_geoid_2020"])
+            work = work.merge(
+                bef_sub[["block_geoid_2020", "_bef_cd"]],
+                on="block_geoid_2020",
+                how="left",
+            )
+            resolved_cd_col = "_bef_cd"
+
+    if resolved_cd_col is None:
+        for cand in ("cd_geoid_120", "cd120_geoid", "cd_geoid_119", "cd_geoid_118", "cd_geoid"):
+            if cand in work.columns:
+                resolved_cd_col = cand
+                break
+    if resolved_cd_col is None or resolved_cd_col not in work.columns:
+        raise ValueError(
+            f"pbw_df missing CD column {cd_col!r} (and no matching bef_df column provided)."
+        )
+
+    if "block_vap20_allocated" in work.columns:
+        alloc_vap = pd.to_numeric(work["block_vap20_allocated"], errors="coerce").astype("float64")
+    elif {"block_vap_2020", "block_to_precinct_weight"}.issubset(work.columns):
+        alloc_vap = pd.to_numeric(work["block_vap_2020"], errors="coerce").astype(
+            "float64"
+        ) * pd.to_numeric(work["block_to_precinct_weight"], errors="coerce").astype("float64")
+    elif "vap20" in work.columns:
+        alloc_vap = pd.to_numeric(work["vap20"], errors="coerce").astype("float64")
+    else:
+        raise ValueError(
+            "pbw_df must provide 'block_vap20_allocated', 'vap20', or both "
+            "'block_vap_2020' and 'block_to_precinct_weight'."
+        )
+
+    cd_raw = clean_opt_str(work[resolved_cd_col])
+    cd_norm = cd_raw.str.pad(4, side="left", fillchar="0")
+    not_zz = ~cd_norm.str.upper().str.endswith("ZZ", na=False)
+    valid = cd_norm.notna() & not_zz & np.isfinite(alloc_vap) & (alloc_vap > 0.0)
+    work = work.loc[valid].copy()
+    if work.empty:
+        return apply_arrow_schema(pd.DataFrame(), VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+    work["_cd_geoid"] = cd_norm.loc[valid]
+    work["_vap20"] = alloc_vap.loc[valid]
+    if "das_small_area_risk_flag" in work.columns:
+        work["_das_flag"] = (
+            work["das_small_area_risk_flag"].astype("boolean").fillna(False).astype(bool)
+        )
+    else:
+        work["_das_flag"] = False
+
+    vcu_clean = dim_vcu_df.copy()
+    vcu_clean["State_Abbr"] = normalize_state_abbr(vcu_clean["State_Abbr"])
+    if "is_sub_county_vcu" in vcu_clean.columns:
+        vcu_sub = vcu_clean.loc[
+            vcu_clean["is_sub_county_vcu"].astype("boolean").fillna(False).astype(bool)
+        ].copy()
+    elif "geo_resolution" in vcu_clean.columns:
+        vcu_sub = vcu_clean.loc[
+            vcu_clean["geo_resolution"]
+            .astype("string")
+            .str.lower()
+            .isin({"municipality_single_county", "multi_county", "municipal_board"})
+        ].copy()
+    else:
+        vcu_sub = vcu_clean.copy()
+
+    # Optional COUSUB-to-CD lookup (e.g. Census rel2020 cousub or MEDSL town-CD table).
+    cousub_cd_map: dict[str, list[tuple[str, float]]] = {}
+    if cousub_cd_df is not None and not cousub_cd_df.empty:
+        cs_col = next(
+            (
+                c
+                for c in (
+                    "cousub_geoid_10",
+                    "ct_town_fips",
+                    "GEOID_COUSUB_20",
+                    "canonical_geo_id",
+                )
+                if c in cousub_cd_df.columns
+            ),
+            None,
+        )
+        cs_cd_col = next(
+            (
+                c
+                for c in (
+                    "cd_geoid",
+                    "cd_geoid_120",
+                    "cd_geoid_119",
+                    "cd_geoid_118",
+                    "GEOID_CD119_20",
+                )
+                if c in cousub_cd_df.columns
+            ),
+            None,
+        )
+        cs_sh_col = next(
+            (
+                c
+                for c in ("geo_to_cd_vap_share", "town_land_share_in_cd", "vap20", "arealand_part")
+                if c in cousub_cd_df.columns
+            ),
+            None,
+        )
+        if cs_col and cs_cd_col:
+            for rec in cousub_cd_df.to_dict(orient="records"):
+                cs_k = clean_opt_str_scalar(rec.get(cs_col))
+                cd_k = clean_opt_str_scalar(rec.get(cs_cd_col))
+                if not cs_k or not cd_k or cd_k.upper().endswith("ZZ"):
+                    continue
+                sh_v = (
+                    float(pd.to_numeric(rec.get(cs_sh_col), errors="coerce") or 1.0)
+                    if cs_sh_col
+                    else 1.0
+                )
+                if sh_v > 0.0:
+                    cousub_cd_map.setdefault(cs_k, []).append((cd_k.zfill(4), sh_v))
+
+    parts: list[pd.DataFrame] = []
+    for st in sorted(work["State_Abbr"].dropna().astype(str).unique().tolist()):
+        st_pbw = work.loc[work["State_Abbr"] == st].copy()
+        vcu_st = vcu_sub.loc[vcu_sub["State_Abbr"] == st].copy()
+        if vcu_st.empty:
+            continue
+
+        mapped = _map_state_pbw_to_vcu(st, st_pbw, vcu_st, ct_town_bridge=ct_town_bridge)
+        matched_mask = mapped.notna()
+
+        # Maine fallback when pbw_df uses Maine SOS numeric precinct IDs (e.g. 2024:ME:23011:11010)
+        # instead of Census 10-digit COUSUBs (guarding against <1% accidental numeric collisions):
+        # 1. All 15 unsplit ME counties map every constituent town 100% unambiguously to the
+        #    county's unique CD from pbw_df.
+        # 2. Kennebec County (23011) maps via cousub_cd_df first, or Maine's statutory 21-A M.R.S.
+        #    sec. 1206 29-town CD assignment strictly when pbw_df confirms 23011 splits cleanly
+        #    across {"2301", "2302"} with zero split precincts.
+        st_tot_vap = float(st_pbw["_vap20"].sum())
+        matched_vap_share = (
+            float(st_pbw.loc[matched_mask, "_vap20"].sum()) / st_tot_vap
+            if st_tot_vap > 0.0
+            else 0.0
+        )
+        use_me_sos_fallback = st == "ME" and matched_vap_share < 0.50
+
+        if matched_mask.any() and not use_me_sos_fallback:
+            m_sub = st_pbw.loc[matched_mask].copy()
+            m_sub["canonical_geo_id"] = mapped.loc[matched_mask]
+            agg = (
+                m_sub.groupby(["State_Abbr", "canonical_geo_id", "_cd_geoid"], as_index=False)
+                .agg(vap20=("_vap20", "sum"), _das_flag=("_das_flag", "any"))
+                .rename(columns={"_cd_geoid": "cd_geoid"})
+            )
+            parts.append(agg)
+
+        if use_me_sos_fallback:
+            co_col = (
+                "county_fips_2022"
+                if "county_fips_2022" in st_pbw.columns
+                else ("county_fips_2020" if "county_fips_2020" in st_pbw.columns else None)
+            )
+            if co_col is not None:
+                st_pbw["_co"] = normalize_county_fips(st_pbw[co_col])
+                co_cd_vap = (
+                    st_pbw.dropna(subset=["_co"])
+                    .groupby(["_co", "_cd_geoid"], as_index=False)
+                    .agg(vap20=("_vap20", "sum"), _das_flag=("_das_flag", "any"))
+                )
+                co_cds: dict[str, set[str]] = {}
+                co_vap_map: dict[tuple[str, str], float] = {}
+                for r in co_cd_vap.to_dict(orient="records"):
+                    co_k = str(r["_co"])
+                    cd_k = str(r["_cd_geoid"])
+                    co_cds.setdefault(co_k, set()).add(cd_k)
+                    co_vap_map[(co_k, cd_k)] = float(r["vap20"])
+                # Check if 23011 precincts in pbw_df are strictly unsplit across {"2301", "2302"}
+                k_sub = st_pbw.loc[st_pbw["_co"] == "23011"]
+                k_unsplit_ok = False
+                if (
+                    not k_sub.empty
+                    and co_cds.get("23011") == {"2301", "2302"}
+                    and "precinct_id_canonical" in k_sub.columns
+                ):
+                    k_pct_cds = k_sub.groupby("precinct_id_canonical")["_cd_geoid"].nunique()
+                    k_unsplit_ok = bool((k_pct_cds == 1).all())
+
+                me_rows: list[dict[str, Any]] = []
+                # Group ME VCUs by county to allocate county-CD VAP evenly as fallback weight.
+                vcu_me_valid = vcu_st.dropna(subset=["county_fips_2022"]).copy()
+                vcu_me_valid["_co"] = normalize_county_fips(vcu_me_valid["county_fips_2022"])
+                for co_val, grp_vcu in vcu_me_valid.groupby("_co", sort=True):
+                    co_s = str(co_val)
+                    cds_in_co = co_cds.get(co_s, set())
+                    if not cds_in_co:
+                        continue
+                    if len(cds_in_co) == 1:
+                        only_cd = next(iter(cds_in_co))
+                        per_town_vap = co_vap_map.get((co_s, only_cd), 0.0) / max(len(grp_vcu), 1)
+                        for cid in grp_vcu["canonical_geo_id"].astype(str).tolist():
+                            me_rows.append(
+                                {
+                                    "State_Abbr": "ME",
+                                    "canonical_geo_id": cid,
+                                    "cd_geoid": only_cd,
+                                    "vap20": per_town_vap,
+                                    "_das_flag": per_town_vap < _DAS_SMALL_AREA_VAP_THRESHOLD,
+                                }
+                            )
+                    else:
+                        # Split county: prefer explicit cousub_cd_df, then verified statutory 23011.
+                        assigned_by_cd: dict[str, list[tuple[str, float]]] = {}
+                        for cid in grp_vcu["canonical_geo_id"].astype(str).tolist():
+                            if cid in cousub_cd_map:
+                                tot_s = sum(w for _, w in cousub_cd_map[cid])
+                                for cd_v, w_v in cousub_cd_map[cid]:
+                                    assigned_by_cd.setdefault(cd_v, []).append(
+                                        (cid, w_v / max(tot_s, 1e-12))
+                                    )
+                            elif (
+                                co_s == "23011"
+                                and k_unsplit_ok
+                                and cid in _ME_KENNEBEC_STATUTORY_CD
+                            ):
+                                assigned_by_cd.setdefault(
+                                    _ME_KENNEBEC_STATUTORY_CD[cid], []
+                                ).append((cid, 1.0))
+                        for cd_v, town_list in assigned_by_cd.items():
+                            w_sum = sum(w for _, w in town_list)
+                            cd_co_vap = co_vap_map.get((co_s, cd_v), 0.0)
+                            for cid, w_v in town_list:
+                                tvap = cd_co_vap * (w_v / max(w_sum, 1e-12))
+                                me_rows.append(
+                                    {
+                                        "State_Abbr": "ME",
+                                        "canonical_geo_id": cid,
+                                        "cd_geoid": cd_v,
+                                        "vap20": tvap,
+                                        "_das_flag": tvap < _DAS_SMALL_AREA_VAP_THRESHOLD,
+                                    }
+                                )
+                if me_rows:
+                    parts.append(pd.DataFrame(me_rows))
+
+    if not parts:
+        return apply_arrow_schema(pd.DataFrame(), VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+    out = pd.concat(parts, ignore_index=True)
+    out = out.groupby(
+        ["State_Abbr", "canonical_geo_id", "cd_geoid"], as_index=False, sort=True
+    ).agg(vap20=("vap20", "sum"), _das_flag=("_das_flag", "any"))
+    out = out.loc[out["vap20"] > 0.0].copy()
+    if out.empty:
+        return apply_arrow_schema(pd.DataFrame(), VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+    out["total_vap"] = out.groupby(["State_Abbr", "canonical_geo_id"])["vap20"].transform("sum")
+    cd_tot = out.groupby("cd_geoid")["vap20"].transform("sum")
+    out["geo_to_cd_vap_share"] = np.clip(out["vap20"] / out["total_vap"], 0.0, 1.0)
+    out["cd_vap_share_from_geo"] = np.clip(out["vap20"] / cd_tot, 0.0, 1.0)
+    out["geo_cd_count"] = (
+        out.groupby(["State_Abbr", "canonical_geo_id"])["cd_geoid"]
+        .transform("nunique")
+        .astype("int64")
+    )
+    out["is_split_geo"] = out["geo_cd_count"] > 1
+    out["das_small_area_risk_flag"] = out["_das_flag"].astype(bool) | (
+        out["total_vap"] < _DAS_SMALL_AREA_VAP_THRESHOLD
+    )
+    out["weight_basis"] = WEIGHT_BASIS_VCU_BLOCK_VAP_2020
+    out = (
+        out.drop(columns=["_das_flag"])
+        .sort_values(["State_Abbr", "canonical_geo_id", "cd_geoid"], kind="mergesort")
+        .reset_index(drop=True)
+    )
+    return apply_arrow_schema(out, VCU_CD_VAP_WEIGHTS_SCHEMA)
+
+
 def resolve_cd_crosswalk_weights(
     crosswalk_df: pd.DataFrame,
     *,
@@ -990,12 +1786,19 @@ def resolve_cd_crosswalk_weights(
 
     resolved_county_col = county_col
     if resolved_county_col is None:
-        for cand in ("county_fips_2022", "county_fips_2020"):
+        for cand in (
+            "county_fips_2022",
+            "county_fips_2020",
+            "canonical_geo_id",
+            "precinct_id_canonical",
+        ):
             if cand in cw.columns:
                 resolved_county_col = cand
                 break
     if resolved_county_col is None or resolved_county_col not in cw.columns:
-        raise ValueError(f"crosswalk_df missing county identifier column (tried {county_col!r}).")
+        raise ValueError(
+            f"crosswalk_df missing county/geo identifier column (tried {county_col!r})."
+        )
 
     resolved_share_col = county_share_col
     if resolved_share_col is None:
@@ -1006,14 +1809,18 @@ def resolve_cd_crosswalk_weights(
     if resolved_share_col is None or resolved_share_col not in cw.columns:
         raise ValueError(
             f"crosswalk_df missing required share column {county_share_col!r} "
-            "(tried county_vap_share_in_cd, afact_county_to_cd, county_land_share_in_cd)."
+            "(tried geo_to_cd_vap_share, precinct_block_vap_share_in_cd, "
+            "county_vap_share_in_cd, afact_county_to_cd, county_land_share_in_cd)."
         )
 
     resolved_basis = weight_basis
     if resolved_basis is None and "weight_basis" in cw.columns:
         wb_vals = cw["weight_basis"].dropna().astype(str).str.strip().unique().tolist()
-        if len(wb_vals) == 1 and wb_vals[0] == WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020:
-            resolved_basis = WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020
+        if len(wb_vals) == 1 and wb_vals[0] in {
+            WEIGHT_BASIS_VCU_BLOCK_VAP_2020,
+            WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
+        }:
+            resolved_basis = wb_vals[0]
     if resolved_basis is None:
         resolved_basis = _SHARE_COL_TO_BASIS.get(resolved_share_col, "custom")
 
@@ -1028,6 +1835,7 @@ def resolve_cd_crosswalk_weights(
     if (
         resolved_basis
         in {
+            WEIGHT_BASIS_VCU_BLOCK_VAP_2020,
             WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020,
             WEIGHT_BASIS_BLOCK_VAP_2020,
             WEIGHT_BASIS_POP_2020_GEOCORR,
@@ -1074,95 +1882,124 @@ def resolve_cd_crosswalk_weights(
     return cw, resolved_county_col, resolved_cd_col, resolved_share_col, resolved_basis
 
 
-def aggregate_county_to_cd_manski(
-    county_metrics_df: pd.DataFrame,
+def _normalize_geo_key(series: pd.Series, col_name: str) -> pd.Series:
+    """Normalize county FIPS columns to 5 digits and VCU/precinct keys to stripped strings."""
+    if col_name in {"county_fips_2022", "county_fips_2020", "county_fips"}:
+        return normalize_county_fips(series)
+    return clean_opt_str(series)
+
+
+def _infer_cd_aggregation_grain(
+    requested: Literal["auto", "precinct", "vcu_town", "county", "statewide_at_large"],
+    *,
+    resolved_geo_col: str,
+    resolved_share_col: str,
+    resolved_basis: str,
+) -> str:
+    if requested != "auto":
+        if requested not in VALID_CD_AGGREGATION_GRAINS:
+            raise ValueError(f"Unsupported cd_aggregation_grain: {requested!r}")
+        return requested
+    if resolved_geo_col == "precinct_id_canonical":
+        return "precinct"
+    if (
+        resolved_geo_col == "canonical_geo_id"
+        or resolved_share_col == "geo_to_cd_vap_share"
+        or resolved_basis == WEIGHT_BASIS_VCU_BLOCK_VAP_2020
+    ):
+        return "vcu_town"
+    if resolved_basis == WEIGHT_BASIS_STATEWIDE_AT_LARGE:
+        return "statewide_at_large"
+    return "county"
+
+
+def aggregate_geo_to_cd_manski(
+    geo_metrics_df: pd.DataFrame,
     crosswalk_df: pd.DataFrame,
     *,
     metric_col: str,
     denom_col: str | None = None,
-    county_col: str = "county_fips_2022",
+    geo_col: str | None = None,
     cd_col: str | None = None,
-    county_share_col: str | None = None,
+    geo_share_col: str | None = None,
     weight_col: str | None = None,
     weight_basis: str | None = None,
+    cd_aggregation_grain: Literal[
+        "auto", "precinct", "vcu_town", "county", "statewide_at_large"
+    ] = "auto",
     mode: Literal["auto", "rate", "count"] = "auto",
     value_min: float = 0.0,
     value_max: float = 1.0,
     exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
     split_tol: float = 1e-9,
 ) -> pd.DataFrame:
-    """Aggregate county-level metrics to Congressional Districts with sharp Manski bounds.
+    """Aggregate precinct, VCU/town, or county metrics to CDs with sharp Manski bounds.
 
-    Computes ``exact_share`` (fraction of district weight/population/voters inside single-CD
-    unsplit counties) and sharp no-assumption **Manski / Duncan-Davis ``[lower, upper]``
-    bounds** across all split counties:
-
-    - **Rate from counts** (``denom_col`` provided, ``0 <= Y_c <= D_c``):
-      With allocated denominator ``D_{c,d} = w_{c,d} * D_c``, sharp bounds on the count inside
-      district ``d`` are ``Y_{c,d}^min = max(0, Y_c - (D_c - D_{c,d}))`` and
-      ``Y_{c,d}^max = min(Y_c, D_{c,d})``. For unsplit counties (``w_{c,d} == 1``), both equal
-      ``Y_c`` identically.
-    - **Bounded rate** (``mode="rate"``, ``denom_col is None``, ``r_c in [value_min, value_max]``):
-      Sharp bounds inside split county ``c`` are
-      ``r_{c,d}^min = max(L, (r_c - (1 - w) * U) / w)`` and
-      ``r_{c,d}^max = min(U, (r_c - (1 - w) * L) / w)``, weighted across counties in CD ``d``.
-    - **Extensive count** (``mode="count"`` or ``mode="auto"`` with ``denom_col is None``):
-      ``cd_metric_lower = sum_{unsplit} Y_c``,
-      ``cd_metric_upper = sum_{unsplit} Y_c + sum_{split} Y_c``,
-      ``cd_metric_weighted_est = sum_c w_{c,d} * Y_c``.
-
-    Auto-selects exact 2020 block-VAP weights (``county_vap_share_in_cd`` -> ``block_vap_2020``)
-    when present, MCDC Geocorr 2022 population shares (``afact_county_to_cd`` ->
-    ``pop_2020_geocorr``) second, and Census rel2020 land-area shares
-    (``county_land_share_in_cd`` -> ``arealand_2020_fallback``) as offline fallback. Always
-    excludes 0-pop water-only ``ZZ`` rows from denominator distortion.
-
-    Flags ``requires_manski_bounds = (exact_share < exact_share_threshold)`` (default ``0.50``)
-    and masks ``cd_metric_point_safe`` to ``NaN`` whenever ``has_split_counties`` is ``True``.
+    Generalizes :func:`aggregate_county_to_cd_manski` to operate natively on any geographic
+    unit (``canonical_geo_id`` VCU/town, ``precinct_id_canonical``, or ``county_fips_2022`` /
+    ``county_fips_2020``) without duplicating Duncan-Davis / Manski math. Emits
+    ``cd_aggregation_grain`` (``"precinct" | "vcu_town" | "county" | "statewide_at_large"``),
+    ``vcu_unit_count``, and ``das_small_area_risk_flag`` alongside all standard
+    :data:`MANSKI_AGG_SCHEMA` columns.
     """
-    if county_metrics_df.empty or crosswalk_df.empty:
-        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+    if geo_metrics_df.empty or crosswalk_df.empty:
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_GEO_AGG_SCHEMA)
 
-    cw, resolved_county_col, resolved_cd_col, resolved_share_col, resolved_basis = (
+    cw, resolved_geo_col, resolved_cd_col, resolved_share_col, resolved_basis = (
         resolve_cd_crosswalk_weights(
             crosswalk_df,
-            county_col=county_col,
+            county_col=geo_col,
             cd_col=cd_col,
-            county_share_col=county_share_col,
+            county_share_col=geo_share_col,
             weight_basis=weight_basis,
         )
     )
+    resolved_grain = _infer_cd_aggregation_grain(
+        cd_aggregation_grain,
+        resolved_geo_col=resolved_geo_col,
+        resolved_share_col=resolved_share_col,
+        resolved_basis=resolved_basis,
+    )
 
     for col_name, df_label, frame in (
-        (resolved_county_col, "county_metrics_df", county_metrics_df),
-        (metric_col, "county_metrics_df", county_metrics_df),
+        (resolved_geo_col, "geo_metrics_df", geo_metrics_df),
+        (metric_col, "geo_metrics_df", geo_metrics_df),
     ):
         if col_name not in frame.columns:
             raise ValueError(f"{df_label} missing required column {col_name!r}.")
-    if denom_col is not None and denom_col not in county_metrics_df.columns:
-        raise ValueError(f"county_metrics_df missing denom_col {denom_col!r}.")
+    if denom_col is not None and denom_col not in geo_metrics_df.columns:
+        raise ValueError(f"geo_metrics_df missing denom_col {denom_col!r}.")
 
     if cw.empty:
-        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_GEO_AGG_SCHEMA)
 
-    cw["_county_key"] = normalize_county_fips(cw[resolved_county_col])
+    cw["_geo_key"] = _normalize_geo_key(cw[resolved_geo_col], resolved_geo_col)
     cw["_cd_key"] = cw[resolved_cd_col].astype("string").str.strip().str.zfill(4)
     cw["_w"] = pd.to_numeric(cw[resolved_share_col], errors="coerce").astype("float64")
-    cw = cw.loc[cw["_county_key"].notna() & cw["_cd_key"].notna() & (cw["_w"] > 0.0)].copy()
+    cw = cw.loc[cw["_geo_key"].notna() & cw["_cd_key"].notna() & (cw["_w"] > 0.0)].copy()
     if cw.empty:
-        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_GEO_AGG_SCHEMA)
 
-    # Determine split status per county from the filtered positive-weight crosswalk.
-    if "is_split_county" in cw.columns:
+    # Determine split status per geographic unit from the filtered positive-weight crosswalk.
+    if "is_split_geo" in cw.columns:
+        cw["_is_split"] = cw["is_split_geo"].astype(bool) | (cw["_w"] < (1.0 - split_tol))
+    elif "is_split_county" in cw.columns:
         cw["_is_split"] = cw["is_split_county"].astype(bool) | (cw["_w"] < (1.0 - split_tol))
     else:
-        cd_per_co = cw.groupby("_county_key")["_cd_key"].transform("nunique")
-        cw["_is_split"] = (cd_per_co > 1) | (cw["_w"] < (1.0 - split_tol))
+        cd_per_geo = cw.groupby("_geo_key")["_cd_key"].transform("nunique")
+        cw["_is_split"] = (cd_per_geo > 1) | (cw["_w"] < (1.0 - split_tol))
 
-    # Deduplicate crosswalk to 1 row per (cd, county) and compute full-CD crosswalk coverage
-    # baselines BEFORE joining county_metrics_df so missing counties always penalize exact_share,
+    if "das_small_area_risk_flag" in cw.columns:
+        cw["_das_flag"] = (
+            cw["das_small_area_risk_flag"].astype("boolean").fillna(False).astype(bool)
+        )
+    else:
+        cw["_das_flag"] = False
+
+    # Deduplicate crosswalk to 1 row per (cd, geo) and compute full-CD crosswalk coverage
+    # baselines BEFORE joining geo_metrics_df so missing units always penalize exact_share,
     # force requires_manski_bounds=True, and suppress cd_metric_point_safe to NaN.
-    cw = cw.drop_duplicates(subset=["_cd_key", "_county_key"], keep="last").reset_index(drop=True)
+    cw = cw.drop_duplicates(subset=["_cd_key", "_geo_key"], keep="last").reset_index(drop=True)
     default_part_col = _SHARE_COL_TO_PART_WEIGHT.get(resolved_share_col)
 
     def _resolve_cw_structural_weight(frame: pd.DataFrame) -> np.ndarray:
@@ -1190,39 +2027,46 @@ def aggregate_county_to_cd_manski(
         pd.DataFrame(
             {
                 "cd_geoid": cw["_cd_key"].to_numpy(),
-                "cw_n_counties": np.ones(len(cw), dtype="int64"),
+                "cw_n_units": np.ones(len(cw), dtype="int64"),
                 "cw_n_unsplit": (~cw["_is_split"].to_numpy(dtype=bool)).astype("int64"),
                 "cw_n_split": cw["_is_split"].to_numpy(dtype=bool).astype("int64"),
                 "cw_total_w": cw["_cw_base_w"].to_numpy(dtype="float64"),
+                "cw_das_any": cw["_das_flag"].to_numpy(dtype=bool),
             }
         )
         .groupby("cd_geoid", as_index=False, sort=True)
-        .sum(numeric_only=True)
+        .agg(
+            cw_n_units=("cw_n_units", "sum"),
+            cw_n_unsplit=("cw_n_unsplit", "sum"),
+            cw_n_split=("cw_n_split", "sum"),
+            cw_total_w=("cw_total_w", "sum"),
+            cw_das_any=("cw_das_any", "any"),
+        )
     )
 
-    metrics_cols = [resolved_county_col, metric_col]
+    metrics_cols = [resolved_geo_col, metric_col]
     if denom_col is not None:
         metrics_cols.append(denom_col)
     if (
         weight_col is not None
-        and weight_col in county_metrics_df.columns
+        and weight_col in geo_metrics_df.columns
         and weight_col not in metrics_cols
     ):
         metrics_cols.append(weight_col)
 
-    m = county_metrics_df.loc[:, metrics_cols].copy()
-    m["_county_key"] = normalize_county_fips(m[resolved_county_col])
+    m = geo_metrics_df.loc[:, metrics_cols].copy()
+    m["_geo_key"] = _normalize_geo_key(m[resolved_geo_col], resolved_geo_col)
     m["_y"] = pd.to_numeric(m[metric_col], errors="coerce").astype("float64")
     if denom_col is not None:
         m["_d"] = pd.to_numeric(m[denom_col], errors="coerce").astype("float64")
     if weight_col is not None and weight_col in m.columns:
         m["_ext_w"] = pd.to_numeric(m[weight_col], errors="coerce").astype("float64")
-    m = m.dropna(subset=["_county_key", "_y"]).drop_duplicates(subset=["_county_key"], keep="last")
+    m = m.dropna(subset=["_geo_key", "_y"]).drop_duplicates(subset=["_geo_key"], keep="last")
 
-    # Left-join metrics onto the full crosswalk so unobserved counties remain visible in coverage.
+    # Left-join metrics onto the full crosswalk so unobserved units remain visible in coverage.
     left_joined = cw.merge(
-        m.drop(columns=[resolved_county_col]),
-        on="_county_key",
+        m.drop(columns=[resolved_geo_col]),
+        on="_geo_key",
         how="left",
     )
     if denom_col is not None:
@@ -1239,7 +2083,7 @@ def aggregate_county_to_cd_manski(
 
     joined = left_joined.loc[obs_mask].copy().reset_index(drop=True)
     if joined.empty:
-        return apply_arrow_schema(pd.DataFrame(), MANSKI_AGG_SCHEMA)
+        return apply_arrow_schema(pd.DataFrame(), MANSKI_GEO_AGG_SCHEMA)
 
     w = np.clip(joined["_w"].to_numpy(dtype="float64"), 0.0, 1.0)
     y = joined["_y"].to_numpy(dtype="float64")
@@ -1268,13 +2112,13 @@ def aggregate_county_to_cd_manski(
         d = joined["_d"].to_numpy(dtype="float64")
         if np.any(y > d + 1e-9):
             raise ValueError(
-                f"aggregate_county_to_cd_manski rate_from_counts requires 0 <= {metric_col} <= "
+                f"aggregate_geo_to_cd_manski rate_from_counts requires 0 <= {metric_col} <= "
                 f"{denom_col}; found rows with numerator > denominator."
             )
         y_clipped = np.minimum(y, d)
         d_part = w * d
         y_weighted = w * y_clipped
-        # Sharp Duncan-Davis / Manski bounds on count Y_{c,d} inside split county c:
+        # Sharp Duncan-Davis / Manski bounds on count Y_{g,d} inside split unit g:
         y_lo = np.where(is_split, np.maximum(0.0, y_clipped - (d - d_part)), y_clipped)
         y_hi = np.where(is_split, np.minimum(y_clipped, d_part), y_clipped)
         part_weight = d_part
@@ -1286,7 +2130,7 @@ def aggregate_county_to_cd_manski(
             raise ValueError(f"value_max ({hi_bnd}) must exceed value_min ({lo_bnd}).")
         if np.any((~np.isfinite(y)) | (y < lo_bnd - 1e-9) | (y > hi_bnd + 1e-9)):
             raise ValueError(
-                f"aggregate_county_to_cd_manski bounded_rate requires {metric_col} within "
+                f"aggregate_geo_to_cd_manski bounded_rate requires {metric_col} within "
                 f"[{lo_bnd}, {hi_bnd}]; found out-of-bounds value(s)."
             )
         y = np.clip(y, lo_bnd, hi_bnd)
@@ -1307,10 +2151,10 @@ def aggregate_county_to_cd_manski(
         d_part = part_weight
         rate_lo_bnd, rate_hi_bnd = lo_bnd, hi_bnd
     else:
-        # Extensive count mode (Y_c >= 0)
+        # Extensive count mode (Y_g >= 0)
         if np.any(y < 0.0):
             raise ValueError(
-                f"aggregate_county_to_cd_manski count mode requires non-negative {metric_col}."
+                f"aggregate_geo_to_cd_manski count mode requires non-negative {metric_col}."
             )
         y_lo = np.where(is_split, 0.0, y)
         y_hi = y
@@ -1322,7 +2166,7 @@ def aggregate_county_to_cd_manski(
     work = pd.DataFrame(
         {
             "cd_geoid": joined["_cd_key"].to_numpy(),
-            "obs_n_counties": np.ones(len(joined), dtype="int64"),
+            "obs_n_units": np.ones(len(joined), dtype="int64"),
             "obs_n_unsplit": (~is_split).astype("int64"),
             "obs_n_split": is_split.astype("int64"),
             "obs_cw_w": joined["_cw_base_w"].to_numpy(dtype="float64"),
@@ -1337,16 +2181,16 @@ def aggregate_county_to_cd_manski(
     grouped = work.groupby("cd_geoid", as_index=False, sort=True).sum(numeric_only=True)
     grouped = grouped.merge(cw_cd_totals, on="cd_geoid", how="left")
 
-    cw_n_co = grouped["cw_n_counties"].to_numpy(dtype="int64")
-    obs_n_co = grouped["obs_n_counties"].to_numpy(dtype="int64")
-    has_missing = obs_n_co < cw_n_co
+    cw_n_u = grouped["cw_n_units"].to_numpy(dtype="int64")
+    obs_n_u = grouped["obs_n_units"].to_numpy(dtype="int64")
+    has_missing = obs_n_u < cw_n_u
 
     cw_tot_w = grouped["cw_total_w"].to_numpy(dtype="float64")
     obs_cw_w = grouped["obs_cw_w"].to_numpy(dtype="float64")
     raw_obs_cw_share = np.where(
         cw_tot_w > 0.0,
         np.clip(obs_cw_w / np.maximum(cw_tot_w, 1e-12), 0.0, 1.0),
-        np.where(cw_n_co > 0, obs_n_co / np.maximum(cw_n_co, 1), 0.0),
+        np.where(cw_n_u > 0, obs_n_u / np.maximum(cw_n_u, 1), 0.0),
     )
     obs_cw_share = np.where(has_missing, raw_obs_cw_share, 1.0)
     missing_cw_share = np.clip(1.0 - obs_cw_share, 0.0, 1.0)
@@ -1373,7 +2217,7 @@ def aggregate_county_to_cd_manski(
             grouped["y_hi"].to_numpy("float64") / np.maximum(denom_sum, 1e-12),
             np.nan,
         )
-        # Missing crosswalk counties contribute worst-case [rate_lo_bnd, rate_hi_bnd] bounds.
+        # Missing crosswalk units contribute worst-case [rate_lo_bnd, rate_hi_bnd] bounds.
         lo_out = np.where(
             has_missing,
             obs_cw_share * lo_obs + missing_cw_share * rate_lo_bnd,
@@ -1402,6 +2246,11 @@ def aggregate_county_to_cd_manski(
     has_split = grouped["cw_n_split"].to_numpy(dtype="int64") > 0
     requires_manski = (exact_share < float(exact_share_threshold)) | has_missing
     point_safe = np.where((~has_split) & (~has_missing), est_out, np.nan)
+    vcu_counts = (
+        cw_n_u
+        if resolved_grain in {"vcu_town", "precinct"}
+        else np.zeros(len(grouped), dtype="int64")
+    )
 
     out = pd.DataFrame(
         {
@@ -1412,7 +2261,7 @@ def aggregate_county_to_cd_manski(
             "metric_name": np.full(len(grouped), metric_col, dtype=object),
             "aggregation_mode": np.full(len(grouped), eff_mode, dtype=object),
             "weight_basis": np.full(len(grouped), resolved_basis, dtype=object),
-            "n_counties_total": grouped["cw_n_counties"],
+            "n_counties_total": cw_n_u,
             "n_unsplit_counties": grouped["cw_n_unsplit"],
             "n_split_counties": grouped["cw_n_split"],
             "exact_share": exact_share,
@@ -1424,10 +2273,55 @@ def aggregate_county_to_cd_manski(
             "manski_bound_width": np.maximum(0.0, hi_out - lo_out),
             "cd_denom_weighted_est": denom_out,
             "cd_metric_point_safe": point_safe,
+            "cd_aggregation_grain": np.full(len(grouped), resolved_grain, dtype=object),
+            "vcu_unit_count": vcu_counts,
+            "das_small_area_risk_flag": grouped["cw_das_any"].to_numpy(dtype=bool),
         }
     )
     out = out.sort_values("cd_geoid", kind="mergesort").reset_index(drop=True)
-    return apply_arrow_schema(out, MANSKI_AGG_SCHEMA)
+    return apply_arrow_schema(out, MANSKI_GEO_AGG_SCHEMA)
+
+
+def aggregate_county_to_cd_manski(
+    county_metrics_df: pd.DataFrame,
+    crosswalk_df: pd.DataFrame,
+    *,
+    metric_col: str,
+    denom_col: str | None = None,
+    county_col: str = "county_fips_2022",
+    cd_col: str | None = None,
+    county_share_col: str | None = None,
+    weight_col: str | None = None,
+    weight_basis: str | None = None,
+    mode: Literal["auto", "rate", "count"] = "auto",
+    value_min: float = 0.0,
+    value_max: float = 1.0,
+    exact_share_threshold: float = DEFAULT_EXACT_SHARE_THRESHOLD,
+    split_tol: float = 1e-9,
+) -> pd.DataFrame:
+    """Aggregate county-level metrics to Congressional Districts with sharp Manski bounds.
+
+    Thin backwards-compatible wrapper over :func:`aggregate_geo_to_cd_manski` projecting
+    strictly to :data:`MANSKI_AGG_SCHEMA` (zero duplicated Manski math).
+    """
+    full = aggregate_geo_to_cd_manski(
+        county_metrics_df,
+        crosswalk_df,
+        metric_col=metric_col,
+        denom_col=denom_col,
+        geo_col=county_col,
+        cd_col=cd_col,
+        geo_share_col=county_share_col,
+        weight_col=weight_col,
+        weight_basis=weight_basis,
+        cd_aggregation_grain="county",
+        mode=mode,
+        value_min=value_min,
+        value_max=value_max,
+        exact_share_threshold=exact_share_threshold,
+        split_tol=split_tol,
+    )
+    return apply_arrow_schema(full.loc[:, MANSKI_AGG_SCHEMA.names], MANSKI_AGG_SCHEMA)
 
 
 def download_rel2020_files(
@@ -1653,17 +2547,24 @@ __all__ = [
     "DEFAULT_EXACT_SHARE_THRESHOLD",
     "ENTITY_GRAIN",
     "MANSKI_AGG_SCHEMA",
+    "MANSKI_GEO_AGG_SCHEMA",
     "REL2020_URLS",
+    "VALID_CD_AGGREGATION_GRAINS",
     "VALID_MANSKI_AGGREGATION_MODES",
+    "VCU_CD_STATES",
+    "VCU_CD_VAP_WEIGHTS_SCHEMA",
     "WEIGHT_BASIS_AREALAND_2020_FALLBACK",
     "WEIGHT_BASIS_BLOCK_VAP_2020",
     "WEIGHT_BASIS_POP_2020_GEOCORR",
     "WEIGHT_BASIS_PRECINCT_BLOCK_NLCD_2020",
     "WEIGHT_BASIS_STATEWIDE_AT_LARGE",
+    "WEIGHT_BASIS_VCU_BLOCK_VAP_2020",
     "aggregate_county_to_cd_manski",
+    "aggregate_geo_to_cd_manski",
     "build_cd119_county_2022",
     "build_county_cd_vap_from_precinct_weights",
     "build_ct_cd119_town_bridge",
+    "build_vcu_cd_vap_weights",
     "download_rel2020_files",
     "parse_cd119_aiannh_rel",
     "parse_cd_county_rel",

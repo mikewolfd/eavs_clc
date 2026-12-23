@@ -2684,3 +2684,440 @@ def test_pa_a3_sum_check_honesty_ca_sco_ny_osc_wi_ct_and_mi_wa_va(tmp_path: Path
     assert rec["source_urls"] == ["doi:10.7910/DVN/CSA1IL"]
     vrec = json.loads(res.vendors_receipt_path.read_text(encoding="utf-8"))
     assert vrec["source_urls"] == []
+
+
+def test_alfin_has_county_gov_unit_scope_and_county_gov_only_share_guard() -> None:
+    """Verify ALFIN unit-scope flags (MA Barnstable vs Berkshire) and share mismatch guard."""
+    empty_denom = budget_harmonizer.prepare_alfin_county_denominator(pd.DataFrame())
+    assert list(empty_denom.columns) == [
+        "Year",
+        "county_fips_2022",
+        "alfin_code89_general_gov_usd",
+        "alfin_total_direct_exp_usd",
+        "alfin_survey_kind",
+        "alfin_has_county_gov",
+        "alfin_unit_scope",
+    ]
+
+    alfin = pd.DataFrame(
+        [
+            # MA Barnstable 25001: retains county government ($21.88M county-gov-only)
+            {
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 264_971_000.0,
+                "total_general_expenditure_usd": 1_287_496_000.0,
+                "county_gov_code_89_total_usd": 5_217_000.0,
+                "county_gov_general_expenditure_usd": 21_875_000.0,
+            },
+            # MA Berkshire 25003: abolished county government ($576.78M all-local-units)
+            {
+                "Year": 2022,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25003",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": False,
+                "code_89_total_usd": 96_171_000.0,
+                "total_general_expenditure_usd": 576_775_000.0,
+                "county_gov_code_89_total_usd": np.nan,
+                "county_gov_general_expenditure_usd": np.nan,
+            },
+            # CA Alameda 06001: county gov in census_5yr 2022, unsampled in annual_sample 2023
+            {
+                "Year": 2022,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 500_000_000.0,
+                "total_general_expenditure_usd": 6_000_000_000.0,
+                "county_gov_code_89_total_usd": 120_000_000.0,
+                "county_gov_general_expenditure_usd": 2_500_000_000.0,
+            },
+            {
+                "Year": 2023,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "annual_sample",
+                "has_county_gov": False,
+                "code_89_total_usd": 10_000.0,
+                "total_general_expenditure_usd": 40_000.0,
+                "county_gov_code_89_total_usd": np.nan,
+                "county_gov_general_expenditure_usd": np.nan,
+            },
+        ]
+    )
+
+    denom = budget_harmonizer.prepare_alfin_county_denominator(alfin)
+    barn = denom[(denom["county_fips_2022"] == "25001") & (denom["Year"] == 2022)].iloc[0]
+    berk = denom[(denom["county_fips_2022"] == "25003") & (denom["Year"] == 2022)].iloc[0]
+    ala23 = denom[(denom["county_fips_2022"] == "06001") & (denom["Year"] == 2023)].iloc[0]
+
+    assert bool(barn["alfin_has_county_gov"]) is True
+    assert barn["alfin_unit_scope"] == "county_gov_only"
+    assert barn["alfin_code89_general_gov_usd"] == pytest.approx(5_217_000.0)
+    assert barn["alfin_total_direct_exp_usd"] == pytest.approx(21_875_000.0)
+
+    assert bool(berk["alfin_has_county_gov"]) is False
+    assert berk["alfin_unit_scope"] == "all_local_units_combined"
+    assert berk["alfin_code89_general_gov_usd"] == pytest.approx(96_171_000.0)
+    assert berk["alfin_total_direct_exp_usd"] == pytest.approx(576_775_000.0)
+
+    assert bool(ala23["alfin_has_county_gov"]) is False
+    assert pd.isna(ala23["alfin_unit_scope"])
+    assert pd.isna(ala23["alfin_total_direct_exp_usd"])
+
+    # In build_county_election_budgets_harmonized, election_share_of_county_budget MUST be NULL
+    # whenever alfin_unit_scope == 'all_local_units_combined' AND authority_coverage_tier ==
+    # 'county_gov_only', while valid county_gov_only / county_gov_full_authority ratios succeed.
+    dim22 = pd.DataFrame(
+        [
+            {"county_fips_2022": "25001", "county_name": "Barnstable County"},
+            {"county_fips_2022": "25003", "county_name": "Berkshire County"},
+            {"county_fips_2022": "06001", "county_name": "Alameda County"},
+        ]
+    )
+    existing = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "MA",
+                "county_fips_2022": "25003",
+                "county_fips_2020": "25003",
+                "county_name": "Berkshire County",
+                "source_system": "mohr_general",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_gov_only",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "unsplit",
+                "election_spend_total_usd": 500_000.0,
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": False,
+                "data_quality_flag": None,
+            },
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "CA",
+                "county_fips_2022": "06001",
+                "county_fips_2020": "06001",
+                "county_name": "Alameda County",
+                "source_system": "ca_sco",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_gov_full_authority",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "county_general",
+                "election_spend_total_usd": 12_500_000.0,
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": True,
+                "data_quality_flag": None,
+            },
+        ]
+    )
+    harm = budget_harmonizer.build_county_election_budgets_harmonized(
+        existing_budgets_df=existing,
+        alfin_units_df=alfin,
+        dim_county_2022_df=dim22,
+    )
+    berk_h = harm[harm["county_fips_2022"] == "25003"].iloc[0]
+    ala_h = harm[harm["county_fips_2022"] == "06001"].iloc[0]
+    assert bool(berk_h["alfin_has_county_gov"]) is False
+    assert berk_h["alfin_unit_scope"] == "all_local_units_combined"
+    assert pd.isna(berk_h["election_share_of_county_budget"])
+    assert bool(ala_h["alfin_has_county_gov"]) is True
+    assert ala_h["alfin_unit_scope"] == "county_gov_only"
+    assert ala_h["election_share_of_county_budget"] == pytest.approx(12_500_000.0 / 2_500_000_000.0)
+
+
+def test_select_mart6_budget_rows_rescues_mi_ct_wi_without_breaking_preferred_invariant() -> None:
+    """Verify select_mart6_budget_rows overlays MI w7c and rescues CT/WI proxy rows safely."""
+    dim22 = pd.DataFrame(
+        [
+            {"county_fips_2022": "36001", "county_name": "Albany County"},
+            {"county_fips_2022": "09110", "county_name": "Capitol Planning Region"},
+            {"county_fips_2022": "55025", "county_name": "Dane County"},
+            {"county_fips_2022": "26163", "county_name": "Wayne County"},
+            {"county_fips_2022": "26001", "county_name": "Alcona County"},
+            {"county_fips_2022": "34001", "county_name": "Atlantic County"},
+            {"county_fips_2022": "53033", "county_name": "King County"},
+        ]
+    )
+    comp = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "NY",
+                "source_portal": "ny_osc_st3",
+                "county_fips_2022": "36001",
+                "county_fips_2020": "36001",
+                "jurisdiction_id": "NY_01",
+                "jurisdiction_name": "Albany",
+                "jurisdiction_type": "county",
+                "cost_class": "operating",
+                "election_spend_operating_usd": 2_000_000.0,
+                "election_spend_capital_usd": np.nan,
+                "total_jurisdiction_expenditure_usd": 500_000_000.0,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "CT",
+                "source_portal": "ct_opm_ucoa",
+                "county_fips_2022": "09110",
+                "jurisdiction_id": "CT_01",
+                "jurisdiction_name": "Hartford",
+                "jurisdiction_type": "town",
+                "reported_amount_usd": 950_000.0,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "WI",
+                "source_portal": "wi_dor_cmreb",
+                "county_fips_2022": "55025",
+                "county_fips_2020": "55025",
+                "jurisdiction_id": "WI_13",
+                "jurisdiction_name": "Dane",
+                "jurisdiction_type": "county",
+                "reported_amount_usd": 1_200_000.0,
+            },
+        ]
+    )
+    mohr_gen = pd.DataFrame(
+        [
+            # Lower-priority Mohr row for WA 53033 (should be overridden by w7c wa_sao_fit)
+            {
+                "Year": 2022,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "county_fips_2020": "53033",
+                "jurisdiction_name": "King",
+                "jurisdiction_type": "County",
+                "total_expenditure": 15_000_000.0,
+            },
+            # Legacy MI partial-authority row (must NOT become preferred)
+            {
+                "Year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "jurisdiction_name": "Wayne",
+                "jurisdiction_type": "County",
+                "total_expenditure": 3_000_000.0,
+            },
+        ]
+    )
+    mohr_opcap = pd.DataFrame(
+        [
+            # NJ bundled clerk row: excluded from both preferred and general_admin_proxy fallback
+            {
+                "Year": 2022,
+                "State_Abbr": "NJ",
+                "county_fips_2022": "34001",
+                "county_fips_2020": "34001",
+                "county": "Atlantic",
+                "elect_tot_expnd": 1_500_000.0,
+                "county_clerk_election_no_breakdown": 1_500_000.0,
+            }
+        ]
+    )
+    alfin = pd.DataFrame(
+        [
+            {
+                "Year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 200_000_000.0,
+                "total_general_expenditure_usd": 2_000_000_000.0,
+                "county_gov_code_89_total_usd": 100_000_000.0,
+                "county_gov_general_expenditure_usd": 1_000_000_000.0,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 400_000_000.0,
+                "total_general_expenditure_usd": 4_000_000_000.0,
+                "county_gov_code_89_total_usd": 200_000_000.0,
+                "county_gov_general_expenditure_usd": 2_000_000_000.0,
+            },
+            {
+                "Year": 2022,
+                "State_Abbr": "WI",
+                "county_fips_2022": "55025",
+                "coa_scope_grade": "general_admin_proxy",
+                "alfin_survey_kind": "census_5yr",
+                "has_county_gov": True,
+                "code_89_total_usd": 150_000_000.0,
+                "total_general_expenditure_usd": 1_500_000_000.0,
+                "county_gov_code_89_total_usd": 75_000_000.0,
+                "county_gov_general_expenditure_usd": 750_000_000.0,
+            },
+        ]
+    )
+
+    harmonized = budget_harmonizer.build_county_election_budgets_harmonized(
+        mohr_general_df=mohr_gen,
+        mohr_opcap_df=mohr_opcap,
+        state_comptrollers_df=comp,
+        alfin_units_df=alfin,
+        dim_county_2022_df=dim22,
+    )
+    # Critical invariant: is_preferred_source stays strictly False on CT/WI general_admin_proxy.
+    assert not bool(
+        harmonized.loc[
+            harmonized["coa_scope_grade"] == "general_admin_proxy", "is_preferred_source"
+        ].any()
+    )
+
+    mi_wa_va_rollup = pd.DataFrame(
+        [
+            # Clean MI county_plus_muni_twp_total election_only row (rescued!)
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "county_name": "Wayne County",
+                "source_system": "mi_treasury_f65",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_plus_muni_twp_total",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "unsplit",
+                "election_spend_total_usd": 18_500_000.0,
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": True,
+                "is_headline_comparable": True,
+                "data_quality_flag": None,
+            },
+            # MI county_gov_only partial row (excluded!)
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26163",
+                "county_fips_2020": "26163",
+                "county_name": "Wayne County",
+                "source_system": "mi_treasury_f65",
+                "coa_scope_grade": "county_clerk_partial_authority",
+                "authority_coverage_tier": "county_gov_only",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "unsplit",
+                "election_spend_total_usd": 3_100_000.0,
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": True,
+                "is_headline_comparable": False,
+                "data_quality_flag": "mi_county_clerk_partial_authority_excludes_munis",
+            },
+            # Quarantined MI partial unit panel row (excluded!)
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "MI",
+                "county_fips_2022": "26001",
+                "county_fips_2020": "26001",
+                "county_name": "Alcona County",
+                "source_system": "mi_treasury_f65",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_plus_muni_twp_total",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "unsplit",
+                "revenue_source": "unsplit",
+                "election_spend_total_usd": 120_000.0,
+                "election_spend_operating_usd": np.nan,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": True,
+                "is_headline_comparable": False,
+                "data_quality_flag": "mi_partial_unit_panel",
+            },
+            # Audited WA SAO FIT row overriding mohr_general
+            {
+                "Year": 2022,
+                "fiscal_year": 2022,
+                "State_Abbr": "WA",
+                "county_fips_2022": "53033",
+                "county_fips_2020": "53033",
+                "county_name": "King County",
+                "source_system": "wa_sao_fit",
+                "coa_scope_grade": "election_only",
+                "authority_coverage_tier": "county_gov_full_authority",
+                "spend_basis": "actual_expenditure",
+                "cost_class": "operating",
+                "revenue_source": "county_general",
+                "election_spend_total_usd": 22_000_000.0,
+                "election_spend_operating_usd": 22_000_000.0,
+                "election_spend_capital_usd": np.nan,
+                "election_spend_debt_usd": np.nan,
+                "sum_check_verified": True,
+                "is_headline_comparable": True,
+                "data_quality_flag": None,
+            },
+        ]
+    )
+
+    selected = budget_harmonizer.select_mart6_budget_rows(
+        harmonized, mi_wa_va_rollup_df=mi_wa_va_rollup
+    )
+    assert int(selected.duplicated(subset=["Year", "county_fips_2022"]).sum()) == 0
+    assert set(selected["county_fips_2022"]) == {"36001", "09110", "55025", "26163", "53033"}
+    assert "34001" not in set(selected["county_fips_2022"])
+    assert "26001" not in set(selected["county_fips_2022"])
+    assert bool(selected["is_admissible_county_budget"].all())
+
+    # MI rescued cleanly with NULL budget share on county_plus_muni_twp_total
+    mi = selected[selected["county_fips_2022"] == "26163"].iloc[0]
+    assert mi["source_system"] == "mi_treasury_f65"
+    assert mi["coa_scope_grade"] == "election_only"
+    assert mi["authority_coverage_tier"] == "county_plus_muni_twp_total"
+    assert bool(mi["is_preferred_source"]) is True
+    assert mi["election_spend_total_usd"] == pytest.approx(18_500_000.0)
+    assert pd.isna(mi["election_share_of_county_budget"])
+
+    # WA SAO FIT overrides mohr_general and computes valid county_gov share
+    wa = selected[selected["county_fips_2022"] == "53033"].iloc[0]
+    assert wa["source_system"] == "wa_sao_fit"
+    assert bool(wa["is_preferred_source"]) is True
+    assert wa["election_spend_total_usd"] == pytest.approx(22_000_000.0)
+    assert wa["election_share_of_county_budget"] == pytest.approx(22_000_000.0 / 2_000_000_000.0)
+
+    # CT & WI fallback rows: admissible, NOT preferred, NOT headline, op/cap/share strictly NULL
+    for fips, expected_src, expected_tot in (
+        ("09110", "ct_opm_ucoa", 950_000.0),
+        ("55025", "wi_dor_cmreb", 1_200_000.0),
+    ):
+        row = selected[selected["county_fips_2022"] == fips].iloc[0]
+        assert row["source_system"] == expected_src
+        assert row["coa_scope_grade"] == "general_admin_proxy"
+        assert bool(row["is_admissible_county_budget"]) is True
+        assert bool(row["is_preferred_source"]) is False
+        assert bool(row["is_headline_comparable"]) is False
+        assert row["election_spend_total_usd"] == pytest.approx(expected_tot)
+        assert pd.isna(row["election_spend_operating_usd"])
+        assert pd.isna(row["election_spend_capital_usd"])
+        assert pd.isna(row["election_share_of_county_budget"])

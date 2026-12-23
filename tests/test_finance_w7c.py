@@ -1053,3 +1053,178 @@ def test_irs_990_funder_summary_enforces_unique_object_id() -> None:
     null_obj = pd.DataFrame([{"summary_uid": "s1", "object_id": None, "funder_name": "CTCL"}])
     with pytest.raises(ValueError, match="unique key column 'object_id' has 1 null"):
         irs_990_grants.validate_irs_990_funder_summary(null_obj)
+
+
+def test_irs_990_vcu_lookup_boston_kenosha_zip_typo_and_mi_townships() -> None:
+    """Resolve municipal grantees via vcu_lookup and fix scoped WI Kenosha 05314 ZIP typo."""
+    vcu_df = pd.DataFrame(
+        [
+            {
+                "State_Abbr": "MA",
+                "Jurisdiction_Name": "BOSTON CITY",
+                "county_fips_2022": "25025",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "State_Abbr": "MA",
+                "Jurisdiction_Name": "AMHERST TOWN",
+                "county_fips_2022": "25015",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "State_Abbr": "WI",
+                "Jurisdiction_Name": "CITY OF KENOSHA - KENOSHA COUNTY",
+                "county_fips_2022": "55059",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "State_Abbr": "WI",
+                "Jurisdiction_Name": "CITY OF APPLETON - MULTIPLE COUNTIES",
+                "county_fips_2022": None,
+                "geo_resolution": "multi_county",
+            },
+            {
+                "State_Abbr": "MI",
+                "Jurisdiction_Name": "CANTON CHARTER TOWNSHIP",
+                "county_fips_2022": "26163",
+                "geo_resolution": "municipality_single_county",
+            },
+            # Cross-county bare collision (Lincoln Township in two MI counties) must stay null.
+            {
+                "State_Abbr": "MI",
+                "Jurisdiction_Name": "LINCOLN TOWNSHIP",
+                "county_fips_2022": "26021",
+                "geo_resolution": "municipality_single_county",
+            },
+            {
+                "State_Abbr": "MI",
+                "Jurisdiction_Name": "LINCOLN TOWNSHIP",
+                "county_fips_2022": "26035",
+                "geo_resolution": "municipality_single_county",
+            },
+        ]
+    )
+    vcu_lookup = irs_990_grants.build_vcu_name_lookup(vcu_df)
+
+    # 1. City of Boston (ambiguous/unmapped ZIP 02201) resolves to Suffolk County 25025.
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF BOSTON",
+        "MA",
+        "02201",
+        zip_to_county={},
+        vcu_lookup=vcu_lookup,
+    ) == ("25025", "vcu_name_exact")
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF BOSTON ELECTION DEPARTMENT",
+        "MA",
+        "02201",
+        zip_to_county={},
+        vcu_lookup=vcu_lookup,
+    ) == ("25025", "vcu_name_exact")
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "TOWN OF AMHERST",
+        "MA",
+        None,
+        vcu_lookup=vcu_lookup,
+    ) == ("25015", "vcu_name_exact")
+
+    # 2. MI Charter Township resolves cleanly via vcu_lookup; ambiguous Lincoln Township stays None.
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CHARTER TOWNSHIP OF CANTON",
+        "MI",
+        "48188",
+        zip_to_county={},
+        vcu_lookup=vcu_lookup,
+    ) == ("26163", "vcu_name_exact")
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "TOWNSHIP OF LINCOLN",
+        "MI",
+        None,
+        vcu_lookup=vcu_lookup,
+    ) == (None, None)
+
+    # 3. City of Kenosha (WI, IRS XML ZIP typo 05314 -> 53140):
+    #    (a) resolves via vcu_lookup when supplied,
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF KENOSHA",
+        "WI",
+        "05314",
+        vcu_lookup=vcu_lookup,
+    ) == ("55059", "vcu_name_exact")
+    #    (b) resolves via scoped ZIP typo fix + HUD lookup when vcu_lookup is omitted,
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF KENOSHA",
+        "WI",
+        "05314",
+        zip_to_county={"53140": "55059"},
+    ) == ("55059", "known_zip_typo_res_ratio_ge90")
+    #    (c) resolves via scoped ZIP typo fallback when neither vcu_lookup nor HUD map is passed,
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF KENOSHA",
+        "WI",
+        "05314",
+    ) == ("55059", "known_zip_typo_corrected")
+    #    (d) NEVER alters unrelated WI grantee or non-WI state sharing ZIP 05314.
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "UNRELATED WISCONSIN ORG",
+        "WI",
+        "05314",
+        zip_to_county={"53140": "55059"},
+    ) == (None, None)
+    assert irs_990_grants.resolve_irs990_county_fips(
+        "CITY OF KENOSHA",
+        "VT",
+        "05314",
+        zip_to_county={"53140": "55059"},
+    ) == (None, None)
+
+    # 4. End-to-end XML parse threads vcu_lookup cleanly for Boston & Kenosha.
+    xml_bytes = b"""<?xml version="1.0" encoding="utf-8"?>
+    <Return xmlns="http://www.irs.gov/efile">
+      <ReturnHeader>
+        <TaxYr>2021</TaxYr>
+        <TaxPeriodEndDt>2021-12-31</TaxPeriodEndDt>
+        <ReturnTypeCd>990</ReturnTypeCd>
+        <Filer><EIN>472158694</EIN></Filer>
+      </ReturnHeader>
+      <ReturnData>
+        <IRS990ScheduleI>
+          <RecipientTable>
+            <RecipientBusinessName>
+              <BusinessNameLine1Txt>CITY OF BOSTON</BusinessNameLine1Txt>
+            </RecipientBusinessName>
+            <USAddress>
+              <CityNm>BOSTON</CityNm>
+              <StateAbbreviationCd>MA</StateAbbreviationCd>
+              <ZIPCd>02201</ZIPCd>
+            </USAddress>
+            <IRCSectionDesc>GOV</IRCSectionDesc>
+            <CashGrantAmt>691110</CashGrantAmt>
+          </RecipientTable>
+          <RecipientTable>
+            <RecipientBusinessName>
+              <BusinessNameLine1Txt>CITY OF KENOSHA</BusinessNameLine1Txt>
+            </RecipientBusinessName>
+            <USAddress>
+              <CityNm>KENOSHA</CityNm>
+              <StateAbbreviationCd>WI</StateAbbreviationCd>
+              <ZIPCd>05314</ZIPCd>
+            </USAddress>
+            <IRCSectionDesc>GOV</IRCSectionDesc>
+            <CashGrantAmt>862779</CashGrantAmt>
+          </RecipientTable>
+        </IRS990ScheduleI>
+      </ReturnData>
+    </Return>"""
+    grants, _ = irs_990_grants.parse_irs_990_xml_grants(
+        xml_bytes,
+        expected_ein="472158694",
+        funder_name="Center for Tech and Civic Life",
+        object_id="202200000000000001",
+        zip_to_county={"53140": "55059"},
+        vcu_lookup=vcu_lookup,
+    )
+    by_name = {g["recipient_name"]: g for g in grants}
+    assert by_name["CITY OF BOSTON"]["county_fips_2022"] == "25025"
+    assert by_name["CITY OF BOSTON"]["county_match_method"] == "vcu_name_exact"
+    assert by_name["CITY OF KENOSHA"]["county_fips_2022"] == "55059"

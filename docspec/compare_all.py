@@ -57,10 +57,11 @@ def main() -> None:
         if run.returncode:
             print(f"{name}: failed\n  {run.stderr[-1500:]}", flush=True)
             continue
-        found = compare.differences(
-            python[name], folder / "out" / f"{name}.parquet", build.OUTPUTS[name]["order"]
-        )
-        print(f"{name}: {len(found) or 'no'} columns differ", *found, sep="\n  ", flush=True)
+        files = python[name], folder / "out" / f"{name}.parquet", build.OUTPUTS[name]["order"]
+        found, empty = compare.differences(*files), compare.empty_columns(*files)
+        print(f"{name}: {len(found) or 'no'} differences", *found, sep="\n  ", flush=True)
+        if empty:
+            print(f"  not tested, empty on both sides: {', '.join(empty)}", flush=True)
 
 
 if __name__ == "__main__":

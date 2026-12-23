@@ -15,16 +15,35 @@ import pyarrow.parquet as pq
 ROUNDING = 1e-12
 
 
-def differences(old_path, new_path, keys: list[str]) -> list[str]:
+def read_both(old_path, new_path, keys: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
     old, new = (
         pq.read_table(path).to_pandas().sort_values(keys).reset_index(drop=True)
         for path in (old_path, new_path)
     )
+    return old, new
+
+
+def label(frame: pd.DataFrame, keys: list[str]) -> pd.Series:
+    """Each row's key as text, with a number for repeated keys."""
+    text = frame[keys].astype(str).agg(", ".join, axis=1)
+    return text + text.groupby(text).cumcount().map(lambda n: f" (copy {n + 1})" if n else "")
+
+
+def differences(old_path, new_path, keys: list[str]) -> list[str]:
+    """Rows on one side only, then each column that differs in the rows both sides have."""
+    old, new = read_both(old_path, new_path, keys)
     if list(old.columns) != list(new.columns):
         return [f"columns differ: {sorted(set(old.columns) ^ set(new.columns))}"]
-    if not old[keys].astype(str).equals(new[keys].astype(str)):
-        return [f"rows differ: {len(old)} in Python, {len(new)} in DocSpec"]
+    old.index, new.index = label(old, keys), label(new, keys)
     found = []
+    for side, rows in (
+        ("Python", old.index.difference(new.index)),
+        ("DocSpec", new.index.difference(old.index)),
+    ):
+        if len(rows):
+            found.append(f"rows only in {side}: {len(rows)}, such as {'; '.join(rows[:3])}")
+    shared = old.index.intersection(new.index)
+    old, new = old.loc[shared], new.loc[shared]
     for column in old.columns:
         a, b = old[column], new[column]
         both = a.notna() & b.notna()
@@ -37,14 +56,24 @@ def differences(old_path, new_path, keys: list[str]) -> list[str]:
             same |= both & (a == b)
         if not same.all():
             row = (~same).idxmax()
-            where = ", ".join(str(old.loc[row, key]) for key in keys)
+            filled, emptied = (a.isna() & b.notna()).sum(), (a.notna() & b.isna()).sum()
             found.append(
-                f"{column}: {(~same).sum()} rows, first {where}: {a[row]!r} became {b[row]!r}"
+                f"{column}: {(~same).sum()} rows ({filled} only in DocSpec, {emptied} only in "
+                f"Python), first {row}: {a[row]!r} became {b[row]!r}"
             )
     return found
 
 
+def empty_columns(old_path, new_path, keys: list[str]) -> list[str]:
+    """Columns with no value on either side. They match, but that proves nothing."""
+    old, new = read_both(old_path, new_path, keys)
+    return [c for c in old.columns if c in new and old[c].isna().all() and new[c].isna().all()]
+
+
 if __name__ == "__main__":
     problems = differences(sys.argv[1], sys.argv[2], sys.argv[3:])
+    empty = empty_columns(sys.argv[1], sys.argv[2], sys.argv[3:])
     print("\n".join(problems) or "Every row and column matches.")
+    if empty:
+        print(f"Not tested, because both sides are empty: {', '.join(empty)}")
     sys.exit(bool(problems))

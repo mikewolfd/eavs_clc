@@ -102,7 +102,9 @@
       "mail_rej_unsealenvel": "number",
       "mail_rej_noaddress": "number",
       "mail_rej_noreqdoc": "number",
-      "mail_rej_noeosign": "number"
+      "mail_rej_noeosign": "number",
+      "turnout_allmail": "number",
+      "pollplace_ev_tot": "number"
     }
   },
   "timeseries_sentinels": {
@@ -1514,7 +1516,9 @@
       "wait_mean_minutes": "number",
       "wait_over_30m_share": "number",
       "polling_place_difficult_share": "number",
-      "equipment_problem_rate": "number"
+      "equipment_problem_rate": "number",
+      "wait_valid_n": "number",
+      "effective_n": "number"
     }
   },
   "ces_county": {
@@ -1540,7 +1544,9 @@
       "unweighted_n": "number",
       "vv_turnout_rate": "number",
       "self_turnout_rate": "number",
-      "mode_mail_absentee_share": "number"
+      "mode_mail_absentee_share": "number",
+      "effective_n": "number",
+      "educ_ba_plus_share": "number"
     }
   },
   "ces_state": {
@@ -1977,12 +1983,6 @@
           "election_code",
           "election_id",
           "election_name"
-        ]
-      },
-      "sent": {
-        "rule": "number",
-        "from": [
-          "total_requests"
         ]
       },
       "returned": {
@@ -3676,7 +3676,9 @@
           "svi_year",
           "Year"
         ]
-      }
+      },
+      "area_sqmi": "number",
+      "e_totpop": "number"
     }
   },
   "acs_b18101": {
@@ -5541,6 +5543,25 @@
       "share_arrived_by_t0": "number",
       "share_arrived_post_eday": "number",
       "median_send_to_return_days": "number"
+    }
+  },
+  "publici_sites": {
+    "files": [
+      "publici_polling_sites*.parquet"
+    ],
+    "keys": [
+      "Year",
+      "State_Abbr"
+    ],
+    "columns": {
+      "Year": "year",
+      "State_Abbr": "state",
+      "county_name": "text",
+      "jurisdiction_name": "text",
+      "precinct_id": "text",
+      "facility_name": "text",
+      "facility_street_address": "text",
+      "facility_zip": "text"
     }
   },
   "precinct_2024_expansion": {

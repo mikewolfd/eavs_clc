@@ -1,0 +1,61 @@
+{
+  "name": "impossible_sites",
+  "version": "1",
+  "description": "Whether a count of polling places must be a typing mistake: under 20 active voters per site, or over five sites per precinct.",
+  "kind": "scalar",
+  "expression": "((sites > 0 AND voters > 0 AND voters / sites < 20) IS TRUE OR (sites > 0 AND precincts > 0 AND sites > 5 * precincts) IS TRUE)",
+  "arguments": [
+    {
+      "name": "sites",
+      "type": "Float64"
+    },
+    {
+      "name": "voters",
+      "type": "Float64"
+    },
+    {
+      "name": "precincts",
+      "type": "Float64"
+    }
+  ],
+  "returns": "Boolean",
+  "tests": [
+    {
+      "name": "mistakes",
+      "arguments": [
+        [
+          10,
+          5000,
+          12
+        ],
+        [
+          10,
+          150,
+          12
+        ],
+        [
+          70,
+          50000,
+          12
+        ],
+        [
+          10,
+          null,
+          null
+        ],
+        [
+          null,
+          10,
+          10
+        ]
+      ],
+      "expected": [
+        false,
+        true,
+        true,
+        false,
+        false
+      ]
+    }
+  ]
+}

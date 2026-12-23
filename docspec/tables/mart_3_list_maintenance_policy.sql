@@ -49,12 +49,12 @@ WITH rates AS (
   SELECT "Year", "State_Abbr", max(eric_membership_status) AS state_status
   FROM eric_panel WHERE code(geo_level) = 'state' GROUP BY "Year", "State_Abbr"
 ), membership AS (
-  -- The policy survey, or the ERIC timeline it was built from when the survey isn't there.
+  -- The policy survey, or the ERIC timeline it was built from for years without a survey.
   SELECT * FROM policy_survey
   UNION ALL
-  SELECT "Year", "State_Abbr", eric_member_election_day, eric_member_intercycle
-  FROM eric_membership
-  WHERE NOT EXISTS (SELECT 1 FROM policy_survey)
+  SELECT e."Year", e."State_Abbr", e.eric_member_election_day, e.eric_member_intercycle
+  FROM eric_membership e
+  LEFT ANTI JOIN policy_survey p ON p."Year" = e."Year" AND p."State_Abbr" = e."State_Abbr"
 ), joined AS (
   SELECT c.*, r.* EXCEPT ("Year", "State_Abbr", county_fips_2022),
          n.* EXCEPT ("Year", "State_Abbr"), q.* EXCEPT ("Year", "State_Abbr"),

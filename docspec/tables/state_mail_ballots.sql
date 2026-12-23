@@ -28,8 +28,11 @@ WITH maine AS (
          CAST(NULL AS DOUBLE) AS cured
   FROM ca_mail
   UNION ALL SELECT 'pa_dos_mail', 'pa_dos_mail', "Year", county_fips_2022, election, sent, returned, accepted, NULL, NULL FROM pa_mail
-  UNION ALL SELECT 'pa_sure_mail', 'pa_sure_mail', "Year", county_fips_2022, NULL, sent, returned, NULL, NULL, NULL
-  FROM pa_mail_requests WHERE NOT EXISTS (SELECT 1 FROM pa_mail)
+  UNION ALL
+  -- Pennsylvania's other file, for the years that its results file doesn't have. It counts requests
+  -- and returned ballots, not ballots sent.
+  SELECT 'pa_sure_mail', 'pa_sure_mail', r."Year", r.county_fips_2022, NULL, NULL, r.returned, NULL, NULL, NULL
+  FROM pa_mail_requests r LEFT ANTI JOIN pa_mail p ON p."Year" = r."Year"
   UNION ALL SELECT 'nv_vivid', 'nv_vivid_mail_cure', "Year", county_fips_2022, NULL, sent, returned, accepted, rejected, cured FROM nv_mail
   UNION ALL SELECT 'ut_master', 'counted_mail_dropbox', "Year", county_fips_2022, election, NULL, NULL, accepted,
          CASE WHEN coalesce(not_cured, not_curable) IS NOT NULL THEN coalesce(not_cured, 0.0) + coalesce(not_curable, 0.0) END,

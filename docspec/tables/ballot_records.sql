@@ -18,10 +18,13 @@ WITH county_lookup AS (
   UNION ALL
   -- The state file repeats Clark County, sometimes with its mail ballots alone.
   SELECT 'nv_2026g_cvr', 'county', n."Year", n."State_Abbr", n.county, ballots, under, over, residual, NULL, false
-  FROM nv_ballots n
-  LEFT ANTI JOIN clark_nv_ballots c ON c."Year" = n."Year" AND c.county = n.county
-  WHERE NOT (n.county = '32003' AND EXISTS (SELECT 1 FROM nv_ballots WHERE county = '32003' AND ballot_type IS NOT NULL)
-             AND NOT EXISTS (SELECT 1 FROM nv_ballots WHERE county = '32003' AND code(ballot_type) NOT IN ('mail', 'absentee', 'mail-in')))
+  FROM (
+    SELECT *, count(ballot_type) OVER (PARTITION BY "Year", county) > 0
+              AND count(CASE WHEN code(ballot_type) NOT IN ('mail', 'absentee', 'mail-in') THEN 1 END) OVER (PARTITION BY "Year", county) = 0 AS is_mail_only
+    FROM nv_ballots
+  ) n
+  LEFT ANTI JOIN (SELECT DISTINCT "Year", county FROM clark_nv_ballots) c ON c."Year" = n."Year" AND c.county = n.county
+  WHERE NOT (n.county = '32003' AND is_mail_only)
   UNION ALL SELECT 'nyc_ed_cvr', 'county', "Year", "State_Abbr", county, ballots, under, over, residual, NULL, false FROM nyc_ballots
   UNION ALL
   -- The ranked-choice file covers primaries, so where a general election is on file it adds only ranked ballots.

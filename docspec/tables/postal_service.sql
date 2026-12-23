@@ -2,8 +2,11 @@
 -- mail comes first, then first-class mail. Counties without their own scores get the average of
 -- the postal areas they overlap.
 WITH weeks AS (
-  SELECT *, coalesce(regexp_like(upper(week), 'W4[1-4]$'), false) AS near_election, code(mail_class) = 'election_mail' AS is_election_mail
-  FROM usps_spm_county_rollup
+  SELECT *, bool_or(near_election) OVER (PARTITION BY "Year") AS year_has_election_weeks
+  FROM (
+    SELECT *, coalesce(regexp_like(upper(week), 'W4[1-4]$'), false) AS near_election, code(mail_class) = 'election_mail' AS is_election_mail
+    FROM usps_spm_county_rollup
+  ) u
 ), scores AS (
   SELECT "Year", county_fips_2022, max(zcta3_count) AS areas,
          CASE WHEN "Year" >= 2026 THEN CASE WHEN bool_or(usps_mod_has_sdc_or_mpfr) THEN true
@@ -15,13 +18,15 @@ WITH weeks AS (
          avg(on_time_plus1) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_on_time_plus1,
          avg(days) FILTER (WHERE is_election_mail IS NOT TRUE) AS other_days
   FROM weeks
-  WHERE near_election OR NOT EXISTS (SELECT 1 FROM weeks WHERE near_election)
+  WHERE near_election OR NOT year_has_election_weeks
   GROUP BY "Year", county_fips_2022
 ), area_scores AS (
   SELECT "Year", zcta3, avg(on_time_pct) AS on_time, avg(on_time_plus1_pct) AS on_time_plus1, avg(avg_days_to_deliver) AS days
-  FROM usps_spm
-  WHERE regexp_like(zcta3, '^\d{3}$')
-    AND (code(mail_class) = 'election_mail' OR NOT EXISTS (SELECT 1 FROM usps_spm WHERE code(mail_class) = 'election_mail'))
+  FROM (
+    SELECT *, code(mail_class) = 'election_mail' AS is_election_mail, bool_or(code(mail_class) = 'election_mail') OVER (PARTITION BY "Year") AS year_has_election_mail
+    FROM usps_spm
+  ) u
+  WHERE regexp_like(zcta3, '^\d{3}$') AND (is_election_mail OR year_has_election_mail IS NOT TRUE)
   GROUP BY "Year", zcta3
 ), areas AS (
   SELECT zcta3, county_fips_2022,
@@ -38,7 +43,8 @@ WITH weeks AS (
          sum(s.days * a.w) / sum(a.w) FILTER (WHERE s.days IS NOT NULL) AS days
   FROM area_scores s
   JOIN areas a ON a.zcta3 = s.zcta3
-  WHERE a.w > 0 AND NOT EXISTS (SELECT 1 FROM scores)
+  LEFT ANTI JOIN scores c ON c."Year" = s."Year" AND c.county_fips_2022 = a.county_fips_2022
+  WHERE a.w > 0
   GROUP BY s."Year", a.county_fips_2022
 )
 SELECT "Year", county_fips_2022, areas AS usps_spm_zcta3_count, has_new_plant,

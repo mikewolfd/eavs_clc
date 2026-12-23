@@ -248,6 +248,8 @@ def job(data: Path, folder: Path, work: Path, names: list[str], files=source_fil
                     {"kind": "parquet", "name": f"{name}_file_{i}", "path": str(path.resolve())}
                 )
                 found.append((f"{name}_file_{i}", pq.read_schema(path), path))
+            if not found:
+                print(f"no file for {name}: its columns will be empty", file=sys.stderr)
             step = {"name": name, "sql": source_sql(name, found)}
         elif name in TABLES:
             step, reads = table_step(name)

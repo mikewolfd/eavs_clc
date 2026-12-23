@@ -7,11 +7,14 @@ WITH jobs AS (
   GROUP BY "Year", "State_Abbr"
 ), pay AS (
   SELECT w."Year", w."State_Abbr", w.job_posting_count AS postings,
-         CASE WHEN EXISTS (SELECT 1 FROM jobs) THEN j.salary
+         CASE WHEN j."Year" IS NOT NULL THEN j.salary
               WHEN w.mean_salary_mean > 0 AND w.mean_salary_mean <= 500000 THEN w.mean_salary_mean END AS salary
   FROM bpc_workforce w
   LEFT JOIN jobs j ON j."Year" = w."Year" AND j."State_Abbr" = w."State_Abbr"
-  UNION ALL SELECT "Year", "State_Abbr", postings, salary FROM jobs WHERE NOT EXISTS (SELECT 1 FROM bpc_workforce)
+  UNION ALL
+  SELECT j."Year", j."State_Abbr", j.postings, j.salary
+  FROM jobs j
+  LEFT ANTI JOIN bpc_workforce w ON w."Year" = j."Year" AND w."State_Abbr" = j."State_Abbr"
 )
 SELECT "Year", "State_Abbr", postings AS bpc_state_job_posting_count,
        CASE WHEN (postings < 3) IS NOT TRUE THEN salary END AS bpc_state_mean_salary

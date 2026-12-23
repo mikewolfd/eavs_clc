@@ -14,9 +14,11 @@ WITH alabama_ballots AS (
 ), counts AS (
   SELECT 'al_vr_race' AS source, "Year", county_fips_2022, race_group, voters,
          concat_ws('|', sort_key(report_month), sort_key(sheet_name)) AS snapshot
-  FROM al_voters_by_race
-  WHERE CASE WHEN EXISTS (SELECT 1 FROM al_voters_by_race WHERE code(registration_status) = 'total')
-             THEN code(registration_status) = 'total' ELSE code(registration_status) IN ('active', 'inactive') END
+  FROM (
+    SELECT *, code(registration_status) AS status, bool_or(code(registration_status) = 'total') OVER (PARTITION BY "Year", report_month) AS has_total
+    FROM al_voters_by_race
+  ) a
+  WHERE CASE WHEN has_total THEN status = 'total' ELSE status IN ('active', 'inactive') END
   UNION ALL
   SELECT 'fl_bookclosing', "Year", county_fips_2022, race_group, voters, sort_key(election_label)
   FROM (SELECT *, election_kind(election) AS kind, min(election_kind(election)) OVER (PARTITION BY "Year") AS best FROM fl_voters_by_race) f

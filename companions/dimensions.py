@@ -641,7 +641,9 @@ def build_county_dimensions_and_bridge(
         jname = str(rec.get("jurisdiction_name") or "").strip()
         if len(c20) == 5 and c20.isdigit():
             codes_2020.add(c20)
-            if jname and c20 not in names_2020:
+            # Most overrides name a town or a city election board, not the county it is in. Only a
+            # county whose code changed is missing from the Census lists read below.
+            if jname and c20 != c22 and c20 not in names_2020:
                 names_2020[c20] = jname.title()
         if len(c22) == 5 and c22.isdigit():
             codes_2022.add(c22)

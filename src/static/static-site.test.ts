@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
+import { townPath } from '../places.js';
 import { fits, savedAnswer } from './files.js';
 
 const SITE = path.resolve('dist/site');
@@ -47,6 +48,9 @@ test('Every place, topic, finding and table has a page and an answer', () => {
   // Search reaches the territories too, which the map leaves out.
   for (const c of read('/api/search-index.json').counties) {
     [`/places/${c.stateAbbr.toLowerCase()}/${c.fips}.html`, `/places/${c.stateAbbr.toLowerCase()}/index.html`, `/api/places/county/${c.fips}.json`].forEach(has);
+  }
+  for (const t of read('/api/search-index.json').vcus) {
+    [`${townPath(t.stateAbbr, t.geoId)}.html`, file(`/api/places/town/${t.geoId}`)!.file].forEach(has);
   }
   let counties = 0;
   for (const s of states) {

@@ -3,6 +3,7 @@
 
 import { expandSearchQuery } from './analytics.js';
 import { MEASURE_SPECS } from './core-store.js';
+import { townPath } from '../places.js';
 import { questionPath, topicOfQuestion } from './topics.js';
 import type { FindingCardSummary, QuestionOverview, SearchResponse } from './types.js';
 
@@ -106,7 +107,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
       return {
         title: `${v.name}, ${v.stateAbbr}`,
         subtitle: detailParts.join(' · '),
-        to: `/explore?level=town&state=${encodeURIComponent(v.stateAbbr)}&q=${encodeURIComponent(v.name)}`,
+        to: townPath(v.stateAbbr, v.geoId),
         badge: `City or town · ${v.stateAbbr}`,
         exact,
         voters: v.voters ?? -1,

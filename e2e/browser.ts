@@ -26,7 +26,7 @@ interface PwPage {
   url(): string;
   locator(selector: string, opts?: { hasText?: string | RegExp }): PwLocator;
   getByRole(role: string, opts?: { name?: string | RegExp }): PwLocator;
-  waitForSelector(selector: string, opts?: { timeout?: number }): Promise<unknown>;
+  waitForSelector(selector: string, opts?: { timeout?: number; state?: string }): Promise<unknown>;
   waitForTimeout(ms: number): Promise<void>;
   waitForEvent(event: 'download', opts?: { timeout?: number }): Promise<{ path(): Promise<string> }>;
   on(event: string, listener: (...args: any[]) => void): void;

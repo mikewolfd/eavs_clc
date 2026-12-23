@@ -7,6 +7,8 @@ import { DataPanels, TableCards } from '../components/DataPanels';
 import { ElectionResultsBox } from '../components/ElectionResultsBox';
 import { isFutureDate } from '../components/PlaceSections';
 import { HIGH_REPORTING_THRESHOLD, LOW_REPORTING_THRESHOLD } from '../../server/thresholds';
+import { PlaceText } from '../components/PlaceText';
+import { STATE_NAME_BY_ABBR, statePath } from '../../places';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import {
@@ -150,10 +152,12 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 <div className="font-serif text-[28px] font-semibold text-[var(--on-night)] mt-1">
                   {kpi.value}
                 </div>
-                <div className="text-[13px] text-[var(--on-night-muted)] mt-1">{kpi.detail}</div>
+                <div className="text-[13px] text-[var(--on-night-muted)] mt-1">
+                  <PlaceText text={kpi.detail} dark />
+                </div>
                 {showNumbers && (
                   <div className="font-mono-data text-[12px] text-[var(--orange-on-night)] mt-2 pt-2 border-t border-[var(--night-line)]">
-                    {kpi.technical}
+                    <PlaceText text={kpi.technical} dark />
                   </div>
                 )}
               </div>
@@ -232,6 +236,7 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                 states={data.tileMap.states}
                 legend={data.tileMap.legend}
                 measureLabel={`${data.tileMap.measureLabel} (${data.tileMap.year})`}
+                year={data.tileMap.year}
               />
             </section>
           )}
@@ -409,7 +414,13 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
               <div className="space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h3 className="font-serif text-[21px] font-semibold m-0 text-[var(--ink)]">
-                    {m.plainName}
+                    {m.exploreKey ? (
+                      <Link to={`/explore?measure=${m.exploreKey}`} className="text-[var(--blue)] hover:underline">
+                        {m.plainName}
+                      </Link>
+                    ) : (
+                      m.plainName
+                    )}
                   </h3>
                   <span className="font-mono-data text-[12px] px-2 py-0.5 rounded bg-[var(--paper-sunk)] text-[var(--ink-soft)]">
                     {m.coveragePct}% of places reported in {data.latestYear}
@@ -556,7 +567,15 @@ export function TopicPage({ kind = 'topic' }: { kind?: 'topic' | 'question' }) {
                     <div key={c.id} className="dd-card p-4">
                       <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
                         <span className="font-mono-data text-[12px] text-[var(--ink-muted)]">
-                          {[c.stateAbbr, c.courtName, c.dateFiled || c.year].filter(Boolean).join(' · ')}
+                          {STATE_NAME_BY_ABBR.has(c.stateAbbr) && (
+                            <>
+                              <Link to={statePath(c.stateAbbr)} className="text-[var(--blue)] underline">
+                                {STATE_NAME_BY_ABBR.get(c.stateAbbr)}
+                              </Link>
+                              {' · '}
+                            </>
+                          )}
+                          {[STATE_NAME_BY_ABBR.has(c.stateAbbr) ? '' : c.stateAbbr, c.courtName, c.dateFiled || c.year].filter(Boolean).join(' · ')}
                         </span>
                         <div className="flex gap-2">
                           {c.purcellMentioned && (

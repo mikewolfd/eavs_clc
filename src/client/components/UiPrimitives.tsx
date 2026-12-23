@@ -2,6 +2,8 @@ import React, { useRef } from 'react';
 import { Link } from 'react-router-dom';
 import type { FindingCardSummary, PeerStatus, QuestionOverview, TopicCardData } from '../../server/types';
 import { questionPath } from '../../server/topics';
+import { countyPath, statePath } from '../../places';
+import { PlaceText } from './PlaceText';
 
 export function ShowNumbersToggle({
   open,
@@ -177,7 +179,17 @@ export function FindingCard({
             {finding.kindLabel}
           </span>
           <span className={`font-mono-data text-[12px] ${dark ? 'text-[var(--on-night-muted)]' : 'text-[var(--ink-muted)]'}`}>
-            {finding.placeName} · {finding.year}
+            {finding.stateAbbr ? (
+              <Link
+                to={finding.countyFips ? countyPath(finding.stateAbbr, finding.countyFips) : statePath(finding.stateAbbr)}
+                className={`inline-flex items-center min-h-[24px] underline ${dark ? 'text-[var(--on-night)]' : 'text-[var(--blue)]'}`}
+              >
+                {finding.placeName}
+              </Link>
+            ) : (
+              finding.placeName
+            )}{' '}
+            · {finding.year}
           </span>
         </div>
 
@@ -267,7 +279,19 @@ export function QuestionCard({ question, as: Heading = 'h3' }: { question: Quest
   );
 }
 
-export function UnknownsBox({ items, heading = "What don't we know?" }: { items: string[]; heading?: string }) {
+export function UnknownsBox({
+  items,
+  heading = "What don't we know?",
+  except,
+  link,
+}: {
+  items: string[];
+  heading?: string;
+  /** The state the page is about, which needs no link. */
+  except?: string | null;
+  /** Where to find what the list says is missing here. */
+  link?: { to: string; label: string };
+}) {
   return (
     <section
       aria-label={heading}
@@ -279,10 +303,15 @@ export function UnknownsBox({ items, heading = "What don't we know?" }: { items:
       <ul className="m-0 pl-5 space-y-2 text-[15px] text-[var(--ink-soft)]">
         {items.map((item, idx) => (
           <li key={idx} className="leading-relaxed">
-            {item}
+            <PlaceText text={item} except={except} />
           </li>
         ))}
       </ul>
+      {link && (
+        <Link to={link.to} className="inline-flex items-center min-h-[44px] mt-1 text-[15px] font-semibold text-[var(--blue)] underline">
+          {link.label}
+        </Link>
+      )}
     </section>
   );
 }

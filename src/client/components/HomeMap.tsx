@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useLatest } from '../use-latest';
 import { StateTileMap } from './Charts';
+import { PlaceText } from './PlaceText';
 
 /** Only measures that most states have and whose extremes can be trusted. Places has the rest. */
 const MEASURES = [
@@ -84,11 +85,16 @@ export function HomeMap() {
       <p className="mt-4 mb-0 text-[14px] text-[var(--ink-soft)]">
         {highest && lowest && (
           <>
-            Highest: {highest.stateName}, {highest.formattedValue}. Lowest: {lowest.stateName}, {lowest.formattedValue}.{' '}
+            <PlaceText
+              text={`Highest: ${highest.stateName}, ${highest.formattedValue}. Lowest: ${lowest.stateName}, ${lowest.formattedValue}.`}
+            />{' '}
           </>
         )}
-        {missing.length > 0 &&
-          (missing.length > 6 ? `No usable number for ${missing.length} states. ` : `No usable number: ${missing.join(', ')}. `)}
+        {missing.length > 0 && (
+          <PlaceText
+            text={missing.length > 6 ? `No usable number for ${missing.length} states. ` : `No usable number: ${missing.join(', ')}. `}
+          />
+        )}
         <Link to={`/places?measure=${measure}`} className="text-[var(--blue)] underline whitespace-nowrap">
           More measures and years
         </Link>

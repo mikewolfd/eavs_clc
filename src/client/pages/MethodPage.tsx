@@ -170,7 +170,15 @@ export function MethodPage() {
                 {data.errata.map((row, idx) => (
                   <tr key={row.erratum_id || idx}>
                     <td className="font-mono-data whitespace-nowrap">{row.years || 'All years'}</td>
-                    <td className="font-mono-data font-semibold">{row.state_abbr || 'All'}</td>
+                    <td className="font-mono-data font-semibold">
+                      {row.state_abbr ? (
+                        <Link to={`/places/${row.state_abbr.toLowerCase()}`} className="text-[var(--blue)] hover:underline">
+                          {row.state_abbr}
+                        </Link>
+                      ) : (
+                        'All'
+                      )}
+                    </td>
                     <td className="text-[14px] text-[var(--ink-soft)]">
                       {row.evidence_summary || row.pipeline_handling || 'No description'}
                     </td>

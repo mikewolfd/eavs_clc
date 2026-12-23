@@ -4,7 +4,8 @@
  */
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { BASE_URL, withCleanPage } from './browser.js';
+import type { SearchIndex } from '../src/server/search.js';
+import { BASE_URL, IS_STATIC, withCleanPage } from './browser.js';
 
 const PAGES = [
   '/',
@@ -19,6 +20,9 @@ const PAGES = [
   '/places/tx/48201',
   '/places/wi/55079',
   '/places/vt/50007',
+  '/places/ma/towns/2501711000',
+  '/places/wi/towns/WI_53000',
+  '/places/vt/towns/5000710675',
   '/places/pr',
   '/places/pr/72001',
   '/places/ca/districts/1',
@@ -33,7 +37,7 @@ const PAGES = [
 ];
 
 /** These have no saved answer, so the static site works them out in the browser. */
-const WORKED_OUT = ['/places/tx/48201?year=2016', '/places/ga?year=2020&measure=purge_rate', '/explore?measure=purge_rate&state=TX&page=2', '/explore?level=town&state=MA'];
+const WORKED_OUT = ['/places/tx/48201?year=2016', '/places/ga?year=2020&measure=purge_rate', '/explore?measure=purge_rate&state=TX&page=2', '/explore?level=town&state=MA', '/places/ma/towns/2501711000?year=2020'];
 
 for (const address of [...PAGES, ...WORKED_OUT]) {
   test(`${address} opens`, async () => {
@@ -47,3 +51,42 @@ for (const address of [...PAGES, ...WORKED_OUT]) {
     });
   });
 }
+
+/** Tables where a place that has its own page must be a link. */
+const TABLE_PAGES = [
+  '/places',
+  '/places/ma/25017',
+  '/places/wi/55079',
+  '/explore',
+  '/explore?level=state',
+  '/explore?level=town',
+  '/wait-times',
+  '/how-we-know',
+  '/topics/polling-places',
+  '/topics/machines',
+  '/topics/money',
+  '/topics/laws',
+];
+
+test('A table cell that names a place with a page is a link', async () => {
+  const res = await fetch(`${BASE_URL}/api/search-index${IS_STATIC ? '.json' : ''}`);
+  const index = (await res.json()) as SearchIndex;
+  const names = [
+    ...index.states.flatMap((s) => [s.name, s.abbr, `${s.name} (${s.abbr})`]),
+    ...index.counties.flatMap((c) => [c.name, `${c.name}, ${c.stateAbbr}`]),
+    ...(index.vcus ?? []).flatMap((v) => [v.name, `${v.name}, ${v.stateAbbr}`]),
+  ];
+  await withCleanPage(async (page) => {
+    for (const address of TABLE_PAGES) {
+      await page.goto(`${BASE_URL}${address}`, { waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('main table tbody td', { timeout: 20_000, state: 'attached' });
+      const unlinked = await page.locator('main table tbody td').evaluateAll((cells, known) => {
+        const places = new Set(known);
+        return cells
+          .filter((td) => !td.querySelector('a') && places.has((td.textContent ?? '').trim()))
+          .map((td) => (td.textContent ?? '').trim());
+      }, names);
+      assert.deepEqual([...new Set(unlinked)], [], `${address} names places without linking them`);
+    }
+  });
+});

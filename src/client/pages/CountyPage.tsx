@@ -12,6 +12,8 @@ import {
 } from '../components/UiPrimitives';
 import { ChangesCard, KnownErrors, MeasureList, RulesCard } from '../components/PlaceSections';
 import { ZipDetails, ZipNote } from '../components/ZipDetails';
+import { MeasureLink, type MeasureView } from '../components/PlaceText';
+import { countyPath, townPath } from '../../places';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import { zipIn } from '../zip';
@@ -51,6 +53,8 @@ export function CountyPage() {
   if (error) return <ErrorState message={error} onRetry={load} />;
   if (!data || data.fips !== fips.padStart(5, '0')) return <LoadingState message="Loading this county..." />;
 
+  const view: MeasureView = { level: 'county', state: data.stateAbbr, year: data.year };
+  const townView: MeasureView = { ...view, level: 'town' };
   const county = { fips: data.fips, name: data.countyName, stateAbbr: data.stateAbbr, stateName: data.stateName };
   // Only say something about a ZIP code that really reaches this county.
   const place = zipFound?.zip === zip && zipFound.counties.some((c) => c.fips === data.fips) ? zipFound : null;
@@ -173,7 +177,33 @@ export function CountyPage() {
               : `The shaded bar is where the middle half of similar counties fall. The line is the typical one. Similar here means ${data.peerGroupLabel}.`}
           </p>
 
-          <MeasureList measures={data.measures} showNumbers={showNumbers} typicalLabel="Typical similar county" />
+          <MeasureList measures={data.measures} showNumbers={showNumbers} typicalLabel="Typical similar county" view={view} />
+
+          {data.similarCounties.length > 0 && (
+            <div className="mt-6">
+              <h3 className="font-serif text-[19px] font-semibold m-0 mb-1">Which counties count as similar?</h3>
+              <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-3 max-w-[72ch]">
+                {data.similarCounties.length < data.peerCount
+                  ? `The ${data.similarCounties.length} closest in number of voters, of ${data.peerCount.toLocaleString('en-US')}.`
+                  : 'All of them, closest in number of voters first.'}{' '}
+                <Link
+                  to={`/places/compare?p=${[data.fips, ...data.similarCounties.slice(0, 3).map((c) => c.fips)].join(',')}&year=${data.year}`}
+                  className="text-[var(--blue)] underline"
+                >
+                  Compare the closest three side by side
+                </Link>
+              </p>
+              <ul className="list-none m-0 p-0 flex flex-wrap gap-2">
+                {data.similarCounties.map((c) => (
+                  <li key={c.fips}>
+                    <Link to={`${countyPath(c.stateAbbr, c.fips)}?year=${data.year}`} className="dd-btn dd-btn-secondary !px-3">
+                      {c.name}, {c.stateAbbr}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </section>
 
         {data.findings.length > 0 && (
@@ -190,7 +220,15 @@ export function CountyPage() {
         )}
 
         {data.unknowns && data.unknowns.length > 0 && (
-          <UnknownsBox items={data.unknowns} />
+          <UnknownsBox
+            items={data.unknowns}
+            except={data.stateAbbr}
+            link={
+              data.isStatisticalCountyRollup
+                ? { to: `/explore?level=town&state=${data.stateAbbr}&year=${data.year}`, label: `See every city and town in ${data.stateName}` }
+                : undefined
+            }
+          />
         )}
 
         {data.constituentVcus && data.constituentVcus.length > 0 && (
@@ -209,7 +247,7 @@ export function CountyPage() {
                 to={`/explore?level=town&state=${data.stateAbbr}&year=${data.year}`}
                 className="dd-btn dd-btn-secondary !py-1.5 text-[13px]"
               >
-                Open in Explore →
+                Chart and compare them →
               </Link>
             </div>
             <div
@@ -225,15 +263,24 @@ export function CountyPage() {
                     <th scope="col">Type</th>
                     <th scope="col">Registered</th>
                     <th scope="col">Ballots cast</th>
-                    <th scope="col">Mail rejected</th>
-                    <th scope="col">List removals</th>
+                    <th scope="col">
+                      <MeasureLink measure="mail_rejection_rate" view={townView}>Mail rejected</MeasureLink>
+                    </th>
+                    <th scope="col">
+                      <MeasureLink measure="purge_rate" view={townView}>List removals</MeasureLink>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.constituentVcus.map((v) => (
                     <tr key={v.canonicalGeoId}>
                       <td className="font-medium text-[var(--ink)]">
-                        <span>{v.jurisdictionName}</span>
+                        <Link
+                          to={`${townPath(v.stateAbbr, v.canonicalGeoId)}?year=${v.year}`}
+                          className="text-[var(--blue)] hover:underline"
+                        >
+                          {v.jurisdictionName}
+                        </Link>
                         {v.isMultiCountyVcu && (
                           <span className="ml-2 inline-block text-[12px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
                             {v.vcuAdminGrain === 'city'
@@ -307,15 +354,25 @@ export function CountyPage() {
                   <tr>
                     <th scope="col">Year</th>
                     <th scope="col">Ballots cast</th>
-                    <th scope="col">Mail ballots rejected</th>
-                    <th scope="col">Mail ballots sent back</th>
-                    <th scope="col">Taken off the voter list</th>
+                    <th scope="col">
+                      <MeasureLink measure="mail_rejection_rate" view={view}>Mail ballots rejected</MeasureLink>
+                    </th>
+                    <th scope="col">
+                      <MeasureLink measure="mail_return_rate" view={view}>Mail ballots sent back</MeasureLink>
+                    </th>
+                    <th scope="col">
+                      <MeasureLink measure="purge_rate" view={view}>Taken off the voter list</MeasureLink>
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {data.history.map((h) => (
                     <tr key={h.year}>
-                      <td className="font-mono-data font-semibold">{h.year}</td>
+                      <td className="font-mono-data font-semibold">
+                        <Link to={`?year=${h.year}${zip ? `&zip=${zip}` : ''}`} className="text-[var(--blue)] hover:underline">
+                          {h.year}
+                        </Link>
+                      </td>
                       <td className="font-mono-data">
                         {h.turnoutTotal !== null ? h.turnoutTotal.toLocaleString('en-US') : 'Not reported'}
                       </td>

@@ -21,6 +21,7 @@ import {
   getStateVcus,
   getTableDetail,
   getTopicDetail,
+  getTownDetail,
   getVcuList,
   getWaitTimesPayload,
   getZipArea,
@@ -97,6 +98,7 @@ const ROUTES: Array<[pattern: string, handler: Handler]> = [
     async ([abbr], q) => orNotFound(await getStateDetail(abbr!, int(q, 'year'), text(q, 'measure')), 'State'),
   ],
   ['/api/places/county/:fips', async ([fips], q) => orNotFound(await getCountyDetail(fips!, int(q, 'year')), 'County')],
+  ['/api/places/town/:id', async ([id], q) => orNotFound(await getTownDetail(id!, int(q, 'year')), 'City or town')],
   [
     '/api/vcu',
     async (_, q) =>

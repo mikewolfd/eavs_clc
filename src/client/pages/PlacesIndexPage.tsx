@@ -5,6 +5,7 @@ import { api } from '../api';
 import { ErrorState, LoadingState } from '../components/UiPrimitives';
 import { StateTileMap } from '../components/Charts';
 import { YearNotice } from '../components/PlaceSections';
+import { MeasureLink } from '../components/PlaceText';
 import { usePageTitle } from '../site';
 import { useLatest } from '../use-latest';
 import { searchAddress } from '../zip';
@@ -70,7 +71,7 @@ export function PlacesIndexPage() {
             <p className="eyebrow m-0 mb-2">50 states, D.C. and {data.countyCount.toLocaleString('en-US')} counties · {data.yearSpan}</p>
             <h1 className="font-serif text-[clamp(30px,4vw,42px)] font-semibold m-0">What happened where you live?</h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Enter your ZIP code or county, or pick a state to see its counties, its voting rules and
+              Enter your ZIP code, county or town, or pick a state to see its counties, its voting rules and
               what stands out.
             </p>
           </div>
@@ -103,7 +104,7 @@ export function PlacesIndexPage() {
               type="search"
               value={county}
               onChange={(e) => setCounty(e.target.value)}
-              placeholder="ZIP code or county name"
+              placeholder="ZIP code, county or town"
               className="dd-input flex-1 min-w-[200px]"
             />
             <button type="submit" className="dd-btn dd-btn-primary">
@@ -188,6 +189,7 @@ export function PlacesIndexPage() {
             states={data.tileMap.states}
             legend={data.tileMap.legend}
             measureLabel={`${data.tileMap.measureLabel} (${data.year})`}
+            year={data.year}
           />
         </section>
 
@@ -218,10 +220,18 @@ export function PlacesIndexPage() {
                 <tr>
                   <th scope="col">State</th>
                   <th scope="col">Counties</th>
-                  <th scope="col">Turnout of eligible voters</th>
-                  <th scope="col">Mail ballots rejected</th>
-                  <th scope="col">Taken off the voter list</th>
-                  <th scope="col">Reporting score</th>
+                  <th scope="col">
+                    <MeasureLink measure="turnout_rate" view={{ level: 'state', year: data.year }}>Turnout of eligible voters</MeasureLink>
+                  </th>
+                  <th scope="col">
+                    <MeasureLink measure="mail_rejection_rate" view={{ level: 'state', year: data.year }}>Mail ballots rejected</MeasureLink>
+                  </th>
+                  <th scope="col">
+                    <MeasureLink measure="purge_rate" view={{ level: 'state', year: data.year }}>Taken off the voter list</MeasureLink>
+                  </th>
+                  <th scope="col">
+                    <MeasureLink measure="reporting_score" view={{ level: 'state', year: data.year }}>Reporting score</MeasureLink>
+                  </th>
                 </tr>
               </thead>
               <tbody>

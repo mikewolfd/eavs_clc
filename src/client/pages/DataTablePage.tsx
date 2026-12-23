@@ -47,7 +47,11 @@ export function DataTablePage() {
             <span aria-hidden="true">/</span>
             <span className="break-all">{data.alias}</span>
           </nav>
-          <p className="eyebrow m-0 mb-2">{data.layerName}</p>
+          <p className="eyebrow m-0 mb-2">
+            <Link to={`/data?layer=${data.layer}`} className="text-inherit hover:underline">
+              {data.layerName}
+            </Link>
+          </p>
           <h1 className="font-mono-data text-[clamp(22px,3.4vw,32px)] font-semibold m-0 mb-3 break-words">{data.alias}</h1>
           <p className="text-[17px] text-[var(--ink-soft)] m-0 max-w-[72ch] break-words">{data.description}</p>
           <dl className="flex flex-wrap gap-x-8 gap-y-3 mt-6 mb-0">

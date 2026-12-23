@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { PlaceText } from './PlaceText';
 import type { DataPanel, TableSummary } from '../../server/types';
 
 function PanelBars({ bars }: { bars: NonNullable<DataPanel['bars']> }) {
@@ -84,10 +85,12 @@ export function DataPanels({ panels }: { panels: DataPanel[] }) {
             <h2 id={`panel-${p.id}-heading`} className="font-serif text-[22px] font-semibold m-0 mb-1.5">
               {p.heading}
             </h2>
-            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[70ch]">{p.text}</p>
+            <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-4 max-w-[70ch]">
+              <PlaceText text={p.text} />
+            </p>
             {p.bars && <PanelBars bars={p.bars} />}
             {p.table && <PanelTable table={p.table} label={p.heading} />}
-            {p.note && <p className="text-[14px] text-[var(--ink-soft)] mt-4 mb-0 max-w-[75ch]">{p.note}</p>}
+            {p.note && <p className="text-[14px] text-[var(--ink-soft)] mt-4 mb-0 max-w-[75ch]"><PlaceText text={p.note} /></p>}
             {p.link && (
               <Link
                 to={p.link.to}
@@ -118,7 +121,16 @@ export function TableCards({ tables, showTopics = false }: { tables: TableSummar
             </Link>
             <p className="text-[15px] text-[var(--ink-soft)] m-0 mt-1 max-w-[75ch] line-clamp-3 break-words">{t.description}</p>
             {showTopics && (
-              <p className="text-[13px] text-[var(--ink-muted)] m-0 mt-1.5">{t.topics.map((x) => x.name).join(' · ')}</p>
+              <p className="text-[13px] text-[var(--ink-muted)] m-0 mt-1.5">
+                {t.topics.map((x, i) => (
+                  <React.Fragment key={x.slug}>
+                    {i > 0 && ' · '}
+                    <Link to={x.slug === 'places' ? '/places' : `/topics/${x.slug}`} className="text-[var(--blue)] hover:underline">
+                      {x.name}
+                    </Link>
+                  </React.Fragment>
+                ))}
+              </p>
             )}
           </div>
           <div className="font-mono-data text-[13px] text-[var(--ink-muted)] shrink-0 md:text-right">

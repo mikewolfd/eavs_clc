@@ -196,7 +196,7 @@ export function StatePage() {
           <p className="text-[15px] text-[var(--ink-soft)] m-0 mb-5">
             The shaded bar is where the middle half of states fall. The line is the typical state.
           </p>
-          <MeasureList measures={data.measures} showNumbers={showNumbers} typicalLabel="Typical state" />
+          <MeasureList measures={data.measures} showNumbers={showNumbers} typicalLabel="Typical state" view={{ level: 'state', year: data.year }} />
         </section>
 
         {/* County grid */}
@@ -218,7 +218,7 @@ export function StatePage() {
                   to={`/explore?level=town&state=${data.stateAbbr}&year=${data.year}`}
                   className="dd-btn dd-btn-secondary !py-1.5 text-[13px]"
                 >
-                  View towns in Explore →
+                  See every city and town →
                 </Link>
               )}
               <label htmlFor="county-grid-measure" className="sr-only">

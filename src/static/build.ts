@@ -13,6 +13,7 @@ import path from 'node:path';
 import { build } from 'vite';
 import { handleApi } from '../server/api-routes.js';
 import type { HomeSummaryResponse, StateDetailResponse, DataLibraryResponse, DistrictSummary } from '../server/types.js';
+import { townPath } from '../places.js';
 import { getDdkCatalog, loadedTables } from '../server/ddk-client.js';
 import type { SearchIndex } from '../server/search.js';
 import { catalogFile, savedAnswer, tableFile, type SavedTable } from './files.js';
@@ -152,6 +153,10 @@ async function saveAnswers(): Promise<Page[]> {
       const county = await save<{ summarySentence: string }>(`/api/places/county/${c.fips}`);
       pages.push({ path: `/places/${abbr}/${c.fips}`, title: `${c.countyName}, ${stateAbbr}`, description: county.summarySentence });
     }
+  }
+  for (const t of index.vcus ?? []) {
+    const town = await save<{ summarySentence: string }>(`/api/places/town/${t.geoId}`);
+    pages.push({ path: townPath(t.stateAbbr, t.geoId), title: `${t.name}, ${t.stateAbbr}`, description: town.summarySentence });
   }
   return pages;
 }

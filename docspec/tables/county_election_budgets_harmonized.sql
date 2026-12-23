@@ -66,17 +66,6 @@ WITH general AS (
   WHERE county_fips_2022 IS NOT NULL AND reported_amount_usd >= 0
     AND (source_portal = 'ct_opm_ucoa' OR (source_portal = 'wi_dor_cmreb' AND jurisdiction_type = 'county'))
   GROUP BY "Year", source_portal, CASE source_portal WHEN 'ct_opm_ucoa' THEN jurisdiction_id ELSE county_fips_2022 END
-), audits AS (
-  SELECT *, coa_scope_grade = 'election_only' AND election_spend_total_usd IS NOT NULL AS is_elections,
-         -- Washington writes 0 for equipment that it books somewhere else.
-         (election_spend_operating_usd IS NOT NULL
-           AND (election_spend_capital_usd > 0 OR (election_spend_capital_usd IS NOT NULL AND lower(cost_class) = 'split_op_cap' AND source_system <> 'wa_sao_fit'))) IS TRUE AS is_split,
-         (election_spend_operating_usd IS NOT NULL AND lower(cost_class) IN ('operating', 'split_op_cap')) IS TRUE AS has_running
-  FROM mi_wa_va_county_rollup
-  WHERE county_fips_2022 IS NOT NULL
-), classed AS (
-  SELECT *, CASE WHEN is_elections AND is_split THEN 'split_op_cap' WHEN is_elections AND has_running THEN 'operating' ELSE 'unsplit' END AS class
-  FROM audits
 ), sources AS (
   SELECT "Year", "Year" AS fiscal_year, "State_Abbr", county_fips_2022,
          CASE WHEN county_fips_2022 NOT BETWEEN '09110' AND '09190' THEN county_fips_2020 END AS county_fips_2020,
@@ -115,15 +104,10 @@ WITH general AS (
   FROM general_administration WHERE source_portal = 'ct_opm_ucoa'
   GROUP BY "Year", county_fips_2022
   UNION ALL
-  SELECT "Year", coalesce(fiscal_year, "Year"), "State_Abbr", county_fips_2022, coalesce(county_fips_2020, county_fips_2022), county_name,
-         source_system, coa_scope_grade, authority_coverage_tier, spend_basis, class, revenue_source, election_spend_total_usd,
-         CASE WHEN class <> 'unsplit' THEN election_spend_operating_usd END,
-         CASE WHEN class = 'split_op_cap' THEN election_spend_capital_usd END, election_spend_debt_usd,
-         sum_check_verified AND (coa_scope_grade = 'election_only' OR election_spend_total_usd IS NOT NULL)
-           AND (class = 'unsplit' OR abs(election_spend_operating_usd + CASE WHEN class = 'split_op_cap' THEN election_spend_capital_usd ELSE 0.0 END
-                  + coalesce(election_spend_debt_usd, 0.0) - election_spend_total_usd) <= greatest(1.0, 0.01 * abs(election_spend_total_usd))),
-         data_quality_flag
-  FROM classed
+  SELECT "Year", fiscal_year, "State_Abbr", county_fips_2022, county_fips_2020, NULL, source_system, coa_scope_grade, tier, 'actual_expenditure',
+         CASE WHEN capital IS NOT NULL THEN 'split_op_cap' WHEN operating IS NOT NULL THEN 'operating' ELSE 'unsplit' END,
+         revenue_source, total, operating, capital, NULL, adds_up, flag
+  FROM state_audit_budgets
 ), named AS (
   -- New Jersey clerks' budgets cover more than elections, in either study.
   SELECT s.* REPLACE (

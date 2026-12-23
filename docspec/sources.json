@@ -3507,7 +3507,19 @@
         ]
       },
       "jurisdiction_id": "text",
-      "jurisdiction_type": "text"
+      "jurisdiction_type": "text",
+      "fiscal_year": {
+        "rule": "year",
+        "from": [
+          "fiscal_year",
+          "Year"
+        ]
+      },
+      "is_non_filer": "flag",
+      "filing_status": "label",
+      "reported_amount_usd": "number",
+      "election_spend_operating_usd": "number",
+      "election_spend_capital_usd": "number"
     },
     "keys": [
       "State_Abbr",

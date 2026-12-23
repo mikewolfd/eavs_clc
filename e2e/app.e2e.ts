@@ -475,7 +475,7 @@ test('E2E 14: A ZIP code leads to its county, and one that crosses county lines 
     assert.match(await page.locator('h1').innerText(), /Which county do you live in/);
     await page.locator('a[href="/places/tx/48113?zip=75287"]').click();
     await page.waitForSelector('#zip-heading', { timeout: 15_000 });
-    assert.match(await page.locator('main').innerText(), /new district lines/);
+    assert.match(await page.locator('main').innerText(), /Texas District \d+/);
     await page.locator('#county-year').selectOption('2020');
     await page.waitForSelector('main h1', { timeout: 15_000 });
     assert.match(page.url(), /zip=75287/, 'changing the year keeps the ZIP code');

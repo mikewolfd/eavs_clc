@@ -115,7 +115,7 @@ export function ExplorePage() {
               Chart and compare
             </h1>
             <p className="text-[16px] text-[var(--ink-soft)] mt-2 mb-0">
-              Pick a measure, compare states or counties, and download the table. Margins of error
+              Pick a measure, compare states, counties or towns, and download the table. Margins of error
               and reporting scores are included.
             </p>
           </div>
@@ -198,7 +198,7 @@ export function ExplorePage() {
                   onClick={() => setParam({ level: 'town' })}
                   className={`dd-btn col-span-2 disabled:opacity-40 disabled:cursor-not-allowed ${effectiveLevel === 'town' ? 'dd-btn-primary' : 'dd-btn-secondary'}`}
                 >
-                  Towns &amp; VCUs
+                  Cities and towns
                 </button>
               </div>
               {isStateOnlyMeasure && (
@@ -397,12 +397,12 @@ export function ExplorePage() {
                                     {r.name}
                                   </Link>
                                   {r.isStatisticalCountyRollup && (
-                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                    <span className="ml-2 text-[12px] font-mono-data text-[var(--ink-muted)] bg-[var(--paper-sunk)] border border-[var(--line)] rounded px-1.5 py-0.5 whitespace-nowrap">
                                       Town-grouped
                                     </span>
                                   )}
                                   {r.isMultiCountyVcu && (
-                                    <span className="ml-2 text-[11px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
+                                    <span className="ml-2 text-[12px] font-mono-data text-[var(--orange-deep)] bg-[var(--orange-soft)] border border-[#f5b97d] rounded px-1.5 py-0.5 whitespace-nowrap">
                                       Multi-county
                                     </span>
                                   )}

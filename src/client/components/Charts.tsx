@@ -1034,7 +1034,7 @@ export function StateMultiplesGrid({ section }: { section: StateMultiplesSection
 
                 <div className="mb-2">
                   <span
-                    className="inline-block font-mono-data text-[11px] font-semibold tracking-wide px-1.5 py-0.5 rounded"
+                    className="inline-block font-mono-data text-[12px] font-semibold tracking-wide px-1.5 py-0.5 rounded"
                     style={{ backgroundColor: tagBg, color: tagFg }}
                   >
                     {item.tag}
@@ -1115,7 +1115,7 @@ export function StateMultiplesGrid({ section }: { section: StateMultiplesSection
                 </svg>
               </div>
 
-              <div className="font-mono-data text-[11px] text-[var(--ink-muted)] pt-2 mt-1 border-t border-[var(--line)] flex justify-between gap-2">
+              <div className="font-mono-data text-[12px] text-[var(--ink-muted)] pt-2 mt-1 border-t border-[var(--line)] flex justify-between gap-2">
                 <span>Before: {item.formattedBefore}</span>
                 <span>Latest: {item.formattedAfter}</span>
               </div>

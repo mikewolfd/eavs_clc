@@ -107,7 +107,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
         title: `${v.name}, ${v.stateAbbr}`,
         subtitle: detailParts.join(' · '),
         to: `/explore?level=town&state=${encodeURIComponent(v.stateAbbr)}&q=${encodeURIComponent(v.name)}`,
-        badge: `Town / VCU · ${v.stateAbbr}`,
+        badge: `City or town · ${v.stateAbbr}`,
         exact,
         voters: v.voters ?? -1,
       };
@@ -184,7 +184,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
     };
   } else if (vcuMatches[0]?.exact) {
     bestMatch = {
-      kind: 'Town / VCU office',
+      kind: 'City or town election office',
       title: vcuMatches[0].title,
       subtitle: vcuMatches[0].subtitle,
       to: vcuMatches[0].to,
@@ -208,7 +208,7 @@ export function searchIndex(index: SearchIndex, rawQuery: string): SearchRespons
     };
   } else if (vcuMatches[0]) {
     bestMatch = {
-      kind: 'Town / VCU office',
+      kind: 'City or town election office',
       title: vcuMatches[0].title,
       subtitle: vcuMatches[0].subtitle,
       to: vcuMatches[0].to,

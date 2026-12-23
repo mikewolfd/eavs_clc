@@ -335,7 +335,13 @@ def parse_az_cdn_json(
                 "state_abbr": "AZ",
                 "jurisdiction_name": str(it.get("CountyName") or "STATEWIDE"),
                 "precinct_name": "",
-                "contest_id": str(it.get("ContestId") or ""),
+                # Prefer State/CountyContestMatchId because AZ retention races share ContestId.
+                "contest_id": str(
+                    it.get("StateContestMatchId")
+                    or it.get("CountyContestMatchId")
+                    or it.get("ContestId")
+                    or ""
+                ),
                 "contest_name": str(it.get("ContestName") or ""),
                 "contest_type": str(it.get("ContestTypeId") or ""),
                 "vote_for": _opt_int(it.get("NumberToElect")),

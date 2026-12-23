@@ -96,6 +96,7 @@ def test_az_cdn_json_and_unified_silver_write(tmp_path: Path) -> None:
         {
             "CountyName": "Apache",
             "ContestId": 3064,
+            "StateContestMatchId": 13967,
             "ContestTypeId": 1,
             "NumberToElect": 1,
             "ContestName": "President of the United States",
@@ -104,7 +105,26 @@ def test_az_cdn_json_and_unified_silver_write(tmp_path: Path) -> None:
             "PrecinctsParticipating": 44,
             "PrecinctsReported": 44,
             "ChoiceTotalVotes": 18872,
-        }
+        },
+        # Two retention justices share ContestId=3135; must stay distinct via StateContestMatchId.
+        {
+            "CountyName": "Apache",
+            "ContestId": 3135,
+            "StateContestMatchId": 15510,
+            "ContestTypeId": 17,
+            "ContestName": "Justice of the Arizona Supreme Court",
+            "ChoiceName": "Yes",
+            "ChoiceTotalVotes": 17337,
+        },
+        {
+            "CountyName": "Apache",
+            "ContestId": 3135,
+            "StateContestMatchId": 15511,
+            "ContestTypeId": 17,
+            "ContestName": "Justice of the Arizona Supreme Court",
+            "ChoiceName": "Yes",
+            "ChoiceTotalVotes": 18862,
+        },
     ]
     df_az = parse_az_cdn_json(
         json.dumps(az_sample).encode(),
